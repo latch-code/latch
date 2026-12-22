@@ -42,6 +42,7 @@ const { readHostStateFile, inspectHostState: inspectHostRecord, readBody, resetS
 const { generateDeviceKey, openCredentialStore, secureStorageProblem } = require('./credentials.cjs')
 // Through the module objects, so the multi-computer end-to-end test's bootstrap can trust its test certificate.
 const remotes = require('./remote-proxy.cjs')
+const { createLocalUi } = require('./local-ui.cjs')
 // Through the module object, so the multi-computer end-to-end test's bootstrap can give it a fake ssh and home.
 const sshComputers = require('./ssh-computers.cjs')
 const sshControlMod = require('./ssh-control.cjs')
@@ -57,6 +58,7 @@ const {
 } = require('./computers.cjs')
 const { createNavigation, destinationFor, visiblePosition, createViewRetention } = require('./computer-navigation.cjs')
 const { createWorkDelegationHandler, followDelegations } = require('./work-delegations.cjs')
+const { createSessionHandoffHandler } = require('./session-handoff.cjs')
 const { createRoomDelegationHandler, followRoomDelegations } = require('./room-delegations.cjs')
 const {
   canManageHarnessAccounts,
@@ -337,7 +339,7 @@ function createWindow({ width = 1250, height = 850, preload = true, partition, s
 
 /** The window that shows the page; folder and file actions answer only its own top-level page. */
 let mainWindow
-/** @typedef {{ hostId: string, window: Electron.BrowserWindow, view: Electron.WebContentsView, contents: Electron.WebContents, loaded: Promise<boolean>, ready: boolean, navigable: boolean, position?: object, embeddedReady: boolean, attached: boolean, stageMode?: 'embedded' | 'full' }} WorkbenchRemoteView */
+/** @typedef {{ hostId: string, window: Electron.BrowserWindow, view: Electron.WebContentsView, contents: Electron.WebContents, loaded: Promise<boolean>, ready: boolean, navigable: boolean, position?: object, embeddedReady: boolean, shellReady: boolean, attached: boolean, stageMode?: 'embedded' | 'full', markStageReady: () => void, markShellReady: () => void, waitForStageReady: (timeoutMs?: number) => Promise<boolean>, waitForShellReady: (timeoutMs?: number) => Promise<boolean> }} WorkbenchRemoteView */
 /** The remote view attached to the main window (right stage when embedded, or full window). @type {WorkbenchRemoteView | undefined} */
 let workbenchView
 /** Right-stage insets in CSS pixels reported by this Mac's page, or null for full window. @type {{ left: number, top: number, right: number, bottom: number } | null} */
@@ -374,7 +376,7 @@ function isStageEmbedded() {
   return Boolean(workbenchView && workbenchView.embeddedReady && clampStageInsets(workbenchStageInsets) !== null)
 }
 function isLocalShellVisible() {
-  return !workbenchView || isStageEmbedded()
+  return !workbenchView || isStageEmbedded() || !workbenchView.attached
 }
 function focusedContentsOf(window) {
   if (!window || window.isDestroyed()) return undefined
@@ -432,12 +434,15 @@ function sizeWorkbenchView() {
   if (!workbenchView || !mainWindow || mainWindow.isDestroyed()) return
   const { width, height } = mainWindow.getContentBounds()
   const embedded = workbenchView.embeddedReady ? clampStageInsets(workbenchStageInsets) : null
-  const occluded = workbenchStageOccluded && embedded !== null
+  // Occlude the native remote WebContentsView in BOTH embedded (wide) and full-window (narrow) modes so local
+  // modal overlays (such as the narrow-viewport SSH terminal dialog) remain interactive above the remote stage.
+  const occluded = workbenchStageOccluded
   if (occluded) {
     if (workbenchView.attached) {
       mainWindow.contentView.removeChildView(workbenchView.view)
       workbenchView.attached = false
       if (!workbenchView.contents.isDestroyed()) workbenchView.contents.send(WORKSPACE_ACTIVE_CHANNEL, false)
+      if (mainWindow.isFocused() && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.focus()
     }
     return
   }
@@ -1561,6 +1566,7 @@ const COMPUTER_CHANNELS = Object.freeze({
   trustCertificate: 'latch:computers:trust-certificate',
   remove: 'latch:computers:remove',
   changed: 'latch:computers:changed',
+  cloudHandoffChanged: 'latch:computers:cloud-handoff-changed',
 })
 const CODE_FILE_LIMIT = 4096
 
@@ -1572,6 +1578,7 @@ const CODE_FILE_LIMIT = 4096
  */
 function startComputers({ localHostId, localState, localSnapshot, localRequest, onSnapshot, onChange, onForget }) {
   const userData = app.getPath('userData')
+  const localUi = createLocalUi({ uiDir: resolve(__dirname, '../../../dist/web') })
   const managedSsh = { directory: join(userData, 'latch-ssh'), safeStorage }
   const sshControl = sshControlMod.createSshControl({
     managedSsh,
@@ -1623,6 +1630,8 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
   function dropView(hostId, entry = remoteViews.get(hostId)) {
     if (!entry || remoteViews.get(hostId) !== entry) return
     remoteViews.delete(hostId)
+    entry.markStageReady?.()
+    entry.markShellReady?.()
     retention.visit(entry)
     if (workbenchView === entry) showWorkbenchView()
     workbenchOwners.delete(entry.contents)
@@ -1646,9 +1655,22 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
       },
     })
     view.setBackgroundColor(workbenchBackground())
+    // Pre-size offscreen to the final right-stage bounds so initial Chromium layout never flashes full-window or reflows.
+    const initialEmbedded = clampStageInsets(workbenchStageInsets)
+    if (initialEmbedded) view.setBounds(initialEmbedded)
+    else if (!window.isDestroyed()) {
+      const { width, height } = window.getContentBounds()
+      view.setBounds({ x: 0, y: 0, width, height })
+    }
     const contents = view.webContents
     homes.set(contents, `h-${hostId}`)
     workbenchOwners.set(contents, window)
+    const stageReadyWaiters = new Set()
+    const shellReadyWaiters = new Set()
+    const settleWaiters = set => {
+      for (const resolve of set) resolve()
+      set.clear()
+    }
     let documentLoaded = false
     const navigated = (_event, _url, status) => {
       documentLoaded = status < 400
@@ -1662,7 +1684,52 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
         if (!contents.isDestroyed()) contents.removeListener('did-navigate', navigated)
       })
     /** @type {WorkbenchRemoteView} */
-    const entry = { hostId, window, view, contents, loaded, ready: false, navigable: false, embeddedReady: false, attached: false }
+    const entry = {
+      hostId,
+      window,
+      view,
+      contents,
+      loaded,
+      ready: false,
+      navigable: false,
+      embeddedReady: false,
+      shellReady: false,
+      attached: false,
+      markStageReady: () => settleWaiters(stageReadyWaiters),
+      markShellReady: () => settleWaiters(shellReadyWaiters),
+      waitForStageReady: (timeoutMs = 1_500) => {
+        if (entry.embeddedReady || contents.isDestroyed()) return Promise.resolve(entry.embeddedReady)
+        return new Promise(resolve => {
+          let done = false
+          const finish = () => {
+            if (done) return
+            done = true
+            clearTimeout(timer)
+            stageReadyWaiters.delete(finish)
+            resolve(entry.embeddedReady)
+          }
+          const timer = setTimeout(finish, timeoutMs)
+          timer.unref?.()
+          stageReadyWaiters.add(finish)
+        })
+      },
+      waitForShellReady: (timeoutMs = 2_500) => {
+        if (entry.shellReady || contents.isDestroyed()) return Promise.resolve(entry.shellReady)
+        return new Promise(resolve => {
+          let done = false
+          const finish = () => {
+            if (done) return
+            done = true
+            clearTimeout(timer)
+            shellReadyWaiters.delete(finish)
+            resolve(entry.shellReady)
+          }
+          const timer = setTimeout(finish, timeoutMs)
+          timer.unref?.()
+          shellReadyWaiters.add(finish)
+        })
+      },
+    }
     contents.on('before-input-event', () => retention.visit(entry, true))
     contents.on('before-mouse-event', (_event, input) => {
       if (input.type === 'mouseDown' || input.type === 'mouseWheel') retention.visit(entry, true)
@@ -1673,6 +1740,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
         retention.visit(entry)
         entry.ready = false
         entry.navigable = false
+        entry.shellReady = false
         delete entry.position
       }
     })
@@ -1697,12 +1765,35 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
    * optionally opening a specific session or showing the start screen with a plain-text draft.
    * @param {string} hostId
    * @param {() => boolean} stillActive
-   * @param {{ taskId?: string, messageId?: string, start?: boolean, agentId?: string, draftText?: string, destination?: { kind: string } }} [target]
+   * @param {{ taskId?: string, messageId?: string, start?: boolean, agentId?: string, draftText?: string, destination?: { kind: string }, expectedRevision?: number }} [target]
    */
-  async function switchComputer(hostId, stillActive, { taskId, messageId, start, agentId, draftText, destination } = {}) {
+  async function switchComputer(hostId, stillActive, { taskId, messageId, start, agentId, draftText, destination, expectedRevision } = {}) {
+    if (expectedRevision !== undefined && expectedRevision !== workbenchRevision) return switchFailed
     navigation.cancel()
     const session = typeof taskId === 'string' && SESSION_ID.test(taskId) ? taskId : undefined
     if (hostId === localHostId) {
+      if (mainWindow && !mainWindow.isDestroyed() && (session || start) && workbenchView?.attached) {
+        // Apply the local destination behind the attached remote stage first so detaching reveals the ready screen in one frame.
+        const revision = expectedRevision ?? ++workbenchRevision
+        const contents = mainWindow.webContents
+        const deliver = () => {
+          if (mainWindow && !mainWindow.isDestroyed() && revision === workbenchRevision) {
+            if (session) contents.send('latch:notifications:open', session)
+            else if (agentId === undefined && typeof draftText === 'string' && draftText.length > 0)
+              contents.send(COMPUTER_CHANNELS.startHere, undefined, draftText)
+            else contents.send(COMPUTER_CHANNELS.startHere, agentId)
+          }
+        }
+        whenLoaded(contents, deliver)
+        await new Promise(resolve => {
+          const timer = setTimeout(resolve, 24)
+          timer.unref?.()
+        })
+        if (revision !== workbenchRevision || !stillActive() || !mainWindow || mainWindow.isDestroyed()) return { ok: true }
+        showWorkbenchView()
+        focusWindow(mainWindow)
+        return { ok: true }
+      }
       revealLocalWorkbench()
       if (mainWindow && !mainWindow.isDestroyed()) {
         if (session) openLocalSession(session)
@@ -1720,10 +1811,11 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
       return { ok: true }
     }
     if (!computers.isListed()) await computers.whenListed()
+    if (expectedRevision !== undefined && expectedRevision !== workbenchRevision) return switchFailed
     const proxy = computers.proxyFor(hostId)
     if (!proxy) return notFound
     if (computers.stateOf(hostId) === 'revoked') return switchFailed
-    const revision = ++workbenchRevision
+    const revision = expectedRevision ?? ++workbenchRevision
     const generation = computers.generation(hostId)
     latestSwitch = revision
     const valid = () =>
@@ -1745,16 +1837,64 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
         return switchFailed
       }
       if (!valid() || window.isDestroyed() || remoteViews.get(hostId) !== entry) return switchFailed
-      if (destination) {
-        if (!entry.ready || !entry.navigable) return { ok: false, error: 'computer-update-required', message: '请更新这台电脑上的 Latch。' }
-        const result = await navigation.send(entry.contents, destination)
+      // Wait for stageReady before mounting into an embedded layout so the remote view never flashes full-window over the sidebar.
+      if (!entry.embeddedReady && clampStageInsets(workbenchStageInsets) !== null) {
+        await entry.waitForStageReady(1_500)
         if (!valid() || window.isDestroyed() || remoteViews.get(hostId) !== entry) return switchFailed
-        if (result !== 'opened') return { ok: false, error: `computer-target-${result}`, message: '无法打开这个位置。' }
+        if (entry.embeddedReady) {
+          const embedded = clampStageInsets(workbenchStageInsets)
+          if (embedded) entry.view.setBounds(embedded)
+        }
       }
-      retention.forget(hostId)
-      showWorkbenchView(entry)
-      focusWindow(window)
-      if ((session || start) && !entry.contents.isDestroyed()) {
+      // Wake a parked/cold remote view offscreen before showing it, and re-park cleanly if the switch aborts or fails.
+      const preWoken = !entry.attached && !entry.contents.isDestroyed()
+      if (preWoken) entry.contents.send(WORKSPACE_ACTIVE_CHANNEL, true)
+      let shown = false
+      let startNavigated = false
+      try {
+        if (destination) {
+          if (!entry.ready || !entry.navigable) {
+            if (proxy.state?.().uiSource === 'local') {
+              return {
+                ok: false,
+                error: 'local-ui-load-failed',
+                message: '本机桌面端工作区未能完成加载，请重新加载或修复桌面端。',
+              }
+            }
+            return { ok: false, error: 'computer-update-required', message: '请更新这台电脑上的 Latch。' }
+          }
+          const result = await navigation.send(entry.contents, destination)
+          if (!valid() || window.isDestroyed() || remoteViews.get(hostId) !== entry) return switchFailed
+          if (result !== 'opened') return { ok: false, error: `computer-target-${result}`, message: '无法打开这个位置。' }
+        } else if (start && !agentId && entry.ready && entry.navigable) {
+          // On Code start-screen switches, hydrate and navigate offscreen to the start screen before swapping the view in,
+          // so the UI frame stays steady and never flashes a stale session or connect screen.
+          if (!entry.shellReady) {
+            await entry.waitForShellReady(2_500)
+            if (!valid() || window.isDestroyed() || remoteViews.get(hostId) !== entry) return switchFailed
+          }
+          if (typeof draftText === 'string' && draftText.length > 0 && !entry.contents.isDestroyed()) {
+            entry.contents.send(COMPUTER_CHANNELS.startHere, undefined, draftText)
+          }
+          if (entry.shellReady && !entry.contents.isDestroyed()) {
+            const result = await navigation.send(entry.contents, { kind: 'new-session' })
+            if (!valid() || window.isDestroyed() || remoteViews.get(hostId) !== entry) return switchFailed
+            if (result === 'opened') startNavigated = true
+          }
+        } else if (entry.navigable && !entry.shellReady) {
+          await entry.waitForShellReady(2_500)
+          if (!valid() || window.isDestroyed() || remoteViews.get(hostId) !== entry) return switchFailed
+        }
+        retention.forget(hostId)
+        showWorkbenchView(entry)
+        shown = true
+        focusWindow(window)
+      } finally {
+        if (preWoken && !shown && !entry.attached && workbenchView !== entry && !entry.contents.isDestroyed()) {
+          entry.contents.send(WORKSPACE_ACTIVE_CHANNEL, false)
+        }
+      }
+      if ((session || (start && !startNavigated)) && !entry.contents.isDestroyed()) {
         const send = () => {
           if (
             revision !== workbenchRevision
@@ -1911,9 +2051,16 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
           controlPath: () => computers.sshMaster(input.hostId),
           ...(bound.managedKey === true ? { managedSsh } : {}),
         })
-        return remotes.createRemoteProxy({ ...input, kind: 'ssh', origin: bound.origin, request: remotes.createSshRequest(tunnel), log })
+        return remotes.createRemoteProxy({
+          ...input,
+          kind: 'ssh',
+          origin: bound.origin,
+          request: remotes.createSshRequest(tunnel),
+          localUi,
+          log,
+        })
       }
-      return remotes.createRemoteProxy({ ...input, log })
+      return remotes.createRemoteProxy({ ...input, localUi, log })
     },
     enroll: (link, hooks) => remotes.enrollRemote({ link, name: deviceNameHere(), ...hooks }),
     parseLink: text => remotes.parseComputerLink(text),
@@ -1949,7 +2096,11 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
       if (entry && !entry.attached) dropView(hostId, entry)
     },
     onChange: kind => {
-      sshTools.reconcile()
+      try {
+        sshTools.reconcile()
+      } catch (error) {
+        log?.(`ssh-tools reconcile failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
       broadcast(kind)
       onChange(kind)
       if (kind !== 'attention' && computers.remotes().length > 0) {
@@ -1983,7 +2134,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     if (owner === mainWindow) {
       if (!workbenchView) return contents === mainWindow.webContents
       if (contents === workbenchView.contents) return workbenchView.attached
-      if (contents === mainWindow.webContents) return isStageEmbedded()
+      if (contents === mainWindow.webContents) return isStageEmbedded() || !workbenchView.attached
       return false
     }
     return owner.webContents === contents
@@ -2051,6 +2202,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     if (version === 1) entry.navigable = true
     if (!entry.embeddedReady) {
       entry.embeddedReady = true
+      entry.markStageReady()
       if (workbenchView === entry) sizeWorkbenchView()
     }
   })
@@ -2073,6 +2225,10 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     if (sender?.kind !== 'remote' || !sender.hostId || event.senderFrame !== event.sender.mainFrame) return
     const entry = remoteViews.get(sender.hostId)
     if (!entry || !entry.navigable || entry.contents !== event.sender) return
+    if (!entry.shellReady) {
+      entry.shellReady = true
+      entry.markShellReady()
+    }
     if (id !== 0 && !navigation.settle(event, id, result)) return
     if (result !== 'opened' || !position || (position.space !== 'code' && position.space !== 'agents')) return
     const next = {
@@ -2098,6 +2254,19 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     if (senderOf(event) !== 'full' || !frame || frame !== event.sender.mainFrame) return refused
     if (typeof hostId !== 'string' || !computers.proxyFor(hostId)) return notFound
     if (!gestureOf(event)) return noGesture
+    // Allocate a revision token immediately on entry so an earlier slow verifyTask() cannot overtake a newer click.
+    const navRevision = ++workbenchRevision
+    if (
+      input
+      && typeof input === 'object'
+      && input.kind === 'session'
+      && typeof input.taskId === 'string'
+      && !computers.waits(hostId, input.taskId)
+    ) {
+      await computers.verifyTask(hostId, input.taskId)
+      if (event.sender.isDestroyed() || event.senderFrame !== frame || senderOf(event) !== 'full') return refused
+      if (navRevision !== workbenchRevision || !isDisplayedPage(event.sender)) return switchFailed
+    }
     const computer = computers.view({ full: true }).computers.find(item => item.hostId === hostId)
     const destination = destinationFor(
       computer,
@@ -2109,19 +2278,25 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     return switchComputer(
       hostId,
       () => !event.sender.isDestroyed() && event.senderFrame === frame && senderOf(event) === 'full' && isDisplayedPage(event.sender),
-      { destination },
+      { destination, expectedRevision: navRevision },
     )
   })
   ipcMain.handle(COMPUTER_CHANNELS.open, async (event, hostId, taskId) => {
-    if (!senderOf(event)) return refused
+    const frame = event.senderFrame
+    if (!senderOf(event) || !frame || frame !== event.sender.mainFrame) return refused
     if (!(await listedFor(event, hostId))) return noGesture
     const sender = senderOf(event)
     if (!sender) return refused
     // A page may not pull a window to the front on its own: only after a click or key on it.
     if (!gestureOf(event)) return noGesture
     if (typeof hostId !== 'string' || !computers.has(hostId)) return { ok: false, error: 'computer-not-found', message: '找不到这台电脑。' }
-    // Only this Mac's page opens a session on another computer, and only one main last saw there (waiting or listed).
-    if (taskId !== undefined && (sender !== 'full' || typeof taskId !== 'string' || !computers.waits(hostId, taskId))) return notFound
+    // Only this Mac's page opens a session on another computer, and only one main last saw there (waiting or listed),
+    // or verified on-demand when scrolled past the in-memory pagination cap.
+    if (taskId !== undefined) {
+      if (sender !== 'full' || typeof taskId !== 'string') return notFound
+      if (!computers.waits(hostId, taskId) && !(await computers.verifyTask(hostId, taskId))) return notFound
+      if (event.sender.isDestroyed() || event.senderFrame !== frame || senderOf(event) !== 'full') return refused
+    }
     return openComputer(hostId, taskId)
   })
   ipcMain.handle(COMPUTER_CHANNELS.switchTo, async (event, hostId, taskId) => {
@@ -2133,19 +2308,29 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     if (!sender || event.senderFrame !== frame) return refused
     if (typeof hostId !== 'string' || !computers.has(hostId)) return notFound
     if (!gestureOf(event)) return noGesture
-    if (taskId !== undefined && (sender.kind !== 'full' || typeof taskId !== 'string' || !computers.waits(hostId, taskId))) return notFound
+    // Allocate a revision token immediately on entry so an earlier slow verifyTask() cannot overtake a newer switch.
+    const navRevision = ++workbenchRevision
+    if (taskId !== undefined) {
+      if (sender.kind !== 'full' || typeof taskId !== 'string') return notFound
+      if (!computers.waits(hostId, taskId)) {
+        const verified = await computers.verifyTask(hostId, taskId)
+        if (contents.isDestroyed() || event.senderFrame !== frame || senderOf(event) !== 'full') return refused
+        if (navRevision !== workbenchRevision || !isDisplayedPage(contents)) return switchFailed
+        if (!verified) return notFound
+      }
+    }
     const session = taskId
     const activeHost = workbenchView ? workbenchView.hostId : localHostId
     // An embedded view or local sidebar asking for the computer already active in the main window is a no-op unless opening a session.
     if (!session && hostId === activeHost && (sender.kind === 'full' || workbenchOwners.has(contents))) {
+      if (navRevision !== workbenchRevision) return switchFailed
       navigation.cancel()
-      workbenchRevision++
       return { ok: true }
     }
     return switchComputer(
       hostId,
       () => !contents.isDestroyed() && event.senderFrame === frame && Boolean(senderCheck(event)) && isDisplayedPage(contents),
-      { taskId: session },
+      { taskId: session, expectedRevision: navRevision },
     )
   })
   const startHandler = createStartHandler({ senderOf: senderCheck, gestureOf, has: hostId => computers.has(hostId), localHostId, startOn })
@@ -2233,6 +2418,102 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     if (result?.ok && (action === 'delegate' || action === 'retry')) delegations?.soon()
     return result
   })
+  const cloudHandoffs = createSessionHandoffHandler({
+    senderOf: event => (!event.sender.isDestroyed() && isDisplayedPage(event.sender) ? senderCheck(event) : undefined),
+    gestureOf,
+    localRequest,
+    proxyFor: hostId => computers.proxyFor(hostId),
+    onPendingChanged(sourceKey, pending) {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(COMPUTER_CHANNELS.cloudHandoffChanged, { sourceKey, pending })
+      }
+    },
+    async confirm({
+      hostId,
+      mode,
+      workspaceName,
+      folderName,
+      repoKey,
+      branch,
+      commit,
+      siblingFolders,
+      harnessName,
+      agentName,
+      useWorktree,
+      text,
+    }) {
+      const parent = mainWindow
+      if (!parent || parent.isDestroyed() || !parent.isFocused() || !dialogGate.enter()) return false
+      try {
+        const english = currentLocale() === 'en'
+        const name = computers.nameOf(hostId) ?? ''
+        const visible = value =>
+          String(value ?? '').replace(/[\p{Cf}\p{Cc}]/gu, c =>
+            ['\n', '\t'].includes(c) ? c : '⟨U+' + (c.codePointAt(0) ?? 0).toString(16).toUpperCase() + '⟩',
+          )
+        const targetLine =
+          mode === 'agent'
+            ? english
+              ? `Cloud Agent: ${visible(agentName || 'Agent')}`
+              : `云端 Agent：${visible(agentName || 'Agent')}`
+            : [
+                workspaceName
+                  ? english
+                    ? `Project: ${visible(workspaceName)}`
+                    : `项目：${visible(workspaceName)}`
+                  : english
+                    ? 'Project: Default workspace'
+                    : '项目：默认目录',
+                folderName ? (english ? `Folder: ${visible(folderName)}` : `启动目录：${visible(folderName)}`) : '',
+                repoKey ? visible(repoKey) : '',
+                branch || commit ? [branch ? visible(branch) : '', commit ? `@${visible(commit)}` : ''].filter(Boolean).join(' ') : '',
+                harnessName ? `Harness: ${visible(harnessName)}` : '',
+                useWorktree ? (english ? 'New Git worktree from verified target HEAD' : '从已核验的目标机 HEAD 新建独立 Git 工作树') : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')
+        const siblingSummary =
+          mode === 'code' && useWorktree && Array.isArray(siblingFolders) && siblingFolders.length > 0
+            ? (english
+                ? 'Additional Git folders in this project that will also create worktrees from their HEAD: '
+                : '同项目还将从各自 HEAD 同步新建工作树的仓库目录：')
+              + siblingFolders
+                .map(folder => {
+                  const ref = [folder.branch ? visible(folder.branch) : '', folder.commit ? `@${visible(folder.commit)}` : '']
+                    .filter(Boolean)
+                    .join(' ')
+                  return ref ? `${visible(folder.name)} (${ref})` : visible(folder.name)
+                })
+                .join(english ? ', ' : '、')
+            : ''
+        const charCount = [...text].length
+        const choice = await dialog.showMessageBox(parent, {
+          type: 'question',
+          buttons: english ? ['Cancel', 'Hand off to cloud'] : ['取消', '交给云电脑'],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+          message: english ? `Hand off this task to ${visible(name)}?` : `将任务交给 ${visible(name)} 继续执行？`,
+          detail: [
+            english
+              ? 'Starts a new task on the destination computer from this summary. Local uncommitted changes will not be synced, the local session will not stop automatically, and approvals/questions still require your confirmation.'
+              : '将基于下方完整说明在目标电脑新建任务；本机未提交的改动不会同步，本机原会话也不会自动停止。若中途触发审批或提问，仍需你确认后继续。',
+            '',
+            `${visible(name)} · ${hostId}`,
+            targetLine,
+            ...(siblingSummary ? [siblingSummary] : []),
+            english ? `Full outgoing content (${charCount} chars):` : `完整外发内容（共 ${charCount} 字）：`,
+            '',
+            visible(text),
+          ].join('\n'),
+        })
+        return choice.response === 1
+      } finally {
+        dialogGate.leave()
+      }
+    },
+  })
+  ipcMain.handle('latch:computers:cloud-handoff', (event, op, input) => cloudHandoffs(event, op, input))
   // Delegations to a work computer go on while no 待办 page is open: main reads their receipts in the background.
   delegations = followDelegations(workPosts, {
     localRequest,
@@ -2246,7 +2527,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     localRequest,
     proxyFor: hostId => computers.proxyFor(hostId),
     openSession: showComputer,
-    async confirm({ targets, text }) {
+    async confirm({ targets, text, distinctPrompts, syncRemoteReplies }) {
       const parent = mainWindow
       if (!parent || parent.isDestroyed() || !parent.isFocused() || !dialogGate.enter()) return false
       try {
@@ -2255,7 +2536,8 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
           value.replace(/[\p{Cf}\p{Cc}]/gu, c => (['\n', '\t'].includes(c) ? c : '⟨U+' + c.codePointAt(0).toString(16).toUpperCase() + '⟩'))
         const targetLines = targets.map(target => {
           const name = computers.nameOf(target.hostId) ?? ''
-          return `${visible(name)} · ${target.hostId}\n${visible(target.agentName ?? 'Agent')} · ${target.agentId}`
+          const header = `${visible(name)} · ${target.hostId}\n${visible(target.agentName ?? 'Agent')} · ${target.agentId}`
+          return distinctPrompts && typeof target.text === 'string' ? `${header}\n${visible(target.text)}` : header
         })
         const plural = targets.length > 1
         const choice = await dialog.showMessageBox(parent, {
@@ -2275,10 +2557,16 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
             english
               ? 'If a work computer is offline or times out, the message stays in this room so you can refresh or retry.'
               : '如果工作电脑离线或发送超时，记录会保留在当前聊天室，可随时刷新状态或点击「重试」。',
+            ...(syncRemoteReplies
+              ? [
+                  english
+                    ? 'Reply sync is enabled for this room: the redacted final reply text will appear in this room and can be read by local members.'
+                    : '该聊天室已开启云端回复同步：脱敏后的最终回复正文会直接回显到本机聊天室，并可供本机成员继续协作。',
+                ]
+              : []),
             '',
             ...targetLines,
-            '',
-            visible(text),
+            ...(distinctPrompts ? [] : ['', visible(text)]),
           ].join('\n'),
         })
         return choice.response === 1
@@ -2402,9 +2690,9 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     return sshTools.invoke(event.sender, input, () => gestureOf(event)).catch(() => refused)
   })
   ipcMain.handle(COMPUTER_CHANNELS.manageSsh, async (event, hostId, mode) => {
-    if (senderOf(event) !== 'full' || typeof hostId !== 'string' || !['reconnect', 'update'].includes(mode)) return refused
+    if (senderOf(event) !== 'full' || typeof hostId !== 'string' || !['reconnect', 'update', 'systemd'].includes(mode)) return refused
     const binding = computers.sshBinding(hostId)
-    if (!binding || (mode === 'update' && !controlBinding(hostId))) return refused
+    if (!binding || ((mode === 'update' || mode === 'systemd') && !controlBinding(hostId))) return refused
     if (!gestureOf(event)) return noGesture
     if (mode === 'update' && sshTools.busy(hostId))
       return { ok: false, error: 'ssh-host-busy', message: '请先关闭这台电脑的 SSH 终端和端口转发。' }

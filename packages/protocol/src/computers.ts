@@ -1,3 +1,5 @@
+import type { HostReachability, HostUiMode } from './snapshot.ts'
+
 /**
  * A computer the desktop app reaches: this Mac's Host over host.sock (`local`) or another computer's over HTTPS.
  * `stopping`/`sleeping` come from that Host's own announcement; `revoked`: that computer removed this device;
@@ -128,8 +130,18 @@ export interface ComputerSummary {
   agents?: ComputerAgent[]
   rooms?: ComputerRoom[]
   canRun?: boolean
+  /** Whether this computer supports cross-computer Agent deliveries (`agentDelivery` feature). */
+  canDeliverAgent?: boolean
   hasMoreSessions?: true
   directoryVersion?: 1
+  /** Host API protocol version reported by this computer, when known. */
+  apiVersion?: number
+  /** Whether this computer runs as a headless Host Server or serves bundled web assets. */
+  uiMode?: HostUiMode
+  /** Last observed Linux systemd persistence outcome for this SSH-managed computer. This Mac only. */
+  systemdStatus?: 'enabled' | 'enabled-no-linger' | 'skipped-external' | 'unavailable' | 'failed'
+  /** Honest offline reachability on this computer (Relay configured/connected, push channels). This Mac only. */
+  reachability?: HostReachability
   /** Invalidates currently displayed older pages after an identity or access change. */
   generation?: number
 }

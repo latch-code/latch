@@ -2738,9 +2738,14 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
     'ssh-failed': { label: '没有取回链接', detail: '没能经 SSH 取得那台电脑的链接。在那台电脑上复制链接，再回来粘贴。' },
     'ssh-unsupported': {
       label: '需手动安装',
-      detail: '自动安装支持 x64 和 arm64 的 Linux。请检查 tar、gzip、sha256sum 和账号的目录权限，或手动安装 Host。',
+      detail: '自动安装支持 x64 和 arm64 的 Linux。请检查 tar、gzip、sha256sum 和账号的目录权限，或手动安装 Latch。',
     },
     'ssh-package': { label: '安装包不可用', detail: '请更新这台 Mac 上的 Latch，或在 Linux 上手动安装对应版本的 CLI。' },
+    'ssh-runtime-incompatible': { label: 'Node.js 过旧', detail: '请在远端切换到受支持的 Node.js 版本，例如 24.22.1，然后重新连接。' },
+    'ssh-runtime-missing': {
+      label: 'Node.js 不可用',
+      detail: '检查安装 Latch 时使用的 Node.js 目录是否仍在。恢复兼容版本后重新连接。',
+    },
     'ssh-runtime': { label: 'Node.js 准备失败', detail: '请检查这台 Mac 到 nodejs.org 的网络，或先在远端安装兼容版本的 Node.js。' },
     'ssh-install-conflict': {
       label: '已有其他安装',
@@ -2873,6 +2878,14 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
       detail: 'Automatic setup requires x64 or arm64 Linux, tar, gzip, sha256sum and a writable home directory.',
     },
     'ssh-package': { label: 'Package unavailable', detail: 'Update Latch on this Mac or manually install the matching CLI on Linux.' },
+    'ssh-runtime-incompatible': {
+      label: 'Unsupported Node.js',
+      detail: 'Switch to a supported Node.js release on the remote computer, such as 24.22.1, then reconnect.',
+    },
+    'ssh-runtime-missing': {
+      label: 'Remote Node.js missing',
+      detail: 'Check the Node.js path used to install Latch. Restore a compatible version and reconnect.',
+    },
     'ssh-runtime': {
       label: 'Node.js setup failed',
       detail: 'Check access to nodejs.org on this Mac or install a compatible Node.js on Linux.',
@@ -2895,7 +2908,7 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
       detail: 'The remote version is newer or can’t be compared safely. Update Latch on this Mac first.',
     },
     'ssh-host-busy': {
-      label: 'Host is busy',
+      label: 'Remote computer is busy',
       detail: 'Finish pending work and approvals, then close terminals and port forwards before updating.',
     },
     'ssh-port-changed': {

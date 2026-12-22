@@ -11,7 +11,7 @@ import {
   type WheelEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowRightLeft, CornerUpLeft, FolderGit2, GitBranch, Pause, Play, RotateCcw, Square } from 'lucide-react'
+import { ArrowRightLeft, CornerUpLeft, FolderGit2, GitBranch, Laptop, Pause, Play, RotateCcw, Square } from 'lucide-react'
 import {
   AGENT_ROOM_LIMITS,
   type AgentRoomDetail,
@@ -71,6 +71,7 @@ import { backdropLevel } from '../../preferences.ts'
 import { WorkbenchDecision } from '../../shell/WorkbenchDecision.tsx'
 import type { ShellState } from '../../shell/useShellLayout.tsx'
 import { AgentAvatar } from '../AgentAvatar.tsx'
+import { RemoteAgentAvatar } from '../ComputerAgents.tsx'
 import { RoomAvatarCollage } from '../RoomAvatarCollage.tsx'
 import { findAgent } from '../model.ts'
 import { AgentRoomComposer, type AgentRoomComposerHandle } from './AgentRoomComposer.tsx'
@@ -86,6 +87,8 @@ import {
   computerBadgeOf,
   controlAgentRoom,
   defaultRoomResponder,
+  directRemoteRoomAgentsOf,
+  ensureWorkComputerAgent,
   extractReferencedSessionIds,
   formatRoomTimeDivider,
   groupRoomTimeline,
@@ -106,6 +109,7 @@ import {
   shouldShowRoomTimeDivider,
   useAgentRoomDetail,
   useRemoteRoomRefresh,
+  type DirectRemoteRoomAgent,
   type RoomAgentSurfaceKind,
   type RoomComputerBadge,
 } from './roomsModel.ts'
@@ -131,6 +135,8 @@ function MembersPopoverBody({
   onSetMode,
   onInspectSide,
   onOpenRemote,
+  directRemotes,
+  onAddDirectRemote,
 }: {
   detail: AgentRoomDetail
   agents: readonly CustomAgentSummary[]
@@ -145,6 +151,8 @@ function MembersPopoverBody({
   onSetMode: (agentId: string, harnessId: string, mode: string) => void
   onInspectSide: (sessionId: string) => void
   onOpenRemote?: (hostId: string, remoteAgentId: string, ownerId: string) => void
+  directRemotes?: readonly DirectRemoteRoomAgent[]
+  onAddDirectRemote?: (target: DirectRemoteRoomAgent) => void
 }) {
   const close = useLayerClose()
   const [expanded, setExpanded] = useState<{ agentId: string; tab: 'engine' | 'mode' } | null>(null)
@@ -152,7 +160,7 @@ function MembersPopoverBody({
   const harnessById = useMemo(() => new Map((catalog?.harnesses ?? []).map(h => [h.id, h])), [catalog?.harnesses])
   const livingMemberCount = useMemo(() => agents.filter(agent => memberIds.has(agent.id)).length, [agents, memberIds])
 
-  if (agents.length === 0) {
+  if (agents.length === 0 && (!directRemotes || directRemotes.length === 0)) {
     return (
       <div className="agent-room-pop-list">
         <p className="agent-room-drawer-empty">{ROOM_COPY.noAvailableAgents}</p>
@@ -286,6 +294,34 @@ function MembersPopoverBody({
           </div>
         )
       })}
+      {directRemotes
+        && directRemotes.length > 0
+        && onAddDirectRemote
+        && directRemotes.map(item => {
+          const badge = computerBadgeOf(item.hostId, computers)
+          return (
+            <div key={item.key} className="agent-room-member-pop-row">
+              <button
+                type="button"
+                className="agent-room-pop-item"
+                data-remote-member-add={`${item.hostId}:${item.agent.id}`}
+                disabled={!item.deliverable || !canWrite || livingMemberCount >= AGENT_ROOM_LIMITS.members}
+                title={item.reason}
+                aria-pressed={false}
+                onClick={() => {
+                  if (!item.deliverable) return
+                  onAddDirectRemote(item)
+                  close()
+                }}>
+                <RemoteAgentAvatar agent={item.agent} size={22} state="idle" />
+                <span className="agent-room-pop-item-main">
+                  <VisibleText text={item.agent.name} />
+                  {item.reason ? <span className="agent-room-pop-sub">{item.reason}</span> : badge && <RoomRemoteBadge badge={badge} />}
+                </span>
+              </button>
+            </div>
+          )
+        })}
     </div>
   )
 }
@@ -298,6 +334,7 @@ function RoomSettingsPopoverBody({
   onStartRename,
   onSwitchProject,
   onToggleWorktree,
+  onToggleSyncRemoteReplies,
   onChangeLimit,
   onTogglePause,
   onRequestDelete,
@@ -308,6 +345,7 @@ function RoomSettingsPopoverBody({
   onStartRename: () => void
   onSwitchProject: (workspaceId: string | null) => void
   onToggleWorktree: (next: boolean) => void
+  onToggleSyncRemoteReplies: (next: boolean) => void
   onChangeLimit: (limit: number) => void
   onTogglePause: () => void
   onRequestDelete: () => void
@@ -376,6 +414,27 @@ function RoomSettingsPopoverBody({
               {ROOM_COPY.worktreeModeUnavailable}
             </span>
           )}
+        </div>
+      )}
+
+      {((room.remoteHosts?.length ?? 0) > 0 || room.syncRemoteReplies !== undefined) && (
+        <div className="agent-room-settings-section">
+          <span className="agent-room-settings-label">{ROOM_COPY.remoteComputer}</span>
+          <label className="agent-room-pop-item" style={{ justifyContent: 'space-between', cursor: canWrite ? 'pointer' : 'default' }}>
+            <span className="agent-room-pop-item-main" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Icon icon={Laptop} size={14} />
+              <span>{ROOM_COPY.syncRemoteRepliesLabel}</span>
+            </span>
+            <Switch
+              label={ROOM_COPY.syncRemoteRepliesLabel}
+              checked={room.syncRemoteReplies === true}
+              disabled={!canWrite}
+              onCheckedChange={next => {
+                close()
+                onToggleSyncRemoteReplies(next)
+              }}
+            />
+          </label>
         </div>
       )}
 
@@ -508,6 +567,7 @@ interface MessageRowProps {
   readyHarnesses: readonly HarnessInfo[]
   canWrite: boolean
   onInspectSide: (sessionId: string) => void
+  onOpenRemoteTurn?: (message: AgentRoomMessage) => void
   onOpenDiff: (sessionId: string) => void
   onOpenSession: (sessionId: string) => void
   onOpenAttachment: (target: ContextFileOpenTarget) => void
@@ -596,6 +656,7 @@ function sameRoomMessage(a: AgentRoomMessage, b: AgentRoomMessage): boolean {
     && a.fileRefs?.length === b.fileRefs?.length
     && a.remote?.hostId === b.remote?.hostId
     && a.remote?.status === b.remote?.status
+    && a.remote?.sessionId === b.remote?.sessionId
   )
 }
 
@@ -681,6 +742,7 @@ function areAgentRoomMessageRowPropsEqual(a: MessageRowProps, b: MessageRowProps
     && a.readyHarnesses === b.readyHarnesses
     && a.canWrite === b.canWrite
     && a.onInspectSide === b.onInspectSide
+    && a.onOpenRemoteTurn === b.onOpenRemoteTurn
     && a.onOpenDiff === b.onOpenDiff
     && a.onOpenSession === b.onOpenSession
     && a.onOpenAttachment === b.onOpenAttachment
@@ -975,6 +1037,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   readyHarnesses,
   canWrite,
   onInspectSide,
+  onOpenRemoteTurn,
   onOpenDiff,
   onOpenSession,
   onOpenAttachment,
@@ -1057,7 +1120,8 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   const hue = avatar === 'unknown' ? 'neutral' : avatar.hue
   const hasSteps = (message.toolCount ?? 0) > 0
   const hasSideSession = Boolean(message.sideSessionId && sideTask)
-  const quietTrace = !running && !retryable && !hasSteps && !isLatestAgent && !sideTask?.worktree?.branch
+  const hasRemoteSession = Boolean(message.remote?.sessionId && remoteBadge?.paired && onOpenRemoteTurn)
+  const quietTrace = !running && !retryable && !hasSteps && !hasRemoteSession && !isLatestAgent && !sideTask?.worktree?.branch
   const rawLiveStatus = running ? (message.liveActivity ?? ROOM_COPY.speaking(authorName)) : ''
   const steadyLiveStatus = useSteady(rawLiveStatus, rawLiveStatus, 650)
   const liveStatusText = running ? steadyLiveStatus || ROOM_COPY.speaking(authorName) : undefined
@@ -1166,7 +1230,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
           <RoomSessionRefCards sessions={referencedSessions} align="start" onOpenDiff={onOpenDiff} onOpenSession={onOpenSession} />
         )}
 
-        {(hasSideSession || (retryable && canRetry) || running || Boolean(message.text)) && (
+        {(hasSideSession || hasRemoteSession || (retryable && canRetry) || running || Boolean(message.text)) && (
           <footer className="agent-room-trace-row" data-quiet={quietTrace ? 'true' : undefined}>
             {grouped && (
               <time className="agent-room-time" dateTime={message.at}>
@@ -1182,6 +1246,13 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
                   </span>
                 )}
                 <span>{hasSteps ? ROOM_COPY.stepsCount(message.toolCount!) : ROOM_COPY.viewProcess}</span>
+                <Icon icon={ChevronRightGlyph} size={12} />
+              </button>
+            )}
+            {hasRemoteSession && remoteBadge && (
+              <button type="button" className="agent-room-trace-btn" onClick={() => onOpenRemoteTurn?.(message)}>
+                <Icon icon={Laptop} size={12} />
+                <span>{ROOM_COPY.remoteOpenProcess(remoteBadge.label)}</span>
                 <Icon icon={ChevronRightGlyph} size={12} />
               </button>
             )}
@@ -1917,6 +1988,43 @@ export function AgentRoomView({
     }
   }
 
+  const toggleSyncRemoteReplies = async (next: boolean) => {
+    if (!detail || !canWrite || next === (detail.room.syncRemoteReplies === true)) return
+    try {
+      const updated = await patchAgentRoom(detail.room.id, { baseRevision: detail.room.revision, syncRemoteReplies: next })
+      setDetail(updated)
+      shell.setToast({ text: next ? ROOM_COPY.syncRemoteRepliesOn : ROOM_COPY.syncRemoteRepliesOff, tone: 'ok' })
+      void shell.refresh()
+    } catch (cause) {
+      shell.setToast({ text: errorMessage(cause), tone: 'error' })
+    }
+  }
+
+  const directRemotes = useMemo(() => directRemoteRoomAgentsOf(snapshot, computersView?.computers), [snapshot, computersView?.computers])
+
+  const handleAddDirectRemote = async (target: DirectRemoteRoomAgent) => {
+    if (!detail || !canWrite) return
+    try {
+      const agentId = await ensureWorkComputerAgent(snapshot, target)
+      // Preserve the room's existing syncRemoteReplies setting when adding a member (never silently widen scope).
+      const updated = await patchAgentRoom(detail.room.id, {
+        baseRevision: detail.room.revision,
+        addMemberId: agentId,
+      })
+      setDetail(updated)
+      void shell.refresh()
+    } catch (cause) {
+      shell.setToast({ text: errorMessage(cause), tone: 'error' })
+    }
+  }
+
+  const handleOpenRemoteTurn = useStableCallback((message: AgentRoomMessage) => {
+    if (!detail || !computersBridge?.openRoomTurn) return
+    void computersBridge.openRoomTurn(detail.room.id, message.id).then(res => {
+      if (res && !res.ok && res.message) shell.setToast({ text: res.message, tone: 'error' })
+    })
+  })
+
   const toggleMember = async (agentId: string, inRoom: boolean) => {
     if (!detail || !canWrite) return
     try {
@@ -2222,6 +2330,8 @@ export function AgentRoomView({
             onSetMode={(agentId, harnessId, mode) => void handleSetMode(agentId, harnessId, mode)}
             onInspectSide={handleInspectSide}
             onOpenRemote={computersBridge?.openWorkAgent ? handleOpenRemoteAgent : undefined}
+            directRemotes={directRemotes}
+            onAddDirectRemote={target => void handleAddDirectRemote(target)}
           />
         </Popover>
 
@@ -2242,6 +2352,7 @@ export function AgentRoomView({
             }}
             onSwitchProject={id => void switchProject(id)}
             onToggleWorktree={next => void toggleWorktree(next)}
+            onToggleSyncRemoteReplies={next => void toggleSyncRemoteReplies(next)}
             onChangeLimit={limit => void updateRelayLimit(limit)}
             onTogglePause={() => void runControl(currentRoom.autoRelay ? 'pause' : 'resume')}
             onRequestDelete={() => setConfirmDelete(true)}
@@ -2450,6 +2561,7 @@ export function AgentRoomView({
                           readyHarnesses={readyHarnesses}
                           canWrite={canWrite}
                           onInspectSide={handleInspectSide}
+                          onOpenRemoteTurn={computersBridge?.openRoomTurn ? handleOpenRemoteTurn : undefined}
                           onOpenDiff={handleOpenDiff}
                           onOpenSession={handleOpenSession}
                           onOpenAttachment={handleOpenAttachment}

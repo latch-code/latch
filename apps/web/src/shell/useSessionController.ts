@@ -65,6 +65,7 @@ import { checkReasonText, configBody, ConfigRequests, configUncertain, type Conf
 import {
   browserDraftStorage,
   forgetStoredDrafts,
+  forgetRoomCreate,
   holdsExcerpt,
   listedSessions,
   removeAgentAnswers,
@@ -776,6 +777,7 @@ export function useSessionController({
     submission.setError('', draftKeyToTarget(previous))
   }, [inputKey])
   useLayoutEffect(() => {
+    if (!privateVisible || !access.scopes.has('view')) forgetRoomCreate(location.origin, snapshot.device.id)
     if (!privateVisible || !access.scopes.has('run')) forgetPrivateAgentCreation(location.origin, snapshot.device.id)
     if (!creatorAllowed) {
       setCreator(false)

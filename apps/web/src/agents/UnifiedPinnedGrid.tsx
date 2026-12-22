@@ -10,7 +10,7 @@ import {
   type KeyboardEvent as ReactKeyEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { ArrowUpToLine, ChevronDown, ChevronUp, Pin, PinOff } from 'lucide-react'
+import { ArrowUpToLine, ChevronDown, ChevronUp, Laptop, Pin, PinOff, Users } from 'lucide-react'
 import { ChevronRightGlyph, Collapse, EditGlyph, ICON_STROKE, Icon, Tooltip, TrashGlyph, motionAllowed } from '@latch-code/ui'
 import { FoldMark } from '../components/ProjectNavigation.tsx'
 import { Menu, rowOf } from '../components/overlays.tsx'
@@ -113,6 +113,9 @@ function samePinnedTileProps(prev: PinnedTileProps, next: PinnedTileProps): bool
     && prev.item.room?.attention?.count === next.item.room?.attention?.count
     && (prev.item.room?.memberIds.join(',') ?? '') === (next.item.room?.memberIds.join(',') ?? '')
     && prev.item.row?.unavailable === next.item.row?.unavailable
+    && prev.item.remoteComputer?.hostId === next.item.remoteComputer?.hostId
+    && prev.item.remoteComputer?.live === next.item.remoteComputer?.live
+    && prev.item.remoteComputer?.name === next.item.remoteComputer?.name
     && sameAvatar(prev.item.row, next.item.row)
     && prev.cellRef === next.cellRef
     && prev.onPointerDown === next.onPointerDown
@@ -162,6 +165,9 @@ const PinnedTile = memo(function PinnedTile({
         ? 'resting'
         : item.state
 
+  const remote = item.remoteComputer
+  const labelHint = remote ? `${item.title} · ${remote.name}` : item.title
+
   return (
     <li ref={el => cellRef(item.key, el)} className="unified-pin-cell" data-pin-key={item.key} data-current={active ? '' : undefined}>
       <button
@@ -169,7 +175,7 @@ const PinnedTile = memo(function PinnedTile({
         className="unified-pin-btn"
         data-current={active ? '' : undefined}
         aria-keyshortcuts={canReorder ? 'Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown' : undefined}
-        title={canReorder ? `${item.title} · ${UNIFIED_COPY.reorderPinHint}` : item.title}
+        title={canReorder ? `${labelHint} · ${UNIFIED_COPY.reorderPinHint}` : labelHint}
         onPointerDown={onPointerDown ? event => onPointerDown(event, item.key) : undefined}
         onKeyDown={onKeyDown ? event => onKeyDown(event, item.key) : undefined}
         onClick={() => onOpen(item)}
@@ -178,10 +184,27 @@ const PinnedTile = memo(function PinnedTile({
         }}
         onFocus={() => onPrefetch?.(item)}>
         <span className="unified-pin-avatar-wrap">
-          {item.kind === 'room' ? (
+          {remote ? (
+            item.kind === 'room' ? (
+              <span className="unified-pin-remote-room" aria-hidden="true">
+                <Icon icon={Users} size={16} />
+              </span>
+            ) : remote.avatar ? (
+              <AgentAvatar avatar={remote.avatar} size={36} state={!remote.live ? 'resting' : faceState} still />
+            ) : (
+              <span className="remote-agent-monogram" data-size="36" data-state={!remote.live ? 'resting' : faceState} aria-hidden="true">
+                {Array.from(item.title.trim())[0]?.toUpperCase() || 'A'}
+              </span>
+            )
+          ) : item.kind === 'room' ? (
             <RoomAvatarCollage avatars={item.memberAvatars ?? []} signature={item.memberSignature ?? ''} size={36} />
           ) : (
             <AgentAvatar avatar={item.row?.avatar ?? 'unknown'} size={36} state={faceState} still />
+          )}
+          {remote && (
+            <span className="unified-pin-remote-badge" title={remote.name} aria-hidden="true">
+              <Icon icon={Laptop} size={12} />
+            </span>
           )}
           {badgeTone && <span className="unified-pin-dot" data-tone={badgeTone} aria-hidden="true" />}
         </span>
@@ -189,7 +212,7 @@ const PinnedTile = memo(function PinnedTile({
           <VisibleText text={item.title} />
         </span>
       </button>
-      {(canWrite || (canReorder && index > 0 && onMoveFirst)) && (
+      {(canWrite || Boolean(remote) || (canReorder && index > 0 && onMoveFirst)) && (
         <Menu
           label={item.title}
           placement="bottom-end"
@@ -208,7 +231,7 @@ const PinnedTile = memo(function PinnedTile({
                       },
                     ]
                   : []),
-                ...(canWrite
+                ...(canWrite || Boolean(remote)
                   ? [
                       {
                         id: 'unpin',
@@ -218,7 +241,7 @@ const PinnedTile = memo(function PinnedTile({
                       },
                     ]
                   : []),
-                ...(canWrite && item.kind === 'room' && onRenameRoom
+                ...(canWrite && !remote && item.kind === 'room' && onRenameRoom
                   ? [
                       {
                         id: 'rename',
@@ -228,7 +251,7 @@ const PinnedTile = memo(function PinnedTile({
                       },
                     ]
                   : []),
-                ...(canWrite && item.kind === 'room' && onDeleteRoom
+                ...(canWrite && !remote && item.kind === 'room' && onDeleteRoom
                   ? [
                       {
                         id: 'delete',

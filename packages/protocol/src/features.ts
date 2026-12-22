@@ -122,6 +122,8 @@ export interface HostFeatures {
   agentBatches?: true
   /** `/agent-deliveries`: a person's message to one Agent from a device, sent from no Agent's chat, read back by request ID. */
   agentDelivery?: true
+  /** `GET /agent-deliveries/by-request/:id?includeReply=1`: returns the bounded, redacted reply text alongside delivery evidence. */
+  agentDeliveryReply?: true
   /** `/agent-rooms`: multi-Agent collaborative chat rooms with detached member sessions, live steering, and bounded `@` relay. */
   agentRooms?: true
   /** `/agent-rooms/.../remote`: cross-computer (HTTPS & SSH) member receipts and multi-host dispatch orchestration. */

@@ -112,7 +112,7 @@ export function forgetStoredDrafts(origin: string, keep?: string): void {
     /* Nothing was stored. */
   }
   try {
-    const prefixes = [`latch.board.proposals.${origin}.`, `latch.agent-mentions.${origin}.`]
+    const prefixes = [`latch.board.proposals.${origin}.`, `latch.agent-mentions.${origin}.`, `latch.room-create.${origin}.`]
     const stale: string[] = []
     for (let index = 0; index < sessionStorage.length; index++) {
       const key = sessionStorage.key(index)
@@ -121,6 +121,14 @@ export function forgetStoredDrafts(origin: string, keep?: string): void {
     for (const key of stale) sessionStorage.removeItem(key)
   } catch {
     /* Nothing was stored. */
+  }
+}
+
+export function forgetRoomCreate(origin: string, deviceId: string): void {
+  try {
+    sessionStorage.removeItem(`latch.room-create.${origin}.${deviceId}`)
+  } catch {
+    // Session storage may be disabled.
   }
 }
 

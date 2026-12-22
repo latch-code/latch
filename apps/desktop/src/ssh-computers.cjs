@@ -9,7 +9,7 @@
 const { spawn } = require('node:child_process')
 const { createReadStream } = require('node:fs')
 const { pipeline } = require('node:stream/promises')
-const { prepareRemote, installLinuxHost } = require('./linux-host.cjs')
+const { prepareRemote, installLinuxHost, configureLinuxSystemd } = require('./linux-host.cjs')
 const { randomBytes } = require('node:crypto')
 const { constants } = require('node:fs')
 const { chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } = require('node:fs/promises')
@@ -73,6 +73,12 @@ const PATH_PROBE = [
   ' [ -d "$p" ] && PATH="$p:$PATH";',
   ' done;',
   ' export PATH;',
+  ' fi;',
+  // A managed installation can be on PATH even when sshd omits the version manager that supplied Node.
+  ' lc="$HOME/.local/share/latch/ssh/current";',
+  ' if [ "$(command -v latch 2>/dev/null)" = "$HOME/.local/bin/latch" ] && [ -f "$lc/.latch-package" ] && [ ! -x "$lc/runtime/bin/node" ] && [ -f "$lc/.latch-node-bin" ] && [ ! -L "$lc/.latch-node-bin" ]; then',
+  '   IFS= read -r ln_dir < "$lc/.latch-node-bin" || ln_dir="";',
+  '   case "$ln_dir" in *:*) ;; /*) if [ -x "$ln_dir/node" ]; then PATH="$HOME/.local/bin:$ln_dir:$PATH"; export PATH; fi ;; esac;',
   ' fi',
 ].join('')
 
@@ -128,7 +134,7 @@ function buildSshInviteCommand(publicKey) {
       + ' exit 7;'
       + ' fi;'
       + ' else'
-      + ' state=$(latch status --json </dev/null 2>/dev/null) || exit 7;'
+      + ' state=$(latch status --json </dev/null 2>/dev/null) || { case $? in 126|127) exit 37 ;; 9) exit 38 ;; *) exit 7 ;; esac; };'
       + ' echo "$state" | grep -q status.:.running || exit 5;'
       + ' echo "$state" | grep -q needsRestart.:true && exit 9;'
       + ' grep -q "完全访问会话" "$d/e" && exit 8;'
@@ -582,6 +588,8 @@ const FAILURES = {
   'wrong-host': 'SSH 目标与已配对的 Host 不符。请核对 SSH 配置。',
   'ssh-no-https': '那台电脑的 Latch 没有 HTTPS 入口。',
   'ssh-invite-failed': '那台电脑的 Latch 没能生成链接。',
+  'ssh-runtime-incompatible': '远端 Node.js 版本不兼容，请升级后重新连接。',
+  'ssh-runtime-missing': '远端找不到可用的 Node.js，请检查安装时使用的运行环境。',
   'presence-blocked': '那台电脑上有外部 Harness 会话正在运行，请结束后再试。',
   'ssh-timeout': '那台电脑没有及时回应。',
   'ssh-failed': '没能经 SSH 取得那台电脑的邀请。',
@@ -627,6 +635,8 @@ function outcome(code, stdout, errors, { multiLine = false } = {}) {
   if (code === 8) return { error: 'presence-blocked' }
   if (code === 9) return { error: 'ssh-restart-required' }
   if (code === 10) return { error: 'wrong-host' }
+  if (code === 37) return { error: 'ssh-runtime-missing' }
+  if (code === 38) return { error: 'ssh-runtime-incompatible' }
   return { error: 'ssh-failed' }
 }
 
@@ -1289,7 +1299,7 @@ async function fetchSshInvitations({
         ? `latch status --json --expect-host=${existing.hostId} </dev/null >/dev/null 2>&1 || exit 10; echo "$state" | grep -o "loopbackPort.:[0-9]*" | cut -d: -f2; echo ready`
         : 'echo ready'
       args[args.length - 1] =
-        `sh -c '${PATH_PROBE}; command -v latch >/dev/null 2>&1 || exit 3; state=$(latch status --json </dev/null 2>/dev/null) || exit 7; echo "$state" | grep -q status.:.running || exit 5; ${check}'`
+        `sh -c '${PATH_PROBE}; command -v latch >/dev/null 2>&1 || exit 3; state=$(latch status --json </dev/null 2>/dev/null) || { case $? in 126|127) exit 37 ;; 9) exit 38 ;; *) exit 7 ;; esac; }; echo "$state" | grep -q status.:.running || exit 5; ${check}'`
     }
   } catch {
     await bridge.stop()
@@ -1304,6 +1314,10 @@ async function fetchSshInvitations({
 
   let links
   let update
+  let systemdStatus
+  const onSystemdStatus = status => {
+    systemdStatus = status
+  }
   const capture = args =>
     runSshCapture({
       args,
@@ -1334,6 +1348,7 @@ async function fetchSshInvitations({
         pathProbe: PATH_PROBE,
         onPrompt,
         onStep,
+        onSystemdStatus,
         signal,
         expectedHost: existing?.hostId,
         loopbackPort: existing?.loopbackPort,
@@ -1352,7 +1367,23 @@ async function fetchSshInvitations({
     if (existing?.loopbackPort && existing.requireIdentity && (links.tunnel !== 'ready' || Number(links.primary) !== existing.loopbackPort))
       throw fail('ssh-port-changed')
     if (existing?.mode === 'update' && setup) {
-      update = await installLinuxHost({ execute, pathProbe: PATH_PROBE, onPrompt, onStep, signal, expectedHost: existing.hostId, ...setup })
+      update = await installLinuxHost({
+        execute,
+        pathProbe: PATH_PROBE,
+        onPrompt,
+        onStep,
+        onSystemdStatus,
+        signal,
+        expectedHost: existing.hostId,
+        ...setup,
+      })
+    } else if (existing?.mode === 'systemd') {
+      await configureLinuxSystemd({
+        execute,
+        expectedHost: existing.hostId,
+        pathProbe: PATH_PROBE,
+        onSystemdStatus,
+      })
     }
   } catch (error) {
     signal?.removeEventListener('abort', onAbort)
@@ -1423,6 +1454,7 @@ async function fetchSshInvitations({
       : links),
     ...(managedKeyInstalled ? { managedKeyInstalled: true } : {}),
     ...(update ? { update } : {}),
+    ...(systemdStatus ? { systemdStatus } : {}),
     ...(!independentLogin ? { temporaryAuth: requestedKeyBootstrap ? 'key-unverified' : 'temporary' } : {}),
     controlPath,
     closeControlMaster,

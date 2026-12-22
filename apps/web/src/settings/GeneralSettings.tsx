@@ -9,7 +9,7 @@ import { deviceAccess } from '../core/permissions.ts'
 import { computerLabel } from '../core/securityCopy.ts'
 import { currentShell } from '../core/shell.ts'
 import { keepAwakeLine, loginItemNote, useShellLifecycle } from '../core/shellLifecycle.ts'
-import { backdropLevel, setPreference, usePreferences, type FollowUpDefault, type SendKey, type ThemePreference } from '../preferences.ts'
+import { backdropLevel, setPreference, usePreferences, type FollowUpDefault, type SendKey } from '../preferences.ts'
 import { SettingsFold, SettingsGroup, SettingsRow } from './common.tsx'
 import { SETTINGS_COPY } from './settings.copy.ts'
 import { NotificationSettings } from './NotificationSettings.tsx'
@@ -25,6 +25,7 @@ import {
   FloatingMaterialChoice,
   MotionChoice,
   PaletteTiles,
+  ThemeTiles,
 } from './AppearanceTiles.tsx'
 import { CliSettings } from './CliSettings.tsx'
 import { requestOnboarding } from '../onboarding/gate.ts'
@@ -32,7 +33,6 @@ import { requestOnboarding } from '../onboarding/gate.ts'
 const COPY = defineCopy(
   {
     appearance: '主题',
-    theme: { system: '跟随系统', light: '浅色', dark: '深色' },
     backdrop: '背景效果',
     density: '密度',
     motion: '动效',
@@ -59,7 +59,6 @@ const COPY = defineCopy(
   },
   {
     appearance: 'Theme',
-    theme: { system: 'System', light: 'Light', dark: 'Dark' },
     backdrop: 'Background effects',
     density: 'Density',
     motion: 'Motion',
@@ -85,52 +84,6 @@ const COPY = defineCopy(
     reopen: 'View guide again',
   },
 )
-const THEMES: readonly ThemePreference[] = ['system', 'light', 'dark']
-
-/** The three looks as small windows; the tile itself is the choice. Arrows move between them, as a radio group does. */
-export function ThemeTiles({ value, onValueChange }: { value: ThemePreference; onValueChange: (value: ThemePreference) => void }) {
-  return (
-    <div
-      className="theme-tiles"
-      role="radiogroup"
-      aria-label={COPY.appearance}
-      onKeyDown={event => {
-        const step =
-          event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0
-        if (step === 0) return
-        event.preventDefault()
-        const index = THEMES.indexOf(value)
-        const next = THEMES[(index + step + THEMES.length) % THEMES.length]!
-        onValueChange(next)
-        event.currentTarget.querySelector<HTMLButtonElement>(`[data-value="${next}"]`)?.focus()
-      }}>
-      {THEMES.map(theme => (
-        <button
-          key={theme}
-          type="button"
-          role="radio"
-          className="theme-tile"
-          data-value={theme}
-          aria-checked={value === theme}
-          tabIndex={value === theme ? 0 : -1}
-          onClick={() => {
-            onValueChange(theme)
-          }}>
-          <span className="theme-preview" data-look={theme} aria-hidden="true">
-            <span className="theme-preview-side" />
-            <span className="theme-preview-line" />
-            <span className="theme-preview-line is-short" />
-            <span className="theme-preview-input" />
-          </span>
-          <span className="theme-tile-label">
-            <span className="theme-tile-dot" aria-hidden="true" />
-            {COPY.theme[theme]}
-          </span>
-        </button>
-      ))}
-    </div>
-  )
-}
 
 /**
  * The computer's name and, in the Latch app on it, how it starts and stays awake. The group is titled 「这台 Mac」 there

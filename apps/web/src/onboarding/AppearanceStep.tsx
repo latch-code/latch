@@ -1,7 +1,6 @@
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { setPreference, usePreferences } from '../preferences.ts'
-import { AccentTiles } from '../settings/AppearanceTiles.tsx'
-import { ThemeTiles } from '../settings/GeneralSettings.tsx'
+import { AccentTiles, ThemeTiles } from '../settings/AppearanceTiles.tsx'
 
 const COPY = defineCopy({ title: '选一个外观' }, { title: 'Choose a look' })
 

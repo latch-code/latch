@@ -362,15 +362,19 @@ pnpm desktop -- --tailnet \
 
 在 Mac 的 Code 或「我的 Agent」侧栏点「添加电脑」，也可以从「设置 → 电脑」进入。填 SSH 别名或 `user@host:端口`（22 可省略），按回车或点「连接」。首次连接先通过可信渠道核对服务器指纹。密码、私钥口令和动态验证码只供这次登录。要让桌面端在后台独立连接，可显式允许把专用公钥加入这个 Linux 用户的 `~/.ssh/authorized_keys`。如果服务器仍要求交互验证，界面会提示断开后需重新登录。
 
-1. **准备 Host**。缺少 `latch` 时，核对架构、版本、包大小和安装位置，再点「安装并连接」。只在 Linux 用户目录创建文件，无需管理员权限、克隆仓库或在 Linux 上安装桌面端。已有可用的 Node.js 时直接使用。缺少时，Mac 会先从 nodejs.org 下载并校验对应的 Linux 运行时，连同 npm 和 npx 放在 Latch 的私有目录。仅 Host 停止时，确认后直接启动。
+1. **准备 Host**。缺少 `latch` 时，核对架构、版本、包大小和安装位置，再点「安装并连接」。Linux 端作为纯无界面 Host 服务在后台运行（不依赖打开 SSH 终端，不携带前端界面包，Mac 桌面端直接本地提供完整工作区 GUI）；只在 Linux 用户目录创建文件，无需管理员权限、克隆仓库或在 Linux 上安装桌面端。已有可用的 Node.js 时直接使用。缺少时，Mac 会经独立下载会话（支持系统代理）从 nodejs.org（或显式指定的 `https://` `LATCH_NODE_MIRROR`）下载并严格校验固定 SHA-256 的 Linux 运行时，在远端缓存复用，连同 npm 和 npx 放在 Latch 的私有目录。若目标 Linux 支持 `systemd --user`，可在安装确认中按需勾选配置用户级后台服务与 linger（不会覆盖已有非 Latch 服务）。如果已安装但服务停止，确认后直接启动。
 2. **选项目**。连接成功后，在这台电脑的管理区点「添加项目」，选已有目录或克隆仓库。已有项目也可在侧栏直接点项目旁的「＋」。读取较慢时可在原处重新读取。电脑离线时保留输入，恢复后只重新读取目录，不自动重复添加或克隆。项目目录不可用时先修复或重选，避免在错误的目录执行命令。
 3. **选执行方式**。在电脑菜单里打开「Harness 设置」或「模型服务」。第三方 Agent CLI 需要在 Linux 上另行安装和登录。按提示使用原生命令，涉及 Linux 本机确认的操作在该用户的独立终端运行 `latch confirm`。密钥写入所选 Host，界面不读回。
 4. **继续工作**。在 Code 或「我的 Agent」直接点该电脑下的会话、助手或群聊。项目、历史、运行与审批归所在电脑。⌘K 的「搜索其他电脑」仅在当前窗口筛选已获准的电脑、项目、助手、群聊和最近会话，不向任何 Host 发搜索词。查更早的会话可在对应电脑下加载下一页。需要单独窗口时，⌘ 点按会话。
-5. **终端和预览**。有运行与全部数据权限时，在 SSH 电脑菜单选「SSH 终端与端口…」，或在远端工作区按 ⌘J（默认）。核对电脑和启动目录再打开终端。收起后点侧栏的 SSH 按钮恢复。转发时只填远端服务端口，复制或打开显示的本机回环地址。本机的其他进程也能访问它，用完点「停止转发」。终端结束不影响转发，离线、移除电脑或退出应用会关闭转发。
+5. **终端、预览与云端交接**。有运行与全部数据权限时，在 SSH 电脑菜单选「SSH 终端与端口…」，或在远端工作区按 ⌘J（默认）。宽屏下停靠在右侧工作区底部并可拖拽调高、开多标签终端，不遮挡上方对话；核对电脑和启动目录再打开终端，收起后点侧栏的 SSH 按钮恢复。转发时只填远端服务端口，经已有 SSH 主连接转发到本机回环并可复制或打开地址；本机的其他进程也能访问它，用完点「停止转发」。终端结束不影响转发，离线、移除电脑或退出应用会关闭转发。需要在离开本机前把进行中的任务交给云电脑继续做时，在本机主窗口会话或 Agent 顶栏点「交给云电脑」，选择在线云电脑、自动匹配的项目与远端 Harness（或云端 Agent），确认交接摘要后即可在云端接续执行。
+
+**核对结果**。交接只发送确认框中的说明，不会同步本机未提交的文件，也不会停止本机会话。目标仓库有新提交时，先核对新基线，再确认发送。若交接或建群时断线，可选「稍后核对」，在同一入口重开后按原请求核对。交接记录随桌面应用进程保留，建群记录在当前标签页刷新后仍可恢复，疑似凭据只留在内存。放弃记录不会撤销已经开始的任务或删除已建聊天室。
+
+**开机自启**。对桌面端安装的 Linux 服务，在「设置 → 电脑 → 管理」中点「后台常驻」或「重新配置常驻」。确认后会启用 `~/.config/systemd/user/latch-host.service`，并尝试为当前 SSH 用户开启 `linger`。这会允许该账号的用户服务在退出登录后继续运行。设置本身不会重启当前任务。若只启用了登录自启，重新登录后会启动。检测到其他程序管理的同名文件时会保留原文件。缺少 Node.js 时检查安装时使用的目录，版本不兼容时先切换到兼容版本，再重新连接。
 
 **恢复连接和更新**。在「设置 → 电脑」里点「重新登录」。已配对的 Host 重启沿用原端口，若你手动改了端口，请在工作结束后执行 `latch stop`，再通过桌面端重新登录。桌面端安装的版本支持「检查更新」，对照这台 Mac 随附的安装包，确认后短暂重启。请先处理任务与审批，关闭终端和转发。出现身份或证书不符时先核实目标。删除电脑只移除连接，保留 Linux 项目和 Host 数据。
 
-**手动安装**。Linux x64 或 arm64 需要满足本页 Node.js 版本要求，自动安装还需要可写的用户目录、GNU tar、gzip 和 sha256sum。没有 npm 仓库访问权限时也能用安装包。构建机在仓库根目录运行 `pnpm build:web && pnpm build:linux-cli`，把 `dist/npm/latch-code-cli-<版本>.tgz` 交给 Linux 用户。用你拿到的文件路径替换下面的示例。
+**手动安装**。Linux x64 或 arm64 需要满足本页 Node.js 版本要求，自动安装还需要可写的用户目录、GNU tar、gzip 和 sha256sum。没有 npm 仓库访问权限时也能用安装包。构建机在仓库根目录运行 `pnpm build:linux-cli`（默认生成纯无界面 Host 服务包，需在浏览器直连 Linux `/link/` 时再加 `--with-web` 并先运行 `pnpm build:web`），把 `dist/npm/latch-code-cli-<版本>.tgz` 交给 Linux 用户。用你拿到的文件路径替换下面的示例。
 
 ```sh
 npm install --global --ignore-scripts --offline --prefix "$HOME/.local" ./latch-code-cli-0.1.1.tgz
@@ -380,7 +384,7 @@ latch host start --daemon
 latch status
 ```
 
-包名为 `@latch-code/cli`。发布到可访问的 npm 仓库后，可把上面的本地文件路径替换为带版本号的包名并去掉 `--offline`。手动安装由用户管理，桌面端不会覆盖。更新前先让工作结束，装好新版本后执行 `latch host restart`。使用非默认数据目录时，确保 SSH 非交互环境与手动命令使用同一 `LATCH_DATA_DIR`。桌面自动安装的命令入口是 `~/.local/bin/latch`，程序在 `~/.local/share/latch/ssh/`。SSH 使用系统客户端，Agent 与项目仍按登录账号的权限执行。
+包名为 `@latch-code/cli`。`latch --version` 显示已安装的版本，`latch status --json` 的 `version` 显示当前运行的 Host 启动时读到的版本。安装更新后尚未重启时，两者可能不同。发布到可访问的 npm 仓库后，可把上面的本地文件路径替换为带版本号的包名并去掉 `--offline`。手动安装由用户管理，桌面端不会覆盖。更新前先让工作结束，装好新版本后执行 `latch host restart`。使用非默认数据目录时，确保 SSH 非交互环境与手动命令使用同一 `LATCH_DATA_DIR`。桌面自动安装的命令入口是 `~/.local/bin/latch`，程序在 `~/.local/share/latch/ssh/`。SSH 使用系统客户端，Agent 与项目仍按登录账号的权限执行。
 
 ## 启动参数与环境变量
 
@@ -434,7 +438,7 @@ latch status
 | `project clone <仓库地址> <父目录> [--name <名称>] [--yes]` | 运行中 | 经 `host.sock` 克隆 Git 仓库并注册为新项目 |
 | `project remove <项目 ID> [--yes]`、`project remove-folder <项目 ID> <文件夹 ID> [--yes]` | 运行中或已停止 | 移除项目或其中一个文件夹，文件不删除 |
 | `harness list [--json]`、`harness enable <预设 ID>`、`harness disable <ID>` | 运行中 | 列出官方预设与已绑定 Harness，启用 `PATH` 上可找到的官方预设或禁用已有 Harness |
-| `host start [--daemon] [--port <端口>] [--workspace <目录>]`、`host restart [--force] [--port <端口>]` | 已停止 / 运行中 | 启动 Host（带 `--disable-sigusr1`，`--daemon` 后台运行并等待 `host.sock` 就绪）或安全停止并原地重启运行中的 Host（有活跃会话时需 `--force`） |
+| `host start [--daemon\|--foreground] [--port <端口>] [--workspace <目录>]`、`host restart [--force] [--port <端口>]` | 已停止 / 运行中 | 启动 Host（带 `--disable-sigusr1`，`--daemon` 后台运行并等待 `host.sock` 就绪，`--foreground` 前台运行供 `systemd --user` 直接托管）或安全停止并原地重启运行中的 Host（有活跃会话时需 `--force`） |
 | `confirm [--wait] [--deny]` | 运行中（Linux CLI 确认） | 在独立的系统或 SSH 交互终端核对并批准（或用 `--deny` 拒绝）当前待确认的本机操作；`--wait` 最多等待 60 秒 |
 | `presence enable` | 已停止（Linux） | 为旧版 `presence.backend: 'none'` 的 Linux 数据目录启用命令行本机确认 |
 | `presence status` | 任意 | 本机确认是否可用 |

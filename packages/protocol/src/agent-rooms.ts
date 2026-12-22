@@ -199,6 +199,8 @@ export interface AgentRoomSummary {
   memberIds: string[]
   /** Distinct paired work-computer hostIds among this room's members (no secrets or names). */
   remoteHosts?: string[]
+  /** When enabled, the desktop app syncs redacted bounded reply text from paired remote/SSH members back into this room. */
+  syncRemoteReplies?: boolean
   autoRelay: boolean
   relayLimit: number
   consecutiveBotTurns: number
@@ -253,6 +255,7 @@ export interface AgentRoomCreate {
   memberIds: string[]
   relayLimit?: number
   autoRelay?: boolean
+  syncRemoteReplies?: boolean
 }
 
 export interface AgentRoomPatch {
@@ -262,6 +265,7 @@ export interface AgentRoomPatch {
   workspaceId?: string | null
   worktree?: boolean
   autoRelay?: boolean
+  syncRemoteReplies?: boolean
   relayLimit?: number
   addMemberId?: string
   removeMemberId?: string

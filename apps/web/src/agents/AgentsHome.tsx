@@ -35,6 +35,8 @@ import { DelegatedAttention, delegatedAttention } from './DelegatedAttention.tsx
 import { UnaskedWord } from './UnaskedMark.tsx'
 import { BatchApprovalAction } from './BatchApprovalAction.tsx'
 import { AgentAvatar, AgentsGlyph } from './AgentAvatar.tsx'
+import { RemoteAgentAvatar } from './ComputerAgents.tsx'
+import { currentShell } from '../core/shell.ts'
 import { BotWords } from './BotWords.tsx'
 import { ExternalMessages } from './ExternalMessages.tsx'
 import { agentOpening } from './AgentChat.tsx'
@@ -76,6 +78,9 @@ const HOME_COPY = defineCopy(
     capCode: '代码派发',
     capGitHub: 'GitHub',
     capWeb: '联网',
+    remoteWaiting: '等你处理',
+    remoteFailed: '运行失败',
+    remoteRunning: '运行中',
   },
   {
     onboardLead:
@@ -100,6 +105,9 @@ const HOME_COPY = defineCopy(
     capCode: 'Code tasks',
     capGitHub: 'GitHub',
     capWeb: 'Web',
+    remoteWaiting: 'Needs you',
+    remoteFailed: 'Run failed',
+    remoteRunning: 'Running',
   },
 )
 
@@ -411,6 +419,87 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
     () => (locked ? [] : attention.filter(task => !delegated.get(task.id)?.member)),
     [locked, attention, delegated],
   )
+  // Aggregate online remote computers' waiting/failed/running Agents & Rooms into the unified command center on this Mac.
+  const remoteActivity = useMemo(() => {
+    if (locked || currentShell()?.remote || !shell.desktopComputers?.computers.length) {
+      return { attention: [], running: [] }
+    }
+    const remoteAttention: Array<{
+      key: string
+      hostId: string
+      computerName: string
+      kind: 'agent' | 'room'
+      id: string
+      name: string
+      avatar?: Exclude<import('@latch-code/protocol').AgentAvatar, { kind: 'image' }>
+      status: 'waiting' | 'failed'
+      at: string
+    }> = []
+    const remoteRunning: Array<{
+      key: string
+      hostId: string
+      computerName: string
+      kind: 'agent' | 'room'
+      id: string
+      name: string
+      avatar?: Exclude<import('@latch-code/protocol').AgentAvatar, { kind: 'image' }>
+      at: string
+    }> = []
+    for (const computer of shell.desktopComputers.computers) {
+      if (computer.local || computer.state !== 'online') continue
+      for (const agent of computer.agents ?? []) {
+        if (agent.status === 'waiting' || agent.status === 'failed') {
+          remoteAttention.push({
+            key: `remote-agent:${computer.hostId}:${agent.id}`,
+            hostId: computer.hostId,
+            computerName: computer.name,
+            kind: 'agent',
+            id: agent.id,
+            name: agent.name,
+            ...(agent.avatar ? { avatar: agent.avatar } : {}),
+            status: agent.status,
+            at: agent.updatedAt ?? computer.lastSeenAt ?? '',
+          })
+        } else if (agent.status === 'running') {
+          remoteRunning.push({
+            key: `remote-agent:${computer.hostId}:${agent.id}`,
+            hostId: computer.hostId,
+            computerName: computer.name,
+            kind: 'agent',
+            id: agent.id,
+            name: agent.name,
+            ...(agent.avatar ? { avatar: agent.avatar } : {}),
+            at: agent.updatedAt ?? computer.lastSeenAt ?? '',
+          })
+        }
+      }
+      for (const room of computer.rooms ?? []) {
+        if (room.status === 'waiting' || room.status === 'failed') {
+          remoteAttention.push({
+            key: `remote-room:${computer.hostId}:${room.id}`,
+            hostId: computer.hostId,
+            computerName: computer.name,
+            kind: 'room',
+            id: room.id,
+            name: room.title,
+            status: room.status,
+            at: room.updatedAt,
+          })
+        } else if (room.status === 'running') {
+          remoteRunning.push({
+            key: `remote-room:${computer.hostId}:${room.id}`,
+            hostId: computer.hostId,
+            computerName: computer.name,
+            kind: 'room',
+            id: room.id,
+            name: room.title,
+            at: room.updatedAt,
+          })
+        }
+      }
+    }
+    return { attention: remoteAttention, running: remoteRunning }
+  }, [locked, shell.desktopComputers?.computers])
   if (locked)
     return (
       <div className="workbench-home agents-home">
@@ -429,7 +518,8 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
     + extraAttention.deliveries.length
     + extraAttention.failedStarts.length
     + extraAttention.held.length
-  const runningTotal = running.length + runningRooms.length + extraAttention.runningDelegated.length
+    + remoteActivity.attention.length
+  const runningTotal = running.length + runningRooms.length + extraAttention.runningDelegated.length + remoteActivity.running.length
   const showAgentCards =
     !compact
     && liveAgents.length > 0
@@ -570,6 +660,41 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                   </li>
                 )
               })}
+              {remoteActivity.attention.map(item => (
+                <li key={item.key}>
+                  <Button
+                    variant="ghost"
+                    className="agents-home-schedule-row"
+                    onClick={() =>
+                      shell.navigateComputer(
+                        item.hostId,
+                        item.kind === 'room' ? { kind: 'room', roomId: item.id } : { kind: 'agent', agentId: item.id },
+                      )
+                    }>
+                    <RemoteAgentAvatar
+                      agent={{ name: item.name, ...(item.avatar ? { avatar: item.avatar } : {}) }}
+                      size={22}
+                      state={item.status}
+                    />
+                    <span className="agents-home-schedule-text">
+                      <span className="work-overview-row-title">
+                        <VisibleText text={item.name} />
+                      </span>
+                      <span className="work-overview-row-context">
+                        <span className="agents-home-computer-chip">{item.computerName}</span>
+                        {item.at && <time dateTime={item.at}>{whenWords(item.at, now)}</time>}
+                      </span>
+                    </span>
+                    <StatusWord tone={item.status === 'failed' ? 'failed' : 'warn'}>
+                      {item.status === 'failed' ? HOME_COPY.remoteFailed : HOME_COPY.remoteWaiting}
+                    </StatusWord>
+                    <span className="agents-home-link">
+                      {HOME_COPY.goChat}
+                      <Icon icon={ChevronRightGlyph} size={14} />
+                    </span>
+                  </Button>
+                </li>
+              ))}
             </ul>
             <More total={attention.length} open={expanded} onToggle={() => setExpanded(value => !value)} />
           </section>
@@ -629,6 +754,39 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                       </>
                     }
                   />
+                </li>
+              ))}
+              {remoteActivity.running.map(item => (
+                <li key={item.key}>
+                  <Button
+                    variant="ghost"
+                    className="agents-home-schedule-row"
+                    onClick={() =>
+                      shell.navigateComputer(
+                        item.hostId,
+                        item.kind === 'room' ? { kind: 'room', roomId: item.id } : { kind: 'agent', agentId: item.id },
+                      )
+                    }>
+                    <RemoteAgentAvatar
+                      agent={{ name: item.name, ...(item.avatar ? { avatar: item.avatar } : {}) }}
+                      size={22}
+                      state="running"
+                    />
+                    <span className="agents-home-schedule-text">
+                      <span className="work-overview-row-title">
+                        <VisibleText text={item.name} />
+                      </span>
+                      <span className="work-overview-row-context">
+                        <span className="agents-home-computer-chip">{item.computerName}</span>
+                        {item.at && <time dateTime={item.at}>{whenWords(item.at, now)}</time>}
+                      </span>
+                    </span>
+                    <StatusWord tone="running">{HOME_COPY.remoteRunning}</StatusWord>
+                    <span className="agents-home-link">
+                      {HOME_COPY.goChat}
+                      <Icon icon={ChevronRightGlyph} size={14} />
+                    </span>
+                  </Button>
                 </li>
               ))}
             </ul>

@@ -23,7 +23,9 @@ import {
   type AgentRoomSummary,
   type AgentRoomWorktreesSummary,
   type AppSnapshot,
+  type ComputerAgent,
   type ComputerSummary,
+  type CustomAgent,
   type CustomAgentSummary,
   type DeviceScope,
   type HarnessInfo,
@@ -67,7 +69,7 @@ export const ROOM_COPY = defineCopy(
     roomWorktreesCount: (n: number) => `${n} 仓`,
     manageWorktrees: '释放工作树…',
     members: '成员',
-    membersHint: '选择要加入的 Agent（支持这台电脑与已配对的 SSH / 工作电脑）；聊起来后也可随时 @其他 Agent 拉进房间。',
+    membersHint: '选择本机或已配对电脑上的 Agent。之后也可以在聊天室里 @ 其他成员加入。',
     relayLimit: '连续自动回应上限',
     relayTurns: (n: number) => `${n} 轮`,
     create: '开始聊天',
@@ -191,6 +193,12 @@ export const ROOM_COPY = defineCopy(
     remoteOpenResult: (name: string) => `在 ${name} 上查看结果`,
     remoteOpenApproval: (name: string) => `在 ${name} 上审批`,
     remoteOpenTurn: (name: string) => `在 ${name} 上查看`,
+    remoteOpenProcess: (name: string) => `在 ${name} 上查看过程`,
+    remoteRelayBanner: '由本机成员 @交接',
+    syncRemoteRepliesLabel: '同步云端回复正文',
+    syncRemoteRepliesHint: '开启后，云端成员完成的脱敏回复会直接回显到本机聊天室，并可供本机成员继续接力协作。',
+    syncRemoteRepliesOn: '已开启云端回复正文同步',
+    syncRemoteRepliesOff: '已关闭云端回复正文同步',
     openRemoteComputer: '打开工作电脑',
     dispatchTitle: (count: number) => `并行协作 · ${count} 项任务`,
     dispatchMultiHost: (hosts: number) => `跨 ${hosts} 台电脑`,
@@ -214,6 +222,17 @@ export const ROOM_COPY = defineCopy(
     noCodeChanges: '该代码会话暂未修改项目文件。',
     noMatchingSessions: (query: string) => `没有匹配「${query}」的代码会话`,
     noAvailableSessions: '暂无可引用的代码会话',
+    retryCreateSameRequest: '按原请求重试',
+    discardCreateAttempt: '放弃重填',
+    discardCreateWarning: '这个聊天室可能已经创建。放弃后会清除本机的请求记录，重新创建可能出现重复的聊天室。',
+    confirmDiscardCreate: '确认放弃',
+    remoteCustomOnly: '只能向远端的自建 Agent 投递',
+    remoteNeedsRun: '缺少该电脑的运行权限（run）',
+    remoteRequiresUpdate: '该电脑版本暂不支持跨机 Agent 投递',
+    remoteNotReady: '远端 Agent 未就绪',
+    checkCreateLater: '稍后核对',
+    retryCreateAccess: '原请求已保留。请在这台电脑的「设置 › 设备」恢复运行权限和全部数据访问，再按原请求重试。',
+    frozenCreateNotice: '还没确认聊天室是否已创建。按原请求重试可以找回已建的聊天室，避免重复创建。',
   },
   {
     rooms: 'Chat rooms',
@@ -365,6 +384,12 @@ export const ROOM_COPY = defineCopy(
     remoteOpenResult: (name: string) => `View on ${name}`,
     remoteOpenApproval: (name: string) => `Approve on ${name}`,
     remoteOpenTurn: (name: string) => `Open on ${name}`,
+    remoteOpenProcess: (name: string) => `Inspect on ${name}`,
+    remoteRelayBanner: 'Handed off by local member',
+    syncRemoteRepliesLabel: 'Sync remote replies',
+    syncRemoteRepliesHint: 'Show redacted replies from remote members inline here so local members can continue collaborating.',
+    syncRemoteRepliesOn: 'Remote reply sync enabled',
+    syncRemoteRepliesOff: 'Remote reply sync disabled',
     openRemoteComputer: 'Open work computer',
     dispatchTitle: (count: number) => `Parallel run · ${count} tasks`,
     dispatchMultiHost: (hosts: number) => `Across ${hosts} computers`,
@@ -388,6 +413,18 @@ export const ROOM_COPY = defineCopy(
     noCodeChanges: 'No project file changes in this Code session yet.',
     noMatchingSessions: (query: string) => `No Code sessions match "${query}"`,
     noAvailableSessions: 'No Code sessions available to link',
+    retryCreateSameRequest: 'Retry same request',
+    discardCreateAttempt: 'Discard & edit',
+    discardCreateWarning: 'The room may already exist. Discarding clears the local request record. Creating again could make a duplicate.',
+    confirmDiscardCreate: 'Confirm discard',
+    remoteCustomOnly: 'Only custom Agents on that computer can receive messages',
+    remoteNeedsRun: 'Run access is required on that computer',
+    remoteRequiresUpdate: 'Update Latch on that computer to send messages to its Agents',
+    remoteNotReady: 'The remote Agent is unavailable',
+    checkCreateLater: 'Check later',
+    retryCreateAccess:
+      'The original request is saved. Restore run permission and full access in Settings › Devices on this computer, then retry the same request.',
+    frozenCreateNotice: 'Room creation is unconfirmed. Retry the same request to recover the room without creating a duplicate.',
   },
 )
 
@@ -1219,13 +1256,119 @@ export function computerBadgeOf(
   }
 }
 
+const REMOTE_CUSTOM_AGENT_ID = /^agt_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
+
+export interface DirectRemoteRoomAgent {
+  key: string
+  hostId: string
+  computerName: string
+  ssh: boolean
+  agent: ComputerAgent
+  /** Matches `computers.cjs` `workAgents` + `custom-agents.ts` deliverability requirements. */
+  deliverable: boolean
+  /** Human-readable explanation when `deliverable === false`. */
+  reason?: string
+}
+
+/**
+ * Shared remote Agent deliverability check aligned with main-process `workAgents()` (`computers.cjs`) and Host
+ * `custom-agents.ts` binding rules: requires online computer, `run` scope, `agentDelivery` capability, a custom Agent
+ * ID (`agt_...`), and `agent.available === true`.
+ */
+export function remoteRoomDeliverability(
+  computer: Pick<ComputerSummary, 'state' | 'canRun' | 'canDeliverAgent'>,
+  agent: Pick<ComputerAgent, 'id' | 'available'>,
+): { deliverable: true } | { deliverable: false; reason: string } {
+  if (computer.state !== 'online') return { deliverable: false, reason: ROOM_COPY.remoteOffline }
+  if (!REMOTE_CUSTOM_AGENT_ID.test(agent.id)) return { deliverable: false, reason: ROOM_COPY.remoteCustomOnly }
+  if (computer.canRun === false) return { deliverable: false, reason: ROOM_COPY.remoteNeedsRun }
+  if (computer.canDeliverAgent === false) return { deliverable: false, reason: ROOM_COPY.remoteRequiresUpdate }
+  if (agent.available !== true) return { deliverable: false, reason: ROOM_COPY.remoteNotReady }
+  return { deliverable: true }
+}
+
+/**
+ * Online Agents hosted on paired remote/SSH computers that do NOT yet have a local `workComputer` binding.
+ * Allows picking deliverable cloud Agents directly in Chat Room creation and member management while explaining
+ * why ineligible entries cannot be selected.
+ */
+export function directRemoteRoomAgentsOf(
+  snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>,
+  computers: readonly ComputerSummary[] | undefined,
+): DirectRemoteRoomAgent[] {
+  if (!computers?.length) return []
+  const boundTargets = new Set<string>()
+  for (const existing of listedAgents(snapshot) ?? []) {
+    if (existing.workComputer) {
+      boundTargets.add(`${existing.workComputer.hostId}:${existing.workComputer.agentId}`)
+    }
+  }
+  const out: DirectRemoteRoomAgent[] = []
+  for (const computer of computers) {
+    if (computer.local || computer.state !== 'online' || !computer.agents?.length) continue
+    for (const agent of computer.agents) {
+      if (boundTargets.has(`${computer.hostId}:${agent.id}`)) continue
+      const eligibility = remoteRoomDeliverability(computer, agent)
+      out.push({
+        key: `remote:${computer.hostId}:${agent.id}`,
+        hostId: computer.hostId,
+        computerName: computer.name,
+        ssh: Boolean(computer.sshTarget),
+        agent,
+        deliverable: eligibility.deliverable,
+        ...(!eligibility.deliverable ? { reason: eligibility.reason } : {}),
+      })
+    }
+  }
+  return out
+}
+
+/**
+ * Reuses an existing local `workComputer` binding (or an ID created earlier in the same flow) for `{ hostId, agentId }`,
+ * or creates one idempotently on the local Host using an explicit `requestId` so partial failures recover cleanly.
+ */
+export async function ensureWorkComputerAgent(
+  snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>,
+  target: Pick<DirectRemoteRoomAgent, 'hostId' | 'agent'>,
+  options?: { requestId?: string; resolvedCache?: Map<string, string> },
+): Promise<string> {
+  const cacheKey = `${target.hostId}:${target.agent.id}`
+  const cached = options?.resolvedCache?.get(cacheKey)
+  if (cached) return cached
+  const existing = (listedAgents(snapshot) ?? []).find(
+    item => item.workComputer?.hostId === target.hostId && item.workComputer?.agentId === target.agent.id,
+  )
+  if (existing) {
+    options?.resolvedCache?.set(cacheKey, existing.id)
+    return existing.id
+  }
+  const created = await api<CustomAgent & { agent?: CustomAgent }>('custom-agents', {
+    method: 'POST',
+    body: {
+      requestId: options?.requestId ?? newRequestId(),
+      name: target.agent.name,
+      description: '',
+      instructions: '',
+      harnessId: 'standard',
+      mode: 'agent',
+      skills: [],
+      workComputer: { hostId: target.hostId, agentId: target.agent.id },
+      ...(target.agent.avatar ? { avatar: target.agent.avatar } : {}),
+    },
+  })
+  const createdId = created.agent?.id ?? created.id
+  options?.resolvedCache?.set(cacheKey, createdId)
+  return createdId
+}
+
 export type RoomTimelineBlock =
   | { kind: 'message'; message: AgentRoomMessage; index: number }
   | { kind: 'dispatch'; groupId: string; messages: Array<{ message: AgentRoomMessage; index: number }> }
 
 /**
  * Groups parallel multi-Agent or cross-computer turns sharing `dispatchGroupId` into a single orchestration matrix
- * card at the start of the batch while still emitting completed local text replies cleanly beneath it.
+ * card at the start of the batch while still emitting completed text replies (both local and synced remote) cleanly beneath it.
+ * A single completed remote reply with synced text renders directly as an inline chat bubble without a redundant 1-row matrix card.
  */
 export function groupRoomTimeline(messages: readonly AgentRoomMessage[]): RoomTimelineBlock[] {
   const byGroup = new Map<string, Array<{ message: AgentRoomMessage; index: number }>>()
@@ -1243,14 +1386,21 @@ export function groupRoomTimeline(messages: readonly AgentRoomMessage[]): RoomTi
     const m = messages[i]!
     const groupId = m.dispatchGroupId && m.author.kind === 'agent' ? m.dispatchGroupId : undefined
     const group = groupId ? byGroup.get(groupId) : undefined
-    const showMatrix = Boolean(group && (group.length >= 2 || group.some(item => Boolean(item.message.remote))))
+    const singleSettledRemoteWithReply =
+      group?.length === 1
+      && Boolean(group[0]!.message.remote)
+      && group[0]!.message.remote!.status === 'completed'
+      && group[0]!.message.text.trim().length > 0
+    const showMatrix = Boolean(
+      group && !singleSettledRemoteWithReply && (group.length >= 2 || group.some(item => Boolean(item.message.remote))),
+    )
     if (showMatrix && groupId && group) {
       if (!emittedGroups.has(groupId)) {
         emittedGroups.add(groupId)
         blocks.push({ kind: 'dispatch', groupId, messages: group })
       }
-      // Emit local Agent replies once they have actual text (suppress empty running placeholders & remote-only receipts already shown in the card).
-      if (!m.remote && m.text.trim().length > 0) {
+      // Emit replies (local or synced remote) once they have actual text, suppressing empty placeholders shown in the card.
+      if (m.text.trim().length > 0) {
         blocks.push({ kind: 'message', message: m, index: i })
       }
       continue
@@ -1431,10 +1581,10 @@ export function roomsEnabled(snapshot: Pick<AppSnapshot, 'catalog'>): boolean {
 
 // ---- API helpers ----
 
-export function createAgentRoom(input: Omit<AgentRoomCreate, 'requestId'>): Promise<{ room: AgentRoomDetail }> {
+export function createAgentRoom(input: Omit<AgentRoomCreate, 'requestId'> & { requestId?: string }): Promise<{ room: AgentRoomDetail }> {
   return api<{ room: AgentRoomDetail }>('agent-rooms', {
     method: 'POST',
-    body: { ...input, requestId: newRequestId() },
+    body: { ...input, requestId: input.requestId ?? newRequestId() },
   })
 }
 

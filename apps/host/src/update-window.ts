@@ -116,6 +116,11 @@ export class RequestRecords {
     return this.records.has(key)
   }
 
+  /** Whether this specific key is currently in flight (excludes already-accepted keys). */
+  isInFlight(key: string): boolean {
+    return this.records.get(key) === 'in-flight'
+  }
+
   begin(key: string): void {
     this.records.delete(key)
     this.records.set(key, 'in-flight')
@@ -147,6 +152,8 @@ export class RequestRecords {
     return count
   }
 }
+
+export { TaskCreateReceipts } from './task-create-receipts.ts'
 
 /**
  * Turns this Host accepted, by session, device and request ID, with the hash of what was sent: a retry from the same

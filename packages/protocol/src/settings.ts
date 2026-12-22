@@ -184,6 +184,7 @@ export interface WorkspaceInfo {
  */
 export type WorktreeStart =
   | { from: 'head' }
+  | { from: 'verified-head'; folderId: string; expectedCommit: string }
   | { from: 'commit'; ref: string }
   | { from: 'pr'; number: number; repository: string; commit: string; proof: string }
   | { from: 'branch'; branch: string }

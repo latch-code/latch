@@ -6,7 +6,7 @@
 | --- | --- |
 | `src/core/` | API、流、阅读、权限、确认、桌面桥 |
 | `src/shell/` | 路由、跨机侧栏、成员/子 Agent |
-| `src/agents/` | 群内预览/审批、飞书对话分组、派发协作 |
+| `src/agents/` | 群内预览/审批、飞书分组、派发协作 |
 | `src/{handoffs,conversation}/` | 交接与会话审查 |
 | `src/markdown/` | 流式 Markdown |
 | `src/` | `main.tsx` → `App.tsx` → `shell/AppShell.tsx` |
@@ -15,7 +15,7 @@
 
 禁 Node。Host/core/testkit 限测试。
 
-- `src/core/` 限本目录、`react`、`@latch-code/protocol`，禁布局组件。
+- `src/core/` 限同目录、`react`、`@latch-code/protocol`，禁布局。
 - 按段收起留插话，异常单列展开。子 Agent 分批，宽屏固定导航。失败命令单行。执行才动。滚动限 `useReadingPosition`，锚 `data-message-id`。刻度独滚，与待办用 `reveal`。换 Harness 分段读历史，撤权即清。
 - 预览限授权句柄，媒体原地看，项目不借会话。树懒加载。不透明框与可信插件分开。`src/preview/AGENTS.md`。
 - 插件面板随会话清理，可信代码无隔离，`compose` 只追加草稿。创造草稿独立于目录，重试保留模式。
@@ -25,14 +25,14 @@
 - 本机只按 `isLocalListener`，[回环浏览器算远程](../../docs/ARCHITECTURE.md#安全模型概览)。缺邀请或已用完须重邀。
 - 回复只链 http(s)、mailto，路径标记无 href。
 - 本机确认走 `withConfirmation`，在[发起处](../../docs/DESIGN.md#设备与权限)反馈。未知留原请求，确认后解锁设置；[换权限](../../docs/STREAMING.md#会话设置的写入)成功再发。
-- 草稿存文字和新会话引用 ID，疑似凭据留内存，摘录要 `all`。删会话、撤权或退出即清。项目失效留稿。
+- 草稿存文字和新会话引用 ID，疑似凭据留内存，摘录要 `all`。删会话、撤权或退出即清。失效项目留稿。建群重试用原号。
 - 拖入归当前草稿，报错可关。`largeFiles` 分片上传，按需预览。
 - 用 `@latch-code/ui` 令牌、层、原语；对话与看板分列滚动。
 - 图标放 `src/assets/brands/`，许可放 `public/licenses/brands/`，用 `?no-inline`。草稿按账号 Harness ID 预取，会话随执行账号。
 - 读 `HarnessInfo.capabilities` 与 `level`，不判 Driver；共享编码与 Host、测试向量一致。
 - 侧栏按设备排项目，旧会话用主目录；活跃按本轮开始时间排。
 - 项目菜单仅新会话、编辑；会话冻结目录；可见时每 30 秒按 Host 的 `checkedOut` 分类（GIT-REVIEW）。
-- 桌面文件夹签名需 `folders.protocolVersion === 1`。缺听写桥提示重开桌面端。跨机核来源，导航等选中回执；SSH 走 `shellRemoteControl()`，重连只重读目录。
+- 目录签名需 `folders.protocolVersion === 1`。缺听写桥提示重开桌面端。跨机核来源，导航等选中回执；SSH 走 `shellRemoteControl()`，重连只重读目录。
 - 头像 URL 末次释放即收。计量同 Host。拖入引用整删不补，输出勾选。首屏补齐，重读留锚，新消息淡入。派发按快照、目标去重定位，批审限原项。
 - 分工绑原文，确认列收件人，偏好不授权。删会话勾选才清临时产物，过期重选。
 - 设置留草稿、授权读回/准备原号；终端按需挂载保活，可删摘录。壳层原样重试未知写，接入离页不跳转，自行组队限本条。ProfileLayer 跨断点只移容器，保留实例，失去 `view`/`all` 即卸载。

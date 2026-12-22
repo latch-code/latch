@@ -1,5 +1,6 @@
-// The Linux distribution is the Host, its CLI and the static UI that Host serves. It is built from
-// entry points, never a desktop archive or a copy of the repository. All installs can run offline.
+// The Linux distribution is the pure headless Host Server and its management CLI. It is built from
+// entry points, never a desktop archive or a copy of the repository. Static workspace UI lives on
+// the Mac Desktop (or an optional bundled build when `includeWeb: true` is requested). All installs can run offline.
 import { createHash } from 'node:crypto'
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { isBuiltin } from 'node:module'
@@ -24,11 +25,26 @@ root=$(dirname -- "$(dirname -- "$here")")
 if [ -x "$root/runtime/bin/node" ]; then
   PATH="$root/runtime/bin:$PATH"
   export PATH
+elif [ -f "$root/.latch-node-bin" ] && [ ! -L "$root/.latch-node-bin" ]; then
+  IFS= read -r latch_node_bin < "$root/.latch-node-bin" || latch_node_bin=""
+  if [ -n "$latch_node_bin" ] && [ -x "$latch_node_bin/node" ]; then
+    PATH="$latch_node_bin:$PATH"
+    export PATH
+  fi
 fi
 exec node --disable-sigusr1 "$root/dist/latch.js" "$@"
 `
 
-export async function stageLinuxCli(outRoot: string = join(REPOSITORY_ROOT, 'dist/npm'), web = join(REPOSITORY_ROOT, 'dist/web')) {
+export interface StageLinuxCliOptions {
+  /** Bundle static web assets into `dist/web` (disabled by default: Linux runs as a pure headless Host Server). */
+  includeWeb?: boolean
+  webDir?: string
+}
+
+export async function stageLinuxCli(outRoot: string = join(REPOSITORY_ROOT, 'dist/npm'), options: StageLinuxCliOptions | string = {}) {
+  const normalized: StageLinuxCliOptions = typeof options === 'string' ? { includeWeb: true, webDir: options } : options
+  const includeWeb = normalized.includeWeb === true
+  const web = normalized.webDir ?? join(REPOSITORY_ROOT, 'dist/web')
   const root = MANIFEST.parse(JSON.parse(await readFile(join(REPOSITORY_ROOT, 'package.json'), 'utf8')))
   const directory = join(outRoot, 'linux-cli')
   const dist = join(directory, 'dist')
@@ -36,8 +52,11 @@ export async function stageLinuxCli(outRoot: string = join(REPOSITORY_ROOT, 'dis
   await rm(directory, { recursive: true, force: true })
   await mkdir(join(directory, 'bin'), { recursive: true })
   const marker = 'data-latch-distribution="source"'
-  const index = await readFile(join(web, 'index.html'), 'utf8')
-  if (!index.includes(marker)) throw new Error('请先运行 pnpm build:web 构建工作区页面。')
+  let index: string | undefined
+  if (includeWeb) {
+    index = await readFile(join(web, 'index.html'), 'utf8')
+    if (!index.includes(marker)) throw new Error('请先运行 pnpm build:web 构建工作区页面。')
+  }
   const built = await build({
     ...(await hostBundleOptions({ packaged: true })),
     absWorkingDir: REPOSITORY_ROOT,
@@ -61,8 +80,10 @@ export async function stageLinuxCli(outRoot: string = join(REPOSITORY_ROOT, 'dis
   if (external.length) throw new Error(`Linux Host 仍依赖外部模块 ${[...new Set(external)].join('、')}`)
   await copyBundledLicenses(Object.keys(built.metafile.inputs), directory)
   await copyLicense(directory)
-  await cp(web, join(dist, 'web'), { recursive: true })
-  await writeFile(join(dist, 'web/index.html'), index.replace(marker, 'data-latch-distribution="installed"'))
+  if (includeWeb && index !== undefined) {
+    await cp(web, join(dist, 'web'), { recursive: true })
+    await writeFile(join(dist, 'web/index.html'), index.replace(marker, 'data-latch-distribution="installed"'))
+  }
   for (const linuxArch of ['x64', 'arm64'] as const) {
     await buildNativeTls({ output: join(dist, 'native', `latch-native-tls-${linuxArch}`), linuxArch, go: process.env.LATCH_RELAY_GO })
   }
@@ -73,7 +94,7 @@ export async function stageLinuxCli(outRoot: string = join(REPOSITORY_ROOT, 'dis
       {
         name: NAME,
         ...root,
-        description: 'Latch headless Linux Host and management CLI',
+        description: 'Latch headless Linux Host Server and management CLI',
         type: 'module',
         os: ['linux'],
         cpu: ['arm64', 'x64'],
@@ -94,8 +115,8 @@ export async function stageLinuxCli(outRoot: string = join(REPOSITORY_ROOT, 'dis
     join(directory, 'README.md'),
     `# Latch for Linux
 
-The headless Latch Host and its management command for x64 and arm64 Linux.
-Requires Node.js ${root.engines.node}. The Host serves the matching workspace UI.
+The pure headless Latch Host Server and management CLI for x64 and arm64 Linux.
+Requires Node.js ${root.engines.node}. Workspace UI is served locally by Latch Desktop on your Mac.
 Sessions, project files and CLI configuration stay on this computer.
 
 \`\`\`sh
@@ -105,7 +126,7 @@ latch status
 latch --help
 \`\`\`
 
-Use the SSH address in Latch on your Mac to connect. No public port or desktop app is needed on Linux.
+Use the SSH address in Latch on your Mac to connect. No public port, browser or desktop app is needed on Linux.
 Run commands as the same user as your projects. Install and sign in to any agent CLIs separately.
 To upgrade, wait until work is idle, install the desired version, then run \`latch host restart\`.
 \`latch stop\` leaves your data in place. See [Latch](https://latch.codes) for more information.
@@ -119,6 +140,7 @@ To upgrade, wait until work is idle, install the desired version, then run \`lat
     JSON.stringify({
       name: NAME,
       version: root.version,
+      uiMode: includeWeb ? 'bundled' : 'headless',
       filename,
       bytes: bytes.length,
       sha256: createHash('sha256').update(bytes).digest('hex'),
@@ -128,6 +150,7 @@ To upgrade, wait until work is idle, install the desired version, then run \`lat
 }
 
 if (isMain(import.meta.url)) {
-  const { directory, tarball } = await stageLinuxCli()
+  const includeWeb = process.argv.includes('--with-web')
+  const { directory, tarball } = await stageLinuxCli(undefined, { includeWeb })
   console.log(`${relative(process.cwd(), directory)}\n${relative(process.cwd(), tarball)}`)
 }

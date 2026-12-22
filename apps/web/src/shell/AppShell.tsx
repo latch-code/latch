@@ -53,6 +53,7 @@ import { ShellNewAgent, shellSidebarLinks, shellSpaces } from './SpaceNav.tsx'
 import { ConversationView } from './ConversationView.tsx'
 import { Overlays } from './Overlays.tsx'
 import { OnboardingLayer } from '../onboarding/OnboardingLayer.tsx'
+import { canOfferCloudHandoff, CloudHandoffDialog } from '../handoffs/CloudHandoffDialog.tsx'
 import { EditLeaveGuard } from '../preview/EditLeaveGuard.tsx'
 import { EditorChooser } from '../components/OpenInEditor.tsx'
 import { RightPanel, SessionDraftEntry } from './RightPanel.tsx'
@@ -82,7 +83,7 @@ import { canEditPluginPackages } from '../settings/pluginAssets.ts'
 import { shellComputers, type ComputersView } from '../core/shell.ts'
 import { computerState } from '../core/computers.ts'
 
-const OVERLAY_SELECTOR = 'dialog, [popover]:not(.ui-tooltip), [role="menu"], [role="listbox"]'
+const OVERLAY_SELECTOR = 'dialog, [popover]:not(.ui-tooltip), [role="menu"], [role="listbox"], .ssh-tools[data-mode="dialog"]'
 
 function isOverlayNode(node: Node): boolean {
   return node instanceof Element && (node.matches(OVERLAY_SELECTOR) || node.querySelector(OVERLAY_SELECTOR) !== null)
@@ -98,7 +99,7 @@ function sameInsets(a: StageInsets | null, b: StageInsets | null): boolean {
 function overlayCoversStage(left: number, bottom: number): boolean {
   const stageBottom = Math.max(0, window.innerHeight - bottom)
   for (const element of document.querySelectorAll<HTMLElement>(
-    'dialog[open], [popover]:popover-open:not(.ui-tooltip), [role="menu"], [role="listbox"]',
+    'dialog[open], [popover]:popover-open:not(.ui-tooltip), [role="menu"], [role="listbox"], .ssh-tools[data-mode="dialog"]:not([hidden])',
   )) {
     // A menu or listbox inside a closed popover or dialog is only finishing an allow-discrete exit fade, not covering the stage.
     const hostPopover = element.closest('[popover]')
@@ -117,7 +118,7 @@ type Harness = ReturnType<typeof useHarness>
 /** The signed-in shell. Mounted once per device identity, so per-device state starts fresh. */
 export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: AppSnapshot }) {
   const shell = useShellLayout({ harness, snapshot })
-  const ssh = useSshPanels(shell.desktopComputers)
+  const [baseStageAnchor, setBaseStageAnchor] = useState<{ left: number; right?: number; bottom: number } | null>(null)
   const {
     phoneSession: selectedPhoneSession,
     phoneReview,
@@ -350,6 +351,19 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   const [stageInsets, setStageInsets] = useState<StageInsets | null>(null)
   const stageInsetsRef = useRef<StageInsets | null>(null)
   const [stageOccluded, setStageOccluded] = useState(false)
+  const [cloudHandoffOpen, setCloudHandoffOpen] = useState(false)
+  const closeCloudHandoff = useCallback(() => {
+    setCloudHandoffOpen(false)
+    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-cloud-handoff]')?.focus())
+  }, [])
+  const sshDockRight =
+    !shell.remoteStageActive && columnOpen && placement?.kind === 'column' && !shell.marketplace ? Math.round(shell.liveInspectorWidth) : 0
+  const sshAnchor = useMemo(
+    () => (canEmbedStage && baseStageAnchor ? { ...baseStageAnchor, right: sshDockRight } : null),
+    [canEmbedStage, baseStageAnchor, sshDockRight],
+  )
+  const ssh = useSshPanels(shell.desktopComputers, sshAnchor)
+  const sshDockBottom = ssh.dockReservedBottom
   const sentStageInsets = useRef<StageInsets | null | undefined>(undefined)
   const sentStageOccluded = useRef<boolean | undefined>(undefined)
   const sendStageInsets = useCallback((next: StageInsets | null) => {
@@ -375,6 +389,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
     if (!computers?.setStageInsets) return undefined
     if (!canEmbedStage) {
       stageInsetsRef.current = null
+      setBaseStageAnchor(null)
       setStageInsets(null)
       sendStageInsets(null)
       return undefined
@@ -384,8 +399,12 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
       const aside = navigation.current
       const strip = appShell.current?.querySelector<HTMLElement>(':scope > .workbench-connection')
       const left = Math.round(aside ? aside.getBoundingClientRect().right : sidebarWidth)
-      const bottom = hasConnectionStrip ? Math.round(strip ? strip.offsetHeight : 26) : 0
-      const next = left > 0 ? { left, top: 0, right: 0, bottom } : null
+      const baseBottom = hasConnectionStrip ? Math.round(strip ? strip.offsetHeight : 26) : 0
+      const nextAnchor = left > 0 ? { left, bottom: baseBottom } : null
+      setBaseStageAnchor(previous =>
+        previous?.left === nextAnchor?.left && previous?.bottom === nextAnchor?.bottom ? previous : nextAnchor,
+      )
+      const next = left > 0 ? { left, top: 0, right: 0, bottom: baseBottom + sshDockBottom } : null
       stageInsetsRef.current = next
       // Avoid re-rendering the entire AppShell on every sidebar drag pixel unless an embedded remote stage is active.
       if (remoteStageActive) setStageInsets(previous => (sameInsets(previous, next) ? previous : next))
@@ -408,11 +427,11 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
       observer.disconnect()
       window.removeEventListener('resize', scheduleRead)
     }
-  }, [canEmbedStage, remoteStageActive, sidebarWidth, hasConnectionStrip, navigation, appShell, sendStageInsets])
+  }, [canEmbedStage, remoteStageActive, sidebarWidth, hasConnectionStrip, sshDockBottom, navigation, appShell, sendStageInsets])
   useEffect(() => {
     const computers = shellComputers()
     if (!computers?.setStageOccluded) return undefined
-    if (!shell.remoteStageActive || !stageInsets) {
+    if (!shell.remoteStageActive) {
       setStageOccluded(false)
       sendStageOccluded(false)
       return undefined
@@ -421,7 +440,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
     const check = () => {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
-        const covered = overlayCoversStage(stageInsets.left, stageInsets.bottom)
+        const covered = overlayCoversStage(stageInsets?.left ?? 0, stageInsets?.bottom ?? 0)
         setStageOccluded(covered)
         sendStageOccluded(covered)
       })
@@ -455,7 +474,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ['open'],
+      attributeFilter: ['open', 'hidden', 'data-mode'],
     })
     document.addEventListener('toggle', onToggle, true)
     window.addEventListener('resize', check)
@@ -638,7 +657,9 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
               data-sidebar={sidebarColumn ? (sidebarCollapsed ? 'collapsed' : 'open') : undefined}
               data-inspector={columnOpen && !shell.marketplace ? (placement?.kind === 'sheet' ? 'sheet' : 'open') : undefined}
               data-home-inspector={shell.homeInspectorOpen && !shell.marketplace ? '' : undefined}
-              data-terminal-dock={shell.terminalOpen && !shell.marketplace ? '' : undefined}
+              data-terminal-dock={
+                (shell.terminalOpen && !shell.marketplace) || (!shell.remoteStageActive && sshDockBottom > 0) ? '' : undefined
+              }
               data-resizing={(sidebarDrag !== null && !sidebarSnapping) || inspectorDrag || shell.dockDrag ? '' : undefined}
               style={{
                 '--sidebar-width': sidebarColumn && !sidebarCollapsed ? `${shell.liveSidebarWidth}px` : '0px',
@@ -646,10 +667,22 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                 '--inspector-width':
                   columnOpen && placement?.kind === 'column' && !shell.marketplace ? `${shell.liveInspectorWidth}px` : '0px',
                 '--inspector-open-width': `${shell.liveInspectorWidth}px`,
-                '--dock-height': shell.terminalOpen && !shell.marketplace ? `${shell.liveDockHeight}px` : '0px',
+                '--dock-height':
+                  shell.terminalOpen && !shell.marketplace
+                    ? `${Math.max(shell.liveDockHeight, !shell.remoteStageActive ? sshDockBottom : 0)}px`
+                    : !shell.remoteStageActive && sshDockBottom > 0
+                      ? `${sshDockBottom}px`
+                      : '0px',
                 '--workbench-pane-count': Number(panes.terminal) + Number(panes.right),
               }}>
-              {!phone && <TitleBar shell={shell} draftSummary={draftSummary} boardWaiting={counts.attention} />}
+              {!phone && (
+                <TitleBar
+                  shell={shell}
+                  draftSummary={draftSummary}
+                  boardWaiting={counts.attention}
+                  onOpenCloudHandoff={() => setCloudHandoffOpen(true)}
+                />
+              )}
               {viewport === 'tablet' && !shell.embeddedStage && <TabletRail shell={shell} boardWaiting={counts.attention} />}
               {!shell.embeddedStage && (
                 <Scrim
@@ -705,7 +738,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     onBrowseProjects={shell.browseCodeProjects}
                     onRefresh={resync}
                     sessionMenu={sessionMenu}
-                    banners={selectedId === null ? <ConnectionBanners shell={shell} /> : undefined}
+                    banners={selectedId === null && !startRoute ? <ConnectionBanners shell={shell} /> : undefined}
                     reviews={phoneReview.reviews}
                     onReview={phoneReview.open}
                   />
@@ -1170,6 +1203,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
               {hasAgents && (profileVisited || shell.profileShown) && <ProfileLayer shell={shell} />}
               {phone && <DraftFilePanel shell={shell} />}
               <Overlays shell={shell} />
+              {cloudHandoffOpen && canOfferCloudHandoff(shell) && <CloudHandoffDialog shell={shell} onClose={closeCloudHandoff} />}
               {ssh.dialogs}
               <OnboardingLayer shell={shell} />
               <EditLeaveGuard />

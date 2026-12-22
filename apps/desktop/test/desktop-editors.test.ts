@@ -22,6 +22,7 @@ const editors = require('../src/editors.cjs') as {
   EDITORS: readonly Editor[]
   EDITOR_REFUSED_TYPES: ReadonlySet<string>
   isEditorPath(path: unknown): boolean
+  remoteSshEditorUrl(editor: Editor | undefined, sshAuthority: unknown, remotePath: unknown, line?: unknown): string | undefined
   launchArgs(editor: Editor | undefined, app: { bundleId: string; path: string }, path: string, line?: unknown): string[] | undefined
   launchPlan(
     editor: Editor | undefined,
@@ -159,6 +160,21 @@ describe('在编辑器中打开: the launch', () => {
   it('hands the path as the only argument to an editor without a URL scheme, and drops the line', () => {
     expect(editors.launchArgs(xcode, XC, '/p/my app/main.swift', 4)).toEqual(['-a', XC.path, '/p/my app/main.swift'])
     expect(editors.launchArgs(xcode, XC, '/p/notes:12')?.[2]).toBe('/p/notes:12')
+  })
+
+  it('builds encoded Remote-SSH URLs for VS Code-family editors and refuses unsafe targets or non-SSH editors', () => {
+    const cursor = editors.editorById('cursor')!
+    expect(editors.remoteSshEditorUrl(vscode, 'dev@box.internal', '/srv/my app/index.ts', 42)).toBe(
+      'vscode://vscode-remote/ssh-remote+dev%40box.internal/srv/my%20app/index.ts:42',
+    )
+    expect(editors.remoteSshEditorUrl(cursor, 'gpu-devbox', '/home/dev/repo')).toBe(
+      'cursor://vscode-remote/ssh-remote+gpu-devbox/home/dev/repo',
+    )
+    expect(editors.remoteSshEditorUrl(zed, 'gpu-devbox', '/home/dev/repo')).toBeUndefined()
+    expect(editors.remoteSshEditorUrl(xcode, 'gpu-devbox', '/home/dev/repo')).toBeUndefined()
+    expect(editors.remoteSshEditorUrl(vscode, 'bad host; rm -rf /', '/home/dev/repo')).toBeUndefined()
+    expect(editors.remoteSshEditorUrl(vscode, 'gpu-devbox', '/home/dev/a:1.ts')).toBeUndefined()
+    expect(editors.remoteSshEditorUrl(vscode, 'gpu-devbox', 'relative/path')).toBeUndefined()
   })
 
   it('never gives Xcode or a JetBrains IDE a project file it evaluates or imports on open', () => {

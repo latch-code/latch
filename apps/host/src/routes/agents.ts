@@ -130,9 +130,17 @@ const avatarUpload = z.strictObject({
 const WARM = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/warm$/u
 const MENTION_RECEIPT = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/mentions\/by-request\/([A-Za-z0-9_-]{8,128})$/u
 /** A paired computer follows the turn by identity. Its answer, failures and approval details stay on this Host. */
-function mentionReference(mention: AgentMention) {
+function mentionReference(mention: AgentMention, includeReply = false) {
   const { id, requestId, sourceAgentId, targetAgentId, initiator, text, status, canRetry, targetSessionId, targetMessageId, reply } =
     mention
+  // Only expose reply body text once the turn has definitively completed; in-progress turns report status only.
+  const completed = status === 'completed'
+  const boundedText =
+    includeReply && completed && typeof reply?.text === 'string' && reply.text.trim().length > 0
+      ? reply.text.length > 12_000
+        ? `${reply.text.slice(0, 11_999)}…`
+        : reply.text
+      : undefined
   return {
     id,
     requestId,
@@ -144,7 +152,13 @@ function mentionReference(mention: AgentMention) {
     canRetry,
     targetSessionId,
     targetMessageId,
-    reply: reply && { messageId: reply.messageId },
+    reply: reply
+      ? {
+          messageId: reply.messageId,
+          ...(boundedText !== undefined ? { text: boundedText } : {}),
+          ...(boundedText !== undefined && (reply.more || reply.text.length > 12_000) ? { more: true as const } : {}),
+        }
+      : undefined,
   }
 }
 const BATCHES = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/batches(?:\/([a-f0-9-]{36}))?$/u
@@ -211,6 +225,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         agentBatches: true,
         agentMentionLookup: true,
         agentDelivery: true,
+        agentDeliveryReply: true,
         agentWakes: true,
         sourceReplies: true,
         larkConversations: true,
@@ -241,8 +256,10 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         context.requireDevice(caller)
         res.setHeader('cache-control', 'no-store')
         const receipt = method === 'GET' && DELIVERY_RECEIPT.exec(path)
-        if (receipt) json(res, mentionReference(await deps.mentions().deliveryByRequest(caller, receipt[1]!)))
-        else if (path === DELIVERIES && method === 'POST') await send(caller, undefined)
+        if (receipt) {
+          const includeReply = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('includeReply') === '1'
+          json(res, mentionReference(await deps.mentions().deliveryByRequest(caller, receipt[1]!), includeReply))
+        } else if (path === DELIVERIES && method === 'POST') await send(caller, undefined)
         else throw new AppError(404, 'not-found', '接口不存在。')
         return true
       }

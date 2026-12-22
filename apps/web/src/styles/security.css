@@ -232,6 +232,22 @@
   > .ui-dialog-surface {
   background-color: var(--pop) !important;
 }
+.ssh-tools-dock[data-secure] {
+  background-color: var(--canvas) !important;
+}
+.ssh-tools-overlay[data-secure] {
+  background-color: var(--scrim) !important;
+}
+.ssh-tools-overlay[data-secure] > .ssh-tools-surface {
+  background-color: var(--pop) !important;
+}
+.ssh-tools[data-secure] .ssh-dock-head {
+  background-color: var(--band) !important;
+}
+.ssh-tools[data-secure] .ssh-dock-tab-wrap[data-active='true'],
+.ssh-tools[data-secure] .ssh-dock-ports-tab[data-active='true'] {
+  background-color: var(--canvas) !important;
+}
 .ssh-tools[data-secure] .ssh-terminal {
   background-color: var(--canvas) !important;
 }

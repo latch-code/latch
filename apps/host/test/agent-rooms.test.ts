@@ -105,9 +105,24 @@ describe('agent-rooms helpers and persistence', () => {
         },
       ],
     }))
+    await store.update(roomId, (record, at) => ({
+      ...record,
+      receipts: [
+        ...record.receipts,
+        ...Array.from({ length: 70 }, (_, i) => ({
+          deviceId: 'dev_test',
+          requestId: `req-update-${i}`,
+          payloadHash: 'b'.repeat(64),
+          at,
+        })),
+      ],
+    }))
     await store.flush()
 
     const reopened = await AgentRoomStore.open(dir)
+    expect(reopened.findByCreateReceipt('dev_test', 'req-create-1')?.room.id).toBe(roomId)
+    expect(reopened.get(roomId)?.receipts).toHaveLength(64)
+    expect(reopened.get(roomId)?.receipts.at(-1)?.requestId).toBe('req-update-69')
     const recovered = reopened.get(roomId)
     expect(recovered?.title).toBe('持久性测试房')
     expect(recovered?.messages[0]?.status).toBe('unknown')
@@ -825,7 +840,10 @@ describe('Host Agent Chat Rooms integration', () => {
       })
 
       const localReplies = join(host.root, 'local-mixed-replies.json')
-      await writeFile(localReplies, JSON.stringify(['本机前端已完成接口类型对齐。']))
+      await writeFile(
+        localReplies,
+        JSON.stringify(['本机前端已完成接口类型对齐。', '本机独立核对完成。', '已处理回归结论。', '@SSH后端 在 Linux 上核验构建']),
+      )
       expect(
         (
           await owner.confirmed('agents', {
@@ -980,6 +998,127 @@ describe('Host Agent Chat Rooms integration', () => {
       const doneRemote = finalDetail.messages.find(m => m.id === remoteMsgId)
       expect(doneRemote?.status).toBe('completed')
       expect(doneRemote?.remote).toMatchObject({ status: 'completed', sessionId: 'remote-ses-1', messageId: 'remote-reply-1' })
+
+      // Opt-in `syncRemoteReplies: true`: syncs redacted remote reply text inline, updates lastMessage, and auto-relays to local `@mention` ONCE!
+      const syncCreated = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          title: '跨机同步群',
+          memberIds: [localAgentId, remoteAgentId],
+          syncRemoteReplies: true,
+          autoRelay: true,
+          relayLimit: 4,
+        },
+      })
+      const syncRoomId = syncCreated.room.room.id
+      expect(syncCreated.room.room.syncRemoteReplies).toBe(true)
+
+      const syncPost = await owner.json<{
+        room: AgentRoomDetail
+        remoteDispatches?: Array<{ messageId: string }>
+      }>(`agent-rooms/${syncRoomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@SSH后端 跑完回归后交给本地前端收尾' },
+      })
+      const syncRemoteMsgId = syncPost.remoteDispatches![0]!.messageId
+      const syncRead = await owner.json<{ syncRemoteReplies: boolean; promptText: string }>(
+        `agent-rooms/${syncRoomId}/messages/${syncRemoteMsgId}/remote?dispatch=1`,
+      )
+      expect(syncRead.syncRemoteReplies).toBe(true)
+
+      // Advance this member's cursor beyond the remote placeholder, then add another visible delta.
+      await owner.json(`agent-rooms/${syncRoomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@本地前端 独立核对' },
+      })
+      const beforeReply = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${syncRoomId}`)
+        return d.messages.some(m => m.author.kind === 'agent' && m.author.agentId === localAgentId && m.status === 'completed')
+          ? d
+          : undefined
+      })
+      const previousSession = beforeReply.members.find(m => m.agentId === localAgentId)!.sessionId!
+      const observer = await owner.json<{ id?: string; agent?: { id: string } }>('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: '新观察员',
+          description: '观察',
+          harnessId: 'mixed-local-acp',
+          mode: 'agent',
+          instructions: '观察',
+          skills: [],
+        },
+      })
+      await owner.json(`agent-rooms/${syncRoomId}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: beforeReply.room.revision, addMemberId: observer.id ?? observer.agent!.id },
+      })
+      const syncMentionId = randomUUID()
+      expect(
+        (
+          await owner.request(`agent-rooms/${syncRoomId}/messages/${syncRemoteMsgId}/remote`, {
+            method: 'PATCH',
+            body: { baseRevision: 1, status: 'prepared', deviceId: remoteDevId },
+          })
+        ).status,
+      ).toBe(200)
+      expect(
+        (
+          await owner.request(`agent-rooms/${syncRoomId}/messages/${syncRemoteMsgId}/remote`, {
+            method: 'PATCH',
+            body: {
+              baseRevision: 2,
+              status: 'completed',
+              mentionId: syncMentionId,
+              sessionId: 'remote-ses-sync',
+              messageId: 'remote-reply-sync',
+              replyText:
+                'Linux 构建已通过（token sk-1234567890abcdef1234567890abcdef），'
+                + '构建检查正常。'.repeat(220)
+                + '@本地前端 请核对最终界面。',
+            },
+          })
+        ).status,
+      ).toBe(200)
+
+      // Cloud reply text is redacted, rendered inline, and triggers `@本地前端` relay automatically!
+      const relayed = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${syncRoomId}`)
+        return d.messages.some(m => m.triggerMessageId === syncRemoteMsgId && m.status === 'completed') ? d : undefined
+      })
+      const syncedMsg = relayed.messages.find(m => m.id === syncRemoteMsgId)!
+      expect(syncedMsg.text).toContain('Linux 构建已通过')
+      expect(syncedMsg.text).not.toContain('sk-1234567890abcdef1234567890abcdef')
+      expect(syncedMsg.mentions).toContain(localAgentId)
+      const localFollowUp = relayed.messages.find(m => m.triggerMessageId === syncRemoteMsgId)!
+      expect(localFollowUp.relayDepth).toBe(1)
+      expect(localFollowUp.sideSessionId).toBe(previousSession)
+      const task = await owner.json<TaskDetail>(`tasks/${previousSession}`)
+      const prompt = task.messages.findLast(m => m.role === 'user')!.text
+      expect(prompt).toContain('新观察员')
+      expect(prompt.split('请核对最终界面')).toHaveLength(2)
+      expect(prompt).not.toContain('sk-1234567890abcdef1234567890abcdef')
+
+      // Local Agent `@SSH后端` prepares an audited remote handoff card (never silently executes) with bounded handoff prompt!
+      const localHandoffTurn = await owner.json<{ room: AgentRoomDetail }>(`agent-rooms/${syncRoomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@本地前端 请回复 @SSH后端 在 Linux 上核验构建' },
+      })
+      expect(localHandoffTurn.room.room.id).toBe(syncRoomId)
+      const withPreparedHandoff = await waitFor<{ detail: AgentRoomDetail; handoff: AgentRoomDetail['messages'][number] }>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${syncRoomId}`)
+        const handoff = d.messages.find(
+          m => m.remote?.customAgentId === remoteAgentId && m.remote.status === 'prepared' && (m.relayDepth ?? 0) > 0,
+        )
+        return handoff ? { detail: d, handoff } : undefined
+      })
+      const handoffRead = await owner.json<{ promptText: string; syncRemoteReplies: boolean }>(
+        `agent-rooms/${syncRoomId}/messages/${withPreparedHandoff.handoff.id}/remote?dispatch=1`,
+      )
+      expect(handoffRead.syncRemoteReplies).toBe(true)
+      expect(handoffRead.promptText).toContain('来自本机聊天室「跨机同步群」@本地前端 的协作交接')
     },
   )
 
@@ -2148,6 +2287,744 @@ describe('Host Agent Chat Rooms integration', () => {
         expect(snapAfterSlow.tasks.some(t => t.roomOf?.roomId === roomId && t.roomOf?.agentId === slowAgentId)).toBe(false)
       } finally {
         for (const c of controllers) c.abort()
+      }
+    },
+  )
+
+  it(
+    'freezes outbound dispatch prompts & sync scopes, ignores running reply text, clears stale mentions, and enforces atomic relayLimit=1 under concurrent receipts (B1–B4)',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: true })
+      hosts.push(host)
+      const owner = await host.enroll({ listener: 'unix' })
+      const remoteHostA = 'a'.repeat(52)
+      const remoteHostB = 'b'.repeat(52)
+      const remoteAgentIdA = `agt_${randomUUID()}`
+      const remoteAgentIdB = `agt_${randomUUID()}`
+      const remoteDevA = 'dev_aaaaaaaaaaaaaaaaaaaaaa'
+      const remoteDevB = 'dev_bbbbbbbbbbbbbbbbbbbbbb'
+
+      const mkAgent = async (name: string, workComputer?: { hostId: string; agentId: string }) => {
+        const res = await owner.json<{ id?: string; agent?: { id: string } }>('custom-agents', {
+          method: 'POST',
+          body: {
+            requestId: randomUUID(),
+            name,
+            description: name,
+            harnessId: 'standard',
+            mode: 'agent',
+            instructions: `你是 ${name}`,
+            skills: [],
+            ...(workComputer ? { workComputer } : {}),
+          },
+        })
+        return res.id ?? res.agent!.id
+      }
+
+      const localA = await mkAgent('本地甲')
+      const localB = await mkAgent('本地乙')
+      const proxyA = await mkAgent('云端甲', { hostId: remoteHostA, agentId: remoteAgentIdA })
+      const proxyB = await mkAgent('云端乙', { hostId: remoteHostB, agentId: remoteAgentIdB })
+
+      // 1. B1 + B2: Room created WITHOUT syncRemoteReplies freezes promptText + syncReply=false on prepare.
+      const room1Created = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          title: '原房间名称',
+          memberIds: [localA, proxyA],
+          autoRelay: true,
+          relayLimit: 2,
+        },
+      })
+      const room1Id = room1Created.room.room.id
+      const post1 = await owner.json<{ room: AgentRoomDetail }>(`agent-rooms/${room1Id}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@云端甲 请执行初始检查' },
+      })
+      const remoteMsg1 = post1.room.messages.find(m => m.remote?.customAgentId === proxyA)!
+      const beforeRename = await owner.json<{ promptText: string; promptHash: string; syncRemoteReplies: boolean }>(
+        `agent-rooms/${room1Id}/messages/${remoteMsg1.id}/remote?dispatch=1`,
+      )
+      expect(beforeRename.syncRemoteReplies).toBe(false)
+
+      // Rename the room AND turn syncRemoteReplies ON: older prepared dispatch keeps its frozen promptText/hash AND syncRemoteReplies=false!
+      await owner.json(`agent-rooms/${room1Id}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: post1.room.room.revision, title: '改名后的房间', syncRemoteReplies: true },
+      })
+      const afterRename = await owner.json<{ promptText: string; promptHash: string; syncRemoteReplies: boolean }>(
+        `agent-rooms/${room1Id}/messages/${remoteMsg1.id}/remote?dispatch=1`,
+      )
+      expect(afterRename.promptText).toBe(beforeRename.promptText)
+      expect(afterRename.promptHash).toBe(beforeRename.promptHash)
+      expect(afterRename.syncRemoteReplies).toBe(false)
+
+      // Completing that older dispatch with replyText MUST NOT import replyText into the room because syncReply was frozen false.
+      const m1 = randomUUID()
+      const p1 = await owner.json<{ message: { remote: { revision: number } } }>(
+        `agent-rooms/${room1Id}/messages/${remoteMsg1.id}/remote`,
+        { method: 'PATCH', body: { baseRevision: 1, status: 'prepared', deviceId: remoteDevA } },
+      )
+      await owner.json(`agent-rooms/${room1Id}/messages/${remoteMsg1.id}/remote`, {
+        method: 'PATCH',
+        body: {
+          baseRevision: p1.message.remote.revision,
+          status: 'completed',
+          deviceId: remoteDevA,
+          mentionId: m1,
+          sessionId: 'ses-old',
+          messageId: 'msg-old',
+          replyText: '不应该被追溯同步的正文',
+        },
+      })
+      const room1AfterOld = await owner.json<AgentRoomDetail>(`agent-rooms/${room1Id}`)
+      expect(room1AfterOld.messages.find(m => m.id === remoteMsg1.id)?.text).toBe('')
+
+      // 2. B2 narrowing + B3 running-text rejection + B3 mention replacement + B4 concurrent relayLimit=1 enforcement.
+      const room2Created = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          title: '并发接力房',
+          memberIds: [localA, localB, proxyA, proxyB],
+          autoRelay: true,
+          syncRemoteReplies: true,
+          relayLimit: 1,
+        },
+      })
+      const room2Id = room2Created.room.room.id
+      const post2 = await owner.json<{ room: AgentRoomDetail }>(`agent-rooms/${room2Id}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@云端甲 @云端乙 并行调研后汇总' },
+      })
+      const rMsgA = post2.room.messages.find(m => m.remote?.customAgentId === proxyA)!
+      const rMsgB = post2.room.messages.find(m => m.remote?.customAgentId === proxyB)!
+      const mentionIdA = randomUUID()
+      const mentionIdB = randomUUID()
+
+      const claimA = await owner.json<{ message: { remote: { revision: number } } }>(`agent-rooms/${room2Id}/messages/${rMsgA.id}/remote`, {
+        method: 'PATCH',
+        body: { baseRevision: 1, status: 'prepared', deviceId: remoteDevA },
+      })
+      const claimB = await owner.json<{ message: { remote: { revision: number } } }>(`agent-rooms/${room2Id}/messages/${rMsgB.id}/remote`, {
+        method: 'PATCH',
+        body: { baseRevision: 1, status: 'prepared', deviceId: remoteDevB },
+      })
+
+      // B3: Sending `replyText` while status is `running` MUST be ignored (no intermediate text or mentions stored!).
+      const runA = await owner.json<{ message: { text: string; mentions?: string[]; remote: { revision: number } } }>(
+        `agent-rooms/${room2Id}/messages/${rMsgA.id}/remote`,
+        {
+          method: 'PATCH',
+          body: {
+            baseRevision: claimA.message.remote.revision,
+            status: 'running',
+            deviceId: remoteDevA,
+            mentionId: mentionIdA,
+            sessionId: 'ses-a',
+            replyText: '中间未完成草稿 @本地乙',
+          },
+        },
+      )
+      expect(runA.message.text).toBe('')
+      expect(runA.message.mentions).toBeUndefined()
+
+      // B4: Fire TWO concurrent completion receipts mentioning two different local agents while relayLimit === 1!
+      const [doneA, doneB] = await Promise.all([
+        owner.request(`agent-rooms/${room2Id}/messages/${rMsgA.id}/remote`, {
+          method: 'PATCH',
+          body: {
+            baseRevision: runA.message.remote.revision,
+            status: 'completed',
+            deviceId: remoteDevA,
+            mentionId: mentionIdA,
+            sessionId: 'ses-a',
+            messageId: 'msg-a',
+            replyText: '云端甲已完成，请 @本地甲 接手。',
+          },
+        }),
+        owner.request(`agent-rooms/${room2Id}/messages/${rMsgB.id}/remote`, {
+          method: 'PATCH',
+          body: {
+            baseRevision: claimB.message.remote.revision,
+            status: 'completed',
+            deviceId: remoteDevB,
+            mentionId: mentionIdB,
+            sessionId: 'ses-b',
+            messageId: 'msg-b',
+            replyText: '云端乙也已完成，请 @本地乙 核对。',
+          },
+        }),
+      ])
+      expect(doneA.status).toBe(200)
+      expect(doneB.status).toBe(200)
+
+      const room2After = await owner.json<AgentRoomDetail>(`agent-rooms/${room2Id}`)
+      // Both remote replies MUST be preserved in the room.
+      expect(room2After.messages.find(m => m.id === rMsgA.id)?.text).toBe('云端甲已完成，请 @本地甲 接手。')
+      expect(room2After.messages.find(m => m.id === rMsgB.id)?.text).toBe('云端乙也已完成，请 @本地乙 核对。')
+      // Strict relayLimit=1 invariant: consecutiveBotTurns MUST NOT exceed 1, at most 1 local relay started, overflow paused!
+      expect(room2After.room.consecutiveBotTurns).toBe(1)
+      const localRelays = room2After.messages.filter(
+        m => m.author.kind === 'agent' && (m.author.agentId === localA || m.author.agentId === localB),
+      )
+      expect(localRelays).toHaveLength(1)
+      expect(room2After.room.autoRelay).toBe(false)
+      expect(room2After.room.pausedReason).toBe('relay-limit')
+
+      // B3 mention replacement: updating a completed reply to text without `@` MUST completely clear old `mentions`.
+      const latestA = room2After.messages.find(m => m.id === rMsgA.id)!
+      expect(latestA.mentions).toEqual([localA])
+      const updatedNoMention = await owner.json<{ message: { text: string; mentions?: string[] } }>(
+        `agent-rooms/${room2Id}/messages/${rMsgA.id}/remote`,
+        {
+          method: 'PATCH',
+          body: {
+            baseRevision: latestA.remote!.revision,
+            status: 'completed',
+            deviceId: remoteDevA,
+            mentionId: mentionIdA,
+            sessionId: 'ses-a',
+            messageId: 'msg-a',
+            replyText: '云端甲最终修订：无需再提及任何成员。',
+          },
+        },
+      )
+      expect(updatedNoMention.message.text).toBe('云端甲最终修订：无需再提及任何成员。')
+      expect(updatedNoMention.message.mentions).toBeUndefined()
+    },
+  )
+
+  it(
+    'permanently revokes reply sync on older dispatches when toggled off then on, persists completed remote replies even when local relay Harness is unavailable, and requires messageId before importing replyText (B2-v4/B3-v4/B4-v4)',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: false })
+      hosts.push(host)
+      const owner = await host.enroll({ listener: 'unix' })
+      const remoteHostId = 'd'.repeat(52)
+      const remoteDevId = 'dev_dddddddddddddddddddddd'
+
+      // Register a temporary ACP harness for a local agent, then remove it later to test B3-v4.
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'b3-temp-acp',
+              name: 'Temp ACP',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      const mkAgent = async (body: Record<string, unknown>) => {
+        const res = await owner.json<{ id?: string; agent?: { id: string } }>('custom-agents', {
+          method: 'POST',
+          body: { requestId: randomUUID(), mode: 'agent', instructions: '助手', skills: [], ...body },
+        })
+        return res.id ?? res.agent!.id
+      }
+      const localBroken = await mkAgent({ name: '本地故障成员', description: '本地', harnessId: 'b3-temp-acp' })
+      const proxyRemote = await mkAgent({
+        name: '云端回执成员',
+        description: '远端',
+        harnessId: 'standard',
+        workComputer: { hostId: remoteHostId, agentId: `agt_${randomUUID()}` },
+      })
+
+      const created = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          title: '回执完整性验证房',
+          memberIds: [localBroken, proxyRemote],
+          autoRelay: true,
+          syncRemoteReplies: true,
+          relayLimit: 2,
+        },
+      })
+      const roomId = created.room.room.id
+
+      // 1. B2-v4: Prepare turn M1 while syncRemoteReplies=true, then toggle OFF -> ON: M1 MUST stay revoked!
+      const post1 = await owner.json<{ room: AgentRoomDetail }>(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@云端回执成员 第一条任务' },
+      })
+      const m1 = post1.room.messages.find(m => m.remote?.customAgentId === proxyRemote)!
+      const revOff = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: post1.room.room.revision, syncRemoteReplies: false },
+      })
+      await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: revOff.room.revision, syncRemoteReplies: true },
+      })
+      const m1Dispatch = await owner.json<{ syncRemoteReplies: boolean }>(`agent-rooms/${roomId}/messages/${m1.id}/remote?dispatch=1`)
+      expect(m1Dispatch.syncRemoteReplies).toBe(false)
+
+      const claim1 = await owner.json<{ message: { remote: { revision: number } } }>(`agent-rooms/${roomId}/messages/${m1.id}/remote`, {
+        method: 'PATCH',
+        body: { baseRevision: 1, status: 'prepared', deviceId: remoteDevId },
+      })
+      await owner.json(`agent-rooms/${roomId}/messages/${m1.id}/remote`, {
+        method: 'PATCH',
+        body: {
+          baseRevision: claim1.message.remote.revision,
+          status: 'completed',
+          deviceId: remoteDevId,
+          mentionId: randomUUID(),
+          sessionId: 'ses-revoked',
+          messageId: 'msg-revoked',
+          replyText: '已关闭过的旧投递不应恢复同步',
+        },
+      })
+      const afterM1 = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+      expect(afterM1.messages.find(m => m.id === m1.id)?.text).toBe('')
+
+      // 2. B4-v4 + B3-v4: Prepare turn M2 now that syncRemoteReplies=true again, delete localBroken's Harness!
+      const post2 = await owner.json<{ room: AgentRoomDetail }>(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@云端回执成员 第二条任务' },
+      })
+      const m2 = post2.room.messages.findLast(m => m.remote?.customAgentId === proxyRemote)!
+      const claim2 = await owner.json<{ message: { remote: { revision: number } } }>(`agent-rooms/${roomId}/messages/${m2.id}/remote`, {
+        method: 'PATCH',
+        body: { baseRevision: 1, status: 'prepared', deviceId: remoteDevId },
+      })
+
+      // B4-v4: Completing WITHOUT `messageId` MUST NOT import `replyText` into the room!
+      const mention2 = randomUUID()
+      const noMsgId = await owner.request(`agent-rooms/${roomId}/messages/${m2.id}/remote`, {
+        method: 'PATCH',
+        body: {
+          baseRevision: claim2.message.remote.revision,
+          status: 'completed',
+          deviceId: remoteDevId,
+          mentionId: mention2,
+          sessionId: 'ses-m2',
+          replyText: '缺少消息ID不应入室',
+        },
+      })
+      expect(noMsgId.status).toBe(200)
+      const afterNoMsgId = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+      const m2NoId = afterNoMsgId.messages.find(m => m.id === m2.id)!
+      expect(m2NoId.status).toBe('completed')
+      expect(m2NoId.text).toBe('')
+
+      // Now remove `b3-temp-acp` so localBroken's Harness is unavailable when remote M2 completes with `@本地故障成员`.
+      expect((await owner.confirmed('agents/b3-temp-acp', { method: 'DELETE' })).status).toBe(200)
+
+      // B3-v4: Delivering verified `messageId` + `replyText` mentioning `@本地故障成员` MUST return 200 and save the remote reply!
+      const withMsgId = await owner.request(`agent-rooms/${roomId}/messages/${m2.id}/remote`, {
+        method: 'PATCH',
+        body: {
+          baseRevision: m2NoId.remote!.revision,
+          status: 'completed',
+          deviceId: remoteDevId,
+          mentionId: mention2,
+          sessionId: 'ses-m2',
+          messageId: 'msg-m2-final',
+          replyText: '远端结论已全部完成，请 @本地故障成员 接手！',
+        },
+      })
+      expect(withMsgId.status).toBe(200)
+      const afterB3 = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+      expect(afterB3.messages.find(m => m.id === m2.id)?.text).toBe('远端结论已全部完成，请 @本地故障成员 接手！')
+      expect(afterB3.room.autoRelay).toBe(false)
+      expect(afterB3.room.pausedReason).toBe('error')
+      expect(afterB3.messages.some(m => m.author.kind === 'system' && m.text.includes('远端回复已保存，但未能自动接力本机成员'))).toBe(true)
+    },
+  )
+
+  it(
+    'blocks local auto-relay for late replies from removed remote members or after switching room project, tracks replySyncPending in remote-turns, and restores pendingRelays when continue-limit fails (R5 P1 #2 + P2s)',
+    SLOW,
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), 'latch-room-r5-'))
+      tempDirs.push(root)
+      const dataDir = join(root, 'data')
+      const workspaceRoot = join(root, 'workspace')
+      const proj1Dir = join(root, 'proj-1')
+      const proj2Dir = join(root, 'proj-2')
+      await mkdir(proj1Dir, { recursive: true })
+      await mkdir(proj2Dir, { recursive: true })
+      const host = await startTestHost({ demo: true, dataDir, workspaceRoot })
+      hosts.push(host)
+      const owner = await host.enroll({ listener: 'unix' })
+      const ws1 = ((await (await owner.addFolders({ paths: [proj1Dir], name: '项目一' })).json()) as { workspace: { id: string } })
+        .workspace
+      const ws2 = ((await (await owner.addFolders({ paths: [proj2Dir], name: '项目二' })).json()) as { workspace: { id: string } })
+        .workspace
+
+      const repliesFile = join(root, 'r5-acp-replies.json')
+      await writeFile(repliesFile, JSON.stringify(['本地成员已响应第一轮', '本地成员已响应第二轮']))
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'r5-local-acp',
+              name: 'R5 Local ACP',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: repliesFile },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      const mkAgent = async (body: Record<string, unknown>) => {
+        const res = await owner.json<{ id?: string; agent?: { id: string } }>('custom-agents', {
+          method: 'POST',
+          body: { requestId: randomUUID(), mode: 'agent', instructions: '助手', skills: [], ...body },
+        })
+        return res.id ?? res.agent!.id
+      }
+      const localMember = await mkAgent({ name: '本地接力员', description: '本地', harnessId: 'r5-local-acp' })
+      const remoteHostId = 'e'.repeat(52)
+      const remoteDevId = 'dev_eeeeeeeeeeeeeeeeeeeeee'
+      const remoteMember = await mkAgent({
+        name: '远端成员',
+        description: '远端',
+        harnessId: 'standard',
+        workComputer: { hostId: remoteHostId, agentId: `agt_${randomUUID()}` },
+      })
+
+      // 1. Removed remote member's late reply saves as history (200) WITHOUT triggering local auto-relay!
+      const room1Created = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          title: '退群防接力房',
+          memberIds: [localMember, remoteMember],
+          autoRelay: true,
+          syncRemoteReplies: true,
+          relayLimit: 2,
+        },
+      })
+      const room1Id = room1Created.room.room.id
+      const post1 = await owner.json<{ room: AgentRoomDetail }>(`agent-rooms/${room1Id}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@远端成员 先看下线上状态' },
+      })
+      const r1Msg = post1.room.messages.find(m => m.remote?.customAgentId === remoteMember)!
+      const claim1 = await owner.json<{ message: { remote: { revision: number } } }>(`agent-rooms/${room1Id}/messages/${r1Msg.id}/remote`, {
+        method: 'PATCH',
+        body: { baseRevision: 1, status: 'prepared', deviceId: remoteDevId },
+      })
+      // Remove remoteMember from the room BEFORE its late completed reply arrives!
+      const room1BeforeRemove = await owner.json<AgentRoomDetail>(`agent-rooms/${room1Id}`)
+      const afterRemove = await owner.json<AgentRoomDetail>(`agent-rooms/${room1Id}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: room1BeforeRemove.room.revision, removeMemberId: remoteMember },
+      })
+      expect(afterRemove.members.map(m => m.agentId)).toEqual([localMember])
+      const restored = await owner.json<AgentRoomDetail>(`agent-rooms/${room1Id}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: afterRemove.room.revision, addMemberId: remoteMember },
+      })
+      expect(restored.members.map(m => m.agentId)).toContain(remoteMember)
+
+      const lateRemovedRes = await owner.request(`agent-rooms/${room1Id}/messages/${r1Msg.id}/remote`, {
+        method: 'PATCH',
+        body: {
+          baseRevision: claim1.message.remote.revision,
+          status: 'completed',
+          deviceId: remoteDevId,
+          mentionId: randomUUID(),
+          sessionId: 'ses-r5-removed',
+          messageId: 'msg-r5-removed',
+          replyText: '已查完，请 @本地接力员 立即修改代码！',
+        },
+      })
+      expect(lateRemovedRes.status).toBe(200)
+      const room1Final = await owner.json<AgentRoomDetail>(`agent-rooms/${room1Id}`)
+      expect(room1Final.messages.find(m => m.id === r1Msg.id)?.text).toBe('已查完，请 @本地接力员 立即修改代码！')
+      // ZERO local relay message created!
+      expect(room1Final.messages.filter(m => m.author.kind === 'agent' && m.author.agentId === localMember)).toHaveLength(0)
+
+      // 2. Switched project's late reply saves as history (200) WITHOUT triggering local auto-relay + replySyncPending tracking!
+      const room2Created = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          title: '切项目防接力房',
+          workspaceId: ws1.id,
+          memberIds: [localMember, remoteMember],
+          autoRelay: true,
+          syncRemoteReplies: true,
+          relayLimit: 2,
+        },
+      })
+      const room2Id = room2Created.room.room.id
+      const post2 = await owner.json<{ room: AgentRoomDetail }>(`agent-rooms/${room2Id}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@远端成员 检查项目一' },
+      })
+      const r2Msg = post2.room.messages.find(m => m.remote?.customAgentId === remoteMember)!
+      const claim2 = await owner.json<{ message: { remote: { revision: number } } }>(`agent-rooms/${room2Id}/messages/${r2Msg.id}/remote`, {
+        method: 'PATCH',
+        body: { baseRevision: 1, status: 'prepared', deviceId: remoteDevId },
+      })
+      // Mark terminal completed with `replySyncPending: true` (simulating failed `?includeReply=1`).
+      const mention2 = randomUUID()
+      const pendingSyncRes = await owner.request(`agent-rooms/${room2Id}/messages/${r2Msg.id}/remote`, {
+        method: 'PATCH',
+        body: {
+          baseRevision: claim2.message.remote.revision,
+          status: 'completed',
+          deviceId: remoteDevId,
+          mentionId: mention2,
+          sessionId: 'ses-r5-proj',
+          messageId: 'msg-r5-proj',
+          replySyncPending: true,
+        },
+      })
+      expect(pendingSyncRes.status).toBe(200)
+      // `GET /agent-rooms/remote-turns` MUST keep including this completed turn while `replySyncPending` is set!
+      const tracked = await owner.json<{ turns: Array<{ roomId: string; messageId: string }> }>('agent-rooms/remote-turns')
+      expect(tracked.turns).toContainEqual({ roomId: room2Id, messageId: r2Msg.id })
+      // Internal `replySyncPending` MUST NOT leak in public room detail.
+      const detailWhilePending = await owner.json<AgentRoomDetail>(`agent-rooms/${room2Id}`)
+      expect('replySyncPending' in detailWhilePending.messages.find(m => m.id === r2Msg.id)!).toBe(false)
+
+      // Switch room2 from project 1 to project 2 before the reply body arrives!
+      const afterSwitch = await owner.json<AgentRoomDetail>(`agent-rooms/${room2Id}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: detailWhilePending.room.revision, workspaceId: ws2.id },
+      })
+      expect(afterSwitch.room.workspaceId).toBe(ws2.id)
+      const switchedBack = await owner.json<AgentRoomDetail>(`agent-rooms/${room2Id}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: afterSwitch.room.revision, workspaceId: ws1.id },
+      })
+      expect(switchedBack.room.workspaceId).toBe(ws1.id)
+
+      // Now deliver the recovered reply body mentioning `@本地接力员`!
+      const recoveredRes = await owner.request(`agent-rooms/${room2Id}/messages/${r2Msg.id}/remote`, {
+        method: 'PATCH',
+        body: {
+          baseRevision: detailWhilePending.messages.find(m => m.id === r2Msg.id)!.remote!.revision,
+          status: 'completed',
+          deviceId: remoteDevId,
+          mentionId: mention2,
+          sessionId: 'ses-r5-proj',
+          messageId: 'msg-r5-proj',
+          replyText: '项目一结论已出，请 @本地接力员 改动代码',
+        },
+      })
+      expect(recoveredRes.status).toBe(200)
+      const room2Final = await owner.json<AgentRoomDetail>(`agent-rooms/${room2Id}`)
+      expect(room2Final.messages.find(m => m.id === r2Msg.id)?.text).toBe('项目一结论已出，请 @本地接力员 改动代码')
+      // ZERO local auto-relay after switching projects, AND `replySyncPending` cleared from `remote-turns`!
+      expect(room2Final.messages.filter(m => m.author.kind === 'agent' && m.author.agentId === localMember)).toHaveLength(0)
+      const trackedAfter = await owner.json<{ turns: Array<{ roomId: string; messageId: string }> }>('agent-rooms/remote-turns')
+      expect(trackedAfter.turns).not.toContainEqual({ roomId: room2Id, messageId: r2Msg.id })
+
+      // 3. `continue-limit` preserves `pendingRelays` & `pausedReason: 'relay-limit'` when dispatch fails, and succeeds once restored!
+      const room3Created = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          title: '接力上限恢复房',
+          memberIds: [localMember, remoteMember],
+          autoRelay: true,
+          syncRemoteReplies: true,
+          relayLimit: 1,
+        },
+      })
+      const room3Id = room3Created.room.room.id
+      // Consume 1 relay slot first, then complete a remote message mentioning `@本地接力员` to queue overflow & hit `relay-limit`.
+      const post3a = await owner.json<{ room: AgentRoomDetail }>(`agent-rooms/${room3Id}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@远端成员 触发第一轮' },
+      })
+      const m3a = post3a.room.messages.find(m => m.remote?.customAgentId === remoteMember)!
+      const c3a = await owner.json<{ message: { remote: { revision: number } } }>(`agent-rooms/${room3Id}/messages/${m3a.id}/remote`, {
+        method: 'PATCH',
+        body: { baseRevision: 1, status: 'prepared', deviceId: remoteDevId },
+      })
+      // Complete m3a mentioning `@本地接力员`: consumes the 1 relay slot (consecutiveBotTurns -> 1).
+      await owner.json(`agent-rooms/${room3Id}/messages/${m3a.id}/remote`, {
+        method: 'PATCH',
+        body: {
+          baseRevision: c3a.message.remote.revision,
+          status: 'completed',
+          deviceId: remoteDevId,
+          mentionId: randomUUID(),
+          sessionId: 'ses-r3-1',
+          messageId: 'msg-r3-1',
+          replyText: '第一轮完成，请 @本地接力员 跟进',
+        },
+      })
+      await vi.waitFor(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room3Id}`)
+        expect(d.messages.some(m => m.author.kind === 'agent' && m.author.agentId === localMember && m.status === 'completed')).toBe(true)
+      })
+      // Now prepare & complete a second remote turn in the same consecutive chain -> hits `relay-limit` and queues `localMember`!
+      const post3b = await owner.json<{ room: AgentRoomDetail }>(`agent-rooms/${room3Id}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@远端成员 触发溢出' },
+      })
+      // Note: posting a person message resets consecutiveBotTurns to 0, so send 2 mentions in one remote reply:
+      // first wait — easier: set room3 relayLimit=1 via another message? Even cleaner: create a second local member!
+      const localMember2 = await mkAgent({ name: '本地二号员', description: '本地2', harnessId: 'r5-local-acp' })
+      const room3WithTwo = await owner.json<AgentRoomDetail>(`agent-rooms/${room3Id}`, {
+        method: 'PATCH',
+        body: {
+          requestId: randomUUID(),
+          baseRevision: post3b.room.room.revision,
+          addMemberId: localMember2,
+        },
+      })
+      const m3b = room3WithTwo.messages.findLast(m => m.remote?.customAgentId === remoteMember)!
+      const c3b = await owner.json<{ message: { remote: { revision: number } } }>(`agent-rooms/${room3Id}/messages/${m3b.id}/remote`, {
+        method: 'PATCH',
+        body: { baseRevision: 1, status: 'prepared', deviceId: remoteDevId },
+      })
+      // Mention BOTH `@本地接力员` and `@本地二号员` with relayLimit=1 -> 1st dispatches, 2nd queues into `pendingRelays` with `pausedReason: 'relay-limit'`!
+      await owner.json(`agent-rooms/${room3Id}/messages/${m3b.id}/remote`, {
+        method: 'PATCH',
+        body: {
+          baseRevision: c3b.message.remote.revision,
+          status: 'completed',
+          deviceId: remoteDevId,
+          mentionId: randomUUID(),
+          sessionId: 'ses-r3-2',
+          messageId: 'msg-r3-2',
+          replyText: '请 @本地接力员 和 @本地二号员 分别核对',
+        },
+      })
+      await vi.waitFor(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room3Id}`)
+        expect(d.room.pausedReason).toBe('relay-limit')
+        expect(
+          d.messages.filter(m => m.author.kind === 'agent' && m.author.agentId === localMember && m.status === 'completed'),
+        ).toHaveLength(2)
+      })
+      // Remove `r5-local-acp` so `continue-limit` fails during dispatch!
+      expect((await owner.confirmed('agents/r5-local-acp', { method: 'DELETE' })).status).toBe(200)
+      const failedContinue = await owner.request(`agent-rooms/${room3Id}/control`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), action: 'continue-limit' },
+      })
+      expect(failedContinue.status).toBe(409)
+      // Room MUST stay paused on `relay-limit` (NOT flipped to autoRelay: true with dropped queue!).
+      const afterFailedContinue = await owner.json<AgentRoomDetail>(`agent-rooms/${room3Id}`)
+      expect(afterFailedContinue.room.pausedReason).toBe('relay-limit')
+      expect(afterFailedContinue.room.autoRelay).toBe(false)
+
+      // Re-add `r5-local-acp` and retry `continue-limit` -> queued `@本地二号员` MUST now dispatch cleanly!
+      await writeFile(repliesFile, JSON.stringify(['二号员补跑完成']))
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'r5-local-acp',
+              name: 'R5 Local ACP',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: repliesFile },
+            },
+          })
+        ).status,
+      ).toBe(201)
+      const okContinue = await owner.request(`agent-rooms/${room3Id}/control`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), action: 'continue-limit' },
+      })
+      expect(okContinue.status).toBe(200)
+      await vi.waitFor(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room3Id}`)
+        expect(d.messages.some(m => m.author.kind === 'agent' && m.author.agentId === localMember2 && m.status === 'completed')).toBe(true)
+      })
+      // The original member's driver did not support resume after its removal. Only an explicit retry starts a new session.
+      await writeFile(repliesFile, JSON.stringify(['新会话核对完成']))
+      const prior = (await owner.json<AgentRoomDetail>(`agent-rooms/${room3Id}`)).members.find(m => m.agentId === localMember)!.sessionId
+      const postedLost = await owner.json<{ room: AgentRoomDetail }>(`agent-rooms/${room3Id}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@本地接力员 核对恢复后的进度' },
+      })
+      const userMessage = postedLost.room.messages.findLast(m => m.author.kind === 'person')!
+      const failed = await waitFor(async () => {
+        const room = await owner.json<AgentRoomDetail>(`agent-rooms/${room3Id}`)
+        return room.messages.find(m => m.triggerMessageId === userMessage.id && m.status === 'failed')
+      })
+      expect(failed.error).toContain('历史记录已保留')
+      await owner.json(`agent-rooms/${room3Id}/control`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), action: 'retry', messageId: failed.id },
+      })
+      const retried = await waitFor(async () => {
+        const room = await owner.json<AgentRoomDetail>(`agent-rooms/${room3Id}`)
+        return room.messages.find(m => m.triggerMessageId === userMessage.id && m.status === 'completed')
+      })
+      expect(retried.sideSessionId).toBeTruthy()
+      expect(retried.sideSessionId).not.toBe(prior)
+      expect((await owner.json<TaskDetail>(`tasks/${retried.sideSessionId}`)).messages.find(m => m.role === 'user')?.text).toContain(
+        '核对恢复后的进度',
+      )
+
+      // Removing either end of a queued relay permanently withdraws that hop, even if the member rejoins.
+      const queued = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          title: '接力撤销',
+          memberIds: [localMember, localMember2, remoteMember],
+          syncRemoteReplies: true,
+          autoRelay: true,
+          relayLimit: 1,
+        },
+      })
+      const path = `agent-rooms/${queued.room.room.id}`
+      await writeFile(repliesFile, JSON.stringify(['已核对', '已核对']))
+      for (const removed of [remoteMember, localMember2]) {
+        const post = await owner.json<{ room: AgentRoomDetail }>(path + '/messages', {
+          method: 'POST',
+          body: { requestId: randomUUID(), text: '@远端成员 请求复核' },
+        })
+        const turn = post.room.messages.findLast(m => m.remote?.customAgentId === remoteMember)!
+        const receiptPath = path + '/messages/' + turn.id + '/remote'
+        await owner.json(receiptPath, { method: 'PATCH', body: { baseRevision: 1, status: 'prepared', deviceId: remoteDevId } })
+        await owner.json(receiptPath, {
+          method: 'PATCH',
+          body: {
+            baseRevision: 2,
+            status: 'completed',
+            deviceId: remoteDevId,
+            mentionId: randomUUID(),
+            sessionId: 'ses-queued',
+            messageId: 'msg-queued',
+            replyText: '请 @本地接力员 和 @本地二号员 分别核对',
+          },
+        })
+        const paused = await waitFor(async () => {
+          const result = await owner.json<AgentRoomDetail>(path)
+          return result.room.pausedReason === 'relay-limit'
+            && result.messages.some(m => m.triggerMessageId === turn.id && m.status === 'completed')
+            ? result
+            : undefined
+        })
+        const removedState = await owner.json<AgentRoomDetail>(path, {
+          method: 'PATCH',
+          body: { requestId: randomUUID(), baseRevision: paused.room.revision, removeMemberId: removed },
+        })
+        await owner.json(path, {
+          method: 'PATCH',
+          body: { requestId: randomUUID(), baseRevision: removedState.room.revision, addMemberId: removed },
+        })
+        const resumed = await owner.json<AgentRoomDetail>(path + '/control', {
+          method: 'POST',
+          body: { requestId: randomUUID(), action: 'continue-limit' },
+        })
+        expect(resumed.messages.filter(m => m.triggerMessageId === turn.id)).toHaveLength(1)
       }
     },
   )

@@ -1510,8 +1510,9 @@ export function useHarness(startAtHome = false) {
         if (!parked) return
         parked = false
         setParkedSession(null)
+        // Resume silently in the background without flashing `reconnecting` or disabling controls;
+        // real network failures still transition state via the SSE error handler.
         if (!disposed && isOnline() && guard.current.current(ticket)) {
-          setConnection('reconnecting')
           reconnect(true)
         }
       } else if (!parked && idleTimer === undefined) {

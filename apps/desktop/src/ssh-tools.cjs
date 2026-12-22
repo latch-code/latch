@@ -1,86 +1,151 @@
 'use strict'
 // SSH tools belong to the local workbench. Remote pages may only request that the trusted
-// local sheet be shown. They never receive a pty, a port number on this Mac, or terminal output.
+// local dock/sheet be shown. They never receive a pty, a port number on this Mac, or terminal output.
 const { spawn } = require('node:child_process')
+const { lstatSync } = require('node:fs')
 const { createServer } = require('node:net')
 const { lstat } = require('node:fs/promises')
-const { settings, sshEnvironment } = require('./ssh-computers.cjs')
-const { openSshPty, masterArgs } = require('./ssh-pty.cjs')
+const { parseSshTarget, settings, sshEnvironment } = require('./ssh-computers.cjs')
+const { openSshPty } = require('./ssh-pty.cjs')
 const CHANNEL = 'latch:computers:ssh-tool-event'
 const PORT_LIMIT = 8
-const SOCKET_LIMIT = 24
+const SESSION_LIMIT = 8
+const FORWARD_TIMEOUT_MS = 5_000
 const validPort = value => Number.isInteger(value) && value > 0 && value <= 65535
 const denied = { ok: false, error: 'forbidden' }
 const closed = { ok: false, error: 'ssh-unreachable' }
 
-// Bind the OS-assigned port only on IPv4 loopback. Each browser connection gets one direct-tcpip
-// channel on the verified master. No forwarding directives from the person's ssh config are added.
-async function forwardLoopback({ target, remotePort, master, active, recheck }) {
-  const sockets = new Set()
-  let stopped = false
-  let refreshing
-  const server = createServer({ pauseOnConnect: true }, socket => {
-    socket.on('error', () => socket.destroy())
-    if (stopped || !active() || sockets.size >= SOCKET_LIMIT) {
-      socket.destroy()
+/** Reserves a free ephemeral loopback port on 127.0.0.1 so ControlMaster can bind it cleanly. */
+async function pickLoopbackPort() {
+  const probe = createServer()
+  try {
+    await new Promise((resolve, reject) => {
+      probe.once('error', reject)
+      probe.listen(0, '127.0.0.1', () => {
+        probe.off('error', reject)
+        resolve(undefined)
+      })
+    })
+    const address = probe.address()
+    if (!address || typeof address === 'string' || !validPort(address.port)) throw new Error('Missing loopback port')
+    return address.port
+  } finally {
+    await new Promise(resolve => probe.close(() => resolve(undefined)))
+  }
+}
+
+/** Runs an OpenSSH ControlMaster `-O forward` or `-O cancel` for a single IPv4 loopback tunnel. */
+function runControlForward({ parsed, controlPath, operation, localPort, remotePort, spawnProcess = spawn }) {
+  const args = [
+    '-O',
+    operation,
+    '-S',
+    controlPath,
+    '-F',
+    '/dev/null',
+    '-o',
+    'ProxyCommand=/usr/bin/false',
+    '-o',
+    'ClearAllForwardings=no',
+    '-o',
+    'ExitOnForwardFailure=yes',
+    ...(parsed.port !== undefined ? ['-p', String(parsed.port)] : []),
+    '-L',
+    `127.0.0.1:${localPort}:127.0.0.1:${remotePort}`,
+    '--',
+    parsed.destination,
+  ]
+  return new Promise(resolve => {
+    let child
+    try {
+      child = spawnProcess(settings.sshPath, args, {
+        stdio: 'ignore',
+        env: sshEnvironment(process.env),
+        windowsHide: true,
+        timeout: FORWARD_TIMEOUT_MS,
+        killSignal: 'SIGKILL',
+      })
+    } catch {
+      resolve(false)
       return
     }
-    sockets.add(socket)
-    socket.once('close', () => sockets.delete(socket))
-    const serve = async () => {
-      // OpenSSH expires an idle ControlMaster. Verify the identity again before replacing it.
-      if (!(await lstat(master.path).catch(() => undefined))?.isSocket()) {
-        refreshing ??= recheck().finally(() => {
-          refreshing = undefined
-        })
-        const next = await refreshing
-        if (!next || next.port === remotePort) {
-          socket.destroy()
-          return
-        }
-        master = next
-      }
-      if (stopped || !active() || socket.destroyed) {
-        socket.destroy()
-        return
-      }
-      const child = spawn(settings.sshPath, ['-T', '-W', `127.0.0.1:${remotePort}`, ...masterArgs(target, master.path)], {
-        env: sshEnvironment(process.env),
-        stdio: ['pipe', 'pipe', 'ignore'],
-        windowsHide: true,
-      })
-      child.stdin.on('error', () => socket.destroy())
-      child.stdout.on('error', () => socket.destroy())
-      child.once('error', () => socket.destroy())
-      child.once('close', () => socket.end())
-      socket.once('close', () => {
-        if (child.exitCode === null) child.kill()
-      })
-      socket.pipe(child.stdin)
-      child.stdout.pipe(socket)
+    child.once('error', () => resolve(false))
+    child.once('close', code => resolve(code === 0))
+  })
+}
+
+/**
+ * Native zero-fork loopback forwarding via OpenSSH ControlMaster (`-O forward` / `-O cancel`): all concurrent TCP
+ * streams (HTTP/2, HMR, WebSockets) multiplex directly inside the single verified ControlMaster process without
+ * spawning `ssh -W` per connection. No forwarding directives from `~/.ssh/config` are read (`-F /dev/null`).
+ */
+async function forwardLoopback({ target, remotePort, master, active, recheck, spawnProcess = spawn }) {
+  const parsed = parseSshTarget(target)
+  if (!parsed) throw new Error('Invalid SSH target')
+  let activeMaster = master
+  let socket = await lstat(activeMaster.path).catch(() => undefined)
+  if (!socket?.isSocket()) {
+    const next = await recheck()
+    if (!next || next.port === remotePort) throw new Error('SSH master unavailable')
+    activeMaster = next
+    socket = await lstat(next.path)
+    if (!socket.isSocket()) throw new Error('SSH master unavailable')
+  }
+  // ControlPersist can expire while the ports view is hidden. A successor at the same path owns different listeners.
+  const alive = () => {
+    try {
+      const current = lstatSync(activeMaster.path, { throwIfNoEntry: false })
+      return Boolean(
+        current?.isSocket() && current.dev === socket.dev && current.ino === socket.ino && current.birthtimeMs === socket.birthtimeMs,
+      )
+    } catch {
+      // An I/O error does not establish that the listener is gone.
+      return true
     }
-    void serve().catch(() => socket.destroy())
-  })
-  function close() {
-    if (stopped) return
-    stopped = true
-    server.close()
-    for (const socket of sockets) socket.destroy()
   }
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      server.off('error', reject)
-      resolve(undefined)
+  if (!active()) throw new Error('SSH session inactive')
+  let boundPort
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const candidate = await pickLoopbackPort()
+    if (!active() || !alive()) throw new Error('SSH master unavailable')
+    const ok = await runControlForward({
+      parsed,
+      controlPath: activeMaster.path,
+      operation: 'forward',
+      localPort: candidate,
+      remotePort,
+      spawnProcess,
     })
-  })
-  server.on('error', close)
-  const address = server.address()
-  if (!address || typeof address === 'string') {
-    close()
-    throw new Error('Missing loopback listener')
+    if (ok) {
+      boundPort = candidate
+      break
+    }
   }
-  return { localPort: address.port, remotePort, close }
+  if (boundPort === undefined) throw new Error('SSH port forward failed')
+  let stopped = false
+  let closing
+  async function close() {
+    if (stopped || !alive()) return true
+    if (closing) return closing
+    closing = (async () => {
+      const ok = await runControlForward({
+        parsed,
+        controlPath: activeMaster.path,
+        operation: 'cancel',
+        localPort: boundPort,
+        remotePort,
+        spawnProcess,
+      })
+      // If `-O cancel` failed only because the control master socket is already gone, the forward is also gone.
+      const confirmedGone = ok || !alive()
+      if (confirmedGone) stopped = true
+      return confirmedGone
+    })().finally(() => {
+      closing = undefined
+    })
+    return closing
+  }
+  return { localPort: boundPort, remotePort, close, alive }
 }
 
 function createSshTools({ binding, master, authorize, visit, openPty = openSshPty, forward = forwardLoopback }) {
@@ -88,6 +153,7 @@ function createSshTools({ binding, master, authorize, visit, openPty = openSshPt
   const launches = new Map()
   const ports = new Map()
   const owners = new WeakSet()
+  let orphanSeq = 0
   let disposed = false
   function valid(session) {
     return (
@@ -99,14 +165,31 @@ function createSshTools({ binding, master, authorize, visit, openPty = openSshPt
     )
   }
   const send = (session, body) => {
-    if (session.owner.isDestroyed() || session.owner.mainFrame !== session.frame) return
+    if (!session.owner || session.owner.isDestroyed() || session.owner.mainFrame !== session.frame) return
     session.owner.send(CHANNEL, { hostId: session.hostId, ...body })
+  }
+  function pruneExpiredPorts() {
+    for (const [key, port] of ports) {
+      if (port.alive?.() === false) {
+        port.clearRetry()
+        ports.delete(key)
+      }
+    }
   }
   function cleanup(owner) {
     // Navigation can reuse a main frame. Cancel authorizations already awaiting SSH as well.
     for (const pending of launches.values()) if (pending.owner === owner || !valid(pending)) pending.cancelled = true
-    for (const item of [...ports.values(), ...sessions.values()]) {
+    for (const item of [...sessions.values()]) {
       if (item.owner === owner || !valid(item)) item.close()
+    }
+    for (const item of [...ports.values()]) {
+      if (item.orphaned) {
+        if (!disposed && !item.stopping) void item.stopOnce()
+        continue
+      }
+      if (item.owner === owner || !valid(item)) {
+        item.orphan()
+      }
     }
   }
   function watch(owner) {
@@ -120,7 +203,7 @@ function createSshTools({ binding, master, authorize, visit, openPty = openSshPt
   }
   const list = (owner, hostId) =>
     [...ports.values()]
-      .filter(item => item.owner === owner && item.hostId === hostId && valid(item))
+      .filter(item => item.hostId === hostId && ((item.owner === owner && valid(item)) || item.orphaned))
       .map(({ localPort, remotePort }) => ({ localPort, remotePort }))
   async function invoke(owner, raw, gesture) {
     if (disposed || !raw || typeof raw !== 'object' || owner.isDestroyed()) return denied
@@ -162,20 +245,33 @@ function createSshTools({ binding, master, authorize, visit, openPty = openSshPt
       return denied
     const current = binding(hostId, projectId)
     if (!current) return denied
+    if (op !== 'start') pruneExpiredPorts()
     if (op === 'list') return { ok: true, ports: list(owner, hostId) }
     if (!gesture()) return { ok: false, error: 'gesture-required' }
     const key = `${hostId}:${remotePort}`
     const item = ports.get(key)
     if (op === 'remove' || op === 'visit') {
-      if (!validPort(remotePort) || !item || item.owner !== owner || !valid(item)) return denied
-      if (op === 'remove') item.close()
-      else if (!(await visit(`http://127.0.0.1:${item.localPort}/`))) return denied
+      const owned = Boolean(item && item.owner === owner && valid(item))
+      const recoverableOrphan = Boolean(op === 'remove' && item && item.orphaned)
+      if (!validPort(remotePort) || (!owned && !recoverableOrphan)) return denied
+      if (op === 'remove') {
+        // If an automatic orphan cleanup attempt is already in flight, wait for it before rejecting or retrying.
+        if (item.orphaned && item.stoppingPromise) {
+          await item.stoppingPromise
+          if (!ports.has(key)) return { ok: true, ports: list(owner, hostId) }
+        }
+        if (item.stopping) return { ok: false, error: 'busy' }
+        const stopped = await item.stopOnce()
+        if (!stopped) return { ok: false, error: 'ssh-port-stop-failed', ports: list(owner, hostId) }
+      } else if (!(await visit(`http://127.0.0.1:${item.localPort}/`))) return denied
       return { ok: true, ports: list(owner, hostId) }
     }
     if (op !== 'start' && op !== 'forward') return denied
-    if (op === 'start' && (typeof id !== 'string' || !/^[a-f0-9-]{36}$/u.test(id) || live || sessions.size >= 4)) return denied
+    if (op === 'start' && (typeof id !== 'string' || !/^[a-f0-9-]{36}$/u.test(id) || live || sessions.size >= SESSION_LIMIT)) return denied
     if (op === 'forward' && (!validPort(remotePort) || ports.size >= PORT_LIMIT || item)) return denied
-    if (launches.has(hostId)) return { ok: false, error: 'busy' }
+    const launchKey = op === 'start' ? `term:${hostId}:${id}` : `port:${hostId}:${remotePort}`
+    if (launches.has(launchKey) || (op === 'start' && [...launches.values()].some(p => p.hostId === hostId && p.id === id)))
+      return { ok: false, error: 'busy' }
     const session = {
       owner,
       frame: owner.mainFrame,
@@ -185,7 +281,7 @@ function createSshTools({ binding, master, authorize, visit, openPty = openSshPt
       cancelled: false,
       id: op === 'start' ? id : undefined,
     }
-    launches.set(hostId, session)
+    launches.set(launchKey, session)
     watch(owner)
     try {
       if (!(await authorize()) || !valid(session)) return denied
@@ -195,22 +291,104 @@ function createSshTools({ binding, master, authorize, visit, openPty = openSshPt
       if (op === 'forward') {
         if (!validPort(verified.port) || verified.port === remotePort) return { ok: false, error: 'ssh-protected-port' }
         const port = await forward({ target: current.sshTarget, remotePort, master: verified, active: () => valid(session), recheck })
+        const makeManagedPort = (mapKey, baseSession) => {
+          let retryTimer
+          let retryDelay = 2000
+          const clearRetry = () => {
+            if (retryTimer !== undefined) {
+              clearTimeout(retryTimer)
+              retryTimer = undefined
+            }
+          }
+          const finalizeRemoved = () => {
+            clearRetry()
+            if (ports.get(mapKey) === entry) ports.delete(mapKey)
+          }
+          const stop = () => {
+            let raw
+            try {
+              raw = port.close()
+            } catch {
+              return Promise.resolve(false)
+            }
+            if (raw && typeof raw.then === 'function') {
+              return raw
+                .then(ok => {
+                  if (ok !== false) {
+                    finalizeRemoved()
+                    return true
+                  }
+                  return false
+                })
+                .catch(() => false)
+            }
+            if (raw !== false) {
+              finalizeRemoved()
+              return Promise.resolve(true)
+            }
+            return Promise.resolve(false)
+          }
+          const scheduleOrphanRetry = () => {
+            if (disposed || ports.get(mapKey) !== entry || !entry.orphaned || retryTimer !== undefined) return
+            const wait = retryDelay
+            retryDelay = Math.min(30_000, retryDelay * 2)
+            retryTimer = setTimeout(() => {
+              retryTimer = undefined
+              if (disposed || ports.get(mapKey) !== entry || entry.stopping) return
+              void entry.stopOnce()
+            }, wait)
+            retryTimer.unref?.()
+          }
+          const entry = {
+            ...baseSession,
+            remotePort,
+            localPort: port.localPort,
+            alive: port.alive,
+            stopping: false,
+            stoppingPromise: /** @type {Promise<boolean> | undefined} */ (undefined),
+            orphaned: false,
+            stop,
+            stopOnce: () => {
+              clearRetry()
+              entry.stopping = true
+              const attempt = stop().then(ok => {
+                entry.stopping = false
+                if (entry.stoppingPromise === attempt) entry.stoppingPromise = undefined
+                // Unify manual remove and orphan cleanup: if the page reloaded/closed while a manual stop was
+                // in flight and the cancel failed, hand off seamlessly to bounded automatic retry.
+                if (!ok && entry.orphaned && !disposed && ports.get(mapKey) === entry) {
+                  scheduleOrphanRetry()
+                }
+                return ok
+              })
+              entry.stoppingPromise = attempt
+              return attempt
+            },
+            orphan: () => {
+              // Isolate the old/revoked page immediately while keeping the record until cancel is confirmed or master exits.
+              entry.orphaned = true
+              entry.owner = null
+              entry.frame = null
+              if (entry.stopping) return
+              void entry.stopOnce()
+            },
+            clearRetry,
+          }
+          ports.set(mapKey, entry)
+          return entry
+        }
+        // Even if the page reloaded/closed right as forward established, register it under main-process management
+        // so cancel retries until confirmed or master exits, and `busy(hostId)` stays accurate.
         if (!valid(session) || ports.has(key) || ports.size >= PORT_LIMIT) {
-          port.close()
+          const orphanKey = ports.has(key) ? `${key}#orphan-${++orphanSeq}` : key
+          const orphanEntry = makeManagedPort(orphanKey, session)
+          orphanEntry.orphan()
           return denied
         }
-        ports.set(key, {
-          ...session,
-          remotePort,
-          localPort: port.localPort,
-          close: () => {
-            ports.delete(key)
-            port.close()
-          },
-        })
+        makeManagedPort(key, session)
         return { ok: true, ports: list(owner, hostId) }
       }
-      if (sessions.has(id) || sessions.size >= 4) return denied
+      if (sessions.has(id) || sessions.size >= SESSION_LIMIT) return denied
       // A started helper is not yet a remote shell. Do not let input race ssh's tty setup.
       let markReady = _value => {}
       const ready = new Promise(resolve => {
@@ -270,17 +448,21 @@ function createSshTools({ binding, master, authorize, visit, openPty = openSshPt
     } catch {
       return closed
     } finally {
-      launches.delete(hostId)
+      launches.delete(launchKey)
     }
   }
   return {
     invoke,
-    busy: hostId => launches.has(hostId) || [...sessions.values(), ...ports.values()].some(item => item.hostId === hostId),
+    busy: hostId => {
+      pruneExpiredPorts()
+      return [...launches.values(), ...sessions.values(), ...ports.values()].some(item => item.hostId === hostId)
+    },
     reconcile: () => cleanup(undefined),
     closeAll() {
       disposed = true
+      for (const item of ports.values()) item.clearRetry?.()
       cleanup(undefined)
     },
   }
 }
-module.exports = { createSshTools, forwardLoopback, CHANNEL }
+module.exports = { createSshTools, forwardLoopback, runControlForward, CHANNEL }

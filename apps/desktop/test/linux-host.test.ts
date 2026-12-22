@@ -1,5 +1,6 @@
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,11 +16,45 @@ interface Setup {
   onPrompt: (prompt: unknown) => Promise<unknown>
   onStep: (step: string, n?: number) => void
 }
-const { compatibleNode, installLinuxHost, prepareRemote } = createRequire(import.meta.url)('../src/linux-host.cjs') as {
+const {
+  compatibleNode,
+  runtimeBaseUrl,
+  defaultRuntimeFetch,
+  fetchRuntime,
+  installCommand,
+  installLinuxHost,
+  configureLinuxSystemd,
+  prepareRemote,
+} = createRequire(import.meta.url)('../src/linux-host.cjs') as {
   compatibleNode(version: string): boolean
+  runtimeBaseUrl(env?: Record<string, string | undefined>): string
+  defaultRuntimeFetch(electronOverride?: unknown): ((url: string, init?: RequestInit) => Promise<Response>) | undefined
+  fetchRuntime(
+    url: string,
+    destination: string,
+    signal: AbortSignal | undefined,
+    fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>,
+  ): Promise<void>
+  installCommand(
+    pkg: { sha256: string; bytes: number },
+    runtime: { sha256: string } | undefined,
+    expectedHost: string | undefined,
+    pathProbe: string,
+    arch: string,
+    reuseRuntime: boolean,
+    previousDigest?: string,
+    options?: { configureSystemd?: boolean },
+  ): string
   installLinuxHost(options: Setup): Promise<string>
+  configureLinuxSystemd(options: {
+    execute: Setup['execute']
+    expectedHost: string
+    pathProbe?: string
+    onSystemdStatus?: (status: string) => void
+  }): Promise<string>
   prepareRemote(options: Setup & { reason: string; loopbackPort?: number }): Promise<void>
 }
+const { PATH_PROBE } = createRequire(import.meta.url)('../src/ssh-computers.cjs') as { PATH_PROBE: string }
 const host = 'b'.repeat(52)
 const temporary: string[] = []
 afterEach(async () => {
@@ -68,7 +103,7 @@ describe('Linux Host distribution over an authenticated master', () => {
   it('sends just the verified package for a compatible Node and requires a completion marker', async () => {
     const { options, path, bytes, sha256 } = await fixture()
     options.execute.mockImplementationOnce(async (_cmd, files, progress) => {
-      expect(files).toEqual([{ version: '1.2.3', path, bytes, sha256 }])
+      expect(files).toEqual([{ version: '1.2.3', uiMode: 'bundled', path, bytes, sha256 }])
       progress?.(35)
       progress?.(100)
       return { code: 0, output: 'latch-ready' }
@@ -136,5 +171,205 @@ describe('Linux Host distribution over an authenticated master', () => {
     execute.mockResolvedValueOnce({ code: 0, output: '{"status":"busy"}' })
     await expect(prepareRemote({ ...options, reason: 'ssh-restart-required' })).rejects.toMatchObject({ code: 'ssh-host-busy' })
     expect(execute).toHaveBeenCalledTimes(2)
+  })
+
+  it('uses an isolated main-only Electron session for Node downloads, keeps systemd opt-in with ownership guard, and flags bundled->headless upgrades', async () => {
+    expect(runtimeBaseUrl({})).toBe('https://nodejs.org/dist')
+    expect(runtimeBaseUrl({ LATCH_NODE_MIRROR: 'https://mirror.example.com/node/' })).toBe('https://mirror.example.com/node')
+    expect(runtimeBaseUrl({ LATCH_NODE_MIRROR: 'http://insecure.example.com/node' })).toBe('https://nodejs.org/dist')
+    expect(runtimeBaseUrl({ LATCH_NODE_MIRROR: 'https://user:pass@mirror.example.com/node' })).toBe('https://nodejs.org/dist')
+
+    // Must use a dedicated main-only non-persistent partition rather than defaultSession/net.fetch.
+    const isolatedFetch = vi.fn(async () => new Response('ok', { status: 200 }))
+    const fromPartition = vi.fn(() => ({ fetch: isolatedFetch }))
+    const defaultNetFetch = vi.fn()
+    const resolvedFetch = defaultRuntimeFetch({ session: { fromPartition }, net: { fetch: defaultNetFetch } })
+    expect(resolvedFetch).toBeTypeOf('function')
+    expect(fromPartition).toHaveBeenCalledWith('latch-main-runtime-fetch', { cache: false })
+    await resolvedFetch!('https://nodejs.org/dist/test')
+    expect(isolatedFetch).toHaveBeenCalledTimes(1)
+    expect(defaultNetFetch).not.toHaveBeenCalled()
+
+    const dir = await mkdtemp(join(tmpdir(), 'latch-fetch-'))
+    temporary.push(dir)
+    const dest = join(dir, 'node.tgz')
+    const payload = Buffer.from('node-runtime-bytes')
+    const fakeFetch = vi.fn(async () => new Response(payload, { status: 200, headers: { 'content-length': String(payload.length) } }))
+    await fetchRuntime('https://nodejs.org/dist/v24.22.1/node.tar.gz', dest, undefined, fakeFetch)
+    expect(fakeFetch).toHaveBeenCalledTimes(1)
+    await expect(
+      fetchRuntime('http://nodejs.org/dist/v24.22.1/node.tar.gz', join(dir, 'bad.tgz'), undefined, fakeFetch),
+    ).rejects.toMatchObject({
+      code: 'ssh-runtime',
+    })
+
+    const { sha256, bytes } = await fixture()
+    // Default install does NOT touch systemd or linger without explicit opt-in.
+    const defaultCmd = installCommand({ sha256, bytes }, { sha256: 'a'.repeat(64) }, undefined, 'true', 'x64', false)
+    expect(defaultCmd).not.toContain('head -c')
+    expect(defaultCmd).toContain('cat >"$d/latch.tgz"')
+    expect(defaultCmd).toContain('.runtime-cache/node-v24.22.1-linux-x64.tar.gz')
+    expect(defaultCmd).toContain('.latch-package')
+    expect(defaultCmd).not.toContain('latch-host.service')
+    expect(defaultCmd).not.toContain('enable-linger')
+    expect(defaultCmd).toContain('$base/previous')
+
+    // Opt-in systemd configuration guards foreign unit files with `# Managed-By: latch-ssh` and uses Type=simple + --foreground (S3).
+    const optInCmd = installCommand({ sha256, bytes }, { sha256: 'a'.repeat(64) }, undefined, 'true', 'x64', false, undefined, {
+      configureSystemd: true,
+    })
+    expect(optInCmd).toContain('# Managed-By: latch-ssh')
+    expect(optInCmd).toContain('grep -q "^# Managed-By: latch-ssh$" "$unit"')
+    expect(optInCmd).toContain('latch-host.service')
+    expect(optInCmd).toContain('Type=simple')
+    expect(optInCmd).toContain('ExecStart=%h/.local/share/latch/ssh/current/bin/latch host start --foreground')
+    expect(optInCmd).toContain('Restart=on-failure')
+    expect(optInCmd).not.toContain('Type=oneshot')
+    expect(optInCmd).not.toContain('ExecStart=%h/.local/share/latch/ssh/current/bin/latch host start --daemon')
+
+    // S5: Dedicated `configureLinuxSystemd` runs persistence checks even when the installed package hash is already current.
+    const systemdSeen: string[] = []
+    const systemdExecute = vi.fn(async (_cmd: string) => ({ code: 0, output: 'latch-systemd:enabled\nlatch-ready' }))
+    expect(await configureLinuxSystemd({ execute: systemdExecute, expectedHost: host, onSystemdStatus: s => systemdSeen.push(s) })).toBe(
+      'enabled',
+    )
+    expect(systemdSeen).toEqual(['enabled'])
+    expect(systemdExecute).toHaveBeenCalledTimes(1)
+    expect(systemdExecute.mock.calls[0]?.[0]).toContain(`--expect-host=${host}`)
+    expect(systemdExecute.mock.calls[0]?.[0]).toContain('Type=simple')
+
+    // Upgrading from a bundled install (`w=1`) to a headless package flags `dropsBundledWeb: true` and `systemdAvailable: true`.
+    const headlessDir = await mkdtemp(join(tmpdir(), 'latch-headless-pkg-'))
+    temporary.push(headlessDir)
+    const tgz = Buffer.from('headless-pkg')
+    const pkgHash = createHash('sha256').update(tgz).digest('hex')
+    await writeFile(join(headlessDir, 'latch-code-cli-1.2.0.tgz'), tgz)
+    await writeFile(
+      join(headlessDir, 'linux.json'),
+      JSON.stringify({
+        name: '@latch-code/cli',
+        version: '1.2.0',
+        uiMode: 'headless',
+        filename: 'latch-code-cli-1.2.0.tgz',
+        bytes: tgz.length,
+        sha256: pkgHash,
+      }),
+    )
+    const { options } = await fixture('24.22.1')
+    options.directory = headlessDir
+    options.execute
+      .mockReset()
+      .mockResolvedValueOnce({ code: 0, output: 'latch-linux x64 24.22.1 1' })
+      .mockResolvedValueOnce({ code: 0, output: 'c'.repeat(64) + ' 24.22.1 1 Latch 1.1.3' })
+      .mockResolvedValueOnce({ code: 0, output: 'latch-ready' })
+    await installLinuxHost({ ...options, expectedHost: host })
+    expect(options.onPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'update',
+        systemdAvailable: true,
+        dropsBundledWeb: true,
+      }),
+    )
+
+    // Systemd opt-in reports exact distinct outcomes instead of flattening failures into plain installed success.
+    for (const status of ['enabled', 'enabled-no-linger', 'skipped-external', 'unavailable', 'failed'] as const) {
+      const seen: string[] = []
+      const run = await fixture('24.22.1')
+      run.options.onPrompt.mockResolvedValueOnce({ accept: true, configureSystemd: true })
+      run.options.execute
+        .mockReset()
+        .mockResolvedValueOnce({ code: 0, output: 'latch-linux arm64 24.22.1 1' })
+        .mockResolvedValueOnce({ code: 0, output: `latch-systemd:${status}\nlatch-ready` })
+      expect(await installLinuxHost({ ...run.options, onSystemdStatus: (s: string) => seen.push(s) } as Setup)).toBe('installed')
+      expect(seen).toEqual([status])
+    }
+  })
+
+  it('runs the persistence script under a stripped SSH environment and only writes for the verified Host', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'latch-systemd-'))
+    temporary.push(home)
+    const root = join(home, '.local/share/latch/ssh/current')
+    const bin = join(home, '.local/bin')
+    const nvm = join(home, '.nvm/versions/node/v24.22.1/bin')
+    const record = join(root, '.latch-node-bin')
+    const unit = join(home, '.config/systemd/user/latch-host.service')
+    for (const dir of [bin, nvm, join(root, 'bin')]) await mkdir(dir, { recursive: true })
+    await writeFile(join(root, '.latch-package'), 'fixture')
+    await symlink(process.execPath, join(nvm, 'node'))
+    await symlink(join(root, 'bin/latch'), join(bin, 'latch'))
+    await writeFile(join(root, 'bin/latch'), '#!/bin/sh\n[ "$3" = "--expect-host=' + host + '" ]\n', { mode: 0o700 })
+    for (const tool of ['systemctl', 'loginctl']) await writeFile(join(bin, tool), '#!/bin/sh\nexit 0\n', { mode: 0o700 })
+    const setup = (path: string, expectedHost = host) =>
+      configureLinuxSystemd({
+        pathProbe: PATH_PROBE,
+        expectedHost,
+        execute: async command => {
+          const result = spawnSync('/bin/sh', ['-c', command], { env: { HOME: home, PATH: path }, encoding: 'utf8', timeout: 5_000 })
+          return { code: result.status ?? -1, output: result.stdout.trim() }
+        },
+      })
+    const minimal = bin + ':/usr/bin:/bin'
+    await expect(setup(nvm + ':' + minimal, 'a'.repeat(52))).rejects.toMatchObject({ code: 'wrong-host' })
+    await expect(stat(record)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await setup(nvm + ':' + minimal)).toBe('enabled')
+    expect(await readFile(record, 'utf8')).toBe(nvm + '\n')
+    expect((await stat(unit)).mode & 0o777).toBe(0o600)
+    expect(await readFile(unit, 'utf8')).toContain('Environment=PATH=' + nvm + ':')
+    expect(await setup(minimal)).toBe('enabled')
+    await writeFile(join(bin, 'node'), '#!/bin/sh\nexit 29\n', { mode: 0o700 })
+    expect(await setup(minimal)).toBe('enabled')
+    expect(await readFile(record, 'utf8')).toBe(nvm + '\n')
+    await writeFile(unit, 'external')
+    expect(await setup(minimal)).toBe('skipped-external')
+    expect(await readFile(unit, 'utf8')).toBe('external')
+    await rm(join(home, '.config'), { recursive: true })
+    await writeFile(join(home, '.config'), 'occupied')
+    expect(await setup(minimal)).toBe('failed')
+    await rm(join(nvm, 'node'))
+    await writeFile(join(nvm, 'node'), '#!/bin/sh\nexit 38\n', { mode: 0o700 })
+    await expect(setup(minimal)).rejects.toMatchObject({ code: 'ssh-runtime-incompatible' })
+    await rm(join(nvm, 'node'))
+    await expect(setup(minimal)).rejects.toMatchObject({ code: 'ssh-runtime-missing' })
+  })
+
+  it('persists .latch-node-bin & systemd Environment=PATH for nvm-only Node and distinguishes missing runtime from wrong-host (R5 P1 #4)', async () => {
+    const { sha256, bytes } = await fixture()
+
+    // 1. Non-private-runtime install (e.g. nvm Node) records `.latch-node-bin` and exits 37 if node disappears.
+    const nvmInstallCmd = installCommand({ sha256, bytes }, undefined, undefined, 'PATH="$HOME/.nvm/bin:$PATH"', 'x64', false, undefined, {
+      configureSystemd: true,
+    })
+    expect(nvmInstallCmd).toContain('.latch-node-bin')
+    expect(nvmInstallCmd).toContain('exit 37')
+    expect(nvmInstallCmd).toContain('Environment=PATH=$nd:/usr/local/bin:/usr/bin:/bin')
+
+    // 2. Upgrade switches `current` before `host restart` (so systemd restarts the new release) and rolls back on failure/busy.
+    const upgradeCmd = installCommand({ sha256, bytes }, undefined, host, 'true', 'x64', true, 'c'.repeat(64), {
+      configureSystemd: true,
+    })
+    expect(upgradeCmd.indexOf('ln -sfn "$v" "$base/current"')).toBeLessThan(upgradeCmd.indexOf('host restart --json --expect-host='))
+    expect(upgradeCmd).toContain('ln -sfn "$prev_target" "$base/current"')
+
+    // 3. `configureLinuxSystemd` runs `pathProbe`, writes `.latch-node-bin`, and maps exit 37 to `ssh-runtime-missing` (NOT `wrong-host`).
+    const probeExecute = vi.fn(async (_cmd: string) => ({ code: 0, output: 'latch-systemd:enabled\nlatch-ready' }))
+    expect(
+      await configureLinuxSystemd({
+        execute: probeExecute,
+        expectedHost: host,
+        pathProbe: 'PATH="$HOME/.nvm/versions/node/v24.22.1/bin:$PATH"',
+      }),
+    ).toBe('enabled')
+    expect(probeExecute.mock.calls[0]?.[0]).toContain('PATH="$HOME/.nvm/versions/node/v24.22.1/bin:$PATH"')
+    expect(probeExecute.mock.calls[0]?.[0]).toContain('.latch-node-bin')
+    expect(probeExecute.mock.calls[0]?.[0]).toContain('exit 37')
+
+    const missingRuntimeExecute = vi.fn(async () => ({ code: 37, output: '' }))
+    await expect(
+      configureLinuxSystemd({
+        execute: missingRuntimeExecute,
+        expectedHost: host,
+        pathProbe: 'true',
+      }),
+    ).rejects.toMatchObject({ code: 'ssh-runtime-missing' })
   })
 })

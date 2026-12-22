@@ -1,13 +1,260 @@
 @layer app.feature {
-  .ssh-tools-body,
-  .ssh-tools-body section {
-    display: grid;
+  .ssh-tools-dock {
+    position: fixed;
+    right: 0;
+    z-index: var(--z-slide);
+    display: flex;
+    flex-direction: column;
     min-width: 0;
-    gap: var(--sp-12);
-  }
-  .ssh-tools-body section + section {
+    min-height: 0;
     border-top: 1px solid var(--line);
-    padding-top: var(--sp-16);
+    background: var(--canvas);
+  }
+  .ssh-tools-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-page);
+    display: grid;
+    place-items: center;
+    padding: var(--sp-16);
+    background: var(--scrim);
+  }
+  .ssh-tools[hidden] {
+    display: none;
+  }
+  .ssh-tools-surface {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .ssh-tools-overlay > .ssh-tools-surface {
+    width: min(var(--layer-xl), 100%);
+    height: auto;
+    max-height: 86dvh;
+    border-radius: var(--modal-radius);
+    background: var(--pop);
+    box-shadow: var(--sh-dialog);
+    overflow: hidden;
+  }
+  .ssh-tools-overlay .ssh-dock-main {
+    padding: var(--sp-12);
+    gap: var(--sp-10);
+    overflow-y: auto;
+  }
+  .ssh-dock-resize {
+    position: absolute;
+    inset: -3px 0 auto;
+    height: 6px;
+    cursor: row-resize;
+    z-index: 2;
+  }
+  .ssh-dock-resize::after {
+    content: '';
+    position: absolute;
+    inset: 2px 0 auto;
+    height: 2px;
+    background: transparent;
+    transition: background var(--m-micro) var(--e-micro);
+  }
+  .ssh-dock-resize:hover::after {
+    background: var(--line-strong);
+  }
+  .ssh-tools-body {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    gap: var(--sp-10);
+  }
+  .ssh-tools-body-dock {
+    flex: 1;
+    gap: 0;
+    overflow: hidden;
+  }
+  .ssh-dock-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-8);
+    min-height: 34px;
+    padding: 0 var(--sp-10);
+    border-bottom: 1px solid var(--line);
+    background: var(--band);
+  }
+  .ssh-dock-tabs {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-4);
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .ssh-dock-host {
+    font-size: var(--fs-caption);
+    font-weight: 600;
+    color: var(--ink-2);
+    margin-inline-end: var(--sp-6);
+    white-space: nowrap;
+  }
+  .ssh-dock-tab-wrap {
+    display: inline-flex;
+    align-items: center;
+    border-radius: var(--r-6);
+    background: transparent;
+  }
+  .ssh-dock-tab-wrap[data-active='true'] {
+    background: var(--canvas);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .ssh-dock-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-6);
+    height: 24px;
+    padding: 0 var(--sp-8);
+    border: 0;
+    border-radius: var(--r-6);
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--fs-caption);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .ssh-dock-tab[aria-selected='true'],
+  .ssh-dock-tab[data-active='true'] {
+    color: var(--ink);
+    font-weight: 500;
+  }
+  .ssh-dock-ports-tab[data-active='true'] {
+    background: var(--canvas);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .ssh-dock-tab-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    margin-inline-end: 2px;
+    border: 0;
+    border-radius: var(--r-4);
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .ssh-dock-tab-close:hover {
+    color: var(--ink);
+  }
+  .ssh-dock-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--faint);
+  }
+  .ssh-dock-dot[data-state='running'] {
+    background: var(--green);
+  }
+  .ssh-dock-dot[data-state='starting'] {
+    background: var(--amber);
+  }
+  .ssh-dock-dot[data-state='ended'] {
+    background: var(--faint);
+  }
+  .ssh-dock-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: var(--r-full);
+    background: var(--line);
+    color: var(--ink);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+    font-variant-numeric: tabular-nums;
+  }
+  .ssh-dock-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-4);
+    flex-shrink: 0;
+  }
+  .ssh-dock-main {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+  }
+  .ssh-dock-pane {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    gap: var(--sp-8);
+    padding: var(--sp-8) var(--sp-10);
+  }
+  .ssh-dock-pane[hidden],
+  .ssh-ports-pane[hidden] {
+    display: none;
+  }
+  .ssh-dock-controls {
+    flex-shrink: 0;
+  }
+  .ssh-dock-status {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-4);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    color: var(--muted);
+    margin-inline-start: auto;
+    white-space: nowrap;
+  }
+  .ssh-end-btn:hover:not(:disabled) {
+    color: var(--red);
+  }
+  .ssh-ports-pane {
+    display: grid;
+    align-content: start;
+    gap: var(--sp-10);
+    padding: var(--sp-10);
+    overflow-y: auto;
+    min-height: 0;
+  }
+  .ssh-ports-list {
+    display: grid;
+    gap: var(--sp-6);
+  }
+  .ssh-port-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-6);
+    padding: var(--sp-6) var(--sp-10);
+    border: 1px solid var(--line);
+    border-radius: var(--r-8);
+    background: var(--band);
+  }
+  .ssh-port-row > code {
+    margin-inline-end: auto;
+    font-family: var(--mono);
+    font-size: var(--fs-caption);
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  .ssh-tools-body:not(.ssh-tools-body-dock) .ssh-ports-pane {
+    padding: 0;
+  }
+  .ssh-tools-body:not(.ssh-tools-body-dock) .ssh-dock-pane {
+    padding: 0;
   }
   .ssh-tools-body p {
     margin: 0;
@@ -37,10 +284,16 @@
   }
   .ssh-tools-body .ssh-terminal {
     position: relative;
+    flex: 1;
+    min-height: 120px;
     height: min(42dvh, 360px);
   }
-  .ssh-tools-body .ssh-terminal[hidden] {
-    display: none;
+  .ssh-tools-body-dock .ssh-terminal {
+    height: auto;
+    min-height: 0;
+  }
+  .ssh-tools-body .ssh-terminal[data-idle='true'] {
+    opacity: 0.45;
   }
   .ssh-tools.ui-sheet > .ui-sheet-surface {
     max-height: 92dvh;

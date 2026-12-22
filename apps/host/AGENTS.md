@@ -3,7 +3,7 @@
 | 路径 | 用途 |
 | --- | --- |
 | `src/{server,task-*,computer-directory}.ts`、`routes/` | HTTP/SSE、认证、按设备投影、限速 |
-| `src/native*.ts`、`relay/` | 连接、发现、目录、撤销（RELAY.md） |
+| `src/native*.ts`、`relay/` | 连接/发现/目录/撤销（RELAY.md） |
 | `src/{auth,presence*,agent-probes,audit,policy,egress,model-*,risk,paths}.ts`、`model-gateway/` | 登记、确认、审计、策略、网关、风险、路径 |
 | `src/{host-state,crypto,identity,hub,session-*,history-import,prompt-queues,questions,config,providers,agent-*}.ts` | 状态/锁/回执/审查 |
 | `src/plugins/` | `providers/`、`tools/`、`standard`、`workspace/marketplace` |
@@ -23,7 +23,7 @@
 - `latchCodeRoot()` 固定；启动目录自动避开它，显式可选，写入仍 R2。
 - 变更分域串行；项目用读写锁，撤权并行。会话冻结目录，摘要复核成员与权限。
 - 确认只经 `PresenceService`，无设备签名批准；先核验[固定身份](../../docs/ARCHITECTURE.md#应用包与命令行)。
-- 终端、工作电脑限 `host.sock`、`run`、`all`；终端复核目录身份，环境用 `terminalEnvironment`。
+- 终端、工作电脑限 `host.sock`、`run`、`all`。终端核目录身份，用 `terminalEnvironment`。跨机回执绑设备。
 - 我的 Agent：@ 投固定聊，搜核设备与本人已结算轮。派发/互询/查项目核本人轮或聊天室 view/run/all，外源开关降级摘要；分工绑原轮，查普通 Code。家验身份可重建，`latch-home` 删。Standard 用默认 startConfig，写档/输入核 scope；定时核等级，仅等权迁移。组队绑人、轮、项目。
 - 改绑核设备、请求 ID 和体哈希；忙闲仅供参考。旁问核选区/原设备/all，无工具；固定聊引用标外部。
 - 本机 MCP [提示](../../docs/MCP.md#提示)先审计存来源再转发；远程拒。禁打包测试代码，组件自检。私有框架只取帧，转屏停 idb 输入。

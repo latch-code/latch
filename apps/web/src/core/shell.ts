@@ -275,6 +275,8 @@ export type SshPromptView =
       previousVersion?: string
       bytes: number
       runtime?: string
+      systemdAvailable?: true
+      dropsBundledWeb?: true
     }
   | { id: string; kind: 'host-key'; keyFingerprint: string }
   | { id: string; kind: 'password' | 'passphrase' | 'otp'; retry?: boolean; canBootstrapKey?: boolean }
@@ -317,8 +319,17 @@ export interface SshHostView {
   hidden?: true
 }
 
+export type SystemdInstallStatus = 'enabled' | 'enabled-no-linger' | 'skipped-external' | 'unavailable' | 'failed'
+
 export type ComputerResult =
-  | { ok: true; hostId?: string; revokedThere?: boolean; update?: 'current' | 'installed' }
+  | {
+      ok: true
+      hostId?: string
+      revokedThere?: boolean
+      update?: 'current' | 'installed'
+      systemdStatus?: SystemdInstallStatus
+      uiReloadRequired?: true
+    }
   | { ok: false; error: string; message: string }
 
 /** Envelope returned by Electron main-process SSH control-plane operations. */
@@ -400,6 +411,28 @@ export interface SshTools {
     port?: number,
   ): Promise<{ ok: true; ports: SshPort[] } | { ok: false; error: string }>
 }
+export interface PendingCloudHandoffSnapshot {
+  sourceKey: string
+  requestId: string
+  hostId: string
+  hostName: string
+  mode: 'code' | 'agent'
+  workspaceId: string
+  folderId?: string
+  expectedCommit?: string
+  harnessId: string
+  agentId: string
+  useWorktree: boolean
+  brief: string
+  state: 'submitting' | 'sending' | 'unknown' | 'done' | 'rejected'
+  error: string
+  errorCode?: string
+  canRetry?: boolean
+  sessionId?: string
+  status?: 'sending' | 'running' | 'waiting-approval' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'unknown'
+  failure?: string
+}
+
 export interface ShellComputers {
   /** Mac main window only. */
   sshTools?: SshTools
@@ -437,6 +470,73 @@ export interface ShellComputers {
   /** Native picker on this Mac. The rest of the target's roster never enters this page. */
   pickWorkAgent?(hostId: string): Promise<ComputerResult & { agentId?: string }>
   openWorkAgent?(hostId: string, agentId: string, owner: string): Promise<ComputerResult>
+  /** Inspects a remote computer's available Harnesses, workspaces (on-demand repo keys/HEAD), Agents, and honest offline reachability. */
+  inspectCloudHandoff?(
+    hostId: string,
+    sourceWorkspaceId?: string,
+  ): Promise<
+    | {
+        ok: true
+        hostId: string
+        canRun: boolean
+        harnesses: Array<{ id: string; name: string; available: boolean }>
+        defaultHarnessId?: string
+        workspaces: Array<{
+          id: string
+          name: string
+          repoKeys?: string[]
+          branch?: string
+          commit?: string
+          fullCommit?: string
+          folders?: Array<{ id: string; name: string; repoKeys?: string[]; branch?: string; commit?: string; fullCommit?: string }>
+        }>
+        sourceRepoKeys?: string[]
+        agents: Array<{ id: string; name: string }>
+        canDeliverAgent: boolean
+        reachability?: { relayConfigured: boolean; relayConnected: boolean; pushConfigured: boolean }
+      }
+    | { ok: false; error: string; message: string }
+  >
+  /** Hands off a local session or agent conversation to a paired cloud computer after explicit native confirmation. */
+  cloudHandoff?(input: {
+    hostId: string
+    hostName?: string
+    sourceKey?: string
+    mode: 'code' | 'agent'
+    requestId: string
+    text: string
+    workspaceId?: string
+    expectedFolderId?: string
+    expectedCommit?: string
+    harnessId?: string
+    agentId?: string
+    useWorktree?: boolean
+    retry?: boolean
+  }): Promise<
+    | {
+        ok: true
+        hostId: string
+        mode: 'code' | 'agent'
+        sessionId?: string
+        agentId?: string
+        status?: 'sending' | 'running' | 'waiting-approval' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'unknown'
+        failure?: string
+        canRetry?: boolean
+      }
+    | {
+        ok: false
+        error: string
+        message: string
+        unknown?: true
+        deliveryStatus?: 'sending'
+        canRetry?: boolean
+        sessionId?: string
+        baseline?: { folderId?: string; repoKey?: string; branch?: string; commit?: string; fullCommit?: string }
+      }
+  >
+  pendingCloudHandoff?(sourceKey: string): Promise<PendingCloudHandoffSnapshot | undefined>
+  subscribeCloudHandoffPending?(callback: (event: { sourceKey: string; pending: PendingCloudHandoffSnapshot | null }) => void): () => void
+  discardCloudHandoff?(sourceKey: string, requestId: string): Promise<ComputerResult>
   delegateWorkPost?(
     itemId: string,
     input: { requestId: string; text: string; customAgentId: string; hostId: string; agentId: string },
@@ -455,9 +555,12 @@ export interface ShellComputers {
   sshHosts?(): Promise<SshHostView[]>
   /** This Mac's page: main runs ssh to that alias or `user@host[:port]`, gets a one-time link and connects via HTTPS or SSH tunnel. */
   addOverSsh?(target: string): Promise<ComputerResult>
-  manageSsh?(hostId: string, mode: 'reconnect' | 'update'): Promise<ComputerResult>
+  manageSsh?(hostId: string, mode: 'reconnect' | 'update' | 'systemd'): Promise<ComputerResult>
   /** This Mac's page: answers an interactive SSH prompt (unknown host key, password, passphrase or 2FA OTP) during `addOverSsh`. */
-  answerSshPrompt?(promptId: string, input: { accept?: boolean; secret?: string; installKey?: boolean }): Promise<ComputerResult>
+  answerSshPrompt?(
+    promptId: string,
+    input: { accept?: boolean; secret?: string; installKey?: boolean; configureSystemd?: boolean },
+  ): Promise<ComputerResult>
   /** This Mac's page: starts a stopped Latch Host on an SSH target or listed SSH computer over SSH. */
   startSshHost?(targetOrHostId: string): Promise<RemoteControlResult<RemoteHostStartOutcome>>
   trustCertificate?(hostId: string): Promise<ComputerResult>

@@ -15,6 +15,7 @@ afterEach(async () => {
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'latch-frame-'))
   clean.push(() => rm(root, { recursive: true, force: true }))
+  await writeFile(join(root, 'index.html'), '<!doctype html><title>Latch</title>')
   await mkdir(join(root, 'preview-frame'))
   await mkdir(join(root, 'assets'))
   const script = 'parent.postMessage({type:"fixture"},"*")'
@@ -72,6 +73,7 @@ describe('document frame static boundary', () => {
   it('serves precompressed preview frames with ETag and 304 revalidation, rejecting tampered .br and tampered .html', async () => {
     const root = await mkdtemp(join(tmpdir(), 'latch-frame-br-'))
     clean.push(() => rm(root, { recursive: true, force: true }))
+    await writeFile(join(root, 'index.html'), '<!doctype html><title>Latch</title>')
     await mkdir(join(root, 'preview-frame'))
     const script = `parent.postMessage({type:"fixture",pad:"${'a'.repeat(1_500)}"},"*")`
     const hash = `sha256-${createHash('sha256').update(script).digest('base64')}`

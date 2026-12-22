@@ -178,6 +178,8 @@ export interface NativeRoutes extends RouteModule {
   wake(): void
   /** The region of the nearest connected official node, for the address book's hint. */
   nearestRelayRegion(): string | undefined
+  /** Number of configured relays that currently hold an active connected control connection. */
+  relayConnectedCount(): number
   /** Current relay traffic-shaping mode (`adaptive` low-power default or `strict` constant cover). */
   paddingMode(): NativePaddingMode
   /** The person's own relays that may carry lock-screen pushes: usable, with a registration key; connected ones first. */
@@ -1181,6 +1183,7 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
       relayController?.wake()
     },
     nearestRelayRegion: () => relayController?.nearestRegion(),
+    relayConnectedCount: () => (relayController?.status() ?? []).filter(item => item.status === 'connected').length,
     paddingMode: () => relayProfiles.snapshot().paddingMode ?? 'adaptive',
     relayPushTargets() {
       const status = new Map((relayController?.status() ?? []).map(item => [item.relayId, item.status]))

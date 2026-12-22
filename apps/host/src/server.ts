@@ -21,6 +21,7 @@ import {
   HeldPlugins,
   HOST_PROTOCOL,
   RequestRecords,
+  TaskCreateReceipts,
   TurnReceipts,
   UPDATE_COMMIT_TTL_MS,
   UpdateWindow,
@@ -152,12 +153,15 @@ import {
   githubRepoKey,
   parseGitHubRepo,
   projectSessionEligible,
+  HOST_API_VERSION,
+  type HostUiMode,
   type GitHubItemRef,
   type GitHubWakeStatus,
 } from '@latch-code/protocol'
 import { readPreviewFrame, WORKER_CSP } from './preview-frames.ts'
 import { readAppFrame } from './app-frame.ts'
 import { readUiBuild } from './ui-build.ts'
+import { createRepoKeyCache } from './repo-keys.ts'
 import {
   ConversationReferences,
   mentionsConversationReference,
@@ -197,7 +201,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 export { loadPluginPackage } from './plugin-packages.ts'
-import { existsSync, realpathSync, statSync, type BigIntStats } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync, type BigIntStats } from 'node:fs'
 import { lstat, mkdir, mkdtemp, chmod, open as openFile, readFile, readdir, realpath, rm, rmdir, stat, unlink } from 'node:fs/promises'
 import { homedir, hostname, tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -741,7 +745,10 @@ import {
 
 export type { TlsListenerOptions } from './listeners.ts'
 
-export const LATCH_VERSION = '0.1.0'
+// Use the same installed manifest as `latch --version`. This value also appears in the headless HTML guide.
+export const LATCH_VERSION = z
+  .object({ version: z.string().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u) })
+  .parse(JSON.parse(readFileSync(join(latchCodeRoot(), 'package.json'), 'utf8'))).version
 
 const TASK_BODY_LIMIT = 256 * KIB
 const HARNESS_ID = /^[a-zA-Z0-9_-]{1,64}$/
@@ -938,6 +945,11 @@ const createTaskSchema = promptSchema.extend({
   mode: z.enum(['chat', 'agent']).optional(),
   harnessId: z.string().regex(HARNESS_ID).optional(),
   workspaceId: z.string().min(1).max(64).optional(),
+  /** Optional starting folder ID within a multi-folder project (honored in both direct and worktree modes). */
+  folderId: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,64}$/u)
+    .optional(),
   /** The person chose the Harness's own default model: a session choice, so the project's 默认模型 does not replace it. */
   ownModel: z.literal(true).optional(),
   /**
@@ -949,6 +961,11 @@ const createTaskSchema = promptSchema.extend({
     .union([
       z.literal(true),
       z.strictObject({ from: z.literal('head') }),
+      z.strictObject({
+        from: z.literal('verified-head'),
+        folderId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u),
+        expectedCommit: z.string().regex(/^[0-9a-f]{40}$/iu),
+      }),
       z.strictObject({
         from: z.literal('pr'),
         number: z.number().int().min(1).max(999_999_999),
@@ -982,6 +999,8 @@ const createTaskSchema = promptSchema.extend({
  * (no board proposals). `outsideStart`: its first message came from outside content (a 待办 an agent proposed from it).
  */
 type SessionStart = z.infer<typeof createTaskSchema> & {
+  /** Commit the device's creation receipt before releasing the project lock or marking this start settled. */
+  recordCreation?: (sessionId: string) => Promise<void>
   privateFrom?: string
   title?: string
   withoutPrivateContext?: true
@@ -1401,7 +1420,8 @@ const PLUGIN_TOOL_TRUST_LABEL: Record<PluginToolTrust, string> = {
 export interface ServerOptions {
   dataDir: string
   workspaceRoot: string
-  uiDir: string
+  /** Optional static web asset directory; omit or leave empty for pure headless Host Server mode. */
+  uiDir?: string
   /** Loopback port on 127.0.0.1 and ::1; 0 = ephemeral, same on both. */
   port: number
   /** Deprecated. Only '127.0.0.1' | 'localhost' | '::1' are accepted (and ignored); anything else is a startup error. */
@@ -1592,6 +1612,7 @@ export interface StartedHost {
   socketPath: string
   runtimeDir: string
   startedAt: string
+  uiMode: HostUiMode
   bridge: HarnessHub
   registry: PluginRegistry
   config: HostConfig
@@ -2154,7 +2175,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     log(text)
   }
   const startedAt = new Date().toISOString()
-  const uiBuild = await readUiBuild(resolve(options.uiDir))
+  const resolvedUiDir = options.uiDir ? resolve(options.uiDir) : undefined
+  const hasBundledUi =
+    resolvedUiDir !== undefined
+    && (await stat(join(resolvedUiDir, 'index.html')).then(
+      info => info.isFile(),
+      () => false,
+    ))
+  const uiMode: HostUiMode = hasBundledUi ? 'bundled' : 'headless'
+  const uiBuild = hasBundledUi ? await readUiBuild(resolvedUiDir) : undefined
+  const repoKeys = createRepoKeyCache(now)
   const dataDir = resolve(options.dataDir)
   const workspaceRoot = resolve(options.workspaceRoot)
   await prepareDataDir(dataDir)
@@ -5030,6 +5060,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     startupCleanup.push(() => clearTimeout(commitTimer))
     /** Session starts and turns by device and request ID: in flight, their outcome is not known yet; accepted, a retry gets its answer. */
     const startRequests = new RequestRecords()
+    /** Persisted O(1) index of completed person task starts keyed by `${deviceId}:${requestId}` (survives eviction & restarts). */
+    const taskCreateReceipts = await TaskCreateReceipts.open(dataDir, { log })
+    startupCleanup.push(() => taskCreateReceipts.flush())
     const turnRequests = new RequestRecords()
     /** Turns accepted, by session, device and request, with what was sent: see `sendPromptChecked`. */
     const turnReceipts = new TurnReceipts()
@@ -14827,6 +14860,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         host: snapshot.host,
         hostName: snapshot.hostName,
         version: snapshot.version,
+        ...(snapshot.apiVersion !== undefined ? { apiVersion: snapshot.apiVersion } : {}),
+        ...(snapshot.uiMode !== undefined ? { uiMode: snapshot.uiMode } : {}),
+        ...(snapshot.hostBuild !== undefined ? { hostBuild: snapshot.hostBuild } : {}),
+        ...(snapshot.reachability !== undefined ? { reachability: snapshot.reachability } : {}),
         hostTime: snapshot.hostTime,
         demo: snapshot.demo,
         ...(snapshot.notifications ? { notifications: snapshot.notifications } : {}),
@@ -16234,7 +16271,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     /** A draft's Harness, which may not be saved yet: it decides which folders a file search covers. */
     const draftHarness = (id: string): HarnessInfo | undefined => hub!.info(id) ?? presetsToOffer().find(item => item.id === id)
 
-    type AttentionCatalog = { features: HostCatalog['features']; workspaces: Array<{ id: string; name: string }> }
+    type AttentionCatalog = {
+      features: HostCatalog['features']
+      workspaces: Array<{ id: string; name: string; repoKeys?: string[] }>
+    }
 
     /** What this Host and the caller's routes support, as every catalog tells it. */
     function catalogFeatures(caller: Caller): HostCatalog['features'] {
@@ -16280,8 +16320,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     /**
      * The catalog of `?part=attention`: its features and each project's ID and name, from the settings alone. No
-     * harness, provider, plugin or skill is listed and no project folder is checked, because the notifications, tray
-     * and computer list read nothing else of it.
+     * harness, provider, plugin, skill or Git repository config is checked, because routine directory refreshes never
+     * touch project folders or disclose repository hosts to low-privilege `view`/`work` devices.
      */
     function attentionCatalog(caller: Caller): AttentionCatalog {
       const start = startInfo()
@@ -18158,8 +18198,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     ): Promise<boolean> {
       if (path === '/link/api/health' && method === 'GET') {
         // The hostId is public (the loopback name and enrollment-info carry it): a desktop app checks it before it sends
-        // another computer's Host a credential. Runtime metadata stays on host.sock `/api/host-info` and authenticated snapshots.
-        json(res, { ok: true, hostId })
+        // another computer's Host a credential. `apiVersion` and `uiMode` let the desktop app serve local UI when compatible.
+        json(res, { ok: true, hostId, apiVersion: HOST_API_VERSION, uiMode })
         return true
       }
       if (path === '/link/api/host/state') {
@@ -18663,7 +18703,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       } = {},
     ): Promise<{ sessionId: string }> {
       if (input.customAgentId) throw new AppError(400, 'invalid-input', '这里只开始代码会话。')
-      const replay = await replayAutomaticTeamRequest(caller, input.requestId, sha256Hex(canonicalJson(input)))
+      const startHash = sha256Hex(canonicalJson(input))
+      const startKey = `${caller.device.id}:${input.requestId}`
+      const recordedCreate = taskCreateReceipts.get(startKey)
+      if (recordedCreate) {
+        if (recordedCreate.payloadHash !== startHash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同输入。')
+        recheck(caller, 'run')
+        await assertSessionAccess(caller, recordedCreate.sessionId)
+        recheck(caller, 'run')
+        checkPrivateSession(caller, recordedCreate.sessionId, true)
+        return { sessionId: recordedCreate.sessionId }
+      }
+      const replay = await replayAutomaticTeamRequest(caller, input.requestId, startHash)
       if (replay) return replay
       if (codeContextStart(input.prompt) !== undefined) throw codeContextChatRequired()
       if (!input.prompt && !input.forkOf && !input.attachmentIds?.length)
@@ -18673,6 +18724,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         caller,
         {
           ...input,
+          recordCreation: sessionId => taskCreateReceipts.put(startKey, sessionId, startHash),
           ...(withoutPrivateContext ? { withoutPrivateContext: true as const } : {}),
           ...(from.privateFrom ? { privateFrom: from.privateFrom } : {}),
           ...(from.title ? { title: from.title } : {}),
@@ -19027,6 +19079,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     ): Promise<{ sessionId: string }> {
       // A plugin page's start carries no private context, as from a device without all data: its reply goes back to the page.
       const {
+        recordCreation,
         privateFrom,
         title,
         withoutPrivateContext,
@@ -19299,6 +19352,26 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const chosen = workspaceId === 'default' ? undefined : savedProject(workspaceId)
         if (workspaceId !== 'default' && !chosen) throw new AppError(400, 'workspace-unavailable', '找不到所选项目')
         if (chosen) await assertWorkspaceUsable(chosen)
+        const requestedFolderId = input.folderId
+        let chosenStartFolder: ProjectFolder | undefined
+        if (requestedFolderId !== undefined) {
+          if (!chosen) throw new AppError(400, 'workspace-unavailable', '指定启动目录前请先选择项目。')
+          chosenStartFolder = chosen.folders.find(folder => folder.id === requestedFolderId)
+          if (!chosenStartFolder) throw new AppError(409, 'worktree-folder-missing', '目标项目的指定仓库目录已不存在，请重新确认。')
+          if (
+            input.worktree
+            && input.worktree !== true
+            && input.worktree.from === 'verified-head'
+            && input.worktree.folderId !== requestedFolderId
+          ) {
+            throw new AppError(400, 'invalid-input', '启动目录与工作树核验目录不一致。')
+          }
+        }
+        const chosenFolders: readonly ProjectFolder[] | undefined = chosen
+          ? chosenStartFolder
+            ? [chosenStartFolder, ...chosen.folders.filter(folder => folder.id !== chosenStartFolder!.id)]
+            : chosen.folders
+          : undefined
         const folderCount = chosen?.folders.length ?? 1
         const limit = harness.projectFolders?.access === 'all' ? harness.projectFolders.max : undefined
         if (limit !== undefined && folderCount > limit)
@@ -19361,10 +19434,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           throw new AppError(403, 'file-scope', '此设备不能浏览项目文件。')
         const mentionRoots = sharedWorktree
           ? [{ id: 'default', path: sharedWorktree.path }]
-          : chosen
+          : chosenFolders
             ? harness.projectFolders?.access === 'all'
-              ? chosen.folders
-              : [{ id: 'default', path: chosen.folders[0].path }]
+              ? [...chosenFolders]
+              : [{ id: 'default', path: chosenFolders[0]!.path }]
             : [{ id: 'default', path: helperHome?.path ?? sharedSessionFolder?.cwd ?? reviewStart?.explicitCwd ?? workspaceRoot }]
         const managedStart =
           helperHome && managedGeneralPath(helperHome.path) && harnessId === STANDARD
@@ -19411,11 +19484,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               .catch(() => {
                 throw new AppError(503, 'attachment-publish-unknown', '会话已开始，附件记录尚未确认。请重试同一次提交。')
               })
+          if (recordCreation) await recordCreation(created.sessionId)
           return created
         }
         if (fileRefs.length && !projectFiles(caller)) throw new AppError(403, 'file-scope', '此设备的数据范围已变化。')
         let startRefs = fileRefs
         if (input.worktree && chosen) {
+          if (input.worktree !== true && input.worktree.from === 'verified-head') {
+            const verifiedFolderId = input.worktree.folderId
+            if (!chosen.folders.some(folder => folder.id === verifiedFolderId)) {
+              throw new AppError(409, 'worktree-folder-missing', '目标项目的指定仓库目录已不存在，请重新确认。')
+            }
+          }
           if (input.worktree !== true && input.worktree.from === 'pr') {
             const { number, repository, commit, proof } = input.worktree
             recheck(caller, 'view')
@@ -19430,11 +19510,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           madeBundle = await worktrees.createBundle({
             workspaceId: chosen.id,
             folders: chosen.folders,
+            ...(chosenStartFolder ? { preferredFolderId: chosenStartFolder.id } : {}),
             requestId: folderRequest,
             start: input.worktree === true ? { from: 'head' } : input.worktree,
             held: (holder, secret) => worktreeHolder(caller, holder, secret),
           })
-          made = madeBundle.entries[0]
+          made = madeBundle.entries.find(entry => entry.path === madeBundle!.primaryPath) ?? madeBundle.entries[0]
           // The session reads them in the worktree(s), which have the committed files and none of the uncommitted ones.
           if (fileRefs.length) {
             const wtMentionRoots =
@@ -19579,8 +19660,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   cwd: sharedWorktree.path,
                   worktree: sharedWorktree,
                 }
-              : chosen
-                ? { cwd: chosen.folders[0].path }
+              : chosenFolders
+                ? { cwd: chosenFolders[0]!.path, ...(chosenStartFolder ? { startFolderId: chosenStartFolder.id } : {}) }
                 : helperHome
                   ? { cwd: helperHome.path, sessionFolder: helperHome.name }
                   : sharedSessionFolder
@@ -19674,8 +19755,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               ? madeBundle.folders
               : task.cwd === undefined || helperHome || sharedSessionFolder || made || sharedWorktree || reviewStart?.explicitCwd
                 ? undefined
-                : chosen
-                  ? chosen.folders
+                : chosenFolders
+                  ? chosenFolders
                   : [{ id: 'default', path: workspaceRoot }]
           checkStart()
           return await respondCreated(
@@ -19715,7 +19796,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ?? own?.path
             ?? sharedSessionFolder?.cwd
             ?? reviewStart?.explicitCwd
-            ?? chosen?.folders[0].path
+            ?? chosenFolders?.[0]?.path
             ?? workspaceRoot,
         )
         // As for L1; the audit below counts the ones the driver says it passes to the agent.
@@ -19724,8 +19805,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ? madeBundle.folders.map(({ id, path }) => ({ id, path }))
             : task.cwd === undefined || helperHome || own || sharedSessionFolder || made || sharedWorktree || reviewStart?.explicitCwd
               ? undefined
-              : chosen
-                ? chosen.folders.map(({ id, path }) => ({ id, path }))
+              : chosenFolders
+                ? chosenFolders.map(({ id, path }) => ({ id, path }))
                 : [{ id: 'default', path: workspaceRoot }]
         const promptHash = sha256Hex(
           attachments.length
@@ -19784,7 +19865,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const configured = byHand && input.startMode !== undefined && !modePicked ? await hub!.cliStartModeOf(harnessId, cwd) : undefined
         const cliStart = configured?.mode === input.startMode ? configured : undefined
         const startConfig = cliStart ? [...(input.config ?? []), { configId: LADDER_MODE, value: cliStart.mode }] : input.config
-        const preview = await hub!.launchPreviewOf(harnessId, cwd, folders ? { workspaceId, folders } : undefined, modelRoute, startConfig)
+        const preview = await hub!.launchPreviewOf(
+          harnessId,
+          cwd,
+          folders ? { workspaceId, folders, ...(task.startFolderId ? { startFolderId: task.startFolderId } : {}) } : undefined,
+          modelRoute,
+          startConfig,
+        )
         // The folders the agent receives besides its working directory, for the audit.
         const passed = [
           ...new Set([
@@ -23659,6 +23746,81 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         json(res, body.deviceId ? await nativePush.sendTest(body.deviceId) : await nativePush.sendTestAll())
         return
       }
+      if (path === '/link/api/handoff-target' && method === 'GET') {
+        // On-demand lightweight inspection for cross-computer Cloud Handoff: strictly requires `run`, never returns
+        // messages, filesystem paths or secrets, and probes Git repo keys/HEAD only when explicitly inspecting handoff.
+        requireScope(caller, 'run')
+        const queryWorkspaceId = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('workspaceId')
+        if (queryWorkspaceId !== null && !/^[A-Za-z0-9_-]{1,64}$/u.test(queryWorkspaceId))
+          throw new AppError(400, 'invalid-workspace', '项目标识格式不正确。')
+        const savedWorkspaces = config.settings().workspaces
+        const selectedWorkspaces = queryWorkspaceId ? savedWorkspaces.filter(item => item.id === queryWorkspaceId) : savedWorkspaces
+        const workspaces = await Promise.all(
+          selectedWorkspaces.map(async ({ id, name, folders }) => {
+            const meta = await repoKeys.metaForWorkspaceFolders(
+              folders.map((folder, index) => ({
+                id: folder.id ?? String(index),
+                name: basename(folder.path) || name,
+                path: folder.path,
+              })),
+            )
+            return {
+              id,
+              name,
+              ...(meta.repoKeys.length ? { repoKeys: meta.repoKeys } : {}),
+              ...(meta.branch ? { branch: meta.branch } : {}),
+              ...(meta.commit ? { commit: meta.commit } : {}),
+              ...(meta.fullCommit ? { fullCommit: meta.fullCommit } : {}),
+              folders: meta.folders.map(f => ({
+                id: f.id,
+                name: f.name,
+                ...(f.repoKeys.length ? { repoKeys: f.repoKeys } : {}),
+                ...(f.branch ? { branch: f.branch } : {}),
+                ...(f.commit ? { commit: f.commit } : {}),
+                ...(f.fullCommit ? { fullCommit: f.fullCommit } : {}),
+              })),
+            }
+          }),
+        )
+        const harnesses = [...hub!.drivers()].slice(0, 64).map(harness => ({
+          id: harness.id,
+          name: harness.capabilities.display.label || harness.id,
+          available: harness.status === 'ready',
+        }))
+        const defaultId = defaultHarnessId([])
+        const allowAgents =
+          fullData(caller)
+          && (!nativeOpening || nativeRoutes.verifiedUntil(nativeOpening) > now())
+          && !customAgents.hasPending()
+          && !automations.hasPending()
+        // Exclude Agents bound to another workComputer: they cannot receive deliveries on this Host.
+        const agents = allowAgents
+          ? customAgents
+              .list()
+              .filter(agent => !agent.workComputer)
+              .map(agent => {
+                const info = hub!.info(agent.harnessId)
+                const available =
+                  info !== undefined && info.status === 'ready' && (agent.harnessId !== STANDARD || usableProviders().length > 0)
+                return { id: agent.id, name: agent.name, available }
+              })
+          : []
+        const relayConfigured = bookRelays(relayProfiles.snapshot()).length > 0
+        const relayConnected = relayConfigured && nativeRoutes.relayConnectedCount() > 0
+        const pushConfigured = Boolean(pushChannels && pushChannels.enabledCount() > 0)
+        recheck(caller, 'run')
+        json(res, {
+          hostId,
+          canRun: true,
+          harnesses,
+          defaultHarnessId: defaultId,
+          workspaces,
+          agents,
+          canDeliverAgent: allowAgents && agents.length > 0 && catalogFeatures(caller)?.agentDelivery === true,
+          reachability: { relayConfigured, relayConnected, pushConfigured },
+        })
+        return
+      }
       if (path === '/link/api/snapshot' && method === 'GET') {
         requireScope(caller, 'view')
         const part = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('part')
@@ -23697,8 +23859,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             asOf: tasksAsOf,
           },
           hostCatalog,
-        ] = await Promise.all([sharedSnapshotReads(snapshotRevision), attentionOnly ? undefined : catalog(caller, offers)])
-        const shortCatalog = attentionOnly ? attentionCatalog(caller) : undefined
+          shortCatalog,
+        ] = await Promise.all([
+          sharedSnapshotReads(snapshotRevision),
+          attentionOnly ? undefined : catalog(caller, offers),
+          attentionOnly ? attentionCatalog(caller) : undefined,
+        ])
         if (canReadAgents() && !customAgents.hasPending())
           await migrateAgentChats(caller, listing).catch(error => log(`Agent 聊天未能核对：${errorText(error)}`))
         const itemRecords = attentionOnly
@@ -23738,7 +23904,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(hostCatalog ? { catalog: hostCatalog } : {}),
           ...(hasBodyWindow() ? agentSummaries(caller, tasks) : {}),
           version: LATCH_VERSION,
+          apiVersion: HOST_API_VERSION,
+          uiMode,
+          ...(options.codeBuild ? { hostBuild: options.codeBuild } : {}),
           ...(uiBuild ? { build: uiBuild } : {}),
+          reachability: {
+            relayConfigured: bookRelays(relayProfiles.snapshot()).length > 0,
+            relayConnected: bookRelays(relayProfiles.snapshot()).length > 0 && nativeRoutes.relayConnectedCount() > 0,
+            pushConfigured: Boolean(pushChannels && pushChannels.enabledCount() > 0),
+          },
           hostTime: hostTime(),
         }
         recheck(caller, 'view')
@@ -24146,6 +24320,32 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         requireScope(caller, 'run')
         await createTask(req, res, caller)
         return
+      }
+      const taskByRequestMatch = /^\/link\/api\/tasks\/by-request\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/u.exec(
+        path,
+      )
+      if (taskByRequestMatch && method === 'GET') {
+        requireScope(caller, 'view')
+        requireScope(caller, 'run')
+        const reqId = taskByRequestMatch[1]!
+        const startKey = `${caller.device.id}:${reqId}`
+        const recorded = taskCreateReceipts.get(startKey)
+        if (recorded) {
+          // A missing or unreadable session is not proof that its creation request was never accepted.
+          const summary = await hub!.summary(recorded.sessionId)
+          await assertSessionAccess(caller, recorded.sessionId)
+          recheck(caller, 'view')
+          recheck(caller, 'run')
+          checkPrivateSession(caller, recorded.sessionId, true)
+          json(res, { requestId: reqId, sessionId: recorded.sessionId, status: summary.status })
+          return
+        }
+        if (startRequests.isInFlight(startKey)) {
+          json(res, { requestId: reqId, state: 'pending' }, 202)
+          return
+        }
+        // A message requestId alone carries no proof of the creating device.
+        throw new AppError(404, 'task-request-missing', '没有找到这条请求的会话记录。')
       }
       if (path === '/link/api/lark-conversations' && method === 'GET') {
         const access = agentAccess(caller)
@@ -24691,12 +24891,26 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         return false
       }
+      const sendHeadlessGuide = () => {
+        const body = Buffer.from(
+          `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Latch Host</title><style>body{font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;max-width:560px;margin:56px auto;padding:0 24px;color:#18181b;background:#EBEBEF}@media(prefers-color-scheme:dark){body{color:#f4f4f5;background:#09090B}}h1{font-size:18px;margin:0 0 12px}p{margin:0 0 12px;opacity:.86}code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}</style></head><body><h1>Latch 无界面 Host 服务</h1><p>此机器正在以纯服务端模式运行 Latch ${LATCH_VERSION}（API v${HOST_API_VERSION}），不包含内置网页前端。</p><p>请在 Mac 上的 Latch 桌面端「设置 › 电脑」通过 SSH 或 HTTPS 连接，或使用移动端通过 Relay 接入。</p></body></html>`,
+          'utf8',
+        )
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': UI_CSP,
+          'cache-control': 'no-store',
+          'content-length': body.length,
+        })
+        res.end(method === 'HEAD' ? undefined : body)
+      }
       if (relativePath.startsWith('preview-frame/')) {
+        if (resolvedUiDir === undefined) throw new AppError(404, 'preview-unavailable', '此 Host 以无界面模式运行，文档预览器由桌面端提供')
         const match = /^preview-frame\/(office|diagram|html|html-script)\.html$/u.exec(relativePath)
         if (!match) throw new AppError(404, 'not-found', '页面不存在')
         if (!isLocalListener(listener.listener) && (match[1] === 'html-script' || req.headers['sec-fetch-dest'] !== 'iframe'))
           throw new AppError(403, 'preview-refused', '请在文档预览中打开这个文件')
-        const frame = await readPreviewFrame(resolve(options.uiDir), match[1]!)
+        const frame = await readPreviewFrame(resolvedUiDir, match[1]!)
         res.removeHeader('x-frame-options')
         if (etagMatches(req.headers['if-none-match'], frame.etag)) {
           res.writeHead(304, {
@@ -24725,11 +24939,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return
       }
       if (relativePath.startsWith('app-frame/')) {
+        if (resolvedUiDir === undefined)
+          throw new AppError(404, 'app-frame-unavailable', '此 Host 以无界面模式运行，插件页面运行环境由桌面端提供')
         // The page runtime is public and fixed; it holds nothing, and a page's code reaches it only from the parent.
         if (relativePath !== 'app-frame/runtime.html') throw new AppError(404, 'not-found', '页面不存在')
         if (!isLocalListener(listener.listener) && req.headers['sec-fetch-dest'] !== 'iframe')
           throw new AppError(403, 'preview-refused', '请在插件页面中打开')
-        const frame = await readAppFrame(resolve(options.uiDir))
+        const frame = await readAppFrame(resolvedUiDir)
         res.removeHeader('x-frame-options')
         if (etagMatches(req.headers['if-none-match'], frame.etag)) {
           res.writeHead(304, {
@@ -24757,7 +24973,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         res.end(method === 'HEAD' ? undefined : payload)
         return
       }
-      const root = resolve(options.uiDir)
+      if (!hasBundledUi || resolvedUiDir === undefined) {
+        if (relativePath === 'index.html') {
+          sendHeadlessGuide()
+          return
+        }
+        return sendNotFoundPage(res, method)
+      }
+      const root = resolvedUiDir
       const file = resolve(root, relativePath)
       if (!file.startsWith(root + sep)) throw new AppError(403, 'invalid-path', '文件路径无效')
       // The build's own compressed copy when the browser takes one (static-assets.ts): the page's scripts are most of
@@ -24970,6 +25193,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       socketPath: runtime.socketPath,
       runtimeDir: runtime.runtimeDir,
       startedAt,
+      uiMode,
       bridge: harnessHub,
       registry,
       config,
@@ -25025,6 +25249,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             { run: () => sessionReviews.close(), timeoutMs: 5_000 },
             { run: () => agentRoomRoutes.close(), timeoutMs: 3_000 },
             { run: () => agentRooms.flush(), timeoutMs: 5_000, again: true },
+            { run: () => taskCreateReceipts.close(), timeoutMs: 5_000, again: true },
             { run: () => sessionLifecycle.hostStopping(), timeoutMs: 5_000 },
             // A clone under way ends and its folder goes: a half-made folder never becomes a project.
             { run: () => clones.close(), timeoutMs: 5_000 },

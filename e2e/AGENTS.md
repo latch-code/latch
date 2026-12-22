@@ -1,10 +1,10 @@
 # @latch-code/e2e
 
-Vitest，临时 Host，隔离剪贴板，假 SSH。
+Vitest，临时 Host，隔离剪贴板，假 SSH。菜单先聚焦。
 
 | 路径 | 职责 |
 | --- | --- |
-| `*.e2e.ts` | 登记、接管、流式、审批、审查、插件、项目、布局、搜索、文件预览、@/ 分类、拖入与引用。 `desktop*`、`multi-host*`、`linux-host`（macOS，`LATCH_ELECTRON_E2E=1`） |
+| `*.e2e.ts` | 登记、接管、流式、审批、审查、插件、项目、布局、搜索、预览、@/ 分类、拖入与引用。 `desktop*`、`multi-host*`、`linux-host`（macOS，`LATCH_ELECTRON_E2E=1`） |
 | `helpers/host.ts`、`helpers/browser.ts` | `startTestHost`（经 `@latch-code/host` 绑定 testkit，同 `apps/{host,desktop}/test/helpers/host.ts`）；`enrollBrowser`、`connected` 与 `browserLaunchOptions` |
 | `helpers/layout.ts`、`helpers/motion.ts`、`helpers/visual.ts`、`helpers/security.ts` | 可达与溢出、按 Host ID 打开会话、手机栈、关闭设置；按令牌读出的过渡与动画；视觉截图的视口、固定时钟与冻结的动作（`stillMotion`）、截图、索引与逐像素比较；向页面注入样式并核对安全界面不变 |
 | `vitest.config.ts` | 文件依次运行，用例/钩子 120 秒 |

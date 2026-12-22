@@ -47,6 +47,8 @@ const MAIN_CODES = [
   'ssh-unsupported',
   'ssh-package',
   'ssh-runtime',
+  'ssh-runtime-missing',
+  'ssh-runtime-incompatible',
   'ssh-install-conflict',
   'ssh-integrity',
   'ssh-install-failed',

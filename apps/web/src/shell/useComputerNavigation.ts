@@ -11,6 +11,7 @@ const COPY = defineCopy(
     failed: (name: string) => `未能打开 ${name}，请检查连接后重试。`,
     missing: '目标已移除或权限已变更，请刷新列表。',
     update: '请先更新远端 Latch，再打开这个位置。',
+    localUiFailed: '本机桌面端界面未能加载，请重新加载或修复桌面端。',
     busy: '请先在那台电脑上完成当前操作。',
     draft: '远端新会话已有草稿。请先处理草稿，再切换项目。',
   },
@@ -19,6 +20,7 @@ const COPY = defineCopy(
     failed: (name: string) => `Couldn’t open ${name}. Check the connection and try again.`,
     missing: 'The item was removed or permissions changed. Refresh the list.',
     update: 'Update Latch on that computer to open this location.',
+    localUiFailed: 'Local desktop UI failed to load. Reload or repair the Latch desktop app.',
     busy: 'Finish the current action on that computer first.',
     draft: 'There is a draft on the other computer. Review it before switching projects.',
   },
@@ -33,17 +35,21 @@ interface Visit {
 
 export function useComputerNavigation(localHostId: string | undefined) {
   const desktopComputers = useComputers()
-  const activeHostId = currentShell()?.remote ? localHostId : (desktopComputers?.activeHostId ?? localHostId)
-  const remoteStageActive = Boolean(localHostId && activeHostId && activeHostId !== localHostId)
   const pending = useRef<Visit | null>(null)
   const [feedback, setFeedback] = useState<Visit | null>(null)
   const [legacySelection, setLegacySelection] = useState<{ hostId: string; taskId: string } | null>(null)
+  const settledHostId = currentShell()?.remote ? localHostId : (desktopComputers?.activeHostId ?? localHostId)
+  // Optimistically highlight the destination computer/item immediately on click so switching feels instant.
+  const optimistic = feedback && !feedback.error && !feedback.separate ? feedback : null
+  const activeHostId = optimistic?.hostId ?? settledHostId
+  const remoteStageActive = Boolean(localHostId && settledHostId && settledHostId !== localHostId)
   const position = remoteStageActive ? desktopComputers?.position : undefined
   const activeRemoteSession = useMemo(() => {
-    if (!remoteStageActive || !activeHostId) return null
-    if (position) return position.taskId ? { hostId: activeHostId, taskId: position.taskId } : null
-    return legacySelection?.hostId === activeHostId ? legacySelection : null
-  }, [activeHostId, remoteStageActive, position, legacySelection])
+    if (optimistic?.destination?.kind === 'session') return { hostId: optimistic.hostId, taskId: optimistic.destination.taskId }
+    if (!remoteStageActive || !settledHostId) return null
+    if (position) return position.taskId ? { hostId: settledHostId, taskId: position.taskId } : null
+    return legacySelection?.hostId === settledHostId ? legacySelection : null
+  }, [optimistic, settledHostId, remoteStageActive, position, legacySelection])
 
   const visit = useStableCallback((request: Visit) => {
     const api = shellComputers()
@@ -108,14 +114,17 @@ export function useComputerNavigation(localHostId: string | undefined) {
           ? COPY.draft
           : feedback.error === 'computer-target-busy'
             ? COPY.busy
-            : feedback.error === 'computer-update-required'
-              ? COPY.update
-              : feedback.error === 'computer-not-found' || feedback.error === 'computer-target-unavailable'
-                ? COPY.missing
-                : COPY.failed(name)
+            : feedback.error === 'local-ui-load-failed'
+              ? COPY.localUiFailed
+              : feedback.error === 'computer-update-required'
+                ? COPY.update
+                : feedback.error === 'computer-not-found' || feedback.error === 'computer-target-unavailable'
+                  ? COPY.missing
+                  : COPY.failed(name)
   return {
     desktopComputers,
     activeHostId,
+    settledHostId,
     remoteStageActive,
     activeRemoteSession,
     position,

@@ -55,6 +55,7 @@ import {
   isPrintableText,
   latchCodeRoot,
   resolveLatchPaths,
+  type LatchPaths,
   runtimeDirPath,
 } from '../src/paths.ts'
 import { parsePolicyFile, PolicyStore, type Policy } from '../src/policy.ts'
@@ -144,7 +145,8 @@ const BROWSER_SCOPES: readonly DeviceScope[] = ['view', 'run', 'approve:standard
 const COMMANDS = `  version                                  查看 Latch 版本
   status [--json]                          查看本机 Host 状态
   stop [--force]                           停止已核对身份的 Host；忙时需要 --force
-  host start [--daemon] [--port <端口>] [--json]  后台启动本机 Host 并等待就绪
+  host start [--daemon|--foreground] [--port <端口>] [--json]
+                                           启动本机 Host（默认后台等待就绪；--foreground 供 systemd 前台托管）
   host restart [--force] [--json]          平滑重启运行中的 Host；有活跃会话时需要 --force
   fs browse [--path <目录>] [--show-hidden] [--json]
                                            列出本机目录（Host 运行中）
@@ -802,7 +804,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       return 0
     }
     const dataDirFlag = flags.get('--data-dir')
-    const { dataDir } = resolveLatchPaths({
+    const { dataDir, dataDirSource } = resolveLatchPaths({
       dataDir: typeof dataDirFlag === 'string' ? dataDirFlag : undefined,
       env: io.env,
       cwd: io.cwd,
@@ -879,6 +881,10 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
     }
 
     if (key === 'host start') {
+      const foreground = flags.has('--foreground')
+      if (foreground && flags.has('--daemon')) {
+        throw new CliError('--daemon 与 --foreground 不能同时使用')
+      }
       const existing = await compatibleHost(dataDir)
       if (existing) {
         const result: RemoteHostStartOutcome = { status: 'already-running', pid: existing.info.pid }
@@ -886,13 +892,17 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
         return 0
       }
       const workspaceFlag = flags.get('--workspace')
-      const started = await startHostDaemon({
+      const startOptions = {
         dataDir,
         ...(typeof port === 'string' ? { port } : {}),
         ...(typeof workspaceFlag === 'string' ? { workspace: resolve(io.cwd, workspaceFlag) } : {}),
         env: io.env,
         cwd: io.cwd,
-      })
+      }
+      if (foreground) {
+        return await runHostForeground(startOptions)
+      }
+      const started = await startHostDaemon(startOptions)
       const result: RemoteHostStartOutcome = { status: 'started', pid: started.info.pid }
       out(flags.has('--json') ? JSON.stringify(result) : `Host 已在后台启动（PID ${started.info.pid}）。`)
       return 0
@@ -921,6 +931,23 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
           io.stderr.write(`${busy.message}\n`)
           return 1
         }
+      }
+      const workspaceFlag = flags.get('--workspace')
+      if (existing && process.platform === 'linux' && typeof port !== 'string' && typeof workspaceFlag !== 'string') {
+        const systemdRestarted = await restartManagedSystemdHost({
+          dataDirSource,
+          previous: existing.info,
+          env: io.env,
+          force,
+          readHost: async () => (await verifiedHost(dataDir))?.info,
+        })
+        if (systemdRestarted) {
+          const result: RemoteRestartOutcome = { status: 'restarted', pid: systemdRestarted.pid }
+          out(flags.has('--json') ? JSON.stringify(result) : `Host 已通过 systemd 重启（PID ${systemdRestarted.pid}）。`)
+          return 0
+        }
+      }
+      if (existing) {
         const stopCode = await runStop(['--data-dir', dataDir, '--reason', 'restart', ...(force ? ['--force'] : [])], {
           cwd: io.cwd,
           env: io.env,
@@ -934,7 +961,6 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
           return 1
         }
       }
-      const workspaceFlag = flags.get('--workspace')
       const restarted = await startHostDaemon({
         dataDir,
         ...(typeof port === 'string' ? { port } : existing ? { port: new URL(existing.info.loopbackOrigin).port } : {}),
@@ -2035,17 +2061,7 @@ async function readStdinJsonObject(io: CliIO): Promise<Record<string, unknown>> 
   return parsed as Record<string, unknown>
 }
 
-/**
- * Spawns the Latch Host in the background with `--disable-sigusr1` first and waits until `host.json` + `host.sock`
- * answer `host-info`. Reuses the previously recorded workspace directory when none is passed explicitly.
- */
-async function startHostDaemon(options: {
-  dataDir: string
-  port?: string
-  workspace?: string
-  env: NodeJS.ProcessEnv
-  cwd: string
-}): Promise<{ state: HostState; info: HostInfo }> {
+async function resolveHostSpawnArgs(options: { dataDir: string; port?: string; workspace?: string }): Promise<string[]> {
   const codeRoot = latchCodeRoot()
   const distEntry = join(codeRoot, 'dist/start.js')
   const scriptEntry = join(codeRoot, 'apps/host/scripts/start.ts')
@@ -2058,6 +2074,126 @@ async function startHostDaemon(options: {
   const workspace = options.workspace ?? recorded?.workspaceRoot
   if (workspace) args.push('--workspace', workspace)
   if (process.platform === 'linux') args.push('--headless')
+  return args
+}
+
+/**
+ * Runs the Latch Host in the foreground with `--disable-sigusr1` so a supervisor (`systemd --user` `Type=simple`)
+ * directly owns its main PID, forwards `SIGTERM`/`SIGINT` cleanly, and never orphans or kills a daemonized child.
+ */
+async function runHostForeground(options: {
+  dataDir: string
+  port?: string
+  workspace?: string
+  env: NodeJS.ProcessEnv
+  cwd: string
+}): Promise<number> {
+  const args = await resolveHostSpawnArgs(options)
+  await mkdir(options.dataDir, { recursive: true, mode: 0o700 })
+  return await new Promise<number>((done, fail) => {
+    const child = spawn(process.execPath, args, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: 'inherit',
+    })
+    const forwardTerm = () => {
+      if (!child.killed) child.kill('SIGTERM')
+    }
+    const forwardInt = () => {
+      if (!child.killed) child.kill('SIGINT')
+    }
+    process.on('SIGTERM', forwardTerm)
+    process.on('SIGINT', forwardInt)
+    const cleanup = () => {
+      process.off('SIGTERM', forwardTerm)
+      process.off('SIGINT', forwardInt)
+    }
+    child.once('error', error => {
+      cleanup()
+      fail(new CliError(`无法启动 Latch Host：${error.message}`))
+    })
+    child.once('exit', (code, signal) => {
+      cleanup()
+      if (signal) done(signal === 'SIGTERM' || signal === 'SIGINT' ? 0 : 1)
+      else done(code ?? 1)
+    })
+  })
+}
+
+type ManagedHost = Pick<HostInfo, 'pid' | 'hostId' | 'instanceId' | 'activeSessions' | 'activity' | 'terminals'>
+
+/** The service runs the foreground CLI, which owns the socket-verified Host child. */
+export async function restartManagedSystemdHost({
+  dataDirSource,
+  previous,
+  env,
+  force,
+  readHost,
+}: {
+  dataDirSource: LatchPaths['dataDirSource']
+  previous: ManagedHost
+  env: NodeJS.ProcessEnv
+  force: boolean
+  readHost: () => Promise<ManagedHost | undefined>
+}): Promise<ManagedHost | undefined> {
+  if (dataDirSource !== 'default') return undefined
+  const unit = 'latch-host.service'
+  const unitPath = join(env.HOME || homedir(), '.config/systemd/user', unit)
+  if (!(await lstat(unitPath).catch(() => undefined))?.isFile()) return undefined
+  const text = await readFile(unitPath, 'utf8')
+  if (!text.split(/\r?\n/u).includes('# Managed-By: latch-ssh')) return undefined
+  const supervisor = async (pid: number) => {
+    const status = await run('systemctl', ['--user', 'show', unit, '--property=ActiveState,MainPID,FragmentPath'], {
+      env,
+      timeout: 5_000,
+    }).catch(() => undefined)
+    if (!status) throw new CliError('无法核对 Latch 用户服务，请检查 systemctl --user status latch-host.service 后重试。')
+    const lines = status.stdout.split('\n')
+    if (lines.includes('ActiveState=inactive') || lines.includes('ActiveState=failed')) return false
+    const mainPid = Number(lines.find(line => line.startsWith('MainPID='))?.slice(8))
+    const proc = mainPid === pid ? undefined : await readFile(`/proc/${pid}/status`, 'utf8').catch(() => undefined)
+    const parent = Number(proc?.match(/^PPid:\s+(\d+)$/mu)?.[1])
+    if (
+      !lines.includes('ActiveState=active')
+      || !lines.includes('FragmentPath=' + unitPath)
+      || !(mainPid > 1)
+      || (mainPid !== pid && mainPid !== parent)
+    ) {
+      throw new CliError('无法确认用户服务正在管理所选 Host，未重启。请核对服务和数据目录。')
+    }
+    return true
+  }
+  if (!(await supervisor(previous.pid))) return undefined
+  const current = await readHost()
+  if (!current || current.pid !== previous.pid || current.instanceId !== previous.instanceId || current.hostId !== previous.hostId) {
+    throw new CliError('所选 Host 已变化，未重启。请重新连接后再试。')
+  }
+  if (!force && (current.activity?.running ?? current.activeSessions) + (current.activity?.waiting ?? 0) + (current.terminals ?? 0) > 0) {
+    throw new CliError('Host 刚刚开始处理新任务，未重启。请在空闲后再试。')
+  }
+  await run('systemctl', ['--user', 'restart', unit], { env, timeout: 15_000 })
+  const deadline = Date.now() + 15_000
+  while (Date.now() < deadline) {
+    const next = await readHost()
+    if (next && next.hostId !== previous.hostId) throw new CliError('重启后 Host 身份已更改，请核对数据目录。')
+    if (next && next.pid !== previous.pid && next.instanceId !== previous.instanceId && (await supervisor(next.pid))) return next
+    await new Promise(done => setTimeout(done, 150))
+  }
+  throw new CliError('未能确认 systemd 已启动新的 Latch Host 实例，请检查 systemctl --user status latch-host.service。')
+}
+
+/**
+ * Spawns the Latch Host in the background with `--disable-sigusr1` first and waits until `host.json` + `host.sock`
+ * answer `host-info`. Reuses the previously recorded workspace directory when none is passed explicitly.
+ */
+async function startHostDaemon(options: {
+  dataDir: string
+  port?: string
+  workspace?: string
+  env: NodeJS.ProcessEnv
+  cwd: string
+}): Promise<{ state: HostState; info: HostInfo }> {
+  const args = await resolveHostSpawnArgs(options)
 
   await mkdir(options.dataDir, { recursive: true, mode: 0o700 })
   const logHandle = await open(join(options.dataDir, 'host.log'), constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND, 0o600)

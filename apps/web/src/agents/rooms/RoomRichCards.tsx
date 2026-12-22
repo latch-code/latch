@@ -338,6 +338,9 @@ export const RoomDispatchCard = memo(
                       <span>{ROOM_COPY.thisComputer}</span>
                     </span>
                   )}
+                  {remote?.status === 'prepared' && (message.relayDepth ?? 0) > 0 && (
+                    <span className="agent-room-machine-pill">{ROOM_COPY.remoteRelayBanner}</span>
+                  )}
                 </div>
 
                 <div className="agent-room-dispatch-status">

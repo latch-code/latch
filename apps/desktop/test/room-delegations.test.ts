@@ -265,4 +265,227 @@ describe('desktop room-delegations (cross-machine & SSH orchestration)', () => {
     expect(await Promise.all([r1, r2])).toEqual([{ ok: true }, { ok: true }])
     expect(s.pA.proxy.handle).toHaveBeenCalledTimes(1)
   })
+
+  it('syncs bounded reply text via ?includeReply=1 when the room opts into syncRemoteReplies', async () => {
+    const s = setup()
+    ;(s.messages[msgA]! as Record<string, unknown>).syncRemoteReplies = true
+    ;(s.messages[msgA]!.message as Record<string, unknown>).text = ''
+    const origLocal = s.localRequest.getMockImplementation()!
+    s.localRequest.mockImplementation(async (method: string, path: string, body?: Record<string, unknown>) => {
+      if (method === 'PATCH' && body && 'replyText' in body) {
+        const entry = s.messages[msgA]!
+        ;(entry.message as Record<string, unknown>).text = body.replyText
+      }
+      return origLocal(method, path, body)
+    })
+    s.pA.proxy.handle.mockImplementation(async (req: Request) => {
+      const url = new URL(req.url)
+      const payload = {
+        id: mentionA,
+        requestId: dispatchA,
+        initiator: 'person',
+        targetAgentId: remoteAgentA,
+        text: promptText,
+        status: s.pA.state.status,
+        targetSessionId: 'ses-aaaa',
+        targetMessageId: 'msg-aaaa',
+        ...(s.pA.state.status === 'completed'
+          ? {
+              reply: {
+                messageId: 'rep-aaaa',
+                ...(url.searchParams.get('includeReply') === '1' ? { text: 'Linux 构建已全部通过，@本地前端 请核对。' } : {}),
+              },
+            }
+          : {}),
+      }
+      if (req.method === 'GET') {
+        expect(url.pathname + url.search).toBe(`/link/api/agent-deliveries/by-request/${dispatchA}?includeReply=1`)
+        return s.pA.state.accepted ? Response.json(payload) : Response.json({ error: 'agent-mention-missing' }, { status: 404 })
+      }
+      s.pA.state.accepted = true
+      return Response.json(payload)
+    })
+
+    expect(await s.handler(s.frame, 'dispatch', roomId, [msgA])).toEqual({ ok: true })
+    expect(s.confirm.mock.calls[0]?.[0]).toMatchObject({ syncRemoteReplies: true })
+
+    s.pA.state.status = 'completed'
+    expect(await s.handler.refresh(roomId, msgA)).toEqual({ ok: true })
+    expect((s.messages[msgA]!.message as Record<string, unknown>).text).toBe('Linux 构建已全部通过，@本地前端 请核对。')
+
+    // Second refresh with identical status & text emits zero redundant PATCH calls.
+    const patchCountBefore = s.localRequest.mock.calls.filter(([m]) => m === 'PATCH').length
+    expect(await s.handler.refresh(roomId, msgA)).toEqual({ ok: true })
+    expect(s.localRequest.mock.calls.filter(([m]) => m === 'PATCH').length).toBe(patchCountBefore)
+  })
+
+  it('shows every distinct prompt in batch confirmation and aborts without POSTing if prompt text mutates mid-confirm (B1)', async () => {
+    const s = setup()
+    s.messages[msgA]!.promptText = '发给机器 A 的专用说明'
+    s.messages[msgB]!.promptText = '发给机器 B 的不同说明'
+    s.pB.proxy.handle.mockImplementation(async (req: Request) => {
+      const payload = {
+        id: mentionB,
+        requestId: dispatchB,
+        initiator: 'person',
+        targetAgentId: remoteAgentB,
+        text: '发给机器 B 的不同说明',
+        status: 'running',
+        targetSessionId: 'ses-bbbb',
+        targetMessageId: 'msg-bbbb',
+      }
+      if (req.method === 'GET') {
+        return s.pB.state.accepted ? Response.json(payload) : Response.json({ error: 'agent-mention-missing' }, { status: 404 })
+      }
+      expect(await req.json()).toEqual({
+        requestId: dispatchB,
+        target: { kind: 'agent', customAgentId: remoteAgentB },
+        text: '发给机器 B 的不同说明',
+      })
+      s.pB.state.accepted = true
+      return Response.json(payload)
+    })
+    // Mutate msgA's promptText WHILE the user is reading the confirmation dialog!
+    s.confirm.mockImplementationOnce(async () => {
+      s.messages[msgA]!.promptText = '确认期间被篡改的正文'
+      return true
+    })
+
+    const result = await s.handler(s.frame, 'dispatch', roomId, [msgA, msgB])
+    expect(s.confirm).toHaveBeenCalledTimes(1)
+    expect(s.confirm.mock.calls[0]?.[0]).toMatchObject({
+      distinctPrompts: true,
+      targets: [
+        expect.objectContaining({ hostId: hostA, text: '发给机器 A 的专用说明' }),
+        expect.objectContaining({ hostId: hostB, text: '发给机器 B 的不同说明' }),
+      ],
+    })
+    // msgA's prompt mutated during confirmation -> MUST NEVER POST to hostA; msgB remained identical -> succeeds on hostB.
+    expect(result).toEqual({ ok: true })
+    expect(s.pA.proxy.handle).not.toHaveBeenCalled()
+    expect(s.pB.proxy.handle).toHaveBeenCalled()
+  })
+
+  it('never forwards replyText while status is running; only syncs once status is completed with reply messageId (B3)', async () => {
+    const s = setup()
+    ;(s.messages[msgA]! as Record<string, unknown>).syncRemoteReplies = true
+    ;(s.messages[msgA]!.message as Record<string, unknown>).text = ''
+    const patchedBodies: Array<Record<string, unknown>> = []
+    const origLocal = s.localRequest.getMockImplementation()!
+    s.localRequest.mockImplementation(async (method: string, path: string, body?: Record<string, unknown>) => {
+      if (method === 'PATCH' && body) patchedBodies.push({ ...body })
+      return origLocal(method, path, body)
+    })
+    s.pA.proxy.handle.mockImplementation(async (req: Request) => {
+      const payload = {
+        id: mentionA,
+        requestId: dispatchA,
+        initiator: 'person',
+        targetAgentId: remoteAgentA,
+        text: promptText,
+        status: s.pA.state.status,
+        targetSessionId: 'ses-aaaa',
+        targetMessageId: 'msg-aaaa',
+        reply: {
+          messageId: 'rep-live',
+          text: s.pA.state.status === 'completed' ? '最终已完成正文' : '尚未完成的中间草稿 @本地助手',
+        },
+      }
+      if (req.method === 'GET') {
+        return s.pA.state.accepted ? Response.json(payload) : Response.json({ error: 'agent-mention-missing' }, { status: 404 })
+      }
+      s.pA.state.accepted = true
+      return Response.json(payload)
+    })
+
+    // Dispatch starts in `running` with intermediate reply text -> MUST NOT forward `replyText`!
+    s.pA.state.status = 'running'
+    expect(await s.handler(s.frame, 'dispatch', roomId, [msgA])).toEqual({ ok: true })
+    expect(patchedBodies.some(body => 'replyText' in body)).toBe(false)
+
+    // Once completed -> forwards the final replyText cleanly.
+    s.pA.state.status = 'completed'
+    expect(await s.handler.refresh(roomId, msgA)).toEqual({ ok: true })
+    expect(patchedBodies.some(body => body.replyText === '最终已完成正文')).toBe(true)
+  })
+
+  it.each([true, false])('finishes pending reply sync after one successful read (has text: %s) without re-POSTing', async hasText => {
+    const s = setup()
+    ;(s.messages[msgA]! as Record<string, unknown>).syncRemoteReplies = true
+    ;(s.messages[msgA]!.message as Record<string, unknown>).text = ''
+    const patchedBodies: Array<Record<string, unknown>> = []
+    const origLocal = s.localRequest.getMockImplementation()!
+    s.localRequest.mockImplementation(async (method: string, path: string, body?: Record<string, unknown>) => {
+      if (method === 'PATCH' && body) patchedBodies.push({ ...body })
+      return origLocal(method, path, body)
+    })
+
+    let postCount = 0
+    let includeReplyCalls = 0
+    s.pA.proxy.handle.mockImplementation(async (req: Request) => {
+      const url = new URL(req.url)
+      if (req.method === 'POST') {
+        postCount += 1
+        s.pA.state.accepted = true
+        // `?receipt=reference` returns terminal `completed` with reply messageId but WITHOUT reply text!
+        return Response.json({
+          id: mentionA,
+          requestId: dispatchA,
+          initiator: 'person',
+          targetAgentId: remoteAgentA,
+          text: promptText,
+          status: 'completed',
+          targetSessionId: 'ses-aaaa',
+          targetMessageId: 'msg-aaaa',
+          reply: { messageId: 'rep-sync-1' },
+        })
+      }
+      if (req.method === 'GET' && !s.pA.state.accepted) {
+        return Response.json({ error: 'agent-mention-missing' }, { status: 404 })
+      }
+      if (req.method === 'GET' && url.searchParams.get('includeReply') === '1') {
+        includeReplyCalls += 1
+        if (includeReplyCalls === 1) {
+          // Transient 502 right after terminal POST!
+          return Response.json({ error: 'bad-gateway' }, { status: 502 })
+        }
+        return Response.json({
+          id: mentionA,
+          requestId: dispatchA,
+          initiator: 'person',
+          targetAgentId: remoteAgentA,
+          text: promptText,
+          status: 'completed',
+          targetSessionId: 'ses-aaaa',
+          targetMessageId: 'msg-aaaa',
+          reply: { messageId: 'rep-sync-1', ...(hasText ? { text: '补拉回来的远端回复正文' } : {}) },
+        })
+      }
+      return Response.json({}, { status: 404 })
+    })
+
+    // 1. Dispatch completes remotely, immediate `?includeReply=1` fails -> patches terminal receipt WITH `replySyncPending: true`.
+    expect(await s.handler(s.frame, 'dispatch', roomId, [msgA])).toEqual({ ok: true })
+    expect(postCount).toBe(1)
+    expect(includeReplyCalls).toBe(1)
+    expect(patchedBodies).toContainEqual(
+      expect.objectContaining({
+        status: 'completed',
+        messageId: 'rep-sync-1',
+        replySyncPending: true,
+      }),
+    )
+
+    ;(s.messages[msgA]! as Record<string, unknown>).replySyncPending = true
+    expect(await s.handler.refresh(roomId, msgA)).toEqual({ ok: true })
+    expect(postCount).toBe(1)
+    expect(includeReplyCalls).toBe(2)
+    expect(patchedBodies).toContainEqual(
+      expect.objectContaining({
+        status: 'completed',
+        messageId: 'rep-sync-1',
+        ...(hasText ? { replyText: '补拉回来的远端回复正文' } : { replySyncPending: false }),
+      }),
+    )
+  })
 })

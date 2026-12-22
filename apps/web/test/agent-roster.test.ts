@@ -405,6 +405,7 @@ describe('what the rows draw', () => {
       stopping: new Set<string>(),
       now: Date.UTC(2026, 10, 14, 10, 0),
       access: { scopes: new Set(['run', 'view']) },
+      preferences: {},
       agentRemovals: { state: null, held: false, saving: false },
       ...extra,
     }) as unknown as ShellState

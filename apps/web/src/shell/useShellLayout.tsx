@@ -3523,7 +3523,11 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     setErrorComputer(computer)
   }, [computer])
   // The Host started before this page was built: it may lack what the page calls (core/build.ts).
-  const oldHost = hostIsOlder(snapshot.build)
+  const oldHost = hostIsOlder(snapshot.build, undefined, {
+    apiVersion: snapshot.apiVersion,
+    uiMode: snapshot.uiMode,
+    remote: Boolean(currentShell()?.remote),
+  })
     ? oldHostWords(computer, shellHost !== undefined, { headless, canRemoteRestart: remoteControl !== null })
     : null
   const notice = harness.hostNotice ? hostNoticeCopy(harness.hostNotice, computer) : null

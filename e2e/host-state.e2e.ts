@@ -33,6 +33,8 @@ async function captureBothThemes(page: Page, name: string, banner: string) {
   for (const scheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: scheme })
     await page.locator('.banner-region').filter({ visible: true }).getByText(banner, { exact: true }).waitFor()
+    // Before the tablet media query changes, the covered phone list must already have released its copy.
+    expect(await page.locator('.app-shell[data-start] .phone-list').getByText(banner, { exact: true }).count()).toBe(0)
     await noHorizontalOverflow(page)
     await page.screenshot({ path: `test-results/${name}-${scheme}.png`, animations: 'disabled' })
   }
@@ -360,6 +362,13 @@ describe('a Host older than the page', () => {
         await enrollBrowser(target, testHost, { name: text, scopes: ['admin'] })
         await draft(target).fill(text)
       }
+      // The settings shell is now lazy too. Hover loads the shell while its sections still await the first click.
+      const [shell] = await Promise.all([
+        stale.waitForResponse(response => /\/assets\/previous\/SettingsPage-[^/]+\.js$/u.test(new URL(response.url()).pathname)),
+        stale.getByRole('button', { name: '设置', exact: true }).filter({ visible: true }).first().hover(),
+      ])
+      expect(shell.status()).toBe(200)
+      await shell.finished()
       // The Host stays up across publication. Its new index and assets are complete, and old optional imports now return 404.
       await writeFile(htmlPath, html)
       await writeFile(join(ui, 'build.json'), JSON.stringify({ build: currentBuild }))

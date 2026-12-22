@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useId, useState, type ReactNode } from 'react'
+import { FolderPlus, Plus, RefreshCw, Server, SlidersHorizontal } from 'lucide-react'
 
 import {
   Button,
@@ -17,11 +18,13 @@ import { describeAddFailure, describeFailure } from '../core/securityCopy.ts'
 import { computerState } from '../core/computers.ts'
 import {
   shellComputers,
+  type ComputerResult,
   type ComputersView,
   type ComputerView,
   type ShellComputers,
   type SshHostView,
   type SshPromptView,
+  type SystemdInstallStatus,
 } from '../core/shell.ts'
 import { IconTile, NavRow, NoteLine, ObjectRow, SettingsGroup, SettingsRow, SkeletonRows } from './common.tsx'
 import { useSectionRead } from './sectionMemory.ts'
@@ -38,6 +41,7 @@ const COPY = defineCopy(
       '那台电脑的 HTTPS 证书和添加时不同，例如续期后。Latch 不再发送这台设备的凭据；点「信任新证书」时，那台电脑要用它自己的身份密钥证明它在用这张证书，证明通过才信任。',
     updateFirst: '在那台电脑上更新 Latch 后再连接。',
     readFailed: '无法读取电脑列表。',
+    listTitle: '已连接的电脑',
     add: '添加电脑',
     link: '另一台电脑的链接',
     linkTip: '在那台电脑的 Latch 里打开 设置 › 设备，点「复制链接」，再回来粘贴。确认在那台电脑上完成。',
@@ -84,14 +88,31 @@ const COPY = defineCopy(
     sshTrustHost: '信任并继续',
     sshTools: '终端与端口',
     currentVersion: '与这台 Mac 的安装包一致，无需更新。',
-    updatedVersion: '远端 Host 已更新并重新连接。',
+    updatedVersion: '远端 Latch 已更新并重新连接。',
+    updatedReloadHint: '已切换为无界面模式：若该电脑已打开旧窗口，请先保存草稿再重新加载页面以切换到本机高速界面。',
+    systemdEnabled: '已启用开机自启。退出 SSH 后，Latch 仍可在后台运行。',
+    systemdNoLinger: '已配置登录时自启动。若要在退出 SSH 后继续运行，请在远端执行 loginctl enable-linger "$USER"。',
+    systemdSkippedExternal: '已连接。远端已有其他程序管理的 latch-host.service，保留了原配置。',
+    systemdUnavailable: '已连接。当前 SSH 会话无法使用 systemd --user，重启后请手动启动 Latch。',
+    systemdFailed: '已连接，但 systemd 常驻配置未成功。可重试，或在远端执行 systemctl --user status latch-host.service。',
+    systemdNotPersistent: '未设常驻',
+    loginOnly: '仅登录时启动',
+    externalService: '外部服务',
+    systemdConfirmTitle: (name: string) => `让「${name}」开机自动启动 Latch？`,
+    systemdConfirm: '配置自启动',
+    systemdDetails: '将用当前 SSH 账号启用用户级 systemd 服务，并尝试开启 linger。这样退出登录后服务仍可运行。此次配置不会重启 Latch。',
+    systemdFile: '写入 ~/.config/systemd/user/latch-host.service，保留其他程序管理的服务文件。',
+    systemdNotPersistentTip: '这台电脑当前可用。重启后可能需要手动启动 Latch。',
+    systemdCheckRetry: '重新配置常驻',
+    systemdManage: '后台常驻',
+    systemdManageTip: '设置开机自启，并允许退出 SSH 后继续运行。',
     fromVersion: (value: string) => `已安装 ${value}。`,
     sameVersion: '版本号相同，安装包内容有变化。',
     sshStartAndConnect: '启动并连接',
     installTitle: '此电脑还没有安装 Latch',
-    updateTitle: '更新 Linux Host',
-    restartTitle: '需要重启远端 Host',
-    startTitle: '远端 Host 未运行',
+    updateTitle: '更新 Linux 上的 Latch',
+    restartTitle: '需要重启远端 Latch',
+    startTitle: '远端 Latch 未运行',
     installAction: '安装并连接',
     updateAction: '更新并重启',
     restartAction: '重启并连接',
@@ -103,14 +124,18 @@ const COPY = defineCopy(
     artifact: (arch: string, version: string, size: string) => `Linux ${arch} · @latch-code/cli ${version} · ${size} MB`,
     installPath: '安装到 ~/.local/share/latch/ssh，命令放在 ~/.local/bin/latch。仅当前用户可用，保留项目和现有配置。',
     installRuntime: (version: string) => `还需要 Node.js ${version}。这台 Mac 会从 nodejs.org 下载并校验，放在 Latch 目录内。`,
+    installSystemdOptIn:
+      '开机启动 Latch，并尝试开启 linger，允许此账号的服务在退出 SSH 后继续运行。写入 ~/.config/systemd/user/latch-host.service，保留其他程序管理的服务文件。',
+    updateDropsWeb:
+      '更新后，Linux 只运行后台服务，页面由新版 Mac 桌面端提供。浏览器和旧版 Mac 将无法直接打开页面。上一版本保留在 previous 中，方便回退。',
     installation: '使用这台 Mac 的安装包，在远端启动后台服务并配对。',
-    updateNote: '只更新由桌面端安装的 Host，连接会短暂中断。请先结束任务、处理审批，关闭终端和端口转发。',
+    updateNote: '只更新由桌面端安装的 Latch，连接会短暂中断。请先结束任务、处理审批，关闭终端和端口转发。',
     restartNote: '重启会短暂断开其他设备。有任务、待审批或终端时会取消重启。',
     startNote: '以你的 SSH 账号在后台运行 Latch，沿用这台电脑上的数据和项目。',
     working: {
       runtime: '正在准备 Node.js',
       transfer: '正在传输安装包',
-      starting: '正在启动远端 Host',
+      starting: '正在启动远端 Latch',
       pairing: '正在核对身份',
       key: '正在验证免密登录',
     },
@@ -131,6 +156,7 @@ const COPY = defineCopy(
       'That computer’s HTTPS certificate has changed, for example after renewal. Latch has stopped sending this device’s credentials. When you select Trust new certificate, the computer must use its identity key to prove it uses the new certificate before Latch will trust it.',
     updateFirst: 'Update Latch on that computer before reconnecting.',
     readFailed: 'Couldn’t load the computers list.',
+    listTitle: 'Connected computers',
     add: 'Add computer',
     link: 'Link from another computer',
     linkTip: 'On that computer, open Settings › Devices in Latch and select Copy link, then come back and paste. Confirm on that computer.',
@@ -178,14 +204,34 @@ const COPY = defineCopy(
     sshTrustHost: 'Trust & continue',
     sshTools: 'Terminal & ports',
     currentVersion: 'Already matches the package on this Mac.',
-    updatedVersion: 'The remote Host was updated and reconnected.',
+    updatedVersion: 'Latch was updated and reconnected.',
+    updatedReloadHint:
+      'Switched to headless mode: if an old window for this computer is open, save any draft and reload it to use the local UI.',
+    systemdEnabled: 'User systemd service and linger enabled (auto-starts on reboot).',
+    systemdNoLinger:
+      'Latch will start at login. To keep it running after logout, run loginctl enable-linger "$USER" on the remote computer.',
+    systemdSkippedExternal: 'Connected. Latch kept the existing latch-host.service managed by another tool.',
+    systemdUnavailable: 'Connected. This SSH session cannot use systemd --user. Start Latch manually after rebooting.',
+    systemdFailed: 'Connected, but systemd setup failed. Check systemctl --user status latch-host.service on the remote host.',
+    systemdNotPersistent: 'Not persistent',
+    loginOnly: 'Starts at login',
+    externalService: 'Externally managed',
+    systemdConfirmTitle: (name: string) => `Start Latch on “${name}” at boot?`,
+    systemdConfirm: 'Set up auto-start',
+    systemdDetails:
+      'Latch will enable a user systemd service and request linger for your SSH account so services can run after logout. Latch will keep running.',
+    systemdFile: 'Writes ~/.config/systemd/user/latch-host.service. Existing services managed by other tools are preserved.',
+    systemdNotPersistentTip: 'Connected. You may need to start Latch manually after a reboot.',
+    systemdCheckRetry: 'Retry setup',
+    systemdManage: 'Persistence',
+    systemdManageTip: 'Start at boot and keep running after SSH logout.',
     fromVersion: (value: string) => `Installed version ${value}.`,
     sameVersion: 'Same version number, different package contents.',
     sshStartAndConnect: 'Start & connect',
     installTitle: 'Latch is missing on this computer',
-    updateTitle: 'Update the Linux Host',
-    restartTitle: 'The remote Host needs a restart',
-    startTitle: 'Remote Host is stopped',
+    updateTitle: 'Update Latch on Linux',
+    restartTitle: 'Restart Latch on the remote computer',
+    startTitle: 'Latch is stopped on the remote computer',
     installAction: 'Install & connect',
     updateAction: 'Update & restart',
     restartAction: 'Restart & connect',
@@ -198,15 +244,19 @@ const COPY = defineCopy(
     installPath: 'Installs in ~/.local/share/latch/ssh and adds ~/.local/bin/latch for your account. Keeps existing projects and settings.',
     installRuntime: (version: string) =>
       `Node.js ${version} is also required. This Mac will download it from nodejs.org, verify it and install it inside Latch.`,
+    installSystemdOptIn:
+      'Start Latch at boot and request linger so this account’s services can keep running after logout. Writes ~/.config/systemd/user/latch-host.service and preserves units managed by other tools.',
+    updateDropsWeb:
+      'After the update, Linux runs the background service and this Mac provides the interface. Browsers and older Macs will lose direct access. The previous release stays in previous for rollback.',
     installation: 'Use the package from this Mac, start the background service and pair.',
     updateNote:
-      'Only Hosts installed by the desktop app can update here. Expect a brief interruption. Finish work and approvals, then close terminals and port forwards.',
+      'This only updates installations managed by the desktop app. Expect a brief interruption. Finish work and approvals, then close terminals and port forwards.',
     restartNote: 'Other devices will disconnect briefly. Active work, approvals or terminals will prevent the restart.',
     startNote: 'Runs Latch in the background under your SSH account, using existing data and projects on this computer.',
     working: {
       runtime: 'Preparing Node.js',
       transfer: 'Transferring the package',
-      starting: 'Starting the remote Host',
+      starting: 'Starting Latch on the remote computer',
       pairing: 'Checking identity',
       key: 'Checking SSH sign-in',
     },
@@ -234,7 +284,27 @@ type Adding = NonNullable<ComputersView['adding']>
 /** Where an add started: 粘贴链接, 选择文件…, the custom SSH address field or an SSH host's 添加. */
 type Source = 'clipboard' | 'file' | 'ssh-custom' | `ssh:${string}` | `manage:${string}`
 /** How an add that started on a row ended, shown on that row until the next add there. */
-type Outcome = { kind: 'added' } | { kind: 'current' | 'installed' } | { kind: 'failed'; code: string }
+type Outcome =
+  | { kind: 'added'; systemdStatus?: SystemdInstallStatus }
+  | { kind: 'current' | 'installed'; systemdStatus?: SystemdInstallStatus; uiReloadRequired?: true }
+  | { kind: 'failed'; code: string }
+
+function systemdFeedbackText(status: SystemdInstallStatus | undefined): string | undefined {
+  switch (status) {
+    case 'enabled':
+      return COPY.systemdEnabled
+    case 'enabled-no-linger':
+      return COPY.systemdNoLinger
+    case 'skipped-external':
+      return COPY.systemdSkippedExternal
+    case 'unavailable':
+      return COPY.systemdUnavailable
+    case 'failed':
+      return COPY.systemdFailed
+    default:
+      return undefined
+  }
+}
 
 /** Refusals the person caused and already sees: nothing to report on the row. */
 const QUIET = new Set(['canceled', 'add-cancelled'])
@@ -305,7 +375,15 @@ function AddStatus({ adding, outcome }: { adding: Adding | null; outcome: Outcom
         ) : null}
       </>
     )
-  if (outcome?.kind === 'added') return <StatusWord tone="done">{COPY.added}</StatusWord>
+  if (outcome?.kind === 'added') {
+    const sys = systemdFeedbackText(outcome.systemdStatus)
+    return (
+      <>
+        <StatusWord tone="done">{COPY.added}</StatusWord>
+        {sys && <span> · {sys}</span>}
+      </>
+    )
+  }
   if (outcome?.kind === 'failed') {
     const failure = describeAddFailure(outcome.code)
     return (
@@ -322,10 +400,11 @@ function AddStatus({ adding, outcome }: { adding: Adding | null; outcome: Outcom
 function SshPromptPanel({ prompt, api }: { prompt: SshPromptView; api: ShellComputers }) {
   const [secret, setSecret] = useState('')
   const [installKey, setInstallKey] = useState(false)
+  const [configureSystemd, setConfigureSystemd] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
   const [failed, setFailed] = useState(false)
-  const answer = (input: { accept?: boolean; secret?: string; installKey?: boolean }) => {
+  const answer = (input: { accept?: boolean; secret?: string; installKey?: boolean; configureSystemd?: boolean }) => {
     if (submitting || !api.answerSshPrompt) return
     setFailed(false)
     setSubmitting(true)
@@ -377,6 +456,15 @@ function SshPromptPanel({ prompt, api }: { prompt: SshPromptView; api: ShellComp
               <span>{prompt.kind === 'install' ? COPY.installation : COPY.updateNote}</span>
               <span>{COPY.installPath}</span>
               {prompt.runtime && <span>{COPY.installRuntime(prompt.runtime)}</span>}
+              {prompt.dropsBundledWeb && <InlineNotice tone="warn">{COPY.updateDropsWeb}</InlineNotice>}
+              {prompt.systemdAvailable && (
+                <Checkbox
+                  checked={configureSystemd}
+                  disabled={submitting}
+                  onChange={event => setConfigureSystemd(event.target.checked)}
+                  label={COPY.installSystemdOptIn}
+                />
+              )}
             </>
           ) : (
             <span>{prompt.kind === 'restart-host' ? COPY.restartNote : COPY.startNote}</span>
@@ -389,7 +477,12 @@ function SshPromptPanel({ prompt, api }: { prompt: SshPromptView; api: ShellComp
             data-ssh-trust-host={prompt.kind === 'host-key' ? '' : undefined}
             data-ssh-accept={prompt.kind}
             disabled={submitting}
-            onClick={() => answer({ accept: true })}>
+            onClick={() =>
+              answer({
+                accept: true,
+                ...((prompt.kind === 'install' || prompt.kind === 'update') && prompt.systemdAvailable ? { configureSystemd } : {}),
+              })
+            }>
             {label}
           </Button>
         </div>
@@ -475,7 +568,7 @@ function SshHosts({
   api: ShellComputers
   adding: Adding | null
   outcomes: Partial<Record<Source, Outcome>>
-  start: (source: Source, run: () => Promise<{ ok: boolean; error?: string }>) => void
+  start: (source: Source, run: () => Promise<ComputerResult>) => void
 }) {
   const [hosts, setHosts] = useState<SshHostView[]>([])
   const [customTarget, setCustomTarget] = useState('')
@@ -659,6 +752,8 @@ export function ComputersSettings({
   /** The row a link or file add started on: main's progress names an SSH alias, but not these two. */
   const [started, setStarted] = useState<'clipboard' | 'file' | null>(null)
   const [outcomes, setOutcomes] = useState<Partial<Record<Source, Outcome>>>({})
+  const [systemdByHost, setSystemdByHost] = useState<Record<string, SystemdInstallStatus>>({})
+  const [serviceTarget, setServiceTarget] = useState<string>()
   const [trustFailures, setTrustFailures] = useState<Record<string, string>>({})
   const panelId = useId()
   const notice = removedComputer ? COPY.removeThere(removedComputer) : ''
@@ -695,10 +790,7 @@ export function ComputersSettings({
   }, [api, setView])
   if (!api) return null
   if (!view && listFailed) return <InlineNotice tone="error">{COPY.readFailed}</InlineNotice>
-  const start = (
-    source: Source,
-    run: () => Promise<{ ok: boolean; error?: string; hostId?: string; update?: 'current' | 'installed' }>,
-  ) => {
+  const start = (source: Source, run: () => Promise<ComputerResult>) => {
     setNotice('')
     setOutcomes(({ [source]: _, ...rest }) => rest)
     if (source === 'clipboard' || source === 'file') setStarted(source)
@@ -708,6 +800,11 @@ export function ComputersSettings({
     }
     void run().then(
       result => {
+        if (result.ok && result.hostId && result.systemdStatus) {
+          const hostId = result.hostId
+          const nextSystemd = result.systemdStatus
+          setSystemdByHost(current => ({ ...current, [hostId]: nextSystemd }))
+        }
         if (result.ok && result.hostId && source.startsWith('ssh')) {
           setExpanded(result.hostId)
           const hostId = result.hostId
@@ -720,7 +817,11 @@ export function ComputersSettings({
         }
         settle(
           result.ok
-            ? { kind: result.update ?? 'added' }
+            ? {
+                kind: result.update ?? 'added',
+                ...(result.systemdStatus ? { systemdStatus: result.systemdStatus } : {}),
+                ...(result.uiReloadRequired ? { uiReloadRequired: true } : {}),
+              }
             : QUIET.has(result.error ?? '')
               ? undefined
               : { kind: 'failed', code: result.error || (source.startsWith('ssh') ? 'ssh-failed' : 'add-failed') },
@@ -735,6 +836,7 @@ export function ComputersSettings({
   const linkRow = linkAdding ? (started ?? 'clipboard') : started
   const panelOpen = panel || (adding !== null && !adding.managing)
   const remote = view?.computers.filter(computer => !computer.local) ?? []
+  const serviceComputer = serviceTarget ? remote.find(item => item.hostId === serviceTarget) : undefined
   const statusOf = (source: 'clipboard' | 'file'): ReactNode =>
     (linkRow === source && linkAdding) || outcomes[source] ? (
       <AddStatus adding={linkRow === source ? linkAdding : null} outcome={outcomes[source]} />
@@ -770,11 +872,13 @@ export function ComputersSettings({
   return (
     <>
       <SettingsGroup
+        title={COPY.listTitle}
         meta={
           api.add ? (
             <Button
               size="sm"
-              variant="primary"
+              variant={panelOpen ? 'secondary' : 'primary'}
+              icon={Plus}
               aria-expanded={panelOpen}
               aria-controls={panelId}
               onClick={() => setPanel(value => !value || adding !== null)}>
@@ -790,26 +894,30 @@ export function ComputersSettings({
             : [
                 computer.origin ? `HTTPS · ${host(computer.origin)}` : undefined,
                 computer.sshTarget ? COPY.sshLabel(computer.sshTarget) : undefined,
-                computer.version ? `Host API ${computer.version}` : undefined,
+                computer.version ? `v${computer.version}` : undefined,
               ].filter((part): part is string => Boolean(part))
           const trustFailure = trustFailures[computer.hostId]
           const manage = `manage:${computer.hostId}` as const
           const busy = adding?.managing === computer.hostId ? adding : null
           const toolsOpen = expanded === computer.hostId || !!busy
           const canManage = computer.sshTarget && api.manageSsh
+          const effectiveSystemd = systemdByHost[computer.hostId] ?? computer.systemdStatus
+          const systemdWarning = effectiveSystemd && effectiveSystemd !== 'enabled'
+          const canCheckSystemd = Boolean(!computer.directoryVersion || computer.sshAllowed)
           const reconnect = () => {
             if (!api.manageSsh || adding) return
             setExpanded(computer.hostId)
             start(manage, () => api.manageSsh!(computer.hostId, 'reconnect'))
           }
-          const navigate = (target: Parameters<NonNullable<ShellComputers['navigate']>>[1]) => {
-            if (!api.navigate) return
+          const openTool = (open: () => Promise<ComputerResult>) =>
             start(manage, async () => {
-              const result = await api.navigate!(computer.hostId, target)
+              const result = await open()
+              // Settings is a modal. Release it only after the destination accepted the switch.
               if (result.ok) onSwitched?.()
               return result
             })
-          }
+          const navigate = (target: Parameters<NonNullable<ShellComputers['navigate']>>[1]) =>
+            openTool(() => api.navigate!(computer.hostId, target))
           return (
             <Fragment key={computer.hostId}>
               <ObjectRow
@@ -824,10 +932,24 @@ export function ComputersSettings({
                       </StatusWord>
                     </Tooltip>
                   ) : (
-                    <>
+                    <span className="computers-row-meta">
                       <StatusWord tone={state.tone}>{state.text}</StatusWord>
-                      {parts.length > 0 && <span> · {parts.join(' · ')}</span>}
-                    </>
+                      {parts.length > 0 && <span>· {parts.join(' · ')}</span>}
+                      {systemdWarning && computer.state === 'online' && (
+                        <>
+                          <Tooltip
+                            content={effectiveSystemd === 'failed' ? COPY.systemdNotPersistentTip : systemdFeedbackText(effectiveSystemd)}>
+                            <StatusWord tone="waiting" tabIndex={0}>
+                              {effectiveSystemd === 'enabled-no-linger'
+                                ? COPY.loginOnly
+                                : effectiveSystemd === 'skipped-external'
+                                  ? COPY.externalService
+                                  : COPY.systemdNotPersistent}
+                            </StatusWord>
+                          </Tooltip>
+                        </>
+                      )}
+                    </span>
                   )
                 }
                 dim={!computer.local && computer.state !== 'online' && computer.state !== 'connecting'}
@@ -835,18 +957,8 @@ export function ComputersSettings({
                 trailing={
                   <span className="computers-actions">
                     {canManage && computer.state === 'offline' && (
-                      <Button size="sm" variant="primary" data-ssh-reconnect="" disabled={!!adding} onClick={reconnect}>
+                      <Button size="sm" variant="secondary" data-ssh-reconnect="" disabled={!!adding} onClick={reconnect}>
                         {COPY.retry}
-                      </Button>
-                    )}
-                    {canManage && computer.state !== 'offline' && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        aria-expanded={toolsOpen}
-                        data-ssh-tools=""
-                        onClick={() => setExpanded(toolsOpen ? undefined : computer.hostId)}>
-                        {COPY.manage}
                       </Button>
                     )}
                     {(!computer.local || location.hostname !== 'app') && api.switchTo && (computer.state !== 'offline' || !canManage) && (
@@ -866,6 +978,16 @@ export function ComputersSettings({
                             })
                         }}>
                         {COPY.switchTo}
+                      </Button>
+                    )}
+                    {canManage && computer.state !== 'offline' && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-expanded={toolsOpen}
+                        data-ssh-tools=""
+                        onClick={() => setExpanded(toolsOpen ? undefined : computer.hostId)}>
+                        {COPY.manage}
                       </Button>
                     )}
                     {(!computer.local || location.hostname !== 'app') && (
@@ -891,6 +1013,7 @@ export function ComputersSettings({
                       <Button
                         size="sm"
                         variant="ghost"
+                        className="computers-remove-btn"
                         onClick={() => {
                           setNotice('')
                           setRemoving(computer)
@@ -902,9 +1025,35 @@ export function ComputersSettings({
                 }
               />
               {canManage && toolsOpen && (
-                <div className="computers-ssh-prompt" data-computer-tools={computer.hostId}>
+                <div className="computers-ssh-drawer" data-computer-tools={computer.hostId}>
                   {computer.sshAuth && (
-                    <InlineNotice>{computer.sshAuth === 'temporary' ? COPY.temporary : COPY.keyUnverified}</InlineNotice>
+                    <div className="computers-ssh-strip" data-tone="warn">
+                      <span className="computers-ssh-strip-text">
+                        {computer.sshAuth === 'temporary' ? COPY.temporary : COPY.keyUnverified}
+                      </span>
+                      <Button size="xs" variant="secondary" disabled={!!adding} onClick={reconnect}>
+                        {COPY.retry}
+                      </Button>
+                    </div>
+                  )}
+                  {effectiveSystemd && systemdFeedbackText(effectiveSystemd) && (
+                    <div
+                      className="computers-ssh-strip"
+                      data-systemd-status={effectiveSystemd}
+                      role="status"
+                      data-tone={systemdWarning ? 'warn' : 'ok'}>
+                      <span className="computers-ssh-strip-text">{systemdFeedbackText(effectiveSystemd)}</span>
+                      {systemdWarning && computer.state === 'online' && canCheckSystemd && (
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          data-ssh-systemd=""
+                          disabled={!!adding}
+                          onClick={() => setServiceTarget(computer.hostId)}>
+                          {COPY.systemdCheckRetry}
+                        </Button>
+                      )}
+                    </div>
                   )}
                   {busy ? (
                     <>
@@ -922,43 +1071,72 @@ export function ComputersSettings({
                         <InlineNotice tone="error">{describeAddFailure(outcomes[manage].code).detail}</InlineNotice>
                       )}
                       {computer.state === 'online' && (
-                        <div className="computers-actions">
+                        <div className="computers-tools-bar">
                           {computer.sshAllowed && api.navigate && (
-                            <>
+                            <div className="computers-tools-group">
                               <Button
                                 size="sm"
-                                variant={computer.projects?.length ? 'secondary' : 'primary'}
+                                variant="secondary"
+                                icon={FolderPlus}
                                 data-ssh-project=""
                                 onClick={() => navigate({ kind: 'add-project' })}>
                                 {COPY.project}
                               </Button>
-                              <Button size="sm" variant="secondary" onClick={() => navigate({ kind: 'settings', section: 'engines' })}>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                icon={SlidersHorizontal}
+                                onClick={() => navigate({ kind: 'settings', section: 'engines' })}>
                                 {COPY.harnesses}
                               </Button>
                               {api.sshTools && (
-                                <Button size="sm" variant="secondary" onClick={() => void api.sshTools?.show(computer.hostId)}>
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  icon={TerminalGlyph}
+                                  onClick={() => openTool(() => api.sshTools!.show(computer.hostId))}>
                                   {COPY.sshTools}
                                 </Button>
                               )}
-                            </>
+                            </div>
                           )}
-                          {computer.sshAuth && (
-                            <Button size="sm" variant="ghost" disabled={!!adding} onClick={reconnect}>
-                              {COPY.retry}
-                            </Button>
-                          )}
-                          {(!computer.directoryVersion || computer.sshAllowed) && (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              disabled={!!adding}
-                              onClick={() => start(manage, () => api.manageSsh!(computer.hostId, 'update'))}>
-                              {COPY.update}
-                            </Button>
-                          )}
-                          {outcomes[manage]?.kind === 'current' && <span role="status">{COPY.currentVersion}</span>}
-                          {outcomes[manage]?.kind === 'installed' && <span role="status">{COPY.updatedVersion}</span>}
+                          <div className="computers-tools-maintenance">
+                            {canCheckSystemd && !systemdWarning && (
+                              <Tooltip content={COPY.systemdManageTip}>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  icon={Server}
+                                  data-ssh-systemd=""
+                                  disabled={!!adding}
+                                  onClick={() => setServiceTarget(computer.hostId)}>
+                                  {COPY.systemdManage}
+                                </Button>
+                              </Tooltip>
+                            )}
+                            {canCheckSystemd && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                icon={RefreshCw}
+                                disabled={!!adding}
+                                onClick={() => start(manage, () => api.manageSsh!(computer.hostId, 'update'))}>
+                                {COPY.update}
+                              </Button>
+                            )}
+                          </div>
                         </div>
+                      )}
+                      {outcomes[manage]?.kind === 'current' && (
+                        <p className="computers-tools-outcome" role="status">
+                          {COPY.currentVersion}
+                        </p>
+                      )}
+                      {outcomes[manage]?.kind === 'installed' && (
+                        <p className="computers-tools-outcome" role="status">
+                          {COPY.updatedVersion}
+                          {outcomes[manage].uiReloadRequired ? ` ${COPY.updatedReloadHint}` : ''}
+                        </p>
                       )}
                     </>
                   )}
@@ -991,6 +1169,21 @@ export function ComputersSettings({
       {view && remote.length === 0 && !adding && api.add && <p className="settings-caption">{COPY.empty}</p>}
       {view?.problem === 'credentials' && <InlineNotice tone="error">{COPY.credentialsUnavailable}</InlineNotice>}
       {notice && <InlineNotice>{notice}</InlineNotice>}
+      {serviceComputer && api.manageSsh && (
+        <ConfirmDialog
+          title={COPY.systemdConfirmTitle(serviceComputer.name)}
+          confirmLabel={COPY.systemdConfirm}
+          message={COPY.systemdDetails}
+          extra={<p className="computers-service-file">{COPY.systemdFile}</p>}
+          onClose={() => setServiceTarget(undefined)}
+          onConfirm={async () => {
+            if (adding || serviceComputer.state !== 'online' || (serviceComputer.directoryVersion && !serviceComputer.sshAllowed)) {
+              throw new MessageError(() => describeAddFailure(adding ? 'busy' : 'ssh-host-unavailable').detail)
+            }
+            start(`manage:${serviceComputer.hostId}`, () => api.manageSsh!(serviceComputer.hostId, 'systemd'))
+          }}
+        />
+      )}
       {removing && api.remove && (
         <ConfirmDialog
           title={COPY.removeTitle(removing.name)}

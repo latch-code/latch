@@ -1,4 +1,4 @@
-import type { HarnessInfo } from '@latch-code/protocol'
+import { HOST_API_VERSION, type HarnessInfo, type HostUiMode } from '@latch-code/protocol'
 import { LATCH_COMMAND } from './commands.ts'
 import type { UpdateState } from './shell.ts'
 import { defineCopy, plural } from './i18n.ts'
@@ -66,10 +66,19 @@ const BUILD_ID = /^\d{8}T\d{6}Z-[0-9a-f]{6}$/u
 
 /**
  * Whether the Host is running an older build than this page: it reports the build of the page that was there when it
- * started (`AppSnapshot.build`), and a Host from before builds were reported reports none. A page older than its Host
- * (a tab left open across a restart) is not this case. IDs begin with their UTC build time, so they sort by age.
+ * started (`AppSnapshot.build`), and a Host from before builds were reported reports none. Decoupled Hosts (headless
+ * Linux Host Servers and remote Hosts whose UI is served locally by Mac Desktop) negotiate compatibility by
+ * `apiVersion` instead of comparing static UI build timestamps.
  */
-export function hostIsOlder(hostBuild: string | undefined, pageBuild: string = PAGE_BUILD): boolean {
+export function hostIsOlder(
+  hostBuild: string | undefined,
+  pageBuild: string = PAGE_BUILD,
+  options?: { apiVersion?: number | undefined; uiMode?: HostUiMode | undefined; remote?: boolean | undefined },
+): boolean {
+  if (options?.apiVersion !== undefined) {
+    if (options.apiVersion < HOST_API_VERSION) return true
+    if (options.uiMode === 'headless' || options.remote) return false
+  }
   if (!pageBuild) return false
   if (hostBuild === undefined) return true
   return hostBuild !== pageBuild && hostBuild < pageBuild
@@ -231,13 +240,17 @@ export function buildStatus(input: {
   checking: boolean
   harnessChecking?: boolean | undefined
   app?: AppUpdateStatus | null | undefined
+  apiVersion?: number | undefined
+  uiMode?: HostUiMode | undefined
+  remote?: boolean | undefined
 }): BuildStatus {
-  const { page, host, served, app } = input
+  const { page, host, served, app, apiVersion, uiMode, remote } = input
   if (input.checking || input.harnessChecking || app?.state === 'checking') return { kind: 'checking' }
   if (app && appHasRelease(app)) return { kind: 'app', version: app.version }
   if (!page) return { kind: 'dev' }
-  if ((served && served > page) || (host && host > page)) return { kind: 'page' }
-  if (hostIsOlder(host, page)) return { kind: 'host' }
+  const decoupled = apiVersion !== undefined && (uiMode === 'headless' || remote === true)
+  if ((served && served > page) || (!decoupled && host && host > page)) return { kind: 'page' }
+  if (hostIsOlder(host, page, { apiVersion, uiMode, remote })) return { kind: 'host' }
   if (served === null) return { kind: 'failed', build: page }
   return { kind: 'current', build: page }
 }

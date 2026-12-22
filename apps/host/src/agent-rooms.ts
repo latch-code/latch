@@ -79,6 +79,13 @@ const deliverySummarySchema = z.strictObject({
   paths: z.array(z.string().min(1).max(512)).max(8).optional(),
 })
 
+const remoteDispatchSchema = z.strictObject({
+  promptText: z.string().max(4096),
+  promptHash: z.string().regex(HEX64_RE),
+  syncReply: z.boolean(),
+  workspaceId: z.string().min(1).max(128).optional(),
+})
+
 const messageSchema = z.strictObject({
   id: z.string().regex(MSG_ID_RE),
   at: z.string().regex(ISO_RE),
@@ -105,6 +112,10 @@ const messageSchema = z.strictObject({
   triggerMessageId: z.string().regex(MSG_ID_RE).optional(),
   /** Originating desktop device ID that authored a remote turn; stripped before returning to clients. */
   triggerDeviceId: z.string().min(1).max(128).optional(),
+  /** Immutable outbound dispatch payload & sync scope frozen at prepare time; stripped before returning to clients. */
+  remoteDispatch: remoteDispatchSchema.optional(),
+  /** Internal marker when terminal remote receipt saved while `?includeReply=1` failed; stripped before returning to clients. */
+  replySyncPending: z.literal(true).optional(),
   remote: remoteWorkReceipt.optional(),
   delivery: deliverySummarySchema.optional(),
   durationMs: z.number().int().min(0).max(86_400_000).optional(),
@@ -126,6 +137,7 @@ const roomFileSchema = z.strictObject({
   worktree: z.boolean().optional(),
   members: z.array(memberSchema).max(AGENT_ROOM_LIMITS.members),
   autoRelay: z.boolean(),
+  syncRemoteReplies: z.boolean().optional(),
   relayLimit: z.number().int().min(AGENT_ROOM_LIMITS.relayLimitMin).max(AGENT_ROOM_LIMITS.relayLimitMax),
   consecutiveBotTurns: z
     .number()
@@ -323,10 +335,16 @@ export interface RoomSessionRefBrief {
   changes?: { files: number; add: number; del: number; paths: string[] }
 }
 
-function formatTranscriptBlock(messages: readonly AgentRoomMessage[], agentNames: ReadonlyMap<string, string>, maxChars: number): string[] {
+function formatTranscriptBlock(
+  messages: readonly AgentRoomMessage[],
+  agentNames: ReadonlyMap<string, string>,
+  maxChars: number,
+  excerpt = 1_200,
+): string[] {
   const lines: string[] = []
   let chars = 0
-  for (const msg of messages) {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const msg = messages[index]!
     const hasText = msg.text.trim().length > 0
     const hasAttachments = Boolean(msg.attachments?.length)
     if (!hasText && !hasAttachments) continue
@@ -335,8 +353,8 @@ function formatTranscriptBlock(messages: readonly AgentRoomMessage[], agentNames
         ? '用户'
         : msg.author.kind === 'system'
           ? '系统'
-          : (agentNames.get(msg.author.agentId) ?? msg.author.agentName ?? 'Agent')
-    const snippet = msg.text.length > 1200 ? `${msg.text.slice(0, 1200)}…` : msg.text
+          : `${agentNames.get(msg.author.agentId) ?? msg.author.agentName ?? 'Agent'}${msg.remote ? '（远端工作电脑）' : ''}`
+    const snippet = msg.text.length > excerpt ? `${msg.text.slice(0, excerpt)}…` : msg.text
     const filesNote = msg.attachments?.length ? `[附件: ${msg.attachments.map(a => a.name).join(', ')}]` : ''
     const body = snippet && filesNote ? `${snippet} ${filesNote}` : snippet || filesNote
     const line = `[${speaker}] ${body}`
@@ -344,7 +362,7 @@ function formatTranscriptBlock(messages: readonly AgentRoomMessage[], agentNames
     chars += line.length
     lines.push(line)
   }
-  return lines
+  return lines.reverse()
 }
 
 /**
@@ -358,6 +376,7 @@ export function buildRoomTurnPrompt(input: {
   recipient: RoomPromptRosterItem
   roster: readonly RoomPromptRosterItem[]
   recentMessages: readonly AgentRoomMessage[]
+  trigger?: AgentRoomMessage
   agentNames: ReadonlyMap<string, string>
   sessionBriefs?: readonly RoomSessionRefBrief[]
   fileRefs?: readonly AgentRoomFileRef[]
@@ -409,8 +428,13 @@ export function buildRoomTurnPrompt(input: {
     }
   }
 
-  const tail = mode === 'delta' ? recentMessages.slice(-12) : recentMessages.slice(-16)
-  const transcriptLines = formatTranscriptBlock(tail, agentNames, mode === 'delta' ? 6_000 : 10_000)
+  // A remote placeholder can receive its text after the recipient has advanced past it.
+  const trigger = input.trigger
+  const budget = mode === 'delta' ? 6_000 : 10_000
+  // The @mention and instructions can be at the very end. Bound ordinary context first.
+  const triggerLines = trigger ? formatTranscriptBlock([trigger], agentNames, AGENT_ROOM_LIMITS.replyChars + 1024, trigger.text.length) : []
+  const tail = recentMessages.slice(mode === 'delta' ? -12 : -16).filter(message => message.id !== trigger?.id)
+  const transcriptLines = formatTranscriptBlock(tail, agentNames, budget - (triggerLines[0]?.length ?? 0))
   lines.push('')
   if (mode === 'full') {
     lines.push('提示：需要查询项目下现有代码会话、改动或最近结论时，可调用只读工具 list_project_sessions 与 inspect_code_session。')
@@ -418,12 +442,15 @@ export function buildRoomTurnPrompt(input: {
   }
   lines.push('```text')
   lines.push(...transcriptLines)
+  if (triggerLines.length) lines.push(isRelay ? '本次接力的原消息：' : '本次重试的原消息：', ...triggerLines)
   lines.push('```')
   lines.push('')
   lines.push(
     isRelay
       ? `这是一次由房间内其他成员 @你 触发的自动接力（当前已连续接力 ${room.consecutiveBotTurns}/${room.relayLimit} 轮）。`
-      : '请直接回应用户的最新消息。',
+      : triggerLines.length
+        ? '请处理本次重试的原消息，以用户目标为准。'
+        : '请直接回应用户的最新消息。',
   )
   if (mode === 'full') {
     lines.push(
@@ -569,6 +596,7 @@ export function projectRoomSummary(record: AgentRoomRecord, live?: RoomLiveProje
     ...(record.worktree !== undefined ? { worktree: record.worktree } : {}),
     memberIds: record.members.map(member => member.agentId),
     ...(remoteHosts ? { remoteHosts } : {}),
+    ...(record.syncRemoteReplies !== undefined ? { syncRemoteReplies: record.syncRemoteReplies } : {}),
     autoRelay: record.autoRelay,
     relayLimit: record.relayLimit,
     consecutiveBotTurns: record.consecutiveBotTurns,
@@ -599,7 +627,7 @@ export function projectRoomMessage(
   msg: AgentRoomRecord['messages'][number],
   overlays?: ReadonlyMap<string, RoomLiveMessageOverlay>,
 ): AgentRoomMessage {
-  const { triggerDeviceId: _internalDeviceId, ...pub } = msg
+  const { triggerDeviceId: _internalDeviceId, remoteDispatch: _internalDispatch, replySyncPending: _internalReplySyncPending, ...pub } = msg
   const live = overlays?.get(msg.id)
   if (!live) return { ...pub }
   return {
@@ -820,6 +848,7 @@ export class AgentRoomStore {
     worktree?: boolean
     memberIds: readonly string[]
     autoRelay?: boolean
+    syncRemoteReplies?: boolean
     relayLimit?: number
     receipt: { deviceId: string; requestId: string; payloadHash: string }
   }): Promise<AgentRoomRecord> {
@@ -848,6 +877,7 @@ export class AgentRoomStore {
         ...(input.worktree !== undefined ? { worktree: input.worktree } : {}),
         members: uniqueMembers.map(agentId => ({ agentId, addedAt: at })),
         autoRelay: input.autoRelay ?? true,
+        ...(input.syncRemoteReplies !== undefined ? { syncRemoteReplies: input.syncRemoteReplies } : {}),
         relayLimit: input.relayLimit ?? AGENT_ROOM_LIMITS.relayLimitDefault,
         consecutiveBotTurns: 0,
         messages: [],
@@ -876,7 +906,10 @@ export class AgentRoomStore {
         next.messages.length > AGENT_ROOM_LIMITS.messages
           ? next.messages.slice(next.messages.length - AGENT_ROOM_LIMITS.messages)
           : next.messages
-      const boundedReceipts = next.receipts.length > 64 ? next.receipts.slice(next.receipts.length - 64) : next.receipts
+      // Keep the creation receipt for the lifetime of the room, including after a long offline retry.
+      const creation = next.receipts[0]?.resultId === id ? next.receipts[0] : undefined
+      const boundedReceipts =
+        next.receipts.length <= 64 ? next.receipts : creation ? [creation, ...next.receipts.slice(-63)] : next.receipts.slice(-64)
       const final: AgentRoomRecord = {
         ...next,
         messages: boundedMessages,
@@ -904,4 +937,22 @@ export function cleanRoomReply(raw: string): string {
   const redacted = redactKnownSecrets(raw).replace(CTRL_BODY, '').trim()
   if (redacted.length <= AGENT_ROOM_LIMITS.replyChars) return redacted
   return `${redacted.slice(0, AGENT_ROOM_LIMITS.replyChars - 1)}…`
+}
+
+/**
+ * Formats a bounded, secret-redacted, reference-free handoff prompt when relaying a local Agent turn
+ * (or a person's quoted reply) to a paired remote/SSH work-computer Agent.
+ */
+export function formatRemoteHandoffPrompt(input: { roomTitle: string; speakerName: string; text: string; maxChars?: number }): string {
+  const limit = input.maxChars ?? 4_000
+  const safeRoom = redactKnownSecrets(input.roomTitle).replace(CTRL_TITLE, '').trim() || '聊天室'
+  const safeSpeaker = redactKnownSecrets(input.speakerName).replace(CTRL_TITLE, '').trim() || 'Agent'
+  const header = `[来自本机聊天室「${safeRoom}」@${safeSpeaker} 的协作交接]\n`
+  const cleaned = redactKnownSecrets(input.text)
+    .replace(/\[conversation-ref:[\da-f-]{36}\]/gu, '[已省略会话引用]')
+    .replace(CTRL_BODY, '')
+    .trim()
+  const budget = Math.max(64, limit - header.length)
+  const body = cleaned.length > budget ? `${cleaned.slice(0, budget - 1).trimEnd()}…` : cleaned
+  return `${header}${body}`
 }

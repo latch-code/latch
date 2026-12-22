@@ -169,7 +169,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
 
       // Step 3: unasked shows as it will act; the test notification has main's own words and says only that it was sent.
       await flow.getByRole('heading', { name: '需要你时提醒你' }).waitFor()
-      for (const name of ['需要我决策时通知', '会话完成或异常时通知'])
+      for (const name of ['需要我决策时通知', '会话完成时通知', '会话异常或失败时通知'])
         expect(await flow.getByRole('switch', { name }).getAttribute('aria-checked')).toBe('true')
       // Without a real press a moment before, main refuses.
       await page.waitForTimeout(1_100)
@@ -183,15 +183,16 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         .toEqual(['x-apple.systempreferences:com.apple.Notifications-Settings.extension'])
       await shoot(application, page, '3-notifications')
       // A switch saves at once, as in 设置 › 通用, and the switches shown are what is saved.
-      await flow.getByRole('switch', { name: '通知中显示会话标题' }).click()
+      await flow.getByRole('switch', { name: '系统通知中显示会话标题与消息预览' }).click()
       await expect
         .poll(() => page.evaluate(() => window.latchShell!.notifications!.get()))
-        .toMatchObject({ consent: 'accepted', completion: true, approval: true, title: true })
+        .toMatchObject({ consent: 'accepted', completion: true, failure: true, approval: true, title: true })
       await flow.getByRole('button', { name: /^继续/ }).click()
       await flow.getByText('4 / 4', { exact: true }).waitFor()
       expect(await page.evaluate(() => window.latchShell!.notifications!.get())).toMatchObject({
         consent: 'accepted',
         completion: true,
+        failure: true,
         approval: true,
         title: true,
       })

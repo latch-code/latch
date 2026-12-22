@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { ExternalLink, FolderPlus, Network, SquareTerminal } from 'lucide-react'
+import { Cpu, ExternalLink, FolderPlus, Network, SquareTerminal } from 'lucide-react'
 import {
   AlertGlyph,
   ChevronRightGlyph,
@@ -894,7 +894,7 @@ export function remoteSettingsItems(
     {
       id: 'engines',
       label: COPY.remoteHarnesses,
-      leading: <Icon icon={SquareTerminal} size={14} />,
+      leading: <Icon icon={Cpu} size={14} />,
       onSelect: () => navigate(hostId, { kind: 'settings', section: 'engines' }),
     },
     {
@@ -957,7 +957,13 @@ function RemoteHistory({
       ?.olderSessions?.(list.hostId, page?.items.at(-1)?.taskId ?? after)
       .catch(() => undefined)
     setState(next ? 'ready' : 'failed')
-    if (next) setPage(next)
+    if (next) {
+      setPage(previous => {
+        if (!previous) return next
+        const seen = new Set(previous.items.map(item => item.taskId))
+        return { items: [...previous.items, ...next.items.filter(item => !seen.has(item.taskId))], hasMore: next.hasMore }
+      })
+    }
   }
   return (
     <>

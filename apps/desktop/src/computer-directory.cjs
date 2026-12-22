@@ -33,13 +33,29 @@ function directoryOf(snapshot, hostId, deviceId) {
   if (directory?.version !== 1 || !Array.isArray(directory.sessionIds) || directory.sessionIds.length > SESSION_LIMIT) return
   const projects = list(snapshot.catalog?.workspaces).flatMap(item => {
     const name = attentionTitle(item?.name)
-    return name && validId(item?.id, PROJECT) && item.id !== 'default' ? [{ id: item.id, name }] : []
+    if (!name || !validId(item?.id, PROJECT) || item.id === 'default') return []
+    return [{ id: item.id, name }]
   })
+  const apiVersion = Number.isSafeInteger(snapshot.apiVersion) && snapshot.apiVersion > 0 ? snapshot.apiVersion : undefined
+  const uiMode = snapshot.uiMode === 'bundled' || snapshot.uiMode === 'headless' ? snapshot.uiMode : undefined
+  const reach = snapshot.reachability
+  const reachability =
+    reach && typeof reach === 'object'
+      ? {
+          relayConfigured: reach.relayConfigured === true || reach.relay === true,
+          relayConnected: reach.relayConnected === true,
+          pushConfigured: reach.pushConfigured === true || reach.pushChannels === true,
+        }
+      : undefined
   const base = {
     directoryVersion: 1,
     projects,
     canRun: device.scopes.includes('run'),
+    canDeliverAgent: snapshot.catalog?.features?.agentDelivery === true,
     ...(directory.hasMore === true ? { hasMoreSessions: true } : {}),
+    ...(apiVersion !== undefined ? { apiVersion } : {}),
+    ...(uiMode !== undefined ? { uiMode } : {}),
+    ...(reachability ? { reachability } : {}),
   }
   if (device.dataScope !== 'all' || !Array.isArray(directory.agents)) return base
   const agents = list(directory.agents).flatMap(item => {

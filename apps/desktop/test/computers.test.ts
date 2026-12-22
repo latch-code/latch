@@ -2147,16 +2147,26 @@ describe('what waits on other computers', () => {
     expect(await reg.olderSessions(HOST_B, 'one')).toBeUndefined()
     expect(await reg.olderSessions(HOST_B, 'two')).toMatchObject({ items: [{ taskId: 'three' }, { taskId: 'four' }] })
     expect(reg.waits(HOST_B, 'four')).toBe(true)
+    // Advancing to page 3 MUST keep page 2 sessions openable until authority changes or scope is revoked.
+    response = make(['five', 'six'])
+    expect(await reg.olderSessions(HOST_B, 'four')).toMatchObject({ items: [{ taskId: 'five' }, { taskId: 'six' }] })
+    expect(reg.waits(HOST_B, 'one')).toBe(true)
+    expect(reg.waits(HOST_B, 'three')).toBe(true)
+    expect(reg.waits(HOST_B, 'four')).toBe(true)
+    expect(reg.waits(HOST_B, 'six')).toBe(true)
+    expect(reg.waits(HOST_B, 'unverified-arbitrary-id')).toBe(false)
     response = first
     await reg.probe(HOST_B)
     expect(shown().generation).toBe(generation)
     expect(narrowed).not.toHaveBeenCalled()
     expect(reg.waits(HOST_B, 'four')).toBe(true)
+    expect(reg.waits(HOST_B, 'six')).toBe(true)
     first.device.dataScope = 'work'
     await reg.probe(HOST_B)
     expect(shown().generation).not.toBe(generation)
     expect(narrowed).toHaveBeenCalledExactlyOnceWith(HOST_B)
     expect(reg.waits(HOST_B, 'four')).toBe(false)
+    expect(reg.waits(HOST_B, 'six')).toBe(false)
   })
 
   it('gives only the local sidebar the bound Host’s directory, clearing private rows on narrowing and everything on revocation', async () => {
@@ -3059,5 +3069,169 @@ describe('remote probe 1-RTT fast path and per-computer asset cache', () => {
     const afterClose = await proxy.handle(new Request(assetUrl, { headers: { 'accept-encoding': 'br' } }))
     await afterClose.text()
     expect(asked).toHaveLength(4)
+  })
+
+  it('verifies evicted deep-history sessions on demand while immediately rejecting after scope loss, and persists systemdStatus (A5/A6)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'latch-verify-task-'))
+    cleanups.push(async () => rm(dir, { recursive: true, force: true }))
+    let scopes = ['view', 'run']
+    let taskVisible = true
+    const registry = computers.createComputers({
+      directory: dir,
+      localHostId: HOST_A,
+      local: () => ({ name: 'studio', state: 'online' }),
+      openStore: async (hostId: string) => ({
+        hostId,
+        current: () => ({ deviceId: 'dev_1111111111111111111111', credential: 'cred' }),
+        binding: () => ({ kind: 'ssh', sshTarget: 'linux-box', origin: `http://h-${HOST_B}.localhost:4317` }),
+        commit: async () => {},
+        clear: async () => {},
+      }),
+      makeProxy: () => ({
+        deviceId: () => 'dev_1111111111111111111111',
+        probe: async () => ({
+          state: 'online',
+          name: 'linux-box',
+          snapshot: {
+            instanceId: 'inst-1',
+            host: { hostId: HOST_B },
+            device: { id: 'dev_1111111111111111111111', scopes, dataScope: 'all' },
+            directory: { version: 1, sessionIds: ['sess-latest'], hasMore: true },
+            catalog: { workspaces: [], features: { agentDelivery: true } },
+            tasks: [{ id: 'sess-latest', title: 'Latest', status: 'idle', updatedAt: '2026-12-22T00:00:00.000Z' }],
+            approvals: [],
+          },
+        }),
+        handle: async (req: Request) => {
+          const url = new URL(req.url)
+          if (url.pathname === '/link/api/tasks/sess-old-evicted' && taskVisible) {
+            return Response.json({
+              summary: { id: 'sess-old-evicted', title: 'Old Page 2', status: 'idle', archived: false },
+            })
+          }
+          return Response.json({ error: 'not-found' }, { status: 404 })
+        },
+        revokeSelf: async () => true,
+      }),
+      enroll: async () => ({
+        hostId: HOST_B,
+        deviceId: 'dev_1111111111111111111111',
+        credential: 'cred',
+        key: { publicKey: 'pub', privateKey: 'priv' },
+      }),
+      parseLink: () => undefined,
+    }) as ReturnType<typeof computers.createComputers> & {
+      verifyTask(hostId: string, taskId: string): Promise<boolean>
+    }
+    cleanups.push(async () => {
+      registry.stop()
+      await registry.settled()
+    })
+    await registry.start()
+
+    // Add via SSH returning systemdStatus=failed -> persisted on ComputerSummary for the card even after Add panel collapses.
+    const added = await (registry.add as (text: string | undefined, ssh: Record<string, unknown>) => Promise<unknown>)(undefined, {
+      sshTarget: 'linux-box',
+      parseTunnelLink: () => ({ origin: `http://h-${HOST_B}.localhost:4317`, port: 4317, code: 'code-1', hostId: HOST_B }),
+      openTunnel: () => ({ close() {} }),
+      read: async () => ({ primary: '', tunnel: 'tunnel-link', systemdStatus: 'failed' }),
+    })
+    expect(added).toMatchObject({ ok: true, hostId: HOST_B, systemdStatus: 'failed' })
+    const summary = registry.view({ full: true }).computers.find(c => c.hostId === HOST_B) as Record<string, unknown>
+    expect(summary.systemdStatus).toBe('failed')
+    expect(summary.canDeliverAgent).toBe(true)
+
+    // Session evicted past the 2,000-item cache is verified on-demand and then admitted to waits().
+    expect(registry.waits(HOST_B, 'sess-old-evicted')).toBe(false)
+    expect(await registry.verifyTask(HOST_B, 'sess-old-evicted')).toBe(true)
+    expect(registry.waits(HOST_B, 'sess-old-evicted')).toBe(true)
+
+    // Once scope is revoked (`view` removed), both waits() and verifyTask() reject immediately.
+    scopes = []
+    await (registry.probe as (hostId: string, opts?: { force?: boolean }) => Promise<void>)(HOST_B, { force: true })
+    expect(registry.waits(HOST_B, 'sess-old-evicted')).toBe(false)
+    expect(await registry.verifyTask(HOST_B, 'sess-old-evicted')).toBe(false)
+    taskVisible = false
+  })
+
+  it('re-checks authority after reading verifyTask JSON body so mid-body scope narrowing rejects and does not cache (S6)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'latch-verify-body-auth-'))
+    cleanups.push(async () => rm(dir, { recursive: true, force: true }))
+    let scopes = ['view', 'run']
+    let releaseJson!: (body: unknown) => void
+    const jsonReading = new Promise<void>(resolve => {
+      releaseJson = () => resolve()
+    })
+    let bodyReadStarted!: () => void
+    const bodyStarted = new Promise<void>(resolve => {
+      bodyReadStarted = resolve
+    })
+    const registry = computers.createComputers({
+      directory: dir,
+      localHostId: HOST_A,
+      local: () => ({ name: 'studio', state: 'online' }),
+      openStore: async (hostId: string) => ({
+        hostId,
+        current: () => ({ deviceId: 'dev_2222222222222222222222', credential: 'cred' }),
+        binding: () => ({ kind: 'ssh', sshTarget: 'linux-box', origin: `http://h-${HOST_B}.localhost:4317` }),
+        commit: async () => {},
+        clear: async () => {},
+      }),
+      makeProxy: () => ({
+        deviceId: () => 'dev_2222222222222222222222',
+        probe: async () => ({
+          state: 'online',
+          name: 'linux-box',
+          snapshot: {
+            instanceId: 'inst-1',
+            host: { hostId: HOST_B },
+            device: { id: 'dev_2222222222222222222222', scopes, dataScope: 'all' },
+            directory: { version: 1, sessionIds: ['sess-latest'], hasMore: true },
+            catalog: { workspaces: [] },
+            tasks: [{ id: 'sess-latest', title: 'Latest', status: 'idle', updatedAt: '2026-12-22T00:00:00.000Z' }],
+            approvals: [],
+          },
+        }),
+        handle: async () => ({
+          status: 200,
+          json: async () => {
+            bodyReadStarted()
+            await jsonReading
+            return { summary: { id: 'sess-narrow-body', title: 'Old', status: 'idle', archived: false } }
+          },
+        }),
+        revokeSelf: async () => true,
+      }),
+      enroll: async () => ({
+        hostId: HOST_B,
+        deviceId: 'dev_2222222222222222222222',
+        credential: 'cred',
+        key: { publicKey: 'pub', privateKey: 'priv' },
+      }),
+      parseLink: () => undefined,
+    }) as ReturnType<typeof computers.createComputers> & {
+      verifyTask(hostId: string, taskId: string): Promise<boolean>
+    }
+    cleanups.push(async () => {
+      registry.stop()
+      await registry.settled()
+    })
+    await registry.start()
+    await (registry.add as (text: string | undefined, ssh: Record<string, unknown>) => Promise<unknown>)(undefined, {
+      sshTarget: 'linux-box',
+      parseTunnelLink: () => ({ origin: `http://h-${HOST_B}.localhost:4317`, port: 4317, code: 'code-1', hostId: HOST_B }),
+      openTunnel: () => ({ close() {} }),
+      read: async () => ({ primary: '', tunnel: 'tunnel-link' }),
+    })
+
+    const verifying = registry.verifyTask(HOST_B, 'sess-narrow-body')
+    await bodyStarted
+    // Narrow authority WHILE `response.json()` is suspended!
+    scopes = []
+    await (registry.probe as (hostId: string, opts?: { force?: boolean }) => Promise<void>)(HOST_B, { force: true })
+    releaseJson(undefined)
+
+    expect(await verifying).toBe(false)
+    expect(registry.waits(HOST_B, 'sess-narrow-body')).toBe(false)
   })
 })

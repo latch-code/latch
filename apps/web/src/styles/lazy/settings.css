@@ -2705,16 +2705,99 @@
     }
   }
 
-  /* 设置 › 电脑: a row's 打开 and 移除, and the code compared while adding. */
+  /* 设置 › 电脑: row actions, flat SSH management drawer, and add flows. */
   .computers-actions {
+    display: inline-flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--sp-4);
+    flex-shrink: 0;
+  }
+
+  .computers-row-meta {
     display: inline-flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--sp-4);
   }
 
+  .computers-remove-btn:hover:not(:disabled) {
+    color: var(--red);
+  }
+
   .computers-code {
     font-family: var(--mono);
+  }
+
+  /* Flat recessed SSH management drawer inside the computer well (no card-inside-card). */
+  .computers-ssh-drawer {
+    position: relative;
+    display: grid;
+    gap: var(--sp-10);
+    padding: var(--sp-12) var(--sp-16);
+    border-top: 1px solid var(--line);
+    background: var(--band);
+  }
+
+  .computers-ssh-drawer + .settings-row::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    inset-inline: 0;
+    height: 1px;
+    background: var(--line);
+  }
+
+  .computers-ssh-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-8);
+    padding-bottom: var(--sp-10);
+    border-bottom: 1px solid var(--line);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption-para);
+    color: var(--ink-2);
+  }
+
+  .computers-ssh-strip[data-tone='warn'] .computers-ssh-strip-text {
+    color: var(--amber);
+  }
+
+  .computers-ssh-strip[data-tone='ok'] .computers-ssh-strip-text {
+    color: var(--green);
+  }
+
+  .computers-ssh-strip-text {
+    overflow-wrap: anywhere;
+    flex: 1 1 220px;
+    min-width: 0;
+  }
+
+  .computers-tools-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-8);
+  }
+
+  .computers-tools-group,
+  .computers-tools-maintenance {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-6);
+  }
+
+  .computers-service-file,
+  .computers-tools-outcome {
+    overflow-wrap: anywhere;
+    margin: 0;
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption-para);
   }
 
   /* 添加电脑's ways, opened in place under the list and spaced as the groups around them. */
@@ -2812,6 +2895,7 @@
       margin-inline-start: 0;
     }
     .settings-row[data-computer] .computers-actions {
+      flex-wrap: wrap;
       justify-content: flex-end;
       max-width: 100%;
     }
@@ -2827,6 +2911,31 @@
     }
     .computers-ssh-prompt {
       padding-inline-start: 0;
+    }
+    .computers-ssh-drawer {
+      padding: var(--sp-12);
+    }
+  }
+
+  @media (max-width: 599.98px) {
+    .settings-row[data-computer] .computers-actions .ui-button,
+    .computers-ssh-drawer .ui-button,
+    .computers-ssh-prompt-actions .ui-button {
+      min-block-size: var(--sp-40);
+    }
+
+    .computers-tools-bar {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .computers-tools-group,
+    .computers-tools-maintenance {
+      display: contents;
+    }
+
+    .computers-tools-bar .ui-button {
+      min-width: 0;
     }
   }
 

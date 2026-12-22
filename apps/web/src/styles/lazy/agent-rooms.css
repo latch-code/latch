@@ -2558,4 +2558,20 @@
   .agent-room-block-slot {
     flex-shrink: 0;
   }
+  .agent-room-sync-toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-12);
+    padding: var(--sp-8) var(--sp-10);
+    border: 1px solid var(--line);
+    border-radius: var(--r-8);
+    background: var(--band);
+  }
+  .agent-room-sync-toggle-text {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
 }

@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { build } from 'vite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import configureWeb from '../vite.config.ts'
 
 afterEach(() => vi.unstubAllEnvs())
 
@@ -20,8 +21,11 @@ describe('production entry loading graph', () => {
   it('keeps optional settings, QR encoders, document engines, file previews, 看板 and 我的 Agent out of the initial static JavaScript graph', async () => {
     const chunks: Chunk[] = []
     vi.stubEnv('NODE_ENV', 'production')
+    // Mirror production chunk selection without running the disk-writing frame and compression plugin.
+    const production = await configureWeb({ command: 'build', mode: 'production' })
     await build({
       configFile: false,
+      define: production.define,
       root: resolve('apps/web'),
       base: '/link/',
       publicDir: false,
@@ -29,11 +33,7 @@ describe('production entry loading graph', () => {
       worker: { format: 'es' },
       build: {
         write: false,
-        rolldownOptions: {
-          onwarn(warning, warn) {
-            if (warning.code !== 'MODULE_LEVEL_DIRECTIVE') warn(warning)
-          },
-        },
+        rolldownOptions: production.build?.rolldownOptions,
       },
       plugins: [
         {
@@ -59,18 +59,25 @@ describe('production entry loading graph', () => {
         },
       ],
     })
+    const byFile = new Map(chunks.map(chunk => [chunk.file, chunk]))
     const closureOf = (roots: Chunk[]) => {
       const seen = new Set<string>()
+      const visiting = new Set<string>()
       const visit = (file: string) => {
         if (seen.has(file)) return
-        const chunk = chunks.find(item => item.file === file)
+        if (visiting.has(file)) throw new Error(`Static chunk cycle: ${[...visiting, file].join(' -> ')}`)
+        const chunk = byFile.get(file)
         if (!chunk) return
-        seen.add(file)
+        visiting.add(file)
         chunk.imports.forEach(visit)
+        visiting.delete(file)
+        seen.add(file)
       }
       roots.forEach(chunk => visit(chunk.file))
       return chunks.filter(chunk => seen.has(chunk.file))
     }
+    // A cross-chunk cycle can read another entry's uninitialized exports even when the source graph worked.
+    closureOf(chunks)
     const loaded = closureOf(chunks.filter(chunk => chunk.entry))
     const initial = new Set(loaded.map(chunk => chunk.file))
     const modules = loaded.flatMap(chunk => chunk.modules)
@@ -99,10 +106,15 @@ describe('production entry loading graph', () => {
     expect(ids.filter(id => id.includes('shell/AuthenticatedShell.tsx'))).toEqual([])
     expect(ids.filter(id => id.includes('shell/AppShell.tsx'))).toEqual([])
     expect(ids.filter(id => id.includes('src/MessageContent.tsx'))).toEqual([])
+    expect(ids.filter(id => id.includes('preview/mediaCache.ts'))).toEqual([])
+    const onboarding = closureOf(chunks.filter(chunk => chunk.modules.some(module => module.id.includes('onboarding/OnboardingFlow.tsx'))))
+    expect(onboarding.length).toBeGreaterThan(0)
+    expect(onboarding.flatMap(chunk => chunk.modules).filter(module => module.id.includes('settings/GeneralSettings.tsx'))).toEqual([])
     // The authenticated workbench loads MessageContent and keeps optional routes/panels out of its static graph.
     expect(authIds.some(id => id.includes('src/MessageContent.tsx'))).toBe(true)
     const optionalModules = [
       'settings/SettingsPage.tsx',
+      'settings/GeneralSettings.tsx',
       'settings/McpSettings.tsx',
       'settings/ShortcutsSettings.tsx',
       'settings/PluginsSettings.tsx',

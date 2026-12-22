@@ -11,6 +11,9 @@ const binary = resolve(__dirname, '../../../dist/native/latch-pty')
 const FRAME_LIMIT = 65536
 const dimension = value => Number.isInteger(value) && value >= 1 && value <= 1000
 const MAX_PENDING = 512 * 1024
+/** Coalesce burst terminal stdout into <= 10 ms / 32 KiB IPC batches while flushing first bytes immediately. */
+const COALESCE_MS = 10
+const COALESCE_BYTES = 32 * 1024
 
 function frame(type, bytes) {
   if (bytes.length > FRAME_LIMIT) throw new RangeError('Oversized terminal frame')
@@ -68,6 +71,66 @@ function shellCommand(hostId, projectId) {
   return `sh -c '${body}'`
 }
 
+/**
+ * Coalesces burst terminal stdout into bounded IPC batches while strictly capping every emitted frame at
+ * `maxFrameBytes` (65,536 bytes, matching preload's hard limit) so continuous output never drops a single byte.
+ */
+function createOutputCoalescer({ onFlush, coalesceBytes = COALESCE_BYTES, maxFrameBytes = FRAME_LIMIT, coalesceMs = COALESCE_MS }) {
+  /** @type {Buffer[]} */
+  let chunks = []
+  let bytes = 0
+  let sent = 0
+  let firstFlushed = false
+  let timer
+  const flush = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+    if (bytes === 0) return
+    const merged = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, bytes)
+    chunks = []
+    bytes = 0
+    sent += merged.length
+    firstFlushed = true
+    onFlush(new Uint8Array(merged.buffer, merged.byteOffset, merged.byteLength), sent)
+  }
+  const push = payload => {
+    let offset = 0
+    while (offset < payload.length) {
+      const piece =
+        offset === 0 && payload.length <= maxFrameBytes
+          ? Buffer.from(payload)
+          : Buffer.from(payload.subarray(offset, offset + maxFrameBytes))
+      offset += piece.length
+      if (bytes > 0 && bytes + piece.length > maxFrameBytes) flush()
+      chunks.push(piece)
+      bytes += piece.length
+      if (!firstFlushed || bytes >= coalesceBytes) {
+        flush()
+      } else if (timer === undefined) {
+        timer = setTimeout(flush, coalesceMs)
+        timer.unref?.()
+      }
+    }
+  }
+  const clear = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+    chunks = []
+    bytes = 0
+  }
+  return {
+    push,
+    flush,
+    clear,
+    sent: () => sent,
+    bufferedBytes: () => bytes,
+  }
+}
+
 /** The Mac's pty only runs ssh. Neither a local shell nor a fallback login ever receives terminal input. */
 async function openSshPty({ target, path, hostId, projectId, cols, rows, onData, onExit }) {
   if (!dimension(cols) || !dimension(rows)) throw new Error('Invalid SSH terminal size')
@@ -96,11 +159,18 @@ async function openSshPty({ target, path, hostId, projectId, cols, rows, onData,
   let closing = false
   let finished = false
   let deadline
-  let sent = 0
   let acknowledged = 0
+  const coalescer = createOutputCoalescer({
+    onFlush(view, sequence) {
+      if (closing || finished) return
+      onData(view, sequence)
+      if (!closing && sequence - acknowledged > MAX_PENDING) stdout.pause()
+    },
+  })
   const close = () => {
     if (closing || finished) return
     closing = true
+    coalescer.clear()
     stdout.resume()
     stdin.end()
     control.end()
@@ -111,8 +181,10 @@ async function openSshPty({ target, path, hostId, projectId, cols, rows, onData,
   }
   const finish = code => {
     if (finished) return
+    coalescer.flush()
     finished = true
     clearTimeout(deadline)
+    coalescer.clear()
     onExit(code)
   }
   child.once('error', () => finish(-1))
@@ -122,7 +194,7 @@ async function openSshPty({ target, path, hostId, projectId, cols, rows, onData,
   stdout.on('error', close)
   stdout.on('data', chunk => {
     if (finished) return
-    pending = Buffer.concat([pending, chunk])
+    pending = pending.length === 0 ? chunk : Buffer.concat([pending, chunk])
     while (pending.length >= 5) {
       const type = pending[0]
       const length = pending.readUInt32BE(1)
@@ -132,9 +204,10 @@ async function openSshPty({ target, path, hostId, projectId, cols, rows, onData,
       pending = pending.subarray(5 + length)
       if (type === 1 && !started) started = true
       else if (type === 2 && started) {
-        sent += payload.length
-        if (!closing) onData(Uint8Array.from(payload), sent)
-        if (!closing && sent - acknowledged > MAX_PENDING) stdout.pause()
+        if (!closing) {
+          coalescer.push(payload)
+          if (!closing && coalescer.sent() + coalescer.bufferedBytes() - acknowledged > MAX_PENDING) stdout.pause()
+        }
       } else if (type === 4) {
         try {
           const result = JSON.parse(payload.toString('utf8'))
@@ -150,9 +223,9 @@ async function openSshPty({ target, path, hostId, projectId, cols, rows, onData,
   return {
     close,
     acknowledge(sequence) {
-      if (sequence > acknowledged && sequence <= sent && Number.isSafeInteger(sequence)) {
+      if (sequence > acknowledged && sequence <= coalescer.sent() && Number.isSafeInteger(sequence)) {
         acknowledged = sequence
-        if (sent - acknowledged < MAX_PENDING / 2) stdout.resume()
+        if (coalescer.sent() - acknowledged < MAX_PENDING / 2) stdout.resume()
       }
     },
     input(data) {
@@ -170,4 +243,4 @@ async function openSshPty({ target, path, hostId, projectId, cols, rows, onData,
     },
   }
 }
-module.exports = { openSshPty, masterArgs }
+module.exports = { openSshPty, masterArgs, createOutputCoalescer, FRAME_LIMIT }

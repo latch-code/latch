@@ -781,13 +781,15 @@ describe.skipIf(!git)('sessions in a new worktree', () => {
       }, SLOW)
 
       // Start session with worktree: true on the multi-folder project.
-      const started = await f.start(f.owner, { workspaceId: multiWs.id, worktree: true })
+      const selectedFolder = multiWs.folders[1]!.id
+      const started = await f.start(f.owner, { workspaceId: multiWs.id, folderId: selectedFolder, worktree: true })
       expect(started.status).toBe(201)
       const { sessionId } = (await started.json()) as { sessionId: string }
       await vi.waitFor(async () => expect((await summaryOf(f.owner, sessionId)).status).toBe('idle'), SLOW)
 
       const summary = await summaryOf(f.owner, sessionId)
       expect(summary.worktrees).toHaveLength(2)
+      expect(summary.worktrees![0]!.folderId).toBe(selectedFolder)
       expect(summary.worktrees![0]!.branch).toBe(summary.worktrees![1]!.branch)
       // Inspect bundle inventory via GET /tasks/:id/worktrees.
       const bundleInv = await f.owner.json<{
