@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DriverTaskDetail } from '@latch-code/protocol'
 import { LADDER_MODE } from '@latch-code/protocol'
-import type { Bridge, HarnessDriver, HarnessHostOptions, HarnessPlugin } from '@latch-code/sdk'
+import type { Bridge, HarnessDriver, HarnessHostOptions, HarnessPlugin, ModelGateway, ModelRoute } from '@latch-code/sdk'
 import {
   createAcpAgentPlugin,
   forgetCommandLookups,
@@ -534,6 +534,102 @@ describe('the Claude Agent SDK wire under the runtime', () => {
     expect(subDone.stoppable).toBeUndefined()
     expect(subDone.result).toBe('Audit complete: 12 files checked.')
     expect(subDone.stats?.completedAt).toBeDefined()
+  })
+
+  it('withdraws pending permission and question cards in the runtime when the SDK aborts their AbortSignal', async () => {
+    let permAbort!: AbortController
+    let qAbort!: AbortController
+    let permResult: unknown
+    let qError: unknown
+    let askStarted!: () => void
+    const askReady = new Promise<void>(resolve => (askStarted = resolve))
+    let askAborted = false
+    const t = await computer(
+      async (query, prompt) => {
+        const ask = query.options.canUseTool as (tool: string, input: unknown, context: unknown) => Promise<unknown>
+        permAbort = new AbortController()
+        permResult = await ask('Bash', { command: 'echo wait' }, { signal: permAbort.signal, toolUseID: 'toolu_abort_perm' })
+        qAbort = new AbortController()
+        try {
+          await ask(
+            'AskUserQuestion',
+            { questions: [{ question: 'Pick?', options: [{ label: 'Yes' }, { label: 'No' }] }] },
+            { signal: qAbort.signal, toolUseID: 'toolu_abort_q' },
+          )
+        } catch (error) {
+          qError = error
+        }
+        query.reply(prompt, 'recovered')
+      },
+      {
+        askUser: input =>
+          new Promise((_resolve, reject) => {
+            askStarted()
+            input.signal.addEventListener(
+              'abort',
+              () => {
+                askAborted = true
+                reject(new Error('aborted'))
+              },
+              { once: true },
+            )
+          }),
+      },
+    )
+    const bridge = await t.open()
+    const { launchHash } = await bridge.launchPreview!({ cwd: t.main })
+    const { sessionId } = await bridge.createTask({ prompt: 'abort asks', requestId: rid(), cwd: t.main, expectedLaunchHash: launchHash })
+
+    await until(bridge, sessionId, detail => detail.summary.status === 'waiting-approval')
+    expect(bridge.approvals()).toHaveLength(1)
+    permAbort.abort()
+    await askReady
+    expect(bridge.approvals()).toEqual([])
+    qAbort.abort()
+
+    const done = await settled(bridge, sessionId)
+    expect(done.summary.status).toBe('idle')
+    expect(said(done)).toContain('recovered')
+    expect(permResult).toMatchObject({ behavior: 'deny', toolUseID: 'toolu_abort_perm' })
+    expect(askAborted).toBe(true)
+    expect(qError).toBeInstanceOf(Error)
+  })
+
+  it('blanks the gateway token env on Latch-provided MCP servers when Claude runs through a launch-routed model gateway', async () => {
+    const token = `lmg1.${'g'.repeat(43)}`
+    const modelGateway: ModelGateway = {
+      open: () => ({
+        baseURL: 'http://127.0.0.1:19999',
+        token,
+        models: ['default'],
+        modelCapabilities: {},
+        setThinking: () => {},
+        active: () => true,
+        requests: () => 1,
+        takeTurn: () => ({ requests: 1, models: [{ model: 'default', requests: 1 }] }),
+        close: () => {},
+      }),
+    }
+    const t = await computer(async (query, prompt) => query.reply(prompt, 'routed ok'), {
+      modelGateway,
+      proposeWork: async () => ({ id: 'p-1', kind: 'todo' }) as never,
+      securityEvent: () => {},
+    })
+    const bridge = await t.open()
+    const route: ModelRoute = { providerId: 'svc', model: 'default', wire: 'anthropic-messages', origin: 'http://127.0.0.1:19999' }
+    const { launchHash } = await bridge.launchPreview!({ cwd: t.main, modelRoute: route })
+    const { sessionId } = await bridge.createTask({
+      prompt: 'with gateway',
+      requestId: rid(),
+      cwd: t.main,
+      modelRoute: route,
+      workProposals: true,
+      expectedLaunchHash: launchHash,
+    })
+    const done = await settled(bridge, sessionId)
+    expect(done.summary.status).toBe('idle')
+    const mcpServers = t.queries[0]!.options.mcpServers as Record<string, { env?: Record<string, string> }>
+    expect(mcpServers['latch-skills']?.env).toMatchObject({ ANTHROPIC_AUTH_TOKEN: '' })
   })
 })
 

@@ -186,7 +186,12 @@ async function entries(id: string, dir: string | undefined): Promise<Json[]> {
   return all.filter(item => item.isSidechain !== true && typeof item.uuid === 'string')
 }
 
-/** A prompt of the person's: a user entry that is not a tool's result, a summary or a note Claude adds itself. */
+/**
+ * A prompt of the person's: a user entry that is not a tool's result, a summary or a note Claude adds itself.
+ * Mid-turn steers folded at a tool_result boundary are persisted as `attachment` (`queued_command`) entries and stay
+ * inside the turn; a steer that runs as a follow-up cycle after end_turn is persisted identically to a normal user
+ * prompt, so `fork()` treats it as the next prompt boundary rather than guessing from transcript fields.
+ */
 function isPrompt(entry: Json): boolean {
   if (entry.type !== 'user' || entry.isMeta === true || entry.isCompactSummary === true) return false
   const said = isRecord(entry.message) ? entry.message.content : undefined

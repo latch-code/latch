@@ -142,7 +142,7 @@ interface Harness {
   notifications: Array<Record<string, unknown>>
   /** Every notification with the session it was sent on. */
   sent: Array<{ method: string; sessionId?: string; update?: Record<string, unknown>; params: unknown }>
-  asked: Array<{ method: string; params: Record<string, unknown> }>
+  asked: Array<{ method: string; params: Record<string, unknown>; id?: string | number }>
   exits: ExitInfo[]
   answer: (params: Record<string, unknown>) => unknown
 }
@@ -173,8 +173,8 @@ function harness(route?: { model: string; models: string[] }, spec: SpawnSpec = 
     wire: undefined!,
   }
   const handlers: WireHandlers = {
-    request: async (method, params) => {
-      h.asked.push({ method, params: params as Record<string, unknown> })
+    request: async (method, params, id) => {
+      h.asked.push({ method, params: params as Record<string, unknown>, ...(id !== undefined ? { id } : {}) })
       return h.answer(params as Record<string, unknown>)
     },
     notification: (method, params) => {
@@ -197,6 +197,7 @@ const optionValue = (options: unknown, id: string) =>
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
   setCommandSearch(undefined)
   setLoginPrograms(undefined)
@@ -1499,7 +1500,7 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
     }
   })
 
-  it('steers a running turn with text and attachments, queues behind open asks, and sums tokens across cycles', async () => {
+  it('steers a running turn with priority next, human origin and session_id, and sums tokens across cycles', async () => {
     const h = harness()
     const init = (await h.wire.request('initialize', { clientCapabilities: { elicitation: { form: {} } } })) as Record<string, unknown>
     expect(init._meta).toEqual({ steering: { supported: true, attachments: true } })
@@ -1516,24 +1517,40 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
     const q = h.queries[0]!
     const firstTurn = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'initial' }] })
     await vi.waitFor(() => expect(q.prompts).toHaveLength(1))
+    expect(q.prompts[0]).toMatchObject({
+      type: 'user',
+      session_id: sessionId,
+      origin: { kind: 'human' },
+    })
     const firstUuid = q.prompts[0]!.uuid as string
 
-    // Priority `now` while no permission or question waits: interrupts Cycle 1, then settles on Cycle 2's stamped result.
-    expect(
-      await h.wire.request('_session/steering', {
+    // Priority `next` with synchronous `onResult` before pushing to inbox.
+    const events: string[] = []
+    const steerAnswer = await h.wire.request(
+      '_session/steering',
+      {
         sessionId,
         prompt: [
           { type: 'text', text: 'add this' },
           { type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' },
         ],
         _meta: { steering: { idleBehavior: 'promptRequired' } },
-      }),
-    ).toEqual({ outcome: 'injected' })
+      },
+      undefined,
+      undefined,
+      result => {
+        events.push(`onResult:${(result as { outcome: string }).outcome}:prompts=${q.prompts.length}`)
+      },
+    )
+    expect(steerAnswer).toEqual({ outcome: 'injected' })
+    expect(events).toEqual(['onResult:injected:prompts=1'])
     await vi.waitFor(() => expect(q.prompts).toHaveLength(2))
     const steeredUuid = q.prompts[1]!.uuid as string
     expect(q.prompts[1]).toMatchObject({
       type: 'user',
-      priority: 'now',
+      session_id: sessionId,
+      priority: 'next',
+      origin: { kind: 'human' },
       message: {
         role: 'user',
         content: [
@@ -1543,7 +1560,7 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
       },
     })
 
-    // Interrupted pre-steer cycle emits an error-shaped diagnostic naming only `firstUuid`; the turn stays open.
+    // Pre-steer cycle emits a result naming only `firstUuid`; the turn stays open until the steer settles.
     q.out.push({
       type: 'result',
       subtype: 'error_during_execution',
@@ -1565,7 +1582,7 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
       usage: { inputTokens: 300, outputTokens: 60, cachedReadTokens: 80, cachedWriteTokens: 15 },
     })
 
-    // Priority `later` while a permission callback waits on the person, so the open callback is not aborted.
+    // Priority `next` while a permission callback waits on the person too (never aborts open callbacks).
     let allowTool!: () => void
     h.answer = () =>
       new Promise(resolve => {
@@ -1585,8 +1602,12 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
       }),
     ).toEqual({ outcome: 'injected' })
     await vi.waitFor(() => expect(q.prompts).toHaveLength(4))
-    const laterUuid = q.prompts[3]!.uuid as string
-    expect(q.prompts[3]!.priority).toBe('later')
+    const nextUuid = q.prompts[3]!.uuid as string
+    expect(q.prompts[3]).toMatchObject({
+      priority: 'next',
+      session_id: sessionId,
+      origin: { kind: 'human' },
+    })
 
     allowTool()
     await asking
@@ -1595,7 +1616,7 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
       subtype: 'success',
       is_error: false,
       stop_reason: 'end_turn',
-      user_message_uuids: [secondUuid, laterUuid],
+      user_message_uuids: [secondUuid, nextUuid],
       usage: { input_tokens: 50, output_tokens: 10 },
     })
     await expect(secondTurn).resolves.toEqual({
@@ -1818,5 +1839,509 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
     })
     expect(String(doneUpdate?.result ?? '')).not.toContain('sk-proj-SECRET1234567890abcdef1234567890')
     expect(String(doneUpdate?.result ?? '')).toContain('Finished with key')
+  })
+
+  it('unblocks steered turns when command_lifecycle cancels, discards, refuses, or drops a queued steer', async () => {
+    const h = harness()
+    await h.wire.request('initialize', {})
+    const { sessionId } = (await h.wire.request('session/new', { cwd: '/work', mcpServers: [] })) as { sessionId: string }
+    const q = h.queries[0]!
+
+    // Case 1: top-level command_lifecycle arrives AFTER primary result held open for two pending steers.
+    const turn1 = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'p1' }] })
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(1))
+    const u1 = q.prompts[0]!.uuid as string
+    await h.wire.request('_session/steering', { sessionId, prompt: [{ type: 'text', text: 's1' }] })
+    await h.wire.request('_session/steering', { sessionId, prompt: [{ type: 'text', text: 's2' }] })
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(3))
+    const s1 = q.prompts[1]!.uuid as string
+    const s2 = q.prompts[2]!.uuid as string
+    q.out.push({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      stop_reason: 'end_turn',
+      user_message_uuid: u1,
+      usage: { input_tokens: 4, output_tokens: 2 },
+    })
+    // Non-terminal lifecycle does not settle the turn; cancelling only s1 still waits for s2.
+    q.out.push({ type: 'command_lifecycle', command_uuid: s1, state: 'queued', session_id: sessionId })
+    q.out.push({ type: 'command_lifecycle', command_uuid: s1, state: 'cancelled', session_id: sessionId })
+    let settled1 = false
+    void turn1.then(() => (settled1 = true))
+    await tick()
+    await tick()
+    expect(settled1).toBe(false)
+    // System-wrapped command_lifecycle drops s2 -> settles immediately with the held result.
+    q.out.push({ type: 'system', subtype: 'command_lifecycle', message_uuid: s2, status: 'discarded', session_id: sessionId })
+    await expect(turn1).resolves.toEqual({ stopReason: 'end_turn', usage: { inputTokens: 4, outputTokens: 2 } })
+
+    // Case 2: command_lifecycle refuses/drops steer BEFORE primary result arrives.
+    const turn2 = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'p2' }] })
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(4))
+    const u2 = q.prompts[3]!.uuid as string
+    await h.wire.request('_session/steering', { sessionId, prompt: [{ type: 'text', text: 's3' }] })
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(5))
+    const s3 = q.prompts[4]!.uuid as string
+    q.out.push({ type: 'command_lifecycle', uuid: s3, phase: 'refused', session_id: sessionId })
+    await tick()
+    q.out.push({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      stop_reason: 'end_turn',
+      user_message_uuid: u2,
+      usage: { input_tokens: 5, output_tokens: 3 },
+    })
+    await expect(turn2).resolves.toEqual({ stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 3 } })
+  })
+
+  it('propagates SDK AbortSignal via $/cancel_request in canUseTool, askQuestion, and onElicitation without leaking openAsks', async () => {
+    const h = harness()
+    await h.wire.request('initialize', { clientCapabilities: { elicitation: { form: {} } } })
+    const { sessionId } = (await h.wire.request('session/new', { cwd: '/work', mcpServers: [] })) as { sessionId: string }
+    const q = h.queries[0]!
+    // Never resolve Latch's handler request so only AbortSignal can unblock each callback.
+    h.answer = () => new Promise(() => {})
+
+    // 1. canUseTool permission request aborted by SDK
+    const permAbort = new AbortController()
+    const permCall = q.canUseTool('Bash', { command: 'echo hi' }, 'toolu_perm_abort', { signal: permAbort.signal })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(1))
+    expect(h.asked[0]!.id).toBe('ask-toolu_perm_abort')
+    permAbort.abort()
+    await expect(permCall).resolves.toMatchObject({ behavior: 'deny', toolUseID: 'toolu_perm_abort' })
+    expect(h.sent.filter(item => item.method === '$/cancel_request').map(item => item.params)).toContainEqual({
+      requestId: 'ask-toolu_perm_abort',
+    })
+
+    // 2. AskUserQuestion aborted by SDK
+    const qAbort = new AbortController()
+    const qCall = q.canUseTool('AskUserQuestion', { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }, 'toolu_q_abort', {
+      signal: qAbort.signal,
+    })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(2))
+    expect(h.asked[1]!.id).toBe('ask-toolu_q_abort')
+    qAbort.abort()
+    await expect(qCall).rejects.toThrow('Tool use aborted')
+    expect(h.sent.filter(item => item.method === '$/cancel_request').map(item => item.params)).toContainEqual({
+      requestId: 'ask-toolu_q_abort',
+    })
+
+    // 3. onElicitation aborted by SDK
+    const elicitAbort = new AbortController()
+    const onElicitation = q.options.onElicitation as (
+      req: Record<string, unknown>,
+      opts: { signal: AbortSignal },
+    ) => Promise<Record<string, unknown>>
+    const elicitCall = onElicitation(
+      { mode: 'form', message: 'Enter token', requestedSchema: { type: 'object', properties: { x: { type: 'string' } } } },
+      { signal: elicitAbort.signal },
+    )
+    await vi.waitFor(() => expect(h.asked).toHaveLength(3))
+    const elicitId = h.asked[2]!.id as string
+    expect(elicitId).toMatch(/^elicit-/u)
+    elicitAbort.abort()
+    await expect(elicitCall).resolves.toEqual({ action: 'cancel' })
+    expect(h.sent.filter(item => item.method === '$/cancel_request').map(item => item.params)).toContainEqual({
+      requestId: elicitId,
+    })
+
+    // Verify openAsks returned to 0: idle-without-result recovery can still arm cleanly once the turn emits activity.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const turn = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'check openAsks' }] })
+    turn.catch(() => {})
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(1))
+    q.out.push({ type: 'system', subtype: 'session_state_changed', state: 'running' })
+    q.out.push({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+    await tick()
+    vi.advanceTimersByTime(2_000)
+    await expect(turn).rejects.toMatchObject({ code: -32603, message: /idle without returning/u })
+  })
+
+  it('recovers cleanly when Claude goes idle without emitting a result, and cancels the timer on resumed activity or open asks', async () => {
+    const h = harness()
+    await h.wire.request('initialize', {})
+    const { sessionId } = (await h.wire.request('session/new', { cwd: '/work', mcpServers: [] })) as { sessionId: string }
+    const q = h.queries[0]!
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    // Case 1: stray idle cancelled by resumed activity (`running` + `stream_event`), then normal result settles.
+    const turn1 = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'one' }] })
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(1))
+    q.out.push({ type: 'system', subtype: 'session_state_changed', state: 'running' })
+    q.out.push({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+    await tick()
+    vi.advanceTimersByTime(1_000)
+    q.out.push({ type: 'system', subtype: 'session_state_changed', state: 'running' })
+    await tick()
+    vi.advanceTimersByTime(3_000)
+    let settled1 = false
+    void turn1.then(() => (settled1 = true))
+    await tick()
+    expect(settled1).toBe(false)
+    q.out.push({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      stop_reason: 'end_turn',
+      user_message_uuid: q.prompts[0]!.uuid,
+      usage: { input_tokens: 1, output_tokens: 1 },
+    })
+    await expect(turn1).resolves.toMatchObject({ stopReason: 'end_turn' })
+    // Drain turn1's trailing idle before turn2.
+    q.out.push({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+    await tick()
+
+    // Case 2: cancelled turn that goes idle without a result waits for interrupt() ack, then settles as cancelled after grace.
+    const turn2 = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'two' }] })
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(2))
+    q.out.push({ type: 'system', subtype: 'session_state_changed', state: 'running' })
+    await tick()
+    h.wire.notify('session/cancel', { sessionId })
+    q.out.push({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+    await tick()
+    let settled2 = false
+    void turn2.then(() => (settled2 = true))
+    // Before interrupt() is acknowledged, idle alone MUST NOT confirm cancelled.
+    vi.advanceTimersByTime(5_000)
+    await tick()
+    expect(settled2).toBe(false)
+    // Once Claude acknowledges interrupt(), the bounded grace timer settles cleanly as cancelled.
+    q.interruptAck!()
+    await tick()
+    vi.advanceTimersByTime(2_000)
+    await expect(turn2).resolves.toMatchObject({ stopReason: 'cancelled' })
+
+    // Case 3: uncancelled turn with assistant errorKind + step usage goes idle without result -> rejects with errorKind & usage.
+    const turn3 = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'three' }] })
+    turn3.catch(() => {})
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(3))
+    q.out.push({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      error: 'overloaded',
+      message: { id: 'm-idle', content: [{ type: 'text', text: 'partial' }], usage: { input_tokens: 12, output_tokens: 4 } },
+    })
+    q.out.push({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+    await tick()
+    vi.advanceTimersByTime(2_000)
+    const err3 = (await turn3.catch((caught: unknown) => caught)) as RpcError
+    expect(err3).toBeInstanceOf(RpcError)
+    expect(err3.data).toMatchObject({ errorKind: 'overloaded', usage: { inputTokens: 12, outputTokens: 4 } })
+
+    // Case 4: steered turn with held stamped result uses longer grace (5s), not premature 2s.
+    const turn4 = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'four' }] })
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(4))
+    await h.wire.request('_session/steering', { sessionId, prompt: [{ type: 'text', text: 'steer' }] })
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(5))
+    q.out.push({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      stop_reason: 'end_turn',
+      user_message_uuid: q.prompts[3]!.uuid,
+      usage: { input_tokens: 7, output_tokens: 3 },
+    })
+    q.out.push({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+    await tick()
+    let settled4 = false
+    void turn4.then(() => (settled4 = true))
+    vi.advanceTimersByTime(2_500)
+    await tick()
+    expect(settled4).toBe(false)
+    vi.advanceTimersByTime(2_600)
+    await expect(turn4).resolves.toMatchObject({ stopReason: 'end_turn', usage: { inputTokens: 7, outputTokens: 3 } })
+  })
+
+  it('ignores a prior turn trailing idle arriving during the next turn without aborting the next turn', async () => {
+    const h = harness()
+    await h.wire.request('initialize', {})
+    const { sessionId } = (await h.wire.request('session/new', { cwd: '/work', mcpServers: [] })) as { sessionId: string }
+    const q = h.queries[0]!
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const turn1 = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'first' }] })
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(1))
+    q.out.push({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      stop_reason: 'end_turn',
+      user_message_uuid: q.prompts[0]!.uuid,
+      usage: { input_tokens: 2, output_tokens: 1 },
+    })
+    await expect(turn1).resolves.toMatchObject({ stopReason: 'end_turn' })
+
+    // Start turn 2 immediately BEFORE turn 1's trailing `idle` arrives on the stream.
+    const turn2 = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'second' }] })
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(2))
+    let settled2 = false
+    void turn2.then(
+      () => (settled2 = true),
+      () => (settled2 = true),
+    )
+    q.out.push({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+    await tick()
+    vi.advanceTimersByTime(10_000)
+    await tick()
+    expect(settled2).toBe(false)
+
+    // Turn 2 later completes normally.
+    q.out.push({ type: 'system', subtype: 'session_state_changed', state: 'running' })
+    q.out.push({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      stop_reason: 'end_turn',
+      user_message_uuid: q.prompts[1]!.uuid,
+      usage: { input_tokens: 3, output_tokens: 2 },
+    })
+    await expect(turn2).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
+  it('surfaces api_retry, model_refusal_fallback/no_fallback, local_command_output, conversation_reset, session_writes_lost, worker_shutting_down, and server/MCP tool blocks', async () => {
+    const h = harness()
+    await h.wire.request('initialize', {})
+    const { sessionId } = (await h.wire.request('session/new', { cwd: '/work', mcpServers: [] })) as { sessionId: string }
+    const q = h.queries[0]!
+
+    // Seed tasks so conversation_reset can clear them.
+    q.out.push({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { id: 'm-t', content: [{ type: 'tool_use', id: 'tc-1', name: 'TaskCreate', input: { subject: 'Old task' } }] },
+    })
+    q.out.push({
+      type: 'user',
+      parent_tool_use_id: null,
+      tool_use_result: { task: { id: '1', subject: 'Old task' } },
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tc-1', content: 'created' }] },
+    })
+    // Local command output outside a turn -> info notice (redacted).
+    q.out.push({ type: 'system', subtype: 'local_command_output', content: `status ok ${TOKEN}` })
+    // conversation_reset (top-level) clears tasks and emits empty plan.
+    q.out.push({ type: 'conversation_reset', new_conversation_id: uuidOf(50), uuid: uuidOf(51), session_id: sessionId, trigger: 'clear' })
+    // Second reset with empty tasks emits no redundant plan update.
+    q.out.push({ type: 'system', subtype: 'conversation_reset', session_id: sessionId })
+    // api_retry with secret in error
+    q.out.push({
+      type: 'system',
+      subtype: 'api_retry',
+      attempt: 2,
+      max_retries: 5,
+      retry_delay_ms: 2500,
+      error_status: 529,
+      error: `overloaded ${TOKEN}`,
+    })
+    // model_refusal_fallback (local scope) -> notice only, does NOT change session.model.
+    q.out.push({
+      type: 'system',
+      subtype: 'model_refusal_fallback',
+      scope: 'local',
+      original_model: 'claude-opus-5',
+      fallback_model: 'claude-sonnet-5',
+      api_refusal_explanation: `local policy ${TOKEN}`,
+      content: 'fallback',
+    })
+    // model_refusal_fallback (session scope) -> notice + updates model picker to `sonnet`.
+    q.out.push({
+      type: 'system',
+      subtype: 'model_refusal_fallback',
+      scope: 'session',
+      original_model: 'claude-opus-5',
+      fallback_model: 'claude-sonnet-5',
+      content: 'swapped',
+    })
+    // model_refusal_no_fallback -> warning notice with redacted explanation.
+    q.out.push({
+      type: 'system',
+      subtype: 'model_refusal_no_fallback',
+      original_model: 'claude-sonnet-5',
+      api_refusal_explanation: `refused ${TOKEN}`,
+      content: 'blocked',
+    })
+    // session_writes_lost & worker_shutting_down -> warning notices.
+    q.out.push({ type: 'system', subtype: 'session_writes_lost', error_code: 'ENOSPC', lost: ['transcript', 'global_config'] })
+    q.out.push({ type: 'system', subtype: 'worker_shutting_down', reason: `host_exit ${TOKEN}` })
+    await tick()
+
+    expect(updates(h, 'plan').map(update => update.entries)).toEqual([[{ content: 'Old task', status: 'pending', priority: 'medium' }], []])
+    const notices = updates(h, 'notice')
+    expect(notices[0]).toMatchObject({ severity: 'info', title: 'status ok [redacted]' })
+    expect(notices[1]).toMatchObject({ severity: 'warning', title: expect.stringMatching(/第 2\/5 次.*HTTP 529.*3s 后重试/u) })
+    expect(String(notices[1]!.title)).not.toContain(TOKEN)
+    expect(notices[2]).toMatchObject({ severity: 'warning', description: 'local policy [redacted]' })
+    expect(notices[3]).toMatchObject({ severity: 'warning', title: expect.stringContaining('claude-sonnet-5') })
+    expect(notices[4]).toMatchObject({ severity: 'warning', description: 'refused [redacted]' })
+    expect(notices[5]).toMatchObject({ severity: 'warning', title: expect.stringMatching(/会话记录、全局配置.*ENOSPC/u) })
+    expect(notices[6]).toMatchObject({ severity: 'warning', title: 'Claude 进程正在关闭（host_exit [redacted]）' })
+    // Only the session-scoped fallback emitted a config_option_update.
+    expect(updates(h, 'config_option_update')).toHaveLength(1)
+    expect(optionValue(updates(h, 'config_option_update')[0]!.configOptions, 'model')).toBe('sonnet')
+
+    // Turn 1: local_command_output user tag + server/MCP tool blocks + no duplicate result fallback.
+    const turn1 = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/voice' }] })
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(1))
+    q.out.push({
+      type: 'user',
+      parent_tool_use_id: null,
+      message: { role: 'user', content: `<local-command-stdout>Voice enabled ${TOKEN}</local-command-stdout>` },
+    })
+    q.out.push({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: {
+        id: 'm-srv',
+        content: [
+          { type: 'server_tool_use', id: 'srv_1', name: 'web_search', input: { query: 'latch' } },
+          {
+            type: 'web_search_tool_result',
+            tool_use_id: 'srv_1',
+            content: [{ type: 'web_search_result', title: 'Latch Docs', url: 'https://example.com' }],
+          },
+          { type: 'server_tool_use', id: 'srv_2', name: 'web_fetch', input: { url: 'https://example.com/x' } },
+          {
+            type: 'web_fetch_tool_result',
+            tool_use_id: 'srv_2',
+            content: { type: 'web_fetch_tool_result_error', error_code: 'unavailable' },
+          },
+          { type: 'mcp_tool_use', id: 'mcp_1', name: 'list_issues', server_name: 'github', input: { repo: 'a/b' } },
+          { type: 'mcp_tool_result', tool_use_id: 'mcp_1', is_error: false, content: [{ type: 'text', text: '#1 open' }] },
+        ],
+      },
+    })
+    q.out.push({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'should not duplicate because local_command_output already emitted text',
+      user_message_uuid: q.prompts[0]!.uuid,
+      usage: { input_tokens: 1, output_tokens: 1 },
+    })
+    await turn1
+    expect(updates(h, 'agent_message_chunk').map(u => (u.content as { text: string }).text)).toEqual(['Voice enabled [redacted]'])
+    expect(updates(h, 'tool_call').map(u => [u.toolCallId, u.name, u.kind])).toEqual([
+      ['srv_1', 'web_search', 'fetch'],
+      ['srv_2', 'web_fetch', 'fetch'],
+      ['mcp_1', 'list_issues', 'other'],
+    ])
+    expect(updates(h, 'tool_call_update')).toEqual([
+      expect.objectContaining({
+        toolCallId: 'srv_1',
+        status: 'completed',
+        content: [{ type: 'content', content: { type: 'text', text: 'Latch Docs (https://example.com)' } }],
+      }),
+      expect.objectContaining({
+        toolCallId: 'srv_2',
+        status: 'failed',
+        content: [{ type: 'content', content: { type: 'text', text: 'unavailable' } }],
+      }),
+      expect.objectContaining({
+        toolCallId: 'mcp_1',
+        status: 'completed',
+        content: [{ type: 'content', content: { type: 'text', text: '#1 open' } }],
+      }),
+    ])
+
+    // Turn 2: zero assistant text emitted -> settle() surfaces message.result (redacted) as agent_message_chunk.
+    const beforeChunks = updates(h, 'agent_message_chunk').length
+    const turn2 = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/cost' }] })
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(2))
+    q.out.push({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: `Total cost: $0.01 (${TOKEN})`,
+      user_message_uuid: q.prompts[1]!.uuid,
+      usage: { input_tokens: 0, output_tokens: 0 },
+    })
+    await turn2
+    expect(
+      updates(h, 'agent_message_chunk')
+        .slice(beforeChunks)
+        .map(u => (u.content as { text: string }).text),
+    ).toEqual(['Total cost: $0.01 ([redacted])'])
+  })
+
+  it('deduplicates streamed text per message ID without dropping trailing blocks or duplicating out-of-order frames', async () => {
+    const h = harness()
+    await h.wire.request('initialize', {})
+    const { sessionId } = (await h.wire.request('session/new', { cwd: '/work', mcpServers: [] })) as { sessionId: string }
+    const q = h.queries[0]!
+    const turn = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'multi-block' }] })
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(1))
+
+    const stream = (event: unknown) => q.out.push({ type: 'stream_event', parent_tool_use_id: null, event })
+    // 1. msg_a streams block 0 ("Intro ") then misses tail ("done.") and has an unstreamed trailing text block after tool_use.
+    stream({ type: 'message_start', message: { id: 'msg_a' } })
+    stream({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Intro ' } })
+    // 2. Out-of-order message_start for msg_b arrives BEFORE assistant frame for msg_a (must NOT clear msg_a tracking!).
+    stream({ type: 'message_start', message: { id: 'msg_b' } })
+    stream({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Second msg' } })
+    // 3. msg_a complete assistant frame arrives with partial-streamed block 0 + tool_use + unstreamed block 2.
+    q.out.push({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: {
+        id: 'msg_a',
+        content: [
+          { type: 'text', text: 'Intro done.' },
+          { type: 'tool_use', id: 'toolu_mid', name: 'Read', input: { file_path: '/work/f.ts' } },
+          { type: 'text', text: 'After tool.' },
+        ],
+      },
+    })
+    // 4. msg_b complete assistant frame arrives -> already fully streamed, adds nothing.
+    q.out.push({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { id: 'msg_b', content: [{ type: 'text', text: 'Second msg' }] },
+    })
+    q.out.push({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      user_message_uuid: q.prompts[0]!.uuid,
+      usage: { input_tokens: 1, output_tokens: 1 },
+    })
+    await turn
+    expect(updates(h, 'agent_message_chunk').map(u => [u.messageId, (u.content as { text: string }).text])).toEqual([
+      ['msg_a', 'Intro '],
+      ['msg_b', 'Second msg'],
+      ['msg_a', 'done.'],
+      ['msg_a', 'After tool.'],
+    ])
+  })
+
+  it('clears Claude CLI effortLevel via applyFlagSettings when switching to a model that does not support the current effort', async () => {
+    const h = harness()
+    await h.wire.request('initialize', {})
+    const { sessionId } = (await h.wire.request('session/new', { cwd: '/work', mcpServers: [] })) as { sessionId: string }
+    const q = h.queries[0]!
+
+    // `default` supports ['low', 'medium', 'high']; `sonnet` supports ['low', 'high'] only.
+    await h.wire.request('session/set_config_option', { sessionId, configId: 'effort', value: 'medium' })
+    const switched = (await h.wire.request('session/set_config_option', { sessionId, configId: 'model', value: 'sonnet' })) as {
+      configOptions: unknown
+    }
+    expect(optionValue(switched.configOptions, 'effort')).toBe('default')
+    expect(q.calls).toEqual([
+      ['applyFlagSettings', { effortLevel: 'medium' }],
+      ['setModel', 'sonnet'],
+      ['applyFlagSettings', { effortLevel: null }],
+    ])
+
+    // Switching to a model that STILL supports the active effort (`high`) keeps it without clearing.
+    q.calls.length = 0
+    await h.wire.request('session/set_config_option', { sessionId, configId: 'effort', value: 'high' })
+    const back = (await h.wire.request('session/set_config_option', { sessionId, configId: 'model', value: 'default' })) as {
+      configOptions: unknown
+    }
+    expect(optionValue(back.configOptions, 'effort')).toBe('high')
+    expect(q.calls).toEqual([
+      ['applyFlagSettings', { effortLevel: 'high' }],
+      ['setModel', undefined],
+    ])
   })
 })

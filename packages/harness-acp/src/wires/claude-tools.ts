@@ -122,7 +122,8 @@ export function toolFacts(tool: string, raw: unknown, cwd: string | undefined): 
     }
     case 'Grep':
       return { title: grepTitle(input), kind: 'search' }
-    case 'WebFetch': {
+    case 'WebFetch':
+    case 'web_fetch': {
       const from = input.offset ? ` (from char ${String(input.offset)})` : ''
       const prompt = text(input.prompt)
       return {
@@ -132,6 +133,7 @@ export function toolFacts(tool: string, raw: unknown, cwd: string | undefined): 
       }
     }
     case 'WebSearch':
+    case 'web_search':
       return { title: input.query ? `Search "${String(input.query)}"` : 'Web search', kind: 'fetch' }
     case 'Agent':
     case 'Task':
@@ -306,11 +308,41 @@ export function changeFromResult(output: unknown): { content: unknown[]; locatio
   return content.length ? { content, locations } : undefined
 }
 
-/** A tool result's text, whatever form the CLI wrote it in. */
+/** A tool result's text, whatever form the CLI or server tool wrote it in. */
 export function resultText(content: unknown): string {
   if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  return content.flatMap(item => (isRecord(item) && item.type === 'text' && typeof item.text === 'string' ? [item.text] : [])).join('\n')
+  if (Array.isArray(content)) {
+    return content
+      .flatMap(item => {
+        if (!isRecord(item)) return []
+        if (item.type === 'text' && typeof item.text === 'string') return [item.text]
+        if (item.type === 'web_search_result') {
+          const title = text(item.title)
+          const url = text(item.url)
+          if (title && url) return [`${title} (${url})`]
+          if (title || url) return [(title ?? url)!]
+        }
+        if (item.type === 'tool_reference' && typeof item.tool_name === 'string') return [item.tool_name]
+        return []
+      })
+      .join('\n')
+  }
+  if (!isRecord(content)) return ''
+  if (typeof content.type === 'string' && content.type.endsWith('_error')) {
+    return text(content.error_message) ?? text(content.error_code) ?? ''
+  }
+  if (content.type === 'web_fetch_result') {
+    const doc = isRecord(content.content) ? content.content : undefined
+    const source = isRecord(doc?.source) ? doc.source : undefined
+    if (source?.type === 'text' && typeof source.data === 'string' && source.data) return source.data
+    return text(content.url) ?? ''
+  }
+  if (content.type === 'tool_search_tool_search_result' && Array.isArray(content.tool_references)) {
+    return content.tool_references
+      .flatMap(item => (isRecord(item) && typeof item.tool_name === 'string' ? [item.tool_name] : []))
+      .join(', ')
+  }
+  return ''
 }
 
 /** Bash's own output from its structured result, without the model-directed notes the result text carries. */

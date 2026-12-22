@@ -30,9 +30,10 @@ afterEach(async () => {
 
 const MARK = 'STEER-MARK-7f3a'
 const said = (request: FakeModelRequest, text: string) => JSON.stringify(request.body).includes(text)
-/** The newest message of a model request: what the harness just sent, apart from the history before it. */
+/** The newest non-system message of a model request: what the harness just sent, apart from trailing system reminders. */
 const last = (request: FakeModelRequest) => {
-  const message = ((request.body as { messages?: Array<{ role?: string }> }).messages ?? []).at(-1)
+  const messages = (request.body as { messages?: Array<{ role?: string }> }).messages ?? []
+  const message = messages.findLast(item => item.role !== 'system') ?? messages.at(-1)
   return { role: message?.role, says: (text: string) => JSON.stringify(message ?? null).includes(text) }
 }
 
@@ -93,10 +94,10 @@ async function until(check: () => boolean, ms = 30_000): Promise<void> {
 }
 
 it.skipIf(!claude)(
-  'steers a running Claude turn: `now` interrupts the model call, `later` waits behind an open permission',
+  'steers a running Claude turn with `next`: delivers without aborting an in-flight reply or an open permission',
   async () => {
     const { cwd, env, root } = await home('latch-claude-steer-')
-    const slowMs = 20_000
+    const slowMs = 1_500
     const asked: number[] = []
     const upstream = await startFakeModels({
       replyFor: request => {
@@ -144,8 +145,7 @@ it.skipIf(!claude)(
     })
     const { sessionId } = (await wire.request('session/new', { cwd, mcpServers: [] }, 60_000)) as { sessionId: string }
 
-    // `now`: the slow call is cut short, the addition answered in the same turn.
-    const began = Date.now()
+    // `next` during an in-flight model call: lets the reply finish and answers the addition in the same turn.
     const first = wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'take your time' }] }, 120_000)
     first.catch(() => {})
     await until(() => upstream.requests.some(request => request.stream && last(request).says('take your time')))
@@ -154,10 +154,10 @@ it.skipIf(!claude)(
     })
     const ended = (await first) as { stopReason: string }
     expect(ended.stopReason).toBe('end_turn')
-    expect(Date.now() - began).toBeLessThan(slowMs)
+    expect(text(updates)).toContain('first answer')
     expect(text(updates)).toContain(`steered answer ${MARK}`)
 
-    // `later`: while the permission waits, the addition queues; the answer still reaches the tool.
+    // `next` while a permission waits: does not abort the callback; delivers the addition at the tool_result boundary.
     updates.length = 0
     const asking = new Promise<void>(resolve => permissionAsked.push(resolve))
     const second = wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'run it with a tool' }] }, 120_000)
@@ -171,6 +171,7 @@ it.skipIf(!claude)(
     // The tool ran on the answer (`echo` alone would be allowed without asking, so it writes a file in the workspace).
     expect(existsSync(join(cwd, 'latch-steer.txt'))).toBe(true)
     expect(upstream.requests.some(request => request.stream && said(request, `then ${MARK} again`))).toBe(true)
+    expect(text(updates)).toContain(`steered answer ${MARK}`)
     expect(asked.length).toBeGreaterThan(0)
   },
   180_000,

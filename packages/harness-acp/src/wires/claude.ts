@@ -120,6 +120,25 @@ const CONTEXT_TIMEOUT_MS = 2_000
 const MAX_MODELS = 200
 /** Tool uses and subagents one session remembers; the oldest are forgotten past this. */
 const MAX_REMEMBERED = 2_000
+/** Recent top-level assistant message IDs whose streamed deltas are remembered for deduplication. */
+const MAX_STREAMED_MESSAGES = 16
+/** Grace before settling a turn when Claude reports `idle` without emitting a `result` message. */
+const IDLE_WITHOUT_RESULT_MS = 2_000
+/** Longer grace while a steered message is still queued, so brief `idle` between cycles does not settle early. */
+const IDLE_WITH_PENDING_STEER_MS = 5_000
+/** `command_lifecycle` terminal states indicating a queued steer will never execute. */
+const TERMINAL_STEER_FAILURES = new Set(['cancelled', 'canceled', 'discarded', 'refused', 'dropped'])
+/** Content block types that start a tool call (client tools, server tools, and MCP connector tools). */
+const TOOL_USE_BLOCKS = new Set(['tool_use', 'server_tool_use', 'mcp_tool_use'])
+/** Content block types that deliver a tool call result. */
+const TOOL_RESULT_BLOCKS = new Set([
+  'tool_result',
+  'web_search_tool_result',
+  'web_fetch_tool_result',
+  'tool_search_tool_result',
+  'mcp_tool_result',
+])
+const LOCAL_COMMAND_TAG = /<local-command-std(?:out|err)>([\s\S]*?)<\/local-command-std(?:out|err)>/gu
 /** What the SDK adds to the environment it is given, kept on the child; anything else not in the runtime's is dropped. */
 const SDK_ENV = /^CLAUDE_(?:AGENT_SDK_|CODE_)/u
 /** The tools that start a subagent. */
@@ -364,14 +383,30 @@ interface Turn {
   cancelled: boolean
   /** The interrupt was acknowledged, or failed: either way nothing more waits on it. */
   interrupted?: boolean
-  /** The turn's result, held until an interrupt sent for it was acknowledged, or until an unstamped steered turn goes idle. */
+  /** The turn's result, held until an interrupt sent for it was acknowledged, or until a steered turn settles. */
   ended?: Record<string, unknown>
-  /** The error Claude reported for the cycle `ended` came from, on an unstamped steered turn. */
+  /** True when `ended` came from a result that stamped an earlier UUID while `pendingSteers` was still non-empty. */
+  endedStamped?: boolean
+  /** The error Claude reported for the cycle `ended` came from, on a held steered turn. */
   endedErrorKind?: string
   /** A choice that stops the turn (keep planning) was made: it ends as cancelled, as on the adapter. */
   stopped?: boolean
   /** What the last reply said went wrong (`SDKAssistantMessageError`). */
   errorKind?: string
+  /** True once any non-empty assistant text chunk has been emitted for this turn. */
+  emittedText?: boolean
+  /** True once Claude emitted any non-idle event or output for this turn (guards against prior-turn trailing `idle`). */
+  active?: boolean
+  /** True when `idle` arrived for an active cancelled turn while `interrupt()` had not yet been acknowledged. */
+  cancelledIdleSeen?: boolean
+  /** Bounded recovery timer armed when Claude goes `idle` without emitting a `result`. */
+  idleTimer?: NodeJS.Timeout
+}
+
+/** Accumulated streamed text/thinking for one assistant message ID, consumed as complete `assistant` blocks arrive. */
+interface StreamedMessage {
+  text: string
+  thinking: string
 }
 
 function promptContent(blocks: z.infer<typeof promptParams>['prompt']): unknown[] {
@@ -465,8 +500,8 @@ interface Session {
   terminalCommands: Set<string>
   probe?: Probe
   prompted: boolean
-  /** Message IDs whose text or thinking arrived in pieces, so the whole message adds nothing. */
-  streamed: Map<string, { text: boolean; thinking: boolean }>
+  /** Recent message IDs whose text or thinking arrived in deltas, so complete `assistant` blocks emit only unstreamed remainders. */
+  streamed: Map<string, StreamedMessage>
   /** The top-level message `claude` is streaming. */
   replying?: string
   /** Tool calls already reported, by ID. */
@@ -494,6 +529,8 @@ interface Session {
   sent: Map<string, true>
   /** Permission or question callbacks currently awaiting the person's answer. */
   openAsks: number
+  /** Number of settled `result` messages whose trailing `session_state_changed: 'idle'` has not arrived yet. */
+  owedIdles: number
   contextReads?: number
   contextReported?: number
   /** A query spanning a compaction cannot be attributed to either side of that boundary. */
@@ -741,11 +778,44 @@ export class ClaudeWire implements AgentWire {
     this.info = info
     const closed = new ConnectionClosed(info)
     const turn = this.turn
+    this.clearIdleTimer(turn)
     this.turn = undefined
     turn?.reject(closed)
     this.resolveExited(info)
     this.handlers.exit(info)
     return info
+  }
+
+  private clearIdleTimer(turn: Turn | undefined): void {
+    if (!turn) return
+    turn.cancelledIdleSeen = false
+    if (!turn.idleTimer) return
+    clearTimeout(turn.idleTimer)
+    turn.idleTimer = undefined
+  }
+
+  private noteTurnActivity(session: Session, turn: Turn | undefined): void {
+    if (!turn || this.session !== session) return
+    if (!turn.active) {
+      turn.active = true
+      session.owedIdles = 0
+    }
+    this.clearIdleTimer(turn)
+  }
+
+  private armIdleTimer(session: Session, turn: Turn): void {
+    if (this.hasActiveSubagent() || session.openAsks > 0 || turn.idleTimer) return
+    const graceMs = turn.pendingSteers?.size ? IDLE_WITH_PENDING_STEER_MS : IDLE_WITHOUT_RESULT_MS
+    const timer = setTimeout(() => {
+      turn.idleTimer = undefined
+      this.onIdleWithoutResult(session, turn)
+    }, graceMs)
+    timer.unref()
+    turn.idleTimer = timer
+  }
+
+  private redactAndClip(raw: string, limit: number): string {
+    return clip(redactKnownSecrets(this.spec.redact(raw)), limit)
   }
 
   /** The environment `claude` gets: the runtime's, plus only the markers the SDK adds of its own. */
@@ -918,7 +988,7 @@ export class ClaudeWire implements AgentWire {
       terminalCommands: new Set<string>(),
       ...(probe ? { probe } : {}),
       prompted: false,
-      streamed: new Map<string, { text: boolean; thinking: boolean }>(),
+      streamed: new Map<string, StreamedMessage>(),
       toolUses: new Map<string, ToolUse>(),
       children: new Map<string, Child>(),
       tasksById: new Map<string, Child>(),
@@ -931,6 +1001,7 @@ export class ClaudeWire implements AgentWire {
       given: new Set(parsed.data.mcpServers.map(server => server.name)),
       sent: new Map<string, true>(),
       openAsks: 0,
+      owedIdles: 0,
     })
     this.session = session
     void this.consume(session)
@@ -1035,6 +1106,7 @@ export class ClaudeWire implements AgentWire {
   private async closeSession(session: Session): Promise<void> {
     session.closing = true
     session.backgroundTasks.clear()
+    this.clearIdleTimer(this.turn)
     if (this.session === session) this.session = undefined
     session.inbox.end()
     session.query.close()
@@ -1142,9 +1214,15 @@ export class ClaudeWire implements AgentWire {
       if (this.route && !this.route.models.includes(value)) throw new RpcError(RPC.invalidParams, 'Unknown model')
       await session.query.setModel(value === DEFAULT_MODEL ? undefined : value)
       session.model = value
-      // Effort is the model's own: what one model takes another may not.
-      const levels = session.models.find(item => item.value === value)?.supportedEffortLevels ?? []
-      if (session.effort !== DEFAULT_EFFORT && !levels.includes(session.effort)) session.effort = DEFAULT_EFFORT
+      // Effort is the model's own: what one model takes another may not. Clear the flag in the CLI too so it does not linger.
+      const levels = this.effortLevels(
+        session,
+        session.models.find(item => item.value === value),
+      )
+      if (session.effort !== DEFAULT_EFFORT && !levels.includes(session.effort)) {
+        await session.query.applyFlagSettings({ effortLevel: null })
+        session.effort = DEFAULT_EFFORT
+      }
     } else if (configId === EFFORT) {
       // As the adapter: the flag layer's `effortLevel`, cleared with null.
       await session.query.applyFlagSettings({ effortLevel: value === DEFAULT_EFFORT ? null : value })
@@ -1173,14 +1251,21 @@ export class ClaudeWire implements AgentWire {
       this.turn = { uuid, uuids: new Set([uuid]), messageId: mine, resolve, reject, cancelled: false }
     })
     done.catch(() => {})
-    session.inbox.push({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, uuid })
+    session.inbox.push({
+      type: 'user',
+      message: { role: 'user', content },
+      parent_tool_use_id: null,
+      session_id: session.id,
+      uuid,
+      origin: { kind: 'human' },
+    })
     return done
   }
 
   /**
-   * Adds a message to the running turn, as `claude-agent-acp` does: `priority: 'now'` interrupts the current model cycle
-   * to take it, except while a permission or question waits on the person (`priority: 'later'`), where `now` would abort
-   * the open callback in the SDK. When no turn is running, returns `promptRequired` without pushing input.
+   * Adds a message to the running turn with `priority: 'next'`: Claude Code delivers it at the next tool-result boundary
+   * with explicit mid-turn instruction framing without aborting streaming thinking, foreground subagents, or open
+   * `canUseTool` callbacks. When no turn is running, returns `promptRequired` without pushing input.
    */
   private steer(params: unknown, onResult?: (result: unknown) => void): Promise<unknown> {
     const parsed = steerParams.safeParse(params)
@@ -1194,21 +1279,34 @@ export class ClaudeWire implements AgentWire {
     turn.uuids.add(uuid)
     ;(turn.pendingSteers ??= new Set()).add(uuid)
     turn.ended = undefined
+    turn.endedStamped = undefined
+    turn.endedErrorKind = undefined
+    this.clearIdleTimer(turn)
     const answer = { outcome: 'injected' as const }
     onResult?.(answer)
     session.inbox.push({
       type: 'user',
       message: { role: 'user', content },
       parent_tool_use_id: null,
+      session_id: session.id,
       uuid,
-      priority: session.openAsks > 0 ? 'later' : 'now',
+      priority: 'next',
+      origin: { kind: 'human' },
     })
     return Promise.resolve(answer)
   }
 
   private interrupted(turn: Turn): void {
     turn.interrupted = true
-    if (turn.ended && this.turn === turn) void this.settle(turn, turn.ended)
+    if (this.turn !== turn) return
+    if (turn.ended) {
+      void this.settle(turn, turn.ended)
+      return
+    }
+    if (turn.cancelledIdleSeen && this.session) {
+      turn.cancelledIdleSeen = false
+      this.armIdleTimer(this.session, turn)
+    }
   }
 
   /** An update on the session or one of its subagents' sessions, while the session is the wire's. */
@@ -1262,11 +1360,48 @@ export class ClaudeWire implements AgentWire {
         session.rateLimit = message.rate_limit_info
         this.update(session, { sessionUpdate: 'usage_update', _meta: { '_claude/rateLimit': message.rate_limit_info } })
         return
+      case 'command_lifecycle':
+        return this.onCommandLifecycle(session, message)
+      case 'conversation_reset':
+        return this.onConversationReset(session)
       case 'system':
         return this.onSystem(session, message)
       default:
         return
     }
+  }
+
+  private streamedEntry(session: Session, id: string, create = false): StreamedMessage | undefined {
+    let entry = session.streamed.get(id)
+    if (entry) {
+      session.streamed.delete(id)
+      session.streamed.set(id, entry)
+      return entry
+    }
+    if (!create) return undefined
+    entry = { text: '', thinking: '' }
+    session.streamed.set(id, entry)
+    if (session.streamed.size > MAX_STREAMED_MESSAGES) session.streamed.delete(session.streamed.keys().next().value as string)
+    return entry
+  }
+
+  /** Consumes already-streamed deltas for `full` and returns only the unstreamed remainder (or `full` if none matched). */
+  private unstreamedText(entry: StreamedMessage | undefined, field: 'text' | 'thinking', full: string): string {
+    if (!entry || !entry[field]) return full
+    const streamed = entry[field]
+    if (streamed === full) {
+      entry[field] = ''
+      return ''
+    }
+    if (streamed.startsWith(full)) {
+      entry[field] = streamed.slice(full.length)
+      return ''
+    }
+    if (full.startsWith(streamed)) {
+      entry[field] = ''
+      return full.slice(streamed.length)
+    }
+    return full
   }
 
   /** The session that shows what a message of this Agent call's subagent says: the root's own for none. */
@@ -1278,26 +1413,27 @@ export class ClaudeWire implements AgentWire {
   private onStream(session: Session, message: Record<string, unknown>): void {
     // A subagent's words reach its own session whole, from its complete messages.
     if (message.parent_tool_use_id != null || !isRecord(message.event)) return
+    this.noteTurnActivity(session, this.turn)
     const event = message.event
     if (event.type === 'message_start' && isRecord(event.message) && typeof event.message.id === 'string') {
-      // Kept until the next message: `claude` may send one whole message per content block, all with this ID.
-      session.streamed.clear()
-      session.streamed.set(event.message.id, { text: false, thinking: false })
+      // Kept in a bounded LRU map rather than cleared, so out-of-order frames for an earlier message ID stay deduplicated.
+      this.streamedEntry(session, event.message.id, true)
       session.replying = event.message.id
       return
     }
     if (event.type !== 'content_block_delta' || !isRecord(event.delta)) return
     const id = session.replying
-    const seen = id ? session.streamed.get(id) : undefined
+    const seen = id ? this.streamedEntry(session, id, true) : undefined
     if (event.delta.type === 'text_delta' && typeof event.delta.text === 'string' && event.delta.text) {
-      if (seen) seen.text = true
+      if (seen) seen.text += event.delta.text
+      if (this.turn && event.delta.text.trim()) this.turn.emittedText = true
       this.update(session, {
         sessionUpdate: 'agent_message_chunk',
         ...(id ? { messageId: id } : {}),
         content: { type: 'text', text: event.delta.text },
       })
     } else if (event.delta.type === 'thinking_delta' && typeof event.delta.thinking === 'string' && event.delta.thinking) {
-      if (seen) seen.thinking = true
+      if (seen) seen.thinking += event.delta.thinking
       this.update(session, {
         sessionUpdate: 'agent_thought_chunk',
         ...(id ? { messageId: id } : {}),
@@ -1308,30 +1444,45 @@ export class ClaudeWire implements AgentWire {
 
   private onAssistant(session: Session, message: Record<string, unknown>): void {
     const top = message.parent_tool_use_id == null
+    if (top) this.noteTurnActivity(session, this.turn)
     if (top && typeof message.error === 'string' && this.turn) this.turn.errorKind = message.error
     const said = isRecord(message.message) ? message.message : {}
     const blocks = Array.isArray(said.content) ? said.content : []
     const owner = this.ownerOf(session, message.parent_tool_use_id)
     const id = typeof said.id === 'string' ? said.id : undefined
-    const seen = id ? session.streamed.get(id) : undefined
+    const seen = top && id ? this.streamedEntry(session, id) : undefined
     let sawToolUse = false
     for (const block of blocks) {
       if (!isRecord(block)) continue
-      if (block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string') {
+      if (
+        typeof block.type === 'string'
+        && TOOL_USE_BLOCKS.has(block.type)
+        && typeof block.id === 'string'
+        && typeof block.name === 'string'
+      ) {
         sawToolUse = true
         this.reportCall(session, owner, block.id, block.name, block.input)
-      } else if (block.type === 'text' && typeof block.text === 'string' && block.text && (!top || !seen?.text)) {
-        this.emit(session, owner, {
-          sessionUpdate: 'agent_message_chunk',
-          ...(id ? { messageId: id } : {}),
-          content: { type: 'text', text: block.text },
-        })
-      } else if (top && block.type === 'thinking' && typeof block.thinking === 'string' && block.thinking && !seen?.thinking) {
-        this.update(session, {
-          sessionUpdate: 'agent_thought_chunk',
-          ...(id ? { messageId: id } : {}),
-          content: { type: 'text', text: block.thinking },
-        })
+      } else if (typeof block.type === 'string' && TOOL_RESULT_BLOCKS.has(block.type) && typeof block.tool_use_id === 'string') {
+        this.onToolResult(session, block, undefined)
+      } else if (block.type === 'text' && typeof block.text === 'string' && block.text) {
+        const textOut = top ? this.unstreamedText(seen, 'text', block.text) : block.text
+        if (textOut) {
+          if (top && this.turn && textOut.trim()) this.turn.emittedText = true
+          this.emit(session, owner, {
+            sessionUpdate: 'agent_message_chunk',
+            ...(id ? { messageId: id } : {}),
+            content: { type: 'text', text: textOut },
+          })
+        }
+      } else if (top && block.type === 'thinking' && typeof block.thinking === 'string' && block.thinking) {
+        const thinkingOut = this.unstreamedText(seen, 'thinking', block.thinking)
+        if (thinkingOut) {
+          this.update(session, {
+            sessionUpdate: 'agent_thought_chunk',
+            ...(id ? { messageId: id } : {}),
+            content: { type: 'text', text: thinkingOut },
+          })
+        }
       }
     }
     if (top && this.turn) {
@@ -1453,10 +1604,56 @@ export class ClaudeWire implements AgentWire {
     return child
   }
 
+  private emitLocalCommandOutput(session: Session, raw: string): void {
+    const trimmed = raw.trim()
+    if (!trimmed) return
+    const redacted = redactKnownSecrets(this.spec.redact(trimmed))
+    if (this.turn) {
+      this.turn.emittedText = true
+      this.update(session, {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: redacted },
+      })
+      return
+    }
+    if (redacted.length <= 280) {
+      this.update(session, { sessionUpdate: 'notice', severity: 'info', title: redacted })
+    } else {
+      this.update(session, {
+        sessionUpdate: 'notice',
+        severity: 'info',
+        title: '本地命令输出',
+        description: clip(redacted, 2000),
+      })
+    }
+  }
+
   private onToolResults(session: Session, message: Record<string, unknown>): void {
+    const top = message.parent_tool_use_id == null
+    if (top) this.noteTurnActivity(session, this.turn)
     const said = isRecord(message.message) ? message.message : {}
+    if (top && message.isReplay !== true) {
+      const texts =
+        typeof said.content === 'string'
+          ? [said.content]
+          : Array.isArray(said.content)
+            ? said.content.flatMap(block =>
+                isRecord(block) && block.type === 'text' && typeof block.text === 'string' ? [block.text] : [],
+              )
+            : []
+      const localParts: string[] = []
+      for (const value of texts) {
+        for (const match of value.matchAll(LOCAL_COMMAND_TAG)) {
+          const body = match[1]?.trim()
+          if (body) localParts.push(body)
+        }
+      }
+      if (localParts.length) this.emitLocalCommandOutput(session, localParts.join('\n'))
+    }
     if (!Array.isArray(said.content)) return
-    const results = said.content.filter((block): block is Record<string, unknown> => isRecord(block) && block.type === 'tool_result')
+    const results = said.content.filter(
+      (block): block is Record<string, unknown> => isRecord(block) && typeof block.type === 'string' && TOOL_RESULT_BLOCKS.has(block.type),
+    )
     // The SDK attaches one structured result to the whole message, without a call ID of its own.
     const output = results.length === 1 ? message.tool_use_result : undefined
     for (const block of results) {
@@ -1467,7 +1664,9 @@ export class ClaudeWire implements AgentWire {
   private onToolResult(session: Session, block: Record<string, unknown>, output: unknown): void {
     const id = block.tool_use_id as string
     const use = session.toolUses.get(id)
-    const failed = block.is_error === true
+    const failed =
+      block.is_error === true
+      || (isRecord(block.content) && typeof block.content.type === 'string' && block.content.type.endsWith('_error'))
     if (use && PLAN_TOOLS.has(use.name)) {
       if (!failed && use.sessionId === session.id && applyTaskResult(session.tasks, use.name, use.input, output, block.content))
         this.update(session, { sessionUpdate: 'plan', entries: taskPlan(session.tasks) })
@@ -1693,6 +1892,119 @@ export class ClaudeWire implements AgentWire {
       }
       return
     }
+    if (message.subtype === 'command_lifecycle') return this.onCommandLifecycle(session, message)
+    if (message.subtype === 'conversation_reset') return this.onConversationReset(session)
+    if (message.subtype === 'api_retry') {
+      this.noteTurnActivity(session, this.turn)
+      const attempt = typeof message.attempt === 'number' && Number.isFinite(message.attempt) ? message.attempt : undefined
+      const maxRetries = typeof message.max_retries === 'number' && Number.isFinite(message.max_retries) ? message.max_retries : undefined
+      const progress =
+        attempt !== undefined && maxRetries !== undefined
+          ? `（第 ${attempt}/${maxRetries} 次）`
+          : attempt !== undefined
+            ? `（第 ${attempt} 次）`
+            : ''
+      const parts: string[] = []
+      if (typeof message.error === 'string' && message.error.trim()) parts.push(message.error.trim())
+      if (typeof message.error_status === 'number' && Number.isFinite(message.error_status)) parts.push(`HTTP ${message.error_status}`)
+      if (isRecord(message.no_response)) parts.push('首字节超时')
+      if (typeof message.retry_delay_ms === 'number' && Number.isFinite(message.retry_delay_ms) && message.retry_delay_ms > 0) {
+        parts.push(`${Math.ceil(message.retry_delay_ms / 1000)}s 后重试`)
+      }
+      const reason = parts.length ? `：${parts.join('，')}` : ''
+      this.update(session, {
+        sessionUpdate: 'notice',
+        severity: 'warning',
+        title: this.redactAndClip(`请求重试中${progress}${reason}`, 300),
+      })
+      return
+    }
+    if (message.subtype === 'model_refusal_fallback') {
+      const original =
+        typeof message.original_model === 'string' && message.original_model.trim() ? message.original_model.trim() : undefined
+      const fallback =
+        typeof message.fallback_model === 'string' && message.fallback_model.trim() ? message.fallback_model.trim() : undefined
+      const title =
+        original && fallback
+          ? `模型 ${original} 拒绝回答，已回退到 ${fallback}`
+          : fallback
+            ? `模型拒绝回答，已回退到 ${fallback}`
+            : '模型拒绝回答，已回退到备用模型'
+      const rawDetail =
+        typeof message.api_refusal_explanation === 'string' && message.api_refusal_explanation.trim()
+          ? message.api_refusal_explanation.trim()
+          : typeof message.content === 'string' && message.content.trim()
+            ? message.content.trim()
+            : undefined
+      const description = rawDetail ? this.redactAndClip(rawDetail, 1000) : undefined
+      this.update(session, {
+        sessionUpdate: 'notice',
+        severity: 'warning',
+        title: this.redactAndClip(title, 300),
+        ...(description ? { description } : {}),
+      })
+      if (fallback && message.scope !== 'local') {
+        const nextModel = rowFor(session.models, fallback) ?? fallback
+        if (nextModel !== session.model) {
+          session.model = nextModel
+          this.update(session, { sessionUpdate: 'config_option_update', configOptions: this.options(session) })
+        }
+      }
+      return
+    }
+    if (message.subtype === 'model_refusal_no_fallback') {
+      const original =
+        typeof message.original_model === 'string' && message.original_model.trim() ? message.original_model.trim() : undefined
+      const title = original ? `模型 ${original} 拒绝回答且无可用回退模型` : '模型拒绝回答且无可用回退模型'
+      const rawDetail =
+        typeof message.api_refusal_explanation === 'string' && message.api_refusal_explanation.trim()
+          ? message.api_refusal_explanation.trim()
+          : typeof message.content === 'string' && message.content.trim()
+            ? message.content.trim()
+            : undefined
+      const description = rawDetail ? this.redactAndClip(rawDetail, 1000) : undefined
+      this.update(session, {
+        sessionUpdate: 'notice',
+        severity: 'warning',
+        title: this.redactAndClip(title, 300),
+        ...(description ? { description } : {}),
+      })
+      return
+    }
+    if (message.subtype === 'local_command_output' && typeof message.content === 'string') {
+      this.emitLocalCommandOutput(session, message.content)
+      return
+    }
+    if (message.subtype === 'session_writes_lost') {
+      const code = typeof message.error_code === 'string' && message.error_code.trim() ? message.error_code.trim() : undefined
+      const reason =
+        code === 'ENOSPC'
+          ? '磁盘空间不足（ENOSPC）'
+          : code === 'EDQUOT'
+            ? '磁盘配额已满（EDQUOT）'
+            : code
+              ? `磁盘写入失败（${code}）`
+              : '磁盘写入失败'
+      const lostItems = Array.isArray(message.lost) ? message.lost.filter((item): item is string => typeof item === 'string') : []
+      const what = lostItems.length
+        ? lostItems.map(item => (item === 'transcript' ? '会话记录' : item === 'global_config' ? '全局配置' : item)).join('、')
+        : '会话数据'
+      this.update(session, {
+        sessionUpdate: 'notice',
+        severity: 'warning',
+        title: this.redactAndClip(`Claude 未能保存${what}：${reason}`, 300),
+      })
+      return
+    }
+    if (message.subtype === 'worker_shutting_down') {
+      const reason = typeof message.reason === 'string' && message.reason.trim() ? message.reason.trim() : undefined
+      this.update(session, {
+        sessionUpdate: 'notice',
+        severity: 'warning',
+        title: this.redactAndClip(reason ? `Claude 进程正在关闭（${reason}）` : 'Claude 进程正在关闭', 300),
+      })
+      return
+    }
     if (message.subtype === 'session_state_changed') return this.onState(session, message.state)
     // The mode Claude Code is in, as it reports it: a change it made itself (EnterPlanMode, an accepted plan) is read back.
     const reported =
@@ -1702,18 +2014,113 @@ export class ClaudeWire implements AgentWire {
     if (reported) this.modeIs(session, reported)
   }
 
+  private onConversationReset(session: Session): void {
+    session.contextGeneration = (session.contextGeneration ?? 0) + 1
+    if (session.tasks.size > 0) {
+      session.tasks.clear()
+      this.update(session, { sessionUpdate: 'plan', entries: [] })
+    }
+  }
+
+  private onCommandLifecycle(session: Session, message: Record<string, unknown>): void {
+    if (typeof message.session_id === 'string' && message.session_id !== session.id) return
+    const turn = this.turn
+    if (!turn || !turn.pendingSteers?.size) return
+    const state = [message.state, message.status, message.phase, message.event, message.lifecycle].find(
+      (value): value is string => typeof value === 'string',
+    )
+    if (!state || !TERMINAL_STEER_FAILURES.has(state.toLowerCase())) return
+    const candidates = [
+      message.command_uuid,
+      message.message_uuid,
+      message.user_message_uuid,
+      message.uuid,
+      ...(Array.isArray(message.uuids) ? message.uuids : []),
+      ...(Array.isArray(message.command_uuids) ? message.command_uuids : []),
+    ].filter((id): id is string => typeof id === 'string')
+    let removed = false
+    for (const id of candidates) {
+      if (turn.pendingSteers.delete(id)) removed = true
+    }
+    if (removed && turn.pendingSteers.size === 0 && turn.ended) {
+      if (turn.errorKind !== 'authentication_failed' && !turn.cancelled) turn.errorKind = turn.endedErrorKind
+      void this.settle(turn, turn.ended, Boolean(turn.idleTimer))
+    }
+  }
+
   /**
    * Claude's own word on whether it is working (`session_state_changed`), its authoritative signal that a turn is over:
-   * `idle` comes after the turn's result. A cancelled turn whose own result already came is settled by it, without
-   * waiting longer for the interrupt to be acknowledged. An `idle` alone settles nothing: it may be owed to an earlier
-   * result (the adapter counts such idles), so a turn without its result is not ended by it.
+   * `idle` comes after the turn's result. A cancelled turn or an unstamped steered turn whose result already came settles
+   * immediately at `idle`. Trailing `idle` events owed to an earlier settled result are discarded via `owedIdles`, and a
+   * turn that has not yet emitted activity or a cancelled turn whose `interrupt()` has not been acknowledged never arms
+   * the `idle`-without-`result` recovery timer prematurely.
    */
   private onState(session: Session, state: unknown): void {
+    if (this.session !== session) return
     const turn = this.turn
-    if (!turn || this.session !== session || state !== 'idle' || !turn.ended) return
-    if (turn.errorKind !== 'authentication_failed' && !turn.cancelled) turn.errorKind = turn.endedErrorKind
-    turn.interrupted = true
-    void this.settle(turn, turn.ended)
+    if (!turn) {
+      if (state === 'idle' && session.owedIdles > 0) session.owedIdles--
+      return
+    }
+    if (state !== 'idle') {
+      this.noteTurnActivity(session, turn)
+      return
+    }
+    if (turn.ended && (turn.cancelled || !turn.pendingSteers?.size || !turn.endedStamped)) {
+      this.clearIdleTimer(turn)
+      if (turn.errorKind !== 'authentication_failed' && !turn.cancelled) turn.errorKind = turn.endedErrorKind
+      turn.interrupted = true
+      void this.settle(turn, turn.ended, true)
+      return
+    }
+    if (session.owedIdles > 0) {
+      session.owedIdles--
+      return
+    }
+    if (!turn.active) return
+    if (turn.cancelled && !turn.interrupted) {
+      turn.cancelledIdleSeen = true
+      return
+    }
+    this.armIdleTimer(session, turn)
+  }
+
+  private onIdleWithoutResult(session: Session, turn: Turn): void {
+    if (this.turn !== turn || this.session !== session || this.closed) return
+    if (this.hasActiveSubagent() || session.openAsks > 0) return
+    if (turn.ended) {
+      turn.pendingSteers?.clear()
+      if (turn.errorKind !== 'authentication_failed' && !turn.cancelled) turn.errorKind = turn.endedErrorKind
+      turn.interrupted = true
+      void this.settle(turn, turn.ended, true)
+      return
+    }
+    if (turn.cancelled && !turn.interrupted) return
+    this.turn = undefined
+    let usage = turn.usage
+    if (!usage && turn.stepUsages?.size) {
+      for (const entry of turn.stepUsages.values()) usage = addTurnTokens(usage, entry)
+    }
+    const withUsage = usage ? { usage } : {}
+    if (turn.cancelled || turn.stopped) {
+      turn.resolve({ stopReason: 'cancelled', ...withUsage })
+      return
+    }
+    if (turn.errorKind === 'authentication_failed') {
+      turn.reject(new RpcError(RPC.authRequired, 'Claude Code is not logged in'))
+      return
+    }
+    const counted =
+      usage && (usage.inputTokens > 0 || usage.outputTokens > 0 || (usage.cachedReadTokens ?? 0) > 0 || (usage.cachedWriteTokens ?? 0) > 0)
+    const data =
+      turn.errorKind || counted
+        ? {
+            ...(turn.errorKind ? { errorKind: turn.errorKind } : {}),
+            ...(turn.errorKind === 'rate_limit' && session.rateLimit !== undefined ? { rateLimit: session.rateLimit } : {}),
+            ...(counted ? { usage } : {}),
+          }
+        : undefined
+    turn.reject(new RpcError(RPC.internal, 'Claude Code became idle without returning a turn result', data))
   }
 
   private onResult(session: Session, message: Record<string, unknown>): void {
@@ -1727,12 +2134,15 @@ export class ClaudeWire implements AgentWire {
     const ours = turn !== undefined && (!owner || consumed.some(id => turn.uuids.has(id)))
     if (!ours || !turn) {
       // A turn Claude Code started on its own: its cost is real, and only its usage is reported.
+      session.owedIdles++
       void this.reportUsage(session, message)
       return
     }
+    this.noteTurnActivity(session, turn)
     turn.usage = addTurnTokens(turn.usage, readTurnTokens(message.usage))
     if (turn.cancelled && !turn.interrupted) {
       turn.ended = message
+      turn.endedStamped = undefined
       return
     }
     if (!turn.cancelled && turn.pendingSteers?.size) {
@@ -1740,6 +2150,7 @@ export class ClaudeWire implements AgentWire {
         // A result that names no message: which cycle it ends is unknown, so the turn settles at `idle` on the latest one,
         // with that cycle's error. Nothing is rewritten: a cycle that really failed still fails the turn.
         turn.ended = message
+        turn.endedStamped = false
         turn.endedErrorKind = turn.errorKind
         if (turn.errorKind !== 'authentication_failed') turn.errorKind = undefined
         return
@@ -1749,11 +2160,16 @@ export class ClaudeWire implements AgentWire {
         if (turn.pendingSteers.delete(id)) answeredSteer = true
       }
       if (turn.pendingSteers.size > 0 || !answeredSteer) {
-        // A cycle before the latest addition (interrupted to take it): the turn goes on, and its error is not the turn's.
+        // A cycle before the latest addition: hold `ended` in case `command_lifecycle` later withdraws every pending steer.
+        turn.ended = message
+        turn.endedStamped = true
+        turn.endedErrorKind = turn.errorKind
         if (turn.errorKind !== 'authentication_failed') turn.errorKind = undefined
         return
       }
       turn.ended = undefined
+      turn.endedStamped = undefined
+      turn.endedErrorKind = undefined
     }
     void this.settle(turn, message)
   }
@@ -1789,16 +2205,34 @@ export class ClaudeWire implements AgentWire {
     return tokens
   }
 
-  private async settle(turn: Turn, message: Record<string, unknown>): Promise<void> {
+  private async settle(turn: Turn, message: Record<string, unknown>, fromIdle = false): Promise<void> {
     if (this.turn !== turn) return
+    this.clearIdleTimer(turn)
     this.turn = undefined
     const session = this.session
+    if (!fromIdle && session && this.session === session) session.owedIdles++
+    const failed = message.subtype !== 'success' || message.is_error === true
+    if (
+      !turn.cancelled
+      && !turn.stopped
+      && turn.errorKind !== 'authentication_failed'
+      && !failed
+      && !turn.emittedText
+      && session
+      && this.session === session
+      && typeof message.result === 'string'
+      && message.result.trim()
+    ) {
+      this.update(session, {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: redactKnownSecrets(this.spec.redact(message.result)) },
+      })
+    }
     const usage = session ? await this.reportUsage(session, message, turn.messageId, turn.usage) : turn.usage
     const withUsage = usage ? { usage } : {}
     // A cancel, or a choice that stops the turn (keep planning), ends it as cancelled, as on the adapter.
     if (turn.cancelled || turn.stopped) return turn.resolve({ stopReason: 'cancelled', ...withUsage })
     if (turn.errorKind === 'authentication_failed') return turn.reject(new RpcError(RPC.authRequired, 'Claude Code is not logged in'))
-    const failed = message.subtype !== 'success' || message.is_error === true
     if (failed) {
       const errors = Array.isArray(message.errors) ? message.errors.filter((item): item is string => typeof item === 'string') : []
       const said =
@@ -1980,14 +2414,55 @@ export class ClaudeWire implements AgentWire {
     }
   }
 
+  /**
+   * Awaits a person-facing request (`session/request_permission` or `elicitation/create`) while listening to the SDK's
+   * `AbortSignal`: if the SDK cancels before Latch responds, sends `$/cancel_request` with the same `requestId` and
+   * settles immediately so `session.openAsks` never leaks.
+   */
+  private async askWithAbort(
+    session: Session,
+    method: string,
+    params: Record<string, unknown>,
+    requestId: string,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    if (signal?.aborted) throw new RpcError(RPC.cancelled, 'Request cancelled')
+    session.openAsks++
+    let onAbort: (() => void) | undefined
+    try {
+      const pending = Promise.resolve(this.handlers.request(method, params, requestId))
+      // Prevent unhandled rejection if the abort branch settles the race first.
+      pending.catch(() => {})
+      if (!signal) return await pending
+      const aborted = new Promise<never>((_resolve, reject) => {
+        onAbort = () => {
+          try {
+            this.handlers.notification('$/cancel_request', { requestId })
+          } catch {
+            // Best-effort cancellation; still settle the callback promptly.
+          }
+          reject(new RpcError(RPC.cancelled, 'Request cancelled'))
+        }
+        if (signal.aborted) onAbort()
+        else signal.addEventListener('abort', onAbort, { once: true })
+      })
+      return await Promise.race([pending, aborted])
+    } finally {
+      if (onAbort && signal) signal.removeEventListener('abort', onAbort)
+      session.openAsks--
+    }
+  }
+
   /** An MCP server's form question to the person; anything else (a URL to open) is cancelled, as Latch shows no such form. */
   private onElicitation(session: Session) {
     return async (request: Record<string, unknown>, options: { signal: AbortSignal }): Promise<Record<string, unknown>> => {
-      if (this.session !== session || request.mode === 'url') return { action: 'cancel' }
+      if (this.session !== session || request.mode === 'url' || options.signal?.aborted) return { action: 'cancel' }
+      this.noteTurnActivity(session, this.turn)
       const schema = isRecord(request.requestedSchema) ? request.requestedSchema : {}
-      session.openAsks++
+      const requestId = `elicit-${randomUUID()}`
       try {
-        const answer = await this.handlers.request(
+        const answer = await this.askWithAbort(
+          session,
           ELICITATION_METHOD,
           {
             mode: 'form',
@@ -1995,15 +2470,14 @@ export class ClaudeWire implements AgentWire {
             message: typeof request.message === 'string' ? request.message : '',
             requestedSchema: { ...schema, type: 'object', properties: isRecord(schema.properties) ? schema.properties : {} },
           },
-          `elicit-${randomUUID()}`,
+          requestId,
+          options.signal,
         )
-        if (options.signal.aborted || !isRecord(answer)) return { action: 'cancel' }
+        if (options.signal?.aborted || !isRecord(answer)) return { action: 'cancel' }
         if (answer.action === 'accept') return { action: 'accept', content: isRecord(answer.content) ? answer.content : {} }
         return { action: answer.action === 'decline' ? 'decline' : 'cancel' }
       } catch {
         return { action: 'cancel' }
-      } finally {
-        session.openAsks--
       }
     }
   }
@@ -2013,14 +2487,11 @@ export class ClaudeWire implements AgentWire {
     const questions = askedQuestions(input)
     if (!questions) return { behavior: 'deny', message: 'AskUserQuestion called with no valid questions.' }
     let answer: unknown
-    session.openAsks++
     try {
-      answer = await this.handlers.request(ELICITATION_METHOD, questionForm(questions, owner, toolCallId), `ask-${toolCallId}`)
+      answer = await this.askWithAbort(session, ELICITATION_METHOD, questionForm(questions, owner, toolCallId), `ask-${toolCallId}`, signal)
     } catch {
       if (signal.aborted) throw new Error('Tool use aborted')
       return { behavior: 'deny', message: 'Could not present the question to the user.' }
-    } finally {
-      session.openAsks--
     }
     if (signal.aborted) throw new Error('Tool use aborted')
     const updatedInput = answeredInput(answer, input, questions)
@@ -2046,6 +2517,7 @@ export class ClaudeWire implements AgentWire {
       decisionClassification: 'user_reject',
     })
     if (this.session !== session || context.signal.aborted) return refused('The user cancelled this prompt.')
+    this.noteTurnActivity(session, this.turn)
     // A subagent asks on its own session: by Claude's task ID, else by the session that reported the call.
     const owner =
       (context.agentID ? session.tasksById.get(context.agentID)?.sessionId : undefined)
@@ -2079,9 +2551,9 @@ export class ClaudeWire implements AgentWire {
       ...(blocked && !facts.locations?.some(item => item.path === blocked) ? [{ path: blocked }] : []),
     ]
     let answer: unknown
-    session.openAsks++
     try {
-      answer = await this.handlers.request(
+      answer = await this.askWithAbort(
+        session,
         'session/request_permission',
         {
           sessionId: owner,
@@ -2098,11 +2570,10 @@ export class ClaudeWire implements AgentWire {
           options,
         },
         `ask-${toolCallId}`,
+        context.signal,
       )
     } catch {
-      return refused()
-    } finally {
-      session.openAsks--
+      return context.signal.aborted ? refused('The user cancelled this prompt.') : refused()
     }
     if (context.signal.aborted) return refused('The user cancelled this prompt.')
     const outcome = isRecord(answer) && isRecord(answer.outcome) ? answer.outcome : {}
