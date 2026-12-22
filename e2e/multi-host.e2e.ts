@@ -259,15 +259,21 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         await showComputers()
         await settings.locator(`[data-computer="${a.host.hostId}"]`).getByText('这台 Mac', { exact: true }).waitFor()
         await settings.getByText('还没有添加其他电脑。', { exact: true }).waitFor()
-        const headingBox = await settings.locator('.settings-title').boundingBox()
         const addButton = settings.getByRole('button', { name: '添加电脑', exact: true })
+        await addButton.click({ trial: true })
+        const headingBox = await settings.locator('.settings-title').boundingBox()
+        const group = settings.getByRole('region', { name: '已连接的电脑', exact: true })
+        const groupTitle = await group.getByRole('heading', { name: '已连接的电脑', exact: true }).boundingBox()
         const addBox = await addButton.boundingBox()
-        const cardBox = await settings.locator('.settings-card').first().boundingBox()
+        const cardBox = await group.locator('.settings-card').boundingBox()
         expect(headingBox).not.toBeNull()
+        expect(groupTitle).not.toBeNull()
         expect(addBox).not.toBeNull()
         expect(cardBox).not.toBeNull()
-        expect(Math.abs(addBox!.x - cardBox!.x)).toBeLessThanOrEqual(1)
-        expect(Math.abs(addBox!.x - headingBox!.x)).toBeLessThanOrEqual(1)
+        // The title and card start together. The group's action sits at the opposite edge, level with its label.
+        expect(Math.abs(cardBox!.x - headingBox!.x)).toBeLessThanOrEqual(1)
+        expect(Math.abs(addBox!.x + addBox!.width - (cardBox!.x + cardBox!.width))).toBeLessThanOrEqual(1)
+        expect(Math.abs(addBox!.y + addBox!.height / 2 - (groupTitle!.y + groupTitle!.height / 2))).toBeLessThanOrEqual(1)
         // 添加电脑 opens the ways to add in place; nothing is read until one of them is pressed.
         expect(await addButton.getAttribute('aria-expanded')).toBe('false')
         await shots('empty')
@@ -493,12 +499,15 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         await openSessions(bPage)
 
         // One session, all of it in B's window: start, approve, finish.
-        await focusWorkbench(bPage)
         await bPage.getByRole('textbox', { name: '新会话消息' }).fill('生成需要审批的报告')
+        // Closing About can still change native focus. Verify it at each action that can trigger a notification.
+        await focusWorkbench(bPage)
         await bPage.getByRole('button', { name: '发送', exact: true }).click()
         await vi.waitFor(async () => expect((await hostB.bridge.listTasks()).length).toBe(1), { timeout: 20_000 })
         const sessionId = (await hostB.bridge.listTasks())[0]!.id
         const card = bPage.locator('[data-approval-id]')
+        await card.waitFor()
+        await focusWorkbench(bPage)
         await card.getByRole('button', { name: '允许', exact: true }).click()
         await bPage.getByText('审批已通过，报告已写入。').first().waitFor({ timeout: 30_000 })
         await vi.waitFor(async () => expect((await hostB.bridge.detail(sessionId)).summary.status).toBe('idle'), { timeout: 20_000 })
