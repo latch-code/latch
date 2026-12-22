@@ -588,4 +588,251 @@ final class NativePerformanceStabilityTests: XCTestCase {
         XCTAssertNil(PhoneBadgePolicy.backgroundHoldBadge(mode: .allUnread, publicBadge: 0, previousBadge: nil))
         XCTAssertEqual(PhoneBadgePolicy.backgroundHoldBadge(mode: .off, publicBadge: 5, previousBadge: 2), 0)
     }
+
+    // MARK: - 5. Post-Connect Stability, Liveness & Reconnect Governance
+
+    func testLivenessHandlerActiveTransferProtectionAndAdaptiveRelayKeepalive() throws {
+        func readPings(_ channel: EmbeddedChannel) throws -> [HTTP2PingData] {
+            var result: [HTTP2PingData] = []
+            while let frame = try channel.readOutbound(as: HTTP2Frame.self) {
+                if frame.streamID == .rootStream, case let .ping(data, ack: false) = frame.payload {
+                    result.append(data)
+                }
+            }
+            return result
+        }
+
+        // 1. Direct LAN (`fast: true`): active inbound DATA while a PING ACK lags behind large payloads
+        //    must NEVER falsely tear down the live connection; once traffic stops, dead-peer detection still closes cleanly.
+        let direct = EmbeddedChannel(handler: NativeLivenessHandler(fast: true))
+        try direct.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
+        defer { _ = try? direct.finish(acceptAlreadyClosed: true) }
+        XCTAssertEqual(try readPings(direct).count, 1) // Initial PING is outstanding.
+
+        for _ in 0..<5 {
+            let chunk = direct.allocator.buffer(string: "payload-chunk")
+            try direct.writeInbound(HTTP2Frame(streamID: HTTP2StreamID(1), payload: .data(.init(data: .byteBuffer(chunk)))))
+            _ = try direct.readInbound(as: HTTP2Frame.self)
+            direct.embeddedEventLoop.advanceTime(by: .seconds(2))
+            XCTAssertTrue(direct.isActive, "Healthy Direct LAN transfer must not be killed by delayed PING ACK")
+        }
+
+        // Stop inbound traffic: 2 silent fast intervals (4 s) must still detect a genuinely dead peer.
+        direct.embeddedEventLoop.advanceTime(by: .seconds(2))
+        XCTAssertTrue(direct.isActive)
+        XCTAssertEqual(try readPings(direct).count, 1)
+        direct.embeddedEventLoop.advanceTime(by: .milliseconds(1999))
+        XCTAssertTrue(direct.isActive)
+        direct.embeddedEventLoop.advanceTime(by: .milliseconds(1))
+        XCTAssertFalse(direct.isActive)
+
+        // 2. Adaptive Relay: steady 30 s SSE heartbeats suppress the 35 s PING to save battery / avoid waking the 40 ms grid,
+        //    yet still emit a bidirectional keepalive PING once keepaliveMax (55 s) elapses so uplink NAT and Host stay fresh.
+        let relay = EmbeddedChannel(handler: NativeLivenessHandler(
+            fast: false,
+            pathProbe: true,
+            interval: NativeLivenessHandler.adaptiveRelayInterval,
+            adaptiveRelay: true
+        ))
+        try relay.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
+        defer { _ = try? relay.finish(acceptAlreadyClosed: true) }
+        XCTAssertEqual(try readPings(relay).count, 0) // Adaptive relay starts quietly.
+
+        // First 35 s tick after an inbound SSE heartbeat stays silent (35 s < 55 s keepaliveMax).
+        let hb1 = relay.allocator.buffer(string: ": heartbeat\n\n")
+        try relay.writeInbound(HTTP2Frame(streamID: HTTP2StreamID(1), payload: .data(.init(data: .byteBuffer(hb1)))))
+        _ = try relay.readInbound(as: HTTP2Frame.self)
+        relay.embeddedEventLoop.advanceTime(by: .seconds(35))
+        XCTAssertEqual(try readPings(relay).count, 0)
+        XCTAssertTrue(relay.isActive)
+
+        // Second 35 s tick (70 s >= 55 s) emits ONE bidirectional keepalive PING even though SSE heartbeat arrived.
+        let hb2 = relay.allocator.buffer(string: ": heartbeat\n\n")
+        try relay.writeInbound(HTTP2Frame(streamID: HTTP2StreamID(1), payload: .data(.init(data: .byteBuffer(hb2)))))
+        _ = try relay.readInbound(as: HTTP2Frame.self)
+        relay.embeddedEventLoop.advanceTime(by: .seconds(35))
+        let keepalivePings = try readPings(relay)
+        XCTAssertEqual(keepalivePings.count, 1)
+        // Acknowledge keepalive PING; standby mode then suppresses further periodic PINGs.
+        try relay.writeInbound(HTTP2Frame(streamID: .rootStream, payload: .ping(keepalivePings[0], ack: true)))
+        _ = try relay.readInbound(as: HTTP2Frame.self)
+        relay.pipeline.context(handlerType: NativeLivenessHandler.self).whenSuccess { ctx in
+            (ctx.handler as? NativeLivenessHandler)?.setStandby(true)
+        }
+        relay.embeddedEventLoop.run()
+        relay.embeddedEventLoop.advanceTime(by: .seconds(120))
+        XCTAssertEqual(try readPings(relay).count, 0)
+        XCTAssertTrue(relay.isActive)
+    }
+
+    func testEventSlotTrackerSynchronousIdempotentRelease() {
+        let tracker = NativeEventSlotTracker()
+        guard let first = tracker.tryAcquire(limit: 2),
+              let second = tracker.tryAcquire(limit: 2) else {
+            return XCTFail("Expected two concurrent event slots")
+        }
+        XCTAssertEqual(tracker.count, 2)
+        XCTAssertNil(tracker.tryAcquire(limit: 2))
+
+        // Synchronous release (and repeated idempotent release from closeFuture/onTermination) frees immediately.
+        tracker.release(first)
+        tracker.release(first)
+        XCTAssertEqual(tracker.count, 1)
+
+        let third = tracker.tryAcquire(limit: 2)
+        XCTAssertNotNil(third)
+        XCTAssertEqual(tracker.count, 2)
+
+        if let third { tracker.release(third) }
+        tracker.release(second)
+        tracker.release(second)
+        XCTAssertEqual(tracker.count, 0)
+    }
+
+    func testPathOwnerPrematureLossEscalatesAndSurvivesBenignSecondaryForget() async throws {
+        let owner = NativePathOwner()
+        let directA = try NativePathCandidate(id: "direct-a", kind: .direct) { throw NativeFailure.unavailable }
+        let directB = try NativePathCandidate(id: "direct-b", kind: .direct) { throw NativeFailure.unavailable }
+
+        // First premature loss places direct-a on a 30 s cooldown.
+        await owner.recordPrematureLoss(candidateId: directA.id, kind: .direct)
+        let firstDeadline = await owner.upgradeDeadline([directA], preferredRelay: nil)
+        XCTAssertNotNil(firstDeadline)
+        if let firstDeadline {
+            let remaining = ContinuousClock.now.duration(to: firstDeadline)
+            XCTAssertGreaterThan(remaining, .seconds(20))
+            XCTAssertLessThanOrEqual(remaining, .seconds(35))
+        }
+
+        // Benign secondary NWPathMonitor churn preserves premature-loss cooldowns so flapping paths stay quiet.
+        await owner.forgetFailures(preservePremature: true)
+        let preserved = await owner.upgradeDeadline([directA], preferredRelay: nil)
+        XCTAssertNotNil(preserved)
+        let directBDeadline = await owner.upgradeDeadline([directB], preferredRelay: nil)
+        XCTAssertNil(directBDeadline)
+
+        // Repeated premature loss escalates cooldown to 120 s.
+        await owner.recordPrematureLoss(candidateId: directA.id, kind: .direct)
+        let secondDeadline = await owner.upgradeDeadline([directA], preferredRelay: nil)
+        XCTAssertNotNil(secondDeadline)
+        if let secondDeadline {
+            let remaining = ContinuousClock.now.duration(to: secondDeadline)
+            XCTAssertGreaterThan(remaining, .seconds(100))
+        }
+
+        // Real network change or manual user retry clears all cooldowns including premature-loss strikes.
+        await owner.forgetFailures()
+        let clearedDeadline = await owner.upgradeDeadline([directA], preferredRelay: nil)
+        XCTAssertNil(clearedDeadline)
+    }
+
+    func testBookPathUpgradeTargetDetectionAndReturnProbeHeadroom() throws {
+        let relayId1 = Data(repeating: 0xA1, count: 16)
+        let relayId2 = Data(repeating: 0xB2, count: 16)
+        let spki1 = Data(repeating: 0x11, count: 32)
+        let spki2 = Data(repeating: 0x22, count: 32)
+        let discoveryKey = Data(repeating: 0x33, count: 32)
+        let url1 = try XCTUnwrap(URL(string: "https://relay-a.example.com"))
+        let url2 = try XCTUnwrap(URL(string: "https://relay-b.example.com"))
+
+        let r1 = NativeRelayAddress(relayId: relayId1, url: url1, spkiHash: spki1, passes: [])
+        let r2 = NativeRelayAddress(relayId: relayId2, url: url2, spkiHash: spki2, passes: [])
+        let lan1 = NativeLanAddress(address: "192.168.1.10", port: 4318, kind: "wifi", prefixLength: 24, gatewayHash: Data(repeating: 0x44, count: 32))
+        let lan2 = NativeLanAddress(address: "192.168.1.11", port: 4318, kind: "wifi", prefixLength: 24, gatewayHash: Data(repeating: 0x44, count: 32))
+
+        let oldBook = NativeAddressBook(
+            hostId: String(repeating: "a", count: 52),
+            deviceId: "dev_" + String(repeating: "b", count: 22),
+            generation: 1,
+            issuedAt: 1_000,
+            expiresAt: 2_000,
+            discoveryKey: discoveryKey,
+            lan: [lan1],
+            relays: [r1, r2],
+            payloadHash: Data(repeating: 0x55, count: 32),
+            directory: nil
+        )
+        let renewedSamePaths = NativeAddressBook(
+            hostId: oldBook.hostId,
+            deviceId: oldBook.deviceId,
+            generation: 2,
+            issuedAt: 2_000,
+            expiresAt: 999_999_999,
+            discoveryKey: discoveryKey,
+            lan: [lan1],
+            relays: [r1, r2],
+            payloadHash: Data(repeating: 0x66, count: 32),
+            directory: nil
+        )
+        let reorderedRelay = NativeAddressBook(
+            hostId: oldBook.hostId,
+            deviceId: oldBook.deviceId,
+            generation: 3,
+            issuedAt: 3_000,
+            expiresAt: 999_999_999,
+            discoveryKey: discoveryKey,
+            lan: [lan1],
+            relays: [r2, r1],
+            payloadHash: Data(repeating: 0x77, count: 32),
+            directory: nil
+        )
+        let updatedLan = NativeAddressBook(
+            hostId: oldBook.hostId,
+            deviceId: oldBook.deviceId,
+            generation: 4,
+            issuedAt: 4_000,
+            expiresAt: 999_999_999,
+            discoveryKey: discoveryKey,
+            lan: [lan2],
+            relays: [r1, r2],
+            payloadHash: Data(repeating: 0x88, count: 32),
+            directory: nil
+        )
+
+        XCTAssertFalse(NativeBookPathChange.invalidatesInstalledPath(
+            previous: oldBook,
+            current: renewedSamePaths,
+            installedKind: .relay,
+            installedPathId: LinkBytes.hex(relayId1)
+        ))
+        XCTAssertFalse(NativeBookPathChange.changesUpgradeTargets(previous: oldBook, current: renewedSamePaths))
+        XCTAssertTrue(NativeBookPathChange.changesUpgradeTargets(previous: oldBook, current: reorderedRelay))
+        XCTAssertTrue(NativeBookPathChange.changesUpgradeTargets(previous: oldBook, current: updatedLan))
+
+        // Return race gives Relay extra headroom without altering Direct LAN's 300 ms probe contract.
+        XCTAssertEqual(NativeReturnRace.probeDuration(for: .direct), .milliseconds(300))
+        XCTAssertEqual(NativeReturnRace.probeDuration(for: .relay), .milliseconds(2500))
+
+        // Foreground notice suppression requires active matching route + live transport + confirmed private window.
+        XCTAssertEqual(
+            PhoneForegroundNoticePresentation.decide(
+                isRemotePush: true,
+                pushRoute: "route-a",
+                activeForegroundRoute: "route-a",
+                transportReady: true,
+                privateContentVisible: true
+            ),
+            .suppress
+        )
+        XCTAssertEqual(
+            PhoneForegroundNoticePresentation.decide(
+                isRemotePush: true,
+                pushRoute: "route-a",
+                activeForegroundRoute: "route-a",
+                transportReady: false,
+                privateContentVisible: true
+            ),
+            .silentBanner
+        )
+        XCTAssertEqual(
+            PhoneForegroundNoticePresentation.decide(
+                isRemotePush: false,
+                pushRoute: nil,
+                activeForegroundRoute: "route-a",
+                transportReady: true,
+                privateContentVisible: true
+            ),
+            .silentBanner
+        )
+    }
 }

@@ -200,46 +200,77 @@ extension Notification.Name {
     static let latchOpenOther = Notification.Name("app.latch.open-other-computer")
 }
 
+/** Transfers a non-Sendable Objective-C completion block onto the main queue without Swift 6 bridged async hops. */
+private final class NoticeCompletionBox<Value>: @unchecked Sendable {
+    let call: (Value) -> Void
+    init(_ call: @escaping (Value) -> Void) { self.call = call }
+}
+
+private func runNoticeOnMain(_ work: @escaping @MainActor () -> Void) {
+    if Thread.isMainThread {
+        MainActor.assumeIsolated(work)
+    } else {
+        DispatchQueue.main.async { MainActor.assumeIsolated(work) }
+    }
+}
+
 /**
  * Suppresses foreground APNs only when the active computer's live transport is ready and its private content window is
  * confirmed; shows all other foreground notices silently (sound is reserved for background and Lock Screen alerts), and
  * turns a tap into a switch and open.
+ *
+ * Uses the explicit Objective-C completion-handler callbacks rather than Swift 6 bridged `async` methods so
+ * `completionHandler` is always invoked on the main thread (avoiding cooperative-executor background hops on launch).
  */
 final class PhoneNoticeDelegate: NSObject, UNUserNotificationCenterDelegate {
-    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
         let request = notification.request
         let isRemotePush = request.trigger is UNPushNotificationTrigger
         let pushRoute = request.content.userInfo["route"] as? String
-        let decision = await MainActor.run {
+        let reply = NoticeCompletionBox(completionHandler)
+        runNoticeOnMain {
             PhonePush.shared.invalidateBadgeMemo()
-            return PhonePush.shared.foregroundPresentation(isRemotePush: isRemotePush, pushRoute: pushRoute)
-        }
-        switch decision {
-        case .suppress:
-            return []
-        case .silentBanner:
-            return [.banner, .list]
+            let decision = PhonePush.shared.foregroundPresentation(isRemotePush: isRemotePush, pushRoute: pushRoute)
+            switch decision {
+            case .suppress:
+                reply.call([])
+            case .silentBanner:
+                reply.call([.banner, .list])
+            }
         }
     }
-    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        if response.notification.request.trigger is UNPushNotificationTrigger {
-            let info = response.notification.request.content.userInfo
-            if let route = info["route"] as? String, let ticket = info["ticket"] as? String, let hint = PhonePushHint(route: route, ticket: ticket, intent: PhonePushHint.Intent(notificationAction: response.actionIdentifier)) {
-                await PhonePush.shared.visit(hint)
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let request = response.notification.request
+        let isRemotePush = request.trigger is UNPushNotificationTrigger
+        let info = request.content.userInfo
+        let route = info["route"] as? String
+        let ticket = info["ticket"] as? String
+        let actionIdentifier = response.actionIdentifier
+        let localComputer = info["localComputer"] as? String
+        let localSession = info["localSession"] as? String
+        let identifier = request.identifier
+        let reply = NoticeCompletionBox<Void> { _ in completionHandler() }
+        runNoticeOnMain {
+            if isRemotePush {
+                if let route, let ticket,
+                   let hint = PhonePushHint(route: route, ticket: ticket, intent: PhonePushHint.Intent(notificationAction: actionIdentifier)) {
+                    PhonePush.shared.visit(hint)
+                }
+            } else if let localComputer, let localSession {
+                PhonePush.shared.visitLocal(computer: localComputer, session: localSession)
+            } else if let target = PhoneComputerNotices.target(identifier) {
+                PhonePush.shared.visitLocal(computer: target.computer, session: target.session)
             }
-            return
-        }
-        let info = response.notification.request.content.userInfo
-        if let computer = info["localComputer"] as? String, let session = info["localSession"] as? String {
-            await MainActor.run {
-                NotificationCenter.default.post(name: .latchOpenOther, object: nil, userInfo: ["computer": computer, "session": session])
-            }
-            return
-        }
-        let id = response.notification.request.identifier
-        await MainActor.run {
-            guard let target = PhoneComputerNotices.target(id) else { return }
-            NotificationCenter.default.post(name: .latchOpenOther, object: nil, userInfo: ["computer": target.computer, "session": target.session])
+            reply.call(())
         }
     }
 }

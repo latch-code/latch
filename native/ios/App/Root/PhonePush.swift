@@ -9,7 +9,12 @@ import UserNotifications
 @MainActor final class PhonePush: ObservableObject {
     static let shared = PhonePush()
     private typealias Live = Activity<LatchQuestionAttributes>
+    struct LocalTarget: Equatable, Sendable {
+        let computer: String
+        let session: String
+    }
     @Published var hint: PhonePushHint?
+    @Published var pendingLocalTarget: LocalTarget?
     @Published var message: String?
     @Published private(set) var revision = 0
     @Published private(set) var changing = false
@@ -75,6 +80,8 @@ import UserNotifications
     private var badgeSyncGeneration: UInt64 = 0
     /** Memoized delivered-notification retraction key so we never poll `getDeliveredNotifications()` redundantly. */
     private var lastRetractKey: String?
+    /** Per-computer memoized session IDs already retracted since the last background/alert transition. */
+    private var retractedSessionsByComputer: [String: Set<String>] = [:]
     /** Weak foreground model and current scene phase, evaluated live in `willPresent` to avoid stale suppression. */
     private weak var foregroundModel: PhoneModel?
     private var foregroundSceneActive = false
@@ -123,6 +130,7 @@ import UserNotifications
     func invalidateBadgeMemo() {
         lastAppliedBadge = nil
         lastRetractKey = nil
+        retractedSessionsByComputer.removeAll()
     }
     var isAuthorizedForUserNotifications: Bool {
         switch authorizationStatus {
@@ -243,6 +251,10 @@ import UserNotifications
     /** Batch-removes delivered local fallback alerts for multiple sessions in a single XPC pass. */
     func retractDelivered(forSessions sessionIds: Set<String>, computer: String?) {
         guard let computer, !sessionIds.isEmpty else { return }
+        let already = retractedSessionsByComputer[computer] ?? []
+        let needed = sessionIds.subtracting(already)
+        guard !needed.isEmpty else { return }
+        retractedSessionsByComputer[computer, default: []].formUnion(needed)
         Task {
             let center = UNUserNotificationCenter.current()
             let delivered = await center.deliveredNotifications()
@@ -251,7 +263,7 @@ import UserNotifications
                 let info = note.request.content.userInfo
                 guard (info["localComputer"] as? String) == computer,
                       let session = info["localSession"] as? String,
-                      sessionIds.contains(session) else { return nil }
+                      needed.contains(session) else { return nil }
                 return note.request.identifier
             }
             if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale) }
@@ -549,6 +561,8 @@ import UserNotifications
         } catch { message = "电脑没有确认通知设置，请连接后重试。" }
     }
     func forget(_ host: RegisteredHost) {
+        retractedSessionsByComputer.removeValue(forKey: host.id)
+        if pendingLocalTarget?.computer == host.id { pendingLocalTarget = nil }
         guard let old = route(host) else { return }
         previewSignatures.removeValue(forKey: old)
         ApprovalSessionPreview.remove(route: old)
@@ -712,19 +726,74 @@ import UserNotifications
     }
     func visit(_ hint: PhonePushHint) {
         // iOS can deliver the tap before protected storage and the registered computers are available.
+        pendingLocalTarget = nil
         self.hint = hint; changed()
     }
+    func visitLocal(computer: String, session: String) {
+        guard !computer.isEmpty, !session.isEmpty else { return }
+        hint = nil
+        pendingLocalTarget = LocalTarget(computer: computer, session: session)
+        changed()
+    }
+    /** Picks the computer targeted by a pending notification tap so cold launch connects to it directly. */
+    func targetHost(in hosts: [RegisteredHost]) -> RegisteredHost? {
+        if let hint, let matched = hosts.first(where: { route($0) == hint.route }) {
+            return matched
+        }
+        if let local = pendingLocalTarget, let matched = hosts.first(where: { $0.id == local.computer }) {
+            return matched
+        }
+        return nil
+    }
     func open(_ model: PhoneModel) async {
-        guard !opening, let hint, UIApplication.shared.applicationState == .active,
-              UIApplication.shared.isProtectedDataAvailable, model.storeState == .ready else { return }
+        guard !opening, UIApplication.shared.applicationState == .active,
+              UIApplication.shared.isProtectedDataAvailable, model.storeState == .ready,
+              !model.isHolding, !model.resumingHold, !model.returningFromPark, !model.awaitingReturnSnapshot else { return }
+        if let hint {
+            await openRemoteHint(hint, on: model)
+            return
+        }
+        if let local = pendingLocalTarget {
+            await openLocalTarget(local, on: model)
+        }
+    }
+    private func openLocalTarget(_ local: LocalTarget, on model: PhoneModel) async {
+        guard !model.busy else { return }
+        guard model.hosts.contains(where: { $0.id == local.computer }) else {
+            if pendingLocalTarget == local { pendingLocalTarget = nil }
+            return
+        }
+        opening = true
+        defer { opening = false; if pendingLocalTarget != nil { changed() } }
+        if model.selectedHost?.id != local.computer {
+            if pendingLocalTarget == local { pendingLocalTarget = nil }
+            await model.openOther(computer: local.computer, session: local.session)
+            return
+        }
+        guard model.transportReady, !model.restoringTransport, model.hasLiveSnapshot else { return }
+        if pendingLocalTarget == local { pendingLocalTarget = nil }
+        await model.openNotifiedSession(computer: local.computer, session: local.session)
+    }
+    private func openRemoteHint(_ hint: PhonePushHint, on model: PhoneModel) async {
         guard let host = model.hosts.first(where: { route($0) == hint.route }) else { self.hint = nil; return }
+        if model.selectedHost?.id != host.id {
+            guard !model.busy else { return }
+        } else if !model.transportReady || model.restoringTransport {
+            return
+        }
         opening = true
         defer { opening = false; if let next = self.hint, next != hint { changed() } }
         if model.selectedHost?.id != host.id { await model.switchComputer(host) }
-        guard self.hint == hint, model.connected, model.selectedHost?.id == host.id, let workspace = model.workspace else { return }
+        guard self.hint == hint, model.transportReady, !model.restoringTransport, !model.isHolding,
+              !model.resumingHold, !model.returningFromPark,
+              model.selectedHost?.id == host.id, let workspace = model.workspace else { return }
         do {
-            try await model.ensureVerified(whileCurrent: { self.hint == hint && model.workspace === workspace })
+            try await model.ensureVerified(whileCurrent: {
+                self.hint == hint && model.workspace === workspace && model.transportReady && !model.isHolding
+            })
+            guard self.hint == hint, model.workspace === workspace, model.transportReady else { return }
             _ = await model.refresh(includeSelectedBody: false)
+            guard self.hint == hint, model.workspace === workspace, model.transportReady else { return }
             let target = try await workspace.attentionTarget(hint)
             guard self.hint == hint, route(host) == hint.route, model.workspace === workspace, model.hasContentWindow else { return }
             self.hint = nil
@@ -734,8 +803,10 @@ import UserNotifications
             model.showWorkItems(false); model.reviewTarget = nil
             if model.openRoomMember(row, focus: (target, hint.intent)) { return }
             if PhoneSpaces.split(model.snapshot), let owner = PhoneAgentChat.owner(row) {
-                model.tab = .agents; model.selectedRoomId = nil; model.agentPath = [owner]; model.agentTopicToOpen = target.session
-            } else { model.tab = .code }
+                model.selectAgent(owner, topic: target.session)
+            } else {
+                model.tab = .code
+            }
             await model.openSession(target.session)
             guard self.hint == nil, model.workspace === workspace, model.sessionId == target.session, model.hasContentWindow, !model.detailCached,
                   target.record(in: model.detail) != nil else {
@@ -748,6 +819,16 @@ import UserNotifications
                 model.decisionFocus = (target, hint.intent)
             }
         } catch {
+            // Preserve the hint across transient transport drops, background handoffs or cancellation so the banner
+            // retries automatically once the connection settles instead of wiping the tap with a spurious alert.
+            let transient = error is CancellationError
+                || PhoneModel.outOfReach(error)
+                || !model.transportReady
+                || model.restoringTransport
+                || model.isHolding
+                || model.resumingHold
+                || model.returningFromPark
+            if transient { return }
             if self.hint == hint { self.hint = nil; message = "暂时无法从电脑核对这条提醒，请重连后再打开。" }
         }
     }

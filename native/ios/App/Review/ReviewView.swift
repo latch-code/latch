@@ -795,7 +795,12 @@ struct NoteCard: View {
                 Spacer(minLength: 4)
                 Text(note.word).font(.caption).foregroundStyle(note.status == .sent || note.status == .reviewed ? PhoneTheme.green : PhoneTheme.muted)
                 if canWrite && !note.sending {
-                    Button { Task { await write(try! PhoneReview.remove(sessionId: sessionId, noteId: note.id)) } } label: {
+                    Button {
+                        Task {
+                            do { _ = await write(try PhoneReview.remove(sessionId: sessionId, noteId: note.id)) }
+                            catch { model.report(error) }
+                        }
+                    } label: {
                         PhoneActionLabel("删除反馈", systemImage: "trash", iconOnly: true)
                     }.buttonStyle(.plain).foregroundStyle(PhoneTheme.muted).disabled(model.busy)
                 }
@@ -810,7 +815,13 @@ struct NoteCard: View {
                 HStack {
                     Spacer()
                     Button("取消") { editing = false }.buttonStyle(PhoneActionStyle(.quiet))
-                    Button("保存") { Task { if await write(try! PhoneReview.edit(sessionId: sessionId, noteId: note.id, text: text)) { editing = false } } }
+                    Button("保存") {
+                        Task {
+                            do {
+                                if await write(try PhoneReview.edit(sessionId: sessionId, noteId: note.id, text: text)) { editing = false }
+                            } catch { model.report(error) }
+                        }
+                    }
                         .buttonStyle(PhoneActionStyle(.primary)).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy)
                 }
             } else {
@@ -825,11 +836,21 @@ struct NoteCard: View {
                             .buttonStyle(.plain)
                     }
                     if note.status == .sent {
-                        Button("Agent 称已修") { Task { await write(try! PhoneReview.status(sessionId: sessionId, noteId: note.id, status: .claimed)) } }
+                        Button("Agent 称已修") {
+                            Task {
+                                do { _ = await write(try PhoneReview.status(sessionId: sessionId, noteId: note.id, status: .claimed)) }
+                                catch { model.report(error) }
+                            }
+                        }
                             .buttonStyle(PhoneActionStyle(.quiet))
                     }
                     if note.status == .sent || note.status == .claimed {
-                        Button { Task { await write(try! PhoneReview.status(sessionId: sessionId, noteId: note.id, status: .reviewed)) } } label: { Label("标为已复核", systemImage: "checkmark") }
+                        Button {
+                            Task {
+                                do { _ = await write(try PhoneReview.status(sessionId: sessionId, noteId: note.id, status: .reviewed)) }
+                                catch { model.report(error) }
+                            }
+                        } label: { Label("标为已复核", systemImage: "checkmark") }
                             .buttonStyle(PhoneActionStyle(.secondary))
                     }
                 }.font(PhoneTheme.caption).disabled(model.busy)

@@ -230,7 +230,8 @@ export async function startNativeHost(options: NativeHostOptions) {
               .filter(([, item]) => {
                 if (item.id !== id || item.bulk) return false
                 const staleIp = !item.relayId && bind !== undefined && item.localAddress !== bind.host
-                const silentHalfOpen = now - item.lastActive >= 15_000
+                // Adaptive relay connections ping every 35-55 s; allow 75 s before treating an active relay as half-open.
+                const silentHalfOpen = now - item.lastActive >= (item.relayId ? 75_000 : 25_000)
                 return staleIp || silentHalfOpen
               })
               .sort((a, b) => {
@@ -398,6 +399,9 @@ export async function startNativeHost(options: NativeHostOptions) {
         session = created
         state.lastActive = Date.now()
         created.on('ping', () => {
+          state.lastActive = Date.now()
+        })
+        created.on('remoteSettings', () => {
           state.lastActive = Date.now()
         })
         if (direct) created.setLocalWindowSize(NATIVE_DIRECT.connectionWindow)

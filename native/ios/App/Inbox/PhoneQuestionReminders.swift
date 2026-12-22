@@ -1,6 +1,7 @@
 import LatchNativeCore
 import SwiftUI
 import UIKit
+import UserNotifications
 
 /** Report the drawer that is already answering a question without exposing its contents. */
 struct VisibleQuestionSession: PreferenceKey {
@@ -251,6 +252,54 @@ struct PhoneQuestionReminders: ViewModifier {
         publishBanner()
     }
 
+    private struct ReconcileKey: Equatable {
+        let hostId: String?
+        let snapshotVersion: UInt64
+        let liveSnapshotVersion: UInt64
+        let connected: Bool
+        let restoringTransport: Bool
+        let hasLiveSnapshot: Bool
+        let questionAttention: PhoneQuestionAttention?
+        let sessionId: String?
+        let tab: PhoneTab
+        let hasContentWindow: Bool
+        let enabled: Bool
+        let phase: ScenePhase
+    }
+
+    private struct BadgeSyncKey: Equatable {
+        let authStatus: UNAuthorizationStatus
+        let otherUrgentCount: Int
+        let badgeMode: PhoneBadgeMode
+        let ledgerRevision: Int
+    }
+
+    private var reconcileKey: ReconcileKey {
+        ReconcileKey(
+            hostId: model.selectedHost?.id,
+            snapshotVersion: model.snapshotVersion,
+            liveSnapshotVersion: model.liveSnapshotVersion,
+            connected: model.connected,
+            restoringTransport: model.restoringTransport,
+            hasLiveSnapshot: model.hasLiveSnapshot,
+            questionAttention: model.questionAttention,
+            sessionId: model.sessionId,
+            tab: model.tab,
+            hasContentWindow: model.hasContentWindow,
+            enabled: enabled,
+            phase: phase
+        )
+    }
+
+    private var badgeSyncKey: BadgeSyncKey {
+        BadgeSyncKey(
+            authStatus: push.authorizationStatus,
+            otherUrgentCount: otherComputerUrgentCount,
+            badgeMode: push.badgeMode,
+            ledgerRevision: ledger.revision
+        )
+    }
+
     func body(content: Content) -> some View {
         content
             .onPreferenceChange(VisibleQuestionSession.self) { next in
@@ -258,41 +307,17 @@ struct PhoneQuestionReminders: ViewModifier {
                 if let next { coordinator.dismissBanners(forSession: next) }
                 publishBanner()
             }
-            .onChange(of: model.snapshotVersion, initial: true) { _, _ in reconcile() }
-            .onChange(of: model.liveSnapshotVersion) { _, _ in reconcile() }
-            .onChange(of: model.connected) { _, _ in reconcile() }
-            .onChange(of: model.restoringTransport) { _, restoring in if !restoring { reconcile() } }
-            .onChange(of: model.hasLiveSnapshot) { _, live in if live { reconcile() } }
-            .onChange(of: model.questionAttention) { _, _ in reconcile() }
-            .onChange(of: model.sessionId) { _, _ in reconcile() }
-            .onChange(of: model.tab) { _, _ in reconcile() }
-            .onChange(of: model.hasContentWindow) { _, _ in reconcile() }
-            .onChange(of: push.hint) { _, _ in publishBanner() }
-            .onChange(of: push.authorizationStatus) { _, _ in
-                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.notifiesPrivate)
-                syncIconBadge(summary)
-            }
-            .onChange(of: colorScheme) { _, _ in publishBanner() }
-            .onChange(of: otherComputerUrgentCount) { _, _ in
-                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.notifiesPrivate)
-                syncIconBadge(summary)
-            }
-            .onChange(of: push.badgeMode) { _, _ in
-                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.notifiesPrivate)
-                syncIconBadge(summary)
-            }
-            .onChange(of: ledger.revision) { _, _ in
-                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.notifiesPrivate)
-                syncIconBadge(summary)
-            }
-            .onChange(of: phase) { _, next in
-                if next == .active { push.invalidateBadgeMemo() }
+            .onChange(of: reconcileKey, initial: true) { old, next in
+                if old.phase != next.phase, next.phase == .active { push.invalidateBadgeMemo() }
+                if !next.enabled { clearBanners() }
                 reconcile()
             }
-            .onChange(of: enabled) { _, on in
-                if !on { clearBanners() }
-                else { reconcile() }
+            .onChange(of: badgeSyncKey) { _, _ in
+                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.notifiesPrivate)
+                syncIconBadge(summary)
             }
+            .onChange(of: push.hint) { _, _ in publishBanner() }
+            .onChange(of: colorScheme) { _, _ in publishBanner() }
             .onDisappear { model.notices.setReminder(nil) }
             .sensoryFeedback(trigger: hapticEvent) { _, event in
                 guard let event else { return nil }

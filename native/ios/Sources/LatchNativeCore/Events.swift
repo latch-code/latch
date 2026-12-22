@@ -63,7 +63,22 @@ public struct NativeEventStream: Sendable {
     public let events: AsyncThrowingStream<NativeEvent, Error>
     let channel: any Channel
     let origin: NativeEventOrigin
-    public func cancel() async { try? await channel.close().get() }
+    let onCancel: (@Sendable () -> Void)?
+    init(
+        events: AsyncThrowingStream<NativeEvent, Error>,
+        channel: any Channel,
+        origin: NativeEventOrigin,
+        onCancel: (@Sendable () -> Void)? = nil
+    ) {
+        self.events = events
+        self.channel = channel
+        self.origin = origin
+        self.onCancel = onCancel
+    }
+    public func cancel() async {
+        onCancel?()
+        try? await channel.close().get()
+    }
 }
 
 /** Byte-based SSE boundaries preserve split UTF-8 scalars and the Host's distinct applied-event cursor. */

@@ -114,8 +114,17 @@ struct PhoneRootView: View {
     }
     private struct PushWatchKey: Equatable {
         let revision: Int
+        let storeReady: Bool
         let connected: Bool
         let transportReady: Bool
+        let restoringTransport: Bool
+        let busy: Bool
+        let isHolding: Bool
+        let resumingHold: Bool
+        let returningFromPark: Bool
+        let awaitingReturnSnapshot: Bool
+        let hasLiveSnapshot: Bool
+        let hasPendingLocal: Bool
         let hostId: String?
         let offered: [Bool]
         let hasContentWindow: Bool
@@ -125,8 +134,17 @@ struct PhoneRootView: View {
     private var pushWatchKey: PushWatchKey {
         PushWatchKey(
             revision: push.revision,
+            storeReady: model.storeState == .ready,
             connected: model.connected,
             transportReady: model.transportReady,
+            restoringTransport: model.restoringTransport,
+            busy: model.busy,
+            isHolding: model.isHolding,
+            resumingHold: model.resumingHold,
+            returningFromPark: model.returningFromPark,
+            awaitingReturnSnapshot: model.awaitingReturnSnapshot,
+            hasLiveSnapshot: model.hasLiveSnapshot,
+            hasPendingLocal: push.pendingLocalTarget != nil,
             hostId: model.selectedHost?.id,
             offered: PhonePush.offered(model.snapshot),
             hasContentWindow: model.hasContentWindow,
@@ -407,7 +425,7 @@ private struct TabBarVisibilityBridge: UIViewControllerRepresentable {
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
             visible = false
-            guard wantedHidden, let bar = tabBarController else { return }
+            guard wantedHidden, let bar = tabBarController, bar.view.window != nil, view.window != nil else { return }
             let presentingModal = bar.presentedViewController != nil
                 || navigationController?.presentedViewController != nil
                 || parent?.presentedViewController != nil
@@ -418,14 +436,15 @@ private struct TabBarVisibilityBridge: UIViewControllerRepresentable {
             bar.setTabBarHidden(false, animated: animated)
             if let coordinator = transitionCoordinator, coordinator.isInteractive {
                 coordinator.notifyWhenInteractionChanges { [weak self] context in
-                    guard let self, context.isCancelled else { return }
-                    self.tabBarController?.setTabBarHidden(self.wantedHidden, animated: true)
+                    guard let self, context.isCancelled, let bar = self.tabBarController, bar.view.window != nil else { return }
+                    bar.setTabBarHidden(self.wantedHidden, animated: true)
                 }
             }
         }
 
         func apply(animated: Bool) {
-            guard let bar = tabBarController, bar.isTabBarHidden != wantedHidden else { return }
+            guard let bar = tabBarController, bar.view.window != nil, view.window != nil,
+                  bar.isTabBarHidden != wantedHidden else { return }
             bar.setTabBarHidden(wantedHidden, animated: animated)
         }
 

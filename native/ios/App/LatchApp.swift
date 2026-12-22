@@ -36,6 +36,8 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
         return true
     }
     func applicationWillResignActive(_ application: UIApplication) {
+        for window in privacy { window.isHidden = true }
+        privacy.removeAll()
         privacy = application.connectedScenes.compactMap { scene in
             guard let scene = scene as? UIWindowScene, scene.activationState != .background else { return nil }
             let window = UIWindow(windowScene: scene), controller = UIViewController()

@@ -121,6 +121,14 @@ public enum AddressBookCodec {
     public static func verify(_ encoded: String, rootSpki: Data, deviceId: String, nowMs: UInt64, priorGeneration: UInt64 = 0, priorHash: Data? = nil) throws -> NativeAddressBook {
         try decode(encoded, rootSpki: rootSpki, deviceId: deviceId, nowMs: nowMs, priorGeneration: priorGeneration, priorHash: priorHash, discoveryOnly: false)
     }
+    /**
+     * Verifies the Host's Root signature and device binding without requiring `expiresAt > nowMs`.
+     * Used only to compare an already-installed connection's path identity during expired-book renewal,
+     * never to dial addresses or validate admission passes.
+     */
+    public static func verifyIdentity(_ encoded: String, rootSpki: Data, deviceId: String, nowMs: UInt64, priorGeneration: UInt64 = 0, priorHash: Data? = nil) throws -> NativeAddressBook {
+        try decode(encoded, rootSpki: rootSpki, deviceId: deviceId, nowMs: nowMs, priorGeneration: priorGeneration, priorHash: priorHash, discoveryOnly: true)
+    }
     /** Expiry prevents dialing old addresses/passes; a signed key can still name a fresh local-network discovery. */
     public static func discoveryKey(_ encoded: String, rootSpki: Data, deviceId: String, nowMs: UInt64, priorGeneration: UInt64, priorHash: Data) throws -> Data {
         try decode(encoded, rootSpki: rootSpki, deviceId: deviceId, nowMs: nowMs, priorGeneration: priorGeneration, priorHash: priorHash, discoveryOnly: true).discoveryKey

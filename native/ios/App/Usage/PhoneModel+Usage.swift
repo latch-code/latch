@@ -30,8 +30,9 @@ extension PhoneModel {
               usageWarmupLease?.sameWindow(as: lease) != true else { return }
         usageWarmupLease = lease
         let current = generation
+        let delay = relayCoverBackoff(minimum: .milliseconds(450))
         Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(450))
+            try? await Task.sleep(for: delay)
             guard let self, !Task.isCancelled, self.generation == current,
                   self.connected, self.transportReady, self.hasContentWindow,
                   self.bodyLease?.sameWindow(as: lease) == true, lease.valid,

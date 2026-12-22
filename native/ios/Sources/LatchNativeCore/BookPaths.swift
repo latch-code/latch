@@ -30,6 +30,15 @@ public enum NativeBookPathChange {
             return identity(of: prior) != identity(of: next)
         }
     }
+    /** Whether a non-invalidating book update changed direct endpoints, discovery key, or the #1 preferred relay. */
+    public static func changesUpgradeTargets(previous: NativeAddressBook?, current: NativeAddressBook) -> Bool {
+        guard let previous else { return true }
+        if previous.discoveryKey != current.discoveryKey { return true }
+        if NativeDirectEndpoint.signed(previous) != NativeDirectEndpoint.signed(current) { return true }
+        let prevFirst = NativeRelayOrder.available(previous).first.map { LinkBytes.hex($0.relayId) }
+        let nextFirst = NativeRelayOrder.available(current).first.map { LinkBytes.hex($0.relayId) }
+        return prevFirst != nextFirst
+    }
     private struct RelayIdentity: Hashable {
         let id: Data
         let spki: Data

@@ -31,14 +31,14 @@ import SwiftUI
     private var cachedKey: String?
     private var cachedSummary: PhoneNotificationSummary = .empty
 
-    func load(computer id: String?) {
+    func load(computer id: String?, publish: Bool = false) {
         guard computerId != id else { return }
         computerId = id
         cachedKey = nil
         guard let id else {
             readIds = []; dismissedIds = []; readSet = []; dismissedSet = []
             cachedSummary = .empty
-            revision += 1
+            if publish { revision += 1 }
             return
         }
         let defaults = UserDefaults.standard
@@ -46,7 +46,7 @@ import SwiftUI
         dismissedIds = (defaults.stringArray(forKey: Self.dismissKeyPrefix + id) ?? []).suffix(Self.maxStoredIds).map { $0 }
         readSet = Set(readIds)
         dismissedSet = Set(dismissedIds)
-        revision += 1
+        if publish { revision += 1 }
     }
 
     func summary(computer id: String?, snapshot: NativeJSON, privateConfirmed: Bool = false) -> PhoneNotificationSummary {

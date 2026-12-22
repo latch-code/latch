@@ -160,6 +160,9 @@ struct InboxView: View {
                 selectionCoordinator.reset()
             } else {
                 selectionCoordinator.noteSelectionActivated()
+                if width == .compact && !model.workItemsShown && column != .detail {
+                    column = .detail
+                }
             }
         }
         .onChange(of: model.reviewTarget?.sessionId ?? model.sessionId) { _, _ in sideQuestionRecipient = nil }

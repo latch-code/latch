@@ -1135,35 +1135,42 @@ private struct ThinkingTailFollower: UIViewRepresentable {
                     detach()
                     scrollView = sv
                     sizeObs = sv.observe(\.contentSize, options: [.old, .new]) { [weak self] sv, change in
-                        MainActor.assumeIsolated {
+                        let oldH = change.oldValue?.height
+                        let newH = change.newValue?.height
+                        let apply: @MainActor () -> Void = {
                             guard let self, self.followTail, !self.userDetached, !self.adjusting else { return }
                             guard !sv.isTracking, !sv.isDragging else {
                                 self.userDetached = true
                                 return
                             }
-                            let oldH = change.oldValue?.height ?? 0
-                            let newH = change.newValue?.height ?? sv.contentSize.height
-                            guard newH > sv.bounds.height + 1, abs(newH - oldH) > 0.5 else { return }
-                            let maxY = max(0, newH - sv.bounds.height + sv.adjustedContentInset.bottom)
+                            let resolvedOldH = oldH ?? 0
+                            let resolvedNewH = newH ?? sv.contentSize.height
+                            guard resolvedNewH > sv.bounds.height + 1, abs(resolvedNewH - resolvedOldH) > 0.5 else { return }
+                            let maxY = max(0, resolvedNewH - sv.bounds.height + sv.adjustedContentInset.bottom)
                             if abs(sv.contentOffset.y - maxY) > 0.5 {
                                 self.adjusting = true
                                 sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: maxY)
                                 self.adjusting = false
                             }
                         }
+                        if Thread.isMainThread { MainActor.assumeIsolated(apply) }
+                        else { DispatchQueue.main.async { MainActor.assumeIsolated(apply) } }
                     }
                     offsetObs = sv.observe(\.contentOffset, options: [.old, .new]) { [weak self] sv, change in
-                        MainActor.assumeIsolated {
+                        let oldY = change.oldValue?.y
+                        let apply: @MainActor () -> Void = {
                             guard let self, self.followTail, !self.adjusting, sv.bounds.height > 0 else { return }
                             let maxY = max(0, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
                             let gap = maxY - sv.contentOffset.y
                             if (sv.isTracking || sv.isDragging || sv.isDecelerating),
-                               let oldY = change.oldValue?.y, sv.contentOffset.y < oldY - 1, gap > 8 {
+                               let oldY, sv.contentOffset.y < oldY - 1, gap > 8 {
                                 self.userDetached = true
                             } else if self.userDetached && gap <= 12 {
                                 self.userDetached = false
                             }
                         }
+                        if Thread.isMainThread { MainActor.assumeIsolated(apply) }
+                        else { DispatchQueue.main.async { MainActor.assumeIsolated(apply) } }
                     }
                     return
                 }

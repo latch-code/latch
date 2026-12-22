@@ -543,17 +543,26 @@ private struct ModernConversationReader<Content: View>: View {
         }
 
         contentSizeObs = scrollView.observe(\.contentSize, options: [.old, .new]) { [weak self] _, change in
-            MainActor.assumeIsolated {
+            let oldH = change.oldValue?.height
+            let newH = change.newValue?.height
+            let apply: @MainActor () -> Void = {
                 guard let self else { return }
-                if let oldH = change.oldValue?.height, let newH = change.newValue?.height, abs(newH - oldH) > 0.5 {
+                if let oldH, let newH, abs(newH - oldH) > 0.5 {
                     self.lastContentSizeChangeTime = CACurrentMediaTime()
                 }
                 self.scheduleReconcile(immediate: true)
             }
+            if Thread.isMainThread { MainActor.assumeIsolated(apply) }
+            else { DispatchQueue.main.async { MainActor.assumeIsolated(apply) } }
         }
         boundsObs = scrollView.observe(\.bounds, options: [.old, .new]) { [weak self] sv, _ in
-            MainActor.assumeIsolated {
-                self?.handleBoundsChange(sv)
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.handleBoundsChange(sv) }
+            } else {
+                DispatchQueue.main.async { [weak self, weak sv] in
+                    guard let sv else { return }
+                    MainActor.assumeIsolated { self?.handleBoundsChange(sv) }
+                }
             }
         }
         installPreCommitObserverIfNeeded()

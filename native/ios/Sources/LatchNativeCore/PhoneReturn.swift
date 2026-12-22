@@ -37,8 +37,8 @@ public enum PhoneReturnRetention {
  */
 public enum NativeReturnRace {
     public static let probe: Duration = .milliseconds(300)
-    /** Relay foreground rechecks traverse mobile edge hops and TLS/HTTP2 frames; give the kept connection time before spawning a duplicate dial. */
-    public static let relayProbe: Duration = .milliseconds(1500)
+    /** Relay foreground rechecks traverse mobile edge hops and adaptive idle tiers; give the kept connection time before spawning a duplicate dial. */
+    public static let relayProbe: Duration = .milliseconds(2500)
     public static func probeDuration(for path: NativePathCandidate.Kind?) -> Duration {
         path == .relay ? relayProbe : probe
     }

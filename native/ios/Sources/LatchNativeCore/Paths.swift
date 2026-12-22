@@ -41,6 +41,7 @@ public actor NativePathOwner {
     private var upgrading: Task<NativeJSON, Error>?
     private var generation = UUID()
     private var failures: [String: ContinuousClock.Instant] = [:]
+    private var prematureLosses: [String: (count: Int, until: ContinuousClock.Instant)] = [:]
     private weak var workspace: NativeWorkspace?
     private let timeline: NativeConnectionTimeline?
     private let wait: @Sendable (Duration) async throws -> Void
@@ -52,13 +53,48 @@ public actor NativePathOwner {
         self.timeline = nil
         self.wait = wait
     }
-    /** A new network can make a rejected candidate reachable without disrupting the installed connection. */
-    public func forgetFailures() { failures.removeAll() }
-    /** Places a newly installed path that dropped shortly after connecting on cooldown so reconnects do not flap onto it. */
+    /**
+     * Clears dial cooldowns. On a benign secondary route update (`preservePremature: true`), active premature-loss
+     * penalties survive so a flapping LAN IP on the same Wi-Fi cannot immediately reconnect and drop again.
+     */
+    public func forgetFailures(preservePremature: Bool = false) {
+        if !preservePremature {
+            failures.removeAll()
+            prematureLosses.removeAll()
+            return
+        }
+        let now = ContinuousClock.now
+        prematureLosses = prematureLosses.filter { $0.value.until > now }
+        failures = prematureLosses.mapValues(\.until)
+    }
+    /** Places a newly installed path that dropped shortly after connecting on escalating cooldown so reconnects do not flap onto it. */
     public func recordPrematureLoss(candidateId: String, kind: NativePathCandidate.Kind) {
-        let cooldown = kind == .relay ? Self.relayCooldown : Self.directCooldown
-        failures[candidateId] = ContinuousClock.now.advanced(by: cooldown)
-        if failures.count > 64 { failures.removeAll() }
+        let now = ContinuousClock.now
+        let nextCount = min((prematureLosses[candidateId]?.count ?? 0) + 1, 4)
+        let cooldown: Duration
+        if kind == .relay {
+            switch nextCount {
+            case 1: cooldown = Self.relayCooldown
+            case 2: cooldown = .seconds(45)
+            default: cooldown = .seconds(120)
+            }
+        } else {
+            switch nextCount {
+            case 1: cooldown = .seconds(30)
+            case 2: cooldown = .seconds(120)
+            default: cooldown = .seconds(300)
+            }
+        }
+        let until = now.advanced(by: cooldown)
+        prematureLosses[candidateId] = (nextCount, until)
+        if let existing = failures[candidateId], existing > until {
+            failures[candidateId] = existing
+        } else {
+            failures[candidateId] = until
+        }
+        if failures.count > 64 {
+            failures = prematureLosses.mapValues(\.until)
+        }
     }
     public func networkChanged() async {
         forgetFailures()
