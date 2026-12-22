@@ -9,7 +9,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER, FAKE_PI_AGENT } from '@latch-code/testkit'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, openSection, openSettings } from './helpers/layout.ts'
+import { noHorizontalOverflow, openSection, openSettings, tooltipText } from './helpers/layout.ts'
 import { stillMotion } from './helpers/visual.ts'
 
 const time = new Date('2026-11-17T06:00:00.000Z')
@@ -186,19 +186,10 @@ it('lists per Harness what it reports, says plainly what it does not, and offers
     let settings = await openExtensions(page, 'Codex')
     const codex = settings.locator('[data-extensions-harness="codex"]')
     const group = (name: string) => codex.getByRole('region', { name, exact: true })
-    await group('技能').getByText('还没有会话报告', { exact: true }).hover()
-    await page
-      .getByRole('tooltip')
-      .getByText(/新建普通会话并发送消息/u)
-      .waitFor()
-    await page.mouse.move(0, 0)
+    const unreported = group('技能').getByText('还没有会话报告', { exact: true })
+    expect(await tooltipText(page, unreported)).toContain('新建普通会话并发送消息')
     const pending = group('插件').getByText('尚未实现', { exact: true })
-    await pending.hover()
-    await page
-      .getByRole('tooltip')
-      .getByText(/下载或更新账号里已安装的插件包/u)
-      .waitFor()
-    await page.mouse.move(0, 0)
+    expect(await tooltipText(page, pending)).toContain('下载或更新账号里已安装的插件包')
     expect(await group('插件').locator('.extension-command code').allInnerTexts()).toEqual(['codex plugin add', 'codex plugin remove'])
     expect(await group('技能').getByText('没有安装命令', { exact: true }).count()).toBe(1)
     // This browser is not this Mac's desktop: copy only, nothing is typed into a terminal from here.
@@ -249,10 +240,8 @@ it('lists per Harness what it reports, says plainly what it does not, and offers
     settings = await openExtensions(page, 'pi')
     const pi = settings.locator('[data-extensions-harness="pi"]').getByRole('region', { name: '插件', exact: true })
     const long = pi.locator('.extension-plugin-name').filter({ hasText: LONG_PLUGIN })
-    await long.hover()
     expect(await long.evaluate(label => label.scrollWidth > label.clientWidth)).toBe(true)
-    await page.getByRole('tooltip').getByText(LONG_PLUGIN, { exact: true }).waitFor()
-    await page.mouse.move(0, 0)
+    expect(await tooltipText(page, long)).toBe(LONG_PLUGIN)
     expect(await pi.locator('[data-extension^="plugin:"]').count()).toBe(2)
     expect(await pi.getByRole('heading', { name: 'Harness 自带', exact: true }).count()).toBe(1)
     expect(await pi.innerText()).not.toMatch(/(?:latch-permission|index\.ts|\.pi\/extensions)/u)

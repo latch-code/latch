@@ -20,6 +20,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs
 import { randomBytes, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { GENERATIVE_UI_FENCE_HINT } from '@latch-code/protocol'
 import { callFakeModel } from './fake-model-client.mjs'
 
 const env = process.env
@@ -151,6 +152,14 @@ function branch(to = leafId) {
 
 const userText = item => (item?.type === 'message' && item.message.role === 'user' ? String(item.message.content) : undefined)
 
+// pi receives guidance and user text in a single RPC string. Keep the wire and history intact, but don't play
+// commands from the guidance (e.g. "runs widget scripts" would trigger the fake shell).
+const scenarioText = input =>
+  input
+    .split('\n\n')
+    .filter(block => block !== GENERATIVE_UI_FENCE_HINT)
+    .join('\n\n')
+
 /** A new session file holding the branch up to `to`, as pi's fork and clone write it, with the same IDs and times. */
 function branchInto(to) {
   const kept = branch(to)
@@ -208,7 +217,7 @@ function assistantMessage(content, stopReason, errorMessage) {
 async function reply(text) {
   if (/recall/u.test(text)) {
     const said = branch().flatMap(item => userText(item) ?? [])
-    text = `remembers: ${said.slice(0, -1).join(' | ') || 'nothing'}`
+    text = `remembers: ${said.slice(0, -1).map(scenarioText).join(' | ') || 'nothing'}`
   }
   send({ type: 'message_start', message: assistantMessage([], 'pending') })
   send({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Thinking about it.' } })
@@ -294,14 +303,15 @@ function confirm(title) {
   return new Promise(resolve => dialogs.set(id, resolve))
 }
 
-async function play(message) {
+async function play(input) {
+  const message = scenarioText(input)
   let stop
   const current = { aborted: false, steering: [], stopped: new Promise(resolve => (stop = resolve)) }
   current.stop = stop
   run = current
   send({ type: 'agent_start' })
   send({ type: 'turn_start' })
-  const user = { role: 'user', content: message, timestamp: Date.now() }
+  const user = { role: 'user', content: input, timestamp: Date.now() }
   append('message', { message: user })
   send({ type: 'message_start', message: user })
   send({ type: 'message_end', message: user })
@@ -317,7 +327,7 @@ async function play(message) {
       baseURL: `${gateway.baseURL}${wire === 'anthropic-messages' ? '/v1' : ''}`,
       key: env.LMG_TOKEN,
       model: model.id,
-      input: message,
+      input,
     })
     await reply(`model: ${answer.text}`)
   } else if (/^dialog/u.test(message)) {

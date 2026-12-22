@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import type { AppSnapshot, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
+import { GENERATIVE_UI_FENCE_HINT, type AppSnapshot, type TaskDetail, type WorkspaceInfo } from '@latch-code/protocol'
 import { FAKE_PI_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -328,7 +328,7 @@ describe('pi over its own RPC mode', () => {
     // pi got its own command, not the text as a prompt.
     const sent = await received()
     expect(sent.filter(entry => entry.type === 'compact')).toEqual([expect.objectContaining({ customInstructions: 'keep the test names' })])
-    expect(sent.filter(entry => entry.type === 'prompt').map(entry => entry.message)).not.toContain('/compact keep the test names')
+    expect(sent.some(entry => entry.type === 'prompt' && entry.message?.includes('/compact keep the test names'))).toBe(false)
     await shot(page, 'compacted-1440-light')
 
     await composer(page).fill('sleep a while')
@@ -357,7 +357,7 @@ describe('pi over its own RPC mode', () => {
     await page.context().close()
   })
 
-  it("forks a pi session from a turn in pi's own record, and sends the person's words alone", async () => {
+  it("forks a pi session from pi's own record and sends the UI hint and user prompt without a text copy of the history", async () => {
     const page = await open(1440, 'light')
     await newDraft(page)
     await start(page, 'first idea')
@@ -381,7 +381,8 @@ describe('pi over its own RPC mode', () => {
     expect(forked.messages.find(message => message.role === 'user')?.nativeFork).toBe(true)
     const sent = await received()
     expect(sent.filter(entry => entry.type === 'fork')).toHaveLength(1)
-    expect(sent.filter(entry => entry.type === 'prompt').at(-1)?.message).toBe('recall what came before')
+    const expectedPrompt = `${GENERATIVE_UI_FENCE_HINT}\n\nrecall what came before`
+    expect(sent.filter(entry => entry.type === 'prompt').at(-1)?.message).toBe(expectedPrompt)
     await noHorizontalOverflow(page)
     await shot(page, 'forked-1440-light')
 
@@ -400,7 +401,7 @@ describe('pi over its own RPC mode', () => {
     const retried = (await latest()).messages.filter(message => message.role === 'user')
     expect(retried[1]).toMatchObject({ text: 'recall what came before' })
     expect(retried[1]?.forkContext).toBeUndefined()
-    expect((await received()).filter(entry => entry.type === 'prompt').at(-1)?.message).toBe('recall what came before')
+    expect((await received()).filter(entry => entry.type === 'prompt').at(-1)?.message).toBe(expectedPrompt)
     // pi's own record now holds the first turn and the words sent before, and nothing else.
     await reply(page, 'remembers: first idea | recall what came before').waitFor({ timeout: 20_000 })
     expect(await transcript.getByText('的前 1 轮', { exact: false }).count()).toBe(1)
@@ -420,7 +421,7 @@ describe('pi over its own RPC mode', () => {
       await page.locator('.transcript').getByText(refusal).first().waitFor()
       const refused = await latest()
       expect(refused.messages.filter(message => message.role === 'assistant')).toEqual([])
-      expect((await received()).filter(entry => entry.type === 'prompt').map(entry => entry.message)).not.toContain('hello from an old pi')
+      expect((await received()).some(entry => entry.type === 'prompt' && entry.message?.includes('hello from an old pi'))).toBe(false)
       await noHorizontalOverflow(page)
       await shot(page, 'too-old-1440-dark')
 
