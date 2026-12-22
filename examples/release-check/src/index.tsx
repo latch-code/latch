@@ -1,3 +1,4 @@
+/// <reference types="@latch-code/plugin-sdk/page" />
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { defineApp, type AppTask, type Latch, type PageProps } from '@latch-code/app-sdk'
 import {

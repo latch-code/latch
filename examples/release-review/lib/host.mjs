@@ -1,4 +1,4 @@
-// ../../node_modules/@latch/plugin-sdk/index.js
+// ../../node_modules/@latch-code/plugin-sdk/index.js
 function defineHostModule(module) {
   return module;
 }

@@ -491,7 +491,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('发布检查 dra
       await card.getByRole('button', { name: '审阅安装', exact: true }).click()
       const review = window.locator('dialog.plugin-mutation-dialog[open]')
       await review.getByRole('button', { name: '确认安装', exact: true }).click()
-      await review.getByRole('status').filter({ hasText: '已安装 v1.0.1' }).waitFor()
+      await review.getByRole('status').filter({ hasText: '已安装 v1.0.3' }).waitFor()
       await review.getByRole('button', { name: '完成', exact: true }).click()
       await expect.poll(() => card.getAttribute('data-phase'), SLOW).toBe('applied')
       expect((await owner.json<AppSnapshot>('snapshot')).tasks.length).toBe(before)
