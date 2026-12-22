@@ -11,16 +11,16 @@ import {
   type PluginPackageDetail,
   type PluginPackageSummary,
 } from '@latch-code/protocol'
-import { Button, ConfirmDialog, InlineNotice, TextField } from '@latch-code/ui'
-import { ArrowLeft } from 'lucide-react'
+import { AlertGlyph, Button, ConfirmDialog, Icon, InlineNotice, TextField } from '@latch-code/ui'
+import { ArrowLeft, FileArchive, Folder, GitBranch, Package } from 'lucide-react'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { api, ApiError, inlineError, newRequestId, type ApiOptions } from '../core/api.ts'
 import { withConfirmation } from '../core/confirmations.ts'
-import { defineCopy } from '../core/i18n.ts'
+import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { beforeHan, hereComputer } from '../core/securityCopy.ts'
 import { Loading, SettingsFold, SettingsGroup, SettingsRow } from '../settings/common.tsx'
-import { isPluginPackageReview, PluginRiskFacts, PluginSourceText } from '../settings/PluginMutationReview.tsx'
+import { isPluginPackageReview, PluginRiskFacts } from '../settings/PluginMutationReview.tsx'
 import { downloadPluginBundle, pendingPluginChange } from '../settings/pluginAssets.ts'
 import { PluginExternalMarketplace, usePluginExternalMarketplace } from './PluginExternalMarketplace.tsx'
 import { pluginAddInput } from './pluginAddInput.ts'
@@ -69,6 +69,12 @@ const COPY = defineCopy(
     loading: '正在读取插件版本…',
     downloaded: '已下载的 npm 插件',
     external: '从 Git 仓库或文件夹添加的插件',
+    sourceGit: 'Git',
+    sourceGithub: 'GitHub',
+    sourceFolder: '本机文件夹',
+    sourceBundle: '本机插件包',
+    sourceNpm: 'npm',
+    pendingCount: (count: number) => `${formatNumber(count)} 项待确认`,
     downloadedVersion: (version: string) => `已下载 v${version}`,
     installedVersion: (version: string) => `已安装 v${version}`,
     draftVersion: (version: string) => `待确认 v${version}`,
@@ -136,6 +142,12 @@ const COPY = defineCopy(
     loading: 'Reading plugin release…',
     downloaded: 'Downloaded npm plugins',
     external: 'Plugins added from Git repositories or local folders',
+    sourceGit: 'Git',
+    sourceGithub: 'GitHub',
+    sourceFolder: 'Local folder',
+    sourceBundle: 'Local bundle',
+    sourceNpm: 'npm',
+    pendingCount: (count: number) => `${formatNumber(count)} pending`,
     downloadedVersion: (version: string) => `Downloaded v${version}`,
     installedVersion: (version: string) => `Installed v${version}`,
     draftVersion: (version: string) => `Pending v${version}`,
@@ -806,6 +818,7 @@ export function usePluginAddMarketplace({
           </Button>
         )}
         <Button
+          variant={change ? 'primary' : 'ghost'}
           data-review-return={record.id}
           aria-haspopup={change ? 'dialog' : undefined}
           disabled={locked}
@@ -1096,126 +1109,228 @@ export function usePluginAddMarketplace({
               {COPY.unknown}
             </InlineNotice>
           )}
-          {!installedView && browsing && npmRecords.length > 0 && (
-            <SettingsGroup title={COPY.downloaded}>
-              {npmRecords.map(record => {
-                const origin = record.npm!
-                const current = registryAvailable(registryState, origin.registry)
-                const rawChecked = checkedUpdates[record.id]
-                const checked =
-                  rawChecked && rawChecked.registry === origin.registry && (!rawChecked.revision || rawChecked.revision === record.revision)
-                    ? rawChecked
-                    : undefined
-                const available = current && checked?.status === 'available' ? checked.version : undefined
-                const rowStatus = current && checked?.status === 'current' ? COPY.current : undefined
-                const rowError = checked?.status === 'failed' ? checked.error : undefined
-                const applied = record.appliedVersion ?? (record.revision === record.appliedRevision ? record.version : undefined)
-                const draft = record.revision !== record.appliedRevision ? record.version : undefined
-                const status = !record.appliedRevision
-                  ? COPY.unreviewed
-                  : !record.enabled
-                    ? COPY.disabled
-                    : record.revision === record.appliedRevision
-                      ? COPY.active
-                      : COPY.earlierActive
-                return (
-                  <SettingsRow
-                    key={record.id}
-                    className="marketplace-fact"
-                    title={record.name}
-                    description={
-                      <>
-                        <span>
-                          {origin.name} · {status}
-                        </span>
-                        <span className="plugin-market-versions">
-                          {available && <strong>{COPY.availableVersion(available)}</strong>}
-                          {applied && <span>{COPY.installedVersion(applied)}</span>}
-                          {draft && <span>{COPY.draftVersion(draft)}</span>}
-                          {origin.version !== draft && origin.version !== applied && <span>{COPY.downloadedVersion(origin.version)}</span>}
-                          {rowStatus && (
-                            <span className="plugin-market-row-status" role="status">
-                              {rowStatus}
-                            </span>
-                          )}
-                        </span>
-                        <span>{origin.registry}</span>
-                        {!current && <span>{COPY.switchSource}</span>}
-                        {rowError && (
-                          <span className="plugin-market-row-feedback" data-tone="error" role="status">
-                            {rowError}
-                          </span>
-                        )}
-                      </>
-                    }
-                    trailing={
-                      <div className="marketplace-row-actions">
-                        {recordAction(record)}
-                        {updateAction(record)}
-                      </div>
-                    }
-                  />
-                )
-              })}
-            </SettingsGroup>
-          )}
-          {!installedView && browsing && externalRecords.length > 0 && (
-            <SettingsGroup title={COPY.external}>
-              {externalRecords.map(record => {
-                const origin = record.external
-                const rawChecked = external.checkedUpdates[record.id]
-                const checked =
-                  rawChecked && (!rawChecked.baseRevision || rawChecked.baseRevision === record.revision) ? rawChecked : undefined
-                const available = checked?.status === 'available' ? checked.version : undefined
-                const rowStatus =
-                  checked?.status === 'current'
-                    ? { text: COPY.current }
-                    : checked?.status === 'older'
-                      ? { text: COPY.ahead }
-                      : checked?.status === 'same-version-changed'
-                        ? { text: COPY.changed, tone: 'warn' as const }
-                        : checked?.status === 'local-changes'
-                          ? { text: COPY.localChanges, tone: 'warn' as const }
+          {!installedView
+            && browsing
+            && npmRecords.length > 0
+            && (() => {
+              const pendingNpm = npmRecords.filter(record => record.revision !== record.appliedRevision).length
+              return (
+                <section className="plugin-source-section" aria-labelledby={controlId + '-npm-heading'}>
+                  <div className="plugin-source-section-head">
+                    <h3 id={controlId + '-npm-heading'}>{COPY.downloaded}</h3>
+                    <span className="plugin-source-count">{formatNumber(npmRecords.length)}</span>
+                    {pendingNpm > 0 && <span className="plugin-source-pending-meta">{COPY.pendingCount(pendingNpm)}</span>}
+                  </div>
+                  <ul className="plugin-source-list" role="list">
+                    {npmRecords.map(record => {
+                      const origin = record.npm!
+                      const current = registryAvailable(registryState, origin.registry)
+                      const rawChecked = checkedUpdates[record.id]
+                      const checked =
+                        rawChecked
+                        && rawChecked.registry === origin.registry
+                        && (!rawChecked.revision || rawChecked.revision === record.revision)
+                          ? rawChecked
                           : undefined
-                const rowError = checked?.status === 'failed' ? checked.error : undefined
-                const applied = record.appliedVersion ?? (record.revision === record.appliedRevision ? record.version : undefined)
-                const draft = record.revision !== record.appliedRevision ? record.version : undefined
-                return (
-                  <SettingsRow
-                    key={record.id}
-                    className="marketplace-fact"
-                    title={<VisibleText text={record.name} />}
-                    description={
-                      <>
-                        {origin && <PluginSourceText source={{ kind: 'external', ...origin }} />}
-                        <span className="plugin-market-versions">
-                          {available && <strong>{COPY.availableVersion(available)}</strong>}
-                          {applied && <span>{COPY.installedVersion(applied)}</span>}
-                          {draft && <span>{COPY.draftVersion(draft)}</span>}
-                          {rowStatus && (
-                            <span className="plugin-market-row-status" data-tone={rowStatus.tone} role="status">
-                              {rowStatus.text}
-                            </span>
+                      const available = current && checked?.status === 'available' ? checked.version : undefined
+                      const rowStatus = current && checked?.status === 'current' ? COPY.current : undefined
+                      const rowError = checked?.status === 'failed' ? checked.error : undefined
+                      const applied = record.appliedVersion ?? (record.revision === record.appliedRevision ? record.version : undefined)
+                      const draft = record.revision !== record.appliedRevision ? record.version : undefined
+                      const status = !record.appliedRevision
+                        ? COPY.unreviewed
+                        : !record.enabled
+                          ? COPY.disabled
+                          : record.revision === record.appliedRevision
+                            ? COPY.active
+                            : COPY.earlierActive
+                      return (
+                        <li
+                          key={record.id}
+                          className="marketplace-fact plugin-source-row"
+                          data-pending={draft !== undefined || undefined}
+                          data-failed={rowError !== undefined || undefined}>
+                          <div className="plugin-source-body">
+                            <div className="plugin-source-head">
+                              <span className="plugin-source-name">
+                                <VisibleText text={record.name} />
+                              </span>
+                              <span className="plugin-source-kind">
+                                <Icon icon={Package} size={12} />
+                                {COPY.sourceNpm}
+                              </span>
+                              <span className="plugin-market-versions plugin-source-versions">
+                                {available && <strong className="plugin-source-update">{COPY.availableVersion(available)}</strong>}
+                                {applied && <span>{COPY.installedVersion(applied)}</span>}
+                                {draft && (
+                                  <span className="plugin-source-draft" data-tone="warn">
+                                    {COPY.draftVersion(draft)}
+                                  </span>
+                                )}
+                                {origin.version !== draft && origin.version !== applied && (
+                                  <span>{COPY.downloadedVersion(origin.version)}</span>
+                                )}
+                                {rowStatus && (
+                                  <span className="plugin-market-row-status" role="status">
+                                    {rowStatus}
+                                  </span>
+                                )}
+                              </span>
+                            </div>
+                            <div className="plugin-source-meta">
+                              <span className="plugin-source-subpath">
+                                <VisibleText text={origin.name} />
+                              </span>
+                              <span className="plugin-source-location">
+                                <VisibleText text={origin.registry} />
+                              </span>
+                              <span className="plugin-source-commit">{status}</span>
+                            </div>
+                            {!current && (
+                              <p className="plugin-source-hint" data-tone="warn">
+                                {COPY.switchSource}
+                              </p>
+                            )}
+                          </div>
+                          {rowError && (
+                            <div className="plugin-market-row-feedback" data-tone="error" role="status">
+                              <Icon icon={AlertGlyph} size={14} />
+                              <span>{rowError}</span>
+                            </div>
                           )}
-                        </span>
-                        {rowError && (
-                          <span className="plugin-market-row-feedback" data-tone="error" role="status">
-                            {rowError}
-                          </span>
-                        )}
-                      </>
-                    }
-                    trailing={
-                      <div className="marketplace-row-actions">
-                        {recordAction(record)}
-                        {updateAction(record)}
-                      </div>
-                    }
-                  />
-                )
-              })}
-            </SettingsGroup>
-          )}
+                          <div className="marketplace-row-actions">
+                            {recordAction(record)}
+                            {updateAction(record)}
+                          </div>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </section>
+              )
+            })()}
+          {!installedView
+            && browsing
+            && externalRecords.length > 0
+            && (() => {
+              const pendingExternal = externalRecords.filter(record => record.revision !== record.appliedRevision).length
+              return (
+                <section className="plugin-source-section" aria-labelledby={controlId + '-external-heading'}>
+                  <div className="plugin-source-section-head">
+                    <h3 id={controlId + '-external-heading'}>{COPY.external}</h3>
+                    <span className="plugin-source-count">{formatNumber(externalRecords.length)}</span>
+                    {pendingExternal > 0 && <span className="plugin-source-pending-meta">{COPY.pendingCount(pendingExternal)}</span>}
+                  </div>
+                  <ul className="plugin-source-list" role="list">
+                    {externalRecords.map(record => {
+                      const origin = record.external
+                      const source = origin?.source
+                      const rawChecked = external.checkedUpdates[record.id]
+                      const checked =
+                        rawChecked && (!rawChecked.baseRevision || rawChecked.baseRevision === record.revision) ? rawChecked : undefined
+                      const available = checked?.status === 'available' ? checked.version : undefined
+                      const rowStatus =
+                        checked?.status === 'current'
+                          ? { text: COPY.current }
+                          : checked?.status === 'older'
+                            ? { text: COPY.ahead }
+                            : checked?.status === 'same-version-changed'
+                              ? { text: COPY.changed, tone: 'warn' as const }
+                              : checked?.status === 'local-changes'
+                                ? { text: COPY.localChanges, tone: 'warn' as const }
+                                : undefined
+                      const rowError = checked?.status === 'failed' ? checked.error : undefined
+                      const applied = record.appliedVersion ?? (record.revision === record.appliedRevision ? record.version : undefined)
+                      const draft = record.revision !== record.appliedRevision ? record.version : undefined
+                      const kindBadge =
+                        source?.kind === 'github'
+                          ? { icon: GitBranch, label: COPY.sourceGithub }
+                          : source?.kind === 'git'
+                            ? { icon: GitBranch, label: COPY.sourceGit }
+                            : source?.kind === 'local-folder'
+                              ? { icon: Folder, label: COPY.sourceFolder }
+                              : source?.kind === 'local-bundle'
+                                ? { icon: FileArchive, label: COPY.sourceBundle }
+                                : undefined
+                      const location =
+                        source?.kind === 'git' || source?.kind === 'github'
+                          ? source.repository
+                          : source?.kind === 'local-folder'
+                            ? source.directory
+                            : source?.kind === 'local-bundle'
+                              ? source.file
+                              : undefined
+                      const gitRef =
+                        source?.kind === 'git' || source?.kind === 'github' ? { ref: source.ref, commit: source.commit } : undefined
+                      return (
+                        <li
+                          key={record.id}
+                          className="marketplace-fact plugin-source-row"
+                          data-pending={draft !== undefined || undefined}
+                          data-failed={rowError !== undefined || undefined}>
+                          <div className="plugin-source-body">
+                            <div className="plugin-source-head">
+                              <span className="plugin-source-name">
+                                <VisibleText text={record.name} />
+                              </span>
+                              {kindBadge && (
+                                <span className="plugin-source-kind">
+                                  <Icon icon={kindBadge.icon} size={12} />
+                                  {kindBadge.label}
+                                </span>
+                              )}
+                              <span className="plugin-market-versions plugin-source-versions">
+                                {available && <strong className="plugin-source-update">{COPY.availableVersion(available)}</strong>}
+                                {applied && <span>{COPY.installedVersion(applied)}</span>}
+                                {draft && (
+                                  <span className="plugin-source-draft" data-tone="warn">
+                                    {COPY.draftVersion(draft)}
+                                  </span>
+                                )}
+                                {rowStatus && (
+                                  <span className="plugin-market-row-status" data-tone={rowStatus.tone} role="status">
+                                    {rowStatus.text}
+                                  </span>
+                                )}
+                              </span>
+                            </div>
+                            {origin && (
+                              <div className="plugin-source-meta">
+                                {location && (
+                                  <span className="plugin-source-location" title={location}>
+                                    <VisibleText text={location} />
+                                  </span>
+                                )}
+                                {origin.path && (
+                                  <span className="plugin-source-subpath" title={origin.path}>
+                                    <VisibleText text={origin.path} />
+                                  </span>
+                                )}
+                                {gitRef && (
+                                  <span className="plugin-source-commit" title={`${gitRef.ref} · ${gitRef.commit}`}>
+                                    <VisibleText text={`${gitRef.ref} · ${gitRef.commit.slice(0, 7)}`} />
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          {rowError && (
+                            <div className="plugin-market-row-feedback" data-tone="error" role="status">
+                              <Icon icon={AlertGlyph} size={14} />
+                              <span>{rowError}</span>
+                            </div>
+                          )}
+                          <div className="marketplace-row-actions">
+                            {recordAction(record)}
+                            {updateAction(record)}
+                          </div>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </section>
+              )
+            })()}
           {active && connected && replacement && (
             <ConfirmDialog
               title={COPY.replace}
