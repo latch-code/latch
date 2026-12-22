@@ -7,7 +7,8 @@
 const { randomUUID } = require('node:crypto')
 const { lstat, mkdir, open, readFile, rename, rm } = require('node:fs/promises')
 const { join } = require('node:path')
-const { attentionOf, attentionTitle, sameName, sessionsOf } = require('./notifications.cjs')
+const { attentionOf, attentionTitle, sameName } = require('./notifications.cjs')
+const { directoryOf, directorySessions, watchDirectory } = require('./computer-directory.cjs')
 const { parseSshTarget } = require('./ssh-computers.cjs')
 
 const FILE = 'computers.json'
@@ -475,6 +476,7 @@ function refusal(status, error, message) {
  * @param {(kind?: 'list' | 'attention') => void} [options.onChange]  the list, a state or what waits on a computer changed
  * @param {() => boolean} [options.focused]  a Latch window is in front
  * @param {(hostId: string, snapshot: any) => void} [options.onSnapshot]  a computer's authenticated snapshot (notifications)
+ * @param {(hostId:string)=>void} [options.onNarrowed]  retire stale background pages before they can be shown again
  * @param {(message: string) => void} [options.log]
  * @param {() => number} [options.now]
  * @param {(callback: () => void, ms: number) => any} [options.setTimer]
@@ -493,6 +495,7 @@ function createComputers(options) {
     onChange = () => {},
     focused = () => true,
     onSnapshot = () => {},
+    onNarrowed = () => {},
     log = () => {},
     now = Date.now,
     setTimer = setTimeout,
@@ -503,12 +506,21 @@ function createComputers(options) {
    * so the page can say what waited before it went, and dropped when it removes this device.
    * `sessions`: that computer's Code sessions at its last authenticated snapshot (sessionsOf), for this Mac's unified
    * list; in memory only, kept while it is away and dropped when it removes this device.
-   * @type {Map<string, { record: any, store: any, proxy: any, status: any, failures: number, timer?: any, seenWritten: number, stopRenewal?: () => void, dueAt?: number, probing?: Promise<void>, attention?: { count: number, items: any[], running: number }, attentionKey?: string, sessions?: any[], sessionsKey?: string }>}
+   * @type {Map<string, { record: any, store: any, proxy: any, status: any, failures: number, timer?: any, seenWritten: number, stopRenewal?: () => void, dueAt?: number, probing?: Promise<void>, attention?: { count: number, items: any[], running: number }, attentionKey?: string, sessions?: any[], sessionsKey?: string, directory?: any, watcher?: ReturnType<typeof watchDirectory>, page?: any, authority?: string, pagedSessionIds?: Set<string>, systemdStatus?: string }>}
    */
   const entries = new Map()
+  // Passwords and OTPs never survive the prompt. A session that needed one may keep its authenticated
+  // master until disconnect. A replacement is adopted only after checking the original binding.
+  const logins = new Map()
+  function closeLogin(hostId) {
+    const previous = logins.get(hostId)
+    logins.delete(hostId)
+    void previous?.close().catch(() => {})
+  }
   let damaged = false
   let adding
   let promptSeq = 0
+  let directoryGeneration = 0
   let writes = Promise.resolve()
   let stopped = false
   /**
@@ -558,7 +570,8 @@ function createComputers(options) {
     if (entry.timer !== undefined) clearTimer(entry.timer)
     entry.timer = undefined
     if (stopped) return
-    const delay = probeDelay(entry.status, entry.failures, now(), focused())
+    const delay =
+      entry.status.state === 'online' && entry.watcher?.open ? PROBE_BACK_MS : probeDelay(entry.status, entry.failures, now(), focused())
     if (delay === undefined) return
     entry.dueAt = now() + delay
     entry.timer = setTimer(() => void probe(entry.record.hostId), delay)
@@ -580,6 +593,7 @@ function createComputers(options) {
     if (after === before) return
     entry.status = after
     const record = entry.record
+    if (['revoked', 'wrong-host', 'cert-error', 'cert-changed'].includes(after.state)) closeLogin(record.hostId)
     if (after.lastSeenAt !== undefined) {
       const leaving = before.state === 'online' && after.state !== 'online'
       if (leaving || now() - entry.seenWritten > SEEN_WRITE_MS) {
@@ -589,11 +603,18 @@ function createComputers(options) {
     }
     if (after.state === 'online' || after.state === 'connecting') entry.failures = 0
     // A computer that removed this device: nothing it said before stands.
-    if (after.state === 'revoked') {
+    if (after.state === 'revoked' || after.state === 'wrong-host') {
       entry.attention = undefined
       entry.attentionKey = undefined
       entry.sessions = undefined
       entry.sessionsKey = undefined
+      entry.directory = undefined
+      entry.page = undefined
+      entry.pagedSessionIds = undefined
+    }
+    if (after.state !== 'online' && entry.watcher) {
+      entry.watcher.close()
+      entry.watcher = undefined
     }
     if (before.state !== after.state) {
       // A state that may change by itself is looked at again soon.
@@ -624,7 +645,7 @@ function createComputers(options) {
     } catch {
       result = { state: 'offline' }
     }
-    if (entries.get(hostId) !== entry) return
+    if (entries.get(hostId) !== entry || stopped || entry.status.state === 'revoked') return
     try {
       observe(hostId, entry, result)
     } catch {
@@ -637,6 +658,22 @@ function createComputers(options) {
   function observe(hostId, entry, result) {
     if (result.state !== 'online') entry.failures += 1
     if (result.state === 'online' && result.snapshot) {
+      const directory = directoryOf(result.snapshot, hostId, entry.proxy.deviceId?.())
+      if (result.snapshot.directory !== undefined && !directory) {
+        entry.attention =
+          entry.attentionKey =
+          entry.sessions =
+          entry.sessionsKey =
+          entry.directory =
+          entry.page =
+          entry.pagedSessionIds =
+            undefined
+        entry.watcher?.close()
+        entry.watcher = undefined
+        changed('attention')
+        apply(entry, { kind: result.snapshot.host?.hostId !== hostId ? 'wrong-host' : 'offline' })
+        return
+      }
       let attention
       try {
         attention = attentionOf(result.snapshot, { now: now() })
@@ -646,17 +683,35 @@ function createComputers(options) {
       }
       let sessions
       try {
-        sessions = sessionsOf(result.snapshot)
+        sessions = directorySessions(result.snapshot)
       } catch {
         sessions = entry.sessions
       }
       const attentionKey = attention === entry.attention ? entry.attentionKey : JSON.stringify(attention)
-      const sessionsKey = sessions === entry.sessions ? entry.sessionsKey : JSON.stringify(sessions)
+      const authority = authorityOf(result.snapshot)
+      const sshAllowed = Boolean(directory?.canRun && result.snapshot.device?.dataScope === 'all')
+      const narrowed = entry.authority !== undefined && narrower(entry.authority, result.snapshot.device)
+      const generation = entry.authority === authority && entry.directory ? entry.directory.generation : ++directoryGeneration
+      if (entry.authority !== authority || !directory) {
+        entry.page = undefined
+        entry.pagedSessionIds = undefined
+      }
+      if (!directory && entry.watcher) {
+        entry.watcher.close()
+        entry.watcher = undefined
+      }
+      entry.authority = authority
+      const sessionsKey = JSON.stringify([sessions, directory, authority])
+      if (directory && !entry.watcher && entry.proxy.handle) {
+        entry.watcher = watchDirectory(entry.proxy, () => (entries.get(hostId) === entry && !stopped ? probe(hostId) : Promise.resolve()))
+      }
       if (attentionKey !== entry.attentionKey || sessionsKey !== entry.sessionsKey) {
         entry.attention = attention
         entry.attentionKey = attentionKey
         entry.sessions = sessions
+        entry.directory = directory ? { ...directory, sshAllowed, generation } : undefined
         entry.sessionsKey = sessionsKey
+        if (narrowed) onNarrowed(hostId)
         // Both are this Mac's page's alone: no other computer's window hears of the change.
         changed('attention')
       }
@@ -668,7 +723,8 @@ function createComputers(options) {
     }
     if (result.state === 'online') {
       const record = entry.record
-      const name = result.name ?? record.name
+      const target = sshBinding(hostId)?.sshTarget
+      const name = target && parseSshTarget(target)?.isAlias ? nameFromSshTarget(target) : (result.name ?? record.name)
       const version = result.version ?? record.lastVersion
       if (
         (name !== record.name || version !== record.lastVersion)
@@ -679,7 +735,21 @@ function createComputers(options) {
     apply(entry, { kind: result.state })
   }
 
-  async function attach(listed, store) {
+  // The editable list can describe a tunnel, but it cannot grant SSH management.
+  function sshBinding(hostId) {
+    const entry = entries.get(hostId)
+    if (!entry || !entry.store.current() || !['online', 'offline', 'connecting', 'sleeping', 'stopping'].includes(entry.status.state))
+      return
+    const bound = entry.store.binding?.()
+    if (!bound || bound.origin !== entry.record.origin || !canonicalSshTarget(bound.sshTarget)) return
+    return {
+      sshTarget: bound.sshTarget,
+      managedKey: bound.managedKey === true,
+      ...(bound.kind === 'ssh' ? { loopbackPort: Number(new URL(bound.origin).port) } : {}),
+    }
+  }
+
+  async function attach(listed, store, options = {}) {
     // The encrypted record decides where the credential goes; a listed origin or SSH target that disagrees is not used.
     const bound = store.binding?.()
     let record = listed
@@ -701,6 +771,7 @@ function createComputers(options) {
       kind: record.kind,
       origin: record.origin,
       ...(record.sshTarget ? { sshTarget: record.sshTarget } : {}),
+      ...(options.initialUiSource ? { initialUiSource: options.initialUiSource } : {}),
       store,
       onStatus: event => {
         if (entry && entries.get(record.hostId) === entry) apply(entry, event)
@@ -784,7 +855,8 @@ function createComputers(options) {
         ...(entry.record.lastVersion ? { version: entry.record.lastVersion } : {}),
         ...(entry.status.reason ? { reason: entry.status.reason } : {}),
         ...(full && entry.record.kind === 'https' ? { origin: entry.record.origin } : {}),
-        ...(full && entry.record.kind === 'ssh' && entry.record.sshTarget ? { sshTarget: entry.record.sshTarget } : {}),
+        ...(full && sshBinding(entry.record.hostId) ? { sshTarget: sshBinding(entry.record.hostId)?.sshTarget } : {}),
+        ...(full && logins.has(entry.record.hostId) ? { sshAuth: logins.get(entry.record.hostId).type } : {}),
         // What waits there, for this Mac's own page only: titles and kinds, never a message, path or argument.
         ...(full && entry.attention
           ? {
@@ -794,6 +866,8 @@ function createComputers(options) {
           : {}),
         // That computer's sessions for the unified list, for this Mac's own page only: never another computer's window.
         ...(full && entry.sessions ? { sessions: entry.sessions } : {}),
+        ...(full && entry.directory ? entry.directory : {}),
+        ...(full && entry.systemdStatus ? { systemdStatus: entry.systemdStatus } : {}),
       })),
     ]
     const computers = distinctNames(items)
@@ -809,6 +883,9 @@ function createComputers(options) {
             ...(adding.sshTarget ? { sshTarget: adding.sshTarget } : {}),
             ...(adding.fingerprint ? { fingerprint: adding.fingerprint } : {}),
             ...(adding.prompt ? { prompt: adding.prompt } : {}),
+            ...(adding.managing ? { managing: adding.managing } : {}),
+            ...(adding.step ? { step: adding.step } : {}),
+            ...(adding.percent !== undefined ? { percent: adding.percent } : {}),
           }
         : null,
     }
@@ -821,7 +898,7 @@ function createComputers(options) {
    * here has passed, so a refused add makes no invitation there; while it runs the addition is in progress (`stage: 'ssh'`)
    * and 取消 stops it.
    * @param {string | undefined} text
-   * @param {{ alias?: string, sshTarget?: string, generateKey?: () => any, parseTunnelLink?: (raw: string) => any, openTunnel?: (input: { target: string, remotePort: number, controlPath?: string, managedKey?: boolean }) => any, read: (signal: AbortSignal, publicKey?: string, onPrompt?: (prompt: any) => Promise<any>) => Promise<string | { primary: string, tunnel?: string, managedKeyInstalled?: boolean, controlPath?: string, closeControlMaster?: () => Promise<void> }> }} [ssh]
+   * @param {{ existingId?: string, alias?: string, sshTarget?: string, generateKey?: () => any, parseTunnelLink?: (raw: string) => any, openTunnel?: (input: { target: string, remotePort: number, controlPath?: string, managedKey?: boolean }) => any, read: (signal: AbortSignal, publicKey?: string, onPrompt?: (prompt: any) => Promise<any>, onStep?: (step:string, progress?:number)=>void) => Promise<string | { primary: string, tunnel?: string, managedKeyInstalled?: boolean, port?:number, update?:string, systemdStatus?: string, temporaryAuth?:string, controlPath?: string, closeControlMaster?: () => Promise<void> }> }} [ssh]
    */
   async function add(text, ssh) {
     if (!listed) await whenListed
@@ -829,21 +906,31 @@ function createComputers(options) {
     if (adding) return refusal(409, 'add-busy', '正在添加另一台电脑。')
     const given = ssh ? undefined : parseLink(text ?? '')
     if (!ssh && !given) return refusal(400, 'invalid-link', '没有找到电脑链接。请在那台电脑的 Latch 里点「复制链接」。')
-    if (entries.size + 1 >= COMPUTER_LIMIT && ![...entries.values()].some(entry => entry.status.state === 'revoked'))
+    const existing = ssh?.existingId ? entries.get(ssh.existingId) : undefined
+    if (ssh?.existingId && (!existing || !ssh.sshTarget || ssh.sshTarget !== sshBinding(ssh.existingId)?.sshTarget))
+      return refusal(403, 'forbidden', '无法核对 SSH 连接。')
+    if (!existing && entries.size + 1 >= COMPUTER_LIMIT && ![...entries.values()].some(entry => entry.status.state === 'revoked'))
       return refusal(409, 'too-many-computers', `最多添加 ${COMPUTER_LIMIT - 1} 台其他电脑。`)
     const controller = new AbortController()
     const sshLabel = ssh?.sshTarget ?? ssh?.alias
-    /** @type {{ stage: string, origin?: string, alias?: string, sshTarget?: string, fingerprint?: string, prompt?: any, resolvePrompt?: (value: any) => boolean, controller: AbortController }} */
+    /** @type {{ stage: string, origin?: string, alias?: string, sshTarget?: string, fingerprint?: string, prompt?: any, step?:string, percent?:number, managing?:string, resolvePrompt?: (value: any) => boolean, controller: AbortController }} */
     const progress = given
       ? { stage: 'checking', origin: given.origin, controller }
       : {
           stage: 'ssh',
+          ...(ssh?.existingId ? { managing: ssh.existingId } : {}),
           ...(ssh?.alias ? { alias: ssh.alias } : {}),
           ...(ssh?.sshTarget ? { sshTarget: ssh.sshTarget } : {}),
           controller,
         }
     adding = progress
     changed()
+    const onStep = (step, percent) => {
+      if (adding !== progress || controller.signal.aborted) return
+      progress.step = step
+      progress.percent = percent
+      changed('attention')
+    }
     const refuseHost = hostId => {
       if (hostId === localHostId) return { code: 'computer-self', message: '这是这台 Mac 自己。' }
       const existing = entries.get(hostId)
@@ -874,20 +961,77 @@ function createComputers(options) {
         changed()
       })
     let closeControlMaster
+    let temporaryAuth
+    function retainLogin(hostId, controlPath) {
+      closeLogin(hostId)
+      if (temporaryAuth && closeControlMaster && controlPath) {
+        logins.set(hostId, { type: temporaryAuth, controlPath, close: closeControlMaster })
+        closeControlMaster = undefined
+      }
+    }
     try {
       const preparedKey = ssh?.generateKey ? ssh.generateKey() : undefined
       let httpsLink = given
       let tunnelLink
       let managedKeyInstalled = false
       let fetchedControlPath
+      let fetchedSystemdStatus
       if (!httpsLink && ssh) {
-        const fetched = await ssh.read(controller.signal, preparedKey?.publicKey, onPrompt)
+        const fetched = await ssh.read(controller.signal, preparedKey?.publicKey, onPrompt, onStep)
         if (typeof fetched === 'object' && fetched !== null) {
           closeControlMaster = fetched.closeControlMaster
           fetchedControlPath = fetched.controlPath
           managedKeyInstalled = fetched.managedKeyInstalled === true
+          temporaryAuth = fetched.temporaryAuth
+          fetchedSystemdStatus = fetched.systemdStatus
         }
         if (controller.signal.aborted) throw Object.assign(new Error('已取消添加'), { code: 'add-cancelled', status: 499 })
+        if (existing && ssh.existingId) {
+          const hostId = ssh.existingId
+          const bound = existing.store.binding?.()
+          if (!bound || entries.get(hostId) !== existing || sshBinding(hostId)?.sshTarget !== sshLabel || typeof fetched !== 'object')
+            return refusal(403, 'forbidden', '连接已改变，请重试。')
+          // The Host binds devices to the whole origin. Sending a still-valid credential to a
+          // different port would cause a listener-mismatch and lose this pairing.
+          if (bound.kind === 'ssh' && fetched.port !== undefined && fetched.port !== Number(new URL(bound.origin).port))
+            return refusal(409, 'ssh-port-changed', '远端 Host 使用的端口已改变，原配对已保留。')
+          if (fetched.update === 'current' && !managedKeyInstalled && !temporaryAuth) {
+            if (fetchedSystemdStatus) {
+              existing.systemdStatus = fetchedSystemdStatus
+              changed()
+            }
+            return { ok: true, hostId, update: 'current', ...(fetchedSystemdStatus ? { systemdStatus: fetchedSystemdStatus } : {}) }
+          }
+          if (fetchedSystemdStatus && !fetched.update && !managedKeyInstalled && !temporaryAuth && existing.status.state === 'online') {
+            existing.systemdStatus = fetchedSystemdStatus
+            retainLogin(hostId, fetchedControlPath)
+            changed()
+            return { ok: true, hostId, systemdStatus: fetchedSystemdStatus }
+          }
+          if (managedKeyInstalled && !bound.managedKey) await existing.store.setBinding({ ...bound, managedKey: true })
+          if (entries.get(hostId) !== existing || controller.signal.aborted || existing.status.state === 'revoked')
+            return refusal(409, 'add-cancelled', '已取消连接')
+          retainLogin(hostId, fetchedControlPath)
+          const priorUiSource = existing.proxy.uiSource?.()
+          if (existing.timer !== undefined) clearTimer(existing.timer)
+          existing.watcher?.close()
+          existing.stopRenewal?.()
+          existing.proxy.close?.()
+          const entry = await attach(existing.record, existing.store, { initialUiSource: priorUiSource })
+          if (fetchedSystemdStatus) entry.systemdStatus = fetchedSystemdStatus
+          else if (existing.systemdStatus) entry.systemdStatus = existing.systemdStatus
+          await probe(hostId, { force: true })
+          changed()
+          if (entry.status.state !== 'online') return refusal(502, 'ssh-paired-offline', '已配对，未能重新连接。')
+          const uiReloadRequired = priorUiSource === 'remote' && entry.proxy.state?.().uiMode === 'headless'
+          return {
+            ok: true,
+            hostId,
+            ...(fetched.update ? { update: fetched.update } : {}),
+            ...(fetchedSystemdStatus ? { systemdStatus: fetchedSystemdStatus } : {}),
+            ...(uiReloadRequired ? { uiReloadRequired: true } : {}),
+          }
+        }
         const primaryText = typeof fetched === 'string' ? fetched : (fetched?.primary ?? '')
         const secondaryText = typeof fetched === 'object' && fetched !== null ? fetched.tunnel : undefined
         httpsLink = parseLink(primaryText)
@@ -976,7 +1120,19 @@ function createComputers(options) {
           key: result.key,
           deviceId: result.deviceId,
           credential: result.credential,
-          ...(result.certificate ? { binding: { origin, certificate: result.certificate } } : {}),
+          ...(result.certificate
+            ? {
+                binding: {
+                  origin,
+                  certificate: result.certificate,
+                  // Hybrid enrollment: keep the independently established management channel only for
+                  // the identity named by the key-bound invitation delivered in this same SSH exchange.
+                  ...(preparedKey && sshLabel && tunnelLink?.hostId === result.hostId
+                    ? { sshTarget: sshLabel, ...(managedKeyInstalled ? { managedKey: true } : {}) }
+                    : {}),
+                },
+              }
+            : {}),
         })
       }
       const record =
@@ -996,10 +1152,15 @@ function createComputers(options) {
               name: nameFromOrigin(origin),
               addedAt: new Date(now()).toISOString(),
             }
+      if (store.binding?.()?.sshTarget) retainLogin(result.hostId, fetchedControlPath)
       const entry = await attach(record, store)
+      if (fetchedSystemdStatus) entry.systemdStatus = fetchedSystemdStatus
       await save().catch(() => {})
       await probe(entry.record.hostId)
-      return { ok: true, hostId: result.hostId }
+      changed()
+      if (ssh && entry.status.state !== 'online')
+        return refusal(502, 'ssh-paired-offline', '已配对，未能建立日常连接。请在电脑列表中重新登录。')
+      return { ok: true, hostId: result.hostId, ...(fetchedSystemdStatus ? { systemdStatus: fetchedSystemdStatus } : {}) }
     } catch (error) {
       const failure = /** @type {{ status?: unknown, code?: unknown, state?: unknown, message?: unknown }} */ (error ?? {})
       // Only main's own refusals (a ProxyError's code, a RemoteError's state) keep their words: another error may repeat
@@ -1021,8 +1182,13 @@ function createComputers(options) {
       return refusal(409, 'prompt-expired', '')
     }
     if (!input || typeof input !== 'object') return refusal(400, 'invalid', '')
-    if (adding.prompt.kind === 'host-key') {
-      adding.resolvePrompt({ accept: input.accept === true })
+    if (['host-key', 'install', 'update', 'start-host', 'restart-host'].includes(adding.prompt.kind)) {
+      adding.resolvePrompt({
+        accept: input.accept === true,
+        ...(adding.prompt.kind === 'install' || adding.prompt.kind === 'update'
+          ? { configureSystemd: input.configureSystemd === true }
+          : {}),
+      })
       return { ok: true }
     }
     if (typeof input.secret !== 'string' || input.secret.length > 1024) return refusal(400, 'invalid', '')
@@ -1037,8 +1203,11 @@ function createComputers(options) {
   }
 
   async function drop(entry) {
+    if (adding?.managing === entry.record.hostId) cancelAdd()
+    closeLogin(entry.record.hostId)
     if (entry.timer !== undefined) clearTimer(entry.timer)
     entry.stopRenewal?.()
+    entry.watcher?.close()
     entry.proxy.close?.()
     entries.delete(entry.record.hostId)
     await entry.store.clear().catch(() => log('无法删除另一台电脑的设备凭据'))
@@ -1102,7 +1271,113 @@ function createComputers(options) {
     return (
       entry?.attention?.items.some(item => item.taskId === taskId) === true
       || entry?.sessions?.some(item => item.taskId === taskId) === true
+      || entry?.pagedSessionIds?.has(taskId) === true
+      || entry?.page?.items.some(item => item.taskId === taskId) === true
     )
+  }
+
+  function authorityOf(snapshot) {
+    const device = snapshot?.device
+    return JSON.stringify([
+      snapshot?.instanceId,
+      device?.id,
+      device?.dataScope,
+      Array.isArray(device?.scopes) ? [...device.scopes].sort() : null,
+    ])
+  }
+  function narrower(authority, device) {
+    const [, id, scope, scopes] = JSON.parse(authority)
+    return (
+      (id && id !== device?.id)
+      || (scope === 'all' && device?.dataScope !== 'all')
+      || (scope === 'files' && device?.dataScope === 'work')
+      || (Array.isArray(scopes) && scopes.some(value => !device?.scopes?.includes(value)))
+    )
+  }
+
+  /** Bounded per-Host paged navigation authority (retains loaded pages 2..N until authority changes or device is revoked). */
+  const MAX_PAGED_SESSIONS = 2_000
+  async function olderSessions(hostId, after) {
+    const entry = entries.get(hostId)
+    if (!entry || entry.status.state !== 'online' || !entry.directory || !entry.authority || typeof after !== 'string') return
+    if (after !== entry.sessions?.at(-1)?.taskId && after !== entry.page?.items.at(-1)?.taskId) return
+    const authority = entry.authority
+    const result = await entry.proxy.probe({ after })
+    if (
+      entries.get(hostId) !== entry
+      || stopped
+      || entry.status.state !== 'online'
+      || entry.authority !== authority
+      || result.state !== 'online'
+      || authorityOf(result.snapshot) !== authority
+    )
+      return
+    const directory = directoryOf(result.snapshot, hostId, entry.proxy.deviceId?.())
+    if (!directory) return
+    const items = directorySessions(result.snapshot)
+    if (items.some(item => item.taskId === after)) return
+    entry.pagedSessionIds ??= new Set()
+    for (const item of items) {
+      entry.pagedSessionIds.delete(item.taskId)
+      entry.pagedSessionIds.add(item.taskId)
+      while (entry.pagedSessionIds.size > MAX_PAGED_SESSIONS) {
+        const oldest = entry.pagedSessionIds.values().next().value
+        if (oldest !== undefined) entry.pagedSessionIds.delete(oldest)
+      }
+    }
+    entry.page = { items, hasMore: directory.hasMoreSessions === true }
+    return entry.page
+  }
+
+  /**
+   * On-demand verification for older remote sessions evicted past the 2,000-entry `pagedSessionIds` cap.
+   * Immediately refuses when offline, revoked, or lacking authorized directory scope; re-verifies authority after fetch.
+   */
+  async function verifyTask(hostId, taskId) {
+    if (waits(hostId, taskId)) return true
+    const entry = entries.get(hostId)
+    if (
+      !entry
+      || entry.status.state !== 'online'
+      || !entry.directory
+      || !entry.authority
+      || typeof taskId !== 'string'
+      || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(taskId)
+      || typeof entry.proxy?.handle !== 'function'
+    )
+      return false
+    const authority = entry.authority
+    try {
+      const response = await entry.proxy.handle(
+        new Request(`latch://h-${hostId}/link/api/tasks/${encodeURIComponent(taskId)}?history=tail`, {
+          method: 'GET',
+          headers: { accept: 'application/json' },
+        }),
+        AbortSignal.timeout(8_000),
+      )
+      if (
+        response.status !== 200
+        || entries.get(hostId) !== entry
+        || stopped
+        || entry.status.state !== 'online'
+        || entry.authority !== authority
+      )
+        return false
+      const body = await response.json().catch(() => undefined)
+      if (entries.get(hostId) !== entry || stopped || entry.status.state !== 'online' || entry.authority !== authority) return false
+      const summary = body?.summary
+      if (!summary || summary.id !== taskId || summary.archived === true || summary.agent || summary.generalChat) return false
+      entry.pagedSessionIds ??= new Set()
+      entry.pagedSessionIds.delete(taskId)
+      entry.pagedSessionIds.add(taskId)
+      while (entry.pagedSessionIds.size > MAX_PAGED_SESSIONS) {
+        const oldest = entry.pagedSessionIds.values().next().value
+        if (oldest !== undefined) entry.pagedSessionIds.delete(oldest)
+      }
+      return true
+    } catch {
+      return false
+    }
   }
 
   /** A Latch window came to the front: computers that answer are looked at again at the faster rate. */
@@ -1119,6 +1394,7 @@ function createComputers(options) {
       if (entry.status.state === 'revoked') continue
       entry.failures = 0
       entry.proxy.resetRenewalBackoff?.()
+      entry.watcher?.reconnect()
       if (entry.timer !== undefined) {
         clearTimer(entry.timer)
         entry.timer = undefined
@@ -1131,7 +1407,9 @@ function createComputers(options) {
     start,
     view,
     waitingTotal,
+    olderSessions,
     waits,
+    verifyTask,
     refocus,
     resume,
     /** The name the list shows for a computer (two that share one get part of their hostId). */
@@ -1148,16 +1426,22 @@ function createComputers(options) {
     probe,
     /** The scheme handlers of a computer in the list. */
     proxyFor: hostId => entries.get(hostId)?.proxy,
-    /** SSH connection details for a `kind === 'ssh'` computer, or undefined for local / HTTPS computers. */
-    sshBinding(hostId) {
+    sshBinding,
+    sshToolsBinding(hostId, projectId) {
       const entry = entries.get(hostId)
-      if (!entry || entry.record.kind !== 'ssh' || !entry.record.sshTarget) return undefined
-      return {
-        sshTarget: entry.record.sshTarget,
-        managedKey: entry.store?.binding?.()?.managedKey === true,
-      }
+      if (
+        !entry
+        || entry.status.state !== 'online'
+        || !entry.directory?.sshAllowed
+        || (projectId !== undefined && !entry.directory.projects.some(item => item.id === projectId))
+      )
+        return
+      return sshBinding(hostId)
     },
+    sshMaster: hostId => logins.get(hostId)?.controlPath,
+    requireSshIdentity: hostId => entries.get(hostId)?.directory?.directoryVersion === 1 || entries.get(hostId)?.record.kind === 'https',
     stateOf: hostId => entries.get(hostId)?.status.state,
+    generation: hostId => entries.get(hostId)?.directory?.generation,
     has: hostId => hostId === localHostId || entries.has(hostId),
     /** Listed, even when its credentials could not be opened: its page storage stays. */
     known: hostId => entries.has(hostId) || unavailable.has(hostId),
@@ -1170,9 +1454,12 @@ function createComputers(options) {
     },
     stop() {
       stopped = true
+      cancelAdd()
+      for (const hostId of logins.keys()) closeLogin(hostId)
       for (const entry of entries.values()) {
         if (entry.timer !== undefined) clearTimer(entry.timer)
         entry.stopRenewal?.()
+        entry.watcher?.close()
         entry.proxy.close?.()
       }
     },

@@ -38,21 +38,24 @@ function invalid(reason: string): AppError {
 const uid = () => process.getuid?.()
 
 /** The private key exists only in this file (PKCS#8 PEM, 0600); no other copy is ever written. */
-export async function loadOrCreateHostIdentity(dataDir: string): Promise<HostIdentity> {
+export async function loadOrCreateHostIdentity(dataDir: string, { existingOnly = false } = {}): Promise<HostIdentity> {
   const directory = join(dataDir, DIRECTORY)
-  await mkdir(directory, { recursive: true, mode: 0o700 })
+  if (!existingOnly) await mkdir(directory, { recursive: true, mode: 0o700 })
   const directoryInfo = await lstat(directory)
   if (!directoryInfo.isDirectory() || directoryInfo.isSymbolicLink() || (uid() !== undefined && directoryInfo.uid !== uid())) {
     throw new AppError(500, 'identity-invalid', 'Host 身份目录 identity/ 不是本用户拥有的目录，已拒绝启动。')
   }
-  if (process.platform !== 'win32' && (directoryInfo.mode & 0o077) !== 0) await chmod(directory, 0o700)
+  if (process.platform !== 'win32' && (directoryInfo.mode & 0o077) !== 0) {
+    if (existingOnly) throw invalid('所在的目录权限过宽')
+    await chmod(directory, 0o700)
+  }
 
   const path = join(directory, KEY_FILE)
   let pem: string | undefined
   try {
-    pem = await readExisting(path)
+    pem = await readExisting(path, existingOnly)
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    if (existingOnly || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
   if (pem === undefined) {
     const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
@@ -91,11 +94,12 @@ export async function loadOrCreateHostIdentity(dataDir: string): Promise<HostIde
   }
 }
 
-async function readExisting(path: string): Promise<string> {
+async function readExisting(path: string, existingOnly = false): Promise<string> {
   const info = await lstat(path)
   if (!info.isFile() || info.isSymbolicLink()) throw invalid('不是普通文件')
   if (uid() !== undefined && info.uid !== uid()) throw invalid('不属于当前用户')
   if (process.platform !== 'win32' && (info.mode & 0o077) !== 0) {
+    if (existingOnly) throw invalid('可被其他用户读取')
     await chmod(path, 0o600)
     if (((await lstat(path)).mode & 0o077) !== 0) throw invalid('可被其他用户读取')
   }

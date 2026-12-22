@@ -128,6 +128,17 @@ export interface UnifiedChatItem {
   readonly memberSignature?: string
   /** Stable fallback order index for chats that have never had a message yet. */
   readonly baseOrder: number
+  /** Present for remote computer Agents/Rooms merged into the unified top pinned grid and IM feed. */
+  readonly remoteComputer?: {
+    readonly hostId: string
+    readonly name: string
+    readonly live: boolean
+    readonly itemId: string
+    readonly canRun?: boolean
+    readonly available?: boolean
+    readonly activeCodeCount?: number
+    readonly avatar?: Exclude<AgentAvatar, { kind: 'image' }>
+  }
 }
 
 function avatarSig(avatar: AgentAvatar | 'unknown'): string {
@@ -353,15 +364,20 @@ export function buildUnifiedChats({
   const pinned = orderPinnedItems(basePinned, pinOrder)
 
   // Unified IM Feed: real recent-reply ordering (newest activity first; never-chatted items keep stable order below).
-  const feed = [...items].sort((a, b) => {
+  const feed = sortUnifiedFeed(items)
+
+  return { pinned, feed }
+}
+
+/** Sorts local and remote IM feed items by newest reply/activity descending, with stable `baseOrder` fallback. */
+export function sortUnifiedFeed(items: readonly UnifiedChatItem[]): UnifiedChatItem[] {
+  return [...items].sort((a, b) => {
     const aHas = Boolean(a.activityAt)
     const bHas = Boolean(b.activityAt)
     if (aHas && bHas && a.activityAt !== b.activityAt) return b.activityAt!.localeCompare(a.activityAt!)
     if (aHas !== bHas) return aHas ? -1 : 1
     return a.baseOrder - b.baseOrder
   })
-
-  return { pinned, feed }
 }
 
 // ---- Host Pin API Helpers (with 409 single-retry, returning authoritative server pinnedAt) ----

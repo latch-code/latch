@@ -220,6 +220,7 @@ const spacesApi = Object.freeze({
     ipcRenderer.send('latch:space:keys', {
       code: chord(keys.code),
       agents: chord(keys.agents),
+      ...(SSH_MANAGED ? { terminal: chord(keys.terminal) } : {}),
       pastePlainTextConflict: keys.pastePlainTextConflict === true,
     })
   },
@@ -433,11 +434,37 @@ const ADD_STAGES = new Set(['ssh', 'checking', 'waiting'])
 const SSH_PROMPT_ID = /^ask_[1-9][0-9]{0,5}$/
 const SSH_KEY_FINGERPRINT = /^(?:[A-Z0-9-]+ )?(?:SHA256:[A-Za-z0-9+/=]{20,64}|(?:MD5:)?[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){15})$/
 const SSH_AUTH_KINDS = new Set(['password', 'passphrase', 'otp'])
+const SSH_PHASES = new Set(['runtime', 'transfer', 'starting', 'key', 'pairing'])
+const HOST_RELEASE = /^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[0-9a-zA-Z.-]{1,32})?$/u
 function sshPromptView(value) {
   if (!value || typeof value !== 'object' || typeof value.id !== 'string' || !SSH_PROMPT_ID.test(value.id)) return undefined
   if (value.kind === 'host-key') {
     if (typeof value.keyFingerprint !== 'string' || !SSH_KEY_FINGERPRINT.test(value.keyFingerprint)) return undefined
     return { id: value.id, kind: 'host-key', keyFingerprint: value.keyFingerprint }
+  }
+  if (value.kind === 'start-host' || value.kind === 'restart-host') return { id: value.id, kind: value.kind }
+  if (value.kind === 'install' || value.kind === 'update') {
+    if (
+      !['x64', 'arm64'].includes(value.arch)
+      || !matches(value.version, HOST_RELEASE)
+      || (value.previousVersion !== undefined && (value.kind !== 'update' || !matches(value.previousVersion, HOST_RELEASE)))
+      || (value.runtime !== undefined && !matches(value.runtime, HOST_RELEASE))
+      || !Number.isSafeInteger(value.bytes)
+      || value.bytes <= 0
+      || value.bytes > 96 * 1024 * 1024
+    )
+      return undefined
+    return {
+      id: value.id,
+      kind: value.kind,
+      arch: value.arch,
+      version: value.version,
+      bytes: value.bytes,
+      ...(value.previousVersion ? { previousVersion: value.previousVersion } : {}),
+      ...(value.runtime ? { runtime: value.runtime } : {}),
+      ...(value.systemdAvailable === true ? { systemdAvailable: true } : {}),
+      ...(value.dropsBundledWeb === true ? { dropsBundledWeb: true } : {}),
+    }
   }
   if (!SSH_AUTH_KINDS.has(value.kind)) return undefined
   if (value.retry !== undefined && typeof value.retry !== 'boolean') return undefined
@@ -489,6 +516,40 @@ const httpsOriginText = value => {
 const SESSION_STATUSES = new Set(['waiting', 'running', 'failed', 'idle'])
 const SESSION_LIMIT = 60
 const oneLine = (value, limit) => shortText(value, limit * 2) && [...value].length <= limit && !/[\p{C}]/u.test(value)
+const ROOM_ID = /^rm_[A-Za-z0-9_-]{22}$/
+const matches = (value, pattern) => typeof value === 'string' && pattern.test(value)
+const positionOf = value => {
+  if (value?.space === 'code') return { space: 'code', ...(matches(value.taskId, SESSION_ID) ? { taskId: value.taskId } : {}) }
+  if (value?.space !== 'agents') return undefined
+  if (matches(value.roomId, ROOM_ID)) return { space: 'agents', roomId: value.roomId }
+  return { space: 'agents', ...(matches(value.agentId, AGENT_ID) ? { agentId: value.agentId } : {}) }
+}
+function destinationOf(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return
+  const { kind } = value
+  switch (kind) {
+    case 'session':
+      return matches(value.taskId, SESSION_ID) ? { kind, taskId: value.taskId } : undefined
+    case 'agent':
+      if (!matches(value.agentId, AGENT_ID)) return
+      if (value.tab === undefined) return { kind, agentId: value.agentId }
+      if (['home', 'code', 'memory', 'settings'].includes(value.tab)) return { kind, agentId: value.agentId, tab: value.tab }
+      return
+    case 'room':
+      return matches(value.roomId, ROOM_ID) ? { kind, roomId: value.roomId } : undefined
+    case 'new-session':
+      if (value.workspaceId === undefined) return { kind }
+      return matches(value.workspaceId, PROJECT_ID) ? { kind, workspaceId: value.workspaceId } : undefined
+    case 'new-agent':
+    case 'add-project':
+      return { kind }
+    case 'settings':
+      if (['workspaces', 'engines', 'providers'].includes(value.section)) return { kind, section: value.section }
+      return
+    case 'space':
+      if (value.space === 'code' || value.space === 'agents') return { kind, space: value.space }
+  }
+}
 /** One session of another computer for this Mac's unified list: its ID, title, status word, time and project only. */
 function sessionItem(value) {
   if (!value || typeof value !== 'object' || typeof value.taskId !== 'string' || !SESSION_ID.test(value.taskId)) return undefined
@@ -503,7 +564,96 @@ function sessionItem(value) {
   }
   return item
 }
-function computerItem(value) {
+const directoryTime = value => shortText(value, 40) && Number.isFinite(Date.parse(value))
+function directoryAvatar(value) {
+  if (
+    !value
+    || !['round', 'curly', 'square', 'angle'].includes(value.bracket)
+    || !['dot', 'arc', 'oval', 'sleepy'].includes(value.eyes)
+    || !['ink', 'slate', 'pine', 'plum', 'wisteria', 'cocoa', 'sand', 'moss', 'mist', 'cobalt', 'teal', 'rose', 'coral'].includes(value.hue)
+  )
+    return
+  const face = { bracket: value.bracket, eyes: value.eyes, hue: value.hue }
+  if (
+    value.kind === 'matrix'
+    && [
+      'cat',
+      'shiba',
+      'bear',
+      'rabbit',
+      'panda',
+      'orca',
+      'owl',
+      'fox',
+      'duck',
+      'penguin',
+      'octo',
+      'ghost',
+      'sprout',
+      'cloud',
+      'heart',
+      'invader',
+      'mech',
+      'visor',
+      'astro',
+      'brackets',
+      'terminal',
+      'shield',
+      'radar',
+      'branch',
+      'bug',
+      'rocket',
+      'book',
+      'compass',
+      'spark',
+      'bell',
+      'globe',
+      'bolt',
+    ].includes(value.icon)
+  )
+    return { kind: 'matrix', ...face, icon: value.icon, tone: value.tone === 'tint' ? 'tint' : 'spark' }
+  if (value.kind === 'face') return { kind: 'face', ...face }
+}
+function directoryItems(value, kind) {
+  if (!Array.isArray(value) || value.length > 256) return
+  const result = []
+  const seen = new Set()
+  for (const row of value) {
+    const id = row?.id
+    if (!matches(id, kind === 'projects' ? PROJECT_ID : kind === 'rooms' ? ROOM_ID : AGENT_ID) || seen.has(id)) return
+    seen.add(id)
+    const name = kind === 'rooms' ? row.title : row.name
+    if (!oneLine(name, 80) || !name) return
+    if (kind === 'projects') {
+      if (id !== 'default') result.push({ id, name })
+      continue
+    }
+    if (!SESSION_STATUSES.has(row.status)) return
+    const status = {
+      status: row.status,
+      ...(directoryTime(row.lastReplyAt) ? { lastReplyAt: row.lastReplyAt } : {}),
+      ...(directoryTime(row.updatedAt) ? { updatedAt: row.updatedAt } : {}),
+    }
+    if (kind === 'rooms') {
+      if (!status.updatedAt) return
+      result.push({ id, title: name, ...status })
+      continue
+    }
+    if (typeof row.available !== 'boolean') return
+    const avatar = directoryAvatar(row.avatar)
+    const count = row.activeCodeCount
+    result.push({
+      id,
+      name,
+      ...status,
+      available: row.available,
+      ...(avatar ? { avatar } : {}),
+      ...(Number.isSafeInteger(count) && count >= 0 && count <= 100_000 ? { activeCodeCount: count } : {}),
+    })
+  }
+  return result
+}
+function computerItem(value, full) {
   if (!value || typeof value !== 'object' || typeof value.hostId !== 'string' || !HOST_ID.test(value.hostId)) return undefined
   if (!shortText(value.name, 90) || value.name.length === 0 || typeof value.local !== 'boolean' || !COMPUTER_STATES.has(value.state))
     return undefined
@@ -527,6 +677,8 @@ function computerItem(value) {
   if (value.sshTarget !== undefined) {
     if (!sshTargetText(value.sshTarget)) return undefined
     item.sshTarget = value.sshTarget
+    if (full && value.sshAllowed === true && value.state === 'online') item.sshAllowed = true
+    if (full && ['temporary', 'key-unverified'].includes(value.sshAuth)) item.sshAuth = value.sshAuth
   }
   // What waits there comes from that computer's Host: anything malformed drops it for that computer alone, never the list.
   const waiting =
@@ -542,16 +694,39 @@ function computerItem(value) {
   const sessions =
     !value.local && Array.isArray(value.sessions) && value.sessions.length <= SESSION_LIMIT ? value.sessions.map(sessionItem) : undefined
   if (sessions && !sessions.some(entry => entry === undefined)) item.sessions = sessions
+  if (full && !value.local && value.directoryVersion === 1 && value.state !== 'revoked') {
+    item.directoryVersion = 1
+    if (Number.isSafeInteger(value.generation) && value.generation > 0) item.generation = value.generation
+    item.canRun = value.canRun === true
+    if (typeof value.canDeliverAgent === 'boolean') item.canDeliverAgent = value.canDeliverAgent
+    if (value.hasMoreSessions === true) item.hasMoreSessions = true
+    if (Number.isSafeInteger(value.apiVersion) && value.apiVersion > 0) item.apiVersion = value.apiVersion
+    if (value.uiMode === 'bundled' || value.uiMode === 'headless') item.uiMode = value.uiMode
+    if (['enabled', 'enabled-no-linger', 'skipped-external', 'unavailable', 'failed'].includes(value.systemdStatus))
+      item.systemdStatus = value.systemdStatus
+    if (value.reachability && typeof value.reachability === 'object') {
+      item.reachability = {
+        relayConfigured: value.reachability.relayConfigured === true,
+        relayConnected: value.reachability.relayConnected === true,
+        pushConfigured: value.reachability.pushConfigured === true,
+      }
+    }
+    for (const key of ['projects', 'agents', 'rooms']) {
+      const rows = directoryItems(value[key], key)
+      if (rows) item[key] = rows
+    }
+  }
   return item
 }
 function computersView(value, full) {
   if (!value || typeof value !== 'object' || !Array.isArray(value.computers) || value.computers.length > 17) return undefined
-  const computers = value.computers.map(computerItem)
+  const computers = value.computers.map(item => computerItem(item, full))
   if (computers.some(item => item === undefined)) return undefined
   // Another computer's page never holds what waits elsewhere, whatever arrives.
   if (!full)
     for (const item of computers) {
       delete item.sshTarget
+      delete item.origin
       delete item.waiting
       delete item.running
       delete item.sessions
@@ -560,6 +735,8 @@ function computersView(value, full) {
   if (full && value.activeHostId !== undefined) {
     if (typeof value.activeHostId !== 'string' || !HOST_ID.test(value.activeHostId)) return undefined
     view.activeHostId = value.activeHostId
+    const position = positionOf(value.position)
+    if (position) view.position = position
   }
   if (value.problem !== undefined) {
     if (value.problem !== 'credentials') return undefined
@@ -589,6 +766,9 @@ function computersView(value, full) {
         ...(adding.origin ? { origin: adding.origin } : {}),
         ...(adding.alias ? { alias: adding.alias } : {}),
         ...(adding.sshTarget ? { sshTarget: adding.sshTarget } : {}),
+        ...(matches(adding.managing, HOST_ID) ? { managing: adding.managing } : {}),
+        ...(SSH_PHASES.has(adding.step) ? { step: adding.step } : {}),
+        ...(Number.isInteger(adding.percent) && adding.percent >= 0 && adding.percent <= 100 ? { percent: adding.percent } : {}),
         ...(adding.fingerprint ? { fingerprint: adding.fingerprint } : {}),
         ...(prompt ? { prompt } : {}),
       }
@@ -622,6 +802,11 @@ function computerResult(value) {
       ok: true,
       ...(typeof value.hostId === 'string' && HOST_ID.test(value.hostId) ? { hostId: value.hostId } : {}),
       ...(typeof value.revokedThere === 'boolean' ? { revokedThere: value.revokedThere } : {}),
+      ...(['current', 'installed'].includes(value.update) ? { update: value.update } : {}),
+      ...(['enabled', 'enabled-no-linger', 'skipped-external', 'unavailable', 'failed'].includes(value.systemdStatus)
+        ? { systemdStatus: value.systemdStatus }
+        : {}),
+      ...(value.uiReloadRequired === true ? { uiReloadRequired: true } : {}),
     }
   return {
     ok: false,
@@ -629,6 +814,58 @@ function computerResult(value) {
     message: shortText(value.message, 200) ? value.message : '',
   }
 }
+function sshToolsApi() {
+  const port = n => Number.isSafeInteger(n) && n >= 1 && n <= 65535
+  const terminal = /^[0-9a-f-]{36}$/u
+  const project = value => value === undefined || matches(value, /^[a-zA-Z0-9_-]{1,64}$/u)
+  const reject = () => Promise.resolve({ ok: false, error: 'invalid-input', message: '' })
+  const call = async request => {
+    const response = await ipcRenderer.invoke('latch:computers:ssh-action', request)
+    if (!response?.ok || !response.ports) return computerResult(response)
+    if (
+      !Array.isArray(response.ports)
+      || response.ports.length > 8
+      || !response.ports.every(p => port(p?.localPort) && port(p?.remotePort))
+    )
+      return reject()
+    return { ok: true, ports: response.ports.map(({ localPort, remotePort }) => ({ localPort, remotePort })) }
+  }
+  return Object.freeze({
+    show: (hostId, projectId) =>
+      matches(hostId, HOST_ID) && project(projectId)
+        ? ipcRenderer.invoke('latch:computers:ssh-show', hostId, projectId).then(computerResult)
+        : reject(),
+    start: (id, hostId, projectId, cols, rows) =>
+      matches(id, terminal) && matches(hostId, HOST_ID) && project(projectId) && Number.isInteger(cols) && Number.isInteger(rows)
+        ? call({ op: 'start', id, hostId, projectId, cols, rows })
+        : reject(),
+    close: id => (matches(id, terminal) ? call({ op: 'close', id }) : reject()),
+    input: (id, bytes) =>
+      matches(id, terminal) && bytes instanceof Uint8Array && bytes.length <= 65536 ? call({ op: 'input', id, bytes }) : reject(),
+    size: (id, cols, rows) =>
+      matches(id, terminal) && Number.isInteger(cols) && Number.isInteger(rows) ? call({ op: 'size', id, cols, rows }) : reject(),
+    ack: (id, sequence) => (matches(id, terminal) && Number.isSafeInteger(sequence) ? call({ op: 'ack', id, sequence }) : reject()),
+    ports: (op, hostId, remotePort) =>
+      matches(hostId, HOST_ID) && (op === 'list' || (['forward', 'remove', 'visit'].includes(op) && port(remotePort)))
+        ? call({ op, hostId, remotePort })
+        : reject(),
+    subscribe: callback => {
+      if (typeof callback !== 'function') return () => {}
+      const listener = (_event, value) => {
+        if (!value || !matches(value.hostId, HOST_ID)) return
+        const { type, hostId, projectId, id, bytes, sequence, code } = value
+        if (type === 'show' && project(projectId)) callback({ type, hostId, projectId })
+        if (!matches(id, terminal)) return
+        if (type === 'output' && bytes instanceof Uint8Array && bytes.length <= 65536 && Number.isSafeInteger(sequence))
+          callback({ type, hostId, id, bytes, sequence })
+        if (type === 'exit' && Number.isInteger(code)) callback({ type, hostId, id, code })
+      }
+      ipcRenderer.on('latch:computers:ssh-tool-event', listener)
+      return () => ipcRenderer.removeListener('latch:computers:ssh-tool-event', listener)
+    },
+  })
+}
+
 function computersApi(full) {
   const api = {
     list: () => ipcRenderer.invoke('latch:computers:list').then(value => computersView(value, full)),
@@ -672,7 +909,35 @@ function computersApi(full) {
   if (!full && process.argv.includes('--latch-switch-in-main-window')) api.switchesInMainWindow = true
   if (!full && process.argv.includes('--latch-embedded-stage')) {
     api.embeddedStage = true
-    api.reportStageReady = () => ipcRenderer.send('latch:computers:stage-ready')
+    api.reportStageReady = version =>
+      version === 1 ? ipcRenderer.send('latch:computers:stage-ready', 1) : ipcRenderer.send('latch:computers:stage-ready')
+    // A cold view may finish its document before the authenticated React tree mounts.
+    let early
+    let subscriber
+    ipcRenderer.on('latch:computers:destination', (_event, id, value) => {
+      const target = destinationOf(value)
+      if (!target || !Number.isSafeInteger(id) || id <= 0) return
+      if (subscriber) subscriber(id, target)
+      else early = { id, target }
+    })
+    api.subscribeDestination = callback => {
+      if (typeof callback !== 'function') return () => {}
+      subscriber = callback
+      const held = early
+      early = undefined
+      if (held) callback(held.id, held.target)
+      return () => {
+        if (subscriber === callback) subscriber = undefined
+      }
+    }
+    api.reportParked = taskId => {
+      if (matches(taskId, SESSION_ID)) ipcRenderer.send('latch:computers:parked', taskId)
+    }
+    api.reportPosition = (id, result, position) => {
+      if (!Number.isSafeInteger(id) || id < 0 || !['opened', 'unavailable', 'draft', 'busy'].includes(result)) return
+      const checked = positionOf(position)
+      if (checked) ipcRenderer.send('latch:computers:position', id, result, checked)
+    }
     api.getStageMode = () =>
       ipcRenderer.invoke('latch:computers:stage-mode').then(value => (value === 'embedded' || value === 'full' ? value : undefined))
     api.subscribeStageMode = callback => {
@@ -738,6 +1003,18 @@ function computersApi(full) {
     }
   if (full) {
     /** Reports the main window's right-stage insets (or null for full window) for an embedded remote computer view. */
+    api.navigate = (hostId, value) => {
+      const target = destinationOf(value)
+      if (!target || !matches(hostId, HOST_ID)) return Promise.resolve(computerResult(undefined))
+      return ipcRenderer.invoke('latch:computers:navigate', hostId, target).then(computerResult)
+    }
+    api.olderSessions = async (hostId, after) => {
+      if (!matches(hostId, HOST_ID) || !matches(after, SESSION_ID)) return
+      const page = await ipcRenderer.invoke('latch:computers:older', hostId, after)
+      if (!page || !Array.isArray(page.items) || page.items.length > SESSION_LIMIT || typeof page.hasMore !== 'boolean') return
+      const items = page.items.map(sessionItem)
+      if (items.every(Boolean)) return { items, hasMore: page.hasMore }
+    }
     api.setStageInsets = insets => {
       if (insets === null) {
         ipcRenderer.send('latch:computers:stage-insets', null)
@@ -801,6 +1078,298 @@ function computersApi(full) {
     api.retryRoomTurn = (roomId, messageId) => roomTurn('retry', roomId, messageId)
     api.refreshRoomTurn = (roomId, messageId) => roomTurn('refresh', roomId, messageId)
     api.openRoomTurn = (roomId, messageId) => roomTurn('open', roomId, messageId)
+    /** Inspects available Harnesses, workspaces (with on-demand repo keys/HEAD), Agents, and reachability on a paired remote computer. */
+    api.inspectCloudHandoff = (hostId, sourceWorkspaceId) =>
+      matches(hostId, HOST_ID)
+        ? ipcRenderer
+            .invoke('latch:computers:cloud-handoff', 'inspect', {
+              hostId,
+              ...(typeof sourceWorkspaceId === 'string' && PROJECT_ID.test(sourceWorkspaceId) ? { sourceWorkspaceId } : {}),
+            })
+            .then(value => {
+              if (!value || value.ok !== true || value.hostId !== hostId) return computerResult(value)
+              const harnesses = Array.isArray(value.harnesses)
+                ? value.harnesses
+                    .filter(
+                      item =>
+                        item
+                        && typeof item.id === 'string'
+                        && /^[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}$/u.test(item.id)
+                        && oneLine(item.name, 80)
+                        && typeof item.available === 'boolean',
+                    )
+                    .slice(0, 64)
+                    .map(({ id, name, available }) => ({ id, name, available }))
+                : []
+              const REPO_KEY_RE = /^[a-z0-9.-]{1,100}(?::\d{1,5})?\/[A-Za-z0-9._/-]{1,140}$/u
+              const BRANCH_RE = /^[A-Za-z0-9._/@+-]{1,80}$/u
+              const COMMIT_RE = /^[0-9a-f]{7,40}$/iu
+              const FULL_COMMIT_RE = /^[0-9a-f]{40}$/iu
+              const workspaces = Array.isArray(value.workspaces)
+                ? value.workspaces
+                    .filter(
+                      item =>
+                        item && typeof item.id === 'string' && PROJECT_ID.test(item.id) && item.id !== 'default' && oneLine(item.name, 80),
+                    )
+                    .slice(0, 256)
+                    .map(item => {
+                      const repoKeys = Array.isArray(item.repoKeys)
+                        ? item.repoKeys.filter(key => typeof key === 'string' && REPO_KEY_RE.test(key)).slice(0, 4)
+                        : []
+                      const folders = Array.isArray(item.folders)
+                        ? item.folders
+                            .filter(f => f && typeof f.id === 'string' && PROJECT_ID.test(f.id) && oneLine(f.name, 80))
+                            .slice(0, 8)
+                            .map(f => {
+                              const fKeys = Array.isArray(f.repoKeys)
+                                ? f.repoKeys.filter(key => typeof key === 'string' && REPO_KEY_RE.test(key)).slice(0, 4)
+                                : []
+                              return {
+                                id: f.id,
+                                name: f.name,
+                                ...(fKeys.length ? { repoKeys: fKeys } : {}),
+                                ...(typeof f.branch === 'string' && BRANCH_RE.test(f.branch) ? { branch: f.branch } : {}),
+                                ...(typeof f.commit === 'string' && COMMIT_RE.test(f.commit)
+                                  ? { commit: f.commit.slice(0, 7).toLowerCase() }
+                                  : {}),
+                                ...(typeof f.fullCommit === 'string' && FULL_COMMIT_RE.test(f.fullCommit)
+                                  ? { fullCommit: f.fullCommit.toLowerCase() }
+                                  : {}),
+                              }
+                            })
+                        : []
+                      return {
+                        id: item.id,
+                        name: item.name,
+                        ...(repoKeys.length ? { repoKeys } : {}),
+                        ...(typeof item.branch === 'string' && BRANCH_RE.test(item.branch) ? { branch: item.branch } : {}),
+                        ...(typeof item.commit === 'string' && COMMIT_RE.test(item.commit)
+                          ? { commit: item.commit.slice(0, 7).toLowerCase() }
+                          : {}),
+                        ...(typeof item.fullCommit === 'string' && FULL_COMMIT_RE.test(item.fullCommit)
+                          ? { fullCommit: item.fullCommit.toLowerCase() }
+                          : {}),
+                        ...(folders.length ? { folders } : {}),
+                      }
+                    })
+                : []
+              const sourceRepoKeys = Array.isArray(value.sourceRepoKeys)
+                ? value.sourceRepoKeys.filter(key => typeof key === 'string' && REPO_KEY_RE.test(key)).slice(0, 4)
+                : []
+              const agents = Array.isArray(value.agents)
+                ? value.agents
+                    .filter(item => item && validWorkAgent(item.id) && oneLine(item.name, 80))
+                    .slice(0, 64)
+                    .map(({ id, name }) => ({ id, name }))
+                : []
+              return {
+                ok: true,
+                hostId,
+                canRun: value.canRun === true,
+                harnesses,
+                ...(typeof value.defaultHarnessId === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}$/u.test(value.defaultHarnessId)
+                  ? { defaultHarnessId: value.defaultHarnessId }
+                  : {}),
+                workspaces,
+                ...(sourceRepoKeys.length ? { sourceRepoKeys } : {}),
+                agents,
+                canDeliverAgent: value.canDeliverAgent === true,
+                ...(value.reachability && typeof value.reachability === 'object'
+                  ? {
+                      reachability: {
+                        relayConfigured: value.reachability.relayConfigured === true,
+                        relayConnected: value.reachability.relayConnected === true,
+                        pushConfigured: value.reachability.pushConfigured === true,
+                      },
+                    }
+                  : {}),
+              }
+            })
+        : Promise.resolve(computerResult(undefined))
+    /** Hands off a local session or agent task to a cloud computer after native confirmation. */
+    api.cloudHandoff = input => {
+      if (!input || typeof input !== 'object' || !matches(input.hostId, HOST_ID)) return Promise.resolve(computerResult(undefined))
+      const {
+        hostId,
+        hostName,
+        sourceKey,
+        mode,
+        requestId,
+        text,
+        workspaceId,
+        expectedFolderId,
+        expectedCommit,
+        harnessId,
+        agentId,
+        useWorktree,
+        retry,
+      } = input
+      if (
+        (mode !== 'code' && mode !== 'agent')
+        || typeof requestId !== 'string'
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(requestId)
+        || typeof text !== 'string'
+        || text.trim().length === 0
+        || text.length > 16_000
+      )
+        return Promise.resolve(computerResult(undefined))
+      const payload = {
+        hostId,
+        ...(typeof hostName === 'string' && hostName.trim().length > 0 && hostName.length <= 120 ? { hostName: hostName.trim() } : {}),
+        ...(typeof sourceKey === 'string' && sourceKey.length > 0 && sourceKey.length <= 200 ? { sourceKey } : {}),
+        mode,
+        requestId,
+        text,
+        ...(typeof workspaceId === 'string' && PROJECT_ID.test(workspaceId) ? { workspaceId } : {}),
+        ...(typeof expectedFolderId === 'string' && PROJECT_ID.test(expectedFolderId) ? { expectedFolderId } : {}),
+        ...(typeof expectedCommit === 'string' && /^[0-9a-f]{40}$/iu.test(expectedCommit)
+          ? { expectedCommit: expectedCommit.toLowerCase() }
+          : {}),
+        ...(typeof harnessId === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}$/u.test(harnessId) ? { harnessId } : {}),
+        ...(validWorkAgent(agentId) ? { agentId } : {}),
+        ...(useWorktree === true ? { useWorktree: true } : {}),
+        ...(retry === true ? { retry: true } : {}),
+      }
+      const VALID_STATUSES = new Set([
+        'sending',
+        'running',
+        'waiting-approval',
+        'completed',
+        'failed',
+        'cancelled',
+        'interrupted',
+        'unknown',
+      ])
+      return ipcRenderer.invoke('latch:computers:cloud-handoff', 'handoff', payload).then(value => {
+        if (!value || value.ok !== true || value.hostId !== hostId) {
+          const base = computerResult(value)
+          const rawBaseline = value?.baseline
+          const baseline =
+            rawBaseline && typeof rawBaseline === 'object'
+              ? {
+                  ...(typeof rawBaseline.folderId === 'string' && PROJECT_ID.test(rawBaseline.folderId)
+                    ? { folderId: rawBaseline.folderId }
+                    : {}),
+                  ...(typeof rawBaseline.repoKey === 'string'
+                  && /^[a-z0-9.-]{1,100}(?::\d{1,5})?\/[A-Za-z0-9._/-]{1,140}$/u.test(rawBaseline.repoKey)
+                    ? { repoKey: rawBaseline.repoKey }
+                    : {}),
+                  ...(typeof rawBaseline.branch === 'string' && /^[A-Za-z0-9._/@+-]{1,80}$/u.test(rawBaseline.branch)
+                    ? { branch: rawBaseline.branch }
+                    : {}),
+                  ...(typeof rawBaseline.commit === 'string' && /^[0-9a-f]{7,40}$/iu.test(rawBaseline.commit)
+                    ? { commit: rawBaseline.commit.slice(0, 7).toLowerCase() }
+                    : {}),
+                  ...(typeof rawBaseline.fullCommit === 'string' && /^[0-9a-f]{40}$/iu.test(rawBaseline.fullCommit)
+                    ? { fullCommit: rawBaseline.fullCommit.toLowerCase() }
+                    : {}),
+                }
+              : undefined
+          return {
+            ...base,
+            ...(value?.unknown === true ? { unknown: true } : {}),
+            ...(value?.deliveryStatus === 'sending' ? { deliveryStatus: 'sending' } : {}),
+            ...(value?.canRetry === true ? { canRetry: true } : {}),
+            ...(matches(value?.sessionId, SESSION_ID) ? { sessionId: value.sessionId } : {}),
+            ...(baseline && Object.keys(baseline).length ? { baseline } : {}),
+          }
+        }
+        const status = typeof value.status === 'string' && VALID_STATUSES.has(value.status) ? value.status : undefined
+        const failure = shortText(value.failure, 240) ? value.failure : undefined
+        return {
+          ok: true,
+          hostId,
+          mode: value.mode === 'agent' ? 'agent' : 'code',
+          ...(matches(value.sessionId, SESSION_ID) ? { sessionId: value.sessionId } : {}),
+          ...(validWorkAgent(value.agentId) ? { agentId: value.agentId } : {}),
+          ...(status ? { status } : {}),
+          ...(failure ? { failure } : {}),
+          ...(value.canRetry === true ? { canRetry: true } : {}),
+        }
+      })
+    }
+    const VALID_PENDING_STATES = new Set(['submitting', 'sending', 'unknown', 'done', 'rejected'])
+    const VALID_PENDING_STATUSES = new Set([
+      'sending',
+      'running',
+      'waiting-approval',
+      'completed',
+      'failed',
+      'cancelled',
+      'interrupted',
+      'unknown',
+    ])
+    const pendingCloudHandoffView = (sourceKey, entry) => {
+      if (
+        typeof sourceKey !== 'string'
+        || sourceKey.length === 0
+        || sourceKey.length > 200
+        || !entry
+        || typeof entry !== 'object'
+        || !matches(entry.hostId, HOST_ID)
+        || typeof entry.requestId !== 'string'
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(entry.requestId)
+        || (entry.mode !== 'code' && entry.mode !== 'agent')
+        || !VALID_PENDING_STATES.has(entry.state)
+        || typeof entry.brief !== 'string'
+      )
+        return undefined
+      return {
+        sourceKey,
+        requestId: entry.requestId,
+        hostId: entry.hostId,
+        hostName: shortText(entry.hostName, 80) ? entry.hostName : entry.hostId,
+        mode: entry.mode,
+        workspaceId: typeof entry.workspaceId === 'string' && PROJECT_ID.test(entry.workspaceId) ? entry.workspaceId : '',
+        ...(typeof entry.folderId === 'string' && PROJECT_ID.test(entry.folderId) ? { folderId: entry.folderId } : {}),
+        ...(typeof entry.expectedCommit === 'string' && /^[0-9a-f]{40}$/iu.test(entry.expectedCommit)
+          ? { expectedCommit: entry.expectedCommit.toLowerCase() }
+          : {}),
+        harnessId:
+          typeof entry.harnessId === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}$/u.test(entry.harnessId) ? entry.harnessId : '',
+        agentId: validWorkAgent(entry.agentId) ? entry.agentId : '',
+        useWorktree: entry.useWorktree === true,
+        brief: entry.brief.slice(0, 16_000),
+        state: entry.state,
+        error: typeof entry.error === 'string' ? entry.error.slice(0, 240) : '',
+        ...(typeof entry.errorCode === 'string' && /^[a-z0-9-]{1,40}$/u.test(entry.errorCode) ? { errorCode: entry.errorCode } : {}),
+        ...(typeof entry.canRetry === 'boolean' ? { canRetry: entry.canRetry } : {}),
+        ...(matches(entry.sessionId, SESSION_ID) ? { sessionId: entry.sessionId } : {}),
+        ...(typeof entry.status === 'string' && VALID_PENDING_STATUSES.has(entry.status) ? { status: entry.status } : {}),
+        ...(shortText(entry.failure, 240) ? { failure: entry.failure } : {}),
+      }
+    }
+    /** Reads main-process in-memory pending Cloud Handoff record for `sourceKey` (survives renderer reload without browser storage). */
+    api.pendingCloudHandoff = sourceKey => {
+      if (typeof sourceKey !== 'string' || sourceKey.length === 0 || sourceKey.length > 200) return Promise.resolve(undefined)
+      return ipcRenderer.invoke('latch:computers:cloud-handoff', 'pending', { sourceKey }).then(value => {
+        const entry = value?.ok === true ? value.pending : undefined
+        return pendingCloudHandoffView(sourceKey, entry)
+      })
+    }
+    /** Subscribes to live main-process Cloud Handoff state transitions so reloaded pages never stay stuck in `submitting`. */
+    api.subscribeCloudHandoffPending = callback => {
+      if (typeof callback !== 'function') return () => {}
+      const listener = (_event, raw) => {
+        if (!raw || typeof raw !== 'object') return
+        const sourceKey = typeof raw.sourceKey === 'string' && raw.sourceKey.length > 0 && raw.sourceKey.length <= 200 ? raw.sourceKey : ''
+        if (!sourceKey) return
+        if (raw.pending === null || raw.pending === undefined) {
+          callback({ sourceKey, pending: null })
+          return
+        }
+        const pending = pendingCloudHandoffView(sourceKey, raw.pending)
+        if (pending) callback({ sourceKey, pending })
+      }
+      ipcRenderer.on('latch:computers:cloud-handoff-changed', listener)
+      return () => ipcRenderer.removeListener('latch:computers:cloud-handoff-changed', listener)
+    }
+    /** Explicitly discards the main-process pending Cloud Handoff record for `sourceKey`. */
+    api.discardCloudHandoff = (sourceKey, requestId) => {
+      if (typeof sourceKey !== 'string' || sourceKey.length === 0 || sourceKey.length > 200)
+        return Promise.resolve(computerResult(undefined))
+      return ipcRenderer.invoke('latch:computers:cloud-handoff', 'discard', { sourceKey, requestId }).then(computerResult)
+    }
     /** `clipboard`: the link another computer's 复制链接 put there; `file`: a code file chosen in the system's panel. */
     api.add = source => ipcRenderer.invoke('latch:computers:add', source === 'file' ? 'file' : 'clipboard').then(computerResult)
     api.cancelAdd = () => ipcRenderer.invoke('latch:computers:cancel-add').then(computerResult)
@@ -830,12 +1399,21 @@ function computersApi(full) {
         if (typeof input.installKey !== 'boolean') return Promise.resolve(computerResult(undefined))
         payload.installKey = input.installKey
       }
+      if (input.configureSystemd !== undefined) {
+        if (typeof input.configureSystemd !== 'boolean') return Promise.resolve(computerResult(undefined))
+        payload.configureSystemd = input.configureSystemd
+      }
       return ipcRenderer.invoke('latch:computers:ssh-prompt', promptId, payload).then(computerResult)
     }
-    /** Starts a stopped remote Latch Host over SSH (by listed SSH hostId or raw SSH target). */
+    api.sshTools = sshToolsApi()
+    api.manageSsh = (hostId, mode) =>
+      matches(hostId, HOST_ID) && (mode === 'reconnect' || mode === 'update' || mode === 'systemd')
+        ? ipcRenderer.invoke('latch:computers:manage-ssh', hostId, mode).then(computerResult)
+        : Promise.resolve(computerResult(undefined))
+    /** Starts a stopped remote Latch Host over SSH for a verified binding only. */
     api.startSshHost = targetOrHostId => {
       const trimmed = typeof targetOrHostId === 'string' ? targetOrHostId.trim() : ''
-      if (!HOST_ID.test(trimmed) && !sshTargetText(trimmed)) {
+      if (!HOST_ID.test(trimmed)) {
         return Promise.resolve({ ok: false, error: 'ssh-target-invalid', message: '' })
       }
       return ipcRenderer.invoke('latch:computers:start-ssh-host', trimmed).then(value => {
@@ -887,6 +1465,7 @@ const remoteControlResult = value => {
 }
 const remoteControlApi = SSH_MANAGED
   ? Object.freeze({
+      showTools: projectId => ipcRenderer.invoke('latch:computers:ssh-show', undefined, projectId).then(computerResult),
       browse: input => {
         if (input !== undefined && (!input || typeof input !== 'object' || Array.isArray(input))) {
           return Promise.resolve(REMOTE_CONTROL_INVALID)

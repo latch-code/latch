@@ -1,4 +1,6 @@
 import '../styles/lazy/agents.css'
+import { buildRemoteFeedItems, buildRemotePinnedItems, RemoteComputersFooter, RemoteUnifiedRow } from './ComputerAgents.tsx'
+import { currentShell } from '../core/shell.ts'
 import '../styles/lazy/external-messages.css'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMinuteClock } from '../core/hostClock.ts'
@@ -65,6 +67,7 @@ import {
   buildUnifiedChats,
   formatImTime,
   serverPinsMap,
+  sortUnifiedFeed,
   UNIFIED_COPY,
   useUnifiedPinOrder,
   useUnifiedPins,
@@ -91,6 +94,10 @@ const COPY = defineCopy(
     archivedCount: (count: number) => `已归档的聊天（${formatNumber(count)}）`,
     archived: '已归档',
     delegatedActive: (count: number) => `派出的代码会话（${formatNumber(count)}）`,
+    newChatMenu: '新建聊天或 Agent',
+    newLocalAgent: '新建本机 Agent',
+    newRemoteAgent: (name: string) => `在 ${name} 上新建 Agent`,
+    manageComputers: '添加或管理电脑…',
   },
   {
     state: { waiting: 'Waiting for you', running: 'Working', failed: 'Failed' },
@@ -108,6 +115,10 @@ const COPY = defineCopy(
     archivedCount: (count: number) => `Archived chats (${formatNumber(count)})`,
     archived: 'Archived',
     delegatedActive: (count: number) => `Active delegated code tasks (${formatNumber(count)})`,
+    newChatMenu: 'New chat or Agent',
+    newLocalAgent: 'New local Agent',
+    newRemoteAgent: (name: string) => `New Agent on ${name}`,
+    manageComputers: 'Add or manage computers…',
   },
 )
 
@@ -286,6 +297,7 @@ interface UnifiedAgentRowProps {
   canDelete: boolean
   deleteDisabled: boolean
   timeText: string
+  computerName?: string | undefined
   nextRunAt?: string | undefined
   nextRunText?: string | undefined
   prefetchTaskId?: string | undefined
@@ -317,6 +329,7 @@ function sameAgentRowProps(prev: UnifiedAgentRowProps, next: UnifiedAgentRowProp
     && prev.canDelete === next.canDelete
     && prev.deleteDisabled === next.deleteDisabled
     && prev.timeText === next.timeText
+    && prev.computerName === next.computerName
     && prev.nextRunAt === next.nextRunAt
     && prev.nextRunText === next.nextRunText
     && prev.prefetchTaskId === next.prefetchTaskId
@@ -359,6 +372,7 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
   canDelete,
   deleteDisabled,
   timeText,
+  computerName,
   nextRunAt,
   nextRunText,
   prefetchTaskId,
@@ -396,13 +410,17 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
         onClick={() => onOpenAgent(row, continuing)}>
         <span className="unified-im-avatar-wrap">
           <AgentAvatar avatar={row.avatar} size={36} state={faceState(row, frozen)} />
+          {row.workComputer && (
+            <span className="unified-im-remote-badge" aria-hidden="true">
+              <Icon icon={Laptop} size={12} />
+            </span>
+          )}
         </span>
         <span className="unified-im-body">
           <span className="unified-im-top">
             <span className="space-agent-name unified-im-title">
               <VisibleText text={row.name} />
             </span>
-            {row.workComputer && <span className="agent-work-computer-label">{AGENT_SPACE_COPY.workComputer}</span>}
             {!showTasks && activeDelegatedCount > 0 && (
               <Count
                 value={activeDelegatedCount}
@@ -421,6 +439,14 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
           </span>
           <span className="unified-im-bottom">
             <span className="unified-im-preview" data-tone={item.previewTone}>
+              {row.workComputer && (
+                <>
+                  <span className="unified-im-prefix">
+                    <VisibleText text={computerName ?? AGENT_SPACE_COPY.workComputer} />
+                  </span>
+                  <span aria-hidden="true"> · </span>
+                </>
+              )}
               {item.previewPrefix && <span className="unified-im-prefix">{item.previewPrefix}: </span>}
               <VisibleText text={item.previewText || continuing?.title || ''} />
             </span>
@@ -767,10 +793,10 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   const removing = removal
   const removingGone = Boolean(removal && listedAgentMap(snapshot)?.has(removal.id) === false)
 
-  const activeAgentId = page ? undefined : currentAgent(shell)
-  const sourceId = !page && route.entry === 'sessions' && !route.start ? shell.selectedId : null
+  const activeAgentId = page || shell.remoteStageActive ? undefined : currentAgent(shell)
+  const sourceId = !page && !shell.remoteStageActive && route.entry === 'sessions' && !route.start ? shell.selectedId : null
   const sourceOwner = sourceId ? shell.external?.bySession.get(sourceId)?.agentId : undefined
-  const activeRoomId = route.entry === 'agents' ? route.roomId : undefined
+  const activeRoomId = !shell.remoteStageActive && route.entry === 'agents' ? route.roomId : undefined
   const activeKey = activeRoomId ? `room:${activeRoomId}` : activeAgentId ? `agent:${activeAgentId}` : undefined
 
   const refreshShell = useStableCallback(() => shell.refresh())
@@ -798,6 +824,22 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
     [snapshot.agentChats, snapshot.customAgents, snapshot.generalAgent, rooms, readingKey],
   )
   const seenState = useUnifiedSeen(snapshot.host?.hostId, readingKey, activeReplyAt)
+  const localDesktop = !page && !locked && !!shell.desktopComputers?.activeHostId && !currentShell()?.remote
+  const remoteScope = localDesktop ? `other.${snapshot.device.id}` : undefined
+  const [remotePins, saveRemotePins] = useUnifiedPinOrder(remoteScope)
+  const remoteActiveId = shell.position?.agentId ?? shell.position?.roomId
+  const activeRemoteRawKey = remoteActiveId && shell.remoteStageActive ? `${shell.activeHostId}:${remoteActiveId}` : undefined
+  // Only advance read cursors for the actually displayed (`settledHostId`) computer, never an optimistic pending switch.
+  const readingRemoteRawKey =
+    remoteActiveId && shell.remoteStageActive && shell.settledHostId ? `${shell.settledHostId}:${remoteActiveId}` : undefined
+  const activeRemoteReplyAt = useMemo(() => {
+    if (!readingRemoteRawKey || !shell.settledHostId) return undefined
+    const comp = shell.desktopComputers?.computers.find(item => item.hostId === shell.settledHostId)
+    if (!comp || comp.state !== 'online') return undefined
+    const found = [...(comp.agents ?? []), ...(comp.rooms ?? [])].find(item => item.id === remoteActiveId)
+    return found?.lastReplyAt
+  }, [readingRemoteRawKey, shell.desktopComputers?.computers, shell.settledHostId, remoteActiveId])
+  const remoteSeen = useUnifiedSeen(remoteScope, readingRemoteRawKey, activeRemoteReplyAt)
   const { pinned, feed } = useMemo(
     () =>
       buildUnifiedChats({
@@ -813,22 +855,116 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
       }),
     [snapshot, rows, rooms, frozen, optimisticPins, seenState.seen, seenState.baseline, readingKey, pinOrder],
   )
+  const remotePinnedItems = useMemo(
+    () =>
+      localDesktop
+        ? buildRemotePinnedItems(shell.desktopComputers?.computers, remotePins, remoteSeen.seen, remoteSeen.baseline, activeRemoteRawKey)
+        : [],
+    [localDesktop, shell.desktopComputers?.computers, remotePins, remoteSeen.seen, remoteSeen.baseline, activeRemoteRawKey],
+  )
+  const remoteFeedItems = useMemo(
+    () =>
+      localDesktop
+        ? buildRemoteFeedItems(
+            shell.desktopComputers?.computers,
+            shell.preferences.computerOrder,
+            remotePins,
+            remoteSeen.seen,
+            remoteSeen.baseline,
+            activeRemoteRawKey,
+          )
+        : [],
+    [
+      localDesktop,
+      shell.desktopComputers?.computers,
+      shell.preferences.computerOrder,
+      remotePins,
+      remoteSeen.seen,
+      remoteSeen.baseline,
+      activeRemoteRawKey,
+    ],
+  )
+  const remoteComputers = useMemo(
+    () => (localDesktop ? (shell.desktopComputers?.computers ?? []).filter(item => !item.local) : []),
+    [localDesktop, shell.desktopComputers?.computers],
+  )
+  const computerNameByHostId = useMemo(
+    () => new Map((shell.desktopComputers?.computers ?? []).map(item => [item.hostId, item.name] as const)),
+    [shell.desktopComputers?.computers],
+  )
+  const liveRemoteAgentsByTarget = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const comp of remoteComputers) {
+      if (comp.state !== 'online' || !comp.agents?.length) continue
+      for (const agent of comp.agents) {
+        map.set(`${comp.hostId}:${agent.id}`, agent.name.trim().toLowerCase())
+      }
+    }
+    return map
+  }, [remoteComputers])
+  const allPinned = useMemo(() => {
+    const combined = [...pinned, ...remotePinnedItems]
+    if (!pinOrder.length || combined.length <= 1) return combined
+    const rank = new Map(pinOrder.map((key, index) => [key, index]))
+    return combined.toSorted((a, b) => (rank.get(a.key) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.key) ?? Number.MAX_SAFE_INTEGER))
+  }, [pinned, remotePinnedItems, pinOrder])
+  const effectivePinActiveKey = activeRemoteRawKey ? `remote:${activeRemoteRawKey}` : activeKey
+  const toggleRemotePin = useStableCallback((rawKey: string) => {
+    const unifiedKey = `remote:${rawKey}`
+    if (remotePins.includes(rawKey)) {
+      saveRemotePins(remotePins.filter(saved => saved !== rawKey))
+      savePinOrder(pinOrder.filter(saved => saved !== unifiedKey))
+    } else {
+      saveRemotePins([rawKey, ...remotePins])
+      savePinOrder([unifiedKey, ...pinOrder.filter(saved => saved !== unifiedKey)])
+    }
+  })
+  const handleManageComputer = useStableCallback((hostId: string) => {
+    shell.openSettings('computers', { manageComputer: hostId })
+  })
 
-  // If a `resume` task is explicitly promoted (phone home), bring its owner row to the top of the feed.
+  // Merge local + remote unpinned chats into one IM feed; deduplicate empty identical-name local workComputer mirrors
+  // (such as auto-created room bindings) when the direct online cloud Agent is already shown in the unified list.
   const orderedFeed = useMemo(() => {
-    if (!resume) return feed
+    const agentById = listedAgentMap(snapshot)
+    const filteredLocal = localDesktop
+      ? feed.filter(item => {
+          if (item.kind !== 'agent' || !item.row?.workComputer) return true
+          const summary = agentById?.get(item.id)
+          const target = summary?.workComputer
+          if (!target) return true
+          const remoteName = liveRemoteAgentsByTarget.get(`${target.hostId}:${target.agentId}`)
+          if (!remoteName || remoteName !== item.row.name.trim().toLowerCase()) return true
+          const slot = snapshot.agentChats?.[item.id]
+          if (slot?.state === 'ready' || item.row.topics.length > 0 || activeAgentId === item.id) return true
+          return false
+        })
+      : feed
+    const combined = remoteFeedItems.length > 0 ? sortUnifiedFeed([...filteredLocal, ...remoteFeedItems]) : filteredLocal
+    if (!resume) return combined
     const ownerId = topicOwner(resume)
-    if (!ownerId) return feed
-    const hit = feed.find(item => item.kind === 'agent' && item.id === ownerId && !item.row?.gone)
-    return hit ? [hit, ...feed.filter(item => item !== hit)] : feed
-  }, [feed, resume])
+    if (!ownerId) return combined
+    const hit = combined.find(item => item.kind === 'agent' && !item.remoteComputer && item.id === ownerId && !item.row?.gone)
+    return hit ? [hit, ...combined.filter(item => item !== hit)] : combined
+  }, [feed, remoteFeedItems, localDesktop, snapshot, liveRemoteAgentsByTarget, activeAgentId, resume])
 
   const handleOpenTopic = useStableCallback((id: string) => shell.choose(id))
   const handleOpenItem = useStableCallback((item: UnifiedChatItem) => {
+    if (item.remoteComputer) {
+      const { hostId, live, itemId } = item.remoteComputer
+      if (!live) {
+        shell.openSettings('computers', { manageComputer: hostId })
+        return
+      }
+      shell.navigateComputer(hostId, item.kind === 'room' ? { kind: 'room', roomId: itemId } : { kind: 'agent', agentId: itemId })
+      return
+    }
+    shell.returnToLocalStage()
     if (item.kind === 'room') shell.openAgentRoom(item.id)
     else if (item.row) openRow(shell, item.row)
   })
   const handleOpenAgent = useStableCallback((row: RosterRow, continuing?: TaskSummary) => {
+    shell.returnToLocalStage()
     if (continuing && shell.delegation.pendingFor(row.id) === null) shell.choose(continuing.id)
     else openRow(shell, row)
   })
@@ -862,7 +998,17 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
     }
   })
   const handleTogglePin = useStableCallback((item: UnifiedChatItem) => {
+    if (item.remoteComputer) {
+      toggleRemotePin(`${item.remoteComputer.hostId}:${item.remoteComputer.itemId}`)
+      return
+    }
     void togglePin(item)
+  })
+  const handleReorderPins = useStableCallback((orderedKeys: string[]) => {
+    // Persist one unified cross-computer order so dragging a remote Agent before a local Agent survives reload.
+    savePinOrder(orderedKeys)
+    const remoteKeys = orderedKeys.filter(k => k.startsWith('remote:')).map(k => k.slice('remote:'.length))
+    if (remoteKeys.length) saveRemotePins(remoteKeys)
   })
   const handleRenameRoom = useStableCallback(async (room: AgentRoomSummary, title: string) => {
     try {
@@ -899,8 +1045,11 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   })
 
   const storageKey = `latch.agent-tasks.${snapshot.host?.hostId ?? ''}.${snapshot.device.id}`
-  const empty = !page && !locked && orderedFeed.length === 0 && snapshot.customAgents !== undefined
   const showNewRoomBtn = canRooms && canWrite && roomAgents.length > 0
+  const writableRemotes = remoteComputers.filter(c => c.state === 'online' && c.canRun && !!c.agents)
+  const showUnifiedPlusMenu = localDesktop && remoteComputers.length > 0 && (showNewRoomBtn || canWrite || writableRemotes.length > 0)
+  const empty = !page && !locked && orderedFeed.length === 0 && !showUnifiedPlusMenu && snapshot.customAgents !== undefined
+  const agentMapForFeed = useMemo(() => listedAgentMap(snapshot), [snapshot])
 
   return (
     <nav className="space-list" aria-label={AGENT_SPACE_COPY.myAgents} data-people="roster" data-page={page ? '' : undefined}>
@@ -932,15 +1081,15 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
         </section>
       )}
 
-      {!locked && pinned.length > 0 && (
+      {!locked && allPinned.length > 0 && (
         <UnifiedPinnedGrid
-          items={pinned}
-          activeKey={activeKey}
+          items={allPinned}
+          activeKey={effectivePinActiveKey}
           frozen={frozen}
           canWrite={canWrite}
           folded={pinsFolded}
           onToggleFold={togglePinsFolded}
-          onReorder={savePinOrder}
+          onReorder={handleReorderPins}
           onOpen={handleOpenItem}
           onPrefetch={handlePrefetchItem}
           onUnpin={handleTogglePin}
@@ -951,10 +1100,72 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
 
       {!empty && (
         <section className="space-group unified-chats-section" aria-label="Agent">
-          {(!page || showNewRoomBtn) && (
+          {(!page || showNewRoomBtn || showUnifiedPlusMenu) && (
             <div className="space-head unified-chats-head">
               <span>{UNIFIED_COPY.chats}</span>
-              {showNewRoomBtn && <IconButton size="xs" icon={PlusGlyph} label={ROOM_COPY.newRoom} onClick={() => setCreatingRoom(true)} />}
+              {showUnifiedPlusMenu ? (
+                <Menu
+                  label={COPY.newChatMenu}
+                  placement="bottom-end"
+                  sections={[
+                    {
+                      id: 'create',
+                      items: [
+                        ...(showNewRoomBtn
+                          ? [
+                              {
+                                id: 'room',
+                                label: ROOM_COPY.newRoom,
+                                leading: <Icon icon={Users} size={14} />,
+                                onSelect: () => setCreatingRoom(true),
+                              },
+                            ]
+                          : []),
+                        ...(canWrite
+                          ? [
+                              {
+                                id: 'local-agent',
+                                label: COPY.newLocalAgent,
+                                leading: <Icon icon={PlusGlyph} size={14} />,
+                                onSelect: () => {
+                                  shell.returnToLocalStage()
+                                  shell.openMyAgent({ id: 'new' })
+                                },
+                              },
+                            ]
+                          : []),
+                      ],
+                    },
+                    ...(writableRemotes.length > 0
+                      ? [
+                          {
+                            id: 'remote-create',
+                            items: writableRemotes.map(comp => ({
+                              id: `remote:${comp.hostId}`,
+                              label: COPY.newRemoteAgent(comp.name),
+                              leading: <Icon icon={Laptop} size={14} />,
+                              onSelect: () => shell.navigateComputer(comp.hostId, { kind: 'new-agent' }),
+                            })),
+                          },
+                        ]
+                      : []),
+                    {
+                      id: 'computers',
+                      items: [
+                        {
+                          id: 'manage-computers',
+                          label: COPY.manageComputers,
+                          leading: <Icon icon={SettingsGlyph} size={14} />,
+                          onSelect: () => shell.openSettings('computers', { addComputer: true }),
+                        },
+                      ],
+                    },
+                  ]}
+                  trigger={props => <IconButton {...props} size="xs" icon={PlusGlyph} label={COPY.newChatMenu} />}
+                />
+              ) : (
+                showNewRoomBtn && <IconButton size="xs" icon={PlusGlyph} label={ROOM_COPY.newRoom} onClick={() => setCreatingRoom(true)} />
+              )}
             </div>
           )}
           {locked ? (
@@ -963,6 +1174,20 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
             <>
               <ul className="agent-roster unified-im-list" aria-label={AGENT_SPACE_COPY.myAgents} data-page={page ? '' : undefined}>
                 {orderedFeed.map(item => {
+                  if (item.remoteComputer) {
+                    const rawKey = `${item.remoteComputer.hostId}:${item.remoteComputer.itemId}`
+                    return (
+                      <RemoteUnifiedRow
+                        key={item.key}
+                        item={item}
+                        active={rawKey === activeRemoteRawKey}
+                        now={now}
+                        onNavigate={shell.navigateComputer}
+                        onManage={handleManageComputer}
+                        onTogglePin={toggleRemotePin}
+                      />
+                    )
+                  }
                   const timeText = formatImTime(item.activityAt, now)
                   if (item.kind === 'agent') {
                     const row = item.row!
@@ -974,6 +1199,8 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                     const prefetchTaskId = continuing?.id ?? rowSession(snapshot, row)
                     const nextAt = page && !row.gone ? nextRun(snapshot, row.id) : undefined
                     const nextText = nextAt ? COPY.next(whenWords(nextAt, now)) : undefined
+                    const workHostId = row.workComputer ? agentMapForFeed?.get(row.id)?.workComputer?.hostId : undefined
+                    const computerName = workHostId ? computerNameByHostId.get(workHostId) : undefined
                     return (
                       <UnifiedAgentRow
                         key={item.key}
@@ -985,6 +1212,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                         canDelete={canDelete}
                         deleteDisabled={offline || writes.held || writes.saving}
                         timeText={timeText}
+                        computerName={computerName}
                         nextRunAt={nextAt}
                         nextRunText={nextText}
                         prefetchTaskId={prefetchTaskId}
@@ -1047,6 +1275,8 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
           )}
         </section>
       )}
+
+      {localDesktop && <RemoteComputersFooter shell={shell} />}
 
       {!locked && archived > 0 && (
         <button

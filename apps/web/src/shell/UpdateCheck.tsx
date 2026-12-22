@@ -1,5 +1,5 @@
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { AppSnapshot } from '@latch-code/protocol'
+import type { AppSnapshot, HostUiMode } from '@latch-code/protocol'
 import {
   Button,
   ButtonLink,
@@ -28,6 +28,7 @@ import {
 } from '../core/build.ts'
 import { useShellUpdates } from '../core/shellUpdates.ts'
 import { UPDATE_COPY, releasePage, type UpdateActions } from '../core/appUpdate.ts'
+import { currentShell } from '../core/shell.ts'
 import type { UpdateView } from '../core/shell.ts'
 import { AppUpdate } from './AppUpdate.tsx'
 import { MarkTile } from '../components/BrandTile.tsx'
@@ -198,6 +199,9 @@ export function restartLatch(shell: Pick<ShellState, 'lifecycle' | 'setToast'>) 
 function UpdateCheck({
   hostId,
   hostBuild,
+  apiVersion,
+  uiMode,
+  remote = false,
   computer,
   headless = false,
   canRemoteRestart = false,
@@ -213,6 +217,9 @@ function UpdateCheck({
   hostId?: string | undefined
   /** `AppSnapshot.build`: the page that was beside the Host when it started. */
   hostBuild: string | undefined
+  apiVersion?: number | undefined
+  uiMode?: HostUiMode | undefined
+  remote?: boolean | undefined
   /** The computer's name for the old-Host words (`computerLabel`). */
   computer: string
   headless?: boolean | undefined
@@ -256,7 +263,7 @@ function UpdateCheck({
       void recheckHarnessesOnce(refresh)
     }
   }, [editableHarnesses, hostId, refresh])
-  const status = buildStatus({ page: PAGE_BUILD, host: hostBuild, served, checking, harnessChecking, app })
+  const status = buildStatus({ page: PAGE_BUILD, host: hostBuild, served, checking, harnessChecking, app, apiVersion, uiMode, remote })
   const words = buildStatusWords(status, harnesses)
   return (
     <Popover
@@ -699,6 +706,9 @@ export function ShellUpdateCheck({ shell }: { shell: ShellState }) {
     <UpdateCheck
       hostId={shell.snapshot.instanceId}
       hostBuild={shell.snapshot.build}
+      apiVersion={shell.snapshot.apiVersion}
+      uiMode={shell.snapshot.uiMode}
+      remote={Boolean(currentShell()?.remote)}
       computer={shell.computer}
       headless={shell.headless}
       canRemoteRestart={shell.remoteControl !== null}

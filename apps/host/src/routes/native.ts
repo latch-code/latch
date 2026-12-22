@@ -30,6 +30,7 @@ import { RELAY_NAME } from '@latch-code/link-client/relay-files'
 import { authFailure } from '../access.ts'
 import { parseP256Spki, randomNonce, verifyP256 } from '../crypto.ts'
 import type { NativeCloseLog } from '../diagnostics.ts'
+import { PACKAGED } from '../distribution.ts'
 import { createRelayEgress, type LookupFunction } from '../egress.ts'
 import { json, jsonBody, KIB, optionalJsonBody, safeDecode } from '../http-util.ts'
 import type { HostIdentity } from '../identity.ts'
@@ -177,6 +178,8 @@ export interface NativeRoutes extends RouteModule {
   wake(): void
   /** The region of the nearest connected official node, for the address book's hint. */
   nearestRelayRegion(): string | undefined
+  /** Number of configured relays that currently hold an active connected control connection. */
+  relayConnectedCount(): number
   /** Current relay traffic-shaping mode (`adaptive` low-power default or `strict` constant cover). */
   paddingMode(): NativePaddingMode
   /** The person's own relays that may carry lock-screen pushes: usable, with a registration key; connected ones first. */
@@ -1034,7 +1037,11 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
 
   async function start({ handle, fail, cleanup }: NativeStart): Promise<void> {
     nativeHost = await startNativeHost({
-      tlsBinary: join(codeRoot, 'dist/native/latch-native-tls'),
+      tlsBinary: join(
+        codeRoot,
+        'dist/native',
+        PACKAGED && process.platform === 'linux' ? `latch-native-tls-${process.arch}` : 'latch-native-tls',
+      ),
       identity,
       devices,
       enrollments,
@@ -1176,6 +1183,7 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
       relayController?.wake()
     },
     nearestRelayRegion: () => relayController?.nearestRegion(),
+    relayConnectedCount: () => (relayController?.status() ?? []).filter(item => item.status === 'connected').length,
     paddingMode: () => relayProfiles.snapshot().paddingMode ?? 'adaptive',
     relayPushTargets() {
       const status = new Map((relayController?.status() ?? []).map(item => [item.relayId, item.status]))

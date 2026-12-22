@@ -610,6 +610,7 @@ testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`
 `my-agents.e2e.ts` 检查窄侧栏长名、状态与菜单对齐，切换聊天、代码会话和协作时「团队编制」可达、名单位置稳定、草稿保留，以及平板的英文入口。另分别检查鼠标选中和键盘聚焦的快捷入口。个人主页的「代码会话」用 `personal-agent-upgrade.e2e.ts` 覆盖工作树目标、派发草稿、交回证据、跨设备追问、原地审批与撤权。该用例也用多轮派发检查侧栏前几项、折叠、待处理提醒、搜索和回跳；`agent-session-list.test.ts` 覆盖分批渲染和会话再次被使用的情形，`agent-workbench.test.ts` 验证多位 Agent 复用快照索引、追问后归属与批量审批范围。`personal-agent-upgrade.e2e.ts` 用临时 Git 和假模型验证三种宽度的混合分工、勾选依赖、追加授权与结果定位。iOS 的 `agent-batch-review`、`agent-batch-active`、`agent-batch-result` 分别展示审阅、执行和交回。\n\n「协作」用 `helper-chat.e2e.ts` 核对人工与主动联系、保留草稿、原回复定位和返回焦点，用 `team-auto.e2e.ts` 核对成员等待前置任务、从原对话和总览进入审批、交回和焦点恢复。`batch-approval.test.ts` 检查审阅时新到、变更及提交中撤权的请求。派发归属与追问去重见 `handoffs.test.ts` 和 `agent-workbench.test.ts`，缓存 MCP 清单后的直接输入、排队及 Code 引用见 `agent-consultations.test.ts`。
 
 - **先构建。** e2e 在同一个 Vitest 进程内用 `startTestHost` 启动 Host，页面来自 `dist/web`（或 `LATCH_E2E_UI_DIR`）；改客户端后先 `pnpm build`，否则测的是旧页面。
+- `apps/web/test/bundle-loading.test.ts` 使用正式分包配置核对入口依赖。登记页不应预加载预览媒体缓存，首次引导与已登录工作区不应提前加载通用设置。变更分包后用实际构建验证登记、引导和已登录页面，单看依赖列表无法判断模块初始化顺序。
 - `e2e/host-state.e2e.ts` 在临时目录替换两版页面，检查旧窗口的设置模块返回 404 后可手动载入新版，并恢复普通文字草稿。`e2e/settings-loading.e2e.ts` 验证同版网络恢复及组件渲染出错后的就地重试。
 - `e2e/page-recovery.e2e.ts` 用生产构建复现入口资源丢失、React 根异常与 PDF 模块请求失败，检查手动重载、配对及草稿恢复，并验证 PDF 可在原预览内重试。
 - **浏览器。** 默认用 `playwright install chromium` 装的 Chromium，设置 `LATCH_BROWSER_PATH` 时用该路径的 Chrome，都无头运行。WebKit 用例（`webkit.e2e.ts`、`preview-security-webkit.e2e.ts`，以及 `slash.e2e.ts` 等的 WebKit 分支）需要 `pnpm --filter @latch-code/e2e exec playwright install webkit`。
@@ -687,7 +688,11 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 - `desktop-recovery.e2e.ts` 终止隔离 Electron 的真实渲染进程，核对原窗口、原分区重新连上同一 Host，且读回已保存的草稿。主文档加载失败时检查原生重载，连续退出时检查「回到起始页」保留未确认的请求且没有重发。两台临时 Host 的用例覆盖主窗口内的远端视图、单独打开的远端窗口及恢复后的设备撤销。
 - `desktop-startup.e2e.ts` 记录主进程注册的 IPC 通道，核对首个窗口创建时已全部注册、之后没有新的；登记与持有凭据（启动续期在窗口之后）两次启动都要连上，并读到这台 Mac 在线。另一用例让 `host.json` 指向不存在的 `host.sock`，在启动失败页上展开「详情」，再以鼠标点按三个操作（剪贴板、访达、`app.relaunch` 与 `app.exit` 换成记录），最后检查页面自己发起的同一导航什么都不做。
 - `desktop-onboarding.e2e.ts` 走完首次引导的四步：Esc 不关闭、⌘↵ 前进、外观即时生效、测试通知与系统设置链接要一次真实点击、「继续」保存通知开关、末步写入记录后打开项目面板；已有会话的 Host 只写记录不显示。
-- 经 SSH 添加电脑从不运行真实 ssh（含 `ssh -G`）或读本机 `~/.ssh`：`apps/desktop/test/ssh-computers.test.ts` 用临时 home 与假 ssh 脚本（`readSshHosts` 一律传 `sshPath`），并在 `/bin/sh` 下用假 `latch` 运行远端脚本；`multi-host.e2e.ts` 的引导经 `ssh-computers.cjs` 的 `settings` 换上假 ssh 与临时 home。
+- `linux-host.e2e.ts` 用临时目录和假 SSH 检查键盘连接、安装前取消、传输校验失败、原地重试及三宽浅深色。`multi-host-list.e2e.ts` 暂缓远端首个文档验证最后点击，核对首击选中、目录更新、隐藏后释放详情流、恢复草稿、跨电脑搜索及 Agent 首聊。两者均需 `pnpm build` 及 `LATCH_ELECTRON_E2E=1`。
+- `apps/host/test/linux-cli.test.ts` 验证独立 npm 包、两种架构的 TLS 组件和 Linux 临时目录启动。`apps/desktop/test/ssh-computers.test.ts` 区分主连接确认转发后正常退出和隧道断开。`apps/web/test/computer-switch.test.ts` 验证目录断线恢复不重复写入，权限收窄后收起的 SSH 终端不再恢复。`apps/desktop/test/{linux-host,computer-navigation,ssh-tools}.test.ts` 检查安装与原端口、导航权限、后台回收、终端和转发的撤销。发布前还需另验实际 Linux 登录环境、目标 CPU 架构及组织的多因素认证。
+- `session-handoff.test.ts` 覆盖超时、无效回执和核对被拒时不重放写请求。`computer-switch.test.ts` 覆盖窗口隐藏后重开、分支变更和同一标签页刷新恢复建群。`agent-rooms.test.ts` 检查迟到的接力正文、成员撤销及驱动不能恢复时的手动重试。`linux-cli.test.ts` 检查设备间的请求隔离、旧索引恢复和日志中断。
+- 在一次性 Linux 环境验收时，分别检查系统 Node、版本管理器和私有运行时。在另一账号或目录启动独立测试实例，确认更新时只重启已核对的服务，退出 SSH 和重启系统后核对原身份。端口、目录和登录凭据只在隔离环境中使用。
+- 自动化用例经 SSH 添加电脑从不运行真实 ssh（含 `ssh -G`）或读本机 `~/.ssh`：`apps/desktop/test/ssh-computers.test.ts` 用临时 home 与假 ssh 脚本（`readSshHosts` 一律传 `sshPath`），并在 `/bin/sh` 下用假 `latch` 运行远端脚本；`multi-host.e2e.ts` 的引导经 `ssh-computers.cjs` 的 `settings` 换上假 ssh 与临时 home。
 - `desktop-first-use.e2e.ts` 用临时的假 DeepSeek Harness 验证首次打开模型面板会添加已安装的预设，读到模型与思考档位，重开复用同一份结果。
 - `desktop.e2e.ts` 用移动后的假 Harness 验证列表取消、详情等待（手机宽度下确认详情滚入视图）、拒绝与重试后读回新路径。`shell.e2e.ts` 用两份假 pi 验证升级命令适用官方安装方式、npm 领先时官方安装只按 pi.dev 提示，以及重新检测会读同一入口的新版；另用替身的桌面更新桥走一遍「检查更新」里的应用更新：下载、安装、等待与取消、失败重试、更新日志与会停用的插件，各步都不打开设置。
 - 模型服务用例阻断外部 DNS，只用本地假服务；终端用例用假终端组件，登录用例运行夹具里的假 `codex login`，从不运行真实 CLI 的登录。

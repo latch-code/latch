@@ -26,6 +26,21 @@ import type { HostNotificationsView } from './notifications.ts'
 import type { WorkItemSummary } from './work-items.ts'
 import type { WorkProposalSummary } from './work-proposals.ts'
 
+export const HOST_API_VERSION = 1
+
+/** Whether a Host serves bundled static web assets (`bundled`) or runs as a pure headless API server (`headless`). */
+export type HostUiMode = 'bundled' | 'headless'
+
+/** Honest offline reachability status on a computer (distinguishes configured vs currently connected). */
+export interface HostReachability {
+  /** Whether at least one Relay profile is configured on this Host. */
+  relayConfigured: boolean
+  /** Whether at least one configured Relay currently holds an active connected control connection. */
+  relayConnected: boolean
+  /** Whether at least one low-power push channel (Bark / ntfy / Webhook) is enabled. */
+  pushConfigured: boolean
+}
+
 export interface HostRuntimeInfo {
   platform: 'darwin' | 'linux' | 'other'
   /** True when the Host runs without a local desktop UI (Linux servers, containers, or explicit headless mode). */
@@ -179,11 +194,19 @@ export interface AppSnapshot {
   /** The Host's customisation in force (docs/CUSTOMIZATION.md); absent on older Hosts. */
   customization?: CustomizationState
   version?: string
+  /** Host HTTP/SSE API protocol version (`HOST_API_VERSION`). Absent from older Hosts. */
+  apiVersion?: number
+  /** Whether this Host bundles static web assets or runs headless without a web UI. Absent from older Hosts. */
+  uiMode?: HostUiMode
+  /** Host process code build digest, independent of static web assets. Absent from older Hosts. */
+  hostBuild?: string
   /**
    * The build of the page that was beside the Host when it started (`build.json` in its page directory), which a newer
-   * page compares with its own to say the Host needs a restart; absent from older Hosts and without that file.
+   * page compares with its own to say the Host needs a restart; absent from older Hosts and headless Hosts.
    */
   build?: string
+  /** Honest reachability when this computer's Mac is offline (Relay configured/connected, push channels). */
+  reachability?: HostReachability
   /** The Host's clock when it answered. */
   hostTime?: string
 }

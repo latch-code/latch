@@ -66,6 +66,7 @@ import { checkReasonText, configBody, ConfigRequests, configUncertain, type Conf
 import {
   browserDraftStorage,
   forgetStoredDrafts,
+  forgetRoomCreate,
   holdsExcerpt,
   listedSessions,
   removeAgentAnswers,
@@ -777,6 +778,7 @@ export function useSessionController({
     submission.setError('', draftKeyToTarget(previous))
   }, [inputKey])
   useLayoutEffect(() => {
+    if (!privateVisible || !access.scopes.has('view')) forgetRoomCreate(location.origin, snapshot.device.id)
     if (!privateVisible || !access.scopes.has('run')) forgetPrivateAgentCreation(location.origin, snapshot.device.id)
     if (!creatorAllowed) {
       setCreator(false)
@@ -2791,6 +2793,26 @@ export function useSessionController({
       sendingView: sendingMessageFor(snapshot, sessionOutgoing, selectedId, current),
     },
     startingChoice,
+    hasSessionDraft: () =>
+      Boolean(
+        draftStore.get()
+        || sessionAttachments.items.length
+        || sessionAttachments.preparing
+        || sessionPending
+        || sessionPreparing
+        || sessionSending,
+      ),
+    hasStartDraft: () =>
+      Boolean(
+        (inputId === null ? draftStore.get() : sessionDrafts.current.peek(newDraftKey, privateVisible))
+        || newAttachments.items.length
+        || newAttachments.preparing
+        || submission.fork
+        || creator
+        || homePending
+        || homeSending
+        || homePreparing,
+      ),
     homeComposerState: {
       startingChoice: undefined,
       selectedId: null,

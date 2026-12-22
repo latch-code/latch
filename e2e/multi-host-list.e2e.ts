@@ -1,6 +1,6 @@
 import { _electron, type ElectronApplication, type Page } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
-import type { IncomingMessage } from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { Server } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -47,12 +47,29 @@ const failureModel: HarnessPlugin = {
  */
 function recordRequests() {
   const seen: Array<{ where: string; text: string }> = []
+  const streams = new Map<IncomingMessage, { where: string; kind: 'detail' | 'directory' }>()
+  let gate: { where: string; hit: () => void; release: Promise<void> } | undefined
   const emit = Server.prototype.emit
   Server.prototype.emit = function (this: Server, event: string | symbol, ...args: unknown[]) {
     if (event === 'request') {
       const req = args[0] as IncomingMessage
       const address = this.address()
       const where = typeof address === 'string' ? address : address ? String(address.port) : '?'
+      if (gate && gate.where === where && (req.url === '/link/' || req.url === '/link/api/snapshot')) {
+        const pending = gate
+        gate = undefined
+        pending.hit()
+        void pending.release.then(() => Reflect.apply(emit, this, [event, ...args]))
+        return true
+      }
+      if (req.url?.startsWith('/link/api/events?')) {
+        const query = new URL(req.url, 'https://fixture.invalid').searchParams
+        if (query.has('activity') || query.has('directory')) {
+          streams.set(req, { where, kind: query.has('directory') ? 'directory' : 'detail' })
+          const response = args[1] as ServerResponse
+          response.once('close', () => streams.delete(req))
+        }
+      }
       const entry = { where, text: `${req.method} ${req.url}\n${JSON.stringify(req.headers)}\n` }
       seen.push(entry)
       const push = req.push.bind(req)
@@ -65,6 +82,23 @@ function recordRequests() {
   } as typeof Server.prototype.emit
   return {
     seen,
+    streams: (port: number) =>
+      [...streams.values()]
+        .filter(item => item.where === String(port))
+        .map(item => item.kind)
+        .sort(),
+    holdDocument(port: number) {
+      let arrive!: () => void
+      let release!: () => void
+      const hit = new Promise<void>(resolve => {
+        arrive = resolve
+      })
+      const wait = new Promise<void>(resolve => {
+        release = resolve
+      })
+      gate = { where: String(port), hit: arrive, release: wait }
+      return { hit, release }
+    },
     stop: () => {
       Server.prototype.emit = emit
     },
@@ -99,6 +133,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       }
       const aProject = await project(a, 'alpha-fixture-project', '甲方项目')
       const bProject = await project(b, 'bravo-fixture-project', '乙方项目')
+      const emptyProject = await project(b, 'bravo-empty', '空项目')
       expect(aProject.id).not.toBe(bProject.id)
       const start = async (host: TestHost, prompt: string, workspaceId: string) => {
         const { sessionId } = await host.host.bridge.createTask({ prompt, requestId: randomUUID(), mode: 'agent', workspaceId })
@@ -179,15 +214,20 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         }, b.host.hostId)
       await lookAtB()
       async function focusLocalWorkbench() {
-        await app.evaluate(({ app, BrowserWindow }, id) => {
-          const window = BrowserWindow.fromId(id)!
-          app.focus({ steal: true })
-          if (window.isMinimized()) window.restore()
-          window.show()
-          window.focus()
-        }, windowId)
         await vi.waitFor(
-          async () => expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getFocusedWindow()?.id)).toBe(windowId),
+          async () => {
+            const focused = await app.evaluate(({ app, BrowserWindow }, id) => {
+              const window = BrowserWindow.fromId(id)!
+              if (!window.isFocused()) {
+                app.focus({ steal: true })
+                if (window.isMinimized()) window.restore()
+                window.show()
+                window.focus()
+              }
+              return BrowserWindow.getFocusedWindow()?.id
+            }, windowId)
+            expect(focused).toBe(windowId)
+          },
           { timeout: 10_000 },
         )
       }
@@ -199,6 +239,9 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       const bName = await bShelf.locator('.other-computer-name').innerText()
       await bShelf.locator('.other-computer-project-name').getByText('乙方项目', { exact: true }).waitFor()
       const bRow = bShelf.locator(`[data-other-task="${bSession.sessionId}"]`)
+      const empty = bShelf.locator(`[data-other-project="${emptyProject.id}"]`)
+      await empty.getByRole('button', { name: '空项目', exact: true }).waitFor()
+      expect(await empty.locator('[data-other-task]').count()).toBe(0)
       await bRow.getByText(bSession.title, { exact: true }).waitFor()
       await page.locator(`[data-task-id="${aSession.sessionId}"]`).first().waitFor()
       // A's own session is never listed under B, and B's never among A's own rows.
@@ -256,6 +299,17 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         })
       const conversationInput = (target: Page) => target.getByRole('textbox', { name: '继续对话', exact: true })
       await openSession(page, aSession.sessionId)
+      // Verify Cloud Handoff dialog mounts outside .titlebar (clickable, not pointer-events: none) and restores focus on close.
+      const handoffTrigger = page.locator('[data-cloud-handoff]')
+      await handoffTrigger.click()
+      const handoffDialog = page.locator('.cloud-handoff-dialog')
+      await handoffDialog.waitFor()
+      const submitBtn = handoffDialog.getByRole('button', { name: '交给云电脑', exact: true })
+      await submitBtn.waitFor()
+      expect(await submitBtn.evaluate(el => getComputedStyle(el).pointerEvents)).not.toBe('none')
+      await handoffDialog.getByRole('button', { name: '取消', exact: true }).click()
+      await handoffDialog.waitFor({ state: 'hidden' })
+      await expect.poll(() => page.evaluate(() => document.activeElement?.hasAttribute('data-cloud-handoff') ?? false)).toBe(true)
       const localReadingDraft = '甲方会话的未发送草稿'
       await conversationInput(page).fill(localReadingDraft)
       const transcript = page.locator('.transcript').filter({ visible: true })
@@ -272,8 +326,35 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       expect(await windowState()).toMatchObject({ windowIds: [windowId], site: 'app', localPartition: true })
 
       const remoteSite = `h-${b.host.hostId}`
+      // Cancel while the document is still in transit. Clicking A again must supersede the
+      // pending switch even though A is still the active computer in main.
+      const gate = recorder.holdDocument(port)
+      const firstLoad = app.context().waitForEvent('page')
+      try {
+        await bRow.click()
+        await page.locator('.computer-feedback[role="status"]').first().waitFor()
+        await gate.hit
+        await page.locator(`[data-task-id="${aSession.sessionId}"]`).first().click()
+        await page.locator('.computer-feedback').first().waitFor({ state: 'hidden' })
+      } finally {
+        gate.release()
+      }
+      const late = await firstLoad
+      await late.locator('.app-shell[data-connection="connected"]').waitFor({ state: 'attached' })
+      expect(await windowState()).toMatchObject({ site: 'app', localPartition: true })
+      expect(await promptValue(conversationInput(page))).toBe(localReadingDraft)
+      // Drop only the never-attached fixture so the next click also exercises a genuinely cold load.
+      const gone = late.waitForEvent('close')
+      await app.evaluate(({ webContents }, site) => {
+        webContents
+          .getAllWebContents()
+          .find(contents => contents.getURL().startsWith(`latch://${site}/`))
+          ?.close()
+      }, remoteSite)
+      await gone
       const switched = app.context().waitForEvent('page')
-      await chooseComputer(page, b.host.hostId)
+      // A cold click must open the requested conversation, without a preliminary switch to the computer.
+      await bRow.click()
       const inWindowB = await switched
       inWindowB.setDefaultTimeout(20_000)
       await inWindowB.locator('.app-shell[data-connection="connected"][data-embedded-stage]').waitFor()
@@ -290,7 +371,13 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         scopes: [...COMPUTER_SCOPES].sort(),
       })
       expect(await inWindowB.locator(`[data-task-id="${aSession.sessionId}"], [data-other-computer]`).count()).toBe(0)
-      // Clicking a remote session in the persistent sidebar opens it directly inside the embedded right stage.
+      // Compatible remote Host receives zero UI static asset fetches because Mac serves local dist/web directly.
+      expect(
+        recorder.seen.filter(entry => entry.where === String(port) && /^GET \/link\/(?:assets\/|recovery\.js)/u.test(entry.text)),
+      ).toEqual([])
+      await conversationInput(inWindowB).waitFor()
+      await expect.poll(() => bRow.getAttribute('aria-current')).toBe('page')
+      // Opening the same session again while embedded must still work.
       await bRow.click()
       await bRow
         .locator('[aria-current="page"]')
@@ -302,6 +389,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       expect(await promptValue(remoteInputInWindow)).toBe('')
       const remoteReadingDraft = 'Draft stays on Build Bravo'
       await remoteInputInWindow.pressSequentially(remoteReadingDraft)
+      await expect.poll(() => recorder.streams(port)).toEqual(['detail', 'directory'])
 
       await page.locator('.local-computer-select').click()
       await expect.poll(windowState).toMatchObject({ windowIds: [windowId], site: 'app', localPartition: true })
@@ -310,10 +398,18 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       expect(await promptValue(conversationInput(page))).toBe(localReadingDraft)
       await expect.poll(async () => Math.abs((await readingTop()) - savedTop)).toBeLessThanOrEqual(1)
       expect(await snapshot(page)).toEqual(localSnapshot)
+      await expect.poll(() => recorder.streams(port), { timeout: 24000, interval: 250 }).toEqual(['directory'])
 
       await chooseComputer(page, b.host.hostId)
       await expect.poll(windowState).toMatchObject({ windowIds: [windowId], site: remoteSite, localPartition: false })
       await computerDialog(inWindowB).waitFor({ state: 'hidden' })
+      await expect.poll(() => recorder.streams(port), { timeout: 8000 }).toEqual(['detail', 'directory'])
+      await remoteInputInWindow.waitFor()
+      expect(await promptValue(remoteInputInWindow)).toBe(remoteReadingDraft)
+      await empty.hover()
+      await empty.getByRole('button', { name: /空项目.*新建会话/u }).click()
+      await inWindowB.locator('.workbench-home').getByText('空项目', { exact: true }).first().waitFor()
+      await bRow.click()
       await remoteInputInWindow.waitFor()
       expect(await promptValue(remoteInputInWindow)).toBe(remoteReadingDraft)
 
@@ -330,6 +426,22 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await expect.poll(windowState).toMatchObject({ windowIds: [windowId], site: 'app', localPartition: true })
       await expect.poll(attended).toBe(true)
       await expect.poll(attentionGroup).not.toBe('attention')
+      // Remote matches come from the authorized title directory. No cross-host search request.
+      await focusLocalWorkbench()
+      const searchCount = () => recorder.seen.filter(entry => entry.text.startsWith('POST /link/api/search')).length
+      const beforeSearch = searchCount()
+      await page.keyboard.press('Meta+k')
+      await page.getByRole('option', { name: '搜索其他电脑', exact: true }).click()
+      const palette = page.getByRole('dialog', { name: '搜索其他电脑', exact: true })
+      await palette.getByRole('searchbox').fill(bSession.title)
+      await palette.getByRole('option').filter({ hasText: bSession.title }).first().waitFor()
+      await page.screenshot({ path: join(SHOTS, 'directory-search--light--1440.png'), scale: 'css', animations: 'disabled' })
+      await palette.getByRole('option').filter({ hasText: bSession.title }).first().click()
+      await expect.poll(windowState).toMatchObject({ site: remoteSite })
+      expect(await promptValue(remoteInputInWindow)).toBe(remoteReadingDraft)
+      expect(searchCount()).toBe(beforeSearch)
+      await page.locator('.local-computer-select').click()
+      await expect.poll(windowState).toMatchObject({ site: 'app' })
 
       // Explicit separate-window pop-out (⌘+click) still opens B in its own BrowserWindow, without leaking A's list.
       const opened = app.waitForEvent('window')
@@ -390,6 +502,9 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await inWindowB.getByRole('button', { name: '发送', exact: true }).click()
       await vi.waitFor(async () => expect((await b.host.bridge.listTasks()).length).toBe(before.b + 1), { timeout: 20_000 })
       expect((await a.host.bridge.listTasks()).length).toBe(before.a)
+      // No explicit registry probe. The authenticated stream drives the sidebar, including the new selection.
+      const created = (await b.host.bridge.listTasks()).find(task => task.id !== bSession.sessionId)!
+      await bShelf.locator(`[data-other-task="${created.id}"][aria-current="page"]`).waitFor({ timeout: 3_000 })
 
       // Isolation: neither Host received anything carrying the other's identity, names, sessions or projects.
       const aDevice = (await page.evaluate(async () => (await (await fetch('/link/api/snapshot')).json()) as { device: { id: string } }))
@@ -450,6 +565,10 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       })
       const chief = await aOwner.json<CustomAgent>('custom-agents', { method: 'POST', body: makeAgent('本地负责人') })
       const worker = await bOwner.json<CustomAgent>('custom-agents', { method: 'POST', body: makeAgent('云端执行助手') })
+      const room = await bOwner.json<{ room: { room: { id: string } } }>('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '云端讨论', memberIds: [worker.id], autoRelay: false, relayLimit: 1 },
+      })
       await app.evaluate(({ Menu }, name) => {
         const original = Menu.prototype.popup
         let attempt = 0
@@ -458,15 +577,60 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
           if (!row) return original.call(this, options)
           options?.callback?.()
           attempt++
+          Reflect.set(globalThis, 'workPickerCount', attempt)
           if (attempt === 3) Menu.prototype.popup = original
           if (attempt !== 2) Reflect.apply(row.click, row, [])
         }
       }, worker.name)
+      const nativePicks = () => app.evaluate(() => Reflect.get(globalThis, 'workPickerCount') as number | undefined)
       await focusLocalWorkbench()
       const inAgents = page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).first()
       await inAgents.click()
+      const chatsSection = page.locator('.unified-chats-section')
+      const remoteAgent = chatsSection.locator(`[data-remote-host="${b.host.hostId}"][data-remote-agent="${worker.id}"]`)
+      await remoteAgent.waitFor({ timeout: 5_000 })
+      // Online remote computer merges directly into the unified 聊天 list without a separate 电脑 divider group.
+      expect(await page.locator(`[data-agent-computer="${b.host.hostId}"]`).count()).toBe(0)
+      await remoteAgent.click()
+      await inWindowB.getByRole('textbox', { name: '给云端执行助手发消息', exact: true }).waitFor()
+      await expect.poll(() => remoteAgent.getAttribute('aria-current')).toBe('page')
+      const roomId = room.room.room.id
+      const remoteRoom = chatsSection.locator(`[data-remote-host="${b.host.hostId}"][data-remote-room="${roomId}"]`)
+      await remoteRoom.click()
+      await inWindowB.getByRole('heading', { name: '云端讨论' }).first().waitFor()
+      await expect.poll(() => remoteRoom.getAttribute('aria-current')).toBe('page')
+      await remoteRoom.hover()
+      await chatsSection.getByRole('button', { name: '云端讨论 的操作', exact: true }).click()
+      await page.getByRole('menuitem', { name: '置顶', exact: true }).click()
+      const pinned = page.locator('.unified-pins-section[aria-label="置顶"]')
+      const pinnedRoom = pinned.getByText('云端讨论', { exact: true })
+      await pinnedRoom.waitFor()
+      // Pinned remote room moves from the unified 聊天 list into the unified top pinned grid.
+      await expect.poll(() => chatsSection.locator(`[data-remote-room="${roomId}"]`).count()).toBe(0)
+      await remoteAgent.click()
+      await inWindowB.getByRole('textbox', { name: '给云端执行助手发消息', exact: true }).waitFor()
+      await page
+        .locator('#session-navigation')
+        .screenshot({ path: join(SHOTS, 'remote-agents--light--1440.png'), animations: 'disabled', scale: 'css' })
+      await pinnedRoom.click({ button: 'right' })
+      await page.getByRole('menuitem', { name: '取消置顶', exact: true }).click()
+      await remoteRoom.waitFor()
+      await chatsSection.getByRole('button', { name: '新建聊天或 Agent', exact: true }).click()
+      await page.getByRole('menuitem', { name: /在 .* 上新建 Agent/u }).click()
+      await inWindowB.locator('.agents-page[data-view="new"]').waitFor()
+      await remoteAgent.click()
+      await inWindowB.getByRole('textbox', { name: '给云端执行助手发消息', exact: true }).waitFor()
+      await page.locator(`[data-agent-id="${chief.id}"]`).filter({ visible: true }).first().click()
+      await expect.poll(windowState).toMatchObject({ windowIds: [windowId], site: 'app', localPartition: true })
       const computersMenu = page.getByRole('menu', { name: '工作电脑', exact: true })
       const cloudComputer = computersMenu.getByRole('menuitemradio', { name: bName, exact: true })
+      const chooseCloudComputer = async () => {
+        // Wait for the popover to settle before the native gesture. Focus can move during layout or a window transition.
+        await cloudComputer.click({ trial: true })
+        await focusLocalWorkbench()
+        await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true)
+        await cloudComputer.click()
+      }
       await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).first().click()
       const creating = page.locator('.agents-page[data-view="new"]')
       const createComputer = creating.getByRole('button', { name: '工作电脑：这台 Mac', exact: true })
@@ -497,7 +661,8 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await createComputer.click()
       await computersMenu.getByText(createNotice, { exact: true }).waitFor()
       expect(await computersMenu.getByText(/定时/u).count()).toBe(0)
-      await cloudComputer.click()
+      await chooseCloudComputer()
+      await expect.poll(nativePicks).toBe(1)
       const form = creating.getByRole('form', { name: '新建 Agent' })
       await form.getByRole('heading', { name: '添加工作电脑上的 Agent' }).waitFor()
       expect(await form.locator('.helper-cards,.helper-chosen').count()).toBe(0)
@@ -547,12 +712,15 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
 
       await focusLocalWorkbench()
       await pick.click()
-      await cloudComputer.click()
+      await chooseCloudComputer()
+      // Wait for the native cancellation itself. The menu can close before React renders aria-busy.
+      await expect.poll(nativePicks).toBe(2)
       await expect.poll(() => pick.getAttribute('aria-busy')).not.toBe('true')
       expect((await aOwner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === chief.id)?.workComputer).toBeUndefined()
       await focusLocalWorkbench()
       await pick.click()
-      await cloudComputer.click()
+      await chooseCloudComputer()
+      await expect.poll(nativePicks).toBe(3)
       await expect
         .poll(async () => (await aOwner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === chief.id)?.workComputer)
         .toEqual({ hostId: b.host.hostId, agentId: worker.id })
@@ -584,7 +752,8 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       expect((await a.host.bridge.listTasks()).length).toBe(localCount)
       expect(recorder.seen.some(entry => aListeners.has(entry.where) && entry.text.includes('只给云端执行助手的委托'))).toBe(false)
       expect(recorder.seen.some(entry => bListeners.has(entry.where) && entry.text.includes('只给云端执行助手的委托'))).toBe(true)
-      await inAgents.click()
+      await expect.poll(() => remoteAgent.getAttribute('aria-current')).toBe('page')
+      await page.locator(`[data-agent-id="${chief.id}"]`).filter({ visible: true }).first().click()
       await expect.poll(windowState).toMatchObject({ windowIds: [windowId], site: 'app', localPartition: true })
       await focusLocalWorkbench()
       await openWorker.waitFor()
@@ -602,6 +771,8 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         expect(await page.getByRole('textbox', { name: '给本地负责人发消息' }).filter({ visible: true }).count()).toBe(0)
       }
       await bOwner.json(`devices/${bDevice}`, { method: 'PATCH', body: { dataScope: 'work' } })
+      await remoteRoom.waitFor({ state: 'detached', timeout: 5000 })
+      expect(await remoteAgent.count()).toBe(0)
       await remoteBlocked()
       await bOwner.confirmedJson(`devices/${bDevice}`, { method: 'PATCH', body: { dataScope: 'all' } })
       await bOwner.json(`custom-agents/${worker.id}`, { method: 'DELETE', body: { requestId: randomUUID() } })

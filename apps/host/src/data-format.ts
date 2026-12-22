@@ -20,7 +20,8 @@ const schema = z.strictObject({
  */
 const current = {
   v: 1,
-  revision: 1,
+  // Revision 2 adds remote dispatch and reply sync fields to strict room and message records.
+  revision: 2,
   actions: sha256Hex(canonicalJson(Object.keys(AUDIT_DETAIL).toSorted())),
 } as const
 

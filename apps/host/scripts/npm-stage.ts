@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
-import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { z } from 'zod'
@@ -53,3 +53,31 @@ export async function copyLicense(directory: string): Promise<void> {
 
 /** Whether a script module is the process's entry point rather than imported by a test. */
 export const isMain = (url: string) => process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(url)
+
+export async function copyBundledLicenses(inputs: string[], root: string): Promise<void> {
+  const packages = new Set<string>()
+  for (const input of inputs) {
+    if (!input.includes('node_modules/')) continue
+    let folder = dirname(resolve(REPOSITORY_ROOT, input))
+    while (folder.includes('/node_modules/')) {
+      const metadata = await readFile(join(folder, 'package.json'), 'utf8').then(
+        text => JSON.parse(text) as { name?: unknown; version?: unknown },
+        () => undefined,
+      )
+      if (metadata && typeof metadata.name === 'string' && typeof metadata.version === 'string') {
+        packages.add(folder)
+        break
+      }
+      folder = dirname(folder)
+    }
+  }
+  for (const folder of packages) {
+    const value = z
+      .object({ name: z.string(), version: z.string() })
+      .parse(JSON.parse(await readFile(join(folder, 'package.json'), 'utf8')))
+    const destination = join(root, 'licenses/bundled', `${value.name.replaceAll('/', '__')}@${value.version}`)
+    await mkdir(destination, { recursive: true })
+    for (const name of await readdir(folder))
+      if (/^(?:licen[sc]e|copying|notice)(?:\.|$)/iu.test(name)) await cp(join(folder, name), join(destination, name), { recursive: true })
+  }
+}

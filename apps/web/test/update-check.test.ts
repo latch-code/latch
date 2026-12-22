@@ -202,6 +202,13 @@ describe('检查更新', () => {
     expect(body(current)).not.toContain('更新日志')
   })
 
+  it('does not falsely flag headless or decoupled compatible-API remote Hosts as older than local Mac UI', () => {
+    expect(status({ host: undefined, apiVersion: 1, uiMode: 'headless', remote: true })).toEqual({ kind: 'current', build: page })
+    expect(status({ host: older, apiVersion: 1, uiMode: 'bundled', remote: true })).toEqual({ kind: 'current', build: page })
+    expect(status({ host: newer, apiVersion: 1, uiMode: 'bundled', remote: true })).toEqual({ kind: 'current', build: page })
+    expect(status({ host: undefined, apiVersion: 0, uiMode: 'headless', remote: true })).toEqual({ kind: 'host' })
+  })
+
   it('compares nothing in a page without a build, and says when the served build could not be read', () => {
     expect(status({ page: '', host: undefined })).toEqual({ kind: 'dev' })
     expect(buildStatusWords({ kind: 'dev' }).dot).toBe(false)

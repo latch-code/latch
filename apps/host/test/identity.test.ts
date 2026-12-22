@@ -20,6 +20,22 @@ function dataDir(): string {
 }
 
 describe('host identity', () => {
+  it('checks the identity for SSH reconnect without creating, replacing or repairing it', async () => {
+    const dir = dataDir()
+    const check = () => loadOrCreateHostIdentity(dir, { existingOnly: true })
+    await expect(check()).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(readdirSync(dir)).toEqual([])
+    const identity = await loadOrCreateHostIdentity(dir)
+    expect((await check()).hostId).toBe(identity.hostId)
+    const key = join(dir, 'identity', 'host-key.pem')
+    chmodSync(key, 0o644)
+    await expect(check()).rejects.toMatchObject({ code: 'identity-invalid' })
+    expect(statSync(key).mode & 0o777).toBe(0o644)
+    rmSync(key)
+    await expect(check()).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(readdirSync(join(dir, 'identity'))).toEqual([])
+  })
+
   it('creates a private P-256 key once and derives a stable host ID', async () => {
     const dir = dataDir()
     const first = await loadOrCreateHostIdentity(dir)

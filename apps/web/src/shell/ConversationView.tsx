@@ -10,7 +10,7 @@ import { sessionReadOnly } from '../core/permissions.ts'
 import { draftConfig, findHarness, harnessName as harnessLabel, projectFor } from '../composerChoice.ts'
 import { ownModelName } from '../composer/modelReasoning.ts'
 import { FORK_CONTINUATION_PROMPT, forkSource } from '../forkChoice.ts'
-import { APPROVAL_COPY, computerName, RECOVERY_COPY } from '../core/securityCopy.ts'
+import { APPROVAL_COPY, RECOVERY_COPY } from '../core/securityCopy.ts'
 import { FindBar } from '../components/FindBar.tsx'
 import { OlderHistoryRow, useFindWholeHistory, useOlderHistory, usePrintWholeHistory } from './OlderHistory.tsx'
 import { RebuildLostDialog } from '../history/RebuildLost.tsx'
@@ -310,7 +310,7 @@ export function ConversationView({
   const ownTeams = useMemo(() => (current ? teamsOf(snapshot.teams, current.summary.id) : []), [snapshot.teams, current?.summary.id])
   const revealMessage = reading.reveal
   const canStopTeam = access.scopes.has('run')
-  const computer = access.local ? undefined : computerName(snapshot.hostName)
+  const computer = access.local ? undefined : shell.computer
   const teamPage = useMemo<TeamPage>(
     () => ({
       harnesses: catalog?.harnesses ?? [],

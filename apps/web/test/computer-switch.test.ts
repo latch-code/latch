@@ -7,7 +7,18 @@ import { ComputerChip, LocalComputerBar, OtherComputersSessions, OtherComputersW
 import { useProjectReorder, type ProjectReorder } from '../src/components/useProjectReorder.ts'
 import { cutRemoteSessions, orderComputerLists, otherComputerLists, otherWaiting, REMOTE_SHELF_LIMIT } from '../src/core/computers.ts'
 import { useOpenedMark } from '../src/core/attend.ts'
-import type { ComputerResult, ComputersView, LatchShell } from '../src/core/shell.ts'
+import type { ComputerResult, ComputersView, LatchShell, SshToolEvent } from '../src/core/shell.ts'
+import { useSshPanels } from '../src/shell/useSshPanels.tsx'
+import { SshToolsDialog } from '../src/panel/terminal/SshToolsDialog.tsx'
+import { RemoteFolderDialog } from '../src/components/RemoteFolderDialog.tsx'
+import { buildRemoteFeedItems, buildRemotePinnedItems, RemoteAgentAvatar } from '../src/agents/ComputerAgents.tsx'
+import { CloudHandoffDialog } from '../src/handoffs/CloudHandoffDialog.tsx'
+import { clearPendingCloudHandoff, getPendingCloudHandoff } from '../src/handoffs/handoffStore.ts'
+import { ComputersSettings } from '../src/settings/ComputersSettings.tsx'
+import { AgentRoomCreateDialog } from '../src/agents/rooms/AgentRoomCreateDialog.tsx'
+import { resetRoomCreateStore } from '../src/agents/rooms/roomCreateStore.ts'
+import { directRemoteRoomAgentsOf, remoteRoomDeliverability } from '../src/agents/rooms/roomsModel.ts'
+import type { ShellState } from '../src/shell/useShellLayout.tsx'
 
 const localId = 'a'.repeat(52)
 const remoteId = 'b'.repeat(52)
@@ -40,6 +51,134 @@ const snapshot: AppSnapshot = {
   approvals: [],
   demo: false,
 }
+
+it('unmounts a minimized SSH panel on scope loss and never resurrects its output when access returns', () => {
+  const second = 'c'.repeat(52)
+  let send!: (event: SshToolEvent) => void
+  const ok = async () => ({ ok: true }) as const
+  const allowed: ComputersView = {
+    computers: [remoteId, second].map(hostId => ({
+      hostId,
+      name: hostId,
+      state: 'online',
+      local: false,
+      sshTarget: 'worker',
+      sshAllowed: true,
+    })),
+  }
+  window.latchShell = {
+    kind: 'electron',
+    platform: 'darwin',
+    devMode: true,
+    computers: {
+      list: async () => allowed,
+      subscribe: () => () => {},
+      open: ok,
+      sshTools: {
+        subscribe: callback => {
+          send = callback
+          return () => {}
+        },
+        input: ok,
+        show: ok,
+        start: ok,
+        size: ok,
+        close: ok,
+        ack: ok,
+        ports: async () => ({ ok: true, ports: [] }),
+      },
+    },
+  }
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  const Stage = (props: ComputersView) => {
+    const { dialogs, minimized } = useSshPanels(props)
+    return createElement('div', { 'data-panels': dialogs?.length }, minimized)
+  }
+  const display = (state: ComputersView) => act(() => root.render(createElement(Stage, state)))
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  try {
+    display(allowed)
+    act(() => send({ type: 'show', hostId: remoteId }))
+    act(() => send({ type: 'show', hostId: second }))
+    expect(container.querySelector('[data-panels="2"] button')?.textContent).toContain(remoteId)
+    display({
+      computers: [{ hostId: remoteId, name: remoteId, state: 'online', local: false, sshTarget: 'worker' }, allowed.computers[1]!],
+    })
+    expect(container.querySelector('[data-panels="1"]')).toBeTruthy()
+    expect(container.querySelector('button')).toBeNull()
+    display(allowed)
+    expect(container.querySelector('[data-panels="1"]')).toBeTruthy()
+    display(view)
+    expect(container.querySelector('[data-panels="0"]')).toBeTruthy()
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+    delete window.latchShell
+    vi.unstubAllGlobals()
+  }
+})
+
+it('resumes a remote folder read after disconnection, discards the late answer and never replays a write', async () => {
+  const folder = (path: string) => ({
+    ok: true as const,
+    data: { path, parent: '/', home: '/home', roots: [], entries: [], source: 'latch' as const },
+  })
+  let reply!: (result: ReturnType<typeof folder>) => void
+  const pending = new Promise<ReturnType<typeof folder>>(resolve => {
+    reply = resolve
+  })
+  const browse = vi.fn().mockReturnValueOnce(pending).mockResolvedValueOnce(folder('/home/recovered'))
+  const write = vi.fn()
+  let update!: (next: ComputersView) => void
+  window.latchShell = {
+    kind: 'electron',
+    remote: true,
+    platform: 'darwin',
+    devMode: true,
+    computers: {
+      list: async () => view,
+      subscribe: callback => {
+        update = callback
+        return () => {}
+      },
+      open: async () => ({ ok: true }),
+    },
+  }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  try {
+    await act(async () =>
+      root.render(
+        createElement(RemoteFolderDialog, {
+          hostId: remoteId,
+          remote: { browse, addProject: write, addProjectFolders: write, cloneProject: write },
+          computerName: 'build-mini',
+          onClose: vi.fn(),
+          onAdded: vi.fn(),
+        }),
+      ),
+    )
+    expect(browse).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('[aria-busy="true"]')).toBeTruthy()
+    await act(async () => update({ computers: [{ ...view.computers[1]!, state: 'offline' }] }))
+    expect(container.textContent).toContain('电脑已离线')
+    expect(container.querySelector('.remote-dir-list[aria-busy]')).toBeNull()
+    await act(async () => update(view))
+    expect(browse).toHaveBeenCalledTimes(2)
+    expect(container.textContent).toContain('添加当前目录（recovered）')
+    await act(async () => reply(folder('/home/stale')))
+    expect(container.textContent).not.toContain('stale')
+    expect(container.textContent).toContain('添加当前目录（recovered）')
+    expect(write).not.toHaveBeenCalled()
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+    delete window.latchShell
+    vi.unstubAllGlobals()
+  }
+})
 
 it('keeps a failed switch open so the same control can retry it', async () => {
   // The menu focuses its first row, whose hover is a tooltip: happy-dom has no popover layer to show it in.
@@ -704,6 +843,1356 @@ it('reorders local projects nested inside .device-body by pointer drag and keybo
   } finally {
     act(() => root.unmount())
     container.remove()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('appends paginated older remote sessions without overwriting previous pages', async () => {
+  const olderSessions = vi
+    .fn()
+    .mockResolvedValueOnce({
+      items: [
+        { taskId: 'older-1', title: 'Older One', status: 'idle', updatedAt: '2026-12-20T00:00:00Z' },
+        { taskId: 'older-2', title: 'Older Two', status: 'idle', updatedAt: '2026-12-19T00:00:00Z' },
+      ],
+      hasMore: true,
+    })
+    .mockResolvedValueOnce({
+      items: [
+        { taskId: 'older-2', title: 'Older Two', status: 'idle', updatedAt: '2026-12-19T00:00:00Z' },
+        { taskId: 'older-3', title: 'Older Three', status: 'idle', updatedAt: '2026-12-18T00:00:00Z' },
+      ],
+      hasMore: false,
+    })
+  const remoteView: ComputersView = {
+    computers: [
+      { hostId: localId, name: 'studio', local: true, state: 'online' },
+      {
+        hostId: remoteId,
+        name: 'linux-dev',
+        local: false,
+        state: 'online',
+        directoryVersion: 1,
+        hasMoreSessions: true,
+        sessions: [{ taskId: 'latest-1', title: 'Latest', status: 'idle', updatedAt: '2026-12-21T00:00:00Z' }],
+      },
+    ],
+  }
+  window.latchShell = {
+    kind: 'electron',
+    platform: 'darwin',
+    devMode: true,
+    computers: {
+      list: async () => remoteView,
+      subscribe: () => () => {},
+      open: async () => ({ ok: true }),
+      olderSessions,
+    },
+  }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  try {
+    act(() => {
+      root.render(
+        createElement(OtherComputersSessions, {
+          lists: otherComputerLists(remoteView, localId),
+          folded: new Set<string>(),
+          onFold: () => {},
+          now: Date.parse('2026-12-21T01:00:00Z'),
+          onOpenSession: vi.fn(),
+        }),
+      )
+    })
+    const moreBtn = () => container.querySelector<HTMLButtonElement>('button[data-other-more]')
+    await act(async () => moreBtn()?.click())
+    expect(olderSessions).toHaveBeenLastCalledWith(remoteId, 'latest-1')
+    expect(container.textContent).toContain('Older One')
+    expect(container.textContent).toContain('Older Two')
+
+    await act(async () => moreBtn()?.click())
+    expect(olderSessions).toHaveBeenLastCalledWith(remoteId, 'older-2')
+    expect(container.textContent).toContain('Older One')
+    expect(container.textContent).toContain('Older Two')
+    expect(container.textContent).toContain('Older Three')
+    // Duplicate older-2 returned by page 2 is deduplicated.
+    expect(container.querySelectorAll('.other-computer-flat > li')).toHaveLength(3)
+    expect(moreBtn()).toBeNull()
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+    delete window.latchShell
+    vi.unstubAllGlobals()
+  }
+})
+
+it('projects pinned remote Agents into unified pinned items and renders monogram fallback when avatar is absent', () => {
+  const pinned = buildRemotePinnedItems(
+    [
+      { hostId: localId, name: 'studio', local: true, state: 'online' },
+      {
+        hostId: remoteId,
+        name: 'gpu-box',
+        local: false,
+        state: 'online',
+        agents: [
+          {
+            id: 'agent-1',
+            name: 'Builder',
+            available: true,
+            status: 'running',
+            updatedAt: '2026-12-21T03:00:00Z',
+            lastReplyAt: '2026-12-21T03:00:00Z',
+          },
+        ],
+      },
+    ],
+    [`${remoteId}:agent-1`],
+    {},
+    '2026-12-21T00:00:00Z',
+    undefined,
+  )
+  expect(pinned).toHaveLength(1)
+  expect(pinned[0]).toMatchObject({
+    kind: 'agent',
+    key: `remote:${remoteId}:agent-1`,
+    title: 'Builder',
+    state: 'running',
+    unread: true,
+    remoteComputer: { hostId: remoteId, name: 'gpu-box', live: true, itemId: 'agent-1' },
+  })
+
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  try {
+    act(() => {
+      root.render(createElement(RemoteAgentAvatar, { agent: { name: 'Builder' }, size: 22, state: 'idle' }))
+    })
+    const monogram = container.querySelector('.remote-agent-monogram')
+    expect(monogram?.textContent).toBe('B')
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('preserves mounted SSH terminal tabs without calling close when resizing between dock and dialog layouts', () => {
+  const close = vi.fn(async () => ({ ok: true }) as const)
+  const api = {
+    subscribe: () => () => {},
+    show: async () => ({ ok: true }) as const,
+    start: async () => ({ ok: true }) as const,
+    input: async () => ({ ok: true }) as const,
+    size: async () => ({ ok: true }) as const,
+    ack: async () => ({ ok: true }) as const,
+    close,
+    ports: async () => ({ ok: true as const, ports: [] }),
+  }
+  const computer = {
+    hostId: remoteId,
+    name: 'linux-dev',
+    local: false,
+    state: 'online' as const,
+    sshTarget: 'linux-dev',
+    sshAllowed: true as const,
+  }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  try {
+    const dock = { left: 260, right: 0, bottom: 26, height: 280, onResizeHeight: () => {} }
+    act(() => {
+      root.render(createElement(SshToolsDialog, { computer, api, open: true, dock, onClose: () => {} }))
+    })
+    const panelWide = container.querySelector('[data-ssh-tools-panel]')
+    expect(container.querySelector('.ssh-tools')?.getAttribute('data-mode')).toBe('dock')
+    // Resize to narrow viewport (dock -> undefined): the exact same DOM node & terminal subtree stay mounted.
+    act(() => {
+      root.render(createElement(SshToolsDialog, { computer, api, open: true, dock: undefined, onClose: () => {} }))
+    })
+    expect(container.querySelector('.ssh-tools')?.getAttribute('data-mode')).toBe('dialog')
+    expect(container.querySelector('[data-ssh-tools-panel]')).toBe(panelWide)
+    // Resize back to wide viewport (undefined -> dock): still the exact same mounted instance and zero close calls.
+    act(() => {
+      root.render(createElement(SshToolsDialog, { computer, api, open: true, dock, onClose: () => {} }))
+    })
+    expect(container.querySelector('.ssh-tools')?.getAttribute('data-mode')).toBe('dock')
+    expect(container.querySelector('[data-ssh-tools-panel]')).toBe(panelWide)
+    expect(close).not.toHaveBeenCalled()
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('projects unpinned remote Agents and Rooms into the unified IM feed with live/offline metadata', () => {
+  const feed = buildRemoteFeedItems(
+    [
+      { hostId: localId, name: 'studio', local: true, state: 'online' },
+      {
+        hostId: remoteId,
+        name: 'build-bravo',
+        local: false,
+        state: 'online',
+        canRun: true,
+        agents: [
+          {
+            id: 'agt_1',
+            name: '云端执行助手',
+            available: true,
+            status: 'idle',
+            updatedAt: '2026-12-21T02:00:00Z',
+            lastReplyAt: '2026-12-21T02:00:00Z',
+          },
+          {
+            id: 'agt_2',
+            name: '已置顶助手',
+            available: true,
+            status: 'running',
+            updatedAt: '2026-12-21T03:00:00Z',
+          },
+        ],
+        rooms: [
+          {
+            id: 'rm_1',
+            title: '云端讨论',
+            status: 'waiting',
+            updatedAt: '2026-12-21T04:00:00Z',
+            lastReplyAt: '2026-12-21T04:00:00Z',
+          },
+        ],
+      },
+    ],
+    [remoteId],
+    [`${remoteId}:agt_2`],
+    {},
+    '2026-12-21T00:00:00Z',
+    undefined,
+  )
+  expect(feed.map(item => item.key)).toEqual([`remote:${remoteId}:rm_1`, `remote:${remoteId}:agt_1`])
+  expect(feed[0]).toMatchObject({
+    kind: 'room',
+    title: '云端讨论',
+    state: 'waiting',
+    previewTone: 'waiting',
+    unread: true,
+    remoteComputer: { hostId: remoteId, name: 'build-bravo', live: true, itemId: 'rm_1', canRun: true },
+  })
+  expect(feed[1]).toMatchObject({
+    kind: 'agent',
+    title: '云端执行助手',
+    state: 'idle',
+    remoteComputer: { hostId: remoteId, name: 'build-bravo', live: true, itemId: 'agt_1', available: true },
+  })
+})
+
+it('preserves pending handoff requestId and locked offline target across Esc/unmount, blocks removed projects, and renders honest Agent receipts', async () => {
+  const secondRemoteId = 'c'.repeat(52)
+  const agentId = 'agt_12345678-1234-1234-1234-123456789abc'
+  const fullSha = 'a1b2c3d000000000000000000000000000000000'
+  clearPendingCloudHandoff('sess-local-1')
+  const inspectCloudHandoff = vi.fn(async (hostId: string) => ({
+    ok: true as const,
+    hostId,
+    canRun: true,
+    harnesses: [{ id: 'codex', name: 'Codex', available: true }],
+    defaultHarnessId: 'codex',
+    workspaces: [
+      {
+        id: 'proj-1',
+        name: 'latch',
+        repoKeys: ['github.com/org/latch'],
+        branch: 'main',
+        commit: 'a1b2c3d',
+        fullCommit: fullSha,
+        folders: [
+          { id: 'fld-1', name: 'latch', repoKeys: ['github.com/org/latch'], branch: 'main', commit: 'a1b2c3d', fullCommit: fullSha },
+        ],
+      },
+    ],
+    sourceRepoKeys: ['github.com/org/latch'],
+    agents: [{ id: agentId, name: 'Linux 研发助手' }],
+    canDeliverAgent: true,
+    reachability: { relayConfigured: true, relayConnected: true, pushConfigured: false },
+  }))
+  const cloudHandoff = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: false as const, error: 'handoff-unknown', message: '结果未知', unknown: true })
+    .mockResolvedValueOnce({
+      ok: true as const,
+      hostId: remoteId,
+      mode: 'agent' as const,
+      agentId,
+      sessionId: 'sess-remote-agent',
+      status: 'failed' as const,
+      failure: '远端审批已拒绝',
+    })
+
+  const makeShell = (computers: ComputersView['computers']): ShellState =>
+    ({
+      selectedId: 'sess-local-1',
+      route: { entry: 'sessions', start: false },
+      board: null,
+      embeddedStage: false,
+      summary: { id: 'sess-local-1', harnessId: 'codex', title: '本地会话', status: 'idle', updatedAt: '', workspaceId: 'local-proj' },
+      current: {
+        summary: { id: 'sess-local-1', harnessId: 'codex', title: '本地会话', status: 'idle', updatedAt: '', workspaceId: 'local-proj' },
+        messages: [{ id: 'm1', role: 'user', text: '继续完成任务', createdAt: '' }],
+      },
+      choice: { workspaceId: 'local-proj', harnessId: 'codex' },
+      catalog: { workspaces: [{ id: 'local-proj', name: 'latch' }] },
+      desktopComputers: { computers },
+    }) as unknown as ShellState
+
+  const onlineComputers: ComputersView['computers'] = [
+    { hostId: localId, name: 'studio', local: true, state: 'online' },
+    {
+      hostId: remoteId,
+      name: 'linux-a',
+      local: false,
+      state: 'online',
+      canRun: true,
+      projects: [{ id: 'proj-1', name: 'latch' }],
+    },
+    {
+      hostId: secondRemoteId,
+      name: 'linux-b',
+      local: false,
+      state: 'online',
+      canRun: true,
+      projects: [],
+    },
+  ]
+
+  window.latchShell = {
+    kind: 'electron',
+    platform: 'darwin',
+    devMode: true,
+    computers: {
+      list: async () => ({ computers: onlineComputers }),
+      subscribe: () => () => {},
+      open: async () => ({ ok: true }),
+      inspectCloudHandoff,
+      cloudHandoff,
+    },
+  }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  try {
+    // 1. Mount and inspect: project proj-1 is uniquely matched.
+    await act(async () => {
+      root.render(createElement(CloudHandoffDialog, { shell: makeShell(onlineComputers), onClose: vi.fn() }))
+    })
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      setter.call(textarea, '我编辑好的交接正文')
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    // 2. If proj-1 is deleted from the remote computer directory, Submit is disabled while edited brief stays intact.
+    const removedProjectComputers = onlineComputers.map(c => (c.hostId === remoteId ? { ...c, projects: [] } : c))
+    await act(async () => {
+      root.render(createElement(CloudHandoffDialog, { shell: makeShell(removedProjectComputers), onClose: vi.fn() }))
+    })
+    expect(container.textContent).toContain('所选项目已从远端电脑移除')
+    expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('我编辑好的交接正文')
+    const submitWhenRemoved = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给云电脑'))!
+    expect(submitWhenRemoved.getAttribute('aria-disabled')).toBe('true')
+    act(() => submitWhenRemoved.click())
+    expect(cloudHandoff).not.toHaveBeenCalled()
+    act(() => [...container.querySelectorAll('button')].find(b => b.textContent?.includes('云端 Agent 接手'))!.click())
+    expect(container.textContent).not.toContain('所选项目已从远端电脑移除')
+    expect(submitWhenRemoved.getAttribute('aria-disabled')).not.toBe('true')
+    act(() => [...container.querySelectorAll('button')].find(b => b.textContent?.includes('云端 Code 会话'))!.click())
+
+    // Restore proj-1 and submit -> returns unknown, storing pending request outside dialog state.
+    await act(async () => {
+      root.render(createElement(CloudHandoffDialog, { shell: makeShell(onlineComputers), onClose: vi.fn() }))
+    })
+    const submitBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给云电脑'))!
+    await act(async () => {
+      submitBtn.click()
+    })
+    expect(cloudHandoff).toHaveBeenCalledTimes(1)
+    const firstArg = cloudHandoff.mock.calls[0]![0] as Record<string, unknown>
+    expect(firstArg).not.toHaveProperty('title')
+    const saved = getPendingCloudHandoff('sess-local-1')
+    expect(saved?.requestId).toBe(firstArg.requestId)
+    expect(saved?.hostId).toBe(remoteId)
+
+    // 3. Unmount (simulating Esc/close) and remount while linux-a is OFFLINE and linux-b is ONLINE:
+    // MUST stay locked on linux-a with original requestId (never fall back to linux-b or lose pending).
+    act(() => root.render(null))
+    const offlineTargetComputers = onlineComputers.map(c => (c.hostId === remoteId ? { ...c, state: 'offline' as const } : c))
+    await act(async () => {
+      root.render(createElement(CloudHandoffDialog, { shell: makeShell(offlineTargetComputers), onClose: vi.fn() }))
+    })
+    expect(container.textContent).toContain('linux-a')
+    expect(container.textContent).toContain('已保留原请求号和目标绑定')
+    expect(container.textContent).toContain('不会停止远端任务')
+    expect(getPendingCloudHandoff('sess-local-1')?.requestId).toBe(firstArg.requestId)
+
+    // 4. Click "放弃" to explicitly clear pending state.
+    const discardBtn = [...container.querySelectorAll('button')].find(b => b.textContent === '放弃')!
+    act(() => discardBtn.click())
+    expect(container.textContent).toContain('云电脑上的任务可能仍在运行')
+    expect(getPendingCloudHandoff('sess-local-1')?.requestId).toBe(firstArg.requestId)
+    act(() => [...container.querySelectorAll('button')].find(b => b.textContent === '确认放弃')!.click())
+    expect(getPendingCloudHandoff('sess-local-1')).toBeUndefined()
+
+    // 5. Switch to Agent mode and receive a `failed` receipt -> MUST show failure card (never green success title).
+    await act(async () => {
+      root.render(createElement(CloudHandoffDialog, { shell: makeShell(onlineComputers), onClose: vi.fn() }))
+    })
+    const agentModeBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('云端 Agent 接手'))!
+    act(() => agentModeBtn.click())
+    const submitAgentBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给云电脑'))!
+    await act(async () => {
+      submitAgentBtn.click()
+    })
+    expect(container.textContent).toContain('云端 Agent 执行未成功')
+    expect(container.textContent).toContain('远端审批已拒绝')
+    expect(container.textContent).not.toContain('目标云电脑已接收交接任务')
+  } finally {
+    act(() => root.unmount())
+    clearPendingCloudHandoff('sess-local-1')
+    container.remove()
+    delete window.latchShell
+    vi.unstubAllGlobals()
+  }
+})
+
+it('traps Tab/Shift+Tab focus, ignores Escape from xterm input, and restores opener focus in narrow SshToolsDialog mode', () => {
+  const api = {
+    subscribe: () => () => {},
+    show: async () => ({ ok: true }) as const,
+    start: async () => ({ ok: true }) as const,
+    input: async () => ({ ok: true }) as const,
+    size: async () => ({ ok: true }) as const,
+    ack: async () => ({ ok: true }) as const,
+    close: async () => ({ ok: true }) as const,
+    ports: async () => ({ ok: true as const, ports: [] }),
+  }
+  const computer = {
+    hostId: remoteId,
+    name: 'linux-dev',
+    local: false,
+    state: 'online' as const,
+    sshTarget: 'linux-dev',
+    sshAllowed: true as const,
+  }
+  const onClose = vi.fn()
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.body.appendChild(document.createElement('div'))
+  const opener = document.body.appendChild(document.createElement('button'))
+  opener.textContent = 'Open Terminal'
+  opener.focus()
+  const root = createRoot(container)
+  try {
+    act(() => {
+      root.render(createElement(SshToolsDialog, { computer, api, open: true, dock: undefined, onClose }))
+    })
+    const surface = container.querySelector<HTMLElement>('.ssh-tools-surface')!
+    expect(container.querySelector('.ssh-tools')?.getAttribute('data-mode')).toBe('dialog')
+    const focusables = [
+      ...surface.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ].filter(el => !el.hasAttribute('hidden') && !el.closest('[hidden]'))
+    expect(focusables.length).toBeGreaterThanOrEqual(2)
+    // Opening in dialog mode moves focus inside the dialog surface.
+    expect(surface.contains(document.activeElement)).toBe(true)
+
+    // Tab on the last focusable wraps to the first.
+    const first = focusables[0]!
+    const last = focusables[focusables.length - 1]!
+    act(() => {
+      last.focus()
+      last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    })
+    expect(document.activeElement).toBe(first)
+
+    // Shift+Tab on the first focusable wraps to the last.
+    act(() => {
+      first.focus()
+      first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+    })
+    expect(document.activeElement).toBe(last)
+
+    // Escape originating from `.xterm-helper-textarea` does NOT close the dialog.
+    const xtermInput = document.createElement('textarea')
+    xtermInput.className = 'xterm-helper-textarea'
+    surface.appendChild(xtermInput)
+    act(() => {
+      xtermInput.focus()
+      xtermInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(onClose).not.toHaveBeenCalled()
+    xtermInput.remove()
+
+    // Escape from a dialog control closes the dialog.
+    act(() => {
+      first.focus()
+      first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    // Closing the dialog restores focus back to the previous opener button.
+    act(() => {
+      root.render(createElement(SshToolsDialog, { computer, api, open: false, dock: undefined, onClose }))
+    })
+    expect(document.activeElement).toBe(opener)
+  } finally {
+    act(() => root.unmount())
+    opener.remove()
+    container.remove()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('observes live in-flight handoff settlement across Esc/reopen, preserves requestId on retry errors, renders sending as pending, and avoids redundant inspects (A1/A3/A8)', async () => {
+  const agentId = 'agt_12345678-1234-1234-1234-123456789abc'
+  clearPendingCloudHandoff('sess-live-1')
+  const inspectCloudHandoff = vi.fn(async (hostId: string) => ({
+    ok: true as const,
+    hostId,
+    canRun: true,
+    harnesses: [{ id: 'codex', name: 'Codex', available: true }],
+    defaultHarnessId: 'codex',
+    workspaces: [],
+    agents: [{ id: agentId, name: 'Linux 助手' }],
+    canDeliverAgent: true,
+  }))
+  let releaseFirst!: (val: unknown) => void
+  const firstCall = new Promise(resolve => {
+    releaseFirst = resolve
+  })
+  const cloudHandoff = vi
+    .fn()
+    .mockReturnValueOnce(firstCall)
+    .mockResolvedValueOnce({ ok: false as const, error: 'harness-unavailable', message: 'Harness 暂不可用', unknown: true })
+    .mockResolvedValueOnce({
+      ok: false as const,
+      error: 'handoff-sending',
+      message: '正在投递中',
+      unknown: true,
+      deliveryStatus: 'sending' as const,
+      sessionId: 'sess-in-transit',
+    })
+    .mockResolvedValueOnce({
+      ok: true as const,
+      hostId: remoteId,
+      mode: 'agent' as const,
+      agentId,
+      sessionId: 'sess-in-transit',
+      status: 'running' as const,
+    })
+
+  const onlineComputers: ComputersView['computers'] = [
+    { hostId: localId, name: 'studio', local: true, state: 'online' },
+    { hostId: remoteId, name: 'linux-a', local: false, state: 'online', canRun: true, projects: [] },
+  ]
+  const shell = {
+    selectedId: 'sess-live-1',
+    route: { entry: 'sessions', start: false },
+    board: null,
+    embeddedStage: false,
+    summary: { id: 'sess-live-1', harnessId: 'codex', title: '本地会话', status: 'idle', updatedAt: '' },
+    current: {
+      summary: { id: 'sess-live-1', harnessId: 'codex', title: '本地会话', status: 'idle', updatedAt: '' },
+      messages: [{ id: 'm1', role: 'user', text: '继续任务', createdAt: '' }],
+    },
+    choice: { harnessId: 'codex' },
+    catalog: { workspaces: [] },
+    desktopComputers: { computers: onlineComputers },
+  } as unknown as ShellState
+
+  window.latchShell = {
+    kind: 'electron',
+    platform: 'darwin',
+    devMode: true,
+    computers: {
+      list: async () => ({ computers: onlineComputers }),
+      subscribe: () => () => {},
+      open: async () => ({ ok: true }),
+      inspectCloudHandoff,
+      cloudHandoff,
+    },
+  }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  try {
+    await act(async () => {
+      root.render(createElement(CloudHandoffDialog, { shell, onClose: vi.fn() }))
+    })
+    expect(inspectCloudHandoff).toHaveBeenCalledTimes(1)
+
+    // Start submit, immediately unmount (Esc mid-flight), remount while still submitting, then settle!
+    const submitBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给云电脑'))!
+    act(() => submitBtn.click())
+    const originalRequestId = (cloudHandoff.mock.calls[0]![0] as { requestId: string }).requestId
+    // A8: transitioning to submitting MUST NOT re-trigger inspectCloudHandoff.
+    expect(inspectCloudHandoff).toHaveBeenCalledTimes(1)
+
+    act(() => root.render(null))
+    await act(async () => {
+      root.render(createElement(CloudHandoffDialog, { shell, onClose: vi.fn() }))
+    })
+    expect(container.textContent).toContain('正在交给云电脑')
+
+    // Release first attempt with unknown -> reopened dialog immediately transitions from submitting to unknown!
+    await act(async () => {
+      releaseFirst({ ok: false, error: 'handoff-unknown', message: '未确认结果', unknown: true })
+    })
+    expect(container.textContent).toContain('结果未知')
+    expect(getPendingCloudHandoff('sess-live-1')?.requestId).toBe(originalRequestId)
+
+    // Retry fails with `harness-unavailable` -> MUST preserve original requestId and keep retry button (never reset to fresh submit!).
+    const retryBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('按原请求核对'))!
+    await act(async () => {
+      retryBtn.click()
+    })
+    expect(cloudHandoff.mock.calls[1]![0] as { requestId: string; retry: boolean }).toMatchObject({
+      requestId: originalRequestId,
+      retry: true,
+    })
+    expect(getPendingCloudHandoff('sess-live-1')?.requestId).toBe(originalRequestId)
+    expect(container.textContent).toContain('Harness 暂不可用')
+    expect(container.textContent).toContain('按原请求核对')
+
+    // Next retry returns `handoff-sending` -> MUST show pending sending UI (NEVER green completion title!).
+    const retryBtn2 = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('按原请求核对'))!
+    await act(async () => {
+      retryBtn2.click()
+    })
+    expect(container.textContent).toContain('尚未确认开始执行')
+    expect(container.textContent).not.toContain('目标云电脑已开始执行')
+    expect(getPendingCloudHandoff('sess-live-1')?.state).toBe('sending')
+
+    // Refreshing status once Host reports `running` transitions cleanly to done!
+    const refreshBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('刷新核对状态'))!
+    await act(async () => {
+      refreshBtn.click()
+    })
+    expect(container.textContent).toContain('目标云电脑已开始执行')
+  } finally {
+    act(() => root.unmount())
+    clearPendingCloudHandoff('sess-live-1')
+    container.remove()
+    delete window.latchShell
+    vi.unstubAllGlobals()
+  }
+})
+
+it('releases the Settings modal only after the terminal panel accepts the selected computer', async () => {
+  const ok = async () => ({ ok: true }) as const
+  const show = vi.fn(ok).mockRejectedValueOnce(new Error('transport unavailable'))
+  window.latchShell = {
+    kind: 'electron',
+    platform: 'darwin',
+    devMode: true,
+    computers: {
+      list: async () => ({
+        computers: [{ hostId: remoteId, name: 'linux', local: false, state: 'online', sshTarget: 'linux', sshAllowed: true }],
+      }),
+      subscribe: () => () => {},
+      open: ok,
+      navigate: ok,
+      manageSsh: ok,
+      sshTools: {
+        subscribe: () => () => {},
+        input: ok,
+        show,
+        start: ok,
+        size: ok,
+        close: ok,
+        ack: ok,
+        ports: async () => ({ ok: true, ports: [] }),
+      },
+    },
+  }
+  const onSwitched = vi.fn()
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  try {
+    await act(async () => root.render(createElement(ComputersSettings, { initialComputer: remoteId, onSwitched })))
+    const terminal = [...container.querySelectorAll('button')].find(button => button.textContent === '终端与端口')!
+    await act(async () => terminal.click())
+    expect(show).toHaveBeenCalledWith(remoteId)
+    expect(onSwitched).not.toHaveBeenCalled()
+    expect(container.querySelector('[role="alert"]')).not.toBeNull()
+    await act(async () => terminal.click())
+    expect(onSwitched).toHaveBeenCalledTimes(1)
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+    delete window.latchShell
+    vi.unstubAllGlobals()
+  }
+})
+
+it('keeps systemd persistence warning visible on the computer card after initial SSH install collapses Add panel (A6) and aligns remote room deliverability (B5)', async () => {
+  const hostView: ComputersView = {
+    computers: [
+      { hostId: localId, name: 'studio', local: true, state: 'online' },
+      {
+        hostId: remoteId,
+        name: 'linux-srv',
+        local: false,
+        state: 'online',
+        sshTarget: 'linux-srv',
+        sshAllowed: true,
+        directoryVersion: 1,
+        canRun: true,
+        canDeliverAgent: true,
+        systemdStatus: 'failed',
+      },
+    ],
+  }
+  const addOverSsh = vi.fn(async () => ({ ok: true as const, hostId: remoteId, systemdStatus: 'failed' as const }))
+  const manageSsh = vi.fn(async () => ({ ok: true as const, hostId: remoteId, systemdStatus: 'enabled' as const }))
+  window.latchShell = {
+    kind: 'electron',
+    platform: 'darwin',
+    devMode: true,
+    computers: {
+      list: async () => hostView,
+      subscribe: () => () => {},
+      open: async () => ({ ok: true }),
+      addOverSsh,
+      manageSsh,
+      sshHosts: async () => [{ alias: 'linux-srv' }],
+    },
+  }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  try {
+    await act(async () => {
+      root.render(createElement(ComputersSettings, { initialComputer: remoteId }))
+    })
+    const cardRow = container.querySelector<HTMLElement>(`[data-computer="${remoteId}"]`)!
+    expect(cardRow.textContent).toContain('未设常驻')
+    const notice = container.querySelector<HTMLElement>('[data-systemd-status="failed"]')
+    expect(notice?.textContent).toContain('systemd 常驻配置未成功')
+    const retryBtn = container.querySelector<HTMLButtonElement>('[data-ssh-systemd]')!
+    await act(async () => retryBtn.click())
+    const confirm = () => document.querySelector<HTMLElement>('.confirm-dialog')!
+    expect(confirm().textContent).toContain('linux-srv')
+    expect(confirm().textContent).toContain('latch-host.service')
+    expect(confirm().textContent).toContain('linger')
+    await act(async () => [...confirm().querySelectorAll('button')].find(button => button.textContent === '取消')!.click())
+    expect(manageSsh).not.toHaveBeenCalled()
+    await act(async () => retryBtn.click())
+    await act(async () => [...confirm().querySelectorAll('button')].find(button => button.textContent === '配置自启动')!.click())
+    expect(manageSsh).toHaveBeenCalledExactlyOnceWith(remoteId, 'systemd')
+    expect(container.querySelector<HTMLElement>('[data-systemd-status="enabled"]')?.textContent).toContain('已启用')
+    // R5 UI + P2 #1: Even after systemd is enabled (or unknown after restart), a quiet `后台常驻` trigger remains available,
+    // no duplicate `终端与端口` button appears, and the expanded drawer never adds a second primary button.
+    expect(container.querySelector('[data-ssh-systemd]')?.textContent).toContain('后台常驻')
+    expect([...container.querySelectorAll('button')].filter(b => b.textContent?.includes('终端与端口'))).toHaveLength(0)
+    expect([...container.querySelectorAll('button[data-variant="primary"]')].length).toBeLessThanOrEqual(1)
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+    delete window.latchShell
+    vi.unstubAllGlobals()
+  }
+
+  // B5: Shared remote room deliverability matches main-process `workAgents()` rules and explains ineligible candidates.
+  const validAgentId = 'agt_12345678-1234-1234-1234-123456789abc'
+  const unavailableAgentId = 'agt_99999999-1234-1234-1234-123456789abc'
+  expect(remoteRoomDeliverability({ state: 'online', canRun: true, canDeliverAgent: true }, { id: validAgentId, available: true })).toEqual(
+    { deliverable: true },
+  )
+  expect(
+    remoteRoomDeliverability({ state: 'online', canRun: true, canDeliverAgent: true }, { id: 'general', available: true }),
+  ).toMatchObject({ deliverable: false })
+  expect(
+    remoteRoomDeliverability({ state: 'online', canRun: false, canDeliverAgent: true }, { id: validAgentId, available: true }),
+  ).toMatchObject({ deliverable: false })
+  expect(
+    remoteRoomDeliverability({ state: 'online', canRun: true, canDeliverAgent: false }, { id: validAgentId, available: true }),
+  ).toMatchObject({ deliverable: false })
+
+  const items = directRemoteRoomAgentsOf({ customAgents: [] }, [
+    {
+      hostId: remoteId,
+      name: 'linux-srv',
+      local: false,
+      state: 'online',
+      canRun: true,
+      canDeliverAgent: true,
+      agents: [
+        { id: validAgentId, name: '就绪助手', status: 'idle', available: true },
+        { id: unavailableAgentId, name: '未就绪助手', status: 'idle', available: false },
+        { id: 'general', name: '通用', status: 'idle', available: true },
+      ],
+    },
+  ])
+  expect(items.find(i => i.agent.id === validAgentId)?.deliverable).toBe(true)
+  expect(items.find(i => i.agent.id === unavailableAgentId)).toMatchObject({ deliverable: false, reason: '远端 Agent 未就绪' })
+  expect(items.find(i => i.agent.id === 'general')?.deliverable).toBe(false)
+})
+
+it('hydrates locked pending Cloud Handoff record from Electron main process after a full renderer reload (S1)', async () => {
+  const survivedReqId = '66666666-2222-3333-4444-555555555555'
+  clearPendingCloudHandoff('sess-reloaded-1')
+  const pendingCloudHandoff = vi.fn(async (sourceKey: string) =>
+    sourceKey === 'sess-reloaded-1'
+      ? {
+          sourceKey,
+          requestId: survivedReqId,
+          hostId: remoteId,
+          hostName: 'linux-a',
+          mode: 'code' as const,
+          workspaceId: 'proj-1',
+          harnessId: 'codex',
+          agentId: '',
+          useWorktree: true,
+          brief: '重载后保留的交接说明',
+          state: 'unknown' as const,
+          error: '结果未知，请核对',
+          errorCode: 'handoff-unknown',
+        }
+      : undefined,
+  )
+  const cloudHandoff = vi.fn(async () => ({
+    ok: true as const,
+    hostId: remoteId,
+    mode: 'code' as const,
+    sessionId: 'sess-confirmed-after-reload',
+  }))
+  const onlineComputers: ComputersView['computers'] = [
+    { hostId: localId, name: 'studio', local: true, state: 'online' },
+    { hostId: remoteId, name: 'linux-a', local: false, state: 'online', canRun: true, projects: [{ id: 'proj-1', name: 'latch' }] },
+  ]
+  window.latchShell = {
+    kind: 'electron',
+    platform: 'darwin',
+    devMode: true,
+    computers: {
+      list: async () => ({ computers: onlineComputers }),
+      subscribe: () => () => {},
+      open: async () => ({ ok: true }),
+      inspectCloudHandoff: async () => ({
+        ok: true as const,
+        hostId: remoteId,
+        canRun: true,
+        harnesses: [{ id: 'codex', name: 'Codex', available: true }],
+        defaultHarnessId: 'codex',
+        workspaces: [{ id: 'proj-1', name: 'latch' }],
+        agents: [],
+        canDeliverAgent: false,
+      }),
+      cloudHandoff,
+      pendingCloudHandoff,
+      discardCloudHandoff: async () => ({ ok: true }),
+    },
+  }
+  const shell = {
+    selectedId: 'sess-reloaded-1',
+    route: { entry: 'sessions', start: false },
+    board: null,
+    embeddedStage: false,
+    summary: { id: 'sess-reloaded-1', harnessId: 'codex', title: '本地会话', status: 'idle', updatedAt: '' },
+    current: { summary: { id: 'sess-reloaded-1', harnessId: 'codex', title: '本地会话', status: 'idle', updatedAt: '' }, messages: [] },
+    choice: { harnessId: 'codex' },
+    catalog: { workspaces: [] },
+    desktopComputers: { computers: onlineComputers },
+  } as unknown as ShellState
+
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  try {
+    await act(async () => {
+      root.render(createElement(CloudHandoffDialog, { shell, onClose: vi.fn() }))
+    })
+    expect(pendingCloudHandoff).toHaveBeenCalledWith('sess-reloaded-1')
+    expect(container.textContent).toContain('按原请求核对')
+    const restoredBrief = container.querySelector<HTMLTextAreaElement>('#cloud-handoff-brief')!
+    expect(restoredBrief.value).toBe('重载后保留的交接说明')
+    expect(restoredBrief.readOnly).toBe(true)
+    expect(restoredBrief.disabled).toBe(false)
+    restoredBrief.select()
+    expect(restoredBrief.selectionEnd - restoredBrief.selectionStart).toBe(restoredBrief.value.length)
+
+    const retryBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('按原请求核对'))!
+    await act(async () => retryBtn.click())
+    expect(cloudHandoff).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requestId: survivedReqId,
+        retry: true,
+        sourceKey: 'sess-reloaded-1',
+      }),
+    )
+    expect(container.textContent).toContain('目标云电脑已开始执行')
+  } finally {
+    act(() => root.unmount())
+    clearPendingCloudHandoff('sess-reloaded-1')
+    container.remove()
+    delete window.latchShell
+    vi.unstubAllGlobals()
+  }
+})
+
+it('preserves migrated proxy member and exact requestId across lost-response retry and snapshot refresh in AgentRoomCreateDialog (B1-v4)', async () => {
+  const localAgentId = 'agt_11111111-1111-1111-1111-111111111111'
+  const remoteAgentId = 'agt_22222222-2222-2222-2222-222222222222'
+  const createdProxyId = 'agt_33333333-3333-3333-3333-333333333333'
+  const localAgent = {
+    id: localAgentId,
+    name: '本地成员',
+    description: '',
+    harnessId: 'standard',
+    mode: 'agent' as const,
+    avatar: { kind: 'face' as const, bracket: 'round' as const, eyes: 'dot' as const, hue: 'pine' as const },
+  }
+  const computersView: ComputersView = {
+    computers: [
+      { hostId: localId, name: 'studio', local: true, state: 'online' },
+      {
+        hostId: remoteId,
+        name: 'linux-dev',
+        local: false,
+        state: 'online',
+        canRun: true,
+        canDeliverAgent: true,
+        agents: [{ id: remoteAgentId, name: '云端成员', status: 'idle', available: true }],
+      },
+    ],
+  }
+  window.latchShell = {
+    kind: 'electron',
+    platform: 'darwin',
+    devMode: true,
+    computers: {
+      list: async () => computersView,
+      subscribe: () => () => {},
+      open: async () => ({ ok: true }),
+    },
+  }
+
+  const roomCreateBodies: Array<{ requestId: string; memberIds: string[] }> = []
+  let customAgentCreates = 0
+  let roomAttempt = 0
+  const origFetch = globalThis.fetch
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (url.endsWith('/link/api/custom-agents') && init?.method === 'POST') {
+      customAgentCreates += 1
+      return new Response(JSON.stringify({ id: createdProxyId }), { status: 201, headers: { 'content-type': 'application/json' } })
+    }
+    if (url.endsWith('/link/api/agent-rooms') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body)) as { requestId: string; memberIds: string[] }
+      roomCreateBodies.push(body)
+      roomAttempt += 1
+      if (roomAttempt === 1) throw new TypeError('Failed to fetch')
+      return new Response(
+        JSON.stringify({
+          room: {
+            room: { id: 'rm_idempotent_1', title: '协作', memberIds: body.memberIds, revision: 1, updatedAt: '' },
+            members: body.memberIds.map(agentId => ({ agentId, addedAt: '' })),
+            messages: [],
+          },
+        }),
+        { status: 201, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response('not found', { status: 404 })
+  }) as typeof fetch
+
+  const makeDialogShell = (withProxyInSnapshot: boolean): ShellState =>
+    ({
+      phone: false,
+      snapshot: {
+        ...snapshot,
+        customAgents: withProxyInSnapshot
+          ? [
+              localAgent,
+              {
+                id: createdProxyId,
+                name: '云端成员',
+                description: '',
+                harnessId: 'standard',
+                mode: 'agent' as const,
+                avatar: { kind: 'face' as const, bracket: 'round' as const, eyes: 'dot' as const, hue: 'indigo' as const },
+                workComputer: { hostId: remoteId, agentId: remoteAgentId },
+              },
+            ]
+          : [localAgent],
+      },
+      catalog: { workspaces: [], harnesses: [], providers: [], models: [] },
+      refresh: vi.fn(async () => {}),
+    }) as unknown as ShellState
+
+  const onCreated = vi.fn()
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  try {
+    await act(async () => {
+      root.render(createElement(AgentRoomCreateDialog, { shell: makeDialogShell(false), onClose: vi.fn(), onCreated }))
+    })
+    // Pick the direct remote agent so both localAgent and remoteAgent are selected.
+    const remotePick = container.querySelector<HTMLButtonElement>(`[data-remote-pick="${remoteId}:${remoteAgentId}"]`)!
+    act(() => remotePick.click())
+
+    // Attempt 1: creates proxy agent, then POST /agent-rooms loses its HTTP response!
+    const form = container.querySelector('form')!
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(customAgentCreates).toBe(1)
+    expect(roomCreateBodies).toHaveLength(1)
+    expect(roomCreateBodies[0]!.memberIds).toEqual([localAgentId, createdProxyId])
+    expect(container.textContent).toContain('按原请求重试')
+
+    // Snapshot now refreshes (so `createdProxyId` enters `customAgents` and `remote:...` leaves `directRemotes`).
+    await act(async () => {
+      root.render(createElement(AgentRoomCreateDialog, { shell: makeDialogShell(true), onClose: vi.fn(), onCreated }))
+    })
+
+    // Attempt 2: clicking retry sends the EXACT SAME `requestId` and BOTH members (zero dropped member, zero duplicate room!).
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(customAgentCreates).toBe(1)
+    expect(roomCreateBodies).toHaveLength(2)
+    expect(roomCreateBodies[1]!.requestId).toBe(roomCreateBodies[0]!.requestId)
+    expect(roomCreateBodies[1]!.memberIds).toEqual([localAgentId, createdProxyId])
+    expect(onCreated).toHaveBeenCalledExactlyOnceWith('rm_idempotent_1')
+  } finally {
+    act(() => root.unmount())
+    resetRoomCreateStore()
+    globalThis.fetch = origFetch
+    container.remove()
+    delete window.latchShell
+    vi.unstubAllGlobals()
+  }
+})
+
+it.each(['live', 'hidden', 'rejected'])('restores a reloaded Cloud Handoff after settlement (%s)', async scenario => {
+  const inflightReqId = '77777777-2222-3333-4444-555555555555'
+  clearPendingCloudHandoff('sess-inflight-reload')
+  let emitPending!: (event: {
+    sourceKey: string
+    pending: {
+      sourceKey: string
+      requestId: string
+      hostId: string
+      hostName: string
+      mode: 'code'
+      workspaceId: string
+      harnessId: string
+      agentId: string
+      useWorktree: boolean
+      brief: string
+      state: 'submitting' | 'done' | 'rejected'
+      errorCode?: string
+      error: string
+      sessionId?: string
+    } | null
+  }) => void
+  const basePending = {
+    sourceKey: 'sess-inflight-reload',
+    requestId: inflightReqId,
+    hostId: remoteId,
+    hostName: 'linux-a',
+    mode: 'code' as const,
+    workspaceId: 'proj-1',
+    harnessId: 'codex',
+    agentId: '',
+    useWorktree: true,
+    brief: '重载时正在提交的交接说明',
+    state: 'submitting' as const,
+    error: '',
+  }
+  const onlineComputers: ComputersView['computers'] = [
+    { hostId: localId, name: 'studio', local: true, state: 'online' },
+    { hostId: remoteId, name: 'linux-a', local: false, state: 'online', canRun: true, projects: [{ id: 'proj-1', name: 'latch' }] },
+  ]
+  window.latchShell = {
+    kind: 'electron',
+    platform: 'darwin',
+    devMode: true,
+    computers: {
+      list: async () => ({ computers: onlineComputers }),
+      subscribe: () => () => {},
+      open: async () => ({ ok: true }),
+      inspectCloudHandoff: async () => ({
+        ok: true as const,
+        hostId: remoteId,
+        canRun: true,
+        harnesses: [{ id: 'codex', name: 'Codex', available: true }],
+        defaultHarnessId: 'codex',
+        workspaces: [{ id: 'proj-1', name: 'latch' }],
+        agents: [],
+        canDeliverAgent: false,
+      }),
+      cloudHandoff: vi.fn(),
+      pendingCloudHandoff: vi.fn(async () => basePending),
+      subscribeCloudHandoffPending: vi.fn(cb => {
+        emitPending = cb as typeof emitPending
+        return () => {}
+      }),
+      discardCloudHandoff: async () => ({ ok: true }),
+    },
+  }
+  const shell = {
+    selectedId: 'sess-inflight-reload',
+    route: { entry: 'sessions', start: false },
+    board: null,
+    embeddedStage: false,
+    summary: { id: 'sess-inflight-reload', harnessId: 'codex', title: '本地会话', status: 'idle', updatedAt: '' },
+    current: {
+      summary: { id: 'sess-inflight-reload', harnessId: 'codex', title: '本地会话', status: 'idle', updatedAt: '' },
+      messages: [],
+    },
+    choice: { harnessId: 'codex' },
+    catalog: { workspaces: [] },
+    desktopComputers: { computers: onlineComputers },
+  } as unknown as ShellState
+
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  try {
+    await act(async () => {
+      root.render(createElement(CloudHandoffDialog, { shell, onClose: vi.fn() }))
+    })
+    expect(container.textContent).toContain('正在交给云电脑')
+
+    const result =
+      scenario === 'rejected'
+        ? { ...basePending, state: 'rejected' as const, errorCode: 'baseline-changed', error: '请核对最新基线后重新确认' }
+        : { ...basePending, state: 'done' as const, sessionId: 'sess-settled-live' }
+    if (scenario === 'live') {
+      await act(async () => emitPending({ sourceKey: basePending.sourceKey, pending: result }))
+    } else {
+      act(() => root.render(null))
+      vi.mocked(window.latchShell!.computers!.pendingCloudHandoff!).mockResolvedValue(result)
+      await act(async () => root.render(createElement(CloudHandoffDialog, { shell, onClose: vi.fn() })))
+    }
+    if (scenario === 'rejected') {
+      expect(container.textContent).toContain('请核对最新基线后重新确认')
+      expect(container.querySelector('textarea')?.value).toBe(basePending.brief)
+      expect(container.querySelector('textarea')?.disabled).toBe(false)
+      expect(container.querySelector('textarea')?.readOnly).toBe(false)
+      expect(getPendingCloudHandoff(basePending.sourceKey)).toBeUndefined()
+      return
+    }
+    expect(container.textContent).toContain('目标云电脑已开始执行')
+    expect(container.textContent).toContain('切到云电脑查看')
+  } finally {
+    act(() => root.unmount())
+    clearPendingCloudHandoff('sess-inflight-reload')
+    container.remove()
+    delete window.latchShell
+    vi.unstubAllGlobals()
+  }
+})
+
+it('preserves frozen room create across Esc/unmount+reopen, migrates binding #1 when binding #2 fails, and shows a single coherent notice (R5 Standards P1 #1)', async () => {
+  resetRoomCreateStore()
+  const localAgentId = 'agt_11111111-1111-1111-1111-111111111111'
+  const remoteAgent1 = 'agt_22222222-2222-2222-2222-222222222222'
+  const remoteAgent2 = 'agt_44444444-4444-4444-4444-444444444444'
+  const proxy1 = 'agt_33333333-3333-3333-3333-333333333333'
+  const proxy2 = 'agt_55555555-5555-5555-5555-555555555555'
+  const localAgent = {
+    id: localAgentId,
+    name: '本地成员',
+    description: '',
+    harnessId: 'standard',
+    mode: 'agent' as const,
+    avatar: { kind: 'face' as const, bracket: 'round' as const, eyes: 'dot' as const, hue: 'pine' as const },
+  }
+  const computersView: ComputersView = {
+    computers: [
+      { hostId: localId, name: 'studio', local: true, state: 'online' },
+      {
+        hostId: remoteId,
+        name: 'linux-dev',
+        local: false,
+        state: 'online',
+        canRun: true,
+        canDeliverAgent: true,
+        agents: [
+          { id: remoteAgent1, name: '云端一号', status: 'idle', available: true },
+          { id: remoteAgent2, name: '云端二号', status: 'idle', available: true },
+        ],
+      },
+    ],
+  }
+  window.latchShell = {
+    kind: 'electron',
+    platform: 'darwin',
+    devMode: true,
+    computers: {
+      list: async () => computersView,
+      subscribe: () => () => {},
+      open: async () => ({ ok: true }),
+    },
+  }
+
+  let bindCalls = 0
+  let failSecondBind = true
+  let roomAttempt = 0
+  const roomCreateBodies: Array<{ requestId: string; memberIds: string[] }> = []
+  const origFetch = globalThis.fetch
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (url.endsWith('/link/api/custom-agents') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body)) as { workComputer?: { agentId: string } }
+      bindCalls += 1
+      if (body.workComputer?.agentId === remoteAgent1) {
+        return new Response(JSON.stringify({ id: proxy1 }), { status: 201, headers: { 'content-type': 'application/json' } })
+      }
+      if (failSecondBind) {
+        failSecondBind = false
+        return new Response(JSON.stringify({ error: 'internal', message: '暂不可用' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ id: proxy2 }), { status: 201, headers: { 'content-type': 'application/json' } })
+    }
+    if (url.endsWith('/link/api/agent-rooms') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body)) as { requestId: string; memberIds: string[] }
+      roomCreateBodies.push(body)
+      roomAttempt += 1
+      if (roomAttempt === 1) throw new TypeError('Failed to fetch')
+      if (roomAttempt === 2) return Response.json({ error: 'forbidden' }, { status: 403 })
+      if (roomAttempt === 3) return Response.json({ room: { room: {} } }, { status: 201 })
+      return new Response(
+        JSON.stringify({
+          room: {
+            room: { id: 'rm_survived_esc', title: '跨重开协作', memberIds: body.memberIds, revision: 1, updatedAt: '' },
+            members: body.memberIds.map(agentId => ({ agentId, addedAt: '' })),
+            messages: [],
+          },
+        }),
+        { status: 201, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response('not found', { status: 404 })
+  }) as typeof fetch
+
+  const makeDialogShell = (withProxy1: boolean): ShellState =>
+    ({
+      phone: false,
+      snapshot: {
+        ...snapshot,
+        device: { ...snapshot.device, scopes: ['view', 'run'], dataScope: 'all' },
+        customAgents: withProxy1
+          ? [
+              localAgent,
+              {
+                id: proxy1,
+                name: '云端一号',
+                description: '',
+                harnessId: 'standard',
+                mode: 'agent' as const,
+                avatar: { kind: 'face' as const, bracket: 'round' as const, eyes: 'dot' as const, hue: 'indigo' as const },
+                workComputer: { hostId: remoteId, agentId: remoteAgent1 },
+              },
+            ]
+          : [localAgent],
+      },
+      catalog: { workspaces: [], harnesses: [], providers: [], models: [] },
+      refresh: vi.fn(async () => {}),
+    }) as unknown as ShellState
+
+  const onCreated = vi.fn()
+  const onClose = vi.fn()
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  try {
+    await act(async () => {
+      root.render(createElement(AgentRoomCreateDialog, { shell: makeDialogShell(false), onClose, onCreated }))
+    })
+    act(() => container.querySelector<HTMLButtonElement>(`[data-remote-pick="${remoteId}:${remoteAgent1}"]`)!.click())
+    act(() => container.querySelector<HTMLButtonElement>(`[data-remote-pick="${remoteId}:${remoteAgent2}"]`)!.click())
+
+    // Submit 1: binding #1 succeeds (`proxy1` migrated immediately!), binding #2 fails 500!
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(bindCalls).toBe(2)
+    expect(roomCreateBodies).toHaveLength(0)
+
+    // Snapshot now includes `proxy1`; submit 2 ONLY binds #2 (no duplicate #1!), then POST /agent-rooms loses response!
+    await act(async () => {
+      root.render(createElement(AgentRoomCreateDialog, { shell: makeDialogShell(true), onClose, onCreated }))
+    })
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(bindCalls).toBe(3)
+    expect(roomCreateBodies).toHaveLength(1)
+    expect(roomCreateBodies[0]!.memberIds).toEqual([localAgentId, proxy1, proxy2])
+    // Single coherent amber notice — NEVER a contradictory red error notice underneath!
+    expect(container.querySelectorAll('.ui-notice')).toHaveLength(1)
+    expect(container.textContent).toContain('按原请求重试')
+    expect(container.textContent).not.toContain('刷新页面后再试一次')
+
+    // Close via Cancel / unmount completely, then reopen fresh!
+    const cancelBtn = [...container.querySelectorAll('button')].find(b => b.textContent === '稍后核对')!
+    act(() => cancelBtn.click())
+    expect(onClose).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      root.render(null)
+    })
+    await act(async () => {
+      root.render(createElement(AgentRoomCreateDialog, { shell: makeDialogShell(true), onClose, onCreated }))
+    })
+    // Reopened dialog STILL holds the frozen requestId & members and only one amber notice!
+    expect(container.textContent).toContain('按原请求重试')
+    expect(container.querySelectorAll('.ui-notice')).toHaveLength(1)
+
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(roomCreateBodies).toHaveLength(2)
+    expect(roomCreateBodies[1]!.requestId).toBe(roomCreateBodies[0]!.requestId)
+    expect(roomCreateBodies[1]!.memberIds).toEqual([localAgentId, proxy1, proxy2])
+    expect(container.textContent).toContain('按原请求重试')
+    expect(container.textContent).toContain('恢复运行权限')
+    act(() => root.render(null))
+    resetRoomCreateStore()
+    const restored = makeDialogShell(true)
+    vi.mocked(restored.refresh).mockReturnValueOnce(new Promise(() => {}))
+    await act(async () => root.render(createElement(AgentRoomCreateDialog, { shell: restored, onClose, onCreated })))
+    expect(container.textContent).toContain('按原请求重试')
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(roomCreateBodies[2]).toEqual(roomCreateBodies[0])
+    expect(onCreated).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('按原请求重试')
+    expect(sessionStorage.getItem(`latch.room-create.${location.origin}.desktop`)).toContain(roomCreateBodies[0]!.requestId)
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(roomCreateBodies[3]).toEqual(roomCreateBodies[0])
+    expect(sessionStorage.getItem(`latch.room-create.${location.origin}.desktop`)).toBeNull()
+    expect(onCreated).toHaveBeenCalledExactlyOnceWith('rm_survived_esc')
+  } finally {
+    act(() => root.unmount())
+    resetRoomCreateStore()
+    globalThis.fetch = origFetch
+    container.remove()
+    delete window.latchShell
     vi.unstubAllGlobals()
   }
 })

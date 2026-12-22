@@ -20,7 +20,7 @@ import { hostView } from '../core/permissions.ts'
 import { computerName } from '../core/securityCopy.ts'
 import { setPreference, setRemoteProjectOrder, usePreferences, type SessionLayout, type SessionSort } from '../preferences.ts'
 import { orderComputerLists, otherComputerLists, otherWaiting, useComputers, type OtherWaiting } from '../core/computers.ts'
-import { LocalComputerBar, OtherComputersSessions, OtherComputersWaiting } from './Computers.tsx'
+import { LocalComputerBar, OtherComputersSessions, OtherComputersWaiting, type StartOnComputer } from './Computers.tsx'
 import { middleEllipsis, relativeTime } from '../format.ts'
 import { useListMotion, usePresence } from '../hooks/useListMotion.ts'
 import { projectName } from '../projects.tsx'
@@ -784,6 +784,7 @@ export const Sidebar = memo(function Sidebar({
   keepAwake,
   apps,
   computerChip,
+  computerFeedback,
   spaces,
   agents,
   links,
@@ -800,16 +801,19 @@ export const Sidebar = memo(function Sidebar({
   onOpenRemoteSession,
   onStartOnComputer,
   onManageComputers,
+  onAddComputer,
 }: ProjectNavigationActions & {
   /** The computer popover in the sidebar's head (`NavTop`'s `computer`). */
   computerChip?: ((computers: ComputersView | undefined) => ReactNode) | undefined
+  computerFeedback?: ReactNode
   computersView?: ComputersView | undefined
   activeHostId?: string | undefined
   activeRemoteSession?: { hostId: string; taskId: string } | null | undefined
   onSwitchComputer?: ((hostId: string) => void) | undefined
   onOpenRemoteSession?: ((hostId: string, taskId: string, separateWindow?: boolean) => void) | undefined
-  onStartOnComputer?: ((hostId: string) => void) | undefined
-  onManageComputers?: (() => void) | undefined
+  onStartOnComputer?: StartOnComputer | undefined
+  onManageComputers?: ((hostId?: string) => void) | undefined
+  onAddComputer?: (() => void) | undefined
   /** 应用 at the foot, where plugin pages are applied. */
   apps?: { current: boolean; onOpen: () => void } | undefined
   /** The two places, where the Host has 我的 Agent; without it there is only Code and no switch. */
@@ -884,6 +888,7 @@ export const Sidebar = memo(function Sidebar({
         links={links}
         computerAtFoot={computerAtFoot}
       />
+      {computerFeedback}
       {agents && (
         <div className="sidebar-space-pane" hidden={!inAgents} aria-hidden={!inAgents || undefined}>
           {(inAgents || seenAgents) && <FrozenSidebarPane active={inAgents}>{agents.list}</FrozenSidebarPane>}
@@ -925,6 +930,7 @@ export const Sidebar = memo(function Sidebar({
               onOpenRemoteSession={onOpenRemoteSession}
               onStartOnComputer={onStartOnComputer}
               onManageComputers={onManageComputers}
+              onAddComputer={onAddComputer}
             />
             {archiveUndo}
           </FrozenSidebarPane>
@@ -1151,6 +1157,7 @@ const CodeList = memo(function CodeList({
   onOpenRemoteSession,
   onStartOnComputer,
   onManageComputers,
+  onAddComputer,
 }: ProjectNavigationActions & {
   /** Adds a project: the + at the right of 「项目」, where this device can. */
   onBrowseProjects?: () => void
@@ -1181,8 +1188,9 @@ const CodeList = memo(function CodeList({
   activeRemoteSession?: { hostId: string; taskId: string } | null | undefined
   onSwitchComputer?: ((hostId: string) => void) | undefined
   onOpenRemoteSession?: ((hostId: string, taskId: string, separateWindow?: boolean) => void) | undefined
-  onStartOnComputer?: ((hostId: string) => void) | undefined
-  onManageComputers?: (() => void) | undefined
+  onStartOnComputer?: StartOnComputer | undefined
+  onManageComputers?: ((hostId?: string) => void) | undefined
+  onAddComputer?: (() => void) | undefined
 }) {
   const list = useRef<HTMLElement>(null)
   const listPaddingTop = useRef<number | null>(null)
@@ -1402,6 +1410,15 @@ const CodeList = memo(function CodeList({
         <span>{COPY.projects}</span>
       )}
       <span className="sidebar-group-actions">
+        {onAddComputer && !archived && (
+          <IconButton
+            size="xs"
+            label={SIDEBAR_COPY.addComputer}
+            tooltip={SIDEBAR_COPY.addComputer}
+            icon={LaptopGlyph}
+            onClick={onAddComputer}
+          />
+        )}
         {projectTree && (
           <Menu
             label={COPY.organize}
@@ -1540,13 +1557,13 @@ const CodeList = memo(function CodeList({
                   trigger={props => <IconButton {...props} size="xs" label={COPY.organize} tooltip={COPY.organize} icon={ListFilter} />}
                 />
               )}
-              {onManageComputers && (
+              {onAddComputer && (
                 <IconButton
                   size="xs"
                   label={SIDEBAR_COPY.addComputer}
                   tooltip={SIDEBAR_COPY.addComputer}
                   icon={PlusGlyph}
-                  onClick={onManageComputers}
+                  onClick={onAddComputer}
                 />
               )}
             </span>

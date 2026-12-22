@@ -142,7 +142,7 @@ export interface WorktreeBundle {
   bundleId: string
   /** Primary session working directory (`folders[0].path`). */
   primaryPath: string
-  /** All session folders in project order, with Git folders mapped to their worktrees and non-Git folders kept in place. */
+  /** Selected folder first, then the other project folders in order, with Git folders mapped to their worktrees and non-Git folders kept in place. */
   folders: ProjectFolder[]
   /** One entry per isolated Git repository (deduplicated by `commonDir`). */
   entries: WorktreeBundleEntry[]
@@ -760,11 +760,16 @@ export class Worktrees {
    */
   createBundle(input: {
     workspaceId: string
+    preferredFolderId?: string
     folders: readonly ProjectFolder[]
     requestId: string
     start?: WorktreeStart
     held?: (sessionId: string | undefined, secret: boolean) => Promise<string | undefined>
   }): Promise<WorktreeBundle> {
+    const preferredFolderId = input.start?.from === 'verified-head' ? input.start.folderId : input.preferredFolderId
+    if (preferredFolderId && !input.folders.some(folder => folder.id === preferredFolderId)) {
+      return Promise.reject(refuse('worktree-folder-missing', '目标项目的指定仓库目录已不存在，请重新确认。'))
+    }
     if (input.folders.length === 1) {
       const sole = input.folders[0]!
       return this.create({
@@ -797,8 +802,8 @@ export class Worktrees {
     const start = input.start ?? { from: 'head' }
     const made = (
       start.from === 'reuse'
-        ? this.reuseBundle(input.workspaceId, input.folders, start.name, input.requestId, input.held)
-        : this.makeBundle(input.workspaceId, input.folders, input.requestId, start)
+        ? this.reuseBundle(input.workspaceId, input.folders, start.name, input.requestId, input.held, preferredFolderId)
+        : this.makeBundle(input.workspaceId, input.folders, input.requestId, start, preferredFolderId)
     ).then(bundle => {
       for (const entry of bundle.entries) {
         this.unbound.set(entry.path, { workspaceId: input.workspaceId, folderId: entry.folderId })
@@ -984,6 +989,20 @@ export class Worktrees {
     head: string,
   ): Promise<{ commit: string; existing?: string }> {
     if (start.from === 'head') return { commit: head }
+    if (start.from === 'verified-head') {
+      if (head.toLowerCase() !== start.expectedCommit.toLowerCase()) {
+        const branch = 'branch' in source.head ? shownName(source.head.branch) : undefined
+        throw refuse('baseline-changed', '目标项目的仓库分支或 HEAD 提交已发生变化，请重新确认基线。', {
+          baseline: {
+            folderId: start.folderId,
+            ...(branch ? { branch } : {}),
+            commit: head.slice(0, 7),
+            fullCommit: head,
+          },
+        })
+      }
+      return { commit: head }
+    }
     if (start.from === 'pr') {
       const commit = start.commit
       if (
@@ -2110,6 +2129,7 @@ export class Worktrees {
     folders: readonly ProjectFolder[],
     requestId: string,
     preflight: Awaited<ReturnType<Worktrees['preflightProject']>>['items'],
+    preferredFolderId?: string,
   ): Promise<WorktreeBundle | undefined> {
     const request = sha256Hex(requestId)
     for (const root of this.roots()) {
@@ -2153,21 +2173,23 @@ export class Worktrees {
         }
         const readyItems = preflight.filter(item => item.status === 'ready')
         if (readyItems.length && readyItems.every(item => entriesByFolder.has(item.folderId))) {
-          const entries = readyItems.map(item => entriesByFolder.get(item.folderId)!)
-          const mappedFolders = this.mapBundleFolders(folders, preflight, entriesByFolder)
-          return { bundleId, primaryPath: mappedFolders[0]!.path, folders: mappedFolders, entries }
+          const rawEntries = readyItems.map(item => entriesByFolder.get(item.folderId)!)
+          return this.bundleView(bundleId, folders, preflight, entriesByFolder, rawEntries, preferredFolderId)
         }
       }
     }
     return undefined
   }
 
-  private mapBundleFolders(
+  private bundleView(
+    bundleId: string,
     folders: readonly ProjectFolder[],
     preflight: Awaited<ReturnType<Worktrees['preflightProject']>>['items'],
     entriesByFolder: ReadonlyMap<string, WorktreeBundleEntry>,
-  ): ProjectFolder[] {
-    return folders.map(folder => {
+    entries: WorktreeBundleEntry[],
+    preferredFolderId?: string,
+  ): WorktreeBundle {
+    const mapped = folders.map(folder => {
       const info = preflight.find(item => item.folderId === folder.id)
       const direct = entriesByFolder.get(folder.id)
       if (direct) return { id: folder.id, path: direct.path }
@@ -2179,6 +2201,17 @@ export class Worktrees {
       }
       return { id: folder.id, path: folder.path }
     })
+    // The project bucket and repository deduplication stay stable. Only the session view changes order.
+    const selected = preferredFolderId ? mapped.find(folder => folder.id === preferredFolderId) : undefined
+    const entry = selected
+      ? (entriesByFolder.get(selected.id) ?? entriesByFolder.get(preflight.find(item => item.folderId === selected.id)?.sharedWith ?? ''))
+      : undefined
+    return {
+      bundleId,
+      primaryPath: (selected ?? mapped[0]!).path,
+      folders: selected ? [selected, ...mapped.filter(folder => folder !== selected)] : mapped,
+      entries: entry ? [entry, ...entries.filter(item => item !== entry)] : entries,
+    }
   }
 
   private async makeBundle(
@@ -2186,6 +2219,7 @@ export class Worktrees {
     folders: readonly ProjectFolder[],
     requestId: string,
     start: Exclude<WorktreeStart, { from: 'reuse' }>,
+    preferredFolderId?: string,
   ): Promise<WorktreeBundle> {
     const { items } = await this.preflightProject(folders)
     const ready = items.filter(item => item.status === 'ready' && item.prepared)
@@ -2203,17 +2237,35 @@ export class Worktrees {
     }
 
     const projectBucket = projectBucketName(workspaceId, folders[0]!.path)
-    const earlier = await this.earlierBundle(projectBucket, folders, requestId, items)
+    const earlier = await this.earlierBundle(projectBucket, folders, requestId, items, preferredFolderId)
     if (earlier) return earlier
 
     // Resolve start points across every ready repo BEFORE touching disk.
+    let verifiedTargetFolderId: string | undefined
+    if (start.from === 'verified-head') {
+      const targetItem = items.find(item => item.folderId === start.folderId)
+      const resolvedId =
+        targetItem?.status === 'ready' ? targetItem.folderId : targetItem?.status === 'shared-repo' ? targetItem.sharedWith : undefined
+      if (!resolvedId || !ready.some(item => item.folderId === resolvedId)) {
+        throw refuse('worktree-folder-missing', '目标项目的指定仓库目录已不存在或不是可用的 Git 仓库，请重新确认。')
+      }
+      verifiedTargetFolderId = resolvedId
+    }
     const resolved = new Map<string, { commit: string; existing?: string }>()
     for (let index = 0; index < ready.length; index += 1) {
       const item = ready[index]!
       const prep = item.prepared!
       // For `head` (the common multi-repo case), each repo starts from its own HEAD on the shared `latch/<bundleId>` branch.
+      // For `verified-head`, verify and pin the exact confirmed folder's commit while sibling repos start from their HEAD.
       // For `pr` / `commit` / `branch`, apply to primary repo (and other repos when matching ref exists; otherwise fail clearly for explicit branch/commit).
-      const targetStart: Exclude<WorktreeStart, { from: 'reuse' }> = start.from === 'pr' && index > 0 ? { from: 'head' } : start
+      const targetStart: Exclude<WorktreeStart, { from: 'reuse' }> =
+        start.from === 'verified-head'
+          ? item.folderId === verifiedTargetFolderId
+            ? start
+            : { from: 'head' }
+          : start.from === 'pr' && index > 0
+            ? { from: 'head' }
+            : start
       resolved.set(item.folderId, await this.resolve(prep.git, prep.source, targetStart, prep.base))
     }
 
@@ -2317,13 +2369,7 @@ export class Worktrees {
       throw error
     }
 
-    const mappedFolders = this.mapBundleFolders(folders, items, entriesByFolder)
-    return {
-      bundleId,
-      primaryPath: mappedFolders[0]!.path,
-      folders: mappedFolders,
-      entries: created,
-    }
+    return this.bundleView(bundleId, folders, items, entriesByFolder, created, preferredFolderId)
   }
 
   private async reuseBundle(
@@ -2332,6 +2378,7 @@ export class Worktrees {
     bundleId: string,
     requestId: string,
     held: ((sessionId: string | undefined, secret: boolean) => Promise<string | undefined>) | undefined,
+    preferredFolderId?: string,
   ): Promise<WorktreeBundle> {
     const unknown = () => refuse('worktree-reuse-unknown', '找不到这个项目里由 Latch 新建、标记有效的这个工作树组，没有开始会话。')
     if (!WORKTREE_NAME.test(bundleId)) throw unknown()
@@ -2388,14 +2435,7 @@ export class Worktrees {
       entries.push(built)
       entriesByFolder.set(folderId, built)
     }
-    const mappedFolders = this.mapBundleFolders(folders, items, entriesByFolder)
-    return {
-      bundleId,
-      primaryPath: mappedFolders[0]!.path,
-      folders: mappedFolders,
-      entries,
-      reused: true,
-    }
+    return { ...this.bundleView(bundleId, folders, items, entriesByFolder, entries, preferredFolderId), reused: true }
   }
 
   /**

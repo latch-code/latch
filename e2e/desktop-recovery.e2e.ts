@@ -249,7 +249,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         const row = settings.locator(`[data-computer="${remoteId}"]`)
         await row.getByText('在线', { exact: true }).waitFor()
         const separate = application.waitForEvent('window')
-        await row.getByRole('button', { name: '打开', exact: true }).click()
+        await row.getByRole('button', { name: '新窗口', exact: true }).click()
         await (await separate).locator('.app-shell[data-connection="connected"]').waitFor()
         await application.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)!.focus(), localId)
         await openSessions(page)

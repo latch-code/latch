@@ -576,6 +576,19 @@ describe('agent rooms web model', () => {
     expect(merged.messages[0]).toBe(mPerson)
     expect(merged.messages[2]).toBe(mLocalDone)
     expect(merged.messages[1]?.remote?.status).toBe('completed')
+
+    // Synced remote reply renders inline beneath a multi-agent dispatch card, and replaces a 1-row card cleanly when solo.
+    const syncedRemote: AgentRoomMessage = {
+      ...updatedRemote,
+      text: 'Linux 端回归已通过，未发现回归项。',
+    }
+    const multiWithSync = groupRoomTimeline([mPerson, syncedRemote, mLocalDone])
+    expect(multiWithSync.map(b => b.kind)).toEqual(['message', 'dispatch', 'message', 'message'])
+    expect(multiWithSync[2]?.kind === 'message' ? multiWithSync[2].message.id : '').toBe(syncedRemote.id)
+
+    const soloSynced = groupRoomTimeline([mPerson, syncedRemote])
+    expect(soloSynced.map(b => b.kind)).toEqual(['message', 'message'])
+    expect(soloSynced[1]?.kind === 'message' ? soloSynced[1].message.id : '').toBe(syncedRemote.id)
   })
 
   it('renders room person links, fenced code, inline span mention chips, and message-content markdown aligned with Code sessions', () => {

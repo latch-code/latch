@@ -19,7 +19,7 @@ import {
 } from '../scripts/desktop-host.ts'
 import { queryHostInfo, readHostState } from '../src/host-state.ts'
 import { defaultPolicy } from '../src/policy.ts'
-import { planHostFormat } from '../src/data-format.ts'
+import { planHostFormat, recordHostFormat } from '../src/data-format.ts'
 import { runStop } from '../scripts/stop-core.ts'
 import { presenceIdentity, RELEASE_TEAM } from '../src/presence-identity.ts'
 
@@ -105,6 +105,21 @@ function cleanEnvironment(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
 }
 
 describe('desktop Host launch', () => {
+  it('requires an upgrade before writing remote room fields even when the audit actions match', async () => {
+    const dataDir = await directory()
+    const path = join(dataDir, 'host-format.json')
+    await recordHostFormat(dataDir)
+    const { actions } = JSON.parse(await readFile(path, 'utf8'))
+    const previous = JSON.stringify({ v: 1, revision: 1, actions })
+    await writeFile(path, previous)
+
+    expect(await planHostFormat(dataDir, false)).toBe('ask')
+    expect(await planHostFormat(dataDir, true)).toBe('record')
+    expect(await readFile(path, 'utf8')).toBe(previous)
+    await recordHostFormat(dataDir)
+    expect(await planHostFormat(dataDir, false)).toBe('unchanged')
+  })
+
   it('records the format only after an accepted start and never replays that choice on the next rebuild', async () => {
     const home = await directory()
     const dataDir = join(home, 'data')

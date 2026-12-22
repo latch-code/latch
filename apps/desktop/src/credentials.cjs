@@ -68,7 +68,9 @@ function bindingMac(privatePem, hostId, binding) {
   const payload =
     binding.kind === 'ssh'
       ? `latch-binding-ssh-v1|${hostId}|${binding.sshTarget}|${binding.origin}${binding.managedKey === true ? '|managed-key' : ''}`
-      : `latch-binding-v1|${hostId}|${binding.origin}|${binding.certificate}`
+      : binding.sshTarget !== undefined
+        ? `latch-binding-https-ssh-v1|${hostId}|${binding.origin}|${binding.certificate}|${binding.sshTarget}|${binding.managedKey === true ? 'managed' : 'system'}`
+        : `latch-binding-v1|${hostId}|${binding.origin}|${binding.certificate}`
   return crypto.createHmac('sha256', key).update(payload).digest('base64url')
 }
 
@@ -82,11 +84,17 @@ function validBinding(value, hostId) {
     )
   }
   return (
-    value.kind === undefined && isHttpsOrigin(value.origin) && typeof value.certificate === 'string' && FINGERPRINT.test(value.certificate)
+    value.kind === undefined
+    && isHttpsOrigin(value.origin)
+    && typeof value.certificate === 'string'
+    && FINGERPRINT.test(value.certificate)
+    && (value.sshTarget === undefined
+      ? value.managedKey === undefined
+      : isValidSshTargetText(value.sshTarget) && (value.managedKey === undefined || typeof value.managedKey === 'boolean'))
   )
 }
 
-/** @typedef {{ origin: string, certificate: string } | { kind: 'ssh', sshTarget: string, origin: string, managedKey?: boolean }} CredentialBinding */
+/** @typedef {{ origin: string, certificate: string, sshTarget?: string, managedKey?: boolean } | { kind: 'ssh', sshTarget: string, origin: string, managedKey?: boolean }} CredentialBinding */
 
 /**
  * @param {any} value
@@ -102,7 +110,12 @@ function normalizeBinding(value) {
       ...(value.managedKey === true ? { managedKey: true } : {}),
     }
   }
-  return { origin: String(value.origin), certificate: String(value.certificate) }
+  return {
+    origin: String(value.origin),
+    certificate: String(value.certificate),
+    ...(value.sshTarget !== undefined ? { sshTarget: String(value.sshTarget) } : {}),
+    ...(value.managedKey === true ? { managedKey: true } : {}),
+  }
 }
 
 function base32(bytes) {

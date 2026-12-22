@@ -303,16 +303,38 @@ function externalUrl(raw, userGesture = false) {
 function createExternalGesture(now = () => performance.now()) {
   let until = 0
   let last = -Infinity
+  let panelChord
+  let panelUntil = 0
   return {
+    // A rebound terminal shortcut may show the trusted SSH sheet. It cannot run a command,
+    // start a terminal, forward a port, or authorize any other gesture-gated operation.
+    setPanelChord(chord) {
+      panelChord = chord
+      panelUntil = 0
+    },
+    takePanelShortcut() {
+      const allowed = panelUntil > now()
+      panelUntil = 0
+      return allowed
+    },
     /** @param {Electron.MouseInputEvent} input */
     mouse(input) {
       if (input.type === 'mouseUp' && (input.button === 'left' || input.button === 'middle')) {
+        panelUntil = 0
         last = now()
         until = last + 1000
       }
     },
     /** @param {Electron.Input} input */
     key(input) {
+      if (panelChord && input.type === 'keyDown') {
+        const chord = (input.meta || input.control ? 'Mod+' : '') + (input.alt ? 'Alt+' : '') + (input.shift ? 'Shift+' : '') + input.code
+        panelUntil = !input.isAutoRepeat && !input.isComposing && panelChord === chord ? now() + 1000 : 0
+        if (panelUntil) {
+          until = 0
+          return
+        }
+      }
       if (input.type === 'keyDown' && !input.isAutoRepeat && ['Enter', ' ', 'Space'].includes(input.key)) {
         last = now()
         until = last + 1000
@@ -329,6 +351,7 @@ function createExternalGesture(now = () => performance.now()) {
     },
     clear() {
       until = 0
+      panelUntil = 0
       last = -Infinity
     },
   }

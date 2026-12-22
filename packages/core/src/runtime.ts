@@ -1302,21 +1302,27 @@ class HarnessRuntime implements Bridge {
    * Whether `path` matches the project folder `listed` itself or one of the Host-authorized worktree paths currently
    * recorded for that folder ID. Returns the canonical matched path on success.
    */
-  private async matchProjectFolder(project: HostProject, listed: ProjectFolder, path: string): Promise<string | undefined> {
-    const target = await canonical(path)
-    if (target === (await canonical(listed.path))) return resolve(listed.path)
+  private async matchProjectWorktree(project: HostProject, listed: ProjectFolder, path: string): Promise<string | undefined> {
     const allowed = project.worktreePaths?.[listed.id]
     if (!allowed?.length) return undefined
+    const target = await canonical(path)
     for (const candidate of allowed) {
       if (target === (await canonical(candidate))) return resolve(candidate)
     }
     return undefined
   }
 
+  private async matchProjectFolder(project: HostProject, listed: ProjectFolder, path: string): Promise<string | undefined> {
+    const target = await canonical(path)
+    if (target === (await canonical(listed.path))) return resolve(listed.path)
+    return this.matchProjectWorktree(project, listed, path)
+  }
+
   /**
    * The project and folders a new session records. `workspaceId` must name a listed project whose primary folder (or
-   * one of its Host-authorized worktree paths) is at `cwd`; `folders[0]` must be that primary folder and every folder
-   * one of the project's (same ID and real path or Host-authorized worktree path).
+   * one of its Host-authorized worktree paths, or a explicitly selected folder's Host-authorized worktree path) is at
+   * `cwd`; `folders[0]` must be that starting folder and every folder one of the project's (same ID and real path or
+   * Host-authorized worktree path).
    * Undefined when the input names no project; null when it names one that does not match, or the Host lists none.
    */
   private async projectOf(
@@ -1328,14 +1334,30 @@ class HarnessRuntime implements Bridge {
     if (cwd === undefined || input.cwd === undefined || typeof input.workspaceId !== 'string') return null
     if (!Array.isArray(requested) || requested.length === 0 || requested.length > 64) return null
     const project = this.options.projects?.().find(item => item.id === input.workspaceId)
-    if (!project?.folders.length || !(await this.matchProjectFolder(project, project.folders[0]!, cwd))) return null
+    if (!project?.folders.length) return null
+    let startListed: ProjectFolder | undefined
+    if (typeof input.startFolderId === 'string') {
+      const explicit = project.folders.find(item => item.id === input.startFolderId)
+      if (explicit && (await this.matchProjectFolder(project, explicit, cwd))) {
+        startListed = explicit
+      }
+    } else if (await this.matchProjectFolder(project, project.folders[0]!, cwd)) {
+      startListed = project.folders[0]!
+    } else {
+      const firstId = (requested[0] as { id?: unknown } | undefined)?.id
+      const candidate = typeof firstId === 'string' ? project.folders.find(item => item.id === firstId) : undefined
+      if (candidate && (await this.matchProjectWorktree(project, candidate, cwd))) {
+        startListed = candidate
+      }
+    }
+    if (!startListed) return null
     const folders: ProjectFolder[] = []
     for (const [index, folder] of (requested as unknown[]).entries()) {
       const { id, path } = (folder ?? {}) as { id?: unknown; path?: unknown }
       if (typeof id !== 'string' || typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) return null
       if (folders.some(item => item.id === id)) return null
       const listed = project.folders.find(item => item.id === id)
-      if (!listed || (index === 0 && listed !== project.folders[0])) return null
+      if (!listed || (index === 0 && listed !== startListed)) return null
       const matched = await this.matchProjectFolder(project, listed, path)
       if (!matched) return null
       folders.push({ id, path: index === 0 ? cwd : matched })

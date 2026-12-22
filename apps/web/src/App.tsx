@@ -94,6 +94,7 @@ export function App({ startAtHome = false }: { startAtHome?: boolean } = {}) {
     currentShell()?.spaces?.setKeys?.({
       code: keys.get('space-code') ?? null,
       agents: keys.get('space-agents') ?? null,
+      terminal: keys.get('terminal') ?? null,
       pastePlainTextConflict: [...keys.values()].includes('Mod+Shift+KeyV'),
     })
   }, [bindings])

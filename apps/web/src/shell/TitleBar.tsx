@@ -1,6 +1,6 @@
 import { SHELL_COPY } from './copy.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
-import { ArrowLeft, ExternalLink, Store } from 'lucide-react'
+import { ArrowLeft, CloudUpload, ExternalLink, Store } from 'lucide-react'
 import type { ReactNode } from 'react'
 import {
   Count,
@@ -14,6 +14,7 @@ import {
   LaptopGlyph,
   FolderGlyph,
   SettingsGlyph,
+  TerminalGlyph,
 } from '@latch-code/ui'
 import { currentShell, lightsStyle, shellComputers, useTrafficLights } from '../core/shell.ts'
 import { DEVELOPMENT_PROFILE } from '../core/commands.ts'
@@ -30,6 +31,7 @@ import { ShellUpdateCheck } from './UpdateCheck.tsx'
 import { WorkbenchPanes } from './WorkbenchPanes.tsx'
 import { WorkbenchComputer } from './WorkbenchNav.tsx'
 import { ViewSwitch } from './ViewSwitch.tsx'
+import { canOfferCloudHandoff } from '../handoffs/CloudHandoffDialog.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { defineCopy, plural } from '../core/i18n.ts'
 
@@ -38,11 +40,19 @@ const COPY = defineCopy(
     waiting: (count: number) => `${count} 项等你处理`,
     openSeparateWindow: '在单独窗口打开',
     devProfile: 'Latch 独立开发环境',
+    remoteSettings: (name: string) => `设置 ${name}`,
+    sshTools: 'SSH 终端与端口',
+    cloudHandoff: '交给云电脑继续',
+    cloudHandoffHint: '交给云电脑继续执行（合盖后仍可在云端运行）',
   },
   {
     waiting: (count: number) => plural(count, { one: '{n} item needs your attention', other: '{n} items need your attention' }),
     openSeparateWindow: 'Open in separate window',
     devProfile: 'Latch development environment',
+    remoteSettings: (name: string) => `Settings for ${name}`,
+    sshTools: 'SSH terminal and ports',
+    cloudHandoff: 'Hand off to cloud',
+    cloudHandoffHint: 'Hand off to a cloud computer to continue after closing your Mac',
   },
 )
 
@@ -54,7 +64,17 @@ const COPY = defineCopy(
  * end clear. Keeping one `.titlebar` and `.titlebar-lead` across 对话 ⇄ 看板 lets the view switch stay mounted and hold
  * focus through a switch. On the desktop app the row moves the window, except over its controls.
  */
-export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellState; draftSummary?: ReactNode; boardWaiting: number }) {
+export function TitleBar({
+  shell,
+  draftSummary,
+  boardWaiting,
+  onOpenCloudHandoff,
+}: {
+  shell: ShellState
+  draftSummary?: ReactNode
+  boardWaiting: number
+  onOpenCloudHandoff?: () => void
+}) {
   useShortcutBindings()
   const {
     titlebar,
@@ -89,6 +109,7 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
     sessions && route.start && !board && Boolean(shell.catalog?.features?.messageIdentity && shell.submission.startingMessage)
   const startContext = sessions && route.start && !board && !pendingStart
   const project = startContext && shell.catalog?.workspaces.find(item => item.id !== 'default' && item.id === shell.choice.workspaceId)
+  const showCloudHandoff = Boolean(onOpenCloudHandoff) && canOfferCloudHandoff(shell)
   // On tablets in sessions the 60px navigation rail carries the view switch; everywhere else the titlebar's lead does.
   const viewInTabletRail = !embedded && shell.viewport === 'tablet' && !board && sessions
   return (
@@ -227,7 +248,7 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
                     {!embedded && (
                       <span>
                         <Icon icon={LaptopGlyph} size={12} />
-                        {computerName(snapshot.hostName)}
+                        {desktop?.remote ? shell.computer : computerName(snapshot.hostName)}
                       </span>
                     )}
                     {project && (
@@ -255,7 +276,7 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
               )}
               {shell.entries.includes('settings') && (
                 <IconButton
-                  label={SHELL_COPY.settings}
+                  label={desktop?.remote ? COPY.remoteSettings(shell.computer) : SHELL_COPY.settings}
                   data-testid="open-settings"
                   icon={SettingsGlyph}
                   shortcut={shortcutKeys('settings', desktop !== null) ?? undefined}
@@ -269,6 +290,24 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
           <div className="titlebar-views">
             {draftSummary}
             <NotificationCenter shell={shell} />
+            {showCloudHandoff && (
+              <IconButton
+                label={COPY.cloudHandoff}
+                tooltip={COPY.cloudHandoffHint}
+                icon={CloudUpload}
+                data-cloud-handoff=""
+                onClick={onOpenCloudHandoff}
+              />
+            )}
+            {shell.openSshTools && (
+              <IconButton
+                label={COPY.sshTools}
+                tooltip={COPY.sshTools}
+                icon={TerminalGlyph}
+                shortcut={shortcutKeys('terminal', true) ?? undefined}
+                onClick={shell.openSshTools}
+              />
+            )}
             <WorkbenchPanes shell={shell} />
             {embedded && hostId && (
               <IconButton

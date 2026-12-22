@@ -82,6 +82,25 @@ function editorUrl(scheme, path, line) {
   return `${scheme}://file${encoded}${line === undefined ? '' : `:${line}`}`
 }
 
+const REMOTE_SSH_SCHEMES = new Set(['vscode', 'vscode-insiders', 'cursor', 'windsurf'])
+
+/**
+ * Builds a Remote-SSH URL (`<scheme>://vscode-remote/ssh-remote+<authority><path>[:<line>]`) for VS Code-family
+ * editors so an SSH project or file can be opened directly in the person's local editor without touching a shell.
+ */
+function remoteSshEditorUrl(editor, sshAuthority, remotePath, line) {
+  if (!editor?.scheme || !REMOTE_SSH_SCHEMES.has(editor.scheme)) return undefined
+  if (typeof sshAuthority !== 'string' || !/^[A-Za-z0-9._:@-]{1,255}$/u.test(sshAuthority)) return undefined
+  if (!isEditorPath(remotePath) || remotePath.includes(':')) return undefined
+  const encodedAuthority = encodeURIComponent(sshAuthority)
+  const encodedPath = remotePath
+    .split('/')
+    .map(segment => encodeURIComponent(segment))
+    .join('/')
+  const atLine = lineOf(line)
+  return `${editor.scheme}://vscode-remote/ssh-remote+${encodedAuthority}${encodedPath}${atLine === undefined ? '' : `:${atLine}`}`
+}
+
 /** An application bundle main found: an absolute `.app` path without control characters. */
 const isAppPath = path => isEditorPath(path) && path.endsWith('.app')
 
@@ -229,6 +248,7 @@ module.exports = {
   editorById,
   isEditorPath,
   editorUrl,
+  remoteSshEditorUrl,
   launchArgs,
   launchPlan,
   RUNS_ON_OPEN,

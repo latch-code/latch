@@ -1881,6 +1881,7 @@ export class AgentRuntime implements Bridge {
     cwd: string
     workspaceId?: string
     folders?: ReadonlyArray<ProjectFolder>
+    startFolderId?: string
     modelRoute?: ModelRoute
     config?: ReadonlyArray<{ configId: string; value: string }>
   }): Promise<LaunchPreview> {
@@ -6627,15 +6628,49 @@ export class AgentRuntime implements Bridge {
    * be that folder and every folder one of the project's (same ID and real path or Host-authorized worktree path).
    * Undefined when the input names no project or the profile takes no folders.
    */
-  private async scopeOf(input: { workspaceId?: unknown; folders?: unknown }, cwd: string): Promise<Scope | undefined> {
+  private async scopeOf(
+    input: { workspaceId?: unknown; folders?: unknown; startFolderId?: unknown },
+    cwd: string,
+  ): Promise<Scope | undefined> {
     const take = this.selection.profile?.folders
     if (!take || (input.workspaceId === undefined && input.folders === undefined)) return undefined
     const requested = input.folders
     if (typeof input.workspaceId !== 'string' || !Array.isArray(requested) || !requested.length || requested.length > 64)
       throw scopeUnavailable()
     const project = this.options.projects?.().find(item => item.id === input.workspaceId)
-    const primaryMatch = project?.folders[0] && (await this.matchProjectFolderPath(project, project.folders[0], cwd))
-    if (!project?.folders.length || !primaryMatch) throw scopeUnavailable()
+    if (!project?.folders.length) throw scopeUnavailable()
+    let startListed: ProjectFolder | undefined
+    let primaryMatch: { real: string; resolved: string } | undefined
+    if (typeof input.startFolderId === 'string') {
+      const explicit = project.folders.find(item => item.id === input.startFolderId)
+      if (explicit) {
+        primaryMatch = await this.matchProjectFolderPath(project, explicit, cwd)
+        if (primaryMatch) startListed = explicit
+      }
+    } else {
+      primaryMatch = await this.matchProjectFolderPath(project, project.folders[0]!, cwd)
+      if (primaryMatch) {
+        startListed = project.folders[0]!
+      } else {
+        const firstId = isObject(requested[0]) ? (requested[0] as { id?: unknown }).id : undefined
+        const candidate = typeof firstId === 'string' ? project.folders.find(item => item.id === firstId) : undefined
+        const allowed = candidate ? project.worktreePaths?.[candidate.id] : undefined
+        if (candidate && allowed?.length) {
+          const real = await realpath(cwd).catch(() => undefined)
+          if (real) {
+            for (const path of allowed) {
+              const candidateReal = await realpath(path).catch(() => undefined)
+              if (candidateReal && real === candidateReal) {
+                primaryMatch = { real, resolved: resolve(path) }
+                startListed = candidate
+                break
+              }
+            }
+          }
+        }
+      }
+    }
+    if (!startListed || !primaryMatch) throw scopeUnavailable()
     const primary = primaryMatch.real
     const folders: ProjectFolder[] = []
     const paths: string[] = []
@@ -6643,7 +6678,7 @@ export class AgentRuntime implements Bridge {
       const { id, path } = (isObject(folder) ? folder : {}) as { id?: unknown; path?: unknown }
       if (typeof id !== 'string' || typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) throw scopeUnavailable()
       const listed = project.folders.find(item => item.id === id)
-      if (!listed || folders.some(item => item.id === id) || (index === 0 && id !== project.folders[0]!.id)) throw scopeUnavailable()
+      if (!listed || folders.some(item => item.id === id) || (index === 0 && listed !== startListed)) throw scopeUnavailable()
       const matched = await this.matchProjectFolderPath(project, listed, path)
       if (!matched) throw scopeUnavailable()
       if (index === 0) {

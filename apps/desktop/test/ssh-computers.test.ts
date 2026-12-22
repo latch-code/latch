@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer as createNetServer } from 'node:net'
 import { createRequire } from 'node:module'
@@ -85,6 +86,7 @@ const ssh = require('../src/ssh-computers.cjs') as {
     remotePort: number
     controlPath?: string
     identityFile?: string
+    spawnProcess?: (binary: string, args: string[]) => EventEmitter
     passphraseProvider?: () => string
     managedSsh?: {
       directory: string
@@ -796,7 +798,51 @@ describe('fetching an invitation over ssh', () => {
     await vi.waitFor(async () => {
       await expect(lstat(socketDir)).rejects.toThrow()
     })
-    void createNetServer
+  })
+
+  it('keeps a multiplexed forward after the short-lived ssh client exits and cancels only its own socket', async () => {
+    const dir = await directory()
+    const master = join(dir, 'master')
+    const owner = createNetServer()
+    await new Promise<void>(resolve => owner.listen(master, resolve))
+    const forwarded = createNetServer()
+    const operations: string[][] = []
+    const tunnel = ssh.createSshTunnel({
+      target: 'box',
+      remotePort: 4317,
+      controlPath: master,
+      readyTimeoutMs: 1000,
+      spawnProcess: (_file, args) => {
+        const child = new EventEmitter()
+        operations.push(args)
+        const op = args[args.indexOf('-O') + 1]
+        const path = args[args.indexOf('-L') + 1]!.split(':')[0]!
+        if (op === 'cancel') forwarded.close(() => child.emit('close', 0))
+        else forwarded.listen(path, () => void chmod(path, 0o600).then(() => child.emit('close', 0)))
+        return child
+      },
+    })
+    try {
+      const [a, b] = await Promise.all([tunnel.connect(), tunnel.connect()])
+      expect(a).toBe(b)
+      expect(tunnel.isOpen()).toBe(true)
+      expect(await tunnel.connect()).toBe(a)
+      expect(operations).toHaveLength(1)
+      expect(operations[0]).toEqual(expect.arrayContaining(['-O', 'forward', '-F', '/dev/null', master, a + ':127.0.0.1:4317']))
+      tunnel.close()
+      await vi.waitFor(async () => {
+        expect(operations).toHaveLength(2)
+        expect(operations[1]).toEqual(expect.arrayContaining(['-O', 'cancel', master, a + ':127.0.0.1:4317']))
+        expect(forwarded.listening).toBe(false)
+        expect((await lstat(master)).isSocket()).toBe(true)
+        await expect(lstat(dirname(a))).rejects.toMatchObject({ code: 'ENOENT' })
+      })
+      await expect(tunnel.connect()).rejects.toMatchObject({ code: 'ssh-unreachable' })
+    } finally {
+      tunnel.close()
+      if (forwarded.listening) forwarded.close()
+      owner.close()
+    }
   })
 })
 

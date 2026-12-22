@@ -187,6 +187,8 @@ export function useHarness(startAtHome = false) {
   const isOnline = () => isLocalShell() || navigator.onLine
   const lastHostStatusRef = useRef<string | undefined>(undefined)
   const workspaceActiveRef = useRef(true)
+  const workspaceStream = useRef<((active: boolean) => void) | undefined>(undefined)
+  const [parkedSession, setParkedSession] = useState<string | null>(null)
   /** The Host said it is stopping or the computer is going to sleep; cleared once the Host answers again. */
   const [hostNotice, setHostNotice] = useState<HostNotice | null>(null)
   const noticeRef = useRef<HostNotice | null>(null)
@@ -1098,14 +1100,20 @@ export function useHarness(startAtHome = false) {
     const stopLifecycle = shellLifecycle?.subscribe?.(next => {
       if (next.host.status === 'running' && latestSnapshot.current === null && lastSyncFailure.current !== null) recoverInitialConnection()
     })
+    let receivedActive = false
+    const updateActivity = (active: boolean) => {
+      workspaceActiveRef.current = active
+      workspaceStream.current?.(active)
+    }
+    const stopWorkspaceActive = shell?.computers?.subscribeWorkspaceActive?.(active => {
+      receivedActive = true
+      updateActivity(active)
+    })
     void Promise.resolve(shell?.computers?.isWorkspaceActive?.())
       .then(active => {
-        if (typeof active === 'boolean') workspaceActiveRef.current = active
+        if (!receivedActive && typeof active === 'boolean') updateActivity(active)
       })
       .catch(() => {})
-    const stopWorkspaceActive = shell?.computers?.subscribeWorkspaceActive?.(active => {
-      workspaceActiveRef.current = active
-    })
     window.addEventListener('online', recoverInitialConnection)
     document.addEventListener('visibilitychange', visibleInitial)
     return () => {
@@ -1124,6 +1132,7 @@ export function useHarness(startAtHome = false) {
       adoptedAhead.current = null
       request.current?.abort()
       renewal.stop()
+      receivedActive = true
       stopResume?.()
       stopLifecycle?.()
       stopWorkspaceActive?.()
@@ -1163,6 +1172,8 @@ export function useHarness(startAtHome = false) {
     let disposed = false
     let repairing = false
     let openGeneration = 0
+    let parked = false
+    let idleTimer: ReturnType<typeof setTimeout> | undefined
     let synchronizedOpen = -1
     let lastListSyncAt = 0
     let lastActivityRevision = -1
@@ -1374,7 +1385,8 @@ export function useHarness(startAtHome = false) {
             void synchronize('all')
         },
         onError: status => {
-          if (disposed || !guard.current.current(ticket)) return
+          // An intentional suspension must not start a compensating full snapshot read.
+          if (disposed || parked || !guard.current.current(ticket)) return
           noteStreamLost()
           openingRead = undefined
           shadow?.reset()
@@ -1431,6 +1443,7 @@ export function useHarness(startAtHome = false) {
       stream.suspend()
     }
     const reconnect = (forceStream = false) => {
+      if (parked) return
       clearListSync()
       clearSyncRetry()
       syncRetryAttempt.current = 0
@@ -1452,6 +1465,7 @@ export function useHarness(startAtHome = false) {
       syncConnection(done)
     }
     const online = () => {
+      if (parked) return
       if (isLocalShell()) {
         if (connectionRef.current !== 'reconnecting' && lastSyncFailure.current === null) return
         reconnect()
@@ -1487,6 +1501,40 @@ export function useHarness(startAtHome = false) {
       lastHostStatusRef.current = next.host.status
       if (!disposed && previous !== undefined && previous !== 'running' && next.host.status === 'running' && isOnline()) reconnect(true)
     })
+    // Main keeps the small, authenticated directory stream alive. After a short absence, stop
+    // the embedded page's full transcript stream. Neither drafts nor in-flight writes are torn down.
+    const onWorkspace = (active: boolean) => {
+      if (active) {
+        clearTimeout(idleTimer)
+        idleTimer = undefined
+        if (!parked) return
+        parked = false
+        setParkedSession(null)
+        // Resume silently in the background without flashing `reconnecting` or disabling controls;
+        // real network failures still transition state via the SSE error handler.
+        if (!disposed && isOnline() && guard.current.current(ticket)) {
+          reconnect(true)
+        }
+      } else if (!parked && idleTimer === undefined) {
+        idleTimer = setTimeout(() => {
+          idleTimer = undefined
+          if (disposed || workspaceActiveRef.current || !guard.current.current(ticket)) return
+          parked = true
+          clearListSync()
+          clearSyncRetry()
+          openGeneration++
+          wakeRead = undefined
+          openingRead = undefined
+          const settled = stream.open && connectionRef.current === 'connected' && noticeRef.current === null
+          stream.suspend()
+          setParkedSession(settled ? ticket.sessionId : null)
+        }, 15000)
+      }
+    }
+    if (currentShell()?.computers?.embeddedStage) {
+      workspaceStream.current = onWorkspace
+      onWorkspace(workspaceActiveRef.current)
+    }
     const metadataTimer = setInterval(() => {
       if (!document.hidden && workspaceActiveRef.current && isOnline() && noticeRef.current === null) void synchronize('poll')
     }, 30_000)
@@ -1499,6 +1547,8 @@ export function useHarness(startAtHome = false) {
       clearSyncRetry()
       shadow?.reset()
       clearInterval(metadataTimer)
+      clearTimeout(idleTimer)
+      if (workspaceStream.current === onWorkspace) workspaceStream.current = undefined
       openGeneration++
       stream.close()
       if (activeStream.current?.stream === stream) activeStream.current = null
@@ -1513,6 +1563,7 @@ export function useHarness(startAtHome = false) {
   return {
     startAtHome,
     restoredRoomId,
+    parkedSession,
     snapshot,
     detail: detailView.detail,
     /** The open session's newest text, ahead of `detail` while a reply streams; only the transcript reads it. */

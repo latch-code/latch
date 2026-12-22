@@ -576,7 +576,7 @@ export class HarnessHub implements Bridge {
   async launchPreviewOf(
     harnessId: string,
     cwd: string,
-    project?: { workspaceId: string; folders: ReadonlyArray<ProjectFolder> },
+    project?: { workspaceId: string; folders: ReadonlyArray<ProjectFolder>; startFolderId?: string },
     modelRoute?: ModelRoute,
     config?: ReadonlyArray<{ configId: string; value: string }>,
   ): Promise<LaunchPreview | undefined> {
@@ -589,7 +589,12 @@ export class HarnessHub implements Bridge {
     }
     return member.bridge.launchPreview({
       ...(member.driver.projectFolders === 'all' && project
-        ? { cwd, workspaceId: project.workspaceId, folders: project.folders }
+        ? {
+            cwd,
+            workspaceId: project.workspaceId,
+            folders: project.folders,
+            ...(project.startFolderId ? { startFolderId: project.startFolderId } : {}),
+          }
         : { cwd }),
       ...(modelRoute ? { modelRoute } : {}),
       ...(config ? { config } : {}),

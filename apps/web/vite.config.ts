@@ -255,7 +255,8 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
         },
         output: {
           codeSplitting: {
-            minSize: 20_000,
+            // Keep application modules in their actual entry graphs. Merging across lazy boundaries can
+            // run cache subscriptions before the authority registry has initialized.
             includeDependenciesRecursively: false,
             groups: [
               {
@@ -264,37 +265,9 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
                 priority: 50,
               },
               {
-                name: 'ui-kit',
-                test: /(?:packages[\\/]ui[\\/]|[\\/]node_modules[\\/]lucide-react[\\/]).*\.(?:[cm]?[jt]sx?)$/,
-                priority: 45,
-              },
-              {
-                name: 'boot-core',
-                test: /(?:packages[\\/]protocol[\\/]src[\\/](?:text|board|customization|shortcuts|ui|devices|risk|features|types|listeners|task-delta|snapshot|custom-agents|file-refs|secrets|sessions|model-usage)\.ts$|apps[\\/]web[\\/]src[\\/]core[\\/](?:securityCopy|api|permissions|eventStream|hostState|hostClock|agentCreation|i18n|shell|customBoot|customization|shortcutBindings|authorityRegistry|credentials|deviceKey|contentHash|build|grace|deviceStorageScope|storageKeys|reconnectTimings|enrollment|conversationReferences|commands|appEvents|structuralShare|sessionDrafts|useHarness|sessionHistory|projectReadingMarks|frameGate|liveDetail|task-list-activity|taskStream|slashHistory)\.ts$|apps[\\/]web[\\/]src[\\/](?:preferences|breakpoints|format)\.ts$|apps[\\/]web[\\/]src[\\/]components[\\/]VisibleText\.tsx$)/,
-                priority: 42,
-              },
-              {
-                name: 'codemirror',
-                test: /[\\/]node_modules[\\/](?:@codemirror|@lezer|style-mod|w3c-keyname|crelt)[\\/]/,
-                priority: 40,
-              },
-              {
-                name: 'markdown',
-                test: /[\\/]node_modules[\\/](?:react-markdown|remark-|rehype-|unified|micromark|mdast-|hast-|unist-|vfile|property-information|space-separated-tokens|comma-separated-tokens|estree-util-|zwitch|ccount|devlop|character-entities|decode-named-character-reference|longest-streak|markdown-table|trim-lines|bail|is-plain-obj|trough|html-url-attributes|parse-entities)/,
-                priority: 35,
-              },
-              {
                 name: 'xterm',
                 test: /[\\/]node_modules[\\/]@xterm[\\/]/,
                 priority: 30,
-              },
-              {
-                name: 'shared',
-                test: /(?:packages[\\/]protocol[\\/]|apps[\\/]web[\\/]src[\\/]).*\.(?:[cm]?[jt]sx?)$/,
-                minShareCount: 2,
-                entriesAware: true,
-                entriesAwareMergeThreshold: 30_000,
-                priority: 10,
               },
             ],
           },

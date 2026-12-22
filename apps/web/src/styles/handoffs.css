@@ -537,3 +537,137 @@ span.topbar-handoff:hover {
     margin-top: var(--sp-6);
   }
 }
+
+/* Cloud Handoff dialog ("交给云电脑继续执行"). */
+.cloud-handoff-body,
+.cloud-handoff-done {
+  display: grid;
+  gap: var(--sp-12);
+}
+.cloud-handoff-top,
+.cloud-handoff-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-12);
+  align-items: start;
+}
+.cloud-handoff-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  min-height: 22px;
+  min-width: 0;
+}
+.cloud-handoff-done-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  color: var(--ink);
+}
+.cloud-handoff-done[data-cloud-handoff-done='ok'] .cloud-handoff-done-head {
+  color: var(--green);
+}
+.cloud-handoff-done[data-cloud-handoff-done='waiting-approval'] .cloud-handoff-done-head {
+  color: var(--amber);
+}
+.cloud-handoff-done[data-cloud-handoff-done='failed'] .cloud-handoff-done-head {
+  color: var(--red);
+}
+.cloud-handoff-reach {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-4);
+}
+.cloud-handoff-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: var(--sp-2) var(--sp-6);
+  border-radius: var(--r-full);
+  border: 1px solid var(--line);
+  background: var(--band);
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  white-space: nowrap;
+}
+.cloud-handoff-pill[data-ok='true'] {
+  color: var(--green);
+}
+.cloud-handoff-pill[data-ok='false'] {
+  color: var(--amber);
+}
+.cloud-handoff-matched {
+  padding: var(--sp-2) var(--sp-6);
+  border-radius: var(--r-full);
+  background: var(--tag);
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.cloud-handoff-count {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.cloud-handoff-baseline {
+  margin: 0;
+  padding: var(--sp-4) var(--sp-8);
+  border-radius: var(--r-6);
+  background: var(--band);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  overflow-wrap: anywhere;
+}
+.cloud-handoff-check-wrap {
+  display: inline-flex;
+  align-items: center;
+}
+.cloud-handoff-caveat {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.cloud-handoff-caveat > svg {
+  flex-shrink: 0;
+}
+.cloud-handoff-loading {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  font-size: var(--fs-caption);
+  color: var(--muted);
+}
+.cloud-handoff-textarea {
+  resize: vertical;
+  min-block-size: 112px;
+  line-height: var(--lh-ui-para);
+}
+@media (max-width: 639.98px) {
+  .cloud-handoff-dialog .ui-dialog-subtitle + .cloud-handoff-body {
+    margin-block-start: var(--sp-12);
+  }
+
+  .cloud-handoff-top,
+  .cloud-handoff-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-10);
+  }
+}

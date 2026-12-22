@@ -11,6 +11,8 @@ import { presenceIdentity } from '../src/presence-identity.ts'
 import { ensureBundledNode } from './bundled-node.ts'
 import { electronEntitlements, notarize, releaseSigning, signForRelease, writeArtifacts, writeInfoPlist } from './desktop-release.ts'
 import { hostBundleOptions, REPOSITORY_ROOT } from './host-bundle.ts'
+import { copyBundledLicenses } from './npm-stage.ts'
+import { stageLinuxCli } from './build-linux-cli.ts'
 import { MACOS_MINIMUM, swiftTarget } from './native-target.ts'
 import { releaseUpdateSource, updateSourceModule } from './update-feed.ts'
 
@@ -131,34 +133,6 @@ async function copyTool(name: string, root: string, from = import.meta.url): Pro
   return join(folder, 'package.json')
 }
 
-async function copyBundledLicenses(inputs: string[], root: string): Promise<void> {
-  const packages = new Set<string>()
-  for (const input of inputs) {
-    if (!input.includes('node_modules/')) continue
-    let folder = dirname(resolve(REPOSITORY_ROOT, input))
-    while (folder.includes('/node_modules/')) {
-      const metadata = await readFile(join(folder, 'package.json'), 'utf8').then(
-        text => JSON.parse(text) as { name?: unknown; version?: unknown },
-        () => undefined,
-      )
-      if (metadata && typeof metadata.name === 'string' && typeof metadata.version === 'string') {
-        packages.add(folder)
-        break
-      }
-      folder = dirname(folder)
-    }
-  }
-  for (const folder of packages) {
-    const value = z
-      .object({ name: z.string(), version: z.string() })
-      .parse(JSON.parse(await readFile(join(folder, 'package.json'), 'utf8')))
-    const destination = join(root, 'licenses/bundled', `${value.name.replaceAll('/', '__')}@${value.version}`)
-    await mkdir(destination, { recursive: true })
-    for (const name of await readdir(folder))
-      if (/^(?:licen[sc]e|copying|notice)(?:\.|$)/iu.test(name)) await cp(join(folder, name), join(destination, name), { recursive: true })
-  }
-}
-
 async function packageDesktop(): Promise<void> {
   if (process.platform !== 'darwin') throw new Error('Latch.app 的打包只支持 macOS')
   // Checked before anything is copied: a release without the owner's identity and notary profile fails closed.
@@ -241,6 +215,10 @@ async function packageDesktop(): Promise<void> {
       metafile: true,
     })
     await copyBundledLicenses(Object.keys(built.metafile!.inputs), root)
+    const linux = await stageLinuxCli(join(temporary, 'linux'))
+    await mkdir(join(root, 'dist/npm'), { recursive: true })
+    await copyFile(linux.tarball, join(root, 'dist/npm', linux.filename))
+    await copyFile(linux.manifest, join(root, 'dist/npm/linux.json'))
     await cp(join(REPOSITORY_ROOT, 'dist/web'), join(root, 'dist/web'), { recursive: true })
     const indexPath = join(root, 'dist/web/index.html')
     const index = await readFile(indexPath, 'utf8')

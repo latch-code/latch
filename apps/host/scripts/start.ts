@@ -446,10 +446,14 @@ async function main(): Promise<void> {
     dataDir: paths.dataDir,
   })
   console.log(`Latch ${LATCH_VERSION} · ${demo ? '演示模型 / 真实工具' : '模型服务'}`)
-  // Loopback enrollment takes an invitation: the desktop app opens one, or the CLI prints one to a terminal.
-  console.log(
-    `浏览器：${server.loopbackOrigin}/link/（新浏览器从 Latch 桌面端「在这台电脑的浏览器中打开」，或运行 ${CLI_COMMAND} device invite --loopback）`,
-  )
+  if (server.uiMode === 'headless') {
+    console.log(`模式：无界面 Host 服务（${server.loopbackOrigin}，请在 Mac 桌面端「设置 › 电脑」连接）`)
+  } else {
+    // Loopback enrollment takes an invitation: the desktop app opens one, or the CLI prints one to a terminal.
+    console.log(
+      `浏览器：${server.loopbackOrigin}/link/（新浏览器从 Latch 桌面端「在这台电脑的浏览器中打开」，或运行 ${CLI_COMMAND} device invite --loopback）`,
+    )
+  }
   console.log(`默认文件夹：${paths.workspaceRoot}`)
   if (sessionFolders) console.log('不在项目中的 Agent 会话各自使用默认文件夹中新建的一个文件夹。')
   console.log(

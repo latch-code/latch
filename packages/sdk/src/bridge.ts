@@ -235,6 +235,8 @@ export interface CreateTaskInput {
    * session's lifetime. Others never receive it and use `cwd` alone.
    */
   folders?: ReadonlyArray<ProjectFolder>
+  /** Host-only: explicitly verified starting folder ID within `workspaceId` when starting in a non-primary project folder. */
+  startFolderId?: string
   /**
    * Choices from `HarnessCatalogue`, by option ID, to set after the session opens and before the first prompt: the model
    * first, then thinking and the others, then the mode. A model or mode the agent no longer offers fails the turn; any
@@ -742,6 +744,8 @@ export interface Bridge {
     cwd: string
     workspaceId?: string
     folders?: ReadonlyArray<ProjectFolder>
+    /** Host-only. Explicitly chosen non-primary folder ID inside `workspaceId` when starting outside `folders[0]`. */
+    startFolderId?: string
     modelRoute?: ModelRoute
     /** Choices that affect process startup, included in the launch fingerprint. */
     config?: ReadonlyArray<{ configId: string; value: string }>

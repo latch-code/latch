@@ -28,10 +28,13 @@ import {
   type FloatingMaterialPreference,
   type MotionPreference,
   type PalettePreference,
+  type ThemePreference,
 } from '../preferences.ts'
 
 const COPY = defineCopy(
   {
+    appearance: '主题',
+    theme: { system: '跟随系统', light: '浅色', dark: '深色' },
     palette: '工作台配色',
     accent: '设备主色',
     floatingMaterial: '浮层材质',
@@ -42,6 +45,8 @@ const COPY = defineCopy(
     motion: '动效',
   },
   {
+    appearance: 'Theme',
+    theme: { system: 'System', light: 'Light', dark: 'Dark' },
     palette: 'Workbench palette',
     accent: 'Device accent',
     floatingMaterial: 'Floating panel material',
@@ -52,6 +57,53 @@ const COPY = defineCopy(
     motion: 'Motion',
   },
 )
+
+const THEMES: readonly ThemePreference[] = ['system', 'light', 'dark']
+
+/** The three looks as small windows; the tile itself is the choice. Arrows move between them, as a radio group does. */
+export function ThemeTiles({ value, onValueChange }: { value: ThemePreference; onValueChange: (value: ThemePreference) => void }) {
+  return (
+    <div
+      className="theme-tiles"
+      role="radiogroup"
+      aria-label={COPY.appearance}
+      onKeyDown={event => {
+        const step =
+          event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0
+        if (step === 0) return
+        event.preventDefault()
+        const index = THEMES.indexOf(value)
+        const next = THEMES[(index + step + THEMES.length) % THEMES.length]!
+        onValueChange(next)
+        event.currentTarget.querySelector<HTMLButtonElement>(`[data-value="${next}"]`)?.focus()
+      }}>
+      {THEMES.map(theme => (
+        <button
+          key={theme}
+          type="button"
+          role="radio"
+          className="theme-tile"
+          data-value={theme}
+          aria-checked={value === theme}
+          tabIndex={value === theme ? 0 : -1}
+          onClick={() => {
+            onValueChange(theme)
+          }}>
+          <span className="theme-preview" data-look={theme} aria-hidden="true">
+            <span className="theme-preview-side" />
+            <span className="theme-preview-line" />
+            <span className="theme-preview-line is-short" />
+            <span className="theme-preview-input" />
+          </span>
+          <span className="theme-tile-label">
+            <span className="theme-tile-dot" aria-hidden="true" />
+            {COPY.theme[theme]}
+          </span>
+        </button>
+      ))}
+    </div>
+  )
+}
 
 export function FloatingMaterialChoice({
   value,

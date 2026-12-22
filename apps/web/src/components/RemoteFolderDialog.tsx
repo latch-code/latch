@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUp, GitBranch, FolderPlus } from 'lucide-react'
 import type { RemoteBrowseEntry, RemoteBrowseResult } from '@latch-code/protocol'
 import {
@@ -20,6 +20,8 @@ import {
 import type { ShellRemoteControl } from '../core/shell.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { basename } from '../format.ts'
+import { useComputers } from '../core/computers.ts'
+import { useSurfaceVisibility } from '../core/attend.ts'
 import { VisibleText } from './VisibleText.tsx'
 
 const COPY = defineCopy(
@@ -35,6 +37,15 @@ const COPY = defineCopy(
     refresh: '刷新目录',
     showHidden: '显示隐藏目录',
     loading: '正在读取远端目录…',
+    offline: '电脑已离线。重新连接后会自动读取目录，已填写的内容会保留。',
+    slow: '读取目录比平时久。可以继续等待，或重新读取。',
+    retry: '重新读取',
+    readFailed: '无法读取远端目录。请检查连接后重试。',
+    loadPath: '前往目录',
+    add: '添加项目',
+    partial: (count: number) => `已保存项目，另有 ${count} 个目录未添加。`,
+    done: '完成',
+    check: '未收到完整的项目结果。请先检查项目列表，再决定是否重试。',
     empty: '这个目录下没有子文件夹。',
     truncated: '目录项过多，仅显示前 500 个文件夹。可直接在上方输入路径跳转。',
     added: '已添加',
@@ -70,6 +81,15 @@ const COPY = defineCopy(
     refresh: 'Refresh directory',
     showHidden: 'Show hidden folders',
     loading: 'Reading remote directory…',
+    offline: 'Computer offline. Your input is preserved. The folder will refresh when it reconnects.',
+    slow: 'Reading this folder is taking longer than usual. You can wait or try again.',
+    retry: 'Retry',
+    readFailed: 'Cannot read the remote directory. Check the connection and try again.',
+    loadPath: 'Go to directory',
+    add: 'Add project',
+    partial: (count: number) => `Project saved. ${count} folders could not be added.`,
+    done: 'Done',
+    check: 'The project result is incomplete. Check the project list before trying again.',
     empty: 'No subfolders in this directory.',
     truncated: 'Too many items; showing the first 500 folders. Enter a path above to jump directly.',
     added: 'Added',
@@ -116,7 +136,8 @@ function buildCrumbs(fullPath: string): Crumb[] {
 }
 
 export interface RemoteFolderDialogProps {
-  remote: ShellRemoteControl
+  remote: Pick<ShellRemoteControl, 'browse' | 'addProject' | 'addProjectFolders' | 'cloneProject'>
+  hostId: string
   computerName: string
   projectId?: string
   projectName?: string
@@ -127,6 +148,7 @@ export interface RemoteFolderDialogProps {
 
 export function RemoteFolderDialog({
   remote,
+  hostId,
   computerName,
   projectId,
   projectName,
@@ -137,44 +159,66 @@ export function RemoteFolderDialog({
   const [tab, setTab] = useState<'browse' | 'clone'>(projectId ? 'browse' : initialTab)
   const [data, setData] = useState<RemoteBrowseResult | null>(null)
   const [pathInput, setPathInput] = useState('')
-  const [showHidden, setShowHidden] = useState(false)
-  const [loading, setLoading] = useState(true)
+  const [requested, request] = useState<{ path?: string | undefined; showHidden: boolean }>({ showHidden: false })
+  const [settled, setSettled] = useState<typeof requested>()
+  const [slow, setSlow] = useState<typeof requested>()
+  const [readError, setReadError] = useState('')
   const [error, setError] = useState('')
   const [selected, setSelected] = useState<string[]>([])
   const [customName, setCustomName] = useState('')
+  const [partial, setPartial] = useState<{ id: string; notes: string[] }>()
   const [submitting, setSubmitting] = useState(false)
   const [cloneUrl, setCloneUrl] = useState('')
-  const requestSeq = useRef(0)
+  const { workspace } = useSurfaceVisibility()
+  const computers = useComputers()
+  const offline = !!computers && !computers.computers.some(item => item.hostId === hostId && item.state === 'online')
+  const loading = offline || settled !== requested
+  const showHidden = requested.showHidden
+  const pathEdited = useRef(false)
+  const navigate = (path?: string, hidden = showHidden) => {
+    pathEdited.current = false
+    setReadError('')
+    setError('')
+    request({ path, showHidden: hidden })
+  }
 
-  const navigate = useCallback(
-    async (targetPath?: string, hiddenOverride?: boolean) => {
-      const seq = ++requestSeq.current
-      setLoading(true)
-      setError('')
+  // The page may mount before the stage is visible. Only replay reads, never an add or clone.
+  // Invalidate a stalled response on disconnect so it cannot replace the directory after reconnect.
+  useEffect(() => {
+    if (offline) {
+      setSettled(undefined)
+      setReadError('')
+      return
+    }
+    if (!workspace.active || settled === requested) return
+    let current = true
+    const timer = setTimeout(() => setSlow(requested), 5000)
+    const read = async () => {
       try {
         const res = await remote.browse({
-          ...(targetPath !== undefined && targetPath.trim() ? { path: targetPath.trim() } : {}),
-          showHidden: hiddenOverride ?? showHidden,
+          ...(requested.path?.trim() ? { path: requested.path.trim() } : {}),
+          showHidden: requested.showHidden,
         })
-        if (seq !== requestSeq.current) return
+        if (!current) return
         if (!res.ok) {
-          setError(res.message)
+          setReadError(res.message || COPY.readFailed)
           return
         }
         setData(res.data)
-        setPathInput(res.data.path)
+        if (!pathEdited.current) setPathInput(res.data.path)
       } catch {
-        if (seq === requestSeq.current) setError('无法读取远端目录。')
+        if (current) setReadError(COPY.readFailed)
       } finally {
-        if (seq === requestSeq.current) setLoading(false)
+        clearTimeout(timer)
+        if (current) setSettled(requested)
       }
-    },
-    [remote, showHidden],
-  )
-
-  useEffect(() => {
-    void navigate(undefined, false)
-  }, [navigate])
+    }
+    void read()
+    return () => {
+      current = false
+      clearTimeout(timer)
+    }
+  }, [offline, remote, requested, settled, workspace.active])
 
   const crumbs = useMemo(() => (data ? buildCrumbs(data.path) : []), [data])
   const posixOnly = data?.source === 'posix-fallback'
@@ -193,7 +237,7 @@ export function RemoteFolderDialog({
   }
 
   const submitBrowse = async () => {
-    if (submitting || posixOnly || !data) return
+    if (submitting || posixOnly || !data || loading || readError) return
     const paths = selected.length > 0 ? selected : [data.path]
     setSubmitting(true)
     setError('')
@@ -208,21 +252,26 @@ export function RemoteFolderDialog({
         setError(res.message)
         return
       }
-      if (res.data.added.length === 0 && res.data.refused.length > 0) {
-        const first = res.data.refused[0]!
-        setError(first.message || first.code)
+      const addedId = res.data.workspace?.id ?? res.data.added?.[0]?.workspaceId
+      if (!addedId) {
+        setError(res.data.refused?.[0]?.message || COPY.check)
         return
       }
-      const addedId = res.data.workspace?.id ?? res.data.added[0]?.workspaceId ?? projectId
-      if (addedId) await onAdded(addedId)
+      if (res.data.refused?.length) {
+        setPartial({ id: addedId, notes: res.data.refused.map(item => `${item.path} · ${item.message || item.code}`) })
+        return
+      }
+      await onAdded(addedId)
       onClose()
+    } catch {
+      setError(COPY.check)
     } finally {
       setSubmitting(false)
     }
   }
 
   const submitClone = async () => {
-    if (submitting || posixOnly) return
+    if (submitting || posixOnly || loading || readError) return
     const url = cloneUrl.trim()
     const parent = data?.path
     if (!url) {
@@ -241,25 +290,62 @@ export function RemoteFolderDialog({
         setError(res.message)
         return
       }
-      const addedId = res.data.workspace?.id
-      if (addedId) await onAdded(addedId)
+      const addedId = res.data.workspace?.id ?? res.data.clone?.workspaceId
+      if (!addedId) {
+        setError(COPY.check)
+        return
+      }
+      await onAdded(addedId)
       onClose()
+    } catch {
+      setError(COPY.check)
     } finally {
       setSubmitting(false)
     }
   }
 
+  if (partial) {
+    const finish = () => {
+      void onAdded(partial.id)
+      onClose()
+    }
+    return (
+      <Dialog
+        open
+        size="lg"
+        title={COPY.partial(partial.notes.length)}
+        onClose={finish}
+        footer={
+          <Button variant="primary" onClick={finish}>
+            {COPY.done}
+          </Button>
+        }>
+        <ul>
+          {partial.notes.map((note, index) => (
+            <li key={index}>
+              <VisibleText text={note} />
+            </li>
+          ))}
+        </ul>
+      </Dialog>
+    )
+  }
   const currentName = data ? basename(data.path) || '/' : ''
+  const editPath = tab === 'browse' && !loading && pathInput.trim() !== '' && pathInput.trim() !== data?.path
   const primaryLabel =
     tab === 'clone'
       ? submitting
         ? COPY.cloning
         : COPY.cloneSubmit
-      : submitting
-        ? COPY.adding
-        : selected.length > 0
-          ? COPY.addSelected(selected.length)
-          : COPY.addCurrent(currentName)
+      : editPath
+        ? COPY.loadPath
+        : submitting
+          ? COPY.adding
+          : selected.length > 0
+            ? COPY.addSelected(selected.length)
+            : currentName
+              ? COPY.addCurrent(currentName)
+              : COPY.add
 
   return (
     <Dialog
@@ -279,8 +365,12 @@ export function RemoteFolderDialog({
             variant="primary"
             icon={FolderPlus}
             loading={submitting}
-            disabled={loading || posixOnly || !data || (tab === 'clone' && cloneUrl.trim().length === 0)}
+            disabled={loading || (!editPath && (!!readError || posixOnly || !data || (tab === 'clone' && cloneUrl.trim().length === 0)))}
             onClick={() => {
+              if (editPath) {
+                navigate(pathInput.trim())
+                return
+              }
               void (tab === 'clone' ? submitClone() : submitBrowse())
             }}>
             {primaryLabel}
@@ -350,7 +440,7 @@ export function RemoteFolderDialog({
               className="remote-path-bar"
               onSubmit={event => {
                 event.preventDefault()
-                if (!loading && pathInput.trim()) void navigate(pathInput.trim())
+                if (!loading && pathInput.trim()) navigate(pathInput.trim())
               }}>
               <IconButton
                 size="sm"
@@ -358,7 +448,7 @@ export function RemoteFolderDialog({
                 icon={ArrowUp}
                 disabled={loading || !data?.parent}
                 onClick={() => {
-                  if (data?.parent) void navigate(data.parent)
+                  if (data?.parent) navigate(data.parent)
                 }}
               />
               <input
@@ -370,9 +460,12 @@ export function RemoteFolderDialog({
                 spellCheck={false}
                 autoCapitalize="off"
                 autoCorrect="off"
-                onChange={event => setPathInput(event.currentTarget.value)}
+                onChange={event => {
+                  pathEdited.current = true
+                  setPathInput(event.currentTarget.value)
+                }}
               />
-              <IconButton size="sm" label={COPY.refresh} icon={RefreshGlyph} disabled={loading} onClick={() => void navigate(data?.path)} />
+              <IconButton size="sm" label={COPY.refresh} icon={RefreshGlyph} disabled={loading} onClick={() => navigate(data?.path)} />
             </form>
 
             {data && (
@@ -385,7 +478,7 @@ export function RemoteFolderDialog({
                       className="remote-root-pill"
                       data-active={data.path === root.path ? '' : undefined}
                       disabled={loading}
-                      onClick={() => void navigate(root.path)}>
+                      onClick={() => navigate(root.path)}>
                       {root.label}
                     </button>
                   ))}
@@ -396,8 +489,7 @@ export function RemoteFolderDialog({
                   disabled={loading}
                   onChange={event => {
                     const next = event.currentTarget.checked
-                    setShowHidden(next)
-                    void navigate(data.path, next)
+                    navigate(data.path, next)
                   }}
                 />
               </div>
@@ -413,7 +505,7 @@ export function RemoteFolderDialog({
                       className="remote-crumb-btn"
                       aria-current={index === crumbs.length - 1 ? 'location' : undefined}
                       disabled={loading || index === crumbs.length - 1}
-                      onClick={() => void navigate(crumb.path)}>
+                      onClick={() => navigate(crumb.path)}>
                       <VisibleText text={crumb.label} />
                     </button>
                   </span>
@@ -421,8 +513,12 @@ export function RemoteFolderDialog({
               </nav>
             )}
 
-            <div className="remote-dir-list" role="region" aria-busy={loading || undefined}>
-              {loading && !data ? (
+            <div className="remote-dir-list" role="region" aria-busy={(!offline && loading) || undefined}>
+              {offline ? (
+                <div className="remote-dir-state" role="status">
+                  {COPY.offline}
+                </div>
+              ) : loading && !data ? (
                 <div className="remote-dir-state">
                   <Spinner size={14} />
                   <span>{COPY.loading}</span>
@@ -454,7 +550,7 @@ export function RemoteFolderDialog({
                           aria-label={COPY.openFolder(entry.name)}
                           aria-disabled={refused || undefined}
                           onClick={() => {
-                            if (!refused) void navigate(entry.path)
+                            if (!refused) navigate(entry.path)
                           }}>
                           <Icon icon={FolderGlyph} size={16} className="remote-dir-icon" />
                           <span className="remote-dir-name">
@@ -504,6 +600,24 @@ export function RemoteFolderDialog({
           </>
         )}
 
+        {offline && tab === 'clone' && <InlineNotice tone="warn">{COPY.offline}</InlineNotice>}
+        {!offline && (readError || (loading && slow === requested)) && (
+          <InlineNotice
+            tone={readError ? 'error' : 'warn'}
+            action={
+              <Button
+                size="xs"
+                disabled={submitting}
+                onClick={() => {
+                  setReadError('')
+                  request({ ...requested })
+                }}>
+                {COPY.retry}
+              </Button>
+            }>
+            {readError || COPY.slow}
+          </InlineNotice>
+        )}
         {error && <InlineNotice tone="error">{error}</InlineNotice>}
       </div>
     </Dialog>

@@ -1,5 +1,6 @@
 import { chmod, lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -16,7 +17,16 @@ const sshControl = require('../src/ssh-control.cjs') as {
   validateCloneInput(raw: unknown): { url: string; parent: string } | undefined
   validateProviderAddInput(raw: unknown): Record<string, unknown> | undefined
   validateProviderKeyInput(raw: unknown): Record<string, unknown> | undefined
-  createSshControl(options?: { sshPath?: string; env?: NodeJS.ProcessEnv }): {
+  createSshControl(options?: {
+    sshPath?: string
+    env?: NodeJS.ProcessEnv
+    requireIdentity?: (hostId: string) => boolean
+    sharedMaster?: () => string
+    authorized?: () => boolean
+  }): {
+    listHarnesses(input: Record<string, unknown>): Promise<Record<string, unknown>>
+    listProviders(input: Record<string, unknown>): Promise<Record<string, unknown>>
+    cloneProject(input: Record<string, unknown>): Promise<Record<string, unknown>>
     browse(input: Record<string, unknown>): Promise<Record<string, unknown>>
     addProject(input: Record<string, unknown>): Promise<Record<string, unknown>>
     addProvider(input: Record<string, unknown>): Promise<Record<string, unknown>>
@@ -133,6 +143,103 @@ describe('ssh-control input validation and POSIX fallback parser', () => {
 })
 
 describe('createSshControl execution, stdin-only secrets, ControlMaster reuse, and fallback', () => {
+  it('checks the Host without a body and sends a key only through that still-authorized master', async () => {
+    const root = await tempDir()
+    const socket = join(root, 'm')
+    const server = createServer()
+    await new Promise<void>((resolve, reject) => server.once('error', reject).listen(socket, resolve))
+    cleanups.push(() => new Promise<void>(resolve => server.close(() => resolve())))
+    const sshPath = join(root, 'ssh')
+    const id = 'a'.repeat(52)
+    const marker = join(root, 'sent')
+    const script = (hostId: string) =>
+      writeFile(
+        sshPath,
+        `#!/bin/sh
+case "$*" in
+  *"status --json --expect-host=${id}"*)
+    [ "$(wc -c)" -eq 0 ] || exit 1
+    echo '{"status":"running","hostId":"${hostId}","loopbackPort":4317}'
+    ;;
+  *"ControlMaster=no"*"ProxyCommand=/usr/bin/false"*"provider add"*)
+    [ "$(wc -c)" -gt 0 ] || exit 1
+    touch "$(dirname "$0")/sent"
+    echo 'do not reflect this diagnostic' >&2
+    exit 1
+    ;;
+  *) exit 2 ;;
+esac
+`,
+        { mode: 0o700 },
+      )
+    let allowed = true
+    const control = sshControl.createSshControl({
+      sshPath,
+      sharedMaster: () => socket,
+      requireIdentity: () => true,
+      authorized: () => allowed,
+    })
+    cleanups.push(() => control.closeAll())
+    const input = { hostId: id, sshTarget: 'test', provider: { apiKey: 'fixture-value' } }
+    await script('b'.repeat(52))
+    expect(await control.addProvider(input)).toMatchObject({ ok: false, error: 'wrong-host' })
+    await expect(lstat(marker)).rejects.toMatchObject({ code: 'ENOENT' })
+    await script(id)
+    allowed = false
+    expect(await control.addProvider(input)).toMatchObject({ ok: false, error: 'forbidden' })
+    await expect(lstat(marker)).rejects.toMatchObject({ code: 'ENOENT' })
+    allowed = true
+    const failed = await control.addProvider(input)
+    expect(failed).toMatchObject({ ok: false, error: 'remote-command-failed' })
+    expect(JSON.stringify(failed)).not.toContain('diagnostic')
+    expect((await lstat(marker)).isFile()).toBe(true)
+  })
+
+  it('adapts actual CLI lists and project results, rejects malformed responses and never echoes provider secrets', async () => {
+    const root = await tempDir()
+    const fake = join(root, 'test-ssh')
+    const hostId = 'a'.repeat(52)
+    const provider = {
+      id: 'local',
+      name: 'Local',
+      kind: 'openai-compatible',
+      baseURL: 'https://example.invalid/v1',
+      models: [],
+      enabled: true,
+      hasKey: true,
+      originConfirmed: true,
+    }
+    const harness = { id: 'claude', name: 'Claude', status: 'missing', enabled: false, saved: false }
+    const workspace = { id: 'alpha', name: 'Alpha', path: '/work/alpha' }
+    await writeFile(
+      fake,
+      `#!/bin/sh
+case "$*" in *"--expect-host=${hostId}"*) ;; *) exit 42 ;; esac
+case "$*" in
+  *"harness list --recheck"*) echo '{"bad":"shape"}' ;;
+  *"harness list"*) echo '${JSON.stringify([harness])}' ;;
+  *"provider list"*) echo '${JSON.stringify([{ ...provider, apiKey: 'must-be-removed' }])}' ;;
+  *"project add"*) echo '${JSON.stringify({ workspace, refused: [] })}' ;;
+  *"project clone"*) echo '{"clone":{"status":"done","workspaceId":"alpha"}}' ;;
+  *"fs browse"*) echo 'SSH 目标与已配对的 Host 不符。' >&2; exit 1 ;;
+  *) exit 43 ;;
+esac
+`,
+      { mode: 0o700 },
+    )
+    const control = sshControl.createSshControl({ sshPath: fake, requireIdentity: () => true })
+    cleanups.push(() => control.closeAll())
+    const input = { hostId, sshTarget: 'test' }
+    expect(await control.listHarnesses(input)).toEqual({ ok: true, data: { harnesses: [harness] } })
+    expect(await control.listProviders(input)).toEqual({ ok: true, data: { providers: [provider] } })
+    expect(await control.listHarnesses({ ...input, recheck: true })).toMatchObject({ ok: false, error: 'invalid-response' })
+    expect(await control.addProject({ ...input, paths: ['/work/alpha'] })).toEqual({ ok: true, data: { workspace, refused: [] } })
+    expect(await control.cloneProject({ ...input, url: 'https://example.invalid/a', parent: '/work' })).toMatchObject({
+      ok: true,
+      data: { workspace: { id: 'alpha' } },
+    })
+    expect(await control.browse(input)).toMatchObject({ ok: false, error: 'wrong-host' })
+  })
   it('passes all user parameters and secrets over stdin JSON (never argv/env) and reuses ControlPath per host', async () => {
     const dir = await tempDir()
     const logFile = join(dir, 'ssh-invocations.jsonl')

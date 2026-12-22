@@ -29,12 +29,13 @@
     }
   },
   "scripts": {
-    "build": "pnpm build:host && pnpm build:web && pnpm build:presence && pnpm build:relay",
+    "build": "pnpm build:host && pnpm build:web && pnpm build:linux-cli && pnpm build:presence && pnpm build:relay",
     "build:host": "tsx apps/host/scripts/build.ts",
     "build:web": "vite build apps/web",
     "build:presence": "tsx apps/host/scripts/build-presence.ts",
     "build:plugin-sdk": "tsx apps/host/scripts/build-plugin-sdk.ts",
     "build:plugin-cli": "tsx apps/host/scripts/build-plugin-cli.ts",
+    "build:linux-cli": "tsx apps/host/scripts/build-linux-cli.ts",
     "package:desktop": "tsx apps/host/scripts/package-desktop.ts",
     "release": "node --disable-sigusr1 --import tsx apps/host/scripts/release.ts",
     "release:feed": "node --disable-sigusr1 --import tsx apps/host/scripts/release-feed.ts",

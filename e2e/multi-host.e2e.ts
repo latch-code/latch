@@ -435,7 +435,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         expect(await bPage.evaluate(async () => (await fetch('/link/api/snapshot')).status)).toBe(200)
 
         // Another workbench can change its theme without recoloring this Mac's open About window.
-        const showAboutFrom = async (source: Page) => {
+        const focusWorkbench = async (source: Page) => {
           const windowId = await app.evaluate(({ app, BrowserWindow }, url) => {
             const workbench = BrowserWindow.getAllWindows().find(window => window.webContents.getURL() === url)!
             app.focus({ steal: true })
@@ -447,10 +447,14 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
           await vi.waitFor(
             async () => {
               const focused = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getFocusedWindow()?.id)
-              expect(focused, 'The source workbench must have native focus before opening About').toBe(windowId)
+              expect(focused, 'The source workbench must have native focus').toBe(windowId)
             },
             { timeout: 5_000 },
           )
+          return windowId
+        }
+        const showAboutFrom = async (source: Page) => {
+          const windowId = await focusWorkbench(source)
           await app.evaluate(({ BrowserWindow, Menu }, id) => {
             if (BrowserWindow.getFocusedWindow()?.id !== id) throw new Error('The source workbench lost focus before opening About')
             Menu.getApplicationMenu()!.getMenuItemById('about')!.click()
@@ -489,6 +493,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         await openSessions(bPage)
 
         // One session, all of it in B's window: start, approve, finish.
+        await focusWorkbench(bPage)
         await bPage.getByRole('textbox', { name: '新会话消息' }).fill('生成需要审批的报告')
         await bPage.getByRole('button', { name: '发送', exact: true }).click()
         await vi.waitFor(async () => expect((await hostB.bridge.listTasks()).length).toBe(1), { timeout: 20_000 })
@@ -507,6 +512,9 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
             await (Reflect.get(globalThis, 'multiHostFixture') as Fixture).registry.probe(hostId)
           }, bId)
         const shown = () => app.evaluate(() => (Reflect.get(globalThis, 'multiHostFixture') as Fixture).shown)
+        // The directory stream can deliver the approval and completion before the next periodic read.
+        await lookAtB()
+        expect(await shown()).toEqual([])
         const listed = await page.evaluate(() =>
           (
             Reflect.get(globalThis, 'latchShell') as { computers: { list(): Promise<{ computers: Array<Record<string, unknown>> }> } }

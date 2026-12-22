@@ -11,12 +11,19 @@ export async function freePort(): Promise<number> {
 }
 
 /** As in multi-host.e2e.ts: trusts the test certificate of B's HTTPS entry, a fixture clipboard and the registry handle. */
-export async function trustBootstrap(directory: string, ca: string): Promise<string> {
+export async function trustBootstrap(directory: string, ca: string, sshPath?: string): Promise<string> {
   const path = join(directory, 'paired-computers-main.cjs')
   await writeFile(
     path,
     `
 'use strict'
+${
+  sshPath
+    ? `const ssh = require(${JSON.stringify(resolve('apps/desktop/src/ssh-computers.cjs'))})
+ssh.settings.home = ${JSON.stringify(directory)}
+ssh.settings.sshPath = ${JSON.stringify(sshPath)}`
+    : ''
+}
 const remotes = require(${JSON.stringify(resolve('apps/desktop/src/remote-proxy.cjs'))})
 const ca = ${JSON.stringify(ca)}
 const lookup = (_hostname, options, callback) => {

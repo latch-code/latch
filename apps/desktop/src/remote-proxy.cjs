@@ -56,6 +56,8 @@ const ATTACHMENT_PROCESS_PATH = /^\/link\/api\/attachments\/(?:uploads\/[A-Za-z0
 const ATTACHMENT_CONTENT_PATH = /^\/link\/api\/attachments\/[A-Za-z0-9_-]{22}\/content$/u
 const HOST_ID = /^[a-z2-7]{52}$/
 const INVITATION = /^lpi1-[A-Z2-7]{26}$/
+/** Host HTTP/SSE API protocol version supported by this Mac Desktop's local UI (matches HOST_API_VERSION). */
+const LOCAL_API_VERSION = 1
 /** An invitation link as another computer's 「复制链接」 or `pnpm latch device invite --code-file` writes it. */
 const LINK_LIMIT = 2048
 const CONTROL_TIMEOUT_MS = 15_000
@@ -144,6 +146,17 @@ const REMOTE_PAGE_FAILURE = defineCopy(
 const REVOKED_PAGE = defineCopy(
   { text: () => `${STATE_MESSAGES.revoked}在这台 Mac 的 设置 › 电脑 里移除后重新添加。` },
   { text: () => 'This computer removed this device. Remove the computer in Settings › Computers on this Mac and add it again.' },
+)
+
+const UI_MISMATCH_PAGE = defineCopy(
+  {
+    desktopTooOld: '这台电脑上的 Latch 服务协议版本较新，请先更新这台 Mac 上的 Latch 桌面端。',
+    localUiMissing: '本机 Latch 桌面端缺少工作区页面资源，请重新安装或构建桌面端。',
+  },
+  {
+    desktopTooOld: 'This computer runs a newer Latch API protocol. Update Latch on this Mac first.',
+    localUiMissing: 'Local Latch workspace UI assets are missing on this Mac. Reinstall or rebuild Latch.',
+  },
 )
 
 /**
@@ -607,10 +620,10 @@ function createHostStateReader(onState) {
 }
 
 /**
- * Reads the Host's public health answer (without a credential and without a pin) and returns its hostId and the
- * certificate the handshake showed, or throws a RemoteError: `wrong-host` for another Host's, `outdated` for a Host that
- * does not say.
- * @returns {Promise<{ hostId: string, certificate: string | undefined }>}
+ * Reads the Host's public health answer (without a credential and without a pin) and returns its hostId, optional
+ * `apiVersion`/`uiMode`, and the certificate the handshake showed, or throws a RemoteError: `wrong-host` for another
+ * Host's, `outdated` for a Host that does not say.
+ * @returns {Promise<{ hostId: string, certificate: string | undefined, apiVersion?: number, uiMode?: 'bundled' | 'headless' }>}
  */
 async function readHealth(origin, request = httpsRequest) {
   let result
@@ -632,7 +645,14 @@ async function readHealth(origin, request = httpsRequest) {
   const hostId = result.json.hostId
   if (hostId === undefined) throw new RemoteError('outdated', STATE_MESSAGES.outdated)
   if (typeof hostId !== 'string' || !HOST_ID.test(hostId)) throw new RemoteError('wrong-host', STATE_MESSAGES['wrong-host'])
-  return { hostId, certificate }
+  const apiVersion = Number.isSafeInteger(result.json.apiVersion) && result.json.apiVersion > 0 ? result.json.apiVersion : undefined
+  const uiMode = result.json.uiMode === 'bundled' || result.json.uiMode === 'headless' ? result.json.uiMode : undefined
+  return {
+    hostId,
+    certificate,
+    ...(apiVersion !== undefined ? { apiVersion } : {}),
+    ...(uiMode !== undefined ? { uiMode } : {}),
+  }
 }
 
 /** The name of a computer as its Host gives it: without `.local`, one line, at most 80 characters (code points). */
@@ -817,9 +837,11 @@ async function enrollRemote({
  * @param {(message: string) => void} [options.log]
  * @param {() => number} [options.now]
  * @param {typeof httpsRequest & { close?: () => void }} [options.request]
+ * @param {ReturnType<typeof import('./local-ui.cjs').createLocalUi>} [options.localUi]
+ * @param {'local' | 'remote'} [options.initialUiSource]
  */
 function createRemoteProxy(options) {
-  const { hostId, store, onStatus = () => {}, log = () => {}, now = Date.now, request = httpsRequest } = options
+  const { hostId, store, onStatus = () => {}, log = () => {}, now = Date.now, request = httpsRequest, localUi, initialUiSource } = options
   const bound = store.binding?.()
   // Never trust `options.kind === 'ssh'` without an HMAC-authenticated encrypted SSH binding in the credential store.
   const sshTunnel = bound !== undefined && 'kind' in bound && bound.kind === 'ssh'
@@ -849,6 +871,19 @@ function createRemoteProxy(options) {
   let failures = 0
   /** Set when the Host refused this device for good; nothing more is sent with it. */
   let revoked = false
+  /**
+   * Latest protocol/UI mode seen in `/link/api/health`.
+   * @type {{ apiVersion?: number, uiMode?: 'bundled' | 'headless' }}
+   */
+  let remoteHealth = {}
+  /**
+   * Document-scoped UI source locked on document load (`/link/` or `/link/index.html`) after credentials + Host
+   * identity + pin verification succeed. Subresources and `latch-frame:` follow this lock and never mix sources.
+   * May be seeded on relogin from the replaced proxy so an open document keeps loading lazy chunks & frames seamlessly.
+   * @type {'local' | 'remote' | undefined}
+   */
+  let activeUiSource = initialUiSource === 'local' || initialUiSource === 'remote' ? initialUiSource : undefined
+  let uiReloadNeeded = false
 
   function report(event) {
     try {
@@ -876,11 +911,15 @@ function createRemoteProxy(options) {
           }
         }
         verifiedAt = now()
+        remoteHealth = { apiVersion: seen.apiVersion, uiMode: seen.uiMode }
       } catch (error) {
         verifiedAt = 0
         pool.retire()
         if (error instanceof RemoteError) {
-          if (error.state !== 'offline') assets.clear()
+          if (error.state !== 'offline') {
+            assets.clear()
+            activeUiSource = undefined
+          }
           report({ kind: error.state })
         }
         throw error
@@ -934,6 +973,7 @@ function createRemoteProxy(options) {
     revoked = true
     pool.retire()
     assets.clear()
+    activeUiSource = undefined
     report({ kind: 'revoked' })
     if (store.current()?.credential !== credential) return
     await store.clear()
@@ -1022,9 +1062,14 @@ function createRemoteProxy(options) {
   /** Forwards one page request with this Host's credential; renews once on renewal-required (the Host did nothing). */
   async function forward(request, target, route, signal) {
     const api = target.pathname.startsWith('/link/api/')
+    const isDocument =
+      !api
+      && (request.method === 'GET' || request.method === 'HEAD')
+      && (target.pathname === '/link/' || target.pathname === '/link' || target.pathname === '/link/index.html')
     // Without a credential the page could only reach an enrollment it cannot finish here: say what to do instead.
-    if (!api && !credentialCookie() && request.method === 'GET' && (target.pathname === '/link/' || target.pathname === '/link')) {
+    if (isDocument && !credentialCookie()) {
       await discardRequestBody(request)
+      activeUiSource = undefined
       return new Response(htmlErrorPage(REVOKED_PAGE.text()), {
         status: 200,
         headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': HTML_CSP, 'cache-control': 'no-store' },
@@ -1033,6 +1078,103 @@ function createRemoteProxy(options) {
     if (api && !route.public && !credentialCookie()) {
       await discardRequestBody(request)
       return errorResponse(401, revoked ? 'device-revoked' : 'unauthorized', STATE_MESSAGES.revoked)
+    }
+    // Document navigation decides once (after Host identity + TLS pin verification) whether this page uses Mac's local
+    // `dist/web` or the remote Host's bundled UI. Never serve an unverified/revoked local shell or mix asset sources.
+    if (isDocument) {
+      uiReloadNeeded = false
+      await verify()
+      const { apiVersion, uiMode } = remoteHealth
+      if (apiVersion !== undefined && apiVersion > LOCAL_API_VERSION) {
+        if (uiMode === 'bundled') {
+          activeUiSource = 'remote'
+        } else {
+          activeUiSource = undefined
+          return new Response(htmlErrorPage(UI_MISMATCH_PAGE.desktopTooOld), {
+            status: 502,
+            headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': HTML_CSP, 'cache-control': 'no-store' },
+          })
+        }
+      } else if (apiVersion !== undefined && apiVersion < LOCAL_API_VERSION) {
+        if (uiMode === 'bundled') {
+          activeUiSource = 'remote'
+        } else {
+          activeUiSource = undefined
+          throw new RemoteError('outdated', STATE_MESSAGES.outdated)
+        }
+      } else if (apiVersion === LOCAL_API_VERSION) {
+        if (localUi?.available()) {
+          activeUiSource = 'local'
+          return localUi.serveAsset(request, target.pathname)
+        }
+        if (uiMode === 'bundled') {
+          activeUiSource = 'remote'
+        } else {
+          activeUiSource = undefined
+          return new Response(htmlErrorPage(UI_MISMATCH_PAGE.localUiMissing), {
+            status: 502,
+            headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': HTML_CSP, 'cache-control': 'no-store' },
+          })
+        }
+      } else {
+        activeUiSource = 'remote'
+      }
+    }
+    if (!api && route.public && activeUiSource === 'local' && localUi?.available()) {
+      if (!credentialCookie()) {
+        await discardRequestBody(request)
+        return errorResponse(401, revoked ? 'device-revoked' : 'unauthorized', STATE_MESSAGES.revoked)
+      }
+      if (verifiedAt === 0) await verify()
+      // If re-verification discovered an incompatible remote API after relogin/upgrade, release the stale lock.
+      if (remoteHealth.apiVersion !== undefined && remoteHealth.apiVersion !== LOCAL_API_VERSION) {
+        activeUiSource = remoteHealth.uiMode === 'bundled' ? 'remote' : undefined
+        if (activeUiSource !== 'remote') return errorResponse(502, 'ui-protocol-mismatch', UI_MISMATCH_PAGE.desktopTooOld)
+      } else {
+        return localUi.serveAsset(request, target.pathname)
+      }
+    }
+    if (!api && route.public && activeUiSource === 'remote' && localUi?.available()) {
+      const checkHeadlessFallback = async () => {
+        if (remoteHealth.uiMode !== 'headless' || remoteHealth.apiVersion !== LOCAL_API_VERSION) return undefined
+        if (!credentialCookie()) {
+          await discardRequestBody(request)
+          return errorResponse(401, revoked ? 'device-revoked' : 'unauthorized', STATE_MESSAGES.revoked)
+        }
+        // Serve exact-path/same-hash compatibility assets (preview-assets, licenses, matching chunks) from Mac's local UI.
+        // Never substitute a different hashed JS chunk into an old remote document; flag safe reload instead.
+        if (await localUi.hasAsset(target.pathname)) {
+          return localUi.serveAsset(request, target.pathname)
+        }
+        uiReloadNeeded = true
+        return new Response(
+          JSON.stringify({
+            error: 'ui-reload-required',
+            message: '远端 Host 已升级为无界面服务，请保存草稿后重新加载页面以切换到本机界面。',
+          }),
+          {
+            status: 410,
+            headers: {
+              'content-type': 'application/json; charset=utf-8',
+              'cache-control': 'no-store',
+              'x-latch-ui-reload-required': '1',
+            },
+          },
+        )
+      }
+      if (remoteHealth.uiMode === 'headless') {
+        const handled = await checkHeadlessFallback()
+        if (handled) return handled
+      }
+      if (assets.eligible(request.method, target, request.headers)) {
+        const remoteRes = await forwardAsset(request, target, route, signal)
+        if (remoteRes.status === 404) {
+          await verify().catch(() => {})
+          const fallback = await checkHeadlessFallback()
+          if (fallback) return fallback
+        }
+        return remoteRes
+      }
     }
     if (!api && route.public && assets.eligible(request.method, target, request.headers)) {
       return forwardAsset(request, target, route, signal)
@@ -1229,11 +1371,39 @@ function createRemoteProxy(options) {
     const app = isAppFrameUrl(request.url, home)
     const name = app ? undefined : previewFrameName(request.url, home)
     if (!app && name === undefined) return errorResponse(404, 'not-found', '页面不存在')
+    if (activeUiSource === 'local' && localUi?.available()) {
+      if (!credentialCookie()) return errorResponse(404, 'preview-unavailable', '文档预览器不可用')
+      if (verifiedAt === 0) {
+        try {
+          await verify()
+        } catch {
+          return errorResponse(404, 'preview-unavailable', '文档预览器不可用')
+        }
+      }
+      return localUi.serveFrame(request, home)
+    }
+    // Sandboxed preview/app frames communicate only via postMessage, so a remote-sourced window whose Host upgraded
+    // in-place to pure headless (`uiMode: 'headless'`) can safely serve local verified frames instead of returning 404.
+    if (
+      activeUiSource === 'remote'
+      && remoteHealth.uiMode === 'headless'
+      && remoteHealth.apiVersion === LOCAL_API_VERSION
+      && localUi?.available()
+    ) {
+      if (!credentialCookie()) return errorResponse(404, 'preview-unavailable', '文档预览器不可用')
+      return localUi.serveFrame(request, home)
+    }
     try {
       // The Host serves a bootstrap off host.sock only to a frame; main fetches it as one, without a credential.
       const result = await upstream('GET', app ? '/link/app-frame/runtime.html' : `/link/preview-frame/${name}.html`, {
         'sec-fetch-dest': 'iframe',
       })
+      if (result.response.statusCode === 404 && activeUiSource === 'remote' && localUi?.available()) {
+        await verify().catch(() => {})
+        if (remoteHealth.uiMode === 'headless' && remoteHealth.apiVersion === LOCAL_API_VERSION && credentialCookie()) {
+          return localUi.serveFrame(request, home)
+        }
+      }
       const bytes = await readBody(result.response, app ? 16 * 1024 * 1024 : 32 * 1024 * 1024)
       const hash = result.response.headers['x-latch-frame-hash']
       const scripts = [...bytes.toString('utf8').matchAll(/<script>([\s\S]*?)<\/script>/gu)]
@@ -1263,13 +1433,13 @@ function createRemoteProxy(options) {
    * Main's own look at the computer: when already verified and not forced, proves liveness, TLS pin and auth in a
    * single RTT via the authenticated attention snapshot and refreshes `verifiedAt`. Falls back to `verify({ force: true })`
    * when unverified, forced (e.g. on wake/reconnect), or after a connection/auth/status failure.
-   * @param {{ force?: boolean }} [probeOptions]
+   * @param {{ force?: boolean, after?: string }} [probeOptions]
    */
   async function probe(probeOptions = {}) {
-    return probeOnce(0, probeOptions?.force === true)
+    return probeOnce(0, probeOptions?.force === true, probeOptions.after)
   }
 
-  async function probeOnce(attempt, force) {
+  async function probeOnce(attempt, force, after) {
     if (revoked || !store.current()) {
       if (verifiedAt === 0 && !revoked) {
         try {
@@ -1304,10 +1474,21 @@ function createRemoteProxy(options) {
     const fastPath = !verifiedHere
     try {
       // Only what main reads of it; an older Host ignores `part` and answers in full.
-      const result = await upstream('GET', '/link/api/snapshot?part=attention', { accept: 'application/json', cookie }, undefined, {
-        timeoutMs: CONTROL_TIMEOUT_MS,
-        skipVerify: true,
-      })
+      const result = await upstream(
+        'GET',
+        '/link/api/snapshot?part=attention',
+        {
+          accept: 'application/json',
+          cookie,
+          'x-latch-directory': 'v1',
+          ...(after && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(after) ? { 'x-latch-directory-after': after } : {}),
+        },
+        undefined,
+        {
+          timeoutMs: CONTROL_TIMEOUT_MS,
+          skipVerify: true,
+        },
+      )
       let body
       try {
         body = await readBody(result.response, SNAPSHOT_LIMIT, { timeoutMs: 30_000 })
@@ -1325,7 +1506,7 @@ function createRemoteProxy(options) {
       const status = result.response.statusCode
       if (status === 401) {
         const action = await judge(401, json, cookie.slice(cookieName.length + 1))
-        if (attempt === 0 && action === 'renew' && (renewing || now() >= retryAt) && (await renew())) return probeOnce(1, false)
+        if (attempt === 0 && action === 'renew' && (renewing || now() >= retryAt) && (await renew())) return probeOnce(1, false, after)
         if (revoked) return { state: 'revoked' }
         if (fastPath) {
           verifiedAt = 0
@@ -1463,13 +1644,18 @@ function createRemoteProxy(options) {
     if (answer.status === 404) return { ok: false, reason: 'outdated' }
     if (answer.status !== 200 || !verifyCertificateProof(answer.json, hostId, nonce, candidate)) return { ok: false, reason: 'refused' }
     try {
-      await store.setBinding({ origin, certificate: candidate })
+      await store.setBinding({
+        origin,
+        certificate: candidate,
+        ...(bound?.sshTarget ? { sshTarget: bound.sshTarget, ...(bound.managedKey ? { managedKey: true } : {}) } : {}),
+      })
     } catch {
       return { ok: false, reason: 'offline' }
     }
     pin = candidate
     pool.drop()
     assets.clear()
+    activeUiSource = undefined
     if (offered === candidate) offered = undefined
     verifiedAt = now()
     report({ kind: 'connecting' })
@@ -1489,22 +1675,38 @@ function createRemoteProxy(options) {
     resetRenewalBackoff,
     revokeSelf,
     startRenewalTimer,
+    uiSource: () => activeUiSource,
+    uiReloadRequired: () => uiReloadNeeded,
     /** Ends this computer's kept connections for good: it was removed, or main stops. */
     close: () => {
       pool.close()
       assets.clear()
+      activeUiSource = undefined
+      uiReloadNeeded = false
       const closable = /** @type {{ close?: () => void }} */ (request)
       closable.close?.()
     },
     /** Test and diagnostics view; never contains keys or credentials. */
     state() {
-      return { verified: verifiedAt !== 0, revoked, renewAfter, retryAt, pinned: sshTunnel || pin !== undefined, sockets: pool.sockets() }
+      return {
+        verified: verifiedAt !== 0,
+        revoked,
+        renewAfter,
+        retryAt,
+        pinned: sshTunnel || pin !== undefined,
+        uiSource: activeUiSource,
+        uiReloadRequired: uiReloadNeeded,
+        apiVersion: remoteHealth.apiVersion,
+        uiMode: remoteHealth.uiMode,
+        sockets: pool.sockets(),
+      }
     },
   }
 }
 
 module.exports = {
   HOST_ID,
+  LOCAL_API_VERSION,
   VERIFY_TTL_MS,
   STATE_MESSAGES,
   RemoteError,

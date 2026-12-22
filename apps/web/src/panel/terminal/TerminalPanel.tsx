@@ -59,7 +59,7 @@ import { TerminalLink } from './link.ts'
 import { TerminalFind } from './TerminalFind.tsx'
 import { findTerminalLine } from './find.ts'
 import { loginRuns, useRevealedLogin } from './loginRuns.ts'
-import { terminalFont, terminalTheme } from './theme.ts'
+import { terminalFont, terminalTheme, watchTerminalTheme } from './theme.ts'
 import { useTerminals } from './useTerminals.ts'
 import { useTerminalFill, type ScreenHandle } from './useTerminalFill.ts'
 import { defineCopy, formatNumber, useLocale } from '../../core/i18n.ts'
@@ -1053,17 +1053,7 @@ export function TerminalScreen({
       element.addEventListener('keydown', keepKeys)
       const observer = new ResizeObserver(() => layout())
       observer.observe(element)
-      const retheme = () => {
-        const { fontFamily: family, fontSize: size, ...next } = terminalTheme(element)
-        terminal.options.theme = next
-        terminal.options.fontFamily = family
-        terminal.options.fontSize = size
-        layout()
-      }
-      const scheme = matchMedia('(prefers-color-scheme: dark)')
-      scheme.addEventListener('change', retheme)
-      const attributes = new MutationObserver(retheme)
-      attributes.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-palette'] })
+      const unwatchTheme = watchTerminalTheme(element, terminal, layout)
       const unwatchMotion = watchMotion(() => {
         terminal.options.cursorBlink = cursorBlink()
       })
@@ -1075,8 +1065,7 @@ export function TerminalScreen({
         selected.dispose()
         element.removeEventListener('keydown', keepKeys)
         observer.disconnect()
-        scheme.removeEventListener('change', retheme)
-        attributes.disconnect()
+        unwatchTheme()
         link.close()
         terminal.dispose()
       })

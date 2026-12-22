@@ -2,7 +2,13 @@ import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { AppSnapshot, RemoteBrowseResult, RemoteHarnessEntry, RemoteProviderSummary } from '@latch-code/protocol'
+import {
+  HOST_API_VERSION,
+  type AppSnapshot,
+  type RemoteBrowseResult,
+  type RemoteHarnessEntry,
+  type RemoteProviderSummary,
+} from '@latch-code/protocol'
 import { HostConfig } from '../src/config.ts'
 import { detectPresetCommands } from '../src/server.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -28,7 +34,7 @@ describe('host runtime metadata and headless preset auto-binding', () => {
   it('exposes runtime info in /host-info and snapshot.host while keeping public /health minimal', async () => {
     const t = await start({ headless: true })
     const health = (await (await t.raw('unix', 'api/health')).json()) as Record<string, unknown>
-    expect(health).toEqual({ ok: true, hostId: t.host.hostId })
+    expect(health).toEqual({ ok: true, hostId: t.host.hostId, apiVersion: HOST_API_VERSION, uiMode: t.host.uiMode })
 
     const info = (await (await t.raw('unix', 'api/host-info')).json()) as {
       runtime?: { platform: string; headless: boolean; presenceBackend: string }

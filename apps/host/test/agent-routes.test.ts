@@ -171,6 +171,7 @@ test('mentions start only the addressed Agent, replay once, and show only the ad
 test('a person delivers to an Agent from a device on a Host with no 通用 and reads it back by request', async () => {
   const { host, owner, seen } = await fixture()
   expect((await owner.json<AppSnapshot>('snapshot')).catalog?.features?.agentDelivery).toBe(true)
+  expect((await owner.json<AppSnapshot>('snapshot')).catalog?.features?.agentDeliveryReply).toBe(true)
   expect((await owner.request('custom-agents/general')).status).toBe(404)
   const target = await owner.json<CustomAgent>('custom-agents', { method: 'POST', body: definition({ name: '架构师' }) })
   const input = { requestId: randomUUID(), target: { kind: 'agent', customAgentId: target.id }, text: 'Review just this' }
@@ -189,6 +190,13 @@ test('a person delivers to an Agent from a device on a Host with no 通用 and r
   expect(reference).toMatchObject({ id: sent.id, status: 'completed', targetSessionId: sent.targetSessionId })
   expect(reference).not.toHaveProperty('failure')
   expect(Object.keys(reference.reply as object)).toEqual(['messageId'])
+  const withReply = await owner.json<Record<string, unknown>>(lookup + '?includeReply=1')
+  expect(withReply).toMatchObject({
+    id: sent.id,
+    status: 'completed',
+    reply: { messageId: (reference.reply as { messageId: string }).messageId, text: expect.any(String) },
+  })
+  expect(((withReply.reply as { text: string }).text ?? '').length).toBeGreaterThan(0)
   expect(await owner.json(path, { method: 'POST', body: input })).toEqual(reference)
   expect(seen).toHaveLength(1)
   const conflict = await owner.request(path, { method: 'POST', body: { ...input, text: 'Changed' } })

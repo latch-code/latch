@@ -320,6 +320,7 @@ export interface TeamLeadStartInput {
   worktree?:
     | true
     | { from: 'head' }
+    | { from: 'verified-head'; folderId: string; expectedCommit: string }
     | { from: 'pr'; number: number; repository: string; commit: string; proof: string }
     | { from: 'commit'; ref: string }
     | { from: 'branch'; branch: string }

@@ -1,4 +1,23 @@
-import type { ITheme } from '@xterm/xterm'
+import type { ITheme, Terminal } from '@xterm/xterm'
+
+/** Both local and SSH terminals keep their live buffer across appearance changes. */
+export function watchTerminalTheme(element: Element, terminal: Terminal, layout: () => void) {
+  const retheme = () => {
+    const { fontFamily, fontSize, ...next } = terminalTheme(element)
+    terminal.options.theme = next
+    terminal.options.fontFamily = fontFamily
+    terminal.options.fontSize = fontSize
+    layout()
+  }
+  const scheme = matchMedia('(prefers-color-scheme: dark)')
+  scheme.addEventListener('change', retheme)
+  const attributes = new MutationObserver(retheme)
+  attributes.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-palette'] })
+  return () => {
+    scheme.removeEventListener('change', retheme)
+    attributes.disconnect()
+  }
+}
 
 /** A token as the page now resolves it (custom properties compute with their var() references substituted). */
 const token = (style: CSSStyleDeclaration, name: string) => style.getPropertyValue(name).trim()

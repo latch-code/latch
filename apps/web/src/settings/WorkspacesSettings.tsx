@@ -501,6 +501,7 @@ export function WorkspacesSettings({
       )}
       {remoteDialog && remoteControl && (
         <RemoteFolderDialog
+          hostId={snapshot.host.hostId}
           remote={remoteControl}
           computerName={computerName(snapshot.hostName)}
           initialTab={remoteDialog.tab}

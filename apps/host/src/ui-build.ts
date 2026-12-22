@@ -13,7 +13,8 @@ const MAX_BYTES = 1024
  * stays what this Host started beside, so a page rebuilt later can tell that the Host is older. Undefined without one,
  * or when it is not a small regular file.
  */
-export async function readUiBuild(uiDir: string): Promise<string | undefined> {
+export async function readUiBuild(uiDir: string | undefined): Promise<string | undefined> {
+  if (!uiDir) return undefined
   let handle
   try {
     handle = await open(join(uiDir, 'build.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -29,12 +30,12 @@ export async function readUiBuild(uiDir: string): Promise<string | undefined> {
 }
 
 /**
- * The build of the code a Host starts from: SHA-256 over the start script's bytes and the page's build ID beside it.
- * The Host takes it once at start (host-info's `build`); the desktop launcher takes it again from the files on disk, and a
- * difference means a rebuild since that Host started. `pnpm build:host` changes the script, `pnpm build:web` the page.
+ * The build of the code a Host starts from: SHA-256 over the start script's bytes and the page's build ID beside it
+ * (empty on a headless Host without bundled UI). The Host takes it once at start (host-info's `build`); the desktop
+ * launcher takes it again from the files on disk, and a difference means a rebuild since that Host started.
  * Undefined when the script cannot be read.
  */
-export async function readCodeBuild(script: string, uiDir: string): Promise<string | undefined> {
+export async function readCodeBuild(script: string, uiDir?: string): Promise<string | undefined> {
   let bytes: Buffer
   try {
     bytes = await readFile(script)

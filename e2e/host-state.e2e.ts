@@ -33,6 +33,8 @@ async function captureBothThemes(page: Page, name: string, banner: string) {
   for (const scheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: scheme })
     await page.locator('.banner-region').filter({ visible: true }).getByText(banner, { exact: true }).waitFor()
+    // Before the tablet media query changes, the covered phone list must already have released its copy.
+    expect(await page.locator('.app-shell[data-start] .phone-list').getByText(banner, { exact: true }).count()).toBe(0)
     await noHorizontalOverflow(page)
     await page.screenshot({ path: `test-results/${name}-${scheme}.png`, animations: 'disabled' })
   }

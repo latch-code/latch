@@ -368,6 +368,13 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
     const activeWt = summary.worktrees?.find(slot => !slot.removed)
     return activeWt?.folderId ?? summary.folders?.[0]?.id
   })
+  const lastSessionIdRef = useRef(summary.id)
+  useEffect(() => {
+    if (lastSessionIdRef.current === summary.id) return
+    lastSessionIdRef.current = summary.id
+    const activeWt = summary.worktrees?.find(slot => !slot.removed)
+    setSelectedFolderId(activeWt?.folderId ?? summary.folders?.[0]?.id)
+  }, [summary.id, summary.worktrees, summary.folders])
   const [releasingWorktree, setReleasingWorktree] = useState(false)
   const [repoRefreshTick, setRepoRefreshTick] = useState(0)
 
