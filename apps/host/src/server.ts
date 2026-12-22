@@ -2403,6 +2403,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (offersPublished) refresh()
         if (wiringReady) followOwnedServices()
       },
+      () => {
+        if (wiringReady) discoverMissingOwnedModels()
+      },
     )
     startupCleanup.push(() => offerStates.close())
     /**
@@ -6526,6 +6529,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // What a page of the plugin may read about itself: states and names only, no port, path, command or address.
         async status(id) {
           await offerStates.refresh().catch(() => {})
+          discoverMissingOwnedModels(id, true)
           const agents = config.settings().agents
           return {
             services: (pluginServices.views(id, false) ?? []).map(view => ({
@@ -10084,6 +10088,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       await Promise.all(
         config.providers().map(async record => {
           const item = record.offer?.owned ? wiredModel(record) : undefined
+          if (item?.service) {
+            ownedHealth.delete(record.id)
+            if (!record.models.length && ownedReason(record, true) === undefined) await discoverOwnedModelsBounded(record.id)
+            return
+          }
           const path = item?.address
             ? appliedManifest(record.offer!.pluginId)?.modelServices?.find(entry => entry.id === item.id)?.health?.path
             : undefined
@@ -10091,7 +10100,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ownedHealth.delete(record.id)
             return
           }
-          ownedHealth.set(record.id, await healthy(item.address, path))
+          const ok = await healthy(item.address, path)
+          ownedHealth.set(record.id, ok)
+          if (ok && !record.models.length && ownedReason(record, true) === undefined) await discoverOwnedModelsBounded(record.id)
         }),
       )
     }
@@ -10576,22 +10587,26 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           offer: { pluginId, id: item.id, owned: true },
         }
         await saveProviderAs(() => {}, next)
-        void discoverOwnedModels(next.id)
+        void discoverOwnedModels(next.id, { force: true })
         return
       }
       // Its confirmed address changed (「更新地址」) or the Host's service moved to another port: the record follows.
       if (address && existing.baseURL !== address) {
         await saveProviderAs(() => {}, { ...existing, baseURL: address })
-        void discoverOwnedModels(existing.id)
-      } else if (!existing.models.length) void discoverOwnedModels(existing.id)
+        void discoverOwnedModels(existing.id, { force: true })
+      } else if (!existing.models.length) void discoverOwnedModels(existing.id, { force: true })
     }
 
     const discovering = new Set<string>()
-    /** Lists an owned service's models once it is reachable, so it has some to choose; a failure waits for the next try. */
-    async function discoverOwnedModels(id: string): Promise<void> {
+    const discoverRetryAfter = new Map<string, number>()
+    const DISCOVER_BACKOFF_MS = 5_000
+    const DISCOVER_WAIT_MS = 1_500
+    /** Lists an owned service's models once it is reachable, so it has some to choose; a failure backs off briefly. */
+    async function discoverOwnedModels(id: string, { force = false }: { force?: boolean } = {}): Promise<void> {
       const record = effectiveProvider(id)
       if (!record?.offer?.owned || record.models.length || !isProviderKind(record.kind) || discovering.has(id)) return
       if (ownedReason(record, true)) return
+      if (!force && (discoverRetryAfter.get(id) ?? 0) > now()) return
       discovering.add(id)
       try {
         const models = await listProviderModels(
@@ -10600,7 +10615,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           AbortSignal.timeout(10_000),
           { fetch: providerFetchFor(record.baseURL) },
         )
-        if (!models.length) return
+        if (!models.length) {
+          discoverRetryAfter.set(id, now() + DISCOVER_BACKOFF_MS)
+          return
+        }
+        discoverRetryAfter.delete(id)
         await domainLock('providers', async () => {
           const latest = effectiveProvider(id)
           if (!latest?.offer?.owned || latest.baseURL !== record.baseURL || latest.kind !== record.kind || latest.models.length) return
@@ -10609,9 +10628,31 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           refresh()
         })
       } catch (error) {
+        discoverRetryAfter.set(id, now() + DISCOVER_BACKOFF_MS)
         log(`插件提供的模型服务 ${id} 没有列出模型：${errorText(error)}`)
       } finally {
         discovering.delete(id)
+      }
+    }
+
+    async function discoverOwnedModelsBounded(id: string, options?: { force?: boolean }): Promise<void> {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([
+        discoverOwnedModels(id, options),
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, DISCOVER_WAIT_MS)
+          timer.unref?.()
+        }),
+      ])
+      if (timer) clearTimeout(timer)
+    }
+
+    /** Retries model discovery for running owned services that still have no models (e.g. after deferred login). */
+    function discoverMissingOwnedModels(pluginId?: string, force = false): void {
+      for (const record of config.providers()) {
+        if (!record.offer?.owned || record.models.length) continue
+        if (pluginId !== undefined && record.offer.pluginId !== pluginId) continue
+        if (ownedReason(record, true) === undefined) void discoverOwnedModels(record.id, { force })
       }
     }
 
@@ -10746,18 +10787,34 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             .map(item => ({ id: item.offer.id, name: item.offer.name, kind: item.offer.kind, health: undefined }))
       const models: PluginProvidedModel[] = await Promise.all(
         declared.map(async item => {
-          const record = effectiveProviders().find(entry => entry.offer?.pluginId === pluginId && entry.offer.id === item.id)
-          const base = { id: item.id, name: item.name, kind: item.kind, models: record?.models.length ?? 0 }
-          if (!record) return { ...base, state: wiring?.models.some(entry => entry.id === item.id) ? 'stopped' : 'unwired' } as const
+          let record = effectiveProviders().find(entry => entry.offer?.pluginId === pluginId && entry.offer.id === item.id)
+          if (!record)
+            return {
+              id: item.id,
+              name: item.name,
+              kind: item.kind,
+              models: 0,
+              state: wiring?.models.some(entry => entry.id === item.id) ? 'stopped' : 'unwired',
+            } as const
           let reason = unusableReason(record)
-          if (record.offer?.owned && item.health && (reason === undefined || !record.models.length)) {
-            const address = ownedAddress(record)
-            if (!address || !(await healthy(address, item.health))) reason = 'offer-stopped'
-            else if (!record.models.length) void discoverOwnedModels(record.id)
+          if (record.offer?.owned && (reason === undefined || !record.models.length)) {
+            if (item.health) {
+              const address = ownedAddress(record)
+              if (!address || !(await healthy(address, item.health))) reason = 'offer-stopped'
+              else if (!record.models.length) {
+                await discoverOwnedModelsBounded(record.id)
+                record = effectiveProvider(record.id) ?? record
+                reason = unusableReason(record)
+              }
+            } else if (!record.models.length && ownedReason(record, true) === undefined) {
+              await discoverOwnedModelsBounded(record.id)
+              record = effectiveProvider(record.id) ?? record
+              reason = unusableReason(record)
+            }
           }
           const state =
             reason === undefined ? 'running' : reason === 'key-missing' ? 'key-missing' : reason === 'offer-moved' ? 'moved' : 'stopped'
-          return { ...base, providerId: record.id, state } as const
+          return { id: item.id, name: item.name, kind: item.kind, models: record.models.length, providerId: record.id, state } as const
         }),
       )
       const offers = manifest
@@ -14999,6 +15056,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         ...(snapshot.uiMode !== undefined ? { uiMode: snapshot.uiMode } : {}),
         ...(snapshot.hostBuild !== undefined ? { hostBuild: snapshot.hostBuild } : {}),
         ...(snapshot.reachability !== undefined ? { reachability: snapshot.reachability } : {}),
+        ...(snapshot.timezone !== undefined ? { timezone: snapshot.timezone } : {}),
         hostTime: snapshot.hostTime,
         demo: snapshot.demo,
         ...(snapshot.notifications ? { notifications: snapshot.notifications } : {}),
@@ -24063,6 +24121,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             relayConnected: bookRelays(relayProfiles.snapshot()).length > 0 && nativeRoutes.relayConnectedCount() > 0,
             pushConfigured: Boolean(pushChannels && pushChannels.enabledCount() > 0),
           },
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
           hostTime: hostTime(),
         }
         recheck(caller, 'view')

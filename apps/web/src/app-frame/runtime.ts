@@ -17,8 +17,11 @@ import {
   Switch,
   TextAreaField,
   TextField,
+  revealScrollbarsWhileScrolling,
 } from '@latch-code/ui'
 import { startRuntime } from '@latch-code/app-sdk/runtime'
+
+revealScrollbarsWhileScrolling()
 
 startRuntime({
   Badge,

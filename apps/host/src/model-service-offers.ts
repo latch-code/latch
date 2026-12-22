@@ -71,6 +71,8 @@ export class OfferStates {
     private readonly offers: () => RegisteredModelService[],
     /** Called when a reading changed what an offer says. */
     private readonly changed: () => void,
+    /** Called after every refresh pass completes, even when no offer endpoint changed. */
+    private readonly onPass?: () => void,
   ) {}
 
   find(pluginId: string, id: string): RegisteredModelService | undefined {
@@ -113,6 +115,7 @@ export class OfferStates {
         await Promise.all(current.map(item => this.read(item)))
         const live = new Set(current.map(item => keyOf(item.pluginId, item.offer.id)))
         for (const key of this.readings.keys()) if (!live.has(key)) this.readings.delete(key)
+        this.onPass?.()
       } finally {
         this.running = undefined
       }

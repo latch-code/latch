@@ -1364,9 +1364,18 @@
   .plugin-market-detail-scroll {
     flex: 1;
     min-height: 0;
-    overflow: auto;
+    overflow-x: hidden;
+    overflow-y: auto;
+    scrollbar-gutter: stable both-edges;
     overscroll-behavior-y: contain;
-    padding: var(--sp-24) clamp(var(--sp-16), 4%, var(--sp-48)) var(--sp-48);
+    padding: var(--sp-24) calc(clamp(var(--sp-16), 4%, var(--sp-48)) - var(--ui-scrollbar-gutter)) var(--sp-48);
+  }
+  @media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+    @supports selector(::-webkit-scrollbar) {
+      .plugin-market-detail-scroll {
+        overflow-y: scroll;
+      }
+    }
   }
 
   .plugin-market-detail-body {

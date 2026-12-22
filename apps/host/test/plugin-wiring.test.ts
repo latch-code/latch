@@ -692,4 +692,76 @@ describe('a managed service’s offer', () => {
     expect(listed.models).toEqual(['fixture-model'])
     expect(await readFile(join(host.dataDir, 'providers.json'), 'utf8')).not.toContain('lst1.')
   })
+
+  it('discovers models once a running managed service unlocks after deferred authorization', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'latch-plugin-wiring-deferred-'))
+    cleanup.push(() => rm(root, { recursive: true, force: true }))
+    const host = await startTestHost({
+      demo: false,
+      dataDir: join(root, 'data'),
+      workspaceRoot: join(root, 'project'),
+      pluginServiceTimings: TIMINGS,
+    })
+    cleanup.push(() => host.close())
+    const owner = await host.enroll({ listener: 'unix', name: 'Mac', scopes: ['view', 'run', 'admin', 'secrets'] })
+    const deferredServer = [
+      "import { readFileSync } from 'node:fs'",
+      "import { createServer } from 'node:http'",
+      'const arg = name => { const at = process.argv.indexOf(`--${name}`); return at >= 0 ? process.argv[at + 1] : undefined }',
+      "const port = Number(arg('port'))",
+      "const token = readFileSync(arg('token-file'), 'utf8').trim()",
+      'let unlocked = false',
+      "const send = (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)) }",
+      'createServer((req, res) => {',
+      "  const path = new URL(req.url, 'http://127.0.0.1').pathname",
+      "  if (path === '/healthz') return send(res, 200, { ok: true })",
+      "  if (path === '/unlock' && req.method === 'POST') { unlocked = true; return send(res, 200, { ok: true }) }",
+      "  if (req.headers.authorization !== `Bearer ${token}`) return send(res, 401, { error: { message: 'bad token' } })",
+      "  if (path === '/v1/models') {",
+      "    if (!unlocked) return send(res, 401, { error: { message: 'login required' } })",
+      "    return send(res, 200, { object: 'list', data: [{ id: 'deferred-a', object: 'model' }, { id: 'deferred-b', object: 'model' }] })",
+      '  }',
+      "  send(res, 404, { error: { message: 'not found' } })",
+      "}).listen(port, '127.0.0.1')",
+    ].join('\n')
+    const bundle = {
+      manifest: {
+        formatVersion: 1,
+        id: PLUGIN,
+        name: 'Deferred login models',
+        version: '1.0.0',
+        description: '',
+        services: [
+          {
+            id: 'gateway',
+            title: 'Gateway',
+            script: './lib/server.mjs',
+            args: ['--port', '{port}', '--token-file', '{tokenFile}'],
+            health: { path: '/healthz' },
+            startupTimeoutMs: 5000,
+            offers: [{ id: 'chat', name: 'Deferred chat', kind: 'openai-compatible', path: '/v1' }],
+          },
+        ],
+      },
+      files: [{ path: 'lib/server.mjs', content: deferredServer }],
+    } as unknown as PluginPackageBundle
+    await apply(host, owner, await create(owner, bundle))
+    const service = async () => (await owner.json<{ services: PluginServiceView[] }>(`plugins/${PLUGIN}/services`)).services[0]!
+    await expect.poll(async () => (await service()).state, { timeout: 10_000 }).toBe('running')
+    await expect.poll(async () => (await owned(owner)).length, { timeout: 10_000 }).toBe(1)
+    // Before login completes, the managed service answers /healthz but /v1/models returns 401.
+    expect((await owned(owner))[0]?.models).toEqual([])
+    expect((await provides(owner)).models[0]).toMatchObject({ id: 'chat', state: 'stopped', models: 0 })
+
+    // Simulate deferred browser login completing inside the running managed service without restarting it.
+    const port = (await service()).port!
+    const unlocked = await fetch(`http://127.0.0.1:${port}/unlock`, { method: 'POST' })
+    expect(unlocked.status).toBe(200)
+
+    // Reading /provides or /providers immediately discovers the newly unlocked models (after brief backoff or on demand).
+    await expect
+      .poll(async () => (await provides(owner)).models[0], { timeout: 12_000 })
+      .toMatchObject({ id: 'chat', state: 'running', models: 2 })
+    expect((await owned(owner))[0]?.models).toEqual(['deferred-a', 'deferred-b'])
+  })
 })
