@@ -709,6 +709,34 @@
     line-height: var(--lh-caption-para);
   }
 
+  .plugin-market-note[data-tone='warn'] {
+    color: var(--amber);
+  }
+
+  .plugin-market-note[data-tone='error'] {
+    color: var(--red);
+  }
+
+  .plugin-market-row-status[data-tone='warn'] {
+    color: var(--amber);
+  }
+
+  .plugin-market-versions > :not(:first-child).plugin-market-row-status::before {
+    content: '·';
+    margin-inline-end: var(--sp-4);
+    color: var(--muted);
+  }
+
+  .plugin-market-row-feedback {
+    margin-top: var(--sp-4);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption-para);
+  }
+
+  .plugin-market-row-feedback[data-tone='error'] {
+    color: var(--red);
+  }
+
   .plugin-market-npm {
     display: grid;
     gap: var(--sp-16);
@@ -1071,6 +1099,10 @@
   .plugin-installed-card .plugin-market-actions {
     align-items: center;
     gap: var(--sp-6);
+  }
+
+  .plugin-installed-card > .plugin-market-note {
+    margin-top: 0;
   }
 
   /* Full-canvas plugin configuration view inside the Marketplace workspace. */

@@ -709,6 +709,37 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await addResults.getByText(gitTitle, { exact: true }).waitFor()
       await expect.poll(() => back.count()).toBe(1)
       await capture('market-disabled-add-1440-light')
+      const localSummaryRow = addResults.locator('.marketplace-fact').filter({ has: page.getByText(title, { exact: true }) })
+      const gitDraftRow = addResults.locator('.marketplace-fact').filter({ has: page.getByText(gitTitle, { exact: true }) })
+      await localSummaryRow.getByRole('button', { name: '检查更新', exact: true }).click()
+      await localSummaryRow.getByText('已是最新', { exact: true }).waitFor()
+      await writeFile(
+        join(directory, 'latch.catalog.json'),
+        JSON.stringify({
+          formatVersion: 1,
+          plugins: [{ id: anotherId, folder: anotherId, manifest: 'latch-plugin.json', files: ['SKILL.md'] }],
+        }),
+      )
+      await localSummaryRow.getByRole('button', { name: '检查更新', exact: true }).click()
+      const missingFeedback = localSummaryRow.locator('.plugin-market-row-feedback[data-tone="error"]')
+      await missingFeedback.waitFor()
+      expect(await missingFeedback.textContent()).toContain('原来的来源里已找不到这个插件')
+      expect(await addResults.locator('.ui-notice[data-tone="error"]').count()).toBe(0)
+      for (const [width, theme] of [
+        [1440, 'light'],
+        [768, 'dark'],
+        [390, 'dark'],
+      ] as const) {
+        await resize(width, theme)
+        await reachable(missingFeedback)
+        await noHorizontalOverflow(page, market)
+        await capture(`add-inline-feedback-${width}-${theme}`)
+      }
+      await resize(1440, 'light')
+      await gitDraftRow.getByRole('button', { name: '管理', exact: true }).click()
+      await market.getByRole('button', { name: '卸载', exact: true }).waitFor()
+      await market.getByRole('button', { name: '返回添加插件', exact: true }).click()
+      await addResults.getByText(gitTitle, { exact: true }).waitFor()
       await back.click()
       await reachable(add)
     } finally {

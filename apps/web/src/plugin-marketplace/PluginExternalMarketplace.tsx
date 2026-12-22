@@ -156,7 +156,7 @@ export function usePluginExternalMarketplace({
 
   const read = async (
     operation: (signal: AbortSignal) => Promise<void>,
-    options?: { pluginId?: string; inline?: boolean; path?: string },
+    options?: { pluginId?: string; baseRevision?: string; path?: string },
   ) => {
     if (!active || !editable || !connected || stageRunning.current || pending) return
     request.current?.abort()
@@ -165,7 +165,8 @@ export function usePluginExternalMarketplace({
     setReadSignal(abort.signal)
     setCheckingId(options?.pluginId ?? null)
     setSelectingPath(options?.path ?? null)
-    if (options?.inline && options.pluginId) {
+    setError('')
+    if (options?.pluginId) {
       const targetId = options.pluginId
       setCheckedUpdates(current => {
         if (!current[targetId]?.error) return current
@@ -173,8 +174,6 @@ export function usePluginExternalMarketplace({
         delete next[targetId]
         return next
       })
-    } else {
-      setError('')
     }
     retry.current = () => void read(operation, options)
     try {
@@ -182,9 +181,16 @@ export function usePluginExternalMarketplace({
     } catch (cause) {
       if (!abort.signal.aborted) {
         const message = inlineError(cause)
-        if (options?.inline && options.pluginId) {
+        if (options?.pluginId) {
           const targetId = options.pluginId
-          setCheckedUpdates(current => ({ ...current, [targetId]: { status: 'failed', error: message } }))
+          setCheckedUpdates(current => ({
+            ...current,
+            [targetId]: {
+              status: 'failed',
+              ...(options.baseRevision ? { baseRevision: options.baseRevision } : {}),
+              error: message,
+            },
+          }))
         } else {
           setError(message)
         }
@@ -232,7 +238,7 @@ export function usePluginExternalMarketplace({
     setPreview(value)
   }
 
-  const lookup = (input: Lookup, options?: { inline?: boolean }) => {
+  const lookup = (input: Lookup, options?: { inline?: boolean; baseRevision?: string }) => {
     const pluginId = 'pluginId' in input ? input.pluginId : undefined
     const inline = options?.inline === true && pluginId !== undefined
     setLastLookup(input)
@@ -258,7 +264,7 @@ export function usePluginExternalMarketplace({
         if (!token(value?.token) || !Array.isArray(entries) || entries.length === 0) throw new MessageError(COPY.invalid)
         if (entries.length === 1) {
           const item = await fetchEntry(value, entries[0], signal)
-          if (inline && item.installed && item.installed.id === pluginId && item.updateStatus !== 'different-source') {
+          if (pluginId && item.installed && item.installed.id === pluginId && item.updateStatus !== 'different-source') {
             setCheckedUpdates(current => ({
               ...current,
               [pluginId]: {
@@ -268,12 +274,15 @@ export function usePluginExternalMarketplace({
                 ...(item.updateAvailable ? { preview: item } : {}),
               },
             }))
-            return
+            if (inline || !item.updateAvailable) return
           }
           setPreview(item)
         } else setFound(value)
       },
-      { ...(pluginId ? { pluginId } : {}), inline },
+      {
+        ...(pluginId ? { pluginId } : {}),
+        ...(options?.baseRevision ? { baseRevision: options.baseRevision } : {}),
+      },
     )
   }
   const select = (entry: PluginExternalEntry) => {

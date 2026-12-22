@@ -73,6 +73,10 @@ const COPY = defineCopy(
     installedVersion: (version: string) => `已安装 v${version}`,
     draftVersion: (version: string) => `待确认 v${version}`,
     availableVersion: (version: string) => `可更新到 v${version}`,
+    current: '已是最新',
+    ahead: '已保存较新版本',
+    changed: '版本号相同，来源内容有改动',
+    localChanges: '有本地改动',
     checkUpdate: '检查更新',
     same: '此来源没有更高版本。',
     modified: '此插件有本地修改，替换前可以先导出备份。',
@@ -97,6 +101,7 @@ const COPY = defineCopy(
     stageUpdate: '审阅更新',
     reviewRelease: (version: string) => `审阅 v${version} 更新`,
     reviewLocal: '查看已有插件',
+    manage: '管理',
     unknown: '暂时不知道这次操作是否完成。可重试同一请求。',
     retrySame: '重试同一请求',
   },
@@ -135,6 +140,10 @@ const COPY = defineCopy(
     installedVersion: (version: string) => `Installed v${version}`,
     draftVersion: (version: string) => `Pending v${version}`,
     availableVersion: (version: string) => `Update to v${version} available`,
+    current: 'Up to date',
+    ahead: 'Newer version saved',
+    changed: 'Source contents changed within this version',
+    localChanges: 'Local changes',
     checkUpdate: 'Check for update',
     same: 'This source has no newer release.',
     modified: 'This plugin has local edits. Export a backup before replacing them.',
@@ -159,6 +168,7 @@ const COPY = defineCopy(
     stageUpdate: 'Review update',
     reviewRelease: (version: string) => `Review v${version} update`,
     reviewLocal: 'View local plugin',
+    manage: 'Manage',
     unknown: 'The outcome is unknown. You can retry the same request.',
     retrySame: 'Retry same request',
   },
@@ -461,10 +471,9 @@ export function usePluginAddMarketplace({
     const abort = new AbortController()
     previewRequest.current = abort
     setLastLookup(input)
-    if (!inline) {
-      setPreview(null)
-      setLookupError('')
-    } else if (input.pluginId) {
+    setLookupError('')
+    if (!inline) setPreview(null)
+    if (input.pluginId) {
       const targetId = input.pluginId
       setCheckedUpdates(current => {
         if (current[targetId]?.status !== 'failed') return current
@@ -504,9 +513,9 @@ export function usePluginAddMarketplace({
                   version: release.version,
                 },
           }))
-          // In the installed grid, keep up-to-date and clean updates inline on the card instead of jumping views.
-          // Modified local drafts open the preview so the person can export or explicitly replace local edits.
-          if (inline && !installed.modified) return
+          // Keep up-to-date checks inline on the row instead of jumping away; in the installed grid, clean updates also
+          // stay inline. Modified local drafts open the preview so the person can export or explicitly replace edits.
+          if (!installed.modified && (inline || !value.updateAvailable)) return
         }
         setPreview({ value, lookup: input })
       }
@@ -514,7 +523,7 @@ export function usePluginAddMarketplace({
       if (!abort.signal.aborted) {
         const message = inlineError(cause)
         const registryChanged = cause instanceof ApiError && cause.code === 'plugin-npm-registry-changed'
-        if (inline && input.pluginId && !registryChanged) {
+        if (input.pluginId && !registryChanged) {
           const targetId = input.pluginId
           setCheckedUpdates(current => ({
             ...current,
@@ -714,7 +723,7 @@ export function usePluginAddMarketplace({
           : undefined
       const checkingThis = loading && checkingId === record.id
       const stagingThis = stageBusy && stagingId === record.id
-      const canReview = current && checked?.status === 'available' && checked.preview !== undefined
+      const canReview = installedView && current && checked?.status === 'available' && checked.preview !== undefined
       return {
         status: checked && checked.status !== 'failed' && current ? checked.status : undefined,
         version: checked?.version,
@@ -752,7 +761,7 @@ export function usePluginAddMarketplace({
       const checked = rawChecked && (!rawChecked.baseRevision || rawChecked.baseRevision === record.revision) ? rawChecked : undefined
       const checkingThis = external.loading && external.checkingId === record.id
       const stagingThis = external.busy && external.stagingId === record.id
-      const canReview = checked?.status === 'available' && checked.preview !== undefined
+      const canReview = installedView && checked?.status === 'available' && checked.preview !== undefined
       return {
         status: checked && checked.status !== 'failed' ? checked.status : undefined,
         version: checked?.version,
@@ -766,7 +775,7 @@ export function usePluginAddMarketplace({
               onClick={() => {
                 setLookupError('')
                 setStageError('')
-                external.lookup({ pluginId: record.id }, { inline: installedView })
+                external.lookup({ pluginId: record.id }, { inline: installedView, baseRevision: record.revision })
               }}>
               {COPY.checkUpdate}
             </Button>
@@ -790,13 +799,20 @@ export function usePluginAddMarketplace({
   const recordAction = (record: PluginPackageSummary) => {
     const change = pendingPluginChange(record)
     return (
-      <Button
-        data-review-return={record.id}
-        aria-haspopup={change ? 'dialog' : undefined}
-        disabled={locked}
-        onClick={() => (change ? onReview(record.id, record.revision) : onManage(record.id))}>
-        {change?.review ?? COPY.reviewLocal}
-      </Button>
+      <>
+        {change && (
+          <Button variant="ghost" disabled={locked} onClick={() => onManage(record.id)}>
+            {COPY.manage}
+          </Button>
+        )}
+        <Button
+          data-review-return={record.id}
+          aria-haspopup={change ? 'dialog' : undefined}
+          disabled={locked}
+          onClick={() => (change ? onReview(record.id, record.revision) : onManage(record.id))}>
+          {change?.review ?? COPY.reviewLocal}
+        </Button>
+      </>
     )
   }
   // Shown before anything is typed, so the source can be chosen up front; a Git address or a folder hides it.
@@ -1085,11 +1101,14 @@ export function usePluginAddMarketplace({
               {npmRecords.map(record => {
                 const origin = record.npm!
                 const current = registryAvailable(registryState, origin.registry)
-                const checked = checkedUpdates[record.id]
-                const available =
-                  current && checked?.status === 'available' && checked.registry === origin.registry && checked.revision === record.revision
-                    ? checked.version
+                const rawChecked = checkedUpdates[record.id]
+                const checked =
+                  rawChecked && rawChecked.registry === origin.registry && (!rawChecked.revision || rawChecked.revision === record.revision)
+                    ? rawChecked
                     : undefined
+                const available = current && checked?.status === 'available' ? checked.version : undefined
+                const rowStatus = current && checked?.status === 'current' ? COPY.current : undefined
+                const rowError = checked?.status === 'failed' ? checked.error : undefined
                 const applied = record.appliedVersion ?? (record.revision === record.appliedRevision ? record.version : undefined)
                 const draft = record.revision !== record.appliedRevision ? record.version : undefined
                 const status = !record.appliedRevision
@@ -1114,9 +1133,19 @@ export function usePluginAddMarketplace({
                           {applied && <span>{COPY.installedVersion(applied)}</span>}
                           {draft && <span>{COPY.draftVersion(draft)}</span>}
                           {origin.version !== draft && origin.version !== applied && <span>{COPY.downloadedVersion(origin.version)}</span>}
+                          {rowStatus && (
+                            <span className="plugin-market-row-status" role="status">
+                              {rowStatus}
+                            </span>
+                          )}
                         </span>
                         <span>{origin.registry}</span>
                         {!current && <span>{COPY.switchSource}</span>}
+                        {rowError && (
+                          <span className="plugin-market-row-feedback" data-tone="error" role="status">
+                            {rowError}
+                          </span>
+                        )}
                       </>
                     }
                     trailing={
@@ -1134,6 +1163,21 @@ export function usePluginAddMarketplace({
             <SettingsGroup title={COPY.external}>
               {externalRecords.map(record => {
                 const origin = record.external
+                const rawChecked = external.checkedUpdates[record.id]
+                const checked =
+                  rawChecked && (!rawChecked.baseRevision || rawChecked.baseRevision === record.revision) ? rawChecked : undefined
+                const available = checked?.status === 'available' ? checked.version : undefined
+                const rowStatus =
+                  checked?.status === 'current'
+                    ? { text: COPY.current }
+                    : checked?.status === 'older'
+                      ? { text: COPY.ahead }
+                      : checked?.status === 'same-version-changed'
+                        ? { text: COPY.changed, tone: 'warn' as const }
+                        : checked?.status === 'local-changes'
+                          ? { text: COPY.localChanges, tone: 'warn' as const }
+                          : undefined
+                const rowError = checked?.status === 'failed' ? checked.error : undefined
                 const applied = record.appliedVersion ?? (record.revision === record.appliedRevision ? record.version : undefined)
                 const draft = record.revision !== record.appliedRevision ? record.version : undefined
                 return (
@@ -1145,9 +1189,20 @@ export function usePluginAddMarketplace({
                       <>
                         {origin && <PluginSourceText source={{ kind: 'external', ...origin }} />}
                         <span className="plugin-market-versions">
+                          {available && <strong>{COPY.availableVersion(available)}</strong>}
                           {applied && <span>{COPY.installedVersion(applied)}</span>}
                           {draft && <span>{COPY.draftVersion(draft)}</span>}
+                          {rowStatus && (
+                            <span className="plugin-market-row-status" data-tone={rowStatus.tone} role="status">
+                              {rowStatus.text}
+                            </span>
+                          )}
                         </span>
+                        {rowError && (
+                          <span className="plugin-market-row-feedback" data-tone="error" role="status">
+                            {rowError}
+                          </span>
+                        )}
                       </>
                     }
                     trailing={

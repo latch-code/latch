@@ -1209,3 +1209,147 @@ it('renders plugin detail and configuration directly inside the marketplace work
   await act(async () => backBtn.click())
   expect(onManagingPluginChange).toHaveBeenLastCalledWith(null)
 })
+
+it('shows external update failures and up-to-date status inline on each Add-tab row and lets pending drafts open management', async () => {
+  const cueId = 'cue-agent'
+  const traeId = 'trae'
+  const cueRev = '1'.repeat(64)
+  const traeRev = '2'.repeat(64)
+  const extToken = 'k'.repeat(32)
+  const traeBundle = createPluginPackageTemplate('skill', traeId, 'Trae')
+  traeBundle.manifest.version = '0.2.0'
+  const traeSource = {
+    kind: 'git' as const,
+    repository: 'git@git.example.test:fe/plugins.git',
+    ref: 'HEAD',
+    commit: 'a'.repeat(40),
+  }
+  const cueRecord: PluginPackageSummary = {
+    id: cueId,
+    name: 'Manus Cue',
+    version: '1.0.0',
+    description: 'Pending draft removed from its local folder.',
+    revision: cueRev,
+    enabled: false,
+    trusted: false,
+    capabilities: ['skill:guide'],
+    state: 'draft',
+    external: {
+      source: { kind: 'local-folder', directory: '/Users/example/plugin-market' },
+      pluginId: cueId,
+      path: 'plugins/cue-agent',
+      version: '1.0.0',
+      revision: cueRev,
+    },
+  }
+  const traeRecord: PluginPackageSummary = {
+    id: traeId,
+    name: 'Trae',
+    version: '0.2.0',
+    appliedVersion: '0.2.0',
+    description: 'ACP harness plugin.',
+    revision: traeRev,
+    appliedRevision: traeRev,
+    enabled: true,
+    trusted: true,
+    capabilities: ['skill:guide'],
+    state: 'applied',
+    external: {
+      source: traeSource,
+      pluginId: traeId,
+      path: 'plugins/trae',
+      version: '0.2.0',
+      revision: traeRev,
+    },
+  }
+  const traeDetail: PluginPackageDetail = {
+    ...traeRecord,
+    bundle: traeBundle,
+    review: {
+      ...review,
+      revision: traeRev,
+      version: '0.2.0',
+      baseAppliedRevision: traeRev,
+      source: { kind: 'external', source: traeSource, pluginId: traeId, path: 'plugins/trae', version: '0.2.0' },
+    },
+  }
+  let traeMissing = false
+  const onManagingPluginChange = vi.fn()
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    const path = new URL(url, 'http://host.test').pathname.replace(/^.*\/(plugin-packages|plugins)/u, '$1')
+    if (path === 'plugins') return Response.json({ plugins: [{ id: traeId, enabled: true, activeRuns: 0 }] })
+    if (path === 'plugin-packages') return Response.json({ packages: [traeRecord, cueRecord] })
+    if (path === 'plugin-packages/catalog/check') return Response.json(checkedCatalog('1.0.0'))
+    if (path === `plugin-packages/${traeId}`) return Response.json({ package: traeDetail })
+    if (path === 'plugin-packages/external/find') {
+      const body = JSON.parse(String(init?.body)) as { pluginId?: string }
+      if (body.pluginId === cueId || (body.pluginId === traeId && traeMissing)) {
+        return Response.json({ error: 'plugin-external-missing-in-source', message: 'missing' }, { status: 404 })
+      }
+      return Response.json({
+        token: extToken,
+        source: traeSource,
+        packages: [{ id: traeId, name: 'Trae', path: 'plugins/trae', version: '0.2.0', description: traeRecord.description }],
+      })
+    }
+    if (path === 'plugin-packages/external/preview') {
+      return Response.json({
+        token: extToken,
+        source: traeSource,
+        revision: traeRev,
+        entry: { id: traeId, name: 'Trae', path: 'plugins/trae', version: '0.2.0', description: traeRecord.description },
+        bundle: traeBundle,
+        review: traeDetail.review,
+        installed: { id: traeId, installId, revision: traeRev, version: '0.2.0', modified: false },
+        updateAvailable: false,
+        updateStatus: 'current',
+      })
+    }
+    return new Response(null, { status: 404 })
+  })
+
+  const device = { id: 'owner', dataScope: 'all' } as AppSnapshot['device']
+  const owner = {
+    snapshot: {
+      revision: 0,
+      device,
+      host: { hostId: 'external-add-inline' },
+      catalog: { features: { pluginPackages: true, pluginExternalSources: true } },
+    } as AppSnapshot,
+    access: { legacy: false, local: true, admin: true, scopes: new Set(['view', 'admin'] as const), device },
+  }
+  await render({ ...owner, source: 'add', managingPluginId: null, onManagingPluginChange })
+  await settle()
+
+  const panel = () => element.querySelector('[role="tabpanel"]:not([hidden])')!
+  const rowFor = (title: string) =>
+    [...panel().querySelectorAll<HTMLElement>('.marketplace-fact')].find(row => row.textContent?.includes(title))!
+
+  // Checking updates for a draft removed from its source reports the specific reason inside that row, not a top banner.
+  await act(async () => buttons(rowFor('Manus Cue'), '检查更新')[0]!.click())
+  await settle()
+  expect(panel().querySelector('.ui-notice[data-tone="error"]')).toBeNull()
+  const cueFeedback = rowFor('Manus Cue').querySelector<HTMLElement>('.plugin-market-row-feedback[data-tone="error"]')
+  expect(cueFeedback?.textContent).toBe('原来的来源里已找不到这个插件，可能已被移除、切换了分支，或插件标识已变化。')
+  expect(rowFor('Trae').querySelector('.plugin-market-row-feedback')).toBeNull()
+
+  // Checking updates for an up-to-date plugin stays on the list and shows 已是最新 inline on its own row.
+  await act(async () => buttons(rowFor('Trae'), '检查更新')[0]!.click())
+  await settle()
+  expect(rowFor('Trae').querySelector('.plugin-market-row-status')?.textContent).toBe('已是最新')
+  expect(buttons(panel(), '返回查找')).toHaveLength(0)
+
+  // Pending drafts expose a direct 管理 button so the user can inspect or delete them without being trapped in 审阅安装.
+  await act(async () => buttons(rowFor('Manus Cue'), '管理')[0]!.click())
+  expect(onManagingPluginChange).toHaveBeenCalledExactlyOnceWith(cueId)
+
+  // Inside the detail view, checking updates displays up-to-date and error notices in place.
+  await render({ ...owner, source: 'add', managingPluginId: traeId, onManagingPluginChange })
+  await settle()
+  expect(element.querySelector('.plugin-market-detail')?.textContent).toContain('已是最新版本。')
+  traeMissing = true
+  await act(async () => buttons(element.querySelector('.plugin-market-detail')!, '检查更新')[0]!.click())
+  await settle()
+  const detailNotice = element.querySelector('.plugin-market-detail .ui-notice[data-tone="error"]')
+  expect(detailNotice?.textContent).toContain('原来的来源里已找不到这个插件')
+})

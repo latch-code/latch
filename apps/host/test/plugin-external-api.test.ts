@@ -373,3 +373,48 @@ it('updates a catalog release whose content-addressed package filename changes',
     review: { installId: initial.review.installId },
   })
 })
+
+it('reports plugin-external-missing-in-source when the original catalog or bundle no longer carries the plugin ID', async () => {
+  const { owner, root, file } = await fixture()
+  const otherId = 'other-plugin'
+  const otherBundle = createPluginPackageTemplate('tool', otherId, 'Other Plugin')
+  const writeCatalogEntry = async (id: string, data: PluginPackageBundle) => {
+    const bytes = JSON.stringify(data)
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    const name = `${id}.latch-plugin.json`
+    await writeFile(join(root, name), bytes)
+    return { id, bundle: name, sha256, version: data.manifest.version }
+  }
+  const sampleEntry = await writeCatalogEntry(pluginId, bundle('1.0.0'))
+  const otherEntry = await writeCatalogEntry(otherId, otherBundle)
+  await writeFile(join(root, 'latch.catalog.json'), JSON.stringify({ formatVersion: 1, plugins: [sampleEntry, otherEntry] }))
+  const found = await owner.confirmedJson<PluginExternalFind>(`${routes}/find`, { body: { input: root } })
+  const first = await owner.json<PluginExternalPreview>(`${routes}/preview`, {
+    body: { token: found.token, path: sampleEntry.bundle },
+  })
+  await stage(owner, stageInput(first))
+
+  // Removing the plugin from the original catalog directory reports missing-in-source rather than source-mismatch.
+  await writeFile(join(root, 'latch.catalog.json'), JSON.stringify({ formatVersion: 1, plugins: [otherEntry] }))
+  await refusal(await owner.request(`${routes}/find`, { body: { pluginId } }), 404, 'plugin-external-missing-in-source')
+
+  // Replacing a local bundle file with a plugin carrying another ID also reports missing-in-source.
+  await writeBundle(file, '1.0.0')
+  const bundlePluginId = 'bundle-only'
+  const bundleData = createPluginPackageTemplate('tool', bundlePluginId, 'Bundle Only')
+  await writeFile(file, JSON.stringify(bundleData), { mode: 0o600 })
+  const bundleFound = await owner.confirmedJson<PluginExternalFind>(`${routes}/find`, { body: { input: file } })
+  const bundlePreview = await owner.json<PluginExternalPreview>(`${routes}/preview`, {
+    body: { token: bundleFound.token, path: bundleFound.packages[0].path },
+  })
+  await stage(owner, stageInput(bundlePreview))
+  await writeFile(file, JSON.stringify(otherBundle), { mode: 0o600 })
+  await refusal(await owner.request(`${routes}/find`, { body: { pluginId: bundlePluginId } }), 404, 'plugin-external-missing-in-source')
+
+  // Checking updates for a non-external plugin still reports plugin-external-source-mismatch.
+  const localId = 'local-only'
+  await owner.json('plugin-packages', {
+    body: { requestId: randomUUID(), bundle: createPluginPackageTemplate('tool', localId, 'Local Only') },
+  })
+  await refusal(await owner.request(`${routes}/find`, { body: { pluginId: localId } }), 409, 'plugin-external-source-mismatch')
+})

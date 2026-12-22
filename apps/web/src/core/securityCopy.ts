@@ -2010,6 +2010,7 @@ const EXTRA_FAILURES: Readonly<Record<string, string>> = defineCopy(
     'plugin-external-ssh-unavailable': 'SSH 仓库或版本不存在，或你的 SSH 密钥不能读取它。',
     'plugin-external-entry-not-found': '这个来源中没有选中的插件。',
     'plugin-external-local-changes': '已有草稿包含本地改动，已保留。',
+    'plugin-external-missing-in-source': '原来的来源里已找不到这个插件，可能已被移除、切换了分支，或插件标识已变化。',
     'plugin-external-not-newer': '这个版本没有比草稿和已应用版本更新。',
     'plugin-external-preview-expired': '来源预览已过期，请重新选择插件。',
     'plugin-external-source-mismatch': '请使用原来的来源和插件标识更新。',
@@ -2157,6 +2158,8 @@ const EXTRA_FAILURES: Readonly<Record<string, string>> = defineCopy(
     'plugin-external-ssh-unavailable': 'The repository or version doesn’t exist over SSH, or your SSH key can’t read it.',
     'plugin-external-entry-not-found': 'The selected plugin is missing from this source.',
     'plugin-external-local-changes': 'The existing draft has local edits and was kept.',
+    'plugin-external-missing-in-source':
+      'This plugin is no longer in its original source. It may have been removed, moved to another branch, or given a different plugin ID.',
     'plugin-external-not-newer': 'This version is no newer than the draft and applied releases.',
     'plugin-external-preview-expired': 'The source preview expired. Choose the plugin again.',
     'plugin-external-source-mismatch': 'Use the original source and plugin ID to update.',

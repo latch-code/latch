@@ -308,7 +308,7 @@ export function InstalledPluginList({
                   </div>
                 </footer>
                 {failed && (
-                  <p className="plugin-market-note" role="status">
+                  <p className="plugin-market-note" data-tone="error" role="status">
                     {failed}
                   </p>
                 )}

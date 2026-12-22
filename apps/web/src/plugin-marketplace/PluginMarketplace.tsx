@@ -102,6 +102,10 @@ const COPY = defineCopy(
     manage: '查看已有插件',
     installedVersion: (version: string) => `已安装 v${version}`,
     availableVersion: (version: string) => `可更新到 v${version}`,
+    detailUpToDate: '已是最新版本。',
+    detailAhead: '已保存的版本比当前来源更新。',
+    detailSameVersionChanged: '版本号相同，但来源内容已改动。',
+    detailLocalChanges: '当前草稿有本地改动，已保留。',
     installed: '已安装',
     installedCount: (count: number) => `已安装（${formatNumber(count)}）`,
     localMatch: () => `${beforeHan(hereComputer())}已有同标识插件`,
@@ -174,6 +178,10 @@ const COPY = defineCopy(
     manage: 'View local plugin',
     installedVersion: (version: string) => `Installed v${version}`,
     availableVersion: (version: string) => `Update to v${version} available`,
+    detailUpToDate: 'Already up to date.',
+    detailAhead: 'The saved version is newer than this source.',
+    detailSameVersionChanged: 'Source contents changed within the same version.',
+    detailLocalChanges: 'The current draft has local edits and was kept.',
     installed: 'Installed',
     installedCount: (count: number) => `Installed (${formatNumber(count)})`,
     localMatch: () => 'Local plugin with the same ID',
@@ -1028,6 +1036,14 @@ export function PluginMarketplace({
     <InlineNotice tone="error">{detailExtraUpdate.error}</InlineNotice>
   ) : detailExtraUpdate?.status === 'available' && detailExtraUpdate.version ? (
     <InlineNotice>{COPY.availableVersion(detailExtraUpdate.version)}</InlineNotice>
+  ) : detailExtraUpdate?.status === 'current' ? (
+    <InlineNotice>{COPY.detailUpToDate}</InlineNotice>
+  ) : detailExtraUpdate?.status === 'older' ? (
+    <InlineNotice>{COPY.detailAhead}</InlineNotice>
+  ) : detailExtraUpdate?.status === 'same-version-changed' ? (
+    <InlineNotice tone="warn">{COPY.detailSameVersionChanged}</InlineNotice>
+  ) : detailExtraUpdate?.status === 'local-changes' ? (
+    <InlineNotice tone="warn">{COPY.detailLocalChanges}</InlineNotice>
   ) : detailOfficial && official.check?.status === 'failed' && checkFailure ? (
     <InlineNotice tone="error">{checkFailure}</InlineNotice>
   ) : null

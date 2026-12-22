@@ -166,7 +166,12 @@ export function externalPluginRoutes({ assets, reader, serial, namespace, review
         const source = await refreshExternalPluginSource(origin.source, bound)
         if (externalSourceIdentity({ source, pluginId: record.id }) !== sourceIdentity) throw externalUpdateError('different-source')
         const packages = (await listExternalPlugins(source, bound)).filter(entry => entry.id === record.id)
-        if (!packages.length) throw externalUpdateError('different-source')
+        if (!packages.length)
+          throw new AppError(
+            404,
+            'plugin-external-missing-in-source',
+            '原来的来源里找不到这个插件，可能已被移除、切换了分支，或插件标识已变化。',
+          )
         bound.check()
         result = { source, packages }
       }
