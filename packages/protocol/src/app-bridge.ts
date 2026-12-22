@@ -161,6 +161,8 @@ export interface AppFrameAppearance {
   motion?: 'system' | 'reduce'
   /** Set when the frame sits in the workbench shell (`AppsPage`), so its surfaces take the workbench tokens. */
   workbench?: boolean
+  /** Where the frame sits in the shell: standalone app, inline plugin settings, or session sidebar panel. */
+  placement?: 'app' | 'settings' | 'panel'
 }
 
 export type AppShellMessage =

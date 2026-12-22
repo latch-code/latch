@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   APP_MODULE_BYTES,
   APP_PROTOCOL,
@@ -110,7 +110,7 @@ interface FrameProps {
  * credentials and hands the bytes over; the frame never makes an authenticated request. Unmounting closes the port, the
  * subscriptions and the bridge.
  */
-export function AppFrame({
+export const AppFrame = memo(function AppFrame({
   page,
   snapshot,
   online,
@@ -130,7 +130,8 @@ export function AppFrame({
   const frame = useRef<HTMLIFrameElement>(null)
   const bridge = useRef<ParentBridge | null>(null)
   const portRef = useRef<MessagePort | null>(null)
-  const appearance = useShellAppearance(workbench)
+  const placement = page.placement === 'settings' || page.placement === 'panel' ? page.placement : 'app'
+  const appearance = useShellAppearance(workbench, placement)
   /** The option a page asked Latch's own editor for; answered once the editor closes. */
   const [editing, setEditing] = useState<{ key: string; done: (saved: boolean) => void } | null>(null)
   const editor = useRef<{ key: string; done: (saved: boolean) => void } | null>(null)
@@ -378,7 +379,7 @@ export function AppFrame({
   }, [info.theme, info.offline, info.canRun, info.local, harnessesKey, info.preview])
   useEffect(() => {
     portRef.current?.postMessage({ t: 'event', name: 'appearance', appearance })
-  }, [appearance.palette, appearance.accent, appearance.density, appearance.motion, appearance.workbench])
+  }, [appearance.palette, appearance.accent, appearance.density, appearance.motion, appearance.workbench, appearance.placement])
 
   // A frame that goes away answers an editor still open: nothing was saved for it.
   useEffect(
@@ -421,7 +422,7 @@ export function AppFrame({
       )}
     </>
   )
-}
+})
 
 /**
  * The host facts a page may read: the SDK, the theme, whether this shell is offline, whether this device may run, the

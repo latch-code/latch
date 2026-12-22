@@ -1,0 +1,20 @@
+/*
+ * Minimal design-system stylesheet for isolated plugin page frames (`app-frame/runtime.html`): only base element
+ * defaults and the primitives exposed on `AppUi` in `apps/web/src/app-frame/runtime.ts`. Keeps plugin frames free of
+ * shell-only styles (boards, dialogs, menus, drawers, tiles, charts, resize handles, backdrops).
+ */
+@import './base.css' layer(base);
+@import './styles/scrollbar.css' layer(ui);
+@import './styles/icon.css' layer(ui);
+@import './styles/button.css' layer(ui);
+@import './styles/pill.css' layer(ui);
+@import './styles/field.css' layer(ui);
+@import './styles/switch.css' layer(ui);
+@import './styles/segmented.css' layer(ui);
+@import './styles/choice.css' layer(ui);
+@import './styles/notice.css' layer(ui);
+@import './styles/state.css' layer(ui);
+@import './styles/status.css' layer(ui);
+@import './styles/meter.css' layer(ui);
+@import './styles/group.css' layer(ui);
+@import './styles/motion.css' layer(ui);

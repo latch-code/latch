@@ -250,6 +250,14 @@ describe('the runtime build', () => {
         file: 'runtime.html',
         scriptHash: frame.hash,
       })
+      const html = first.toString('utf8')
+      expect(html).toContain("data-placement='settings'")
+      expect(html).toContain("data-placement='panel'")
+      expect(html).toContain('.ui-button')
+      expect(html).toContain('.ui-group')
+      expect(html).not.toContain('.ui-board')
+      expect(html).not.toContain('.ui-dialog')
+      expect(html).not.toContain('.ui-drawer')
     } finally {
       await rm(root, { recursive: true, force: true })
     }

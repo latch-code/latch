@@ -138,6 +138,7 @@
   flex-direction: column;
   min-height: 0;
   background: var(--canvas);
+  contain: layout style;
 }
 .plugin-panel-page-notice {
   margin: var(--sp-10) var(--sp-12) 0;

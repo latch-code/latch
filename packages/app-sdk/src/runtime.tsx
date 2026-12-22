@@ -44,6 +44,7 @@ function isInit(value: unknown, nonce: string): value is AppFrameInit {
 
 const PALETTES = new Set(['mono', 'graphite', 'cool', 'warm'])
 const ACCENTS = new Set(['navy', 'teal', 'iris'])
+const PLACEMENTS = new Set(['app', 'settings', 'panel'])
 
 function applyTheme(info: AppHostInfo) {
   document.documentElement.dataset.theme = info.theme === 'dark' ? 'dark' : 'light'
@@ -62,6 +63,8 @@ function applyAppearance(appearance: AppFrameAppearance | undefined) {
   else delete dataset.motion
   if (appearance.workbench) dataset.workbench = ''
   else delete dataset.workbench
+  if (appearance.placement && PLACEMENTS.has(appearance.placement)) dataset.placement = appearance.placement
+  else delete dataset.placement
 }
 
 class Boundary extends Component<{ ui: AppUi; onError: (cause: unknown) => void; children: ReactNode }, { failed: boolean }> {

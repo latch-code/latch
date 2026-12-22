@@ -1,13 +1,18 @@
 import '../styles/lazy/apps.css'
-import { useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import type { AppSnapshot, AppSummary } from '@latch-code/protocol'
 import { Button, EmptyState, ErrorState, Loading } from '@latch-code/ui'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { AppFrame, type FrameOutcome } from './AppFrame.tsx'
-import { openStep, settingsFrameHeight } from './model.ts'
+import { appRef, openStep, settingsFrameHeight } from './model.ts'
 import { useSecureCover } from './secureCover.ts'
 import { usePluginHostInfo } from './usePluginPageLifecycle.ts'
+
+/** Last measured frame height per settings page in this tab, so reopening avoids a vertical jump. */
+const rememberedHeights = new Map<string, number>()
+
+const NOOP = () => {}
 
 const COPY = defineCopy(
   {
@@ -28,11 +33,12 @@ const COPY = defineCopy(
 
 /**
  * A plugin's own settings page (`placement: 'settings'`) at the top of its detail in 设置 › 插件: the same opaque frame
- * and bridge as under 「应用」, as tall as the page reports (within `settingsFrameHeight`'s bounds; beyond them the page
- * scrolls inside), or at a fixed height for a page that reports nothing. The settings dialog around it is its focus
- * boundary; any other dialog, secure surface or toast over it makes the frame inert.
+ * and bridge as under 「应用」, seamlessly integrated without an extra outer frame border, sized to the page's reported
+ * height (within `settingsFrameHeight`'s bounds; beyond them the page scrolls inside), or at its remembered / default
+ * height until drawn. The settings dialog around it is its focus boundary; any other dialog, secure surface or toast
+ * over it makes the frame inert.
  */
-export function PluginSettingsPage({
+export const PluginSettingsPage = memo(function PluginSettingsPage({
   page,
   snapshot,
   access,
@@ -52,7 +58,21 @@ export function PluginSettingsPage({
   const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [phase, setPhase] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [reported, setReported] = useState<number | undefined>(undefined)
+  const ref = appRef(page)
   const version = `${page.revision}:${page.bundleHash ?? ''}:${page.status}`
+  const onOpenSessionRef = useRef(onOpenSession)
+  onOpenSessionRef.current = onOpenSession
+  const handleOpenSession = useCallback((id: string) => {
+    onOpenSessionRef.current?.(id)
+  }, [])
+  const handleHeight = useCallback(
+    (px: number) => {
+      setReported(px)
+      const bounded = settingsFrameHeight(px)
+      if (bounded !== undefined) rememberedHeights.set(ref, bounded)
+    },
+    [ref],
+  )
   useEffect(() => {
     failures.current = 0
     setPhase('loading')
@@ -60,14 +80,14 @@ export function PluginSettingsPage({
   }, [version])
   useEffect(() => () => clearTimeout(retry.current), [])
 
-  const reload = () => {
+  const reload = useCallback(() => {
     clearTimeout(retry.current)
     failures.current = 0
     setPhase('loading')
     setReported(undefined)
     setAttempt(value => value + 1)
-  }
-  const outcome = (result: FrameOutcome) => {
+  }, [])
+  const outcome = useCallback((result: FrameOutcome) => {
     if (result.kind === 'ready') {
       setPhase('ready')
       return
@@ -81,7 +101,7 @@ export function PluginSettingsPage({
       setReported(undefined)
       retry.current = setTimeout(() => setAttempt(value => value + 1), 600)
     }
-  }
+  }, [])
 
   let body
   if (!page.bundleHash) body = <EmptyState title={COPY.unbuilt} />
@@ -110,26 +130,27 @@ export function PluginSettingsPage({
           info={info}
           covered={covered}
           onOutcome={outcome}
-          onOpenSession={id => onOpenSession?.(id)}
-          onShortcut={() => {}}
-          onEscape={() => {}}
-          onHeight={setReported}
+          onOpenSession={handleOpenSession}
+          onShortcut={NOOP}
+          onEscape={NOOP}
+          onHeight={handleHeight}
           local={access.local}
           terminals={snapshot.catalog?.features?.terminal === true}
         />
       </>
     )
-  // Sized to the page only once it is drawn; until then, and for a page that reports nothing, the fixed height.
-  const height = phase === 'ready' ? settingsFrameHeight(reported) : undefined
+  // Sized to the page once drawn; while reopening a previously measured page, hold its last height to avoid layout jump.
+  const measuredHeight = phase === 'ready' ? settingsFrameHeight(reported) : undefined
+  const height = measuredHeight ?? (phase === 'loading' ? rememberedHeights.get(ref) : undefined)
   return (
     <div
       ref={surface}
       className="plugin-settings-page"
       data-phase={phase}
-      data-sized={height === undefined ? undefined : ''}
+      data-sized={measuredHeight === undefined ? undefined : ''}
       data-covered={covered ? '' : undefined}
-      style={height === undefined ? undefined : { height: `${height + 2}px` }}>
+      style={height === undefined ? undefined : { height: `${height}px` }}>
       {body}
     </div>
   )
-}
+})

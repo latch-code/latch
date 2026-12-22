@@ -32,8 +32,10 @@ export function useShellTheme(): 'light' | 'dark' {
 const PALETTES = new Set<NonNullable<AppFrameAppearance['palette']>>(['mono', 'graphite', 'cool', 'warm'])
 const ACCENTS = new Set<NonNullable<AppFrameAppearance['accent']>>(['workbench', 'navy', 'teal', 'iris'])
 
-export function shellAppearance(workbench: boolean): AppFrameAppearance {
-  if (typeof document === 'undefined') return workbench ? { workbench: true } : {}
+export function shellAppearance(workbench: boolean, placement?: AppFrameAppearance['placement']): AppFrameAppearance {
+  if (typeof document === 'undefined') {
+    return { ...(workbench ? { workbench: true } : {}), ...(placement ? { placement } : {}) }
+  }
   const { dataset } = document.documentElement
   const palette = dataset.palette as AppFrameAppearance['palette']
   const accent = dataset.deviceAccent as AppFrameAppearance['accent']
@@ -43,15 +45,16 @@ export function shellAppearance(workbench: boolean): AppFrameAppearance {
     ...(dataset.density === 'compact' ? { density: 'compact' as const } : {}),
     ...(dataset.motion === 'reduce' ? { motion: 'reduce' as const } : {}),
     ...(workbench ? { workbench: true } : {}),
+    ...(placement ? { placement } : {}),
   }
 }
 
 /** The shell's palette, accent, density and motion attributes as they change, so a page frame blends into its surface. */
-export function useShellAppearance(workbench = false): AppFrameAppearance {
-  const [appearance, setAppearance] = useState(() => shellAppearance(workbench))
+export function useShellAppearance(workbench = false, placement?: AppFrameAppearance['placement']): AppFrameAppearance {
+  const [appearance, setAppearance] = useState(() => shellAppearance(workbench, placement))
   useEffect(() => {
     const update = () => {
-      setAppearance(shellAppearance(workbench))
+      setAppearance(shellAppearance(workbench, placement))
     }
     update()
     const observer = new MutationObserver(update)
@@ -62,6 +65,6 @@ export function useShellAppearance(workbench = false): AppFrameAppearance {
     return () => {
       observer.disconnect()
     }
-  }, [workbench])
+  }, [workbench, placement])
   return appearance
 }

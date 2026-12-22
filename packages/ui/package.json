@@ -11,7 +11,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./tokens.css": "./src/tokens.css",
-    "./ui.css": "./src/ui.css"
+    "./ui.css": "./src/ui.css",
+    "./app-frame.css": "./src/app-frame.css"
   },
   "latch": {
     "env": "browser"

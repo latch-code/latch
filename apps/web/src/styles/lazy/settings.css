@@ -2649,16 +2649,17 @@
     font-size: var(--fs-caption);
     line-height: var(--lh-caption);
   }
-  /* 设置 › 插件: the plugin's own settings page. This fixed height holds until the page reports its own (set inline). */
+  /* 设置 › 插件: the plugin's own settings page, seamlessly flush with native Settings groups. */
   .plugin-settings-page {
     position: relative;
     display: flex;
     height: 420px;
     margin-bottom: var(--sp-16);
     overflow: hidden;
-    border: 1px solid var(--line);
-    border-radius: var(--r-8);
-    background: var(--canvas);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    contain: layout style;
   }
   .plugin-settings-page > .ui-loading {
     position: absolute;
