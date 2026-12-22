@@ -203,7 +203,7 @@ describe('tool rows and command blocks', () => {
       body: { id: 'fake-agent', name: 'Fake Agent', command: process.execPath, args: [FAKE_ACP_AGENT] },
     })
     // Browsers connect before any external Harness runs: while one runs or waits, the Host confirms no new device.
-    browser = await chromium.launch(browserLaunchOptions())
+    browser = await chromium.launch({ ...browserLaunchOptions(), ignoreDefaultArgs: ['--hide-scrollbars'] })
     await mkdir(OUTPUT, { recursive: true })
     phone = await enrolled(true)
     wide = await enrolled(false)
@@ -830,6 +830,54 @@ describe('tool rows and command blocks', () => {
         await page.screenshot({ path: `${OUTPUT}/failed-burst-${width}-${theme}.png` })
         throw error
       }
+    }
+  })
+
+  it('keeps the transcript horizontally steady and aligned with the composer when expanding crosses the scroll threshold', async () => {
+    for (const [width, height] of [
+      [1440, 560],
+      [1024, 560],
+    ] as const) {
+      const page = await open(width, height, 'dark', '折叠步骤的会话')
+      const inspector = page.getByRole('button', { name: '侧边面板', exact: true })
+      if ((await inspector.getAttribute('aria-pressed')) === 'true') await inspector.click()
+      const section = page.locator('.steps-row').first()
+      const toggle = section.locator('> .process-row')
+      await toggle.waitFor()
+      const measure = () =>
+        page.evaluate(() => {
+          const transcript = document.querySelector<HTMLElement>('.transcript')!
+          const bubble = document.querySelector<HTMLElement>('.user-bubble')!
+          const summary = document.querySelector<HTMLElement>('.steps-row > .process-row')!
+          const composer = document.querySelector<HTMLElement>('.composer')!
+          return {
+            overflows: transcript.scrollHeight > transcript.clientHeight,
+            bubbleLeft: bubble.getBoundingClientRect().left,
+            bubbleRight: bubble.getBoundingClientRect().right,
+            summaryLeft: summary.getBoundingClientRect().left,
+            composerLeft: composer.getBoundingClientRect().left,
+            composerRight: composer.getBoundingClientRect().right,
+          }
+        })
+
+      await expect.poll(async () => (await measure()).overflows).toBe(false)
+      const before = await measure()
+      expect(before.bubbleRight).toBeCloseTo(before.composerRight, 1)
+
+      await toggle.click()
+      await section.locator('.reads-rows').getByText('Run manage_task', { exact: true }).waitFor()
+      await expect.poll(async () => (await measure()).overflows).toBe(true)
+      const expanded = await measure()
+      expect(expanded.bubbleLeft).toBeCloseTo(before.bubbleLeft, 1)
+      expect(expanded.bubbleRight).toBeCloseTo(before.bubbleRight, 1)
+      expect(expanded.summaryLeft).toBeCloseTo(before.summaryLeft, 1)
+      expect(expanded.bubbleRight).toBeCloseTo(expanded.composerRight, 1)
+
+      await toggle.click()
+      await expect.poll(async () => (await measure()).overflows).toBe(false)
+      const collapsed = await measure()
+      expect(collapsed.bubbleLeft).toBeCloseTo(before.bubbleLeft, 1)
+      expect(collapsed.summaryLeft).toBeCloseTo(before.summaryLeft, 1)
     }
   })
 })

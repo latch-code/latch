@@ -52,17 +52,21 @@ function pointerOnScrollbar(el: Element, x: number, y: number): boolean {
   const nearHorizontal = hasHorizontal && y >= rect.bottom - 24
   if (!nearVertical && !nearHorizontal) return false
   const style = getComputedStyle(el)
+  const rtl = style.direction === 'rtl'
   const borderLeft = Number.parseFloat(style.borderLeftWidth) || 0
   const borderRight = Number.parseFloat(style.borderRightWidth) || 0
   const borderTop = Number.parseFloat(style.borderTopWidth) || 0
   const borderBottom = Number.parseFloat(style.borderBottomWidth) || 0
   const offsetWidth = el instanceof HTMLElement ? el.offsetWidth : rect.width
   const offsetHeight = el instanceof HTMLElement ? el.offsetHeight : rect.height
-  const vZone = trackSize(offsetWidth - el.clientWidth - borderLeft - borderRight)
-  const hZone = trackSize(offsetHeight - el.clientHeight - borderTop - borderBottom)
+  // `scrollbar-gutter: stable both-edges` mirrors a gutter into `clientLeft`, so isolate the side holding the track.
+  const startGutter = Math.max(0, el.clientLeft - borderLeft)
+  const endGutter = Math.max(0, offsetWidth - el.clientWidth - el.clientLeft - borderRight)
+  const vZone = trackSize(rtl ? startGutter : endGutter)
+  const hZone = trackSize(Math.max(0, offsetHeight - el.clientHeight - el.clientTop - borderBottom))
   const onVertical =
     hasVertical
-    && (style.direction === 'rtl'
+    && (rtl
       ? x >= rect.left + borderLeft && x <= rect.left + borderLeft + vZone
       : x >= rect.right - borderRight - vZone && x <= rect.right - borderRight)
   const onHorizontal = hasHorizontal && y >= rect.bottom - borderBottom - hZone && y <= rect.bottom - borderBottom

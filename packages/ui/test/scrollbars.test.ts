@@ -77,6 +77,32 @@ describe('revealScrollbarsWhileScrolling', () => {
     await expect.poll(() => alphaOf(list), { timeout: 2000 }).toBe(0)
   })
 
+  it('matches only the 10px right track when scrollbar-gutter uses stable both-edges', async () => {
+    stop = revealScrollbarsWhileScrolling()
+    const list = document.createElement('div')
+    list.style.cssText = 'width: 240px; height: 120px; overflow-y: scroll; scrollbar-gutter: stable both-edges'
+    list.append(Object.assign(document.createElement('div'), { style: 'height: 400px' }))
+    document.body.append(list)
+    const rect = list.getBoundingClientRect()
+    expect(list.offsetWidth - list.clientWidth).toBe(20)
+    expect(list.clientLeft).toBe(10)
+
+    // 14px inside the right edge is content, not the 10px scrollbar track: resting there must still fade out.
+    movePointer(list, rect.right - 14, rect.top + 40)
+    list.scrollTop = 80
+    await expect.poll(() => list.classList.contains('ui-scrolling')).toBe(true)
+    await expect.poll(() => list.classList.contains('ui-scrolling'), { timeout: 2000 }).toBe(false)
+    await expect.poll(() => alphaOf(list), { timeout: 2000 }).toBe(0)
+
+    // 4px inside the right edge is the scrollbar track: resting there holds the thumb visible.
+    movePointer(list, rect.right - 4, rect.top + 40)
+    list.scrollTop = 120
+    await expect.poll(() => list.classList.contains('ui-scrolling')).toBe(true)
+    await new Promise(done => setTimeout(done, 900))
+    expect(list.classList.contains('ui-scrolling')).toBe(true)
+    expect(alphaOf(list)).toBe(1)
+  })
+
   it('holds the thumb while the pointer stays on the scrollbar track and fades once it leaves', async () => {
     stop = revealScrollbarsWhileScrolling()
     const list = makeScroller(120, 240)

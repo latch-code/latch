@@ -687,9 +687,19 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
   min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-gutter: stable both-edges;
   overscroll-behavior: contain;
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%);
   mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%);
+}
+/* WebKit only reserves symmetric scrollbar gutters on `overflow-y: scroll` when custom ::-webkit-scrollbar styles apply;
+   the track and idle thumb stay transparent (scrollbar.css), keeping the reading column aligned with the composer. */
+@media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+  @supports selector(::-webkit-scrollbar) {
+    .transcript {
+      overflow-y: scroll;
+    }
+  }
 }
 .transcript:focus-visible {
   outline: 2px solid var(--accent);
@@ -704,6 +714,10 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
   max-width: calc(var(--content-width) + 2 * var(--gutter));
   margin: 0 auto;
   padding: var(--sp-16) var(--gutter) var(--sp-32);
+}
+.transcript > .transcript-content {
+  max-width: calc(var(--content-width) + 2 * (var(--gutter) - var(--ui-scrollbar-gutter)));
+  padding-inline: calc(var(--gutter) - var(--ui-scrollbar-gutter));
 }
 /* The previous Host instance's transcript, kept until the new instance's arrives: in muted ink, not live. */
 .transcript-content[data-retained],
@@ -728,7 +742,10 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
   container-type: inline-size;
 }
 .transcript-shell:has(> .conversation-rail) > .transcript > .transcript-content {
-  padding-inline-start: max(var(--gutter), var(--conversation-rail-width));
+  padding-inline-start: max(
+    calc(var(--gutter) - var(--ui-scrollbar-gutter)),
+    calc(var(--conversation-rail-width) - var(--ui-scrollbar-gutter))
+  );
 }
 .conversation-rail {
   position: absolute;
@@ -817,6 +834,10 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
   }
 }
 @media print {
+  .transcript {
+    overflow-y: visible;
+    scrollbar-gutter: auto;
+  }
   .conversation-rail {
     display: none;
   }

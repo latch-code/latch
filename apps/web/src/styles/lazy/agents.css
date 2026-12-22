@@ -214,7 +214,7 @@
   }
 
   .agents-content {
-    max-width: calc(720px + 2 * var(--gutter));
+    max-width: calc(720px + 2 * (var(--gutter) - var(--ui-scrollbar-gutter)));
   }
 
   /* The list page. */
@@ -4346,7 +4346,15 @@
     min-height: 0;
     overflow-x: hidden;
     overflow-y: auto;
+    scrollbar-gutter: stable both-edges;
     overscroll-behavior: contain;
+  }
+  @media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+    @supports selector(::-webkit-scrollbar) {
+      .agent-wb-scroll {
+        overflow-y: scroll;
+      }
+    }
   }
   .agent-wb-views {
     justify-self: start;
@@ -4382,9 +4390,9 @@
     gap: var(--sp-20);
     width: 100%;
     min-width: 0;
-    max-width: var(--content-width);
+    max-width: calc(var(--content-width) - 2 * var(--ui-scrollbar-gutter));
     margin-inline: auto;
-    padding: var(--sp-20) var(--gutter) var(--sp-32);
+    padding: var(--sp-20) calc(var(--gutter) - var(--ui-scrollbar-gutter)) var(--sp-32);
   }
   .agent-wb-hero {
     display: flex;

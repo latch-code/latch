@@ -237,16 +237,24 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    scrollbar-gutter: stable both-edges;
     overscroll-behavior: contain;
+  }
+  @media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+    @supports selector(::-webkit-scrollbar) {
+      .settings-scroll {
+        overflow-y: scroll;
+      }
+    }
   }
   .settings-content {
     display: grid;
     align-content: start;
     gap: var(--sp-24);
     width: 100%;
-    max-width: calc(640px + 2 * var(--gutter));
+    max-width: calc(640px + 2 * (var(--gutter) - var(--ui-scrollbar-gutter)));
     margin: 0 auto;
-    padding: var(--sp-12) var(--gutter) var(--sp-48);
+    padding: var(--sp-12) calc(var(--gutter) - var(--ui-scrollbar-gutter)) var(--sp-48);
   }
   .settings-overlay .settings-content {
     padding-block-start: var(--sp-20);
@@ -443,7 +451,7 @@
     }
     .settings-content {
       gap: var(--sp-20);
-      padding: var(--sp-16) var(--sp-16) calc(var(--sp-32) + env(safe-area-inset-bottom));
+      padding: var(--sp-16) calc(var(--sp-16) - var(--ui-scrollbar-gutter)) calc(var(--sp-32) + env(safe-area-inset-bottom));
     }
     /* The bar names the section or the page, so a page head keeps only its paragraph and action. */
     .settings-content .settings-heading h2 {

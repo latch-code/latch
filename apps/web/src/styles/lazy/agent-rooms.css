@@ -536,8 +536,16 @@
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
+    scrollbar-gutter: stable both-edges;
     overscroll-behavior: contain;
-    padding: var(--sp-16) var(--gutter) var(--sp-32);
+    padding: var(--sp-16) calc(var(--gutter) - var(--ui-scrollbar-gutter)) var(--sp-32);
+  }
+  @media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+    @supports selector(::-webkit-scrollbar) {
+      .agent-room-timeline {
+        overflow-y: scroll;
+      }
+    }
   }
   .agent-room-stream {
     display: flex;
@@ -671,6 +679,10 @@
     content-visibility: visible;
   }
   @media print {
+    .agent-room-timeline {
+      overflow-y: visible;
+      scrollbar-gutter: auto;
+    }
     .agent-room-msg[data-settled] {
       content-visibility: visible;
     }
