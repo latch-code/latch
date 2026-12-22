@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -29,6 +29,7 @@ const TSX_LOADER = pathToFileURL(resolve('node_modules/tsx/dist/loader.mjs')).hr
 const START = resolve('apps/host/scripts/start.ts')
 const STOP = resolve('apps/host/scripts/stop.ts')
 const LATCH = resolve('apps/host/scripts/latch.ts')
+const MANIFEST = resolve('package.json')
 const SECRET_PATTERNS = [/ldc1\./u, /lpi1-/u, /lpo1-/u, /harness_link=/u, /token=/u]
 
 const cleanups: Array<() => Promise<void>> = []
@@ -142,19 +143,22 @@ describe('Host process', () => {
       if (socketDir) await rm(socketDir, { recursive: true, force: true })
     })
     await waitFor(() => output.stdout.split('\n').length > 4, child)
+    const state = (await readHostState(dataDir))!
+    socketDir = dirname(state.socketPath)
+    const { version }: { version: string } = JSON.parse(await readFile(MANIFEST, 'utf8'))
     const lines = output.stdout.trimEnd().split('\n')
     expect(lines).toHaveLength(4)
-    expect(lines[0]).toBe('Latch 0.1.0 · 演示模型 / 真实工具')
-    expect(lines[1]).toMatch(
-      /^浏览器：http:\/\/h-[a-z2-7]{52}\.localhost:\d+\/link\/（新浏览器从 Latch 桌面端「在这台电脑的浏览器中打开」，或运行 pnpm latch device invite --loopback）$/u,
+    expect(lines[0]).toBe(`Latch ${version} · 演示模型 / 真实工具`)
+    expect(state.loopbackOrigin).toMatch(/^http:\/\/h-[a-z2-7]{52}\.localhost:\d+$/u)
+    expect(lines[1]).toBe(
+      existsSync(resolve('dist/web/index.html'))
+        ? `浏览器：${state.loopbackOrigin}/link/（新浏览器从 Latch 桌面端「在这台电脑的浏览器中打开」，或运行 pnpm latch device invite --loopback）`
+        : `模式：无界面 Host 服务（${state.loopbackOrigin}，请在 Mac 桌面端「设置 › 电脑」连接）`,
     )
     expect(lines[2]).toBe(`默认文件夹：${workspace}`)
     expect(lines[3]).toBe(`手机接入：https://${tls.hostname}:${tlsPort}/link/（在电脑上的 Latch 桌面端生成配对二维码）`)
 
-    const state = (await readHostState(dataDir))!
-    socketDir = dirname(state.socketPath)
     expect(state).toMatchObject({ version: 2, pid: child.pid, tlsOrigin: `https://${tls.hostname}:${tlsPort}`, dataDir })
-    expect(lines[1]).toContain(state.loopbackOrigin)
     expect((await stat(join(dataDir, 'host.json'))).mode & 0o777).toBe(0o600)
     expect(JSON.parse(await readFile(join(dataDir, 'host.lock'), 'utf8'))).toMatchObject({ pid: child.pid, role: 'host' })
     expect(await verifyHostState(state)).toMatchObject({ pid: child.pid, hostId: state.hostId, presence: { status: 'unavailable' } })
@@ -267,12 +271,11 @@ describe('Host process', () => {
 
   it('runs only the Host when started from its bundle, never the presence helper build bundled with it', async () => {
     const { root, dataDir, workspace } = await prepare()
-    // Bundled as apps/host/scripts/build.ts bundles dist/start.js, but outside the repository, so even a stray build
-    // would find no code root to build in; the linked node_modules resolves the external packages. The path is real (not
-    // through the /var symlink), as for dist/start.js in a checkout, so a bundled "am I the entry" check would match here
-    // as there.
+    // Keep the installed manifest for Host version lookup, but no native sources. Use the real path so
+    // bundled entry checks behave as they do in a checkout.
     const bundle = join(await realpath(root), 'bundle')
     await build({ ...(await hostBundleOptions()), entryPoints: { start: START }, outdir: bundle, logLevel: 'silent' })
+    await copyFile(MANIFEST, join(bundle, 'package.json'))
     await symlink(resolve('node_modules'), join(bundle, 'node_modules'), 'dir')
     // An invalid port ends startup right after the arguments are read: any other output comes from code run on load.
     const failure = await run(
@@ -284,6 +287,7 @@ describe('Host process', () => {
       (error: { code: number; stdout: string; stderr: string }) => error,
     )
     expect(failure).toMatchObject({ code: 1, stdout: '', stderr: '端口无效\n' })
+    expect(existsSync(join(bundle, 'dist/native'))).toBe(false)
   }, 60_000)
 
   it('fails a Host bundle that reaches test code: @latch-code/testkit by name, or a file under packages/testkit/ or tests/', async () => {

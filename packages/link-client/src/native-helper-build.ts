@@ -36,19 +36,14 @@ export function buildNativeTls(options: { output: string; go?: string; linuxArch
     const temporary = `${options.output}.${randomUUID()}.tmp`
     await mkdir(dirname(options.output), { recursive: true })
     try {
-      await execute(options.go ?? 'go', ['build', '-trimpath', '-buildvcs=false', '-ldflags=-s -w -buildid=', '-o', temporary, source], {
-        env: {
-          ...Object.fromEntries(
-            ['PATH', 'HOME', 'TMPDIR', 'GOCACHE', 'GOMODCACHE', 'GOROOT', 'GOPATH', 'SYSTEMROOT'].flatMap(name =>
-              process.env[name] === undefined ? [] : [[name, process.env[name]!]],
-            ),
-          ),
-          GOTOOLCHAIN: 'local',
-          CGO_ENABLED: '0',
-          GOPROXY: 'off',
-          GOSUMDB: 'off',
-          ...(options.linuxArch ? { GOOS: 'linux', GOARCH: options.linuxArch === 'x64' ? 'amd64' : 'arm64' } : {}),
-        },
+      // Shims such as goenv need HOME to locate the same toolchain for both build and version.
+      const go = options.go ?? 'go'
+      const env: NodeJS.ProcessEnv = { GOTOOLCHAIN: 'local', CGO_ENABLED: '0', GOPROXY: 'off', GOSUMDB: 'off' }
+      for (const key of ['PATH', 'HOME', 'TMPDIR', 'GOCACHE', 'GOMODCACHE', 'GOROOT', 'GOPATH', 'SYSTEMROOT']) {
+        if (process.env[key] !== undefined) env[key] = process.env[key]
+      }
+      await execute(go, ['build', '-trimpath', '-buildvcs=false', '-ldflags=-s -w -buildid=', '-o', temporary, source], {
+        env: options.linuxArch ? { ...env, GOOS: 'linux', GOARCH: options.linuxArch === 'x64' ? 'amd64' : 'arm64' } : env,
         timeout: 120000,
         maxBuffer: 1048576,
       })
@@ -56,10 +51,7 @@ export function buildNativeTls(options: { output: string; go?: string; linuxArch
         // A cross-built binary cannot run on the builder. Check its ELF machine and Go metadata here.
         // The Host still checks the live component's version before admitting a connection.
         const header = (await readFile(temporary)).subarray(0, 20)
-        const { stdout } = await execute(options.go ?? 'go', ['version', temporary], {
-          timeout: 10000,
-          env: { PATH: process.env.PATH, GOTOOLCHAIN: 'local' },
-        })
+        const { stdout } = await execute(go, ['version', temporary], { env, timeout: 10000 })
         const match = /: go1\.(26|27)\.(\d+)$/u.exec(stdout.trim())
         if (
           header.length !== 20

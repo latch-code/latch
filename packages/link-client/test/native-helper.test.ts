@@ -7,6 +7,37 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { expect, it, vi } from 'vitest'
 import { acceptNativeTls, createTransportCertificate, validateNativeTlsBinary } from '../src/index.ts'
+import { buildNativeTls } from '../src/native-helper-build.ts'
+
+it.skipIf(process.platform === 'win32')(
+  'keeps the compiler shim environment when inspecting a Linux build',
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'latch-go-shim-'))
+    const go = join(directory, 'shim')
+    const output = join(directory, 'helper')
+    try {
+      // Require HOME on both invocations like goenv, even when CI uses a standalone Go installation.
+      await writeFile(`${go}.compiler`, process.env.LATCH_RELAY_GO ?? 'go')
+      await writeFile(
+        go,
+        `#!/bin/sh
+set -eu
+: "\${HOME:?missing HOME}"
+test "$GOTOOLCHAIN" = local
+test -z "\${GOFLAGS:-}"
+exec "$(cat "$0.compiler")" "$@"
+`,
+        { mode: 0o700 },
+      )
+      vi.stubEnv('GOFLAGS', '-must-not-be-inherited')
+      await expect(buildNativeTls({ output, go, linuxArch: 'x64' })).resolves.toBe(output)
+    } finally {
+      vi.unstubAllEnvs()
+      await rm(directory, { recursive: true, force: true })
+    }
+  },
+  130_000,
+)
 
 it('rejects a patched but outdated component that cannot enforce the binding-specific protocol', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'latch-native-old-api-')),
