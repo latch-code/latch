@@ -8,7 +8,7 @@
  * Only a Host started by the start script reads here (`AcpAgentOptions.cliStore`): test Hosts never touch real data.
  */
 import { constants, type Stats } from 'node:fs'
-import { lstat, open, readdir, unlink, type FileHandle } from 'node:fs/promises'
+import { lstat, open, readdir, realpath, unlink, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { z } from 'zod'
 
@@ -227,11 +227,16 @@ async function listedFile(path: string, uid: number): Promise<{ header: PiHeader
     // Version 3 is what pi 1.x writes; it migrates an older file by rewriting it, which an import must not cause.
     if (!read || read.id !== id || read.version !== 3 || !isAbsolute(read.cwd)) return undefined
     const head = await readSlice(handle, 0, Math.min(info.size, TITLE_BYTES))
-    const tailStart = Math.max(0, info.size - TITLE_BYTES)
-    const tail = tailStart > TITLE_BYTES ? await readSlice(handle, tailStart, info.size - tailStart) : ''
     const fromHead = titleFrom(linesOf(head, info.size <= TITLE_BYTES))
-    // The first line of the tail may be cut, so it is left out.
-    const fromTail = tail ? titleFrom(linesOf(tail, true).slice(1)) : {}
+    let fromTail: { name?: string; first?: string } = {}
+    if (info.size > TITLE_BYTES) {
+      const tailStart = Math.max(0, info.size - TITLE_BYTES)
+      const tail = await readSlice(handle, tailStart, info.size - tailStart)
+      // When reading mid-file, drop the leading partial line up to its newline before parsing complete lines.
+      const tailCut = tail.indexOf('\n')
+      const tailText = tailStart === 0 ? tail : tailCut >= 0 ? tail.slice(tailCut + 1) : ''
+      if (tailText) fromTail = titleFrom(linesOf(tailText, true))
+    }
     const title = (fromTail.name ?? fromHead.name ?? fromHead.first)?.slice(0, 400)
     return { header: read, ...(title ? { title } : {}), updatedAt: info.mtime.toISOString() }
   } catch {
@@ -500,6 +505,23 @@ export async function readPiSession(path: string, uid: number, cwd: string): Pro
   return { updates, ...(model ? { model } : {}) }
 }
 
+async function unlinkOwnedSessionFile(path: string, id: string, cwd: string, uid: number): Promise<boolean> {
+  const opened = await openOwn(path, uid, Number.MAX_SAFE_INTEGER)
+  if (!opened) return false
+  try {
+    const read = await readHeaderOf(opened.handle, opened.info.size)
+    if (!read || read.id !== id || resolve(read.cwd) !== resolve(cwd)) return false
+    const now = await lstat(path)
+    if (!now.isFile() || now.isSymbolicLink() || now.dev !== opened.info.dev || now.ino !== opened.info.ino) return false
+    await unlink(path)
+    return true
+  } catch {
+    return false
+  } finally {
+    await opened.handle.close().catch(() => {})
+  }
+}
+
 /**
  * Removes one session file of pi's, the whole of that session's record (pi's own documented way to delete one): only an
  * own regular file with pi's name, in an own real directory under pi's session store, whose header names the ID in its
@@ -516,20 +538,24 @@ export async function deletePiSessionFile(path: string, cwd: string, place: PiPl
   // Its own directory: the flat store itself, or one folder's directory directly in it.
   if (store.flat ? directory !== store.root : dirname(directory) !== store.root) return false
   if (!(await ownDirectory(store.root, place.uid)) || !(await ownDirectory(directory, place.uid))) return false
-  const opened = await openOwn(path, place.uid, Number.MAX_SAFE_INTEGER)
-  if (!opened) return false
-  try {
-    const read = await readHeaderOf(opened.handle, opened.info.size)
-    if (!read || read.id !== id || resolve(read.cwd) !== resolve(cwd)) return false
-    const now = await lstat(path)
-    if (!now.isFile() || now.isSymbolicLink() || now.dev !== opened.info.dev || now.ino !== opened.info.ino) return false
-    await unlink(path)
-    return true
-  } catch {
-    return false
-  } finally {
-    await opened.handle.close().catch(() => {})
+  return unlinkOwnedSessionFile(path, id, cwd, place.uid)
+}
+
+/**
+ * Removes an orphaned fork file pi created beside `sourceDir` when a native fork fails after creating the file: applies
+ * the same own-file, filename, header and inode checks as `deletePiSessionFile`, scoped to the source directory.
+ */
+export async function deletePiForkFile(path: string, sourceDir: string, cwd: string, uid: number): Promise<boolean> {
+  if (!isAbsolute(path) || path.includes('\0') || resolve(path) !== path) return false
+  const id = piFileId(path)
+  const directory = dirname(path)
+  if (!id || !(await ownDirectory(directory, uid))) return false
+  const resolvedSource = resolve(sourceDir)
+  if (directory !== resolvedSource) {
+    const [realDir, realSource] = await Promise.all([realpath(directory).catch(() => ''), realpath(resolvedSource).catch(() => '')])
+    if (!realDir || realDir !== realSource) return false
   }
+  return unlinkOwnedSessionFile(path, id, cwd, uid)
 }
 
 /**

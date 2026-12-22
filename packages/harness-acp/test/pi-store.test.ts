@@ -9,6 +9,7 @@ import type { Bridge, HarnessDriver, HarnessPlugin, HostProject } from '@latch-c
 import { FAKE_ACP_AGENT, FAKE_PI_AGENT } from '@latch-code/testkit'
 import { createAcpAgentPlugin, forgetCommandLookups, setCommandSearch, type AcpAgentOptions } from '../src/index.ts'
 import {
+  deletePiForkFile,
   deletePiSessionFile,
   listPiSessions,
   piFileId,
@@ -188,6 +189,46 @@ describe('pi session store reads', () => {
     expect(await deletePiSessionFile(path, project, place)).toBe(true)
     expect(existsSync(path)).toBe(false)
     expect(existsSync(sibling) && existsSync(link) && existsSync(outside) && existsSync(renamed)).toBe(true)
+  })
+
+  it('reads tail session_info renames in files between 256 KiB and 512 KiB', async () => {
+    const root = await temp('latch-pi-tail-')
+    const home = join(root, 'home')
+    const sessions = join(home, '.pi', 'agent', 'sessions')
+    const project = join(root, 'proj')
+    await mkdir(project)
+    const directory = join(sessions, piFolderName(project))
+    // Build a ~300 KiB file (between TITLE_BYTES=256 KiB and 2*TITLE_BYTES=512 KiB) with a rename at the end.
+    const filler = Array.from({ length: 15 }, (_, index) => reply(`chunk-${index}-${'x'.repeat(20_000)}`))
+    const medium = await sessionFile(directory, project, [
+      user('initial title'),
+      ...filler,
+      { type: 'session_info', name: 'Renamed after 256 KiB' },
+    ])
+    const info = await stat(medium)
+    expect(info.size).toBeGreaterThan(256 * 1024)
+    expect(info.size).toBeLessThan(512 * 1024)
+    const listed = await listPiSessions({ env: {}, home, uid }, [project], 10)
+    expect(listed.sessions).toEqual([expect.objectContaining({ path: medium, title: 'Renamed after 256 KiB' })])
+  })
+
+  it('deletes an orphaned fork file only when it is an own regular session file in the source directory', async () => {
+    const root = await temp('latch-pi-fork-del-')
+    const project = join(root, 'proj')
+    const dir = join(root, 'sessions')
+    const otherDir = join(root, 'other-sessions')
+    await mkdir(project)
+    const orphan = await sessionFile(dir, project, [user('forked')])
+    const sibling = await sessionFile(dir, project, [user('sibling')])
+    const outside = await sessionFile(otherDir, project, [user('outside')])
+    const link = join(dir, `2026-11-19T10-00-00-000Z_${randomUUID()}.jsonl`)
+    await symlink(sibling, link)
+    expect(await deletePiForkFile(link, dir, project, uid)).toBe(false)
+    expect(await deletePiForkFile(outside, dir, project, uid)).toBe(false)
+    expect(await deletePiForkFile(orphan, dir, join(root, 'wrong'), uid)).toBe(false)
+    expect(await deletePiForkFile(orphan, dir, project, uid)).toBe(true)
+    expect(existsSync(orphan)).toBe(false)
+    expect(existsSync(sibling) && existsSync(outside) && existsSync(link)).toBe(true)
   })
 
   it('says whether pi trusts a project’s .pi: the nearest decision, else the global default, else not', async () => {

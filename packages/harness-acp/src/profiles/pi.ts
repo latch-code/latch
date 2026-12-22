@@ -48,8 +48,9 @@ export const piProfile: HarnessProfile = {
     wires: ['chat-completions', 'responses', 'anthropic-messages'],
     tokenEnv: 'LMG_TOKEN',
     envNames: [],
-    templates: { args: 1, files: 1 },
+    templates: { args: 1, files: 2 },
     models: { ...prefixedModels(PI_GATEWAY_PROVIDER), reportedOnly: true },
+    usage: 'tokens-only',
     runtimeBudget: piGatewayBudget,
     startupFailure: piGatewayStartupFailure,
     minimumVersion: {
@@ -105,6 +106,9 @@ export const piProfile: HarnessProfile = {
     upgrade: 'npm i -g @earendil-works/pi-coding-agent@latest',
     source: PI_RELEASE_SOURCE,
   },
+  // A warmed session has no file on disk until the first message, so resuming after idle starts with pi's defaults;
+  // Latch re-applies any earlier model or thinking choice before the next prompt.
+  resumeResetsOptions: true,
   sessionAuth: true,
   loginStatus: {
     args: ['--no-extensions', '--no-skills', '--no-prompt-templates', '--no-themes', '--no-context-files', '--list-models'],

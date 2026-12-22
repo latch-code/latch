@@ -4,8 +4,8 @@
  * session updates, so pi runs without an adapter and every check of the runtime applies to it unchanged.
  */
 import { randomUUID } from 'node:crypto'
-import { existsSync, realpathSync } from 'node:fs'
-import { isAbsolute, resolve } from 'node:path'
+import { lstatSync, realpathSync } from 'node:fs'
+import { dirname, isAbsolute, resolve } from 'node:path'
 import { z } from 'zod'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
@@ -25,7 +25,7 @@ import {
 import { AgentProcess, ConnectionClosed, ConnectionStopping, isRecord, RequestTimeout, type ExitInfo, type SpawnSpec } from './process.ts'
 import { GATE_COMMAND, GATE_LEVELS, GATE_MARK, writeGate } from './pi-gate.ts'
 import { piPlugins } from './pi-plugins.ts'
-import { deletePiSessionFile, readPiHeader } from '../pi-store.ts'
+import { deletePiForkFile, deletePiSessionFile, readPiHeader } from '../pi-store.ts'
 import { PI_GATEWAY_PROVIDER } from '../profiles/pi-gateway.ts'
 import { ForkRefused, type AgentWire, type WireHandlers } from './types.ts'
 
@@ -104,6 +104,8 @@ const state = z.object({
   sessionFile: text.optional().catch(undefined),
   model: model.nullish().catch(undefined),
   thinkingLevel: text.max(64).optional().catch(undefined),
+  isStreaming: z.boolean().optional().catch(undefined),
+  isCompacting: z.boolean().optional().catch(undefined),
 })
 const models = z.object({ models: z.array(z.unknown()) })
 const levels = z.object({ levels: z.array(text.max(64)).max(32) })
@@ -151,6 +153,7 @@ type Entry = z.infer<typeof entry>
 const listing = z.object({ entries: z.array(z.unknown()), leafId: text.nullable() })
 /** Entries that are not part of what the model sees: settings, labels, usage and an extension's own data. */
 const OUTSIDE_CONTEXT = new Set(['model_change', 'thinking_level_change', 'label', 'session_info', 'custom', 'usage'])
+const isSystemMessage = (item: Entry): boolean => item.type === 'message' && item.message?.role === 'system'
 
 /**
  * How to fork pi's record (`get_entries`) so that the new session holds what pi wrote before `before`, the time the
@@ -191,8 +194,13 @@ export function forkPlan(data: unknown, before: string): { command: Record<strin
   const next = branch.findIndex(item => item.type === 'message' && item.message?.role === 'user' && time(item) >= cut)
   const kept = next < 0 ? branch : branch.slice(0, next)
   if (!kept.length) return '找不到来源会话在这一轮之前的记录'
+  // pi 1.x may write a `role: 'system'` message (e.g. on a model switch) immediately before the next user prompt.
+  let contentEnd = kept.length
+  while (contentEnd > 0 && (OUTSIDE_CONTEXT.has(kept[contentEnd - 1]!.type) || isSystemMessage(kept[contentEnd - 1]!))) contentEnd--
+  if (contentEnd === 0 && kept.some(item => isSystemMessage(item) && time(item) > cut)) return '找不到来源会话在这一轮之前的记录'
   // A later turn that wrote no message of its own, such as a /compact, would otherwise come along.
-  if (kept.some(item => !OUTSIDE_CONTEXT.has(item.type) && time(item) > cut)) return '它的记录在这一轮之后还有别的内容，例如压缩'
+  if (kept.slice(0, contentEnd).some(item => !OUTSIDE_CONTEXT.has(item.type) && time(item) > cut))
+    return '它的记录在这一轮之后还有别的内容，例如压缩'
   return { command: next < 0 ? { type: 'clone' } : { type: 'fork', entryId: branch[next]!.id }, keep: kept.at(-1)!.id }
 }
 
@@ -220,6 +228,14 @@ interface Turn {
   cancelled: boolean
   /** A turn that is a `/compact`; `reported` once pi has shown its compaction, which then says how it went. */
   compaction?: { reported: boolean }
+  /** A handled extension command that started compaction without streaming; settle once compaction finishes if idle. */
+  handledCompacting?: boolean
+  /** True once a compaction completed during this turn. */
+  compacted?: boolean
+  /** Whether the turn's initial user message has already appeared; later user messages are delivered steers. */
+  seenUser: boolean
+  deliveredSteers: string[]
+  withdrawnSteering: string[]
   /** How pi ended the last reply of the turn, and what it said when that was an error. */
   stopReason?: string
   errorMessage?: string
@@ -298,6 +314,24 @@ function blocksText(content: unknown, type: 'text' | 'thinking'): string {
     .join('')
 }
 
+function userMessageText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content.flatMap(item => (isRecord(item) && item.type === 'text' && typeof item.text === 'string' ? [item.text] : [])).join('\n\n')
+}
+
+/** Whether something exists at `path` (including symlinks or unreadable entries), without following a symlink. */
+function pathPresent(path: string): boolean {
+  try {
+    lstatSync(path)
+    return true
+  } catch (error) {
+    return !(isRecord(error) && error.code === 'ENOENT')
+  }
+}
+
+const sameModel = (left: PiModel, right: PiModel): boolean => left.provider === right.provider && left.id === right.id
+
 /** A folder as its real path, which pi writes into a session's header; as written when it cannot be resolved. */
 function realCwd(path: string): string {
   try {
@@ -334,6 +368,12 @@ export class PiWire implements AgentWire {
   private turn?: Turn
   /** pi is running a turn's model calls and tools; an addition is taken only meanwhile. */
   private running = false
+  /** In-flight `steer` commands, reported steering queue depth, and whether an unconfirmed steer may sit in pi's idle queue. */
+  private pendingSteers = 0
+  private queuedSteering = 0
+  private staleQueue = false
+  /** Tool calls reported via `tool_execution_start` that have not finished yet. */
+  private readonly startedTools = new Set<string>()
   private reply?: Reply
   private replies = 0
   private compactionId?: string
@@ -446,23 +486,45 @@ export class PiWire implements AgentWire {
   notify(method: string): void {
     if (method !== 'session/cancel' || !this.turn) return
     this.turn.cancelled = true
+    this.sendCancel()
+  }
+
+  private sendCancel(): void {
+    const turn = this.turn
     // Without clearing it first, abort goes on with text queued by an addition to the turn. pi handles the clear before
     // it reads the abort.
     void this.send({ type: 'clear_queue' }).then(
       cleared => {
+        this.staleQueue = false
+        this.queuedSteering = 0
         const steering =
           isRecord(cleared) && Array.isArray(cleared.steering) ? cleared.steering.filter(item => typeof item === 'string') : []
-        if (steering.length)
-          this.update({
-            sessionUpdate: 'notice',
-            severity: 'info',
-            title: '停止前追加的内容还没送到 pi，已撤回',
-            description: clip(steering.join('\n'), 2000),
-          })
+        if (steering.length) {
+          turn?.withdrawnSteering.push(...steering)
+          this.noteWithdrawnSteering(steering)
+        }
       },
       () => {},
     )
     void this.send({ type: 'abort' }).catch(() => {})
+  }
+
+  private noteWithdrawnSteering(steering: readonly string[]): void {
+    this.update({
+      sessionUpdate: 'notice',
+      severity: 'info',
+      title: '停止前追加的内容还没送到 pi，已撤回',
+      description: clip(steering.join('\n'), 2000),
+    })
+  }
+
+  private async clearStaleQueue(timeoutMs?: number, notifyWithdrawn = false): Promise<void> {
+    const cleared = await this.send({ type: 'clear_queue' }, timeoutMs)
+    this.staleQueue = false
+    this.queuedSteering = 0
+    if (!notifyWithdrawn) return
+    const steering = isRecord(cleared) && Array.isArray(cleared.steering) ? cleared.steering.filter(item => typeof item === 'string') : []
+    if (steering.length) this.noteWithdrawnSteering(steering)
   }
 
   stop(reason: 'stop' | 'kill', graceMs: number, cause?: string): Promise<ExitInfo> {
@@ -547,30 +609,45 @@ export class PiWire implements AgentWire {
       const started = await this.send({ type: 'new_session' }, timeoutMs, signal)
       if (isRecord(started) && started.cancelled === true) throw new RpcError(RPC.internal, 'A pi extension cancelled the new session')
       this.foreign = false
+      this.staleQueue = false
+      this.queuedSteering = 0
+      this.startedTools.clear()
     }
     if (resume !== undefined && resume !== this.sessionId) {
       if (!isAbsolute(resume) || !resume.endsWith('.jsonl')) throw new RpcError(RPC.notFound, 'Session not found')
       // pi moves to the folder a session's file names and loads that folder's own settings, which the launch did not
       // check: a file of another folder is not opened. A file not written yet holds no folder and opens empty here.
       const uid = process.getuid?.()
-      if (uid !== undefined && existsSync(resume)) {
+      if (uid !== undefined && pathPresent(resume)) {
         const read = await readPiHeader(resume, uid)
-        if (!read || realCwd(read.cwd) !== realCwd(this.cwd)) throw new RpcError(RPC.notFound, 'Session not found')
+        if (!read || read.version !== 3 || !isAbsolute(read.cwd) || realCwd(read.cwd) !== realCwd(this.cwd))
+          throw new RpcError(RPC.notFound, 'Session not found')
       }
       const switched = await this.send({ type: 'switch_session', sessionPath: resume }, timeoutMs, signal)
       if (isRecord(switched) && switched.cancelled === true)
         throw new RpcError(RPC.internal, 'A pi extension cancelled resuming the session')
       this.foreign = false
+      this.staleQueue = false
+      this.queuedSteering = 0
+      this.startedTools.clear()
     }
     const read = readAs(state, await this.send({ type: 'get_state' }, timeoutMs, signal), 'get_state')
     if (!read.sessionFile) throw new RpcError(RPC.internal, 'pi did not say which file keeps the session')
     if (resume !== undefined && read.sessionFile !== resume) throw new RpcError(RPC.notFound, 'Session not found')
     const listed = readAs(models, await this.send({ type: 'get_available_models' }, timeoutMs, signal), 'get_available_models')
-    this.models = listed.models.flatMap(entry => {
+    const available = listed.models.flatMap(entry => {
       const parsed = model.safeParse(entry)
       return parsed.success && (!this.routed || parsed.data.provider === PI_GATEWAY_PROVIDER) ? [parsed.data] : []
     })
-    this.models = this.models.slice(0, MAX_MODELS)
+    this.models = available.slice(0, MAX_MODELS)
+    if (
+      read.model
+      && (!this.routed || read.model.provider === PI_GATEWAY_PROVIDER)
+      && !this.models.some(item => sameModel(item, read.model!))
+    ) {
+      const matched = available.find(item => sameModel(item, read.model!)) ?? read.model
+      this.models = [matched, ...this.models.slice(0, MAX_MODELS - 1)]
+    }
     // pi with no model to use has no login or key for any provider: it cannot answer anything.
     if (!this.models.length) {
       if (this.routed) throw new RpcError(RPC.invalidParams, 'Pi 没有可用的网关模型，请检查 Pi 的扩展是否加载。')
@@ -598,7 +675,18 @@ export class PiWire implements AgentWire {
    * as text.
    */
   private async readGate(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
-    const listed = await this.send({ type: 'get_commands' }, timeoutMs, signal).catch(() => undefined)
+    let listed: unknown
+    try {
+      listed = await this.send({ type: 'get_commands' }, timeoutMs, signal)
+    } catch (error) {
+      if (
+        error instanceof ConnectionClosed
+        || error instanceof RequestTimeout
+        || (error instanceof RpcError && error.code === RPC.cancelled)
+      )
+        throw error
+      listed = undefined
+    }
     const reportedCommands: unknown[] | undefined = isRecord(listed) && Array.isArray(listed.commands) ? listed.commands : undefined
     const commands = reportedCommands ?? []
     this.pluginReport = reportedCommands ? piPlugins(reportedCommands, this.gatePath, this.redact) : undefined
@@ -686,6 +774,13 @@ export class PiWire implements AgentWire {
     if (this.sessionId) throw new ForkRefused('这个进程已经打开了别的会话')
     const source = parsed.data.sessionId
     if (!isAbsolute(source) || !source.endsWith('.jsonl')) throw new ForkRefused('来源会话不是它的会话文件')
+    const uid = process.getuid?.()
+    if (uid !== undefined && pathPresent(source)) {
+      const read = await readPiHeader(source, uid)
+      if (!read || read.version !== 3 || !isAbsolute(read.cwd) || realCwd(read.cwd) !== realCwd(this.cwd))
+        throw new ForkRefused('来源会话文件无效或不属于这个目录')
+    }
+    let createdFile: string | undefined
     this.foreign = true
     try {
       const switched = await this.send({ type: 'switch_session', sessionPath: source }, timeoutMs, signal)
@@ -696,6 +791,7 @@ export class PiWire implements AgentWire {
       if (isRecord(forked) && forked.cancelled === true) throw new ForkRefused('它的扩展取消了分叉')
       const read = readAs(state, await this.send({ type: 'get_state' }, timeoutMs, signal), 'get_state')
       if (!read.sessionFile || read.sessionFile === source) throw new ForkRefused('它没有为分叉新建会话文件')
+      createdFile = read.sessionFile
       // pi copies the branch with its entry IDs, so the copy is read from where it was asked to end.
       const copied = await this.send({ type: 'get_entries', since: plan.keep }, timeoutMs, signal).catch((error: unknown) => {
         if (error instanceof RpcError && error.code === RPC.internal) return undefined
@@ -703,13 +799,28 @@ export class PiWire implements AgentWire {
       })
       if (!endsAt(copied, plan.keep)) throw new ForkRefused('分叉出的记录没有停在这一轮')
     } catch (error) {
-      if (!(error instanceof ConnectionClosed)) await this.leave(timeoutMs, signal)
+      try {
+        if (!(error instanceof ConnectionClosed)) await this.leave(timeoutMs, signal)
+      } finally {
+        if (createdFile) await this.removeOrphanedFork(createdFile, source)
+      }
       // pi's own refusal of a command, such as an entry it does not know.
       if (error instanceof RpcError && error.code === RPC.internal) throw new ForkRefused(`它回答「${clip(error.message, 200)}」`)
       throw error
     }
     this.foreign = false
     return this.open(undefined, { mcpServers: [] }, timeoutMs, signal)
+  }
+
+  private async removeOrphanedFork(createdFile: string, source: string): Promise<void> {
+    const uid = process.getuid?.()
+    if (uid === undefined || createdFile === source) return
+    const cwd = resolve(realCwd(this.cwd))
+    if (this.cliStore) {
+      const removed = await deletePiSessionFile(createdFile, cwd, { env: this.env, home: this.cliStore.home, uid }).catch(() => false)
+      if (removed) return
+    }
+    await deletePiForkFile(createdFile, dirname(resolve(source)), cwd, uid).catch(() => {})
   }
 
   /** From the source, or a copy that is not the fork, to a new session of pi's own; a pi that cannot is stopped. */
@@ -742,19 +853,24 @@ export class PiWire implements AgentWire {
   private options(): unknown[] {
     const shown = this.current.model
     const options: unknown[] = []
-    if (shown)
+    if (shown) {
+      const modelList =
+        (!this.routed || shown.provider === PI_GATEWAY_PROVIDER) && !this.models.some(entry => sameModel(entry, shown))
+          ? [shown, ...this.models.slice(0, MAX_MODELS - 1)]
+          : this.models
       options.push({
         type: 'select',
         id: MODEL,
         category: 'model',
         name: '模型',
         currentValue: `${shown.provider}/${shown.id}`,
-        options: this.models.map(entry => ({
+        options: modelList.map(entry => ({
           value: `${entry.provider}/${entry.id}`,
           name: entry.name ?? entry.id,
           description: entry.provider,
         })),
       })
+    }
     if (this.level && this.gateCommand)
       options.push({
         type: 'select',
@@ -824,11 +940,24 @@ export class PiWire implements AgentWire {
         ...(this.pluginReport ? { plugins: this.pluginReport } : {}),
       })
     }
+    if (this.staleQueue || this.queuedSteering > 0) await this.clearStaleQueue(undefined, true)
     const compact = input.images ? undefined : compactCommand(input.message)
-    const done = new Promise<unknown>((resolve, reject) => {
-      this.turn = { resolve, reject, cancelled: false, ...(compact ? { compaction: { reported: false } } : {}) }
+    let resolve!: (result: unknown) => void
+    let reject!: (error: Error) => void
+    const done = new Promise<unknown>((res, rej) => {
+      resolve = res
+      reject = rej
     })
-    const turn = this.turn!
+    const turn: Turn = {
+      resolve,
+      reject,
+      cancelled: false,
+      seenUser: false,
+      deliveredSteers: [],
+      withdrawnSteering: [],
+      ...(compact ? { compaction: { reported: false } } : {}),
+    }
+    this.turn = turn
     // A process that exits before pi answers the prompt rejects the turn too, and nobody waits on it then.
     done.catch(() => {})
     if (compact) {
@@ -853,9 +982,35 @@ export class PiWire implements AgentWire {
       if (this.turn === turn) this.turn = undefined
       throw error
     }
-    // An extension took the prompt as its own command: no run starts, so nothing will settle it.
-    if (accepted?.disposition === 'handled') void this.settle(false)
+    // An extension command may return `handled` after starting an LLM run or compaction; only settle when pi is idle.
+    if (accepted?.disposition === 'handled') {
+      if (!this.running) void this.settleHandled(turn)
+      else if (this.turn === turn && turn.cancelled) this.sendCancel()
+      return done
+    }
+    // A stop sent during prompt preflight (input hooks / validation) can be dropped by pi before streaming starts.
+    if (this.turn === turn && turn.cancelled) this.sendCancel()
     return done
+  }
+
+  private async settleHandled(turn: Turn): Promise<void> {
+    if (this.turn !== turn || this.running) return
+    let isStreaming = false
+    let isCompacting = false
+    try {
+      const current = readAs(state, await this.send({ type: 'get_state' }, STATS_TIMEOUT_MS), 'get_state')
+      isStreaming = current.isStreaming === true
+      isCompacting = current.isCompacting === true
+    } catch (error) {
+      if (error instanceof ConnectionClosed) return
+    }
+    if (this.turn !== turn) return
+    if (this.running || isStreaming || isCompacting) {
+      if (isCompacting && !this.running && !isStreaming) turn.handledCompacting = true
+      if (turn.cancelled) this.sendCancel()
+      return
+    }
+    void this.settle(false)
   }
 
   private async steer(params: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<unknown> {
@@ -867,9 +1022,48 @@ export class PiWire implements AgentWire {
     const named = /^\/(\S+)/u.exec(input.message)?.[1]
     if (compactCommand(input.message) || (named !== undefined && this.idleCommands.has(named)))
       throw new RpcError(RPC.invalidParams, 'This pi command runs only between turns')
-    if (!this.turn || this.turn.cancelled || !this.running) return { outcome: 'promptRequired' }
+    const turn = this.turn
+    if (!turn || turn.cancelled || !this.running) return { outcome: 'promptRequired' }
     // pi queues it into the running turn, after the calls in flight and before the model's next request.
-    await this.send({ type: 'steer', ...input }, timeoutMs, signal)
+    this.pendingSteers++
+    try {
+      await this.send({ type: 'steer', ...input }, timeoutMs, signal)
+    } catch (error) {
+      if (error instanceof RequestTimeout || (error instanceof RpcError && error.code === RPC.cancelled)) this.staleQueue = true
+      throw error
+    } finally {
+      this.pendingSteers--
+    }
+    if (this.turn !== turn || turn.cancelled || !this.running) {
+      const cleared = await this.send({ type: 'clear_queue' }, timeoutMs, signal).catch(() => undefined)
+      const steering =
+        isRecord(cleared) && Array.isArray(cleared.steering)
+          ? cleared.steering.filter((item): item is string => typeof item === 'string')
+          : undefined
+      if (steering === undefined) {
+        this.staleQueue = true
+        return { outcome: 'unknown' }
+      }
+      this.staleQueue = false
+      this.queuedSteering = 0
+      const at = steering.lastIndexOf(input.message)
+      if (at >= 0) {
+        const others = steering.filter((_, index) => index !== at)
+        if (others.length) this.noteWithdrawnSteering(others)
+        return { outcome: 'promptRequired' }
+      }
+      const withdrawnAt = turn.withdrawnSteering.lastIndexOf(input.message)
+      if (withdrawnAt >= 0) {
+        turn.withdrawnSteering.splice(withdrawnAt, 1)
+        return { outcome: 'promptRequired' }
+      }
+      const deliveredAt = turn.deliveredSteers.indexOf(input.message)
+      if (deliveredAt >= 0) {
+        turn.deliveredSteers.splice(deliveredAt, 1)
+        return { outcome: 'injected' }
+      }
+      return { outcome: 'unknown' }
+    }
     return { outcome: 'injected' }
   }
 
@@ -881,6 +1075,10 @@ export class PiWire implements AgentWire {
     this.reply = undefined
     this.compactionId = undefined
     this.running = false
+    this.startedTools.clear()
+    if (this.pendingSteers > 0) this.staleQueue = true
+    if (this.queuedSteering > 0 || (this.staleQueue && this.pendingSteers === 0))
+      await this.clearStaleQueue(STATS_TIMEOUT_MS, true).catch(() => {})
     let usage: TurnTokens | undefined
     try {
       const read = readAs(stats, await this.send({ type: 'get_session_stats' }, STATS_TIMEOUT_MS), 'get_session_stats')
@@ -895,7 +1093,9 @@ export class PiWire implements AgentWire {
         }
       }
       const used = read.contextUsage?.tokens ?? undefined
-      const size = this.routed ? undefined : (read.contextUsage?.contextWindow ?? undefined)
+      // Routed profiles set `usage: 'tokens-only'`, so the runtime discards `size` while still replacing `usageReport`
+      // and clearing stale pre-compaction `contextUsed` when `tokens` is null.
+      const size = read.contextUsage?.contextWindow ?? (this.routed && turn.compacted && used === undefined ? 1 : undefined)
       const cost = this.routed ? undefined : read.cost
       if (used !== undefined || size || cost !== undefined)
         this.update({
@@ -964,6 +1164,10 @@ export class PiWire implements AgentWire {
       case 'message_start': {
         const said = isRecord(event.message) ? event.message : {}
         if (said.role === 'assistant') this.reply = { id: `reply-${++this.replies}`, text: false, thinking: false }
+        else if (said.role === 'user' && this.turn) {
+          if (this.turn.seenUser) this.turn.deliveredSteers.push(userMessageText(said.content))
+          else this.turn.seenUser = true
+        }
         return
       }
       case 'message_update': {
@@ -983,6 +1187,7 @@ export class PiWire implements AgentWire {
       case 'tool_execution_start': {
         if (typeof event.toolCallId !== 'string' || typeof event.toolName !== 'string') return
         this.reply = undefined
+        this.startedTools.add(event.toolCallId)
         this.update({
           sessionUpdate: 'tool_call',
           toolCallId: event.toolCallId,
@@ -998,6 +1203,7 @@ export class PiWire implements AgentWire {
       case 'tool_execution_end': {
         if (typeof event.toolCallId !== 'string') return
         const end = event.type === 'tool_execution_end'
+        if (end) this.startedTools.delete(event.toolCallId)
         const result = end ? event.result : event.partialResult
         const output = clip(resultText(result), TOOL_TEXT_LIMIT)
         const outputWithoutFiles = resultWithoutFiles(result)
@@ -1023,6 +1229,7 @@ export class PiWire implements AgentWire {
         const result = isRecord(event.result) ? event.result : undefined
         // pi puts its own "Compaction failed: " before the reason, which the row already says.
         const failed = typeof event.errorMessage === 'string' ? event.errorMessage.replace(/^Compaction failed: /u, '') : undefined
+        if (event.aborted !== true && failed === undefined && this.turn) this.turn.compacted = true
         this.update({
           sessionUpdate: 'compaction_update',
           compactionId,
@@ -1031,6 +1238,10 @@ export class PiWire implements AgentWire {
           // The summary request goes to the model service, whose error can echo part of a key.
           ...(failed !== undefined ? { error: clip(redactKnownSecrets(failed), 2000) } : {}),
         })
+        if (this.turn?.handledCompacting && !this.running) {
+          this.turn.handledCompacting = false
+          void this.settleHandled(this.turn)
+        }
         return
       }
       case 'auto_retry_start':
@@ -1067,6 +1278,13 @@ export class PiWire implements AgentWire {
         return
       case 'extension_ui_request':
         return this.onInterface(event)
+      case 'queue_update': {
+        if (Array.isArray(event.steering)) {
+          this.queuedSteering = event.steering.length
+          if (!this.running && this.queuedSteering > 0) this.staleQueue = true
+        }
+        return
+      }
       case 'agent_start':
         this.running = true
         return
@@ -1139,7 +1357,10 @@ export class PiWire implements AgentWire {
     }
     const gated = method === 'confirm' ? gateAsk(event.message) : undefined
     if (gated) {
-      // The gate asks about a call pi has already reported: the ask goes on that call, which ends as pi runs or blocks it.
+      // The gate blocks before execution: mark the call pending while awaiting approval so a stop or crash is not
+      // misreported as TOOL_OUTCOME_UNKNOWN, then mark it in_progress once allowed.
+      if (this.startedTools.has(gated.toolCallId))
+        this.update({ sessionUpdate: 'tool_call_update', toolCallId: gated.toolCallId, status: 'pending' })
       this.handlers
         .request(
           'session/request_permission',
@@ -1147,8 +1368,10 @@ export class PiWire implements AgentWire {
             sessionId: this.sessionId,
             toolCall: {
               toolCallId: gated.toolCallId,
+              name: gated.toolName,
               title: toolTitle(gated.toolName, gated.input),
               kind: TOOL_KINDS[gated.toolName] ?? 'other',
+              status: 'pending',
               rawInput: gated.input,
             },
             options: CONFIRM_OPTIONS,
@@ -1159,6 +1382,7 @@ export class PiWire implements AgentWire {
           result => {
             const outcome = isRecord(result) && isRecord(result.outcome) ? result.outcome : {}
             const chosen = outcome.outcome === 'selected' ? outcome.optionId : undefined
+            if (chosen === 'yes') this.update({ sessionUpdate: 'tool_call_update', toolCallId: gated.toolCallId, status: 'in_progress' })
             answer(chosen === undefined ? { cancelled: true } : { confirmed: chosen === 'yes' })
           },
           () => answer({ cancelled: true }),
@@ -1166,6 +1390,7 @@ export class PiWire implements AgentWire {
       return
     }
     if (method === 'confirm') {
+      const turn = this.turn
       const toolCallId = `confirm-${clip(id, 200)}`
       const title = clip(typeof event.title === 'string' && event.title ? event.title : 'pi 扩展请求确认', 500)
       this.handlers
@@ -1189,11 +1414,14 @@ export class PiWire implements AgentWire {
             const outcome = isRecord(result) && isRecord(result.outcome) ? result.outcome : {}
             const chosen = outcome.outcome === 'selected' ? outcome.optionId : undefined
             answer(chosen === undefined ? { cancelled: true } : { confirmed: chosen === 'yes' })
-            this.update({
-              sessionUpdate: 'tool_call_update',
-              toolCallId,
-              status: chosen === 'yes' ? 'completed' : 'failed',
-            })
+            // Only patch a tool row created during an active turn when the person explicitly answered; leave cancelled
+            // rows in their cancelled state and never invent a row outside a turn.
+            if (turn && chosen !== undefined)
+              this.update({
+                sessionUpdate: 'tool_call_update',
+                toolCallId,
+                status: chosen === 'yes' ? 'completed' : 'failed',
+              })
           },
           () => answer({ cancelled: true }),
         )
@@ -1201,13 +1429,20 @@ export class PiWire implements AgentWire {
     }
     if (!DIALOGS.has(method)) return
     // A choice or words of the person's: the same question card as any agent's question (ACP's form elicitation).
-    // Within the question card's limits for a prompt and a question.
-    const title = typeof event.title === 'string' && event.title.trim() ? clip(event.title, 1000) : 'pi 扩展的提问'
-    const options = Array.isArray(event.options) ? event.options.filter((item): item is string => typeof item === 'string') : []
+    // Within the question card's limits for a prompt (2000), a label (1000), options count (20) and option label (500).
+    const trimmedTitle = typeof event.title === 'string' ? event.title.trim() : ''
+    const title = trimmedTitle ? truncateUnits(trimmedTitle, 1000) : 'pi 扩展的提问'
+    const options = Array.isArray(event.options)
+      ? event.options.filter((item): item is string => typeof item === 'string').slice(0, 20)
+      : []
     if (method === 'select' && !options.length) {
       answer({ cancelled: true })
       return
     }
+    const boundedOptionNames =
+      method === 'select' && options.some(option => option.length > 500 || !option.trim())
+        ? options.map((option, index) => truncateUnits(option.trim(), 500) || `选项 ${index + 1}`)
+        : undefined
     this.handlers
       .request(
         'elicitation/create',
@@ -1218,7 +1453,10 @@ export class PiWire implements AgentWire {
           requestedSchema: {
             type: 'object',
             properties: {
-              value: method === 'select' ? { type: 'string', title, enum: options } : { type: 'string', title },
+              value:
+                method === 'select'
+                  ? { type: 'string', title, enum: options, ...(boundedOptionNames ? { enumNames: boundedOptionNames } : {}) }
+                  : { type: 'string', title },
             },
             required: ['value'],
           },

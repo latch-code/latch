@@ -183,3 +183,61 @@ it('sizes a model the catalogue does not know by its declared window, with pi’
     await rm(root, { recursive: true, force: true })
   }
 })
+
+it('clamps catalog maxTokens to a smaller declared contextWindow and forwards clamped reasoning level', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-pi-gateway-clamp-'))
+  const file = join(root, 'pi-gateway.mjs')
+  const url = pathToFileURL(file).href
+  try {
+    const module = join(root, 'node_modules', '@earendil-works', 'pi-ai')
+    await mkdir(module, { recursive: true })
+    await writeFile(
+      join(module, 'package.json'),
+      JSON.stringify({
+        type: 'module',
+        exports: { './providers/all': './catalog.mjs', './models': './models.mjs', './compat': './stream.mjs' },
+      }),
+    )
+    await writeFile(
+      join(module, 'catalog.mjs'),
+      `export const getBuiltinProviders = () => ['anthropic'];
+export const getBuiltinModels = () => [{ id: 'claude-sonnet-4-5', api: 'anthropic-messages', contextWindow: 200000, maxTokens: 64000 }];`,
+    )
+    await writeFile(
+      join(module, 'models.mjs'),
+      `export const clampThinkingLevel = (_model, level) => (level === 'xhigh' ? 'high' : level === 'minimal' ? 'off' : level);`,
+    )
+    await writeFile(
+      join(module, 'stream.mjs'),
+      'const api = () => ({ streamSimple: (model, context, options) => ({ model, context, options }) }); export { api as openAICompletionsApi, api as openAIResponsesApi, api as anthropicMessagesApi };',
+    )
+    const launch = deliverPiGateway(
+      {
+        baseURL: 'http://127.0.0.1:1234',
+        file: name => join(root, name),
+        models: [{ id: 'claude-sonnet-4-5', capabilities: { contextTokens: 32_768, thinking: ['low', 'high'] } }],
+      },
+      { providerId: 'service', model: 'claude-sonnet-4-5', wire: 'anthropic-messages', origin: 'https://example.invalid' },
+    )
+    await writeFile(file, launch.files!['pi-gateway.ts']!)
+    await writeFile(join(root, 'pi-gateway.json'), launch.files!['pi-gateway.json']!)
+    const extension = (await import(url)) as { default: (pi: object) => void }
+    const registerProvider = vi.fn()
+    vi.stubEnv('LMG_TOKEN', `lmg1.${'c'.repeat(43)}`)
+    extension.default({ registerProvider })
+    const provider = registerProvider.mock.calls[0]![1] as {
+      api: string
+      models: Array<{ id: string; contextWindow: number; maxTokens: number }>
+      streamSimple: (model: object, context: object, options: object) => { options: { reasoning?: string; maxTokens: number } }
+    }
+    expect(provider.models).toEqual([expect.objectContaining({ id: 'claude-sonnet-4-5', contextWindow: 32_768, maxTokens: 32_768 })])
+    const base = { provider: 'latch-gateway', api: provider.api, id: 'claude-sonnet-4-5', contextWindow: 32_768, maxTokens: 32_768 }
+    expect(provider.streamSimple(base, {}, { reasoning: 'xhigh' }).options.reasoning).toBe('high')
+    expect(provider.streamSimple(base, {}, { reasoning: 'minimal' }).options.reasoning).toBeUndefined()
+    expect(provider.streamSimple(base, {}, {}).options.reasoning).toBeUndefined()
+  } finally {
+    vi.unstubAllEnvs()
+    Reflect.deleteProperty(globalThis, Symbol.for(`${url}:gateway-token`))
+    await rm(root, { recursive: true, force: true })
+  }
+})

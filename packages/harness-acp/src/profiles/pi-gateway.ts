@@ -67,7 +67,8 @@ export default function (pi) {
     // 512K) after both; with no output bound from pi's catalogue, pi's documented default.
     const declared = item.capabilities?.contextTokens;
     const contextWindow = data.budget?.contextTokens ?? declared ?? exact?.contextWindow ?? data.windows?.[item.id];
-    const maxTokens = data.budget?.outputTokens ?? exact?.maxTokens ?? (contextWindow ? Math.min(16384, contextWindow) : undefined);
+    const catalogMax = exact && Number.isSafeInteger(contextWindow) && contextWindow >= 1 ? Math.min(exact.maxTokens, contextWindow) : exact?.maxTokens;
+    const maxTokens = data.budget?.outputTokens ?? catalogMax ?? (contextWindow ? Math.min(16384, contextWindow) : undefined);
     if (!Number.isSafeInteger(contextWindow) || !Number.isSafeInteger(maxTokens) || contextWindow < 1 || maxTokens < 1 || maxTokens > contextWindow) {
       if (item.id === data.selected) throw new Error('${MISSING}');
       continue;
@@ -96,7 +97,7 @@ export default function (pi) {
     const maxTokens = cap(options.maxTokens, Math.min(contextWindow, cap(model.maxTokens, declared.maxTokens)));
     const safeModel = { ...model, ...declared, provider: '${PI_GATEWAY_PROVIDER}', baseUrl: data.baseURL, contextWindow, maxTokens };
     const level = clampThinkingLevel(safeModel, options.reasoning ?? 'off');
-    return streams[data.api]().streamSimple(safeModel, context, { ...options, apiKey: token, maxTokens, onPayload: async (payload, sentModel) => {
+    return streams[data.api]().streamSimple(safeModel, context, { ...options, reasoning: level === 'off' ? undefined : level, apiKey: token, maxTokens, onPayload: async (payload, sentModel) => {
       const next = (await options.onPayload?.(payload, sentModel)) ?? payload;
       if (!next || next.model !== model.id) throw new Error('Latch gateway model payload is unavailable');
       const nextPayload = { ...next };
