@@ -281,8 +281,8 @@ export interface ConfirmationTicket {
   /** The details behind the reason, for the card: the preview's lines and warnings. Absent from older Hosts. */
   lines?: Array<{ label: string; value: string }>
   warnings?: string[]
-  /** Why an `error` ended it, when the person can do something about it: Touch ID locked after too many tries. */
-  failure?: 'biometry-lockout'
+  /** An actionable cause, never arbitrary helper output. */
+  failure?: 'biometry-lockout' | 'helper-incompatible'
 }
 
 /**
@@ -338,15 +338,15 @@ export interface PresencePreview {
 
 export type PresenceUnavailableReason = 'platform' | 'helper-missing' | 'helper-signature' | 'cdhash-mismatch' | 'disabled'
 
-/** A presence backend's state and results, inside the Host; clients only get `presence: { status, message }`. */
+/** A presence backend's state and results. Clients get the public status without paths or executable details. */
 export type PresenceAvailability =
-  | { status: 'available'; backend: 'macos-helper' | 'cli' | 'test' }
+  | { status: 'available'; backend: 'macos-helper' | 'cli' | 'test'; installedHelper?: true }
   | { status: 'unavailable'; reason: PresenceUnavailableReason; message: string }
 
 export type PresenceOutcome =
   | { result: 'approved'; method: 'biometric' | 'password' | 'cli'; nonce: string; previewHash: string }
   | { result: 'denied' | 'cancelled' | 'timeout'; message?: string }
-  | { result: 'error'; message?: string; failure?: 'biometry-lockout' }
+  | { result: 'error'; message?: string; failure?: NonNullable<ConfirmationTicket['failure']> }
 
 export interface EnrollmentInfo {
   hostId: string

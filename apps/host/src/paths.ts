@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, realpath as realpathCallback, realpathSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, realpath as realpathCallback, realpathSync, statSync } from 'node:fs'
 import { lstat, opendir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path'
@@ -12,6 +12,8 @@ import { PACKAGED } from './distribution.ts'
 
 export interface LatchPaths {
   dataDir: string
+  /** Only an explicit development profile gets a separate Electron identity and single-instance lock. */
+  desktopDataDir?: string
   /** `legacy-default`: the platform location from before `~/.latch/host`, still in use until the Host next starts and moves it. */
   dataDirSource: 'flag' | 'env' | 'legacy-runtime' | 'legacy-default' | 'default'
   workspaceRoot: string
@@ -80,15 +82,9 @@ function codeRootOrUndefined(): string | undefined {
   }
 }
 
-/**
- * Data, workspace, agent-install and worktree directories, from flags, environment, a legacy `./.runtime`, or platform
- * defaults.
- * The Host never picks a start directory inside Latch's own code: a legacy `<data>/workspace` there gives way to
- * `~/Workspaces/Latch/workspace`. A directory named by `--workspace` or `LATCH_WORKSPACE` is the owner's choice and kept. A
- * variable is read only when no flag replaces it.
- */
-export function resolveLatchPaths(input: {
+interface PathInput {
   dataDir?: string
+  development?: boolean
   workspace?: string
   env: NodeJS.ProcessEnv
   cwd: string
@@ -101,7 +97,15 @@ export function resolveLatchPaths(input: {
   legacyRuntime?: boolean
   /** Tests; whether a path is a directory or a link to one (the marker file a move leaves behind is neither). */
   isDirectory?: (path: string) => boolean
-}): LatchPaths {
+}
+
+function checkDevelopmentDirectory(directory: string): void {
+  if (lstatSync(directory, { throwIfNoEntry: false })?.isSymbolicLink())
+    throw new Error('独立开发目录指向了其他位置，请检查目录链接后再启动。')
+}
+
+/** Status and stop only need the Host. A moved workspace or broken Electron profile must not block either. */
+export function resolveDataDirectory(input: PathInput): Pick<LatchPaths, 'dataDir' | 'dataDirSource' | 'warnings'> {
   const platform = input.platform ?? process.platform
   const path = pathApi(platform)
   const home = input.home ?? homedir()
@@ -111,6 +115,15 @@ export function resolveLatchPaths(input: {
   let dataDir: string
   let dataDirSource: LatchPaths['dataDirSource']
   const platformDefault = platformData(platform, home, input.env, 'Host')
+  if (input.development) {
+    const root = path.join(path.dirname(platformDefault), 'dev')
+    const host = path.join(root, 'host')
+    if (input.dataDir !== undefined && path.resolve(input.cwd, input.dataDir) !== host)
+      throw new Error('--dev 使用独立的开发数据目录。要指定其他 --data-dir，请去掉 --dev。')
+    checkDevelopmentDirectory(root)
+    checkDevelopmentDirectory(host)
+    return { dataDir: host, dataDirSource: 'flag', warnings }
+  }
   const dataDirEnv = input.dataDir ? undefined : latchEnv(input.env, 'DATA_DIR')
   // A flag or a variable that still names the old macOS place after its data moved finds the data where it is now.
   const relocated = (named: string) => {
@@ -144,11 +157,27 @@ export function resolveLatchPaths(input: {
     }
   }
 
+  return { dataDir, dataDirSource, warnings }
+}
+
+/**
+ * Data, workspace, agent-install and worktree directories, from flags, environment, a legacy `./.runtime`, or platform
+ * defaults.
+ * The Host never picks a start directory inside Latch's own code: a legacy `<data>/workspace` there gives way to
+ * `~/Workspaces/Latch/workspace`. A directory named by `--workspace` or `LATCH_WORKSPACE` is the owner's choice and kept. A
+ * variable is read only when no flag replaces it.
+ */
+export function resolveLatchPaths(input: PathInput): LatchPaths {
+  const { dataDir, dataDirSource, warnings } = resolveDataDirectory(input)
+  const platform = input.platform ?? process.platform
+  const path = pathApi(platform)
+  const home = input.home ?? homedir()
+  const exists = input.exists ?? existsSync
   let workspaceRoot: string
   let workspaceSource: LatchPaths['workspaceSource']
   const legacyWorkspace = path.join(dataDir, 'workspace')
-  const workspaceEnv = input.workspace ? undefined : latchEnv(input.env, 'WORKSPACE')
-  const legacyExists = !input.workspace && !workspaceEnv && exists(legacyWorkspace)
+  const workspaceEnv = input.workspace || input.development ? undefined : latchEnv(input.env, 'WORKSPACE')
+  const legacyExists = !input.development && !input.workspace && !workspaceEnv && exists(legacyWorkspace)
   const codeRoot = input.workspace || workspaceEnv ? undefined : (input.codeRoot ?? codeRootOrUndefined())
   const overlapsCode = (directory: string) => {
     if (codeRoot === undefined) return false
@@ -156,6 +185,27 @@ export function resolveLatchPaths(input: {
     return isInsidePath(real, codeRoot) || isInsidePath(codeRoot, real)
   }
   let workspaceError: string | undefined
+  if (input.development) {
+    const root = path.dirname(dataDir)
+    const desktopDataDir = path.join(root, 'desktop')
+    const agentsDir = path.join(root, 'agents')
+    const projects = path.join(home, 'Workspaces', 'Latch Dev')
+    const workspace = path.join(projects, 'workspace')
+    const worktreesDir = path.join(projects, 'worktrees')
+    for (const directory of [desktopDataDir, agentsDir, projects, worktreesDir]) checkDevelopmentDirectory(directory)
+    if (!input.workspace) checkDevelopmentDirectory(workspace)
+    return {
+      dataDir,
+      dataDirSource,
+      workspaceRoot: input.workspace ? path.resolve(input.cwd, input.workspace) : workspace,
+      workspaceSource: input.workspace ? 'flag' : 'default',
+      ...(overlapsCode(workspace) ? { workspaceError: '开发工作区与 Latch 程序目录重叠。请用 --workspace 指定其他文件夹。' } : {}),
+      agentsDir,
+      worktreesDir,
+      desktopDataDir,
+      warnings,
+    }
+  }
   if (input.workspace) {
     workspaceRoot = path.resolve(input.cwd, input.workspace)
     workspaceSource = 'flag'

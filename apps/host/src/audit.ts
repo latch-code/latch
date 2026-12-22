@@ -119,11 +119,13 @@ function verifyLines(lines: string[], from = 0, to = lines.length, start = { seq
   return { ok: true, head, records }
 }
 
-function chainBroken(line: number): AppError {
+function chainBroken(line: number, reason: Failure['reason']): AppError {
   return new AppError(
     500,
     'audit-chain-broken',
-    `审计记录在第 ${line} 行校验失败。原文件已保留；如需继续，请把 audit/audit.jsonl 移走后重启。`,
+    reason === 'schema'
+      ? `第 ${line} 行审计记录的格式无法识别，原文件已保留。请使用上次写入数据的版本或更新 Latch，不要删除审计文件。`
+      : `审计记录在第 ${line} 行校验失败。原文件已保留，请核对数据来源或恢复完整备份。`,
   )
 }
 
@@ -310,7 +312,7 @@ export class AuditLog {
       if (records) trusted = count
     }
     const rest = verifyLines(lines, trusted, lines.length, records ? { seq: checkpoint!.seq, hash: checkpoint!.hash } : undefined)
-    if (!rest.ok) throw chainBroken(rest.line)
+    if (!rest.ok) throw chainBroken(rest.line, rest.reason)
     if (records) for (const record of rest.records) records.push(record)
     const verified = { head: rest.head, records: records ?? rest.records }
     const now = options.now ?? Date.now
@@ -359,7 +361,7 @@ export class AuditLog {
         result = { ok: false, line: from + 1, reason: 'schema' }
       }
       if (!result.ok) {
-        this.broken = chainBroken(result.line)
+        this.broken = chainBroken(result.line, result.reason)
         return
       }
       head = result.head
@@ -399,6 +401,12 @@ export class AuditLog {
 
   head(): { seq: number; hash: string } {
     return { ...this.headState }
+  }
+
+  /** A read that authorizes execution, unlike an append, would otherwise race the checkpoint's full verification. */
+  async assertVerified(): Promise<void> {
+    await this.queue
+    if (this.broken) throw this.broken
   }
 
   async hashAt(seq: number): Promise<string | undefined> {

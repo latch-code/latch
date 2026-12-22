@@ -197,6 +197,7 @@ export async function withConfirmation<T>(send: (confirmation?: string) => Promi
   if (ticket.status === 'denied') fail('denied', CONFIRMATION_RESULT_TEXT.denied)
   if (ticket.status === 'expired') fail('expired', CONFIRMATION_RESULT_TEXT.expired)
   if (ticket.status === 'cancelled') fail('cancelled', CONFIRMATION_RESULT_TEXT.cancelled)
+  if (ticket.status === 'error' && ticket.failure === 'helper-incompatible') fail('error', CONFIRMATION_RESULT_TEXT.incompatible)
   if (ticket.status !== 'approved')
     fail('error', ticket.failure === 'biometry-lockout' ? CONFIRMATION_RESULT_TEXT.lockout : CONFIRMATION_RESULT_TEXT.error)
 

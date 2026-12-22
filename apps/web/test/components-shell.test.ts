@@ -598,6 +598,9 @@ describe('the notice of a launch that reused the running Host', () => {
   it('names the flags that did not apply, by name only, and says what makes them apply', () => {
     expect(launchNoticeText(undefined)).toBeUndefined()
     expect(launchNoticeText({ at: 'a', flags: [] })).toBeUndefined()
+    expect(launchNoticeText({ at: 'a', flags: [], otherBuild: true }, false)).toContain('正式版服务')
+    expect(launchNoticeText({ at: 'a', flags: [], otherBuild: true }, true)).toContain('另一构建')
+    expect(launchNoticeText({ at: 'a', flags: [], otherBuild: true }, false)).toContain('pnpm desktop:dev')
     expect(launchNoticeText({ at: 'a', flags: ['--demo'] })).toBe(
       '这次启动的 --demo 没有生效，因为 Latch 服务已经在运行。先运行 pnpm stop，再启动 Latch，新的设置才会生效。',
     )

@@ -27,6 +27,7 @@ export const PRIVATE_ENTRIES = [
   'general-home.json',
   'project-context.json',
   'host.json',
+  'host-format.json',
   'host.log',
   'host.lock',
   'desktop-launch.json',

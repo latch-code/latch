@@ -181,6 +181,21 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         await page.screenshot({ path: 'test-results/plugin-editor/panel-risk-review.png', animations: 'disabled' })
         const reviewWindow = await applyReview.elementHandle()
         const confirmInstall = applyReview.getByRole('button', { name: '确认安装', exact: true })
+        // An installed helper may predate this form. Keep the review open and try again only on a new click.
+        const helper = vi.spyOn(host.presence, 'confirm').mockResolvedValueOnce({
+          result: 'error',
+          failure: 'helper-incompatible',
+          message: 'preview-invalid',
+        })
+        await confirmInstall.click()
+        await applyReview.getByText(/正式版确认组件无法核对这次请求/u).waitFor()
+        expect(await applyReview.textContent()).toContain('pnpm desktop:dev')
+        expect(await reviewWindow.evaluate(element => element.matches(':modal'))).toBe(true)
+        expect(host.host.registry.uiPanels().some(panel => panel.title === '工作笔记')).toBe(false)
+        await noHorizontalOverflow(page, applyReview)
+        await page.screenshot({ path: 'test-results/development/plugin-retry.png', animations: 'disabled' })
+        expect(helper).toHaveBeenCalledTimes(1)
+        helper.mockRestore()
         await confirmInstall.click()
         const request = await host.presence.waitForRequest(15000)
         expect(request.preview.action).toBe('plugin.package.apply')

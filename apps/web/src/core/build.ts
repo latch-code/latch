@@ -9,10 +9,10 @@ const COPY = defineCopy(
     oldLabel: '重启 Latch 后才能用新功能',
     oldRemoteLabel: '重启远端 Latch 后才能用新功能',
     restart: (computer: string) =>
-      `在 ${computer} 上停止 Latch 服务；开发确认组件更新后运行 ${LATCH_COMMAND} presence repin；再启动 Latch。`,
+      `在 ${computer} 上重启 Latch 服务。仅当「关于」提示开发组件签名已变，才需在停机后运行 ${LATCH_COMMAND} presence repin。`,
     restartHeadless: (computer: string) => `在 ${computer} 上运行 ${LATCH_COMMAND} host restart（或停止 Latch 服务后重新启动）。`,
     restartRemote: '点「重启远端 Latch」。有会话在运行、等你处理或终端在跑命令时，会先提示确认。',
-    restartHere: '点「重启 Latch」。有会话在运行或等你审批时，要等它们结束才会重启。',
+    restartHere: '请先关闭终端，等会话、审批和其他操作完成，再点「重启 Latch」。',
     checking: '正在检查更新…',
     version: (version: string) => `Latch ${version} 可更新`,
     available: 'Latch 有更新',
@@ -33,12 +33,12 @@ const COPY = defineCopy(
     oldLabel: 'Restart Latch to use new features',
     oldRemoteLabel: 'Restart remote Latch to use new features',
     restart: (computer: string) =>
-      `Stop the Latch service on ${computer}. If you updated the development confirmation helper, run ${LATCH_COMMAND} presence repin. Then start Latch again.`,
+      `Restart the Latch service on ${computer}. Only run ${LATCH_COMMAND} presence repin while stopped if About reports a changed development helper signature.`,
     restartHeadless: (computer: string) =>
       `Run ${LATCH_COMMAND} host restart on ${computer} (or stop the Latch service and start it again).`,
     restartRemote:
       'Press Restart remote Latch. If sessions or terminal commands are still active, Latch asks for confirmation before restarting.',
-    restartHere: 'Press Restart Latch. While a session is running or waiting for your approval, the restart waits until it ends.',
+    restartHere: 'Close terminals and finish active sessions, approvals and other work before pressing Restart Latch.',
     checking: 'Checking for updates…',
     version: (version: string) => `Latch ${version} available`,
     available: 'Latch update available',

@@ -46,7 +46,7 @@ import {
   type HostInfo,
   type HostState,
 } from '../src/host-state.ts'
-import { latchEnv } from '../src/env.ts'
+import { developmentEnvironment, latchEnv } from '../src/env.ts'
 import { loadOrCreateHostIdentity } from '../src/identity.ts'
 import {
   PROJECT_FOLDER_LIMIT,
@@ -54,10 +54,11 @@ import {
   checkProjectFolders,
   isPrintableText,
   latchCodeRoot,
+  resolveDataDirectory,
   resolveLatchPaths,
   runtimeDirPath,
 } from '../src/paths.ts'
-import { parsePolicyFile, PolicyStore, type Policy } from '../src/policy.ts'
+import { parsePolicyFile, PolicyStore, presencePin, type Policy } from '../src/policy.ts'
 import { foldersHash, newProject, planFolders } from '../src/projects.ts'
 import { readProjectContext } from '../src/project-context.ts'
 import {
@@ -70,12 +71,15 @@ import {
   verifyPresenceIdentity,
   type PendingCliConfirmation,
   type PresenceBackend,
+  type PresencePolicy,
 } from '../src/presence.ts'
 import { isLatchTerminal } from '../src/terminal/environment.ts'
 import { TRAFFIC_KINDS, type TrafficKind, type TrafficSummary } from '../src/traffic.ts'
-import { CLI_PROGRAM, PACKAGED, cliStopCommand } from '../src/distribution.ts'
+import { CLI_PROGRAM, PACKAGED, cliStopCommand, developmentProfile } from '../src/distribution.ts'
 import { readCodeBuild } from '../src/ui-build.ts'
 import { runStop } from './stop-core.ts'
+import { readHostFormat } from '../src/data-format.ts'
+import { ALLOW_UPGRADE, checkSharedData } from './shared-data.ts'
 import { releasePresenceIdentity } from '../src/presence-identity.ts'
 
 export interface CliIO {
@@ -317,6 +321,7 @@ async function lockStopped(dataDir: string, running = RUNNING): Promise<DataDirL
   }
   try {
     await refuseRunningHost(dataDir, running)
+    await readHostFormat(dataDir)
   } catch (error) {
     await lock.release()
     throw error
@@ -580,7 +585,7 @@ async function createSecretFile(path: string): Promise<SecretFile> {
  * The policy exactly as the running Host last wrote it, for reading only. Pinning the helper from here would append to
  * the audit log and rewrite policy.json behind the Host's back and fork the audit chain, so it is refused.
  */
-async function readOnlyPolicy(dataDir: string): Promise<PolicyStore> {
+async function readOnlyPolicy(dataDir: string): Promise<PresencePolicy> {
   let policy: Policy
   try {
     const parsed = parsePolicyFile(JSON.parse(await readFile(join(dataDir, 'policy.json'), 'utf8')))
@@ -590,17 +595,13 @@ async function readOnlyPolicy(dataDir: string): Promise<PolicyStore> {
     throw new CliError('无法读取安全策略文件 policy.json')
   }
   const pinned = await readLatestAuditRecord(join(dataDir, 'audit', 'audit.jsonl'), ['presence.helper.identity-pinned'])
-  const view: Pick<PolicyStore, 'get' | 'pinHelperCdhash' | 'pinHelperIdentity' | 'presenceIdentityPinned'> = {
+  const pin = presencePin(policy.presence, pinned)
+  return {
     get: () => structuredClone(policy),
     pinHelperCdhash: () => Promise.reject(new CliError(UNPINNED)),
-    presenceIdentityPinned: () => pinned !== undefined,
-    pinHelperIdentity: hash =>
-      policy.presence.mode === 'identity' && policy.presence.identityHash === hash && pinned?.detail.identityHash === hash
-        ? Promise.resolve()
-        : Promise.reject(new CliError(UNPINNED)),
+    presencePin: async () => pin,
+    pinHelperIdentity: hash => (pin.mode === 'identity' && pin.hash === hash ? Promise.resolve() : Promise.reject(new CliError(UNPINNED))),
   }
-  // An identity check reads the verified audit snapshot; this view can never append or migrate behind the Host.
-  return view as unknown as PolicyStore
 }
 
 async function presenceTest(backend: PresenceBackend, hostId: () => Promise<string>, out: (text: string) => void): Promise<void> {
@@ -610,6 +611,7 @@ async function presenceTest(backend: PresenceBackend, hostId: () => Promise<stri
     out('命令行确认可用：Host 运行期间发起确认后，在交互终端运行 latch confirm 即可核对并批准或拒绝。')
     return
   }
+  if (availability.installedHelper) out('本次检查使用已安装的正式版确认组件。')
   const { preview, previewHash, hashDisplay } = buildPreview({
     hostId: await hostId(),
     action: 'device.enroll',
@@ -629,6 +631,7 @@ async function presenceTest(backend: PresenceBackend, hostId: () => Promise<stri
     signal: AbortSignal.timeout(CONFIRMATION_LIFETIME_MS),
   })
   out(`结果：${outcome.result}${'method' in outcome ? `（${outcome.method}）` : ''}`)
+  if (outcome.result === 'error' && outcome.message) out(outcome.message)
 }
 
 function scopesFlag(value: string | true | undefined): DeviceScope[] | undefined {
@@ -777,7 +780,7 @@ async function cdhashOf(path: string): Promise<string> {
 
 export async function runLatch(argv: string[], io: CliIO): Promise<number> {
   const program = io.program ?? CLI_PROGRAM
-  const usage = `用法：${program} <命令> [--data-dir <目录>]\n\n${COMMANDS}`
+  const usage = `用法：${program} <命令> [--data-dir <目录>${program === 'latch' ? '' : ' | --dev'}]\n\n${COMMANDS}`
   const out = (text: string) => {
     io.stdout.write(text.endsWith('\n') ? text : text + '\n')
   }
@@ -795,13 +798,20 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       return 0
     }
     const dataDirFlag = flags.get('--data-dir')
-    const { dataDir } = resolveLatchPaths({
+    const development = developmentProfile(argv)
+    if (development) io = { ...io, env: developmentEnvironment(io.env) }
+    const { dataDir } = resolveDataDirectory({
+      development,
+      ...(development && io.home ? { home: io.home } : {}),
       dataDir: typeof dataDirFlag === 'string' ? dataDirFlag : undefined,
       env: io.env,
       cwd: io.cwd,
       legacyRuntime: program !== 'latch',
     })
     const key = `${group} ${command ?? ''}`
+    const allowUpgrade = async () =>
+      (await checkSharedData(dataDir, flags.has(ALLOW_UPGRADE), async prompt => Boolean(io.stdin.isTTY && (await io.confirm?.(prompt)))))
+      === 'ask'
 
     if (group === 'stop' && command === undefined) {
       return await runStop(['--data-dir', dataDir, ...(flags.has('--force') ? ['--force'] : [])], {
@@ -831,6 +841,8 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
               ...(info
                 ? {
                     version: info.version,
+                    devMode: info.devMode,
+                    ...(info.presence.installedHelper ? { installedHelper: true } : {}),
                     pid: info.pid,
                     needsRestart,
                     ...(info.runtime ? { runtime: info.runtime } : {}),
@@ -839,7 +851,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
                 : {}),
             })
           : status === 'running'
-            ? `Host 正在运行${needsRestart ? '；请重启 Latch 以使用新版本' : ''}（${dataDir}）。`
+            ? `${info?.devMode ? '开发版' : '正式版'} Host 正在运行${needsRestart ? '；请重启 Latch 以使用新版本' : ''}（${dataDir}）。`
             : status === 'unverified'
               ? `无法核对 Host 的运行状态（${dataDir}）。`
               : `没有正在运行的 Host（${dataDir}）。`,
@@ -857,6 +869,8 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       const workspaceFlag = flags.get('--workspace')
       const started = await startHostDaemon({
         dataDir,
+        development,
+        allowUpgrade: await allowUpgrade(),
         ...(typeof workspaceFlag === 'string' ? { workspace: resolve(io.cwd, workspaceFlag) } : {}),
         env: io.env,
         cwd: io.cwd,
@@ -869,6 +883,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
     if (key === 'host restart') {
       const force = flags.has('--force')
       const existing = await compatibleHost(dataDir)
+      let approved: boolean | undefined
       if (existing) {
         const running = existing.info.activity?.running ?? existing.info.activeSessions
         const waiting = existing.info.activity?.waiting ?? 0
@@ -888,13 +903,28 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
           io.stderr.write(`${busy.message}\n`)
           return 1
         }
-        const stopCode = await runStop(['--data-dir', dataDir, '--reason', 'restart', ...(force ? ['--force'] : [])], {
-          cwd: io.cwd,
-          env: io.env,
-          program,
-          out: () => {},
-          error: text => io.stderr.write(`${text}\n`),
-        })
+        if (existing.info.restartBlocked && !force) {
+          const failed: RemoteRestartOutcome = {
+            status: 'failed',
+            code: 'host-busy',
+            message: '还有未完成的操作或排队消息，未重启 Host。请稍后重试。',
+          }
+          if (flags.has('--json')) out(JSON.stringify(failed))
+          else io.stderr.write(`${failed.message}\n`)
+          return 1
+        }
+        approved = await allowUpgrade()
+        const stopCode = await runStop(
+          ['--data-dir', dataDir, '--reason', 'restart', ...(force ? ['--force'] : [])],
+          {
+            cwd: io.cwd,
+            env: io.env,
+            program,
+            out: () => {},
+            error: text => io.stderr.write(`${text}\n`),
+          },
+          existing.state.instanceId,
+        )
         if (stopCode !== 0) {
           const failed: RemoteRestartOutcome = { status: 'failed', code: 'stop-failed', message: '没能停止当前运行中的 Host' }
           if (flags.has('--json')) out(JSON.stringify(failed))
@@ -904,6 +934,8 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       const workspaceFlag = flags.get('--workspace')
       const restarted = await startHostDaemon({
         dataDir,
+        development,
+        allowUpgrade: approved ?? (await allowUpgrade()),
         ...(typeof workspaceFlag === 'string' ? { workspace: resolve(io.cwd, workspaceFlag) } : {}),
         env: io.env,
         cwd: io.cwd,
@@ -1497,8 +1529,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
           try {
             const policy = await PolicyStore.open({ dataDir, audit })
             const availability = await createPresenceBackend({ codeRoot: latchCodeRoot(), policy }).availability()
-            presence =
-              availability.status === 'available' ? { status: 'available' } : { status: 'unavailable', message: availability.message }
+            presence = availability.status === 'available' ? availability : { status: 'unavailable', message: availability.message }
           } finally {
             await audit.close()
           }
@@ -1506,7 +1537,11 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
           await lock.release()
         }
       }
-      out(presence.status === 'available' ? '本机确认：可用' : `本机确认不可用：${presence.message ?? ''}`)
+      out(
+        presence.status === 'available'
+          ? `本机确认：可用${presence.installedHelper ? '（使用已安装的正式版确认组件）' : ''}`
+          : `本机确认不可用：${presence.message ?? ''}`,
+      )
       return 0
     }
     if (key === 'presence repin') {
@@ -1529,8 +1564,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
             await policy.pinHelperIdentity(identity.hash, true)
             out('已固定本机确认组件的发布签名身份。')
           } else {
-            if (current.presence.mode === 'identity' || policy.presenceIdentityPinned())
-              throw new CliError('此数据目录已固定发布签名身份，不能改用开发确认组件。')
+            if ((await policy.presencePin()).mode !== 'cdhash') throw new CliError('此数据目录已固定发布签名身份，不能改用开发确认组件。')
             const cdhash = await cdhashOf(presenceHelperPath(latchCodeRoot()))
             await policy.update(
               { ...current, presence: { backend: current.presence.backend, mode: 'cdhash', helperCdhash: cdhash } },
@@ -1551,6 +1585,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       const host = await compatibleHost(dataDir)
       if (host) {
         // The running Host owns the audit log and policy.json: read them only, and never pin from here.
+        if (!PACKAGED && !host.info.devMode) out('正在运行的是正式版 Host。本次只检查源码命令能否调用本机确认组件。')
         const backend = createPresenceBackend({ codeRoot: latchCodeRoot(), policy: await readOnlyPolicy(dataDir) })
         await presenceTest(backend, async () => host.info.hostId, out)
         return 0
@@ -1650,6 +1685,8 @@ async function offlineProjectContext(dataDir: string, flags: Map<string, string 
   }
   const located = resolveLatchPaths({
     dataDir,
+    development: flags.has('--dev'),
+    ...(flags.has('--dev') && io.home ? { home: io.home } : {}),
     env: io.env,
     cwd: io.cwd,
     workspace: recorded?.workspaceRoot ?? (explicit as string),
@@ -1999,6 +2036,8 @@ async function readStdinJsonObject(io: CliIO): Promise<Record<string, unknown>> 
  */
 async function startHostDaemon(options: {
   dataDir: string
+  development: boolean
+  allowUpgrade: boolean
   workspace?: string
   env: NodeJS.ProcessEnv
   cwd: string
@@ -2011,6 +2050,8 @@ async function startHostDaemon(options: {
 
   const recorded = await readProjectContext(options.dataDir)
   const args = ['--disable-sigusr1', entry, '--data-dir', options.dataDir]
+  if (options.development) args.push('--dev')
+  if (options.allowUpgrade) args.push(ALLOW_UPGRADE)
   const workspace = options.workspace ?? recorded?.workspaceRoot
   if (workspace) args.push('--workspace', workspace)
   if (process.platform === 'linux') args.push('--headless')

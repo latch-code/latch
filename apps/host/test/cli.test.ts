@@ -93,6 +93,26 @@ function cli(
 }
 
 describe('installed CLI', () => {
+  it('selects the same independent profile for status and stop even with daily environment settings', async () => {
+    const home = await temporaryDirectory()
+    const options = { home, cwd: home, env: { LATCH_DATA_DIR: join(home, 'daily') } }
+    const status = cli(options)
+    expect(await status.latch('status', '--dev', '--json')).toBe(0)
+    const parsed = JSON.parse(status.output.stdout)
+    expect(parsed.status).toBe('stopped')
+    expect(parsed.dataDir).not.toBe(options.env.LATCH_DATA_DIR)
+    expect(parsed.dataDir).toContain(join('dev', 'host'))
+    const stop = cli(options)
+    expect(await stop.latch('--dev', 'stop')).toBe(0)
+    expect(stop.output.stdout).toContain(parsed.dataDir)
+    expect(await cli(options).latch('--dev', 'stop', '--data-dir', options.env.LATCH_DATA_DIR)).toBe(1)
+    expect(await readdir(home)).toEqual([])
+    // A workspace that needs attention should never prevent bringing down the independent Host.
+    await mkdir(join(home, 'Workspaces'))
+    await symlink(home, join(home, 'Workspaces', 'Latch Dev'))
+    expect(await cli(options).latch('--dev', 'status')).toBe(0)
+    expect(await cli(options).latch('--dev', 'stop')).toBe(0)
+  })
   it('names both installed and source entry points without reading Host data', async () => {
     const installed = cli({ program: 'latch' })
     expect(await installed.latch('--help')).toBe(0)
@@ -121,7 +141,39 @@ describe('installed CLI', () => {
     const host = await runningHost()
     const status = cli({ program: 'latch' })
     expect(await status.latch('status', '--json', '--data-dir', host.dataDir)).toBe(0)
-    expect(JSON.parse(status.output.stdout)).toMatchObject({ status: 'running', pid: process.pid })
+    expect(JSON.parse(status.output.stdout)).toMatchObject({ status: 'running', pid: process.pid, devMode: true })
+  })
+
+  it('reports the running Host’s installed confirmation helper without a path or a second local check', async () => {
+    const t = await runningHost()
+    vi.spyOn(t.presence, 'availability').mockResolvedValue({ status: 'available', backend: 'macos-helper', installedHelper: true })
+    const status = cli()
+    expect(await status.latch('presence', 'status', '--data-dir', t.dataDir)).toBe(0)
+    expect(status.output.stdout).toBe('本机确认：可用（使用已安装的正式版确认组件）\n')
+    const details = cli()
+    expect(await details.latch('status', '--json', '--data-dir', t.dataDir)).toBe(0)
+    expect(JSON.parse(details.output.stdout)).toMatchObject({ devMode: true, installedHelper: true })
+    expect(t.presence.requests).toHaveLength(0)
+  })
+
+  it('keeps a non-interactive release directory untouched when starting a source Host would change its format', async () => {
+    const dataDir = await temporaryDirectory()
+    const policy = JSON.stringify({
+      ...defaultPolicy('darwin'),
+      presence: {
+        backend: 'none',
+        mode: 'identity',
+        identityHash: 'a'.repeat(64),
+        helperCdhash: null,
+      },
+    })
+    await writeFile(join(dataDir, 'policy.json'), policy, { mode: 0o600 })
+    const command = cli({ cwd: dataDir })
+    expect(await command.latch('host', 'start', '--data-dir', dataDir)).toBe(1)
+    expect(command.output.asked).toEqual([])
+    expect(command.output.stderr).toContain('--allow-data-upgrade')
+    expect(await readdir(dataDir)).toEqual(['policy.json'])
+    expect(await readFile(join(dataDir, 'policy.json'), 'utf8')).toBe(policy)
   })
 })
 

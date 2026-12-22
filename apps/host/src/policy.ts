@@ -1,11 +1,11 @@
-import { CLI_PROGRAM } from './distribution.ts'
+import { CLI_COMMAND } from './distribution.ts'
 import { isIPv6 } from 'node:net'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
-import type { AuditActor, AuditLog, StepupMethod } from './audit.ts'
+import type { AuditActor, AuditLog, AuditRecord, StepupMethod } from './audit.ts'
 import { INITIAL_NPM_REGISTRY_REVISION, type PluginToolTrust } from '@latch-code/protocol'
 import { npmRegistrySchema } from './npm-source.ts'
 
@@ -236,6 +236,14 @@ function invalid(detail: string): AppError {
   return new AppError(500, 'policy-invalid', `安全策略文件 policy.json 无效，原文件已保留：${detail}`)
 }
 
+/** Only two absent records permit CDHash. One missing or conflicting side must never choose a different helper. */
+export function presencePin(current: Policy['presence'], previous: AuditRecord | undefined) {
+  if (current.mode !== 'identity' && !previous) return { mode: 'cdhash' } as const
+  if (current.mode === 'identity' && current.identityHash && previous?.detail.identityHash === current.identityHash)
+    return { mode: 'identity', hash: current.identityHash } as const
+  return { mode: 'inconsistent', missing: !previous || current.mode !== 'identity' } as const
+}
+
 /** `<data>/policy.json`: where the Host may connect and its security switches. Out-of-band edits are detected and audited, not blocked. */
 export class PolicyStore {
   private queue: Promise<unknown> = Promise.resolve()
@@ -372,7 +380,7 @@ export class PolicyStore {
    */
   pinHelperCdhash(cdhash: string): Promise<void> {
     const run = this.queue.then(async () => {
-      if (this.policy.presence.mode === 'identity' || this.presenceIdentityPinned())
+      if (this.policy.presence.mode === 'identity' || this.audit.lastOf('presence.helper.identity-pinned'))
         throw new AppError(
           409,
           'presence-identity-required',
@@ -385,13 +393,13 @@ export class PolicyStore {
         throw new AppError(
           409,
           'presence-already-pinned',
-          `本机确认组件记录了其他签名；如需更换，请停止 Host 后运行 ${CLI_PROGRAM} presence repin。`,
+          `本机确认组件记录了其他签名；如需更换，请停止 Host 后运行 ${CLI_COMMAND} presence repin。`,
         )
       if (this.audit.hasPresenceCdhashHistory()) {
         throw new AppError(
           409,
           'presence-repin-required',
-          `本机确认组件的签名记录已丢失（policy.json 被修改或删除）。请停止 Host 后运行 ${CLI_PROGRAM} presence repin。`,
+          `本机确认组件的签名记录已丢失（policy.json 被修改或删除）。请停止 Host 后运行 ${CLI_COMMAND} presence repin。`,
         )
       }
       await this.audit.append({ action: 'presence.helper.pinned', actor: { listener: 'host', via: 'startup' }, detail: { cdhash } })
@@ -403,15 +411,17 @@ export class PolicyStore {
     return run
   }
 
-  presenceIdentityPinned(): boolean {
-    return this.audit.latest(['presence.helper.identity-pinned']) !== undefined
+  async presencePin() {
+    await this.audit.assertVerified()
+    return presencePin(this.policy.presence, this.audit.lastOf('presence.helper.identity-pinned'))
   }
 
   /** First release install, or an explicit offline migration. Never silently replace a previous trust decision. */
   pinHelperIdentity(identityHash: string, migrate = false): Promise<void> {
     const run = this.queue.then(async () => {
       if (!/^[0-9a-f]{64}$/u.test(identityHash)) throw new AppError(500, 'presence-identity-invalid', '发布签名要求的摘要无效')
-      const previous = this.audit.latest(['presence.helper.identity-pinned'])
+      await this.audit.assertVerified()
+      const previous = this.audit.lastOf('presence.helper.identity-pinned')
       const current = this.policy.presence
       if (previous && previous.detail.identityHash !== identityHash)
         throw new AppError(409, 'presence-identity-changed', '发布签名身份已变化，必须使用原发布者提供的迁移版本。')

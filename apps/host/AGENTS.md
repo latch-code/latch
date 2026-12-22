@@ -22,7 +22,7 @@
 - 数据面板前后核读权。
 - `latchCodeRoot()` 固定；启动目录自动避开它，显式可选，写入仍 R2。
 - 变更分域串行；项目用读写锁，撤权并行。会话冻结目录，摘要复核成员与权限。
-- 确认只经 `PresenceService`，无设备签名批准；先核验[固定身份](../../docs/ARCHITECTURE.md#应用包与命令行)。
+- 确认限 `PresenceService`，禁设备代批；复用须[三方一致](../../docs/ARCHITECTURE.md#应用包与命令行)。
 - 终端、工作电脑限 `host.sock`、`run`、`all`；终端复核目录身份，环境用 `terminalEnvironment`。
 - 我的 Agent：@ 投固定聊，搜核设备与本人已结算轮。派发/互询/查项目核本人轮或聊天室 view/run/all，外源开关降级摘要；分工绑原轮，查普通 Code。家验身份可重建，`latch-home` 删。Standard 用默认 startConfig，写档/输入核 scope；定时核等级，仅等权迁移。组队绑人、轮、项目。
 - 改绑核设备、请求 ID 和体哈希；忙闲仅供参考。旁问核选区/原设备/all，无工具；固定聊引用标外部。

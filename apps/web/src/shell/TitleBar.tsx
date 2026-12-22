@@ -16,6 +16,7 @@ import {
   SettingsGlyph,
 } from '@latch-code/ui'
 import { currentShell, lightsStyle, shellComputers, useTrafficLights } from '../core/shell.ts'
+import { DEVELOPMENT_PROFILE } from '../core/commands.ts'
 import { hostView } from '../core/permissions.ts'
 import { computerName } from '../core/securityCopy.ts'
 import { waitingCount } from '../sessions.ts'
@@ -36,10 +37,12 @@ const COPY = defineCopy(
   {
     waiting: (count: number) => `${count} 项等你处理`,
     openSeparateWindow: '在单独窗口打开',
+    devProfile: 'Latch 独立开发环境',
   },
   {
     waiting: (count: number) => plural(count, { one: '{n} item needs your attention', other: '{n} items need your attention' }),
     openSeparateWindow: 'Open in separate window',
+    devProfile: 'Latch development environment',
   },
 )
 
@@ -104,7 +107,16 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
         {!embedded && (board || (!shut && (sidebarColumn || !sessions))) && (
           <span className="titlebar-wordmark">
             <BrandMark size={20} />
-            <span className="titlebar-wordmark-text">Latch</span>
+            <span className="titlebar-wordmark-text" title={DEVELOPMENT_PROFILE ? COPY.devProfile : undefined}>
+              {DEVELOPMENT_PROFILE ? (
+                <>
+                  <span aria-hidden="true">Dev</span>
+                  <span className="sr-only">{COPY.devProfile}</span>
+                </>
+              ) : (
+                'Latch'
+              )}
+            </span>
           </span>
         )}
         {!shell.marketplace && !viewInTabletRail && (

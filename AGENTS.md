@@ -50,7 +50,7 @@ pnpm stop -- --data-dir <同一数据目录>
 LATCH_DATA_DIR=<临时目录> pnpm dev:web  # 仅开发；打开 Vite 打印的 /link/ 地址
 ```
 
-人自己用 Latch：`pnpm install`、`pnpm build`、`pnpm desktop`（见 README）。它用默认数据目录与钥匙串，可能重启旧构建的 Host：只在人明确要求构建并运行时执行，不用来验证改动。
+人明确要求时才运行 `pnpm desktop`（日常）或 `pnpm desktop:dev`（独立数据）。两者用钥匙串，可能重启同源 Host，禁用于验证。
 
 每个克隆运行一次 `pnpm exec lefthook install` 与 `git config blame.ignoreRevsFile .git-blame-ignore-revs`；Git 已设置 `core.hooksPath` 时不加 `--force` 或 `--reset-hooks-path`，见 [TESTING](docs/TESTING.md#git-钩子)。
 
@@ -66,6 +66,7 @@ LATCH_DATA_DIR=<临时目录> pnpm dev:web  # 仅开发；打开 Vite 打印的 
 - 流式消息在完成、失败、取消时沿用同一 ID；切换会话、重连与迟到响应不得回滚新状态或重复追加历史。
 - 真实 Provider 失败必须报错，不得回退到演示模型；演示模式须显式启用并在界面标注。
 - 会话与审批 ID 全局唯一；新增持久化字段必须加入对应 zod schema：多数 schema 丢弃未知字段，`policy.json`、设备与登记文件、审计 detail 的 schema 是 strict，拒绝未知字段。
+- 旧版读不了的存储变化须提高 `apps/host/src/data-format.ts` 的 `revision`，审计动作名自动比较。
 - 插件与 ACP Agent 是可信本机代码；应用层审批、路径检查与出站策略不是 OS 沙箱，文档与界面不得暗示隔离。
 - [兼容标识](docs/ARCHITECTURE.md#兼容标识)改名须附带迁移：旧包名 `harness-link` 与浏览器旧键仍可用；`/link/`、旧 `.runtime`、`openai-compatible` 不改；Cookie `harness_link` 只识别需重新确认的浏览器；旧助手会话只读，数据与审计保留。
 
@@ -92,7 +93,7 @@ LATCH_DATA_DIR=<临时目录> pnpm dev:web  # 仅开发；打开 Vite 打印的 
 - 不运行 `git clean -x`、`git clean -X` 与 `git stash -a`：被忽略的目录里有用户数据，后者还会把它们写进对象库。
 - 审阅外部 PR 时，在独立 worktree 检出，每个 git 命令都带 `-c core.hooksPath=/dev/null`，因为已装的钩子执行检出的 `lefthook.yml`。该目录里不运行 `pnpm install`、任何 `pnpm` 脚本、测试、构建或 Agent：PR 能改包脚本、依赖、安装策略、构建测试配置和 Agent 指令，运行任一项都执行 PR 作者的代码。改这类文件的 PR 由所有者审阅（`.github/CODEOWNERS`）。
 - 测试与调试只用临时目录、端口 0、本地假模型服务与假 ACP Agent。不调付费模型，不向真实 Agent CLI 发提示。桌面测试用 Electron e2e。`pnpm desktop` 用钥匙串与用户数据，测试禁用。
-- `pnpm build` 会更新 `dist/web`，运行中的旧 Host 直接给新页面。上线前不为旧 Host 写降级：Host 字段变了要重启 Host 并告知用户。改 `LatchPresence.swift` 后构建会换确认组件签名，运行中 Host 的本机确认失效：告知用户停止 Host 后运行 `pnpm latch presence repin`。
+- `pnpm build` 会更新旧 Host 提供的 `dist/web`。Host 字段变化要重启并告知，不写降级。改 `LatchPresence.swift` 后仅 CDHash 目录需停机 `pnpm latch presence repin`（独立环境加 `--dev`）。发布身份只复用已验签组件。
 
 ## 改动前先读
 

@@ -20,11 +20,11 @@
 - 预览限授权句柄，媒体原地看，项目不借会话。树懒加载。不透明框与可信插件分开。`src/preview/AGENTS.md`。
 - 插件面板随会话清理，可信代码无隔离，`compose` 只追加草稿。创造草稿独立于目录，重试保留模式。
 - 市场随插件启停，iOS 不挂；查源暂存限本机完整管理设备；安装审阅绑两版，成功留原窗，未知写绑 Host、设备。
-- `securityCopy.ts` 安全错误按码写，拒收才报未发。
+- `securityCopy.ts` 按码报错，拒收才报未发。
 - `permissions.ts` 仅展示，Host 核权。`eventStream.ts` 换流静默，分报断流与同步失败。
 - 本机只按 `isLocalListener`，[回环浏览器算远程](../../docs/ARCHITECTURE.md#安全模型概览)。缺邀请或已用完须重邀。
 - 回复只链 http(s)、mailto，路径标记无 href。
-- 本机确认走 `withConfirmation`，在[发起处](../../docs/DESIGN.md#设备与权限)反馈。未知留原请求，确认后解锁设置；[换权限](../../docs/STREAMING.md#会话设置的写入)成功再发。
+- `withConfirmation` 在[原处](../../docs/DESIGN.md#设备与权限)反馈。未知留原请求，确认后解锁设置；[换权限](../../docs/STREAMING.md#会话设置的写入)成功再发。
 - 草稿存文字和新会话引用 ID，疑似凭据留内存，摘录要 `all`。删会话、撤权或退出即清。项目失效留稿。
 - 拖入归当前草稿，报错可关。`largeFiles` 分片上传，按需预览。
 - 用 `@latch-code/ui` 令牌、层、原语；对话与看板分列滚动。
@@ -38,6 +38,6 @@
 - 设置留草稿、授权读回/准备原号；终端按需挂载保活，可删摘录。壳层原样重试未知写，接入离页不跳转，自行组队限本条。ProfileLayer 跨断点只移容器，保留实例，失去 `view`/`all` 即卸载。
 - [排队](../../docs/DESIGN.md#后续输入托盘)先收起，绑上传者，按能力引导，未知用原号。裸@、/ 不预选，@@ 会话。私聊回执指原轮，旁问原处写，转聊只添草稿。粘贴替换选区。
 - [Slash](../../docs/HARNESSES.md#会话命令) 透传，区分未报与空表；技能只补全，pi 限开头。替换 `/btw` 须确认；PR 摘录只追加草稿。
-- 安全界面锁色。设置与安全模式同页共享 Host/设备外观未知写（CUSTOMIZATION）。
+- 独立环境带 `--dev`。安全界面锁色。设置与安全模式同页共享 Host/设备外观未知写（CUSTOMIZATION）。
 
 DESIGN 恢复页、模拟器首帧，HARNESSES 预取，STREAMING 缓存和首轮。

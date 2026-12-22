@@ -22,11 +22,7 @@ const UPDATE_REDIRECT_HOSTS: readonly string[] = ['github.com', 'release-assets.
  * half never enters the repository. Null until the owner has made the key: no release is built without it.
  */
 export const UPDATE_PUBLIC_KEY: string | null = 'MCowBQYDK2VwAyEApIdqXRc/mYZz9886H/RJB1rvp4G1XsYUeq+dGLNDdrA='
-/**
- * The Apple Developer Team that signs releases. Public, like the key above: it is in every signature. The disk image is
- * not covered by the feed's signature, so this is what ties a downloaded one to the owner when a release is checked.
- */
-export const RELEASE_TEAM = '63F8B7HD5F'
+export { RELEASE_TEAM } from '../src/presence-identity.ts'
 
 /** A feed is refused after this long, so an old signed one cannot hold updates back forever; the owner signs it again before. */
 export const FEED_VALID_DAYS = 90

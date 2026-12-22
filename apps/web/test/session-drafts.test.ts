@@ -115,6 +115,29 @@ describe('session text drafts kept in browser storage', () => {
       },
     }
   }
+  it('resumes writes on a Strict Mode remount without replaying detached writes or reviving a signed-out device', () => {
+    const storage = memory()
+    let marker = 'original'
+    const drafts = new SessionDrafts({ ...storage, marker: () => marker })
+    drafts.keep('', 'unflushed', false)
+    drafts.setMounted(false)
+    drafts.save('', 'late callback', false)
+    drafts.flush()
+    expect(storage.value).toBeNull()
+    drafts.setMounted(true)
+    drafts.flush()
+    expect(storage.value).toBeNull()
+    drafts.keep('', 'after remount', false)
+    drafts.flush()
+    expect(new SessionDrafts(storage).read('', false)).toBe('after remount')
+    drafts.setMounted(false)
+    marker = 'signed out elsewhere'
+    storage.write(null)
+    drafts.setMounted(true)
+    drafts.save('', 'stale window', false)
+    expect(storage.value).toBeNull()
+  })
+
   it('restores selected first-message references only, ignoring repeats, removed chips, pasted markers and Code excerpts', () => {
     const storage = memory()
     const page = new SessionDrafts(storage)

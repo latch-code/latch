@@ -191,6 +191,7 @@ export class SessionDrafts {
   private readonly changed = new Map<DraftId, Draft | null>()
   private timer: ReturnType<typeof setTimeout> | undefined
   private storage: DraftStorage | undefined
+  private mounted = true
   private epoch = forgotten
   /** The sign-out marker when storage was read; another value means a window signed out since. */
   private seenMarker: string | null = null
@@ -321,11 +322,13 @@ export class SessionDrafts {
     this.seesAll = seesAll
   }
 
-  /** Stops writing: what is not written yet stays in memory only. */
-  detach(): void {
-    this.cancelWrite()
-    this.changed.clear()
-    this.storage = undefined
+  /** React can replay mount effects. Resume the original binding without resetting its sign-out marker or epoch. */
+  setMounted(mounted: boolean): void {
+    this.mounted = mounted
+    if (!mounted) {
+      this.cancelWrite()
+      this.changed.clear()
+    }
   }
 
   /** Writes what changed now, for a page that is going away. */
@@ -352,7 +355,7 @@ export class SessionDrafts {
   }
 
   private note(id: DraftId, draft: Draft | null, now = true): void {
-    if (!this.storage) return
+    if (!this.mounted || !this.storage) return
     // Text holding a credential stays in memory only, as does private text (an excerpt) below the data scope `all`:
     // storage gets its removal instead.
     this.changed.set(id, draft && (looksSecret(draft.text) || (draft.private && !this.seesAll)) ? null : draft)
@@ -372,10 +375,10 @@ export class SessionDrafts {
   /** Storage that throws leaves the drafts in memory only, and tries to leave nothing stale behind. */
   private write(next: (current: string | null) => string | null): void {
     const storage = this.storage
-    if (!storage) return
+    if (!this.mounted || !storage) return
     try {
       if (this.epoch !== forgotten || (storage.marker?.() ?? null) !== this.seenMarker) {
-        this.detach()
+        this.storage = undefined
         return
       }
       storage.write(next(storage.read()))

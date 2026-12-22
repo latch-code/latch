@@ -5,7 +5,7 @@
 isomorphic：用 ECMAScript 标准库，禁用 `node:*`、DOM 与 Node 全局变量（`tsconfig.isomorphic.json`、`.oxlintrc.json`）。没有依赖，不使用其他 workspace 包；模块没有副作用。入口 `.` 导出类型与值，`./types`（`src/types.ts`）只有类型。
 
 不变量：
-- 沉默算运行中。派发计划仅在提问详情。排队预览标 `textClipped`。
+- 沉默算运行中。派发计划限提问详情。排队预览标 `textClipped`。不传组件路径。
 - 工作电脑只含 Host 与助手 ID，缺省本机。协作按 Agent ID，收发分别授权，缺省关。
 - `side-questions.ts` 选区偏移按 UTF-16，差异带修订号。旁问走独立路由，转聊天用引用标题。
 - `autoTeam` 只表示用户授权 Host 为当前轮次启动符合条件的分工。临时专家代号仅指向人本轮选出的 Agent 指令。

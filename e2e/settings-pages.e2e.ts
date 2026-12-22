@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { latchEnv } from '@latch-code/host/env'
 import type { ProviderSettings } from '@latch-code/protocol'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
@@ -82,6 +82,68 @@ describe('settings pages', () => {
     await browser?.close()
     await testHost?.close()
     await new Promise(done => service?.close(done))
+  })
+
+  it('identifies the source Host and its installed helper separately in About', async () => {
+    const shared = await startTestHost({ hostName: '工作电脑' })
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'zh-CN', isMobile: true, hasTouch: true })
+    try {
+      vi.spyOn(shared.presence, 'availability').mockResolvedValue({ status: 'available', backend: 'macos-helper', installedHelper: true })
+      const page = await context.newPage()
+      page.setDefaultTimeout(15_000)
+      await enrollBrowser(page, shared, { name: 'shared', scopes: ['view'] })
+      const settings = await openSettings(page)
+      await openSection(settings, '关于')
+      await settings.getByText('本机确认使用正式版组件', { exact: true }).waitFor()
+      expect(await settings.textContent()).toContain('开发版')
+      expect(await settings.textContent()).not.toContain('独立开发环境')
+      await noHorizontalOverflow(page, settings)
+      await page.screenshot({ path: 'test-results/development/shared.png', animations: 'disabled' })
+    } finally {
+      await context.close()
+      await shared.close()
+    }
+  })
+
+  it('labels the separate profile and copies its own status command in Settings at every width', async () => {
+    const separate = await startTestHost({ developmentProfile: true, hostName: '开发电脑' })
+    try {
+      for (const viewport of VIEWPORTS) {
+        const context = await browser.newContext({
+          viewport: { width: viewport.width, height: viewport.height },
+          hasTouch: viewport.touch,
+          isMobile: viewport.name === 'phone',
+          locale: 'zh-CN',
+          reducedMotion: 'reduce',
+        })
+        try {
+          const page = await context.newPage()
+          page.setDefaultTimeout(15_000)
+          await enrollBrowser(page, separate, { name: `dev-${viewport.name}`, scopes: ['view'] })
+          await expect.poll(() => page.title()).toMatch(/^\[Dev\] /u)
+          if (viewport.name === 'desktop') await page.getByTitle('Latch 独立开发环境', { exact: true }).waitFor()
+          const settings = await openSettings(page)
+          await openSection(settings, '关于')
+          await settings.getByText('独立开发环境', { exact: true }).waitFor()
+          const command = settings.getByText('pnpm latch --dev status', { exact: true })
+          await command.waitFor()
+          expect(await command.evaluate(element => element.getClientRects().length)).toBe(1)
+          for (const colorScheme of ['light', 'dark'] as const) {
+            await page.emulateMedia({ colorScheme })
+            await settle(page)
+            await noHorizontalOverflow(page, settings)
+            await page.screenshot({ path: `test-results/development/${viewport.name}-${colorScheme}.png`, animations: 'disabled' })
+          }
+          const copied = await recordClipboardWrites(page)
+          await settings.getByRole('button', { name: '复制开发环境状态命令' }).click()
+          expect(await copied()).toEqual(['pnpm latch --dev status'])
+        } finally {
+          await context.close()
+        }
+      }
+    } finally {
+      await separate.close()
+    }
   })
 
   for (const viewport of VIEWPORTS)

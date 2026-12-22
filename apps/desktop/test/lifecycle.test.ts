@@ -273,6 +273,7 @@ function world(replacementNode?: string) {
     hostJson: undefined as HostState | undefined,
     record: undefined as LaunchRecord | undefined,
     busy: { running: 0, waiting: 0 },
+    extraWork: {} as { terminals?: number; restartBlocked?: true },
     /** What the next started Host does: come up, exit at once, or never answer. */
     nextStart: 'up' as 'up' | 'exit' | 'hang',
     /** False: live Hosts stop answering over host.sock (hung, or the pid now names another process). */
@@ -304,7 +305,7 @@ function world(replacementNode?: string) {
     readState: async () => state.hostJson,
     inspect: async (host: HostState) =>
       alive.has(host.pid) && state.answering
-        ? { ok: true, info: { activeSessions: state.busy.running + state.busy.waiting, activity: state.busy } }
+        ? { ok: true, info: { activeSessions: state.busy.running + state.busy.waiting, activity: state.busy, ...state.extraWork } }
         : { ok: false, reason: 'gone' },
     alive: (pid: number) => alive.has(pid),
     readLaunch: async () => state.record,
@@ -571,6 +572,12 @@ describe('Host supervision', () => {
     expect(await w.supervisor.restartNow()).toMatchObject({ ok: false, error: 'host-busy' })
     expect(w.state.terminated).toEqual([])
     w.state.busy = { running: 0, waiting: 0 }
+    w.state.extraWork = { terminals: 1 }
+    expect(await w.supervisor.restartNow()).toMatchObject({ ok: false, error: 'host-busy' })
+    w.state.extraWork = { restartBlocked: true }
+    expect(await w.supervisor.restartNow()).toMatchObject({ ok: false, error: 'host-busy' })
+    expect(w.state.terminated).toEqual([])
+    w.state.extraWork = {}
     const restarting = w.supervisor.restartNow()
     await vi.advanceTimersByTimeAsync(1_000)
     expect(await restarting).toEqual({ ok: true })

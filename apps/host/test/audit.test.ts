@@ -132,10 +132,24 @@ describe('audit chain', () => {
     await expect(AuditLog.open(path)).rejects.toMatchObject({
       status: 500,
       code: 'audit-chain-broken',
-      message: '审计记录在第 1 行校验失败。原文件已保留；如需继续，请把 audit/audit.jsonl 移走后重启。',
+      message: '审计记录在第 1 行校验失败。原文件已保留，请核对数据来源或恢复完整备份。',
     })
     // The broken file is left in place.
     expect(readFileSync(file, 'utf8')).toContain('"listener":"cli"')
+  })
+
+  it('rejects unknown newer records without discarding the audit trail or suggesting deletion', async () => {
+    const { path, file, lines } = await populated()
+    const last = JSON.parse(lines.at(-1)!)
+    const { hash: _ignored, ...body } = { ...last, action: 'future.action' }
+    const newer = JSON.stringify({ ...body, hash: sha256Hex(canonicalJson(body)) })
+    const original = [...lines.slice(0, -1), newer].join('\n') + '\n'
+    writeFileSync(file, original)
+    await expect(AuditLog.open(path)).rejects.toMatchObject({
+      code: 'audit-chain-broken',
+      message: expect.stringContaining('更新 Latch'),
+    })
+    expect(readFileSync(file, 'utf8')).toBe(original)
   })
 
   it('detects deleted, swapped and forged lines', async () => {
@@ -543,12 +557,13 @@ describe('audit chain', () => {
       rewrite(file, changed)
       forgeCheckpoint(path, file, changed)
       const log = await openLog(path, { checkpointMinBytes: 1 })
+      await expect(log.assertVerified()).rejects.toMatchObject({ code: 'audit-chain-broken' })
       await expect(
         log.append({ action: 'task.cancelled', actor: { listener: 'host' }, detail: { sessionId: 'next' } }),
       ).rejects.toMatchObject({
         status: 500,
         code: 'audit-chain-broken',
-        message: '审计记录在第 3 行校验失败。原文件已保留；如需继续，请把 audit/audit.jsonl 移走后重启。',
+        message: '审计记录在第 3 行校验失败。原文件已保留，请核对数据来源或恢复完整备份。',
       })
       await expect(
         log.append({ action: 'task.cancelled', actor: { listener: 'host' }, detail: { sessionId: 'later' } }),

@@ -133,6 +133,23 @@ describe('the About page', () => {
   } as unknown as AppSnapshot
   const page = (local: boolean) => renderToStaticMarkup(createElement(AboutSettings, { snapshot, access: { legacy: false, local } }))
 
+  it('distinguishes the local development shell from a release Host without changing remote Host labels', () => {
+    vi.stubGlobal('window', { latchShell: { kind: 'electron', devMode: true } })
+    expect(page(true)).toContain('当前连接的是正式版服务')
+    expect(page(true)).toContain('开发版')
+    expect(page(false)).not.toContain('当前连接的是正式版服务')
+  })
+
+  it('shows that a development Host uses the signed release helper', () => {
+    const shared = {
+      ...snapshot,
+      host: { ...snapshot.host, devMode: true, presence: { status: 'available', installedHelper: true } },
+    } as AppSnapshot
+    const html = renderToStaticMarkup(createElement(AboutSettings, { snapshot: shared, access: { legacy: false, local: true } }))
+    expect(html).toContain('本机确认使用正式版组件')
+    expect(html).toContain('开发版')
+  })
+
   it('shows only the Host’s version in a browser or on a phone, with nothing to install', () => {
     const html = page(false)
     expect(html).toContain('<p class="about-version">0.1.0</p>')

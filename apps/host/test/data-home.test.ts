@@ -1,7 +1,11 @@
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { checkSharedData } from '../scripts/shared-data.ts'
+import { planHostFormat, recordHostFormat } from '../src/data-format.ts'
+import { defaultPolicy } from '../src/policy.ts'
+import { presenceIdentity, RELEASE_TEAM } from '../src/presence-identity.ts'
 import { settleDataHome } from '../src/data-home.ts'
 import { acquireDataDirLock } from '../src/host-state.ts'
 import { resolveLatchPaths } from '../src/paths.ts'
@@ -31,6 +35,61 @@ const kind = async (path: string) => {
   const info = await lstat(path).catch(() => undefined)
   return !info ? 'absent' : info.isDirectory() ? 'directory' : info.isSymbolicLink() ? 'link' : 'file'
 }
+
+describe('sharing a release directory with a source Host', () => {
+  it('asks only for an unknown or changed writer format, without pinning or mutating the policy', async () => {
+    const { root } = await home({ old: false })
+    const decline = vi.fn(async () => false)
+    const accept = vi.fn(async () => true)
+    const file = join(root, 'host-format.json')
+    const policy = join(root, 'policy.json')
+    expect(await checkSharedData(root, false, decline)).toBe('unchanged')
+    await writeFile(policy, JSON.stringify(defaultPolicy('darwin')))
+    expect(await checkSharedData(root, false, decline)).toBe('unchanged')
+    expect(decline).not.toHaveBeenCalled()
+    const pinned = JSON.stringify({
+      ...defaultPolicy('darwin'),
+      presence: {
+        backend: 'macos-helper',
+        mode: 'identity',
+        helperCdhash: null,
+        identityHash: presenceIdentity(RELEASE_TEAM).hash,
+      },
+    })
+    await writeFile(policy, pinned)
+    await expect(checkSharedData(root, false, decline)).rejects.toThrow('pnpm desktop:dev')
+    expect(decline).toHaveBeenCalledWith(expect.stringContaining('备份'))
+    expect(await readdir(root)).toEqual(['policy.json'])
+    expect(await checkSharedData(root, false, accept)).toBe('ask')
+    expect(await kind(file)).toBe('absent')
+    expect(await planHostFormat(root, true)).toBe('record')
+    await recordHostFormat(root)
+    expect((await lstat(file)).mode & 0o777).toBe(0o600)
+    expect(await checkSharedData(root, false, decline)).toBe('unchanged')
+    expect(await planHostFormat(root, true)).toBe('unchanged')
+    const previous = JSON.parse(await readFile(file, 'utf8'))
+    await writeFile(file, JSON.stringify({ ...previous, actions: '0'.repeat(64) }))
+    await expect(checkSharedData(root, false, decline)).rejects.toThrow('无法读取')
+    expect(await checkSharedData(root, true, decline)).toBe('ask')
+    expect(decline).toHaveBeenCalledTimes(2)
+    expect(await readFile(policy, 'utf8')).toBe(pinned)
+  })
+
+  it('never treats a newer or invalid format record as an upgrade the owner can approve', async () => {
+    const { root } = await home({ old: false })
+    const file = join(root, 'host-format.json')
+    const future = JSON.stringify({ v: 1, revision: 999, actions: 'a'.repeat(64) })
+    await writeFile(file, future)
+    for (const release of [true, false]) await expect(planHostFormat(root, release)).rejects.toMatchObject({ code: 'host-format-newer' })
+    await expect(checkSharedData(root, true)).rejects.toMatchObject({ code: 'host-format-newer' })
+    expect(await readFile(file, 'utf8')).toBe(future)
+    await writeFile(file, '{}')
+    await expect(checkSharedData(root, true)).rejects.toMatchObject({ code: 'host-format-invalid' })
+    await rm(file)
+    await symlink(join(root, 'other'), file)
+    await expect(checkSharedData(root, true)).rejects.toMatchObject({ code: 'host-format-invalid' })
+  })
+})
 
 describe('moving the data directory to ~/.latch/host', () => {
   it('moves the old directory whole, in one step, and leaves a file where it was', async () => {

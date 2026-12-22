@@ -426,7 +426,7 @@ export interface HostInfo {
   loopbackOrigin: string
   tlsOrigin: string | null
   devMode: boolean
-  presence: { status: 'available' | 'unavailable'; message?: string }
+  presence: { status: 'available' | 'unavailable'; message?: string; installedHelper?: true }
   /** Sessions running or waiting for an approval. */
   activeSessions: number
   /** The same, split; absent from older Hosts. */
@@ -450,6 +450,8 @@ export interface HostInfo {
   }
   /** Active built-in terminal count; absent from older Hosts. */
   terminals?: number
+  /** Work outside session activity that a restart would interrupt. */
+  restartBlocked?: true
 }
 
 const hostInfoSchema = z.object({
@@ -462,7 +464,11 @@ const hostInfoSchema = z.object({
   loopbackOrigin: z.string(),
   tlsOrigin: z.string().nullable(),
   devMode: z.boolean(),
-  presence: z.object({ status: z.enum(['available', 'unavailable']), message: z.string().optional() }),
+  presence: z.object({
+    status: z.enum(['available', 'unavailable']),
+    message: z.string().optional(),
+    installedHelper: z.literal(true).optional(),
+  }),
   activeSessions: z.number().int().nonnegative(),
   activity: z.object({ running: z.number().int().nonnegative(), waiting: z.number().int().nonnegative() }).optional(),
   scheduleWake: z.object({ next: z.string().datetime().optional(), running: z.number().int().nonnegative() }).optional(),
@@ -480,6 +486,7 @@ const hostInfoSchema = z.object({
     })
     .optional(),
   terminals: z.number().int().nonnegative().optional(),
+  restartBlocked: z.literal(true).optional(),
 })
 
 const MAX_INFO_BYTES = 64 * 1024

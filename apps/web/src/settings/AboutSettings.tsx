@@ -4,6 +4,7 @@ import { AGENT_PRESETS, type AppSnapshot, type TaskSummary } from '@latch-code/p
 import {
   Button,
   ButtonLink,
+  CopyButton,
   DevMark,
   Hint,
   Icon,
@@ -17,6 +18,7 @@ import {
   WarningGlyph,
 } from '@latch-code/ui'
 import { currentShell, shellRemoteControl, type UpdateView } from '../core/shell.ts'
+import { DEVELOPMENT_PROFILE, LATCH_COMMAND } from '../core/commands.ts'
 import { ConfirmDialog } from '../components/overlays.tsx'
 import { defineCopy, listText, useLocale } from '../core/i18n.ts'
 import { harnessPresetCopy } from '../core/harnessPresetCopy.ts'
@@ -34,6 +36,15 @@ import { SettingsPages } from './navigation.tsx'
 const COPY = defineCopy(
   {
     versions: '版本',
+    development: '独立开发环境',
+    separate: '会话、设备登记和默认文件夹与日常环境分开。',
+    copyStatus: '复制开发环境状态命令',
+    installed: '本机确认使用正式版组件',
+    installedDetail: '当前运行的是开发版服务。系统确认由已安装的 Latch.app 提供。',
+    releaseHost: '当前连接的是正式版服务',
+    releaseDetail: '本次源码改动没有在服务中生效。用 pnpm desktop:dev 可以同时打开独立的开发环境。',
+    developmentHost: '当前连接的是开发版服务',
+    developmentDetail: '正式版桌面应用正在使用开发版服务。切换前请先完成手头的工作并停止开发版服务。',
     licence: '许可与条款',
     homepage: '主页',
     terminalLocation: '终端只在运行 Latch 的 Mac 上',
@@ -63,6 +74,16 @@ const COPY = defineCopy(
   },
   {
     versions: 'Versions',
+    development: 'Separate development environment',
+    separate: 'This environment has its own sessions, device registrations and default folder.',
+    copyStatus: 'Copy the development status command',
+    installed: 'Local confirmation uses the release helper',
+    installedDetail: 'The development service is running. The installed Latch.app handles system confirmations.',
+    releaseHost: 'Connected to the release service',
+    releaseDetail:
+      'This checkout’s service changes are inactive. Use pnpm desktop:dev to run a separate development environment alongside it.',
+    developmentHost: 'Connected to the development service',
+    developmentDetail: 'The release app is using the development service. Finish your work and stop that service before switching.',
     licence: 'Licenses and terms',
     homepage: 'Homepage',
     terminalLocation: 'The terminal is available on the Mac running Latch',
@@ -419,7 +440,10 @@ export function AboutSettings({
   // The desktop app shows its own version beside the Host's; a browser or a phone sees the Host's only, and nothing to install.
   const desktop = updates.view !== null
   const host = access.legacy ? undefined : hostView(snapshot)
-  const dev = host?.devMode === true
+  const shellDev = access.local ? currentShell()?.devMode : undefined
+  const dev = host?.devMode === true || shellDev === true
+  const mixed = shellDev !== undefined && host !== undefined && shellDev !== host.devMode
+  const statusCommand = `${LATCH_COMMAND} status`
   const computers = useComputers()
   // Other computers' Hosts, on this Mac's page only: their versions, never anything to install from here.
   const remotes = access.local ? (computers?.computers.filter(computer => !computer.local) ?? []) : []
@@ -434,6 +458,24 @@ export function AboutSettings({
         {(updates.view?.appVersion ?? snapshot.version) && <p className="about-version">{updates.view?.appVersion ?? snapshot.version}</p>}
         {dev && <Hint lead={<Icon icon={WarningGlyph} size={12} />} label={RUNS_AS_YOU_COPY.devMode.label} />}
       </header>
+      {(DEVELOPMENT_PROFILE || mixed || host?.presence.installedHelper) && (
+        <SettingsGroup secure caption={DEVELOPMENT_PROFILE ? COPY.separate : undefined}>
+          {DEVELOPMENT_PROFILE && (
+            <SettingsRow
+              title={COPY.development}
+              description={<code className="settings-mono">{statusCommand}</code>}
+              trailing={<CopyButton text={statusCommand} label={COPY.copyStatus} size="xs" />}
+            />
+          )}
+          {mixed && (
+            <SettingsRow
+              title={shellDev ? COPY.releaseHost : COPY.developmentHost}
+              description={shellDev ? COPY.releaseDetail : COPY.developmentDetail}
+            />
+          )}
+          {host?.presence.installedHelper && <SettingsRow title={COPY.installed} description={COPY.installedDetail} />}
+        </SettingsGroup>
+      )}
       {host?.presence.status === 'unavailable' && <InlineNotice tone="warn">{presenceUnavailableText(host.presence.message)}</InlineNotice>}
       {desktop && updates.view && (
         <SettingsGroup title={UPDATE_COPY.versions}>

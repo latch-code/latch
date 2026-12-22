@@ -12,6 +12,17 @@ export const RELEASE = typeof __LATCH_RELEASE__ !== 'undefined' && __LATCH_RELEA
 
 export const CLI_PROGRAM = PACKAGED ? 'latch' : 'pnpm latch'
 
+/** A profile selects directories, never a distribution or a signing authority. */
+export function developmentProfile(argv: readonly string[]): boolean {
+  if (argv.some(arg => arg.startsWith('--dev='))) throw new Error('--dev 不接受值。')
+  if (!argv.includes('--dev')) return false
+  if (PACKAGED) throw new Error('独立开发环境请从源码运行 pnpm desktop:dev。')
+  return true
+}
+
+/** Commands printed by a Host or CLI must address its own profile. */
+export const CLI_COMMAND = !PACKAGED && process.argv.includes('--dev') ? 'pnpm latch --dev' : CLI_PROGRAM
+
 export function cliStopCommand(program = CLI_PROGRAM): string {
-  return program === 'latch' ? 'latch stop' : 'pnpm stop'
+  return program === 'latch' ? 'latch stop' : CLI_COMMAND === 'pnpm latch --dev' ? 'pnpm stop -- --dev' : 'pnpm stop'
 }

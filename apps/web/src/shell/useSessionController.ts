@@ -1,4 +1,5 @@
 import { shortcutMatches } from '../workbenchShortcuts.ts'
+import { DEVELOPMENT_PROFILE } from '../core/commands.ts'
 import type { PromptInput } from '../composer/PromptEditor.tsx'
 import { isPersonalChat, personalChatModel, topicOwner } from '../agents/chat.ts'
 import { sessionAgent } from '../agents/model.ts'
@@ -707,6 +708,16 @@ export function useSessionController({
   // Before anything else writes: below the data scope `all`, private text and excerpts never reach storage.
   sessionDrafts.current.allowPrivate(privateVisible)
   const { draftStore } = submission
+  useLayoutEffect(() => {
+    const drafts = sessionDrafts.current
+    drafts.setMounted(true)
+    const leave = () => drafts.flush()
+    addEventListener('pagehide', leave)
+    return () => {
+      removeEventListener('pagehide', leave)
+      drafts.setMounted(false)
+    }
+  }, [])
   // What was being written before the page loaded: the composer's own text (an unconfirmed submission's) comes first.
   useLayoutEffect(() => {
     const text = sessionDrafts.current.read(inputKey, privateVisible)
@@ -738,16 +749,6 @@ export function useSessionController({
   keepDraftNow.current = keepDraft
   useLayoutEffect(() => draftStore.subscribe(() => keepDraftNow.current()), [draftStore])
   useEffect(() => keepDraft(), [inputKey, submission.pending])
-  useEffect(() => {
-    const drafts = sessionDrafts.current
-    const leave = () => drafts.flush()
-    addEventListener('pagehide', leave)
-    return () => {
-      removeEventListener('pagehide', leave)
-      // Unmounted without leaving the page: signed out or replaced, so nothing more is written.
-      drafts.detach()
-    }
-  }, [])
   // A session a whole listing no longer has was deleted, here or elsewhere: its text goes with it. A partial listing,
   // or one this device sees only part of, drops nothing.
   useEffect(() => {
@@ -1411,7 +1412,7 @@ export function useSessionController({
     hasUnreadReady,
   )
   useEffect(() => {
-    document.title = title
+    document.title = DEVELOPMENT_PROFILE ? `[Dev] ${title}` : title
   }, [title])
 
   useEffect(() => {

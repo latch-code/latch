@@ -86,12 +86,15 @@ async function photographLights(app: ElectronApplication, file: string, corner: 
     return null
   }
   const found = await app.evaluate(
-    ({ BrowserWindow, nativeImage }, paths) => {
+    ({ BrowserWindow, nativeImage, screen }, paths) => {
       const window = BrowserWindow.getAllWindows()[0]!
       const image = nativeImage.createFromPath(paths.file)
       const { width, height } = image.getSize()
       if (!width || !height) return null
-      const scale = width / window.getBounds().width
+      const bounds = window.getBounds()
+      const scale = screen.getDisplayMatching(bounds).scaleFactor
+      // WindowServer can return a scaled animation frame after a view change. Measure only at the display's actual scale.
+      if (width !== Math.round(bounds.width * scale) || height !== Math.round(bounds.height * scale)) return null
       const pixels = image.toBitmap()
       const bytesPerRow = pixels.length / height
       // Whatever differs from the row's own ground left of the page's first thing is the lights, lit or (in a window
@@ -337,6 +340,7 @@ it.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platform !== 
       await page.locator('.agent-frame-actions').filter({ visible: true }).getByText('在想', { exact: true }).waitFor()
       const chat = (await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]
       if (chat?.state !== 'ready') throw new Error('Expected an active personal chat')
+      expect(chat.lastMessage).toMatchObject({ role: 'user', preview: '请整理来信。' })
       const detail = () => owner.json<TaskDetail>(`tasks/${chat.sessionId}`)
       const home = views.getByRole('radio', { name: '主页', exact: true })
       // CDP mouse input reaches the renderer even when macOS would consume the down as a window drag.
@@ -376,7 +380,13 @@ it.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platform !== 
       finishReply()
       await transcript.getByText('先列出已确认的事项。整理完毕。', { exact: false }).waitFor()
       await expect.poll(async () => (await detail()).summary.status).toBe('idle')
-      expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]).toEqual(chat)
+      const reply = (await detail()).messages.findLast(message => message.role === 'assistant')
+      expect(reply).toBeDefined()
+      // The fixed chat keeps its identity while its preview advances from the question to the completed reply.
+      expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]).toEqual({
+        ...chat,
+        lastMessage: { role: 'assistant', preview: '先列出已确认的事项。整理完毕。', at: reply?.completedAt ?? reply?.createdAt },
+      })
       expect(calls).toBe(1)
     } finally {
       startReply()

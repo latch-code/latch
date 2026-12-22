@@ -6,11 +6,13 @@ import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { redactSecrets, writeFileAtomic } from '@latch-code/core/node-kit'
 import { z } from 'zod'
-import { HOST_ENV_NAMES, latchEnv } from '../src/env.ts'
+import { developmentEnvironment, HOST_ENV_NAMES, latchEnv } from '../src/env.ts'
+import { developmentProfile, PACKAGED, RELEASE } from '../src/distribution.ts'
 import { processAlive, readHostState, unixRequest, verifyHostState, type HostInfo, type HostState } from '../src/host-state.ts'
 import { settleDataHome } from '../src/data-home.ts'
 import { resolveLatchPaths } from '../src/paths.ts'
 import { readCodeBuild } from '../src/ui-build.ts'
+import { ALLOW_UPGRADE, checkSharedData } from './shared-data.ts'
 
 /** Variables that must never reach the Host or the shell: the shell finds the Host through host.json only. */
 const DROPPED_ENV = ['LATCH_DESKTOP_URL', 'ELECTRON_RUN_AS_NODE']
@@ -40,11 +42,13 @@ export function hostSettingsInEnvironment(env: NodeJS.ProcessEnv): boolean {
   return HOST_ENV_NAMES.some(name => name !== 'DATA_DIR' && latchEnv(env, name) !== undefined)
 }
 
-export function desktopLaunchOptions(argv: string[], cwd = process.cwd(), env: NodeJS.ProcessEnv = process.env) {
+export function desktopLaunchOptions(argv: string[], cwd = process.cwd(), env: NodeJS.ProcessEnv = process.env, home?: string) {
+  const development = developmentProfile(argv)
   let directory: string | undefined
   const args: string[] = []
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]!
+    if (arg === ALLOW_UPGRADE) continue
     if (arg !== '--data-dir' && !arg.startsWith('--data-dir=')) {
       args.push(arg)
       continue
@@ -53,12 +57,14 @@ export function desktopLaunchOptions(argv: string[], cwd = process.cwd(), env: N
     directory = arg === '--data-dir' ? argv[++index] : arg.slice('--data-dir='.length)
     if (!directory || directory.startsWith('--')) throw new Error('--data-dir requires a value')
   }
-  const paths = resolveLatchPaths({ dataDir: directory === undefined ? undefined : resolve(cwd, directory), env, cwd })
+  const paths = resolveLatchPaths({ dataDir: directory === undefined ? undefined : resolve(cwd, directory), env, cwd, development, home })
   const dataDir = resolve(cwd, paths.dataDir)
-  const hostEnv: NodeJS.ProcessEnv = { ...env }
+  const hostEnv: NodeJS.ProcessEnv = development ? developmentEnvironment(env) : { ...env }
   for (const name of DROPPED_ENV) delete hostEnv[name]
   return {
     dataDir,
+    desktopDataDir: paths.desktopDataDir,
+    allowUpgrade: argv.includes(ALLOW_UPGRADE),
     /** Named by `--data-dir` or `LATCH_DATA_DIR`: such a directory is used where it is (data-home.ts). */
     dataDirExplicit: paths.dataDirSource === 'flag' || paths.dataDirSource === 'env',
     hostStatePath: join(dataDir, 'host.json'),
@@ -66,13 +72,20 @@ export function desktopLaunchOptions(argv: string[], cwd = process.cwd(), env: N
     cwd,
     env: hostEnv,
     /** The desktop app may start this Host again after a crash: no Host settings come from the environment. */
-    repeatable: !hostSettingsInEnvironment(env),
+    repeatable: !hostSettingsInEnvironment(hostEnv),
     warnings: paths.warnings,
   }
 }
 
 export type DesktopLaunchOptions = ReturnType<typeof desktopLaunchOptions>
 export type DesktopHost = HostState & { info: HostInfo }
+
+/** Only paths cross into the shell. Its Chromium profile also determines its single-instance lock. */
+export function desktopShellArguments(codeRoot: string, hostStatePath: string, desktopDataDir?: string): string[] {
+  const args = [join(codeRoot, 'apps', 'desktop', 'src', 'main.cjs'), `--latch-host-state=${hostStatePath}`]
+  if (desktopDataDir) args.push(`--latch-user-data=${desktopDataDir}`)
+  return args
+}
 
 /** host.json plus the socket checks of verifyHostState. There is no TCP or /health probing. */
 export async function probeDesktopHost(dataDir: string, timeoutMs = 2_000, expectedPid?: number): Promise<DesktopHost | undefined> {
@@ -189,21 +202,23 @@ const STOP_TIMEOUT_MS = 30_000
 /**
  * What to do with a running Host started from an older build than the one on disk: restart it (`stop`), or keep it and
  * say why in one line. Only a Host this launcher or the desktop app started from this checkout (desktop-launch.json
- * names its pid and hostId) with no session running or waiting for an approval is restarted, as the desktop app's own
- * 「重启 Latch」 does; a Host whose settings came from the environment is restarted only by a launch that has its own.
- * Any other Host (`pnpm start`, another checkout) is reused as before: its build is not this launcher's to compare.
+ * names its pid, hostId and script) with no work in progress is restarted, as the desktop app's own 「重启 Latch」 does.
+ * A null launch has no script to compare, even when the new invocation also supplied environment settings.
+ * A build mismatch is useful to report, but never authorizes stopping a Host from elsewhere.
  */
 async function rebuildDecision(
   host: DesktopHost,
   options: DesktopLaunchOptions,
   script: string,
-): Promise<{ action: 'reuse' } | { action: 'stop' } | { action: 'keep'; reason: string }> {
-  const record = await readLaunchRecord(options.dataDir)
-  if (!record || record.pid !== host.pid || record.hostId !== host.hostId || (record.launch && record.launch.script !== script))
-    return { action: 'reuse' }
+  record: Awaited<ReturnType<typeof readLaunchRecord>>,
+): Promise<{ action: 'reuse' | 'other' | 'stop' } | { action: 'keep'; reason: string }> {
+  const expectsDevelopment = !RELEASE
+  if (host.info.devMode !== expectsDevelopment) return { action: 'other' }
   const build = await readCodeBuild(script, join(dirname(script), 'web'))
+  if (!record || record.pid !== host.pid || record.hostId !== host.hostId || (record.launch && record.launch.script !== script))
+    return { action: build && host.info.build === build ? 'reuse' : 'other' }
   if (build === undefined || host.info.build === build) return { action: 'reuse' }
-  if (record.launch === null && options.repeatable)
+  if (record.launch === null)
     return {
       action: 'keep',
       reason: `检测到新的构建，但这个 Host 的设置来自环境变量，未重启。请先运行 pnpm stop -- --data-dir ${options.dataDir}，再带上这些环境变量，在终端中直接运行 pnpm desktop。`,
@@ -211,6 +226,8 @@ async function rebuildDecision(
   const activity = host.info.activity ?? { running: host.info.activeSessions, waiting: 0 }
   if (activity.running + activity.waiting > 0)
     return { action: 'keep', reason: '检测到新的构建，但有会话正在运行或等待审批，未重启 Host；结束后在 Latch 中点「重启 Latch」。' }
+  if (host.info.terminals || host.info.restartBlocked)
+    return { action: 'keep', reason: '检测到新的构建，但还有终端、排队消息或未完成的操作。请关闭终端或等操作完成后重新启动。' }
   return { action: 'stop' }
 }
 
@@ -224,7 +241,8 @@ export function ignoredLaunch(
   host: Pick<DesktopHost, 'pid' | 'hostId'>,
   options: Pick<DesktopLaunchOptions, 'args' | 'repeatable'>,
 ): { flags: string[]; environment: boolean } | undefined {
-  const own = options.args.slice(2)
+  // --dev already selected this Host's data directory and the shell's profile, even on reuse.
+  const own = options.args.slice(2).filter(arg => arg !== '--dev')
   const same =
     record !== undefined
     && record.pid === host.pid
@@ -248,6 +266,11 @@ export function reuseNotice(dataDir: string, ignored: { flags: string[]; environ
 
 /** Announces a restart, then SIGTERM to the Host just verified over host.sock, and waits for it to exit; never SIGKILL. */
 async function stopForRebuild(host: DesktopHost, timeoutMs = STOP_TIMEOUT_MS): Promise<void> {
+  const checked = await verifyHostState(host)
+  if (!checked || checked.build !== host.info.build || checked.devMode !== host.info.devMode)
+    throw new Error('运行中的 Host 已变化或无法核对，没有重启。请重新启动 Latch。')
+  if (checked.activeSessions || checked.activity?.running || checked.activity?.waiting || checked.terminals || checked.restartBlocked)
+    throw new Error('Host 有新的工作，未重启。请等它完成后再试。')
   await unixRequest(host.socketPath, '/link/api/host/state', { method: 'POST', body: { state: 'stopping', reason: 'restart' } }).catch(
     () => undefined,
   )
@@ -310,28 +333,37 @@ export async function ensureDesktopHost(
   const script = startup.script ?? resolve(options.cwd, 'dist/start.js')
   let restarted = false
   if (existing) {
-    const decision = await rebuildDecision(existing, options, script)
+    const record = await readLaunchRecord(options.dataDir)
+    const decision = await rebuildDecision(existing, options, script, record)
     if (decision.action !== 'stop') {
-      // Only a launch whose flags or Host settings really differ from the running Host's hears that they do not apply.
-      const ignored = ignoredLaunch(await readLaunchRecord(options.dataDir), existing, options)
+      const ignored = ignoredLaunch(record, existing, options)
       const reuse = ignored ? reuseNotice(options.dataDir, ignored) : undefined
-      // The app says it once too, by flag name only; a Host too old to take it just answers with an error.
-      if (ignored)
-        await unixRequest(existing.socketPath, '/link/api/host/state', {
-          method: 'POST',
-          body: {
-            state: 'launch-ignored',
-            flags: ignored.flags.filter(flag => /^--[a-z][a-z0-9-]{0,39}$/u.test(flag)).slice(0, 16),
-            ...(ignored.environment ? { environment: true } : {}),
-          },
-        }).catch(() => undefined)
-      const notice = [movedNote, decision.action === 'keep' ? decision.reason : undefined, reuse].filter(Boolean).join('\n')
+      const otherBuild = !PACKAGED && decision.action === 'other'
+      const origin = otherBuild
+        ? `正在复用${existing.info.devMode ? '另一构建的' : '正式版'} Host，当前仓库的 Host 没有启动。${options.desktopDataDir ? '切换前请先退出原窗口并停止开发服务。' : '如需同时运行，请用 pnpm desktop:dev。'}`
+        : undefined
+      if (ignored || otherBuild) {
+        const report = (includeBuild: boolean) =>
+          unixRequest(existing.socketPath, '/link/api/host/state', {
+            method: 'POST',
+            body: {
+              state: 'launch-ignored',
+              flags: (ignored?.flags ?? []).filter(flag => /^--[a-z][a-z0-9-]{0,39}$/u.test(flag)).slice(0, 16),
+              ...(ignored?.environment ? { environment: true } : {}),
+              ...(includeBuild ? { otherBuild: true } : {}),
+            },
+          }).catch(() => undefined)
+        // An older Host's strict report schema can still accept the flag names.
+        if ((await report(otherBuild))?.status === 400 && otherBuild && ignored) await report(false)
+      }
+      const notice = [movedNote, origin, decision.action === 'keep' ? decision.reason : undefined, reuse].filter(Boolean).join('\n')
       return { ...existing, reused: true, hostStatePath: options.hostStatePath, ...(notice ? { notice } : {}) }
     }
   }
   // Before a Host is stopped for a rebuild or one is started: a checkout that has not been built cannot start one.
   const missing = await missingBuild(script, startup.script === undefined)
   if (missing) throw new Error(`找不到 ${missing}，请先运行 pnpm build。`)
+  const format = await checkSharedData(options.dataDir, options.allowUpgrade)
   if (existing) {
     await stopForRebuild(existing, startup.stopTimeoutMs)
     restarted = true
@@ -346,7 +378,9 @@ export async function ensureDesktopHost(
     info => info.size,
     () => undefined,
   )
-  const child = spawn(process.execPath, [...HOST_NODE_ARGS, ...(startup.nodeArgs ?? []), script, ...options.args], {
+  // A one-time choice must never be replayed by desktop-launch.json for a subsequent format change.
+  const onceArgs = format === 'ask' ? [ALLOW_UPGRADE] : []
+  const child = spawn(process.execPath, [...HOST_NODE_ARGS, ...(startup.nodeArgs ?? []), script, ...options.args, ...onceArgs], {
     cwd: options.cwd,
     detached: true,
     stdio: ['ignore', log.fd, log.fd],

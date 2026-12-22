@@ -1416,6 +1416,8 @@ export interface ServerOptions {
   /** Deprecated. Only '127.0.0.1' | 'localhost' | '::1' are accepted (and ignored); anything else is a startup error. */
   host?: string
   demo: boolean
+  /** Independent checkout profile. Only affects command hints and the window label, never trust. */
+  developmentProfile?: boolean
   /** Provider from `LATCH_MODEL`; it replaces the connection of `openai-compatible` for this process and is never persisted. */
   provider?: { baseURL: string; apiKey: string; model: string }
   plugins?: HarnessPlugin[]
@@ -2620,7 +2622,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     let ignoredLaunch: HostView['ignoredLaunch']
     let hub: HarnessHub | undefined
     const presence = new PresenceService({
-      backend: options.presence ?? createPresenceBackend({ codeRoot, policy }),
+      backend: options.presence ?? createPresenceBackend({ codeRoot, policy, onAvailabilityChange: () => queueChange() }),
       hostId,
       audit,
       now,
@@ -9782,10 +9784,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
     }
 
+    function pendingWrites(): number {
+      return configRequests.pending() + startRequests.inFlight() + turnRequests.inFlight() + repositoryHolds.running
+    }
+
     async function presenceStatus(): Promise<HostView['presence']> {
       const availability = await presence.availability()
       return availability.status === 'available'
-        ? { status: 'available' }
+        ? { status: 'available', ...(availability.installedHelper ? { installedHelper: true } : {}) }
         : { status: 'unavailable', message: availability.message, reason: availability.reason }
     }
 
@@ -18297,8 +18303,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           // A launcher reused this Host: the app says once which of its flags did not apply.
           const input = launchIgnoredSchema.parse(body)
           ignoredLaunch =
-            input.flags.length || input.environment
-              ? { at: new Date(now()).toISOString(), flags: input.flags, ...(input.environment ? { environment: true as const } : {}) }
+            input.flags.length || input.environment || input.otherBuild
+              ? {
+                  at: new Date(now()).toISOString(),
+                  flags: input.flags,
+                  ...(input.environment ? { environment: true } : {}),
+                  ...(input.otherBuild ? { otherBuild: true } : {}),
+                }
               : undefined
           refresh()
           json(res, { ok: true })
@@ -18342,6 +18353,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(options.codeBuild ? { build: options.codeBuild } : {}),
           runtime: runtimeInfo(),
           terminals: terminals.activity().terminals,
+          ...(pendingWrites() || promptQueues.pending() || updateWindow.isOpen() || presence.pending ? { restartBlocked: true } : {}),
         }
         json(res, info)
         return true
@@ -23249,7 +23261,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           return {
             running: tasks.filter(task => task.status === 'running').length,
             waiting: tasks.filter(task => task.status === 'waiting-approval').length,
-            unknown: configRequests.pending() + startRequests.inFlight() + turnRequests.inFlight() + repositoryHolds.running,
+            unknown: pendingWrites(),
             queued: promptQueues.pending(),
             ...terminals.activity(),
           }
@@ -24878,6 +24890,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (!(await stat(file)).isFile()) return sendNotFoundPage(res, method)
         compressed = await compressedAsset(req, file, relativePath)
         data = compressed?.data ?? (await readFile(file))
+        // The entry document is never precompressed. Keep the profile on this response, not in the shared build.
+        if (options.developmentProfile && file === join(root, 'index.html'))
+          data = Buffer.from(
+            data.toString('utf8').replace('data-latch-distribution="source"', 'data-latch-distribution="source" data-latch-profile="dev"'),
+          )
       } catch (error) {
         if (codeOf(error) === 'ENOENT' || codeOf(error) === 'EISDIR' || codeOf(error) === 'ENOTDIR') return sendNotFoundPage(res, method)
         throw error

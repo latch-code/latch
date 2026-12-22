@@ -121,6 +121,8 @@ codex login
   pnpm desktop    # macOS desktop app (or `pnpm start` on a headless Linux server)
   ```
 
+  Already using the Mac app? Run `pnpm desktop:dev` alongside it with separate sessions, device registrations and a default workspace of its own. Before using your everyday data from source, check [how switching builds affects existing data and local confirmation](docs/USAGE.md#正式版与源码版一起使用). Older releases may be unable to read new records.
+
 **3. Start a session.** Open **New session**, choose your agent (or pick a saved **Team preset** / switch to **My Agents**), and add a project folder. Try asking “Where does this project handle errors? Show me one example.”
 
 To look around before you set up an agent, skip step 1 and launch the demo from source. It uses a simulated model, and its file tools still operate on the folder you select.

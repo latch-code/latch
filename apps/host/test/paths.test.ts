@@ -45,6 +45,48 @@ const uid = process.getuid!()
 describe('resolveLatchPaths', () => {
   const none = () => false
 
+  it('separates development data, desktop credentials, agents, worktrees and the default workspace without probing old data', () => {
+    const home = temp()
+    const cwd = join(home, 'checkout')
+    const env = {
+      LATCH_DATA_DIR: join(home, 'daily'),
+      LATCH_WORKSPACE: join(home, 'daily-workspace'),
+      LATCH_AGENTS_DIR: join(home, 'daily-agents'),
+      LATCH_WORKTREES_DIR: join(home, 'daily-worktrees'),
+    }
+    const input = {
+      development: true,
+      cwd,
+      home,
+      env,
+      platform: 'darwin' as const,
+      exists: () => {
+        throw new Error('unexpected probe')
+      },
+    }
+    const root = join(home, '.latch', 'dev')
+    const projects = join(home, 'Workspaces', 'Latch Dev')
+    const paths = resolveLatchPaths(input)
+    expect(paths).toMatchObject({
+      dataDir: join(root, 'host'),
+      desktopDataDir: join(root, 'desktop'),
+      agentsDir: join(root, 'agents'),
+      workspaceRoot: join(projects, 'workspace'),
+      worktreesDir: join(projects, 'worktrees'),
+      workspaceSource: 'default',
+    })
+    expect(resolveLatchPaths({ ...input, dataDir: paths.dataDir, workspace: 'project' })).toMatchObject({
+      workspaceSource: 'flag',
+      workspaceRoot: join(cwd, 'project'),
+      worktreesDir: paths.worktreesDir,
+    })
+    expect(() => resolveLatchPaths({ ...input, dataDir: env.LATCH_DATA_DIR })).toThrow('--data-dir')
+    expect(resolveLatchPaths({ ...input, codeRoot: projects }).workspaceError).toContain('--workspace')
+    mkdirSync(root, { recursive: true })
+    symlinkSync(home, paths.dataDir)
+    expect(() => resolveLatchPaths(input)).toThrow('目录链接')
+  })
+
   it('uses flag, then env, then a legacy ./.runtime, then the platform default', () => {
     const base = { env: {}, cwd: '/work', home: '/Users/me', platform: 'darwin' as const, exists: none }
     expect(resolveLatchPaths({ ...base, dataDir: 'data' })).toMatchObject({ dataDir: '/work/data', dataDirSource: 'flag' })

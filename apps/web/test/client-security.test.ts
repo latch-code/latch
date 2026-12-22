@@ -1073,6 +1073,20 @@ describe('local confirmation', () => {
     expect(CONFIRMATION_RESULT_TEXT.lockout).toContain('登录密码')
   })
 
+  it('shows how to recover when the installed helper cannot read the form, without resending the write', async () => {
+    const ui = presenter()
+    const confirmation: ConfirmationTicket = { ...ticket('error'), failure: 'helper-incompatible' }
+    const send = vi.fn(async () => {
+      throw new ApiError(403, 'stepup-required', '需要在本机确认', { confirmation })
+    })
+    await expect(withConfirmation(send, { presenter: ui.value })).rejects.toMatchObject({
+      reason: 'error',
+      message: CONFIRMATION_RESULT_TEXT.incompatible,
+    })
+    expect(ui.shown.at(-1)).toMatchObject({ phase: 'failed', message: CONFIRMATION_RESULT_TEXT.incompatible })
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
   it('passes other errors through without a dialog', async () => {
     const ui = presenter()
     await expect(

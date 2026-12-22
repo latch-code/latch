@@ -35,6 +35,7 @@ export const launchIgnoredSchema = z.strictObject({
     .max(16)
     .refine(flags => new Set(flags).size === flags.length, 'flags repeat'),
   environment: z.boolean().optional(),
+  otherBuild: z.literal(true).optional(),
 })
 export type LaunchIgnoredInput = z.infer<typeof launchIgnoredSchema>
 

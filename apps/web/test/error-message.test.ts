@@ -177,6 +177,6 @@ describe('old Host notice', () => {
     expect(`${words.title} · ${words.label}`).toBe('这台 Mac 上的 Latch 还是旧版本 · 重启 Latch 后才能用新功能')
     expect(words.detail).toContain('presence repin')
     // Beside the desktop app's own 「重启 Latch」 the how is that button, never the developer's steps.
-    expect(oldHostWords('这台 Mac', true).detail).toBe('点「重启 Latch」。有会话在运行或等你审批时，要等它们结束才会重启。')
+    expect(oldHostWords('这台 Mac', true).detail).toBe('请先关闭终端，等会话、审批和其他操作完成，再点「重启 Latch」。')
   })
 })

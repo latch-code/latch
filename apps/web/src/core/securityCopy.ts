@@ -1,4 +1,4 @@
-import { LATCH_COMMAND, localLatchCommand } from './commands.ts'
+import { DESKTOP_COMMAND, LATCH_COMMAND, localLatchCommand } from './commands.ts'
 import { currentShell } from './shell.ts'
 import {
   escapeSecurityText,
@@ -573,6 +573,7 @@ export const CONFIRMATION_RESULT_TEXT = defineCopy(
     error: '没有执行：确认没有完成，请重试。',
     /** Touch ID locked after too many failed tries: the next confirmation takes the login password, which unlocks it. */
     lockout: '没有执行：Touch ID 已锁定。再试一次时用这台 Mac 的登录密码确认，Touch ID 也会随之恢复。',
+    incompatible: '未执行。正式版确认组件无法核对这次请求。请更新 Latch.app，或用 pnpm desktop:dev 单独开发。',
   },
   {
     denied: 'Not done: the confirmation did not pass.',
@@ -580,6 +581,8 @@ export const CONFIRMATION_RESULT_TEXT = defineCopy(
     cancelled: 'Not done: the confirmation was cancelled.',
     error: 'Not done: the confirmation did not finish. Try again.',
     lockout: 'Not done: Touch ID is locked. Try again and confirm with this Mac’s login password; that also unlocks Touch ID.',
+    incompatible:
+      'Nothing was applied. The installed confirmation helper could not verify this request. Update Latch.app and retry, or use pnpm desktop:dev for separate development.',
   },
 )
 
@@ -607,7 +610,7 @@ export const ENROLLMENT_COPY = defineCopy(
     offlineSteps: () => [
       { text: '停止 Latch', command: `${localLatchCommand()} stop` },
       { text: '生成离线连接码', command: `${localLatchCommand()} device enroll --offline` },
-      LATCH_COMMAND === 'latch' ? { text: '再打开 Latch' } : { text: '再启动 Latch', command: 'pnpm desktop' },
+      LATCH_COMMAND === 'latch' ? { text: '再打开 Latch' } : { text: '再启动 Latch', command: DESKTOP_COMMAND },
       { text: '把离线连接码粘贴到下面，15 分钟内有效' },
     ],
     /** Opens the offline code field where Touch ID is still offered. */
@@ -657,7 +660,7 @@ export const ENROLLMENT_COPY = defineCopy(
     offlineSteps: () => [
       { text: 'Stop Latch', command: `${localLatchCommand()} stop` },
       { text: 'Make an offline code', command: `${localLatchCommand()} device enroll --offline` },
-      LATCH_COMMAND === 'latch' ? { text: 'Open Latch again' } : { text: 'Start Latch again', command: 'pnpm desktop' },
+      LATCH_COMMAND === 'latch' ? { text: 'Open Latch again' } : { text: 'Start Latch again', command: DESKTOP_COMMAND },
       { text: 'Paste the offline code below; it works for 15 minutes' },
     ],
     offlineToggle: 'Have an offline code?',

@@ -1,8 +1,8 @@
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { processAlive as alive, readDataDirLock, readHostState, readRecordedPid, unixRequest, verifyHostState } from '../src/host-state.ts'
-import { resolveLatchPaths } from '../src/paths.ts'
-import { CLI_PROGRAM, cliStopCommand } from '../src/distribution.ts'
+import { resolveDataDirectory } from '../src/paths.ts'
+import { CLI_PROGRAM, cliStopCommand, developmentProfile } from '../src/distribution.ts'
 
 const REASONS = ['restart', 'update', 'shutdown'] as const
 
@@ -28,6 +28,7 @@ export async function runStop(
     out: (text: string) => console.log(text),
     error: (text: string) => console.error(text),
   },
+  expectedInstanceId?: string,
 ): Promise<number> {
   const out = io.out
   const error = io.error
@@ -45,13 +46,24 @@ export async function runStop(
   const force = args.includes('--force')
   let dataDir: string
   try {
-    ;({ dataDir } = resolveLatchPaths({ dataDir: flag, env: io.env, cwd: io.cwd, legacyRuntime: io.program !== 'latch' }))
+    ;({ dataDir } = resolveDataDirectory({
+      dataDir: flag,
+      env: io.env,
+      cwd: io.cwd,
+      legacyRuntime: io.program !== 'latch',
+      development: developmentProfile(args),
+    }))
   } catch (error) {
     // A setting under both its name and the one from before the rename, with different values: nothing is signalled.
     io.error(error instanceof Error ? error.message : String(error))
     return 1
   }
   const state = await readHostState(dataDir)
+  // A restart can have waited for a choice in a terminal. Never stop the successor of the Host the owner saw.
+  if (expectedInstanceId !== undefined && state?.instanceId !== expectedInstanceId) {
+    error('运行中的 Host 已变化，未发送停止信号。请核对状态后重试。')
+    return 1
+  }
   if (!state || !alive(state.pid)) {
     // Neither the lock nor an unrecognised host.json proves which process it is, so they are reported and never signalled.
     const lock = await readDataDirLock(dataDir)
@@ -91,6 +103,10 @@ export async function runStop(
   const active = info.activity ? info.activity.running + info.activity.waiting : info.activeSessions
   if (active > 0 && !force) {
     error(`有 ${active} 个会话正在运行或等待审批。确认要停止时，在原停止命令的末尾加上 --force，沿用同一数据目录。`)
+    return 1
+  }
+  if (reason === 'restart' && !force && (info.terminals || info.restartBlocked)) {
+    error('还有终端、排队消息或未完成的操作，未重启 Host。请关闭终端或等操作完成后再试。')
     return 1
   }
   if (reason !== undefined) {

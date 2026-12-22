@@ -17,7 +17,7 @@ import {
   verifyHostState,
   writeHostState,
 } from '../src/host-state.ts'
-import { latchEnv } from '../src/env.ts'
+import { developmentEnvironment, latchEnv } from '../src/env.ts'
 import { COMPUTER_APP } from '../src/mcp-computer.ts'
 import { openInDeviceHub, spawnSimctl, xcrunDevicectl, xcrunSimctl } from '../src/simulators.ts'
 import { attachSimulatorHelper } from '../src/simulator-live.ts'
@@ -32,7 +32,9 @@ import { devPlugin, watchPluginPackage, type DevPlugin } from '../src/plugin-dev
 import { createShutdown } from './shutdown.ts'
 import { cleanupPluginGenerations } from './cleanup-plugin-generations.ts'
 import { readCodeBuild } from '../src/ui-build.ts'
-import { CLI_PROGRAM, PACKAGED, cliStopCommand } from '../src/distribution.ts'
+import { CLI_COMMAND, PACKAGED, cliStopCommand, developmentProfile } from '../src/distribution.ts'
+import { recordHostFormat } from '../src/data-format.ts'
+import { ALLOW_UPGRADE, checkSharedData } from './shared-data.ts'
 
 const PLAINTEXT_REMOVED = '明文局域网接入已移除：请提供 --tls-cert、--tls-key 和 --public-origin（例如用 tailscale cert 生成的证书）。'
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1'])
@@ -89,7 +91,7 @@ const codeBuild = (() => {
   }
 })()
 const argv = process.argv.slice(2)
-const env = process.env
+const env = argv.includes('--dev') ? developmentEnvironment(process.env) : process.env
 
 /** `--name value` or `--name=value`; a flag given twice is refused rather than guessed. */
 function option(name: string): string | undefined {
@@ -141,10 +143,11 @@ function egressEntry(baseURL: string): string | undefined {
   }
 }
 
-/** The helper is pointless when the policy turned local confirmation off. */
-function presenceDisabled(dataDir: string): boolean {
+/** Do not build a development binary when this directory only accepts a release, or has confirmation off. */
+function skipDevelopmentHelper(dataDir: string): boolean {
   try {
-    return JSON.parse(readFileSync(join(dataDir, 'policy.json'), 'utf8'))?.presence?.backend === 'none'
+    const presence = JSON.parse(readFileSync(join(dataDir, 'policy.json'), 'utf8'))?.presence
+    return presence?.backend === 'none' || presence?.mode === 'identity'
   } catch {
     return false
   }
@@ -231,7 +234,14 @@ async function refuseHostWithoutLock(dataDir: string): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const resolved = resolveLatchPaths({ dataDir: option('--data-dir'), workspace: option('--workspace'), env, cwd: process.cwd() })
+  const development = developmentProfile(argv)
+  const resolved = resolveLatchPaths({
+    dataDir: option('--data-dir'),
+    workspace: option('--workspace'),
+    env,
+    cwd: process.cwd(),
+    development,
+  })
   if (resolved.workspaceError) throw new StartupError(resolved.workspaceError)
   // The default data location moved to ~/.latch/host: a start moves the old directory there once, before the lock and
   // before anything is created at either place.
@@ -252,13 +262,14 @@ async function main(): Promise<void> {
   const nativePort = Number(nativePortText ?? '4319')
   if (!Number.isInteger(nativePort) || nativePort < 0 || nativePort > 65535) throw new StartupError('原生连接端口无效')
   const native = nativeHost === undefined ? undefined : { host: bindAddress(nativeHost), port: nativePort }
-  const port = Number(option('--port') ?? latchEnv(env, 'PORT') ?? '4317')
+  const port = Number(option('--port') ?? latchEnv(env, 'PORT') ?? (development ? '0' : '4317'))
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new StartupError('端口无效')
   // Held from before the first read of the data dir until exit, so offline CLI commands and a second start see this
   // Host even while startServer runs and host.json does not exist yet.
   const lock = await acquireDataDirLock(paths.dataDir, 'host')
   process.on('exit', () => lock.releaseSync())
   await refuseHostWithoutLock(paths.dataDir)
+  const format = await checkSharedData(paths.dataDir, argv.includes(ALLOW_UPGRADE))
   await cleanupPluginGenerations(paths.dataDir)
   const plugins: HarnessPlugin[] = []
   // `--plugin-watch`: each --plugin package directory is read as `latch-plugin check` reads it and reloaded on change.
@@ -281,8 +292,8 @@ async function main(): Promise<void> {
   }
   if (pluginWatch && !watched.length) throw new StartupError('--plugin-watch 需要至少一个 --plugin 插件包目录')
   const codeRoot = latchCodeRoot()
-  const legacy = await legacyDefaultPaths(paths, homedir(), codeRoot, Boolean(latchEnv(env, 'WORKTREES_DIR')))
-  if (!PACKAGED && process.platform === 'darwin' && !existsSync(presenceHelperPath(codeRoot)) && !presenceDisabled(paths.dataDir)) {
+  const legacy = development ? {} : await legacyDefaultPaths(paths, homedir(), codeRoot, Boolean(latchEnv(env, 'WORKTREES_DIR')))
+  if (!PACKAGED && process.platform === 'darwin' && !existsSync(presenceHelperPath(codeRoot)) && !skipDevelopmentHelper(paths.dataDir)) {
     const built = await buildPresenceHelper({ codeRoot, log: (text: string) => console.error(redactKnownSecrets(text)) })
     if (!built.built) console.error(redactKnownSecrets(built.message))
   }
@@ -305,6 +316,7 @@ async function main(): Promise<void> {
   const server = await startServer({
     dataDir: paths.dataDir,
     workspaceRoot: paths.workspaceRoot,
+    ...(development ? { developmentProfile: true, worktreesDir: paths.worktreesDir } : {}),
     ...(legacy.workspaceRoot ? { legacyWorkspaceRoot: legacy.workspaceRoot } : {}),
     ...(legacy.worktreesDir ? { legacyWorktreesDir: legacy.worktreesDir } : {}),
     sessionFolders,
@@ -376,6 +388,8 @@ async function main(): Promise<void> {
         }
       : {}),
   })
+  if (format !== 'unchanged')
+    await recordHostFormat(paths.dataDir).catch(() => console.error('没有记住本次数据格式，下次使用源码版时可能会再次询问。'))
   const watchers = watched.map(({ directory, plugin }) =>
     watchPluginPackage({
       directory,
@@ -434,7 +448,7 @@ async function main(): Promise<void> {
   console.log(`Latch ${LATCH_VERSION} · ${demo ? '演示模型 / 真实工具' : '模型服务'}`)
   // Loopback enrollment takes an invitation: the desktop app opens one, or the CLI prints one to a terminal.
   console.log(
-    `浏览器：${server.loopbackOrigin}/link/（新浏览器从 Latch 桌面端「在这台电脑的浏览器中打开」，或运行 ${CLI_PROGRAM} device invite --loopback）`,
+    `浏览器：${server.loopbackOrigin}/link/（新浏览器从 Latch 桌面端「在这台电脑的浏览器中打开」，或运行 ${CLI_COMMAND} device invite --loopback）`,
   )
   console.log(`默认文件夹：${paths.workspaceRoot}`)
   if (sessionFolders) console.log('不在项目中的 Agent 会话各自使用默认文件夹中新建的一个文件夹。')

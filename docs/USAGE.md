@@ -106,10 +106,10 @@ pnpm desktop
 
 **本机确认组件**（`dist/native/latch-presence`）：
 
-- `pnpm build` 构建它并做 ad-hoc 签名，也可单独运行 `pnpm build:presence`；`pnpm start` 发现它缺失时会尝试构建。缺少 Xcode 命令行工具时没有本机确认。
-- Host 记录组件的签名。重新构建使签名变化后本机确认不可用：停止 Host，运行 `pnpm latch presence repin`，再启动。
+- 源码版在新目录使用开发确认组件。`pnpm build` 构建它并做 ad-hoc 签名，也可单独运行 `pnpm build:presence`。`pnpm start` 发现它缺失时会尝试构建，需要 Xcode 命令行工具。
+- 开发组件按 CDHash 固定。重建使签名变化后，停止对应的 Host，运行 `pnpm latch presence repin`，再启动。独立开发环境使用 `pnpm latch --dev presence repin`。已固定发布身份的目录见下文。
 - 本机 ad-hoc 签名应用沿用上述 CDHash 固定。发布身份构建通过 `--presence-team <公开 Apple Team ID>` 将 Developer ID、团队与 `codes.latch.presence` 要求编入 Host 与启动器；它不会调用钥匙串或代签名，所有者签名完成前确认功能拒绝运行。已有 CDHash 数据目录须在 Host 停止后显式运行 `latch presence repin` 迁移，先写审计；同身份的后续更新不需要重新固定。身份模式不会回退到开发组件。
-- `pnpm latch presence status` 查看状态；`pnpm latch presence test` 显示一次示例确认，确认或拒绝都不改变设置。
+- `pnpm latch presence status` 查看当前 Host 的状态。`pnpm latch presence test` 用本次命令所属的构建显示一个设备登记示例，不会真的登记设备。Host 正在运行时，这两条命令检查的构建可能不同。
 
 **本机确认不可用时**（macOS 未构建确认组件，或策略中显式停用了本机确认）用离线连接码连接桌面端：停止 Host，运行 `pnpm latch device enroll --offline`，再运行 `pnpm desktop`，在桌面端的连接页填写这个码。码 15 分钟内有效、只能用一次，只有桌面端接受；它依赖此刻本机没有恶意的同用户进程。Linux 默认启用命令行本机确认：当页面或新设备等待确认时，在独立的系统或 SSH 交互终端运行 `pnpm latch confirm`（旧数据目录可在 Host 停止后运行 `pnpm latch presence enable` 开启）。
 
@@ -122,6 +122,26 @@ pnpm desktop
 Mac 桌面端的本机工作区和 iPhone、iPad 使用 Apple 的本机识别和系统输入设备。Mac 切换到其他电脑的工作区后，可在输入框使用系统键盘听写。可以选跟随系统、普通话或英语。Mac 用其他麦克风时，在系统设置的「声音 › 输入」选择。桌面端在麦克风上右击可以改听写语言，iPhone 和 iPad 可在输入框的「＋」或设置中选择。网页版需要浏览器支持所选语言的离线识别。首次使用可按提示下载语言包，完成后再点麦克风。没有离线识别能力时，仍可在输入框里用系统键盘听写。
 
 源码版 Latch 在桌面窗口开着时更新，输入框可能已经显示麦克风，桌面进程却仍在运行旧版。看到提示后，用 ⌘Q 完全退出 Latch，再从仓库运行 `pnpm desktop`，让桌面进程载入听写功能。
+
+## 正式版与源码版一起使用
+
+| 要做的事 | 在构建过的源码目录里运行 |
+| --- | --- |
+| 保留正式版，另开开发窗口 | `pnpm desktop:dev` |
+| 只启动独立的开发服务 | `pnpm start -- --dev` |
+| 查看开发服务、检查它的本机确认 | `pnpm latch --dev status`、`pnpm latch --dev presence status` |
+| 停止独立开发服务 | `pnpm stop -- --dev` |
+| 使用日常数据 | `pnpm desktop`。同一数据目录同时只能运行一个 Host |
+
+**独立开发。** 窗口标题带 `[Dev]`，设置 › 关于显示「独立开发环境」。macOS 上会话和配置在 `~/.latch/dev/host`，桌面偏好和设备凭据在 `~/.latch/dev/desktop`，Agent 安装目录在 `~/.latch/dev/agents`，工作区和工作树在 `~/Workspaces/Latch Dev/` 下。再次打开会保留这些数据。没有从日常环境复制或同步密钥、设备和会话。独立桌面配置不读取默认 SSH 主机列表。
+
+开发环境忽略 `LATCH_DATA_DIR` 等 Host 环境配置和旧的 `.runtime`，默认使用随机回环端口。需要自选项目时可以用 `pnpm desktop:dev -- --workspace <目录>`。用 `--data-dir` 自选其他数据目录时去掉 `--dev`。Agent 和插件仍以你的账户运行，外部 CLI 配置和可导入的中继文件仍可能共用。显式打开同一项目时改动的是同一份文件。两个源码进程也会共用当前仓库的构建产物。
+
+**使用日常数据。** 已有 Host 时，启动器复用它。终端提示「正式版 Host」或「另一构建」表示当前仓库的 Host 没有启动。要切换，先完成会话、排队消息、终端和待确认的操作，用 ⌘Q 退出原桌面进程，核对 `pnpm latch status` 显示的目录，停止对应 Host。关闭窗口不会停止 Host。建议先备份完整数据目录，再运行 `pnpm desktop`。切回应用前也要退出源码窗口并停止同一目录的 Host。
+
+源码版在发布目录首次遇到未知或不同的写入格式时会询问一次。拒绝会保留现有数据，可以另开独立开发窗口。同一格式日常重建不会重复询问。非交互启动只在明确接受回退风险后使用 `pnpm desktop -- --allow-data-upgrade` 或 `pnpm start -- --allow-data-upgrade`。旧版可能不认识新审计记录或存储格式，即使应用版本号相同也可能无法启动。此时请使用能读取这些数据的版本，或恢复升级前的完整备份。不要移走或删除审计文件。
+
+**本机确认。** 已固定官方发布身份时，源码版自动核验并使用「应用程序」中的正式版 Latch.app，无需本地签名证书或重新固定。设置 › 关于和 `pnpm latch presence status` 会标明复用。找不到应用时安装到 `/Applications` 或 `~/Applications` 后重试。服务重新核验通过后会通知页面恢复可用的操作。如果正式版无法核对新表单，更新应用或用独立开发环境测试。开发构建不能把发布身份改回 CDHash。只有身份记录确实需要修复时，才在停止 Host 后用原发布者的已签名命令 `latch presence repin` 核对并修复。
 
 ## 桌面端
 
@@ -137,7 +157,7 @@ Mac 桌面端的本机工作区和 iPhone、iPad 使用 Apple 的本机识别和
 
 - 为解析出的数据目录在后台启动 Host（日志在 `<数据目录>/host.log`），或复用已在运行的 Host。复用时本次的启动参数与模型环境变量不生效；参数与启动这个 Host 时不同，或环境里有 Host 设置时，终端打印一行，按名称列出没有应用的参数，窗口里也提示一次：要改启动配置，先 `pnpm stop`。
 - 还没有构建（缺 `dist/start.js` 或 `dist/web`）时提示先运行 `pnpm build`。等待 Host 启动时每 5 秒打印一行；启动失败时列出这次 `host.log` 的最后 20 行（已遮盖秘密）。
-- 重新 `pnpm build` 后，空闲的 Host 会先重启再打开窗口（「检测到新的构建，已重启 Host。」）；有会话正在运行或等待审批时不重启，结束后在窗口里点「重启 Latch」。
+- 重新 `pnpm build` 后，启动器只重启能核对为本仓库启动且空闲的 Host。会话、审批、终端、排队消息或在途操作未结束时，先保留原服务。结束后在窗口里点「重启 Latch」。
 - 只经 `<数据目录>/host.json` 与 `host.sock` 找到并核对 Host，不做网络探测。页面的请求由 Electron 主进程经 `host.sock` 转发，页面接触不到设备密钥与凭据。
 - 设备密钥与凭据用系统安全存储加密，保存在桌面端数据目录（macOS 为 `~/Library/Application Support/Latch/Desktop/`）的 `latch-devices/<hostId>.json`。没有可用的安全存储时桌面端拒绝启动，并说明这台电脑上的做法。启动失败页可「重试」「打开日志」或「复制诊断」（只含原因码、版本与系统）。
 - 上面列出的本机确认只能从这台电脑的桌面端发起。模型密钥、模型服务地址的确认与添加项目另可在 Host 停止时用 `pnpm latch` 完成。
@@ -365,6 +385,8 @@ pnpm desktop -- --tailnet \
 | 参数 | 环境变量 | 默认值 |
 | --- | --- | --- |
 | `--data-dir <目录>` | `LATCH_DATA_DIR` | 见「数据与工作区」 |
+| `--dev` | — | 只在源码运行时使用。选用独立开发环境，见「正式版与源码版一起使用」 |
+| `--allow-data-upgrade` | — | 显式接受本次写入正式版数据的回退风险，不会写入桌面重启参数 |
 | `--workspace <目录>` | `LATCH_WORKSPACE` | `~/Workspaces/Latch/workspace` |
 | — | `LATCH_WORKTREES_DIR` | 启动目录旁边的 `worktrees`（默认 `~/Workspaces/Latch/worktrees`） |
 | — | `LATCH_AGENTS_DIR` | 平台数据目录下的 `Agents`（macOS 为 `~/Library/Application Support/Latch/Agents`） |
@@ -386,7 +408,7 @@ pnpm desktop -- --tailnet \
 
 ## 命令行 `pnpm latch`
 
-每个命令都接受 `--data-dir <目录>`，未指定时按「数据与工作区」中的顺序解析。`pnpm latch --help` 列出全部命令。
+每个命令都接受 `--data-dir <目录>`，未指定时按「数据与工作区」中的顺序解析。源码版可用 `pnpm latch --dev <命令>` 指向独立开发环境。`pnpm latch --help` 列出全部命令。
 
 | 命令 | Host 状态 | 作用 |
 | --- | --- | --- |
@@ -444,7 +466,7 @@ pnpm desktop -- --tailnet \
 - **编辑项目。** 管理员可以点摘要中的「编辑项目」，也可以从侧栏项目旁的「…」进入。名称和图标在点「保存」后生效，添加或移除文件夹会立即生效。移除时会先说明对已有会话的影响。
 - 主目录本身、含凭据的目录（`~/.ssh`、`~/.aws`、`~/.gnupg`、各 Agent 的配置目录等）、主目录下的隐藏目录、数据目录等位置仍受目录规则限制。完整规则见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 - **用 Latch 开发 Latch。** 可以主动把正在运行的 Latch 源码加入项目，也可以用 `--workspace` 或 `LATCH_WORKSPACE` 指定它。界面会标出程序目录，并提示构建或重启可能影响当前使用。Latch 内置修改程序代码仍逐次询问，其他 Agent 按所选权限工作；文件面板编辑需要能批准高风险操作的设备。如果源码目录里还存着 Host 数据，仍不能把包含数据的整个目录加入项目，应先按数据迁移说明分开存放。
-- 源码项目不自动隔离运行版本：`pnpm build` 更新的网页会被运行中的 Host 使用；Host 代码改动需要重启后生效。修改本机确认组件后，需要停止 Host 并运行 `pnpm latch presence repin`。验证改动时用独立工作树、临时数据目录与临时工作区；只有明确要应用改动时才构建或重启正在使用的那份 Latch。
+- 源码项目不自动隔离运行版本。`pnpm build` 更新的网页会被运行中的源码 Host 使用，Host 代码改动需要重启后生效。修改开发确认组件后，仅在 CDHash 变化的开发目录里重新固定。验证改动时用独立工作树、临时数据目录与临时工作区。只有明确要应用改动时才构建或重启正在使用的那份 Latch。
 - 会话可以在新的 Git 工作树里开始，工作树放在 `LATCH_WORKTREES_DIR`。工作树只分开文件，端口、进程和这台电脑上的权限仍然共用。
 - 数据目录的内容、锁与恢复见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 

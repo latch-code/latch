@@ -1,4 +1,22 @@
 import { sha256Hex } from '@latch-code/core/node-kit'
+import { userInfo } from 'node:os'
+import { join } from 'node:path'
+import { PACKAGED } from './distribution.ts'
+
+/** Public Apple team for both the release feed and the installed pair of confirmation executables. */
+export const RELEASE_TEAM = '63F8B7HD5F'
+
+/** Only a source checkout may borrow a release. Neither HOME nor the data directory names an executable. */
+export function installedPresenceRoots(): string[] {
+  if (PACKAGED || process.platform !== 'darwin') return []
+  const applications = ['/Applications']
+  try {
+    applications.push(join(userInfo().homedir, 'Applications'))
+  } catch {
+    // The system-wide application can still be used without a home directory.
+  }
+  return applications.map(directory => join(directory, 'Latch.app', 'Contents', 'Resources', 'app'))
+}
 
 declare const __LATCH_PRESENCE_TEAM__: string | null
 

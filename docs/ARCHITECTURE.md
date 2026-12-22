@@ -515,6 +515,14 @@ Agent 以完整的 `latch-reply` Markdown 围栏作为本轮最终回答时，Ho
 - **`pnpm stop`。** 只在经 `host.sock` 核对身份后发送 SIGTERM，从不凭 `host.lock` 或无法识别的 `host.json` 发送信号；无法核对时说明原因并以状态 1 退出。有运行中或待审批的会话时，保留原命令的数据目录，加上 `--force` 才能继续。等待 10 秒仍未退出时只报告，不强制终止。`--reason restart|update|shutdown` 在发送信号之前报告原因。
 - **局限。** 这是同用户进程之间的协作锁，不能阻止同用户进程直接改写数据目录。
 
+### 共享数据与独立开发
+
+源码的 `--dev` 由 `resolveDataDirectory` 在普通路径优先级之前解析。查看状态和停止服务只需定位数据目录，不依赖工作区或桌面配置。数据、桌面和 Agent 安装目录为平台默认 Host 的同级 `dev/{host,desktop,agents}`，默认工作区、工作树为 `~/Workspaces/Latch Dev/{workspace,worktrees}`。保留显式 `--workspace`。忽略 `HOST_ENV_NAMES` 列出的设置、旧工作区和旧数据迁移，回环端口默认 0。`desktop:dev` 将 `--latch-user-data` 传给 Electron，单实例锁、设备文件和偏好独立。只传 `--data-dir` 不改变已有桌面身份。Host 在开发环境入口 HTML 的响应里加 `data-latch-profile="dev"`，用于标题和命令提示，不改磁盘构建。
+
+同一目录只有一个 Host 写入。`data-format.ts` 记录发布目录最近成功启动的写入格式。它独立于包版本、Host 协议和页面构建。审计动作名集合变化自动改变摘要。旧读者无法识别的其他格式变化（包括 strict detail 字段）须提高 `revision`。格式记录不参与签名或权限决策。
+
+源码版首次遇到旧发布目录（策略已固定发布身份而无格式记录）或写入格式变化时，启动器在停旧进程前询问，Host 拿锁后在插件清理、迁移和写入前复核。人在终端选择继续，或只对本次启动指定 `--allow-data-upgrade`。参数不进入 `desktop-launch.json`。已记录更高修订号时即使指定该参数也拒绝打开，离线修改也拒绝。成功启动后记录格式，相同格式不再询问。此前发布的版本没有这项检查，格式匹配也无法保证任意旧代码可回读。严格审计照旧，遇到不识别的记录保留原文件，使用兼容版本或恢复完整备份。
+
 ### Host 的生命周期
 
 **第一次打开。** 没有准备步骤。没有保存过 Harness 时，默认是有模型的 Latch 内置，否则按预设顺序第一个就绪、能运行命令、自带模型的 Harness（含这台 Mac 上找到、尚未保存的预设）。新增模型服务（`POST /providers` 的 `requestId`）有设备绑定的回执，上限 512 条；结果未知时查询 `GET /providers/additions/:requestId`，用原请求重试，不重新授予地址权限。
@@ -523,13 +531,13 @@ Agent 以完整的 `latch-reply` Markdown 围栏作为本轮最终回答时，Ho
 
 - **运行状态通告。** Host 在事件流上发送 `host-state`（帧与客户端处理见 [STREAMING.md](./STREAMING.md)「Host 的状态流」）。`sleeping` 与 `awake` 在收到报告时立即发出，`awake` 之后另发一次 `refresh`；`stopping` 是 Host 关闭时每条流的最后一帧，原因取此前 60 秒内报告的 `restart`、`update` 或 `shutdown`，没有报告时为 `shutdown`。`retryAfter`（秒）默认 `restart` 2、`update` 10、`sleep` 10、`shutdown` 15，报告可给 1–3600。
 - **有序停止。** Host 逐项停止各部分，每项有时限；各 Harness 的 Driver 同时停止。超时的一项不挡后面各项，最后的记录照样写出，但停止要等它真正结束才完成，随后重跑这期间失败的项并再落盘用量、轮次与待办，所以停止完成后 Host 不再写数据目录。`pnpm start` 收到信号后最多等 20 秒，到时强制退出。
-- **报告。** `POST /link/api/host/state` 只在 `host.sock` 上接受（不带设备凭据，只用于通告与展示），其他入口 404；桌面端页面经主进程转发的这类请求由主进程返回 403 `shell-managed`。桌面端另报 `{ state: 'desktop', keepAwake, pid }`（`keepAwake` 是桌面端此刻保持唤醒的原因：`busy`、`schedule` 或空；`pid` 是它的主进程，「操控这台 Mac」据此拒绝指向 Latch 的调用，见 [MCP.md](MCP.md#逐次核对)）。复用它的启动器报 `{ state: 'launch-ignored', flags, environment? }`（`launchIgnoredSchema`，strict）：只有本次没有应用的参数名（至多 16 个，不带值）与环境里的 Host 设置是否被略过；Host 只在内存里记最近一次，快照的 `host.ignoredLaunch` 带 `at`，这台电脑的桌面端页面按 `at` 提示一次（`LaunchNotice.tsx`）。
+- **报告。** `POST /link/api/host/state` 只在 `host.sock` 上接受（不带设备凭据，只用于通告与展示），其他入口 404；桌面端页面经主进程转发的这类请求由主进程返回 403 `shell-managed`。桌面端另报 `{ state: 'desktop', keepAwake, pid }`（`keepAwake` 是桌面端此刻保持唤醒的原因：`busy`、`schedule` 或空；`pid` 是它的主进程，「操控这台 Mac」据此拒绝指向 Latch 的调用，见 [MCP.md](MCP.md#逐次核对)）。复用它的启动器报 `{ state: 'launch-ignored', flags, environment? }`（`launchIgnoredSchema`，strict）：只有本次没有应用的参数名（至多 16 个，不带值）、环境里的 Host 设置是否被略过和是否复用其他构建（`otherBuild`）；Host 只在内存里记最近一次，快照的 `host.ignoredLaunch` 带 `at`，这台电脑的桌面端页面按 `at` 提示一次（`LaunchNotice.tsx`）。
 - **谁报告。** 主进程在 `powerMonitor` 的 `suspend` 与 `resume` 时报告睡眠与唤醒。系统宣布注销、重启或关机时只报告 `shutdown`，不停止 Host（注销可能被取消）；随后 30 秒内系统要求桌面端退出时，主进程推迟退出，停止 Host（核对后 SIGTERM，最多等 3 秒）再退出。所有者自己退出桌面端（⌘Q）不停止 Host。睡眠前的最后一帧不保证送达。
 - **启动记录。** 桌面启动器启动 Host 后写入 `<数据目录>/desktop-launch.json`（0600，原子写入）：版本、Host 的 PID 与 hostId、启动方式 `launch`。环境中有数据目录以外的 Host 设置（`HOST_ENV_NAMES`）时 `launch` 为 null，因为桌面端无法按原样启动它。写入失败时照常返回已启动的 Host，并提示它不会被自动重启。主进程严格解析它，不符合的内容视为没有记录。
 - **崩溃后重启。** 主进程每 5 秒读 `host.json` 并经 `host.sock` 核对。有序停止会删除 `host.json`，所以它仍记录一个已退出的进程就是崩溃。只有 PID 与 hostId 都和启动记录一致、且 `launch` 不为 null 的 Host 会被重启：等待 1、2、4、8……秒（最长 30 秒），60 秒内没有核对通过或启动后立即退出都算一次崩溃，10 分钟内第 5 次崩溃时停止自动重启。其他 Host 崩溃时只报告。
 - **没有响应。** 进程还在、但连续 3 次检查都无法核对的 Host 不再算作运行中，也不再让电脑保持唤醒；主进程不停止它，因为它可能只是忙。
-- **手动重启。** 仅限启动记录中的 Host，且没有运行中或等待审批的会话：先报告 `restart`，核对后 SIGTERM，等它退出（最多 60 秒，它先结束会话的进程）再启动。桌面端启动时没有运行中的 Host 而启动记录可用，按记录启动一次（最多等 60 秒），失败不重试。
-- **重建后启动。** Host 启动时取一次构建号（`readCodeBuild`：启动脚本的字节与旁边 `dist/web/build.json` 的 SHA-256），在 `host-info` 的 `build` 里报告。`pnpm desktop` 和备用的 `scripts/desktop.sh` 都在复用启动记录中的 Host（启动脚本是这个目录的 `dist/start.js`）前从磁盘再取一次。不同（或 Host 没有报告）就是重建过，其他 Host 照旧复用、不比较。没有运行中或等待审批的会话时，启动器先报告 `restart`，核对后 SIGTERM，等它退出（最多 30 秒，从不 SIGKILL），再按本次参数启动并打印「检测到新的构建，已重启 Host。」，然后才打开窗口。忙、或它的设置来自环境变量而本次没有时，复用它并用一行说明原因。
+- **手动重启。** 仅限启动记录中的 Host。主进程经 `host.sock` 核对实例，有运行中或待审批会话、打开的终端或 `restartBlocked` 时拒绝重启。该标记只在有排队消息、在途配置、启动、轮次、仓库操作、系统确认或更新窗口时出现。空闲时先报告 `restart`，再发 SIGTERM，等退出后再启动（最多 60 秒）。桌面端启动时没有运行中的 Host 而启动记录可用，按记录启动一次，失败不重试。
+- **重建后启动。** Host 启动时取一次构建号（`readCodeBuild` 对启动脚本字节与旁边 `dist/web/build.json` 的构建号求 SHA-256），在 `host-info` 里报告。`pnpm desktop` 和 `scripts/desktop.sh` 对照经套接字核对的 `devMode`、`build` 和启动记录。来源或构建不同且不能确认由本仓库启动时，只提示正在复用的服务。只有 PID、hostId、脚本都匹配，构建变了且空闲，启动器才在复验同一实例与忙闲后报告 `restart`、发 SIGTERM、等退出（最多 30 秒，从不 SIGKILL）并按本次参数启动。`launch` 为 null 时无法核对脚本，保留现有进程。忙闲检测是快照，不提供跨构建原子切换。
 - **启动器的输出。** 停止旧 Host 或启动之前先核对启动脚本与旁边的 `web/index.html` 存在，缺少时说明先运行 `pnpm build`，运行中的 Host 不动。等待时每 5 秒打印一行。失败时附上这次启动之后写入 `host.log` 的最后 20 行：只读文件末尾 16 KiB（`O_NOFOLLOW`），逐行经 `redactSecrets`、去掉控制与格式字符、每行最多 300 个字符，不读其他文件。复用时把本次参数与启动记录比较：PID、hostId 与参数都与记录一致就不提示；否则打印一行「复用已在运行的 Latch 服务（<数据目录>），这次传的 <参数名> 没有应用……」，只写参数名不写值，环境里有 Host 设置时另说它们没有应用，末尾说先 `pnpm stop` 或换一个 `--data-dir`，并按上面的 `launch-ignored` 报告给 Host（`ignoredLaunch`、`reuseNotice`）。
 - **重启期间的转发。** 主进程自己停止或启动 Host（手动重启、更新、崩溃后等待重启）时，转发失败只回 502 `host-unavailable`，页面显示正在重连，日志不记；其他情况下（例如另一次 `pnpm desktop` 重启了 Host）连不上超过 15 秒才记一次「转发请求失败」，恢复后重新计时。
 - **页面资源。** `protocol.handle` 的回答不进 Chromium 的 HTTP 缓存，主进程因此在内存里留一份 Host 标为 `immutable` 的带哈希资源（`/link/assets/<名>-<哈希>.<扩展名>`、完整的 200、无 Cookie），按 Host 实例 ID 区分，合计至多 32 MB，最久未用的先丢；Host 重启或正在重新核对时不用。
@@ -555,7 +563,11 @@ Agent 以完整的 `latch-reply` Markdown 围栏作为本轮最终回答时，Ho
 
 设置中的命令行链接只接受本机主窗口的真实手势。只在当前用户拥有、他人不可写、非符号链接的 `~/.local/bin` 中独占创建 `latch` 链接；已有相同目标读作已链接，其他文件或链接读作占用，均不改写。更新同一路径的应用后链接自然指向新版本。移动应用后旧链接需所有者自行移除再重新链接。不会修改 profile 或 shell 配置。
 
-**确认组件身份。** 源码与本机 ad-hoc 签名应用继续固定 CDHash。发布身份构建将 Apple Developer ID Application 证书类别、公开 Team ID 与 `codes.latch.presence` 标识符编译为固定 requirement，运行时环境和 `policy.json` 均不能提供身份。策略严格校验 `mode`（旧文件缺省为 `cdhash`）与 `identityHash`，不保存可更改的 requirement。策略与审计均无旧固定记录时，首次使用先审计再固定。审计链读回与新增记录都会索引专用 CDHash 固定事件，以及旧版手工固定时写入 `policy.changed` 的 `presence.helperCdhash` 字段。任一侧的身份记录缺失，或存在旧 CDHash 记录时，须停止 Host，显式运行 `presence repin` 并确认。审计失败不迁移，换团队拒绝自动迁移，开发构建不能降低已有身份模式。
+**确认组件身份。** 源码在未固定发布身份的目录与本机 ad-hoc 签名应用沿用 CDHash。发布身份构建将 Apple Developer ID Application 证书类别、公开 Team ID 与 `codes.latch.presence` 标识符编译为固定 requirement，运行时环境和 `policy.json` 均不能提供身份。策略严格校验 `mode`（旧文件缺省为 `cdhash`）与 `identityHash`，不保存可更改的 requirement。策略与审计均无旧固定记录时，首次使用先审计再固定。审计链读回与新增记录都会索引专用 CDHash 固定事件，以及旧版手工固定时写入 `policy.changed` 的 `presence.helperCdhash` 字段。任一侧的身份记录缺失，或要从旧 CDHash 迁移时，须停止 Host，显式运行 `presence repin` 并确认。审计失败不迁移，换团队拒绝自动迁移，开发构建不能降低已有身份模式。
+
+**源码复用。** 仅 macOS 源码版可借用正式版的组件。`presencePin` 综合策略与审计。两侧都没有发布身份才进入原 CDHash 路径。单侧记录或不一致时拒绝。两侧都有时，等审计检查点完整校验完成，要求策略的 `identityHash`、最近的 `presence.helper.identity-pinned` 摘要和源码内置 `RELEASE_TEAM` 的固定要求摘要三者相同。依次查找 `/Applications/Latch.app` 和系统账户主目录的 `Applications/Latch.app`，两份可执行文件必须在同一个未经过链接的 `Contents/Resources/app/dist/native` 内。应用路径、团队和要求均不取自环境变量、策略或客户端。复用不修改信任，也不改变 `devMode`。发布构建仍只用自己的组件。
+
+状态仅缓存可用性和是否复用，不可用时发起操作立即重查。普通状态查询在可用 60 秒或不可用 5 秒后触发后台复核，可用性改变时通知打开的页面刷新。每次确认使用本次复验选定的启动器。旧组件不识别表单或请求时本次失败，票据的 `helper-incompatible` 引导更新应用或用独立开发环境。在线 `presence status` 读当前 Host，在线 `presence test` 使用 CLI 和只读的策略、审计快照，只测试设备登记示例。
 
 每次确认前核对 helper 与同团队的 `codes.latch.presence-launch` 签名和权限。原生启动器以 `POSIX_SPAWN_START_SUSPENDED` 创建确认进程，随后用 Security.framework 对实际子进程进行动态 requirement 校验，成功后才恢复执行；未核验的进程不能读取预览或写出批准。子进程未被回收期间 PID 不会复用。预览、摘要、nonce 与返回协议不变。
 
@@ -695,7 +707,7 @@ Host 按需检查每个项目的文件夹（文件夹规则与项目内的重叠
 
 本机原生选择器或命令行显式添加源码目录即授予该项目范围，不新增确认关卡。项目选择器、输入框和项目设置标出程序目录，并说明构建或重启可能影响当前使用；不阻止发送，不把 ACP 的写入描述成每次都需询问。内置文件工具的程序代码写入仍逐次按 R2 询问，文件面板手动编辑仍需 `approve:elevated`，其他授权、审计和文件版本检查不变。
 
-这不隔离源码与正在运行的程序：构建会更新 Host 正在提供的 `dist/web`，更换本机确认组件会影响签名核验。验证时使用独立工作树和临时节点；应用修改时，由所有者明确安排构建与重启，确认组件变化后按本机确认的重新固定流程处理。Latch 不因添加源码项目自动构建、重启或替换运行版本。
+这不隔离源码与正在运行的程序：构建会更新 Host 正在提供的 `dist/web`，更换开发确认组件只影响使用它的 CDHash 目录。验证时使用独立工作树和临时节点；应用修改时，由所有者明确安排构建与重启，CDHash 变化后只在对应目录重新固定。Latch 不因添加源码项目自动构建、重启或替换运行版本。
 
 ### 工作区工具的禁止路径
 
@@ -975,6 +987,7 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 | --- | --- |
 | `identity/host-key.pem` | Host 身份私钥（0600，目录 0700） |
 | `auth/devices.json`、`auth/revocations.jsonl`、`auth/offline-enrollments.json` | 设备登记（版本 2，只含凭据哈希）、撤销日志、未使用的离线连接码哈希（0600，目录 0700） |
+| `host-format.json` | 发布目录最近成功启动的写入格式（0600），只记格式修订号和审计动作摘要，缺失时按旧目录处理 |
 | `audit/audit.jsonl`、`audit/audit.jsonl.checkpoint` | 哈希链审计记录：同时到达的记录共用一次写入与 fsync，各自在落盘后才确认。超过 1 MiB 后另存上次完整校验到的位置与摘要，启动时只先校验其后的行，前面的行在启动后补齐校验，校验完之前不确认任何新记录，校验不过则拒绝所有写入（`audit-chain-broken`）；摘要对不上就从头校验 |
 | `policy.json` | 本机安全策略 |
 | `settings.json` | 默认值、插件停用列表、项目及其文件夹、Agent 定义与环境变量、首次准备状态（0600） |

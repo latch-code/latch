@@ -15,6 +15,13 @@ export const HOST_ENV_NAMES = [
   'PUBLIC_ORIGIN',
 ] as const
 
+/** The development profile starts from its own settings, including when Electron replays the launch record. */
+export function developmentEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const result = { ...env }
+  for (const name of HOST_ENV_NAMES) delete result[`LATCH_${name}`]
+  return result
+}
+
 /** Every variable Latch reads through `latchEnv`: the Host's settings and the test runner's own switches. */
 type LatchEnvName =
   | (typeof HOST_ENV_NAMES)[number]

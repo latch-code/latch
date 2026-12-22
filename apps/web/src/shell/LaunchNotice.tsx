@@ -3,6 +3,7 @@ import { isLocalListener, type AppSnapshot, type HostView } from '@latch-code/pr
 import { InlineNotice } from '@latch-code/ui'
 import { Banner } from '../components/Banner.tsx'
 import { defineCopy } from '../core/i18n.ts'
+import { DEVELOPMENT_PROFILE } from '../core/commands.ts'
 import { storageGet, storageSet } from '../preferences.ts'
 
 const COPY = defineCopy(
@@ -12,6 +13,10 @@ const COPY = defineCopy(
     both: (flags: string[]) => `这次启动的 ${flags.join('、')} 和环境变量里的 Latch 服务设置没有生效`,
     why: (stop: string) => `，因为 Latch 服务已经在运行。先运行 ${stop}，再启动 Latch，新的设置才会生效。`,
     close: '关闭提示',
+    release: '当前连接的是正式版服务，源码版服务没有启动。',
+    other: '当前连接的是另一构建的服务，本次构建没有启动。',
+    separate: '要同时运行，请用 pnpm desktop:dev。',
+    switch: '要切换构建，请先退出开发窗口并运行 pnpm stop -- --dev。',
   },
   {
     flags: (flags: string[]) => `${flags.join(', ')} from this launch did not apply`,
@@ -19,6 +24,10 @@ const COPY = defineCopy(
     both: (flags: string[]) => `${flags.join(', ')} and Latch service settings from the environment did not apply to this launch`,
     why: (stop: string) => ` because the Latch service was already running. Run ${stop}, then start Latch again to use them.`,
     close: 'Dismiss notice',
+    release: 'Connected to the release service. The service from this checkout did not start.',
+    other: 'Connected to another build of the service. This build did not start.',
+    separate: 'Use pnpm desktop:dev to run both.',
+    switch: 'To switch builds, quit the development app and run pnpm stop -- --dev.',
   },
 )
 
@@ -32,7 +41,7 @@ const shellWord = (value: string) => (/^[\w@%+=:,./-]+$/u.test(value) ? value : 
 export const stopCommand = (dataDir: string | undefined) => (dataDir ? `pnpm stop -- --data-dir ${shellWord(dataDir)}` : 'pnpm stop')
 
 /** What the notice says of a launch that reused the running Host; undefined when it brought nothing. */
-export function launchNoticeText(ignored: HostView['ignoredLaunch']): string | undefined {
+export function launchNoticeText(ignored: HostView['ignoredLaunch'], devMode?: boolean): string | undefined {
   if (!ignored) return undefined
   const head = ignored.flags.length
     ? ignored.environment
@@ -41,7 +50,9 @@ export function launchNoticeText(ignored: HostView['ignoredLaunch']): string | u
     : ignored.environment
       ? COPY.environment
       : undefined
-  return head && head + COPY.why(stopCommand(ignored.dataDir))
+  const flags = head && head + COPY.why(stopCommand(ignored.dataDir))
+  if (!ignored.otherBuild) return flags
+  return [devMode === false ? COPY.release : COPY.other, flags ?? (DEVELOPMENT_PROFILE ? COPY.switch : COPY.separate)].join(' ')
 }
 
 /** The launch this device closed the notice for last, by the Host's `at`: each launch is said once. */
@@ -56,7 +67,7 @@ export function LaunchNotice({ snapshot, hidden = false }: { snapshot: AppSnapsh
   const ignored = snapshot.host?.ignoredLaunch
   const hostId = snapshot.host?.hostId ?? ''
   const [closed, setClosed] = useState(() => storageGet(launchNoticeKey(hostId)))
-  const text = isLocalListener(snapshot.device.listener) ? launchNoticeText(ignored) : undefined
+  const text = isLocalListener(snapshot.device.listener) ? launchNoticeText(ignored, snapshot.host?.devMode) : undefined
   const show = !hidden && text !== undefined && ignored !== undefined && closed !== ignored.at
   return (
     <Banner show={show}>

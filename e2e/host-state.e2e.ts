@@ -299,7 +299,9 @@ describe('a Host older than the page', () => {
         // The ⓘ is a mark whose tooltip is the detail (00d98cb1), held on touch.
         const hint = await showTooltip(page, notice.getByRole('img', { name: '怎么重启' }), touch)
         await hint.tip
-          .getByText('在 studio-mini 上停止 Latch 服务；开发确认组件更新后运行 pnpm latch presence repin；再启动 Latch。', { exact: true })
+          .getByText('在 studio-mini 上重启 Latch 服务。仅当「关于」提示开发组件签名已变，才需在停机后运行 pnpm latch presence repin。', {
+            exact: true,
+          })
           .waitFor()
         await captureBothThemes(page, `old-host-${label}`, title)
         await hint.close()
@@ -360,6 +362,13 @@ describe('a Host older than the page', () => {
         await enrollBrowser(target, testHost, { name: text, scopes: ['admin'] })
         await draft(target).fill(text)
       }
+      // The settings shell is now lazy too. Hover loads the shell while its sections still await the first click.
+      const [shell] = await Promise.all([
+        stale.waitForResponse(response => /\/assets\/previous\/SettingsPage-[^/]+\.js$/u.test(new URL(response.url()).pathname)),
+        stale.getByRole('button', { name: '设置', exact: true }).filter({ visible: true }).first().hover(),
+      ])
+      expect(shell.status()).toBe(200)
+      await shell.finished()
       // The Host stays up across publication. Its new index and assets are complete, and old optional imports now return 404.
       await writeFile(htmlPath, html)
       await writeFile(join(ui, 'build.json'), JSON.stringify({ build: currentBuild }))
@@ -369,11 +378,14 @@ describe('a Host older than the page', () => {
       await check.getByText('有新版页面', { exact: true }).waitFor()
       await reopen(checker, check.getByRole('button', { name: '重新载入', exact: true }), '更新前的草稿')
 
-      const missing = stale.waitForResponse(response =>
-        /\/assets\/previous\/GeneralSettings-[^/]+\.js$/u.test(new URL(response.url()).pathname),
-      )
-      const settings = await openSettings(stale)
-      expect((await missing).status()).toBe(404)
+      // Vite can share GeneralSettings with onboarding. The retired import must still fail with a real 404.
+      const [missing, settings] = await Promise.all([
+        stale.waitForResponse(response =>
+          /\/assets\/previous\/(?:[^/]+~)?GeneralSettings-[^/]+\.js$/u.test(new URL(response.url()).pathname),
+        ),
+        openSettings(stale),
+      ])
+      expect(missing.status()).toBe(404)
       await settings.getByText('页面版本已更新，请重新载入后打开通用设置。', { exact: true }).waitFor()
       await reopen(stale, settings.getByRole('button', { name: '重新载入', exact: true }), '设置出错前的草稿')
     } finally {

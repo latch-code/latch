@@ -184,11 +184,11 @@ exit "$check_rc"
 | 接入已有会话 | `history-import.test.ts` 检查共用存储查重、并发预览、重建与重启回执。`packages/harness-acp/test/{history,codex}.test.ts` 检查分页顺序、请求次数与消息边界。`apps/web/test/history-import.test.ts`、`native-swift.test.ts` 和 `e2e/{history-import,pi-history}.e2e.ts` 覆盖列表提示、重试和续聊。 |
 | 设备、凭据、登记与监听入口 | `auth.test.ts`、`server.test.ts`、`route-guards.test.ts`；页面 `e2e/enrollment.e2e.ts` |
 | 聊天听写 | `apps/web/test/dictation.test.ts`、`apps/desktop/test/desktop-dictation.test.ts`、`e2e/voice.e2e.ts`、`e2e/desktop-dictation.e2e.ts`；iOS 草稿插入见 `native-swift.test.ts`，原生界面见 `ios-screens.e2e.ts` 的 `dictation-listening` 场景。用离线识别事件和独立的模拟器夹具验交互，真实麦克风和系统权限单独验收。 |
-| 本机确认 | `presence.test.ts`；页面 `e2e/permissions-ui.e2e.ts` |
+| 本机确认 | `presence.test.ts`、`presence-identity.test.ts`（三方摘要、目录替换、实际启动路径与不兼容表单）；页面 `e2e/permissions-ui.e2e.ts` |
 | 安全策略、出站 | `policy.test.ts`、`egress.test.ts` |
 | 审计 | `audit.test.ts`、`audit-actions.test.ts` |
 | 日志脱敏与秘密形状 | `tests/redact.test.ts`；新增秘密格式时补用例 |
-| Host 进程、数据目录锁、`pnpm latch`、`--disable-sigusr1` | `security.test.ts`、`cli.test.ts` |
+| Host 进程、数据目录锁、`pnpm latch`、`--disable-sigusr1` | `security.test.ts`、`cli.test.ts`、`desktop-host.test.ts`、`data-home.test.ts`。`e2e/desktop-rebuild.e2e.ts` 用两份临时配置和模拟钥匙串验证双开，重建页面用生产参数，避免测试进程的 React 开发模式影响下一组用例。`e2e/settings-pages.e2e.ts` 验证独立开发状态命令、三宽与深浅色 |
 | 路径、项目目录与会话文件夹 | `paths.test.ts`、`projects.test.ts`、`session-folders.test.ts` |
 | 排队编辑、顺序与本轮追加 | `prompt-queues.test.ts`、`prompt-queue-api.test.ts` 检查长队列、并发、重启、慢附件跨轮、原手机窗口过期后跨端编辑与派发、实际操作者验证过期时拒绝、派发成功后读不到新轮次、追加回退与未知结果。`transcript-window.test.ts` 验长队列预览和计划共存。`ios-screens.e2e.ts` 的 `prompt-queue` 与 `checklist-long` 检查八条待发消息、长命令只显示一次和长清单，并覆盖提交中与结果未知的切换、展开时本轮结束或内容被其他设备修改。`e2e/prompt-queue.e2e.ts` 检查三宽浅深色收放、切换、编辑与草稿、收起后执行和暂停，并与原生的 `native-swift.test.ts` 核对消息顺序。`prompt-queue-api.test.ts` 另验跨设备预览的授权和撤回、消息已发布但图片仍在绑定的窗口。`desktop-attachments.e2e.ts` 在隔离 Electron 验证其他设备排队图片的缩略图、大图和派发后显示。Web 用例还检查双设备图片预览失败后的恢复、拖放插入位置、跨设备编辑冲突、图片拖入与草稿恢复、假 Agent 收到的图片，以及点「引导」后内置模型在同一轮收到的实际输入。`questions.e2e.ts` 检查提问到来时保留排队编辑。内置循环的长轮次、显式步数限制、批量审批和重启回执见 `tests/runtime.test.ts` |
 | 风险分级与审批 | `risk.test.ts`、`tests/runtime.test.ts`、`hub.test.ts`；Latch 内置的权限档位是 `tests/permission-modes.test.ts`、`builtin-modes.test.ts`、`apps/web/test/builtin-permission.test.ts` 与 `e2e/builtin-modes.e2e.ts` |
@@ -820,7 +820,7 @@ pnpm latch presence test --data-dir <临时目录>
 
 - 它先打印系统提示应显示的理由，再弹出 macOS 的标准 Touch ID 表单。核对表单里的理由与打印的一致，表单显示的应用名应为 Latch；Latch 自己不画任何窗口。
 - 依次检查：Touch ID（这台 Mac 不支持时改用登录密码）、「取消」，以及放置不动直到超时（组件 115 秒后自己关闭表单，结果为 `timeout`）。
-- 对没有运行 Host 的临时数据目录，命令持有数据目录锁，并在第一次使用时登记组件签名。重新构建组件会改变签名，之后换一个新的临时目录，或运行 `pnpm latch presence repin --data-dir <同一目录>`。
+- 对没有运行 Host 的临时数据目录，命令持有数据目录锁，并在第一次使用时登记组件签名。重新构建组件会改变签名，之后换一个新的临时目录，或运行 `pnpm latch presence repin --data-dir <同一目录>`。示例只覆盖设备登记。复用正式组件需要由本人在使用发布身份的测试目录另验插件应用及扩权。不要对日常目录做回退实验。
 
 ## 不在自动化范围内
 

@@ -45,6 +45,8 @@ export interface HostView {
    */
   presence: {
     status: 'available' | 'unavailable'
+    /** A source Host using the installed release's signed confirmation pair. No paths leave the Host. */
+    installedHelper?: true
     message?: string
     reason?: Extract<PresenceAvailability, { status: 'unavailable' }>['reason']
   }
@@ -79,7 +81,7 @@ export interface HostView {
    * so the page says it once. Only while this Host runs; absent from older Hosts. `dataDir` is this Host's own data
    * directory, given to a device on this computer only, so the notice names the one Latch 服务 to stop.
    */
-  ignoredLaunch?: { at: string; flags: string[]; environment?: true; dataDir?: string }
+  ignoredLaunch?: { at: string; flags: string[]; environment?: true; otherBuild?: true; dataDir?: string }
 }
 
 /** What a device may choose when it starts a session. */

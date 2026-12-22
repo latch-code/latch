@@ -1,8 +1,15 @@
 import { execFile as nodeExecFile, spawn as nodeSpawn } from 'node:child_process'
-import { lstat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { access, lstat, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
-import { releasePresenceIdentity, type PresenceIdentity } from './presence-identity.ts'
-import { CLI_PROGRAM, PACKAGED } from './distribution.ts'
+import {
+  installedPresenceRoots,
+  presenceIdentity,
+  RELEASE_TEAM,
+  releasePresenceIdentity,
+  type PresenceIdentity,
+} from './presence-identity.ts'
+import { CLI_COMMAND, PACKAGED } from './distribution.ts'
 import type { Readable, Writable } from 'node:stream'
 import {
   escapeSecurityText,
@@ -126,7 +133,7 @@ export function paramsHash(action: PresenceAction, params: Record<string, unknow
 
 export interface PresenceBackend {
   readonly kind: 'macos-helper' | 'cli' | 'none' | 'test'
-  availability(): Promise<PresenceAvailability>
+  availability(retryUnavailable?: boolean): Promise<PresenceAvailability>
   /** Shows the preview and asks for OS authentication. Must not throw for denials; must honour signal (abort = cancelled). */
   confirm(request: {
     preview: PresencePreview
@@ -165,8 +172,8 @@ const PLATFORM_MESSAGE = '此系统暂不支持本机确认（Touch ID 或登录
 const REPAIR_MESSAGE = PACKAGED ? '请重新安装 Latch 应用后重启 Host。' : '请运行 pnpm build:presence 后重启 Host。'
 const MISSING_MESSAGE = `未找到本机确认组件。${REPAIR_MESSAGE}`
 const SIGNATURE_MESSAGE = `本机确认组件的签名或文件权限无效。${REPAIR_MESSAGE}`
-const MISMATCH_MESSAGE = `本机确认组件与记录的签名不一致。如果你重新构建了它，请停止 Host 后运行 ${CLI_PROGRAM} presence repin。`
-const PIN_LOST_MESSAGE = `本机确认组件的签名记录已丢失（policy.json 被修改或删除）。请停止 Host 后运行 ${CLI_PROGRAM} presence repin。`
+const MISMATCH_MESSAGE = `本机确认组件与记录的签名不一致。如果你重新构建了它，请停止 Host 后运行 ${CLI_COMMAND} presence repin。`
+const PIN_LOST_MESSAGE = `本机确认组件的签名记录已丢失（policy.json 被修改或删除）。请停止 Host 后运行 ${CLI_COMMAND} presence repin。`
 
 function noneBackend(availability: Extract<PresenceAvailability, { status: 'unavailable' }>): PresenceBackend {
   return {
@@ -201,6 +208,13 @@ export async function verifyPresenceIdentity(
   ] as const) {
     const info = await lstat(path).catch(() => undefined)
     if (!info?.isFile() || info.isSymbolicLink() || (info.mode & 0o022) !== 0 || (info.uid !== process.getuid?.() && info.uid !== 0))
+      return false
+    if (
+      !(await access(path, constants.X_OK).then(
+        () => true,
+        () => false,
+      ))
+    )
       return false
     if ((await execFile(CODESIGN, ['--verify', '--strict', `-R=${requirement}`, path])).code !== 0) return false
   }
@@ -287,6 +301,8 @@ export class CliPresenceBackend implements PresenceBackend {
   }
 }
 
+export type PresencePolicy = Pick<PolicyStore, 'get' | 'pinHelperCdhash' | 'pinHelperIdentity' | 'presencePin'>
+
 /**
  * The production backends. A test backend is never constructed here: tests inject their own through dependency
  * injection, so a production Host cannot be switched to an always-approving backend.
@@ -294,11 +310,15 @@ export class CliPresenceBackend implements PresenceBackend {
 export function createPresenceBackend(options: {
   platform?: NodeJS.Platform
   codeRoot: string
-  policy: PolicyStore
+  policy: PresencePolicy
   execFile?: ExecFileLike
   spawn?: SpawnLike
   /** Tests inject an identity; production always uses the release constant compiled into this module. */
   identity?: PresenceIdentity
+  /** Test fixtures substitute private directories for the fixed installed applications. */
+  installedRoots?: () => readonly string[]
+  /** A repaired or removed component can change which settings are available on open devices. */
+  onAvailabilityChange?: () => void
 }): PresenceBackend {
   const platform = options.platform ?? process.platform
   const configured = options.policy.get().presence.backend
@@ -314,16 +334,25 @@ export function createPresenceBackend(options: {
     return noneBackend({ status: 'unavailable', reason: 'disabled', message: '本机确认已在安全策略（policy.json）中停用' })
   }
   return new MacHelperBackend(
-    presenceHelperPath(options.codeRoot),
+    options.codeRoot,
     options.policy,
     options.execFile ?? defaultExecFile,
     options.spawn ?? defaultSpawn,
-    options.codeRoot,
     options.identity ?? releasePresenceIdentity(),
+    options.installedRoots ?? installedPresenceRoots,
+    options.onAvailabilityChange,
   )
 }
 
 const CODESIGN = '/usr/bin/codesign'
+
+type CheckedHelper = { executable: string; installedHelper?: true } | Extract<PresenceAvailability, { status: 'unavailable' }>
+
+/** Only cache the public status. The executable belongs to the one check that selected it. */
+function helperStatus(target: CheckedHelper): PresenceAvailability {
+  if (!('executable' in target)) return target
+  return { status: 'available', backend: 'macos-helper', ...(target.installedHelper ? { installedHelper: true } : {}) }
+}
 
 class MacHelperBackend implements PresenceBackend {
   readonly kind = 'macos-helper' as const
@@ -331,29 +360,36 @@ class MacHelperBackend implements PresenceBackend {
   private checking?: Promise<PresenceAvailability>
 
   constructor(
-    private readonly path: string,
-    private readonly policy: PolicyStore,
+    private readonly codeRoot: string,
+    private readonly policy: PresencePolicy,
     private readonly execFile: ExecFileLike,
     private readonly spawn: SpawnLike,
-    private readonly codeRoot: string,
-    private readonly identity?: PresenceIdentity,
+    private readonly identity: PresenceIdentity | undefined,
+    private readonly installedRoots: () => readonly string[],
+    private readonly onAvailabilityChange?: () => void,
   ) {}
+
+  private remember(target: CheckedHelper): PresenceAvailability {
+    const value = helperStatus(target)
+    const previous = this.cached?.value
+    this.cached = { at: Date.now(), value }
+    if (previous && previous.status !== value.status) this.onAvailabilityChange?.()
+    return value
+  }
 
   private refresh(): Promise<PresenceAvailability> {
     this.checking ??= this.check()
-      .then(value => {
-        this.cached = { at: Date.now(), value }
-        return value
-      })
+      .then(target => this.remember(target))
       .finally(() => {
         this.checking = undefined
       })
     return this.checking
   }
 
-  async availability(): Promise<PresenceAvailability> {
-    if (this.cached) {
-      if (Date.now() - this.cached.at >= 60_000) {
+  async availability(retryUnavailable = false): Promise<PresenceAvailability> {
+    if (this.cached && !(retryUnavailable && this.cached.value.status === 'unavailable')) {
+      const maxAge = this.cached.value.status === 'unavailable' ? 5_000 : 60_000
+      if (Date.now() - this.cached.at >= maxAge) {
         // Revalidate in the background so status polls and host-info never stall on codesign; confirm() always re-checks live.
         void this.refresh().catch(() => {})
       }
@@ -362,8 +398,7 @@ class MacHelperBackend implements PresenceBackend {
     return this.refresh()
   }
 
-  /** File ownership and mode, then the code signature pinned by cdhash (trust on first use). */
-  private async check(): Promise<PresenceAvailability> {
+  private async check(): Promise<CheckedHelper> {
     if (this.identity) {
       if (!(await verifyPresenceIdentity(this.codeRoot, this.identity, this.execFile)))
         return {
@@ -377,17 +412,39 @@ class MacHelperBackend implements PresenceBackend {
         if (error instanceof AppError) return { status: 'unavailable', reason: 'cdhash-mismatch', message: error.message }
         throw error
       }
-      return { status: 'available', backend: 'macos-helper' }
+      return { executable: presenceLauncherPath(this.codeRoot) }
     }
-    if (this.policy.get().presence.mode === 'identity' || this.policy.presenceIdentityPinned())
+    const pin = await this.policy.presencePin()
+    if (pin.mode === 'cdhash') return this.checkDevelopmentHelper(presenceHelperPath(this.codeRoot))
+    if (pin.mode === 'inconsistent')
       return {
         status: 'unavailable',
         reason: 'helper-signature',
-        message: '此数据目录使用发布确认组件，开发构建不能替代它。请打开已签名的 Latch。',
+        message: pin.missing
+          ? '本机确认的发布身份记录不完整。请停止 Host，用原发布者签名的应用运行 latch presence repin。'
+          : '本机确认的发布身份与审计记录不一致。请核对数据来源，或恢复完整备份。',
       }
+    const identity = presenceIdentity(RELEASE_TEAM)
+    if (PACKAGED || pin.hash !== identity.hash)
+      return { status: 'unavailable', reason: 'helper-signature', message: '此目录已固定发布签名身份。请使用原发布者签名的 Latch。' }
+    for (const root of this.installedRoots()) {
+      const directory = join(root, 'dist', 'native')
+      if ((await realpath(directory).catch(() => undefined)) !== directory) continue
+      if (await verifyPresenceIdentity(root, identity, this.execFile))
+        return { executable: presenceLauncherPath(root), installedHelper: true }
+    }
+    return {
+      status: 'unavailable',
+      reason: 'helper-signature',
+      message: '找不到签名可核验的正式版确认组件。请将正式版 Latch.app 安装到“应用程序”，或用 pnpm desktop:dev 单独开发。',
+    }
+  }
+
+  /** File ownership and mode, then the code signature pinned by CDHash (trust on first use). */
+  private async checkDevelopmentHelper(path: string): Promise<CheckedHelper> {
     let info
     try {
-      info = await lstat(this.path)
+      info = await lstat(path)
     } catch {
       return { status: 'unavailable', reason: 'helper-missing', message: MISSING_MESSAGE }
     }
@@ -395,11 +452,11 @@ class MacHelperBackend implements PresenceBackend {
     if (!info.isFile() || info.isSymbolicLink() || (info.mode & 0o022) !== 0 || (info.uid !== uid && info.uid !== 0)) {
       return { status: 'unavailable', reason: 'helper-signature', message: SIGNATURE_MESSAGE }
     }
-    const signatureValid = async () => (await this.execFile(CODESIGN, ['--verify', '--strict', this.path])).code === 0
+    const signatureValid = async () => (await this.execFile(CODESIGN, ['--verify', '--strict', path])).code === 0
     let pinned = this.policy.get().presence.helperCdhash
     if (pinned === null) {
       if (!(await signatureValid())) return { status: 'unavailable', reason: 'helper-signature', message: SIGNATURE_MESSAGE }
-      const details = await this.execFile(CODESIGN, ['-dvvv', this.path])
+      const details = await this.execFile(CODESIGN, ['-dvvv', path])
       const cdhash = /^CDHash=([0-9a-f]{40})$/mu.exec(details.stderr)?.[1]
       if (details.code !== 0 || !cdhash) return { status: 'unavailable', reason: 'helper-signature', message: SIGNATURE_MESSAGE }
       // Refused when an earlier pin was lost: the binary here is not necessarily the one first trusted.
@@ -412,8 +469,8 @@ class MacHelperBackend implements PresenceBackend {
       }
       pinned = cdhash
     }
-    const requirement = await this.execFile(CODESIGN, ['--verify', '--strict', `-R=cdhash H"${pinned}"`, this.path])
-    if (requirement.code === 0) return { status: 'available', backend: 'macos-helper' }
+    const requirement = await this.execFile(CODESIGN, ['--verify', '--strict', `-R=cdhash H"${pinned}"`, path])
+    if (requirement.code === 0) return { executable: path }
     if (await signatureValid()) return { status: 'unavailable', reason: 'cdhash-mismatch', message: MISMATCH_MESSAGE }
     return { status: 'unavailable', reason: 'helper-signature', message: SIGNATURE_MESSAGE }
   }
@@ -427,9 +484,9 @@ class MacHelperBackend implements PresenceBackend {
   }): Promise<PresenceOutcome> {
     if (request.signal.aborted) return { result: 'cancelled' }
     // Checked again right before every run, never from the cache.
-    const availability = await this.check()
-    this.cached = { at: Date.now(), value: availability }
-    if (availability.status !== 'available') return { result: 'error', message: availability.message }
+    const target = await this.check()
+    this.remember(target)
+    if (!('executable' in target)) return { result: 'error', message: target.message }
     if (request.signal.aborted) return { result: 'cancelled' }
     const input = `${JSON.stringify({
       v: 2,
@@ -443,7 +500,7 @@ class MacHelperBackend implements PresenceBackend {
       try {
         // The launcher remains a path-based spawn after a disk signature check. Its native check binds the suspended
         // helper child, not this first hop; same-user replacement of the app/launcher is outside the Host's boundary.
-        child = this.spawn(this.identity ? presenceLauncherPath(this.codeRoot) : this.path, [], {
+        child = this.spawn(target.executable, [], {
           env: {},
           cwd: '/',
           stdio: ['pipe', 'pipe', 'ignore'],
@@ -476,14 +533,16 @@ class MacHelperBackend implements PresenceBackend {
           finish({ result: 'error', message: '本机确认组件返回了无效结果' })
         }
       })
-      child.once('exit', () => finish(parseHelperOutput(output.toString('utf8'), request.preview.nonce, request.previewHash)))
+      child.once('exit', () =>
+        finish(parseHelperOutput(output.toString('utf8'), request.preview.nonce, request.previewHash, target.installedHelper)),
+      )
       child.stdin?.on('error', () => {})
       child.stdin?.end(input)
     })
   }
 }
 
-function parseHelperOutput(text: string, nonce: string, previewHash: string): PresenceOutcome {
+function parseHelperOutput(text: string, nonce: string, previewHash: string, installedHelper = false): PresenceOutcome {
   const malformed: PresenceOutcome = { result: 'error', message: '本机确认组件返回了无效结果' }
   const line = text.split('\n')[0] ?? ''
   let value: unknown
@@ -507,6 +566,15 @@ function parseHelperOutput(text: string, nonce: string, previewHash: string): Pr
     case 'error':
       if (record.error === 'biometry-lockout')
         return { result: 'error', message: 'Touch ID 已锁定，下次确认改用登录密码', failure: 'biometry-lockout' }
+      if (
+        installedHelper
+        && (record.error === 'preview-invalid' || record.error === 'reason-mismatch' || record.error === 'request-invalid')
+      )
+        return {
+          result: 'error',
+          failure: 'helper-incompatible',
+          message: '正式版确认组件无法核对本次内容。请更新 Latch.app 或使用 pnpm desktop:dev。',
+        }
       return {
         result: 'error',
         message:
@@ -526,7 +594,6 @@ export interface ConfirmationRecord extends ConfirmationTicket {
   previewHash: string
   requesterDeviceId?: string
   method?: 'biometric' | 'password' | 'cli'
-  failure?: 'biometry-lockout'
   settled: Promise<PresenceOutcome>
 }
 
@@ -576,6 +643,10 @@ export class PresenceService {
 
   get backendKind(): PresenceBackend['kind'] {
     return this.backend.kind
+  }
+
+  get pending(): boolean {
+    return this.active?.record.status === 'pending'
   }
   private readonly entries = new Map<string, Entry>()
   private active?: Entry
@@ -632,7 +703,7 @@ export class PresenceService {
    * holding an anonymous/silent action back. A caller checks first when a refusal must not spend something single-use.
    */
   async assertCanRequest(action: PresenceAction, revealBlocking = false, options?: { allowDuringActiveL3?: boolean }): Promise<void> {
-    const availability = await this.backend.availability()
+    const availability = await this.backend.availability(true)
     if (availability.status !== 'available')
       throw new AppError(503, 'presence-unavailable', `本机确认不可用：${availability.message}`, {
         presenceUnavailableReason: availability.reason,

@@ -19,6 +19,9 @@ import {
 } from '../scripts/desktop-host.ts'
 import { queryHostInfo, readHostState } from '../src/host-state.ts'
 import { defaultPolicy } from '../src/policy.ts'
+import { planHostFormat } from '../src/data-format.ts'
+import { runStop } from '../scripts/stop-core.ts'
+import { presenceIdentity, RELEASE_TEAM } from '../src/presence-identity.ts'
 
 const require = createRequire(import.meta.url)
 const TSX = pathToFileURL(require.resolve('tsx/esm')).href
@@ -78,7 +81,7 @@ const server = createServer((req, res) => {
   let activity = { running: 0, waiting: 0 }
   try { activity = JSON.parse(readFileSync(join(dataDir, 'busy.json'), 'utf8')) } catch {}
   res.writeHead(200, { 'content-type': 'application/json' })
-  res.end(JSON.stringify({ ...info, activeSessions: activity.running + activity.waiting, activity }))
+  res.end(JSON.stringify({ ...info, activeSessions: activity.running + activity.waiting, activity, terminals: activity.terminals, restartBlocked: activity.restartBlocked }))
 })
 server.listen(socketPath, () => {
   const state = { version: 2, pid: process.pid, hostId: info.hostId, instanceId, socketPath, loopbackOrigin: info.loopbackOrigin, tlsOrigin: null, startedAt, dataDir }
@@ -102,6 +105,80 @@ function cleanEnvironment(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
 }
 
 describe('desktop Host launch', () => {
+  it('records the format only after an accepted start and never replays that choice on the next rebuild', async () => {
+    const home = await directory()
+    const dataDir = join(home, 'data')
+    await mkdir(dataDir, { mode: 0o700 })
+    const before = JSON.stringify({
+      ...defaultPolicy('darwin'),
+      presence: {
+        backend: 'none',
+        mode: 'identity',
+        identityHash: presenceIdentity(RELEASE_TEAM).hash,
+        helperCdhash: null,
+      },
+    })
+    await writeFile(join(dataDir, 'policy.json'), before, { mode: 0o600 })
+    const flags = ['--data-dir', dataDir, '--demo', '--port', '0', '--workspace', join(home, 'workspace')]
+    const options = desktopLaunchOptions([...flags, '--allow-data-upgrade'], home, cleanEnvironment({ HOME: home }))
+    const startup = { script: resolve('apps/host/scripts/start.ts'), nodeArgs: ['--import', TSX], home }
+    const host = await ensureDesktopHost(options, startup)
+    stopLater(host.pid)
+    expect(host.reused).toBe(false)
+    const record = JSON.parse(await readFile(join(dataDir, DESKTOP_LAUNCH_FILE), 'utf8'))
+    expect(record.launch.args).toEqual(flags)
+    const marker = JSON.parse(await readFile(join(dataDir, 'host-format.json'), 'utf8'))
+    expect(marker.actions).toMatch(/^[a-f0-9]{64}$/u)
+    expect(JSON.parse(await readFile(join(dataDir, 'policy.json'), 'utf8')).presence).toEqual(JSON.parse(before).presence)
+    expect(await planHostFormat(dataDir, false)).toBe('unchanged')
+  }, 90_000)
+
+  it('runs a separate, repeatable development Host alongside an existing Host and never forwards its settings', async () => {
+    const root = await directory()
+    const env = cleanEnvironment({
+      HOME: root,
+      LATCH_DATA_DIR: join(root, 'daily'),
+      LATCH_PORT: '4317',
+      LATCH_MODEL: 'daily',
+      LATCH_WORKSPACE: join(root, 'personal'),
+      LATCH_TLS_KEY: 'private',
+    })
+    const script = await fakeHostScript()
+    const regular = desktopLaunchOptions([], root, env)
+    const options = desktopLaunchOptions(['--dev', '--demo'], root, env, root)
+    expect(options.desktopDataDir).toBeTruthy()
+    expect(regular.desktopDataDir).toBeUndefined()
+    expect(options.dataDir).not.toBe(regular.dataDir)
+    expect(options.repeatable).toBe(true)
+    expect(options.args).toEqual(['--data-dir', options.dataDir, '--dev', '--demo'])
+    expect(Object.keys(options.env).filter(key => key.startsWith('LATCH_'))).toEqual([])
+    const daily = await ensureDesktopHost(regular, { script, home: root })
+    stopLater(daily.pid)
+    const separate = await ensureDesktopHost(options, { script, home: root })
+    stopLater(separate.pid)
+    expect(separate.pid).not.toBe(daily.pid)
+    expect(await ensureDesktopHost(options, { script, home: root })).toMatchObject({ pid: separate.pid, reused: true })
+    expect(await probeDesktopHost(regular.dataDir)).toMatchObject({ pid: daily.pid })
+    expect(JSON.parse(await readFile(join(options.dataDir, DESKTOP_LAUNCH_FILE), 'utf8')).launch.args).toEqual(options.args)
+  })
+
+  it('reports a release Host from verified host-info even with no launch record, and leaves it running', async () => {
+    const root = await directory()
+    const script = await fakeHostScript()
+    await writeFile(script, FAKE_HOST.replace('devMode: true', 'devMode: false'))
+    const options = desktopLaunchOptions(['--data-dir', join(root, 'host')], root, cleanEnvironment())
+    const host = await ensureDesktopHost(options, { script })
+    stopLater(host.pid)
+    await writeFile(script, FAKE_HOST)
+    for (const record of [true, false]) {
+      if (!record) await rm(join(options.dataDir, DESKTOP_LAUNCH_FILE))
+      const reused = await ensureDesktopHost(options, { script })
+      expect(reused).toMatchObject({ reused: true, pid: host.pid })
+      expect(reused.notice).toContain('正式版 Host')
+      expect(reused.notice).toContain('pnpm desktop:dev')
+    }
+  })
+
   it('starts a Host in the chosen directory, verifies it over host.sock and reuses only that instance', async () => {
     const root = await directory()
     const cwd = join(root, 'cwd')
@@ -290,6 +367,10 @@ describe('desktop Host launch', () => {
     const same = await ensureDesktopHost(options, { script })
     expect(same).toMatchObject({ pid: first.pid, reused: true })
     expect(same.notice).toBeUndefined()
+    const stopIo = { cwd: root, env: cleanEnvironment(), program: 'pnpm latch', out: vi.fn(), error: vi.fn() }
+    expect(await runStop([...options.args, '--reason', 'restart'], stopIo, 'earlier-instance')).toBe(1)
+    expect(stopIo.error).toHaveBeenCalledWith(expect.stringContaining('已变化'))
+    expect(alive(first.pid)).toBe(true)
 
     // A rebuild while a session waits for an approval: kept, and said so.
     const rebuild = (mark: string) => writeFile(script, `${FAKE_HOST}\n// ${mark}\n`)
@@ -300,8 +381,24 @@ describe('desktop Host launch', () => {
     expect(busy.notice?.split('\n')[0]).toBe('检测到新的构建，但有会话正在运行或等待审批，未重启 Host；结束后在 Latch 中点「重启 Latch」。')
     expect(alive(first.pid)).toBe(true)
 
-    // Idle: stopped (announced, SIGTERM, waited for) and started again from the build on disk.
+    for (const extra of [{ terminals: 1 }, { restartBlocked: true }]) {
+      await writeFile(join(dataDir, 'busy.json'), JSON.stringify({ running: 0, waiting: 0, ...extra }))
+      expect(await runStop([...options.args, '--reason', 'restart'], stopIo, first.instanceId)).toBe(1)
+      expect(await ensureDesktopHost(options, { script })).toMatchObject({
+        pid: first.pid,
+        reused: true,
+        notice: expect.stringContaining('未完成的操作'),
+      })
+    }
     await rm(join(dataDir, 'busy.json'))
+    // A live, idle Host must survive a preflight refusal, even for an explicit upgrade.
+    const marker = join(dataDir, 'host-format.json')
+    await writeFile(marker, JSON.stringify({ v: 1, revision: 999, actions: 'a'.repeat(64) }))
+    await expect(ensureDesktopHost({ ...options, allowUpgrade: true }, { script })).rejects.toMatchObject({ code: 'host-format-newer' })
+    expect(await probeDesktopHost(dataDir)).toMatchObject({ pid: first.pid })
+    await rm(marker)
+
+    // Idle: stopped (announced, SIGTERM, waited for) and started again from the build on disk.
     const restarted = await ensureDesktopHost(options, { script, timeoutMs: 10_000 })
     stopLater(restarted.pid)
     expect(restarted.reused).toBe(false)
@@ -311,14 +408,14 @@ describe('desktop Host launch', () => {
     expect(JSON.parse(await readFile(join(dataDir, DESKTOP_LAUNCH_FILE), 'utf8'))).toMatchObject({ pid: restarted.pid })
     expect(await ensureDesktopHost(options, { script })).toMatchObject({ pid: restarted.pid, reused: true })
 
-    // Not the Host the record names (`pnpm start`, another checkout): reused as before, its build not compared.
+    // A Host the record does not name is kept and identified as a different build.
     await rebuild('third build')
     const recordPath = join(dataDir, DESKTOP_LAUNCH_FILE)
     const record = JSON.parse(await readFile(recordPath, 'utf8'))
     await writeFile(recordPath, JSON.stringify({ ...record, pid: restarted.pid + 1 }))
     const foreign = await ensureDesktopHost(options, { script })
     expect(foreign).toMatchObject({ pid: restarted.pid, reused: true })
-    expect(foreign.notice).toBe(same.notice)
+    expect(foreign.notice).toContain('另一构建')
     // Settings from the environment that this launch does not have: kept, rather than started without them.
     await writeFile(recordPath, JSON.stringify({ ...record, launch: null }))
     const environment = await ensureDesktopHost(options, { script })
@@ -485,6 +582,7 @@ process.exit(3)`,
       environment: false,
     })
     expect(ignoredLaunch(undefined, host, { args, repeatable: true })).toEqual({ flags: ['--demo', '--workspace'], environment: false })
+    expect(ignoredLaunch(undefined, host, { args: ['--data-dir', '/d', '--dev'], repeatable: true })).toBeUndefined()
     expect(ignoredLaunch({ ...record, pid: 7 }, host, { args, repeatable: false })).toEqual({
       flags: ['--demo', '--workspace'],
       environment: true,

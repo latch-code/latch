@@ -288,6 +288,7 @@ function parseHostInfo(value) {
   if (!value || typeof value !== 'object') return undefined
   if (value.product !== 'Latch' || typeof value.hostId !== 'string' || typeof value.instanceId !== 'string') return undefined
   if (!Number.isInteger(value.pid) || typeof value.devMode !== 'boolean') return undefined
+  if (value.presence?.installedHelper !== undefined && value.presence.installedHelper !== true) return undefined
   // Optional, as in host-state.ts: running sessions and waiting approvals, which the desktop app keeps the Mac awake for.
   if (value.activity !== undefined && !isActivity(value.activity)) return undefined
   // Optional: the next due time and running count of schedules whose Agent asked to keep the Mac awake (lifecycle.cjs).
@@ -316,6 +317,7 @@ function parseHostInfo(value) {
       return undefined
   }
   if (value.terminals !== undefined && !(Number.isInteger(value.terminals) && value.terminals >= 0)) return undefined
+  if (value.restartBlocked !== undefined && value.restartBlocked !== true) return undefined
   return value
 }
 

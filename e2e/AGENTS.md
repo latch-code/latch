@@ -9,7 +9,7 @@ Vitest，临时 Host，隔离剪贴板。
 | `helpers/layout.ts`、`helpers/motion.ts`、`helpers/visual.ts`、`helpers/security.ts` | 可达与溢出、按 Host ID 打开会话、手机栈、关闭设置；按令牌读出的过渡与动画；视觉截图的视口、固定时钟与冻结的动作（`stillMotion`）、截图、索引与逐像素比较；向页面注入样式并核对安全界面不变 |
 | `vitest.config.ts` | 文件依次运行，用例/钩子 120 秒 |
 
-`desktop-native.e2e.ts` 检查 Mac 手机配置、系统确认接线、三宽浅深色和样式覆盖；只截无邀请的设置，生成的二维码不截图。
+`desktop-rebuild.e2e.ts` 验双开。`desktop-native.e2e.ts` 验 Mac 手机配置、确认接线、三宽浅深色和样式覆盖，只截无邀请的设置，二维码不截图。
 `workbench-keyboard.e2e.ts` 验证矮窗输入、审批菜单、键盘和焦点；`shell.e2e.ts` 验起始页、看板与旧顶栏迁移。
 `desktop-terminal.e2e.ts` 用假 shell；`team-auto.e2e.ts` 验依赖、审批与交回。
 

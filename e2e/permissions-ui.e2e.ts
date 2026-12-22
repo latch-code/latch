@@ -346,17 +346,6 @@ describe('permission states in a browser', () => {
     const card = page.locator('[data-approval-id]')
     const reject = card.getByRole('button', { name: '拒绝', exact: true })
     await expect.poll(() => card.getAttribute('data-arming')).toBeNull()
-    const state = await page.evaluate(() => ({
-      sheets: [...document.querySelectorAll<HTMLDialogElement>('dialog.ui-sheet')].map(sheet => ({
-        tag: sheet.tagName,
-        open: sheet.open,
-        visible: sheet.checkVisibility(),
-      })),
-      openLayers: document.querySelectorAll(':popover-open:not([role="tooltip"]), dialog[open]').length,
-    }))
-    await writeFile(`${OUTPUT}/retained-sheet-state.json`, JSON.stringify(state, null, 2) + '\n')
-    expect(state.sheets.some(sheet => !sheet.open && !sheet.visible)).toBe(true)
-    expect(state.openLayers).toBe(0)
     await reject.focus()
     await expect.poll(() => activeKeys(card, '拒绝')).toBe('Escape')
     for (const flags of [
@@ -396,6 +385,22 @@ describe('permission states in a browser', () => {
       await page.keyboard.press('ArrowDown')
       await expect.poll(() => activeKeys(card, '拒绝')).toBe('Escape')
       await page.screenshot({ path: `${OUTPUT}/approval-after-sheet-1440-light.png`, animations: 'disabled' })
+      // The menu mounts a popover at desktop width. Only a phone keeps the closed sheet in the document.
+      await page.setViewportSize({ width: 390, height: 1000 })
+      const more = card.getByRole('button', { name: '更多', exact: true })
+      await expect.poll(() => more.getAttribute('aria-haspopup')).toBe('dialog')
+      await reject.focus()
+      const state = await page.evaluate(() => ({
+        sheets: [...document.querySelectorAll<HTMLDialogElement>('dialog.ui-sheet')].map(sheet => ({
+          tag: sheet.tagName,
+          open: sheet.open,
+          visible: sheet.checkVisibility(),
+        })),
+        openLayers: document.querySelectorAll(':popover-open:not([role="tooltip"]), dialog[open]').length,
+      }))
+      await writeFile(`${OUTPUT}/retained-sheet-state.json`, JSON.stringify(state, null, 2) + '\n')
+      expect(state.sheets.some(sheet => !sheet.open && !sheet.visible)).toBe(true)
+      expect(state.openLayers).toBe(0)
       await page.keyboard.press('Escape')
       await expect.poll(async () => (await detail(sessionId)).summary.status).toBe('idle')
       expect((await detail(sessionId)).messages.find(message => message.role === 'tool')?.tool?.decision).toMatchObject({

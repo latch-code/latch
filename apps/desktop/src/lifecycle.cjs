@@ -593,6 +593,8 @@ function createHostSupervisor(options) {
       const activity = activityOf(result.info)
       if (activity.running + activity.waiting > 0)
         return { ok: false, error: 'host-busy', message: '有会话正在运行或等待审批，结束后再重新启动 Host。' }
+      if (result.info.terminals || result.info.restartBlocked)
+        return { ok: false, error: 'host-busy', message: '仍有终端、排队的消息或未完成的操作。请先关闭终端或等操作完成，再重新启动。' }
       stopping = true
       try {
         await report(live.socketPath, { state: 'stopping', reason: 'restart' }).catch(() => {})
