@@ -1378,6 +1378,10 @@ struct PhoneWindowKey: Equatable {
     var previewing = false
     private var refreshId: UUID?
     private var pendingEvent: (NativeEvent, NativeWorkspaceEvents, String?, NativeJSON)?
+    /** Running sessions send an event for every phase; each refresh republishes the whole list, so they start this far apart. */
+    private static let eventRefreshFloor: Duration = .milliseconds(500)
+    private var lastEventRefreshAt: ContinuousClock.Instant?
+    private var eventRefreshDelay: Task<Void, Error>?
     private var expiryTask: Task<Void, Never>?
     private let listPublication = NativeListPublication()
     private var initialListTask: Task<Void, Never>?
@@ -3112,7 +3116,7 @@ struct PhoneWindowKey: Equatable {
         }
         eventTask?.cancel()
         bodyRead?.cancelPending()
-        refreshTask?.cancel(); refreshTask = nil; refreshId = nil; pendingEvent = nil
+        refreshTask?.cancel(); refreshTask = nil; refreshId = nil; pendingEvent = nil; lastEventRefreshAt = nil
         streamGeneration = UUID()
         let streamId = streamGeneration
         streamSessionId = selected
@@ -3353,17 +3357,31 @@ struct PhoneWindowKey: Equatable {
             repairing = true
         }
     }
+    /** The first event after a quiet spell waits 25 ms; a burst waits out the floor, unless the Host asks for a new checkpoint. */
+    private func waitForEventRefresh() async throws {
+        if pendingEvent?.3["resumeRequired"].bool != true, let last = lastEventRefreshAt,
+           case let wait = Self.eventRefreshFloor - .milliseconds(25) - last.duration(to: .now), wait > .zero {
+            let delay = Task { try await Task.sleep(for: wait) }
+            eventRefreshDelay = delay
+            // A cancelled refresh must end at once: while it lives, `scheduleEventRefresh` starts no other.
+            _ = await withTaskCancellationHandler { await delay.result } onCancel: { delay.cancel() }
+            if eventRefreshDelay == delay { eventRefreshDelay = nil }
+        }
+        try await Task.sleep(for: .milliseconds(25))
+    }
     private func scheduleEventRefresh(workspace: NativeWorkspace, generation current: UUID, stream streamId: UUID) {
+        if pendingEvent?.3["resumeRequired"].bool == true { eventRefreshDelay?.cancel() }
         guard refreshTask == nil else { return }
         let id = UUID(); refreshId = id
         refreshTask = Task {
             defer { if refreshId == id { refreshId = nil; refreshTask = nil } }
             do {
                 while pendingEvent != nil {
-                    try await Task.sleep(for: .milliseconds(25))
+                    try await waitForEventRefresh()
                     guard current == generation, streamGeneration == streamId, let (event, source, selected, value) = pendingEvent else { return }
                     pendingEvent = nil
                     if value["resumeRequired"].bool { try await workspace.forgetCursor(sessionId: selected) }
+                    lastEventRefreshAt = .now
                     guard await refresh(includeSelectedBody: selected != nil), current == generation, streamGeneration == streamId else { return }
                     let applied = selected == nil ? snapshot["revision"].integer : detail["sync"]["revision"].integer
                     guard let applied else { return }
