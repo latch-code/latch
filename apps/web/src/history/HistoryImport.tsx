@@ -30,6 +30,7 @@ import {
   RefreshGlyph,
   WarningGlyph,
 } from '@latch-code/ui'
+import { useScopedComputerName } from '../core/hostRegistry.tsx'
 import { useApi } from '../core/hostScope.tsx'
 import { computerName, HISTORY_COPY } from '../core/securityCopy.ts'
 import { MarkTile } from '../components/BrandTile.tsx'
@@ -61,7 +62,7 @@ const COPY = defineCopy(
     cannotList: '这个 Harness 不能列出已有会话',
     notDeclared: (value1: string) => `${value1} 没有声明列出与加载会话。`,
     signIn: (value1: string) => `${value1} 还没登录`,
-    withCommand: '在这台 Mac 的终端里运行这条命令，登录后重试。',
+    withCommand: (computer: string) => `在 ${computer} 的终端里运行这条命令，登录后重试。`,
     useOwnLogin: '按它自己的方式登录后重试。',
     copyLogin: '复制登录命令',
     retry: '重试',
@@ -113,7 +114,7 @@ const COPY = defineCopy(
     cannotList: 'This Harness cannot list existing sessions',
     notDeclared: (value1: string) => `${value1} has not declared session listing and loading support.`,
     signIn: (value1: string) => `Sign in to ${value1}`,
-    withCommand: 'Run this command in Terminal on this Mac. Sign in and try again.',
+    withCommand: (computer: string) => `Run this command in a terminal on ${computer}. Sign in and try again.`,
     useOwnLogin: 'Use its own sign-in method and try again.',
     copyLogin: 'Copy login command',
     retry: 'Retry',
@@ -436,6 +437,7 @@ function ListBody({
   onRetry: () => void
   onRow: (row: HistoryRow) => void
 }) {
+  const computer = useScopedComputerName()
   const view = listView(state)
   const now = new Date()
   if (view.kind === 'loading')
@@ -459,7 +461,7 @@ function ListBody({
       <EmptyState
         className="history-state"
         title={COPY.signIn(source.label)}
-        description={command ? COPY.withCommand : COPY.useOwnLogin}
+        description={command ? COPY.withCommand(computer) : COPY.useOwnLogin}
         action={
           <div className="history-login">
             {command && (

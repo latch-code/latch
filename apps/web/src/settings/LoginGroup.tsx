@@ -7,6 +7,7 @@ import { HarnessLoginSteps, loginDoubted, loginEndDay, loginEndsSoon, useLoginSt
 import { VisibleText } from '../components/VisibleText.tsx'
 import { readHarnessCatalogue, readNeedsLogin } from '../composer/harnessCatalogue.tsx'
 import { errorMessage, inlineError, MessageError } from '../core/api.ts'
+import { useScopedComputerName } from '../core/hostRegistry.tsx'
 import { useApi } from '../core/hostScope.tsx'
 import type { LoginSurface } from '../panel/terminal/loginRuns.ts'
 import { IconTile, SettingsGroup, SettingsRow } from './common.tsx'
@@ -32,8 +33,8 @@ const COPY = defineCopy(
     logout: '退出登录',
     switchAccount: '换账号',
     expires: (day: string) => `${day}到期`,
-    confirmLogout: (name: string) =>
-      `退出 ${name} 的登录？之后要重新登录才能开始会话。这台 Mac 上别处用的是同一份登录时，那里也会退出。有会话正在运行时不能退出。`,
+    confirmLogout: (name: string, computer: string) =>
+      `退出 ${computer} 上的 ${name} 登录？之后要重新登录才能开始会话。这台电脑上共用这份登录的其他程序也会退出。有会话正在运行时不能退出。`,
   },
   {
     checking: 'Checking login status',
@@ -54,8 +55,8 @@ const COPY = defineCopy(
     logout: 'Log out',
     switchAccount: 'Switch account',
     expires: (day: string) => `Expires ${day}`,
-    confirmLogout: (name: string) =>
-      `Log out of ${name}? To start sessions again, you’ll need to log in. Other apps on this Mac that share this login will also be signed out. Wait for running sessions to finish before logging out.`,
+    confirmLogout: (name: string, computer: string) =>
+      `Log out of ${name} on ${computer}? To start sessions again, you’ll need to log in. Other apps on that computer that share this login will also be signed out. Wait for running sessions to finish before logging out.`,
   },
 )
 
@@ -76,6 +77,7 @@ export function LoginGroup({
   probe?: AgentProbeResult | undefined
 }) {
   const api = useApi()
+  const computer = useScopedComputerName()
   const login = harness.login
   const { status, label, expiresAt, loading, check } = useLoginStatus(harness, allowed, probe)
   const [checking, setChecking] = useState(false)
@@ -90,7 +92,7 @@ export function LoginGroup({
   const canVerify = Boolean(
     !login.checkable && login.verifyByRead && allowed && harness.catalogueRead && harness.status === 'ready' && harness.offer === undefined,
   )
-  const needsLogin = status === 'unauthenticated' || (!login.checkable && readNeedsLogin(harness))
+  const needsLogin = status === 'unauthenticated' || readNeedsLogin(harness)
   const signedIn = status === 'authenticated' && !needsLogin
   const doubted = loginDoubted(signedIn ? 'authenticated' : status, probe)
   const soon = signedIn && loginEndsSoon(expiresAt)
@@ -223,7 +225,7 @@ export function LoginGroup({
           title={COPY.logout}
           danger
           confirmLabel={COPY.logout}
-          message={COPY.confirmLogout(name)}
+          message={COPY.confirmLogout(name, computer)}
           onClose={() => {
             setLeaving(false)
           }}

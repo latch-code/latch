@@ -233,6 +233,7 @@ describe('a read refused for want of a login', () => {
   })
 
   it('stops once something newer says it is logged in: a running process, or a session started since', () => {
+    expect(readNeedsLogin({ ...harness(refused), login: { checkable: true } })).toBe(false)
     expect(readNeedsLogin({ ...harness(refused), login: { reported: { status: 'authenticated' } } })).toBe(false)
     expect(readNeedsLogin({ ...harness(refused), login: { reported: { status: 'unknown' } } })).toBe(true)
     expect(readNeedsLogin({ ...harness(refused), catalogue: list('2026-11-15T03:05:00.000Z') })).toBe(false)

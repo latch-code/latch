@@ -100,7 +100,7 @@ function statusProgram(
 ): { path: string; args: readonly string[] } | undefined {
   const { preset, profile } = selectProfile(record)
   const status = profile?.loginStatus
-  if (!status || !preset || !find) return undefined
+  if (!status || !preset || !find || status.unlessEnv?.some(name => hasConfiguredEnv(record.env, name))) return undefined
   // The adapter's own, or for a harness with no login command (its vendor's own flow), the preset's program.
   if (status.program === 'adapter' || !preset.login) {
     const path = find(routeCommand(record, preset))
@@ -109,6 +109,16 @@ function statusProgram(
   const program = loginProgram(record, find)
   const args = program?.bundled ? status.bundledArgs : status.args
   return program && args ? { path: program.path, args } : undefined
+}
+
+/** An old CLI might treat an unsupported login flag as an interactive sign-in. */
+function supportsStatusFlag(minimum: string | undefined, version: string | undefined): boolean {
+  return !minimum || (version !== undefined && (compareVersions(version, minimum) ?? -1) >= 0)
+}
+
+export function supportsLoginStatus(record: AgentRecord, version: string | undefined): boolean {
+  const status = selectProfile(record).profile?.loginStatus
+  return !!status && supportsStatusFlag(status.sinceVersion, version) && statusProgram(record) !== undefined
 }
 
 /** The preset's program and fixed arguments for a profile's no-session `loginRequest`, when the Host may run it. */
@@ -377,11 +387,19 @@ export function forgetObservedLogin(record: AgentRecord): boolean {
  * rest of the page: a check that times out, crashes or says anything else is `unknown`, which no client presents as
  * logged out.
  */
-export async function checkLogin(record: AgentRecord, options: RunOptions = {}): Promise<LoginCheck> {
+export async function checkLogin(record: AgentRecord, options: RunOptions & { version?: string } = {}): Promise<LoginCheck> {
   const { profile } = selectProfile(record)
   const status = profile?.loginStatus
   const program = statusProgram(record)
-  if (status && program) {
+  let version = options.version
+  if (status?.sinceVersion && program && !version) {
+    const deadline = Date.now() + Math.min(options.timeoutMs ?? STATUS_TIMEOUT_MS, STATUS_TIMEOUT_MS)
+    version = await readOwnVersion(record, program.path, { ...options, env: status.env }).catch(() => undefined)
+    const left = deadline - Date.now()
+    if (left <= 0 || options.signal?.aborted) return { status: 'unknown' }
+    options = { ...options, timeoutMs: left }
+  }
+  if (status && program && supportsStatusFlag(status.sinceVersion, version)) {
     let result: { code: number | null; output: string; stdout: string } | undefined
     try {
       result = await runProgram(record, program.path, program.args, {

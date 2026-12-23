@@ -5,7 +5,14 @@ import { AGENT_PRESETS, isReservedAgentEnvName, isRetiredAgentPreset, runsPreset
 import { AppError, type ConfigChangeClass } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import { resolveCommand } from './command.ts'
-import { antigravityAdcProfile, antigravityFixedPermissions, antigravitySkipsPermissions } from './profiles/antigravity.ts'
+import { usesSshLogin } from './login-shell.ts'
+import {
+  antigravityAdcProfile,
+  antigravityFixedPermissions,
+  antigravityProfile,
+  antigravitySkipsPermissions,
+  antigravitySshProfile,
+} from './profiles/antigravity.ts'
 import {
   CURSOR_SDK_PROFILE,
   FALLBACK_PROFILES,
@@ -133,6 +140,7 @@ export function selectProfile(record: AgentRecord, locate: CommandLocator = reso
     && record.args.length === route.args.length
     && record.args.every((arg, index) => arg === route.args[index])
     && isPresetCommand(record.command, route.command, locate)
+  if (verified && profile === antigravityProfile && usesSshLogin()) profile = antigravitySshProfile(record.env)
   const notes =
     preset && redirected.length
       ? [

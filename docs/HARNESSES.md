@@ -366,7 +366,7 @@ OpenCode 2.x 的核对依据是它的源码与按源码手写的回放（`replay
 
 Agent 详情页的「测试启动」：`POST /link/api/agents/:id/probe { requestId }`，要同时有 `admin` 与 `run`，不弹确认。
 
-- 只发 ACP `initialize`，不发 `authenticate`、`session/new` 或提示词。低于版本门槛的命令不运行。
+- 只发 ACP `initialize` 和适用的无会话登录查询，不发 `authenticate`、`session/new` 或提示词。低于版本门槛的命令不运行。
 - 握手最多 15 秒，随后停止进程组并等真实退出。宣告登录状态推送的 Agent 握手后最多等 5 秒。登录检查与版本读取在剩下的时间里并行，每项最多 10 秒；整次最多 20 秒（`AGENT_PROBE_MAX_MS`），页面等 25 秒。Host 关闭会取消并等待探测。
 - `authMethods` 只说明程序提供哪些登录方法，不证明没登录：握手成功只是 `ready`，模型访问未验证。只有明确的 `auth_required` RPC 错误是 `authentication-required`，其他失败是 `failed`。
 - 会话启动与读取可选项的握手也记下 `initialize` 报告的图片与 embeddedContext 能力（`promptCapabilities`，按定义哈希）。
@@ -763,7 +763,7 @@ Claude Agent 与 OpenCode 的预设原先保存的是适配器路线（`claude-a
 | goose | `GOOSE_PATH_ROOT` | 这个目录需要用 `GOOSE_DISABLE_KEYRING=1` 配置文件型凭据。绑定后的 goose 进程使用同一设置。 |
 | Grok Build | `GROK_HOME` | 选择该账号已经配置好的 Grok 目录。 |
 | Cursor | 每个实例各自的 `CURSOR_API_KEY` | 在运行 Host 的电脑填写，使用 [Cursor SDK 路线](#cursor-的-sdk-路线)，编辑定义时需保留专用密钥和预设命令。 |
-| Antigravity | Gemini Enterprise ADC 目录 | 在原生工具配置好 `application_default_credentials.json` 后绑定它所在的目录。CLI 使用 `AGY_ADC_AUTH` 和这份文件，Host 只检查文件元数据。个人 Google 登录继续使用系统钥匙串。ADC 实例不提供个人订阅的额度或退出登录，原生历史目录仍由 CLI 管理。[Google 的 ADC 说明](https://antigravity.google/docs/enterprise) |
+| Antigravity | Gemini Enterprise ADC 目录 | 在原生工具配置好 `application_default_credentials.json` 后绑定它所在的目录。CLI 使用 `AGY_ADC_AUTH` 和这份文件，Host 只检查文件元数据。个人 Google 登录使用 CLI 自己的登录存储（见下文「登录」）。ADC 实例不提供个人订阅的额度或退出登录，原生历史目录仍由 CLI 管理。[Google 的 ADC 说明](https://antigravity.google/docs/enterprise) |
 | Latch 内置 | 各自的模型服务 | 在「设置 › 模型服务」给每个服务命名并分别配置密钥，在模型选择器中按服务选择。 |
 
 在新对话选账号后，模型、思考档位、额度和登录状态均按该实例读取。界面和 API 启动时都默认使用所选账号自己的模型，明确指定的模型服务优先。会话仍属于创建它的 Harness ID。Codex（app-server 线）与 Claude Agent 的会话空闲时可以换到同一预设的另一个可用账号（`capabilities.models.accountSwitch`），需要 `run` 权限，并写入审计 `session.account.changed`；个人 Agent 及其固定聊天在设置页和输入框中仅允许在同预设且共用会话存储（`sessionStore` 相同）的可用账号间切换，不改 Harness，也不跨独立存储切换。目标账号已有缓存目录且不需要跨模型来源分叉会话时，驱动在校验完目录、工作区、版本与模型选项后立即落盘新账号、新启动指纹、目录选项与待应用的 `startConfig`，旧进程在后台停止（不同存储立即解绑，共用存储在下次恢复前等旧进程退出），新进程推迟到下一条消息发送前启动并逐项核对 `startConfig` 与权限模式；在进程尚未重新附着前继续改模型、思考深度或速度同样直接写入 `startConfig` 并在下一轮前核对。目标账号没有缓存目录、选择自定义模型或需要跨来源分叉时，驱动仍当场停掉旧进程并按目标账号重开核对，失败时恢复原账号、路线、原生会话和待发记录。`HarnessInfo.sessionStore` 相同的两个账号共用会话存储（`sharedSessions`，Codex 的 SQLite 家也指向共用目录），新进程恢复同一个原生会话。存储不同，或选择带文字记录重新开始时，旧会话 ID 记在原账号名下，目标账号在下一轮新开会话，Host 的文字记录随下一条消息发送（`Message.accountSeed`）。会话在模型服务上时，选择目标账号自己的模型，换账号与回到自己的登录一次完成。别的账号的进程报告的额度和登录状态不写进所属定义，这一轮结束后由该账号刷新额度；用量记在执行账号名下；删除会话时，每个原生会话在它所在账号的存储里删除。执行账号被移除或停用后，会话拒绝发送，换回所属账号或换到其他账号即可继续。Agent 的服务拒绝原生会话的记录（Codex 的 `invalid_encrypted_content`、Claude 的 thinking 签名错误）时，这一轮按真实失败报错，失败行带 `errorCode: native-session-rejected`，客户端据此只给「带文字记录重新开始」（`reseed`）。其他 Harness 仍用「换到 X 继续」。CLI 没有提供稳定账号标识时，Host 只能核对绑定目录。因此，请为新身份另建目录；在同一目录直接改登，Latch 无法可靠发现身份已经变化。额度页只列 Harness 实际报告的额度。
@@ -774,6 +774,8 @@ Claude Agent 与 OpenCode 的预设原先保存的是适配器路线（`claude-a
 
 Latch 从不替人登录：不调用 `authenticate`，不读凭据文件或钥匙串。它只运行程序自己的命令，并听 Agent 怎么说。
 
+**Linux SSH 上的 Antigravity。** 从 SSH 启动的 Linux Host 和由桌面端通过 SSH 安装的 Linux Host（含 systemd 用户服务）在已验证的个人预设里给 `agy` 设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`，沿用 SSH 终端的文件登录存储。检查登录、读取模型、额度和历史、启动会话使用同一环境。Host 不传递 SSH 连接信息，也不读取或迁移登录文件。自定义命令、绑定 ADC 目录、定义自设存储开关或其他认证的实例保持原样。该 SSH 预设使用独立的启动指纹，按旧指纹启动过的会话需要新开会话。
+
 **登录方式。**
 
 - **Agent 声明的终端登录。** Agent 可以在 `authMethods` 里列 `type: "terminal"` 的方法。握手记下这些方法与宣告它们的程序路径（`src/auth.ts`，只在内存）。方法不能指定程序：运行的就是会话运行的那个程序，加定义的参数，再加方法的 `args`。方法的 `env` 只接受普通变量名，点名 Latch 设置或清除的变量时整个方法丢弃；参数与变量有数量和长度上限。打开终端前重新查找程序，路径变了就拒绝（409 `login-program-changed`）。定义自己的环境变量不写进登录脚本，因为里面可能有密钥。
@@ -783,7 +785,8 @@ Latch 从不替人登录：不调用 `authenticate`，不读凭据文件或钥�
 **状态。**
 
 - **Agent 推送。** codex-acp、Claude Agent 的适配器与 Claude 直连推送 `_auth/status_update`（以 `agentCapabilities._meta.authStatus` 宣告）。Latch 只读 `kind` 与 `label`：`none` 是未登录，`account`、`api_key`、`gateway`、`external` 是已登录，其他是 `unknown`。`label` 显出不可见字符、遮住像密钥的部分、最多 80 字，含 `@` 的整个不用。`account`（email、组织、套餐）在解析时就丢掉。推送只在发出它的进程还在时算数。Claude Agent 的适配器只在 `initialize`、建会话与每轮开始时重读登录，直连只在建会话时读，所以空闲进程的推送可能是旧的。
-- **状态命令（`loginStatus`）。** Codex、Claude Agent、Cursor（ACP 路线）、OpenCode 与 pi 通过程序自己的无会话命令检查；其他没有 `loginRequest` 的 Harness 始终不标 `checkable`。
+- **状态命令（`loginStatus`）。** 以下 Harness 通过程序自己的无会话命令检查。没有状态命令和 `loginRequest` 的 Harness 不标 `checkable`。
+  - Antigravity 的个人登录从 [1.5.28](https://antigravity.google/docs/changelog/) 起用 [`agy login --status`](https://antigravity.google/docs/cli/authentication/)，退出 0 表示已登录，1 表示未登录，其他结果为 `unknown`。只取退出码，关掉自动更新。登录检查与「测试启动」都先确认程序版本，版本未知时不尝试登录子命令。独立检查的版本和登录查询共用 10 秒时限。
   - Codex：`codex login status`（适配器上 `codex-acp cli login status`）。退出 0 算已登录；退出 1 且文字是 `Not logged in` 才算未登录，其他都是 `unknown`。
   - Claude Agent：直连是 `claude auth status --json`，适配器上是它自带 CLI 的 `claude-agent-acp --cli auth status --json`，只读 `loggedIn`、`apiKeySource`、`apiProvider` 与 `loginExpiresAt`。有推送时它仍运行，因为推送里没有到期日。
   - Cursor（ACP）：`cursor-agent status --format json`，只读 `status` 与 `isAuthenticated`（`authenticated`/`true` 算已登录，`unauthenticated`/`false` 算未登录，其他如 `partially-authenticated` 算 `unknown`；`userInfo` 等字段不离开解析函数）。使用 `CURSOR_API_KEY` 的 SDK 路线不运行状态命令。
@@ -791,12 +794,13 @@ Latch 从不替人登录：不调用 `authenticate`，不读凭据文件或钥�
   - pi：`pi --no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files --list-models`（附 `PI_OFFLINE=1`，不加载扩展、不联网），退出 0 且输出模型表头和至少一行模型时算已登录；无可用模型时保持 `unknown`，避免误报由扩展提供的自定义服务。
   - 超时 10 秒。输出只在判断时读一次，可能含账号或部分密钥，不返回、不记录。
 - **不开会话的请求（`loginRequest`）。** 「测试启动」与 `POST /link/api/harnesses/:id/login-status` 均支持（后者在私有空目录启动预设命令，不带自定义参数，最多 10 秒，结束后立即停掉进程）：
-  - Antigravity：`initialize` 后发 `session/list`（不带参数），回答了就是已登录，`-32000 Authentication required` 是未登录，其他都是 `unknown`（1.5.11 核对，已登录一侧用 Gemini API key 夹具；企业 ADC 实例同样适用）。
+  - Antigravity 版本低于 1.5.28、版本未知、绑定企业 ADC 目录，或定义指定 Gemini 密钥、ADC 或网关密钥时，沿用 `initialize` 后的 `session/list`（不带参数）。回答了就是已登录，`-32000 Authentication required` 是未登录，其他都是 `unknown`。
   - Grok Build：`initialize` 后发 `_x.ai/billing`（不开会话、不启动 MCP），回答了就是已登录，`-32000 Authentication required` 是未登录（定义里自设 `XAI_API_KEY` 时按 `unknown` 处理），其他都是 `unknown`（1.0.92 在临时 `GROK_HOME` 核对）。
 - **无状态查询的 Harness（`observed` 与 `verifyByRead`）。** GitHub Copilot、Qwen Code、goose 与自定义 Harness 没有独立的状态命令。使用自己登录的会话或模型读取（对 `session/new` 验证登录的 Copilot 与 Qwen Code，以及任意 Harness 完成一轮后）成功时在内存记下 `observed` 已登录，遇到 `-32000` 时记为未登录；退出登录或打开/结束登录终端时清除。设置里的「登录」卡片在尚未观察到状态时说明「不报告登录状态」；对 `session/new` 验证登录的预设（`verifyByRead`）提供手动「验证登录」按钮（调用 `POST /link/api/agents/:id/catalogue`，`auto: false`，不发提示词），不自动打开会话。
 - **三态接口。** `POST /link/api/harnesses/:id/login-status`（`run`，可带 `fresh`）返回 `{ status, label?, expiresAt? }`。有运行中的进程实时推送过（非 `observed`）、而状态命令说不出更多时直接用推送，不运行程序。两者都有时较新的说了算；标签只取推送的，日期只取命令的，各自只在结果与它的来源都说已登录时给出。结果缓存 30 秒；「测试启动」读到不同的明确状态时缓存作废。`fresh`（「重新检查」）总会再运行程序，只有 2 秒内的上一次 `fresh` 结果能代替它。
 - **审计。** 每次实际运行前写 `agent.login.requested`（写不进就不运行），结束后 `agent.login.checked`，只含 ID 与状态。
-- **不挡发送。** 页面选中 Harness 与窗口回到前台时（尚未确认已登录时）检查；只在 `unauthenticated` 时显示登录说明，登录 10 天内到期时提示，都不挡发送，因为程序才说了算。到期提示可关闭，按 Host、Harness 与本次到期时间记在本机浏览器存储里：10 天内的提示关闭后，到最后 24 小时（或已过到期时间）再次提醒一次；最后一次提醒关闭后本次登录不再提示，重新登录换了新的到期时间恢复提醒，设置里的「登录」卡片仍照常显示到期日。没有状态命令的 Harness 在读模型列表被以没登录拒绝时（`catalogueRead.last.loginRequired`）显示同一行说明。
+- **不挡发送。** 页面选中 Harness 与窗口回到前台时（尚未确认已登录时）检查；只在 `unauthenticated` 时显示登录说明，登录 10 天内到期时提示，都不挡发送，因为程序才说了算。到期提示可关闭，按 Host、Harness 与本次到期时间记在本机浏览器存储里：10 天内的提示关闭后，到最后 24 小时（或已过到期时间）再次提醒一次；最后一次提醒关闭后本次登录不再提示，重新登录换了新的到期时间恢复提醒，设置里的「登录」卡片仍照常显示到期日。
+- **模型列表与登录。** 仅在 Harness 不支持独立检查时，页面才用上次读取被拒（`catalogueRead.last.loginRequired`）判断是否需要登录。支持检查时，读取失败留在模型菜单供人重试，不覆盖当前登录状态。登录提示中的「重新检查」也会重试被拒的读取。
 - **被拒的一轮。** 在这一轮结尾显示命令与「重试」。登录后消息仍由人按「重试」发出，这一轮在记录里仍是失败；下一轮启动新进程，读到新的登录。
 
 **退出登录。** Agent 宣告 `agentCapabilities.auth.logout` 时才显示。`POST /link/api/harnesses/:id/logout`（`run`）先写审计 `agent.logout`（写不进就不做），再在私有空文件夹里起一个进程调用 ACP `logout` 后停掉。这个 Harness 有会话在运行时拒绝（409 `harness-busy`），没宣告时 409 `logout-unsupported`。之后停掉能恢复会话的空闲进程；不能恢复的进程留着它启动时读到的登录。

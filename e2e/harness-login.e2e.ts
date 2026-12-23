@@ -44,6 +44,7 @@ describe('logging in to a Harness from a browser', () => {
     }
     host = await startTestHost({
       demo: false,
+      hostName: 'devbox',
       sessionFolders: true,
       detectPreset: preset => (preset.id === 'codex' ? { found: true, path: join(bin, 'codex-acp') } : { found: false }),
       loginPrograms: name => (existsSync(join(bin, name)) ? join(bin, name) : undefined),
@@ -85,7 +86,7 @@ describe('logging in to a Harness from a browser', () => {
     await notice.getByText('Codex 还没登录', { exact: true }).waitFor()
     await notice.getByText('codex login', { exact: true }).waitFor()
     // This browser is not this computer, so it gets the command and where to run it.
-    await notice.getByText('在这台 Mac 的终端里运行这条命令。').waitFor()
+    await notice.getByText('在 devbox 的终端里运行这条命令。').waitFor()
     expect(await notice.getByRole('button', { name: '在终端里登录' }).count()).toBe(0)
     await shot(page, 'draft-1440-light')
 
@@ -97,6 +98,7 @@ describe('logging in to a Harness from a browser', () => {
     await refusal(page).waitFor()
     const end = page.locator('.run-end')
     await end.getByText('codex login', { exact: true }).waitFor()
+    await end.getByText('在 devbox 的终端里运行这条命令。').waitFor()
     await shot(page, 'refused-1440-light')
 
     // Pressed too early, the same words come back; nothing was lost.
@@ -164,11 +166,13 @@ describe('logging in to a Harness from a browser', () => {
     await group.getByRole('button', { name: '退出登录' }).click()
     // The confirmation is its own dialog over 设置; the row's button under it is inert while it is open.
     const confirm = page.getByRole('dialog', { name: '退出登录', exact: true })
+    await confirm.getByText(/退出 devbox 上的 Codex 登录/u).waitFor()
     await confirm.getByText('有会话正在运行时不能退出', { exact: false }).waitFor()
     expect(await confirm.evaluate(element => element.matches(':modal'))).toBe(true)
     await confirm.getByRole('button', { name: '退出登录' }).click()
     await group.getByText('已退出登录', { exact: true }).waitFor()
     await group.getByText('codex login', { exact: true }).waitFor()
+    await group.getByText('在 devbox 的终端里运行这条命令。').waitFor()
     expect(existsSync(loginFile)).toBe(false)
     await shot(page, 'logged-out-1440-dark')
     // After a reload the program itself says so.
@@ -191,6 +195,13 @@ describe('logging in to a Harness from a browser', () => {
     await notice.getByText('Codex 还没登录', { exact: true }).waitFor()
     await noHorizontalOverflow(page)
     await shot(page, 'draft-768-dark')
+    const phone = await open(390, 'dark')
+    await phoneStartScreen(phone)
+    const mobileNotice = phone.getByRole('status', { name: '登录' })
+    await mobileNotice.getByText('在 devbox 的终端里运行这条命令。').waitFor()
+    await noHorizontalOverflow(phone, mobileNotice)
+    await shot(phone, 'draft-390-dark')
+    await phone.context().close()
     await writeFile(loginFile, 'yes')
     await notice.getByRole('button', { name: '重新检查' }).click()
     await notice.waitFor({ state: 'detached' })

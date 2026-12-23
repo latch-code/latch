@@ -77,12 +77,13 @@ describe('where 「在终端里登录」 runs', () => {
   it('shows the button on this Mac and none elsewhere, with the command to copy either way', () => {
     for (const surface of [{ kind: 'latch' }, { kind: 'latch', sessionId: 'task_1' }, { kind: 'system' }] satisfies LoginSurface[]) {
       expect(steps(surface)).toContain('在终端里登录')
-      expect(steps(surface)).not.toContain('在这台 Mac 的终端里运行这条命令')
+      expect(steps(surface)).not.toContain('的终端里运行这条命令')
     }
     const remote = steps({ kind: 'none' })
     expect(remote).not.toContain('在终端里登录')
     expect(remote).toContain('复制登录命令')
-    expect(remote).toContain('在这台 Mac 的终端里运行这条命令。')
+    expect(remote).not.toContain('这台 Mac')
+    expect(remote).toContain('运行这条命令')
   })
 })
 

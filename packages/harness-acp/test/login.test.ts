@@ -825,6 +825,101 @@ describe('the login command', () => {
     expect(readPiModelsStatus({ code: 1, stdout: 'provider  model  context  max-out  thinking  images\nopenai gpt-4.1\n' })).toBe('unknown')
   })
 
+  it('matches the SSH agy login store for both the status command and ACP, without exposing the SSH connection', async () => {
+    const directory = await root()
+    const agy = presetRecord('antigravity')!
+    const options = { dataDir: directory, cwd: directory }
+    const login = join(directory, 'fixture-login')
+    await writeFile(login, 'yes')
+    const version = join(directory, 'version')
+    await writeFile(version, '1.6.2')
+    await writeFile(
+      join(directory, 'agy'),
+      [
+        '#!/bin/sh',
+        `if [ "$1" = --version ]; then exec /bin/cat '${version}'; fi`,
+        '[ -z "$SSH_CONNECTION$SSH_CLIENT$SSH_AUTH_SOCK" ] || exit 3',
+        'if [ "$*" = "login --status" ]; then test "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = true; exit $?; fi',
+        `export FAKE_ACP_LOGIN_FILE='${login}.absent' FAKE_ACP_CAPS=list,load`,
+        `[ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = true ] && export FAKE_ACP_LOGIN_FILE='${login}'`,
+        `exec '${process.execPath}' '${FAKE_ACP_AGENT}' "$@"`,
+      ].join('\n'),
+      { mode: 0o755 },
+    )
+    useOnly(directory)
+    const local = await agentProbePreview(agy, options)
+    expect(local.envNames).not.toContain('AGY_CLI_FORCE_FILE_TOKEN_STORAGE')
+    await expect(checkLogin(agy)).resolves.toEqual({ status: 'unauthenticated' })
+    const shell = await fakeShell(directory, 'export PATH=/usr/bin:/bin SSH_CLIENT=peer SSH_CONNECTION=connection SSH_AUTH_SOCK=/no')
+    await loadLoginShell({ shell, ssh: true })
+    const remote = await agentProbePreview(agy, options)
+    expect(remote.envNames).toContain('AGY_CLI_FORCE_FILE_TOKEN_STORAGE')
+    expect(remote.launchHash).not.toBe(local.launchHash)
+    await expect(checkLogin(agy)).resolves.toEqual({ status: 'authenticated' })
+    await writeFile(version, '1.5.27')
+    await expect(checkLogin(agy)).resolves.toEqual({ status: 'authenticated' })
+    await expect(probeAgent(agy, { ...options, expectedLaunchHash: remote.launchHash })).resolves.toMatchObject({ login: 'authenticated' })
+    await expect(probeAgent(agy, { ...options, expectedLaunchHash: local.launchHash })).rejects.toMatchObject({
+      code: 'agent-definition-changed',
+    })
+    const profile = (record: AgentRecord) => selectProfile(record).profile?.permission.defaultEnv
+    expect(profile({ ...agy, accountDirectory: directory })).not.toHaveProperty('AGY_CLI_FORCE_FILE_TOKEN_STORAGE')
+    expect(profile({ ...agy, args: [...agy.args, '--custom'] })).not.toHaveProperty('AGY_CLI_FORCE_FILE_TOKEN_STORAGE')
+    expect(profile({ ...agy, env: { GEMINI_API_KEY: 'fixture' } })).not.toHaveProperty('AGY_CLI_FORCE_FILE_TOKEN_STORAGE')
+    expect(profile({ ...agy, env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'false' } })).not.toHaveProperty('AGY_CLI_FORCE_FILE_TOKEN_STORAGE')
+    expect(profile(codexAdapter())).not.toHaveProperty('AGY_CLI_FORCE_FILE_TOKEN_STORAGE')
+  })
+
+  it('asks agy itself about a personal login even when ACP would refuse to list sessions', async () => {
+    const directory = await root()
+    const calls = join(directory, 'calls')
+    const agy = presetRecord('antigravity')!
+    const install = async (version: string, code: number) => {
+      await writeFile(
+        join(directory, 'agy'),
+        [
+          '#!/bin/sh',
+          `if [ "$1" = --version ]; then echo '${version}'; exit 0; fi`,
+          `echo "$*" >> '${calls}'`,
+          'if [ "$*" = "login --status" ]; then',
+          '  [ "$AGY_CLI_DISABLE_AUTO_UPDATE" = true ] || exit 3',
+          '  echo "private@example.invalid"',
+          `  exit ${code}`,
+          'fi',
+          `export FAKE_ACP_LOGIN_FILE='${join(directory, 'absent')}' FAKE_ACP_CAPS=list,load`,
+          `exec '${process.execPath}' '${FAKE_ACP_AGENT}' "$@"`,
+        ].join('\n'),
+        { mode: 0o755 },
+      )
+      await writeFile(calls, '')
+    }
+    useOnly(directory)
+    await install('1.6.1', 0)
+    await expect(checkLogin(agy)).resolves.toEqual({ status: 'authenticated' })
+    expect(await readFile(calls, 'utf8')).toBe('login --status\n')
+    const options = { dataDir: directory, cwd: directory }
+    const { launchHash: expectedLaunchHash } = await agentProbePreview(agy, options)
+    const probe = await probeAgent(agy, { ...options, expectedLaunchHash })
+    expect(probe).toMatchObject({ status: 'ready', login: 'authenticated' })
+    expect(JSON.stringify(probe)).not.toContain('private@example.invalid')
+    expect(await readFile(calls, 'utf8')).toBe(`login --status\n${agy.args.join(' ')}\nlogin --status\n`)
+    await install('1.5.28', 1)
+    await expect(checkLogin(agy)).resolves.toEqual({ status: 'unauthenticated' })
+    await install('1.6.1', 2)
+    await expect(checkLogin(agy)).resolves.toEqual({ status: 'unknown' })
+    for (const version of ['1.5.27', 'unreadable']) {
+      await install(version, 0)
+      await expect(checkLogin(agy)).resolves.toEqual({ status: 'unauthenticated' })
+      expect(await readFile(calls, 'utf8')).toBe(`${agy.args.join(' ')}\n`)
+    }
+    // A personal Google login cannot vouch for an enterprise account or a definition using its own key.
+    await install('1.6.1', 0)
+    await writeFile(join(directory, 'application_default_credentials.json'), 'fixture')
+    await expect(checkLogin({ ...agy, accountDirectory: directory })).resolves.toEqual({ status: 'unauthenticated' })
+    await expect(checkLogin({ ...agy, env: { GEMINI_API_KEY: 'fixture' } })).resolves.toEqual({ status: 'unauthenticated' })
+    expect(await readFile(calls, 'utf8')).toBe(`${agy.args.join(' ')}\n`.repeat(2))
+  })
+
   it('checks Antigravity and Grok Build through their no-session loginRequest without leaving processes running', async () => {
     const directory = await root()
     const bin = join(directory, 'bin')
@@ -836,6 +931,7 @@ describe('the login command', () => {
       join(bin, 'agy'),
       [
         '#!/bin/sh',
+        'if [ "$1" = --version ]; then echo 1.5.11; exit 0; fi',
         `export FAKE_ACP_LOGIN_FILE='${loginFile}'`,
         'export FAKE_ACP_CAPS=list,load',
         `export FAKE_ACP_LOG='${agyLog}'`,

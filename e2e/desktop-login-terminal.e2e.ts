@@ -4,14 +4,15 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { HARNESS_LOGIN_SESSION, type AgentSettings, type AppSnapshot, type TaskDetail } from '@latch-code/protocol'
-import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import { AGENT_PRESETS, HARNESS_LOGIN_SESSION, type AgentSettings, type AppSnapshot, type TaskDetail } from '@latch-code/protocol'
+import { FAKE_ACP_AGENT, makeTestTls } from '@latch-code/testkit'
 import { writeHostState } from '@latch-code/host/host-state'
 import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
 import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { backToSection, closeSettings, noHorizontalOverflow, openSection, openSettings, reachable } from './helpers/layout.ts'
+import { freePort, openPairedDesktop } from './helpers/paired-computers.ts'
 import { VISUAL_VIEWPORTS, visualContext } from './helpers/visual.ts'
 
 const OUTPUT = 'test-results/desktop-login-terminal'
@@ -154,6 +155,95 @@ async function launch(testHost: TestHost, root: string) {
 const electronE2E = latchEnv(process.env, 'ELECTRON_E2E') === '1'
 
 describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop shell: a Harness login in Latch’s terminal', () => {
+  it('names the remote computer and honors its agy login independently of the last model-list refusal', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'latch-remote-login-'))
+    const tls = await makeTestTls(join(root, 'tls'))
+    const port = await freePort()
+    const mac = await startTestHost({ hostName: 'studio' })
+    let remote: TestHost | undefined
+    let application: ElectronApplication | undefined
+    try {
+      const agy = AGENT_PRESETS.find(item => item.id === 'antigravity')!
+      const path = join(root, 'agy')
+      const login = join(root, 'signed-in')
+      const catalogue = join(root, 'can-list')
+      await writeFile(
+        path,
+        [
+          '#!/bin/sh',
+          'if [ "$1" = --version ]; then echo 1.6.1; exit 0; fi',
+          `if [ "$*" = "login --status" ]; then test -f '${login}'; exit $?; fi`,
+          '[ "$1" = acp ] || exit 2',
+          `export FAKE_ACP_LOGIN_FILE='${catalogue}' FAKE_ACP_CAPS=resume,list,load FAKE_ACP_CONFIG=options`,
+          'export FAKE_ACP_MODES=default,accept-edits,auto,plan FAKE_ACP_INITIAL_MODE=default',
+          `exec '${process.execPath}' '${FAKE_ACP_AGENT}' "$@"`,
+        ].join('\n'),
+        { mode: 0o700 },
+      )
+      remote = await startTestHost({
+        demo: false,
+        hostName: 'devbox',
+        tls: {
+          host: '127.0.0.1',
+          port,
+          certPath: tls.certPath,
+          keyPath: tls.keyPath,
+          publicOrigin: `https://${tls.hostname}:${port}`,
+          allowLocalPeers: true,
+        },
+        detectPreset: preset => (preset.id === agy.id ? { found: true, path } : { found: false }),
+        loginPrograms: name => (name === agy.command ? path : undefined),
+        commandDirectories: () => [root],
+      })
+      const owner = await remote.enroll({ listener: 'unix' })
+      const saved = await owner.confirmed('agents', {
+        body: { id: agy.id, name: agy.name, presetId: agy.id, command: agy.command, args: agy.args, env: {} },
+      })
+      expect(saved.status).toBe(201)
+      const read = await owner.json('agents/antigravity/catalogue', { method: 'POST', body: { auto: false } })
+      expect(read).toMatchObject({ catalogueRead: { last: { ok: false, loginRequired: true } } })
+      const { app, page } = await openPairedDesktop({
+        directory: root,
+        ca: tls.ca,
+        mac,
+        other: remote,
+        scopes: ['view', 'run', 'approve:standard', 'approve:elevated'],
+      })
+      application = app
+      await closeSettings(page.locator('.settings-overlay .settings-page'))
+      await page.locator('.workbench-connection .workbench-computer-button').click()
+      const computers = page.getByRole('dialog', { name: '电脑', exact: true })
+      await computers.locator(`[data-computer-row="${remote.host.hostId}"] button.computer-pop-other`).click()
+      const notice = page.getByRole('status', { name: '登录' })
+      await notice.getByText('Antigravity 还没登录', { exact: true }).waitFor()
+      await notice.getByText('在 devbox 的终端里运行这条命令。').waitFor()
+      expect(await notice.getByRole('button', { name: '在终端里登录' }).count()).toBe(0)
+      await noHorizontalOverflow(page, notice)
+      await capture(page, 'devbox-signed-out')
+      await writeFile(login, 'yes')
+      await notice.getByRole('button', { name: '重新检查' }).click()
+      await notice.waitFor({ state: 'detached' })
+      await page
+        .getByRole('button', { name: /^模型：/u })
+        .filter({ visible: true })
+        .first()
+        .click()
+      await page.getByText('上次读取模型列表时未通过身份验证。', { exact: false }).waitFor()
+      expect(await page.getByText(/还没登录/u).count()).toBe(0)
+      await writeFile(catalogue, 'yes')
+      await page.getByText('重新读取', { exact: true }).filter({ visible: true }).first().click()
+      await page.getByText('Small', { exact: true }).first().waitFor()
+      await page.keyboard.press('Escape')
+      await capture(page, 'devbox-signed-in')
+      expect((await owner.json<AppSnapshot>('snapshot')).tasks).toEqual([])
+    } finally {
+      await application?.close()
+      await remote?.close()
+      await mac.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('runs the fixture’s login in a dialog outside a session, in the session’s 终端 tab, and from 设置, and asks the Harness after', async () => {
     const root = await mkdtemp(join(tmpdir(), 'latch-electron-login-terminal-'))
     const bin = join(root, 'bin')

@@ -8,12 +8,12 @@ Node，依赖 `@latch-code/{protocol,sdk,core}`（core 限 `./node-kit`、`./fil
 
 - 子进程环境只来自 `agentEnvironment`：白名单加代理、CA 文件和 profile 的 `inheritEnv`，移除 `NODE_OPTIONS`、`LATCH_*`、`npm_*`、`DYLD_*`、`LD_*`（不区分大小写，`test/acp.test.ts`）；opencode 线另加口令。`inheritEnv` 不点名秘密（`test/login.test.ts`）。
 - 账号目录供启动、登录、探测、模型、额度与历史共用，计入指纹。缺失或链接改向即拒，不回退。会话进程、存储、推送与系统消息署名随执行账号。Qwen ≥0.27.4 用作 HOME。
-- 登录 shell 只读点名变量。`loginPrograms` 启用登录与版本命令，状态输出留在 `read`。
+- 登录 shell 仅读点名变量。SSH 下 agy 用文件登录。`loginPrograms` 启用登录与版本查询，输出留在 `read`。
 - 启动须匹配会话的 `launchHash`，覆盖命令、参数、环境定义、预设、profile 版本及项目配置、`inheritEnv` 名称和 `programEnv` 路径。
 - 仅 profile 声明 `folders` 才传其他文件夹（Codex 经 ACP `additionalDirectories`，须 Agent 声明；Qwen Code 经 `--include-directories`），计入 `launchHash`，没有时指纹不变（`test/acp.test.ts`）。
 - 权限行为只写在 `src/profiles/`，改行为须提高 `launchHash` 中的 `version`。Agent 自行放宽权限即停该轮。
 - 按 `runId` 取消并等结算，恢复显示本轮 ID。Codex 中断后仍核对命令。强停只清理父进程仍在时查明的后代，归属或结算不明即结果未知。子 Agent 不宽于会话模式，轮后仍给人答，只单停宣告 `cancel` 的。MCP 审批绑同轮唯一调用，留原参。
-- 探测同命令、环境和指纹，仅 initialize，20 秒内结束并等停，不发提示词。authMethods 不判未登录。`loginStatus`、`programVersion` 另跑，`loginRequest` 不开会话。
+- 探测同命令、环境与指纹，20 秒等停，不发提示词。authMethods 不判未登录。`loginStatus` 按版本，`programVersion` 另跑，`loginRequest` 不开会话。
 - 终端登录只跑会话的程序；登录推送只读 `kind`、`label`（`test/auth.test.ts`）。
 - 新字段可选并入 `src/store.ts`。技能与扩展路径不存不发。Team 核父轮与父关系。
 - 绑定只认本请求本会话最新有效命令报告，空表撤旧命令。

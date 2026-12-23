@@ -116,6 +116,17 @@ describe('a draft on a Harness that cannot be asked about its login', () => {
     expect(notice(qwen({ when: 'select', modes: true, last: { at: last.at, ok: true } }))).toBe('')
   })
 
+  it('waits for a checkable Harness instead of treating a saved catalogue refusal as its current login', () => {
+    const target = {
+      ...testHarness('antigravity', { label: 'Antigravity' }),
+      catalogueRead: { when: 'select' as const, modes: true, last },
+      login: { command: 'agy acp --login', checkable: true as const },
+    }
+    expect(notice(target)).toBe('')
+    expect(notice({ ...target, login: { ...target.login, reported: { status: 'authenticated' } } })).toBe('')
+    expect(notice({ ...target, login: { ...target.login, reported: { status: 'unauthenticated' } } })).toContain('重新检查')
+  })
+
   it('shows nothing while the draft is on a model of a service', () => {
     const harness = qwen({ when: 'select', modes: true, last })
     harness.capabilities.models = { ...harness.capabilities.models, wires: ['chat-completions'] }

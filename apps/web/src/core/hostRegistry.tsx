@@ -3,7 +3,9 @@ import type { AppSnapshot, BoardGroup, ComputerDestination, ComputerPosition, Co
 import { hostApi, pageApi, type HostApi } from './api.ts'
 import { bindPeerAuthorities } from './authorityRegistry.ts'
 import { useComputers } from './computers.ts'
+import { useApi } from './hostScope.tsx'
 import { purgeHostStorage } from './hostStorage.ts'
+import { computerName } from './securityCopy.ts'
 import { currentShell, shellComputers, shellRemoteControlFor, type ShellRemoteControl } from './shell.ts'
 import { snapshotAuthority, useHarness } from './useHarness.ts'
 
@@ -626,4 +628,13 @@ export function HostRegistryProvider({
 
 export function useHostRegistry(): HostRegistryValue | null {
   return useContext(HostRegistryContext)
+}
+
+/** The computer this surface talks to. Settings and the workbench can show different computers at the same time. */
+export function useScopedComputerName(): string {
+  const registry = useHostRegistry()
+  const { hostId } = useApi()
+  const entry = hostId === null ? registry?.localEntry : registry?.entries.get(hostId)
+  const remote = registry?.computers.find(item => !item.local && item.hostId === entry?.hostId)
+  return computerName(remote?.name, computerName(entry?.snapshot?.hostName))
 }

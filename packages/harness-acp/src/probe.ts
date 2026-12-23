@@ -7,7 +7,7 @@ import { harnessRetired, redactor, resolveCommand } from './command.ts'
 import { openWire, wireLaunch } from './wires/index.ts'
 import { ConnectionClosed } from './wires/process.ts'
 import { agentEnvironment, assertAccountWorkspace, programPaths } from './environment.ts'
-import { checkLogin, hasConfiguredEnv, loginRequestSpec, readProgramVersion } from './login.ts'
+import { checkLogin, hasConfiguredEnv, loginRequestSpec, readProgramVersion, supportsLoginStatus } from './login.ts'
 import { launchHash, selectProfile, validateAgentDefinition } from './permission.ts'
 import { fingerprintProjectConfig } from './project-config.ts'
 import { assertVersion, knownVersion } from './version.ts'
@@ -95,10 +95,11 @@ export async function probeAgent(
   const bounded = (text: string, bytes = 4096) => Buffer.from(redact(text), 'utf8').subarray(-bytes).toString('utf8')
   // A command older than its profile supports is refused as a session start is (409 `harness-version-unsupported`),
   // before anything else; the checks below stay the last before the spawn, so a cancel meanwhile starts nothing.
-  await assertVersion(agent, preview.command)
+  const commandVersion = (await assertVersion(agent, preview.command))?.version
   if (options.signal?.aborted) throw new AppError(409, 'probe-cancelled', '测试启动已取消。')
   const selection = selectProfile(agent)
   const profile = selection.profile
+  const useStatus = profile?.loginStatus !== undefined && (!profile.loginRequest || supportsLoginStatus(agent, commandVersion))
   const materializedEnv = await profile?.materialize?.({ dataDir: options.dataDir })
   // Recheck after materializing settings; no process may start with a stale definition or after Host shutdown.
   const final = await agentProbePreview(agent, options)
@@ -183,7 +184,7 @@ export async function probeAgent(
     }
     // A request that needs a login and opens no session (Antigravity's session/list, Grok's _x.ai/billing).
     const loginRequest = loginRequestSpec(profile)
-    if (loginRequest && !pushed && !options.signal?.aborted) {
+    if (loginRequest && !useStatus && !pushed && !options.signal?.aborted) {
       asked = await connection
         .request(loginRequest.method, {}, Math.max(1, Math.min(LOGIN_REQUEST_MS, deadline - Date.now())), options.signal)
         .then(
@@ -241,16 +242,11 @@ export async function probeAgent(
   const left = deadline - Date.now()
   const reads = left > 0 ? { timeoutMs: left, ...(options.signal ? { signal: options.signal } : {}) } : undefined
   // What the harness pushed is its own answer, so its status command, whose output may hold part of a key, need not run.
-  const asksLogin =
-    result.status !== 'authentication-required'
-    && !pushed
-    && asked === undefined
-    && profile?.loginStatus !== undefined
-    && !options.signal?.aborted
+  const asksLogin = result.status !== 'authentication-required' && !pushed && asked === undefined && useStatus && !options.signal?.aborted
   const pairing = profile?.programVersion
   const name = selection.preset?.name
   const [login, program] = await Promise.all([
-    asksLogin && reads ? checkLogin(agent, reads) : undefined,
+    asksLogin && reads ? checkLogin(agent, commandVersion ? { ...reads, version: commandVersion } : reads) : undefined,
     pairing && name && reads && !options.signal?.aborted ? readProgramVersion(agent, reads) : undefined,
   ])
   if (result.status === 'authentication-required') result.login = 'unauthenticated'

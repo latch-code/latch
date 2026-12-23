@@ -11,6 +11,7 @@ import {
 import { AlertGlyph, Button, CircleCheckGlyph, CopyButton, Icon, InlineNotice, RefreshGlyph, Spinner, TerminalGlyph } from '@latch-code/ui'
 import { type HostApi, inlineError } from '../core/api.ts'
 import { storageScope, type HostRef } from '../core/apiHost.ts'
+import { useScopedComputerName } from '../core/hostRegistry.tsx'
 import { useApi } from '../core/hostScope.tsx'
 import { readHarnessCatalogue, readNeedsLogin } from '../composer/harnessCatalogue.tsx'
 import { loginRuns, useLoginRun, type LoginRunState, type LoginSurface } from '../panel/terminal/loginRuns.ts'
@@ -28,10 +29,10 @@ const COPY = defineCopy(
     copy: '复制登录命令',
     terminal: '在终端里登录',
     comeBack: '登录后回到这里',
-    runHere: '在这台 Mac 的终端里运行这条命令。',
+    runHere: (computer: string) => `在 ${computer} 的终端里运行这条命令。`,
     check: '重新检查',
     login: '登录',
-    notLoggedIn: ' 还没登录',
+    notLoggedIn: (name: string) => `${name} 还没登录`,
     expires: (value1: string | number, value2: string | number) => `${value1} 的登录 ${value2}到期`,
     closeNotice: '关闭提示',
   },
@@ -44,10 +45,10 @@ const COPY = defineCopy(
     copy: 'Copy login command',
     terminal: 'Log in in Terminal',
     comeBack: 'Come back here after logging in',
-    runHere: 'Run this command in a terminal on this Mac.',
+    runHere: (computer: string) => `Run this command in a terminal on ${computer}.`,
     check: 'Check again',
     login: 'Login',
-    notLoggedIn: 'Not logged in',
+    notLoggedIn: (name: string) => `You’re not logged in to ${name}`,
     expires: (value1: string | number, value2: string | number) => `${value1} login expires on ${value2}`,
     closeNotice: 'Dismiss notice',
   },
@@ -402,6 +403,7 @@ export function HarnessLoginSteps({
   onLoggedIn?: (() => void) | undefined
 }) {
   const api = useApi()
+  const computer = useScopedComputerName()
   const [checking, setChecking] = useState(false)
   const methods = login.methods ?? []
   const runnable = methods.length > 0 || login.command !== undefined
@@ -431,7 +433,7 @@ export function HarnessLoginSteps({
         <LoginCommand account={account} harnessId={harnessId} command={login.command} surface={surface} onEnded={onEnded} />
       )}
       {login.note && <p>{login.note}</p>}
-      {runnable && !account && surface.kind === 'none' && <p>{COPY.runHere}</p>}
+      {runnable && !account && surface.kind === 'none' && <p>{COPY.runHere(computer)}</p>}
       {onCheck && (
         <div className="harness-login-command">
           <Button
@@ -509,7 +511,7 @@ export function DraftLoginNotice({
   if (!harness || (!login && !refused)) return null
   const name = harness.capabilities.display.label
   if (status === 'unauthenticated' || refused) {
-    const readable = refused && allowed && harness.offer === undefined
+    const readable = harness.catalogueRead?.last?.loginRequired && allowed && harness.offer === undefined
     /** The program's own answer where it has one; otherwise whether its lists can be read now. */
     const recheck = async (): Promise<HarnessLoginStatus | undefined> => {
       const [answer, read] = await Promise.all([
@@ -523,10 +525,7 @@ export function DraftLoginNotice({
     const bySelf = harness.catalogueRead?.when === 'select'
     return (
       <section className="setup-card harness-login-card" role="status" aria-label={COPY.login}>
-        <strong>
-          {name}
-          {COPY.notLoggedIn}
-        </strong>
+        <strong>{COPY.notLoggedIn(name)}</strong>
         <HarnessLoginSteps
           harnessId={harness.id}
           account={harness.account}

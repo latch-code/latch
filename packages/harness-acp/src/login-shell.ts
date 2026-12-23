@@ -24,6 +24,12 @@ const MAX_OUTPUT = 512 * 1024
 const NOT_FOR_THE_SHELL = /^(?:LATCH_|NODE_OPTIONS$)/iu
 
 let values: Readonly<Record<string, string>> = {}
+let sshLogin = false
+
+/** Whether to match an SSH terminal's login stores, without passing any SSH addresses or sockets to an agent. */
+export function usesSshLogin(): boolean {
+  return sshLogin
+}
 
 /** The values read at startup; empty until `loadLoginShell`, and for good in tests that never call it. */
 export function loginShellValues(): Readonly<Record<string, string>> {
@@ -31,8 +37,9 @@ export function loginShellValues(): Readonly<Record<string, string>> {
 }
 
 /** Tests only. */
-export function setLoginShellValues(next: Record<string, string>): void {
+export function setLoginShellValues(next: Record<string, string>, ssh = false): void {
   values = next
+  sshLogin = ssh
 }
 
 function namesToRead(): string[] {
@@ -116,7 +123,10 @@ export async function readLoginShell(
  * Reads the login shell before the Host listens, because a launch fingerprint holds the path found through it. A shell
  * that fails or takes too long leaves the install directories Latch knows, and says so only as a count: never a value.
  */
-export async function loadLoginShell(options: { shell?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): Promise<number> {
+export async function loadLoginShell(
+  options: { shell?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; ssh?: boolean } = {},
+): Promise<number> {
+  sshLogin = options.ssh === true
   if (process.platform === 'win32') return 0
   const env = options.env ?? process.env
   let shell = options.shell

@@ -123,6 +123,8 @@ const AGY_SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 const AGY_HISTORY_IMPORT_VERSION =
   '^(?:1\\.(?:5\\.(?:[2-9]\\d|[1-9]\\d{2,})|(?:[6-9]|[1-9]\\d+)\\.\\d+)|(?:[2-9]|[1-9]\\d+)\\.\\d+\\.\\d+)(?:[-+].*)?$'
 
+const OTHER_AUTH = ['GEMINI_API_KEY', 'AGY_ADC_AUTH', 'GOOGLE_APPLICATION_CREDENTIALS', 'AGY_LLM_GATEWAY_API_KEY']
+
 export const antigravityProfile: HarnessProfile = {
   presetId: 'antigravity',
   version: 6,
@@ -165,6 +167,14 @@ export const antigravityProfile: HarnessProfile = {
     modeGlyphs: { plan: 'plan' },
     readback: 'mode',
     notes: ['Antigravity 的允许规则与 toolPermission 设置仍然生效；规划模式不保证只读'],
+  },
+  // 1.5.28 added a non-interactive check for the CLI's own Google login. Never forward its account details.
+  loginStatus: {
+    args: ['login', '--status'],
+    sinceVersion: '1.5.28',
+    unlessEnv: OTHER_AUTH,
+    env: { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
+    read: ({ code }) => (code === 0 ? 'authenticated' : code === 1 ? 'unauthenticated' : 'unknown'),
   },
   // Without a login its session/list is `-32000 Authentication required`; with one it lists, opening no session and
   // running no turn (1.5.11, checked 2026-11-19 in a temporary HOME, the login side with a Gemini API key).
@@ -212,6 +222,22 @@ export const antigravityProfile: HarnessProfile = {
 
 /** Enterprise ADC has no personal plan /usage or keyring login/logout. Its minimum version predates our ACP minimum (1.5.8). */
 export const antigravityAdcProfile: HarnessProfile = { ...antigravityProfile, version: 7, quota: undefined }
+
+// agy uses file storage in SSH terminals, but a systemd user service otherwise checks the desktop keyring.
+// Match that terminal for the personal preset, including ACP, login checks, history and quota reads.
+const sshProfile: HarnessProfile = {
+  ...antigravityProfile,
+  version: 8,
+  permission: {
+    ...antigravityProfile.permission,
+    defaultEnv: { ...antigravityProfile.permission.defaultEnv, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'true' },
+  },
+}
+
+export function antigravitySshProfile(env: Readonly<Record<string, string>>): HarnessProfile {
+  const explicit = Object.keys(env).some(key => key === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE' || OTHER_AUTH.includes(key))
+  return explicit ? antigravityProfile : sshProfile
+}
 
 /** agy's Go boolean flag: the last occurrence before the end of options wins. An invalid value is refused by agy. */
 export function antigravitySkipsPermissions(args: readonly string[]): boolean {

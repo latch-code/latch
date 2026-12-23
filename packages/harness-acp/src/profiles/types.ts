@@ -509,6 +509,10 @@ export interface HarnessProfile {
      * `AgentPreset.login` runs.
      */
     readonly program?: 'adapter'
+    /** Older or unidentified commands must use loginRequest instead, never an unsupported login flag. */
+    readonly sinceVersion?: string
+    /** A definition that selects a different authentication method uses loginRequest instead. */
+    readonly unlessEnv?: readonly string[]
     /** It says when a stored login ends, which nothing the harness pushes does; so it runs even then. */
     readonly expires?: true
     /** Extra fixed environment variables for the status command (never secrets, e.g. `PI_OFFLINE=1`). */
@@ -652,7 +656,7 @@ export interface HarnessProfile {
    * A request sent after initialize, with no parameters, that needs a login but opens no session and runs no turn
    * (Antigravity's `session/list`, Grok Build's `_x.ai/billing`): an answer is a login, `Authentication required` is
    * none (unless `ignoreUnauthWithEnv` names a variable the definition sets, in which case `unknown`), anything else is
-   * unknown. Used by both launch tests (before `loginStatus`) and `login-status` checks.
+   * unknown. Used by launch tests and `login-status` checks when no applicable status command is available.
    */
   readonly loginRequest?: string | { readonly method: string; readonly ignoreUnauthWithEnv?: readonly string[] }
   /**

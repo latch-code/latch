@@ -311,7 +311,12 @@ async function main(): Promise<void> {
   const harnessId = option('--harness')
   const model = latchEnv(env, 'MODEL')
   // Before the Host listens, because a launch fingerprint holds the path found through it.
-  await loadLoginShell()
+  // The SSH installer marks each release. A user service started from it no longer has the SSH session's environment.
+  await loadLoginShell({
+    ssh:
+      process.platform === 'linux'
+      && Boolean(env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY || existsSync(join(codeRoot, '.latch-package'))),
+  })
   const build = await codeBuild
   const server = await startServer({
     dataDir: paths.dataDir,

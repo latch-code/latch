@@ -35,6 +35,7 @@ const COPY = defineCopy(
     readingPrefix: '正在读取 ',
     readingSuffix: ' 的模型列表…',
     notSignedIn: '还没登录',
+    authFailed: '上次读取模型列表时未通过身份验证。',
     failedPrefix: '没有读到：',
     readRisk: (value1: string) => `读取会启动 ${value1}，可能加载你的扩展或插件、运行会话钩子`,
     enterMenu: '填写模型 ID…',
@@ -57,6 +58,7 @@ const COPY = defineCopy(
     readingPrefix: 'Reading ',
     readingSuffix: '’s model list…',
     notSignedIn: 'Signed out',
+    authFailed: 'Authentication failed the last time the model list was read.',
     failedPrefix: 'Could not read: ',
     readRisk: (value1: string) => `Reading starts ${value1} and may load your extensions or plugins and run session hooks.`,
     enterMenu: 'Enter model ID…',
@@ -164,12 +166,11 @@ export function readHarnessCatalogue(
 }
 
 /**
- * The last read was refused for want of a login, by the Harness's own error code, and nothing newer says otherwise: no
- * running process of it reports a login, and no session has started with its lists since.
+ * Only a Harness with no login check relies on a past catalogue refusal. A running process or a newer list supersedes it.
  */
 export function readNeedsLogin(harness: Pick<HarnessInfo, 'catalogueRead' | 'catalogue' | 'login'> | undefined): boolean {
   const last = harness?.catalogueRead?.last
-  if (!harness || !last || last.ok || !last.loginRequired) return false
+  if (!harness || harness.login?.checkable || !last || last.ok || !last.loginRequired) return false
   if (harness.login?.reported?.status === 'authenticated') return false
   const reportedAt = harness.catalogue?.reportedAt
   return !(reportedAt !== undefined && Date.parse(reportedAt) > Date.parse(last.at))
@@ -365,7 +366,7 @@ export function CatalogueRows({
     void run(targetModel)
   }, [open, targetKey, targetModel, read?.last, catalogue, listKey, run])
   const failed = error || (read?.last && !read.last.ok ? (read.last.message ?? COPY.readFailed) : '')
-  const needsLogin = !error && readNeedsLogin(harness)
+  const refused = !error && read?.last?.loginRequired
   const label = (failure || failed) && !modelFailed ? COPY.readAgain : catalogue ? COPY.refresh : COPY.readList(name)
   return (
     <>
@@ -377,13 +378,13 @@ export function CatalogueRows({
         </p>
       )}
       {/* A missing login is a state, said above the composer with the way to log in; on a service's model it is not in the way. */}
-      {!running && needsLogin && ownModels && (
+      {!running && refused && ownModels && (
         <p className="model-note" data-tone="warn">
           <Icon icon={AlertGlyph} size={12} />
-          {COPY.notSignedIn}
+          {readNeedsLogin(harness) ? COPY.notSignedIn : COPY.authFailed}
         </p>
       )}
-      {!running && failed && !needsLogin && (
+      {!running && failed && !refused && (
         <p className="model-note" data-tone="error">
           {COPY.failedPrefix}
           <VisibleText text={failed} />

@@ -622,6 +622,7 @@ testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`
 - **走正常入口。** 用例经页面的真实控件到达状态：按 Host ID 打开会话用 `helpers/layout.ts` 的 `openSession`，不用 CSS 隐藏、直接调用内部函数或手填 DTO 代替。
 - **输入框。** 消息输入框是 CodeMirror，`getByRole('textbox')` 是它的 `.cm-content`：`fill`、`press` 照用，但块显示名字，元素的文字不是草稿，`inputValue` 也不可用；草稿与光标只经 `e2e/helpers/prompt.ts` 的 `promptValue`、`promptSelection`、`setPromptSelection` 读写。
 - **Harness 命令。** `slash.e2e.ts` 让假 ACP 在会话建立时上报，检查普通首轮后的菜单、补全与原文发送。`harness-command-cache.e2e.ts` 检查重启后新草稿读到同项目的命令，以及切换项目后撤下旧结果。
+- **Harness 登录。** `harness-login.e2e.ts` 验证草稿、失败回合和设置都指向运行程序的电脑。`desktop-login-terminal.e2e.ts` 用两台临时 Host 和假 `agy` 验证远端登录检查、模型列表读取被拒与恢复，不调用真实 CLI。
 - **故障注入。** 拦截与替换只放在 Host 已授权的响应之后；拆除拦截前先释放并等待处理结算。
 - **剪贴板。** 复制用例只在所测顶层页面记录内存写入并阻断选区复制，不读写系统剪贴板；系统剪贴板的传输要实机验证。
 - **宽度与主题。** UI 用例覆盖手机、平板与桌面宽度和浅深色，并断言没有横向溢出、控件可达（`helpers/layout.ts` 的 `reachable`、`layersInWindow`）。

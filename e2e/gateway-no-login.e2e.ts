@@ -148,6 +148,7 @@ it('shows a Harness that cannot be asked about its login the same login row once
   const host = await startTestHost({
     uiDir: process.env.LATCH_E2E_UI_DIR ?? resolve('dist/web'),
     demo: false,
+    hostName: '工作电脑',
     detectPreset: preset => (preset.id === 'qwen' ? { found: true, path: join(bin, 'qwen') } : { found: false }),
     loginPrograms: name => (existsSync(join(bin, name)) ? join(bin, name) : undefined),
     commandDirectories: () => [bin],
@@ -205,7 +206,7 @@ it('shows a Harness that cannot be asked about its login the same login row once
     await notice.getByText('Qwen Code 还没登录', { exact: true }).waitFor()
     await notice.getByText('qwen', { exact: true }).waitFor()
     await notice.getByRole('button', { name: '复制登录命令', exact: true }).waitFor()
-    await notice.getByText('在这台 Mac 的终端里运行这条命令。').waitFor()
+    await notice.getByText('在 工作电脑 的终端里运行这条命令。').waitFor()
     await notice.getByRole('button', { name: '重新检查', exact: true }).waitFor()
     await noHorizontalOverflow(page)
 
