@@ -618,7 +618,10 @@ struct PhoneWindowKey: Equatable {
     private var sessionMemoryObserverInstalled = false
     private var inboxPrefetchRequest: Task<Void, Never>?
     private var inboxPrefetchTask: Task<Void, Never>?
+    /** Which loop the prefetch state belongs to: a cancelled one still unwinding must not clear its successor's. */
+    private var inboxPrefetchLoop: UUID?
     private var inboxPrefetchCurrentId: String?
+    /** What the loop has yet to hold, the read in flight included. */
     private var inboxPrefetchTargets: [String] = []
     private var roomPrefetchTask: Task<Void, Never>?
     private var roomPrefetchCurrentId: String?
@@ -766,15 +769,18 @@ struct PhoneWindowKey: Equatable {
         }
         guard !targets.isEmpty else { return }
         let batch = Array(targets.prefix(4))
-        // Avoid cancelling and restarting an already-running prefetch loop when the candidate batch is unchanged.
-        if inboxPrefetchTask != nil, inboxPrefetchTargets == batch { return }
+        // A running loop that still has all of these ahead of it finishes them; restarting would abort the read in flight.
+        if inboxPrefetchTask != nil, Set(batch).isSubset(of: inboxPrefetchTargets) { return }
         inboxPrefetchTask?.cancel()
+        let loop = UUID()
+        inboxPrefetchLoop = loop
         inboxPrefetchCurrentId = nil
         inboxPrefetchTargets = batch
         let delay = relayCoverBackoff(minimum: .milliseconds(100))
         inboxPrefetchTask = Task { [weak self] in
             defer {
-                if let self {
+                if let self, self.inboxPrefetchLoop == loop {
+                    self.inboxPrefetchLoop = nil
                     self.inboxPrefetchCurrentId = nil
                     self.inboxPrefetchTargets = []
                     self.inboxPrefetchTask = nil
@@ -790,17 +796,20 @@ struct PhoneWindowKey: Equatable {
                       id != self.sessionId, !self.conversationCoversList,
                       PhoneSessions.mayReadBody(snapshot: self.snapshot, sessionId: id),
                       let task = self.snapshot["tasks"].array.first(where: { $0["id"].string == id }) else { return }
-                if self.holdsBody(id, task: task) { continue }
+                if self.holdsBody(id, task: task) {
+                    self.inboxPrefetchTargets.removeAll { $0 == id }
+                    continue
+                }
                 let stamp = Self.inboxPrefetchStamp(for: task)
                 await BackgroundStreamGate.shared.acquire()
-                self.inboxPrefetchCurrentId = id
+                if self.inboxPrefetchLoop == loop { self.inboxPrefetchCurrentId = id }
                 let prefetched: NativeJSON?
                 do {
                     prefetched = try await workspace.prefetchDetail(id)
-                    if self.inboxPrefetchCurrentId == id { self.inboxPrefetchCurrentId = nil }
+                    if self.inboxPrefetchLoop == loop, self.inboxPrefetchCurrentId == id { self.inboxPrefetchCurrentId = nil }
                     await BackgroundStreamGate.shared.release()
                 } catch {
-                    if self.inboxPrefetchCurrentId == id { self.inboxPrefetchCurrentId = nil }
+                    if self.inboxPrefetchLoop == loop, self.inboxPrefetchCurrentId == id { self.inboxPrefetchCurrentId = nil }
                     await BackgroundStreamGate.shared.release()
                     if Task.isCancelled { return }
                     continue
@@ -810,6 +819,7 @@ struct PhoneWindowKey: Equatable {
                 if let prefetched, prefetched["summary"]["id"].string == id {
                     self.cacheSessionBody(prefetched, for: id)
                     self.prefetchedSummaryStamps[id] = stamp
+                    self.inboxPrefetchTargets.removeAll { $0 == id }
                     self.conversationPrefetcher.warmMessagesLocalOnly(
                         prefetched["messages"].array, session: id, tailLimit: 3, model: self)
                 }
