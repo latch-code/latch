@@ -1,6 +1,6 @@
 import { CONSULT_AGENT, LIST_AGENTS, isCodeDispatchTool } from './agent-consultations.ts'
 import { CHAT_HISTORY_TOOL } from './agent-chat-history.ts'
-import { CODE_SESSION_INSPECT_TOOL_NAME, PROJECT_SESSIONS_TOOL_NAME } from '@latch-code/protocol'
+import { CODE_SESSION_INSPECT_TOOL_NAME, PROJECT_SESSIONS_TOOL_NAME, ROOM_ENTER_WORKTREE_TOOL_NAME } from '@latch-code/protocol'
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from './web-search.ts'
 import { GITHUB_READ_TOOL } from './github-read.ts'
 import { DRAFT_DELIVERY_TOOL } from './delivery-draft.ts'
@@ -146,7 +146,8 @@ export function classifyStandardCall(input: StandardCallInput): { risk: RiskLeve
     && input.pluginId === undefined
     && (input.toolName === CHAT_HISTORY_TOOL.name
       || input.toolName === PROJECT_SESSIONS_TOOL_NAME
-      || input.toolName === CODE_SESSION_INSPECT_TOOL_NAME)
+      || input.toolName === CODE_SESSION_INSPECT_TOOL_NAME
+      || input.toolName === ROOM_ENTER_WORKTREE_TOOL_NAME)
   )
     return { risk: 'R0' }
   if (input.hostConsultation && input.pluginId === undefined) {

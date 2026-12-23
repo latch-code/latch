@@ -6,6 +6,8 @@ import { AppError } from '@latch-code/sdk'
 import {
   AGENT_ROOM_LETTER_KINDS,
   AGENT_ROOM_LIMITS,
+  ROOM_ENTER_WORKTREE_MARKER,
+  ROOM_ENTER_WORKTREE_TOOL_NAME,
   containsSecret,
   isAttachmentRef,
   isLatchUiDocument,
@@ -373,6 +375,59 @@ function formatTranscriptBlock(
   return lines.reverse()
 }
 
+export const ROOM_ENTER_WORKTREE_TOOL = {
+  name: ROOM_ENTER_WORKTREE_TOOL_NAME,
+  description:
+    'Create and switch into an isolated Git worktree for this Agent Room member before editing files, creating/deleting files, or running commands that mutate the repository. Never call this tool for normal chat, Q&A, discussion, or read-only code inspection.',
+  parameters: {
+    type: 'object',
+    properties: {
+      reason: {
+        type: 'string',
+        maxLength: 200,
+        description: 'Brief summary of the coding task that requires an isolated Git worktree.',
+      },
+    },
+    additionalProperties: false,
+  },
+} as const
+
+const WORKTREE_MARKER_RE = /\[\[\s*LATCH_ENTER_WORKTREE\s*\]\]/iu
+const WORKTREE_MARKER_GLOBAL_RE = /\[\[\s*LATCH_ENTER_WORKTREE\s*\]\]/giu
+const CODE_SPAN_OR_FENCE_RE = /```[\s\S]*?```|`[^`\n]*`/gu
+
+/**
+ * Detects an active `[[LATCH_ENTER_WORKTREE]]` directive emitted outside Markdown code fences and inline code spans,
+ * so explaining `` `[[LATCH_ENTER_WORKTREE]]` `` in prose never triggers an unintended worktree build.
+ */
+export function hasRoomEnterWorktreeMarker(raw: string): boolean {
+  if (!raw || !raw.includes('[')) return false
+  const unquoted = raw.replace(CODE_SPAN_OR_FENCE_RE, ' ')
+  return WORKTREE_MARKER_RE.test(unquoted)
+}
+
+/**
+ * Returns true while streaming output on a pre-worktree lightweight turn starts with an incomplete prefix of
+ * `[[LATCH_ENTER_WORKTREE]]` (e.g. `[` or `[[LATCH_`), holding `liveText` back so raw marker syntax never flashes.
+ */
+export function holdsPendingWorktreeMarkerPrefix(raw: string): boolean {
+  const trimmed = raw.trimStart()
+  if (!trimmed || trimmed.length >= ROOM_ENTER_WORKTREE_MARKER.length) return false
+  return ROOM_ENTER_WORKTREE_MARKER.startsWith(trimmed.toUpperCase())
+}
+
+/** Strips standalone `[[LATCH_ENTER_WORKTREE]]` directives while keeping quoted code spans/fences intact. */
+export function stripRoomEnterWorktreeMarker(raw: string): string {
+  if (!raw || !raw.includes('[')) return raw
+  const preserved: string[] = []
+  const masked = raw.replace(CODE_SPAN_OR_FENCE_RE, match => {
+    const idx = preserved.push(match) - 1
+    return `\u0000CODE${idx}\u0000`
+  })
+  const stripped = masked.replace(WORKTREE_MARKER_GLOBAL_RE, '')
+  return stripped.replace(/\u0000CODE(\d+)\u0000/gu, (_, idx: string) => preserved[Number(idx)] ?? '')
+}
+
 /**
  * Composes a bounded multi-agent room prompt:
  * - `mode: 'full'` (fresh session, project switch, or engine switch): includes roster, conventions, and up to 16 recent turns.
@@ -381,6 +436,7 @@ function formatTranscriptBlock(
 export function buildRoomTurnPrompt(input: {
   room: Pick<AgentRoomRecord, 'title' | 'workspaceId' | 'worktree' | 'relayLimit' | 'consecutiveBotTurns'>
   projectName?: string
+  worktreeState?: 'none' | 'deferred' | 'active'
   recipient: RoomPromptRosterItem
   roster: readonly RoomPromptRosterItem[]
   recentMessages: readonly AgentRoomMessage[]
@@ -394,6 +450,7 @@ export function buildRoomTurnPrompt(input: {
 }): string {
   const { room, projectName, recipient, roster, recentMessages, agentNames, sessionBriefs, fileRefs, replyTo, isRelay } = input
   const mode = input.mode ?? 'full'
+  const worktreeState = input.worktreeState ?? (room.worktree ? 'active' : 'none')
   const lines: string[] = []
 
   if (mode === 'delta') {
@@ -401,7 +458,13 @@ export function buildRoomTurnPrompt(input: {
   } else {
     lines.push(`你正在协作房间「${room.title}」中作为「${recipient.name}」参与协作。`)
     if (projectName) {
-      lines.push(`当前房间项目：${projectName}${room.worktree ? '（独立工作树模式）' : ''}。`)
+      const wtNote =
+        worktreeState === 'deferred'
+          ? '（按需独立工作树模式：当前处于轻量对话/只读阶段，尚未创建工作树）'
+          : worktreeState === 'active'
+            ? '（独立工作树模式：当前已在你的独立 Git 工作树中运行）'
+            : ''
+      lines.push(`当前房间项目：${projectName}${wtNote}。`)
     }
     lines.push('房间成员：')
     for (const member of roster) {
@@ -460,6 +523,17 @@ export function buildRoomTurnPrompt(input: {
         ? '请处理本次重试的原消息，以用户目标为准。'
         : '请直接回应用户的最新消息。',
   )
+  if (worktreeState === 'deferred') {
+    if (mode === 'full') {
+      lines.push(
+        `按需工作树规则：当前会话尚未创建 Git 工作树（零开销对话/只读阶段）。若本轮仅需正常对话、问答、方案讨论或只读查阅代码，请直接回复，切勿修改、新建、删除任何文件或执行改动仓库的命令，也不要输出工作树标记；只有当本轮真正进入 Coding 场景（需修改代码、新建/删除文件、打补丁或运行改动仓库的命令）时，切勿在当前目录直接写入，请立即输出特殊标记 ${ROOM_ENTER_WORKTREE_MARKER}（或调用 ${ROOM_ENTER_WORKTREE_TOOL_NAME} 工具）并结束当前轻量回合，系统将立即为你创建独立 Git 工作树并在其中继续执行本轮编码任务。`,
+      )
+    } else {
+      lines.push(
+        `提示：当前仍处于未建工作树的轻量对话/只读阶段；若本轮需进入 Coding 场景修改项目或运行改动仓库的命令，请勿直接写入，立即输出 ${ROOM_ENTER_WORKTREE_MARKER}（或调用 ${ROOM_ENTER_WORKTREE_TOOL_NAME} 工具）以创建并切换到独立 Git 工作树。`,
+      )
+    }
+  }
   if (mode === 'full') {
     lines.push(
       '协作约定：回复保持精炼、先给结论；需要另一位房间成员接着执行、审阅或修复时，在回复中明确写 `@成员名` 并给出具体要求；已全部完成或需要用户拍板/交付时，直接写 `@用户` 汇报结论（不要替用户合并 PR）。',
@@ -971,7 +1045,7 @@ export class AgentRoomStore {
 }
 
 export function cleanRoomReply(raw: string): string {
-  const redacted = redactKnownSecrets(raw).replace(CTRL_BODY, '').trim()
+  const redacted = stripRoomEnterWorktreeMarker(redactKnownSecrets(raw)).replace(CTRL_BODY, '').trim()
   if (redacted.length <= AGENT_ROOM_LIMITS.replyChars) return redacted
   return `${redacted.slice(0, AGENT_ROOM_LIMITS.replyChars - 1)}…`
 }

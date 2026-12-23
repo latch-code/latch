@@ -21,6 +21,12 @@ export const AGENT_ROOM_LIMITS = {
 export const AGENT_ROOM_LETTER_KINDS = ['chat', 'handoff', 'review', 'question', 'status'] as const
 export type AgentRoomLetterKind = (typeof AGENT_ROOM_LETTER_KINDS)[number]
 
+/** Special directive marker emitted by an Agent when transitioning from lightweight chat/read-only into isolated worktree coding. */
+export const ROOM_ENTER_WORKTREE_MARKER = '[[LATCH_ENTER_WORKTREE]]'
+
+/** Host-provided R0/MCP tool allowing a room member to trigger on-demand Git worktree creation when entering coding. */
+export const ROOM_ENTER_WORKTREE_TOOL_NAME = 'enter_worktree'
+
 export type AgentRoomMessageStatus = 'sending' | 'running' | 'waiting-approval' | 'completed' | 'failed' | 'cancelled' | 'unknown'
 
 export type AgentRoomRemoteStatus =

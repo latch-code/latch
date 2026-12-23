@@ -36,6 +36,8 @@ import {
   cleanRoomReply,
   formatRemoteHandoffPrompt,
   formatRemoteRoomPrompt,
+  hasRoomEnterWorktreeMarker,
+  holdsPendingWorktreeMarkerPrefix,
   MSG_ID_RE,
   newDispatchGroupId,
   newRoomId,
@@ -107,11 +109,15 @@ export interface AgentRoomRouteDeps {
       config?: Array<{ configId: string; value: string }>
       workspaceId: string
       worktree: boolean
+      /** True while deferring worktree creation until the Agent enters a coding scenario. */
+      worktreeDeferred?: boolean
       prompt: string
       attachmentIds?: string[]
       requestId: string
     },
   ) => Promise<{ sessionId: string }>
+  canCreateWorktree?: (workspaceId: string) => Promise<boolean>
+  sessionHasWorktree?: (sessionId: string) => boolean
   sendMemberPrompt: (
     caller: DeviceCaller,
     sessionId: string,
@@ -176,6 +182,10 @@ export interface AgentRoomRouteDeps {
 
 export interface AgentRoomRoutes extends RouteModule {
   summaries(tasks: readonly TaskSummary[], approvals: readonly Approval[]): AgentRoomSummary[]
+  /** Whether an active room turn is in pre-worktree lightweight mode and eligible to upgrade into an isolated worktree. */
+  canRequestWorktreeUpgrade(sessionId: string, fallback?: { roomId: string; agentId: string }): boolean
+  /** Requests an immediate on-demand upgrade from the lightweight session into an isolated Git worktree for coding. */
+  requestWorktreeUpgrade(sessionId: string, fallback?: { roomId: string; agentId: string }): boolean
   /** Prunes a deleted Agent from all rooms, cancelling active runs, settling open turns, and retiring backing sessions. */
   forgetAgent(agentId: string, options?: { notify?: boolean }): Promise<boolean>
   /** Startup reconciliation: prunes members/open turns belonging to Agents no longer present on this Host. */
@@ -431,6 +441,21 @@ interface ActiveRun {
   lastSyncedAt: number
   throttleTimer?: ReturnType<typeof setTimeout>
   watchdog?: ReturnType<typeof setTimeout>
+  turnRequestId?: string
+  canUpgradeWorktree?: boolean
+  worktreeRequested?: boolean
+  upgradingWorktree?: boolean
+  upgradedWorktree?: boolean
+  launchContext?: {
+    agentName: string
+    isRelay: boolean
+    placeholderIds: ReadonlySet<string>
+    sessionBriefs?: readonly RoomSessionRefBrief[]
+    fileRefs?: readonly AgentRoomFileRef[]
+    attachments?: readonly AttachmentRef[]
+    replyTo?: { speaker: string; text: string }
+    forceFullPrompt?: boolean
+  }
 }
 
 /** A shared backing session can contain other room submissions and private follow-ups. */
@@ -630,7 +655,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           status: run.phase === 'starting' ? 'sending' : run.waitingApproval ? 'waiting-approval' : 'running',
           ...(run.liveText !== undefined ? { text: run.liveText } : {}),
           ...(run.liveActivity !== undefined ? { liveActivity: run.liveActivity } : {}),
-          ...(run.toolCount > 0 ? { toolCount: run.toolCount } : {}),
+          ...(run.toolCount > 0 || run.upgradedWorktree ? { toolCount: run.toolCount } : {}),
           ...(run.sessionId ? { sideSessionId: run.sessionId } : stored?.sideSessionId ? { sideSessionId: stored.sideSessionId } : {}),
         })
       }
@@ -942,6 +967,235 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     return { recipient, roster, names }
   }
 
+  async function upgradeRunToWorktree(run: ActiveRun): Promise<void> {
+    if (!isRunCurrent(run) || !run.canUpgradeWorktree || run.upgradingWorktree || !run.launchContext) return
+    const ctx = run.launchContext
+    const oldSessionId = run.sessionId
+    run.upgradingWorktree = true
+    run.canUpgradeWorktree = false
+    run.worktreeRequested = false
+    run.upgradedWorktree = true
+    if (run.throttleTimer) {
+      clearTimeout(run.throttleTimer)
+      delete run.throttleTimer
+    }
+    if (run.watchdog) {
+      clearTimeout(run.watchdog)
+      delete run.watchdog
+    }
+    if (oldSessionId && sessionRuns.get(oldSessionId) === run) {
+      sessionRuns.delete(oldSessionId)
+    }
+
+    run.phase = 'starting'
+    run.sessionId = ''
+    run.priorMessageIds = new Set()
+    run.waitingApproval = false
+    run.liveText = ''
+    run.liveActivity = '正在准备工作树…'
+    run.toolCount = 0
+    bumpLiveRevision(run.roomId)
+    scheduleRoomLive(run.roomId, true)
+    scheduleNativeRoomLive(run.roomId)
+
+    let turnAttachmentIds: string[] = []
+    let newlyCreatedSessionId: string | undefined
+    const store = deps.store()
+    try {
+      if (oldSessionId) {
+        if (store.get(run.roomId)) {
+          await store
+            .update(
+              run.roomId,
+              current => ({
+                ...current,
+                members: current.members.map(m => {
+                  if (m.agentId !== run.agentId || m.sessionId !== oldSessionId) return m
+                  const { sessionId: _oldSid, lastSeenMessageId: _oldCursor, ...rest } = m
+                  return rest
+                }),
+              }),
+              { touchUpdatedAt: false },
+            )
+            .catch(() => {})
+        }
+        await deps.retireSession(oldSessionId, { reason: 'room-retire', releasePristine: true }).catch(() => {})
+      }
+      if (run.cancelled || closed || !isRunCurrent(run)) return
+
+      recheck(run.caller, 'run')
+      deps.agentAccess(run.caller, true)
+      const room = store.get(run.roomId)
+      if (!room || run.cancelled || closed || !isRunCurrent(run)) return
+      if (!room.workspaceId || room.workspaceId === 'default') {
+        throw new AppError(409, 'workspace-unavailable', '当前房间未关联项目，无法创建独立工作树。')
+      }
+      const member = room.members.find(m => m.agentId === run.agentId)
+      if (!member) throw new AppError(404, 'room-member-not-found', '该 Agent 不在当前房间内。')
+      const projectName = deps.projectName(room.workspaceId)
+      const resolved = deps.resolveMemberHarness(run.caller, run.agentId, {
+        ...(member.harnessOverride ? { harnessId: member.harnessOverride } : {}),
+        ...(member.modelOverride ? { model: member.modelOverride } : {}),
+        ...(member.modeOverride ? { mode: member.modeOverride } : {}),
+      })
+      const { recipient, roster, names } = resolveRosterForPrompt(run.caller, room, run.agentId)
+      const historyWithoutPlaceholders = room.messages.filter(m => !ctx.placeholderIds.has(m.id))
+      const triggerId = ctx.isRelay || ctx.forceFullPrompt ? room.messages.find(m => m.id === run.messageId)?.triggerMessageId : undefined
+      const trigger = triggerId ? historyWithoutPlaceholders.find(m => m.id === triggerId) : undefined
+      const prompt = buildRoomTurnPrompt({
+        ...(trigger ? { trigger } : {}),
+        room,
+        ...(projectName ? { projectName } : {}),
+        worktreeState: 'active',
+        recipient,
+        roster,
+        recentMessages: historyWithoutPlaceholders,
+        agentNames: names,
+        ...(ctx.sessionBriefs?.length ? { sessionBriefs: ctx.sessionBriefs } : {}),
+        ...(ctx.fileRefs?.length ? { fileRefs: ctx.fileRefs } : {}),
+        ...(ctx.replyTo ? { replyTo: ctx.replyTo } : {}),
+        isRelay: ctx.isRelay,
+        mode: 'full',
+      })
+
+      const wtTurnReqId = derivedUuid(['agent-room-wt-turn', room.id, run.messageId])
+      run.turnRequestId = wtTurnReqId
+      await audited({
+        action: 'agent.room.posted',
+        actor: actorOf(run.caller),
+        detail: {
+          roomId: room.id,
+          messageId: run.messageId,
+          authorKind: 'agent',
+          targetAgentId: run.agentId,
+          relayDepth: run.relayDepth,
+          textHash: sha256Hex(prompt),
+        },
+      })
+      if (run.cancelled || closed || !isRunCurrent(run)) return
+
+      if (ctx.attachments?.length && deps.cloneRoomAttachmentsForTurn) {
+        turnAttachmentIds = await deps.cloneRoomAttachmentsForTurn(
+          run.caller,
+          room.id,
+          `${run.messageId}:wt`,
+          run.agentId,
+          ctx.attachments,
+          { harnessId: resolved.harnessId, ...(resolved.model ? { model: resolved.model } : {}) },
+          undefined,
+        )
+      }
+      if (run.cancelled || closed || !isRunCurrent(run)) {
+        if (turnAttachmentIds.length) await deps.releaseTurnAttachments?.(run.caller, turnAttachmentIds).catch(() => {})
+        return
+      }
+
+      const started = await deps.startMemberSession(undefined, undefined, run.caller, {
+        roomId: room.id,
+        roomTitle: room.title,
+        agentId: run.agentId,
+        agentName: ctx.agentName,
+        harnessId: resolved.harnessId,
+        ...(resolved.model ? { model: resolved.model } : {}),
+        ...(resolved.config?.length ? { config: resolved.config } : {}),
+        workspaceId: room.workspaceId,
+        worktree: true,
+        prompt,
+        ...(turnAttachmentIds.length ? { attachmentIds: turnAttachmentIds } : {}),
+        requestId: wtTurnReqId,
+      })
+      newlyCreatedSessionId = started.sessionId
+
+      if (run.cancelled || closed || !isRunCurrent(run) || !store.get(run.roomId)) {
+        await deps.retireSession(newlyCreatedSessionId, { reason: 'room-retire', releasePristine: true }).catch(() => {})
+        if (turnAttachmentIds.length) {
+          await deps.releaseTurnAttachments?.(run.caller, turnAttachmentIds).catch(() => {})
+        }
+        return
+      }
+
+      const activeSessionId = newlyCreatedSessionId
+      const seenMessageId = historyWithoutPlaceholders.at(-1)?.id
+      await store.update(run.roomId, current => ({
+        ...current,
+        members: current.members.map(m =>
+          m.agentId === run.agentId
+            ? {
+                ...m,
+                sessionId: activeSessionId,
+                ...(seenMessageId ? { lastSeenMessageId: seenMessageId } : {}),
+              }
+            : m,
+        ),
+        messages: current.messages.map(msg =>
+          msg.id === run.messageId && msg.author.kind === 'agent'
+            ? {
+                ...msg,
+                author: { ...msg.author, harnessId: resolved.harnessId, sessionId: activeSessionId },
+                sideSessionId: activeSessionId,
+                status: 'running',
+              }
+            : msg,
+        ),
+      }))
+
+      run.upgradingWorktree = false
+      run.liveText = undefined
+      activateRun(run, activeSessionId, new Set())
+      bumpLiveRevision(run.roomId)
+      scheduleRoomLive(run.roomId, true)
+      deps.notifyChanged()
+      run.dirty = true
+    } catch (cause) {
+      run.upgradingWorktree = false
+      if (turnAttachmentIds.length) {
+        await deps.releaseTurnAttachments?.(run.caller, turnAttachmentIds).catch(() => {})
+      }
+      if (newlyCreatedSessionId) {
+        await deps.retireSession(newlyCreatedSessionId, { reason: 'room-retire', releasePristine: true }).catch(() => {})
+      }
+      if (run.cancelled || closed || !isRunCurrent(run)) return
+      unregisterRun(run)
+      const errMsg = cause instanceof Error ? cause.message : String(cause)
+      if (store.get(run.roomId)) {
+        await store
+          .update(run.roomId, current => {
+            const msgIdx = current.messages.findIndex(m => m.id === run.messageId)
+            let lastPersonIdx = -1
+            for (let i = current.messages.length - 1; i >= 0; i -= 1) {
+              if (current.messages[i]!.author.kind === 'person') {
+                lastPersonIdx = i
+                break
+              }
+            }
+            const inCurrentRound = msgIdx > lastPersonIdx
+            return {
+              ...current,
+              ...(inCurrentRound ? { pausedReason: 'error' as const } : {}),
+              messages: current.messages.map(msg =>
+                msg.id === run.messageId
+                  ? {
+                      ...msg,
+                      text: `（未能准备工作树：${errMsg}）`,
+                      status: 'failed',
+                      error: errMsg.slice(0, 380),
+                    }
+                  : msg,
+              ),
+            }
+          })
+          .catch(() => {})
+        const pendingFailTimer = roomLiveTimers.get(run.roomId)
+        if (pendingFailTimer) {
+          clearTimeout(pendingFailTimer)
+          roomLiveTimers.delete(run.roomId)
+        }
+        bumpLiveRevision(run.roomId)
+        deps.notifyChanged()
+      }
+    }
+  }
+
   async function syncRun(run: ActiveRun): Promise<void> {
     if (!isRunCurrent(run) || run.phase !== 'running' || !run.sessionId || run.inFlight) return
     run.inFlight = true
@@ -952,8 +1206,24 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       if (!detail || !isRunCurrent(run)) return
       const status = detail.summary.status
       const telemetry = inspectTurn(detail, run.priorMessageIds)
+      const shouldUpgradeWorktree =
+        run.canUpgradeWorktree === true
+        && !run.upgradingWorktree
+        && (run.worktreeRequested === true
+          || (telemetry.assistantText !== undefined && hasRoomEnterWorktreeMarker(telemetry.assistantText)))
+      if (shouldUpgradeWorktree) {
+        const upgradePromise = upgradeRunToWorktree(run)
+        trackBackground(upgradePromise)
+        await upgradePromise
+        return
+      }
       if (ACTIVE_TASK_STATUSES.has(status)) {
-        const nextText = telemetry.assistantText ? cleanRoomReply(telemetry.assistantText) : undefined
+        const holdMarkerPrefix =
+          run.canUpgradeWorktree === true
+          && telemetry.assistantText !== undefined
+          && holdsPendingWorktreeMarkerPrefix(telemetry.assistantText)
+        const cleanedText = !holdMarkerPrefix && telemetry.assistantText ? cleanRoomReply(telemetry.assistantText) : ''
+        const nextText = cleanedText || undefined
         const nextWaitingApproval = status === 'waiting-approval'
         const nextActivity = nextWaitingApproval ? '等待你的确认' : telemetry.activeTool ? `正在执行 ${telemetry.activeTool}` : undefined
         const approvalChanged = nextWaitingApproval !== run.waitingApproval
@@ -1006,7 +1276,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       const letter = cleaned ? classifyRoomLetter(cleaned, mentions) : 'status'
       const msgStatus: AgentRoomMessage['status'] = outcome === 'completed' ? 'completed' : outcome === 'cancelled' ? 'cancelled' : 'failed'
       // Steering and queued turns can share this session. Only the exact room submission anchors generated files.
-      const requestId = derivedUuid(['agent-room-turn', run.roomId, run.messageId])
+      const requestId = run.turnRequestId ?? derivedUuid(['agent-room-turn', run.roomId, run.messageId])
       const turnId = detail.messages.findLast(m => m.role === 'user' && m.requestId === requestId)?.turnId
       const cards = msgStatus === 'completed' ? roomCards(detail, requestId) : []
       const fallback = cards.length
@@ -1257,7 +1527,6 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         ...(member?.modeOverride ? { mode: member.modeOverride } : {}),
       })
       const existingSessionId = member?.sessionId
-      const needsWorktree = room.worktree === true && Boolean(room.workspaceId && room.workspaceId !== 'default') && !existingSessionId
       plans.push({
         agentId: targetAgentId,
         agentName: agentInfo.name,
@@ -1268,7 +1537,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         ...(existingSessionId ? { existingSessionId } : {}),
         msgId: newRoomMessageId(),
         startedAt: at,
-        liveActivity: needsWorktree ? '正在准备工作树…' : '正在启动…',
+        liveActivity: '正在启动…',
       })
     }
     return plans
@@ -1312,6 +1581,16 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         inFlight: false,
         dirty: false,
         lastSyncedAt: 0,
+        launchContext: {
+          agentName: plan.agentName,
+          isRelay: input.isRelay,
+          placeholderIds,
+          ...(input.sessionBriefs?.length ? { sessionBriefs: input.sessionBriefs } : {}),
+          ...(input.fileRefs?.length ? { fileRefs: input.fileRefs } : {}),
+          ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+          ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+          ...(input.forceFullPrompt ? { forceFullPrompt: true } : {}),
+        },
       }
       registerRun(run)
       runsByAgent.set(plan.agentId, run)
@@ -1339,14 +1618,26 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         })
         const { recipient, roster, names } = resolveRosterForPrompt(input.caller, room, plan.agentId)
 
+        const hasProject = Boolean(room.workspaceId && room.workspaceId !== 'default')
         let sessionId = member.sessionId
         let staleSessionId: string | undefined
         const priorMessageIds = new Set<string>()
+        let sessionInWorktree = Boolean(sessionId && deps.sessionHasWorktree?.(sessionId))
+        const worktreeCapable =
+          room.worktree === true && hasProject && !sessionInWorktree
+            ? deps.canCreateWorktree
+              ? await deps.canCreateWorktree(room.workspaceId!)
+              : true
+            : false
         if (sessionId) {
           const existing = await hub.detail(sessionId).catch(() => undefined)
           const legacyOwnFolder = !room.workspaceId && existing?.summary.sessionFolder === true
+          const worktreeRemoved = existing?.summary.worktrees?.length
+            ? existing.summary.worktrees.every(slot => slot.removed)
+            : existing?.summary.worktree?.removed === true
           const existingMode =
             existing?.permission?.expectedMode ?? existing?.config?.find(opt => opt.category === 'mode' || opt.id === 'mode')?.currentValue
+          const clampedPreWorktreePlan = !sessionInWorktree && worktreeCapable && existingMode === 'plan'
           const invalid =
             !existing
             || existing.summary.archived
@@ -1354,16 +1645,19 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             || existing.summary.harnessId !== resolved.harnessId
             || Boolean(existing.permission?.drift)
             || legacyOwnFolder
+            || worktreeRemoved
           if (invalid) {
             if (existing && !existing.summary.archived) staleSessionId = sessionId
             sessionId = undefined
-          } else if (resolved.mode && existingMode !== resolved.mode) {
+            sessionInWorktree = false
+          } else if (resolved.mode && existingMode !== resolved.mode && !clampedPreWorktreePlan) {
             const synced = await deps.setMemberSessionMode(input.caller, sessionId, resolved.harnessId, resolved.mode).catch(() => false)
             if (synced) {
               for (const m of existing.messages) priorMessageIds.add(m.id)
             } else {
               staleSessionId = sessionId
               sessionId = undefined
+              sessionInWorktree = false
             }
           } else {
             for (const m of existing.messages) priorMessageIds.add(m.id)
@@ -1387,6 +1681,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           }
         }
 
+        const worktreeState: 'none' | 'deferred' | 'active' = sessionInWorktree ? 'active' : worktreeCapable ? 'deferred' : 'none'
+        run.canUpgradeWorktree = worktreeState === 'deferred'
+
         const triggerId =
           input.isRelay || input.forceFullPrompt ? room.messages.find(m => m.id === plan.msgId)?.triggerMessageId : undefined
         const trigger = triggerId ? historyWithoutPlaceholders.find(m => m.id === triggerId) : undefined
@@ -1394,6 +1691,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           ...(trigger ? { trigger } : {}),
           room,
           ...(projectName ? { projectName } : {}),
+          worktreeState,
           recipient,
           roster,
           recentMessages: promptMessages,
@@ -1406,6 +1704,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         })
 
         const turnReqId = derivedUuid(['agent-room-turn', room.id, plan.msgId])
+        run.turnRequestId = turnReqId
         await audited({
           action: 'agent.room.posted',
           actor: actorOf(input.caller),
@@ -1437,6 +1736,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         }
 
         if (!sessionId) {
+          // Normal chat and read-only turns start immediately without creating a Git worktree; isolated worktrees are
+          // provisioned on demand only when the Agent emits `[[LATCH_ENTER_WORKTREE]]` or calls `enter_worktree`.
           const started = await deps.startMemberSession(undefined, undefined, input.caller, {
             roomId: room.id,
             roomTitle: room.title,
@@ -1446,7 +1747,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             ...(resolved.model ? { model: resolved.model } : {}),
             ...(resolved.config?.length ? { config: resolved.config } : {}),
             workspaceId: room.workspaceId ?? 'default',
-            worktree: room.worktree === true && Boolean(room.workspaceId && room.workspaceId !== 'default'),
+            worktree: false,
+            ...(worktreeState === 'deferred' ? { worktreeDeferred: true } : {}),
             prompt,
             ...(turnAttachmentIds.length ? { attachmentIds: turnAttachmentIds } : {}),
             requestId: turnReqId,
@@ -1793,6 +2095,21 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     summaries(tasks, approvals) {
       const store = deps.store()
       return store.list().map(room => projectRoomSummary(room, liveOf(room, tasks, approvals)))
+    },
+
+    canRequestWorktreeUpgrade(sessionId, fallback) {
+      const run = sessionRuns.get(sessionId) ?? (fallback ? activeRuns.get(fallback.roomId)?.get(fallback.agentId) : undefined)
+      return Boolean(run && isRunCurrent(run) && run.canUpgradeWorktree && !run.upgradingWorktree)
+    },
+
+    requestWorktreeUpgrade(sessionId, fallback) {
+      const run = sessionRuns.get(sessionId) ?? (fallback ? activeRuns.get(fallback.roomId)?.get(fallback.agentId) : undefined)
+      if (!run || !isRunCurrent(run) || !run.canUpgradeWorktree || run.upgradingWorktree) return false
+      run.worktreeRequested = true
+      queueMicrotask(() => {
+        if (isRunCurrent(run)) scheduleSync(run, true)
+      })
+      return true
     },
 
     forgetAgent(agentId, options) {

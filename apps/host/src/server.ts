@@ -109,7 +109,7 @@ import { HistoryImports, HistoryReceipts } from './history-import.ts'
 import { QuotaResetReceipts, quotaResetIdempotencyKey, type QuotaResetRecord } from './quota-resets.ts'
 import { ReviewNotes } from './review-notes.ts'
 import { SessionReviews } from './session-reviews.ts'
-import { AgentRoomStore, summarizeAttachmentsPreview, summarizeImPreview } from './agent-rooms.ts'
+import { AgentRoomStore, ROOM_ENTER_WORKTREE_TOOL, summarizeAttachmentsPreview, summarizeImPreview } from './agent-rooms.ts'
 import { computerDirectory } from './computer-directory.ts'
 import { AgentPlans, canPropose } from './agent-plans.ts'
 import { workProposalInputSchema, workProposalKey } from './routes/work-proposals.ts'
@@ -3456,6 +3456,38 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       revision: executionBuildRevision(BROWSER_PLUGIN),
     })
     await registry.enable(BROWSER_PLUGIN)
+    let roomWorktreeBridge:
+      | {
+          canRequest: (sessionId: string, fallback?: { roomId: string; agentId: string }) => boolean
+          request: (sessionId: string, fallback?: { roomId: string; agentId: string }) => boolean
+        }
+      | undefined
+    const sessionHasActiveWorktree = (sessionId: string): boolean =>
+      Boolean(
+        (hub?.worktreeOf(sessionId) && !hub.worktreeOf(sessionId)!.removed) || hub?.worktreesOf(sessionId).some(slot => !slot.removed),
+      )
+    const roomMembershipForTurn = (sessionId: string): { roomId: string; agentId: string } | undefined => {
+      const stored = agentRooms.membershipOf(sessionId)
+      if (stored) return stored
+      const active = roomTurnCallers.get(sessionId)
+      if (active) return { roomId: active.roomId, agentId: active.agentId }
+      const local = roomTurnInput.getStore()
+      return local ? { roomId: local.roomId, agentId: local.agentId } : undefined
+    }
+    const canOfferRoomWorktreeUpgrade = (sessionId: string): boolean => {
+      const membership = roomMembershipForTurn(sessionId)
+      if (!membership || sessionHasActiveWorktree(sessionId)) return false
+      if (roomWorktreeBridge?.canRequest(sessionId, membership)) return true
+      const room = agentRooms.get(membership.roomId)
+      return Boolean(room && !room.archived && room.worktree === true && room.workspaceId && room.workspaceId !== 'default')
+    }
+    const triggerRoomWorktreeUpgrade = (sessionId: string): string => {
+      const membership = roomMembershipForTurn(sessionId)
+      if (!membership || !roomWorktreeBridge?.request(sessionId, membership)) {
+        throw new AppError(409, 'worktree-upgrade-unavailable', '当前会话无需或无法切换独立工作树。')
+      }
+      return '已请求创建独立 Git 工作树；系统正在为你建立独立工作树并切换会话，请立即结束当前轻量回合。'
+    }
     // External harnesses reach the same tools through their `latch-browser` MCP server and this socket, in a private
     // directory of the runtime directory, whose short path fits a Unix socket's limit as host.sock's does.
     const toolGatewayPath = join(runtime.runtimeDir, 'tools', 'gateway.sock')
@@ -3485,7 +3517,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 ]
               }
               if (agentRooms.membershipOf(sessionId) || roomTurnCallers.has(sessionId) || roomTurnInput.getStore()) {
-                return [PROJECT_SESSIONS_TOOL.name, CODE_SESSION_INSPECT_TOOL.name]
+                return [PROJECT_SESSIONS_TOOL.name, CODE_SESSION_INSPECT_TOOL.name, ROOM_ENTER_WORKTREE_TOOL.name]
               }
               return conversationRefs.has(sessionId) ? [REFERENCE_TOOL.name] : false
             },
@@ -3498,11 +3530,24 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               const canSearch = Boolean(owner && webSearchGrant(owner))
               const searchReady = canSearch && webSearchStore.ready(policy.get().confirmedAddresses ?? [])
               return [
-                ...(!sessionId || owner
-                  ? [...CONSULT_TOOLS, ...CODE_DISPATCH_TOOLS, CHAT_HISTORY_TOOL, PROJECT_SESSIONS_TOOL, CODE_SESSION_INSPECT_TOOL]
-                  : inRoom
-                    ? [PROJECT_SESSIONS_TOOL, CODE_SESSION_INSPECT_TOOL]
-                    : []),
+                ...(!sessionId
+                  ? [
+                      ...CONSULT_TOOLS,
+                      ...CODE_DISPATCH_TOOLS,
+                      CHAT_HISTORY_TOOL,
+                      PROJECT_SESSIONS_TOOL,
+                      CODE_SESSION_INSPECT_TOOL,
+                      ROOM_ENTER_WORKTREE_TOOL,
+                    ]
+                  : owner
+                    ? [...CONSULT_TOOLS, ...CODE_DISPATCH_TOOLS, CHAT_HISTORY_TOOL, PROJECT_SESSIONS_TOOL, CODE_SESSION_INSPECT_TOOL]
+                    : inRoom
+                      ? [
+                          PROJECT_SESSIONS_TOOL,
+                          CODE_SESSION_INSPECT_TOOL,
+                          ...(canOfferRoomWorktreeUpgrade(sessionId) ? [ROOM_ENTER_WORKTREE_TOOL] : []),
+                        ]
+                      : []),
                 ...WEB_TOOLS.filter(tool => !sessionId || (canSearch && (tool.name !== WEB_SEARCH_TOOL || searchReady))),
                 // Without a session, the list a call is checked against: whether this session may read is decided at the call.
                 ...(!sessionId || githubOffered(owner) ? [GITHUB_READ_DEFINITION] : []),
@@ -3614,6 +3659,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   return {
                     isError: true,
                     content: [{ type: 'text', text: error instanceof AppError ? error.message : '无法查看代码会话详情。' }],
+                  }
+                }
+              }
+              if (input.tool === ROOM_ENTER_WORKTREE_TOOL.name) {
+                try {
+                  if (input.context.turn !== 'running' || !input.context.runId) {
+                    throw new AppError(409, 'no-turn', '当前没有正在运行的回合。')
+                  }
+                  const text = triggerRoomWorktreeUpgrade(input.sessionId)
+                  return { content: [{ type: 'text', text }] }
+                } catch (error) {
+                  return {
+                    isError: true,
+                    content: [{ type: 'text', text: error instanceof AppError ? error.message : '无法创建独立工作树。' }],
                   }
                 }
               }
@@ -5589,6 +5648,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         async startMemberSession(req, res, caller, input) {
           const harness = hub!.info(input.harnessId)
           const mode = harness?.modes.includes('agent') ? 'agent' : 'chat'
+          // Pre-worktree lightweight sessions on Latch built-in run in read-only `plan` mode so normal chat and code
+          // inspection incur zero worktree cost while preventing accidental direct writes to the shared project folder.
+          const effectiveConfig =
+            input.worktreeDeferred && !input.worktree && harness?.capabilities.models.owner === 'latch'
+              ? [{ configId: MODE_CONFIG_ID, value: 'plan' }]
+              : input.config
           return roomTurnInput.run({ caller, roomId: input.roomId, agentId: input.agentId }, () =>
             startPersonSession(
               req,
@@ -5598,7 +5663,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 prompt: input.prompt,
                 harnessId: input.harnessId,
                 ...(input.model ? { model: input.model } : {}),
-                ...(input.config?.length ? { config: input.config } : {}),
+                ...(effectiveConfig?.length ? { config: effectiveConfig } : {}),
                 workspaceId: input.workspaceId,
                 ...(input.worktree ? { worktree: true } : {}),
                 ...(input.attachmentIds?.length ? { attachmentIds: input.attachmentIds } : {}),
@@ -5615,6 +5680,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ),
           )
         },
+        canCreateWorktree: workspaceId => projectWorktreeSupported(workspaceId),
+        sessionHasWorktree: sessionId => sessionHasActiveWorktree(sessionId),
         async sendMemberPrompt(caller, sessionId, input) {
           const membership = agentRooms.membershipOf(sessionId)
           const runPrompt = () =>
@@ -5956,6 +6023,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         },
         async sessionDeliverySummary(sessionId) {
+          // Wait briefly if `runSettled` / `RunFileTracking` is still finalizing the turn's change record (`open` -> `settling`).
+          const settleDeadline = Date.now() + 1_500
+          while (changeRoutes.recording(sessionId) && Date.now() < settleDeadline) {
+            await delay(15)
+          }
           const detail = await hub!.detail(sessionId).catch(() => undefined)
           const files = await changeRoutes.sessionFiles(sessionId).catch(() => undefined)
           if (!files?.length) return undefined
@@ -7210,6 +7282,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         },
       },
     })
+
+    roomWorktreeBridge = {
+      canRequest: (sid, fallback) => agentRoomRoutes.canRequestWorktreeUpgrade(sid, fallback),
+      request: (sid, fallback) => agentRoomRoutes.requestWorktreeUpgrade(sid, fallback),
+    }
 
     revokeAgentTeamVerification = owner => {
       for (const team of teams.list()) {
@@ -13951,6 +14028,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             execute: async (args, context) => ({ text: await inspectCodeSession(sessionId, runId, args, context.signal) }),
           })
         }
+      }
+      if (
+        runId
+        && summary.mode === 'agent'
+        && canOfferRoomWorktreeUpgrade(sessionId)
+        && toolOwner(ROOM_ENTER_WORKTREE_TOOL.name) === undefined
+      ) {
+        remote.push({
+          ...ROOM_ENTER_WORKTREE_TOOL,
+          kind: 'read',
+          requiresApproval: false,
+          execute: async () => ({ text: triggerRoomWorktreeUpgrade(sessionId) }),
+        })
       }
       const owner = runId && consultationTurns.offeredTo(sessionId, runId)
       if (runId && unattended === false && owner && consultationGrant(owner)) {

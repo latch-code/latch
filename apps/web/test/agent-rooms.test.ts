@@ -1213,6 +1213,34 @@ describe('agent rooms web model', () => {
     expect(reconciled.room.liveRevision).toBe(3)
     expect(reconciled.room.activeSpeakers).toHaveLength(1)
 
+    // On-demand worktree upgrade frame (`toolCount: 0`, `text: ''`, `liveActivity: '正在准备工作树…'`) clears prior tool steps.
+    const upgrading = applyRoomLiveEvent(tick2, {
+      ...liveEvent,
+      liveRevision: 4,
+      activeSpeakers: [
+        {
+          agentId: 'agt_1',
+          sessionId: '',
+          messageId: 'rmsg_live_1',
+          startedAt: '2026-12-21T10:00:01.000Z',
+          activity: '正在准备工作树…',
+        },
+      ],
+      messages: [
+        {
+          id: 'rmsg_live_1',
+          status: 'sending',
+          text: '',
+          liveActivity: '正在准备工作树…',
+          toolCount: 0,
+        },
+      ],
+    })!
+    expect(upgrading.messages[1]?.status).toBe('sending')
+    expect(upgrading.messages[1]?.text).toBe('')
+    expect(upgrading.messages[1]?.liveActivity).toBe('正在准备工作树…')
+    expect(upgrading.messages[1]?.toolCount).toBeUndefined()
+
     // Full mergeRoomDelta preserves `members` array reference when member fields are unchanged.
     const mergedSameMembers = mergeRoomDelta(tick2, {
       room: makeRoom({ id: 'rm_live', revision: 5, liveRevision: 4 }),

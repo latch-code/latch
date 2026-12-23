@@ -5,22 +5,28 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type {
-  AgentRoomDetail,
-  AgentRoomFiles,
-  AgentRoomMessage,
-  AgentRoomSummary,
-  AppSnapshot,
-  AttachmentRef,
-  TaskDetail,
-  TaskSummary,
+import {
+  ROOM_ENTER_WORKTREE_MARKER,
+  ROOM_ENTER_WORKTREE_TOOL_NAME,
+  type AgentRoomDetail,
+  type AgentRoomFiles,
+  type AgentRoomMessage,
+  type AgentRoomSummary,
+  type AppSnapshot,
+  type AttachmentRef,
+  type TaskDetail,
+  type TaskSummary,
 } from '@latch-code/protocol'
+import type { ModelProvider } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { findGit } from '../src/changes/git.ts'
 import {
   AgentRoomStore,
   buildRoomTurnPrompt,
   classifyRoomLetter,
+  cleanRoomReply,
+  hasRoomEnterWorktreeMarker,
+  holdsPendingWorktreeMarkerPrefix,
   newRoomId,
   newRoomMessageId,
   parseRoomMentions,
@@ -30,6 +36,7 @@ import {
   sanitizeRoomFileRefs,
   sanitizeRoomText,
   sanitizeRoomTitle,
+  stripRoomEnterWorktreeMarker,
   summarizeImPreview,
   unseenRoomFailures,
   type AgentRoomRecord,
@@ -79,6 +86,36 @@ describe('agent-rooms helpers and persistence', () => {
     expect(() => sanitizeRoomTitle('  产品协作房  ')).not.toThrow()
     expect(() => sanitizeRoomText('正常协作内容')).not.toThrow()
     expect(() => sanitizeRoomText('token is sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890')).toThrow()
+  })
+
+  it('detects standalone worktree upgrade markers while ignoring code-quoted mentions and holding streaming prefixes', () => {
+    expect(hasRoomEnterWorktreeMarker(ROOM_ENTER_WORKTREE_MARKER)).toBe(true)
+    expect(hasRoomEnterWorktreeMarker('  [[ latch_enter_worktree ]]  ')).toBe(true)
+    expect(hasRoomEnterWorktreeMarker('标记写法是 `[[LATCH_ENTER_WORKTREE]]`，普通聊天不会触发。')).toBe(false)
+    expect(hasRoomEnterWorktreeMarker('```text\n[[LATCH_ENTER_WORKTREE]]\n```')).toBe(false)
+
+    expect(holdsPendingWorktreeMarkerPrefix('[')).toBe(true)
+    expect(holdsPendingWorktreeMarkerPrefix('  [[latch_enter_')).toBe(true)
+    expect(holdsPendingWorktreeMarkerPrefix('很熟悉！')).toBe(false)
+    expect(holdsPendingWorktreeMarkerPrefix(ROOM_ENTER_WORKTREE_MARKER)).toBe(false)
+
+    expect(stripRoomEnterWorktreeMarker(`${ROOM_ENTER_WORKTREE_MARKER}\n已完成修改`).trim()).toBe('已完成修改')
+    expect(cleanRoomReply('说明：`[[LATCH_ENTER_WORKTREE]]` 是按需建树标记')).toBe('说明：`[[LATCH_ENTER_WORKTREE]]` 是按需建树标记')
+
+    const deferredPrompt = buildRoomTurnPrompt({
+      room: { title: '架构室', workspaceId: 'ws_1', worktree: true, relayLimit: 6, consecutiveBotTurns: 0 },
+      projectName: 'Latch',
+      worktreeState: 'deferred',
+      recipient: { agentId: 'agt_1', name: '推荐官', harnessLabel: 'Latch', isSelf: true },
+      roster: [{ agentId: 'agt_1', name: '推荐官', harnessLabel: 'Latch', isSelf: true }],
+      recentMessages: [],
+      agentNames: new Map([['agt_1', '推荐官']]),
+      isRelay: false,
+      mode: 'full',
+    })
+    expect(deferredPrompt).toContain(ROOM_ENTER_WORKTREE_MARKER)
+    expect(deferredPrompt).toContain(ROOM_ENTER_WORKTREE_TOOL_NAME)
+    expect(deferredPrompt).toContain('尚未创建工作树')
   })
 
   it('persists rooms atomically and recovers interrupted running turns to unknown on reopen', async () => {
@@ -2027,8 +2064,19 @@ describe('Host Agent Chat Rooms integration', () => {
 
       const replyQueueA = join(host.root, 'multi-wt-a.json')
       const replyQueueB = join(host.root, 'multi-wt-b.json')
-      await writeFile(replyQueueA, JSON.stringify(['Reviewer 已在双仓独立工作树中完成评审。']))
-      await writeFile(replyQueueB, JSON.stringify(['架构师 已在双仓独立工作树中核对完方案。']))
+      await writeFile(
+        replyQueueA,
+        JSON.stringify([
+          '很熟悉！平时正常聊天不会触发 `[[LATCH_ENTER_WORKTREE]]` 创建工作树。',
+          ROOM_ENTER_WORKTREE_MARKER,
+          'Reviewer 已在双仓独立工作树中完成评审与补丁验证。',
+          'Reviewer 已在同一独立工作树中完成追问检查。',
+        ]),
+      )
+      await writeFile(
+        replyQueueB,
+        JSON.stringify(['我们经常配合，架构讨论阶段零开销秒回。', ROOM_ENTER_WORKTREE_MARKER, '架构师 已在双仓独立工作树中完成代码改造。']),
+      )
 
       expect(
         (
@@ -2092,21 +2140,54 @@ describe('Host Agent Chat Rooms integration', () => {
       const { room: created } = (await createRes.json()) as { room: AgentRoomDetail }
       const roomId = created.room.id
 
-      // Parallel fan-out to both members on the 2-repo project MUST succeed cleanly!
+      // 1. Normal chat turn on a `worktree: true` room MUST start instantly with ZERO git worktrees created!
+      const chatRes = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@专业 Reviewer @专业架构师 你俩互相熟悉吗？' },
+      })
+      expect(chatRes.status).toBe(201)
+      const chatInitial = (await chatRes.json()) as { room: AgentRoomDetail }
+      for (const speaker of chatInitial.room.room.activeSpeakers ?? []) {
+        expect(speaker.activity).not.toBe('正在准备工作树…')
+      }
+
+      const chatSettled = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        const done = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
+        return done.length >= 2 ? d : undefined
+      })
+      expect(chatSettled.messages.filter(m => m.author.kind === 'agent' && m.status === 'failed')).toHaveLength(0)
+      const chatWtPreview = await owner.json<{
+        summary: { total: number }
+      }>(`agent-rooms/${roomId}/worktrees`)
+      expect(chatWtPreview.summary.total).toBe(0)
+      const lightSidA = chatSettled.members.find(m => m.agentId === reviewerId)!.sessionId!
+      const lightTaskA = await owner.json<TaskDetail>(`tasks/${lightSidA}`)
+      expect(lightTaskA.summary.worktree).toBeUndefined()
+      expect(lightTaskA.summary.worktrees).toBeUndefined()
+
+      // 2. Entering a coding scenario: Agents emit `[[LATCH_ENTER_WORKTREE]]`, seamlessly provisioning isolated 2-repo worktrees!
       const postRes = await owner.request(`agent-rooms/${roomId}/messages`, {
         method: 'POST',
-        body: { requestId: randomUUID(), text: '@专业 Reviewer @专业架构师 请一起看看评测算法' },
+        body: { requestId: randomUUID(), text: '@专业 Reviewer @专业架构师 请在各自独立工作树里修改评测算法' },
       })
       expect(postRes.status).toBe(201)
 
       const settled = await waitFor<AgentRoomDetail>(async () => {
         const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
         const done = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
-        return done.length >= 2 ? d : undefined
+        return done.length >= 4 ? d : undefined
       })
       expect(settled.messages.filter(m => m.author.kind === 'agent' && m.status === 'failed')).toHaveLength(0)
+      const codingReplies = settled.messages.slice(-2)
+      expect(codingReplies.map(m => m.text)).toEqual(
+        expect.arrayContaining(['Reviewer 已在双仓独立工作树中完成评审与补丁验证。', '架构师 已在双仓独立工作树中完成代码改造。']),
+      )
+      for (const msg of codingReplies) {
+        expect(msg.text).not.toContain(ROOM_ENTER_WORKTREE_MARKER)
+      }
 
-      // Both members own 2 worktrees (total 4 slots across the room).
+      // Both members now own 2 worktrees (total 4 slots across the room), and the old lightweight session was retired!
       const wtPreview = await owner.json<{
         roomId: string
         slots: Array<{ sessionId: string; folderId: string; tier: string }>
@@ -2115,8 +2196,24 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(wtPreview.summary.total).toBe(4)
       expect(wtPreview.summary.pristine).toBe(4)
 
-      // Dirty one member's repoA worktree, then delete the room with `worktreeRelease: 'clean'`.
+      // 3. Subsequent follow-up turn reuses the member's active isolated worktree session without creating extra worktrees.
       const sidA = settled.members.find(m => m.agentId === reviewerId)!.sessionId!
+      expect(sidA).not.toBe(lightSidA)
+      const followRes = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@专业 Reviewer 再确认一下边界条件' },
+      })
+      expect(followRes.status).toBe(201)
+      const afterFollow = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        const done = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
+        return done.length >= 5 ? d : undefined
+      })
+      expect(afterFollow.members.find(m => m.agentId === reviewerId)!.sessionId).toBe(sidA)
+      const wtAfterFollow = await owner.json<{ summary: { total: number } }>(`agent-rooms/${roomId}/worktrees`)
+      expect(wtAfterFollow.summary.total).toBe(4)
+
+      // Dirty one member's repoA worktree, then delete the room with `worktreeRelease: 'clean'`.
       const taskA = await owner.json<TaskDetail>(`tasks/${sidA}`)
       expect(taskA.summary.worktrees).toHaveLength(2)
       const dirtyDir = taskA.summary.cwd!
@@ -2137,6 +2234,168 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(delBody.worktrees?.removedCount).toBe(3)
       // Dirty worktree is preserved intact!
       expect(existsSync(join(dirtyDir, 'notes.md'))).toBe(true)
+    },
+  )
+
+  it(
+    'supports Builtin standard on-demand worktree creation via enter_worktree tool while keeping pre-worktree chat read-only and zero-cost',
+    SLOW,
+    async () => {
+      const seenToolsPerCall: Array<string[]> = []
+      const provider: ModelProvider = {
+        id: 'room-lazy-wt-model',
+        name: 'Room lazy worktree',
+        model: 'fixture',
+        async *stream({ messages, tools }) {
+          const toolNames = (tools ?? []).map(t => t.name)
+          seenToolsPerCall.push(toolNames)
+          const last = messages.at(-1)!
+          if (last.role === 'user' && last.content.includes('实现 healthcheck')) {
+            if (toolNames.includes(ROOM_ENTER_WORKTREE_TOOL_NAME)) {
+              yield {
+                type: 'tool-call',
+                call: {
+                  id: randomUUID(),
+                  name: ROOM_ENTER_WORKTREE_TOOL_NAME,
+                  arguments: { reason: '写入 healthcheck.ts' },
+                },
+              }
+              yield { type: 'finish', reason: 'tool-calls' }
+              return
+            }
+            if (toolNames.includes('write_file')) {
+              yield {
+                type: 'tool-call',
+                call: {
+                  id: randomUUID(),
+                  name: 'write_file',
+                  arguments: { path: 'healthcheck.ts', content: 'export const ok = true\n' },
+                },
+              }
+              yield { type: 'finish', reason: 'tool-calls' }
+              return
+            }
+          }
+          if (last.role === 'tool' && last.content.includes('已请求创建独立 Git 工作树')) {
+            yield { type: 'text', text: '' }
+            yield { type: 'finish', reason: 'stop' }
+            return
+          }
+          if (last.role === 'tool') {
+            yield { type: 'text', text: '已在独立工作树中新增 healthcheck.ts。' }
+            yield { type: 'finish', reason: 'stop' }
+            return
+          }
+          yield { type: 'text', text: '熟悉！日常聊天无需创建工作树。' }
+          yield { type: 'finish', reason: 'stop' }
+        },
+      }
+
+      const host = await startTestHost({
+        demo: false,
+        providerId: provider.id,
+        plugins: [
+          {
+            id: 'room-lazy-wt-plugin',
+            name: 'Room lazy worktree fixture',
+            version: '1',
+            description: '',
+            activate(ctx) {
+              ctx.registerProvider(provider)
+            },
+          },
+        ],
+      })
+      hosts.push(host)
+      const owner = await host.enroll({ listener: 'unix' })
+
+      const repo = join(host.root, 'lazy-wt-repo')
+      await mkdir(repo, { recursive: true })
+      const git = findGit()!
+      const runGit = (...args: string[]) =>
+        execFileSync(git, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main', ...args], {
+          cwd: repo,
+          env: { PATH: process.env.PATH, HOME: host.root, GIT_CONFIG_NOSYSTEM: '1' },
+          stdio: 'pipe',
+        })
+      runGit('init', '-q')
+      await writeFile(join(repo, 'index.ts'), 'export const v = 1\n')
+      runGit('add', '-A')
+      runGit('commit', '-qm', 'init')
+
+      const wsRes = await owner.addFolders({ paths: [repo], name: 'lazy-wt-proj' })
+      expect(wsRes.status).toBe(201)
+      const { workspace } = (await wsRes.json()) as { workspace: { id: string } }
+
+      const agentRes = await owner.json<{ id?: string; agent?: { id: string } }>('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: 'Latch 推荐官',
+          description: '协调与开发',
+          harnessId: 'standard',
+          mode: 'agent',
+          model: { providerId: provider.id, model: 'fixture' },
+          engineOptions: { mode: 'rule' },
+          instructions: '你是 Latch 推荐官',
+          skills: [],
+        },
+      })
+      const agentId = agentRes.id ?? agentRes.agent!.id
+
+      const createRes = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          title: '按需工作树房间',
+          workspaceId: workspace.id,
+          worktree: true,
+          memberIds: [agentId],
+        },
+      })
+      const roomId = createRes.room.room.id
+
+      // 1. Normal chat turn: zero worktrees created, pre-worktree session clamped to read-only `plan` mode.
+      await owner.json(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@Latch 推荐官 你和 devbox 小助手熟悉嘛' },
+      })
+      const afterChat = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        return d.messages.some(m => m.author.kind === 'agent' && m.status === 'completed') ? d : undefined
+      })
+      const chatReply = afterChat.messages.find(m => m.author.kind === 'agent')!
+      expect(chatReply.text).toBe('熟悉！日常聊天无需创建工作树。')
+      const chatSid = afterChat.members[0]!.sessionId!
+      const chatTask = await owner.json<TaskDetail>(`tasks/${chatSid}`)
+      expect(chatTask.summary.worktree).toBeUndefined()
+      expect(chatTask.permission?.expectedMode).toBe('plan')
+      expect((await owner.json<{ summary: { total: number } }>(`agent-rooms/${roomId}/worktrees`)).summary.total).toBe(0)
+
+      // 2. Coding turn: Agent calls `enter_worktree`, Host creates isolated worktree with full `rule` mode, writes only in worktree!
+      await owner.json(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@Latch 推荐官 请帮我实现 healthcheck 接口' },
+      })
+      const afterCode = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        const done = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
+        return done.length >= 2 ? d : undefined
+      })
+      const codeReply = afterCode.messages.at(-1)!
+      expect(codeReply.text).toBe('已在独立工作树中新增 healthcheck.ts。')
+      expect(codeReply.delivery).toMatchObject({ files: 1, paths: ['healthcheck.ts'] })
+      expect(codeReply.delivery?.branch).toMatch(/^latch\//u)
+
+      const codeSid = afterCode.members[0]!.sessionId!
+      expect(codeSid).not.toBe(chatSid)
+      const codeTask = await owner.json<TaskDetail>(`tasks/${codeSid}`)
+      expect(codeTask.summary.worktree?.branch).toMatch(/^latch\//u)
+      expect(codeTask.permission?.expectedMode).toBe('rule')
+      // Upgraded worktree session no longer offers `enter_worktree`, and main repo directory stayed completely untouched!
+      expect(seenToolsPerCall.at(-1)).not.toContain(ROOM_ENTER_WORKTREE_TOOL_NAME)
+      expect(existsSync(join(repo, 'healthcheck.ts'))).toBe(false)
+      expect(existsSync(join(codeTask.summary.cwd!, 'healthcheck.ts'))).toBe(true)
     },
   )
 

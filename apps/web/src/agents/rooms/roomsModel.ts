@@ -53,17 +53,17 @@ export const ROOM_COPY = defineCopy(
     roomNamePlaceholder: '留空则按成员自动命名',
     project: '关联项目',
     noProject: '不关联项目',
-    worktree: '每位成员使用独立 Git 工作树',
-    worktreeHint: '互不干扰地改代码，提交与合并仍由你确认。',
+    worktree: '每位成员使用独立 Git 工作树（按需创建）',
+    worktreeHint: '日常对话零开销启动，进入编码时按需建立独立工作树，提交与合并仍由你确认。',
     worktreeModeLabel: '目录隔离方式',
     worktreeModeShared: '共享项目目录',
-    worktreeModeSharedHint: '零开销直接启动，适合评审、架构讨论与只读分析。',
+    worktreeModeSharedHint: '始终在原项目目录运行，不新建分支或工作树。',
     worktreeModeIsolated: '每位成员独立工作树',
-    worktreeModeIsolatedSingle: '为每位成员建立独立分支与副本，互不干扰改代码。',
+    worktreeModeIsolatedSingle: '日常对话零开销启动；进入改代码场景时按需建立独立分支与工作树。',
     worktreeModeIsolatedMulti: (gitCount: number, nonGitCount: number) =>
       nonGitCount > 0
-        ? `为 ${gitCount} 个 Git 仓库各建独立工作树（另 ${nonGitCount} 个非 Git 目录保持原路径共享）。`
-        : `为项目内的 ${gitCount} 个 Git 仓库各建独立工作树，同成员共用同一分支名。`,
+        ? `日常对话零开销启动；进入改代码场景时按需为 ${gitCount} 个 Git 仓库各建独立工作树（另 ${nonGitCount} 个非 Git 目录保持原路径共享）。`
+        : `日常对话零开销启动；进入改代码场景时按需为项目内的 ${gitCount} 个 Git 仓库各建独立工作树，同成员共用同一分支名。`,
     worktreeModeUnavailable: '该项目暂无可用 Git 仓库，将以共享目录模式启动。',
     worktreeSwitchedOn: '已开启独立工作树（下轮生效）',
     worktreeSwitchedOff: '已切换为共享项目目录（下轮生效）',
@@ -251,17 +251,17 @@ export const ROOM_COPY = defineCopy(
     roomNamePlaceholder: 'Defaults to member names',
     project: 'Project',
     noProject: 'No project',
-    worktree: 'Separate Git worktree per member',
-    worktreeHint: 'Edits stay isolated; commits and merges remain yours.',
+    worktree: 'Separate Git worktree per member (on demand)',
+    worktreeHint: 'Chats start instantly; isolated worktrees are created on demand when coding begins.',
     worktreeModeLabel: 'Workspace isolation',
     worktreeModeShared: 'Shared project folder',
-    worktreeModeSharedHint: 'Instant start — best for reviews, discussions, and read-only analysis.',
+    worktreeModeSharedHint: 'Always runs directly in the project folder without creating branches or worktrees.',
     worktreeModeIsolated: 'Isolated worktree per member',
-    worktreeModeIsolatedSingle: 'Each member gets its own Git branch and working copy for parallel edits.',
+    worktreeModeIsolatedSingle: 'Chats start instantly; creates an isolated Git branch and worktree on demand when coding begins.',
     worktreeModeIsolatedMulti: (gitCount: number, nonGitCount: number) =>
       nonGitCount > 0
-        ? `Creates isolated worktrees for all ${gitCount} Git repos (${nonGitCount} non-Git folder stays shared).`
-        : `Creates isolated worktrees for all ${gitCount} Git repos per member on a shared branch name.`,
+        ? `Chats start instantly; creates isolated worktrees on demand for all ${gitCount} Git repos (${nonGitCount} non-Git folder stays shared).`
+        : `Chats start instantly; creates isolated worktrees on demand for all ${gitCount} Git repos per member on a shared branch name.`,
     worktreeModeUnavailable: 'No Git repository found in this project; members will share the project folder.',
     worktreeSwitchedOn: 'Enabled isolated worktrees (applies on next turn)',
     worktreeSwitchedOff: 'Switched to shared project folder (applies on next turn)',
@@ -824,7 +824,7 @@ export function applyRoomLiveEvent(previous: AgentRoomDetail | undefined, event:
     const nextStatus = patch.status ?? existing.status
     const nextText = patch.text !== undefined ? patch.text : existing.text
     const nextActivity = patch.liveActivity
-    const nextToolCount = patch.toolCount !== undefined ? patch.toolCount : existing.toolCount
+    const nextToolCount = patch.toolCount !== undefined ? (patch.toolCount > 0 ? patch.toolCount : undefined) : existing.toolCount
     const nextSideSessionId = patch.sideSessionId ?? existing.sideSessionId
     const nextAuthor =
       existing.author.kind === 'agent' && nextSideSessionId && existing.author.sessionId !== nextSideSessionId
@@ -844,7 +844,7 @@ export function applyRoomLiveEvent(previous: AgentRoomDetail | undefined, event:
       return existing
     }
     messagesChanged = true
-    const { liveActivity: _oldActivity, ...base } = existing
+    const { liveActivity: _oldActivity, toolCount: _oldToolCount, ...base } = existing
     return {
       ...base,
       author: nextAuthor,

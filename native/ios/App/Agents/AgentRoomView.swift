@@ -3606,7 +3606,7 @@ struct AgentRoomCreateSheet: View {
                                         .padding(.top, 2)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text("共享项目目录").font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
-                                        Text("零开销直接启动，适合评审、架构讨论与只读分析。")
+                                        Text("始终在原项目目录运行，不新建分支或工作树。")
                                             .font(.caption).foregroundStyle(PhoneTheme.muted)
                                     }
                                     Spacer(minLength: 0)
@@ -3640,9 +3640,9 @@ struct AgentRoomCreateSheet: View {
                                                 ? "该项目暂无可用 Git 仓库，将以共享目录模式启动。"
                                                 : gitInfo.git > 1
                                                     ? (gitInfo.nonGit > 0
-                                                        ? "为 \(gitInfo.git) 个 Git 仓库各建独立工作树（另 \(gitInfo.nonGit) 个非 Git 目录保持共享）。"
-                                                        : "为项目内的 \(gitInfo.git) 个 Git 仓库各建独立工作树，同成员共用同一分支名。")
-                                                    : "为每位成员建立独立分支与副本，互不干扰改代码。"
+                                                        ? "日常对话零开销启动；进入编码时按需为 \(gitInfo.git) 个 Git 仓库各建独立工作树（另 \(gitInfo.nonGit) 个非 Git 目录保持共享）。"
+                                                        : "日常对话零开销启动；进入编码时按需为项目内的 \(gitInfo.git) 个 Git 仓库各建独立工作树，同成员共用同一分支名。")
+                                                    : "日常对话零开销启动；进入改代码场景时按需建立独立分支与工作树。"
                                         )
                                         .font(.caption).foregroundStyle(PhoneTheme.muted)
                                     }

@@ -57,11 +57,19 @@ describe('classifyStandardCall', () => {
     })
   })
 
-  it('treats the project lookup as a read when supplied by the Host', () => {
+  it('treats the project lookup and room enter_worktree as R0 only when supplied by the Host', () => {
     const lookup = call(undefined, 'list_project_sessions')
     expect(classifyStandardCall(lookup)).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
     expect(classifyStandardCall({ ...lookup, hostOwnChat: true })).toEqual({ risk: 'R0' })
     expect(classifyStandardCall({ ...lookup, hostOwnChat: true, pluginId: 'third-party' })).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
+
+    const enterWt = call(undefined, 'enter_worktree')
+    expect(classifyStandardCall(enterWt)).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
+    expect(classifyStandardCall({ ...enterWt, hostOwnChat: true })).toEqual({ risk: 'R0' })
+    expect(classifyStandardCall({ ...enterWt, hostOwnChat: true, pluginId: 'third-party' })).toEqual({
+      risk: 'R2',
+      reason: 'unlisted-tool',
+    })
   })
 
   it('validates update_plan steps strictly in the built-in plan plugin', async () => {
