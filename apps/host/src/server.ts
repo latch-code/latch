@@ -3435,6 +3435,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const simulatorLive = new SimulatorLive({
       ...(options.simulators?.live ? { attach: options.simulators.live } : {}),
       displayChanged: udid => simulatorControl.displayChanged(udid),
+      lingerMs: 60_000,
     })
     simulators.onDeviceEnded(udid => {
       simulatorLive.deviceEnded(udid)

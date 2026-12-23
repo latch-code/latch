@@ -27,6 +27,7 @@ import {
   isSimulatorUdid,
   simulatorName,
   simulatorUrl,
+  type SimulatorDevice,
   type Simulators,
 } from '../simulators.ts'
 import type { AuditDetail } from '../audit.ts'
@@ -165,6 +166,15 @@ export function createSimulatorRoutes(
   function authorize(caller: DeviceCaller): void {
     context.recheck(caller, 'run')
     if (devices.get(caller.device.id)?.dataScope !== 'all') throw new AppError(403, 'simulator-scope', '这台设备的数据范围不包括模拟器')
+  }
+
+  /**
+   * The device for the picture and input, which must not wait for simctl: an older list answers for one it shows
+   * running, and any other is looked up again before it is refused.
+   */
+  async function liveDevice(udid: string): Promise<SimulatorDevice> {
+    const device = await simulators.device(udid, { stale: true })
+    return device.state === 'booted' ? device : simulators.device(udid, { fresh: true })
   }
 
   async function audited(caller: DeviceCaller, detail: AuditDetail<'simulator.action'>): Promise<void> {
@@ -531,7 +541,7 @@ export function createSimulatorRoutes(
           if ([...query.keys()].some((key, index, keys) => keys.indexOf(key) !== index))
             throw new AppError(400, 'invalid-input', '画面参数无效')
           const settings = streamSchema.parse(Object.fromEntries(query))
-          const device = await simulators.device(udid)
+          const device = await liveDevice(udid)
           authorize(caller)
           if (device.state !== 'booted') throw new AppError(409, 'simulator-not-booted', '设备未启动')
           await stream(res, caller, device.udid, settings, gone)
@@ -553,10 +563,10 @@ export function createSimulatorRoutes(
       }
       if (method !== 'POST') return false
       if (action === 'input') {
-        // Read and checked before the device is looked up: inputs come many a second, and the list is kept two seconds.
+        // Read and checked before the device is looked up. Inputs come many a second: none waits for simctl to list.
         const { events } = inputSchema.parse(await jsonBody(req))
         if (!control.holds(udid, owner)) throw new AppError(409, 'simulator-control-required', '先在面板里接管这台设备')
-        const device = await simulators.device(udid)
+        const device = await liveDevice(udid)
         authorize(caller)
         if (device.state !== 'booted') throw new AppError(409, 'simulator-not-booted', '设备未启动')
         simulators.touch(device.udid)

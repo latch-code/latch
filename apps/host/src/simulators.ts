@@ -71,6 +71,8 @@ const REFUSED_SCHEMES = new Set(['file', 'javascript', 'data', 'blob', 'about', 
 const SHOWN_FOR_MS = 15_000
 /** How long a list stands for a frame or a change (invalidated on boot, shutdown, create, or command failure). */
 const LIST_FRESH_MS = 8_000
+/** How long a list may answer a lookup that must not wait for simctl, while a newer one is fetched behind it. */
+const LIST_STALE_MS = 10 * 60_000
 
 export type SimulatorState = 'booted' | 'shutdown' | 'booting' | 'shutting-down' | 'unknown'
 export type SimulatorAppearance = 'light' | 'dark'
@@ -981,11 +983,21 @@ export class Simulators {
 
   /**
    * One device as simctl lists it; 404 when there is none. A frame or a change may use a recent list;
-   * booting and shutting down always list again.
+   * booting and shutting down always list again. `stale` answers from an older list without waiting: the UDID is still
+   * one simctl listed before anything is started for it. Only its state can be out of date, and only by a change made
+   * outside this Host, whose own changes drop the list.
    */
-  async device(udid: unknown, options: { fresh?: boolean } = {}): Promise<SimulatorDevice> {
+  async device(udid: unknown, options: { fresh?: boolean; stale?: boolean } = {}): Promise<SimulatorDevice> {
     if (!isSimulatorUdid(udid)) throw new AppError(400, 'invalid-input', '设备标识无效')
     const recent = this.recent
+    if (options.stale && recent) {
+      const age = this.now() - recent.at
+      const known = age < LIST_STALE_MS ? recent.value.devices.find(device => device.udid === udid) : undefined
+      if (known) {
+        if (age >= LIST_FRESH_MS) void this.list().catch(() => undefined)
+        return known
+      }
+    }
     const { xcode, devices } = !options.fresh && recent && this.now() - recent.at < LIST_FRESH_MS ? recent.value : await this.list()
     if (!xcode) throw new AppError(503, 'simulator-unavailable', '未安装 Xcode')
     const found = devices.find(device => device.udid === udid)
