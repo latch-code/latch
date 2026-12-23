@@ -400,10 +400,16 @@ export function GeneratedFilesPanel({
     setTurnScope(distinctTurns.size > 1 ? 'focused' : 'all')
   }, [target, allFiles, existingFiles])
 
+  const focusedCount = useMemo(
+    () => (focusedTurn ? existingFiles.filter(file => file.turnIndex === focusedTurn.turnIndex).length : 0),
+    [existingFiles, focusedTurn],
+  )
+  const showTurnScope = focusedTurn !== null && existingFiles.length > 0 && focusedCount > 0 && focusedCount < existingFiles.length
+
   const scopedFiles = useMemo(() => {
-    if (turnScope !== 'focused' || !focusedTurn) return existingFiles
+    if (turnScope !== 'focused' || !showTurnScope || !focusedTurn) return existingFiles
     return existingFiles.filter(file => file.turnIndex === focusedTurn.turnIndex)
-  }, [existingFiles, turnScope, focusedTurn])
+  }, [existingFiles, turnScope, showTurnScope, focusedTurn])
 
   const validRemovableKeys = useMemo(() => new Set(scopedFiles.filter(file => file.removable).map(fileKey)), [scopedFiles])
   const activeSelected = useMemo(() => new Set([...selected].filter(key => validRemovableKeys.has(key))), [selected, validRemovableKeys])
@@ -466,11 +472,6 @@ export function GeneratedFilesPanel({
 
   const selectedFiles = useMemo(() => scopedFiles.filter(file => activeSelected.has(fileKey(file))), [scopedFiles, activeSelected])
   const selectedBytes = useMemo(() => selectedFiles.reduce((sum, file) => sum + (file.size ?? 0), 0), [selectedFiles])
-
-  const focusedCount = useMemo(
-    () => (focusedTurn ? existingFiles.filter(file => file.turnIndex === focusedTurn.turnIndex).length : 0),
-    [existingFiles, focusedTurn],
-  )
 
   const renderFiles = (items: readonly SessionOutputFile[], indented: boolean) => {
     if (viewMode === 'grid' && hasImages) {
@@ -657,7 +658,7 @@ export function GeneratedFilesPanel({
   return (
     <div className="outputs-panel" role="region" aria-label={COPY.region}>
       <header className="outputs-bar">
-        {focusedTurn && existingFiles.length > 0 && focusedCount > 0 && focusedCount < existingFiles.length ? (
+        {showTurnScope && focusedTurn ? (
           <SegmentedControl
             size="sm"
             label={COPY.scopeLabel}
@@ -673,35 +674,36 @@ export function GeneratedFilesPanel({
             {scopedFiles.length > 0 ? COPY.totalSummary(scopedFiles.length, formatBytes(totalBytes)) : COPY.region}
           </span>
         )}
-        <span className="outputs-bar-space" />
-        {writable && removableIgnored.length > 0 && activeSelected.size === 0 && (
-          <Button
-            size="xs"
-            variant="secondary"
-            loading={previewBusy}
-            onClick={() => {
-              void openCleanupPreview(removableIgnored)
-            }}>
-            {COPY.cleanIgnored(removableIgnored.length)}
-          </Button>
-        )}
-        {hasImages && scopedFiles.length > 0 && (
+        <div className="outputs-bar-actions">
+          {writable && removableIgnored.length > 0 && activeSelected.size === 0 && (
+            <Button
+              size="xs"
+              variant="secondary"
+              loading={previewBusy}
+              onClick={() => {
+                void openCleanupPreview(removableIgnored)
+              }}>
+              {COPY.cleanIgnored(removableIgnored.length)}
+            </Button>
+          )}
+          {hasImages && scopedFiles.length > 0 && (
+            <IconButton
+              size="xs"
+              icon={viewMode === 'list' ? LayoutGrid : List}
+              label={viewMode === 'list' ? COPY.gridView : COPY.listView}
+              onClick={() => setViewMode(mode => (mode === 'list' ? 'grid' : 'list'))}
+            />
+          )}
           <IconButton
             size="xs"
-            icon={viewMode === 'list' ? LayoutGrid : List}
-            label={viewMode === 'list' ? COPY.gridView : COPY.listView}
-            onClick={() => setViewMode(mode => (mode === 'list' ? 'grid' : 'list'))}
+            icon={RotateCw}
+            label={COPY.refresh}
+            busy={refreshing}
+            onClick={() => {
+              setReloadNonce(value => value + 1)
+            }}
           />
-        )}
-        <IconButton
-          size="xs"
-          icon={RotateCw}
-          label={COPY.refresh}
-          busy={refreshing}
-          onClick={() => {
-            setReloadNonce(value => value + 1)
-          }}
-        />
+        </div>
       </header>
 
       {canRun && active && existingFiles.length > 0 && (
@@ -718,19 +720,20 @@ export function GeneratedFilesPanel({
       {activeSelected.size > 0 && writable && (
         <div className="outputs-selection-bar">
           <span className="outputs-selection-text">{COPY.selectedSummary(activeSelected.size, formatBytes(selectedBytes))}</span>
-          <span className="outputs-bar-space" />
-          <Button size="xs" variant="ghost" onClick={() => setSelected(new Set())}>
-            {COPY.clearSelection}
-          </Button>
-          <Button
-            size="xs"
-            variant="destroy"
-            loading={previewBusy}
-            onClick={() => {
-              void openCleanupPreview(selectedFiles)
-            }}>
-            {COPY.deleteSelected(activeSelected.size)}
-          </Button>
+          <div className="outputs-bar-actions">
+            <Button size="xs" variant="ghost" onClick={() => setSelected(new Set())}>
+              {COPY.clearSelection}
+            </Button>
+            <Button
+              size="xs"
+              variant="destroy"
+              loading={previewBusy}
+              onClick={() => {
+                void openCleanupPreview(selectedFiles)
+              }}>
+              {COPY.deleteSelected(activeSelected.size)}
+            </Button>
+          </div>
         </div>
       )}
 

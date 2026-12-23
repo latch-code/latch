@@ -409,3 +409,113 @@ it('wraps long unbroken paths inside the generated-files cleanup confirmation di
     await host.close()
   }
 })
+
+it('centers and insets the all-cleaned empty state in the generated-files panel across viewports and themes', async () => {
+  const generated = Array.from({ length: 6 }, (_, index) => `test-results/check/shot-${index + 1}.txt`)
+  const host = await startOutputsHost(async workspace => {
+    for (const rel of generated) {
+      const full = join(workspace, rel)
+      await mkdir(join(full, '..'), { recursive: true })
+      await writeFile(full, `capture ${rel}\n`)
+    }
+  })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    await prepareWorkspace(host)
+    const sessionId = await createSettledSession(host)
+    await mkdir(OUT, { recursive: true })
+
+    // Clean all 6 files through the panel UI once so the session enters the all-cleaned state.
+    const setupCtx = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      colorScheme: 'light',
+      reducedMotion: 'reduce',
+      locale: 'zh-CN',
+    })
+    try {
+      const setupPage = await setupCtx.newPage()
+      await enrollBrowser(setupPage, host, { name: 'Clean all setup', scopes: ['admin'], dataScope: 'all' })
+      await openSession(setupPage, sessionId)
+      await setupPage
+        .getByRole('region', { name: '这一轮生成的文件', exact: true })
+        .getByRole('button', { name: '查看与清理', exact: true })
+        .click()
+      const panel = setupPage.getByRole('region', { name: '生成文件', exact: true })
+      await panel.getByRole('button', { name: '清理临时文件 (6)', exact: true }).click()
+      const dialog = setupPage.getByRole('dialog', { name: '删除 6 个生成文件？', exact: true })
+      await dialog.getByRole('button', { name: '永久删除', exact: true }).click()
+      await dialog.waitFor({ state: 'detached' })
+      await panel.getByText('生成的文件已全部清理', { exact: true }).waitFor()
+    } finally {
+      await setupCtx.close()
+    }
+
+    for (const [width, height, theme] of [
+      [1440, 900, 'light'],
+      [1440, 900, 'dark'],
+      [768, 900, 'light'],
+      [390, 844, 'dark'],
+    ] as const) {
+      const context = await browser.newContext({
+        viewport: { width, height },
+        colorScheme: theme,
+        reducedMotion: 'reduce',
+        locale: 'zh-CN',
+      })
+      const page = await context.newPage()
+      try {
+        await enrollBrowser(page, host, { name: `Empty ${width} ${theme}`, scopes: ['admin'], dataScope: 'all' })
+        await openSession(page, sessionId)
+        await page
+          .getByRole('region', { name: '这一轮生成的文件', exact: true })
+          .getByRole('button', { name: '查看与清理', exact: true })
+          .click()
+        const panel = page.getByRole('region', { name: '生成文件', exact: true })
+        await panel.getByText('生成的文件已全部清理', { exact: true }).waitFor()
+        await panel.getByText('这个会话曾生成 6 个文件，当前都已从目录中移除。', { exact: true }).waitFor()
+        await settleShell(page)
+        await noHorizontalOverflow(page, panel)
+        const refresh = panel.getByRole('button', { name: '刷新生成文件', exact: true })
+        await reachable(refresh)
+
+        const geometry = await panel.evaluate(element => {
+          const bar = element.querySelector<HTMLElement>('.outputs-bar')!
+          const body = element.querySelector<HTMLElement>('.outputs-body')!
+          const empty = element.querySelector<HTMLElement>('.outputs-body > .ui-empty')!
+          const title = empty.querySelector<HTMLElement>('.ui-empty-title')!
+          const description = empty.querySelector<HTMLElement>('.ui-empty-description')!
+          const refreshButton = bar.querySelector<HTMLElement>('button[aria-label="刷新生成文件"]')!
+          const barBox = bar.getBoundingClientRect()
+          const bodyBox = body.getBoundingClientRect()
+          const titleBox = title.getBoundingClientRect()
+          const descBox = description.getBoundingClientRect()
+          const refreshBox = refreshButton.getBoundingClientRect()
+          return {
+            bodyOverflow: body.scrollWidth - body.clientWidth,
+            barOverflow: bar.scrollWidth - bar.clientWidth,
+            titleLeftGap: titleBox.left - bodyBox.left,
+            descLeftGap: descBox.left - bodyBox.left,
+            descRightGap: bodyBox.right - descBox.right,
+            topGap: titleBox.top - bodyBox.top,
+            bottomGap: bodyBox.bottom - descBox.bottom,
+            refreshRightClip: refreshBox.right - barBox.right,
+          }
+        })
+        expect(geometry.bodyOverflow).toBeLessThanOrEqual(1)
+        expect(geometry.barOverflow).toBeLessThanOrEqual(1)
+        expect(geometry.titleLeftGap).toBeGreaterThanOrEqual(20)
+        expect(geometry.descLeftGap).toBeGreaterThanOrEqual(20)
+        expect(geometry.descRightGap).toBeGreaterThanOrEqual(20)
+        expect(geometry.topGap).toBeGreaterThan(40)
+        expect(geometry.bottomGap).toBeGreaterThan(40)
+        expect(geometry.refreshRightClip).toBeLessThanOrEqual(0)
+        await page.screenshot({ path: `${OUT}/all-cleaned-${width}-${theme}.png`, animations: 'disabled' })
+      } finally {
+        await context.close()
+      }
+    }
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
