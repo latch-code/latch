@@ -610,6 +610,7 @@ struct PhoneWindowKey: Equatable {
     private var prefetchedSummaryStamps: [String: String] = [:]
     private static let maxSessionBodies = 12
     private var sessionMemoryObserverInstalled = false
+    private var inboxPrefetchRequest: Task<Void, Never>?
     private var inboxPrefetchTask: Task<Void, Never>?
     private var inboxPrefetchCurrentId: String?
     private var inboxPrefetchTargets: [String] = []
@@ -668,8 +669,12 @@ struct PhoneWindowKey: Equatable {
     }
     func cachedSessionBody(_ session: String) -> NativeJSON? { cachedSessionEntry(session)?.detail }
     private func cachedSessionEntry(_ session: String) -> SessionBodyCacheEntry? {
+        PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: session) ? heldSessionEntry(session) : nil
+    }
+    /** The caller has checked `mayReadBody`, which scans the whole list. */
+    private func heldSessionEntry(_ session: String) -> SessionBodyCacheEntry? {
         guard hasContentWindow, let lease = bodyLease, lease.valid, let entry = sessionBodyCache[session],
-              PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: session), entry.lease.sameWindow(as: lease), entry.lease.valid,
+              entry.lease.sameWindow(as: lease), entry.lease.valid,
               entry.instance == (snapshot["instanceId"].string ?? ""),
               entry.dataScope == (snapshot["device"]["dataScope"].string ?? "") else { return nil }
         sessionBodyOrder.removeAll { $0 == session }
@@ -677,6 +682,7 @@ struct PhoneWindowKey: Equatable {
         return entry
     }
     func cancelInboxPrefetch(except keepSessionId: String? = nil) {
+        inboxPrefetchRequest?.cancel(); inboxPrefetchRequest = nil
         if let keepSessionId, inboxPrefetchCurrentId == keepSessionId {
             // Preserve the active HTTP/2 prefetch stream so `Workspace.fetchReaderDetail(joinPrefetch: true)` joins it
             // instead of aborting a 90%-complete download; the loop exits on the next iteration because `openingSessionId != nil`.
@@ -712,26 +718,45 @@ struct PhoneWindowKey: Equatable {
         clearPrefetchedEarlier()
         conversationPrefetcher.cancelAll()
     }
-    private func inboxPrefetchStamp(for id: String) -> String? {
-        guard let task = snapshot["tasks"].array.first(where: { $0["id"].string == id }) else { return nil }
-        return "\(task["updatedAt"].string ?? "")|\(task["status"].string ?? "")|\(task["pendingApprovals"].integer ?? 0)"
+    private static func inboxPrefetchStamp(for task: NativeJSON) -> String {
+        "\(task["updatedAt"].string ?? "")|\(task["status"].string ?? "")|\(task["pendingApprovals"].integer ?? 0)"
+    }
+    /** A running session moves with every list revision: one body is enough to open it from, and opening reads it live. */
+    private func holdsBody(_ id: String, task: NativeJSON) -> Bool {
+        heldSessionEntry(id) != nil
+            && (task["status"].string == "running" || prefetchedSummaryStamps[id] == Self.inboxPrefetchStamp(for: task))
+    }
+    /** On a compact width an open conversation covers the list, so nobody is about to tap a row. Closing it asks again. */
+    private var conversationCoversList: Bool {
+        guard sessionId != nil, (tab == .code && !workItemsShown) || (tab == .agents && !agentPath.isEmpty) else { return false }
+        let windows = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }
+        return windows.first?.traitCollection.horizontalSizeClass == .compact
     }
     /**
      * Warms top visible Inbox sessions with concurrency = 1 under strict window/scope guards.
      * Never opens a content window, never triggers Face ID, and never touches Core cursors or read state.
+     * Every row asks as it appears: only the last call of a scroll orders its rows and scans the list.
      */
-    func scheduleInboxPrefetch(candidates: [String]) {
+    func scheduleInboxPrefetch(candidates: @autoclosure @escaping @MainActor () -> [String]) {
+        inboxPrefetchRequest?.cancel()
+        inboxPrefetchRequest = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.inboxPrefetchRequest = nil
+            self.startInboxPrefetch(candidates)
+        }
+    }
+    private func startInboxPrefetch(_ candidates: () -> [String]) {
         guard connected, transportReady, projectListConfirmed, hasContentWindow,
               let lease = bodyLease, lease.valid, let workspace,
               !hold.holding, !verifying, !busy, !restoringTransport, !resumingHold,
-              openingSessionId == nil, !waitingForTappedSession, pending.isEmpty else { return }
+              openingSessionId == nil, !waitingForTappedSession, pending.isEmpty, !conversationCoversList,
+              snapshot["device"]["status"].string == "active", hasScope("view") else { return }
         let current = generation
-        let targets = candidates.filter { id in
-            guard id != sessionId,
-                  PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: id),
-                  let stamp = inboxPrefetchStamp(for: id) else { return false }
-            if cachedSessionBody(id) != nil, prefetchedSummaryStamps[id] == stamp { return false }
-            return true
+        let tasks = Dictionary(snapshot["tasks"].array.compactMap { task in task["id"].string.map { ($0, task) } }, uniquingKeysWith: { first, _ in first })
+        let targets = candidates().filter { id in
+            guard id != sessionId, let task = tasks[id] else { return false }
+            return !holdsBody(id, task: task)
         }
         guard !targets.isEmpty else { return }
         let batch = Array(targets.prefix(4))
@@ -740,7 +765,7 @@ struct PhoneWindowKey: Equatable {
         inboxPrefetchTask?.cancel()
         inboxPrefetchCurrentId = nil
         inboxPrefetchTargets = batch
-        let delay = relayCoverBackoff(minimum: .milliseconds(200))
+        let delay = relayCoverBackoff(minimum: .milliseconds(100))
         inboxPrefetchTask = Task { [weak self] in
             defer {
                 if let self {
@@ -756,10 +781,11 @@ struct PhoneWindowKey: Equatable {
                       self.hasContentWindow, self.bodyLease?.sameWindow(as: lease) == true, lease.valid,
                       !self.hold.holding, !self.verifying, !self.busy,
                       self.openingSessionId == nil, !self.waitingForTappedSession, self.pending.isEmpty,
-                      id != self.sessionId,
+                      id != self.sessionId, !self.conversationCoversList,
                       PhoneSessions.mayReadBody(snapshot: self.snapshot, sessionId: id),
-                      let stamp = self.inboxPrefetchStamp(for: id) else { return }
-                if self.cachedSessionBody(id) != nil, self.prefetchedSummaryStamps[id] == stamp { continue }
+                      let task = self.snapshot["tasks"].array.first(where: { $0["id"].string == id }) else { return }
+                if self.holdsBody(id, task: task) { continue }
+                let stamp = Self.inboxPrefetchStamp(for: task)
                 await BackgroundStreamGate.shared.acquire()
                 self.inboxPrefetchCurrentId = id
                 let prefetched: NativeJSON?
