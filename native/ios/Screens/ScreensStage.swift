@@ -483,6 +483,25 @@ import UIKit
         }
         if let parsed = PhoneAgentRooms.parseDetail(detail) { model.storeAgentRoom(parsed) }
         model.selectedRoomId = room
+        // `-LatchRoomArrival`: the running reply settles and another member starts, so the room is seen taking a message.
+        guard ProcessInfo.processInfo.arguments.contains("-LatchRoomArrival") else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(6))
+            let next = patched(detail) { root in
+                root["room"] = patched(root["room"]!) {
+                    $0["revision"] = .number(8); $0["liveRevision"] = .number(5); $0["messageCount"] = .number(6)
+                    $0["activeSpeakers"] = json(#"[{"agentId":"\#(daily)","sessionId":"ses_room_daily","messageId":"rmsg_screens000000006","startedAt":"{{0}}","activity":"正在查看 CI","toolCount":1}]"#)
+                }
+                root["messages"] = .array(root["messages"]!.array.map { message in
+                    message["id"].string == "rmsg_screens000000005"
+                        ? patched(message) { $0["status"] = .string("completed"); $0["durationMs"] = .number(26000); $0["liveActivity"] = .null; $0["text"] = .string("调用方只有 RelayClient 一处，上限改成三十秒不影响别的路径。") }
+                        : message
+                } + [json(#"{"id":"rmsg_screens000000006","at":"{{0}}","author":{"kind":"agent","agentId":"\#(daily)","agentName":"每日简报","harnessId":"standard","sessionId":"ses_room_daily"},"sideSessionId":"ses_room_daily","status":"running","toolCount":1,"liveActivity":"正在查看 CI","text":"我来确认 CI 里覆盖重连的用例"}"#)])
+            }
+            guard model.selectedRoomId == room, let parsed = PhoneAgentRooms.parseDetail(next) else { return }
+            model.storeAgentRoom(parsed)
+            model.snapshot = patched(model.snapshot) { $0["agentRooms"] = .array([next["room"]]) }
+        }
     }
 
     /** The first page extends a folded command group without changing its height. Only the second reaches the prompt. */

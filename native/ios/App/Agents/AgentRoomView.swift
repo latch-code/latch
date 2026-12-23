@@ -1257,10 +1257,10 @@ private struct RoomBottomProximityObserver: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 18, *) {
             content.onScrollGeometryChange(for: Bool.self) { geo in
-                let scrollable = geo.contentSize.height + geo.contentInsets.top + geo.contentInsets.bottom - geo.containerSize.height
-                if scrollable <= 24 { return true }
-                let maxOffset = max(0, geo.contentSize.height - geo.containerSize.height + geo.contentInsets.bottom)
-                return geo.contentOffset.y >= maxOffset - 120
+                // `visibleRect` is the viewport itself. `containerSize` leaves out the bar's inset, which made this 116 pt
+                // stricter than it reads: a room scrolled to its last message counted as having left the bottom.
+                if geo.contentSize.height - geo.visibleRect.height <= 24 { return true }
+                return geo.contentSize.height - geo.visibleRect.maxY <= 120
             } action: { _, isNear in
                 if nearBottom != isNear { nearBottom = isNear }
             }
