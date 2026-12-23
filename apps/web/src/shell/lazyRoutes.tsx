@@ -37,7 +37,11 @@ export const BoardSurface = deferredComponent<Parameters<typeof BoardView>[0]>(
 )
 
 export const SettingsPage = deferredComponent<Parameters<typeof SettingsView>[0]>(
-  () => import('../settings/SettingsPage.tsx').then(module => ({ default: module.SettingsPage })),
+  () =>
+    import('../settings/SettingsPage.tsx').then(module => {
+      module.preloadFirstSection()
+      return { default: module.SettingsPage }
+    }),
   () => SHELL_COPY.settings,
   (_props, body) => <section className="settings-page">{body}</section>,
 )

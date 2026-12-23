@@ -191,6 +191,9 @@ const SECTION_CODE: Partial<Record<SettingsSection, { preload: () => void }>> = 
   workspaces: WorkspacesSettings,
 }
 
+/** The section 设置 opens on, fetched as soon as the page's own code is in, so the two are drawn together. */
+export const preloadFirstSection = (): void => GeneralSettings.preload()
+
 /** The sections a search names: by their label, a group of theirs or the other words on their rows, case aside. */
 export function searchSections<T extends { id: SettingsSection; label: string }>(list: readonly T[], query: string): T[] {
   return searchSettings(list, query).map(hit => hit.section)

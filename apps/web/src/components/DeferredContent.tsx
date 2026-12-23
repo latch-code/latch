@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type FunctionComponent, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useReducer, useState, type FunctionComponent, type ReactNode } from 'react'
 import { Button, InlineNotice, Loading } from '@latch-code/ui'
 import { ErrorBoundary } from './ErrorBoundary.tsx'
 import { PAGE_BUILD, readServedBuild } from '../core/build.ts'
@@ -100,6 +100,19 @@ export function deferredComponent<P extends object>(
   let InitialContent = lazy(loadModule)
   function DeferredContent(props: P) {
     const [Content, replace] = useState<FunctionComponent<P>>(() => Loaded ?? InitialContent)
+    // Shown once, a fallback stays for 300 ms however soon the code is in, unless an update of our own draws again.
+    const [, draw] = useReducer((drawn: number) => drawn + 1, 0)
+    useLayoutEffect(() => {
+      if (Content === Loaded || !loading) return undefined
+      let current = true
+      const settled = () => {
+        if (current) draw()
+      }
+      loading.then(settled, settled)
+      return () => {
+        current = false
+      }
+    }, [Content])
     const title = typeof label === 'function' ? label() : label
     const wrap = (body: ReactNode) => (frame ? frame(props, body) : body)
     return (
