@@ -135,7 +135,8 @@ export interface ComputerSummary {
   state: ComputerState
   lastSeenAt?: string
   version?: string
-  reason?: 'restart' | 'update' | 'sleep' | 'shutdown'
+  /** `credential-missing` goes with `revoked`: this Mac has no saved credential for it, which is not that computer removing this device. */
+  reason?: 'restart' | 'update' | 'sleep' | 'shutdown' | 'credential-missing'
   /** Only on this Mac's own page. */
   origin?: string
   /** Only on this Mac's own page. A verified SSH management binding can coexist with HTTPS. */

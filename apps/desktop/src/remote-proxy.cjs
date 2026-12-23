@@ -132,6 +132,12 @@ const STATE_MESSAGES = {
   revoked: '这台电脑已移除这台设备，请重新添加。',
 }
 
+const HOST_TIMEOUT_COPY = defineCopy(
+  { timeout: '那台电脑没有在时限内回答，请稍后再试。' },
+  { timeout: 'That computer did not answer in time. Try again in a moment.' },
+)
+const HOST_TIMEOUT = () => HOST_TIMEOUT_COPY.timeout
+
 const REMOTE_PAGE_FAILURE = defineCopy(
   { ...STATE_MESSAGES, unavailable: STATE_UNAVAILABLE },
   {
@@ -948,6 +954,13 @@ function createRemoteProxy(options) {
     } catch (error) {
       // A renderer/caller abort is not a remote Host failure; never mark the computer offline or clear verifiedAt.
       if (requestExtra.signal?.aborted) throw new ProxyError(499, 'request-aborted', '请求已取消')
+      // One slow answer on a connection that stood is not a computer that is gone. Calling it offline here also closed
+      // that computer's SSH terminals and port forwards and greyed its sessions; the regular look decides that instead.
+      if (error && typeof error === 'object' && Reflect.get(error, 'code') === 'ETIMEDOUT' && Reflect.get(error, 'answering') === true) {
+        // The kept connections may be the ones that went quiet: the next request opens its own. Requests under way finish.
+        pool.retire()
+        throw new ProxyError(504, 'host-timeout', HOST_TIMEOUT())
+      }
       verifiedAt = 0
       pool.retire()
       const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined
@@ -975,6 +988,7 @@ function createRemoteProxy(options) {
     revoked = true
     pool.retire()
     assets.clear()
+    heldLook = undefined
     activeUiSource = undefined
     report({ kind: 'revoked' })
     if (store.current()?.credential !== credential) return
@@ -1451,6 +1465,14 @@ function createRemoteProxy(options) {
     return probeOnce(0, probeOptions?.force === true, probeOptions.after)
   }
 
+  /**
+   * The last answer to the periodic look and its tag, for this credential and page. The Host answers 304 while nothing
+   * it would send has changed, so a quiet computer costs a few header bytes per look instead of its whole directory,
+   * and the caller gets the same object back and can tell at once that nothing moved.
+   * @type {{ key: string, etag: string, json: any } | undefined}
+   */
+  let heldLook
+
   async function probeOnce(attempt, force, after) {
     if (revoked || !store.current()) {
       if (verifiedAt === 0 && !revoked) {
@@ -1484,6 +1506,10 @@ function createRemoteProxy(options) {
       }
     }
     const fastPath = !verifiedHere
+    const pageAfter = after && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(after) ? after : undefined
+    // A digest, so the held answer does not keep a second copy of the credential.
+    const lookKey = `${pageAfter ?? ''}\0${createHash('sha256').update(cookie).digest('base64url')}`
+    const held = heldLook?.key === lookKey ? heldLook : undefined
     try {
       // Only what main reads of it; an older Host ignores `part` and answers in full.
       const result = await upstream(
@@ -1493,7 +1519,8 @@ function createRemoteProxy(options) {
           accept: 'application/json',
           cookie,
           'x-latch-directory': 'v1',
-          ...(after && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(after) ? { 'x-latch-directory-after': after } : {}),
+          ...(pageAfter ? { 'x-latch-directory-after': pageAfter } : {}),
+          ...(held ? { 'if-none-match': held.etag } : {}),
         },
         undefined,
         {
@@ -1510,12 +1537,23 @@ function createRemoteProxy(options) {
         throw error
       }
       let json
-      try {
-        json = JSON.parse(body.toString('utf8'))
-      } catch {
-        json = undefined
+      let status = result.response.statusCode
+      if (status === 304 && held) {
+        // Nothing changed there: what was read last time is the answer.
+        json = held.json
+        status = 200
+      } else {
+        try {
+          json = JSON.parse(body.toString('utf8'))
+        } catch {
+          json = undefined
+        }
+        const etag = typeof result.response.headers?.etag === 'string' ? result.response.headers.etag.trim() : ''
+        heldLook =
+          status === 200 && json && typeof json === 'object' && /^"[\x21\x23-\x7e]{1,128}"$/u.test(etag)
+            ? { key: lookKey, etag, json }
+            : undefined
       }
-      const status = result.response.statusCode
       if (status === 401) {
         const action = await judge(401, json, cookie.slice(cookieName.length + 1))
         if (attempt === 0 && action === 'renew' && (renewing || now() >= retryAt) && (await renew())) return probeOnce(1, false, after)
@@ -1562,6 +1600,7 @@ function createRemoteProxy(options) {
         verifiedAt = 0
         pool.retire()
         assets.clear()
+        heldLook = undefined
         report({ kind: 'wrong-host' })
         return { state: 'wrong-host' }
       }

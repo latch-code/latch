@@ -48,7 +48,7 @@ interface RemoteProxy {
   acceptCertificate(options?: { compared?: boolean }): Promise<{ ok: boolean; reason?: string; certificate?: string }>
   handle(request: Request, signal?: AbortSignal): Promise<Response>
   previewFrame(request: Request): Promise<Response>
-  probe(options?: { force?: boolean }): Promise<{ state: string; name?: string; version?: string }>
+  probe(options?: { force?: boolean; after?: string }): Promise<{ state: string; name?: string; version?: string }>
   renew(): Promise<boolean>
   revokeSelf(): Promise<boolean>
   state(): { verified: boolean; revoked: boolean; sockets: { active: number; idle: number; busy: number } }
@@ -813,6 +813,40 @@ describe('another computer’s Host over HTTPS', () => {
       expect(forwarded.signal).toBe(read.signal)
       expect(forwarded.timeoutMs, `${method} ${path}`).toBe(timeout)
     }
+  })
+
+  it('keeps a computer online when one answer is late on a standing connection, and calls it offline when it cannot be reached', async () => {
+    const { request: real } = recorder()
+    const added = await addComputer(b, real)
+    const statuses: string[] = []
+    let failure: Record<string, unknown> | undefined
+    const request: Send = (origin, init) => {
+      if (failure && init.path === '/link/api/snapshot') return Promise.reject(Object.assign(new Error('Latch 服务响应超时'), failure))
+      return remote.httpsRequest(origin, init)
+    }
+    const proxy = remote.createRemoteProxy({
+      hostId: b.host.hostId,
+      origin: added.origin,
+      store: added.store,
+      request,
+      onStatus: event => statuses.push(event.kind),
+    })
+    const read = () => proxy.handle(new Request(`latch://h-${b.host.hostId}/link/api/snapshot`))
+    expect((await read()).status).toBe(200)
+    statuses.length = 0
+
+    // The connection stood and the answer did not come in time: this request fails, the computer is not called gone.
+    failure = { code: 'ETIMEDOUT', answering: true }
+    const late = await read()
+    expect(late.status).toBe(504)
+    expect(((await late.json()) as { error: string }).error).toBe('host-timeout')
+    expect(statuses).not.toContain('offline')
+
+    // No connection at all within the limit: that is a computer that cannot be reached.
+    failure = { code: 'ETIMEDOUT' }
+    const gone = await read()
+    expect(((await gone.json()) as { error: string }).error).toBe('host-unavailable')
+    expect(statuses).toContain('offline')
   })
 
   it('sends no credential to a different Host at the address and calls it wrong-host', async () => {
@@ -2361,6 +2395,39 @@ describe('what waits on other computers', () => {
     expect(reg.view().computers.find(item => item.hostId === HOST_C)!.lastSeenAt).toBeUndefined()
   })
 
+  it('says that this Mac lost a computer’s credential instead of calling it removed over there', async () => {
+    const userData = await directory()
+    await computers.writeComputers(userData, [record(HOST_B)])
+    const probe = vi.fn(async () => ({ state: 'online' }))
+    const reg = computers.createComputers({
+      directory: userData,
+      localHostId: HOST_A,
+      local: () => ({ state: 'online' }),
+      // As after a restore: the list of computers came back, the credential files (kept out of backups) did not.
+      openStore: async (hostId: string) => ({ hostId, current: () => undefined, binding: () => undefined, clear: async () => {} }),
+      makeProxy: () => ({ probe, revokeSelf: async () => true }),
+      enroll: () => Promise.reject(new Error('not reached')),
+      parseLink: () => undefined,
+      focused: () => true,
+      onSnapshot: () => {},
+      onChange: () => {},
+      setTimer: () => ({}),
+      clearTimer: () => {},
+    })
+    cleanups.push(async () => {
+      reg.stop()
+      await reg.settled()
+    })
+    await reg.start()
+    const listed = reg.view({ full: true }).computers.find(item => item.hostId === HOST_B)!
+    expect(listed).toMatchObject({ state: 'revoked', reason: 'credential-missing' })
+    // Nothing to connect with: coming back to the window asks nothing more of that computer.
+    const asked = probe.mock.calls.length
+    reg.refocus()
+    await new Promise(resolve => setImmediate(resolve))
+    expect(probe).toHaveBeenCalledTimes(asked)
+  })
+
   it('looks every 15 seconds in front, every minute behind, sooner again when a window comes forward, and backs off while away', async () => {
     const focus = { value: false }
     const answers = new Map<string, () => Answer>([
@@ -2398,6 +2465,35 @@ describe('what waits on other computers', () => {
     }
     expect(delays.slice(0, 3)).toEqual([30_000, 60_000, 120_000])
     expect(delays.at(-1)).toBe(300_000)
+
+    // The person comes back to Latch while C waits out its five minutes: it is asked now, and only once per interval.
+    let asked = 0
+    answers.set(HOST_C, () => {
+      asked += 1
+      return { state: 'offline' }
+    })
+    advance(20_000)
+    reg.refocus()
+    await vi.waitFor(() => expect(asked).toBe(1))
+    // The backoff starts over at 15 seconds instead of staying at five minutes.
+    await vi.waitFor(() => expect(live().at(-1)!.ms).toBe(15_000))
+    advance(1_000)
+    reg.refocus()
+    await new Promise(resolve => setImmediate(resolve))
+    expect(asked).toBe(1)
+
+    // After a wake the first look is usually too early: two more follow soon, and stop once the computer answers.
+    ;(reg as unknown as { resume(): void }).resume()
+    await vi.waitFor(() => expect(asked).toBe(2))
+    const retries = live().filter(timer => timer.ms === 3_000 || timer.ms === 8_000)
+    expect(retries.map(timer => timer.ms)).toEqual([3_000, 8_000, 3_000, 8_000])
+    retries[2]!.run()
+    await vi.waitFor(() => expect(asked).toBe(3))
+    answers.set(HOST_C, () => ({ state: 'online', snapshot: snapshotOf(0) }))
+    await reg.probe(HOST_C)
+    retries[3]!.run()
+    await new Promise(resolve => setImmediate(resolve))
+    expect(asked).toBe(3)
   })
 })
 
@@ -2721,19 +2817,21 @@ describe('a manual request’s configured work computer', () => {
     test.gestureOf.mockReturnValueOnce(false)
     expect(await test.run('full', HOST_B, target, localOwner)).toMatchObject({ error: 'gesture-required' })
     expect(test.proxy.probe).not.toHaveBeenCalled()
-    for (const changed of [
-      { state: 'offline' },
-      { state: 'online', snapshot: { ...snapshot, host: { hostId: HOST_A } } },
-      { state: 'online', snapshot: { ...snapshot, catalog: { features: {} } } },
-      { state: 'online', snapshot: { ...snapshot, device: { dataScope: 'all', scopes: ['view'] } } },
-      { state: 'online', snapshot: { ...snapshot, device: { dataScope: 'work', scopes: ['view', 'run'] } } },
-    ]) {
+    // Each says what this Mac can know: that the computer is away, what this device may do there, how old that Latch is.
+    for (const [changed, error] of [
+      [{ state: 'offline' }, 'work-computer-offline'],
+      [{ state: 'online', snapshot: { ...snapshot, host: { hostId: HOST_A } } }, 'work-computer-unavailable'],
+      [{ state: 'online', snapshot: { ...snapshot, catalog: { features: {} } } }, 'work-computer-outdated'],
+      [{ state: 'online', snapshot: { ...snapshot, device: { dataScope: 'all', scopes: ['view'] } } }, 'work-computer-access'],
+      [{ state: 'online', snapshot: { ...snapshot, device: { dataScope: 'work', scopes: ['view', 'run'] } } }, 'work-computer-access'],
+    ] as const) {
       test.proxy.probe.mockResolvedValueOnce(changed)
-      expect(await test.run('full', HOST_B, target, localOwner)).toMatchObject({ ok: false })
+      expect(await test.run('full', HOST_B, target, localOwner)).toMatchObject({ ok: false, error })
     }
-    expect(await test.run('full', HOST_B, further, localOwner)).toMatchObject({ ok: false })
+    // What became of one assistant on that computer's roster stays one answer.
+    expect(await test.run('full', HOST_B, further, localOwner)).toMatchObject({ ok: false, error: 'work-computer-unavailable' })
     test.proxy.probe.mockResolvedValueOnce({ state: 'online', snapshot: { ...snapshot, customAgents: [] } })
-    expect(await test.run('full', HOST_B, target, localOwner)).toMatchObject({ ok: false })
+    expect(await test.run('full', HOST_B, target, localOwner)).toMatchObject({ ok: false, error: 'work-computer-unavailable' })
     test.choose.mockResolvedValueOnce(undefined)
     expect(await test.run('full', HOST_B)).toMatchObject({ ok: false, error: 'canceled' })
     test.choose.mockImplementationOnce(async () => {
@@ -2881,6 +2979,47 @@ describe('remote probe 1-RTT fast path and per-computer asset cache', () => {
     })
     return { request: { destroy() {} }, response, certificate } as unknown as Exchange
   }
+
+  it('asks the Host only whether anything changed once it holds an answer, and reuses that answer on 304', async () => {
+    const origin = 'https://mini.example.ts.net'
+    const store = await pinnedStore(HOST_B, origin)
+    const asked: Array<{ match: string | undefined; after: string | undefined }> = []
+    let tag = '"snap-1"'
+    let name = 'build-mini'
+    const request: Send = async (_origin, init) => {
+      if (init.path === '/link/api/health') return jsonExchange(200, { ok: true, hostId: HOST_B })
+      if (init.path.startsWith('/link/api/snapshot')) {
+        const headers = (init as { headers?: Record<string, string> }).headers ?? {}
+        asked.push({ match: headers['if-none-match'], after: headers['x-latch-directory-after'] })
+        if (headers['if-none-match'] === tag) return jsonExchange(304, '', { etag: tag })
+        return jsonExchange(200, { host: { hostId: HOST_B }, hostName: name, version: '1.2.3', tasks: [], approvals: [] }, { etag: tag })
+      }
+      return jsonExchange(404, {})
+    }
+    const proxy = remote.createRemoteProxy({ hostId: HOST_B, origin, store, request } as Parameters<typeof remote.createRemoteProxy>[0])
+    cleanups.push(async () => proxy.close())
+
+    const first = await proxy.probe()
+    expect(first).toMatchObject({ state: 'online', name: 'build-mini' })
+    expect(asked.at(-1)).toEqual({ match: undefined, after: undefined })
+
+    // Unchanged there: the same answer object comes back, read from no body at all.
+    const second = await proxy.probe()
+    expect(asked.at(-1)?.match).toBe('"snap-1"')
+    expect(second).toMatchObject({ state: 'online', name: 'build-mini' })
+    expect((second as { snapshot?: unknown }).snapshot).toBe((first as { snapshot?: unknown }).snapshot)
+
+    // Changed there: a full answer, which becomes the one held.
+    tag = '"snap-2"'
+    name = 'build-mini-2'
+    expect(await proxy.probe()).toMatchObject({ state: 'online', name: 'build-mini-2' })
+    expect((await proxy.probe()).name).toBe('build-mini-2')
+    expect(asked.at(-1)?.match).toBe('"snap-2"')
+
+    // Another page of the directory is another answer: the tag of the first page is not offered for it.
+    await proxy.probe({ after: 'task-9' })
+    expect(asked.at(-1)).toEqual({ match: undefined, after: 'task-9' })
+  })
 
   it('uses 1 RTT on steady-state 15s/60s probes after initial verification, and falls back on force, offline, cert-changed, or wrong-host', async () => {
     const origin = 'https://mini.example.ts.net'

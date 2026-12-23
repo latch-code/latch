@@ -762,6 +762,11 @@ export function SettingsPage({
                           {panel === 'computers' && (
                             <ComputersSettings
                               onSwitched={onClose}
+                              boundAgents={hostId =>
+                                (snapshot.customAgents ?? [])
+                                  .filter(agent => agent.workComputer?.hostId === hostId)
+                                  .map(agent => agent.name)
+                              }
                               initialAdd={addComputer}
                               initialComputer={manageComputer}
                               {...(registry

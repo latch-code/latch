@@ -55,6 +55,8 @@ const COPY = defineCopy(
     busy: '正在连接，请稍后再试。',
     existing: '此端口已转发。',
     portFailure: '未能操作该端口。请检查 SSH 连接后重试。',
+    sessionLimit: '同时打开的 SSH 终端已到上限（8 个）。关掉一个再开。',
+    portLimit: '同时转发的端口已到上限（8 个）。停掉一个再加。',
     portStopFailed: '未能确认停止该端口转发，请重试。',
     stopping: '正在停止…',
     interrupted: '输入未送达。请查看终端后重试。',
@@ -97,6 +99,8 @@ const COPY = defineCopy(
     busy: 'Connecting. Try again shortly.',
     existing: 'This port is already forwarded.',
     portFailure: 'Could not change this port. Check the SSH connection and retry.',
+    sessionLimit: 'The limit of 8 open SSH terminals is reached. Close one to open another.',
+    portLimit: 'The limit of 8 forwarded ports is reached. Stop one to add another.',
     portStopFailed: 'Could not confirm stopping this port forward. Try again.',
     stopping: 'Stopping…',
     interrupted: 'Input was not delivered. Check the terminal before retrying.',
@@ -328,7 +332,7 @@ function SshTerminalTabPane({
     }
     if (!result?.ok) {
       instance.current = null
-      setProblem(COPY.failed)
+      setProblem(result?.error === 'ssh-session-limit' ? COPY.sessionLimit : COPY.failed)
       setStatus('idle')
       return
     }
@@ -562,7 +566,9 @@ export function SshToolsDialog({
               ? COPY.protected
               : result.error === 'ssh-port-stop-failed'
                 ? COPY.portStopFailed
-                : COPY.portFailure,
+                : result.error === 'ssh-port-limit'
+                  ? COPY.portLimit
+                  : COPY.portFailure,
         )
       else {
         setPorts(result.ports)

@@ -11,17 +11,17 @@ const COPY = defineCopy(
   {
     opening: (name: string) => `正在打开 ${name}…`,
     failed: (name: string) => `未能打开 ${name}，请检查连接后重试。`,
-    missing: '目标已移除或权限已变更，请刷新列表。',
+    missing: '目标已移除或权限已变更。列表会自行更新，请重新选择。',
     update: '这台电脑的 Latch 版本与这台 Mac 不同，请更新，或在它自己的窗口中打开。',
-    busy: '请先在那台电脑上完成当前操作。',
+    busy: '那台电脑的页面现在不能切换：它开着对话框、正在重启，或暂时不能新建会话。稍后再试。',
     draft: '那台电脑的新会话已有草稿。请先处理草稿，再切换项目。',
   },
   {
     opening: (name: string) => `Opening ${name}…`,
     failed: (name: string) => `Couldn’t open ${name}. Check the connection and try again.`,
-    missing: 'The item was removed or permissions changed. Refresh the list.',
+    missing: 'The item was removed or permissions changed. The list updates by itself: pick again.',
     update: 'That computer runs a different Latch version. Update it, or open it in its own window.',
-    busy: 'Finish the current action on that computer first.',
+    busy: 'That computer’s page cannot switch now: a dialog is open there, it is restarting, or it cannot start a session yet. Try again shortly.',
     draft: 'There is a draft on the other computer. Review it before switching projects.',
   },
 )
@@ -165,20 +165,24 @@ export function useComputerNavigation({ layer = false, onSettings, onLeave }: Co
     if (waited && !waited.separate && registry?.pending?.hostId === waited.hostId) registry.cancelPending()
   })
   const name = desktopComputers?.computers.find(item => item.hostId === feedback?.hostId)?.name
+  // A computer that is no longer listed has no name to say, and that is exactly when the person needs to be told.
+  const gone = feedback?.error === 'computer-not-found' || feedback?.error === 'computer-target-unavailable'
   const feedbackText =
-    !feedback || !name
+    !feedback || (!name && !gone)
       ? undefined
-      : !feedback.error
-        ? COPY.opening(name)
-        : feedback.error === 'computer-target-draft'
-          ? COPY.draft
-          : feedback.error === 'computer-target-busy'
-            ? COPY.busy
-            : feedback.error === 'computer-update-required'
-              ? COPY.update
-              : feedback.error === 'computer-not-found' || feedback.error === 'computer-target-unavailable'
-                ? COPY.missing
-                : COPY.failed(name)
+      : gone
+        ? COPY.missing
+        : !name
+          ? undefined
+          : !feedback.error
+            ? COPY.opening(name)
+            : feedback.error === 'computer-target-draft'
+              ? COPY.draft
+              : feedback.error === 'computer-target-busy'
+                ? COPY.busy
+                : feedback.error === 'computer-update-required'
+                  ? COPY.update
+                  : COPY.failed(name)
   return {
     desktopComputers,
     localHostId,
