@@ -373,23 +373,32 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
    * Where a row leads: its chat room, its session, the 待办 of a delegation on a work computer, or the schedules for a
    * scheduled task's run; a row with none is not a button.
    */
-  const leadsTo = (entry: NotificationCenterEntry): 'remote-session' | 'room' | 'session' | 'item' | 'schedules' | undefined =>
-    entry.hostId && entry.sessionId
-      ? 'remote-session'
-      : entry.roomId && shell.entries.includes('agents') && snapshot.agentRooms?.some(room => room.id === entry.roomId && !room.archived)
-        ? 'room'
-        : entry.sessionId
-          ? 'session'
-          : remoteItem(entry)
-            ? 'item'
-            : entry.automationId && shell.entries.includes('agents')
-              ? 'schedules'
-              : undefined
+  const leadsTo = (
+    entry: NotificationCenterEntry,
+  ): 'remote-room' | 'remote-session' | 'room' | 'session' | 'item' | 'schedules' | undefined =>
+    entry.hostId && entry.roomId
+      ? 'remote-room'
+      : entry.hostId && entry.sessionId
+        ? 'remote-session'
+        : entry.roomId && shell.entries.includes('agents') && snapshot.agentRooms?.some(room => room.id === entry.roomId && !room.archived)
+          ? 'room'
+          : entry.sessionId
+            ? 'session'
+            : remoteItem(entry)
+              ? 'item'
+              : entry.automationId && shell.entries.includes('agents')
+                ? 'schedules'
+                : undefined
 
   const handleOpen = (entry: NotificationCenterEntry) => {
     const place = leadsTo(entry)
     if (place === undefined) return
     close()
+    if (place === 'remote-room' && entry.hostId && entry.roomId) {
+      shell.markNotificationRead(entry.eventId)
+      shell.navigateComputer(entry.hostId, { kind: 'room', roomId: entry.roomId })
+      return
+    }
     if (place === 'remote-session' && entry.hostId && entry.sessionId) {
       shell.markNotificationRead(entry.eventId)
       shell.openRemoteSession(entry.hostId, entry.sessionId)

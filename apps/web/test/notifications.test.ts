@@ -7,6 +7,7 @@ import {
   emptyNotificationLedger,
   filterNotificationEntries,
   isActionRequiredEntry,
+  mergeRemoteNotifications,
   notificationDescription,
   remoteWorkItemOf,
 } from '../src/core/notificationCenter.ts'
@@ -1011,5 +1012,100 @@ describe('notification center model', () => {
     expect(harness.shown[2]!.title.endsWith('…')).toBe(true)
     expect(harness.shown[2]!.body.startsWith('进程异常退出：')).toBe(true)
     expect(harness.shown[2]!.body.endsWith('…')).toBe(true)
+  })
+
+  it('suppresses detached remote: roomOf decisions locally and maps remote room waiting items back to rooms instead of Code sessions', () => {
+    const localHostId = 'a'.repeat(52)
+    const remoteHostId = 'b'.repeat(52)
+    const localRoomId = `rm_${'L'.repeat(22)}`
+    const remoteNativeRoomId = `rm_${'R'.repeat(22)}`
+    const detachedTask = makeTask({
+      id: 't-detached-room',
+      title: 'Detached room backing',
+      status: 'waiting-approval',
+      roomOf: { roomId: `remote:dev_${'1'.repeat(22)}:${localRoomId}`, agentId: 'agt_1' },
+    })
+    const ownSummary = buildNotificationCenter(
+      {
+        tasks: [detachedTask],
+        approvals: [
+          { id: 'ap-det', sessionId: 't-detached-room', toolName: 'bash', reason: 'run', requestedAt: '2026-12-23T00:00:00.000Z' },
+        ],
+      },
+      { ledger: emptyNotificationLedger(), isSessionUnread: () => false },
+    )
+    expect(ownSummary.entries).toEqual([])
+    expect(ownSummary.decisionCount).toBe(0)
+
+    const merged = mergeRemoteNotifications(ownSummary, {
+      localHostId,
+      computers: [
+        { hostId: localHostId, name: 'studio', local: true, state: 'online' },
+        {
+          hostId: remoteHostId,
+          name: 'devbox',
+          local: false,
+          state: 'online',
+          waiting: [
+            {
+              hostId: remoteHostId,
+              taskId: 'ses_cloud_backing',
+              title: '研发群 · devbox 小助手',
+              kind: 'approval',
+              since: '2026-12-23T01:02:00.000Z',
+              room: true,
+              roomId: `remote:dev_${'1'.repeat(22)}:${localRoomId}`,
+            },
+            {
+              hostId: remoteHostId,
+              taskId: 'ses_remote_native_room',
+              title: '云端群聊 · 助手',
+              kind: 'question',
+              since: '2026-12-23T01:01:00.000Z',
+              room: true,
+              roomId: remoteNativeRoomId,
+            },
+            {
+              hostId: remoteHostId,
+              taskId: 'ses_remote_code',
+              title: 'Fix Linux build',
+              kind: 'approval',
+              since: '2026-12-23T01:00:00.000Z',
+            },
+          ],
+        },
+      ],
+      liveSnapshots: new Map(),
+      ledger: emptyNotificationLedger(),
+      localRooms: new Map([[localRoomId, '研发协同群']]),
+    })
+
+    expect(merged.decisionCount).toBe(3)
+    // 1. Cross-computer turn initiated from this Mac's `localRoomId` routes back to the local room (no remote session jump!).
+    const localRoomHit = merged.entries.find(e => e.roomId === localRoomId)
+    expect(localRoomHit).toMatchObject({
+      roomId: localRoomId,
+      sessionTitle: '研发协同群',
+      computerName: 'devbox',
+      isAgentSpace: true,
+    })
+    expect(localRoomHit?.hostId).toBeUndefined()
+    expect(localRoomHit?.sessionId).toBeUndefined()
+
+    // 2. Native room on the remote computer carries both `hostId` and `roomId` so NotificationCenter navigates to `{ kind: 'room' }`.
+    const remoteRoomHit = merged.entries.find(e => e.roomId === remoteNativeRoomId)
+    expect(remoteRoomHit).toMatchObject({
+      hostId: remoteHostId,
+      roomId: remoteNativeRoomId,
+      isAgentSpace: true,
+    })
+
+    // 3. Ordinary remote Code session keeps `hostId` + `sessionId` with no `roomId`.
+    const codeHit = merged.entries.find(e => e.sessionId === 'ses_remote_code')
+    expect(codeHit).toMatchObject({
+      hostId: remoteHostId,
+      sessionId: 'ses_remote_code',
+    })
+    expect(codeHit?.roomId).toBeUndefined()
   })
 })

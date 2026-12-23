@@ -1,6 +1,6 @@
 import { useId, useMemo, useState, type ReactNode } from 'react'
 
-import type { TaskSummary } from '@latch-code/protocol'
+import { needsOwnWindow, type TaskSummary } from '@latch-code/protocol'
 import {
   Button,
   CodeGlyph,
@@ -381,17 +381,17 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
   )
   const roomInbox = useMemo(() => (roomsEnabled(snapshot) && !locked ? roomInboxItems(snapshot) : []), [snapshot, locked])
   const runningRooms = useMemo(() => activeRooms.filter(room => activeSpeakersOf(room).length > 0), [activeRooms])
-  const liveAgents = useMemo(() => rows.filter(addressable), [rows])
+  const rawLiveAgents = useMemo(() => rows.filter(addressable), [rows])
   const workbenches = useMemo(
     () =>
       locked
         ? new Map<string, ReturnType<typeof agentWorkbenchData>>()
-        : new Map(liveAgents.map(row => [row.id, agentWorkbenchData(snapshot, row.id, shell.stopping)])),
-    [locked, liveAgents, snapshot, shell.stopping],
+        : new Map(rawLiveAgents.map(row => [row.id, agentWorkbenchData(snapshot, row.id, shell.stopping)])),
+    [locked, rawLiveAgents, snapshot, shell.stopping],
   )
   const extraAttention = useMemo(() => {
     if (locked) return { proposals: [], deliveries: [], failedStarts: [], held: [], runningDelegated: [] }
-    const proposals = liveAgents.flatMap(row => {
+    const proposals = rawLiveAgents.flatMap(row => {
       const bench = workbenches.get(row.id)
       if (!bench) return []
       return [
@@ -400,21 +400,21 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
         ...(bench.heldRequests ? [{ row, kind: 'reach', title: HOME_COPY.pendingReach(bench.heldRequests) }] : []),
       ]
     })
-    const deliveries = liveAgents.flatMap(row => (workbenches.get(row.id)?.readyDeliveries ?? []).map(item => ({ row, item })))
-    const failedStarts = liveAgents.flatMap(row =>
+    const deliveries = rawLiveAgents.flatMap(row => (workbenches.get(row.id)?.readyDeliveries ?? []).map(item => ({ row, item })))
+    const failedStarts = rawLiveAgents.flatMap(row =>
       (workbenches.get(row.id)?.attentionDelegated ?? [])
         .filter(item => item.handoff.status === 'start-failed' || item.handoff.status === 'start-unknown')
         .map(item => ({ row, item })),
     )
     // Results back from a Code task that wait for the person's next message before the Agent has them.
-    const held = liveAgents.flatMap(row =>
+    const held = rawLiveAgents.flatMap(row =>
       (workbenches.get(row.id)?.attentionDelegated ?? [])
         .filter(item => item.handoff.status === 'returned' && item.handoff.agentDelivery?.state === 'carry')
         .map(item => ({ row, item })),
     )
-    const runningDelegated = liveAgents.flatMap(row => (workbenches.get(row.id)?.runningDelegated ?? []).map(item => ({ row, item })))
+    const runningDelegated = rawLiveAgents.flatMap(row => (workbenches.get(row.id)?.runningDelegated ?? []).map(item => ({ row, item })))
     return { proposals, deliveries, failedStarts, held, runningDelegated }
-  }, [locked, liveAgents, workbenches])
+  }, [locked, rawLiveAgents, workbenches])
   const batchApprovalTasks = useMemo(
     () => (locked ? [] : attention.filter(task => !delegated.get(task.id)?.member)),
     [locked, attention, delegated],
@@ -544,6 +544,20 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
     remoteUpcoming.sort((a, b) => a.at.localeCompare(b.at))
     return { attention: remoteAttention, running: remoteRunning, agents: remoteAgents, upcoming: remoteUpcoming }
   }, [locked, shell.desktopComputers?.computers])
+  // Deduplicate empty local workComputer proxy bindings when the live Cloud Agent card is already rendered directly.
+  const liveAgents = useMemo(() => {
+    if (!remoteActivity.agents.length) return rawLiveAgents
+    const remoteTargets = new Set(remoteActivity.agents.map(item => `${item.hostId}:${item.agent.id}`))
+    const agentById = listedAgentMap(snapshot)
+    return rawLiveAgents.filter(row => {
+      if (!row.workComputer) return true
+      const target = agentById?.get(row.id)?.workComputer
+      if (!target || !remoteTargets.has(`${target.hostId}:${target.agentId}`)) return true
+      const slot = snapshot.agentChats?.[row.id]
+      if (slot?.state === 'ready' || row.topics.length > 0) return true
+      return false
+    })
+  }, [rawLiveAgents, remoteActivity.agents, snapshot])
   if (locked)
     return (
       <div className="workbench-home agents-home">
@@ -871,14 +885,29 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
             <ul className="agents-roster-cards">
               {liveAgents.map(row => {
                 const summary = findAgent(snapshot, row.id)
-                const cardHarness = summary ? shell.catalog?.harnesses.find(item => item.id === summary.harnessId) : undefined
+                const workTarget = summary?.workComputer
+                const boundComputer = workTarget
+                  ? shell.desktopComputers?.computers.find(item => !item.local && item.hostId === workTarget.hostId)
+                  : undefined
+                const canDirectRemote = Boolean(
+                  workTarget
+                  && boundComputer
+                  && boundComputer.state === 'online'
+                  && !needsOwnWindow(boundComputer)
+                  && snapshot.agentChats?.[row.id]?.state !== 'ready'
+                  && row.topics.length === 0,
+                )
+                const cardHarness =
+                  summary && !workTarget ? shell.catalog?.harnesses.find(item => item.id === summary.harnessId) : undefined
                 const wb = workbenches.get(row.id)
                 const needs = wb?.needsYouCount ?? 0
-                const caps = [
-                  ...(summary?.canDispatchCode ? [HOME_COPY.capCode] : []),
-                  ...(summary?.canUseGitHub ? [HOME_COPY.capGitHub] : []),
-                  ...(summary?.canSearchWeb ? [HOME_COPY.capWeb] : []),
-                ]
+                const caps = workTarget
+                  ? []
+                  : [
+                      ...(summary?.canDispatchCode ? [HOME_COPY.capCode] : []),
+                      ...(summary?.canUseGitHub ? [HOME_COPY.capGitHub] : []),
+                      ...(summary?.canSearchWeb ? [HOME_COPY.capWeb] : []),
+                    ]
                 return (
                   <li key={row.id} className="agent-overview-card" data-overview-agent={row.id}>
                     <div className="agent-overview-card-head">
@@ -887,10 +916,16 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                         <strong className="agent-overview-card-name">
                           <VisibleText text={row.name} />
                         </strong>
-                        {row.duty && (
+                        {workTarget ? (
                           <span className="agent-overview-card-duty">
-                            <VisibleText text={row.duty} />
+                            <span className="agents-home-computer-chip">{boundComputer?.name ?? COPY.workComputer}</span>
                           </span>
+                        ) : (
+                          row.duty && (
+                            <span className="agent-overview-card-duty">
+                              <VisibleText text={row.duty} />
+                            </span>
+                          )
                         )}
                       </div>
                       {needs > 0 ? (
@@ -919,7 +954,15 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                         size="xs"
                         variant={needs > 0 ? 'outline' : 'ghost'}
                         icon={OverviewGlyph}
-                        onClick={() => shell.openMyAgent({ id: row.id, tab: 'home' })}>
+                        onClick={() =>
+                          canDirectRemote && workTarget
+                            ? shell.navigateComputer(workTarget.hostId, {
+                                kind: 'agent',
+                                agentId: workTarget.agentId,
+                                tab: 'home',
+                              })
+                            : shell.openMyAgent({ id: row.id, tab: 'home' })
+                        }>
                         {HOME_COPY.openHome}
                       </Button>
                       <Button
@@ -927,6 +970,10 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                         variant="ghost"
                         icon={MessageGlyph}
                         onClick={() => {
+                          if (canDirectRemote && workTarget) {
+                            shell.navigateComputer(workTarget.hostId, { kind: 'agent', agentId: workTarget.agentId })
+                            return
+                          }
                           const chat = personalChat(snapshot, row.id)
                           if (chat?.state === 'empty') askDelegateFocus()
                           shell.openMyAgent({ id: row.id, tab: 'delegate' })

@@ -1268,7 +1268,7 @@ function createComputers(options) {
   function waits(hostId, taskId) {
     const entry = entries.get(hostId)
     return (
-      entry?.attention?.items.some(item => item.taskId === taskId) === true
+      entry?.attention?.items.some(item => item.taskId === taskId && !item.room) === true
       || entry?.sessions?.some(item => item.taskId === taskId) === true
       || entry?.pagedSessionIds?.has(taskId) === true
       || entry?.page?.items.some(item => item.taskId === taskId) === true
@@ -1356,7 +1356,16 @@ function createComputers(options) {
       const body = await response.json().catch(() => undefined)
       if (entries.get(hostId) !== entry || stopped || entry.status.state !== 'online' || entry.authority !== authority) return false
       const summary = body?.summary
-      if (!summary || summary.id !== taskId || summary.archived === true || summary.agent || summary.generalChat) return false
+      if (
+        !summary
+        || summary.id !== taskId
+        || summary.archived === true
+        || summary.agent
+        || summary.generalChat
+        || summary.reviewOf
+        || summary.roomOf
+      )
+        return false
       entry.pagedSessionIds ??= new Set()
       entry.pagedSessionIds.delete(taskId)
       entry.pagedSessionIds.add(taskId)

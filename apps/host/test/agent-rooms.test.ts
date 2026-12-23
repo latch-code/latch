@@ -3555,6 +3555,40 @@ describe('Host Agent Chat Rooms integration', () => {
       })
       const afterStop = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
       expect(afterStop.messages.find(m => m.id === offMsgId)?.remote?.status).toBe('cancelled')
+
+      // 6. `control: retry` re-prepares a settled cancelled/failed remote turn with its frozen prompt and refuses non-unix callers.
+      const remoteViewer = await host.enroll({ listener: 'loopback-tcp', scopes: ['view', 'run'], dataScope: 'all' })
+      expect(
+        (
+          await remoteViewer.request(`agent-rooms/${roomId}/control`, {
+            method: 'POST',
+            body: { requestId: randomUUID(), action: 'retry', agentId: devboxA, messageId: offMsgId },
+          })
+        ).status,
+      ).toBe(403)
+      const retriedDetail = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}/control`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), action: 'retry', agentId: devboxA, messageId: offMsgId },
+      })
+      const retriedMsg = retriedDetail.messages.at(-1)!
+      expect(retriedMsg.id).not.toBe(offMsgId)
+      expect(retriedMsg.remote).toMatchObject({
+        customAgentId: devboxA,
+        hostId: 'f'.repeat(52),
+        status: 'prepared',
+        revision: 1,
+      })
+      const retriedTurns = await owner.json<{
+        turns: Array<{ messageId: string; autoDispatch?: boolean }>
+      }>('agent-rooms/remote-turns?meta=1')
+      const retriedTurn = retriedTurns.turns.find(t => t.messageId === retriedMsg.id)
+      expect(retriedTurn).toBeDefined()
+      expect(retriedTurn?.autoDispatch).toBe(true)
+      const retriedPayload = await owner.json<{ promptText: string; syncRemoteReplies: boolean }>(
+        `agent-rooms/${roomId}/messages/${retriedMsg.id}/remote`,
+      )
+      expect(retriedPayload.promptText).toContain('测试离线恢复与取消')
+      expect(retriedPayload.syncRemoteReplies).toBe(true)
     },
   )
 })

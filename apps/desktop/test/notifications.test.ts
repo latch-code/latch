@@ -1360,7 +1360,7 @@ describe('what waits, from Host snapshots', () => {
           title: '专业 Reviewer · 文档助手',
           status: 'waiting-approval',
           updatedAt: '2026-12-18T12:27:00.000Z',
-          roomOf: { roomId: 'room_1', agentId: 'agt_doc' },
+          roomOf: { roomId: `rm_${'1'.repeat(22)}`, agentId: 'agt_doc' },
         },
         {
           id: 's-live-exec',
@@ -1376,8 +1376,23 @@ describe('what waits, from Host snapshots', () => {
     expect(attentionOf(snapshot)).toMatchObject({
       count: 1,
       running: 1,
-      items: [expect.objectContaining({ taskId: 's-room-apr', kind: 'approval' })],
+      items: [expect.objectContaining({ taskId: 's-room-apr', kind: 'approval', room: true, roomId: `rm_${'1'.repeat(22)}` })],
     })
+    const detachedRoomId = `remote:dev_${'1'.repeat(22)}:rm_${'2'.repeat(22)}`
+    expect(
+      attentionOf({
+        tasks: [
+          { id: 's-detached', title: 'Cloud Room', status: 'waiting-approval', roomOf: { roomId: detachedRoomId, agentId: 'agt_1' } },
+        ],
+        approvals: [{ id: 'apr_d', sessionId: 's-detached', requestedAt: '2026-12-18T12:28:00.000Z' }],
+      }).items[0],
+    ).toMatchObject({ taskId: 's-detached', room: true, roomId: detachedRoomId })
+    const badRoomItem = attentionOf({
+      tasks: [{ id: 's-bad-room', title: 'Bad Room', status: 'waiting-approval', roomOf: { roomId: '../bad', agentId: 'agt_1' } }],
+      approvals: [{ id: 'apr_b', sessionId: 's-bad-room', requestedAt: '2026-12-18T12:28:00.000Z' }],
+    }).items[0]
+    expect(badRoomItem).toMatchObject({ taskId: 's-bad-room', room: true })
+    expect(badRoomItem.roomId).toBeUndefined()
     expect(sessionsOf(snapshot).map((item: { taskId: string }) => item.taskId)).toEqual(['s-live-exec'])
     const marked = (mark: unknown) => sessionsOf({ tasks: [{ ...snapshot.tasks.at(-1), mark }] })[0].mark
     expect(marked('claude-agent')).toBe('claude-agent')

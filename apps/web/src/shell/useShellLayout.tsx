@@ -1715,7 +1715,15 @@ export function useShellLayout({
    * 我的 Agent opens its Host-selected chat. The first-message page also holds this device's unconfirmed receipt.
    */
   const openMyAgent = (target?: MyAgentTarget) => {
-    // 总览 (no target) is the unified cross-host overview on Mac; opening an Agent or New Agent operates on the active Host.
+    if (target?.id === 'new' && !target.template && remoteStageActive) {
+      const staged = desktopComputers?.computers.find(item => item.hostId === computers.settledHostId)
+      if (staged && staged.state === 'online' && staged.canRun && staged.agents) {
+        drawer.setOpen(false)
+        navigateComputer(staged.hostId, { kind: 'new-agent' })
+        return
+      }
+    }
+    // 总览 (no target) is the unified cross-host overview on Mac; opening a local Agent returns to this Mac's stage.
     if (target === undefined || remoteStageActive) returnToLocalStage()
     drawer.setOpen(false)
     const opening = openAgent(target, snapshot)
@@ -3751,6 +3759,10 @@ export function useShellLayout({
     }
     return map
   }, [registry?.entries, layer])
+  const localRoomTitles = useMemo(
+    () => new Map((snapshot.agentRooms ?? []).filter(room => !room.archived).map(room => [room.id, room.title] as const)),
+    [snapshot.agentRooms],
+  )
   const unifiedNotificationCenter = useMemo(() => {
     const base = session.notificationCenter
     const list = desktopComputers?.computers ?? []
@@ -3760,8 +3772,9 @@ export function useShellLayout({
       computers: list,
       liveSnapshots: liveSnapshotsByHost,
       ledger: readNotificationLedger(notificationLedgerKey(api, snapshot.device.id)),
+      localRooms: localRoomTitles,
     })
-  }, [layer, snapshot.device.id, ownHostId, session.notificationCenter, desktopComputers?.computers, liveSnapshotsByHost])
+  }, [layer, snapshot.device.id, ownHostId, session.notificationCenter, desktopComputers?.computers, liveSnapshotsByHost, localRoomTitles])
   const activeTask = conversationVisible && selectedId ? selectedId : undefined
   const activeRoom = route.entry === 'agents' ? route.roomId : undefined
   useStageNavigation(
@@ -3788,7 +3801,11 @@ export function useShellLayout({
         if (workspaceId !== target.workspaceId && session.hasStartDraft()) return 'draft'
       }
       if (target.kind === 'new-session' && (!canStart || session.homeComposerState.newChoicesLocked)) return 'busy'
-      if (target.kind === 'session' && !snapshot.tasks.some(task => task.id === target.taskId && !task.archived)) return 'unavailable'
+      if (target.kind === 'session') {
+        const hit = snapshot.tasks.find(task => task.id === target.taskId && !task.archived)
+        if (!hit || hit.reviewOf) return 'unavailable'
+        if (hit.roomOf && !snapshot.agentRooms?.some(room => room.id === hit.roomOf!.roomId && !room.archived)) return 'unavailable'
+      }
       if (target.kind === 'agent' && !findAgent(snapshot, target.agentId)) return 'unavailable'
       if (target.kind === 'new-agent' && (!readsAgents(snapshot) || !access.scopes.has('run'))) return 'unavailable'
       if (target.kind === 'room' && !snapshot.agentRooms?.some(room => room.id === target.roomId && !room.archived)) return 'unavailable'
@@ -3805,7 +3822,12 @@ export function useShellLayout({
           if (target.workspaceId) startInProject(target.workspaceId)
           else startNew()
           break
-        case 'session':
+        case 'session': {
+          const hit = snapshot.tasks.find(task => task.id === target.taskId && !task.archived)
+          if (hit?.roomOf) {
+            openAgentRoom(hit.roomOf.roomId)
+            break
+          }
           if (target.messageId) {
             const turn = { messageId: target.messageId, afterPass: currentSyncPass() }
             setNotified({ id: target.taskId, read: true, arrived: false, turn })
@@ -3813,13 +3835,18 @@ export function useShellLayout({
             void refresh()
           } else openNotified(target.taskId, true)
           break
+        }
         case 'new-agent':
           openMyAgent({ id: 'new' })
           break
         case 'agent':
           openMyAgent({
             id: target.agentId,
-            ...(target.tab === 'code' ? ({ tab: 'home', work: 'code' } as const) : target.tab ? { tab: target.tab } : {}),
+            ...(target.tab === 'code' || target.tab === 'collaboration'
+              ? ({ tab: 'home', work: target.tab } as const)
+              : target.tab
+                ? { tab: target.tab }
+                : {}),
           })
           break
         case 'room':
@@ -3836,8 +3863,10 @@ export function useShellLayout({
     },
     target => {
       switch (target.kind) {
-        case 'session':
-          return activeTask === target.taskId
+        case 'session': {
+          const hit = snapshot.tasks.find(task => task.id === target.taskId && !task.archived)
+          return hit?.roomOf ? activeRoom === hit.roomOf.roomId : activeTask === target.taskId
+        }
         case 'new-session':
           return !!route.start && (!target.workspaceId || workspaceId === target.workspaceId)
         case 'agent':

@@ -268,6 +268,10 @@ const CATEGORY_PRIORITY: Record<NotificationCategory, number> = {
 const isAgentTask = (task: Pick<TaskSummary, 'agent' | 'generalChat' | 'roomOf'> | undefined): boolean =>
   Boolean(task && (task.agent || task.generalChat || task.roomOf))
 
+const DETACHED_REMOTE_ROOM_RE = /^remote:dev_[A-Za-z0-9_-]{22}:(rm_[A-Za-z0-9_-]{22})$/u
+const isDetachedRemoteRoomTask = (task: Pick<TaskSummary, 'roomOf'> | undefined): boolean =>
+  task?.roomOf?.roomId.startsWith('remote:') === true
+
 /**
  * Entries that require explicit user resolution on the Host (`decision` approvals/questions/proposals/stuck, or active
  * `unknown-outcome` unverified actions needing 「已核对」). They cannot be dismissed or cleared by "Mark all read" while active.
@@ -348,7 +352,11 @@ export function buildNotificationCenter(
     const task = item.sessionId ? tasksById.get(item.sessionId) : undefined
     // Skip items belonging to sessions that have been archived, deleted, legacy read-only, or run as hidden review child sessions.
     // For chat-room backing sessions, only genuine live blocking decisions (approvals & questions) surface here.
-    if (item.sessionId && (task?.archived || task?.reviewOf !== undefined || task?.personal !== undefined)) continue
+    if (
+      item.sessionId
+      && (task?.archived || task?.reviewOf !== undefined || isDetachedRemoteRoomTask(task) || task?.personal !== undefined)
+    )
+      continue
     if (task?.roomOf !== undefined && (item.category !== 'decision' || item.kind === 'stuck')) continue
     if (task?.teamOf !== undefined && item.category !== 'decision') continue
     if (task && item.kind === 'completed' && !item.itemId && !item.teamId && !item.automationId && retiredAgentChat(task, agents)) continue
@@ -419,7 +427,8 @@ export function buildNotificationCenter(
     const eventId = `apr:${approval.id}`
     if (byEventId.has(eventId)) continue
     const task = tasksById.get(approval.sessionId)
-    if (!task || task.archived || task.reviewOf !== undefined || task.live?.activity === 'cancelling') continue
+    if (!task || task.archived || task.reviewOf !== undefined || isDetachedRemoteRoomTask(task) || task.live?.activity === 'cancelling')
+      continue
     const kind: NotificationKind = approval.plan || approval.tool?.plan ? 'plan-approval' : 'approval'
     const ctx = resolveContext(task)
     const sessionTitle = titleForTask(task)
@@ -449,7 +458,7 @@ export function buildNotificationCenter(
   }
 
   for (const task of snapshot.tasks) {
-    if (task.archived || task.reviewOf !== undefined) continue
+    if (task.archived || task.reviewOf !== undefined || isDetachedRemoteRoomTask(task)) continue
     const ctx = resolveContext(task)
     const sessionTitle = titleForTask(task)
     const wait = waitKindOf(task)
@@ -634,11 +643,17 @@ export function mergeRemoteNotifications(
     computers: readonly ComputerSummary[]
     liveSnapshots?: ReadonlyMap<string, AppSnapshot | null>
     ledger: NotificationLedgerState
+    /** Unarchived local Chat Rooms (`roomId -> title`) so detached cross-computer room decisions route back to the local room. */
+    localRooms?: ReadonlyMap<string, string>
   },
 ): NotificationCenterSummary {
   const remoteEntries: NotificationCenterEntry[] = []
   const readSet = new Set(options.ledger.readIds)
   const dismissedSet = new Set(options.ledger.dismissedIds)
+  const coveredLocalRooms = new Set<string>()
+  for (const entry of local.entries) {
+    if (entry.roomId && entry.category === 'decision' && entry.active) coveredLocalRooms.add(entry.roomId)
+  }
 
   for (const computer of options.computers) {
     if (computer.local || computer.hostId === options.localHostId || computer.state !== 'online') continue
@@ -668,6 +683,43 @@ export function mergeRemoteNotifications(
       if (coveredSessions.has(item.taskId)) continue
       const kind: NotificationKind = item.kind === 'question' ? 'question' : 'approval'
       const eventId = `host:${computer.hostId}:wait:${item.taskId}:${item.since}`
+      if (item.room) {
+        const detachedMatch = item.roomId ? DETACHED_REMOTE_ROOM_RE.exec(item.roomId) : null
+        if (detachedMatch) {
+          const localRoomId = detachedMatch[1]!
+          const localRoomTitle = options.localRooms?.get(localRoomId)
+          if (!localRoomTitle || coveredLocalRooms.has(localRoomId)) continue
+          coveredLocalRooms.add(localRoomId)
+          remoteEntries.push({
+            eventId,
+            category: 'decision',
+            kind,
+            at: item.since,
+            active: true,
+            unread: true,
+            roomId: localRoomId,
+            sessionTitle: cleanNotificationTitle(localRoomTitle, 80) || undefined,
+            computerName: computer.name,
+            isAgentSpace: true,
+          })
+          continue
+        }
+        if (!item.roomId) continue
+        remoteEntries.push({
+          eventId,
+          category: 'decision',
+          kind,
+          at: item.since,
+          active: true,
+          unread: true,
+          roomId: item.roomId,
+          sessionTitle: cleanNotificationTitle(item.title, 80) || undefined,
+          hostId: computer.hostId,
+          computerName: computer.name,
+          isAgentSpace: true,
+        })
+        continue
+      }
       remoteEntries.push({
         eventId,
         category: 'decision',

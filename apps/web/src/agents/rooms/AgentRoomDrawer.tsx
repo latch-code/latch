@@ -1,6 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import { ExternalLink, FileDiff, FolderGit2, GitBranch, Hash, Terminal } from 'lucide-react'
-import type { AgentRoomDetail, ChangedFile, ChangeList, FileChangeDetail, FileOpenTarget, TaskDetail } from '@latch-code/protocol'
+import type {
+  AgentRoomDetail,
+  ChangedFile,
+  ChangeList,
+  ComputerSummary,
+  FileChangeDetail,
+  FileOpenTarget,
+  TaskDetail,
+} from '@latch-code/protocol'
 import {
   Button,
   ChevronDownGlyph,
@@ -15,10 +23,12 @@ import {
   Skeleton,
   type ResizePhase,
 } from '@latch-code/ui'
-import { errorMessage } from '../../core/api.ts'
-import { useApi } from '../../core/hostScope.tsx'
+import { errorMessage, hostApi, newRequestId } from '../../core/api.ts'
+import { isHostId } from '../../core/apiHost.ts'
+import { HostScope, useApi } from '../../core/hostScope.tsx'
 import { hostNow } from '../../core/hostClock.ts'
 import { onAgentRoomLive } from '../../core/roomEvents.ts'
+import { currentShell, shellComputers } from '../../core/shell.ts'
 import { useLasting } from '../../hooks/useMounted.ts'
 import { storageGet, storageSet } from '../../preferences.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
@@ -29,10 +39,44 @@ import { AgentAvatar } from '../AgentAvatar.tsx'
 import { findAgent } from '../model.ts'
 import { RoomFiles } from './RoomFiles.tsx'
 import { RoomPersonText } from './RoomMessageText.tsx'
-import { isRoomCodeReference, localAgentsOf, ROOM_COPY, roomHarnessLabel, steerAgentRoomSession } from './roomsModel.ts'
+import { RoomRemoteBadge } from './RoomRichCards.tsx'
+import {
+  computerBadgeOf,
+  isRoomCodeReference,
+  localAgentsOf,
+  ROOM_COPY,
+  roomHarnessLabel,
+  steerAgentRoomSession,
+  type RoomComputerBadge,
+} from './roomsModel.ts'
 
-/** Extracts the latest triggering speaker and message from a full or incremental Host room turn prompt. */
-function parseRoomPromptTrigger(rawText: string): { speaker: string; body: string } | undefined {
+export interface RoomInspectTarget {
+  sessionId: string
+  hostId?: string
+  agentId?: string
+  messageId?: string
+}
+
+export function roomInspectKey(target: { sessionId: string; hostId?: string }): string {
+  return target.hostId ? `${target.hostId}:${target.sessionId}` : target.sessionId
+}
+
+/** Extracts the latest triggering speaker and message from a local or remote Host room turn prompt. */
+export function parseRoomPromptTrigger(rawText: string): { speaker: string; body: string } | undefined {
+  if (rawText.startsWith('[来自本机聊天室「')) {
+    const handoffMatch = /^\[来自本机聊天室「[^」]*」@([^\s\]]+) 的协作交接\]\n([\s\S]*)$/u.exec(rawText)
+    if (handoffMatch) {
+      return { speaker: handoffMatch[1]!, body: handoffMatch[2]!.trim() || '本轮对话上下文' }
+    }
+  }
+  if (rawText.startsWith('[协作房间「')) {
+    const latestMarker = '\n\n最新消息：\n'
+    const latestIdx = rawText.indexOf(latestMarker)
+    const sepIdx = rawText.indexOf('\n\n')
+    const tail = latestIdx >= 0 ? rawText.slice(latestIdx + latestMarker.length) : sepIdx >= 0 ? rawText.slice(sepIdx + 2) : rawText
+    const stripped = tail.replace(/^\[引用 [^\]]+\]: [^\n]*\n\n/u, '').trim()
+    return { speaker: '用户', body: stripped || tail.trim() || '本轮对话上下文' }
+  }
   if (!rawText.startsWith('你正在协作房间') && !rawText.startsWith('房间「')) return undefined
   const fenceStart = rawText.indexOf('```text')
   const fenceEnd = fenceStart >= 0 ? rawText.indexOf('```', fenceStart + 7) : -1
@@ -240,26 +284,39 @@ function computeRoomDrawerMax(containerWidth: number): number {
 
 export type RoomDrawerMode = 'files' | 'structured' | 'changes' | 'logs'
 
-/** A room-wide file index, with member activity and changes fetched only when selected. */
+interface BoundRoomSession {
+  key: string
+  sessionId: string
+  hostId?: string
+  agentId: string
+  agentName: string
+  harnessLabel: string
+  remoteBadge?: RoomComputerBadge
+  canRun: boolean
+}
+
+/** A room-wide file index, with member activity and changes fetched only when selected (unified across local and Cloud Agents). */
 export function AgentRoomDrawer({
   shell,
   detail,
-  selectedSessionId,
+  computers,
+  selectedTarget,
   viewMode,
   setViewMode,
   onPreview,
   onLocate,
-  onSelectSession,
+  onSelectTarget,
   onClose,
 }: {
   shell: ShellState
   detail: AgentRoomDetail
-  selectedSessionId: string | undefined
+  computers?: readonly ComputerSummary[] | undefined
+  selectedTarget: RoomInspectTarget | undefined
   viewMode: RoomDrawerMode
   setViewMode: (mode: RoomDrawerMode) => void
-  onPreview: (target: FileOpenTarget) => void
+  onPreview: (target: FileOpenTarget, hostId?: string) => void
   onLocate: (messageId: string) => void
-  onSelectSession: (sessionId: string) => void
+  onSelectTarget: (target: RoomInspectTarget) => void
   onClose: () => void
 }) {
   const api = useApi()
@@ -272,6 +329,7 @@ export function AgentRoomDrawer({
   const [shellWidth, setShellWidth] = useState<number>(() => (typeof window === 'undefined' ? 1200 : window.innerWidth))
   const filesOpen = viewMode === 'files'
   const showSteps = viewMode === 'structured' || viewMode === 'logs'
+  const canProxyRemote = shellComputers() !== null && !currentShell()?.remote
 
   useEffect(
     () => () => {
@@ -335,7 +393,7 @@ export function AgentRoomDrawer({
     storageSet(ROOM_DRAWER_WIDTH_KEY, null)
   }
 
-  const [loaded, setSideDetail] = useState<TaskDetail | undefined>(undefined)
+  const [loaded, setSideDetail] = useState<{ key: string; detail: TaskDetail } | undefined>(undefined)
   const [loadingSide, setLoadingSide] = useState(false)
   const [sideError, setSideError] = useState('')
   const [steerText, setSteerText] = useState('')
@@ -346,56 +404,109 @@ export function AgentRoomDrawer({
 
   const boundSessions = useMemo(() => {
     const liveTaskIds = new Set(snapshot.tasks.map(t => t.id))
-    const out: Array<{ sessionId: string; agentId: string; agentName: string; harnessLabel: string }> = []
+    const out: BoundRoomSession[] = []
     const seen = new Set<string>()
     for (const member of detail.members) {
       if (!member.sessionId || seen.has(member.sessionId) || !liveTaskIds.has(member.sessionId)) continue
       seen.add(member.sessionId)
       const info = findAgent(snapshot, member.agentId)
       out.push({
+        key: member.sessionId,
         sessionId: member.sessionId,
         agentId: member.agentId,
         agentName: info?.name ?? 'Agent',
         harnessLabel: roomHarnessLabel(catalog, member.harnessOverride ?? info?.harnessId ?? 'standard'),
+        canRun: true,
       })
     }
     for (let i = detail.messages.length - 1; i >= 0; i -= 1) {
       const m = detail.messages[i]!
-      if (!m.sideSessionId || seen.has(m.sideSessionId) || !liveTaskIds.has(m.sideSessionId)) continue
-      seen.add(m.sideSessionId)
-      const agentId = m.author.kind === 'agent' ? m.author.agentId : ''
-      const agentName = (m.author.kind === 'agent' ? m.author.agentName : undefined) ?? findAgent(snapshot, agentId)?.name ?? 'Agent'
-      const hId = m.author.kind === 'agent' ? m.author.harnessId : 'standard'
-      out.push({
-        sessionId: m.sideSessionId,
-        agentId,
-        agentName,
-        harnessLabel: roomHarnessLabel(catalog, hId),
-      })
+      if (m.sideSessionId && !seen.has(m.sideSessionId) && liveTaskIds.has(m.sideSessionId)) {
+        seen.add(m.sideSessionId)
+        const agentId = m.author.kind === 'agent' ? m.author.agentId : ''
+        const agentName = (m.author.kind === 'agent' ? m.author.agentName : undefined) ?? findAgent(snapshot, agentId)?.name ?? 'Agent'
+        const hId = m.author.kind === 'agent' ? m.author.harnessId : 'standard'
+        out.push({
+          key: m.sideSessionId,
+          sessionId: m.sideSessionId,
+          agentId,
+          agentName,
+          harnessLabel: roomHarnessLabel(catalog, hId),
+          canRun: true,
+        })
+      }
+      if (canProxyRemote && m.remote?.sessionId && isHostId(m.remote.hostId)) {
+        const key = roomInspectKey({ sessionId: m.remote.sessionId, hostId: m.remote.hostId })
+        if (!seen.has(key)) {
+          seen.add(key)
+          const agentId = m.author.kind === 'agent' ? m.author.agentId : ''
+          const info = findAgent(snapshot, agentId)
+          const agentName = (m.author.kind === 'agent' ? m.author.agentName : undefined) ?? info?.name ?? 'Agent'
+          const badge = computerBadgeOf(m.remote.hostId, computers)
+          const comp = computers?.find(c => !c.local && c.hostId === m.remote!.hostId)
+          out.push({
+            key,
+            sessionId: m.remote.sessionId,
+            hostId: m.remote.hostId,
+            agentId,
+            agentName,
+            harnessLabel: badge?.label ?? ROOM_COPY.remoteComputer,
+            ...(badge ? { remoteBadge: badge } : {}),
+            canRun: Boolean(comp && comp.state === 'online' && comp.canRun),
+          })
+        }
+      }
+    }
+    if (canProxyRemote && selectedTarget?.hostId && isHostId(selectedTarget.hostId) && selectedTarget.sessionId) {
+      const key = roomInspectKey(selectedTarget)
+      if (!seen.has(key)) {
+        const info = selectedTarget.agentId ? findAgent(snapshot, selectedTarget.agentId) : undefined
+        const badge = computerBadgeOf(selectedTarget.hostId, computers)
+        const comp = computers?.find(c => !c.local && c.hostId === selectedTarget.hostId)
+        out.push({
+          key,
+          sessionId: selectedTarget.sessionId,
+          hostId: selectedTarget.hostId,
+          agentId: selectedTarget.agentId ?? '',
+          agentName: info?.name ?? 'Agent',
+          harnessLabel: badge?.label ?? ROOM_COPY.remoteComputer,
+          ...(badge ? { remoteBadge: badge } : {}),
+          canRun: Boolean(comp && comp.state === 'online' && comp.canRun),
+        })
+      }
     }
     return out
-  }, [detail.members, detail.messages, snapshot, catalog])
+  }, [detail.members, detail.messages, snapshot, catalog, canProxyRemote, computers, selectedTarget])
 
-  const matchedBound = selectedSessionId ? boundSessions.find(s => s.sessionId === selectedSessionId) : undefined
+  const selectedKey = selectedTarget ? roomInspectKey(selectedTarget) : undefined
+  const matchedBound = selectedKey ? boundSessions.find(s => s.key === selectedKey) : undefined
   const externalCodeTask = useMemo(
-    () => (!matchedBound && selectedSessionId ? snapshot.tasks.find(t => t.id === selectedSessionId && isRoomCodeReference(t)) : undefined),
-    [matchedBound, selectedSessionId, snapshot.tasks],
+    () =>
+      !matchedBound && selectedTarget && !selectedTarget.hostId
+        ? snapshot.tasks.find(t => t.id === selectedTarget.sessionId && isRoomCodeReference(t))
+        : undefined,
+    [matchedBound, selectedTarget, snapshot.tasks],
   )
   const isCodeSession = Boolean(externalCodeTask)
-  const activeEntry = selectedSessionId ? matchedBound : boundSessions[0]
+  const activeEntry = selectedTarget ? matchedBound : boundSessions[0]
+  const activeHostId = isCodeSession ? undefined : activeEntry?.hostId
   const activeSid = isCodeSession ? externalCodeTask!.id : activeEntry?.sessionId
-  const sideDetail = loaded?.summary.id === activeSid ? loaded : undefined
-  const activeAgent = activeEntry ? findAgent(snapshot, activeEntry.agentId) : undefined
+  const activeKey = activeSid ? roomInspectKey({ sessionId: activeSid, hostId: activeHostId }) : undefined
+  const targetApi = useMemo(() => (activeHostId && isHostId(activeHostId) ? hostApi(activeHostId) : api), [activeHostId, api])
+  const targetConnected = activeHostId ? Boolean(activeEntry?.remoteBadge?.online) : shell.connection === 'connected'
+  const sideDetail = loaded && loaded.key === activeKey ? loaded.detail : undefined
+  const activeAgent = activeEntry?.agentId ? findAgent(snapshot, activeEntry.agentId) : undefined
   const activeHue = activeAgent?.avatar.hue ?? 'neutral'
   const activeTask = useMemo(
-    () => (isCodeSession ? externalCodeTask : activeSid ? snapshot.tasks.find(t => t.id === activeSid) : undefined),
-    [isCodeSession, externalCodeTask, snapshot.tasks, activeSid],
+    () => (isCodeSession ? externalCodeTask : !activeHostId && activeSid ? snapshot.tasks.find(t => t.id === activeSid) : undefined),
+    [isCodeSession, externalCodeTask, activeHostId, snapshot.tasks, activeSid],
   )
+  const summaryForActive = activeTask ?? sideDetail?.summary
   const activeProjectName = useMemo(
     () => (activeTask?.workspaceId ? catalog?.workspaces.find(w => w.id === activeTask.workspaceId)?.name : undefined),
     [activeTask?.workspaceId, catalog?.workspaces],
   )
-  const activeBranch = activeTask?.worktree?.branch ?? activeTask?.branch
+  const activeBranch = summaryForActive?.worktree?.branch ?? summaryForActive?.branch
   const activeWorktreeSlots = activeTask?.worktrees ?? []
   const liveWorktreeCount = activeWorktreeSlots.length
     ? activeWorktreeSlots.filter(slot => !slot.removed).length
@@ -404,41 +515,67 @@ export function AgentRoomDrawer({
       : 0
   const canManageWorktrees =
     Boolean(activeTask)
+    && !activeHostId
     && liveWorktreeCount > 0
     && catalog?.features?.worktreeLifecycle === true
     && shell.access.scopes.has('run')
     && shell.connection === 'connected'
     && shell.access.device?.dataScope !== 'work'
-  const statusInfo = activeTask ? workStatus(activeTask, { connected: true, now: hostNow(api) }) : undefined
-  const hasWorkspace =
-    catalog?.features?.changes === true
-    && !!activeTask
-    && activeTask.mode !== 'chat'
-    && Boolean(room.workspaceId || activeTask.workspaceId || activeTask.cwd || activeTask.folders?.length)
-  const syncStamp = activeTask ? `${activeTask.id}:${activeTask.updatedAt}:${activeTask.status}` : (activeSid ?? '')
+  const statusInfo = summaryForActive ? workStatus(summaryForActive, { connected: targetConnected, now: hostNow(targetApi) }) : undefined
+  const hasWorkspace = activeHostId
+    ? sideDetail
+      ? sideDetail.summary.mode !== 'chat'
+        && Boolean(sideDetail.summary.workspaceId || sideDetail.summary.cwd || sideDetail.summary.folders?.length)
+      : true
+    : catalog?.features?.changes === true
+      && !!activeTask
+      && activeTask.mode !== 'chat'
+      && Boolean(room.workspaceId || activeTask.workspaceId || activeTask.cwd || activeTask.folders?.length)
+  const remoteSyncStamp = useMemo(() => {
+    if (!activeHostId || !activeSid) return ''
+    return detail.messages
+      .filter(m => m.remote?.hostId === activeHostId && m.remote?.sessionId === activeSid)
+      .map(
+        m =>
+          `${m.id}:${m.status}:${m.toolCount ?? 0}:${m.liveActivity ?? ''}:${m.remote?.status ?? ''}:${m.remote?.revision ?? 0}:${m.text.length}`,
+      )
+      .join('|')
+  }, [activeHostId, activeSid, detail.messages])
+  const syncStamp = activeHostId
+    ? remoteSyncStamp || activeKey || ''
+    : activeTask
+      ? `${activeTask.id}:${activeTask.updatedAt}:${activeTask.status}`
+      : (activeSid ?? '')
 
   useEffect(() => {
     if (!hasWorkspace && viewMode === 'changes') setViewMode('structured')
   }, [hasWorkspace, viewMode, setViewMode])
 
   const [liveTick, setLiveTick] = useState(0)
-  const sideEtagRef = useRef<{ sessionId: string; etag?: string }>({ sessionId: '' })
+  const sideEtagRef = useRef<{ key: string; etag?: string }>({ key: '' })
 
   useLasting(() => {
     setSideDetail(undefined)
     setSideError('')
     setLoadingSide(false)
     setSteerText('')
-    sideEtagRef.current = { sessionId: activeSid ?? '' }
-  }, [activeSid])
+    sideEtagRef.current = { key: activeKey ?? '' }
+  }, [activeKey])
 
-  // Refresh the open drawer when `agent-room.live` reports tool-step progress on the inspected session (debounced 400ms).
+  const remoteMessageIds = useMemo(() => {
+    if (!activeHostId || !activeSid) return new Set<string>()
+    return new Set(detail.messages.filter(m => m.remote?.hostId === activeHostId && m.remote?.sessionId === activeSid).map(m => m.id))
+  }, [activeHostId, activeSid, detail.messages])
+
+  // Refresh the open drawer when `agent-room.live` reports tool-step progress on the inspected local or Cloud session (debounced 400ms).
   useEffect(() => {
     if (filesOpen || !activeSid || isCodeSession || shell.connection !== 'connected') return
     let lastCount = -1
     let timer: number | undefined
     const unsub = onAgentRoomLive(api, room.id, event => {
-      const match = event.messages.find(m => m.sideSessionId === activeSid)
+      const match = activeHostId
+        ? event.messages.find(m => remoteMessageIds.has(m.id))
+        : event.messages.find(m => m.sideSessionId === activeSid)
       if (!match) return
       const count = match.toolCount ?? 0
       if (count !== lastCount) {
@@ -455,16 +592,16 @@ export function AgentRoomDrawer({
       unsub()
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [api, filesOpen, activeSid, isCodeSession, room.id, shell.connection])
+  }, [api, filesOpen, activeSid, activeHostId, remoteMessageIds, isCodeSession, room.id, shell.connection])
 
   useEffect(() => {
-    if (!activeSid || !showSteps || shell.connection !== 'connected') return
+    if (!activeSid || !activeKey || !showSteps || !targetConnected) return
     const controller = new AbortController()
     setLoadingSide(prev => (sideDetail?.summary.id === activeSid ? prev : true))
-    const ifNoneMatch = sideEtagRef.current.sessionId === activeSid ? sideEtagRef.current.etag : undefined
+    const ifNoneMatch = sideEtagRef.current.key === activeKey ? sideEtagRef.current.etag : undefined
     let status = 200
     let etag: string | undefined
-    void api<TaskDetail | undefined>(`tasks/${encodeURIComponent(activeSid)}?history=tail`, {
+    void targetApi<TaskDetail | undefined>(`tasks/${encodeURIComponent(activeSid)}?history=tail`, {
       signal: controller.signal,
       ...(ifNoneMatch ? { ifNoneMatch, allowNotModified: true } : {}),
       onMeta: meta => {
@@ -474,8 +611,8 @@ export function AgentRoomDrawer({
     })
       .then(data => {
         if (controller.signal.aborted) return
-        if (etag) sideEtagRef.current = { sessionId: activeSid, etag }
-        if (status !== 304 && data) setSideDetail(data)
+        if (etag) sideEtagRef.current = { key: activeKey, etag }
+        if (status !== 304 && data) setSideDetail({ key: activeKey, detail: data })
         setSideError('')
         setLoadingSide(false)
       })
@@ -487,7 +624,7 @@ export function AgentRoomDrawer({
     return () => {
       controller.abort()
     }
-  }, [api, activeSid, syncStamp, liveTick, shell.connection, showSteps])
+  }, [targetApi, activeSid, activeKey, syncStamp, liveTick, targetConnected, showSteps])
 
   const submitSteer = async (event: FormEvent) => {
     event.preventDefault()
@@ -495,7 +632,17 @@ export function AgentRoomDrawer({
     if (!clean || !activeSid || steering) return
     setSteering(true)
     try {
-      await steerAgentRoomSession(api, room.id, activeSid, clean)
+      if (activeHostId) {
+        await targetApi<unknown>(`tasks/${encodeURIComponent(activeSid)}/messages`, {
+          method: 'POST',
+          body: { requestId: newRequestId(), prompt: clean, steer: true },
+        })
+        void shellComputers()
+          ?.syncRoomTurns?.()
+          .catch(() => {})
+      } else {
+        await steerAgentRoomSession(api, room.id, activeSid, clean)
+      }
       setSteerText('')
       shell.setToast({ text: ROOM_COPY.steerSent, tone: 'ok' })
       void shell.refresh()
@@ -507,6 +654,11 @@ export function AgentRoomDrawer({
   }
 
   const canWrite = shell.access.scopes.has('run') && shell.connection === 'connected'
+  const canSteerActive =
+    !isCodeSession
+    && canWrite
+    && Boolean(activeSid && activeEntry)
+    && (activeHostId ? Boolean(activeEntry?.canRun && targetConnected) : Boolean(activeAgent))
   const modeOptions = [
     ...(!isCodeSession ? [{ value: 'files' as const, label: ROOM_COPY.files }] : []),
     { value: 'structured' as const, label: ROOM_COPY.viewStructured },
@@ -528,7 +680,9 @@ export function AgentRoomDrawer({
           .filter(Boolean)
           .join(' · ')
       : activeEntry
-        ? `${statusInfo ? `${statusInfo.words} · ` : ''}${activeEntry.harnessLabel}`
+        ? activeEntry.remoteBadge
+          ? (statusInfo?.words ?? '')
+          : `${statusInfo ? `${statusInfo.words} · ` : ''}${activeEntry.harnessLabel}`
         : ''
 
   return (
@@ -572,7 +726,12 @@ export function AgentRoomDrawer({
             <strong>
               <VisibleText text={drawerTitle} />
             </strong>
-            {drawerSub && <span className="agent-room-drawer-sub">{drawerSub}</span>}
+            {(drawerSub || (!filesOpen && activeEntry?.remoteBadge)) && (
+              <span className="agent-room-drawer-sub" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                {drawerSub && <span>{drawerSub}</span>}
+                {!filesOpen && activeEntry?.remoteBadge && <RoomRemoteBadge badge={activeEntry.remoteBadge} />}
+              </span>
+            )}
           </div>
         </div>
         <div className="agent-room-drawer-head-actions">
@@ -590,7 +749,7 @@ export function AgentRoomDrawer({
             revision={room.revision}
             connected={shell.connection === 'connected'}
             canReadOutputs={catalog?.features?.changes === true}
-            onPreview={onPreview}
+            onPreview={target => onPreview(target)}
             onLocate={onLocate}
           />
         ) : !activeSid ? (
@@ -603,15 +762,21 @@ export function AgentRoomDrawer({
                   {!isCodeSession
                     && boundSessions.length > 1
                     && boundSessions.map(item => {
-                      const agentInfo = findAgent(snapshot, item.agentId)
+                      const agentInfo = item.agentId ? findAgent(snapshot, item.agentId) : undefined
                       return (
                         <button
-                          key={item.sessionId}
+                          key={item.key}
                           type="button"
                           className="agent-room-side-chip"
                           data-hue={agentInfo?.avatar.hue ?? 'neutral'}
-                          aria-pressed={item.sessionId === activeSid}
-                          onClick={() => onSelectSession(item.sessionId)}>
+                          aria-pressed={item.key === activeKey}
+                          onClick={() =>
+                            onSelectTarget({
+                              sessionId: item.sessionId,
+                              ...(item.hostId ? { hostId: item.hostId } : {}),
+                              ...(item.agentId ? { agentId: item.agentId } : {}),
+                            })
+                          }>
                           <AgentAvatar avatar={agentInfo?.avatar ?? 'unknown'} size={16} bare />
                           <VisibleText text={item.agentName} />
                         </button>
@@ -652,13 +817,15 @@ export function AgentRoomDrawer({
             )}
 
             {viewMode === 'changes' && activeSid ? (
-              <RoomChangesTab
-                key={activeSid}
-                sessionId={activeSid}
-                syncStamp={syncStamp}
-                connected={shell.connection === 'connected'}
-                emptyText={isCodeSession ? ROOM_COPY.noCodeChanges : ROOM_COPY.noChanges}
-              />
+              <HostScope api={targetApi}>
+                <RoomChangesTab
+                  key={activeKey ?? activeSid}
+                  sessionId={activeSid}
+                  syncStamp={syncStamp}
+                  connected={targetConnected}
+                  emptyText={isCodeSession ? ROOM_COPY.noCodeChanges : ROOM_COPY.noChanges}
+                />
+              </HostScope>
             ) : (
               <>
                 {sideError && (
@@ -722,7 +889,10 @@ export function AgentRoomDrawer({
                                     className="agent-room-step-file"
                                     key={attachment.id}
                                     onClick={() =>
-                                      onPreview({ sessionId: activeSid, attachmentId: attachment.id, reference: attachment.name })
+                                      onPreview(
+                                        { sessionId: activeSid, attachmentId: attachment.id, reference: attachment.name },
+                                        activeHostId,
+                                      )
                                     }>
                                     <VisibleText text={attachment.name} />
                                   </button>
@@ -754,7 +924,7 @@ export function AgentRoomDrawer({
               </>
             )}
 
-            {!isCodeSession && canWrite && activeSid && activeEntry && activeAgent && (
+            {canSteerActive && activeEntry && (
               <form className="agent-room-steer-bar" onSubmit={e => void submitSteer(e)}>
                 <input
                   type="text"

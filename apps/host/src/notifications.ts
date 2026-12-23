@@ -318,11 +318,21 @@ export class HostNotificationHub {
       changed = true
     }
 
+    const isDetachedRemoteRoom = (task: TaskSummary | undefined): boolean => task?.roomOf?.roomId.startsWith('remote:') === true
+
     // 1. Pending approvals (tool/command approvals and plan approvals).
     for (const approval of input.approvals) {
       if (input.settledApproval(approval.id)) continue
       const task = tasksById.get(approval.sessionId)
-      if (!task || task.archived || task.reviewOf !== undefined || !isLive(task) || task.live?.activity === 'cancelling') continue
+      if (
+        !task
+        || task.archived
+        || task.reviewOf !== undefined
+        || isDetachedRemoteRoom(task)
+        || !isLive(task)
+        || task.live?.activity === 'cancelling'
+      )
+        continue
       const eventId = `apr:${approval.id}`
       const kind: NotificationKind = approval.plan || approval.tool?.plan ? 'plan-approval' : 'approval'
       if (silenced(task, task.automationId, 'decision')) continue
@@ -344,7 +354,14 @@ export class HostNotificationHub {
 
     // 2. Pending Agent questions.
     for (const task of input.tasks) {
-      if (task.archived || task.reviewOf !== undefined || !isLive(task) || task.live?.activity === 'cancelling') continue
+      if (
+        task.archived
+        || task.reviewOf !== undefined
+        || isDetachedRemoteRoom(task)
+        || !isLive(task)
+        || task.live?.activity === 'cancelling'
+      )
+        continue
       const pendingQuestions = input.questions(task.id).filter(question => question.state === 'pending')
       for (const question of pendingQuestions) {
         const eventId = `qst:${question.id}`
@@ -969,12 +986,13 @@ export class HostNotificationHub {
       }
     }
     for (const approval of input.approvals) {
-      if (tasksById.get(approval.sessionId)?.reviewOf !== undefined) continue
+      const approvalTask = tasksById.get(approval.sessionId)
+      if (approvalTask?.reviewOf !== undefined || approvalTask?.roomOf?.roomId.startsWith('remote:')) continue
       if (this.startedInInstance.has(approval.sessionId)) continue
       if (!input.settledApproval(approval.id)) this.baselineApprovals.add(`apr:${approval.id}`)
     }
     for (const task of input.tasks) {
-      if (task.reviewOf !== undefined) continue
+      if (task.reviewOf !== undefined || task.roomOf?.roomId.startsWith('remote:')) continue
       if (this.startedInInstance.has(task.id)) continue
       for (const question of input.questions(task.id)) {
         if (question.state === 'pending') this.baselineQuestions.add(`qst:${question.id}`)

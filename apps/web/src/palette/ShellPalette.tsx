@@ -1,6 +1,6 @@
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { useCallback, useMemo } from 'react'
-import { readsProjectFiles } from '@latch-code/protocol'
+import { needsOwnWindow, readsProjectFiles } from '@latch-code/protocol'
 import {
   ChartNoAxesColumn,
   ClipboardCopy,
@@ -221,18 +221,49 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
   )
 
   const allAgents = useMemo(() => listedAgents(localSnapshot), [localSnapshot.customAgents, localSnapshot.generalAgent])
-  const myAgents: PaletteEntry[] = (allAgents ?? []).map(agent => ({
-    id: `my-agent:${agent.id}`,
-    label: agent.name,
-    ...(agent.description ? { sub: agent.description } : {}),
-    icon: <AgentAvatar avatar={agent.avatar} size={16} />,
-    run: () => {
-      shell.returnToLocalStage()
-      shell.openMyAgent({ id: agent.id })
-    },
-  }))
   const spaces = shell.entries.includes('agents')
   const { desktopComputers, navigateComputer, switchToComputer, openSettings: showSettings } = shell
+  const onlineRemoteAgentTargets = useMemo(() => {
+    const set = new Set<string>()
+    if (!desktopComputers || currentShell()?.remote) return set
+    for (const computer of desktopComputers.computers) {
+      if (computer.local || computer.state !== 'online') continue
+      for (const agent of computer.agents ?? []) set.add(`${computer.hostId}:${agent.id}`)
+    }
+    return set
+  }, [desktopComputers])
+  const myAgents: PaletteEntry[] = (allAgents ?? [])
+    .filter(agent => {
+      if (!agent.workComputer) return true
+      const key = `${agent.workComputer.hostId}:${agent.workComputer.agentId}`
+      if (!onlineRemoteAgentTargets.has(key)) return true
+      return localSnapshot.agentChats?.[agent.id]?.state === 'ready'
+    })
+    .map(agent => {
+      const workTarget = agent.workComputer
+      const boundComputer = workTarget ? desktopComputers?.computers.find(c => !c.local && c.hostId === workTarget.hostId) : undefined
+      const canDirectRemote = Boolean(
+        workTarget
+        && boundComputer
+        && boundComputer.state === 'online'
+        && !needsOwnWindow(boundComputer)
+        && localSnapshot.agentChats?.[agent.id]?.state !== 'ready',
+      )
+      return {
+        id: `my-agent:${agent.id}`,
+        label: agent.name,
+        ...(boundComputer ? { sub: `${boundComputer.name} · ${COPY.agents}` } : agent.description ? { sub: agent.description } : {}),
+        icon: <AgentAvatar avatar={agent.avatar} size={16} />,
+        run: () => {
+          if (canDirectRemote && workTarget) {
+            navigateComputer(workTarget.hostId, { kind: 'agent', agentId: workTarget.agentId })
+            return
+          }
+          shell.returnToLocalStage()
+          shell.openMyAgent({ id: agent.id })
+        },
+      }
+    })
   // These are already authorized, projected rows. Typing here never sends a query to other computers.
   const remote = useMemo(() => {
     const rows: PaletteEntry[] = []
@@ -353,13 +384,17 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
     const left = movedFrom(localSnapshot.tasks)
     return localSnapshot.tasks.filter(task => !left.has(task.id) && !task.reviewOf && !task.roomOf)
   }, [localSnapshot.tasks])
-  const reviewSessionIds = useMemo(
-    () => new Set(localSnapshot.tasks.filter(task => task.reviewOf !== undefined).map(task => task.id)),
-    [localSnapshot.tasks],
-  )
+  const hiddenBackingIds = useMemo(() => {
+    const localRoomIds = new Set((localSnapshot.agentRooms ?? []).filter(r => !r.archived).map(r => r.id))
+    return new Set(
+      localSnapshot.tasks
+        .filter(task => task.reviewOf !== undefined || (task.roomOf !== undefined && !localRoomIds.has(task.roomOf.roomId)))
+        .map(task => task.id),
+    )
+  }, [localSnapshot.tasks, localSnapshot.agentRooms])
   const hasVisibleApprovals = useMemo(
-    () => localSnapshot.approvals.some(approval => !reviewSessionIds.has(approval.sessionId)),
-    [localSnapshot.approvals, reviewSessionIds],
+    () => localSnapshot.approvals.some(approval => !hiddenBackingIds.has(approval.sessionId)),
+    [localSnapshot.approvals, hiddenBackingIds],
   )
   // The session already in front of you is not a way anywhere; one under 看板, a page or the start screen still is.
   const open = !remoteStageActive && route.entry === 'sessions' && !route.start && !shell.board ? selectedId : null

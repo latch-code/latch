@@ -372,13 +372,21 @@ function attentionOf(snapshot, { limit = ATTENTION_LIMIT, now = Date.now() } = {
   ranked.sort((a, b) => b.sinceMs - a.sinceMs)
   const items = []
   const take = Math.min(ranked.length, limit)
+  const ROOM_MEMBERSHIP_ID = /^(?:rm_[A-Za-z0-9_-]{22}|remote:dev_[A-Za-z0-9_-]{22}:rm_[A-Za-z0-9_-]{22})$/u
   for (let i = 0; i < take; i += 1) {
     const entry = ranked[i]
+    const rawRoomId = listed(entry.task?.roomOf) && typeof entry.task.roomOf.roomId === 'string' ? entry.task.roomOf.roomId : undefined
     items.push({
       taskId: entry.taskId,
       title: attentionTitle(entry.task?.title),
       kind: entry.kind,
       since: new Date(entry.sinceMs).toISOString(),
+      ...(roomIds.has(entry.taskId)
+        ? {
+            room: true,
+            ...(rawRoomId && ROOM_MEMBERSHIP_ID.test(rawRoomId) ? { roomId: rawRoomId } : {}),
+          }
+        : {}),
     })
   }
   return { count, items, running: Math.min(running, RUNNING_LIMIT) }
@@ -958,7 +966,8 @@ function createNotifications(options) {
       await observeFeed(source, snapshot)
       return
     }
-    const visibleTasks = snapshot.tasks.filter(task => !task.reviewOf)
+    const isDetachedRemoteRoom = task => typeof task?.roomOf?.roomId === 'string' && task.roomOf.roomId.startsWith('remote:')
+    const visibleTasks = snapshot.tasks.filter(task => !task.reviewOf && !isDetachedRemoteRoom(task))
     const visibleIds = new Set(visibleTasks.map(task => task.id))
     const visibleApprovals = snapshot.approvals.filter(approval => visibleIds.has(approval.sessionId))
     const current = new Map(visibleTasks.map(task => [task.id, { ...task }]))

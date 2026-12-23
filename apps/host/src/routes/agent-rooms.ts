@@ -3751,10 +3751,110 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           if (!targetAgentId) {
             throw new AppError(409, 'room-no-members', '当前聊天室还没有成员，请先添加成员后再试。')
           }
-          validateLocalAgent(targetAgentId)
+          const targetInfo = validateRoomAgent(targetAgentId)
           if (!current.members.some(m => m.agentId === targetAgentId)) {
             throw new AppError(404, 'room-member-not-found', '该 Agent 不在当前房间内。')
           }
+          const triggerMsg = failedMsg?.triggerMessageId ? current.messages.find(m => m.id === failedMsg.triggerMessageId) : undefined
+          if (targetInfo.workComputer) {
+            requireRemoteCaller(caller, {
+              customAgentId: targetInfo.id,
+              hostId: targetInfo.workComputer.hostId,
+              agentId: targetInfo.workComputer.agentId,
+            })
+            const fallbackTrigger =
+              triggerMsg ?? [...current.messages].reverse().find(m => m.author.kind === 'person' && m.text.trim().length > 0)
+            let promptText = failedMsg?.remoteDispatch?.promptText ?? ''
+            if (!promptText) {
+              if (fallbackTrigger?.author.kind === 'agent') {
+                const speakerName = deps.findAgent(fallbackTrigger.author.agentId)?.name ?? fallbackTrigger.author.agentName ?? 'Agent'
+                promptText = formatRemoteHandoffPrompt({
+                  roomTitle: current.title,
+                  speakerName,
+                  text: fallbackTrigger.text,
+                  maxChars: REMOTE_TEXT_MAX,
+                })
+              } else if (fallbackTrigger?.text.trim()) {
+                const agentNamesForRemote = new Map<string, string>()
+                for (const m of current.members) {
+                  const info = deps.findAgent(m.agentId)
+                  if (info) agentNamesForRemote.set(m.agentId, info.name)
+                }
+                const memberNamesForRemote = current.members
+                  .map(m => deps.findAgent(m.agentId)?.name)
+                  .filter((n): n is string => Boolean(n))
+                promptText = formatRemoteRoomPrompt({
+                  roomTitle: current.title,
+                  recipientName: targetInfo.name,
+                  memberNames: memberNamesForRemote,
+                  recentMessages: current.messages.filter(m => m.id !== fallbackTrigger.id),
+                  agentNames: agentNamesForRemote,
+                  latestText: fallbackTrigger.text,
+                  maxChars: REMOTE_TEXT_MAX,
+                })
+              }
+            }
+            if (!promptText.trim()) {
+              throw new AppError(400, 'room-message-invalid', '找不到可重试的原消息内容。')
+            }
+            checkRemoteRoomText(promptText)
+            const promptHash = sha256Hex(promptText)
+            const remoteMsgId = newRoomMessageId()
+            await audited({
+              action: 'agent.room.posted',
+              actor: actorOf(caller),
+              detail: {
+                roomId,
+                messageId: remoteMsgId,
+                authorKind: 'agent',
+                targetAgentId: targetInfo.id,
+                hostId: targetInfo.workComputer.hostId,
+                remoteAgentId: targetInfo.workComputer.agentId,
+                relayDepth: 0,
+                textHash: promptHash,
+              },
+            })
+            const updated = await store.update(roomId, ({ pausedReason, ...record }, at) => ({
+              ...record,
+              ...(pausedReason && pausedReason !== 'error' ? { pausedReason } : {}),
+              messages: [
+                ...record.messages,
+                {
+                  id: remoteMsgId,
+                  at,
+                  author: {
+                    kind: 'agent' as const,
+                    agentId: targetInfo.id,
+                    agentName: targetInfo.name,
+                    harnessId: 'remote',
+                    sessionId: '',
+                  },
+                  text: '',
+                  status: 'sending' as const,
+                  ...(fallbackTrigger ? { triggerMessageId: fallbackTrigger.id } : {}),
+                  triggerDeviceId: caller.device.id,
+                  remoteDispatch: {
+                    promptText,
+                    promptHash,
+                    syncReply: record.syncRemoteReplies !== false,
+                    ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
+                  },
+                  remote: {
+                    customAgentId: targetInfo.id,
+                    hostId: targetInfo.workComputer!.hostId,
+                    agentId: targetInfo.workComputer!.agentId,
+                    status: 'prepared' as const,
+                    revision: 1,
+                  },
+                },
+              ],
+            }))
+            bumpLiveRevision(roomId)
+            deps.notifyChanged()
+            json(res, projectRoomDetail(updated, liveOf(updated, undefined, hub.approvals())))
+            return true
+          }
+          validateLocalAgent(targetAgentId)
           const running = roomRunsOf(roomId)?.get(targetAgentId)
           if (running) {
             running.cancelled = true
@@ -3769,7 +3869,6 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               }
             }
           }
-          const triggerMsg = failedMsg?.triggerMessageId ? current.messages.find(m => m.id === failedMsg.triggerMessageId) : undefined
           await dispatchAgentTurns({
             req,
             res,

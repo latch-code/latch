@@ -258,11 +258,11 @@ export interface OtherWaiting {
 /** The other computers with something waiting, in the list's order; this page's own Host is never one of them. */
 export function otherWaiting(view: ComputersView | undefined, hostId: string | undefined): OtherWaiting[] {
   if (!view) return []
-  return view.computers.flatMap(computer =>
-    computer.local || computer.hostId === hostId || !computer.waiting?.length
-      ? []
-      : [{ computer, items: computer.waiting, live: computer.state === 'online' }],
-  )
+  return view.computers.flatMap(computer => {
+    if (computer.local || computer.hostId === hostId || !computer.waiting?.length) return []
+    const codeItems = computer.waiting.filter(item => !item.room)
+    return codeItems.length ? [{ computer, items: codeItems, live: computer.state === 'online' }] : []
+  })
 }
 
 export const ATTENTION_WORDS: Record<AttentionKind, string> = {

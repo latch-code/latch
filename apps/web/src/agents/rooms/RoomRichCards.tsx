@@ -1,19 +1,14 @@
 import { memo, useState } from 'react'
 import { FileDiff, GitBranch, Laptop, RefreshCw, RotateCcw, Send, Sparkles, Square, Terminal } from 'lucide-react'
-import {
-  escapeSecurityText,
-  type AgentRoomDeliverySummary,
-  type AgentRoomMessage,
-  type ComputerSummary,
-  type CustomAgentSummary,
-  type TaskSummary,
-} from '@latch-code/protocol'
+import type { AgentRoomDeliverySummary, AgentRoomMessage, ComputerSummary, CustomAgentSummary, TaskSummary } from '@latch-code/protocol'
 import { Button, ChevronRightGlyph, Icon, StatusWord } from '@latch-code/ui'
 import { VisibleText } from '../../components/VisibleText.tsx'
+import { isHostId } from '../../core/apiHost.ts'
 import { describeFailure } from '../../core/securityCopy.ts'
-import type { ShellComputers } from '../../core/shell.ts'
+import { currentShell, type ShellComputers } from '../../core/shell.ts'
 import { useDelayedFlag } from '../../hooks/useSteady.ts'
 import { AgentAvatar } from '../AgentAvatar.tsx'
+import type { RoomInspectTarget } from './AgentRoomDrawer.tsx'
 import { computerBadgeOf, formatDurationCompact, remoteStatusLabel, ROOM_COPY, type RoomComputerBadge } from './roomsModel.ts'
 
 /** Compact machine/SSH pill showing where a remote Agent runs and whether that computer is online. */
@@ -29,21 +24,24 @@ export const RoomRemoteBadge = memo(function RoomRemoteBadge({ badge }: { badge:
   )
 })
 
-/** Collapsible code-delivery summary mounted quietly beneath local Agent replies that modified project files. */
+/** Collapsible code-delivery summary mounted quietly beneath Agent replies that modified project files. */
 export const RoomDeliveryCard = memo(function RoomDeliveryCard({
   delivery,
   sessionId,
+  inspectTarget,
   durationMs,
   onOpenDiff,
 }: {
   delivery: AgentRoomDeliverySummary
   sessionId?: string
+  inspectTarget?: RoomInspectTarget
   durationMs?: number
-  onOpenDiff?: (sessionId: string) => void
+  onOpenDiff?: (target: string | RoomInspectTarget) => void
 }) {
   const duration = formatDurationCompact(durationMs)
   const paths = delivery.paths ?? []
   const hiddenCount = Math.max(0, delivery.files - paths.length)
+  const diffTarget = inspectTarget ?? sessionId
 
   return (
     <div className="agent-room-delivery-card">
@@ -62,8 +60,8 @@ export const RoomDeliveryCard = memo(function RoomDeliveryCard({
           {duration && <span className="agent-room-duration-pill">{duration}</span>}
         </div>
         <div className="agent-room-delivery-actions">
-          {sessionId && onOpenDiff && (
-            <button type="button" className="agent-room-delivery-btn" onClick={() => onOpenDiff(sessionId)}>
+          {diffTarget && onOpenDiff && (
+            <button type="button" className="agent-room-delivery-btn" onClick={() => onOpenDiff(diffTarget)}>
               <span>{ROOM_COPY.viewDiff}</span>
               <Icon icon={ChevronRightGlyph} size={12} />
             </button>
@@ -107,8 +105,9 @@ interface RoomDispatchCardProps {
   taskById: ReadonlyMap<string, TaskSummary>
   bridge: ShellComputers | null
   canWrite: boolean
-  onInspectSide: (sessionId: string) => void
-  onOpenDiff: (sessionId: string) => void
+  onInspectSide: (target: string | RoomInspectTarget) => void
+  onOpenDiff: (target: string | RoomInspectTarget) => void
+  onFocusRemoteDecision?: (hostId: string, sessionId: string) => void
   onStopAll: () => void
   onStopMember: (agentId: string) => void
   onCancelRemoteTurn?: (message: AgentRoomMessage) => void
@@ -168,6 +167,7 @@ export const RoomDispatchCard = memo(
     canWrite,
     onInspectSide,
     onOpenDiff,
+    onFocusRemoteDecision,
     onStopAll,
     onStopMember,
     onCancelRemoteTurn,
@@ -226,7 +226,7 @@ export const RoomDispatchCard = memo(
         item => Boolean(item.message.remote) && (item.message.remote!.status === 'running' || item.message.remote!.status === 'prepared'),
       )
 
-    const invokeRemote = async (action: 'dispatch' | 'retry' | 'refresh' | 'open', message: AgentRoomMessage) => {
+    const invokeRemote = async (action: 'dispatch' | 'retry' | 'refresh', message: AgentRoomMessage) => {
       if (!message.remote || busyId) return
       setBusyId(message.id)
       setRowError(prev => {
@@ -240,9 +240,7 @@ export const RoomDispatchCard = memo(
             ? await bridge?.dispatchRoomTurns?.(roomId, [message.id])
             : action === 'retry'
               ? await bridge?.retryRoomTurn?.(roomId, message.id)
-              : action === 'refresh'
-                ? await bridge?.refreshRoomTurn?.(roomId, message.id)
-                : await bridge?.openRoomTurn?.(roomId, message.id)
+              : await bridge?.refreshRoomTurn?.(roomId, message.id)
         if (res && !res.ok && res.error !== 'cancelled') {
           setRowError(prev => ({
             ...prev,
@@ -331,13 +329,9 @@ export const RoomDispatchCard = memo(
               && onCancelRemoteTurn
               && (remote.status === 'running' || remote.status === 'waiting-approval' || remote.status === 'prepared'),
             )
-            const remoteCanOpen = Boolean(remote?.sessionId && computer && bridge?.openRoomTurn)
-            const remoteOpenLabel =
-              remote?.status === 'waiting-approval'
-                ? ROOM_COPY.remoteOpenApproval
-                : remote?.status === 'completed'
-                  ? ROOM_COPY.remoteOpenResult
-                  : ROOM_COPY.remoteOpenTurn
+            const canInspectRemote = Boolean(
+              remote?.sessionId && isHostId(remote.hostId) && computer && bridge !== null && !currentShell()?.remote,
+            )
 
             return (
               <li
@@ -396,11 +390,21 @@ export const RoomDispatchCard = memo(
                     <StatusWord tone="neutral">{ROOM_COPY.remoteCancelled}</StatusWord>
                   )}
 
-                  {!remote && message.delivery && message.delivery.files > 0 && (
+                  {message.delivery && message.delivery.files > 0 && (!remote || canInspectRemote) && (
                     <button
                       type="button"
                       className="agent-room-dispatch-diff-pill"
-                      onClick={() => message.sideSessionId && onOpenDiff(message.sideSessionId)}>
+                      onClick={() => {
+                        if (!remote && message.sideSessionId) onOpenDiff(message.sideSessionId)
+                        else if (remote && canInspectRemote) {
+                          onOpenDiff({
+                            sessionId: remote.sessionId!,
+                            hostId: remote.hostId,
+                            agentId: author.agentId,
+                            messageId: message.id,
+                          })
+                        }
+                      }}>
                       <span>{message.delivery.files}f</span>
                       <span className="agent-room-diff-stat-add">+{message.delivery.add}</span>
                       <span className="agent-room-diff-stat-del">-{message.delivery.del}</span>
@@ -426,14 +430,25 @@ export const RoomDispatchCard = memo(
                     </>
                   ) : (
                     <>
-                      {remoteCanOpen && computer && (
-                        <Button
-                          size="xs"
-                          variant={remote.status === 'waiting-approval' ? 'primary' : 'ghost'}
-                          disabled={remoteBusy}
-                          onClick={() => void invokeRemote('open', message)}>
-                          {remoteOpenLabel(escapeSecurityText(computer.name))}
+                      {canInspectRemote && remote.status === 'waiting-approval' && onFocusRemoteDecision && (
+                        <Button size="xs" variant="primary" onClick={() => onFocusRemoteDecision(remote.hostId, remote.sessionId!)}>
+                          {ROOM_COPY.remoteWaitingApproval}
                         </Button>
+                      )}
+                      {canInspectRemote && (
+                        <button
+                          type="button"
+                          className="agent-room-subtle-link"
+                          onClick={() =>
+                            onInspectSide({
+                              sessionId: remote.sessionId!,
+                              hostId: remote.hostId,
+                              agentId: author.agentId,
+                              messageId: message.id,
+                            })
+                          }>
+                          {ROOM_COPY.viewProcess}
+                        </button>
                       )}
                       {remoteCanSend && (
                         <Button
@@ -465,7 +480,7 @@ export const RoomDispatchCard = memo(
                           {ROOM_COPY.remoteRefresh}
                         </Button>
                       )}
-                      {!bridge?.dispatchRoomTurns && hasRemote && !remoteCanOpen && (
+                      {!bridge?.dispatchRoomTurns && hasRemote && !canInspectRemote && (
                         <span className="agent-room-dispatch-hint">{ROOM_COPY.remoteDesktopOnly}</span>
                       )}
                     </>
@@ -486,6 +501,7 @@ export const RoomDispatchCard = memo(
     && a.canWrite === b.canWrite
     && a.onInspectSide === b.onInspectSide
     && a.onOpenDiff === b.onOpenDiff
+    && a.onFocusRemoteDecision === b.onFocusRemoteDecision
     && a.onStopAll === b.onStopAll
     && a.onStopMember === b.onStopMember
     && a.onCancelRemoteTurn === b.onCancelRemoteTurn

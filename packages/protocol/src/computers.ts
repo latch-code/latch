@@ -37,6 +37,10 @@ export interface AttentionItem {
   kind: AttentionKind
   /** When it began to wait (ISO). */
   since: string
+  /** True when `taskId` is a hidden chat-room backing session (`TaskSummary.roomOf`), never a Code session. */
+  room?: true
+  /** Owning room identifier (`rm_…` on that computer, or `remote:<deviceId>:<roomId>` for a cross-computer room turn). */
+  roomId?: string
 }
 
 /** Where a session of another computer stands, in one word: as the sidebar's row would say it. */
@@ -47,7 +51,7 @@ export type ComputerDestination =
   /** `messageId`: the turn to show in it. */
   | { kind: 'session'; taskId: string; messageId?: string }
   | { kind: 'new-session'; workspaceId?: string }
-  | { kind: 'agent'; agentId: string; tab?: 'home' | 'memory' | 'schedules' | 'settings' | 'code' }
+  | { kind: 'agent'; agentId: string; tab?: 'home' | 'memory' | 'schedules' | 'settings' | 'code' | 'collaboration' }
   | { kind: 'new-agent' }
   | { kind: 'room'; roomId: string }
   | { kind: 'settings'; section: 'workspaces' | 'engines' | 'providers' }

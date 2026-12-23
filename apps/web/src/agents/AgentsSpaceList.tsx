@@ -4,7 +4,7 @@ import { currentShell } from '../core/shell.ts'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMinuteClock } from '../core/hostClock.ts'
 import { Laptop, Pin, PinOff, Users } from 'lucide-react'
-import { AGENT_ROOM_LIMITS, type AgentRoomSummary, type CustomAgentSummary, type TaskSummary } from '@latch-code/protocol'
+import { AGENT_ROOM_LIMITS, needsOwnWindow, type AgentRoomSummary, type CustomAgentSummary, type TaskSummary } from '@latch-code/protocol'
 import {
   AlertGlyph,
   ArchiveGlyph,
@@ -914,11 +914,23 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
     return map
   }, [remoteComputers])
   const allPinned = useMemo(() => {
-    const combined = [...pinned, ...remotePinnedItems]
+    const agentById = listedAgentMap(snapshot)
+    const remotePinKeySet = new Set(remotePinnedItems.map(item => item.key))
+    const filteredLocalPinned = localDesktop
+      ? pinned.filter(item => {
+          if (item.kind !== 'agent' || !item.row?.workComputer) return true
+          const target = agentById?.get(item.id)?.workComputer
+          if (!target || !remotePinKeySet.has(`remote:${target.hostId}:${target.agentId}`)) return true
+          const slot = snapshot.agentChats?.[item.id]
+          if (slot?.state === 'ready' || item.row.topics.length > 0 || activeAgentId === item.id) return true
+          return false
+        })
+      : pinned
+    const combined = [...filteredLocalPinned, ...remotePinnedItems]
     if (!pinOrder.length || combined.length <= 1) return combined
     const rank = new Map(pinOrder.map((key, index) => [key, index]))
     return combined.toSorted((a, b) => (rank.get(a.key) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.key) ?? Number.MAX_SAFE_INTEGER))
-  }, [pinned, remotePinnedItems, pinOrder])
+  }, [pinned, remotePinnedItems, pinOrder, localDesktop, snapshot, activeAgentId])
   const effectivePinActiveKey = activeRemoteRawKey ? `remote:${activeRemoteRawKey}` : activeKey
   const toggleRemotePin = useStableCallback((rawKey: string) => {
     const unifiedKey = `remote:${rawKey}`
@@ -959,6 +971,20 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
     return hit ? [hit, ...combined.filter(item => item !== hit)] : combined
   }, [feed, remoteFeedItems, localDesktop, snapshot, liveRemoteAgentsByTarget, activeAgentId, resume])
 
+  const resolveDirectRemoteWorkTarget = useStableCallback(
+    (agentId: string, topicsCount?: number): { hostId: string; agentId: string } | undefined => {
+      if (!localDesktop) return undefined
+      const target = listedAgentMap(snapshot)?.get(agentId)?.workComputer
+      if (!target) return undefined
+      const slot = snapshot.agentChats?.[agentId]
+      const count = topicsCount ?? rows.find(r => r.id === agentId)?.topics.length ?? 0
+      if (slot?.state === 'ready' || count > 0) return undefined
+      const comp = remoteComputers.find(c => c.hostId === target.hostId)
+      if (!comp || comp.state !== 'online' || needsOwnWindow(comp)) return undefined
+      return target
+    },
+  )
+
   const handleOpenTopic = useStableCallback((id: string) => shell.choose(id))
   const handleOpenItem = useStableCallback((item: UnifiedChatItem) => {
     if (item.remoteComputer) {
@@ -970,24 +996,53 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
       shell.navigateComputer(hostId, item.kind === 'room' ? { kind: 'room', roomId: itemId } : { kind: 'agent', agentId: itemId })
       return
     }
+    if (item.kind === 'agent') {
+      const direct = resolveDirectRemoteWorkTarget(item.id, item.row?.topics.length)
+      if (direct) {
+        shell.navigateComputer(direct.hostId, { kind: 'agent', agentId: direct.agentId })
+        return
+      }
+    }
     shell.returnToLocalStage()
     if (item.kind === 'room') shell.openAgentRoom(item.id)
     else if (item.row) openRow(shell, item.row)
   })
   const handleOpenAgent = useStableCallback((row: RosterRow, continuing?: TaskSummary) => {
+    if (!continuing) {
+      const direct = resolveDirectRemoteWorkTarget(row.id, row.topics.length)
+      if (direct) {
+        shell.navigateComputer(direct.hostId, { kind: 'agent', agentId: direct.agentId })
+        return
+      }
+    }
     shell.returnToLocalStage()
     if (continuing && shell.delegation.pendingFor(row.id) === null) shell.choose(continuing.id)
     else openRow(shell, row)
   })
   const handleOpenHome = useStableCallback((agentId: string) => {
+    const direct = resolveDirectRemoteWorkTarget(agentId)
+    if (direct) {
+      shell.navigateComputer(direct.hostId, { kind: 'agent', agentId: direct.agentId, tab: 'home' })
+      return
+    }
     shell.returnToLocalStage()
     shell.openMyAgent({ id: agentId, tab: 'home' })
   })
   const handleOpenSettings = useStableCallback((agentId: string) => {
+    const direct = resolveDirectRemoteWorkTarget(agentId)
+    if (direct) {
+      shell.navigateComputer(direct.hostId, { kind: 'agent', agentId: direct.agentId, tab: 'settings' })
+      return
+    }
     shell.returnToLocalStage()
     shell.openMyAgent({ id: agentId, tab: 'settings' })
   })
   const handleOpenWork = useStableCallback((agentId: string, work: 'code' | 'collaboration') => {
+    const direct = resolveDirectRemoteWorkTarget(agentId)
+    if (direct) {
+      shell.navigateComputer(direct.hostId, { kind: 'agent', agentId: direct.agentId, tab: work })
+      return
+    }
     shell.returnToLocalStage()
     shell.openMyAgent({ id: agentId, tab: 'home', work })
   })
@@ -1126,18 +1181,6 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                     {
                       id: 'create',
                       items: [
-                        ...(canWrite || writableRemotes.length > 0
-                          ? [
-                              {
-                                id: 'new-agent',
-                                label: COPY.newAgent,
-                                leading: <Icon icon={PlusGlyph} size={14} />,
-                                onSelect: () => {
-                                  shell.openMyAgent({ id: 'new' })
-                                },
-                              },
-                            ]
-                          : []),
                         ...(showNewRoomBtn
                           ? [
                               {
@@ -1148,6 +1191,25 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                               },
                             ]
                           : []),
+                        ...(canWrite
+                          ? [
+                              {
+                                id: 'new-local-agent',
+                                label: writableRemotes.length > 0 ? COPY.newLocalAgent : COPY.newAgent,
+                                leading: <Icon icon={PlusGlyph} size={14} />,
+                                onSelect: () => {
+                                  shell.returnToLocalStage()
+                                  shell.openMyAgent({ id: 'new' })
+                                },
+                              },
+                            ]
+                          : []),
+                        ...writableRemotes.map(comp => ({
+                          id: `new-remote-agent:${comp.hostId}`,
+                          label: COPY.newRemoteAgent(comp.name),
+                          leading: <Icon icon={Laptop} size={14} />,
+                          onSelect: () => shell.navigateComputer(comp.hostId, { kind: 'new-agent' }),
+                        })),
                       ],
                     },
                     {

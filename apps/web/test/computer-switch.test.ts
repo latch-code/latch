@@ -17,8 +17,12 @@ import { clearPendingCloudHandoff, getPendingCloudHandoff } from '../src/handoff
 import { ComputersSettings } from '../src/settings/ComputersSettings.tsx'
 import { AgentRoomComposer } from '../src/agents/rooms/AgentRoomComposer.tsx'
 import { AgentRoomCreateDialog } from '../src/agents/rooms/AgentRoomCreateDialog.tsx'
+import { parseRoomPromptTrigger } from '../src/agents/rooms/AgentRoomDrawer.tsx'
+import { AgentRoomView } from '../src/agents/rooms/AgentRoomView.tsx'
+import { AgentsHome } from '../src/agents/AgentsHome.tsx'
 import { resetRoomCreateStore } from '../src/agents/rooms/roomCreateStore.ts'
-import { directRemoteRoomAgentsOf, remoteRoomDeliverability } from '../src/agents/rooms/roomsModel.ts'
+import { directRemoteRoomAgentsOf, evictCachedRoom, remoteRoomDeliverability } from '../src/agents/rooms/roomsModel.ts'
+import { pageApi } from '../src/core/api.ts'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 
 const localId = 'a'.repeat(52)
@@ -2347,6 +2351,390 @@ it('shows unbound devbox/SSH agents in @ autocomplete, binds and invites them on
   } finally {
     act(() => root.unmount())
     globalThis.fetch = origFetch
+    container.remove()
+    delete window.latchShell
+    vi.unstubAllGlobals()
+  }
+})
+
+it('hides roomOf waiting items from Code otherWaiting, parses remote room prompt triggers, and inspects/approves Cloud Agent turns in-place inside AgentRoomView without jumping to sessions', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+
+  // 1. `otherWaiting` excludes `room: true` items so hidden room backing sessions never leak into Code's waiting shelf.
+  const waitingView: ComputersView = {
+    computers: [
+      { hostId: localId, name: 'studio', local: true, state: 'online' },
+      {
+        hostId: remoteId,
+        name: 'devbox',
+        local: false,
+        state: 'online',
+        sshTarget: 'user@devbox',
+        canRun: true,
+        canDeliverAgent: true,
+        waiting: [
+          {
+            hostId: remoteId,
+            taskId: 'ses_hidden_room',
+            title: '研发群 · devbox 小助手',
+            kind: 'approval',
+            since: '2026-12-23T01:00:00.000Z',
+            room: true,
+            roomId: 'remote:dev_1111111111111111111111:rm_1',
+          },
+          {
+            hostId: remoteId,
+            taskId: 'ses_visible_code',
+            title: 'Visible Code Task',
+            kind: 'approval',
+            since: '2026-12-23T01:01:00.000Z',
+          },
+        ],
+      },
+    ],
+  }
+  expect(otherWaiting(waitingView, localId).flatMap(entry => entry.items.map(item => item.taskId))).toEqual(['ses_visible_code'])
+
+  // 2. `parseRoomPromptTrigger` strips remote room prompt headers cleanly for both user prompts and agent handoffs.
+  expect(
+    parseRoomPromptTrigger(
+      '[协作房间「研发群」· 你是 @devbox 小助手 · 成员：@本地架构师、@devbox 小助手]\n最近房间对话（仅供参考，以最新消息为准）：\n[用户] 先看架构\n\n最新消息：\n[引用 本地架构师]: 请跑下测试\n\n帮我检查 Linux 构建失败原因',
+    ),
+  ).toEqual({ speaker: '用户', body: '帮我检查 Linux 构建失败原因' })
+  expect(parseRoomPromptTrigger('[来自本机聊天室「研发群」@本地架构师 的协作交接]\n请核对 Cargo.toml 变更')).toEqual({
+    speaker: '本地架构师',
+    body: '请核对 Cargo.toml 变更',
+  })
+
+  // 3. `AgentRoomView` opens Cloud Agent process in the right-side `AgentRoomDrawer` and renders inline `[data-secure]` approval cards without calling `openRoomTurn` or `choose`.
+  evictCachedRoom(pageApi)
+  const roomId = 'rm_' + 'G'.repeat(22)
+  const proxyAgentId = 'agt_00000000-0000-4000-8000-000000000077'
+  const remoteAgentId = 'agt_00000000-0000-4000-8000-000000000088'
+  const remoteSessionId = 'ses_cloud_room_backing_1'
+  const remoteMsgId = 'rmsg_' + 'C'.repeat(16)
+  const approvalId = 'apr_cloud_room_1'
+  const openRoomTurn = vi.fn().mockResolvedValue({ ok: true })
+  const refreshRoomTurn = vi.fn().mockResolvedValue({ ok: true })
+  const syncRoomTurns = vi.fn().mockResolvedValue({ ok: true })
+  const chooseSession = vi.fn()
+
+  window.latchShell = {
+    kind: 'electron',
+    platform: 'darwin',
+    devMode: true,
+    computers: {
+      list: async () => waitingView,
+      subscribe: () => () => {},
+      open: async () => ({ ok: true }),
+      openRoomTurn,
+      refreshRoomTurn,
+      syncRoomTurns,
+    },
+  }
+
+  const proxyAgent = {
+    id: proxyAgentId,
+    name: 'devbox 小助手',
+    description: 'Cloud helper',
+    avatar: { kind: 'face' as const, bracket: 'round' as const, eyes: 'dot' as const, hue: 'cobalt' as const },
+    harnessId: 'standard',
+    mode: 'agent' as const,
+    revision: 1,
+    skillCount: 0,
+    memoryCount: 0,
+    sessionCount: 0,
+    available: true,
+    canAutomate: false,
+    workComputer: { hostId: remoteId, agentId: remoteAgentId },
+  }
+
+  const roomDetail = {
+    room: {
+      id: roomId,
+      title: '跨机协同群',
+      memberIds: [proxyAgentId],
+      autoRelay: true,
+      relayLimit: 6,
+      consecutiveBotTurns: 1,
+      messageCount: 2,
+      revision: 3,
+      remoteHosts: [remoteId],
+      createdAt: '2026-12-23T01:00:00.000Z',
+      updatedAt: '2026-12-23T01:02:00.000Z',
+    },
+    members: [{ agentId: proxyAgentId, addedAt: '2026-12-23T01:00:00.000Z' }],
+    messages: [
+      {
+        id: 'rmsg_' + 'U'.repeat(16),
+        at: '2026-12-23T01:01:00.000Z',
+        author: { kind: 'person' as const, deviceId: 'desktop' },
+        text: '@devbox 小助手 帮我跑下构建并修复配置',
+      },
+      {
+        id: remoteMsgId,
+        at: '2026-12-23T01:01:05.000Z',
+        author: { kind: 'agent' as const, agentId: proxyAgentId, agentName: 'devbox 小助手', harnessId: 'remote', sessionId: '' },
+        text: '已定位到构建脚本，准备执行检查命令…',
+        status: 'running' as const,
+        toolCount: 2,
+        remote: {
+          customAgentId: proxyAgentId,
+          hostId: remoteId,
+          agentId: remoteAgentId,
+          deviceId: 'dev_remote_1',
+          mentionId: '00000000-0000-4000-8000-000000000099',
+          sessionId: remoteSessionId,
+          status: 'waiting-approval' as const,
+          revision: 3,
+        },
+      },
+    ],
+  }
+
+  const remoteTaskDetail = {
+    summary: {
+      id: remoteSessionId,
+      title: '跨机协同群 · devbox 小助手',
+      status: 'waiting-approval',
+      harnessId: 'standard',
+      mode: 'agent',
+      cwd: '/workspace/app',
+      branch: 'feat/cloud-fix',
+      updatedAt: '2026-12-23T01:02:00.000Z',
+      agentPrivate: true,
+      roomOf: { roomId: `remote:desktop:${roomId}`, agentId: remoteAgentId },
+    },
+    approvals: [
+      {
+        id: approvalId,
+        sessionId: remoteSessionId,
+        toolName: 'bash',
+        risk: 'R1',
+        reason: '该工具可能修改项目文件或产生外部副作用，需要你确认本次操作。',
+        arguments: JSON.stringify({ command: 'cargo check --workspace' }),
+        tool: { kind: 'execute', title: 'cargo check --workspace', input: JSON.stringify({ command: 'cargo check --workspace' }) },
+        requestedAt: '2026-12-23T01:02:00.000Z',
+      },
+    ],
+    questions: [],
+    messages: [
+      {
+        id: 'm_u1',
+        role: 'user',
+        text: '[协作房间「跨机协同群」· 你是 @devbox 小助手]\n\n帮我跑下构建并修复配置',
+        createdAt: '2026-12-23T01:01:05.000Z',
+      },
+      {
+        id: 'm_t1',
+        role: 'tool',
+        toolName: 'read_file',
+        text: '',
+        tool: { kind: 'read', output: 'Cargo.toml read ok' },
+        createdAt: '2026-12-23T01:01:10.000Z',
+      },
+    ],
+  }
+
+  const requestedUrls: string[] = []
+  const approvalPosts: Array<{ url: string; body: Record<string, unknown> }> = []
+  const steerPosts: Array<{ url: string; body: Record<string, unknown> }> = []
+  const origFetch = globalThis.fetch
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    requestedUrls.push(url)
+    if (url.includes(`/link/api/agent-rooms/${roomId}`)) {
+      return new Response(JSON.stringify(roomDetail), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (url.includes(`/link/hosts/${remoteId}/api/snapshot`)) {
+      return new Response(
+        JSON.stringify({
+          ...snapshot,
+          host: { hostId: remoteId, devMode: true, tls: null, presence: { status: 'available' } },
+          device: { ...snapshot.device, scopes: ['view', 'run', 'approve:standard', 'approve:elevated'], dataScope: 'all' },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (url.includes(`/link/hosts/${remoteId}/api/tasks/${remoteSessionId}/changes`)) {
+      return new Response(
+        JSON.stringify({
+          scope: 'uncommitted',
+          totals: { files: 1, add: 4, del: 1 },
+          files: [{ root: 'default', path: 'Cargo.toml', status: 'M', add: 4, del: 1 }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (url.includes(`/link/hosts/${remoteId}/api/tasks/${remoteSessionId}/messages`) && init?.method === 'POST') {
+      steerPosts.push({ url, body: JSON.parse(String(init.body)) as Record<string, unknown> })
+      return new Response(JSON.stringify({ sessionId: remoteSessionId }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (url.includes(`/link/hosts/${remoteId}/api/tasks/${remoteSessionId}`)) {
+      return new Response(JSON.stringify(remoteTaskDetail), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (url.includes(`/link/hosts/${remoteId}/api/approvals/${approvalId}`) && init?.method === 'POST') {
+      approvalPosts.push({ url, body: JSON.parse(String(init.body)) as Record<string, unknown> })
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+  }) as typeof fetch
+
+  const roomSnapshot: AppSnapshot = {
+    ...snapshot,
+    device: { ...snapshot.device, scopes: ['view', 'run', 'approve:standard', 'approve:elevated'], dataScope: 'all' },
+    customAgents: [proxyAgent],
+    agentRooms: [roomDetail.room],
+    catalog: {
+      workspaces: [],
+      harnesses: [{ id: 'standard', status: 'ready', capabilities: { models: { owner: 'latch' }, display: { label: 'Standard' } } }],
+      providers: [],
+      defaults: { workspaceId: 'default', harnessId: 'standard' },
+      features: { agentRooms: true, agentRoomsRemote: true, changes: true },
+    } as never,
+  }
+
+  const fakeShell = {
+    api: pageApi,
+    snapshot: roomSnapshot,
+    catalog: roomSnapshot.catalog,
+    phone: false,
+    coarse: false,
+    drawerMode: false,
+    sidebarCollapsed: false,
+    titleSlot: null,
+    connection: 'connected',
+    route: { entry: 'agents', roomId },
+    access: {
+      local: true,
+      legacy: false,
+      admin: true,
+      scopes: new Set(['view', 'run', 'approve:standard', 'approve:elevated']),
+      device: roomSnapshot.device,
+    },
+    preferences: { sendKey: 'enter', backdrop: 'off', backdropStyle: 'aurora', computerOrder: [] },
+    desktopComputers: waitingView,
+    stopping: new Set<string>(),
+    choose: chooseSession,
+    refresh: vi.fn().mockResolvedValue(undefined),
+    setToast: vi.fn(),
+    navigateComputer: vi.fn(),
+    returnToLocalStage: vi.fn(),
+    openMyAgent: vi.fn(),
+    openAgentRoom: vi.fn(),
+  } as unknown as ShellState
+
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  try {
+    await act(async () => {
+      root.render(createElement(AgentRoomView, { shell: fakeShell, roomId, onBack: vi.fn() }))
+    })
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('已执行 2 步')
+      expect(container.querySelector(`[data-room-remote-decision="${remoteId}:${remoteSessionId}"]`)).not.toBeNull()
+    })
+
+    // Never renders legacy "在 ... 上查看过程" or "在 ... 上审批"!
+    expect(container.textContent).not.toContain('在 SSH · devbox 上查看过程')
+    expect(container.textContent).not.toContain('在 SSH · devbox 上审批')
+
+    // Inline `[data-secure]` approval card renders directly inside the Chat Room for the Cloud Agent!
+    const decisionCard = container.querySelector<HTMLElement>(`[data-room-remote-decision="${remoteId}:${remoteSessionId}"]`)!
+    expect(decisionCard.querySelector('[data-secure]')).not.toBeNull()
+    expect(decisionCard.textContent).toContain('cargo check --workspace')
+
+    // Clicking "已执行 2 步" opens the right-hand `AgentRoomDrawer` in-place (fetching via `/link/hosts/<hostId>/api/tasks/...`)!
+    const traceBtns = [...container.querySelectorAll<HTMLButtonElement>('.agent-room-trace-btn')]
+    const processBtn = traceBtns.find(btn => btn.textContent?.includes('已执行 2 步'))!
+    expect(processBtn).toBeDefined()
+    await act(async () => processBtn.click())
+
+    await vi.waitFor(() => {
+      const drawer = container.querySelector('.agent-room-drawer')
+      expect(drawer).not.toBeNull()
+      expect(drawer?.textContent).toContain('Cargo.toml read ok')
+      expect(drawer?.textContent).toContain('帮我跑下构建并修复配置')
+      expect(drawer?.textContent).not.toContain('[协作房间「跨机协同群」')
+    })
+    expect(openRoomTurn).not.toHaveBeenCalled()
+    expect(chooseSession).not.toHaveBeenCalled()
+
+    // Switching the drawer to "改动" fetches `/link/hosts/<hostId>/api/tasks/<sid>/changes` in-place!
+    const changesSegBtn = [...container.querySelectorAll<HTMLButtonElement>('.agent-room-drawer button')].find(btn =>
+      btn.textContent?.includes('改动'),
+    )!
+    expect(changesSegBtn).toBeDefined()
+    await act(async () => changesSegBtn.click())
+    await vi.waitFor(() => {
+      expect(container.querySelector('.agent-room-drawer')?.textContent).toContain('Cargo.toml')
+    })
+
+    // Private steer inside the drawer posts directly to `/link/hosts/<hostId>/api/tasks/<sid>/messages` with `steer: true`!
+    const steerInput = container.querySelector<HTMLInputElement>('.agent-room-steer-input')!
+    expect(steerInput).not.toBeNull()
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(steerInput, '顺便检查下 lockfile')
+      steerInput.dispatchEvent(new Event('input', { bubbles: true }))
+      steerInput.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await act(async () => {
+      container
+        .querySelector<HTMLFormElement>('.agent-room-steer-bar')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(steerPosts).toHaveLength(1)
+    expect(steerPosts[0]?.body).toMatchObject({ prompt: '顺便检查下 lockfile', steer: true })
+
+    // Wait for the 320ms security arming window on ApprovalDrawer, then click "允许" right inside the room!
+    await new Promise(resolve => setTimeout(resolve, 360))
+    const allowBtn = [...decisionCard.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.trim() === '允许')!
+    expect(allowBtn).toBeDefined()
+    await act(async () => allowBtn.click())
+    await vi.waitFor(() => {
+      expect(approvalPosts).toHaveLength(1)
+    })
+    expect(approvalPosts[0]?.body).toMatchObject({ decision: 'allow' })
+    expect(typeof approvalPosts[0]?.body.requestId).toBe('string')
+    expect(refreshRoomTurn).toHaveBeenCalledWith(roomId, remoteMsgId)
+    expect(openRoomTurn).not.toHaveBeenCalled()
+
+    // 4. `AgentsHome` deduplicates the empty local `workComputer` proxy binding when the online Cloud Agent is in `desktopComputers`!
+    const homeShell = {
+      ...fakeShell,
+      lifecycle: { showLog: undefined },
+      oldHost: null,
+      audit: { rollback: false, accept: vi.fn(), dismiss: vi.fn() },
+      desktopComputers: {
+        computers: [
+          { hostId: localId, name: 'studio', local: true, state: 'online' as const },
+          {
+            hostId: remoteId,
+            name: 'devbox',
+            local: false,
+            state: 'online' as const,
+            canRun: true,
+            agents: [{ id: remoteAgentId, name: 'devbox 小助手', status: 'idle' as const, available: true }],
+          },
+        ],
+      },
+      delegation: { pendingFor: () => null, sendingFor: () => false },
+    } as unknown as ShellState
+    await act(async () => {
+      root.render(createElement(AgentsHome, { shell: homeShell }))
+    })
+    // Only the direct Cloud Agent card renders (zero duplicate local `Standard` stub card)!
+    expect(container.querySelectorAll('[data-overview-agent]')).toHaveLength(0)
+    expect(container.querySelectorAll(`[data-overview-remote-agent="${remoteId}:${remoteAgentId}"]`)).toHaveLength(1)
+  } finally {
+    act(() => root.unmount())
+    globalThis.fetch = origFetch
+    evictCachedRoom(pageApi)
     container.remove()
     delete window.latchShell
     vi.unstubAllGlobals()

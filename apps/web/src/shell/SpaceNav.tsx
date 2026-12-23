@@ -445,11 +445,19 @@ export function ShellNewAgent({
   size?: 'sm' | 'md'
   className?: string | undefined
 }) {
+  const stagedRemote = shell.remoteStageActive
+    ? shell.desktopComputers?.computers.find(item => !item.local && item.hostId === shell.settledHostId)
+    : undefined
+  const canRun = stagedRemote
+    ? Boolean(stagedRemote.canRun && stagedRemote.agents)
+    : shell.access.scopes.has('run') && shell.snapshot.device.dataScope === 'all'
+  const offline = stagedRemote ? stagedRemote.state !== 'online' : shell.connection === 'offline'
+  const active = stagedRemote ? false : shell.route.entry === 'agents' && shell.route.myAgent?.id === 'new'
   return (
     <NewAgentRow
-      active={shell.route.entry === 'agents' && shell.route.myAgent?.id === 'new'}
-      canRun={shell.access.scopes.has('run') && shell.snapshot.device.dataScope === 'all'}
-      offline={shell.connection === 'offline'}
+      active={active}
+      canRun={canRun}
+      offline={offline}
       compact={compact}
       size={size}
       className={className}

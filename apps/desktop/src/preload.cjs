@@ -498,12 +498,23 @@ const SSH_HOST_LIMIT = 64
 const FINGERPRINT = /^[A-Z2-7]{4}(?: [A-Z2-7]{4}){4}$/
 const ATTENTION_KINDS = new Set(['approval', 'question', 'stuck'])
 const ATTENTION_LIMIT = 50
+const ROOM_OR_REMOTE_ROOM_ID = /^(?:rm_[A-Za-z0-9_-]{22}|remote:dev_[A-Za-z0-9_-]{22}:rm_[A-Za-z0-9_-]{22})$/
 function attentionItem(value, hostId) {
   if (!value || typeof value !== 'object' || value.hostId !== hostId) return undefined
   if (typeof value.taskId !== 'string' || !SESSION_ID.test(value.taskId) || !ATTENTION_KINDS.has(value.kind)) return undefined
   if (!shortText(value.title, 160) || [...value.title].length > 80 || /[\p{C}]/u.test(value.title)) return undefined
   if (!shortText(value.since, 40) || !Number.isFinite(Date.parse(value.since))) return undefined
-  return { hostId, taskId: value.taskId, title: value.title, kind: value.kind, since: value.since }
+  if (value.room !== undefined && value.room !== true) return undefined
+  if (value.roomId !== undefined && (typeof value.roomId !== 'string' || !ROOM_OR_REMOTE_ROOM_ID.test(value.roomId))) return undefined
+  return {
+    hostId,
+    taskId: value.taskId,
+    title: value.title,
+    kind: value.kind,
+    since: value.since,
+    ...(value.room === true ? { room: true } : {}),
+    ...(typeof value.roomId === 'string' ? { roomId: value.roomId } : {}),
+  }
 }
 const httpsOriginText = value => {
   if (!shortText(value, 512)) return false
@@ -529,7 +540,8 @@ function destinationOf(value) {
     case 'agent':
       if (!matches(value.agentId, AGENT_ID)) return
       if (value.tab === undefined) return { kind, agentId: value.agentId }
-      if (['home', 'code', 'memory', 'schedules', 'settings'].includes(value.tab)) return { kind, agentId: value.agentId, tab: value.tab }
+      if (['home', 'code', 'collaboration', 'memory', 'schedules', 'settings'].includes(value.tab))
+        return { kind, agentId: value.agentId, tab: value.tab }
       return
     case 'room':
       return matches(value.roomId, ROOM_ID) ? { kind, roomId: value.roomId } : undefined

@@ -1451,6 +1451,13 @@ export function useSessionController({
     }
     return byId
   }, [snapshot.tasks, snapshot.agentRooms])
+  const hiddenBackingIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const task of snapshot.tasks) {
+      if (task.reviewOf !== undefined || (task.roomOf !== undefined && !roomBySession.has(task.id))) ids.add(task.id)
+    }
+    return ids
+  }, [snapshot.tasks, roomBySession])
   // A member session identifies the execution, never a second place to type into the room.
   const openMember = (sessionId: string, approvalId?: string) => {
     const roomId = roomBySession.get(sessionId)
@@ -1460,6 +1467,7 @@ export function useSessionController({
   }
   const choose = useStableCallback((id: string | null, afterSelect?: () => void, intent?: SessionSelectionIntent): void => {
     if (id && openMember(id)) return
+    if (id && hiddenBackingIds.has(id)) return
     const destinationTarget = targetKeyFor(id, false)
     const sourceTarget = intent?.consumeDraft ? targetKeyFor(intent.consumeDraft.inputId, false) : null
     if (
@@ -1572,16 +1580,15 @@ export function useSessionController({
   const { reveal, jumpToLatest } = reading
   /** The session that waits longest: its oldest request, or a run still waiting for another kind of input. */
   const openApprovals = () => {
-    const reviewIds = new Set(snapshot.tasks.filter(task => task.reviewOf !== undefined).map(task => task.id))
     const oldest = snapshot.approvals
-      .filter(approval => !reviewIds.has(approval.sessionId))
+      .filter(approval => !hiddenBackingIds.has(approval.sessionId))
       .toSorted((a, b) => a.requestedAt.localeCompare(b.requestedAt))[0]
     if (oldest) {
       openApproval(oldest.sessionId, oldest.id)
       return
     }
     const awaiting = snapshot.tasks
-      .filter(task => !task.reviewOf && waitsOnYou(task))
+      .filter(task => !hiddenBackingIds.has(task.id) && waitsOnYou(task))
       .toSorted((a, b) => (a.live?.lastEventAt ?? '').localeCompare(b.live?.lastEventAt ?? ''))[0]
     // Else the newest session the Host keeps in 等你处理: a failure not yet opened, results not yet checked.
     const settled = snapshot.tasks

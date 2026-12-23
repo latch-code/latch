@@ -430,6 +430,7 @@ export function ConversationView({
     && current !== null
     && !current.summary.personal
     && !current.summary.reviewOf
+    && !current.summary.roomOf
     && access.scopes.has('view')
   const sessionReviews = useSessionReviews({
     sessionId: current?.summary.id,

@@ -1012,6 +1012,39 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     expect(after.find(i => i.eventId === 'rdy:team:tem_open:1')?.opened).toBe(true)
     expect(after.find(i => i.eventId === 'prf:pr-open:2026-12-01T12:01:05.000Z')?.opened).toBe(true)
   })
+  it('suppresses orphan decision notifications for detached remote: roomOf backing sessions while keeping local room decisions', () => {
+    const hub = new HostNotificationHub(() => false)
+    hub.reconcile(makeInput({ tasks: [] }))
+
+    const localRoomTask = makeTask({
+      id: 'sess-local-room',
+      title: '本地群 · 审阅官',
+      status: 'waiting-approval',
+      roomOf: { roomId: 'rm_local_1', agentId: 'agt_1' },
+    })
+    const detachedRoomTask = makeTask({
+      id: 'sess-detached-room',
+      title: '跨机群 · 远端助手',
+      status: 'waiting-approval',
+      roomOf: { roomId: 'remote:dev_1111111111111111111111:rm_origin_1', agentId: 'agt_2' },
+    })
+    const approvals: Approval[] = [
+      { id: 'ap-local-room', sessionId: 'sess-local-room', toolName: 'bash', reason: 'run', requestedAt: '2026-12-01T12:00:01.000Z' },
+      { id: 'ap-detached-room', sessionId: 'sess-detached-room', toolName: 'bash', reason: 'run', requestedAt: '2026-12-01T12:00:02.000Z' },
+    ]
+    const questions = (id: string): PendingQuestionSummary[] =>
+      id === 'sess-detached-room'
+        ? [{ id: 'q-detached', state: 'pending' }]
+        : id === 'sess-local-room'
+          ? [{ id: 'q-local', state: 'pending' }]
+          : []
+
+    hub.reconcile(makeInput({ tasks: [localRoomTask, detachedRoomTask], approvals, questions }))
+    const view = hub.viewFor({ dataScope: 'all' })
+    expect(view.activeIds).toEqual(['apr:ap-local-room', 'qst:q-local'])
+    expect(view.items.some(item => item.sessionId === 'sess-detached-room')).toBe(false)
+  })
+
   it('keeps the told interrupted runs in a 0600 file that survives a restart and starts empty when unreadable', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'latch-test-interrupted-'))
     try {
