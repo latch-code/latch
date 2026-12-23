@@ -4,7 +4,8 @@ import { isAcceptableDeviceName, readsProjectFiles, type Device } from '@latch-c
 import { Button, Hint, Icon, InlineNotice, StatusWord, SwitchRow, EyeGlyph, LockGlyph } from '@latch-code/ui'
 import { InlineConfirm } from '../../components/InlineConfirm.tsx'
 import { VisibleText } from '../../components/VisibleText.tsx'
-import { api, errorMessage, inlineError } from '../../core/api.ts'
+import { errorMessage, inlineError } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { withConfirmation } from '../../core/confirmations.ts'
 import { BASE_SCOPES } from '../../core/enrollment.ts'
 import { defineCopy } from '../../core/i18n.ts'
@@ -48,6 +49,7 @@ export function SeenLine({ device, self }: { device: Device; self: boolean }) {
 
 /** The name, saved on Enter or on leaving the field. Elsewhere than this Mac another device's name can only be read. */
 function NameRow({ device, self, canRename, onSaved }: { device: Device; self: boolean; canRename: boolean; onSaved: () => void }) {
+  const api = useApi()
   const [name, setName] = useState(device.name)
   const [error, setError] = useState('')
   const trimmed = name.trim()
@@ -114,6 +116,7 @@ function NameRow({ device, self, canRename, onSaved }: { device: Device; self: b
 
 /** Raising takes this Mac's Touch ID, so it starts only here; lowering works from any device that manages it. */
 function useScopeChange(device: Device, onChanged: () => void) {
+  const api = useApi()
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const change = async (body: ScopeChange) => {

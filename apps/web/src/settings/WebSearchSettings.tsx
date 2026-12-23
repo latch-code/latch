@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { findWebSearchPreset, type WebSearchPresetId, type WebSearchSettingsView } from '@latch-code/protocol'
 import { Button, InlineNotice, Switch, ValuePicker } from '@latch-code/ui'
-import { api, errorMessage, inlineError } from '../core/api.ts'
+import { errorMessage, inlineError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { withConfirmation } from '../core/confirmations.ts'
 import { defineCopy } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
@@ -80,6 +81,7 @@ export function WebSearchSettings({
   canConfirm: boolean
   onChanged?: () => void
 }) {
+  const api = useApi()
   const [view, setView] = useState<WebSearchSettingsView | null>(null)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -94,7 +96,7 @@ export function WebSearchSettings({
     } catch (cause) {
       setError(errorMessage(cause))
     }
-  }, [])
+  }, [api])
 
   useEffect(() => {
     void load()

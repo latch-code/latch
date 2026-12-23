@@ -4,7 +4,9 @@ import { describe, expect, it } from 'vitest'
 import type { AppSnapshot, BudgetProgress, ModelUsageRow } from '@latch-code/protocol'
 import { TurnFooter } from '../src/components/TurnFooter.tsx'
 import { BudgetProgressLine } from '../src/settings/ModelSpend.tsx'
+import { pageApi } from '../src/core/api.ts'
 import { setLocale } from '../src/core/i18n.ts'
+import { deviceAccess } from '../src/core/permissions.ts'
 import { usageRowDetail, usageRowName, usageTotals, mergeSources, projectName } from '../src/usage/usage.ts'
 import { settingsSections } from '../src/settings/SettingsPage.tsx'
 import {
@@ -267,8 +269,10 @@ describe('the turn footer', () => {
 
 describe('设置', () => {
   it('keeps only configuration: what was used is in 额度与用量, not a section of its own', () => {
-    expect(settingsSections(snapshot(['view', 'run']))).toEqual(['general', 'appearance', 'devices', 'shortcuts', 'about'])
-    expect(settingsSections(snapshot(['view', 'run', 'admin']))).not.toContain('usage')
+    const sectionsOf = (scopes: Parameters<typeof snapshot>[0]) =>
+      settingsSections(snapshot(scopes), deviceAccess(snapshot(scopes), null, pageApi))
+    expect(sectionsOf(['view', 'run'])).toEqual(['general', 'appearance', 'devices', 'shortcuts', 'about'])
+    expect(sectionsOf(['view', 'run', 'admin'])).not.toContain('usage')
   })
 })
 

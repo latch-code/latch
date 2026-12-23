@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import type { AppSnapshot, McpImportCandidate, McpImportFile, McpImportResponse, McpImportSkip } from '@latch-code/protocol'
 import { Button, Dialog, GlobeGlyph, InlineNotice, TerminalGlyph } from '@latch-code/ui'
-import { api, inlineError } from '../core/api.ts'
+import { inlineError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { IconTile, Loading, MiddleEllipsis, ObjectRow, SettingsGroup, SettingsRow } from './common.tsx'
 import { defineCopy } from '../core/i18n.ts'
 
@@ -117,6 +118,7 @@ export function ImportDialog({
   onPick: (candidate: McpImportCandidate, workspaceId: string) => void
   onClose: () => void
 }) {
+  const api = useApi()
   const [project, setProject] = useState<string | null>(null)
   const [read, setRead] = useState<McpImportResponse | null>(null)
   const [error, setError] = useState('')

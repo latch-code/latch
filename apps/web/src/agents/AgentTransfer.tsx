@@ -10,7 +10,8 @@ import {
 } from '@latch-code/protocol'
 import { Button, DownloadGlyph, Hint, InlineNotice, Loading, StatusWord } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { api, ApiError } from '../core/api.ts'
+import { ApiError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { WriteNotice } from './AgentForm.tsx'
 import { scheduleWords } from './model.ts'
@@ -167,6 +168,7 @@ export function AgentExport({
   /** Why the Host cannot be reached, in place of the plain no-network words. */
   unreachable?: string | undefined
 }) {
+  const api = useApi()
   const [state, setState] = useState<ExportState>({ phase: 'idle' })
   const look = async () => {
     setState({ phase: 'reading' })
@@ -277,6 +279,7 @@ export function AgentImport({
   onImported: (agent: CustomAgent) => void
   onCancel: () => void
 }) {
+  const api = useApi()
   const [chosen, setChosen] = useState<Chosen>({ phase: 'choose' })
   const input = useRef<HTMLInputElement>(null)
   const write = writeFor(writes.state, 'agent:import')

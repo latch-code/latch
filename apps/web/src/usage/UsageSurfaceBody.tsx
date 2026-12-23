@@ -1,4 +1,3 @@
-import '../styles/lazy/usage.css'
 import { Fragment, useEffect, useState } from 'react'
 import type { AppSnapshot, HarnessInfo, UsageSummary } from '@latch-code/protocol'
 import { Button, ModalHeader, SegmentedControl, Spinner } from '@latch-code/ui'
@@ -6,6 +5,7 @@ import { HarnessTile } from '../components/BrandTile.tsx'
 import { harnessName } from '../composerChoice.ts'
 import { dateTime } from '../format.ts'
 import { hostNow, useTicker } from '../core/hostClock.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { LimitWindow } from './LimitWindow.tsx'
 import { QuotaResetCard } from './QuotaResetCard.tsx'
 import { harnessLimits, LIMIT_WORDS, type LimitView } from './limits.ts'
@@ -90,11 +90,12 @@ const READ_WAIT_MS = 35_000
 
 /** What each Harness ran through Latch in the last 7 days, read once as the limits are looked at; nothing on failure. */
 function useRecentUse(enabled: boolean): ReadonlyMap<string, UsageTotals> {
+  const api = useApi()
   const [byHarness, setByHarness] = useState<ReadonlyMap<string, UsageTotals>>(() => new Map())
   useEffect(() => {
     if (!enabled) return undefined
     const abort = new AbortController()
-    void readUsage<UsageSummary>('usage', { period: '7', group: 'harness', by: 'all' }, abort.signal).then(
+    void readUsage<UsageSummary>(api, 'usage', { period: '7', group: 'harness', by: 'all' }, abort.signal).then(
       summary => {
         const rows = new Map<string, Array<(typeof summary.rows)[number]>>()
         for (const row of summary.rows) if (row.harness) rows.set(row.harness, [...(rows.get(row.harness) ?? []), row])
@@ -108,7 +109,7 @@ function useRecentUse(enabled: boolean): ReadonlyMap<string, UsageTotals> {
       () => {},
     )
     return () => abort.abort()
-  }, [enabled])
+  }, [enabled, api])
   return byHarness
 }
 
@@ -177,12 +178,13 @@ function LimitsView({
   quotaResetOffered: boolean
 }) {
   useTicker('minute')
+  const api = useApi()
   const [pending, setPending] = useState<ReadonlySet<string> | 'all'>(() => new Set())
   useEffect(() => {
     if (offline || !asks) return undefined
     let live = true
     setPending('all')
-    void refreshLimits(request.harnessId ? [request.harnessId] : undefined).then(asked => {
+    void refreshLimits(api, request.harnessId ? [request.harnessId] : undefined).then(asked => {
       if (live) setPending(new Set(asked))
     })
     const timer = setTimeout(() => {
@@ -192,9 +194,9 @@ function LimitsView({
       live = false
       clearTimeout(timer)
     }
-  }, [offline, asks, request.harnessId])
+  }, [api, offline, asks, request.harnessId])
   const [, expire] = useState(0)
-  const now = hostNow()
+  const now = hostNow(api)
   const nextReset = Math.min(
     ...harnesses.flatMap(
       harness =>
@@ -206,9 +208,9 @@ function LimitsView({
   )
   useEffect(() => {
     if (!Number.isFinite(nextReset)) return undefined
-    const timer = setTimeout(() => expire(version => version + 1), Math.max(0, nextReset - hostNow()) + 1)
+    const timer = setTimeout(() => expire(version => version + 1), Math.max(0, nextReset - hostNow(api)) + 1)
     return () => clearTimeout(timer)
-  }, [nextReset])
+  }, [api, nextReset])
   const recent = useRecentUse(!offline)
   const { listed, silent } = limitHarnesses(harnesses, now)
   const shown = request.harnessId ? listed.filter(item => item.harness.id === request.harnessId) : listed
@@ -383,6 +385,7 @@ export function UsageBody({
   /** The device may have the limits asked for: the same right as starting a session. */
   asks: boolean
 }) {
+  const api = useApi()
   const usageOffered = snapshot.catalog?.features?.modelUsage === true
   const view: View = usageOffered ? request.view : 'limits'
   const [usageRequest, setUsageRequest] = useState<UsageRequest>()
@@ -396,7 +399,7 @@ export function UsageBody({
       value={view}
       options={VIEWS}
       onValueChange={next => {
-        openUsage({ view: next })
+        openUsage(api, { view: next })
       }}
     />
   )
@@ -417,7 +420,7 @@ export function UsageBody({
         : undefined
   return (
     <>
-      <ModalHeader title={COPY.title} onClose={closeUsage} actions={phone ? undefined : views} />
+      <ModalHeader title={COPY.title} onClose={() => closeUsage(api)} actions={phone ? undefined : views} />
       <div className="ui-modal-body usage-body" data-view={view}>
         {phone && views}
         {scoped && (
@@ -427,7 +430,7 @@ export function UsageBody({
               size="sm"
               variant="outline"
               onClick={() => {
-                openUsage({ view })
+                openUsage(api, { view })
               }}>
               {scoped.label}
             </Button>

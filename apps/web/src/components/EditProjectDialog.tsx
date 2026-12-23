@@ -25,7 +25,8 @@ import {
   type MenuTriggerProps,
 } from '@latch-code/ui'
 import { useViewport } from '../breakpoints.ts'
-import { api, errorMessage, MessageError } from '../core/api.ts'
+import { errorMessage, MessageError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { deviceAccess } from '../core/permissions.ts'
 import { describeFailure } from '../core/securityCopy.ts'
@@ -88,9 +89,10 @@ export function EditProjectDialog({
   onChanged: () => void
   onClose: () => void
 }) {
+  const api = useApi()
   const phone = useViewport() === 'phone'
-  const owner = deviceAccess(snapshot, currentShell()).admin
-  const shell = owner && canAddFolders ? shellFolders() : null
+  const owner = deviceAccess(snapshot, currentShell(), api).admin
+  const shell = owner && canAddFolders ? shellFolders(api) : null
   const folders = projectFolders(project)
   const folderLabels = projectFolderLabels(folders)
   const active = projectInUse(project, snapshot)

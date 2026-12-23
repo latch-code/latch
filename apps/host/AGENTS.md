@@ -32,4 +32,4 @@
 - [附件](../../docs/ARCHITECTURE.md#附件)逐块核权，下载绑设备，排队绑上传者，本机看图。群只列原件。已入队按修订派发，核权免旧窗。
 - 树/搜索限 files/all，Mac 限 `latch-files`。快照跳过构建缓存。索引无权，逐页核权。外部引用满查原文。预览绑 Harness/根身份/版本，晚回复核设备/正文窗口。
 - 创作绑 Host 目录。查源、暂存限本机 `admin`、`all`，Git 暂存绑提交。市场随插件启停。[外观](../../docs/CUSTOMIZATION.md#host)写入需基版与回执，替换前复核权限。
-- 插件连接随原生入口启用。`cli-admin` 限 `host.sock` 匿名，扩权写活跃 L3 拒 409；`headless` 按墓碑自动绑 `PATH` 预设。停机留待办成员，按原消息判历史变化。
+- 插件随原生启用。`cli-admin` 限 `host.sock`，扩权写 L3 拒 409；`headless` 绑 `PATH` 预设；`host serve|stop|doctor|logs` 无秘密。停机留待办，按原消息判历史。

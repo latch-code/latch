@@ -13,6 +13,7 @@ import {
   type BuildStatus,
   type HarnessUpdateItem,
 } from '../src/core/build.ts'
+import { pageApi } from '../src/core/api.ts'
 import { UpdateCheckBody } from '../src/shell/UpdateCheck.tsx'
 import type { UpdateView } from '../src/core/shell.ts'
 import { DETACHED, DetachedPlace } from '../src/panel/terminal/fills.ts'
@@ -354,7 +355,7 @@ describe('检查更新', () => {
       [harnessInfo('codex', 'Codex', { update: { current: '0.167.0', latest: '0.170.0', command: 'npm i -g @openai/codex@latest' } })],
       true,
     )
-    await commandRuns.run({
+    await commandRuns.run(pageApi, {
       place: { workspaceId: 'default' },
       title: 'Codex',
       keys: ['codex'],
@@ -367,14 +368,14 @@ describe('检查更新', () => {
     expect(running).not.toContain('未能更新')
     listed = [terminal('exited', 1)]
     await commandRuns.poll()
-    await vi.waitFor(() => expect(commandRuns.failed('codex')).toBe(true))
+    await vi.waitFor(() => expect(commandRuns.failed(pageApi, 'codex')).toBe(true))
     const failed = body(status({}), { harnesses: items }, DETACHED)
     expect(failed).toMatch(/data-failed="true">未能更新</u)
     expect(failed).toContain('aria-label="查看输出"')
     expect(failed).toContain('aria-label="更新 Codex"')
     // A later check that no longer lists it: the kept terminal goes.
-    commandRuns.settle([])
-    expect(commandRuns.failed('codex')).toBe(false)
+    commandRuns.settle(pageApi, [])
+    expect(commandRuns.failed(pageApi, 'codex')).toBe(false)
     expect(asked.at(-1)).toBe('POST /link/api/workspaces/default/terminals/t1/close')
   })
 

@@ -12,7 +12,8 @@ import { deferredComponent } from '../components/DeferredContent.tsx'
 import { ProviderTile } from '../components/BrandTile.tsx'
 import { ConfirmDialog } from '../components/overlays.tsx'
 import { HealthLine } from '../components/ServiceHealth.tsx'
-import { api, ApiError, errorMessage, inlineError, MessageError } from '../core/api.ts'
+import { ApiError, errorMessage, inlineError, MessageError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { hostView, type DeviceAccess } from '../core/permissions.ts'
 import { providerAbilities } from '../core/providerAbilities.ts'
 import {
@@ -173,6 +174,7 @@ function useServiceHealth(
   providers: readonly ProviderSettings[],
   presets: readonly ProviderPreset[],
 ): { health: Record<string, Health>; recheck: (id: string) => void; report: (id: string, failure: ProbeFailure | null) => void } {
+  const api = useApi()
   const [health, setHealth] = useState<Record<string, Health>>({})
   const usable = useMemo(
     () => providers.filter(provider => provider.enabled && !isUnconfirmed(provider) && !missingKey(provider, presets)),
@@ -198,7 +200,7 @@ function useServiceHealth(
       const question = queue.shift()
       if (!question) return
       if (question.latest()) {
-        const result = await listModels(question.id).then(
+        const result = await listModels(api, question.id).then(
           () => serviceHealth(null),
           (cause: unknown) => serviceHealth(describeProbeFailure(cause)),
         )
@@ -207,7 +209,7 @@ function useServiceHealth(
       await next()
     }
     for (let worker = 0; worker < CHECKS_AT_ONCE; worker++) void next()
-  }, [usable])
+  }, [api, usable])
   return {
     health,
     recheck: id => {
@@ -354,6 +356,7 @@ export function ProvidersSection({
   onOpenPlugin?: ((pluginId: string) => void) | undefined
   onChanged: () => void
 }) {
+  const api = useApi()
   const [data, setData] = useState(reads.providers)
   const [readConfig, setReadConfig] = useState(false)
   const [error, setError] = useState('')
@@ -365,7 +368,7 @@ export function ProvidersSection({
   }, [initialProviderId])
   // A form left for a session (查看会话) opens again where it was.
   const [adding, setAdding] = useState<{ preset: ProviderPreset | null } | null>(() => {
-    const draft = peekProviderDraft()
+    const draft = peekProviderDraft(api)
     return draft ? { preset: draft.preset } : null
   })
   const [sheetFooter, setSheetFooter] = useState<HTMLElement | null>(null)
@@ -388,7 +391,7 @@ export function ProvidersSection({
       // The list is an extra on this page: without it, the services still show as saved.
       if (mounted.current) setOffers(current => current ?? [])
     }
-  }, [access.admin])
+  }, [api, access.admin])
   const reading = useRef<AbortController | undefined>(undefined)
   const mounted = useRef(false)
   const load = useCallback(async () => {
@@ -422,7 +425,7 @@ export function ProvidersSection({
       }
       setError(errorMessage(cause))
     }
-  }, [reads])
+  }, [api, reads])
   useEffect(() => {
     mounted.current = true
     const unsubscribe = reads.subscribeProviderChanges(() => {
@@ -492,7 +495,7 @@ export function ProvidersSection({
   }
   const moveTo = async (provider: SupportedProvider, baseURL: string, apiKey?: string): Promise<string> => {
     try {
-      await updateProvider(provider, { baseURL, ...(apiKey ? { apiKey } : {}), ...(abilities.confirm ? { confirmOrigin: true } : {}) })
+      await updateProvider(api, provider, { baseURL, ...(apiKey ? { apiKey } : {}), ...(abilities.confirm ? { confirmOrigin: true } : {}) })
       recheck(provider.id)
       changed()
       return ''
@@ -812,7 +815,7 @@ export function ProvidersSection({
         onSubmit={async value => {
           if (!keyFor || keyBlocked !== undefined || !keyScopeOf(keyFor.baseURL)) return keyBlocked ?? COPY.checkAddress
           try {
-            await updateProvider(keyFor, {
+            await updateProvider(api, keyFor, {
               apiKey: value,
               ...(isUnconfirmed(keyFor) && abilities.confirm ? { confirmOrigin: true } : {}),
             })

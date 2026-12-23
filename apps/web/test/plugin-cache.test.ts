@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, PluginInfo, PluginPackageDetail, PluginPackageSummary } from '@latch-code/protocol'
 import { createPluginPackageTemplate } from '@latch-code/protocol'
+import { pageApi } from '../src/core/api.ts'
 import type { DeviceAccess } from '../src/core/permissions.ts'
 import {
   invalidatePluginCache,
@@ -95,7 +96,7 @@ describe('pluginCache', () => {
     expect(a).not.toBe(b)
     expect(a).not.toBe(remote)
 
-    await Promise.all([readPluginPackages(a), readPluginList(a), readPluginDetail(a, 'alpha')])
+    await Promise.all([readPluginPackages(pageApi, a), readPluginList(pageApi, a), readPluginDetail(pageApi, a, 'alpha')])
     expect(peekPluginPackages(a)).toHaveLength(1)
     expect(peekPluginList(a)).toHaveLength(1)
     expect(peekPluginDetail(a, 'alpha', rev)?.id).toBe('alpha')
@@ -104,7 +105,7 @@ describe('pluginCache', () => {
     expect(peekPluginPackages(b)).toBeUndefined()
     expect(peekPluginList(b)).toBeUndefined()
     expect(peekPluginDetail(b, 'alpha', rev)).toBeUndefined()
-    await readPluginPackages(b)
+    await readPluginPackages(pageApi, b)
     expect(peekPluginPackages(a)).toBeUndefined()
     expect(peekPluginDetail(a, 'alpha')).toBeUndefined()
   })
@@ -123,12 +124,12 @@ describe('pluginCache', () => {
     vi.stubGlobal('fetch', fetch)
 
     const audience = pluginAudienceKey(snapshot(), access())
-    const [p1, p2] = await Promise.all([readPluginPackages(audience), readPluginPackages(audience)])
+    const [p1, p2] = await Promise.all([readPluginPackages(pageApi, audience), readPluginPackages(pageApi, audience)])
     expect(p1).toBe(p2)
     expect(fetch).toHaveBeenCalledTimes(1)
 
-    prefetchPluginDetail(audience, 'alpha', rev, rev)
-    const d = await readPluginDetail(audience, 'alpha', { revision: rev, appliedRevision: rev })
+    prefetchPluginDetail(pageApi, audience, 'alpha', rev, rev)
+    const d = await readPluginDetail(pageApi, audience, 'alpha', { revision: rev, appliedRevision: rev })
     expect(d.revision).toBe(rev)
     expect(fetch).toHaveBeenCalledTimes(2)
     expect(peekPluginDetail(audience, 'alpha', rev, rev)?.id).toBe('alpha')
@@ -136,7 +137,7 @@ describe('pluginCache', () => {
 
     // Moving the package revision evicts the old detail automatically on fresh list read.
     rev = '2'.repeat(64)
-    await readPluginPackages(audience, { fresh: true })
+    await readPluginPackages(pageApi, audience, { fresh: true })
     expect(peekPluginDetail(audience, 'alpha')).toBeUndefined()
 
     invalidatePluginCache(audience)
@@ -170,5 +171,9 @@ describe('pluginCache', () => {
       ],
     })
     expect(pluginSnapshotKey(withApp)).not.toBe(pluginSnapshotKey(base))
+    // A draft the Host imported or built by itself: nothing else of the snapshot says so.
+    const packages = (pluginPackagesVersion: string) =>
+      snapshot({ catalog: { harnesses: [], providers: [], workspaces: [], defaults: {} as never, pluginPackagesVersion } })
+    expect(pluginSnapshotKey(packages('2'))).not.toBe(pluginSnapshotKey(packages('1')))
   })
 })

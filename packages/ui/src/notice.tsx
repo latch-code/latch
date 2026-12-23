@@ -85,7 +85,7 @@ export function Hint({
   label: ReactNode
   /** A warning that must look the same under every customisation (不先问你): the product's own tokens (tokens.css). */
   locked?: boolean
-  /** A mark or glyph before the label; none on hover by default, the info glyph when `inline`. */
+  /** A mark or glyph before the label. None by default, but for an `inline` hint without a detail: the info glyph. */
   lead?: ReactNode
   /** The detail. Without it the hint is the label alone. */
   children?: ReactNode
@@ -111,11 +111,15 @@ export function Hint({
         </Tooltip>
       </div>
     )
+  // One ⓘ: where it opens the detail it follows the words, so none stands before them.
+  const mark = lead ?? (children ? undefined : <Icon icon={InfoGlyph} size={12} />)
   return (
-    <div className={cx('ui-hint', className)} data-lock={locked ? '' : undefined}>
-      <span className="ui-hint-lead" aria-hidden="true">
-        {lead ?? <Icon icon={InfoGlyph} size={12} />}
-      </span>
+    <div className={cx('ui-hint', className)} data-bare={mark === undefined ? '' : undefined} data-lock={locked ? '' : undefined}>
+      {mark !== undefined && (
+        <span className="ui-hint-lead" aria-hidden="true">
+          {mark}
+        </span>
+      )}
       <span className="ui-hint-label">{label}</span>
       {children && (
         <Tooltip content={children}>

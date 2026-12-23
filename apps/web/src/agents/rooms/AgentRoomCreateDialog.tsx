@@ -3,6 +3,7 @@ import { FolderGit2 } from 'lucide-react'
 import { Button, FolderGlyph, Icon, InlineNotice, Modal, ModalHeader, Switch, TextField } from '@latch-code/ui'
 import { projectGitFolderCount } from '../../composerChoice.ts'
 import { useComputers } from '../../core/computers.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import type { ShellState } from '../../shell/useShellLayout.tsx'
 import { AgentAvatar } from '../AgentAvatar.tsx'
@@ -26,6 +27,7 @@ export function AgentRoomCreateDialog({
   onClose: () => void
   onCreated: (roomId: string) => void
 }) {
+  const api = useApi()
   const computers = useComputers()
   const draft = useRoomCreateDraft(shell.snapshot)
   const [discardId, setDiscardId] = useState<string>()
@@ -80,7 +82,7 @@ export function AgentRoomCreateDialog({
     if (live.includes(id)) next = live.length > 1 ? live.filter(item => item !== id) : live
     else if (live.length >= AGENT_ROOM_LIMITS.members) next = live
     else next = [...live, id]
-    updateRoomCreateDraft({ selected: next })
+    updateRoomCreateDraft(api, { selected: next })
   }
 
   const autoTitle = useMemo(() => {
@@ -93,7 +95,7 @@ export function AgentRoomCreateDialog({
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (confirmingDiscard || (!frozenAttempt && !effectiveSelected.length)) return
-    const outcome = await submitRoomCreate({
+    const outcome = await submitRoomCreate(api, {
       snapshot: shell.snapshot,
       effectiveSelected,
       directRemoteByKey,
@@ -110,7 +112,7 @@ export function AgentRoomCreateDialog({
 
   const close = () => {
     if (saving) return
-    closeRoomCreateDialog()
+    closeRoomCreateDialog(api)
     onClose()
   }
 
@@ -203,7 +205,7 @@ export function AgentRoomCreateDialog({
                   label={ROOM_COPY.syncRemoteRepliesLabel}
                   checked={syncRemoteReplies}
                   disabled={inputsLocked}
-                  onCheckedChange={checked => updateRoomCreateDraft({ syncRemoteReplies: checked })}
+                  onCheckedChange={checked => updateRoomCreateDraft(api, { syncRemoteReplies: checked })}
                 />
               </div>
             </div>
@@ -216,7 +218,7 @@ export function AgentRoomCreateDialog({
             maxLength={AGENT_ROOM_LIMITS.titleChars}
             disabled={inputsLocked}
             autoFocus
-            onChange={e => updateRoomCreateDraft({ title: e.target.value })}
+            onChange={e => updateRoomCreateDraft(api, { title: e.target.value })}
           />
 
           {workspaces.length > 0 && (
@@ -232,7 +234,7 @@ export function AgentRoomCreateDialog({
                 onChange={e => {
                   const nextId = e.target.value
                   const nextWs = workspaces.find(w => w.id === nextId)
-                  updateRoomCreateDraft({
+                  updateRoomCreateDraft(api, {
                     workspaceId: nextId,
                     ...(!projectGitFolderCount(nextWs) ? { worktree: false } : {}),
                   })
@@ -261,7 +263,7 @@ export function AgentRoomCreateDialog({
                   aria-checked={!worktree || !canUseWorktree}
                   disabled={inputsLocked}
                   className="worktree-mode-card"
-                  onClick={() => updateRoomCreateDraft({ worktree: false })}>
+                  onClick={() => updateRoomCreateDraft(api, { worktree: false })}>
                   <span className="worktree-mode-card-head">
                     <Icon icon={FolderGlyph} size={14} />
                     <strong>{ROOM_COPY.worktreeModeShared}</strong>
@@ -274,7 +276,7 @@ export function AgentRoomCreateDialog({
                   aria-checked={worktree && canUseWorktree}
                   disabled={inputsLocked || !canUseWorktree}
                   className="worktree-mode-card"
-                  onClick={() => updateRoomCreateDraft({ worktree: true })}>
+                  onClick={() => updateRoomCreateDraft(api, { worktree: true })}>
                   <span className="worktree-mode-card-head">
                     <Icon icon={FolderGit2} size={14} />
                     <strong>{ROOM_COPY.worktreeModeIsolated}</strong>
@@ -301,7 +303,7 @@ export function AgentRoomCreateDialog({
               <Button type="button" size="md" onClick={() => setDiscardId(undefined)}>
                 {ROOM_COPY.cancel}
               </Button>
-              <Button type="button" size="md" variant="danger" onClick={() => discardFrozenRoomCreateAttempt(shell.snapshot)}>
+              <Button type="button" size="md" variant="danger" onClick={() => discardFrozenRoomCreateAttempt(api, shell.snapshot)}>
                 {ROOM_COPY.confirmDiscardCreate}
               </Button>
             </>

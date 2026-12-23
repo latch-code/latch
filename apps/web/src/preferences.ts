@@ -364,13 +364,21 @@ export function setPreference<K extends keyof Preferences>(key: K, value: Prefer
 /**
  * Changes between 对话 and 看板 on this device; nothing is sent to the Host. 对话 stays mounted under 看板, so the window
  * cross-fades as a whole (160ms) where the browser can do that. Reduced motion or an open security surface skips the
- * cross-fade.
+ * cross-fade. `along` changes in the same step what the view needs, such as the computer on stage.
  */
-export function switchWorkView(view: WorkView): void {
-  if (snapshot().workView === view) return
-  const apply = () => {
-    setPreference('workView', view)
+export function switchWorkView(view: WorkView, along?: () => void): void {
+  if (snapshot().workView === view) {
+    along?.()
+    return
   }
+  fadeView(() => {
+    along?.()
+    setPreference('workView', view)
+  })
+}
+
+/** Changes what stands in 对话's place in one step, with the window's cross-fade. */
+export function fadeView(apply: () => void): void {
   void crossFade(() => {
     flushSync(apply)
   }, 'viewSwitch')
@@ -397,10 +405,6 @@ export function applyAppearance({
   dataset.palette = palette
   dataset.deviceAccent = accent
   dataset.floatingMaterial = floatingMaterial
-}
-
-export function toggleWorkView(): void {
-  switchWorkView(snapshot().workView === 'board' ? 'chat' : 'board')
 }
 
 export function usePreferences(): Preferences {

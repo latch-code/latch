@@ -11,6 +11,9 @@ import { FILE_COPY, fileNote, fileRefusalText } from '../src/core/securityCopy.t
 import { shellFiles } from '../src/core/shell.ts'
 import { absoluteReference, linkTarget, namesPath, referenceIcon, referenceName, referenceText, splitPath } from '../src/fileReference.ts'
 import { nonIconHrefs } from './file-icon-markup.ts'
+import { fakeHostApi } from './host-api.ts'
+
+const api = fakeHostApi()
 
 function render(text: string, sessionId?: string) {
   const content = createElement(MessageContent, { text })
@@ -213,7 +216,7 @@ describe('path chips', () => {
     const action = () => Promise.resolve({ status: 'shown' })
     const files = { inspect: action, reveal: action, quickLook: action, open: action }
     desktopShell(files)
-    expect(shellFiles()).toBe(files)
+    expect(shellFiles(api)).toBe(files)
     const html = render('[deck.pptx](out/deck.pptx)', 'task-1')
     expect(html).toContain('aria-haspopup="menu"')
     expect(html).toContain('aria-expanded="false"')
@@ -223,7 +226,7 @@ describe('path chips', () => {
     expect(nonIconHrefs(html)).toEqual([])
     // An older shell without file actions says a restart brings them, with the info glyph rather than the lock.
     desktopShell({ inspect: action, reveal: action })
-    expect(shellFiles()).toBeNull()
+    expect(shellFiles(api)).toBeNull()
     const older = render('[deck.pptx](out/deck.pptx)', 'task-1')
     expect(older).toContain(FILE_COPY.shellOutdated)
     expect(older).toContain('latch-glyph-info')

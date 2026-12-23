@@ -94,7 +94,7 @@ import {
   type SessionFork,
   type SessionTerminalResume,
 } from '../composer/ModelControl.tsx'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
 import { terminalFills } from '../panel/terminal/fills.ts'
 import { DraftModelControl, SessionModelControl } from '../composer/ModelPanel.tsx'
 import { ComposerPermission, type ComposerPermissionState } from '../composer/ComposerPermission.tsx'
@@ -532,7 +532,7 @@ export function SessionComposer({
   const { catalogue: cachedCommands, loading: commandsLoading } = useDraftHarnessCommands(shell, draftCommandsEnabled)
   const commandsMissing = !commandsLoading && cachedCommands === undefined && submission.pending === null && submission.fork === null
   useEffect(() => {
-    if (draftPrefetchEnabled) prefetchOnDraft(chosenHarness, access, refresh, commandsMissing)
+    if (draftPrefetchEnabled) prefetchOnDraft(shell.api, chosenHarness, access, refresh, commandsMissing)
   }, [draftPrefetchEnabled, chosenHarness, access, refresh, commandsMissing])
   const commandHarness = selectedId === null ? chosenHarness : harnessInfo
   const manageEngines = owner ? () => openSettings('engines') : undefined
@@ -636,11 +636,12 @@ export function SessionComposer({
           onResume: () => {
             const sessionId = current.summary.id
             const handedAt = lastMessage.id
-            void api<{ command: string }>(`tasks/${encodeURIComponent(sessionId)}/terminals/resume`, { method: 'POST' })
+            void shell
+              .api<{ command: string }>(`tasks/${encodeURIComponent(sessionId)}/terminals/resume`, { method: 'POST' })
               .then(answer => {
                 // The Host has stopped its process by now, so the caption holds even if typing the command fails.
                 setTerminalHandoffs(before => new Map(before).set(sessionId, handedAt))
-                return terminalFills.request(sessionId, answer.command)
+                return terminalFills.request(shell.api, sessionId, answer.command)
               })
               .catch((cause: unknown) => {
                 setToast({ text: errorMessage(cause), tone: 'error' })
@@ -821,7 +822,7 @@ export function SessionComposer({
           ...(selectedId === null && !newChoicesLocked
             ? {
                 onOpen: () => {
-                  if (readsOnPermission(chosenHarness, access)) readOnSelect(chosenHarness, refresh)
+                  if (chosenHarness && readsOnPermission(shell.api, chosenHarness, access)) readOnSelect(shell.api, chosenHarness, refresh)
                 },
               }
             : {}),
@@ -1060,14 +1061,14 @@ export function SessionComposer({
   if (replaceSide && !replacement) setReplaceSide(undefined)
   const sendSideQuestion = (question: string) => {
     if (!mayAskSide || !question) return
-    const previous = currentSideQuestion(mayAskSide.summary.id)
+    const previous = currentSideQuestion(shell.api, mayAskSide.summary.id)
     if (previous) {
       const draft = sideQuestion === question ? draftText : `/btw ${question}`
       if (draft !== draftText) setSubmissionDraft(draft)
       setReplaceSide({ draft, question, requestId: previous.body.requestId })
       return
     }
-    const sent = askSideQuestion(mayAskSide, question, projectFor(catalog, mayAskSide.summary), shell.active)
+    const sent = askSideQuestion(shell.api, mayAskSide, question, projectFor(catalog, mayAskSide.summary), shell.active)
     if (sent) setSubmissionDraft('')
   }
   const answer = asked
@@ -1143,17 +1144,20 @@ export function SessionComposer({
   // Where in the project the new session starts, one quiet line under the input: the computer, then the project folder
   // or a new worktree, then the branch. The project itself is the headline's.
   const teamAvailable = Boolean(catalog?.features?.teams && access.scopes.has('run'))
-  const canAddComputer = Boolean(base.entries.includes('settings') && access.admin)
   const homePlace = showHomeChrome ? (
     <div className="home-place" role="group" aria-label={COMPOSER_COPY.place}>
       <StartComputer
         hostId={hostView(base.snapshot)?.hostId}
-        disabled={newChoicesLocked}
+        // Where this device may not start sessions, another computer is the way on: only a start under way holds it.
+        disabled={newChoicesLocked && (access.legacy || access.scopes.has('run'))}
         draftText={draftText}
+        onSelectInline={nextHostId => {
+          base.switchStartComputer(nextHostId, draftText, attachmentDraft.items.length > 0)
+        }}
         onTransferredDraft={() => {
           if (!attachmentDraft.items.length) setSubmissionDraft('')
         }}
-        onAddComputer={canAddComputer ? () => openSettings('computers', { addComputer: true }) : undefined}
+        onAddComputer={base.canAddComputer ? () => openSettings('computers', { addComputer: true }) : undefined}
       />
       {(teamAvailable || base.creatorAvailable || base.creator || base.teamMode) && !submission.fork && !base.board && (
         <span>
@@ -1256,7 +1260,7 @@ export function SessionComposer({
   const requestDraftCommands =
     draftPrefetchEnabled && !firstTurn
       ? () => {
-          if (commandsMissing) readOnSlash(chosenHarness, access, refresh)
+          if (commandsMissing) readOnSlash(shell.api, chosenHarness, access, refresh)
         }
       : undefined
   const actions = composerActions(shell, 'slash', sendSideQuestion)
@@ -1827,10 +1831,17 @@ export function SessionComposer({
             onKeep={() => setReplaceSide(undefined)}
             onReplace={() => {
               const firstStatus = shell.snapshot.tasks.find(task => task.id === sidePanel.forkId)?.status
-              const sent = askSideQuestion(mayAskSide, replacement.question, projectFor(catalog, mayAskSide.summary), shell.active, {
-                requestId: replacement.requestId,
-                status: firstStatus,
-              })
+              const sent = askSideQuestion(
+                shell.api,
+                mayAskSide,
+                replacement.question,
+                projectFor(catalog, mayAskSide.summary),
+                shell.active,
+                {
+                  requestId: replacement.requestId,
+                  status: firstStatus,
+                },
+              )
               setReplaceSide(undefined)
               if (sent) setSubmissionDraft('')
             }}

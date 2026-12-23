@@ -37,7 +37,8 @@ import {
   TerminalGlyph,
   ICON_STROKE,
 } from '@latch-code/ui'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { computerLabel, MODEL_MENU_COPY, type Brief } from '../core/securityCopy.ts'
 import {
@@ -225,6 +226,7 @@ function PinChoiceRow({
   model: ModelRef | undefined
   onChanged?: (() => void | Promise<void>) | undefined
 }) {
+  const api = useApi()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const pinned = isPinnedChoice(catalog, harness, model)
@@ -274,6 +276,7 @@ function EngineAddPanel({
   catalog: HostCatalog
   onAdded: (agent: AgentSettings) => void
 }) {
+  const api = useApi()
   const close = useLayerClose()
   const toAdd = presetsToAdd(catalog)
   const [reported, setReported] = useState<AgentPresetSettings[] | null>(null)
@@ -350,6 +353,7 @@ export function DraftHarnessControl({
   /** The Host computer's name on a page that is not the Latch app on it; see `onComputer`. */
   computer?: string | undefined
 }) {
+  const api = useApi()
   const [adding, setAdding] = useState(false)
   const entries = useMemo(() => engineEntries(catalog, choice.workspaceId), [catalog, choice.workspaceId])
   const chosen = entries.find(entry => entry.harness.id === choice.harnessId)
@@ -400,7 +404,7 @@ export function DraftHarnessControl({
       onValueChange={harnessId => {
         onChoice({ harnessId })
         const chosen = entries.find(entry => entry.harness.id === harnessId)?.harness
-        if (readsOnSelect(chosen, access)) readOnSelect(chosen, onRead)
+        if (readsOnSelect(api, chosen, access)) readOnSelect(api, chosen, onRead)
       }}
       footer={
         hasFooter ? (

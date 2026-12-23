@@ -29,6 +29,7 @@ import {
 import { HarnessTile } from '../components/BrandTile.tsx'
 import { harnessName } from '../composerChoice.ts'
 import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { exactTokens, formatTokens } from '../format.ts'
 import { useModelSpend } from '../settings/ModelSpend.tsx'
 import { budgetProgressText, costsText, notReported } from '../settings/modelSpend.ts'
@@ -367,6 +368,7 @@ export function UsageView({
   active?: boolean
 }) {
   useLocale()
+  const api = useApi()
   const [period, choosePeriod] = useState<UsagePeriod>(chosen.period)
   const [chosenGroup, chooseGroup] = useState<UsageGroup>(chosen.group)
   const [by, chooseBy] = useState<UsageSource | 'all'>(chosen.by)
@@ -389,14 +391,14 @@ export function UsageView({
   // One service's use (a session on it asked): its models from the gateway's ledger, and its own budget.
   const scope = request.providerId
   const group: UsageGroup = scope ? 'model' : chosenGroup
-  const key = scope ? `model-usage:${period}` : `usage:${period}:${group}:${by}`
+  const key = api.scope + (scope ? `model-usage:${period}` : `usage:${period}:${group}:${by}`)
   const main = useUsageRead(key, async signal =>
     scope
-      ? fromModelUsage(await readUsage<ModelUsageSummary>('model-usage', { period, group }, signal))
-      : await readUsage<UsageSummary>('usage', { period, group, by }, signal),
+      ? fromModelUsage(await readUsage<ModelUsageSummary>(api, 'model-usage', { period, group }, signal))
+      : await readUsage<UsageSummary>(api, 'usage', { period, group, by }, signal),
   )
   const dayKey = day === undefined ? undefined : `${key}:${day}`
-  const daily = useUsageRead(dayKey, signal => readUsage<UsageSummary>('usage', { period, group: 'session', by, day }, signal))
+  const daily = useUsageRead(dayKey, signal => readUsage<UsageSummary>(api, 'usage', { period, group: 'session', by, day }, signal))
   const looked = useRef(false)
   useEffect(() => {
     if (!active) return

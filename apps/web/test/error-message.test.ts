@@ -1,14 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ClipboardError, writeClipboard } from '@latch-code/ui'
 import {
-  api,
   ApiError,
   ApiTimeoutError,
   ClientError,
   errorMessage,
+  hostApi,
+  type HostApi,
   isUncertain,
   MessageError,
   NoAnswerError,
+  pageApi,
   setErrorComputer,
 } from '../src/core/api.ts'
 import { readPluginBundle } from '../src/settings/pluginAssets.ts'
@@ -18,7 +20,7 @@ import { hostIsOlder, oldHostWords } from '../src/core/build.ts'
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
-  setErrorComputer('Mac')
+  setErrorComputer(pageApi, 'Mac')
 })
 
 describe('errorMessage', () => {
@@ -41,7 +43,7 @@ describe('errorMessage', () => {
     const bundle = thrown(() => readPluginBundle('not json'))
     expect(bundle).toBeInstanceOf(MessageError)
     expect(errorMessage(bundle)).toBe('请选择有效的 .latch-plugin.json 文件，文件总大小不超过 8 MiB。')
-    const tree = await readTreeFile({ kind: 'session', sessionId: 's' } as never, {} as never, new AbortController().signal).catch(
+    const tree = await readTreeFile(pageApi, { kind: 'session', sessionId: 's' } as never, {} as never, new AbortController().signal).catch(
       (error: unknown) => error,
     )
     expect(errorMessage(tree)).toBe('文件引用无效。')
@@ -51,9 +53,20 @@ describe('errorMessage', () => {
     expect(isUncertain(wrapped)).toBe(true)
   })
 
-  it('names the computer only when a request got no answer', () => {
-    setErrorComputer('这台 Mac')
+  it('names the computer only when a request got no answer', async () => {
+    setErrorComputer(pageApi, '这台 Mac')
     expect(errorMessage(new NoAnswerError())).toBe('连不上 这台 Mac 上的 Latch')
+    // In the desktop app main answers for a computer it cannot reach: another one is named just the same.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ error: 'host-unavailable', message: '无法连接到这台电脑。' }, { status: 502 })),
+    )
+    const [named, unnamed] = [hostApi('b'.repeat(52)), hostApi('c'.repeat(52))]
+    setErrorComputer(named, 'studio')
+    const said = async (api: HostApi) => errorMessage(await api('snapshot').catch((error: unknown) => error))
+    expect(await said(named)).toBe('连不上 studio 上的 Latch')
+    expect(await said(unnamed)).toBe('连不上 Latch，请确认它还在运行。')
+    expect(await said(pageApi)).toBe('连不上 Latch，请确认它还在运行。')
   })
 
   it('calls a bug in the page a bug in plain words, says to reload, and logs it once with its name', () => {
@@ -75,12 +88,12 @@ describe('errorMessage', () => {
         throw new TypeError('Failed to fetch')
       }),
     )
-    await expect(api('snapshot')).rejects.toBeInstanceOf(NoAnswerError)
+    await expect(pageApi('snapshot')).rejects.toBeInstanceOf(NoAnswerError)
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => new Response('{}', { status: 200 })),
     )
-    const thrown = await api('snapshot', {
+    const thrown = await pageApi('snapshot', {
       onHeaders: () => {
         throw new TypeError('bug in a caller')
       },
@@ -90,7 +103,7 @@ describe('errorMessage', () => {
     // A request the page got wrong never leaves it, and is the page's error, not a lost connection.
     const send = vi.fn(async () => new Response('{}'))
     vi.stubGlobal('fetch', send)
-    const invalid = await api('tasks', { method: 'POST', confirmation: '确认' }).catch((error: unknown) => error)
+    const invalid = await pageApi('tasks', { method: 'POST', confirmation: '确认' }).catch((error: unknown) => error)
     expect(invalid).toBeInstanceOf(TypeError)
     expect(invalid).not.toBeInstanceOf(NoAnswerError)
     expect(send).not.toHaveBeenCalled()

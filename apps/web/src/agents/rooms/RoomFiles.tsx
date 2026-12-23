@@ -4,7 +4,8 @@ import type { AgentRoomFiles, FileOpenTarget, SessionOutputsList } from '@latch-
 import { Button, IconButton, InlineNotice, SegmentedControl, Skeleton } from '@latch-code/ui'
 import { FileTypeIcon } from '../../components/FileTypeIcon.tsx'
 import { VisibleText } from '../../components/VisibleText.tsx'
-import { api, ApiError, errorMessage } from '../../core/api.ts'
+import { ApiError, errorMessage } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { defineCopy } from '../../core/i18n.ts'
 import { formatSize } from '../../format.ts'
 import { formatRoomTimeDivider, mergeRoomFiles, ROOM_COPY } from './roomsModel.ts'
@@ -94,6 +95,7 @@ const RENDER_BATCH = 48
 
 /** Only inspect generated files on demand, in small batches even after many member or Harness changes. */
 function Generated({ sources, active, ...actions }: { sources: AgentRoomFiles['sources']; active: boolean } & FileActions) {
+  const api = useApi()
   const [results, setResults] = useState(() => new Map<string, { latest: string | undefined; value: SessionOutputsList | string }>())
   const [count, setCount] = useState(SOURCE_BATCH)
   const [visible, setVisible] = useState(RENDER_BATCH)
@@ -117,7 +119,7 @@ function Generated({ sources, active, ...actions }: { sources: AgentRoomFiles['s
       settle(errorMessage(cause)),
     )
     return () => controller.abort()
-  }, [pendingId, latest])
+  }, [api, pendingId, latest])
   const files = useMemo(() => {
     const rows: RoomFile[] = []
     for (const { sessionId, agentName, turns } of selected) {
@@ -188,6 +190,7 @@ export const RoomFiles = memo(function RoomFiles({
   canReadOutputs,
   ...actions
 }: { roomId: string; revision: number; connected: boolean; canReadOutputs: boolean } & FileActions) {
+  const api = useApi()
   const [category, setCategory] = useState<'attachments' | 'generated'>('attachments')
   const [index, setIndex] = useState<AgentRoomFiles>()
   const [error, setError] = useState('')
@@ -253,7 +256,7 @@ export const RoomFiles = memo(function RoomFiles({
     return () => {
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [roomId, revision, connected, refresh])
+  }, [api, roomId, revision, connected, refresh])
 
   const attachments = useMemo(
     () =>

@@ -997,7 +997,7 @@ function ApprovalPanel({
               )}
               {/* The short fact stays in sight; the Host's own sentence is one press away. */}
               {riskSentence ? (
-                <Hint inline className="approval-clause-sentence" lead={<span />} label={APPROVAL_COPY.confirmEachTime}>
+                <Hint inline className="approval-clause-sentence" label={APPROVAL_COPY.confirmEachTime}>
                   <VisibleText text={riskSentence} />
                 </Hint>
               ) : (

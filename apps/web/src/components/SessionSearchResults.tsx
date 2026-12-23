@@ -23,7 +23,7 @@ const CONTENT_SEARCH_COPY = defineCopy(
 
 export function SessionSearchResults({ state, onSelect }: { state: SessionSearchState; onSelect: (hit: SearchHit) => void }) {
   return (
-    <section className="content-search" aria-label={CONTENT_SEARCH_COPY.title} aria-busy={state.loading}>
+    <section className="message-search" aria-label={CONTENT_SEARCH_COPY.title} aria-busy={state.loading}>
       <h3>{CONTENT_SEARCH_COPY.title}</h3>
       {state.loading && <p role="status">{CONTENT_SEARCH_COPY.loading}</p>}
       {state.error && <p role="status">{state.error}</p>}

@@ -27,7 +27,7 @@
   margin-left: 0;
 }
 @media (min-width: 1024px) {
-  .app-shell:not([data-inspector='sheet']) .titlebar-foot {
+  .app-shell:not([data-inspector='sheet'], [data-view='board']) .titlebar-foot {
     margin-inline-end: max(0px, calc(var(--inspector-width) - var(--window-controls) + var(--sp-8)));
   }
 }
@@ -307,11 +307,19 @@
   background: var(--canvas);
   box-shadow: none;
 }
-.titlebar[data-board] .titlebar-board-computer {
+/* 看板's computer, or on another computer's row the one whose 待办 is open. The row itself lets clicks through. */
+.titlebar-board-computer {
   display: flex;
   align-items: center;
   min-width: 0;
+  pointer-events: auto;
   -webkit-app-region: no-drag;
+}
+/* It starts on the edge of the page under it: the button's own space beside its icon lies outside. */
+.titlebar[data-embedded] .titlebar-board-computer {
+  align-self: flex-start;
+  height: var(--title-row);
+  padding-inline-start: calc(var(--sp-16) - var(--sp-4));
 }
 /* Tablets give the rail its own column and hide the lead; 看板 hides the rail, so its row takes the whole width back. */
 @media (min-width: 768px) and (max-width: 1023.98px) {
@@ -408,10 +416,6 @@
     position: absolute;
     inset: 52px 0 var(--phone-tabs-height);
     z-index: 2;
-  }
-  /* The board's own `height: 100%` would carry it under the tabs: the inset sets it here. */
-  .board-surface.work-board {
-    height: auto;
   }
   /* A phone's start screen: its heading at the top, the input at the foot. */
   .workbench-home.code-home {

@@ -3,9 +3,11 @@ import { FolderGit2 } from 'lucide-react'
 import type { HarnessInfo, OutputsCleanupPreview, TaskSummary, WorktreeBundleInventory } from '@latch-code/protocol'
 import { Badge, Button, Checkbox, Icon, InlineNotice, Modal, ModalHeader, Skeleton } from '@latch-code/ui'
 import { useViewport } from '../breakpoints.ts'
-import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
+import { ApiError, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { isMissingTask } from '../core/useHarness.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import { DELETION_COPY, originalDeletion, sessionDeletionMessage } from '../deletionCopy.ts'
 import { formatSize } from '../format.ts'
 import { SHELL_COPY } from '../shell/copy.ts'
@@ -108,12 +110,13 @@ function TemporaryOutputPaths({
   disabled: boolean
   onStale: () => void
 }) {
+  const api = useApi()
   const [files, setFiles] = useState(preview.removes)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const request = useRef<AbortController | null>(null)
   const details = useRef<HTMLDetailsElement>(null)
-  useLayoutEffect(() => () => request.current?.abort(), [])
+  useLasting(() => () => request.current?.abort(), [])
 
   const more = async () => {
     if (request.current || !details.current?.open || disabled) return
@@ -212,6 +215,7 @@ export function DeleteSessionDialog({
   onClose: () => void
   onDeleted: () => Promise<void>
 }) {
+  const api = useApi()
   const path = `tasks/${encodeURIComponent(task.id)}`
   const phone = useViewport() === 'phone'
   const original = originalDeletion(task, harnesses)
@@ -259,7 +263,7 @@ export function DeleteSessionDialog({
       },
     )
     return () => controller.abort()
-  }, [authority, canCheckOutputs, path, round])
+  }, [authority, canCheckOutputs, path, round, api])
 
   useEffect(() => {
     if (!hasActiveWorktree || !canCheckOutputs) {
@@ -295,7 +299,7 @@ export function DeleteSessionDialog({
         if (!controller.signal.aborted) setWtLoading(false)
       })
     return () => controller.abort()
-  }, [hasActiveWorktree, canCheckOutputs, path])
+  }, [hasActiveWorktree, canCheckOutputs, path, api])
 
   const wtCleanCount = (wtBundle?.summary.pristine ?? 0) + (wtBundle?.summary.mergedClean ?? 0)
   const wtKeptOnClean = Math.max(0, (wtBundle?.summary.active ?? 0) - wtCleanCount)

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { WORK_ITEM_LIMITS, type WorkItem, type WorkItemSummary } from '@latch-code/protocol'
 import { Button, InlineNotice, Loading, Modal, ModalHeader, TextAreaField, TextField } from '@latch-code/ui'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import type { ItemWrites } from './itemWrites.ts'
 
@@ -34,6 +35,7 @@ export function WorkBoardItemEdit({
   phone: boolean
   onClose: () => void
 }) {
+  const api = useApi()
   const [read, setRead] = useState<WorkItem | null>(null)
   const [title, setTitle] = useState('')
   const [prompt, setPrompt] = useState('')
@@ -54,7 +56,7 @@ export function WorkBoardItemEdit({
     return () => {
       live = false
     }
-  }, [item.id])
+  }, [item.id, api])
   const titleLong = chars(title.trim()) > WORK_ITEM_LIMITS.titleChars
   const promptLong = prompt.length > WORK_ITEM_LIMITS.promptChars
   const changed = read !== null && (title.trim() !== read.title || prompt.trim() !== read.prompt)

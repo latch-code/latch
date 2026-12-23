@@ -1,4 +1,4 @@
-import { api, auditFailed, ClientError } from './api.ts'
+import { auditFailed, ClientError, type HostApi } from './api.ts'
 import { defineCopy } from './i18n.ts'
 import { keyScopeOf, shownAddress } from './providerSetup.ts'
 
@@ -27,12 +27,12 @@ function viewOf(body: unknown): PolicyView {
   }
 }
 
-export async function readPolicy(): Promise<PolicyView> {
+export async function readPolicy(api: HostApi): Promise<PolicyView> {
   return viewOf(await api<unknown>('policy'))
 }
 
 /** Taking an address or an allowance away is a tightening: the Host asks for no confirmation and applies it even when its record fails. */
-export async function removeFromPolicy(input: { address?: string; allowance?: string }): Promise<{ auditFailed: boolean }> {
+export async function removeFromPolicy(api: HostApi, input: { address?: string; allowance?: string }): Promise<{ auditFailed: boolean }> {
   let failed = false
   await api<unknown>('policy', {
     method: 'PATCH',

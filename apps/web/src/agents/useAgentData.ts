@@ -16,7 +16,8 @@ import type {
 } from '@latch-code/protocol'
 import { resultsVersion } from './activity.ts'
 import { hostNow } from '../core/hostClock.ts'
-import { api, ApiError, errorMessage } from '../core/api.ts'
+import { ApiError, errorMessage, type HostApi } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { topicOwner } from './chat.ts'
 import { findAgent, listedAgents, lockedRead, readsAgents } from './model.ts'
 import { reachState } from './reach.ts'
@@ -56,10 +57,10 @@ export function bindAgentDataAuthority(authority: string | null): void {
 registerAuthorityHandler(bindAgentDataAuthority)
 
 /** Evicts cached reads for a deleted Agent (detail, proposals, results, computer, home) and the agent list. */
-export function evictAgentData(agentId: string): void {
-  const prefix = `custom-agents/${encodeURIComponent(agentId)}`
-  agentReadCache.delete('custom-agents')
-  agentReadCache.delete('lark-conversations')
+export function evictAgentData(api: HostApi, agentId: string): void {
+  const prefix = `${api.scope}custom-agents/${encodeURIComponent(agentId)}`
+  agentReadCache.delete(`${api.scope}custom-agents`)
+  agentReadCache.delete(`${api.scope}lark-conversations`)
   for (const key of agentReadCache.keys()) {
     if (key === prefix || key.startsWith(`${prefix}/`)) agentReadCache.delete(key)
   }
@@ -81,19 +82,19 @@ export function mergeSavedAgent(previous: CustomAgentDetail, saved: CustomAgent)
   return { ...previous, agent: nextAgent }
 }
 
-function readCachedAgent<T>(path: string | null): { version: string; value: T } | undefined {
-  if (agentDataAuthority === null || path === null) return undefined
-  const hit = agentReadCache.get(path)
+function readCachedAgent<T>(key: string | null): { version: string; value: T } | undefined {
+  if (agentDataAuthority === null || key === null) return undefined
+  const hit = agentReadCache.get(key)
   if (!hit) return undefined
-  agentReadCache.delete(path)
-  agentReadCache.set(path, hit)
+  agentReadCache.delete(key)
+  agentReadCache.set(key, hit)
   return hit as { version: string; value: T }
 }
 
-function writeCachedAgent(path: string, version: string, value: unknown): void {
+function writeCachedAgent(key: string, version: string, value: unknown): void {
   if (agentDataAuthority === null) return
-  agentReadCache.delete(path)
-  agentReadCache.set(path, { version, value })
+  agentReadCache.delete(key)
+  agentReadCache.set(key, { version, value })
   while (agentReadCache.size > AGENT_READ_CACHE_LIMIT) {
     const oldest = agentReadCache.keys().next().value
     if (oldest === undefined) break
@@ -113,18 +114,20 @@ function useAgentRead<T>(
   cache = true,
   shouldAdopt?: (previous: T | undefined, next: T) => boolean,
 ) {
+  const api = useApi()
+  const key = path === null ? null : api.scope + path
   const authority = agentDataAuthority
-  const readScope = useRef({ authority, path })
+  const readScope = useRef({ authority, key })
   const completed = useRef<string | undefined>(undefined)
   const locked = !readsAgents(snapshot)
-  const cached = !locked && cache ? readCachedAgent<T>(path) : undefined
+  const cached = !locked && cache ? readCachedAgent<T>(key) : undefined
   const [read, setRead] = useState<AgentRead<T>>(() =>
     locked ? { state: 'locked' } : cached ? { state: 'ready', value: cached.value } : { state: 'loading' },
   )
   const shown = useRef<T | undefined>(cached?.value)
-  const shownPath = useRef<string | null>(path)
-  if (shownPath.current !== path) {
-    shownPath.current = path
+  const shownKey = useRef<string | null>(key)
+  if (shownKey.current !== key) {
+    shownKey.current = key
     shown.current = cached?.value
   }
   const adoptGuard = useRef(shouldAdopt)
@@ -132,17 +135,17 @@ function useAgentRead<T>(
   const [attempt, setAttempt] = useState(0)
   const reloadToken = useRef(0)
   useEffect(() => {
-    readScope.current = { authority, path }
+    readScope.current = { authority, key }
     if (locked) {
       shown.current = undefined
       setRead({ state: 'locked' })
       return undefined
     }
-    if (path === null) {
+    if (path === null || key === null) {
       shown.current = undefined
       return undefined
     }
-    const hit = cache ? readCachedAgent<T>(path) : undefined
+    const hit = cache ? readCachedAgent<T>(key) : undefined
     const manualReload = reloadToken.current !== attempt
     reloadToken.current = attempt
     if (hit) {
@@ -160,7 +163,7 @@ function useAgentRead<T>(
         if (controller.signal.aborted || authority !== agentDataAuthority) return
         if (adoptGuard.current && !adoptGuard.current(shown.current, value)) return
         completed.current = version
-        if (cache) writeCachedAgent(path, version, value)
+        if (cache) writeCachedAgent(key, version, value)
         shown.current = value
         setRead({ state: 'ready', value })
       })
@@ -177,7 +180,7 @@ function useAgentRead<T>(
             setAttempt(value => value + 1)
           }, 1500)
         } else if (error instanceof ApiError && (error.code === 'agent-not-found' || error.status === 404)) {
-          agentReadCache.delete(path)
+          agentReadCache.delete(key)
           shown.current = undefined
           setRead({ state: 'missing' })
         } else setRead({ state: 'failed', message: errorMessage(error), ...(shown.current ? { value: shown.current } : {}) })
@@ -186,26 +189,26 @@ function useAgentRead<T>(
       controller.abort()
       clearTimeout(retry)
     }
-  }, [locked, path, version, attempt, cache, authority])
+  }, [api, locked, path, key, version, attempt, cache, authority])
   const reload = useCallback(() => {
     setAttempt(value => value + 1)
   }, [])
   const update = useCallback(
     (transform: (previous: T) => T) => {
-      if (locked || path === null || authority !== agentDataAuthority) return
+      if (locked || key === null || authority !== agentDataAuthority) return
       setRead(previous => {
         if (!('value' in previous) || !previous.value) return previous
         const next = transform(previous.value)
         if (next === previous.value) return previous
         shown.current = next
-        if (cache) writeCachedAgent(path, version, next)
+        if (cache) writeCachedAgent(key, version, next)
         return { state: 'ready', value: next }
       })
     },
-    [locked, path, version, cache, authority],
+    [locked, key, version, cache, authority],
   )
   // A mounted shell can survive a Host restart or a change in the device's scopes.
-  const current = readScope.current.authority === authority && readScope.current.path === path
+  const current = readScope.current.authority === authority && readScope.current.key === key
   const visible: AgentRead<T> = locked
     ? { state: 'locked' }
     : current
@@ -321,6 +324,7 @@ function useReplyRead<T extends ReplyList | ReplyDetail>(
   sessionVersion: string,
   connected: boolean,
 ) {
+  const api = useApi()
   const drafts =
     snapshot.sourceReplyAttention
       ?.filter(item => item.sessionId === sessionId)
@@ -344,10 +348,10 @@ function useReplyRead<T extends ReplyList | ReplyDetail>(
       return () => window.clearTimeout(timer)
     }
     if (Number.isFinite(deadline)) {
-      const timer = window.setTimeout(reload, Math.max(1000, Math.min(deadline - hostNow(), 2_147_483_647)))
+      const timer = window.setTimeout(reload, Math.max(1000, Math.min(deadline - hostNow(api), 2_147_483_647)))
       return () => window.clearTimeout(timer)
     }
-  }, [connected, path, sending, deadline, reload, result.read])
+  }, [api, connected, path, sending, deadline, reload, result.read])
   return { read: result.read, reload: result.reload, fresh: result.fresh }
 }
 

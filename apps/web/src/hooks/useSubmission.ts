@@ -10,7 +10,6 @@ import {
   type WorktreeStart,
 } from '@latch-code/protocol'
 import {
-  api,
   fromInput,
   ApiError,
   inlineError,
@@ -23,6 +22,8 @@ import {
   type PendingSubmission,
   type SubmissionTargetKey,
 } from '../core/api.ts'
+import { storageScope } from '../core/apiHost.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { createDraftStore } from './draftStore.ts'
 import {
   cliStartMode,
@@ -199,9 +200,10 @@ export function useSubmission({
   /** A definitive refusal after the person navigated away from the target that owned the draft. */
   onRefusedDraft?: (submission: PendingSubmission) => void
 }) {
+  const api = useApi()
   const deviceId = snapshot.device.id
   const catalog = snapshot.catalog
-  const pendingKey = `latch.pending.${location.origin}.${deviceId}`
+  const pendingKey = `latch.pending.${storageScope(api)}.${deviceId}`
   const currentTarget = targetKeyFor(selectedId, creating)
   const [draftStore] = useState(createDraftStore)
   const setDraft = draftStore.set
@@ -257,6 +259,11 @@ export function useSubmission({
       return next
     })
   }, [detail, acceptedHere])
+  // What was shown ahead of the Host's own page goes when this device may see less: each session is read again.
+  const readsPrivate = snapshot.device.dataScope === 'all'
+  useEffect(() => {
+    if (!readsPrivate) setAcceptedBySession(previous => (previous.size > 0 ? new Map() : previous))
+  }, [readsPrivate])
   const [lastAcceptedStart, setLastAcceptedStart] = useState<SendingMessage | null>(null)
   const visibleOutgoing = useCallback(
     (target: SubmissionTargetKey, sessionId: string | null): SendingMessage | null => {
@@ -340,7 +347,7 @@ export function useSubmission({
       return new Map(previous).set(target, { text, ...(code ? { code } : {}) })
     })
   }, [])
-  const [stored, setStored] = useState<Partial<ComposerChoice> | null>(() => readChoice(deviceId))
+  const [stored, setStored] = useState<Partial<ComposerChoice> | null>(() => readChoice(api, deviceId))
   const [draftPick, setDraftPick] = useState<DraftPick | null>(null)
   const { legacy, local } = access
   const start = useMemo(() => draftStart(catalog, stored, draftPick, { legacy, local }), [catalog, stored, draftPick, legacy, local])
@@ -370,7 +377,7 @@ export function useSubmission({
    * `readWorktreeHabit`); the control shows it, so it never goes unseen.
    */
   const [worktreePicked, setWorktreePicked] = useState<{ projectId: string | undefined; start: WorktreeStart | null } | null>(null)
-  const [worktreeHabit, setWorktreeHabit] = useState<ReadonlySet<string>>(() => new Set(readWorktreeHabit(deviceId)))
+  const [worktreeHabit, setWorktreeHabit] = useState<ReadonlySet<string>>(() => new Set(readWorktreeHabit(api, deviceId)))
   const worktreeOffered = worktreeProject(catalog, choice, fork !== null) !== undefined
   // A start point names this project's branches and worktrees: it counts only for the project it was picked in, and
   // what is remembered is only whether to use one, from the current commit.
@@ -436,13 +443,13 @@ export function useSubmission({
         ...rest,
       }
       setStored(kept)
-      writeChoice(deviceId, { ...kept, mode: kept.mode ?? remembered.mode })
+      writeChoice(api, deviceId, { ...kept, mode: kept.mode ?? remembered.mode })
       return
     }
     // Keep the remembered model when a harness without host models is picked, so switching back restores it.
     const next = { ...stored, ...remembered, ...patch }
     setStored(next)
-    writeChoice(deviceId, resolveChoice(catalog, next))
+    writeChoice(api, deviceId, resolveChoice(catalog, next))
   }
 
   useEffect(() => {
@@ -609,7 +616,7 @@ export function useSubmission({
     setSendingTarget(target, true)
     setError('', target)
     try {
-      await saveOfferedPreset(presetId)
+      await saveOfferedPreset(api, presetId)
       return true
     } catch (cause) {
       if (cause instanceof ApiError && cause.code === 'presence-unavailable') void refresh()
@@ -725,7 +732,7 @@ export function useSubmission({
     // An uncertain delivery never rebinds a retry to the input currently on screen.
     const earlier = requestOrigins.current.get(submission.requestId)
     const knownAttachments =
-      earlier?.attachments ?? (submission.attachmentIds?.length ? peekLocalAttachmentRefs(submission.attachmentIds) : undefined)
+      earlier?.attachments ?? (submission.attachmentIds?.length ? peekLocalAttachmentRefs(api, submission.attachmentIds) : undefined)
     const attachments = knownAttachments?.length ? knownAttachments : undefined
     const startDisplay =
       !retry && submission.sessionId === undefined && catalog && findHarness(catalog, choice.harnessId)?.level === 'L3'
@@ -892,7 +899,7 @@ export function useSubmission({
       if (submission.sessionId === undefined && foreground) setFork(null)
       if (submission.sessionId === undefined && !submission.pluginCreation) {
         if (submission.workspaceId !== undefined)
-          setWorktreeHabit(new Set(writeWorktreeHabit(deviceId, submission.workspaceId, submission.worktree !== undefined)))
+          setWorktreeHabit(new Set(writeWorktreeHabit(api, deviceId, submission.workspaceId, submission.worktree !== undefined)))
         setWorktreePicked(null)
       }
       // The pick went with this session, unless another was made while a slow start was waiting.

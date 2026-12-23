@@ -609,6 +609,7 @@ async function configureLinuxSystemd({ execute, expectedHost, pathProbe = '', on
 }
 
 module.exports = {
+  NODE_FLOORS,
   linuxPackage,
   compatibleNode,
   runtimeBaseUrl,

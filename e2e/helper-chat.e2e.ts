@@ -1040,7 +1040,8 @@ it('keeps one topic and the same attachments when the first send reaches the Hos
     await mkdir(OUT, { recursive: true })
     await shoot(page, 'attachments-unknown-390-light')
     await page.getByRole('button', { name: '重试这次提交', exact: true }).click()
-    await page.getByText('收到了图片和资料。', { exact: true }).waitFor()
+    // The list's preview and a notice may carry the reply already: the Host had the first send.
+    await page.locator('.transcript').getByText('收到了图片和资料。', { exact: true }).waitFor()
     expect(requests).toHaveLength(2)
     expect(requests[0]!.attachmentIds).toHaveLength(2)
     expect(requests[0]!.workspaceId).toBe(project.id)

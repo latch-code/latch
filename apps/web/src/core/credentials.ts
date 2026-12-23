@@ -1,5 +1,5 @@
 import type { AppSnapshot, EnrollmentInfo } from '@latch-code/protocol'
-import { api as defaultApi, ApiError, ClientError, type ApiOptions } from './api.ts'
+import { ApiError, ClientError, pageApi, type ApiOptions } from './api.ts'
 import { loadDeviceKey, renewSigningText, signText, type DeviceKeyRecord } from './deviceKey.ts'
 import { ENROLLMENT_REASON_TEXT, type EnrollmentReason } from './securityCopy.ts'
 
@@ -258,7 +258,7 @@ let browserRenewer: ReturnType<typeof createRenewer> | null = null
 /** The page-wide renewer bound to the real API, IndexedDB and Web Locks. */
 export function browserRenewal(): ReturnType<typeof createRenewer> {
   browserRenewer ??= createRenewer({
-    api: defaultApi,
+    api: pageApi,
     locks: typeof navigator !== 'undefined' && navigator.locks ? navigator.locks : undefined,
     loadKey: loadDeviceKey,
     sign: (key, text) => signText(key, text),

@@ -20,7 +20,9 @@ import {
   CloseGlyph,
   ChevronRightGlyph,
 } from '@latch-code/ui'
-import { api, newRequestId } from '../core/api.ts'
+import { newRequestId } from '../core/api.ts'
+import type { HostRef } from '../core/apiHost.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { DraftHarnessControl } from '../composer/ModelControl.tsx'
 import { FolderControl, HEAD_START } from '../composer/FolderControl.tsx'
 import { ModelPicker, ProjectPicker } from '../components/Pickers.tsx'
@@ -60,6 +62,7 @@ import { CONNECTION_COPY } from '../core/hostState.ts'
 import { defineCopy, formatList, formatNumber, plural } from '../core/i18n.ts'
 import { useWholeHistory } from '../core/sessionHistory.ts'
 import { computerName } from '../core/securityCopy.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 
 const COPY = defineCopy(
   {
@@ -182,8 +185,8 @@ export interface HandoffRequest {
 type Target = 'new-session' | 'session'
 
 /** The card's form, started from the device's last new-session choice in the source session's project. */
-function startChoice(catalog: HostCatalog, deviceId: string, projectId: string | undefined): ComposerChoice {
-  const choice = resolveChoice(catalog, readChoice(deviceId))
+function startChoice(api: HostRef, catalog: HostCatalog, deviceId: string, projectId: string | undefined): ComposerChoice {
+  const choice = resolveChoice(catalog, readChoice(api, deviceId))
   return { ...choice, mode: 'agent', ...(projectId && projectId !== 'default' ? { workspaceId: projectId } : {}) }
 }
 
@@ -203,6 +206,7 @@ export function SourceHandoffDock({
   onTaken: () => void
   handoffs: SessionHandoffs
 }) {
+  const api = useApi()
   const { current, catalog, access, snapshot, connection, choose } = shell
   const sourceId = current?.summary.id
   const offline = connection === 'offline' || connection === 'reconnecting'
@@ -219,14 +223,16 @@ export function SourceHandoffDock({
   const [scope, setScope] = useState<Handoff['returnScope']>('summary-and-evidence')
   const [sending, setSending] = useState(false)
   const [failure, setFailure] = useState<(WriteFailure & { chips?: string[] }) | null>(null)
-  const [unknown, setUnknown] = useState<HandoffCreate | undefined>(() => (sourceId ? unansweredCreate.get(sourceId) : undefined))
+  const [unknown, setUnknown] = useState<HandoffCreate | undefined>(() =>
+    sourceId ? unansweredCreate.get(api.scope + sourceId) : undefined,
+  )
   const [shownId, setShownId] = useState<string>()
   const [repliesOpen, setRepliesOpen] = useState(false)
   const busy = useRef(false)
   /** The messages the card was opened from: closing it puts the keys back on their action. */
   const from = useRef<string[]>([])
   const pins = useRef(new AbortController())
-  useEffect(() => () => pins.current.abort(), [])
+  useLasting(() => () => pins.current.abort(), [])
   // The files offered are the whole session's: with the card open, older turns not yet read are read.
   useWholeHistory(current, open)
 
@@ -249,7 +255,7 @@ export function SourceHandoffDock({
       const hashing =
         chip.kind === 'message'
           ? sha256Hex(messages.find(message => message.id === chip.messageId)?.text ?? '')
-          : fileHash(sourceId, chip.file, signal)
+          : fileHash(api, sourceId, chip.file, signal)
       void hashing.then(
         hash => settle({ hash }),
         (cause: unknown) => settle({ problem: () => (cause instanceof Error ? cause.message : COPY.unreadable) }),
@@ -267,7 +273,7 @@ export function SourceHandoffDock({
       return merged
     })
     if (!open) {
-      setChoice(startChoice(catalog, snapshot.device.id, projectFor(catalog, current.summary)))
+      setChoice(startChoice(api, catalog, snapshot.device.id, projectFor(catalog, current.summary)))
       setWorktree(false)
       setTarget('new-session')
       setSessionId(undefined)
@@ -336,11 +342,11 @@ export function SourceHandoffDock({
     busy.current = true
     setSending(true)
     setFailure(null)
-    unansweredCreate.set(sourceId, body)
+    unansweredCreate.set(api.scope + sourceId, body)
     setUnknown(undefined)
     try {
       const handoff = await api<Handoff>('handoffs', { method: 'POST', body, timeoutMs: 60_000 })
-      unansweredCreate.set(sourceId, undefined)
+      unansweredCreate.set(api.scope + sourceId, undefined)
       handoffs.merge(handoff)
       setShownId(handoff.id)
       setOpen(false)
@@ -348,7 +354,7 @@ export function SourceHandoffDock({
     } catch (error) {
       const outcome = writeFailure(error, snapshot.hostName)
       if (outcome.kind === 'unknown') setUnknown(body)
-      else unansweredCreate.set(sourceId, undefined)
+      else unansweredCreate.set(api.scope + sourceId, undefined)
       setFailure({
         ...outcome,
         get message() {
@@ -376,7 +382,7 @@ export function SourceHandoffDock({
       const { handoffs: list } = await api<HandoffList>(`handoffs?sessionId=${encodeURIComponent(sourceId)}`)
       const found = list.find(item => item.requestId === unknown.requestId)
       if (found) {
-        unansweredCreate.set(sourceId, undefined)
+        unansweredCreate.set(api.scope + sourceId, undefined)
         setUnknown(undefined)
         setFailure(null)
         handoffs.merge(found)
@@ -809,6 +815,7 @@ function HandoffStatus({
   onReload: () => Promise<void>
   onDismiss?: () => void
 }) {
+  const api = useApi()
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<WriteFailure | null>(null)
   const withdrawId = useRef<string | undefined>(undefined)

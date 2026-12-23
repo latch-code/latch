@@ -5,6 +5,7 @@ import { customization } from './core/customBoot.ts'
 import { CustomizationActionsContext, CustomizationWrites, useCustomizationActions, useCustomizationStatus } from './core/customization.ts'
 import { defineCopy, resolveLocale, setLocale, useLocale } from './core/i18n.ts'
 import { deviceAccess } from './core/permissions.ts'
+import { pageApi } from './core/api.ts'
 import { computerLabel } from './core/securityCopy.ts'
 import { currentShell } from './core/shell.ts'
 import { shortcutBindings, useShortcutBindings } from './core/shortcutBindings.ts'
@@ -156,7 +157,7 @@ export function App({ startAtHome = false }: { startAtHome?: boolean } = {}) {
         }}
       />
     )
-  const access = snapshot ? deviceAccess(snapshot, currentShell()) : null
+  const access = snapshot ? deviceAccess(snapshot, currentShell(), pageApi) : null
   return (
     <CustomizationActionsContext value={writer}>
       {safe && (

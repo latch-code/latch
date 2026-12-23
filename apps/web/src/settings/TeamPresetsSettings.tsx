@@ -1,5 +1,3 @@
-import '../styles/lazy/teams.css'
-import '../styles/lazy/team-rounds.css'
 import { useMemo, useState } from 'react'
 import {
   BUILTIN_MODES,
@@ -44,6 +42,7 @@ import { MODE_ICONS } from '../composer/PermissionList.tsx'
 import { findHarness, readChoice } from '../composerChoice.ts'
 import { newRequestId } from '../core/api.ts'
 import { harnessName } from '../core/harnessName.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { computerName, MODE_COPY } from '../core/securityCopy.ts'
@@ -443,10 +442,11 @@ function PresetEditor({
   onCancel: () => void
   onDone: () => void
 }) {
+  const api = useApi()
   const saving = writes.status.state === 'saving'
   const unknown = writes.status.state === 'unknown'
   const locked = saving || unknown || !access.scopes.has('run')
-  const remembered = useMemo(() => readChoice(deviceId), [deviceId])
+  const remembered = useMemo(() => readChoice(api, deviceId), [api, deviceId])
   const place = { access }
 
   const updateRole = (roleId: string, patch: Partial<RoleDraft>) => {
@@ -866,7 +866,8 @@ function PresetEditor({
                           ...(!locked
                             ? {
                                 onOpen: () => {
-                                  if (readsOnPermission(harness, access)) readOnSelect(harness, () => Promise.resolve(onRefresh()))
+                                  if (readsOnPermission(api, harness, access))
+                                    readOnSelect(api, harness, () => Promise.resolve(onRefresh()))
                                 },
                               }
                             : {}),

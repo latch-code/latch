@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { FolderGit2 } from 'lucide-react'
 import type { WorkspaceInfo, WorktreeBase, WorktreeStart } from '@latch-code/protocol'
 import { MenuFooterLink, ValuePicker, FolderGlyph } from '@latch-code/ui'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { middleEllipsis } from '../format.ts'
 import { BriefHint } from './BriefHint.tsx'
@@ -96,6 +97,7 @@ export function startWords(start: WorktreeStart, base: WorktreeBase | undefined)
 
 /** Reads the base each time it is asked for, so the menu shows HEAD as it is now; a reply for another project is dropped. */
 function useWorktreeBase(projectId: string) {
+  const api = useApi()
   const [held, setHeld] = useState<{ projectId: string; base: BaseState }>()
   const asked = useRef(0)
   const base = held?.projectId === projectId ? held.base : undefined
@@ -115,7 +117,7 @@ function useWorktreeBase(projectId: string) {
         settle({ state: 'refused', message: errorMessage(cause) })
       },
     )
-  }, [projectId])
+  }, [projectId, api])
   return { base, read }
 }
 

@@ -14,8 +14,6 @@ if (startAtHome) {
   history.replaceState(history.state, '', location.pathname)
   if (readPreferences().workView === 'board') setPreference('workView', 'chat')
 }
-// Before anything renders: signal embedded-stage capability early so main never flashes a duplicate sidebar.
-window.latchShell?.computers?.reportStageReady?.(1)
 // Before anything renders: the address and keys that return the page to the default look, then the cached customisation.
 bootCustomization(CUSTOM_TOKENS)
 setLocale(resolveLocale(readPreferences().locale))

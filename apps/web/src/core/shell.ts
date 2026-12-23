@@ -1,16 +1,18 @@
 import { useEffect, useState } from 'react'
 import type {
   ComputerDestination,
-  ComputerPosition,
   ComputerSession,
   ComputerSummary,
   ProviderKind,
   RemoteBrowseResult,
   RemoteHarnessEntry,
+  RemoteHostDoctorReport,
+  RemoteHostLogsResult,
   RemoteHostStartOutcome,
   RemoteProviderSummary,
   RemoteRestartOutcome,
 } from '@latch-code/protocol'
+import type { HostRef } from './apiHost.ts'
 import { defineCopy } from './i18n.ts'
 
 const COPY = defineCopy(
@@ -281,14 +283,8 @@ export type SshPromptView =
   | { id: string; kind: 'host-key'; keyFingerprint: string }
   | { id: string; kind: 'password' | 'passphrase' | 'otp'; retry?: boolean; canBootstrapKey?: boolean }
 
-export type StageInsets = { left: number; top: number; right: number; bottom: number }
-export type StageMode = 'embedded' | 'full'
-
 export interface ComputersView {
   computers: ComputerView[]
-  /** Only on this Mac's own page: which computer is currently displayed in the main window's stage. */
-  activeHostId?: string
-  position?: ComputerPosition
   /**
    * Only on this Mac's own page: an addition in progress, and the code to compare once it waits on the other computer.
    * Over SSH (`alias` or `sshTarget`) it first fetches that computer's link (`ssh`, no address yet).
@@ -306,6 +302,8 @@ export interface ComputersView {
   } | null
   /** Only on this Mac's own page: another computer's credentials could not be opened, so the list is read-only. */
   problem?: 'credentials'
+  /** Only on this Mac's own page: every saved computer is in this list, so one that is not has been removed. */
+  complete?: true
 }
 
 /** An SSH alias from this Mac's ~/.ssh/config, with its effective target as `ssh -G` resolves it. */
@@ -386,6 +384,53 @@ export interface ShellRemoteControl {
   }): Promise<RemoteControlResult<{ provider: RemoteProviderSummary }>>
   removeProvider(id: string): Promise<RemoteControlResult<{ id: string }>>
   restartHost(force?: boolean): Promise<RemoteControlResult<RemoteRestartOutcome>>
+  doctor?(): Promise<RemoteControlResult<RemoteHostDoctorReport>>
+  logs?(lines?: number): Promise<RemoteControlResult<RemoteHostLogsResult>>
+}
+
+/** Parameterized SSH control plane exposed on Mac's unified top-level `latch://app/` page. */
+interface ShellRemoteControlForHost {
+  showTools?(hostId: string, projectId?: string): Promise<ComputerResult>
+  browse(hostId: string, input?: { path?: string; showHidden?: boolean; limit?: number }): Promise<RemoteControlResult<RemoteBrowseResult>>
+  addProject(hostId: string, input: { paths: string[]; name?: string }): Promise<RemoteControlResult<RemoteProjectMutationResult>>
+  addProjectFolders(
+    hostId: string,
+    input: { projectId: string; paths: string[] },
+  ): Promise<RemoteControlResult<RemoteProjectMutationResult>>
+  removeProject(hostId: string, projectId: string): Promise<RemoteControlResult<{ id: string }>>
+  cloneProject(hostId: string, input: { url: string; parent: string }): Promise<RemoteControlResult<RemoteCloneResult>>
+  listHarnesses(hostId: string, recheck?: boolean): Promise<RemoteControlResult<{ harnesses: RemoteHarnessEntry[] }>>
+  enableHarness(hostId: string, presetId: string): Promise<RemoteControlResult<{ agent: { id: string; name: string } }>>
+  disableHarness(hostId: string, id: string): Promise<RemoteControlResult<{ id: string }>>
+  listProviders(hostId: string): Promise<RemoteControlResult<{ providers: RemoteProviderSummary[] }>>
+  addProvider(
+    hostId: string,
+    input: {
+      id?: string
+      presetId?: string
+      name: string
+      kind: ProviderKind
+      baseURL: string
+      apiKey?: string
+      models?: string[]
+      defaultModel?: string
+      confirmOrigin?: boolean
+      expectedOrigin?: string
+    },
+  ): Promise<RemoteControlResult<{ provider: RemoteProviderSummary }>>
+  setProviderKey(
+    hostId: string,
+    input: {
+      id: string
+      apiKey: string
+      confirmOrigin?: boolean
+      expectedOrigin?: string
+    },
+  ): Promise<RemoteControlResult<{ provider: RemoteProviderSummary }>>
+  removeProvider(hostId: string, id: string): Promise<RemoteControlResult<{ id: string }>>
+  restartHost(hostId: string, force?: boolean): Promise<RemoteControlResult<RemoteRestartOutcome>>
+  doctor(hostId: string): Promise<RemoteControlResult<RemoteHostDoctorReport>>
+  logs(hostId: string, lines?: number): Promise<RemoteControlResult<RemoteHostLogsResult>>
 }
 
 /**
@@ -438,32 +483,12 @@ export interface ShellComputers {
   sshTools?: SshTools
   list(): Promise<ComputersView | undefined>
   subscribe(callback: (view: ComputersView) => void): () => void
-  /** Select a computer in the primary workbench without opening a separate window; on this Mac's page `taskId` opens a listed session. */
-  switchTo?(hostId: string, taskId?: string): Promise<ComputerResult>
-  navigate?(hostId: string, destination: ComputerDestination): Promise<ComputerResult>
   olderSessions?(hostId: string, after: string): Promise<{ items: ComputerSession[]; hasMore: boolean } | undefined>
-  /** A separate computer window switches in the primary workbench. */
-  switchesInMainWindow?: true
-  /** This Mac's page: sets right-stage insets inside the main window (or null for full window). */
-  setStageInsets?(insets: StageInsets | null): void
-  /** This Mac's page: temporarily hides an embedded right-stage view while a local overlay overlaps it. */
-  setStageOccluded?(occluded: boolean): void
-  /** An embedded remote computer view inside the main window's right stage. */
-  embeddedStage?: true
-  reportStageReady?(version?: 1): void
-  subscribeDestination?(callback: (navigationId: number, target: ComputerDestination) => void): () => void
-  reportPosition?(navigationId: number, result: 'opened' | 'unavailable' | 'draft' | 'busy', position: ComputerPosition): void
-  reportParked?(taskId: string): void
-  getStageMode?(): Promise<StageMode | undefined>
-  subscribeStageMode?(callback: (mode: StageMode) => void): () => void
-  /** Whether this page is selected in its window. A covered workspace can still be visible to Chromium. */
-  isWorkspaceActive?(): Promise<boolean | undefined>
-  subscribeWorkspaceActive?(callback: (active: boolean) => void): () => void
   /** On this Mac's page `taskId` opens a session that waits on that computer (an item of its `waiting`). */
   open(hostId: string, taskId?: string): Promise<ComputerResult>
   /** Another computer's page: a session of its own Host that main was asked to open. */
   subscribeSession?(callback: (sessionId: string, messageId?: string) => void): () => void
-  /** 新会话 on that computer: its own window comes forward on its start screen, carrying an optional plain-text draft. */
+  /** 新会话 on that computer, from a page that cannot bring it on stage: main shows its start screen, carrying an optional plain-text draft. */
   start?(hostId: string, draftText?: string): Promise<ComputerResult>
   /** Another window asked this page to show its start screen (with optional carried plain-text `draftText`) or an Agent page. */
   subscribeStart?(callback: (agentId?: string, draftText?: string) => void): () => void
@@ -565,6 +590,13 @@ export interface ShellComputers {
   startSshHost?(targetOrHostId: string): Promise<RemoteControlResult<RemoteHostStartOutcome>>
   trustCertificate?(hostId: string): Promise<ComputerResult>
   remove?(hostId: string): Promise<ComputerResult>
+  /** Notifies main of the active computer displayed inside Mac's unified single-shell workbench. */
+  setActiveHost?(hostId: string): void
+  /**
+   * This Mac's page: main asks for a computer and a place in it (a notification, the menu bar, another computer's
+   * window). `draftText` goes with a new session.
+   */
+  subscribeShellNavigate?(callback: (hostId: string, destination?: ComputerDestination, draftText?: string) => void): () => void
 }
 
 /** A tab's viewport: 适应面板 (`fit`) or a preset size, turned when rotated. */
@@ -764,6 +796,8 @@ export interface LatchShell {
   computers?: ShellComputers
   /** Present only on remote views backed by an SSH-managed computer. */
   remoteControl?: ShellRemoteControl
+  /** Parameterized SSH control plane on Mac's unified top-level workbench. */
+  remoteControlForHost?: ShellRemoteControlForHost
   /** Opaque HTML frames with main-process network and WebRTC restrictions. */
   previews?: { protocolVersion: 1; htmlScripts: true; widgets?: true }
   notifications?: {
@@ -881,15 +915,22 @@ export function currentShell(): LatchShell | null {
   return shell !== undefined && shell !== null && shell.kind === 'electron' ? shell : null
 }
 
+/**
+ * The bridges below act on this Mac: its folders, files, editors and preview tabs. They take the Host of the place that
+ * asks, and answer null for another computer's, so a path or a session of that computer never reaches this Mac's disk.
+ */
+
 /** The shell's folder actions, only when every one of them is there (an older shell has none). */
-export function shellFolders(): ShellFolders | null {
+export function shellFolders(host: HostRef): ShellFolders | null {
+  if (!host.own) return null
   const folders = currentShell()?.folders
   if (!folders || folders.protocolVersion !== 1) return null
   return typeof folders.pick === 'function' && typeof folders.drop === 'function' && typeof folders.reveal === 'function' ? folders : null
 }
 
 /** The shell's file actions, only when every one of them is there (an older shell has none). */
-export function shellFiles(): ShellFiles | null {
+export function shellFiles(host: HostRef): ShellFiles | null {
+  if (!host.own) return null
   const files = currentShell()?.files
   if (!files) return null
   return typeof files.inspect === 'function'
@@ -901,10 +942,10 @@ export function shellFiles(): ShellFiles | null {
 }
 
 /** The shell's editors with the file action that uses them, or null (a browser, another computer's window, an older shell). */
-export function shellEditors(): (ShellEditors & { open: NonNullable<ShellFiles['editor']> }) | null {
+export function shellEditors(host: HostRef): (ShellEditors & { open: NonNullable<ShellFiles['editor']> }) | null {
   const shell = currentShell()
   const editors = shell?.editors
-  const files = shellFiles()
+  const files = shellFiles(host)
   if (shell?.remote || !editors || editors.protocolVersion !== 1 || typeof files?.editor !== 'function') return null
   return typeof editors.list === 'function' && typeof editors.choose === 'function' ? { ...editors, open: files.editor } : null
 }
@@ -915,8 +956,12 @@ export function shellComputers(): ShellComputers | null {
   return computers && typeof computers.list === 'function' && typeof computers.subscribe === 'function' ? computers : null
 }
 
-/** Main-process SSH control plane for an SSH-managed remote computer view; null everywhere else. */
-export function shellRemoteControl(): ShellRemoteControl | null {
+/**
+ * Main-process SSH control plane of `host`: another computer in the unified shell is reached by its `hostId`; the
+ * page's own Host has one only in a separate window of an SSH-managed computer. Null everywhere else.
+ */
+export function shellRemoteControl(host: HostRef): ShellRemoteControl | null {
+  if (!host.own) return shellRemoteControlFor(host.hostId)
   const shell = currentShell()
   const control = shell?.remoteControl
   return shell?.remote === true && control && typeof control.browse === 'function' && typeof control.restartHost === 'function'
@@ -924,11 +969,39 @@ export function shellRemoteControl(): ShellRemoteControl | null {
     : null
 }
 
+/** The SSH control plane of the listed computer `hostId`, asked from this Mac's own page; null in any other window. */
+export function shellRemoteControlFor(hostId: string | undefined | null): ShellRemoteControl | null {
+  const shell = currentShell()
+  if (!hostId || !shell || shell.remote === true) return null
+  const api = shell.remoteControlForHost
+  if (!api || typeof api.browse !== 'function' || typeof api.restartHost !== 'function') return null
+  return {
+    ...(api.showTools ? { showTools: (projectId?: string) => api.showTools!(hostId, projectId) } : {}),
+    browse: input => api.browse(hostId, input),
+    addProject: input => api.addProject(hostId, input),
+    addProjectFolders: input => api.addProjectFolders(hostId, input),
+    removeProject: projectId => api.removeProject(hostId, projectId),
+    cloneProject: input => api.cloneProject(hostId, input),
+    listHarnesses: recheck => api.listHarnesses(hostId, recheck),
+    enableHarness: presetId => api.enableHarness(hostId, presetId),
+    disableHarness: id => api.disableHarness(hostId, id),
+    listProviders: () => api.listProviders(hostId),
+    addProvider: input => api.addProvider(hostId, input),
+    setProviderKey: input => api.setProviderKey(hostId, input),
+    removeProvider: id => api.removeProvider(hostId, id),
+    restartHost: force => api.restartHost(hostId, force),
+    doctor: () => api.doctor(hostId),
+    logs: lines => api.logs(hostId, lines),
+  }
+}
+
 /**
- * Where the desktop app serves this page's fixed frames: `latch-frame://preview/` and `latch-frame://app/` for this
- * Mac's page, `latch-frame://h-<hostId>/preview/` and `…/app/` for another computer's (each reaches only its own Host).
+ * Where the desktop app serves the fixed frames of `host`: `latch-frame://preview/` and `latch-frame://app/` for this
+ * page's own Host on this Mac, `latch-frame://h-<hostId>/preview/` and `…/app/` for another computer's, whether it is
+ * on stage in the unified shell or has a window of its own (each reaches only its own Host).
  */
-export function shellFrameUrl(kind: 'preview' | 'app', file: string): string {
+export function shellFrameUrl(kind: 'preview' | 'app', file: string, host: HostRef): string {
+  if (!host.own && host.hostId) return `latch-frame://h-${host.hostId}/${kind}/${file}`
   const home = typeof location === 'undefined' ? 'app' : location.hostname
   return /^h-[a-z2-7]{52}$/u.test(home) ? `latch-frame://${home}/${kind}/${file}` : `latch-frame://${kind}/${file}`
 }
@@ -941,53 +1014,25 @@ export function revealLabel(platform: string | undefined): string {
 }
 
 /** The preview browser, only from a shell that ties tabs to sessions and lists them again (version 2 and later). */
-export function shellBrowser(): ShellBrowser | null {
+export function shellBrowser(host: HostRef): ShellBrowser | null {
   const shell = currentShell()
   const browser = shell?.browser
-  if (!shell || shell.remote || !browser || typeof browser.protocolVersion !== 'number' || browser.protocolVersion < 2) return null
+  if (!host.own || !shell || shell.remote || !browser || typeof browser.protocolVersion !== 'number' || browser.protocolVersion < 2)
+    return null
   return typeof browser.list === 'function' && typeof browser.open === 'function' && typeof browser.subscribe === 'function'
     ? browser
     : null
 }
 
 /**
- * Whether this page is currently rendered inside the main window's embedded right stage (beside this Mac's persistent
- * sidebar), rather than owning a full window of its own.
- */
-export function useEmbeddedStage(): boolean {
-  const computers = shellComputers()
-  const capable = computers?.embeddedStage === true
-  const [mode, setMode] = useState<StageMode>(capable ? 'embedded' : 'full')
-  useEffect(() => {
-    if (!capable || !computers) return undefined
-    let live = true
-    computers.reportStageReady?.()
-    void computers
-      .getStageMode?.()
-      .then(next => {
-        if (live && next) setMode(next)
-      })
-      .catch(() => {})
-    const stop = computers.subscribeStageMode?.(next => setMode(next))
-    return () => {
-      live = false
-      stop?.()
-    }
-  }, [capable, computers])
-  return capable && mode === 'embedded'
-}
-
-/**
- * Whether the window's traffic lights float over the top row: the desktop app on a Mac, out of full screen, and not
- * embedded in the main window's right stage (where this Mac's own left sidebar holds the traffic lights).
+ * Whether the window's traffic lights float over the top row: the desktop app on a Mac, out of full screen.
  */
 export function useTrafficLights(): boolean {
   const shell = currentShell()
-  const embedded = useEmbeddedStage()
   const mac = shell?.platform === 'darwin'
   const [fullScreen, setFullScreen] = useState(false)
   useEffect(() => {
-    const lights = mac && !embedded ? shell?.lights : undefined
+    const lights = mac ? shell?.lights : undefined
     if (!lights?.onFullScreen) return
     let live = true
     const read = () => {
@@ -1007,8 +1052,8 @@ export function useTrafficLights(): boolean {
       stop()
       removeEventListener('resize', read)
     }
-  }, [mac, embedded, shell])
-  return mac && !embedded && !fullScreen
+  }, [mac, shell])
+  return mac && !fullScreen
 }
 
 /** The traffic lights' end as a style for the top row, or nothing where the window has none (or an older shell). */

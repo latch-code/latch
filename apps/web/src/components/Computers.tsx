@@ -1,7 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Cpu, ExternalLink, FolderPlus, Network, SquareTerminal } from 'lucide-react'
 import {
-  AlertGlyph,
   ChevronRightGlyph,
   Collapse,
   DevicesGlyph,
@@ -17,21 +16,19 @@ import {
   PlusGlyph,
   Popover,
   SettingsGlyph,
-  StatusGlyph,
   Tooltip,
   UpDownGlyph,
-  WaitingGlyph,
   useLayerClose,
   type MenuTriggerProps,
 } from '@latch-code/ui'
 import type { AppSnapshot, Device } from '@latch-code/protocol'
-import { api as request } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { useMinuteClock } from '../core/hostClock.ts'
 import {
   ATTENTION_WORDS,
   CONNECTION_WORDS,
-  activeDesktopComputer,
   computerState,
+  currentDesktopComputer,
   cutRemoteSessions,
   hostOf,
   otherComputerRows,
@@ -41,7 +38,8 @@ import {
   type OtherWaiting,
 } from '../core/computers.ts'
 import type { ComputerDestination, ComputerSession } from '@latch-code/protocol'
-import { FoldMark, type FoldSummary } from './ProjectNavigation.tsx'
+import { FoldMark, NoProjectMark, type FoldSummary } from './ProjectNavigation.tsx'
+import { SessionRowGlyph } from './SessionStatus.tsx'
 import { useSidebarReorder, type ProjectReorder } from './useProjectReorder.ts'
 import type { SessionLayout } from '../preferences.ts'
 import { hostView } from '../core/permissions.ts'
@@ -49,6 +47,7 @@ import { computerName, describeFailure, thisComputer } from '../core/securityCop
 import { currentShell, shellComputers, type ComputersView } from '../core/shell.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
 import { relativeTime } from '../format.ts'
+import type { RowStatus } from '../sessions.ts'
 import { listedDevices } from '../settings/devices/deviceRows.ts'
 import { Menu, rowOf } from './overlays.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
@@ -72,15 +71,14 @@ const COPY = defineCopy(
     loadFailed: '读取失败，重试',
     retry: '重试',
     dismiss: '关闭提示',
+    cancelOpening: '取消',
     projectStart: (project: string, host: string) => `在 ${host} 的「${project}」中新建会话`,
     oldBuild: '版本较旧',
     actions: (value1: string | number) => `${value1} 的操作`,
     openComputerWindow: '打开电脑窗口',
     openSeparateWindow: '在单独窗口打开',
     openMainWindow: '在主窗口打开',
-    switchMainWindow: '在主窗口切换',
     opening: '正在打开…',
-    switching: '正在切换…',
     devices: '设备',
     deviceCount: (count: number) => `${formatNumber(count)} 台`,
     untitled: '未命名会话',
@@ -128,15 +126,14 @@ const COPY = defineCopy(
     loadFailed: 'Couldn’t load. Retry',
     retry: 'Retry',
     dismiss: 'Dismiss',
+    cancelOpening: 'Cancel',
     projectStart: (project: string, host: string) => `New session in ${project} on ${host}`,
     oldBuild: 'Outdated version',
     actions: (value1: string | number) => `Actions for ${value1}`,
     openComputerWindow: 'Open computer window',
     openSeparateWindow: 'Open in separate window',
     openMainWindow: 'Open in main window',
-    switchMainWindow: 'Switch in main window',
     opening: 'Opening…',
-    switching: 'Switching…',
     devices: 'Devices',
     deviceCount: (count: number) => `${plural(count, { one: '{n} device', other: '{n} devices' })}`,
     untitled: 'Untitled session',
@@ -184,24 +181,33 @@ export interface ComputerLinks {
  * The computer this page talks to, as a small popover anchored where its name stands (a sheet on phones): its name, how
  * this window reaches it, the other computers the desktop app knows (and 添加电脑 where this page adds one), the devices,
  * and the ways to 连接新设备 and 设置.
- * Choosing a computer switches the workbench; its context menu can open a separate window.
+ * Choosing a computer brings it on stage; the one on stage, and any other's context menu, can open a separate window.
  */
 export function ComputerChip({
   snapshot,
   view,
+  stageHostId,
   connection,
   transport,
   links,
+  onSwitch,
+  onOpenWindow,
   trigger,
   side = 'bottom',
   align = 'start',
 }: {
   snapshot: AppSnapshot
   view: ComputersView | undefined
+  /** The computer on this window's stage, which the chip names; the page's own when absent. */
+  stageHostId?: string | undefined
   connection: ConnectionStatus
   /** How this window reaches the Host (`connectionTransport`), empty when it cannot tell. */
   transport: string
   links: ComputerLinks
+  /** Brings a computer on this window's stage; absent on a page that cannot, where each opens in a window of its own. */
+  onSwitch?: ((hostId: string) => void) | undefined
+  /** Opens the computer on stage in a window of its own as well. */
+  onOpenWindow?: ((hostId: string) => void) | undefined
   /** `title` is 「这台 Mac」 in the desktop app's own window once it lists computers, the computer's name otherwise. */
   trigger: (props: MenuTriggerProps, here: { name: string; title: string; state: string | undefined; several: boolean }) => ReactNode
   side?: 'top' | 'bottom'
@@ -211,8 +217,8 @@ export function ComputerChip({
   const page = typeof window === 'undefined' ? undefined : window.location
   const localPage = (page?.protocol === 'latch:' && page.hostname === 'app') || Boolean(computers && !currentShell()?.remote)
   const current =
-    (page && activeDesktopComputer(view, page))
-    ?? (localPage && view?.activeHostId ? view.computers.find(computer => computer.hostId === view.activeHostId) : undefined)
+    (localPage && stageHostId ? view?.computers.find(computer => computer.hostId === stageHostId) : undefined)
+    ?? (page && currentDesktopComputer(view, page))
   const hostId = current?.hostId ?? hostView(snapshot)?.hostId
   const viewingEmbeddedRemote = Boolean(localPage && current && !current.local)
   const others = otherComputerRows(view, hostId, localPage ? snapshot.version : undefined)
@@ -227,16 +233,22 @@ export function ComputerChip({
   const currentStateWord = viewingEmbeddedRemote ? computerState(current!).text : CONNECTION_WORDS[connection]
   const address = current?.origin ? hostOf(current.origin) : viewingEmbeddedRemote ? '' : pageAddress(page)
   const how = [viewingEmbeddedRemote ? '' : transport, address].filter(Boolean).join(' · ')
-  const canSwitch = typeof computers?.switchTo === 'function'
-  const destination = !canSwitch ? COPY.openComputerWindow : computers.switchesInMainWindow ? COPY.switchMainWindow : ''
+  // This Mac's window brings a computer on its stage; any other page can only ask for a window of it.
+  const destination = onSwitch ? '' : COPY.openComputerWindow
   const localId = view?.computers.find(computer => computer.local)?.hostId
 
   async function choose(targetHostId: string, close: () => void) {
-    if (!computers || switching !== undefined) return
+    if (switching !== undefined) return
+    if (onSwitch) {
+      close()
+      onSwitch(targetHostId)
+      return
+    }
+    if (!computers) return
     setSwitchError('')
     setSwitching(targetHostId)
     try {
-      const result = await (computers.switchTo ? computers.switchTo(targetHostId) : computers.open(targetHostId))
+      const result = await computers.open(targetHostId)
       if (result.ok) close()
       else setSwitchError(result.error)
     } catch {
@@ -275,6 +287,13 @@ export function ComputerChip({
           </span>
           {how && <span className="computer-pop-how">{how}</span>}
         </div>
+        {viewingEmbeddedRemote && onOpenWindow && (
+          <div className="computer-pop-group">
+            <MenuFooterLink icon={ExternalLink} chevron={false} closes onClick={() => onOpenWindow(current!.hostId)}>
+              {COPY.openSeparateWindow}
+            </MenuFooterLink>
+          </div>
+        )}
         {computers && (others.length > 0 || switchError || links.addComputer) && (
           <div className="computer-pop-group" role="group" aria-label={COPY.otherComputers}>
             {destination && others.length > 0 && <div className="computer-pop-destination">{destination}</div>}
@@ -283,7 +302,7 @@ export function ComputerChip({
                 key={row.hostId}
                 row={row}
                 busy={switching !== undefined}
-                pending={switching === row.hostId ? (canSwitch ? COPY.switching : COPY.opening) : ''}
+                pending={switching === row.hostId ? COPY.opening : ''}
                 destination={destination}
                 onChoose={close => void choose(row.hostId, close)}
                 openLabel={row.hostId === localId ? COPY.openMainWindow : COPY.openSeparateWindow}
@@ -402,6 +421,7 @@ function OtherComputer({
 
 /** 设备 with how many this Host lists, read once each time the popover opens (a device with 管理 only). */
 function DevicesRow({ open, links, snapshot }: { open: boolean; links: NonNullable<ComputerLinks['devices']>; snapshot: AppSnapshot }) {
+  const request = useApi()
   const [count, setCount] = useState<number | null>(null)
   const self = snapshot.device.id
   useEffect(() => {
@@ -415,7 +435,7 @@ function DevicesRow({ open, links, snapshot }: { open: boolean; links: NonNullab
     return () => {
       active = false
     }
-  }, [open, links.count, self])
+  }, [open, links.count, self, request])
   return (
     <MenuFooterLink icon={DevicesGlyph} closes onClick={links.open}>
       <span className="computer-pop-devices">
@@ -458,14 +478,14 @@ export const OtherComputersWaiting = memo(function OtherComputersWaiting({
       onOpenSession(hostId, taskId, separateWindow)
       return
     }
-    void (separateWindow || !api.switchTo ? api.open(hostId, taskId) : api.switchTo(hostId, taskId))
+    void api.open(hostId, taskId)
   }
   const openComputer = (hostId: string, separateWindow: boolean) => {
     if (!separateWindow && onSwitchComputer) {
       onSwitchComputer(hostId)
       return
     }
-    void (separateWindow || !api.switchTo ? api.open(hostId) : api.switchTo(hostId))
+    void api.open(hostId)
   }
   return (
     <div className="other-computers" data-other-computers="">
@@ -585,7 +605,7 @@ export function DeviceHeader({
           aria-current={active ? 'true' : undefined}
           onClick={event => onSelect(event.metaKey)}
           {...reorder}>
-          <span className="computer-dot device-dot other-computer-dot" data-state={state} aria-hidden="true" />
+          <span className="computer-dot other-computer-dot" data-state={state} aria-hidden="true" />
           {reorder ? (
             <span className="project-grip" title={COPY.reorderComputer}>
               {glyph}
@@ -685,6 +705,15 @@ export const LocalComputerBar = memo(function LocalComputerBar({
   )
   const actions = (
     <>
+      {onCreateProject && (
+        <IconButton
+          size="xs"
+          label={`${label} · ${COPY.addProject}`}
+          tooltip={COPY.addProject}
+          icon={FolderPlus}
+          onClick={onCreateProject}
+        />
+      )}
       <IconButton size="xs" label={COPY.newSessionOn(label)} tooltip={COPY.newSession} icon={PlusGlyph} onClick={onNew} />
       {(onCreateProject || onBrowseProjects || onManageComputers || !active) && (
         <Menu
@@ -779,6 +808,14 @@ const SESSION_WORDS: Record<ComputerSession['status'], string | undefined> = {
   idle: undefined,
 }
 
+const ROW_STATUS: Record<ComputerSession['status'], RowStatus> = {
+  waiting: { kind: 'waiting' },
+  running: { kind: 'running' },
+  failed: { kind: 'failed' },
+  idle: { kind: 'read' },
+}
+
+/** Drawn as this Mac's rows are: the Harness's icon with the state on its corner; the words are in its hover and name. */
 const RemoteSessionRow = memo(function RemoteSessionRow({
   hostId,
   hostName,
@@ -803,6 +840,7 @@ const RemoteSessionRow = memo(function RemoteSessionRow({
   const title = session.title || COPY.untitled
   const word = live ? SESSION_WORDS[session.status] : undefined
   const status = live ? session.status : 'idle'
+  const time = relativeTime(session.updatedAt, new Date(effectiveNow))
   const menuSections = useCallback(
     () => [
       {
@@ -833,7 +871,7 @@ const RemoteSessionRow = memo(function RemoteSessionRow({
         }
         data-computer-item={hostId}
         data-stale={live ? undefined : ''}>
-        <Tooltip content={`${hostName} · ${projectName} · ${title}`} describe={false}>
+        <Tooltip content={[title, word, time, projectName, hostName].filter(Boolean).join(' · ')} describe={false}>
           <button
             type="button"
             className="session-item-main other-session-main"
@@ -841,25 +879,8 @@ const RemoteSessionRow = memo(function RemoteSessionRow({
             aria-current={selected ? 'page' : undefined}
             onClick={event => onOpenSession(hostId, session.taskId, event.metaKey)}>
             <span className="session-line">
-              <span className="other-session-glyph" data-status={status} aria-hidden="true">
-                {status === 'running' ? (
-                  <StatusGlyph running state="running" />
-                ) : status === 'waiting' ? (
-                  <Icon icon={WaitingGlyph} size={12} />
-                ) : status === 'failed' ? (
-                  <Icon icon={AlertGlyph} size={12} />
-                ) : (
-                  <span className="other-session-dot" />
-                )}
-              </span>
+              <SessionRowGlyph status={ROW_STATUS[status]} mark={session.mark} />
               <span className="session-title">{title}</span>
-              {word ? (
-                <span className="other-computer-status" data-status={session.status}>
-                  {word}
-                </span>
-              ) : (
-                <span className="other-session-time ui-status-time">{relativeTime(session.updatedAt, new Date(effectiveNow))}</span>
-              )}
             </span>
             <span className="sr-only">{`，${hostName}，${projectName}${word ? `，${word}` : ''}${live ? '' : COPY.offlineLabel}`}</span>
           </button>
@@ -918,19 +939,52 @@ export function remoteSettingsItems(
   ]
 }
 
-export function ComputerFeedback({ text, failed, retry, close }: { text: string; failed: boolean; retry: () => void; close: () => void }) {
+/**
+ * What became of asking for another computer, at the sidebar's foot: a quiet line while it connects, then why not, with
+ * the ways on. `openWindow` stands in for retrying when the computer can only be worked with in a window of its own.
+ */
+export function ComputerFeedback({
+  text,
+  failed,
+  retry,
+  close,
+  cancel,
+  openWindow,
+}: {
+  text: string
+  failed: boolean
+  retry: () => void
+  close: () => void
+  /** Stops waiting for a computer that has not answered yet. */
+  cancel?: (() => void) | undefined
+  openWindow?: (() => void) | undefined
+}) {
   return (
     <div className="computer-feedback" role={failed ? 'alert' : 'status'} data-failed={failed ? '' : undefined}>
       <span>{text}</span>
-      {failed && (
+      {failed ? (
         <div>
-          <button type="button" className="other-computer-empty-action" onClick={retry}>
-            {COPY.retry}
-          </button>
+          {openWindow ? (
+            <button type="button" className="other-computer-empty-action" onClick={openWindow}>
+              {COPY.openSeparateWindow}
+            </button>
+          ) : (
+            <button type="button" className="other-computer-empty-action" onClick={retry}>
+              {COPY.retry}
+            </button>
+          )}
           <button type="button" className="other-computer-empty-action" onClick={close}>
             {COPY.dismiss}
           </button>
         </div>
+      ) : (
+        cancel && (
+          <div>
+            <button type="button" className="other-computer-empty-action" onClick={cancel}>
+              {COPY.cancelOpening}
+            </button>
+          </div>
+        )
       )}
     </div>
   )
@@ -1050,9 +1104,9 @@ const RemoteProjectNode = memo(function RemoteProjectNode({
   const projectHint = [project.name, projectActivity?.words].filter(Boolean).join(' · ')
   const icon =
     project.id !== null ? (
-      <FolderGlyph className="other-project-icon" size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
+      <FolderGlyph className="shelf-lead other-project-icon" size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
     ) : (
-      <span className="other-project-none-dot" aria-hidden="true" />
+      <NoProjectMark />
     )
   return (
     <div
@@ -1095,7 +1149,7 @@ const RemoteProjectNode = memo(function RemoteProjectNode({
           )}
         </span>
       </div>
-      <Collapse open={!projectShut} lazy className="other-project-collapse">
+      <Collapse open={!projectShut && project.sessions.length > 0} lazy className="other-project-collapse">
         <ul className="other-project-sessions">
           {cut.head.map(session => (
             <RemoteSessionRow
@@ -1178,7 +1232,7 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
 }) {
   const id = `computer:${list.hostId}`
   const activity = useMemo(() => computerActivitySummary(list), [list])
-  const stateText = !list.live ? list.stateText : list.count === 0 ? COPY.onlineReady : undefined
+  const stateText = !list.live ? list.stateWord : list.count === 0 ? COPY.onlineReady : undefined
   const hint = [list.name, list.detail || list.stateText, activity?.words].filter(Boolean).join(' · ')
   const projectIds = useMemo(
     () => (layout === 'project' ? list.projects.flatMap(project => (project.id !== null ? [project.id] : [])) : []),
@@ -1245,8 +1299,19 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
     [onSwitchComputer, list.hostId],
   )
   const handleStart = useCallback(() => onStartOnComputer(list.hostId), [onStartOnComputer, list.hostId])
+  const handleAddProject = useCallback(() => onStartOnComputer(list.hostId, { kind: 'add-project' }), [onStartOnComputer, list.hostId])
   const actions = (
     <>
+      {list.live && list.managed === true && (
+        <IconButton
+          size="xs"
+          label={`${list.name} · ${COPY.addProject}`}
+          tooltip={COPY.addProject}
+          icon={FolderPlus}
+          data-other-add-project={list.hostId}
+          onClick={handleAddProject}
+        />
+      )}
       {list.live && list.canRun !== false && (
         <IconButton
           size="xs"
@@ -1457,7 +1522,7 @@ export const OtherComputersSessions = memo(function OtherComputersSessions({
         onSwitchComputer(hostId)
         return
       }
-      void (api.switchTo ? api.switchTo(hostId) : api.open(hostId))
+      void api.open(hostId)
     },
     [api, onSwitchComputer],
   )
@@ -1468,7 +1533,7 @@ export const OtherComputersSessions = memo(function OtherComputersSessions({
         onOpenSession(hostId, taskId, separateWindow)
         return
       }
-      void (separateWindow || !api.switchTo ? api.open(hostId, taskId) : api.switchTo(hostId, taskId))
+      void api.open(hostId, taskId)
     },
     [api, onOpenSession],
   )
@@ -1479,11 +1544,7 @@ export const OtherComputersSessions = memo(function OtherComputersSessions({
         onStartOnComputer(hostId, destination)
         return
       }
-      if (destination) {
-        void api.navigate?.(hostId, destination)
-        return
-      }
-      void (api.start ? api.start(hostId) : api.switchTo ? api.switchTo(hostId) : api.open(hostId))
+      void api.open(hostId)
     },
     [api, onStartOnComputer],
   )

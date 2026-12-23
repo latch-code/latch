@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useMounted } from '../hooks/useMounted.ts'
 import { withConfirmation } from '../core/confirmations.ts'
 import type { AppSnapshot, CustomAgentCreate, HostCatalog } from '@latch-code/protocol'
 import type { ComposerChoice } from '../composerChoice.ts'
 import {
-  api,
   ApiError,
   ClientError,
   newRequestId,
@@ -13,10 +13,12 @@ import {
   writePendingEntry,
   type PendingSubmission,
 } from '../core/api.ts'
+import { storageScope } from '../core/apiHost.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { AgentCreation, type AgentCreationToken } from '../core/agentCreation.ts'
 import { abandonSubmission, unconfirmedReason } from '../core/sendingMessage.ts'
 import { clearAttachmentTray, discardAttachmentTray } from '../hooks/useAttachments.ts'
-import { listedAgents, refusalChangesList, writeOutcome, type WriteOutcome } from './model.ts'
+import { listedAgents, readsAgents, refusalChangesList, writeOutcome, type WriteOutcome } from './model.ts'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -98,6 +100,7 @@ export function useAgentWrites(
   creation?: { origin: string; deviceId: string; allowed: boolean },
   scope?: { deviceId: string; allowed: boolean; localConfirmation?: boolean },
 ) {
+  const api = useApi()
   const retained = useMemo(
     () => (creation ? new AgentCreation(creation.origin, creation.deviceId, creation.allowed) : undefined),
     [creation?.origin, creation?.deviceId, creation?.allowed],
@@ -124,13 +127,7 @@ export function useAgentWrites(
     busyStore.current = { retained, owner }
     busy.current = undefined
   }
-  const mounted = useRef(true)
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
+  const mounted = useMounted()
   useEffect(() => {
     if (!retained) return undefined
     const read = () => {
@@ -237,7 +234,7 @@ export function useAgentWrites(
         if (busy.current === attempt) busy.current = undefined
       }
     },
-    [onSettled, owner, retained, localConfirmation],
+    [api, onSettled, owner, retained, localConfirmation],
   )
   const run = useCallback(
     <T>(key: string, path: string, method: AgentWrite['method'], body: Record<string, unknown>) =>
@@ -318,7 +315,8 @@ export function useDelegation(
   /** The start went through but its 「记住…」 was not kept: the Host's reason, never the text. */
   onMemoryRefused?: (reason: string) => void,
 ) {
-  const key = `latch.delegation.${location.origin}.${snapshot.device.id}`
+  const api = useApi()
+  const key = `latch.delegation.${storageScope(api)}.${snapshot.device.id}`
   const [pendingByOwner, setPendingByOwner] = useState<ReadonlyMap<string, PendingSubmission>>(() => readPendingMap(key, delegationSlot))
   const [sendingOwners, setSendingOwners] = useState<ReadonlySet<string>>(() => new Set())
   const [outgoingByOwner, setOutgoingByOwner] = useState<ReadonlyMap<string, { submission: PendingSubmission; startedAt: number }>>(
@@ -343,6 +341,11 @@ export function useDelegation(
     setRefusedByOwner(new Map())
     setReasonsByOwner(new Map())
   }, [key])
+  // No longer allowed the private chats: a first message shown ahead of its chat goes with them.
+  const readable = readsAgents(snapshot)
+  useEffect(() => {
+    if (!readable) setAcceptedBySession(previous => (previous.size > 0 ? new Map() : previous))
+  }, [readable])
   const agents = useMemo(
     () => (snapshot.customAgents !== undefined ? listedAgents(snapshot as Pick<AppSnapshot, 'customAgents' | 'generalAgent'>) : undefined),
     [snapshot.customAgents, snapshot.generalAgent],
@@ -355,7 +358,7 @@ export function useDelegation(
       for (const [owner, submission] of previous) {
         if (!liveIds.has(owner) && !busyOwners.current.has(owner)) {
           removePendingEntry(key, submission.requestId, delegationSlot)
-          discardAttachmentTray(`topic:${owner}`)
+          discardAttachmentTray(api, `topic:${owner}`)
           if (!next) next = new Map(previous)
           next.delete(owner)
         }
@@ -392,7 +395,7 @@ export function useDelegation(
       }
       return next ?? previous
     })
-  }, [agents, key])
+  }, [api, agents, key])
   const setSendingOwner = useCallback((owner: string, on: boolean) => {
     if (on) busyOwners.current.add(owner)
     else busyOwners.current.delete(owner)
@@ -440,7 +443,7 @@ export function useDelegation(
       const { path, body } = submissionRequest(submission)
       const result = await api<{ sessionId?: string; memoryRefused?: string }>(path, { method: 'POST', body })
       removePendingEntry(key, submission.requestId, delegationSlot)
-      if (submission.customAgentId) clearAttachmentTray(`topic:${submission.customAgentId}`)
+      if (submission.customAgentId) clearAttachmentTray(api, `topic:${submission.customAgentId}`)
       setPendingByOwner(previous => {
         if (previous.get(owner)?.requestId !== submission.requestId) return previous
         const next = new Map(previous)

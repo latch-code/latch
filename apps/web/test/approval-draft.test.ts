@@ -5,10 +5,14 @@ import { EditorView } from '@codemirror/view'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { AppSnapshot, Approval, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { App } from '../src/App.tsx'
-import { api } from '../src/core/api.ts'
+import { pageApi } from '../src/core/api.ts'
 import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
 
-vi.mock('../src/core/api.ts', async original => ({ ...(await original<typeof import('../src/core/api.ts')>()), api: vi.fn() }))
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 vi.mock('../src/core/eventStream.ts', async original => ({
   ...(await original<typeof import('../src/core/eventStream.ts')>()),
   connectEventStream: vi.fn(),
@@ -99,7 +103,7 @@ afterEach(async () => {
   sessionStorage.clear()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
-  vi.mocked(api).mockReset()
+  api.mockReset()
 })
 
 const wait = async (ms: number) => act(async () => new Promise(resolve => setTimeout(resolve, ms)))
@@ -118,7 +122,7 @@ async function mountApp() {
   let revision = 1
   let state = stateOf(revision)
   const decisions: Array<Record<string, unknown>> = []
-  vi.mocked(api).mockImplementation(async (path: string, init?: { body?: unknown }) => {
+  api.mockImplementation(async (path: string, init?: { body?: unknown }) => {
     if (path === 'snapshot') return state.snapshot
     if (path === `approvals/${waiting.id}`) {
       decisions.push(init?.body as Record<string, unknown>)

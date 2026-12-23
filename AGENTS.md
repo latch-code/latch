@@ -80,7 +80,7 @@ LATCH_DATA_DIR=<临时目录> pnpm dev:web  # 仅开发；打开 Vite 打印的 
 - **插件页面只凭已批准的能力行事。** 隔离框无凭据，草稿只经 Host 固定工具沙箱构建；Host 按已应用清单核对（`via`）；会话用默认权限、无私有上下文，人放宽后不能继续；只用本插件方法与普通选项，秘密与路径只在本机由 Latch 改（[文档](docs/APP-PAGES.md)）。
 - **自定义是数据。** 只写允许的令牌，安全界面不可改（[文档](docs/CUSTOMIZATION.md)）。
 - **CLI 目录与配置。** Latch 可以读 CLI 自己的目录与配置（如生成的图片、额度用的密钥、会话日志的 tokens），Claude 的登录凭据除外；尽量不做侵入式改动。外部会话只经 ACP、直连或 SDK（Cursor 只用定义的密钥），均私有；删除时连同 Latch 开的 Harness 会话一起删，接入会话的原会话只在人这次勾选并先写审计后才删。
-- **其他电脑互不相通。** 桌面端经各自来源与分区，凭据按来源选取，绑定证书与身份（[文档](docs/ARCHITECTURE.md#桌面端与其他电脑)）。
+- **其他电脑互不相通。** 桌面端按电脑选凭据，绑定证书与身份；主窗口只收数据，不运行它的代码（[文档](docs/ARCHITECTURE.md#桌面端与其他电脑)）。
 - **Host 与 `pnpm latch` 不响应 SIGUSR1。** 启动 Host 的脚本、桌面端与 `pnpm latch` 都带 `--disable-sigusr1`，否则同用户进程能用 `process._debugProcess` 让持有秘密的进程打开调试端口；新增启动 Host 或处理秘密的入口同样加上。
 - **依赖供应链。** 依赖以精确版本写在 `pnpm-workspace.yaml` 的 `catalog`，`package.json` 只写 `catalog:`；新版本须发布满 7 天。放宽 `pnpm-workspace.yaml` 的供应链设置、新增例外（[格式](docs/TESTING.md#供应链金丝雀)）或 `allowBuilds` 条目都要所有者同意；改依赖、`pnpm-workspace.yaml` 或 `packageManager` 后跑 `pnpm check:supply`。
 - **共享安全编码。** 改 base32、指纹、`canonicalJson`、确认预览与 previewHash、`hashDisplay`、`escapeSecurityText` 或签名文本时，同时更新 `packages/testkit/vectors/security-v1.json`、`native/macos/LatchPresence.swift` 与各处实现（`apps/host/src/crypto.ts`、`auth.ts`（签名文本）、`presence*.ts`（确认预览）、`packages/core/src/node-kit/digest.ts`、`packages/protocol/src/text.ts`、`apps/web/src/core/deviceKey.ts`、`contentHash.ts`、`apps/desktop/src/credentials.cjs`），再 `pnpm build:presence` 并运行 `presence.test.ts`。

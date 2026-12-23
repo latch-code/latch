@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { HarnessCommandCatalogue, ModelRef, TaskMode } from '@latch-code/protocol'
-import { api } from '../core/api.ts'
+import type { HostApi } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 
 interface DraftCommands {
   harnessId: string
@@ -19,7 +20,7 @@ interface CommandRead {
 
 const pendingReads = new Map<string, CommandRead>()
 
-function readCommands(key: string, path: string, body: string): CommandRead {
+function readCommands(api: HostApi, key: string, path: string, body: string): CommandRead {
   const pending = pendingReads.get(key)
   if (pending) return pending
   const controller = new AbortController()
@@ -46,6 +47,7 @@ export function useHarnessCommandsState(
   input: DraftCommands | undefined,
   scope: string,
 ): { catalogue: HarnessCommandCatalogue | undefined; loading: boolean } {
+  const api = useApi()
   const path = input ? `agents/${encodeURIComponent(input.harnessId)}/commands` : undefined
   const body = input
     ? JSON.stringify({
@@ -56,7 +58,7 @@ export function useHarnessCommandsState(
         ...(input.worktree ? { worktree: true } : {}),
       })
     : undefined
-  const key = path && body ? JSON.stringify([scope, path, body]) : undefined
+  const key = path && body ? api.scope + JSON.stringify([scope, path, body]) : undefined
   const [result, setResult] = useState<{ key: string; catalogue: HarnessCommandCatalogue | null }>()
   useEffect(() => {
     setResult(undefined)
@@ -74,7 +76,7 @@ export function useHarnessCommandsState(
     }
     const read = () => {
       if (document.hidden || pending) return
-      const request = readCommands(key, path, body)
+      const request = readCommands(api, key, path, body)
       request.readers++
       pending = request
       void request.result.then(catalogue => {
@@ -96,7 +98,7 @@ export function useHarnessCommandsState(
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', visibility)
     }
-  }, [path, body, key])
+  }, [path, body, key, api])
   // Effect cleanup follows rendering: an old selection must already be hidden in the first render of its successor.
   const settled = key !== undefined && result?.key === key
   return {

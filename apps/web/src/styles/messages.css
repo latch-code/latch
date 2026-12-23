@@ -587,12 +587,13 @@
   font-size: var(--fs-ui);
   line-height: var(--lh-ui);
 }
-/* On the rail a row's light reaches 8 past its words on both sides. */
+/* On the rail a row's light reaches 8 past its words on both sides, on the right no further than the column's own edge. */
 .work-rows :is(.process-row, .tool-tray > .tool-card-header) {
-  width: calc(100% + var(--sp-16));
+  --reach: min(var(--sp-8), var(--gutter) - var(--ui-scrollbar-gutter));
+  width: calc(100% + var(--sp-8) + var(--reach));
   min-height: 26px;
-  margin: 0 calc(var(--sp-8) * -1);
-  padding: 0 var(--sp-8);
+  margin: 0 calc(var(--reach) * -1) 0 calc(var(--sp-8) * -1);
+  padding: 0 var(--reach) 0 var(--sp-8);
   transition: background-color var(--m-micro) var(--e-micro);
 }
 .work-rows :is(.process-row, .tool-tray > .tool-card-header):focus-visible {

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 
 import type { FileEditResult, FileMetadata } from '@latch-code/protocol'
 import { Button, ConfirmDialog, InlineNotice, StatusWord, useCopy, CopyGlyph } from '@latch-code/ui'
-import { ApiError, api, errorMessage, fileBytes, isUncertain, newRequestId } from '../core/api.ts'
+import { ApiError, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { useVisualViewportFit } from '../hooks/useVisualViewportFit.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -106,6 +107,7 @@ export function FileEditor({
   /** `reread`: the file changed, so the preview reads it again. */
   onClose(reread: boolean): void
 }) {
+  const api = useApi()
   // 载入最新 moves the version the editor works from; until then it is the one the preview read.
   const [base, setBase] = useState(initial?.base ?? { text, hash: baseHash })
   const [draft, setDraft] = useState(initial?.draft ?? text)
@@ -179,7 +181,7 @@ export function FileEditor({
   async function showTheirs(hash: string | undefined): Promise<void> {
     setPhase('conflict')
     try {
-      const bytes = new Uint8Array(await fileBytes(file.handle))
+      const bytes = new Uint8Array(await api.fileBytes(file.handle))
       const read = decodeEditable(bytes)
       setTheirs({ hash: (await editHash(bytes)) ?? hash ?? '', ...(read === undefined ? {} : { text: read }) })
     } catch {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, MouseEvent, PointerEvent, TouchEvent, WheelEvent } from 'react'
-import { useSurfaceVisibility } from './attend.ts'
+import { usePageVisible } from './attend.ts'
 
 type Mode = 'follow' | 'read'
 export interface ReadingAnchor {
@@ -1046,15 +1046,15 @@ export function useNewContentMark(
     surfaceAway?: boolean
     disconnected?: boolean
     restarted?: boolean
-    /** Optional test override for page/workspace visibility. */
+    /** Optional test override for page visibility. */
     hiddenOverride?: boolean | undefined
     sending: string
     /** Optional test clock. */
     now?: (() => number) | undefined
   },
 ): string | null {
-  const { workspace, pageVisible } = useSurfaceVisibility()
-  const hidden = hiddenOverride ?? (!pageVisible || !workspace.active)
+  const pageVisible = usePageVisible()
+  const hidden = hiddenOverride ?? !pageVisible
   const markRef = useRef<NewContentMark | null>(null)
   markRef.current ??= new NewContentMark(now)
   const mark = markRef.current

@@ -14,8 +14,8 @@ import {
   RefreshGlyph,
   WarningGlyph,
 } from '@latch-code/ui'
-import { api, inlineError } from '../core/api.ts'
-import { useSurfaceVisibility } from '../core/attend.ts'
+import { inlineError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { foundWithoutAdapter, presetsFound } from '../core/agentDetection.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import type { ShellRemoteControl } from '../core/shell.ts'
@@ -101,6 +101,7 @@ const COPY = defineCopy(
 
 /** The presets as the Host last looked for them, and why the last look failed (empty once one succeeds). */
 export function usePresetLook(initial: AgentPresetSettings[] | null = null) {
+  const api = useApi()
   const [presets, setPresets] = useState<AgentPresetSettings[] | null>(initial)
   const [failure, setFailure] = useState('')
   // Reading them makes the Host look again, which is what arriving somewhere or pressing 重新检测 wants.
@@ -259,10 +260,9 @@ export function RemoteSetupCard({
     }
   }
 
-  const { workspace } = useSurfaceVisibility()
   useEffect(() => {
-    if (workspace.active) void loadHarnesses(false)
-  }, [remote, workspace])
+    void loadHarnesses(false)
+  }, [remote])
 
   const readyToEnable = (harnesses ?? []).filter(item => item.presetId && !item.enabled && item.status === 'available')
   const missingPresets = AGENT_PRESETS.filter(

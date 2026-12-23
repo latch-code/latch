@@ -16,6 +16,7 @@ const turnsFrom = (from: number, to: number): Message[] =>
   ]).flat()
 
 let root: Root
+let unregister = () => {}
 let container: HTMLElement
 let shownFrom = 90
 const render = () =>
@@ -47,7 +48,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
-  registerHistoryLoader(null)
+  unregister()
 })
 
 describe('the conversation rail of a session that holds only its newest pages', () => {
@@ -63,7 +64,7 @@ describe('the conversation rail of a session that holds only its newest pages', 
       await render()
       return true
     })
-    registerHistoryLoader({ older: async () => false, until })
+    unregister = registerHistoryLoader({ older: async () => false, until })
     await render()
     const last = marks().at(-1)!
     last.focus()
@@ -80,7 +81,7 @@ describe('the conversation rail of a session that holds only its newest pages', 
       await render()
       return true
     })
-    registerHistoryLoader({ older, until: async () => false })
+    unregister = registerHistoryLoader({ older, until: async () => false })
     await render()
     const first = marks()[0]!
     first.focus()

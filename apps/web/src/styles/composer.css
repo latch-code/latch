@@ -860,6 +860,10 @@ button.prompt-chip {
     min-width: 28px;
     padding-inline: var(--sp-6);
   }
+  /* A new session names a mode that asks only where the model's name has its room too. */
+  .composer-toolbar .composer-permission[data-named] > .composer-permission-name {
+    display: none;
+  }
 }
 @container composer-stack (max-width: 359.98px) {
   form.composer > .composer-toolbar {
@@ -1488,6 +1492,34 @@ button.prompt-chip {
   flex-shrink: 0;
   margin-top: var(--sp-2);
   color: var(--muted);
+}
+.setup-install {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-4) var(--sp-12);
+  min-width: 0;
+  margin-top: var(--sp-4);
+}
+.setup-install-command {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 0 0 var(--sp-8);
+  border-radius: var(--r-6);
+  background: var(--sunken);
+}
+.setup-install-command code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: var(--fs-mono);
+  line-height: var(--lh-mono);
 }
 .setup-panel-link {
   justify-self: start;

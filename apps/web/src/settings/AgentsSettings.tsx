@@ -11,7 +11,8 @@ import {
   type HarnessOfferInfo,
   type HarnessOffersResponse,
 } from '@latch-code/protocol'
-import { api, ApiError, errorMessage, inlineError, isUncertain, MessageError } from '../core/api.ts'
+import { ApiError, errorMessage, inlineError, isUncertain, MessageError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { deviceAccess, type DeviceAccess } from '../core/permissions.ts'
 import { computerName, RUNS_AS_YOU_COPY, SETUP_COPY } from '../core/securityCopy.ts'
 import { currentShell } from '../core/shell.ts'
@@ -578,6 +579,7 @@ function AgentAdd({
   onSaved: () => void
   onCancel: () => void
 }) {
+  const api = useApi()
   const [name, setName] = useState(offer?.name ?? preset?.name ?? '')
   const [command, setCommand] = useState(offer?.command ?? preset?.command ?? '')
   const [args, setArgs] = useState((offer?.args ?? preset?.args ?? []).join('\n'))
@@ -890,6 +892,7 @@ export function AccountDialog({
   onAdded: (agent: AgentSettings, created: boolean) => void
   onClose: (unknown: boolean) => void
 }) {
+  const api = useApi()
   const form = useId()
   const [cursorId] = useState(() => (directories ? undefined : `cursor-key-${crypto.randomUUID()}`))
   // Latch makes the directory wherever it can then run the program's own login in it, and for Claude, signed in there
@@ -1157,6 +1160,7 @@ export function AgentPage({
   /** The desktop app on this Mac: the only place a command, its arguments or variables can change. */
   local?: boolean
 }) {
+  const api = useApi()
   const [saving, setSaving] = useState<'settings' | 'program' | null>(null)
   const busy = saving !== null
   const confirming = saving === 'program'
@@ -1677,7 +1681,7 @@ export function AgentRow({
     moved && agent.detected.path ? (
       <MiddleEllipsis text={agent.detected.path} className="settings-mono" />
     ) : !agent.verified || !preset ? (
-      <code className="agent-command">{[agent.command, ...agent.args].join(' ')}</code>
+      <MiddleEllipsis text={[agent.command, ...agent.args].join(' ')} className="settings-mono" />
     ) : accountBrand ? (
       // The folder each account keeps tells them apart; this Mac's own page has it.
       agent.accountPath && <MiddleEllipsis text={agent.accountPath} className="settings-mono" />
@@ -1947,12 +1951,13 @@ function defaultLabel(choice: DefaultHarnessChoice): string {
  * model menu, since a pin applies to new sessions on this Mac alone; any other device reads it.
  */
 function DefaultHarnessRow({ snapshot, onChanged }: { snapshot: AppSnapshot; onChanged: () => void | Promise<void> }) {
+  const api = useApi()
   const [error, setError] = useState('')
   const catalog = snapshot.catalog
   if (!catalog?.features?.pinnedDefaults) return null
-  const access = deviceAccess(snapshot, currentShell())
+  const access = deviceAccess(snapshot, currentShell(), api)
   const canPin = !access.legacy && access.local && access.admin
-  const choice = defaultHarnessChoice(catalog, readChoice(snapshot.device.id), access)
+  const choice = defaultHarnessChoice(catalog, readChoice(api, snapshot.device.id), access)
   const choose = async (value: string) => {
     setError('')
     const entry = choice.options.find(item => item.harness.id === value)
@@ -2029,6 +2034,7 @@ export function AgentsSettings({
   initialPage?: AgentPageTarget | undefined
   onOpenPlugin?: ((pluginId: string) => void) | undefined
 }) {
+  const api = useApi()
   const [data, setData] = useSectionRead('agents')
   const [error, setError] = useState('')
   const [accountPreset, setAccountPreset] = useState<AgentPreset>()
@@ -2045,7 +2051,7 @@ export function AgentsSettings({
   const [offered, setOffers] = useSectionRead('harnessOffers')
   const offers = offered ?? []
   // 「插件提供」 is for this Mac's desktop app with 管理, the only device that may add one.
-  const { local: offersLocal, admin: offersAdmin } = deviceAccess(snapshot, currentShell())
+  const { local: offersLocal, admin: offersAdmin } = deviceAccess(snapshot, currentShell(), api)
   const offersHere = offersLocal && offersAdmin
   // Reads overlap (the first paint, the re-check behind it, a toggle's own read): an answer counts only if no read issued
   // after it has answered already, so a slow re-check never puts back what a later read replaced.
@@ -2075,7 +2081,7 @@ export function AgentsSettings({
         }
       }
     },
-    [offersHere, setData, setOffers],
+    [api, offersHere, setData, setOffers],
   )
   const first = useRef(data === null)
   useEffect(() => {
@@ -2162,7 +2168,7 @@ export function AgentsSettings({
   if (data === null && error) return <InlineNotice tone="error">{error}</InlineNotice>
 
   const builtin = builtinHarness(snapshot.catalog)
-  const { local, admin } = deviceAccess(snapshot, currentShell())
+  const { local, admin } = deviceAccess(snapshot, currentShell(), api)
   const on = onComputer(local, snapshot.hostName)
   const { found, installable, installed, missing } = settingsEngines(data?.presets ?? [], data?.agents ?? [])
   const installableList = installableShown(installable, allInstallable)
@@ -2304,7 +2310,7 @@ export function AgentsSettings({
                   <span className="settings-row-note">{offer.pluginName}</span>
                 </span>
               }
-              description={<code className="agent-command">{[offer.command, ...offer.args].join(' ')}</code>}
+              description={<MiddleEllipsis text={[offer.command, ...offer.args].join(' ')} className="settings-mono" />}
               trailing={
                 <>
                   <span
@@ -2439,7 +2445,7 @@ export function AgentsSettings({
             // here leaves the account's page, which offers the same login.
             if (!created || accountPreset.login === undefined) return
             const surface = loginSurface(snapshot.catalog?.features)
-            if (surface.kind === 'latch') void loginRuns.start({ harnessId: item.id }).catch(() => undefined)
+            if (surface.kind === 'latch') void loginRuns.start(api, { harnessId: item.id }).catch(() => undefined)
             else if (surface.kind === 'system')
               void api(`harnesses/${encodeURIComponent(item.id)}/login-terminal`, { method: 'POST', body: {} }).catch(() => undefined)
           }}

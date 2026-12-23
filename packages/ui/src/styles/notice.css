@@ -95,6 +95,10 @@
 .ui-toast-glyph {
   color: var(--muted);
 }
+/* What it says gives way before its buttons do. */
+.ui-toast > span {
+  min-width: 0;
+}
 .ui-toast[data-tone='error'] .ui-toast-glyph {
   color: var(--red);
 }
@@ -192,8 +196,7 @@
 
 /*
  * Hint: a fact in a few words. An optional 14px lead (a brand mark or a muted glyph) and the label in muted caption
- * type; the detail is the label's tooltip. `inline` hints keep an ⓘ that unfolds the detail under the label in place,
- * starting on the label's column.
+ * type; the detail is the label's tooltip, or on an `inline` hint the tooltip of the one ⓘ after it.
  */
 .ui-hint {
   display: grid;
@@ -204,6 +207,11 @@
   color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
+}
+/* No mark before the words: they take their own width, and the ⓘ stands right after them. */
+.ui-hint[data-bare] {
+  grid-template-columns: minmax(0, max-content) auto;
+  column-gap: var(--sp-2);
 }
 .ui-hint-lead {
   display: inline-grid;

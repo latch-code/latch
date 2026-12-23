@@ -13,7 +13,8 @@ import { CornerDownRight } from 'lucide-react'
 import { Button, Icon, IconButton, InlineNotice, Menu, MoreGlyph, SegmentedControl, SendGlyph, Switch, Tooltip } from '@latch-code/ui'
 import { PromptEditor, type PromptInput } from '../composer/PromptEditor.tsx'
 import { readChoice } from '../composerChoice.ts'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { TEAM_COPY } from './copy.ts'
 import { autoPickHarnesses, memberChoice, memberStart, withPick } from './memberModel.ts'
 import { acceptanceTooLong, memberAtWork, nextHarness, tasksOf, teamOpen } from './model.ts'
@@ -431,6 +432,7 @@ export function MemberSpeakLine({
   onAct: (action: { op: 'steer'; prompt: string; delivery: TeamMemberDelivery }) => Promise<string | undefined>
   onClose: () => void
 }) {
+  const api = useApi()
   const [text, setText] = useState('')
   const [delivery, setDelivery] = useState<TeamMemberDelivery>('queue')
   const [canSteer, setCanSteer] = useState(false)
@@ -456,7 +458,7 @@ export function MemberSpeakLine({
     const controller = new AbortController()
     void readMemberDetail(controller.signal)
     return () => controller.abort()
-  }, [member.sessionId])
+  }, [api, member.sessionId])
 
   const effectiveDelivery: TeamMemberDelivery = delivery === 'steer' && !canSteer ? 'queue' : delivery
   const sending = busyKey === `${member.itemId}:steer`
@@ -627,9 +629,10 @@ export function AddMembersBox({
   page: TeamPage
   onClose: () => void
 }) {
+  const api = useApi()
   const ready = useMemo(() => autoPickHarnesses(catalog), [catalog])
   const deviceId = page.deviceId ?? ''
-  const remembered = useMemo(() => (deviceId ? readChoice(deviceId) : null), [deviceId])
+  const remembered = useMemo(() => (deviceId ? readChoice(api, deviceId) : null), [api, deviceId])
   const maxRows = Math.max(1, TEAM_LIMITS.members - team.members.length)
   const [rows, setRows] = useState(() => [makeTeamRow(nextHarness(team.members, ready, page.leadHarnessId))])
   const [error, setError] = useState('')

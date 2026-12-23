@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { HostView, PluginToolTrust, PluginToolTrustItem } from '@latch-code/protocol'
 import { Badge, Button, InlineNotice, Menu, SelectButton, StatusWord, type MenuItem } from '@latch-code/ui'
-import { api, ApiError, auditFailed, ClientError, errorMessage, inlineError } from '../core/api.ts'
+import { ApiError, auditFailed, ClientError, errorMessage, inlineError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { withConfirmation } from '../core/confirmations.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { NOTICE_COPY, presenceUnavailableText } from '../core/securityCopy.ts'
@@ -79,6 +80,7 @@ export function PluginToolTrustGroup({
   disabled: boolean
   onChanged?: () => void
 }) {
+  const api = useApi()
   useLocale()
   const [tools, setTools] = useState<PluginToolTrustItem[] | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -98,7 +100,7 @@ export function PluginToolTrustGroup({
         else setError(errorMessage(cause))
       }
     },
-    [pluginId],
+    [api, pluginId],
   )
 
   useEffect(() => {

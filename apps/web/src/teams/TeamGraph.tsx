@@ -1,5 +1,4 @@
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { ensureTeamStyles } from './loadTeamStyles.ts'
 import {
   TEAM_LIMITS,
   type Approval,
@@ -30,7 +29,7 @@ import { ApprovalDrawer, type ApprovalDrawerProps, type ApprovalStatus } from '.
 import { runClock } from '../conversation.ts'
 import type { UncertainChoice } from '../core/approvalDecision.ts'
 import { harnessName } from '../core/harnessName.ts'
-import { hostNow, parseTime, useTicker } from '../core/hostClock.ts'
+import { parseTime, useHostNow, useTicker } from '../core/hostClock.ts'
 import { formatNumber, useLocale } from '../core/i18n.ts'
 import type { ApprovalGate, DeviceAccess } from '../core/permissions.ts'
 import { TEAM_COPY, endWords, keptWords, memberWords } from './copy.ts'
@@ -113,8 +112,9 @@ export function MemberDiffBadge({ diff }: { diff: TeamMemberDiff | undefined }):
 
 function Elapsed({ since }: { since: string }) {
   useTicker('second')
+  const now = useHostNow()
   const started = parseTime(since)
-  return started === undefined ? null : <span className="team-clock">{runClock(hostNow() - started)}</span>
+  return started === undefined ? null : <span className="team-clock">{runClock(now - started)}</span>
 }
 
 /** Its changed files inside another member's scope: a small amber count, the paths on hover. */
@@ -617,9 +617,6 @@ export function TeamGraph({
   defaultOpen?: boolean
 }): ReactNode {
   useLocale()
-  useEffect(() => {
-    ensureTeamStyles()
-  }, [])
   const page = useContext(TeamPageContext)
   const rounds = useContext(RoundPageContext)
   const again = useAgain(team, page)

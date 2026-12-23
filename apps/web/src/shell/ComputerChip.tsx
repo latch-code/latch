@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Button, Icon, LaptopGlyph, Tooltip } from '@latch-code/ui'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -28,6 +29,7 @@ const COPY = defineCopy(
  * `stopping`: a call already sent may still run in the driver, which Latch cannot recall; the chip says 正在停止.
  */
 export function ComputerChip({ sessionId, stopping: ending = false }: { sessionId: string; stopping?: boolean }) {
+  const api = useApi()
   const [stopping, setStopping] = useState(false)
   const [failed, setFailed] = useState('')
   const stop = async () => {

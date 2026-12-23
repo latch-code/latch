@@ -9,7 +9,8 @@ import {
   type GitStagingView,
   type TaskSummary,
 } from '@latch-code/protocol'
-import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { ApiError, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { deliveryStateCache } from '../../core/sessionCache.ts'
 import { lineRefusal, retryEnds, selectionOf, STALE_CODES, type LinePick } from './staging.ts'
 
@@ -47,6 +48,7 @@ interface StagingWriteState {
 
 /** The signed-in shell owns unanswered writes, so closing a panel cannot discard the request. */
 export function useStagingWrites(summary: TaskSummary | undefined, { host, device }: Pick<AppSnapshot, 'host' | 'device'>) {
+  const api = useApi()
   const [sessions, setSessions] = useState<ReadonlyMap<string, StagingWriteState>>(new Map())
   const owner = JSON.stringify([host?.hostId, device.id])
   const authority = useRef({ owner })
@@ -122,6 +124,7 @@ export function useStaging(
   active: boolean,
   writes: ReturnType<typeof useStagingWrites>,
 ) {
+  const api = useApi()
   const base = `tasks/${encodeURIComponent(sessionId)}/git`
   const [readState, setReadState] = useState<{ sessionId: string; read: StagingRead }>(() => {
     const cached = deliveryStateCache.get(sessionId)
@@ -174,7 +177,7 @@ export function useStaging(
         if (mine === reading.current && !activeSignal?.aborted) setRevision(value => value + 1)
       }
     },
-    [base, sessionId, setRead],
+    [api, base, sessionId, setRead],
   )
 
   useEffect(() => {
@@ -204,7 +207,7 @@ export function useStaging(
   const diff = useCallback(
     (view: GitStagingView, path: string, signal: AbortSignal) =>
       api<GitHunkDiff>(`${base}/diff?${new URLSearchParams({ view, path }).toString()}`, { signal }),
-    [base],
+    [api, base],
   )
   return {
     ...writes,

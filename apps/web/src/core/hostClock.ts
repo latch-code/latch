@@ -1,29 +1,34 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
+import type { HostSource } from './hostEvents.ts'
+import { useApi } from './hostScope.tsx'
 
 /**
- * The Host's clock as this page sees it. Live times (how long a run or a tool has been going) are measured against the
+ * Each Host's clock as this page sees it. Live times (how long a run or a tool has been going) are measured against the
  * Host's own record of when it began, so they read the same on every device even when a phone's clock is off: each
  * snapshot and streamed state carries the Host's time, and the page keeps the offset between that and its own clock.
  * A change of the offset under a second is noise from the network and is ignored. An older Host sends no time; the
- * offset then stays zero.
+ * offset then stays zero. A computer whose clock is off shifts its own times only.
  */
-let offset = 0
+const offsets = new Map<string, number>()
 
-/** Observes a Host time received just now. */
-export function observeHostTime(hostTime: string | undefined, received: number = Date.now()): void {
+/** Observes the time `host` stated just now. */
+export function observeHostTime(host: HostSource, hostTime: string | undefined, received: number = Date.now()): void {
   if (typeof hostTime !== 'string') return
   const at = Date.parse(hostTime)
   if (!Number.isFinite(at)) return
   const next = at - received
-  if (Math.abs(next - offset) >= 1000) offset = next
+  if (Math.abs(next - (offsets.get(host.scope) ?? 0)) >= 1000) offsets.set(host.scope, next)
 }
 
-/** Now, on the Host's clock, in milliseconds. */
-export const hostNow = (): number => Date.now() + offset
+/** Now, on that Host's clock, in milliseconds. */
+export const hostNow = (host: HostSource): number => Date.now() + (offsets.get(host.scope) ?? 0)
 
-/** For tests: forgets the observed offset. */
+/** Now, on the clock of the Host of this place in the tree, as this render reads it. */
+export const useHostNow = (): number => hostNow(useApi())
+
+/** For tests: forgets the observed offsets. */
 export function resetHostClock(): void {
-  offset = 0
+  offsets.clear()
 }
 
 /** Milliseconds since the epoch of an ISO time a Host recorded, or undefined when it is absent or malformed. */
@@ -126,6 +131,9 @@ export function useTicker(rate: 'second' | 'minute' | false): number {
     set.add(listener)
     if (rate === 'second') armSeconds()
     else armMinutes()
+    // Back on stage, or live again: what was read before may be long past.
+    const step = rate === 'second' ? 1000 : 60_000
+    setNow(read => (Math.floor(read / step) === Math.floor(Date.now() / step) ? read : Date.now()))
     return () => {
       set.delete(listener)
       if (seconds.size === 0) disarmSeconds()

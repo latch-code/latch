@@ -2,6 +2,7 @@ import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useSta
 import type { SimulatorGestureHint, SimulatorInputEvent, SimulatorInputOwner, SimulatorLiveDescription } from '@latch-code/protocol'
 import { containedBox, deviceToPointer, pointerToDevice, uprightSize, uprightTransform } from './live.ts'
 import { watchLiveScreen } from './liveStream.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { defineCopy } from '../../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -59,6 +60,7 @@ const clamp = (value: number, max: number) => Math.min(max, Math.max(0, value))
  * with a short drag. Nothing here is kept: frames go straight to the canvas.
  */
 export function DeviceScreen({ udid, name, size, onState, onOwner, onInput, agentGesture }: DeviceScreenProps) {
+  const api = useApi()
   const canvas = useRef<HTMLCanvasElement>(null)
   const touchMark = useRef<HTMLSpanElement>(null)
   const hideMark = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -222,7 +224,7 @@ export function DeviceScreen({ udid, name, size, onState, onOwner, onInput, agen
   const endGesture = useEffectEvent(() => releaseInput())
   useEffect(() => {
     const frames: number[] = []
-    const stop = watchLiveScreen(udid, {
+    const stop = watchLiveScreen(api, udid, {
       reset() {
         endGesture()
         clearMark()
@@ -270,7 +272,7 @@ export function DeviceScreen({ udid, name, size, onState, onOwner, onInput, agen
       endGesture()
       clearMark()
     }
-  }, [udid, clearMark])
+  }, [api, udid, clearMark])
 
   useEffect(() => {
     const blur = () => endGesture()

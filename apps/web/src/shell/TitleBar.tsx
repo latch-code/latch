@@ -1,7 +1,8 @@
 import { SHELL_COPY } from './copy.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
-import { ArrowLeft, CloudUpload, ExternalLink, Store } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { ArrowLeft, CloudUpload, Store } from 'lucide-react'
+import { useCallback, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import {
   Count,
   ChevronLeftGlyph,
@@ -11,15 +12,13 @@ import {
   InboxGlyph,
   PanelLeftGlyph,
   NewSessionGlyph,
-  LaptopGlyph,
   FolderGlyph,
   SettingsGlyph,
   TerminalGlyph,
 } from '@latch-code/ui'
-import { currentShell, lightsStyle, shellComputers, useTrafficLights } from '../core/shell.ts'
+import { currentShell, lightsStyle, useTrafficLights } from '../core/shell.ts'
+import { useHostRegistry } from '../core/hostRegistry.tsx'
 import { DEVELOPMENT_PROFILE } from '../core/commands.ts'
-import { hostView } from '../core/permissions.ts'
-import { computerName } from '../core/securityCopy.ts'
 import { waitingCount } from '../sessions.ts'
 import { BrandMark } from '../components/ui.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -29,7 +28,7 @@ import { shortcutKeys } from '../workbenchShortcuts.ts'
 import { NotificationCenter } from './NotificationCenter.tsx'
 import { ShellUpdateCheck } from './UpdateCheck.tsx'
 import { WorkbenchPanes } from './WorkbenchPanes.tsx'
-import { WorkbenchComputer } from './WorkbenchNav.tsx'
+import { HeadComputer, WorkbenchComputer } from './WorkbenchNav.tsx'
 import { ViewSwitch } from './ViewSwitch.tsx'
 import { canOfferCloudHandoff } from '../handoffs/CloudHandoffDialog.tsx'
 import type { ShellState } from './useShellLayout.tsx'
@@ -38,7 +37,6 @@ import { defineCopy, plural } from '../core/i18n.ts'
 const COPY = defineCopy(
   {
     waiting: (count: number) => `${count} 项等你处理`,
-    openSeparateWindow: '在单独窗口打开',
     devProfile: 'Latch 独立开发环境',
     remoteSettings: (name: string) => `设置 ${name}`,
     sshTools: 'SSH 终端与端口',
@@ -47,7 +45,6 @@ const COPY = defineCopy(
   },
   {
     waiting: (count: number) => plural(count, { one: '{n} item needs your attention', other: '{n} items need your attention' }),
-    openSeparateWindow: 'Open in separate window',
     devProfile: 'Latch development environment',
     remoteSettings: (name: string) => `Settings for ${name}`,
     sshTools: 'SSH terminal and ports',
@@ -63,6 +60,10 @@ const COPY = defineCopy(
  * 1280 an open right panel's strip shares the row: the panel's column starts at the window's top and its strip keeps this
  * end clear. Keeping one `.titlebar` and `.titlebar-lead` across 对话 ⇄ 看板 lets the view switch stay mounted and hold
  * focus through a switch. On the desktop app the row moves the window, except over its controls.
+ *
+ * With another computer on stage the row is shared. This Mac's shell keeps the window's part, which stays where it is
+ * whatever is on stage: the lights' inset, the brand, 对话 | 看板 and the sidebar's toggle, over the stage when the
+ * sidebar is shut. The computer on stage draws the rest (`embedded`), exactly as this Mac's own would stand there.
  */
 export function TitleBar({
   shell,
@@ -91,6 +92,7 @@ export function TitleBar({
     openApprovals,
     setTitleSlot,
   } = shell
+  const registry = useHostRegistry()
   const spaces = shellSpaces(shell)
   const desktop = currentShell()
   const lights = useTrafficLights()
@@ -98,122 +100,144 @@ export function TitleBar({
   // The button shows only while something waits, so its count is told the value it rose from.
   const approvalsBefore = useLivePrevious(approvals)
   const sessions = route.entry === 'sessions'
-  const board = shell.board
-  const embedded = shell.embeddedStage
-  const hostId = hostView(snapshot)?.hostId
-  // What the shut panel would otherwise offer stays one click away here.
-  const shut = !board && (embedded || (sidebarColumn ? sidebarCollapsed : drawerMode && sessions))
+  const embedded = shell.layer
+  const board = shell.board && !embedded
+  /** A 待办 of the computer on stage, in its conversation's place: the row keeps what stands for that computer. */
+  const itemPage = shell.board && embedded
+  /** This Mac's row while another computer is on stage: only the window's own part is drawn. */
+  const frameOnly = !embedded && !shell.onStage
+  const hostId = shell.ownHostId
+  const shut = !board && (embedded || sidebarColumn ? sidebarCollapsed : drawerMode && sessions)
+  // What the shut panel would otherwise offer stays one click away here, for the computer whose row this is.
+  const offers = shut && !frameOnly
   // With two places, the shut lead holds the way between them, and the place's own primary.
   const placed = spaces !== undefined && (sessions || route.entry === 'agents')
   const pendingStart =
     sessions && route.start && !board && Boolean(shell.catalog?.features?.messageIdentity && shell.submission.startingMessage)
-  const startContext = sessions && route.start && !board && !pendingStart
+  const startContext = sessions && route.start && !shell.board && !pendingStart
   const project = startContext && shell.catalog?.workspaces.find(item => item.id !== 'default' && item.id === shell.choice.workspaceId)
-  const showCloudHandoff = Boolean(onOpenCloudHandoff) && canOfferCloudHandoff(shell)
+  const showCloudHandoff = !embedded && Boolean(onOpenCloudHandoff) && canOfferCloudHandoff(shell)
   // On tablets in sessions the 60px navigation rail carries the view switch; everywhere else the titlebar's lead does.
-  const viewInTabletRail = !embedded && shell.viewport === 'tablet' && !board && sessions
+  const viewInTabletRail = !embedded && shell.viewport === 'tablet' && !board && (sessions || frameOnly)
+  // The window has one notification list, this Mac's. Its bell stands in the title row of whichever computer is on stage.
+  const provideSlot = registry?.provideFrameSlot
+  const bellSlot = useCallback(
+    (node: HTMLElement | null) => {
+      if (hostId) provideSlot?.(hostId, node)
+    },
+    [provideSlot, hostId],
+  )
+  const stagedBell = frameOnly ? (registry?.frameSlot ?? null) : null
   return (
     <div
       ref={titlebar}
       className="titlebar"
       data-board={board ? '' : undefined}
       data-embedded={embedded ? '' : undefined}
-      data-lights={lights ? '' : undefined}
-      style={lightsStyle(desktop)}
+      data-frame-only={frameOnly ? '' : undefined}
+      // The lights stand over this Mac's lead; the row of a computer on stage starts after it.
+      data-lights={lights && !embedded ? '' : undefined}
+      style={embedded ? undefined : lightsStyle(desktop)}
       data-shut={shut ? '' : undefined}
-      data-waiting={!board && approvals > 0 ? '' : undefined}
-      data-spaces={shut && placed ? '' : undefined}>
-      <div className="titlebar-lead">
-        {embedded && !board && <WorkbenchComputer shell={shell} />}
-        {!embedded && (board || (!shut && (sidebarColumn || !sessions))) && (
-          <span className="titlebar-wordmark">
-            <BrandMark size={20} />
-            <span className="titlebar-wordmark-text" title={DEVELOPMENT_PROFILE ? COPY.devProfile : undefined}>
-              {DEVELOPMENT_PROFILE ? (
-                <>
-                  <span aria-hidden="true">Dev</span>
-                  <span className="sr-only">{COPY.devProfile}</span>
-                </>
-              ) : (
-                'Latch'
-              )}
+      data-waiting={!board && !frameOnly && approvals > 0 ? '' : undefined}
+      data-spaces={offers && placed ? '' : undefined}>
+      {(!embedded || shut) && (
+        <div className="titlebar-lead">
+          {!embedded && (board || (!shut && (sidebarColumn || !sessions))) && (
+            <span className="titlebar-wordmark">
+              <BrandMark size={20} />
+              <span className="titlebar-wordmark-text" title={DEVELOPMENT_PROFILE ? COPY.devProfile : undefined}>
+                {DEVELOPMENT_PROFILE ? (
+                  <>
+                    <span aria-hidden="true">Dev</span>
+                    <span className="sr-only">{COPY.devProfile}</span>
+                  </>
+                ) : (
+                  'Latch'
+                )}
+              </span>
             </span>
-          </span>
-        )}
-        {!shell.marketplace && !viewInTabletRail && (
-          <div className="titlebar-view-slot">
-            <ViewSwitch
-              className="shell-view-switch"
-              icons
-              value={shell.preferences.workView}
-              waiting={boardWaiting}
-              onSwitch={view => {
-                if (!embedded && view === 'board') shell.returnToLocalStage()
-              }}
-            />
-          </div>
-        )}
-        {!board
-          && !embedded
-          && (sidebarColumn ? (
-            <IconButton
-              ref={sidebarToggle}
-              label={sidebarCollapsed ? SHELL_COPY.expandSidebar : SHELL_COPY.collapseSidebar}
-              icon={PanelLeftGlyph}
-              shortcut={shortcutKeys('sidebar', desktop !== null) ?? undefined}
-              aria-controls="session-navigation"
-              aria-expanded={!sidebarCollapsed}
-              onClick={() => {
-                setSidebarShut(!sidebarCollapsed)
-              }}
-            />
-          ) : (
-            sessions && (
-              <IconButton
-                label={SHELL_COPY.openSessions}
-                icon={PanelLeftGlyph}
-                aria-controls="session-navigation"
-                aria-expanded={drawer.open}
-                onClick={() => {
-                  drawer.show()
-                }}
+          )}
+          {/* 看板 is this Mac's: its switch stays with the window's lead and brings this Mac back on stage. */}
+          {!embedded && !shell.marketplace && !viewInTabletRail && (
+            <div className="titlebar-view-slot">
+              <ViewSwitch
+                className="shell-view-switch"
+                icons
+                value={shell.preferences.workView}
+                waiting={boardWaiting}
+                onView={shell.showView}
               />
-            )
-          ))}
-        {shut && (
-          <>
-            {placed && <SpaceButtons {...spaces} />}
-            {placed && shell.space === 'agents' ? (
-              <ShellNewAgent shell={shell} compact />
-            ) : sessions ? (
+            </div>
+          )}
+          {!board
+            && !embedded
+            && (sidebarColumn ? (
               <IconButton
-                label={SHELL_COPY.startSession}
-                data-space-primary=""
-                icon={NewSessionGlyph}
-                pressed={route.start === true}
-                onClick={startNew}
+                ref={sidebarToggle}
+                label={sidebarCollapsed ? SHELL_COPY.expandSidebar : SHELL_COPY.collapseSidebar}
+                icon={PanelLeftGlyph}
+                shortcut={shortcutKeys('sidebar', desktop !== null) ?? undefined}
+                aria-controls="session-navigation"
+                aria-expanded={!sidebarCollapsed}
+                onClick={() => {
+                  setSidebarShut(!sidebarCollapsed)
+                }}
               />
             ) : (
-              <IconButton
-                label={SHELL_COPY.backToSession}
-                icon={ArrowLeft}
-                onClick={() => {
-                  goEntry('sessions')
-                }}
-              />
-            )}
-            {approvals > 0 && (
-              <IconButton
-                label={COPY.waiting(approvals)}
-                icon={InboxGlyph}
-                badge={<Count tone="warn" value={approvals} from={approvalsBefore} />}
-                onClick={openApprovals}
-              />
-            )}
-          </>
-        )}
-      </div>
-      {board ? (
+              sessions && (
+                <IconButton
+                  label={SHELL_COPY.openSessions}
+                  icon={PanelLeftGlyph}
+                  aria-controls="session-navigation"
+                  aria-expanded={drawer.open}
+                  onClick={() => {
+                    drawer.show()
+                  }}
+                />
+              )
+            ))}
+          {offers && (
+            <>
+              {placed && <SpaceButtons {...spaces} />}
+              {placed && shell.space === 'agents' ? (
+                <ShellNewAgent shell={shell} compact />
+              ) : sessions ? (
+                <IconButton
+                  label={SHELL_COPY.startSession}
+                  data-space-primary=""
+                  icon={NewSessionGlyph}
+                  pressed={route.start === true}
+                  onClick={startNew}
+                />
+              ) : (
+                <IconButton
+                  label={SHELL_COPY.backToSession}
+                  icon={ArrowLeft}
+                  onClick={() => {
+                    goEntry('sessions')
+                  }}
+                />
+              )}
+              {approvals > 0 && (
+                <IconButton
+                  label={COPY.waiting(approvals)}
+                  icon={InboxGlyph}
+                  badge={<Count tone="warn" value={approvals} from={approvalsBefore} />}
+                  onClick={openApprovals}
+                />
+              )}
+            </>
+          )}
+        </div>
+      )}
+      {frameOnly ? (
+        <>
+          {/* Kept mounted, as below: the pages under the stage still hold their place in it. */}
+          <header ref={setTitleSlot} className="topbar titlebar-page" hidden />
+          {stagedBell && createPortal(<NotificationCenter shell={shell} />, stagedBell)}
+        </>
+      ) : board ? (
         <>
           <div className="titlebar-board-computer">
             <WorkbenchComputer shell={shell} />
@@ -237,20 +261,15 @@ export function TitleBar({
       ) : (
         <>
           {/* Keep `.titlebar-page` mounted across session <-> agent switches so `titleSlot` is already populated on Frame 0 (zero 52px header portal jump). */}
-          <header ref={setTitleSlot} className="topbar titlebar-page" hidden={sessions && !route.start}>
+          <header ref={setTitleSlot} className="topbar titlebar-page" hidden={itemPage || (sessions && !route.start)}>
             {(!sessions || route.start) && (
               <>
                 {shell.marketplace && !shell.marketplaceBackInPage && (
                   <IconButton label={SHELL_COPY.back} icon={ChevronLeftGlyph} onClick={shell.dismissMarketplace} />
                 )}
-                {startContext && (!embedded || project) && (
+                {startContext && (
                   <div className="work-landing-context">
-                    {!embedded && (
-                      <span>
-                        <Icon icon={LaptopGlyph} size={12} />
-                        {desktop?.remote ? shell.computer : computerName(snapshot.hostName)}
-                      </span>
-                    )}
+                    <HeadComputer shell={shell} size={12} />
                     {project && (
                       <span>
                         <Icon icon={FolderGlyph} size={12} />
@@ -262,8 +281,13 @@ export function TitleBar({
               </>
             )}
           </header>
+          {itemPage && (
+            <div className="titlebar-board-computer work-landing-context">
+              <HeadComputer shell={shell} size={12} />
+            </div>
+          )}
           {/* Shut, the sidebar's foot stands here: 设置, 额度与用量 and 检查更新, left of an open right panel. */}
-          {((sidebarColumn && sidebarCollapsed) || embedded) && (
+          {(embedded || sidebarColumn) && sidebarCollapsed && (
             <div className="titlebar-foot">
               {shell.canBrowseMarketplace && (
                 <IconButton
@@ -276,20 +300,21 @@ export function TitleBar({
               )}
               {shell.entries.includes('settings') && (
                 <IconButton
-                  label={desktop?.remote ? COPY.remoteSettings(shell.computer) : SHELL_COPY.settings}
-                  data-testid="open-settings"
+                  label={embedded || desktop?.remote ? COPY.remoteSettings(shell.computer) : SHELL_COPY.settings}
+                  data-testid={embedded ? 'open-computer-settings' : 'open-settings'}
                   icon={SettingsGlyph}
-                  shortcut={shortcutKeys('settings', desktop !== null) ?? undefined}
+                  shortcut={embedded ? undefined : (shortcutKeys('settings', desktop !== null) ?? undefined)}
                   onClick={() => shell.goEntry('settings')}
                 />
               )}
               {shell.access.scopes.has('view') && <UsageEntry />}
-              <ShellUpdateCheck shell={shell} />
+              {/* Latch's own update is the window's: it stays at the sidebar's foot. */}
+              {!embedded && <ShellUpdateCheck shell={shell} />}
             </div>
           )}
           <div className="titlebar-views">
             {draftSummary}
-            <NotificationCenter shell={shell} />
+            {embedded ? <span ref={bellSlot} className="titlebar-frame-slot" /> : <NotificationCenter shell={shell} />}
             {showCloudHandoff && (
               <IconButton
                 label={COPY.cloudHandoff}
@@ -308,16 +333,7 @@ export function TitleBar({
                 onClick={shell.openSshTools}
               />
             )}
-            <WorkbenchPanes shell={shell} />
-            {embedded && hostId && (
-              <IconButton
-                label={COPY.openSeparateWindow}
-                tooltip={COPY.openSeparateWindow}
-                icon={ExternalLink}
-                data-open-separate-window=""
-                onClick={() => void shellComputers()?.open(hostId)}
-              />
-            )}
+            {!itemPage && <WorkbenchPanes shell={shell} />}
           </div>
         </>
       )}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isFileMention, type FileContext, type FileMention } from '@latch-code/protocol'
-import { api, ApiError, errorMessage, MessageError } from '../core/api.ts'
+import { ApiError, errorMessage, MessageError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { registerAuthorityCleanup } from '../core/authorityRegistry.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { fileRoute } from '../preview/fileContext.ts'
@@ -39,10 +40,11 @@ export function heldMatches<T extends { path: string }>(files: readonly T[], que
 }
 
 export function useMentionFileSearch(context: FileContext | undefined, query: string) {
+  const api = useApi()
   const path = context && fileRoute(context, 'search')
   const harnessId = context?.kind === 'workspace' ? context.harnessId : undefined
-  const scope = path && JSON.stringify([path, harnessId])
-  const key = path && JSON.stringify([path, harnessId, query])
+  const scope = path && api.scope + JSON.stringify([path, harnessId])
+  const key = path && api.scope + JSON.stringify([path, harnessId, query])
   const held = useRef<{ scope: string; files: MentionFile[] } | undefined>(undefined)
   const [result, setResult] = useState<{ key: string; search: Search }>()
   const request = useRef<{ key: string; read(cursor?: string): void } | undefined>(undefined)
@@ -132,7 +134,7 @@ export function useMentionFileSearch(context: FileContext | undefined, query: st
       controller.abort()
       request.current = undefined
     }
-  }, [path, harnessId, query, key, scope])
+  }, [path, harnessId, query, key, scope, api])
   const readMore = useCallback(
     (cursor?: string) => {
       if (request.current && request.current.key === key) request.current.read(cursor)

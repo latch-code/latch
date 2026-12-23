@@ -18,15 +18,13 @@
     }
     /* AgentChat and AgentWorkbench share the exact same 52px topbar-frame geometry as active Agent chats and Group
      Chat Rooms, spanning row 1 on desktop for zero vertical jump across 对话 / 主页 / 代码会话 / 协作 and room
-     switching. Keep z-index below `.titlebar-views` (z-index: 3) so top-right window controls remain clickable. */
-    .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage]) > .agents-page[data-view='chat'] {
+     switching. Keep z-index below `.titlebar-views` (z-index: 3) so top-right window controls remain clickable; the
+     room the head leaves them is in workbench-v8.css with its other padding, whose layer wins over this one. */
+    .app-shell:not([data-sidebar='collapsed']) > .agents-page[data-view='chat'] {
       grid-row: 1 / 3;
       z-index: 2;
     }
-    .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage])
-      > .agents-page[data-view='chat']
-      .agent-chat-main
-      > .topbar-frame:not([data-phone]) {
+    .app-shell:not([data-sidebar='collapsed']) > .agents-page[data-view='chat'] .agent-chat-main > .topbar-frame:not([data-phone]) {
       -webkit-app-region: drag;
     }
     :root:is([data-resizing], [data-pin-dragging])
@@ -36,29 +34,7 @@
       > .topbar-frame:not([data-phone]) {
       -webkit-app-region: no-drag;
     }
-    .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage])
-      > .agents-page[data-view='chat']
-      .agent-chat:not([data-profile])
-      .agent-chat-main
-      > .topbar-frame:not([data-phone]) {
-      padding-right: max(var(--sp-16), calc(var(--window-controls) + var(--sp-16)));
-    }
-    .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage]):has(> .titlebar > .titlebar-views:not(:empty))
-      > .agents-page[data-view='chat']
-      .agent-chat:not([data-profile])
-      .agent-chat-main
-      > .topbar-frame:not([data-phone])::after {
-      content: '';
-      position: absolute;
-      top: calc(var(--title-row) / 2);
-      inset-inline-end: calc(var(--window-controls) + var(--sp-8));
-      width: 1px;
-      height: 16px;
-      transform: translateY(-50%);
-      background: var(--line);
-      pointer-events: none;
-    }
-    .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage]) > .agents-page[data-view='chat'] .agent-chat-profile {
+    .app-shell:not([data-sidebar='collapsed']) > .agents-page[data-view='chat'] .agent-chat-profile {
       padding-top: var(--title-row);
     }
     .app-shell > .agents-page > .settings-layout {
@@ -66,18 +42,15 @@
     }
   }
   @media (min-width: 1280px) {
-    .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage]) > .agents-page[data-view='chat'] .agent-chat-profile {
+    .app-shell:not([data-sidebar='collapsed']) > .agents-page[data-view='chat'] .agent-chat-profile {
       padding-top: 0;
     }
-    .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage])
-      > .agents-page[data-view='chat']
-      .agent-chat-profile
-      .agent-profile-head {
+    .app-shell:not([data-sidebar='collapsed']) > .agents-page[data-view='chat'] .agent-chat-profile .agent-profile-head {
       height: var(--title-row);
       padding-inline-end: calc(var(--window-controls) + var(--sp-12));
       border-bottom: 1px solid var(--line);
     }
-    .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage])
+    .app-shell:not([data-sidebar='collapsed'])
       > .agents-page[data-view='chat']
       .agent-chat-profile
       .agent-profile-head
@@ -2781,13 +2754,6 @@
   .agents-page .settings-nav-pane[hidden] {
     display: none;
   }
-  .agents-page .settings-panel > :is(.workbench-home, .workbench-sessions) {
-    position: relative;
-    inset: auto;
-    flex: 1;
-    min-height: 0;
-    margin: 0;
-  }
   .agents-home-content {
     width: 100%;
     max-width: var(--content-width);
@@ -2798,9 +2764,6 @@
   }
   .agents-home-content .banner-region {
     padding: var(--sp-8) 0;
-  }
-  .agents-home-waiting.work-overview {
-    padding: 0;
   }
   .agents-home-schedule-row,
   .agents-home-schedule-row.ui-button {
@@ -2975,9 +2938,6 @@
   .work-decision-compact-meta > .agent-avatar {
     flex-shrink: 0;
   }
-  .workbench-session-row.agent-topic-row {
-    grid-template-columns: 16px minmax(0, 1.6fr) minmax(0, 1fr) 64px;
-  }
   .agent-topic-mark {
     display: inline-flex;
     overflow: visible;
@@ -2992,15 +2952,6 @@
     border: 1px solid var(--line);
     border-radius: var(--r-12);
     background: var(--raised);
-  }
-  .agent-all-schedules .workbench-session-group-head {
-    min-height: 0;
-    padding-bottom: var(--sp-10);
-    border-bottom: 1px solid var(--line);
-  }
-  .agent-all-schedules .workbench-session-group-head h2 {
-    font-size: var(--fs-heading);
-    line-height: var(--lh-heading);
   }
   .agent-all-schedules .agent-schedule-group > .agent-schedules {
     margin-top: var(--sp-12);
@@ -3057,12 +3008,6 @@
     min-height: 44px;
   }
   @media (max-width: 767.98px) {
-    .workbench-session-row.agent-topic-row {
-      grid-template-columns: 16px minmax(0, 1fr) 54px;
-    }
-    .agents-page .settings-panel > .workbench-sessions {
-      padding: calc(var(--sp-16) + env(safe-area-inset-top)) var(--sp-16) calc(var(--sp-16) + env(safe-area-inset-bottom));
-    }
     .agents-root .space-agent {
       min-height: 44px;
     }
@@ -3088,14 +3033,6 @@
   .agents-page .work-decision-context {
     min-width: 0;
     flex-wrap: nowrap;
-  }
-
-  /* 顶栏 layout on a phone: the root page's own top holds the places and 设置, so the tab bar gives way, as on Code's home. */
-  @media (max-width: 767.98px) {
-    .agents-page .settings-bar.workbench-phone-heading {
-      min-height: 52px;
-      padding-bottom: var(--sp-4);
-    }
   }
   .agent-frame:not([data-phone]) .agent-frame-actions {
     flex-shrink: 0;
@@ -5586,7 +5523,9 @@
     flex: 1;
     min-width: 0;
     padding: var(--sp-4) var(--sp-4);
+    border: 0;
     border-radius: var(--r-6);
+    background: transparent;
     color: inherit;
     font-size: var(--fs-caption);
     line-height: var(--lh-caption);
@@ -5684,6 +5623,12 @@
     font-weight: 400;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .unified-im-preview[data-remote-state='waiting'] {
+    color: var(--amber);
+  }
+  .unified-im-preview[data-remote-state='failed'] {
+    color: var(--red);
   }
   .unified-im-preview[data-tone='waiting'] {
     color: var(--amber);
@@ -5838,5 +5783,44 @@
     color: var(--ink-2);
     font-size: var(--fs-meta);
     line-height: var(--lh-meta);
+  }
+}
+
+/* The shell's own surfaces fitted to 我的 Agent's pages: after the shell's sheets, which no rule above can overrule. */
+@layer app.post-shell {
+  .agents-page .settings-panel > :is(.workbench-home, .workbench-sessions) {
+    position: relative;
+    inset: auto;
+    flex: 1;
+    min-height: 0;
+    margin: 0;
+  }
+  .agents-home-waiting.work-overview {
+    padding: 0;
+  }
+  .workbench-session-row.agent-topic-row {
+    grid-template-columns: 16px minmax(0, 1.6fr) minmax(0, 1fr) 64px;
+  }
+  .agent-all-schedules .workbench-session-group-head {
+    min-height: 0;
+    padding-bottom: var(--sp-10);
+    border-bottom: 1px solid var(--line);
+  }
+  .agent-all-schedules .workbench-session-group-head h2 {
+    font-size: var(--fs-heading);
+    line-height: var(--lh-heading);
+  }
+  @media (max-width: 767.98px) {
+    .workbench-session-row.agent-topic-row {
+      grid-template-columns: 16px minmax(0, 1fr) 54px;
+    }
+    .agents-page .settings-panel > .workbench-sessions {
+      padding: calc(var(--sp-16) + env(safe-area-inset-top)) var(--sp-16) calc(var(--sp-16) + env(safe-area-inset-bottom));
+    }
+    /* The root page's own top holds the places and 设置, so the tab bar gives way, as on Code's home. */
+    .agents-page .settings-bar.workbench-phone-heading {
+      min-height: 52px;
+      padding-bottom: var(--sp-4);
+    }
   }
 }

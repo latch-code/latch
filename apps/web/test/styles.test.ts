@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { pathToFileURL } from 'node:url'
+import { basename, dirname, join, relative } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { themeColorFor } from '../src/preferences.ts'
 
@@ -85,6 +86,180 @@ const list = (selector: string) => {
 
 const where = ({ file, selector, property, value }: Declaration) => `${file} ${selector} { ${property}: ${value} }`
 
+/** The blocks of `text` with their heads, not those inside them. */
+function* blocks(text: string): Generator<[head: string, inner: string]> {
+  for (let at = 0, open = text.indexOf('{'); open >= 0; open = text.indexOf('{', at)) {
+    const inner = body(text, open)
+    yield [text.slice(at, open).split(';').at(-1)!.replace(/\s+/gu, ' ').trim(), inner]
+    at = open + inner.length + 2
+  }
+}
+
+/** One compound of a selector, by its simple selectors, and how it stands to the compound before it. */
+interface Step {
+  joined: string
+  simple: string[]
+}
+/** A rule of a sub-layer of app, once for each selector it lists. */
+interface Placed {
+  file: string
+  rank: number
+  selector: string
+  steps: Step[]
+  weight: number[]
+  /** The window widths it holds in. */
+  widths: [number, number]
+  set: Array<[property: string, value: string]>
+}
+
+const SIMPLE = /::?[\w-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[^\]]*\]|[.#]?[\w-]+|\*/gu
+/** `:is(…)` and `:where(…)` written out, one selector for each choice. */
+const choices = (selector: string): string[] => {
+  const at = /:(?:is|where)\(/u.exec(selector)
+  if (!at) return [selector]
+  const open = at.index + at[0].length - 1
+  let end = open
+  for (let depth = 0; end === open || depth > 0; end++) depth += selector[end] === '(' ? 1 : selector[end] === ')' ? -1 : 0
+  return list(selector.slice(open + 1, end - 1)).flatMap(item => choices(selector.slice(0, at.index) + item + selector.slice(end)))
+}
+const steps = (selector: string): Step[] => {
+  const found: Step[] = []
+  let joined = ''
+  let depth = 0
+  let compound = ''
+  for (const char of `${selector} `) {
+    if (char === '(' || char === '[') depth++
+    if (char === ')' || char === ']') depth--
+    if (depth > 0 || !/[\s>+~]/u.test(char)) {
+      compound += char
+      continue
+    }
+    if (compound) {
+      // `:not(a, b)` is `:not(a):not(b)`.
+      const simple = [...compound.matchAll(SIMPLE)].flatMap(([part]) =>
+        part.startsWith(':not(') ? list(part.slice(5, -1)).map(item => `:not(${item})`) : [part],
+      )
+      found.push({ joined, simple })
+      compound = ''
+      joined = ' '
+    }
+    if (/[>+~]/u.test(char)) joined = char
+  }
+  return found
+}
+const compare = (one: number[], other: number[]) => one.map((count, at) => count - other[at]).find(Boolean) ?? 0
+/** Specificity: ids, then classes with attributes and states, then elements. */
+const weigh = (selector: string): number[] =>
+  steps(selector)
+    .flatMap(step => step.simple)
+    .map(simple => {
+      const inside = /^:(is|not|has|where)\((.*)\)$/su.exec(simple)
+      if (inside) return inside[1] === 'where' ? [0, 0, 0] : list(inside[2]).map(weigh).toSorted(compare).at(-1)!
+      return [simple.startsWith('#'), /^(?:[.[]|:(?!:))/u.test(simple), /^(?:::|[a-z])/u.test(simple)].map(Number)
+    })
+    .reduce((sum, part) => sum.map((count, at) => count + part[at]), [0, 0, 0])
+
+function place(file: string, rank: number, text: string, widths: [number, number] = [0, Infinity]): Placed[] {
+  return [...blocks(text)].flatMap(([head, inner]) => {
+    if (/^@(?:media|container|supports)\b/u.test(head)) {
+      const bound = (side: string) => [...head.matchAll(new RegExp(`${side}-width: ([\\d.]+)px`, 'gu'))].map(match => Number(match[1]))
+      const narrowed = head.startsWith('@media') && !head.includes(',')
+      return place(file, rank, inner, narrowed ? [Math.max(widths[0], ...bound('min')), Math.min(widths[1], ...bound('max'))] : widths)
+    }
+    if (head.startsWith('@')) return []
+    const set = inner.split(';').flatMap((part): Array<[string, string]> => {
+      const colon = part.indexOf(':')
+      return colon < 0
+        ? []
+        : [
+            [
+              part.slice(0, colon).trim(),
+              part
+                .slice(colon + 1)
+                .replace(/\s+/gu, ' ')
+                .trim(),
+            ],
+          ]
+    })
+    return list(head).flatMap(selector =>
+      choices(selector).map(choice => ({ file, rank, selector, steps: steps(choice), weight: weigh(selector), widths, set })),
+    )
+  })
+}
+/** Everything the page draws stands in these, whether or not a selector says so. */
+const ROOMS = new Set(['.app-shell', '.workspace', '.sidebar'])
+/** Whether what matches the compound `one` matches `other` too. */
+const meetsAll = (one: Step, other: Step) => {
+  const element = (step: Step) => step.simple.filter(simple => simple.startsWith('::')).join('')
+  return (
+    element(one) === element(other)
+    && other.simple.every(simple =>
+      one.simple.some(own => own === simple || (simple.endsWith(']') && own.startsWith(`${simple.slice(0, -1)}=`))),
+    )
+  )
+}
+/** Whether every element the selector `one` matches is matched by `other` too. */
+const implies = (one: Step[], other: Step[]): boolean => {
+  if (!meetsAll(one.at(-1)!, other.at(-1)!)) return false
+  const [before, joined] = [other.slice(0, -1), other.at(-1)!.joined]
+  if (before.length === 0 || before.every(step => step.simple.every(simple => ROOMS.has(simple)))) return true
+  for (let at = one.length - 1; at > 0; at--) {
+    if (joined !== ' ' && (one[at].joined !== joined || at < one.length - 1)) return false
+    if (implies(one.slice(0, at), before)) return true
+  }
+  return false
+}
+/** Whether two properties set the same thing: one is the other, or its shorthand. */
+const meets = (one: string, other: string) => {
+  if (one === other) return true
+  if (one.startsWith('--') || other.startsWith('--')) return false
+  const own =
+    /^(?:flex-(?:direction|wrap|flow)|border-(?:.+-)?radius|border-(?:collapse|spacing)|overflow-(?:wrap|anchor)|outline-offset)$/u
+  if (own.test(one) || own.test(other)) return false
+  const [short, long] = one.length < other.length ? [one, other] : [other, one]
+  return (
+    long.startsWith(`${short}-`)
+    || (short === 'gap' && /^(?:row|column)-gap$/u.test(long))
+    || (/^(?:top|right|bottom|left)$/u.test(short) && long.startsWith('inset'))
+    || (short === 'inset' && /^(?:top|right|bottom|left)$/u.test(long))
+  )
+}
+
+interface Module {
+  /** What loads with it, and what it loads later. */
+  imports: string[]
+  opens: string[]
+  sheets: string[]
+  /** The class names written in its `className`s. */
+  classes: Set<string>
+}
+
+const sourceDir = fileURLToPath(new URL('../src/', import.meta.url))
+function modules(): Map<string, Module> {
+  const found = new Map<string, Module>()
+  for (const name of readdirSync(sourceDir, { recursive: true, encoding: 'utf8' })) {
+    if (!/\.tsx?$/u.test(name)) continue
+    const file = join(sourceDir, name)
+    const text = readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gmu, '')
+    const paths = (pattern: RegExp) => [...text.matchAll(pattern)].map(match => join(dirname(file), match[1]))
+    const named = paths(/^\s*(?:import|export)\s+(?!type\s)(?:[^'"]*?\sfrom\s+)?'(\.[^']+)'/gmu)
+    const classes = new Set<string>()
+    for (const match of text.matchAll(/\b\w*[cC]lassName=(?:"([^"]*)"|\{)/gu)) {
+      const written =
+        match[1]
+        ?? [...body(text, match.index + match[0].length - 1).matchAll(/(['"`])((?:(?!\1).)*)\1/gsu)].map(literal => literal[2]).join(' ')
+      for (const word of written.split(/[\s${}]+/u)) if (/^[a-z][a-z0-9-]*$/u.test(word)) classes.add(word)
+    }
+    found.set(file, {
+      imports: named.filter(path => !path.endsWith('.css')),
+      opens: paths(/\bimport\('(\.[^']+)'\)/gu),
+      sheets: named.filter(path => path.endsWith('.css')).map(path => `lazy/${basename(path)}`),
+      classes,
+    })
+  }
+  return found
+}
+
 /** The first hex value a token takes in `text`. */
 const hexOf = (text: string, name: string) => new RegExp(`${name}:\\s*(#[0-9a-f]{6})`, 'iu').exec(text)?.[1]
 
@@ -109,27 +284,120 @@ describe('page stylesheets', () => {
 
   it('wraps every lazy route/panel stylesheet strictly inside @layer app so @layer security always wins regardless of load order', () => {
     expect(lazyFiles.length).toBeGreaterThan(0)
-    const violations: string[] = []
-    for (const name of lazyFiles) {
-      const text = (sheets.get(`lazy/${name}`) ?? '').trim()
-      // Allow optional @import ... layer(app...); statements before the @layer app... { ... } block, and nothing else at top level.
-      let rest = text
-      for (;;) {
-        const imported = /^@import\s+'[^']+'\s+layer\(app(?:\.[\w-]+)?\);\s*/u.exec(rest)
-        if (!imported) break
-        rest = rest.slice(imported[0].length)
-      }
-      const layerHead = /^@layer\s+app(?:\.[\w-]+)?\s*\{/u.exec(rest)
-      if (!layerHead) {
-        violations.push(`lazy/${name}: missing top-level @layer app { ... } wrapper`)
-        continue
-      }
-      const open = rest.indexOf('{')
-      const inner = body(rest, open)
-      const after = rest.slice(open + 1 + inner.length + 1).trim()
-      if (after.length > 0) violations.push(`lazy/${name}: unexpected top-level rules outside @layer app { ... }`)
-    }
+    const violations = lazyFiles.filter(name => {
+      // Optional @import … layer(app…) statements, then nothing but @layer app… { … } blocks.
+      const text = (sheets.get(`lazy/${name}`) ?? '').replace(/^(?:\s*@import\s+'[^']+'\s+layer\(app(?:\.[\w-]+)?\);)*/u, '').trim()
+      const heads = [...blocks(text)].map(([head]) => head)
+      return heads.length === 0 || !heads.every(head => /^@layer\s+app(?:\.[\w-]+)?$/u.test(head))
+    })
     expect(violations).toEqual([])
+  })
+
+  /**
+   * Between the sub-layers of app the later one wins whatever the specificity, so a rule for one place in an earlier
+   * sub-layer is silently lost to the plain rule of the piece in a later one.
+   */
+  it('leaves no rule for one place in an earlier sub-layer than the plain rule it refines', () => {
+    const order = /@layer ([^;{]+);/u.exec(sheets.get('app-layers.css') ?? '')![1].split(/,\s*/u)
+    const layerOf = new Map(
+      [...(sheets.get('index.css') ?? '').matchAll(/@import '\.\/([\w-]+\.css)' layer\(app\.([\w-]+)\);/gu)].map(match => [
+        match[1],
+        match[2],
+      ]),
+    )
+    const placed: Placed[] = []
+    for (const [file, text] of sheets) {
+      const layered: Array<[string, string]> = layerOf.has(file)
+        ? [[layerOf.get(file)!, text]]
+        : [...blocks(text)].flatMap(([head, inner]) => {
+            const layer = /^@layer app\.([\w-]+)$/u.exec(head)?.[1]
+            return layer ? [[layer, inner] as [string, string]] : []
+          })
+      for (const [layer, inner] of layered) placed.push(...place(file, order.indexOf(layer), inner))
+    }
+    expect(order.length).toBeGreaterThan(1)
+    expect(placed.every(rule => rule.rank >= 0)).toBe(true)
+    const bySubject = new Map<string, Placed[]>()
+    for (const rule of placed) {
+      const subject = rule.steps.at(-1)!.simple.find(simple => /^\.[\w-]+$/u.test(simple)) ?? ''
+      const same = bySubject.get(subject)
+      if (same) same.push(rule)
+      else bySubject.set(subject, [rule])
+    }
+    const lost = new Set<string>()
+    for (const rule of placed) {
+      const near = new Set(rule.steps.at(-1)!.simple).add('')
+      for (const plain of [...near].flatMap(simple => bySubject.get(simple) ?? [])) {
+        if (plain.rank <= rule.rank || compare(plain.weight, rule.weight) >= 0) continue
+        if (Math.max(plain.widths[0], rule.widths[0]) > Math.min(plain.widths[1], rule.widths[1]) || !implies(rule.steps, plain.steps))
+          continue
+        for (const [property, value] of rule.set)
+          for (const [other, wins] of plain.set)
+            if (value !== wins && meets(property, other) && !`${value}${wins}`.includes('!important'))
+              lost.add(
+                `${rule.file} ${rule.selector} { ${property}: ${value} } loses to ${plain.file} ${plain.selector} { ${other}: ${wins} }`,
+              )
+      }
+    }
+    expect([...lost]).toEqual([])
+  })
+
+  /** Else the whole window stands blank, or changes, until somebody opens the page the sheet came with. */
+  it('lays out the window itself only in the sheets that are always there', () => {
+    const window = /#root|(?:^|[\s>+~])(?::root|html|body)(?:\[[^\]]*\]|:[\w-]+)*$/u
+    // What a page holds on the root while it drags is not layout.
+    const held = new Set(['cursor', 'user-select'])
+    const found = declarations().filter(
+      item => item.file.startsWith('lazy/') && !held.has(item.property) && list(item.selector).some(part => window.test(part)),
+    )
+    expect(found.map(where)).toEqual([])
+  })
+
+  /** Else a card in a conversation stays bare until somebody opens the page its sheet came with. */
+  it('brings the stylesheet of every class a bundle draws along with the bundle', () => {
+    const page = modules()
+    const loadedWith = (entry: string) => {
+      const files = new Set<string>()
+      const next = [entry]
+      for (let file = next.pop(); file !== undefined; file = next.pop()) {
+        if (files.has(file) || !page.has(file)) continue
+        files.add(file)
+        next.push(...page.get(file)!.imports)
+      }
+      return [...files]
+    }
+    // The first page, and every module that loads on its own, with the bundles that open it.
+    const first = join(sourceDir, 'main.tsx')
+    const bundles = new Map<string, { files: string[]; openedBy: Set<string> }>()
+    const add = (entry: string) => bundles.get(entry) ?? bundles.set(entry, { files: loadedWith(entry), openedBy: new Set() }).get(entry)!
+    add(first)
+    for (const [entry, { files }] of bundles)
+      for (const opened of files.flatMap(file => page.get(file)!.opens)) if (page.has(opened)) add(opened).openedBy.add(entry)
+    // With a bundle come its own sheets, over those that every bundle opening it had already.
+    const every = lazyFiles.map(name => `lazy/${name}`)
+    const present = new Map([...bundles.keys()].map(entry => [entry, new Set(every)]))
+    for (let settled = false; !settled;) {
+      settled = true
+      for (const [entry, { files, openedBy }] of bundles) {
+        const before = entry === first ? [] : every.filter(sheet => [...openedBy].every(from => present.get(from)!.has(sheet)))
+        const now = new Set([...before, ...files.flatMap(file => page.get(file)!.sheets)])
+        if (now.size !== present.get(entry)!.size) settled = false
+        present.set(entry, now)
+      }
+    }
+    const styledIn = new Map<string, Set<string>>()
+    for (const [sheet, text] of sheets)
+      for (const rule of text.matchAll(/([^{}]+)\{/gu))
+        for (const [, name] of rule[1].matchAll(/\.([a-z][a-z0-9-]*)/gu)) styledIn.set(name, (styledIn.get(name) ?? new Set()).add(sheet))
+    const bare = new Set<string>()
+    for (const [entry, { files }] of bundles)
+      for (const file of files)
+        for (const name of page.get(file)!.classes) {
+          const at = [...(styledIn.get(name) ?? [])]
+          if (at.length === 0 || at.some(sheet => !sheet.startsWith('lazy/') || present.get(entry)!.has(sheet))) continue
+          bare.add(`${relative(sourceDir, file)} draws .${name}, but ${at.join(' or ')} does not come with ${relative(sourceDir, entry)}`)
+        }
+    expect([...bare]).toEqual([])
   })
 
   it('reads only tokens that @latch-code/ui defines', () => {

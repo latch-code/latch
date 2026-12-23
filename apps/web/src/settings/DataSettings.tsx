@@ -23,7 +23,8 @@ import {
   Switch,
   FilterPills,
 } from '@latch-code/ui'
-import { api, errorMessage, MessageError, newRequestId } from '../core/api.ts'
+import { errorMessage, MessageError, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { folderNotice, useFolderExport } from '../agents/AgentDeleteDialog.tsx'
 import { shellFolders } from '../core/shell.ts'
 import { absoluteTime, formatSize, relativeTime } from '../format.ts'
@@ -215,10 +216,11 @@ function sizeText(kind: DataInventory['kinds'][number]): string | undefined {
 }
 
 function DataMain({ onAudit }: { onAudit: () => void }) {
+  const api = useApi()
   const [inventory, setInventory] = useSectionRead('data')
   const [error, setError] = useState('')
   const [counting, setCounting] = useState(false)
-  const folders = shellFolders()
+  const folders = shellFolders(api)
   const count = useCallback(async () => {
     setCounting(true)
     try {
@@ -230,7 +232,7 @@ function DataMain({ onAudit }: { onAudit: () => void }) {
     } finally {
       setCounting(false)
     }
-  }, [setInventory])
+  }, [api, setInventory])
   useEffect(() => {
     let live = true
     void api<DataInventory>('data')
@@ -248,7 +250,7 @@ function DataMain({ onAudit }: { onAudit: () => void }) {
     return () => {
       live = false
     }
-  }, [count, setInventory])
+  }, [api, count, setInventory])
   if (!inventory && error) return <InlineNotice tone="error">{error}</InlineNotice>
   return (
     <div className="data-settings">
@@ -356,6 +358,7 @@ const WORKTREE_GC_COPY = defineCopy(
 )
 
 function WorktreeCleanupSettings() {
+  const api = useApi()
   const [policy, setPolicy] = useState<WorktreeCleanupPolicy | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -364,7 +367,7 @@ function WorktreeCleanupSettings() {
     void api<{ policy: WorktreeCleanupPolicy }>('worktree-cleanup-policy')
       .then(res => setPolicy(res.policy))
       .catch(() => {})
-  }, [])
+  }, [api])
 
   const update = async (patch: Partial<WorktreeCleanupPolicy>) => {
     if (!policy) return
@@ -482,12 +485,13 @@ function WorktreeCleanupSettings() {
  * some; each goes only when the person presses, exported first (the desktop app) or for good.
  */
 function LeftoverFolders() {
+  const api = useApi()
   const [folders, setFolders] = useState<LeftoverAgentFolder[]>([])
   const read = useCallback(() => {
     void api<{ folders: LeftoverAgentFolder[] }>('data/agent-folders')
       .then(({ folders: found }) => setFolders(found))
       .catch(() => setFolders([]))
-  }, [])
+  }, [api])
   useEffect(read, [read])
   if (!folders.length) return null
   return (
@@ -500,6 +504,7 @@ function LeftoverFolders() {
 }
 
 function LeftoverRow({ folder, onDone }: { folder: LeftoverAgentFolder; onDone: () => void }) {
+  const api = useApi()
   const [confirming, setConfirming] = useState(false)
   const [notice, setNotice] = useState('')
   const exporting = useFolderExport({ folder: folder.key }, result => {
@@ -587,21 +592,25 @@ const LEFTOVER_COPY = defineCopy(
 
 /** 导出全部: what goes and what never does, then the native picker; progress and 取消 while it runs. */
 function ExportRow({ start }: { start: NonNullable<NonNullable<ReturnType<typeof shellFolders>>['exportData']> }) {
+  const api = useApi()
   const [asking, setAsking] = useState(false)
   const [job, setJob] = useState<DataExportState | null>(null)
   const [error, setError] = useState('')
   const [cancelling, setCancelling] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const poll = useCallback((id: string) => {
-    timer.current = setTimeout(() => {
-      void api<{ export: DataExportState }>(`data/export/${encodeURIComponent(id)}`)
-        .then(({ export: state }) => {
-          setJob(state)
-          if (state.state === 'running') poll(id)
-        })
-        .catch((cause: unknown) => setError(errorMessage(cause)))
-    }, 400)
-  }, [])
+  const poll = useCallback(
+    (id: string) => {
+      timer.current = setTimeout(() => {
+        void api<{ export: DataExportState }>(`data/export/${encodeURIComponent(id)}`)
+          .then(({ export: state }) => {
+            setJob(state)
+            if (state.state === 'running') poll(id)
+          })
+          .catch((cause: unknown) => setError(errorMessage(cause)))
+      }, 400)
+    },
+    [api],
+  )
   useEffect(() => () => clearTimeout(timer.current), [])
   const begin = async () => {
     setAsking(false)
@@ -748,6 +757,7 @@ function actorText(entry: AuditEntry): string {
 
 /** 安全记录: read-only, newest first, filtered by time, who and what, a page at a time. */
 export function AuditView() {
+  const api = useApi()
   useLocale()
   const [span, setSpan] = useState<Span>('all')
   const [actor, setActor] = useState<string>('')
@@ -783,7 +793,7 @@ export function AuditView() {
         if (!controller.signal.aborted) setLoading(false)
       }
     },
-    [span, actor, kind],
+    [api, span, actor, kind],
   )
   useEffect(() => {
     void load()

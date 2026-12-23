@@ -3,9 +3,10 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { HARNESS_LOGIN_SESSION, type HarnessLogin, type TerminalSummary } from '@latch-code/protocol'
 import { HarnessLoginSteps, loginRunWord } from '../src/components/HarnessLogin.tsx'
-import { ApiError } from '../src/core/api.ts'
+import { ApiError, type HostApi } from '../src/core/api.ts'
 import { LoginRuns, loginRunState, loginSurface, type LoginSurface } from '../src/panel/terminal/loginRuns.ts'
 import { tabName } from '../src/panel/terminal/model.ts'
+import { fakeHostApi } from './host-api.ts'
 
 const terminal = (over: Partial<TerminalSummary & { sessionId: string }> = {}): TerminalSummary => ({
   id: 'term_1',
@@ -32,30 +33,28 @@ function fakeHost() {
     failOpen: undefined as Error | undefined,
     polls: [] as Array<() => void>,
   }
-  const runs = new LoginRuns(
-    (path, options) => {
-      calls.push({ path, ...(options?.body !== undefined ? { body: options.body } : {}) })
-      if (path.endsWith('/login-terminal')) {
-        if (state.failOpen) return Promise.reject(state.failOpen)
-        state.listed = [state.next]
-        return Promise.resolve({ opened: true, terminal: state.next } as never)
-      }
-      if (path.endsWith('/close')) {
-        state.listed = []
-        return Promise.resolve({ closed: true } as never)
-      }
-      return Promise.resolve({ terminals: state.listed } as never)
-    },
-    run => {
-      state.polls.push(run)
-      return () => state.polls.splice(state.polls.indexOf(run), 1)
-    },
-  )
+  const api = fakeHostApi().mockImplementation(((path, options) => {
+    calls.push({ path, ...(options?.body !== undefined ? { body: options.body } : {}) })
+    if (path.endsWith('/login-terminal')) {
+      if (state.failOpen) return Promise.reject(state.failOpen)
+      state.listed = [state.next]
+      return Promise.resolve({ opened: true, terminal: state.next } as never)
+    }
+    if (path.endsWith('/close')) {
+      state.listed = []
+      return Promise.resolve({ closed: true } as never)
+    }
+    return Promise.resolve({ terminals: state.listed } as never)
+  }) as HostApi)
+  const runs = new LoginRuns(run => {
+    state.polls.push(run)
+    return () => state.polls.splice(state.polls.indexOf(run), 1)
+  })
   const poll = async () => {
     for (const run of [...state.polls]) run()
     await new Promise(resolve => setTimeout(resolve, 0))
   }
-  return { runs, calls, state, poll }
+  return { api, runs, calls, state, poll }
 }
 
 describe('where 「在终端里登录」 runs', () => {
@@ -89,9 +88,9 @@ describe('where 「在终端里登录」 runs', () => {
 
 describe('a login command in a Latch terminal', () => {
   it('asks the Host with the Harness, the advertised login and the session only: no command leaves the page', async () => {
-    const { runs, calls, state } = fakeHost()
+    const { api, runs, calls, state } = fakeHost()
     state.next = terminal({ sessionId: 'task_1' })
-    const run = await runs.start({ harnessId: 'qwen code', method: 'device', sessionId: 'task_1' })
+    const run = await runs.start(api, { harnessId: 'qwen code', method: 'device', sessionId: 'task_1' })
     expect(calls).toEqual([
       { path: 'harnesses/qwen%20code/login-terminal', body: { method: 'device', terminal: { cols: 80, rows: 24, sessionId: 'task_1' } } },
     ])
@@ -102,70 +101,70 @@ describe('a login command in a Latch terminal', () => {
   })
 
   it('outside a session opens under the reserved ID, in the dialog', async () => {
-    const { runs, calls } = fakeHost()
-    await runs.start({ harnessId: 'qwen' })
+    const { api, runs, calls } = fakeHost()
+    await runs.start(api, { harnessId: 'qwen' })
     expect(calls[0]!.body).toEqual({ terminal: { cols: 80, rows: 24 } })
     expect(runs.detached()).toMatchObject({ sessionId: HARNESS_LOGIN_SESSION, state: 'running' })
   })
 
   it('shows the one still running instead of starting a second, and replaces one that ended', async () => {
-    const { runs, calls, state, poll } = fakeHost()
-    await runs.start({ harnessId: 'qwen' })
+    const { api, runs, calls, state, poll } = fakeHost()
+    await runs.start(api, { harnessId: 'qwen' })
     const before = runs.revealed()!.nonce
-    await runs.start({ harnessId: 'qwen' })
+    await runs.start(api, { harnessId: 'qwen' })
     expect(calls.filter(call => call.path.endsWith('/login-terminal'))).toHaveLength(1)
     expect(runs.revealed()!.nonce).toBe(before + 1)
 
     state.listed = [terminal({ status: 'exited', exitCode: 1, busy: false })]
     await poll()
-    expect(runs.runOf('qwen')?.state).toBe('failed')
+    expect(runs.runOf(api, 'qwen')?.state).toBe('failed')
     state.next = terminal({ id: 'term_2' })
-    await runs.start({ harnessId: 'qwen' })
+    await runs.start(api, { harnessId: 'qwen' })
     expect(calls.slice(-2)).toEqual([
       { path: `tasks/${HARNESS_LOGIN_SESSION}/terminals/term_1/close`, body: { force: true } },
       { path: 'harnesses/qwen/login-terminal', body: { terminal: { cols: 80, rows: 24 } } },
     ])
-    expect(runs.runOf('qwen')?.terminal.id).toBe('term_2')
+    expect(runs.runOf(api, 'qwen')?.terminal.id).toBe('term_2')
   })
 
   it('follows the Host’s list while the command runs, and stops asking once it has ended', async () => {
-    const { runs, calls, state, poll } = fakeHost()
+    const { api, runs, calls, state, poll } = fakeHost()
     const seen: Array<string | undefined> = []
-    runs.subscribe(() => seen.push(runs.runOf('qwen')?.state))
-    await runs.start({ harnessId: 'qwen' })
+    runs.subscribe(() => seen.push(runs.runOf(api, 'qwen')?.state))
+    await runs.start(api, { harnessId: 'qwen' })
     expect(state.polls).toHaveLength(1)
     await poll()
-    expect(runs.runOf('qwen')?.state).toBe('running')
+    expect(runs.runOf(api, 'qwen')?.state).toBe('running')
     state.listed = [terminal({ status: 'exited', exitCode: 0, busy: false })]
     await poll()
-    expect(runs.runOf('qwen')?.state).toBe('ended')
+    expect(runs.runOf(api, 'qwen')?.state).toBe('ended')
     expect(state.polls).toHaveLength(0)
     expect(seen.at(-1)).toBe('ended')
     expect(calls.filter(call => call.path === `tasks/${HARNESS_LOGIN_SESSION}/terminals`)).toHaveLength(2)
   })
 
   it('forgets a run whose terminal the person closed, and keeps the row’s error when the Host refuses', async () => {
-    const { runs, state, poll } = fakeHost()
-    await runs.start({ harnessId: 'qwen' })
+    const { api, runs, state, poll } = fakeHost()
+    await runs.start(api, { harnessId: 'qwen' })
     state.listed = []
     await poll()
-    expect(runs.runOf('qwen')).toBeUndefined()
+    expect(runs.runOf(api, 'qwen')).toBeUndefined()
     expect(runs.detached()).toBeUndefined()
     expect(state.polls).toHaveLength(0)
 
     state.failOpen = new ApiError(404, 'harness-no-login', 'Latch 不知道这个 Harness 的登录命令。')
-    await expect(runs.start({ harnessId: 'claude-agent' })).rejects.toMatchObject({ code: 'harness-no-login' })
-    expect(runs.runOf('claude-agent')).toBeUndefined()
+    await expect(runs.start(api, { harnessId: 'claude-agent' })).rejects.toMatchObject({ code: 'harness-no-login' })
+    expect(runs.runOf(api, 'claude-agent')).toBeUndefined()
   })
 
   it('takes a stream’s report at once, and leaves a running command alone until the person confirmed', async () => {
-    const { runs, calls } = fakeHost()
-    const run = await runs.start({ harnessId: 'qwen' })
+    const { api, runs, calls } = fakeHost()
+    const run = await runs.start(api, { harnessId: 'qwen' })
     runs.report(terminal({ status: 'exited', exitSignal: 'SIGHUP', busy: false }))
-    expect(runs.runOf('qwen')?.state).toBe('failed')
+    expect(runs.runOf(api, 'qwen')?.state).toBe('failed')
     await runs.close(run)
     expect(calls.at(-1)).toEqual({ path: `tasks/${HARNESS_LOGIN_SESSION}/terminals/term_1/close`, body: {} })
-    expect(runs.runOf('qwen')).toBeUndefined()
+    expect(runs.runOf(api, 'qwen')).toBeUndefined()
   })
 })
 

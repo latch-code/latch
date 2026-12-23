@@ -1,7 +1,6 @@
-import '../styles/lazy/agents.css'
+import '../styles/lazy/agent-rooms.css'
 import { buildRemoteFeedItems, buildRemotePinnedItems, RemoteComputersFooter, RemoteUnifiedRow } from './ComputerAgents.tsx'
 import { currentShell } from '../core/shell.ts'
-import '../styles/lazy/external-messages.css'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMinuteClock } from '../core/hostClock.ts'
 import { Laptop, Pin, PinOff, Users } from 'lucide-react'
@@ -31,6 +30,7 @@ import { useLastConfirmed } from '../components/SessionStatus.tsx'
 import { Menu, rowOf } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
 import { discardAttachmentTray } from '../hooks/useAttachments.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
@@ -95,6 +95,7 @@ const COPY = defineCopy(
     archived: '已归档',
     delegatedActive: (count: number) => `派出的代码会话（${formatNumber(count)}）`,
     newChatMenu: '新建聊天或 Agent',
+    newAgent: '新建 Agent',
     newLocalAgent: '新建本机 Agent',
     newRemoteAgent: (name: string) => `在 ${name} 上新建 Agent`,
     manageComputers: '添加或管理电脑…',
@@ -116,6 +117,7 @@ const COPY = defineCopy(
     archived: 'Archived',
     delegatedActive: (count: number) => `Active delegated code tasks (${formatNumber(count)})`,
     newChatMenu: 'New chat or Agent',
+    newAgent: 'New Agent',
     newLocalAgent: 'New local Agent',
     newRemoteAgent: (name: string) => `New Agent on ${name}`,
     manageComputers: 'Add or manage computers…',
@@ -768,8 +770,14 @@ const UnifiedRoomRow = memo(function UnifiedRoomRow({
  * - Below: unified real-IM recent-reply feed (1:1 Agents + Chat Rooms sorted by latest reply descending)
  */
 export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellState; page?: boolean; resume?: TaskSummary | undefined }) {
+  const api = useApi()
   const now = useMinuteClock()
-  const { snapshot, connection, route } = shell
+  // Anchor the left sidebar roster strictly to Mac's local snapshot + unified remote summaries so opening a remote
+  // Agent or Chat Room in-place never flickers, replaces, or reloads the left sidebar.
+  const snapshot = shell.snapshot
+  const connection = shell.connection
+  const localAccess = shell.access
+  const { route } = shell
   const frozen = useLastConfirmed(connection, snapshot) !== null
   const locked = !readsAgents(snapshot)
   const rows = useMemo(() => (locked ? [] : rosterRows(snapshot)), [locked, snapshot])
@@ -778,10 +786,10 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   const roomAgents = useMemo(() => (canRooms ? roomAgentsOf(snapshot) : []), [canRooms, snapshot])
   const inbox = useMemo(() => (canRooms ? roomInboxItems(snapshot) : []), [canRooms, snapshot])
 
-  const canRun = shell.access.scopes.has('run') && !locked
+  const canRun = localAccess.scopes.has('run') && !locked
   const offline = !reachesHost(connection)
   const canWrite = canRun && !offline
-  const canDelete = canRun && shell.access.scopes.has('view')
+  const canDelete = canRun && localAccess.scopes.has('view')
   const archived = useMemo(() => snapshot.tasks.filter(task => task.archived && topicOwner(task)).length, [snapshot.tasks])
 
   const [removal, setRemoving] = useState<Pick<RosterRow, 'id' | 'name'> | null>(null)
@@ -793,10 +801,11 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   const removing = removal
   const removingGone = Boolean(removal && listedAgentMap(snapshot)?.has(removal.id) === false)
 
-  const activeAgentId = page || shell.remoteStageActive ? undefined : currentAgent(shell)
-  const sourceId = !page && !shell.remoteStageActive && route.entry === 'sessions' && !route.start ? shell.selectedId : null
+  const viewingRemote = shell.remoteStageActive
+  const activeAgentId = page || viewingRemote ? undefined : currentAgent(shell)
+  const sourceId = !page && !viewingRemote && route.entry === 'sessions' && !route.start ? shell.selectedId : null
   const sourceOwner = sourceId ? shell.external?.bySession.get(sourceId)?.agentId : undefined
-  const activeRoomId = !shell.remoteStageActive && route.entry === 'agents' ? route.roomId : undefined
+  const activeRoomId = !viewingRemote && route.entry === 'agents' ? route.roomId : undefined
   const activeKey = activeRoomId ? `room:${activeRoomId}` : activeAgentId ? `agent:${activeAgentId}` : undefined
 
   const refreshShell = useStableCallback(() => shell.refresh())
@@ -824,14 +833,16 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
     [snapshot.agentChats, snapshot.customAgents, snapshot.generalAgent, rooms, readingKey],
   )
   const seenState = useUnifiedSeen(snapshot.host?.hostId, readingKey, activeReplyAt)
-  const localDesktop = !page && !locked && !!shell.desktopComputers?.activeHostId && !currentShell()?.remote
+  // The other computers' Agents are listed by the window's own list only: a computer on stage lists its own.
+  const localDesktop = !page && !shell.layer && !locked && shell.desktopComputers !== undefined && !currentShell()?.remote
   const remoteScope = localDesktop ? `other.${snapshot.device.id}` : undefined
   const [remotePins, saveRemotePins] = useUnifiedPinOrder(remoteScope)
-  const remoteActiveId = shell.position?.agentId ?? shell.position?.roomId
-  const activeRemoteRawKey = remoteActiveId && shell.remoteStageActive ? `${shell.activeHostId}:${remoteActiveId}` : undefined
-  // Only advance read cursors for the actually displayed (`settledHostId`) computer, never an optimistic pending switch.
+  // What the computer on stage has open, as its own workbench reports it.
+  const remoteActiveId = viewingRemote ? (shell.position?.roomId ?? shell.position?.agentId) : undefined
+  const activeRemoteRawKey = remoteActiveId && viewingRemote && shell.activeHostId ? `${shell.activeHostId}:${remoteActiveId}` : undefined
+  // Only advance read cursors for the actually displayed (`stageHostId`) computer, never an optimistic pending switch.
   const readingRemoteRawKey =
-    remoteActiveId && shell.remoteStageActive && shell.settledHostId ? `${shell.settledHostId}:${remoteActiveId}` : undefined
+    remoteActiveId && viewingRemote && shell.settledHostId ? `${shell.settledHostId}:${remoteActiveId}` : undefined
   const activeRemoteReplyAt = useMemo(() => {
     if (!readingRemoteRawKey || !shell.settledHostId) return undefined
     const comp = shell.desktopComputers?.computers.find(item => item.hostId === shell.settledHostId)
@@ -969,12 +980,15 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
     else openRow(shell, row)
   })
   const handleOpenHome = useStableCallback((agentId: string) => {
+    shell.returnToLocalStage()
     shell.openMyAgent({ id: agentId, tab: 'home' })
   })
   const handleOpenSettings = useStableCallback((agentId: string) => {
+    shell.returnToLocalStage()
     shell.openMyAgent({ id: agentId, tab: 'settings' })
   })
   const handleOpenWork = useStableCallback((agentId: string, work: 'code' | 'collaboration') => {
+    shell.returnToLocalStage()
     shell.openMyAgent({ id: agentId, tab: 'home', work })
   })
   const handleRequestDeleteAgent = useStableCallback((row: Pick<RosterRow, 'id' | 'name'>) => {
@@ -982,16 +996,17 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
     setRemoving(row)
   })
   const handleOpenRoom = useStableCallback((roomId: string) => {
+    shell.returnToLocalStage()
     shell.openAgentRoom(roomId)
   })
   const handlePrefetchRoom = useStableCallback((room: AgentRoomSummary) => {
     if (offline) return
-    prefetchAgentRoom(snapshot.device.id, room.id, room)
+    prefetchAgentRoom(api, snapshot.device.id, room.id, room)
   })
   const handlePrefetchItem = useStableCallback((item: UnifiedChatItem) => {
     if (offline) return
     if (item.kind === 'room' && item.room) {
-      prefetchAgentRoom(snapshot.device.id, item.id, item.room)
+      prefetchAgentRoom(api, snapshot.device.id, item.id, item.room)
     } else if (item.kind === 'agent' && item.row) {
       const sid = rowSession(snapshot, item.row)
       if (sid) shell.prefetchSession(sid)
@@ -1012,7 +1027,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   })
   const handleRenameRoom = useStableCallback(async (room: AgentRoomSummary, title: string) => {
     try {
-      await renameAgentRoom(room.id, room.revision, title)
+      await renameAgentRoom(api, room.id, room.revision, title)
       void shell.refresh()
     } catch (cause) {
       shell.setToast({ text: errorMessage(cause), tone: 'error' })
@@ -1031,8 +1046,8 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
     if (!deletingRoom) return
     const target = deletingRoom
     try {
-      discardAttachmentTray(`room:${target.id}`)
-      await deleteAgentRoom(target.id)
+      discardAttachmentTray(api, `room:${target.id}`)
+      await deleteAgentRoom(api, target.id)
       setDeletingRoom(null)
       shell.setToast({ text: ROOM_COPY.roomDeleted, tone: 'ok' })
       if (shell.route.entry === 'agents' && shell.route.roomId === target.id) {
@@ -1111,6 +1126,18 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                     {
                       id: 'create',
                       items: [
+                        ...(canWrite || writableRemotes.length > 0
+                          ? [
+                              {
+                                id: 'new-agent',
+                                label: COPY.newAgent,
+                                leading: <Icon icon={PlusGlyph} size={14} />,
+                                onSelect: () => {
+                                  shell.openMyAgent({ id: 'new' })
+                                },
+                              },
+                            ]
+                          : []),
                         ...(showNewRoomBtn
                           ? [
                               {
@@ -1121,34 +1148,8 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                               },
                             ]
                           : []),
-                        ...(canWrite
-                          ? [
-                              {
-                                id: 'local-agent',
-                                label: COPY.newLocalAgent,
-                                leading: <Icon icon={PlusGlyph} size={14} />,
-                                onSelect: () => {
-                                  shell.returnToLocalStage()
-                                  shell.openMyAgent({ id: 'new' })
-                                },
-                              },
-                            ]
-                          : []),
                       ],
                     },
-                    ...(writableRemotes.length > 0
-                      ? [
-                          {
-                            id: 'remote-create',
-                            items: writableRemotes.map(comp => ({
-                              id: `remote:${comp.hostId}`,
-                              label: COPY.newRemoteAgent(comp.name),
-                              leading: <Icon icon={Laptop} size={14} />,
-                              onSelect: () => shell.navigateComputer(comp.hostId, { kind: 'new-agent' }),
-                            })),
-                          },
-                        ]
-                      : []),
                     {
                       id: 'computers',
                       items: [

@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { HarnessInfo } from '@latch-code/protocol'
 import { InlineConfirm } from '../src/components/InlineConfirm.tsx'
+import { pageApi } from '../src/core/api.ts'
 import { confirmationStore } from '../src/core/confirmations.ts'
 import { readHarnessCatalogue, useReading } from '../src/composer/harnessCatalogue.tsx'
 
@@ -110,7 +111,7 @@ it('routes an offered preset catalogue read confirmation to InlineConfirm while 
   root = createRoot(container)
   await act(async () => root!.render(createElement(Host)))
   await act(async () => {
-    await expect(readHarnessCatalogue(offered, false)).resolves.toBeUndefined()
+    await expect(readHarnessCatalogue(pageApi, offered, false)).resolves.toBeUndefined()
   })
   expect(
     fetchMock.mock.calls.some(([url, init]) => String(url).endsWith('/link/api/agents/copilot/catalogue') && init?.method === 'POST'),

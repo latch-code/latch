@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { AppSnapshot, HarnessInfo, HostCatalog } from '@latch-code/protocol'
 import { draftConfig, servicePick, writeChoice } from '../src/composerChoice.ts'
-import { readPending, submissionRequest, writePending, type PendingSubmission } from '../src/core/api.ts'
+import { pageApi, readPending, submissionRequest, writePending, type PendingSubmission } from '../src/core/api.ts'
 import { useSubmission } from '../src/hooks/useSubmission.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -112,7 +112,7 @@ it.each([false, true])(
     }
     const pendingKey = `latch.pending.${location.origin}.${snapshot.device.id}`
     writePending(pendingKey, pending)
-    writeChoice(snapshot.device.id, { mode: 'agent', workspaceId: 'ordinary' })
+    writeChoice(pageApi, snapshot.device.id, { mode: 'agent', workspaceId: 'ordinary' })
     const request = vi.fn(async (_path: string, _init: RequestInit) => Response.json({ sessionId: 'created' }))
     vi.stubGlobal('fetch', request)
 

@@ -15,8 +15,10 @@ import {
   TextField,
 } from '@latch-code/ui'
 import type { ContextPanelProps, SessionPanelProps, TaskDetail, TaskSummary, UiPanelInfo } from '@latch-code/protocol'
-import { api, MessageError } from '../core/api.ts'
+import { MessageError, type HostApi } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, useLocale } from '../core/i18n.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import { useSessionContext } from '../panel/sessionContext.ts'
 
 const COPY = defineCopy(
@@ -27,6 +29,7 @@ const COPY = defineCopy(
     loadFailed: '无法加载这个插件的界面，请同步后重试。',
     loading: '正在加载插件界面…',
     loadingContext: '正在读取会话上下文…',
+    otherComputer: '这个插件的界面只在那台电脑自己的窗口里显示。',
   },
   {
     reload: 'Reload',
@@ -35,6 +38,7 @@ const COPY = defineCopy(
     loadFailed: 'Could not load this plugin’s view. Sync and try again.',
     loading: 'Loading plugin view…',
     loadingContext: 'Loading session context…',
+    otherComputer: 'This plugin’s view is shown only in that computer’s own window.',
   },
 )
 
@@ -46,6 +50,19 @@ type ContextProps = ContextPanelProps
 type Panel = (props: SessionPanelProps | ContextProps) => ReactNode
 // Browsers retain failed ESM entries too. Keep the retry generation across component unmounts.
 const failedModules = new Map<string, number>()
+
+const MODULE_HASH = /^[a-f0-9]{64}$/u
+
+/**
+ * Where a panel's module is read from, or undefined when it must not be loaded. A module runs as this page, with its
+ * React, its storage and its bridges to this computer, so only the Host that serves the page may supply one: another
+ * computer's catalog is data, and what it names is never imported here. The hash is the Host's content address and is
+ * the whole file name, so nothing else can stand in the path.
+ */
+export function panelModuleUrl(api: HostApi, panel: Pick<UiPanelInfo, 'id' | 'moduleHash'>): string | undefined {
+  if (!api.own || typeof panel.moduleHash !== 'string' || !MODULE_HASH.test(panel.moduleHash)) return undefined
+  return api.url(`ui-modules/${encodeURIComponent(panel.id)}/${panel.moduleHash}.mjs`)
+}
 
 class PanelBoundary extends Component<{ children: ReactNode; retry: () => void }, { failed: boolean }> {
   state = { failed: false }
@@ -103,12 +120,13 @@ export function ClientPluginPanel({
   onRevealTurn?: ((messageId: string) => void) | undefined
   onRevealTool?: ((messageId: string) => void) | undefined
 }) {
+  const api = useApi()
   const [retry, setRetry] = useState(0)
   const key = JSON.stringify([panel.id, panel.moduleHash, retry])
   const [loaded, setLoaded] = useState<{ key: string; component?: Panel; failed?: boolean } | null>(null)
   const mounted = useRef(false)
   const lifetime = useRef<AbortController | null>(null)
-  useEffect(() => {
+  useLasting(() => {
     mounted.current = true
     lifetime.current = new AbortController()
     return () => {
@@ -118,7 +136,11 @@ export function ClientPluginPanel({
   }, [])
   useEffect(() => {
     let current = true
-    const base = `/link/api/ui-modules/${encodeURIComponent(panel.id)}/${panel.moduleHash}.mjs`
+    const base = panelModuleUrl(api, panel)
+    if (!base) {
+      setLoaded({ key, failed: true })
+      return undefined
+    }
     const attempt = failedModules.get(base) ?? 0
     const url = `${base}${attempt ? `?reload=${attempt}` : ''}`
     void import(/* @vite-ignore */ url)
@@ -133,9 +155,10 @@ export function ClientPluginPanel({
     return () => {
       current = false
     }
-  }, [key, panel.id, panel.moduleHash])
+  }, [key, panel.id, panel.moduleHash, api])
   const reload = () => setRetry(value => value + 1)
   const current = loaded?.key === key ? loaded : null
+  if (!api.own) return <InlineNotice>{COPY.otherComputer}</InlineNotice>
   if (current?.failed)
     return (
       <InlineNotice

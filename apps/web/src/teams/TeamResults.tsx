@@ -3,7 +3,8 @@ import type { Message, TaskDetail, TeamMember, TeamSummary } from '@latch-code/p
 import { Button, ChevronRightGlyph, Collapse, ICON_STROKE, Loading } from '@latch-code/ui'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { useLocale } from '../core/i18n.ts'
 import { MessageContent } from '../MessageContent.tsx'
 import { TEAM_COPY } from './copy.ts'
@@ -12,6 +13,7 @@ import { MemberDiffBadge, MemberState, MemberTile, TeamPageContext, type TeamPag
 
 /** A member's reply to the round, whole, read from its own session when its row is opened. */
 function MemberReply({ sessionId, requestId }: { sessionId: string; requestId?: string | undefined }) {
+  const api = useApi()
   const [reply, setReply] = useState<{ text: string } | { error: string }>()
   useEffect(() => {
     const controller = new AbortController()
@@ -24,7 +26,7 @@ function MemberReply({ sessionId, requestId }: { sessionId: string; requestId?: 
         if (!controller.signal.aborted) setReply({ error: errorMessage(cause) })
       })
     return () => controller.abort()
-  }, [sessionId, requestId])
+  }, [api, sessionId, requestId])
   if (!reply) return <Loading label={TEAM_COPY.reading} />
   if ('error' in reply) return <p className="team-result-note">{reply.error}</p>
   return reply.text ? <MessageContent text={reply.text} /> : <p className="team-result-note">{TEAM_COPY.noReply}</p>

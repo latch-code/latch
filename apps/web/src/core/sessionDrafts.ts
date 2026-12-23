@@ -64,6 +64,8 @@ export interface DraftStorage {
   write(value: string | null): void
   /** The sign-out marker shared by every window of this origin; null when none was ever set. */
   marker?(): string | null
+  /** Counts this window's own sign-outs from this storage's Host. */
+  epoch?(): number
 }
 
 /** This origin's browser storage key for a device's drafts; the desktop shell's pages use the same storage. */
@@ -72,6 +74,7 @@ export const draftsKey = (origin: string, deviceId: string): string => `${KEY_PR
 export function browserDraftStorage(origin: string, deviceId: string): DraftStorage {
   const key = draftsKey(origin, deviceId)
   return {
+    epoch: () => forgotten.get(origin) ?? 0,
     marker: () => localStorage.getItem(forgottenKey(origin)),
     read: () => (storageDeviceCurrent(origin, deviceId) ? localStorage.getItem(key) : null),
     write: value => {
@@ -82,8 +85,8 @@ export function browserDraftStorage(origin: string, deviceId: string): DraftStor
   }
 }
 
-/** Bumped when every device's drafts are forgotten, so that a write already scheduled cannot bring them back. */
-let forgotten = 0
+/** Per Host, bumped when every device's drafts are forgotten, so that a write already scheduled cannot bring them back. */
+const forgotten = new Map<string, number>()
 
 /**
  * Removes the stored drafts of every device on this origin except `keep`: a device that was removed, signed out or
@@ -94,7 +97,7 @@ export function forgetStoredDrafts(origin: string, keep?: string): void {
   forgetSlashHistory(origin, keep)
   forgetAgentCreations(origin, keep)
   forgetProjectReadingMarks(origin, keep)
-  if (keep === undefined) forgotten++
+  if (keep === undefined) forgotten.set(origin, (forgotten.get(origin) ?? 0) + 1)
   try {
     if (keep === undefined) localStorage.setItem(forgottenKey(origin), `${Date.now()}.${Math.random().toString(36).slice(2)}`)
   } catch {
@@ -200,7 +203,7 @@ export class SessionDrafts {
   private timer: ReturnType<typeof setTimeout> | undefined
   private storage: DraftStorage | undefined
   private mounted = true
-  private epoch = forgotten
+  private epoch = 0
   /** The sign-out marker when storage was read; another value means a window signed out since. */
   private seenMarker: string | null = null
   /** Whether this device may see every kind of data now; below that, private text (and excerpts) is never stored. */
@@ -219,7 +222,7 @@ export class SessionDrafts {
     this.characters = 0
     this.live = null
     this.storage = storage
-    this.epoch = forgotten
+    this.epoch = storage?.epoch?.() ?? 0
     if (!storage) return
     let stored: Map<DraftId, Draft>
     try {
@@ -385,7 +388,7 @@ export class SessionDrafts {
     const storage = this.storage
     if (!this.mounted || !storage) return
     try {
-      if (this.epoch !== forgotten || (storage.marker?.() ?? null) !== this.seenMarker) {
+      if (this.epoch !== (storage.epoch?.() ?? 0) || (storage.marker?.() ?? null) !== this.seenMarker) {
         this.storage = undefined
         return
       }

@@ -508,7 +508,7 @@ test('opens the new-session transcript on send, keeps the lost receipt, and open
         const sending = page.locator('main.workspace[data-pending-start]:not([inert])')
         const send = page.locator('.workbench-home').getByRole('button', { name: '发送', exact: true })
         await send.click()
-        await sending.getByRole('heading', { name: 'Fake · 不选项目', exact: true }).waitFor()
+        await sending.getByRole('heading', { name: 'Fake · 无项目', exact: true }).waitFor()
         const bubble = sending.locator('.transcript .user-bubble')
         expect(await bubble.getByText(title, { exact: true }).isVisible()).toBe(true)
         await page.waitForTimeout(2_000)

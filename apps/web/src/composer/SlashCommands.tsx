@@ -5,6 +5,8 @@ import { CodeGlyph, FileGlyph, Icon, Kbd, Suggest, type SuggestGroup } from '@la
 import { BookOpen } from 'lucide-react'
 import { BrandMark } from '../components/ui.tsx'
 import { HarnessTile } from '../components/BrandTile.tsx'
+import { storageScope } from '../core/apiHost.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { harnessName } from '../core/harnessName.ts'
 import { matchSlash, slashToken } from './slash-match.ts'
 import { slashOptions, type SlashAction, type SlashContext, type SlashFilter, type SlashOption } from './slash-options.ts'
@@ -154,6 +156,7 @@ export function useSlashCommands({
   /** A text for another session to run (a team member's task): its Harness's skills and the templates, no commands. */
   skillsOnly?: boolean
 } & SlashContext) {
+  const api = useApi()
   const id = useId()
   const [dismissed, setDismissed] = useState<string | null>(null)
   const [selection, setSelection] = useState<{ word: string; optionId: string }>()
@@ -173,8 +176,8 @@ export function useSlashCommands({
     }
   }, [open])
   const history = useMemo(
-    () => (historyScope ? new SlashHistory(location.origin, historyScope.deviceId) : undefined),
-    [historyScope?.deviceId],
+    () => (historyScope ? new SlashHistory(storageScope(api), historyScope.deviceId) : undefined),
+    [api, historyScope?.deviceId],
   )
   const previousSession = source === 'previous-session'
   const inSession = source === 'session'

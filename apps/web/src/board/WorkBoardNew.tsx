@@ -11,11 +11,13 @@ import {
   type WorkItemSummary,
 } from '@latch-code/protocol'
 import { CloseGlyph, Dialog, Icon, SegmentedControl, Switch } from '@latch-code/ui'
-import { api, newRequestId, type PendingSubmission } from '../core/api.ts'
+import { newRequestId, type PendingSubmission } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import type { SendingMessage } from '../core/sendingMessage.ts'
 import { unconfirmedReason } from '../core/sendingMessage.ts'
 import { errorMessage } from '../core/api.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import { servicePick, findHarness } from '../composerChoice.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { SessionComposer } from '../shell/SessionComposers.tsx'
@@ -146,6 +148,7 @@ export function WorkBoardNew({
   /** A 待办 kept for later: its card is marked. */
   onKept: (itemId: string) => void
 }) {
+  const api = useApi()
   const { submission } = shell
   const { setStay, acceptedStartMessage } = submission
   // The input sends a new session only while 对话 stands on its start screen; anything that moves it away closes this.
@@ -165,7 +168,7 @@ export function WorkBoardNew({
       cancelAnimationFrame(frame)
     }
   }, [open, ready, onClose])
-  useEffect(() => {
+  useLasting(() => {
     if (!open) return undefined
     setStay(true)
     return () => {
@@ -173,7 +176,7 @@ export function WorkBoardNew({
     }
   }, [open, setStay])
   // Each time the dialog opens it starts plain: a session, 中, no tags.
-  useEffect(() => {
+  useLasting(() => {
     if (!open) return
     setLater(false)
     setPriority('mid')
@@ -308,6 +311,7 @@ export function WorkBoardNew({
  * input held before, text and choices, comes back when the dialog closes. True once the input holds the 待办.
  */
 function usePrefill(shell: ShellState, item: WorkItemSummary | undefined): boolean {
+  const api = useApi()
   const latest = useRef(shell)
   latest.current = shell
   const id = item?.id
@@ -318,7 +322,7 @@ function usePrefill(shell: ShellState, item: WorkItemSummary | undefined): boole
     if (changed) setRound(value => value + 1)
   }, [changed])
   // What the input held before: put back once the dialog closes.
-  useEffect(() => {
+  useLasting(() => {
     if (!id) return undefined
     const { submission } = latest.current
     const before = {
@@ -342,7 +346,7 @@ function usePrefill(shell: ShellState, item: WorkItemSummary | undefined): boole
       now.submission.setWorktree(before.worktree)
     }
   }, [id])
-  useEffect(() => {
+  useLasting(() => {
     if (!id) return undefined
     let live = true
     setRead(null)
@@ -369,6 +373,6 @@ function usePrefill(shell: ShellState, item: WorkItemSummary | undefined): boole
     return () => {
       live = false
     }
-  }, [id, round])
+  }, [id, round, api])
   return read !== null && read.id === id
 }

@@ -37,14 +37,16 @@ import { MarkTile } from '../components/BrandTile.tsx'
 import { knownTags, SessionTagsDialog } from '../components/SessionTagsDialog.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { ConfirmDialog, Menu, rowOf, type MenuSection } from '../components/overlays.tsx'
-import { api, ApiError, errorMessage, MessageError } from '../core/api.ts'
+import { ApiError, errorMessage, MessageError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { handDraft } from '../core/draftHandoff.ts'
-import { hostNow, useTicker } from '../core/hostClock.ts'
+import { hostNow, useHostNow, useTicker } from '../core/hostClock.ts'
 import { harnessName } from '../core/harnessName.ts'
 import { runningHarness } from '../composerChoice.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { dateTime, relativeTime } from '../format.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
+import { VIEW_NAMES } from '../preferences.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { useWorkbenchDelivery } from '../shell/useWorkbenchEvidence.ts'
 import { closeItemPage } from './itemPage.ts'
@@ -64,7 +66,6 @@ const COPY = defineCopy(
     noReply: '这个会话还没有回复',
     deleteTask: '删除待办',
     task: (title: string) => `待办：${title}`,
-    board: '看板',
     reopen: '重新打开',
     done: '完成',
     actions: '待办操作',
@@ -109,7 +110,6 @@ const COPY = defineCopy(
     noReply: 'This session has no reply yet',
     deleteTask: 'Delete task',
     task: (title: string) => `Task: ${title}`,
-    board: 'Board',
     reopen: 'Reopen',
     done: 'Mark done',
     actions: 'Task actions',
@@ -164,6 +164,7 @@ const itemPath = (id: string) => `work/items/${encodeURIComponent(id)}`
 
 /** The 待办's full record (its 要求 is not in the snapshot), read again whenever the Host's revision moves. */
 function useItemRecord(id: string, revision: number | undefined, onGone: () => void) {
+  const api = useApi()
   const [record, setRecord] = useState<WorkItem | null>(null)
   const request = useRef<AbortController | null>(null)
   const gone = useRef(onGone)
@@ -183,7 +184,7 @@ function useItemRecord(id: string, revision: number | undefined, onGone: () => v
     } finally {
       if (request.current === controller) request.current = null
     }
-  }, [id])
+  }, [id, api])
   useEffect(() => {
     if (revision !== undefined) void read()
     return () => request.current?.abort()
@@ -195,9 +196,10 @@ function useItemRecord(id: string, revision: number | undefined, onGone: () => v
  * A 待办's page, in 看板's place (no sidebar): its title and 要求 (editable until it has a session), its sessions with the
  * state the Host gives each, 再开一个, adding or removing a session, 带过去 (a session's last reply into another one's
  * input), 完成 or 重新打开, and a facts card with its tags and priority. ← 看板, Esc and the browser's back return to the
- * board. The discussion shares its authorized read with the current decision above the scrolling body.
+ * board; another computer's stands in its conversation's place, and they return there. The discussion shares its authorized read with the current decision above the scrolling body.
  */
 export function ItemPage({ shell, itemId, outside }: { shell: ShellState; itemId: string; outside: readonly TaskSummary[] }) {
+  const api = useApi()
   const { snapshot } = shell
   const item = snapshot.items?.find(entry => entry.id === itemId)
   const visible = shell.board && !shell.settings
@@ -205,8 +207,8 @@ export function ItemPage({ shell, itemId, outside }: { shell: ShellState; itemId
   const canWrite = shell.access.scopes.has('run')
   const root = useRef<HTMLElement>(null)
   const close = useCallback(() => {
-    closeItemPage()
-  }, [])
+    closeItemPage(api)
+  }, [api])
   const { record, setRecord, read } = useItemRecord(itemId, visible ? item?.revision : undefined, close)
   // A 待办 the snapshot no longer lists (deleted, or no longer readable here) closes its page without a word.
   const listed = item !== undefined
@@ -339,7 +341,7 @@ export function ItemPage({ shell, itemId, outside }: { shell: ShellState; itemId
     <section ref={root} className="item-page" aria-label={COPY.task(title)} data-item-id={item.id} data-closed={closed ? '' : undefined}>
       <header className="item-page-head">
         <Button className="item-page-back" variant="ghost" size="sm" icon={ChevronLeftGlyph} onClick={close}>
-          {COPY.board}
+          {VIEW_NAMES[shell.layer ? 'chat' : 'board']}
         </Button>
         <ItemTitle title={item.title} canEdit={canWrite} busy={busy} onSave={next => patch({ title: next })} />
         <div className="item-page-head-actions">
@@ -591,7 +593,7 @@ export function ItemPage({ shell, itemId, outside }: { shell: ShellState; itemId
             id: task.id,
             title: task.title || BOARD_CARD_COPY.untitled,
             mark: shell.catalog?.harnesses.find(entry => entry.id === task.harnessId)?.capabilities.display.mark ?? task.harnessId,
-            meta: relativeTime(task.updatedAt, new Date(hostNow())),
+            meta: relativeTime(task.updatedAt, new Date(hostNow(api))),
           }))}
           onPick={join}
           onClose={() => setJoining(false)}
@@ -755,7 +757,7 @@ function SessionRow({
   const connected = shell.connection === 'connected'
   const live = task.status === 'running' || task.status === 'waiting-approval'
   useTicker(shell.board && !shell.settings ? (connected && live ? 'second' : 'minute') : false)
-  const now = hostNow()
+  const now = useHostNow()
   const stopping = shell.stopping.has(task.id) || task.live?.activity === 'cancelling'
   const state = cardState(task, { connected, now, stopping, sharedFolder: false })
   const harness = shell.catalog?.harnesses.find(entry => entry.id === task.harnessId)

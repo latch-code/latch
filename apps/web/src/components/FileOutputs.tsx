@@ -30,6 +30,7 @@ import { FileSession } from './FileChip.tsx'
 import { FileMediaContext } from './FileReferences.tsx'
 import { VisibleText } from './VisibleText.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { useApi } from '../core/hostScope.tsx'
 
 const INLINE_LIMIT = 12
 
@@ -105,6 +106,7 @@ const KIND_ICONS: Record<string, IconComponent> = {
   video: FileVideo,
 }
 function OutputThumbnail({ file, active, onOpen }: { file: FileChange; active: boolean; onOpen: MouseEventHandler<HTMLButtonElement> }) {
+  const api = useApi()
   const session = useContext(FileSession),
     open = useContext(FileOpenContext)
   const anchor = useRef<HTMLSpanElement>(null)
@@ -115,7 +117,7 @@ function OutputThumbnail({ file, active, onOpen }: { file: FileChange; active: b
   const [loadedSrc, setLoadedSrc] = useState<string>()
   const [failureKey, setFailureKey] = useState('')
   const seen = useSeen(anchor)
-  const cached = session && open ? peekFileMediaThumb(session.id, file.path, file.root, 360) : undefined
+  const cached = session && open ? peekFileMediaThumb(api, session.id, file.path, file.root, 360) : undefined
   const resolved = value?.key === key ? value : cached ? { key, ...cached } : undefined
   const displaySrc = resolved ? (fallbackKey === key || !resolved.thumbUrl ? resolved.url : resolved.thumbUrl) : undefined
   const cachedReady = !!displaySrc && (typeof window === 'undefined' || isImageLoaded(displaySrc))
@@ -125,7 +127,7 @@ function OutputThumbnail({ file, active, onOpen }: { file: FileChange; active: b
   useEffect(() => {
     if (!active || !session || !open || !seen || resolved || failureKey === key) return
     const controller = new AbortController()
-    void resolveFileImageCached(session.id, file.path, file.root, controller.signal, { thumbMax: 360 }).then(
+    void resolveFileImageCached(api, session.id, file.path, file.root, controller.signal, { thumbMax: 360 }).then(
       image => {
         if (!controller.signal.aborted) setValue({ key, ...image })
       },
@@ -136,7 +138,7 @@ function OutputThumbnail({ file, active, onOpen }: { file: FileChange; active: b
     return () => {
       controller.abort()
     }
-  }, [active, seen, resolved, failureKey, key, session, open, file.path, file.root])
+  }, [active, seen, resolved, failureKey, key, session, open, file.path, file.root, api])
 
   useLayoutEffect(() => {
     if (!imageSrc || loaded) return
@@ -184,7 +186,7 @@ function OutputThumbnail({ file, active, onOpen }: { file: FileChange; active: b
                 setFallbackKey(key)
                 return
               }
-              invalidateFileMedia(session.id, file.path, file.root)
+              invalidateFileMedia(api, session.id, file.path, file.root)
               setFailureKey(key)
             }}
           />

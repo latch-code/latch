@@ -1,18 +1,14 @@
 import type { AppDataEvent, AppUpdatedEvent } from '@latch-code/protocol'
+import { hostEvents, type HostSource } from './hostEvents.ts'
 
-type Listener = (event: Pick<AppDataEvent, 'pluginId' | 'scope' | 'key' | 'version'>) => void
-const listeners = new Set<Listener>()
+const documents = hostEvents<Pick<AppDataEvent, 'pluginId' | 'scope' | 'key' | 'version'>>()
+const updates = hostEvents<string>()
 
 /** SSE `app.data`: a plugin page's document changed. Only open page frames listen. */
-export function onAppData(listener: Listener): () => void {
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
-}
+export const onAppData = documents.on
 
 /** Parses an `app.data` event of this Host instance and passes its whitelisted fields on. */
-export function publishAppData(data: string, instanceId: string | undefined): void {
+export function publishAppData(host: HostSource, data: string, instanceId: string | undefined): void {
   try {
     const event = JSON.parse(data) as Partial<AppDataEvent>
     if (
@@ -24,29 +20,21 @@ export function publishAppData(data: string, instanceId: string | undefined): vo
       || !Number.isSafeInteger(event.version)
     )
       return
-    const change = { pluginId: event.pluginId, scope: event.scope, key: event.key, version: event.version! }
-    for (const listener of listeners) listener(change)
+    documents.emit(host, { pluginId: event.pluginId, scope: event.scope, key: event.key, version: event.version! })
   } catch {
     /* A malformed event changes nothing. */
   }
 }
 
-const updated = new Set<(pluginId: string) => void>()
-
 /** SSE `app.updated`: a plugin's pages were applied, rolled back, turned on or off, or removed. */
-export function onAppUpdated(listener: (pluginId: string) => void): () => void {
-  updated.add(listener)
-  return () => {
-    updated.delete(listener)
-  }
-}
+export const onAppUpdated = updates.on
 
 /** Parses an `app.updated` event of this Host instance; true when it was one, so the caller reads the snapshot again. */
-export function publishAppUpdated(data: string, instanceId: string | undefined): boolean {
+export function publishAppUpdated(host: HostSource, data: string, instanceId: string | undefined): boolean {
   try {
     const event = JSON.parse(data) as Partial<AppUpdatedEvent>
     if (event.type !== 'app.updated' || event.instanceId !== instanceId || typeof event.pluginId !== 'string') return false
-    for (const listener of updated) listener(event.pluginId)
+    updates.emit(host, event.pluginId)
     return true
   } catch {
     return false

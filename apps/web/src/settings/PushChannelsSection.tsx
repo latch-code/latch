@@ -13,7 +13,8 @@ import {
   SwitchRow,
   TextField,
 } from '@latch-code/ui'
-import { api, inlineError } from '../core/api.ts'
+import { inlineError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { currentLocale, defineCopy, useLocale } from '../core/i18n.ts'
 import { IconTile, SettingsGroup, SettingsRow } from './common.tsx'
 
@@ -279,6 +280,7 @@ type AppleKeyForm = { teamId: string; keyId: string; environment: 'production' |
  * own Bark / ntfy / webhook channels.
  */
 export function PushChannelsSection({ enabled, appleKey = false }: { enabled: boolean; appleKey?: boolean }) {
+  const api = useApi()
   useLocale()
   const formId = useId()
   const [status, setStatus] = useState<PushStatusResponse | null>(null)
@@ -307,7 +309,7 @@ export function PushChannelsSection({ enabled, appleKey = false }: { enabled: bo
     } catch (cause) {
       setError(inlineError(cause) || COPY.loadFailed)
     }
-  }, [enabled])
+  }, [api, enabled])
 
   useEffect(() => {
     if (!enabled) return undefined

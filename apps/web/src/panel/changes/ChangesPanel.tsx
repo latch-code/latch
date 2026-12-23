@@ -1,4 +1,3 @@
-import '../../styles/lazy/changes.css'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { FolderTree, Redo2 } from 'lucide-react'
 import type { ChangedFile, ChangeList, Message, NotRestoredFile, ReviewNote, TaskSummary, TurnChanges } from '@latch-code/protocol'
@@ -28,6 +27,7 @@ import {
 import { BranchName } from '../../components/MiddleEllipsis.tsx'
 import { escapeHiddenCharacters, VisibleText } from '../../components/VisibleText.tsx'
 import { errorMessage, MessageError } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { MissedList } from './MissedList.tsx'
 import { sessionReadOnly } from '../../core/permissions.ts'
 import { computerName, SETUP_COPY } from '../../core/securityCopy.ts'
@@ -81,6 +81,7 @@ import { useStaging, type useStagingWrites } from './useStaging.ts'
 import type { GitStagingView } from '@latch-code/protocol'
 import { rowOf } from '../../components/overlays.tsx'
 import { defineCopy, formatNumber, listText, plural } from '../../core/i18n.ts'
+import { useLasting } from '../../hooks/useMounted.ts'
 
 const COPY = defineCopy(
   {
@@ -895,6 +896,7 @@ function ReadableChanges({
   })
   const [askClear, setAskClear] = useState(false)
   const [askUndoFile, setAskUndoFile] = useState<ChangedFile>()
+  const api = useApi()
   const editors = useEditors()
   const editorText = local ? editorLabel(editors) : undefined
   const [editorError, setEditorError] = useState('')
@@ -903,12 +905,13 @@ function ReadableChanges({
     setEditorError('')
     try {
       const meta = await readTreeFile(
+        api,
         { kind: 'session', sessionId: summary.id },
         { root: file.root, path: file.path },
         new AbortController().signal,
       )
       if (meta.actions.editor !== true) throw new MessageError(fileRefusalText(meta.refused?.editor ?? 'file-type-refused'))
-      const result = await openInEditor(summary.id, { handle: meta.handle })
+      const result = await openInEditor(api, summary.id, { handle: meta.handle })
       if (result.status === 'refused' || result.status === 'failed') throw new MessageError(fileRefusalText(result.code))
       if (result.status === 'busy') throw new MessageError(COPY.actionBusy)
     } catch (cause) {
@@ -940,14 +943,14 @@ function ReadableChanges({
       observer.disconnect()
     }
   }, [])
-  useEffect(() => {
+  useLasting(() => {
     if (list?.base) setBase(list.base)
   }, [list?.base])
   useEffect(() => {
     onTotals?.(list?.totals)
   }, [list?.totals, onTotals])
   // A link from the conversation goes to its turn and file, and the file opens.
-  useEffect(() => {
+  useLasting(() => {
     if (!target) return
     if (target.commitSha) {
       setGit({ kind: 'history', mode: { kind: 'commit', sha: target.commitSha } })
@@ -969,7 +972,7 @@ function ReadableChanges({
       files.length < LARGE_LIST ? files.find(file => !file.secret && !file.notRetained && !file.large && !file.binary) : undefined
     setOpened(previous => (previous.size === 0 && first ? new Set([fileId(first)]) : previous))
   }, [list, files, seedKey])
-  useEffect(() => {
+  useLasting(() => {
     setLimit(LIST_PAGE)
   }, [seedKey])
 

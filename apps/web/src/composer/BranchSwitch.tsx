@@ -19,7 +19,8 @@ import {
 } from '@latch-code/ui'
 import { BranchName } from '../components/MiddleEllipsis.tsx'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
-import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
+import { ApiError, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
@@ -84,7 +85,7 @@ type ListState = { state: 'reading' } | { state: 'ready'; listing: BranchListing
 
 /**
  * Each project's last listing in this page, so the list opens again at its own size at once while it is read anew;
- * without it the layer would show a short 「读取中」 and then jump to the list's height.
+ * without it the layer would show a short 「读取中」 and then jump to the list's height. By `api.scope` + project.
  */
 const lastListings = new Map<string, { listing: BranchListing | undefined; readVersion: number }>()
 
@@ -183,9 +184,11 @@ function BranchList({
   setSwitching: (state: SwitchState) => void
   onLanded: (branch: string) => void
 }) {
+  const api = useApi()
   const close = useLayerClose()
+  const listingKey = api.scope + projectId
   const [list, setList] = useState<ListState>(() => {
-    const kept = lastListings.get(projectId)?.listing
+    const kept = lastListings.get(listingKey)?.listing
     return kept ? { state: 'ready', listing: kept } : { state: 'reading' }
   })
   const [query, setQuery] = useState('')
@@ -197,10 +200,10 @@ function BranchList({
     if (needsAttention) results.current?.scrollTo(0, 0)
   }, [needsAttention])
   const load = useCallback(() => {
-    const cached = lastListings.get(projectId) ?? { listing: undefined, readVersion: 0 }
-    lastListings.set(projectId, cached)
+    const cached = lastListings.get(listingKey) ?? { listing: undefined, readVersion: 0 }
+    lastListings.set(listingKey, cached)
     const readVersion = ++cached.readVersion
-    const current = () => cached.readVersion === readVersion && lastListings.get(projectId) === cached
+    const current = () => cached.readVersion === readVersion && lastListings.get(listingKey) === cached
     void api<BranchListing>(`workspaces/${encodeURIComponent(projectId)}/branches`).then(
       listing => {
         if (!current()) return
@@ -210,11 +213,11 @@ function BranchList({
       (cause: unknown) => {
         if (!current()) return
         // A folder that can no longer be read is not shown as it was.
-        lastListings.delete(projectId)
+        lastListings.delete(listingKey)
         setList({ state: 'failed', message: errorMessage(cause) })
       },
     )
-  }, [projectId])
+  }, [projectId, api])
   // Read each time the list opens, so it is the folder as it is now.
   useEffect(load, [load])
   const read = () => {
@@ -232,10 +235,10 @@ function BranchList({
         setSwitching({ state: 'idle' })
         // A replay confirms a past switch. Only a fresh answer names the current branch.
         if (!result.replay) {
-          const listing = lastListings.get(projectId)?.listing
+          const listing = lastListings.get(listingKey)?.listing
           // Replace the cache entry so reads that began before this answer cannot restore older HEAD data.
-          if (listing) lastListings.set(projectId, { listing: withCurrentBranch(listing, result.branch), readVersion: 0 })
-          else lastListings.delete(projectId)
+          if (listing) lastListings.set(listingKey, { listing: withCurrentBranch(listing, result.branch), readVersion: 0 })
+          else lastListings.delete(listingKey)
           onLanded(result.branch)
         }
         close()

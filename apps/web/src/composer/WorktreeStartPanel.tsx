@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 
 import type { GitReviewHead, WorktreeBase, WorktreeStart } from '@latch-code/protocol'
 import { Button, Hint, Icon, IconButton, SearchField, SegmentedControl, Spinner, CheckGlyph, ChevronLeftGlyph } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { api, errorMessage, newRequestId } from '../core/api.ts'
+import { errorMessage, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import type { BaseState } from './FolderControl.tsx'
 import { defineCopy } from '../core/i18n.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 
 const COPY = defineCopy(
   {
@@ -251,13 +253,14 @@ export function WorktreeStartPanel({
 }
 
 function ReviewStart({ projectId, onPick }: { projectId: string; onPick: (value: WorktreeStart) => void }) {
+  const api = useApi()
   const [number, setNumber] = useState('')
   const [head, setHead] = useState<GitReviewHead & { proof: string }>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const active = useRef<AbortController | undefined>(undefined)
   const request = useRef<string | undefined>(undefined)
-  useEffect(() => () => active.current?.abort(), [])
+  useLasting(() => () => active.current?.abort(), [])
   const fetchHead = async () => {
     if (busy || !/^[1-9][0-9]{0,8}$/u.test(number)) return
     active.current?.abort()

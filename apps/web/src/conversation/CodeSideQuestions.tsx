@@ -39,7 +39,8 @@ import {
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { AgentReplyContent } from '../agents/AgentReplyContent.tsx'
 import { askAgentLabel } from '../agents/chat.ts'
-import { ApiError, api, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
+import { ApiError, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { currentLocale, defineCopy, useLocale } from '../core/i18n.ts'
 import { quoteHeading, quotedExcerpt } from '../composer/quotedExcerpt.ts'
 import { useCoarsePointer } from '../breakpoints.ts'
@@ -47,6 +48,7 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import { middleEllipsis } from '../format.ts'
 import { textRange } from './codeSideSelection.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import type { SendKey } from '../preferences.ts'
 import {
   claimSideQuestionReceipt,
@@ -261,6 +263,7 @@ export function CodeSideQuestions({
   focusCode(): void
   sendKey: SendKey
 }) {
+  const api = useApi()
   useLocale()
   const path = sessionId ? `tasks/${encodeURIComponent(sessionId)}/side-questions` : undefined
   const key = sessionId ? sideQuestionReceiptKey(deviceId, sessionId) : undefined
@@ -322,11 +325,14 @@ export function CodeSideQuestions({
 
   useLayoutEffect(() => {
     currentSource.current = identity
-    return () => {
+  }, [identity])
+  useLasting(
+    () => () => {
       sending.current?.abort()
       sending.current = null
-    }
-  }, [identity])
+    },
+    [identity],
+  )
   useLayoutEffect(() => {
     if (rememberedEpoch.current === privateEpoch) return
     remembered.current.clear()
@@ -390,7 +396,7 @@ export function CodeSideQuestions({
       controller.abort()
       clearTimeout(timer)
     }
-  }, [path, key, readKey, connected, rapidPoll, refuse, settle])
+  }, [path, key, readKey, connected, rapidPoll, refuse, settle, api])
 
   useEffect(() => {
     const store = selectedMessageStore.current!

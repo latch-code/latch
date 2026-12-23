@@ -4,6 +4,7 @@ import { Button, InlineNotice, useLayerClose } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { readModelOnSelect } from './harnessCatalogue.tsx'
 import type { SessionConfigFeedback } from './modelReasoning.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -25,9 +26,10 @@ export function ReadPickedModel({
   model: string
   onRead?: (() => void | Promise<void>) | undefined
 }) {
+  const api = useApi()
   useEffect(() => {
-    readModelOnSelect(harness, model, onRead)
-  }, [harness, model, onRead])
+    readModelOnSelect(api, harness, model, onRead)
+  }, [api, harness, model, onRead])
   return null
 }
 

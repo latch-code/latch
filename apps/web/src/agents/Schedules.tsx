@@ -35,7 +35,8 @@ import {
   TrashGlyph,
 } from '@latch-code/ui'
 import { ProjectPicker } from '../components/Pickers.tsx'
-import { api, errorMessage, MessageError } from '../core/api.ts'
+import { errorMessage, MessageError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { withConfirmation } from '../core/confirmations.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { WriteNotice } from './AgentForm.tsx'
@@ -77,6 +78,9 @@ const COPY = defineCopy(
     timeOfDay: '几点',
     macTime: '这台 Mac 的时间',
     macTimeDetail: '按这台 Mac 当前的时区；Mac 关机或睡眠时错过的时间不补跑，需要时用「立即运行」。',
+    hostTime: (computer: string, tz?: string) => (tz ? `${computer} 的时间（${tz}）` : `${computer} 的时间`),
+    hostTimeDetail: (computer: string, tz?: string) =>
+      `按 ${computer} 当前时区${tz ? `（${tz}）` : ''}；电脑离线、关机或睡眠时错过的时间不补跑，需要时用「立即运行」。`,
     workspace: '工作位置',
     home: '家',
     homeDetail: '这个 Agent 共用的工作文件夹',
@@ -143,6 +147,9 @@ const COPY = defineCopy(
     macTime: 'This Mac’s time',
     macTimeDetail:
       'Schedules use this Mac’s current time zone. Runs missed while the Mac is asleep or off aren’t made up. Use Run now when needed.',
+    hostTime: (computer: string, tz?: string) => (tz ? `${computer} time (${tz})` : `${computer} time`),
+    hostTimeDetail: (computer: string, tz?: string) =>
+      `Schedules use ${computer}’s current time zone${tz ? ` (${tz})` : ''}. Runs missed while offline, asleep, or off aren’t made up. Use Run now when needed.`,
     workspace: 'Work location',
     home: 'Home',
     homeDetail: 'This Agent’s shared working folder',
@@ -205,6 +212,7 @@ const usedPrefills = new WeakSet<SchedulePrefill>()
 
 /** Each automation's detail (its input and its runs), read again whenever the snapshot says one changed. */
 function useAutomationDetails(automations: readonly AutomationSummary[]) {
+  const api = useApi()
   const version = automationsVersion(automations)
   const [reads, setReads] = useState<ReadonlyMap<string, DetailRead>>(new Map())
   const [attempt, setAttempt] = useState(0)
@@ -228,7 +236,7 @@ function useAutomationDetails(automations: readonly AutomationSummary[]) {
       controller.abort()
     }
     // The version names every field the reads depend on.
-  }, [version, attempt])
+  }, [api, version, attempt])
   return {
     read: (id: string): DetailRead => reads.get(id) ?? { state: 'loading' },
     reload: () => {
@@ -249,6 +257,8 @@ function ScheduleForm({
   writes,
   writeKey,
   disabled,
+  timezone,
+  computerLabel,
   onSave,
   onCancel,
   onReload,
@@ -264,6 +274,8 @@ function ScheduleForm({
   writes: AgentWrites
   writeKey: string
   disabled: boolean
+  timezone?: string | undefined
+  computerLabel?: string | undefined
   onSave: (draft: ScheduleDraft) => void
   onCancel: () => void
   onReload: () => void
@@ -336,7 +348,9 @@ function ScheduleForm({
             set({ time: event.target.value })
           }}
         />
-        <Hint label={COPY.macTime}>{COPY.macTimeDetail}</Hint>
+        <Hint label={computerLabel || timezone ? COPY.hostTime(computerLabel ?? COPY.macTime, timezone) : COPY.macTime}>
+          {computerLabel || timezone ? COPY.hostTimeDetail(computerLabel ?? COPY.macTime, timezone) : COPY.macTimeDetail}
+        </Hint>
       </div>
       <div className="agent-schedule-where">
         <span className="agent-schedule-label">{COPY.workspace}</span>
@@ -633,6 +647,8 @@ export function SchedulesTab({
   onReload,
   prefill,
   nonce,
+  timezone,
+  computerLabel,
 }: {
   catalog: HostCatalog | undefined
   access: DeviceAccess
@@ -651,7 +667,12 @@ export function SchedulesTab({
   prefill?: SchedulePrefill | undefined
   /** Changes when the same prefill is asked for again. */
   nonce?: number
+  /** IANA timezone reported by the target Host (e.g. `UTC`, `Asia/Shanghai`). */
+  timezone?: string | undefined
+  /** Display name of the target Host when editing schedules for a remote computer. */
+  computerLabel?: string | undefined
 }) {
+  const api = useApi()
   const [form, setForm] = useState<{ base: ScheduleDraft; automation?: Automation; proposalId?: string; external?: boolean } | null>(null)
   // Each 打开 on a proposal fills the form once; coming back to this list later does not open it again.
   useEffect(() => {
@@ -783,6 +804,8 @@ export function SchedulesTab({
           writes={writes}
           writeKey={writeKey}
           disabled={offline || (!form.automation && runBlock !== undefined)}
+          timezone={timezone}
+          computerLabel={computerLabel}
           onSave={draft => void save(draft)}
           onCancel={() => {
             writes.clear()

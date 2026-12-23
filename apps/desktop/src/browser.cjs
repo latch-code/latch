@@ -2302,7 +2302,7 @@ function createPreviewBrowser(options) {
       window.webContents.on('render-process-gone', hideAll)
     },
     closeAll,
-    /** Switching computers covers the local page, then reveals the same panel and its tabs on return. */
+    /** The page's own HTML full screen covers the panel; the same panel and its tabs come back after it. */
     setWorkbenchVisible(visible) {
       if (workbenchVisible === visible) return
       workbenchVisible = visible
@@ -2785,11 +2785,11 @@ function createPreviewBrowser(options) {
  * `latchShell.browser`: every channel answers only `trusted` senders (the main window's own top-level page), with
  * inputs of exactly the shape the preload sends; a guest has no preload and cannot send at all.
  */
-function handleBrowserRequests({ ipcMain, trusted, layoutSender = trusted, controller }) {
+function handleBrowserRequests({ ipcMain, trusted, controller }) {
   const refused = failure('shell-refused')
-  const route = (channel, parse, action, accept = trusted) => {
+  const route = (channel, parse, action) => {
     ipcMain.handle(channel, (event, input) => {
-      if (!accept(event)) return refused
+      if (!trusted(event)) return refused
       const value = parse(input)
       return value === undefined ? INVALID : action(value)
     })
@@ -2798,9 +2798,8 @@ function handleBrowserRequests({ ipcMain, trusted, layoutSender = trusted, contr
   route(CHANNELS.close, INPUTS.tab, input => controller.close(input))
   route(CHANNELS.navigate, INPUTS.navigate, input => controller.navigate(input))
   route(CHANNELS.go, INPUTS.go, input => controller.go(input))
-  // The parked local page can still resize its panel; the native views stay hidden until the workbench returns.
-  route(CHANNELS.bounds, INPUTS.bounds, input => controller.setBounds(input), layoutSender)
-  route(CHANNELS.occlude, INPUTS.occlude, input => controller.occlude(input), layoutSender)
+  route(CHANNELS.bounds, INPUTS.bounds, input => controller.setBounds(input))
+  route(CHANNELS.occlude, INPUTS.occlude, input => controller.occlude(input))
   route(CHANNELS.focus, INPUTS.tab, input => controller.focus(input))
   route(CHANNELS.capture, INPUTS.tab, input => controller.capture(input))
   route(CHANNELS.annotate, INPUTS.annotate, input => controller.annotate(input))
@@ -2815,7 +2814,7 @@ function handleBrowserRequests({ ipcMain, trusted, layoutSender = trusted, contr
   route(CHANNELS.logs, INPUTS.tab, input => controller.logs(input))
   route(CHANNELS.takeOver, INPUTS.tab, input => controller.takeOver(input))
   route(CHANNELS.handBack, INPUTS.tab, input => controller.handBack(input))
-  route(CHANNELS.showing, INPUTS.showing, input => controller.showing(input), layoutSender)
+  route(CHANNELS.showing, INPUTS.showing, input => controller.showing(input))
 }
 
 module.exports = {

@@ -11,6 +11,8 @@ import {
   SettingsGlyph,
   PanelLeftGlyph,
   LaptopGlyph,
+  UpDownGlyph,
+  Icon,
   ICON_STROKE,
   LiveDot,
   StatusStrip,
@@ -18,13 +20,16 @@ import {
   type StripFact,
 } from '@latch-code/ui'
 import { currentShell, shellComputers, type ComputersView } from '../core/shell.ts'
+import { useHostRegistry } from '../core/hostRegistry.tsx'
+import type { ConnectionStatus } from '../core/useHarness.ts'
 import { ShellNewAgent, SpaceButtons, shellOverview, shellSpaces } from './SpaceNav.tsx'
 import { BrandMark } from '../components/ui.tsx'
 import { ComputerChip, SidebarComputerTrigger } from '../components/Computers.tsx'
-import { activeDesktopComputer, computerState, CONNECTION_WORDS, connectionTransport } from '../core/computers.ts'
+import { CONNECTION_WORDS, connectionTransport } from '../core/computers.ts'
 import { connectWays } from '../settings/devices/deviceRows.ts'
 import { settingsSections } from '../settings/sections.ts'
 import { hostView } from '../core/permissions.ts'
+import { computerName } from '../core/securityCopy.ts'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
 import { UsageEntry } from '../usage/UsageEntry.tsx'
 import { ShellUpdateCheck } from './UpdateCheck.tsx'
@@ -74,14 +79,20 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
         <BrandMark size={24} />
       </span>
       {showViewSwitch && (
-        <ViewSwitch className="shell-view-switch tablet-rail-view-switch" icons value={shell.preferences.workView} waiting={boardWaiting} />
+        <ViewSwitch
+          className="shell-view-switch tablet-rail-view-switch"
+          icons
+          value={shell.preferences.workView}
+          waiting={boardWaiting}
+          onView={shell.showView}
+        />
       )}
       {spaces && <SpaceButtons {...spaces} />}
       {home && <IconButton label={COPY.overview} icon={OverviewGlyph} pressed={home.active} onClick={home.open} />}
       {inAgents ? (
         <ShellNewAgent shell={shell} compact />
       ) : (
-        <IconButton label={COPY.newSession} icon={NewSessionGlyph} onClick={shell.startNew} />
+        <IconButton label={COPY.newSession} icon={NewSessionGlyph} onClick={shell.startOnStage} />
       )}
       <IconButton label={COPY.search} icon={SearchGlyph} onClick={shell.openSearch} />
       {inAgents && shell.catalog?.features?.automations && (
@@ -119,16 +130,50 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
   )
 }
 
-/** The computer's name as a quiet button: in 看板's title row and 我的 Agent's foot. */
-const chipTrigger: ComponentProps<typeof ComputerChip>['trigger'] = (props, here) => (
-  <Button {...props} variant="ghost" className="workbench-computer-button" icon={LaptopGlyph} title={here.name}>
-    <span className="sidebar-host-name">{here.name}</span>
-  </Button>
-)
+/** The computer's name as a quiet button. `head`: with several computers it is marked as the way to another. */
+const chipTrigger =
+  (head: boolean): ComponentProps<typeof ComputerChip>['trigger'] =>
+  (props, here) => (
+    <Button {...props} variant="ghost" className="workbench-computer-button" icon={LaptopGlyph} title={here.name}>
+      <span className="sidebar-host-name">{here.several ? here.title : here.name}</span>
+      {head && here.several && <Icon icon={UpDownGlyph} size={12} className="head-computer-chevron" />}
+    </Button>
+  )
+const headTrigger = chipTrigger(true)
+const stripTrigger = chipTrigger(false)
+
+/**
+ * The computer a page's head says it is on. With several computers it is also the way to another: the same menu as the
+ * status bar's, where the eye already is.
+ */
+export function HeadComputer({ shell, size = 14 }: { shell: ShellState; size?: 12 | 14 }) {
+  const name = shell.access.local && !shell.layer ? computerName(shell.snapshot.hostName) : shell.computer
+  if (!shell.phone && (shell.desktopComputers?.computers.length ?? 0) > 1)
+    return (
+      <ShellComputer
+        shell={shell}
+        computers={shell.desktopComputers}
+        trigger={(props, here) => (
+          <button {...props} type="button" className="topbar-computer head-computer" title={here.name}>
+            <Icon icon={LaptopGlyph} size={size} />
+            <span className="topbar-crumb-text">{here.title}</span>
+            <Icon icon={UpDownGlyph} size={12} className="head-computer-chevron" />
+          </button>
+        )}
+      />
+    )
+  if (!name) return null
+  return (
+    <span className="topbar-computer">
+      <Icon icon={LaptopGlyph} size={size} />
+      <span className="topbar-crumb-text">{name}</span>
+    </span>
+  )
+}
 
 /** The computer's name where 看板 and 我的 Agent stand it: the trigger of the computer popover. */
 export function WorkbenchComputer({ shell }: { shell: ShellState }) {
-  return <ShellComputer shell={shell} computers={shell.desktopComputers} trigger={chipTrigger} />
+  return <ShellComputer shell={shell} computers={shell.desktopComputers} trigger={headTrigger} />
 }
 
 /** The sidebar head's computer row as the popover's trigger: 「这台 Mac」 or the computer's name, and its state. */
@@ -176,15 +221,21 @@ export function ShellComputer({
   side?: 'top' | 'bottom'
 }) {
   const settings = shell.entries.includes('settings')
-  const devices = settings && settingsSections(shell.snapshot, shell.access).includes('devices')
+  const devices = settings && settingsSections(shell.snapshot, shell.access, shell.remoteControl !== null).includes('devices')
   const pair = devices && connectWays(currentShell(), shell.access, shell.snapshot.host.tls).pair
+  const { transport } = useStageLink(shell)
+  const stageHostId = useHostRegistry()?.stageHostId
   return (
     <ComputerChip
       snapshot={shell.snapshot}
       view={computers}
+      stageHostId={stageHostId}
       connection={shell.connectionShown}
-      transport={shellTransport(shell)}
+      transport={transport}
       side={side}
+      {...(currentShell()?.remote || !shell.desktopComputers
+        ? {}
+        : { onSwitch: shell.switchToComputer, onOpenWindow: shell.openComputerWindow })}
       links={{
         settings: settings ? () => shell.openSettings('computers') : undefined,
         devices: devices ? { open: () => shell.openSettings('devices'), count: shell.access.admin } : undefined,
@@ -196,15 +247,27 @@ export function ShellComputer({
   )
 }
 
-/** How this window reaches its Host while it is connected (`connectionTransport`). */
-function shellTransport(shell: ShellState): string {
-  return shell.connection === 'connected'
-    ? connectionTransport(window.location, {
-        local: shell.access.local,
-        remote: currentShell()?.remote === true,
-        hostId: hostView(shell.snapshot)?.hostId,
-      })
-    : ''
+/** The connection to the computer on stage and how it is reached: what this window's status bar and computer menu tell. */
+function useStageLink(shell: ShellState): { connection: ConnectionStatus; transport: string } {
+  const staged = useHostRegistry()?.stageEntry
+  // Another computer is reached through the desktop app, over the route it was added by.
+  if ((shell.layer || shell.remoteStageActive) && staged && !staged.isLocal) {
+    const { connection } = staged.harness
+    const { origin, sshTarget } = staged.computer ?? {}
+    return { connection, transport: connection !== 'connected' ? '' : origin ? 'HTTPS' : sshTarget ? 'SSH' : '' }
+  }
+  const { connection } = shell
+  return {
+    connection,
+    transport:
+      connection === 'connected'
+        ? connectionTransport(window.location, {
+            local: shell.access.local,
+            remote: currentShell()?.remote === true,
+            hostId: hostView(shell.snapshot)?.hostId,
+          })
+        : '',
+  }
 }
 
 /** Uses the connection of this page and the computers this desktop has actually listed. */
@@ -212,15 +275,12 @@ export function WorkbenchConnection({ shell, inert }: { shell: ShellState; inert
   useShortcutBindings()
   const computers = shell.desktopComputers
   const desktop = currentShell()
-  const activeComputer = typeof window !== 'undefined' ? activeDesktopComputer(computers, window.location) : undefined
-  const viewingRemote = Boolean(shell.remoteStageActive && activeComputer && !activeComputer.local)
-  const connected = viewingRemote ? activeComputer!.state === 'online' : shell.connection === 'connected'
-  const transport = viewingRemote ? (activeComputer?.origin ? 'HTTPS' : activeComputer?.sshTarget ? 'SSH' : '') : shellTransport(shell)
-  const statusText = viewingRemote ? computerState(activeComputer!).text : CONNECTION_WORDS[shell.connection]
+  // The strip tells one computer's name, connection and route together: the one on stage.
+  const { connection, transport } = useStageLink(shell)
+  const connected = connection === 'connected'
+  const statusText = CONNECTION_WORDS[connection]
   const online =
-    (viewingRemote || shell.connection === 'connected') && computers && !computers.problem
-      ? computers.computers.filter(computer => computer.state === 'online').length
-      : null
+    connected && computers && !computers.problem ? computers.computers.filter(computer => computer.state === 'online').length : null
   const facts: StripFact[] = [
     {
       id: 'connection',
@@ -228,7 +288,7 @@ export function WorkbenchConnection({ shell, inert }: { shell: ShellState; inert
       lead: (
         <>
           <LiveDot live={connected} />
-          <ShellComputer shell={shell} computers={computers} side="top" trigger={chipTrigger} />
+          <ShellComputer shell={shell} computers={computers} side="top" trigger={stripTrigger} />
         </>
       ),
     },

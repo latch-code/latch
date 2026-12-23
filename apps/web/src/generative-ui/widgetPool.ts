@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { registerAuthorityCleanup } from '../core/authorityRegistry.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 
 /** Maximum live widget / MCP App iframes mounted at once across the conversation transcript. */
 export const MAX_ACTIVE_WIDGET_FRAMES = 4
@@ -44,7 +45,8 @@ registerAuthorityCleanup(clearWidgetPool)
  */
 export function useWidgetPoolSlot(id: string): { active: boolean; activate: () => void; release: () => void } {
   const [live, setLive] = useState(() => active.has(id))
-  useEffect(() => {
+  // A widget keeps its place, and its state, while its computer is off stage; one that needs the place still takes it.
+  useLasting(() => {
     const sync = () => setLive(active.has(id))
     listeners.add(sync)
     sync()

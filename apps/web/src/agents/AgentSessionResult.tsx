@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { Handoff, HandoffSummary } from '@latch-code/protocol'
 import { Button, InlineNotice, Loading } from '@latch-code/ui'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { ReturnedResult } from '../handoffs/ReturnedResult.tsx'
 
@@ -20,6 +21,7 @@ export function AgentSessionResult({
   onRefresh: () => void
   onOpenMessage: (messageId: string) => void
 }) {
+  const api = useApi()
   const [attempt, setAttempt] = useState(0)
   const [read, setRead] = useState<{ handoff: Handoff } | { error: unknown }>()
   useEffect(() => {
@@ -33,7 +35,7 @@ export function AgentSessionResult({
       },
     )
     return () => controller.abort()
-  }, [summary.id, attempt])
+  }, [api, summary.id, attempt])
 
   if (!read) return <Loading label={COPY.loading} />
   if ('handoff' in read) {

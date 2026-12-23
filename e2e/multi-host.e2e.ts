@@ -187,7 +187,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         await page.locator('.app-shell[data-connection="connected"]').waitFor()
         await mkdir(SHOTS, { recursive: true })
 
-        const settings = page.locator('.settings-page')
+        const settings = page.locator('.settings-overlay .settings-page')
         const row = page.locator(`[data-computer="${bId}"]`)
         async function showComputers(theme: 'light' | 'dark' = 'light') {
           await page.evaluate(look => {
@@ -387,18 +387,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         })
         expect(remoteShell).toEqual({
           keys: ['about', 'computers', 'devMode', 'kind', 'lights', 'platform', 'remote', 'settings', 'spaces', 'wake'],
-          computers: [
-            'isWorkspaceActive',
-            'list',
-            'open',
-            'start',
-            'subscribe',
-            'subscribeSession',
-            'subscribeStart',
-            'subscribeWorkspaceActive',
-            'switchTo',
-            'switchesInMainWindow',
-          ],
+          computers: ['list', 'open', 'start', 'subscribe', 'subscribeSession', 'subscribeStart'],
           remote: true,
         })
         const remoteView = await bPage.evaluate(() =>
@@ -622,19 +611,20 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         await page.screenshot({ path: join(SHOTS, 'about-remote--light--1440.png'), animations: 'disabled' })
         await openSessions(page)
 
-        // Plain click switches the main window's right stage without opening a third window; ⌘+click focuses B's separate window.
+        // Plain click switches Mac's single-shell right stage in-place without mounting a WebContentsView or opening a third window;
+        // ⌘+click focuses B's separate window.
         await waitingRow.click()
-        await vi.waitFor(
-          async () =>
-            expect(
-              await app.evaluate(({ BrowserWindow, WebContentsView }, home) => {
-                const win = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().startsWith('latch://app/'))
-                const child = win?.contentView.children.find(view => view instanceof WebContentsView)
-                return child instanceof WebContentsView && child.webContents.getURL().startsWith(home)
-              }, `latch://h-${bId}/`),
-            ).toBe(true),
-          { timeout: 15_000 },
-        )
+        await page
+          .locator('.workbench-connection .workbench-computer-button')
+          .getByText(bName, { exact: true })
+          .waitFor({ timeout: 15_000 })
+        await page.locator('[data-approval-id]').first().waitFor({ timeout: 15_000 })
+        expect(
+          await app.evaluate(({ BrowserWindow, WebContentsView }) => {
+            const win = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().startsWith('latch://app/'))
+            return win?.contentView.children.some(view => view instanceof WebContentsView) ?? false
+          }),
+        ).toBe(false)
         expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(2)
         await waitingRow.click({ modifiers: ['Meta'] })
         await vi.waitFor(async () =>

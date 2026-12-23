@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AGENT_PRESETS, BUILTIN_HARNESS_LABEL } from '@latch-code/protocol'
 import { testHarness } from '@latch-code/testkit'
 import { askAgentLabel } from '../src/agents/chat.ts'
-import { api, ApiError, errorMessage, MessageError } from '../src/core/api.ts'
+import { ApiError, errorMessage, MessageError, pageApi } from '../src/core/api.ts'
 import { CONNECTION_WORDS } from '../src/core/computers.ts'
 import { harnessName } from '../src/core/harnessName.ts'
 import { harnessPresetCopy } from '../src/core/harnessPresetCopy.ts'
@@ -173,7 +173,7 @@ describe('the page language', () => {
           { status: 403 },
         ),
     )
-    const failure: unknown = await api('probe').catch((cause: unknown) => cause)
+    const failure: unknown = await pageApi('probe').catch((cause: unknown) => cause)
     expect(failure).toBeInstanceOf(ApiError)
     if (!(failure instanceof ApiError)) throw new Error('expected-api-error')
     expect(failure.message).toContain('Latch 不会访问这个地址')

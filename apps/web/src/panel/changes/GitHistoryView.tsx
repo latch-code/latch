@@ -11,7 +11,8 @@ import {
 } from '@latch-code/protocol'
 import { Button, Collapse, Dialog, ICON_STROKE, SearchField, ChevronLeftGlyph, ChevronRightGlyph, CommitGlyph } from '@latch-code/ui'
 import { VisibleText } from '../../components/VisibleText.tsx'
-import { api, ApiError, errorMessage, MessageError } from '../../core/api.ts'
+import { ApiError, errorMessage, MessageError } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { ChangesFile } from './ChangesFile.tsx'
 import { fileId } from './model.ts'
 import { commitRow, historyFile, historyTitle } from './staging.ts'
@@ -91,6 +92,7 @@ export interface GitHistoryViewProps {
 type Read<T> = { kind: 'loading' } | { kind: 'ready'; value: T } | { kind: 'failed'; code: string; text: string }
 
 function useRead<T>(path: string | undefined, poke: string, offline: boolean): [Read<T>, () => void] {
+  const api = useApi()
   const [read, setRead] = useState<Read<T>>({ kind: 'loading' })
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
@@ -112,7 +114,7 @@ function useRead<T>(path: string | undefined, poke: string, offline: boolean): [
     return () => {
       controller.abort()
     }
-  }, [path, poke, offline, attempt])
+  }, [api, path, poke, offline, attempt])
   return [read, () => setAttempt(value => value + 1)]
 }
 
@@ -148,6 +150,7 @@ function TreeFiles({
   /** A file's history shows that one file of each commit, opened. */
   only?: string
 }) {
+  const api = useApi()
   const [read, retry] = useRead<GitCommitDiff>(
     only === undefined ? base + (reference ? '?' + new URLSearchParams({ base: reference }).toString() : '') : undefined,
     `${poke}:${query}`,
@@ -163,7 +166,7 @@ function TreeFiles({
       if (tip && (answer.sha !== tip || answer.parent !== parent)) throw new MessageError(COPY.changesMoved)
       return detailOf(root, answer)
     },
-    [base, root, reference, tip, parent],
+    [api, base, root, reference, tip, parent],
   )
   const row = (file: ChangedFile) => {
     const id = fileId(file)

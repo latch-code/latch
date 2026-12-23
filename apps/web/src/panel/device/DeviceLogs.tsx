@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Eraser, Pause, Play, X } from 'lucide-react'
 import { IconButton, StatusWord, ValuePicker } from '@latch-code/ui'
 import type { SimulatorAppView, SimulatorLogEvents } from '@latch-code/protocol'
+import { useApi } from '../../core/hostScope.tsx'
 import { EventStreamParser } from '../../core/eventStream.ts'
 import { appendLines } from './model.ts'
 import { defineCopy, formatNumber, plural } from '../../core/i18n.ts'
@@ -54,6 +55,7 @@ const ALL = '*'
  * the newest thousand lines. Pausing stops the view, not the stream; nothing is saved.
  */
 export function DeviceLogs({ udid, apps, onClose }: { udid: string; apps: readonly SimulatorAppView[]; onClose: () => void }) {
+  const api = useApi()
   const [app, setApp] = useState<string>(ALL)
   const [lines, setLines] = useState<string[]>([])
   const [dropped, setDropped] = useState(0)
@@ -82,7 +84,7 @@ export function DeviceLogs({ udid, apps, onClose }: { udid: string; apps: readon
     const query = app === ALL ? '' : `?app=${encodeURIComponent(app)}`
     void (async () => {
       try {
-        const response = await fetch(`/link/api/simulators/${udid}/logs${query}`, {
+        const response = await fetch(api.url(`simulators/${udid}/logs${query}`), {
           credentials: 'same-origin',
           cache: 'no-store',
           headers: { Accept: 'text/event-stream' },
@@ -124,7 +126,7 @@ export function DeviceLogs({ udid, apps, onClose }: { udid: string; apps: readon
       }
     })()
     return () => controller.abort()
-  }, [udid, app, revision])
+  }, [api, udid, app, revision])
 
   // Follow the end unless the person scrolled up.
   useEffect(() => {

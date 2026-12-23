@@ -28,7 +28,7 @@ import type { TaskSummary, TeamPreset } from '@latch-code/protocol'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { useLastConfirmed } from '../components/SessionStatus.tsx'
 import { harnessName } from '../composerChoice.ts'
-import { api } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { relativeTime } from '../format.ts'
 import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
@@ -353,6 +353,7 @@ function TopicItemRow({
  * with inline decision cards, 1-click proposal confirmation, and schedule switches.
  */
 export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; owner: string; onBack: () => void }) {
+  const api = useApi()
   const now = useMinuteClock()
   const { snapshot, catalog, phone, connection, access } = shell
   const unreachable = unreachableWords(connection, snapshot.hostName)

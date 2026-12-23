@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fakeHostApi } from './host-api.ts'
 import { SIMULATOR_STREAM, type SimulatorInputEvent, type SimulatorLiveDescription } from '@latch-code/protocol'
 import {
   InputSender,
@@ -142,7 +143,7 @@ describe('live picture recovery', () => {
       )
     })
     const display = { draw: vi.fn(() => true), reset: vi.fn(), owner: vi.fn(), unavailable: vi.fn() }
-    stop = watchLiveScreen('test', display)
+    stop = watchLiveScreen(fakeHostApi(), 'test', display)
     const send = (type: number, stamp: number, payload = new Uint8Array([1])) => feeds.at(-1)!.enqueue(message(type, stamp, payload))
     const describeFrame = (codec: 'jpeg' | 'h264') =>
       send(SIMULATOR_STREAM.description, 0, new TextEncoder().encode(JSON.stringify({ ...PORTRAIT, codec })))

@@ -51,12 +51,12 @@ describe('no project means chat', () => {
         .toMatchObject([{ mode: 'chat', workspaceId: 'default' }])
       const [task] = (await owner.json<{ tasks: TaskSummary[] }>('snapshot')).tasks
       expect(task?.sessionFolder).toBeUndefined()
-      // The session's title row draws no empty folder chip: where it names the place at all, it says 不选项目 in words.
+      // The session's title row draws no empty folder chip: where it names the place at all, it says 无项目 in words.
       if (width >= 768) {
         await page.locator('main.workspace .topbar .topbar-title-button').waitFor()
         const crumb = page.locator('main.workspace .topbar .topbar-crumb-button').filter({ visible: true })
         if ((await crumb.count()) > 0) {
-          expect(await crumb.first().innerText()).toBe('不选项目')
+          expect(await crumb.first().innerText()).toBe('无项目')
           expect(await crumb.first().locator('svg').count()).toBe(0)
         }
       }

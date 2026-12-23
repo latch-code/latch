@@ -1,5 +1,7 @@
 /*
- * Sub-layers inside @layer app so lazy-loaded feature stylesheets always keep their exact cascade order relative to
- * settings, workbench shell and post-shell overlays regardless of chunk load order.
+ * Sub-layers inside @layer app: a stylesheet that loads late lands in its place, whatever the order of arrival. A later
+ * sub-layer wins whatever the selectors' specificity, so a rule that fits a piece to one place stands in the sub-layer
+ * that draws the piece's final look, never in an earlier one (test/styles.test.ts). The shell's pieces are fitted to a
+ * feature's pages in post-shell.
  */
 @layer base, settings, feature, feature-overlay, shell, post-shell, post-shell-overlay;

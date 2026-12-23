@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { PluginBuild, PluginBuildDiagnostic, PluginPackageDetail } from '@latch-code/protocol'
 import { Button, CheckGlyph, Icon, InlineNotice } from '@latch-code/ui'
-import { api, inlineError, newRequestId, type ApiOptions } from '../core/api.ts'
+import { inlineError, newRequestId, type ApiOptions } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { ConfirmationError, withConfirmation } from '../core/confirmations.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { useMounted } from '../hooks/useMounted.ts'
@@ -110,6 +111,7 @@ export function usePluginInstallReview({
   pageBuilds: boolean
   onApplied: (applied: AppliedPluginChange) => void
 }) {
+  const api = useApi()
   const mounted = useMounted()
   const key = JSON.stringify([scope, id])
   const writeSignal = useMarketWriteScope(key, active)
@@ -152,7 +154,7 @@ export function usePluginInstallReview({
       },
     )
     return () => abort.abort()
-  }, [active, alreadyRead, audience, id, revisionHint, readAgain])
+  }, [api, active, alreadyRead, audience, id, revisionHint, readAgain])
 
   const pending = sent?.key === key ? sent : null
   const error = failure && failure.id === id ? failure.message : ''
@@ -190,7 +192,7 @@ export function usePluginInstallReview({
       },
     )
     return () => abort.abort()
-  }, [active, applied, buildKey, buildRetry, detail?.id, detail?.revision, pageBuild, prebuiltOk])
+  }, [api, active, applied, buildKey, buildRetry, detail?.id, detail?.revision, pageBuild, prebuiltOk])
 
   const target: PluginMutationTarget | null = detail
     ? !applied
@@ -212,7 +214,7 @@ export function usePluginInstallReview({
     setFailure(null)
     setSent({ key, request, shown })
     try {
-      const scopedApi = <T,>(path: string, options?: ApiOptions) => marketRequest<T>(signal, path, options)
+      const scopedApi = <T,>(path: string, options?: ApiOptions) => marketRequest<T>(api, signal, path, options)
       await withConfirmation(confirmation => scopedApi(request.path, { ...request.options, ...(confirmation ? { confirmation } : {}) }), {
         signal,
         api: scopedApi,

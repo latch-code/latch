@@ -718,6 +718,11 @@
     color: inherit;
     text-align: start;
   }
+  /* 快捷键 is a table of many short lines. */
+  .settings-row.shortcut-row {
+    min-height: 40px;
+    padding-block: var(--sp-6);
+  }
   /* A SwitchRow placed straight in a group follows the same geometry as a row. */
   .settings-card > .ui-switch-row {
     position: relative;
@@ -816,23 +821,6 @@
     align-items: center;
     gap: var(--sp-4);
   }
-  /* One line that keeps its end: the head gives way with an ellipsis, the tail (the last path parts) always shows. */
-  .middle-ellipsis {
-    display: flex;
-    min-width: 0;
-    max-width: 100%;
-    white-space: nowrap;
-    overflow-wrap: normal;
-  }
-  .middle-ellipsis-head {
-    flex: 0 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .middle-ellipsis-tail {
-    flex: none;
-  }
   /*
  * A picker at a row's end reaches 6px past the card's line, so its arrow lines up with the chevrons of nav rows. A long
  * value gives way before the row's title does, and ends in an ellipsis before the arrow.
@@ -907,7 +895,9 @@
     }
   }
   .settings-fold + .settings-fold > .settings-fold-inner > .settings-row::before,
-  .settings-row + .settings-folds > .settings-fold:first-child > .settings-fold-inner > .settings-row::before {
+  .settings-row + .settings-folds > .settings-fold:first-child > .settings-fold-inner > .settings-row::before,
+  .settings-folds:not(:empty) + .settings-row::before,
+  .settings-row + .settings-folds:empty + .settings-row::before {
     content: '';
     position: absolute;
     top: 0;
@@ -1152,10 +1142,6 @@
   }
   /* A model: its radio chooses the default, its ID in mono stays on one line. */
   .model-id {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     color: var(--ink);
   }
   .model-row .settings-row-name {
@@ -1174,6 +1160,42 @@
     gap: var(--sp-8);
     min-width: 0;
     margin-inline-start: -6px;
+  }
+  /*
+   * On a phone the ID has the first line to itself; what the model is set to stands under it, beside the row's end. On
+   * the narrowest the end takes a line of its own.
+   */
+  @media (max-width: 767.98px) {
+    .model-row {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      row-gap: var(--sp-4);
+    }
+    .model-row > .settings-row-text {
+      display: contents;
+    }
+    .model-row .settings-row-name {
+      grid-column: 2 / -1;
+    }
+    .model-row .model-thinking {
+      grid-area: 2 / 2;
+      flex-wrap: wrap;
+      margin-inline-start: 0;
+    }
+    .model-row .model-thinking > .ui-value-picker {
+      margin-inline-start: -6px;
+    }
+    .model-row > .settings-row-end {
+      grid-area: 2 / 3;
+    }
+  }
+  @media (max-width: 359.98px) {
+    .model-row .model-thinking {
+      grid-area: 2 / 2 / auto / -1;
+    }
+    .model-row > .settings-row-end {
+      grid-area: 3 / 2 / auto / -1;
+    }
   }
   .model-add {
     flex-wrap: wrap;
@@ -1315,16 +1337,6 @@
       grid-column: 1 / -1;
     }
   }
-  .agent-command {
-    display: block;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--ink-2);
-    font-family: var(--mono);
-    font-size: var(--fs-mono);
-    line-height: var(--lh-mono);
-  }
   /*
  * Detection, one line: ready is the default state and stays neutral, its path in mono keeping its end in view; only a
  * problem takes amber, and its words may wrap.
@@ -1355,34 +1367,6 @@
     flex-shrink: 0;
   }
   .detect-path {
-    font-family: var(--mono);
-    font-size: var(--fs-mono);
-    line-height: var(--lh-mono);
-  }
-  .agent-install {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: var(--sp-4) var(--sp-12);
-    min-width: 0;
-    margin-top: var(--sp-4);
-  }
-  .agent-install-command {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-4);
-    min-width: 0;
-    max-width: 100%;
-    padding: 0 0 0 var(--sp-8);
-    border-radius: var(--r-6);
-    background: var(--sunken);
-  }
-  .agent-install-command code {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--ink);
     font-family: var(--mono);
     font-size: var(--fs-mono);
     line-height: var(--lh-mono);
@@ -2097,11 +2081,6 @@
     gap: var(--sp-8);
     min-width: 0;
   }
-  .plugin-nav-title-group .plugin-market-icon {
-    width: var(--sp-28);
-    height: var(--sp-28);
-    border-radius: var(--r-6);
-  }
   .plugin-nav-row {
     display: flex;
     flex: 1;
@@ -2253,11 +2232,6 @@
     gap: var(--sp-16);
     min-width: 0;
   }
-  .plugin-detail-hero-main .plugin-market-icon {
-    width: var(--sp-48);
-    height: var(--sp-48);
-    border-radius: var(--r-12);
-  }
   .plugin-detail-hero-text {
     display: grid;
     gap: var(--sp-6);
@@ -2361,11 +2335,6 @@
     .plugin-detail-hero-main {
       gap: var(--sp-12);
     }
-    .plugin-detail-hero-main .plugin-market-icon {
-      width: var(--sp-40);
-      height: var(--sp-40);
-      border-radius: var(--r-8);
-    }
   }
   .plugin-risk-facts {
     display: grid;
@@ -2375,6 +2344,32 @@
   }
   .plugin-review-name {
     font-weight: 600;
+  }
+  /* Keep the result beside the action even when someone is reading a long source file. */
+  .plugin-write-feedback {
+    flex-basis: 100%;
+    min-width: 0;
+    max-height: 30dvh;
+    overflow: auto;
+    display: grid;
+    gap: var(--sp-8);
+    font-size: var(--fs-ui);
+  }
+  .plugin-applied-result {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-10);
+    padding: var(--sp-16);
+    border: 1px solid var(--line);
+    border-radius: var(--r-12);
+    background: var(--sunken);
+    color: var(--ink);
+    font-size: var(--fs-prose);
+    font-weight: 500;
+    line-height: var(--lh-prose);
+  }
+  .plugin-applied-result .ui-icon {
+    color: var(--green);
   }
   .plugin-review-list {
     display: grid;
@@ -3830,5 +3825,197 @@
     .push-channel-grid {
       grid-template-columns: minmax(0, 1fr);
     }
+  }
+
+  /* Which computer the section is for: the pills wrap under each other when many are paired. */
+  .settings-host-bar {
+    flex-wrap: wrap;
+    row-gap: var(--sp-4);
+  }
+
+  /* Strict non-fallback card when a remote Host is offline or syncing in Settings. */
+  .settings-host-gate {
+    display: grid;
+    gap: var(--sp-12);
+    padding: var(--sp-16);
+    border: 1px solid var(--line);
+    border-radius: var(--r-12);
+    background: var(--band);
+  }
+  .settings-host-gate-head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-10);
+  }
+  .settings-host-gate-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: var(--r-8);
+    border: 1px solid var(--line);
+    background: var(--canvas);
+    color: var(--ink-2);
+    flex-shrink: 0;
+  }
+  .settings-host-gate-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-8);
+    min-width: 0;
+  }
+  .settings-host-gate-title strong {
+    font-size: var(--fs-ui);
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .settings-host-gate-body {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-8);
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui-para);
+  }
+  .settings-host-gate-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-8);
+  }
+
+  /* Remote Host doctor & logs diagnostic dialogs. */
+  .remote-diag-body {
+    display: grid;
+    gap: var(--sp-12);
+    min-width: 0;
+  }
+  .remote-diag-loading {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-8);
+    padding: var(--sp-16) 0;
+    color: var(--ink-2);
+    font-size: var(--fs-ui);
+  }
+  .remote-diag-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-8);
+  }
+  .remote-diag-ok {
+    color: var(--ink-2);
+    font-size: var(--fs-ui);
+  }
+  .remote-diag-warn {
+    color: var(--amber);
+    font-size: var(--fs-ui);
+    font-weight: 500;
+  }
+  .remote-diag-grid {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: var(--sp-6) var(--sp-16);
+    margin: 0;
+    padding: var(--sp-12);
+    border: 1px solid var(--line);
+    border-radius: var(--r-8);
+    background: var(--band);
+    font-size: var(--fs-caption);
+  }
+  .remote-diag-grid dt {
+    color: var(--muted);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .remote-diag-grid dd {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--ink);
+  }
+  .remote-diag-grid code {
+    font-family: var(--mono);
+  }
+  .remote-diag-issues {
+    display: grid;
+    gap: var(--sp-8);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .remote-diag-issue {
+    display: grid;
+    gap: var(--sp-4);
+    padding: var(--sp-10) var(--sp-12);
+    border: 1px solid var(--line);
+    border-radius: var(--r-8);
+    background: var(--canvas);
+  }
+  .remote-diag-issue[data-severity='error'] {
+    border-color: color-mix(in srgb, var(--red) 45%, var(--line));
+  }
+  .remote-diag-issue[data-severity='warn'] {
+    border-color: color-mix(in srgb, var(--amber) 45%, var(--line));
+  }
+  .remote-diag-issue-head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-8);
+  }
+  .remote-diag-issue-head code {
+    font-family: var(--mono);
+    font-size: var(--fs-caption);
+    color: var(--muted);
+  }
+  .remote-diag-issue p {
+    margin: 0;
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui-para);
+  }
+  .remote-diag-hint {
+    color: var(--muted);
+    font-size: var(--fs-caption);
+  }
+  .remote-logs-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-8);
+    font-size: var(--fs-caption);
+    color: var(--muted);
+  }
+  .remote-logs-meta code {
+    font-family: var(--mono);
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+  .remote-logs-pre {
+    margin: 0;
+    padding: var(--sp-12);
+    max-height: min(52vh, 440px);
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: var(--r-8);
+    background: var(--band);
+    font-family: var(--mono);
+    font-size: var(--fs-code);
+    line-height: var(--lh-code);
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: var(--ink);
+  }
+  .remote-diag-empty {
+    margin: 0;
+    padding: var(--sp-16);
+    border: 1px solid var(--line);
+    border-radius: var(--r-8);
+    background: var(--band);
+    color: var(--muted);
+    font-size: var(--fs-ui);
   }
 }

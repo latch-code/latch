@@ -7,9 +7,11 @@ import {
   type AgentHome,
 } from '@latch-code/protocol'
 import { Button, Dialog, Hint, InlineNotice, Spinner } from '@latch-code/ui'
-import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
+import { ApiError, errorMessage, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { shellFolders, type AgentFolderStart } from '../core/shell.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import { agentDeletionMessage } from '../deletionCopy.ts'
 import type { AgentWrites } from './useAgentWrites.ts'
 
@@ -135,6 +137,7 @@ export function folderNotice(result: AgentFolderResult | undefined): string | un
  * it ends. Nothing is deleted until the Host has verified the archive; a failure says nothing was deleted.
  */
 export function useFolderExport(target: { agentId: string } | { folder: string }, onDone: (result: AgentFolderResult | undefined) => void) {
+  const api = useApi()
   const [state, setState] = useState<AgentFolderExport | null>(null)
   const [error, setError] = useState('')
   const requestId = useRef(newRequestId())
@@ -143,7 +146,7 @@ export function useFolderExport(target: { agentId: string } | { folder: string }
   useEffect(() => {
     done.current = onDone
   })
-  useEffect(() => () => clearTimeout(timer.current), [])
+  useLasting(() => () => clearTimeout(timer.current), [])
   const poll = useCallback(() => {
     timer.current = setTimeout(() => {
       void api<{ export: AgentFolderExport }>(`custom-agents/folder-exports/${encodeURIComponent(requestId.current)}`)
@@ -164,9 +167,9 @@ export function useFolderExport(target: { agentId: string } | { folder: string }
           else poll()
         })
     }, 400)
-  }, [])
+  }, [api])
   const start = async () => {
-    const exportAgentFolder = shellFolders()?.exportAgentFolder
+    const exportAgentFolder = shellFolders(api)?.exportAgentFolder
     if (!exportAgentFolder) return
     setError('')
     let result: AgentFolderStart
@@ -205,7 +208,7 @@ export function useFolderExport(target: { agentId: string } | { folder: string }
       setError(errorMessage(cause))
     }
   }
-  return { state, error, running: state?.state === 'running', start, cancel, available: !!shellFolders()?.exportAgentFolder }
+  return { state, error, running: state?.state === 'running', start, cancel, available: !!shellFolders(api)?.exportAgentFolder }
 }
 
 /**
@@ -227,6 +230,7 @@ export function AgentDeleteDialog({
   onClose: () => void
   onDeleted: (notice?: string) => void
 }) {
+  const api = useApi()
   const [home, setHome] = useState<AgentHome | null>(null)
   const [folders, setFolders] = useState<AgentFolderView | null>(null)
   const [busy, setBusy] = useState(false)
@@ -248,7 +252,7 @@ export function AgentDeleteDialog({
     return () => {
       live = false
     }
-  }, [agent.id])
+  }, [api, agent.id])
   const finish = (result: AgentFolderResult | undefined) => {
     if (finishedRef.current) return
     finishedRef.current = true

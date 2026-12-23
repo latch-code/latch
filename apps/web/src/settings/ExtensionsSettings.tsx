@@ -9,7 +9,8 @@ import type {
   PluginPackageSummary,
 } from '@latch-code/protocol'
 import { Badge, Button, CopyButton, FoldHeader, Collapse, Hint, InlineNotice, Tooltip } from '@latch-code/ui'
-import { api, inlineError } from '../core/api.ts'
+import { inlineError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { harnessName } from '../composerChoice.ts'
 import { HarnessTile } from '../components/BrandTile.tsx'
@@ -417,6 +418,7 @@ export function ExtensionsSettings({
   initialHarness?: string
   onSection?: (section: 'mcp' | 'plugins', extra?: { pluginId?: string }) => void
 }) {
+  const api = useApi()
   const [open, setOpen] = useState<string | undefined>(initialHarness)
   const [reportRead, setReportRead] = useState<{ key: string; reports?: ExtensionsResponse; error?: string }>()
   const [provisions, setProvisions] = useState<{
@@ -470,7 +472,7 @@ export function ExtensionsSettings({
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', visibility)
     }
-  }, [reportKey])
+  }, [api, reportKey])
 
   useEffect(() => {
     if (!admin) return
@@ -490,7 +492,7 @@ export function ExtensionsSettings({
       })
     })
     return () => controller.abort()
-  }, [admin, mcp, provisionsKey])
+  }, [api, admin, mcp, provisionsKey])
 
   useEffect(() => {
     setOpen(initialHarness)

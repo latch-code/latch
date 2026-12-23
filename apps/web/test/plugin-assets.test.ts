@@ -83,6 +83,46 @@ describe('editable plugin imports', () => {
     expect(() => readPluginBundle(JSON.stringify(bundle))).toThrow()
   })
 
+  it('reads once more when a change arrives while the list is being read, and no more than that', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const answers: Array<(names: string[]) => void> = []
+    vi.stubGlobal(
+      'fetch',
+      () =>
+        new Promise<Response>(resolve => {
+          answers.push(names => resolve(Response.json({ packages: names.map(id => ({ id })) })))
+        }),
+    )
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    let assets!: ReturnType<typeof usePluginAssets>
+    function List() {
+      assets = usePluginAssets({ canEdit: true, onChanged: () => {}, onPreview: () => {} })
+      return createElement('p', null, assets.records?.map(record => record.id).join())
+    }
+    const answer = (index: number, names: string[]) => act(async () => answers[index]!(names))
+    try {
+      await act(async () => root.render(createElement(List)))
+      await answer(0, ['draft'])
+      act(() => assets.reload())
+      expect(answers).toHaveLength(2)
+      // Imported, then built, while the first of the two is still on its way.
+      act(() => {
+        assets.reload()
+        assets.reload()
+      })
+      expect(answers).toHaveLength(2)
+      await answer(1, ['imported'])
+      expect(answers).toHaveLength(3)
+      await answer(2, ['built'])
+      expect(host.textContent).toBe('built')
+      expect(answers).toHaveLength(3)
+    } finally {
+      act(() => root.unmount())
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('ignores a file read from before editing access was restored and keeps a new read locked until it finishes', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     vi.stubGlobal('fetch', async () => Response.json({ packages: [] }))

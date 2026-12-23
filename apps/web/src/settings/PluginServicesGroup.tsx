@@ -1,7 +1,8 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import type { PluginServiceError, PluginServiceLogs, PluginServiceState, PluginServiceView } from '@latch-code/protocol'
 import { Button, Collapse, FoldHeader, InlineNotice, StatusPill } from '@latch-code/ui'
-import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
+import { ApiError, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { SettingsFold, SettingsGroup, SettingsRow } from './common.tsx'
@@ -91,6 +92,7 @@ export function PluginServicesGroup({
   /** Fold under a compact disclosure when paired with a custom settings page and all services are healthy. */
   collapsible?: boolean
 }) {
+  const api = useApi()
   useLocale()
   const [services, setServices] = useState<PluginServiceView[] | null>(null)
   const [error, setError] = useState('')
@@ -109,7 +111,7 @@ export function PluginServicesGroup({
         else setError(errorMessage(cause))
       }
     },
-    [pluginId],
+    [api, pluginId],
   )
   useEffect(() => {
     const controller = new AbortController()
@@ -205,6 +207,7 @@ export function PluginServicesGroup({
 
 /** The last lines of a service's output, read when opened. */
 function ServiceLogs({ pluginId, serviceId, revision }: { pluginId: string; serviceId: string; revision: number | string | undefined }) {
+  const api = useApi()
   const [open, setOpen] = useState(false)
   const [lines, setLines] = useState<PluginServiceLogs['lines'] | null>(null)
   const [error, setError] = useState('')
@@ -222,7 +225,7 @@ function ServiceLogs({ pluginId, serviceId, revision }: { pluginId: string; serv
     return () => {
       live = false
     }
-  }, [open, pluginId, serviceId, revision])
+  }, [api, open, pluginId, serviceId, revision])
   return (
     <>
       <FoldHeader open={open} onOpenChange={setOpen}>

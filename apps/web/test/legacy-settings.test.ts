@@ -4,7 +4,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { AppSnapshot, HostCatalog, TaskDetail } from '@latch-code/protocol'
 import { Transcript } from '../src/components/Transcript.tsx'
-import { ApiError } from '../src/core/api.ts'
+import { ApiError, pageApi } from '../src/core/api.ts'
+import { deviceAccess } from '../src/core/permissions.ts'
 import { isMissingTask, missingMeansDeleted } from '../src/core/useHarness.ts'
 import { SetupCard } from '../src/newSession/NewSession.tsx'
 import { sessionMenuSections } from '../src/sessionMenu.ts'
@@ -34,9 +35,10 @@ const legacy = {
 
 describe('older Host without a catalog', () => {
   it('offers only settings the Host can serve', () => {
+    const sectionsOf = (snapshot: AppSnapshot) => settingsSections(snapshot, deviceAccess(snapshot, null, pageApi))
     // The device page needs the newer device API, and model services the catalog, so both are hidden on such a Host.
-    expect(settingsSections(legacy)).toEqual(['general', 'appearance', 'plugins', 'shortcuts', 'about'])
-    expect(settingsSections({ ...legacy, catalog })).toEqual([
+    expect(sectionsOf(legacy)).toEqual(['general', 'appearance', 'plugins', 'shortcuts', 'about'])
+    expect(sectionsOf({ ...legacy, catalog })).toEqual([
       'general',
       'appearance',
       'providers',

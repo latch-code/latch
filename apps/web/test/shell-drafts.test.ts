@@ -5,11 +5,15 @@ import { EditorView } from '@codemirror/view'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { AppSnapshot, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { App } from '../src/App.tsx'
-import { api } from '../src/core/api.ts'
+import { pageApi } from '../src/core/api.ts'
 import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
 import { draftsKey } from '../src/core/sessionDrafts.ts'
 
-vi.mock('../src/core/api.ts', async original => ({ ...(await original<typeof import('../src/core/api.ts')>()), api: vi.fn() }))
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 vi.mock('../src/core/eventStream.ts', async original => ({
   ...(await original<typeof import('../src/core/eventStream.ts')>()),
   connectEventStream: vi.fn(),
@@ -144,7 +148,7 @@ afterEach(async () => {
   localStorage.clear()
   sessionStorage.clear()
   vi.unstubAllGlobals()
-  vi.mocked(api).mockReset()
+  api.mockReset()
 })
 
 const settle = async () => {
@@ -160,7 +164,7 @@ async function mountApp(tasks: TaskSummary[], selected: string) {
     vi.fn(() => new Promise(() => {})),
   )
   const host = { snapshot: snapshotOf(tasks) }
-  vi.mocked(api).mockImplementation(async (path: string) => {
+  api.mockImplementation(async (path: string) => {
     if (path === 'snapshot') return host.snapshot
     const id = /^tasks\/([^/?]+)(?:\?.*)?$/u.exec(path)?.[1]
     const task = host.snapshot.tasks.find(item => item.id === id)

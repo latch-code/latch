@@ -9,7 +9,8 @@ import type {
   WorktreeRemoval,
 } from '@latch-code/protocol'
 import { Badge, Button, Checkbox, Hint, Icon, InlineNotice, Modal, ModalHeader, Skeleton, Spinner, StatusWord } from '@latch-code/ui'
-import { ApiError, api, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
+import { ApiError, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { useViewport } from '../breakpoints.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
@@ -521,6 +522,7 @@ export function RemoveWorktreeDialog({
   onRemoved: (result: WorktreeRemoval) => void
   onBatchRemoved?: (result: WorktreeBatchRemovalResult) => void
 }) {
+  const api = useApi()
   const phone = useViewport() === 'phone'
   const [facts, setFacts] = useState<WorktreeInventory | null>(null)
   const [bundle, setBundle] = useState<WorktreeBundleInventory | null>(null)

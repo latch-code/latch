@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentAvatar, AgentRoomDetail, AgentRoomSummary, AppSnapshot, CustomAgent } from '@latch-code/protocol'
-import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
+import { ApiError, errorMessage, newRequestId, type HostApi } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { currentLocale, defineCopy, plural } from '../core/i18n.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import type { FoldSummary } from '../components/ProjectNavigation.tsx'
 import { listedAgentMap } from './model.ts'
 import type { RosterRow, RosterState } from './roster.ts'
@@ -382,7 +384,7 @@ export function sortUnifiedFeed(items: readonly UnifiedChatItem[]): UnifiedChatI
 
 // ---- Host Pin API Helpers (with 409 single-retry, returning authoritative server pinnedAt) ----
 
-export async function pinAgentOnHost(agentId: string, baseRevision: number, pinned: boolean): Promise<string | null> {
+export async function pinAgentOnHost(api: HostApi, agentId: string, baseRevision: number, pinned: boolean): Promise<string | null> {
   const send = async (rev: number): Promise<string | null> => {
     const res = await api<CustomAgent & { agent?: CustomAgent }>(`custom-agents/${encodeURIComponent(agentId)}`, {
       method: 'PATCH',
@@ -401,7 +403,7 @@ export async function pinAgentOnHost(agentId: string, baseRevision: number, pinn
   }
 }
 
-export async function pinAgentRoomOnHost(roomId: string, baseRevision: number, pinned: boolean): Promise<string | null> {
+export async function pinAgentRoomOnHost(api: HostApi, roomId: string, baseRevision: number, pinned: boolean): Promise<string | null> {
   const send = async (rev: number): Promise<string | null> => {
     const res = await api<AgentRoomDetail>(`agent-rooms/${encodeURIComponent(roomId)}`, {
       method: 'PATCH',
@@ -507,6 +509,7 @@ export function useUnifiedPins(
   onError: (message: string) => void,
   liveKeys?: ReadonlySet<string>,
 ) {
+  const api = useApi()
   const [entries, setEntries] = useState<Record<string, OptimisticPinEntry>>({})
   const seqRef = useRef(new Map<string, number>())
   const timersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>())
@@ -522,7 +525,7 @@ export function useUnifiedPins(
     setEntries({})
   }, [hostId])
 
-  useEffect(
+  useLasting(
     () => () => {
       for (const timer of timersRef.current.values()) clearTimeout(timer)
       timersRef.current.clear()
@@ -571,8 +574,8 @@ export function useUnifiedPins(
       try {
         const authoritative =
           item.kind === 'agent'
-            ? await pinAgentOnHost(item.id, item.revision, nextPinned)
-            : await pinAgentRoomOnHost(item.id, item.revision, nextPinned)
+            ? await pinAgentOnHost(api, item.id, item.revision, nextPinned)
+            : await pinAgentRoomOnHost(api, item.id, item.revision, nextPinned)
         if (seqRef.current.get(item.key) !== seq) return
         setEntries(prev => ({ ...prev, [item.key]: { value: authoritative, settled: true, seq } }))
         // Safety fallback in case a network stall prevents snapshot catch-up.
@@ -599,7 +602,7 @@ export function useUnifiedPins(
         onError(errorMessage(cause))
       }
     },
-    [onRefresh, onError],
+    [api, onRefresh, onError],
   )
 
   return { optimisticPins, togglePin }

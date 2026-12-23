@@ -7,7 +7,7 @@ import type {
   PluginPackageDetail,
   PluginPackageSummary,
 } from '@latch-code/protocol'
-import { api } from '../core/api.ts'
+import type { HostApi } from '../core/api.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 
 /**
@@ -80,7 +80,8 @@ export function pluginAudienceKey(snapshot: AppSnapshot, access: DeviceAccess): 
 }
 
 /**
- * Fingerprint of snapshot fields that change when plugins, apps, panels, skills, models or Harnesses change.
+ * Fingerprint of snapshot fields that change when plugins, their drafts and builds, apps, panels, skills, models or
+ * Harnesses change.
  * Unrelated task streaming updates do not change this key, preventing redundant API storms during active runs.
  */
 export function pluginSnapshotKey(snapshot: AppSnapshot): string {
@@ -92,7 +93,7 @@ export function pluginSnapshotKey(snapshot: AppSnapshot): string {
   const unusable = (catalog?.unusableProviders ?? []).map(provider => `${provider.id}:${provider.reason}`)
   const harnesses = (catalog?.harnesses ?? []).map(harness => `${harness.id}:${harness.status ?? ''}`)
   const pages = (catalog?.workspacePages ?? []).map(page => `${page.pluginId}/${page.pageId}:${page.version}`)
-  return JSON.stringify([apps, panels, skills, providers, unusable, harnesses, pages])
+  return JSON.stringify([catalog?.pluginPackagesVersion, apps, panels, skills, providers, unusable, harnesses, pages])
 }
 
 export function peekPluginPackages(audience: string): PluginPackageSummary[] | undefined {
@@ -173,6 +174,7 @@ export function resetPluginCache(): void {
 }
 
 export async function readPluginPackages(
+  api: HostApi,
   audience: string,
   options: { signal?: AbortSignal; fresh?: boolean } = {},
 ): Promise<PluginPackageSummary[]> {
@@ -191,7 +193,11 @@ export async function readPluginPackages(
   return await withSignal(bucket.inFlightPackages, options.signal)
 }
 
-export async function readPluginList(audience: string, options: { signal?: AbortSignal; fresh?: boolean } = {}): Promise<PluginInfo[]> {
+export async function readPluginList(
+  api: HostApi,
+  audience: string,
+  options: { signal?: AbortSignal; fresh?: boolean } = {},
+): Promise<PluginInfo[]> {
   const bucket = storeFor(audience)
   if (!options.fresh && bucket.plugins !== undefined) return bucket.plugins
   if (options.fresh || !bucket.inFlightPlugins) {
@@ -208,6 +214,7 @@ export async function readPluginList(audience: string, options: { signal?: Abort
 }
 
 export async function readPluginDetail(
+  api: HostApi,
   audience: string,
   id: string,
   options: { revision?: string; appliedRevision?: string; signal?: AbortSignal; fresh?: boolean } = {},
@@ -294,9 +301,9 @@ export async function readCatalogPreview(
 }
 
 /** Fire-and-forget prefetch on card hover/focus so drilling into plugin detail paints at 0 ms. */
-export function prefetchPluginDetail(audience: string, id: string, revision?: string, appliedRevision?: string): void {
+export function prefetchPluginDetail(api: HostApi, audience: string, id: string, revision?: string, appliedRevision?: string): void {
   if (peekPluginDetail(audience, id, revision, appliedRevision)) return
-  void readPluginDetail(audience, id, {
+  void readPluginDetail(api, audience, id, {
     ...(revision !== undefined ? { revision } : {}),
     ...(appliedRevision !== undefined ? { appliedRevision } : {}),
   }).catch(() => {})

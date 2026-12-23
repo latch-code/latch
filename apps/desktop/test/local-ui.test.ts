@@ -22,7 +22,7 @@ const { createLocalUi } = require('../src/local-ui.cjs') as {
 const { LOCAL_API_VERSION, createRemoteProxy } = require('../src/remote-proxy.cjs') as {
   LOCAL_API_VERSION: number
   createRemoteProxy(options: Record<string, unknown>): {
-    handle(request: Request): Promise<Response>
+    handle(request: Request, signal?: AbortSignal, options?: { sameApiOnly?: boolean }): Promise<Response>
     previewFrame(request: Request): Promise<Response>
     state(): { uiSource?: string; apiVersion?: number; uiMode?: string; uiReloadRequired?: boolean }
     close(): void
@@ -274,6 +274,55 @@ describe('Mac local UI decoupling for remote Hosts', () => {
     expect(legacyProxy.state().uiSource).toBe('remote')
     expect(askedLegacy).toEqual(['/link/api/health', '/link/'])
     legacyProxy.close()
+  })
+
+  it("forwards this Mac's page only to a computer that speaks this build's API", async () => {
+    const proxyFor = (health: Record<string, unknown>, asked: string[]) =>
+      createRemoteProxy({
+        hostId: HOST_B,
+        origin: 'https://remote.example:4318',
+        store: fakeStore(),
+        request: (_origin: string, init: { path: string }) => {
+          asked.push(init.path)
+          if (init.path === '/link/api/health') return jsonExchange(200, { ok: true, hostId: HOST_B, ...health })
+          return jsonExchange(200, { tasks: [] })
+        },
+      })
+    const write = () =>
+      new Request(`latch://h-${HOST_B}/link/api/tasks`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'latch://app' },
+        body: '{}',
+      })
+
+    // Another version, or none at all (the Host predates the field): refused on the health answer, nothing else is sent.
+    for (const health of [
+      { apiVersion: HOST_API_VERSION + 1, uiMode: 'headless' },
+      { apiVersion: HOST_API_VERSION + 1, uiMode: 'bundled' },
+      {},
+    ]) {
+      const asked: string[] = []
+      const proxy = proxyFor(health, asked)
+      const refused = await proxy.handle(write(), undefined, { sameApiOnly: true })
+      expect(refused.status).toBe(409)
+      expect(await refused.json()).toMatchObject({ error: 'computer-update-required' })
+      expect(asked).toEqual(['/link/api/health'])
+      proxy.close()
+    }
+
+    const asked: string[] = []
+    const same = proxyFor({ apiVersion: HOST_API_VERSION, uiMode: 'headless' }, asked)
+    const forwarded = await same.handle(write(), undefined, { sameApiOnly: true })
+    expect(forwarded.status).toBe(200)
+    expect(asked).toEqual(['/link/api/health', '/link/api/tasks'])
+    same.close()
+
+    // The computer's own window keeps working with its own page whatever the version.
+    const own: string[] = []
+    const other = proxyFor({ apiVersion: HOST_API_VERSION + 1, uiMode: 'bundled' }, own)
+    expect((await other.handle(write())).status).toBe(200)
+    expect(own).toEqual(['/link/api/health', '/link/api/tasks'])
+    other.close()
   })
 
   it('preserves local UI source across relogin proxy replacement so open documents keep loading lazy chunks and frames', async () => {

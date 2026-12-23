@@ -1,7 +1,9 @@
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useRef, useState } from 'react'
+import { useLasting, useMounted } from '../hooks/useMounted.ts'
 import { ICON_STROKE, IconButton, TerminalGlyph, Tooltip } from '@latch-code/ui'
 import { fillRefusal } from '../panel/terminal/fill.ts'
 import { DetachedPlace, terminalFills, useFillPlace } from '../panel/terminal/fills.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -41,19 +43,14 @@ export function TerminalFillButton({
   /** `code`: a code block's toolbar, drawn as its copy button is. */
   look?: 'icon' | 'code'
 }) {
+  const api = useApi()
   const session = useFillPlace()
   const outside = useContext(DetachedPlace)
   const place = detached ? outside : session
   const [state, setState] = useState<FillState>({ kind: 'idle' })
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const mounted = useRef(true)
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-      clearTimeout(timer.current)
-    }
-  }, [])
+  const mounted = useMounted()
+  useLasting(() => () => clearTimeout(timer.current), [])
   if (place === undefined) return null
   const refusal = fillRefusal(command, streaming)
   const disabled = refusal !== undefined || state.kind === 'filling'
@@ -67,7 +64,7 @@ export function TerminalFillButton({
     setState({ kind: 'filling' })
     let next: FillState
     try {
-      await terminalFills.request(place, command)
+      await terminalFills.request(api, place, command)
       next = { kind: 'filled' }
     } catch (cause) {
       next = { kind: 'failed', error: cause }

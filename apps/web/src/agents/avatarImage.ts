@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { AGENT_AVATAR_IMAGE, imageDimensions } from '@latch-code/protocol'
-import { api } from '../core/api.ts'
+import type { HostApi } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 
 /** The largest file a person may choose; the page makes it a small square PNG before anything is sent. */
@@ -86,8 +87,9 @@ interface AvatarRead {
 
 const loaded = new Map<string, AvatarRead>()
 
-function acquireAvatarImage(hash: string): AvatarRead {
-  const existing = loaded.get(hash)
+function acquireAvatarImage(api: HostApi, hash: string): AvatarRead {
+  const key = api.scope + hash
+  const existing = loaded.get(key)
   if (existing) {
     existing.users++
     return existing
@@ -103,32 +105,34 @@ function acquireAvatarImage(hash: string): AvatarRead {
         return read.url
       })
       .catch(() => {
-        if (loaded.get(hash) === read) loaded.delete(hash)
+        if (loaded.get(key) === read) loaded.delete(key)
         return undefined
       }),
   }
-  loaded.set(hash, read)
+  loaded.set(key, read)
   return read
 }
 
 /** The object URL of an Agent's picture once it is read; undefined before, and whenever it cannot be. */
 export function useAvatarImage(hash: string | undefined): string | undefined {
-  const [shown, setShown] = useState<{ hash: string; read: AvatarRead }>()
+  const api = useApi()
+  const key = api.scope + (hash ?? '')
+  const [shown, setShown] = useState<{ key: string; read: AvatarRead }>()
   useEffect(() => {
     if (!hash || !/^[a-f0-9]{64}$/u.test(hash)) return undefined
-    const read = acquireAvatarImage(hash)
+    const read = acquireAvatarImage(api, hash)
     let live = true
     void read.result.then(url => {
-      if (live && url) setShown({ hash, read })
+      if (live && url) setShown({ key, read })
     })
     return () => {
       live = false
       if (--read.users !== 0) return
       // Only mounted avatars share a read. A later mount must be authorized again.
-      if (loaded.get(hash) === read) loaded.delete(hash)
+      if (loaded.get(key) === read) loaded.delete(key)
       read.controller.abort()
       if (read.url) URL.revokeObjectURL(read.url)
     }
-  }, [hash])
-  return shown && shown.hash === hash && !shown.read.controller.signal.aborted ? shown.read.url : undefined
+  }, [api, key, hash])
+  return shown && shown.key === key && !shown.read.controller.signal.aborted ? shown.read.url : undefined
 }

@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import type { AppSnapshot, PromptTemplate } from '@latch-code/protocol'
 import { Button, InlineNotice, Kbd, TextAreaField, TextField } from '@latch-code/ui'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { usePromptTemplates } from '../hooks/usePromptTemplates.ts'
 import { ConfirmDialog, Modal, ModalHeader } from '../components/overlays.tsx'
 import { harnessName } from '../core/harnessName.ts'
@@ -53,6 +54,7 @@ const TEMPLATES_COPY = defineCopy(
 )
 
 export function PromptTemplatesSettings({ snapshot, onChanged }: { snapshot: AppSnapshot; onChanged: () => void }) {
+  const api = useApi()
   const templates = usePromptTemplates(true, snapshot.catalog?.promptTemplatesVersion),
     [editing, setEditing] = useState<PromptTemplate | null>(null),
     [removing, setRemoving] = useState<PromptTemplate | null>(null),

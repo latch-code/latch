@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AgentRoomSummary, BoardAttendInput, TaskSummary } from '@latch-code/protocol'
-import { api, ApiError } from './api.ts'
+import { ApiError, type HostApi } from './api.ts'
+import { useApi } from './hostScope.tsx'
 import { shellComputers } from './shell.ts'
 
 const live = (task: Pick<TaskSummary, 'status'>) => task.status === 'running' || task.status === 'waiting-approval'
@@ -63,46 +64,16 @@ export function unknownChecked(task: Pick<TaskSummary, 'status' | 'board' | 'run
 }
 
 /** `POST /tasks/:id/attend`. Repeating the same body is safe: the Host answers a marker already written as it is. */
-export function attend(sessionId: string, input: BoardAttendInput): Promise<{ summary: TaskSummary }> {
+export function attend(api: HostApi, sessionId: string, input: BoardAttendInput): Promise<{ summary: TaskSummary }> {
   return api<{ summary: TaskSummary }>(`tasks/${encodeURIComponent(sessionId)}/attend`, { method: 'POST', body: input })
 }
 
-/** Tracks whether both the browser tab and (on desktop) the current workspace are actively visible. */
-export function useSurfaceVisibility() {
-  const computers = shellComputers()
-  const guarded = computers?.isWorkspaceActive !== undefined || computers?.subscribeWorkspaceActive !== undefined
-  const selected = useRef(!guarded)
-  const [workspace, setWorkspace] = useState({ active: !guarded })
-  useEffect(() => {
-    if (!computers?.isWorkspaceActive || !computers.subscribeWorkspaceActive) return undefined
-    let listening = true
-    let updated = false
-    const apply = (active: boolean) => {
-      if (!listening || selected.current === active) return
-      selected.current = active
-      // A switch away and back can be batched into a single React render.
-      setWorkspace({ active })
-    }
-    const stop = computers.subscribeWorkspaceActive(active => {
-      updated = true
-      apply(active)
-    })
-    void computers
-      .isWorkspaceActive()
-      .then(active => {
-        if (!updated) apply(active === true)
-      })
-      .catch(() => {})
-    return () => {
-      listening = false
-      selected.current = false
-      stop()
-    }
-  }, [computers])
-  const [pageVisible, setPageVisible] = useState(() => typeof document !== 'undefined' && document.visibilityState === 'visible')
+/** Whether the page's tab or window is visible. */
+export function usePageVisible(): boolean {
+  const [visible, setVisible] = useState(() => typeof document !== 'undefined' && document.visibilityState === 'visible')
   useEffect(() => {
     const changed = () => {
-      setPageVisible(document.visibilityState === 'visible')
+      setVisible(document.visibilityState === 'visible')
     }
     document.addEventListener('visibilitychange', changed)
     changed()
@@ -110,32 +81,33 @@ export function useSurfaceVisibility() {
       document.removeEventListener('visibilitychange', changed)
     }
   }, [])
-  return { selected, workspace, pageVisible }
+  return visible
 }
 
 /**
- * 打开过: while `shown` (the conversation is in view, in a visible tab and selected workspace) a failed run's settlement is marked
+ * 打开过: while `shown` (the conversation is in view, in a visible tab) a failed run's settlement is marked
  * opened, so it leaves 等你处理 on every device. Once per settlement on this page; a failure is sent again on the next
  * open, show or reconnect, never queued offline. A stale settlement is left to the newer one already on its way.
  */
 export function useOpenedMark(summary: TaskSummary | undefined, shown: boolean, online: boolean): void {
-  const { selected, workspace, pageVisible } = useSurfaceVisibility()
+  const api = useApi()
+  const pageVisible = usePageVisible()
   const sent = useRef(new Set<string>())
   const id = summary?.id
-  const settle = summary && shown && pageVisible && workspace.active && online ? openedSettle(summary) : undefined
+  const settle = summary && shown && pageVisible && online ? openedSettle(summary) : undefined
   useEffect(() => {
-    if (id === undefined || settle === undefined || !selected.current || document.visibilityState !== 'visible') return
+    if (id === undefined || settle === undefined || document.visibilityState !== 'visible') return
     const key = `${id}\n${settle}`
     if (sent.current.has(key)) return
     sent.current.add(key)
-    attend(id, { settle, opened: true }).catch((cause: unknown) => {
+    attend(api, id, { settle, opened: true }).catch((cause: unknown) => {
       if (!(cause instanceof ApiError && cause.code === 'attend-stale')) sent.current.delete(key)
     })
-  }, [id, settle, workspace, selected])
+  }, [api, id, settle])
 }
 
 /**
- * 打开过 for Agent Chat Rooms: while `shown` (the room is loaded and visible in an active tab/workspace),
+ * 打开过 for Agent Chat Rooms: while `shown` (the room is loaded and in a visible tab),
  * marks unseen `failed` attention opened on the Host so `等你处理` clears across every device.
  * Approvals, questions, and relay-limit pauses are never auto-cleared by viewing.
  */
@@ -144,13 +116,14 @@ export function useRoomOpenedMark(
   shown: boolean,
   online: boolean,
 ): void {
-  const { selected, workspace, pageVisible } = useSurfaceVisibility()
+  const api = useApi()
+  const pageVisible = usePageVisible()
   const sent = useRef(new Set<string>())
   const id = room?.id
   const failedMarker = room?.attention?.kind === 'failed' ? (room.attention.messageId ?? `rev:${room.revision}`) : undefined
-  const ready = id !== undefined && failedMarker !== undefined && shown && pageVisible && workspace.active && online
+  const ready = id !== undefined && failedMarker !== undefined && shown && pageVisible && online
   useEffect(() => {
-    if (!ready || !selected.current || document.visibilityState !== 'visible') return
+    if (!ready || document.visibilityState !== 'visible') return
     const key = `${id}\n${failedMarker}`
     if (sent.current.has(key)) return
     sent.current.add(key)
@@ -160,5 +133,5 @@ export function useRoomOpenedMark(
     }).catch(() => {
       sent.current.delete(key)
     })
-  }, [ready, id, failedMarker, workspace, selected])
+  }, [api, ready, id, failedMarker])
 }

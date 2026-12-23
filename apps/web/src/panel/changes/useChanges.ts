@@ -11,7 +11,8 @@ import type {
   TurnChanges,
 } from '@latch-code/protocol'
 import { announceChangesWrite, onChangesWrite } from '../../conversation/useTurnChanges.ts'
-import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { ApiError, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { changeListCache, fetchChangeListShared, fetchTurnChangesShared, turnListCache } from '../../core/sessionCache.ts'
 import { sameJson } from '../../core/structuralShare.ts'
 import { fileId, queryOf, type ScopeChoice } from './model.ts'
@@ -74,6 +75,7 @@ export function useChanges(
   offline = false,
   follow = false,
 ) {
+  const api = useApi()
   const sessionId = summary.id
   const running = ACTIVE.has(summary.status)
   const [answer, setAnswer] = useState<{ key: string; list: ChangeList }>()
@@ -112,8 +114,8 @@ export function useChanges(
       let nextTurns: TurnChanges[] | undefined
       try {
         // Turns first: a list read after them is never older, so a settled turn cannot come with a running list.
-        nextTurns = await fetchTurnChangesShared(sessionId, signal)
-        const nextList = await fetchChangeListShared(sessionId, search, signal)
+        nextTurns = await fetchTurnChangesShared(api, sessionId, signal)
+        const nextList = await fetchChangeListShared(api, sessionId, search, signal)
         if (mine !== asked.current) return
         // Compared part for part, stopping at the first difference: a long list is not serialised on every quiet read.
         const last = lastRead.current
@@ -144,7 +146,7 @@ export function useChanges(
         if (reading.current === mine) reading.current = 0
       }
     },
-    [sessionId, search, scopeKey, cacheKey],
+    [api, sessionId, search, scopeKey, cacheKey],
   )
   /** A write outlives the scope it was pressed in, and must not read that scope back over the one now shown. */
   const latestLoad = useRef(load)
@@ -153,12 +155,12 @@ export function useChanges(
   }, [load])
 
   const readTurns = useCallback(() => {
-    void fetchTurnChangesShared(sessionId)
+    void fetchTurnChangesShared(api, sessionId)
       .then(next => {
         setTurnsState({ sessionId, turns: next })
       })
       .catch(() => {})
-  }, [sessionId])
+  }, [api, sessionId])
 
   const shownKey = useRef('')
   useEffect(() => {
@@ -315,7 +317,7 @@ export function useChanges(
       announceChangesWrite(sessionId, 'panel')
       setBusy(undefined)
     },
-    [sessionId, scopeKey],
+    [api, sessionId, scopeKey],
   )
 
   // A turn's list stays on that turn while the next one starts, and each file and patch is read from the same turn.
@@ -376,7 +378,7 @@ export function useChanges(
         }).toString()}`,
         { signal },
       ),
-    [base, shown],
+    [api, base, shown],
   )
 
   return { list, turns, turnsRead, running, failure, busy, actionError, result, undoneFiles, revision, reload: load, actions, readFile }

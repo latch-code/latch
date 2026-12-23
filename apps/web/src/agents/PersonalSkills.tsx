@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
+import { useMounted } from '../hooks/useMounted.ts'
 import { PERSONAL_SKILL_LIMITS as limits, type PersonalAgentSkill, type Message } from '@latch-code/protocol'
 import { Button, ChevronDownGlyph, Icon, TextAreaField, TextField } from '@latch-code/ui'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
@@ -83,13 +84,7 @@ export function PersonalSkills({
   const file = useRef<HTMLInputElement>(null)
   const current = useRef({ skills, disabled, onChange })
   current.current = { skills, disabled, onChange }
-  const mounted = useRef(false)
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
+  const mounted = useMounted()
   const add = (content = '', name = '') => {
     const latest = current.current
     if (!mounted.current || latest.disabled || latest.skills.length >= limits.count) return

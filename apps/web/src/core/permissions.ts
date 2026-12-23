@@ -12,6 +12,7 @@ import {
   type TaskSummary,
 } from '@latch-code/protocol'
 import { APPROVAL_COPY, highRiskLabel, type Brief } from './securityCopy.ts'
+import type { HostRef } from './apiHost.ts'
 import type { LatchShell } from './shell.ts'
 import { defineCopy } from './i18n.ts'
 
@@ -66,10 +67,15 @@ export interface DeviceAccess {
 const ALL_SCOPES: DeviceScope[] = ['view', 'run', 'approve:standard', 'approve:elevated', 'admin', 'secrets']
 
 function isLocalDevice(device: Pick<CurrentDevice, 'listener'> | null, shell: LatchShell | null): boolean {
-  return device !== null && isLocalListener(device.listener) && shell !== null
+  return device !== null && isLocalListener(device.listener) && shell !== null && shell.remote !== true
 }
 
-export function deviceAccess(snapshot: AppSnapshot, shell: LatchShell | null): DeviceAccess {
+/**
+ * What this device may do on the Host that sent `snapshot`. `local` is "this page sits at that Host's own computer", which
+ * is where the desktop app's folders, files and system settings belong. The Host's word alone does not make it so: over
+ * an SSH tunnel another computer also reports a local listener, so the page must be the Host's own (`host.own`).
+ */
+export function deviceAccess(snapshot: AppSnapshot, shell: LatchShell | null, host: HostRef): DeviceAccess {
   if (hostView(snapshot) === undefined) {
     const owner = (snapshot.device as unknown as { role?: string }).role === 'owner'
     return {
@@ -82,7 +88,7 @@ export function deviceAccess(snapshot: AppSnapshot, shell: LatchShell | null): D
   }
   const device = snapshot.device
   const scopes = new Set(Array.isArray(device.scopes) ? device.scopes : [])
-  return { legacy: false, local: isLocalDevice(device, shell), scopes, admin: scopes.has('admin'), device }
+  return { legacy: false, local: host.own && isLocalDevice(device, shell), scopes, admin: scopes.has('admin'), device }
 }
 
 export const DEVICE_PERMISSION_COPY = defineCopy(

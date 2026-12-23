@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { FileContext, FileMetadata } from '@latch-code/protocol'
-import { api } from '../src/core/api.ts'
 import { readTreeFile, treeChanges, treeFullPath, treeKey, treeLocation, viewOfFolder } from '../src/preview/treeFiles.ts'
+import { fakeHostApi } from './host-api.ts'
 
-vi.mock('../src/core/api.ts', async importOriginal => ({ ...(await importOriginal<typeof import('../src/core/api.ts')>()), api: vi.fn() }))
+const api = fakeHostApi()
 
 it('locates root and nested folders while preserving other expanded branches', () => {
   const root = viewOfFolder('project', '')
@@ -36,9 +36,9 @@ describe('authorized tree file actions', () => {
     { kind: 'session', sessionId: 'session-one' },
     { kind: 'workspace', workspaceId: 'project-one', harnessId: 'only-primary' },
   ])('keeps the exact context and explicit root in a fresh action-time resolve: $kind', async context => {
-    vi.mocked(api).mockResolvedValue({ files: [{ status: 'ok', file }] })
+    api.mockResolvedValue({ files: [{ status: 'ok', file }] })
     const signal = new AbortController().signal
-    expect(await readTreeFile(context, { root: file.root, path: file.path }, signal)).toEqual(file)
+    expect(await readTreeFile(api, context, { root: file.root, path: file.path }, signal)).toEqual(file)
     expect(api).toHaveBeenCalledWith(
       context.kind === 'session' ? 'tasks/session-one/files/resolve' : 'workspaces/project-one/files/resolve',
       {
@@ -54,25 +54,25 @@ describe('authorized tree file actions', () => {
     { ...file, source: 'attachment', attachmentId: 'B'.repeat(22) },
     { ...file, handle: 'invalid' },
   ])('does not promote a mismatched or attachment response into native authority', async response => {
-    vi.mocked(api).mockResolvedValue({ files: [{ status: 'ok', file: response }] })
+    api.mockResolvedValue({ files: [{ status: 'ok', file: response }] })
     await expect(
-      readTreeFile({ kind: 'session', sessionId: 'one' }, { root: file.root, path: file.path }, new AbortController().signal),
+      readTreeFile(api, { kind: 'session', sessionId: 'one' }, { root: file.root, path: file.path }, new AbortController().signal),
     ).rejects.toThrow('文件已变化')
   })
   it('rejects traversal before the request and discards a late response after cancellation', async () => {
     const controller = new AbortController()
     await expect(
-      readTreeFile({ kind: 'session', sessionId: 'one' }, { root: 'notes', path: '../private' }, controller.signal),
+      readTreeFile(api, { kind: 'session', sessionId: 'one' }, { root: 'notes', path: '../private' }, controller.signal),
     ).rejects.toThrow('文件引用无效')
     expect(api).not.toHaveBeenCalled()
     let finish!: (value: unknown) => void
-    vi.mocked(api).mockImplementation(
+    api.mockImplementation(
       () =>
         new Promise(resolve => {
           finish = resolve
         }),
     )
-    const reading = readTreeFile({ kind: 'session', sessionId: 'one' }, { root: file.root, path: file.path }, controller.signal)
+    const reading = readTreeFile(api, { kind: 'session', sessionId: 'one' }, { root: file.root, path: file.path }, controller.signal)
     controller.abort()
     finish({ files: [{ status: 'ok', file }] })
     await expect(reading).rejects.toMatchObject({ name: 'AbortError' })

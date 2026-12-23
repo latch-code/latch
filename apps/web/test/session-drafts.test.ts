@@ -11,6 +11,10 @@ import {
   listedSessions,
   SessionDrafts,
 } from '../src/core/sessionDrafts.ts'
+import { storageScope } from '../src/core/apiHost.ts'
+import { purgeHostStorage } from '../src/core/hostStorage.ts'
+import { projectReadingKey, saveProjectReadingMark } from '../src/core/projectReadingMarks.ts'
+import { fakeHostApi } from './host-api.ts'
 
 describe('session text drafts', () => {
   it('restores only the requested conversation and removes text that was sent or explicitly cleared', () => {
@@ -291,6 +295,62 @@ describe('session text drafts kept in browser storage', () => {
     } finally {
       vi.unstubAllGlobals()
       vi.useRealTimers()
+    }
+  })
+})
+
+describe('two Hosts on one page', () => {
+  it('keeps their drafts apart: forgetting devices or signing out of one leaves the other', () => {
+    const values = new Map<string, string>()
+    vi.stubGlobal('location', { origin: 'latch://app' })
+    vi.stubGlobal('localStorage', {
+      get length() {
+        return values.size
+      },
+      key: (index: number) => [...values.keys()][index] ?? null,
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    })
+    try {
+      const hostId = 'b'.repeat(52)
+      const own = storageScope(fakeHostApi())
+      const other = storageScope(fakeHostApi(hostId))
+      const ownDrafts = new SessionDrafts(browserDraftStorage(own, 'dev_own'))
+      const otherDrafts = new SessionDrafts(browserDraftStorage(other, 'dev_other'))
+      new SessionDrafts(browserDraftStorage(own, 'dev_replaced')).save('a', 'replaced device', false)
+      ownDrafts.save('a', 'for this Mac', false)
+      otherDrafts.save('a', 'for the other computer', false)
+      const stored = (scope: string, deviceId: string) => new SessionDrafts(browserDraftStorage(scope, deviceId)).read('a', true)
+
+      forgetStoredDrafts(own, 'dev_own')
+      expect(values.has(draftsKey(own, 'dev_replaced'))).toBe(false)
+      expect(stored(own, 'dev_own')).toBe('for this Mac')
+      expect(stored(other, 'dev_other')).toBe('for the other computer')
+      forgetStoredDrafts(other, 'dev_other')
+      expect(stored(own, 'dev_own')).toBe('for this Mac')
+
+      // Signed out of the other computer: its open drafts write no more, this Mac's still do.
+      forgetStoredDrafts(other)
+      otherDrafts.save('a', 'after sign-out', false)
+      expect(values.has(draftsKey(other, 'dev_other'))).toBe(false)
+      ownDrafts.save('a', 'edited afterwards', false)
+      expect(stored(own, 'dev_own')).toBe('edited afterwards')
+
+      // A removed computer's records go whichever way their key holds its scope; this Mac's stay.
+      forgetStoredDrafts(other, 'dev_other')
+      const mark = projectReadingKey(other, 'dev_other', hostId, 'project')
+      const ownMark = projectReadingKey(own, 'dev_own', 'a'.repeat(52), 'project')
+      expect(saveProjectReadingMark(other, 'dev_other', mark, 0)).toBe(true)
+      expect(saveProjectReadingMark(own, 'dev_own', ownMark, 0)).toBe(true)
+      purgeHostStorage(new Set([hostId]))
+      expect(values.has(mark)).toBe(true)
+      purgeHostStorage(new Set())
+      expect(values.has(mark)).toBe(false)
+      expect(values.has(ownMark)).toBe(true)
+      expect(stored(own, 'dev_own')).toBe('edited afterwards')
+    } finally {
+      vi.unstubAllGlobals()
     }
   })
 })

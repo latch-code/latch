@@ -6,7 +6,7 @@ import type { AppSnapshot, AttachmentRef, TaskDetail } from '@latch-code/protoco
 import { forAll, gen } from '@latch-code/testkit/property'
 import { promptChips, type PromptCatalogue } from '../src/composer/prompt-tokens.ts'
 import { fencedParts } from '../src/conversation/fencedParts.ts'
-import { api, uploadAttachment } from '../src/core/api.ts'
+import { pageApi } from '../src/core/api.ts'
 import { sendingMessageFor } from '../src/core/sendingMessage.ts'
 import {
   clearAllAttachmentTrays,
@@ -18,8 +18,7 @@ import { closeInline } from '../src/markdown/closeInline.ts'
 
 vi.mock('../src/core/api.ts', async original => ({
   ...(await original<typeof import('../src/core/api.ts')>()),
-  api: vi.fn(),
-  uploadAttachment: vi.fn(),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
 }))
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -181,8 +180,8 @@ describe('property: sendingMessageFor key-order-independent fileRefs equality', 
 
 describe('draft attachment preservation across session switches (useAttachments)', () => {
   it('keeps ready and in-flight attachments across session switches without issuing DELETE, and prunes deleted sessions cleanly', async () => {
-    const apiMock = vi.mocked(api)
-    const uploadMock = vi.mocked(uploadAttachment)
+    const apiMock = vi.mocked(pageApi)
+    const uploadMock = vi.mocked(pageApi.uploadAttachment)
     apiMock.mockImplementation(async (path: string) => {
       if (path.startsWith('attachments/capabilities')) {
         return {
@@ -291,7 +290,7 @@ describe('draft attachment preservation across session switches (useAttachments)
 
       // 5. Prune deleted session A: only att-a1 is DELETEd, session B's tray remains intact.
       await act(async () => {
-        pruneSessionAttachmentTrays(new Set(['sess-b']))
+        pruneSessionAttachmentTrays(pageApi, new Set(['sess-b']))
       })
       const deletes = apiMock.mock.calls.filter(([, init]) => (init as { method?: string } | undefined)?.method === 'DELETE')
       expect(deletes.map(([path]) => path)).toEqual(['attachments/att-a1'])

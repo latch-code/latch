@@ -6,7 +6,7 @@ import {
   type ProviderPreset,
   type ProviderSettings,
 } from '@latch-code/protocol'
-import { api, ApiError, ApiTimeoutError, errorMessage } from './api.ts'
+import { ApiError, ApiTimeoutError, errorMessage, type HostApi } from './api.ts'
 import { confirmationStore, withConfirmation, type ConfirmationPresenter } from './confirmations.ts'
 import { computerName, PROVIDER_COPY, safeTarget } from './securityCopy.ts'
 import { currentLocale, defineCopy } from './i18n.ts'
@@ -414,7 +414,7 @@ export interface CheckResult extends ListedModels {
 }
 
 /** Lists the models at a typed address (the connection check): spends no tokens. */
-export function checkAddress(input: ProbeInput): Promise<CheckResult> {
+export function checkAddress(api: HostApi, input: ProbeInput): Promise<CheckResult> {
   return api<CheckResult>('provider-checks', {
     method: 'POST',
     timeoutMs: 20_000,
@@ -428,7 +428,7 @@ export function checkAddress(input: ProbeInput): Promise<CheckResult> {
 }
 
 /** Lists a saved service's models with its saved key. */
-export function listModels(providerId: string): Promise<ListedModels> {
+export function listModels(api: HostApi, providerId: string): Promise<ListedModels> {
   return api<ListedModels>(`providers/${encodeURIComponent(providerId)}/models`, { method: 'POST', body: {}, timeoutMs: 20_000 })
 }
 
@@ -460,6 +460,7 @@ export interface ConfirmOptions {
  * single confirmation as at save: the address and the outbound allowance it needs.
  */
 export function confirmAddress(
+  api: HostApi,
   baseURL: string,
   options: ConfirmOptions = {},
 ): Promise<{ origin: string; address?: string; egress?: string }> {
@@ -492,7 +493,7 @@ export interface NewProvider {
 }
 
 /** Saves a new service; a confirmation, when the Host asks for one, resends the identical body. */
-export async function createProvider(input: NewProvider, options: ConfirmOptions = {}): Promise<ProviderSettings> {
+export async function createProvider(api: HostApi, input: NewProvider, options: ConfirmOptions = {}): Promise<ProviderSettings> {
   const body = {
     ...input.addition,
     name: input.name.trim(),
@@ -519,6 +520,7 @@ export const changesProviderTarget = (body: Record<string, unknown>) =>
 
 /** The same body, including the displayed target, is used for every attempt at confirming this edit. */
 export async function updateProvider(
+  api: HostApi,
   provider: Pick<ProviderSettings, 'id' | 'baseURL' | 'kind'>,
   body: Record<string, unknown>,
   options: ConfirmOptions = {},

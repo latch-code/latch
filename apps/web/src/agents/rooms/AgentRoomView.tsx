@@ -53,6 +53,7 @@ import { projectGitFolderCount } from '../../composerChoice.ts'
 import { errorMessage } from '../../core/api.ts'
 import { useRoomOpenedMark } from '../../core/attend.ts'
 import { useComputers } from '../../core/computers.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { currentShell, shellComputers } from '../../core/shell.ts'
 import { GenerativeUiActionContext, type GenerativeUiActions } from '../../generative-ui/actionContext.tsx'
 import { GenerativeUiStage } from '../../generative-ui/GenerativeUiStage.tsx'
@@ -69,6 +70,7 @@ import { discardAttachmentTray } from '../../hooks/useAttachments.ts'
 import { observeSize } from '../../hooks/sharedResize.ts'
 import { useStableCallback } from '../../hooks/useStableCallback.ts'
 import { useDelayedFlag, useSteady } from '../../hooks/useSteady.ts'
+import { useLasting } from '../../hooks/useMounted.ts'
 import { ReplyViewport } from '../../MessageContent.tsx'
 import { backdropLevel } from '../../preferences.ts'
 import { WorkbenchDecision } from '../../shell/WorkbenchDecision.tsx'
@@ -1058,7 +1060,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   useStreamingLayer(agentBubbleRef, active && running && Boolean(message.text))
   const wasRunningRef = useRef(running)
   const [justSettled, setJustSettled] = useState(false)
-  useEffect(() => {
+  useLasting(() => {
     const prev = wasRunningRef.current
     wasRunningRef.current = running
     if (prev && !running && message.author.kind === 'agent' && message.status !== 'failed') {
@@ -1326,6 +1328,7 @@ export function AgentRoomView({
   active?: boolean
   onBack: () => void
 }) {
+  const api = useApi()
   const { snapshot, catalog, phone, connection } = shell
   const connected = connection === 'connected'
   const canWrite = shell.access.scopes.has('run') && connected
@@ -1971,7 +1974,7 @@ export function AgentRoomView({
     const next = titleDraft.trim()
     if (!next || next === detail.room.title) return
     try {
-      const updated = await renameAgentRoom(detail.room.id, detail.room.revision, next)
+      const updated = await renameAgentRoom(api, detail.room.id, detail.room.revision, next)
       setDetail(updated)
       void shell.refresh()
     } catch (cause) {
@@ -1982,7 +1985,7 @@ export function AgentRoomView({
   const switchProject = async (workspaceId: string | null) => {
     if (!detail || !canWrite) return
     try {
-      const updated = await patchAgentRoom(detail.room.id, { baseRevision: detail.room.revision, workspaceId })
+      const updated = await patchAgentRoom(api, detail.room.id, { baseRevision: detail.room.revision, workspaceId })
       setDetail(updated)
       shell.setToast({ text: ROOM_COPY.projectSwitched, tone: 'ok' })
       void shell.refresh()
@@ -1994,7 +1997,7 @@ export function AgentRoomView({
   const toggleWorktree = async (next: boolean) => {
     if (!detail || !canWrite || next === detail.room.worktree) return
     try {
-      const updated = await patchAgentRoom(detail.room.id, { baseRevision: detail.room.revision, worktree: next })
+      const updated = await patchAgentRoom(api, detail.room.id, { baseRevision: detail.room.revision, worktree: next })
       setDetail(updated)
       shell.setToast({ text: next ? ROOM_COPY.worktreeSwitchedOn : ROOM_COPY.worktreeSwitchedOff, tone: 'ok' })
       void shell.refresh()
@@ -2006,7 +2009,7 @@ export function AgentRoomView({
   const updateRelayLimit = async (limit: number) => {
     if (!detail || !canWrite || limit === detail.room.relayLimit) return
     try {
-      const updated = await patchAgentRoom(detail.room.id, { baseRevision: detail.room.revision, relayLimit: limit })
+      const updated = await patchAgentRoom(api, detail.room.id, { baseRevision: detail.room.revision, relayLimit: limit })
       setDetail(updated)
       void shell.refresh()
     } catch (cause) {
@@ -2017,7 +2020,7 @@ export function AgentRoomView({
   const toggleSyncRemoteReplies = async (next: boolean) => {
     if (!detail || !canWrite || next === (detail.room.syncRemoteReplies === true)) return
     try {
-      const updated = await patchAgentRoom(detail.room.id, { baseRevision: detail.room.revision, syncRemoteReplies: next })
+      const updated = await patchAgentRoom(api, detail.room.id, { baseRevision: detail.room.revision, syncRemoteReplies: next })
       setDetail(updated)
       shell.setToast({ text: next ? ROOM_COPY.syncRemoteRepliesOn : ROOM_COPY.syncRemoteRepliesOff, tone: 'ok' })
       void shell.refresh()
@@ -2031,9 +2034,9 @@ export function AgentRoomView({
   const handleAddDirectRemote = async (target: DirectRemoteRoomAgent) => {
     if (!detail || !canWrite) return
     try {
-      const agentId = await ensureWorkComputerAgent(snapshot, target)
+      const agentId = await ensureWorkComputerAgent(api, snapshot, target)
       // Preserve the room's existing syncRemoteReplies setting when adding a member (never silently widen scope).
-      const updated = await patchAgentRoom(detail.room.id, {
+      const updated = await patchAgentRoom(api, detail.room.id, {
         baseRevision: detail.room.revision,
         addMemberId: agentId,
       })
@@ -2054,7 +2057,7 @@ export function AgentRoomView({
   const toggleMember = async (agentId: string, inRoom: boolean) => {
     if (!detail || !canWrite) return
     try {
-      const updated = await patchAgentRoom(detail.room.id, {
+      const updated = await patchAgentRoom(api, detail.room.id, {
         baseRevision: detail.room.revision,
         ...(inRoom ? { removeMemberId: agentId } : { addMemberId: agentId }),
       })
@@ -2069,7 +2072,7 @@ export function AgentRoomView({
     async (action: 'pause' | 'resume' | 'stop' | 'continue-limit' | 'retry', options?: { agentId?: string; messageId?: string }) => {
       if (!detail || !canWrite) return
       try {
-        const updated = await controlAgentRoom(detail.room.id, action, options)
+        const updated = await controlAgentRoom(api, detail.room.id, action, options)
         setDetail(updated)
         void shell.refresh()
       } catch (cause) {
@@ -2081,7 +2084,7 @@ export function AgentRoomView({
   const handleHandoff = useStableCallback(async (agentId: string, harnessId: string) => {
     if (!detail || !canWrite) return
     try {
-      const updated = await handoffAgentRoomMember(detail.room.id, agentId, { harnessId })
+      const updated = await handoffAgentRoomMember(api, detail.room.id, agentId, { harnessId })
       setDetail(updated)
       shell.setToast({ text: ROOM_COPY.handoffDone, tone: 'ok' })
       void shell.refresh()
@@ -2093,7 +2096,7 @@ export function AgentRoomView({
   const handleSetMode = useStableCallback(async (agentId: string, harnessId: string, mode: string) => {
     if (!detail || !canWrite) return
     try {
-      const updated = await handoffAgentRoomMember(detail.room.id, agentId, { harnessId, mode })
+      const updated = await handoffAgentRoomMember(api, detail.room.id, agentId, { harnessId, mode })
       setDetail(updated)
       shell.setToast({ text: ROOM_COPY.permissionUpdated, tone: 'ok' })
       void shell.refresh()
@@ -2746,7 +2749,7 @@ export function AgentRoomView({
               phone={phone}
               defaultClean={catalog?.worktreeCleanup?.autoCleanPristineOnDelete !== false}
               onDeleted={async summaryText => {
-                discardAttachmentTray(`room:${currentRoom.id}`)
+                discardAttachmentTray(api, `room:${currentRoom.id}`)
                 await shell.refresh()
                 shell.setToast({ text: summaryText ?? ROOM_COPY.roomDeleted, tone: 'ok' })
                 onBack()

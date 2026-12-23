@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Button, InlineNotice } from '@latch-code/ui'
 import { Banner } from '../components/Banner.tsx'
+import { useApi } from '../core/hostScope.tsx'
 import { browserNotificationsFor, type BrowserNotificationView } from '../core/browserNotifications.ts'
 import { defineCopy } from '../core/i18n.ts'
 
@@ -27,7 +28,8 @@ const COPY = defineCopy(
  * the line means not asking again on this device. The desktop app has notifications of its own and never shows it.
  */
 export function NotificationOffer({ deviceId, hidden = false }: { deviceId: string; hidden?: boolean }) {
-  const api = useMemo(() => browserNotificationsFor(deviceId), [deviceId])
+  const host = useApi()
+  const api = useMemo(() => browserNotificationsFor(host, deviceId), [host, deviceId])
   const [view, setView] = useState<BrowserNotificationView>()
   const [blocked, setBlocked] = useState(false)
   useEffect(() => {

@@ -51,6 +51,7 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import { FileRootContext, FileSession } from '../components/FileChip.tsx'
 import { diffLines } from '../diff.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import { FileOpenContext } from '../preview/fileContext.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { PromptConfirmation, useGenerativeUiActions } from './actionContext.tsx'
@@ -206,7 +207,7 @@ export function DeclarativeRenderer({ document }: { document: LatchUiDeclarative
   const [feedback, setFeedback] = useState<string | null>(null)
   const feedbackTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
 
-  useEffect(() => () => clearTimeout(feedbackTimer.current), [])
+  useLasting(() => () => clearTimeout(feedbackTimer.current), [])
 
   const announce = useCallback((text: string) => {
     setFeedback(text)

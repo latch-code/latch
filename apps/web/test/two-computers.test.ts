@@ -1,0 +1,582 @@
+// @vitest-environment happy-dom
+// One page, two computers: the real shell, registry and layers over two Hosts, with only the network stood in for.
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { EditorView } from '@codemirror/view'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import {
+  HOST_API_VERSION,
+  type AppSnapshot,
+  type ComputerDestination,
+  type ComputerSummary,
+  type TaskDetail,
+  type TaskSummary,
+} from '@latch-code/protocol'
+import { pageApi } from '../src/core/api.ts'
+import type { EventStreamHandlers } from '../src/core/eventStream.ts'
+import { useHarness } from '../src/core/useHarness.ts'
+import { AuthenticatedShell } from '../src/shell/AuthenticatedShell.tsx'
+
+/** The change stream each computer's page last opened, by its address. */
+const streams = vi.hoisted(() => new Map<string, EventStreamHandlers>())
+vi.mock('../src/core/eventStream.ts', async original => ({
+  ...(await original<typeof import('../src/core/eventStream.ts')>()),
+  connectEventStream: (url: string, handlers: EventStreamHandlers) => {
+    streams.set(url, handlers)
+    return { open: true, close() {}, reconnect() {}, repair: () => false, suspend() {}, deferReconnect() {} }
+  },
+}))
+
+const MAC = 'a'.repeat(52)
+const B = 'b'.repeat(52)
+/** Another version of the API, and one that has not answered since the app started. */
+const NEWER = 'c'.repeat(52)
+const SILENT = 'd'.repeat(52)
+const time = '2026-12-08T00:00:00.000Z'
+const session = (id: string, title: string): TaskSummary => ({
+  harnessId: 'standard',
+  id,
+  title,
+  status: 'idle',
+  updatedAt: time,
+  workspaceId: 'work',
+})
+const HELPER = 'agt_00000000-0000-4000-8000-000000000001'
+const snapshotOf = (hostId: string, hostName: string, task: TaskSummary) =>
+  ({
+    instanceId: `host-${hostId[0]}`,
+    host: { hostId, devMode: false, presence: { status: 'unavailable' }, tls: null },
+    demo: true,
+    hostName,
+    revision: 1,
+    tasks: [task],
+    tasksComplete: true,
+    approvals: [],
+    customAgents: [
+      {
+        id: HELPER,
+        name: `${hostName}的助手`,
+        avatar: { kind: 'face', bracket: 'square', hue: 'slate', eyes: 'dots' },
+        harnessId: 'standard',
+        revision: 1,
+        skillCount: 0,
+        memoryCount: 0,
+        sessionCount: 0,
+        available: true,
+        canAutomate: false,
+      },
+    ],
+    catalog: {
+      features: { messageIdentity: true, customAgents: true },
+      defaults: { harnessId: 'standard', workspaceId: 'work', providerId: 'svc', model: 'm1' },
+      harnesses: [
+        {
+          id: 'standard',
+          name: 'Standard',
+          kind: 'builtin',
+          level: 'L1',
+          status: 'ready',
+          modes: ['agent', 'chat'],
+          capabilities: {
+            display: { label: 'Standard', mark: 'latch' },
+            tools: { shell: true },
+            permission: { readback: false, rejectionNote: false },
+            models: { owner: 'latch', accountSwitch: false },
+            cancel: true,
+            queue: true,
+            steer: false,
+          },
+        },
+      ],
+      workspaces: [
+        { id: 'default', name: 'Default', path: '/tmp' },
+        { id: 'work', name: `${hostName}的项目`, path: `/srv/${hostName}` },
+      ],
+      providers: [{ id: 'svc', name: 'Svc', kind: 'openai-compatible', models: ['m1'], defaultModel: 'm1' }],
+    },
+    device: {
+      id: `device-${hostId[0]}`,
+      name: 'Device',
+      current: true,
+      listener: hostId === MAC ? 'unix' : 'native-direct',
+      scopes: ['view', 'run'],
+      status: 'active',
+      dataScope: 'all',
+      renewAfter: '',
+      createdAt: '',
+      lastSeenAt: '',
+      credentialExpiresAt: '',
+      fingerprint: '',
+      pairedBy: { method: 'invitation' },
+    },
+  }) as unknown as AppSnapshot
+const hosts = {
+  [MAC]: { base: '/link/api/', snapshot: snapshotOf(MAC, 'mac', session('a1', '本机的会话')) },
+  [B]: { base: `/link/hosts/${B}/api/`, snapshot: snapshotOf(B, 'bravo', session('b1', '乙机的会话')) },
+}
+const detailOf = (task: TaskSummary, instanceId: string) =>
+  ({
+    summary: task,
+    messages: [{ id: `${task.id}-m1`, requestId: `${task.id}-r1`, role: 'user', text: `${task.title}的第一句` }],
+    approvals: [],
+    liveText: '',
+    cursor: 1,
+    // Each read is newer than the last, so the page takes it as the Host's word.
+    sync: { instanceId, revision: read.length },
+  }) as unknown as TaskDetail
+const computers: ComputerSummary[] = [
+  { hostId: MAC, name: 'mac', local: true, state: 'online', apiVersion: HOST_API_VERSION },
+  {
+    hostId: B,
+    name: 'bravo',
+    local: false,
+    state: 'online',
+    apiVersion: HOST_API_VERSION,
+    directoryVersion: 1,
+    canRun: true,
+    running: 0,
+    waiting: [],
+    projects: [{ id: 'work', name: 'bravo的项目' }],
+    agents: [{ id: HELPER, name: 'bravo的助手', status: 'idle', available: true }],
+    sessions: [{ taskId: 'b1', title: '乙机的会话', status: 'idle', updatedAt: time, project: { id: 'work', name: 'bravo的项目' } }],
+  },
+  { hostId: NEWER, name: 'newer', local: false, state: 'online', apiVersion: HOST_API_VERSION + 1 },
+  { hostId: SILENT, name: 'silent', local: false, state: 'connecting' },
+]
+
+interface Sent {
+  hostId: string
+  path: string
+  method: string
+  body: Record<string, unknown> | undefined
+  answer: (response: Response) => void
+  lose: () => void
+}
+let sent: Sent[]
+let read: string[]
+/** Hosts that stopped answering. */
+let silent: Set<string>
+let root: Root
+let container: HTMLElement
+/** What main asks of the page: the menu bar, a notification, another computer's window. */
+let navigate: (hostId: string, destination?: ComputerDestination) => void
+/** The list of computers as main last told it. */
+let list: (computers: ComputerSummary[]) => void
+let subscriptions: number
+const openWindow = vi.fn(async () => ({ ok: true }) as const)
+
+function Page() {
+  const harness = useHarness(false, { api: pageApi })
+  return harness.snapshot ? createElement(AuthenticatedShell, { harness, snapshot: harness.snapshot }) : null
+}
+const settle = async () => {
+  for (let round = 0; round < 6; round++) await act(async () => new Promise(resolve => setTimeout(resolve, 10)))
+}
+
+beforeEach(async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  sent = []
+  read = []
+  silent = new Set()
+  streams.clear()
+  subscriptions = 0
+  openWindow.mockClear()
+  window.latchShell = {
+    kind: 'electron',
+    platform: 'darwin',
+    devMode: true,
+    computers: {
+      list: async () => ({ computers, complete: true }),
+      subscribe: callback => {
+        subscriptions += 1
+        list = computers => callback({ computers, complete: true })
+        return () => {}
+      },
+      open: openWindow,
+      subscribeShellNavigate: callback => {
+        navigate = callback
+        return () => {}
+      },
+    },
+  }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string, init: RequestInit = {}) => {
+      if ((init.method ?? 'GET') === 'GET') read.push(url)
+      if ([NEWER, SILENT].some(id => url.includes(id))) return new Promise<Response>(() => {})
+      // The Mac's own base is a prefix of nothing else: another computer's requests name it first.
+      const hostId = url.startsWith(hosts[B]!.base) ? B : MAC
+      const { base, snapshot } = hosts[hostId]!
+      if (silent.has(hostId)) return Promise.reject(new TypeError('Failed to fetch'))
+      const path = url.slice(base.length)
+      if ((init.method ?? 'GET') === 'GET') {
+        if (path.startsWith('snapshot')) return Promise.resolve(Response.json(snapshot))
+        const task = snapshot.tasks.find(item => path.startsWith(`tasks/${item.id}`))
+        if (task) return Promise.resolve(Response.json(detailOf(task, snapshot.instanceId)))
+        return new Promise<Response>(() => {})
+      }
+      return new Promise<Response>((resolve, reject) => {
+        sent.push({
+          hostId,
+          path,
+          method: init.method!,
+          body: typeof init.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined,
+          answer: resolve,
+          lose: () => reject(new TypeError('Failed to fetch')),
+        })
+      })
+    }),
+  )
+  container = document.body.appendChild(document.createElement('div'))
+  root = createRoot(container)
+  await act(async () => root.render(createElement(Page)))
+  await settle()
+  await act(async () => vi.dynamicImportSettled())
+  await settle()
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  container.remove()
+  localStorage.clear()
+  sessionStorage.clear()
+  delete window.latchShell
+  vi.unstubAllGlobals()
+})
+
+/** The Mac's shell is the page's frame; the workbench of another computer stands in it. */
+const layer = () => container.querySelector<HTMLElement>('.app-shell[data-embedded-stage]')
+const onStage = () => (container.querySelector('.app-shell[data-remote-stage]') ? 'bravo' : 'mac')
+const press = async (element: Element | null | undefined) => {
+  expect(element).toBeTruthy()
+  await act(async () => (element as HTMLElement).click())
+  await settle()
+}
+
+const mac = () => container.querySelector<HTMLElement>('.app-shell:not([data-embedded-stage])')!
+const button = (scope: ParentNode, name: string) =>
+  [...scope.querySelectorAll<HTMLElement>('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent) === name)
+const conversation = (scope: ParentNode) =>
+  EditorView.findFromDOM(scope.querySelector<HTMLElement>('.workspace form.composer .cm-content')!)!
+const start = (scope: ParentNode) => EditorView.findFromDOM(scope.querySelector<HTMLElement>('.workbench-home .cm-content')!)!
+async function send(editor: EditorView, text: string) {
+  // happy-dom reports a selection inside an editor while CodeMirror still updates it: type into it unfocused, unselected.
+  await act(async () => {
+    editor.contentDOM.blur()
+    document.getSelection()?.removeAllRanges()
+  })
+  await act(async () => editor.dispatch({ changes: { from: 0, insert: text } }))
+  await act(async () => {
+    editor.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  await settle()
+}
+const settings = () => document.querySelector<HTMLElement>('.settings-overlay')
+const goToB = () => press(container.querySelector('[data-other-task="b1"]'))
+const goToMac = () => press(mac().querySelector('.sidebar [data-task-id="a1"]'))
+
+it('opens Settings over the computer on stage, on that computer, and closing it changes nothing else', async () => {
+  await goToB()
+  expect(onStage()).toBe('bravo')
+  await press(mac().querySelector('.sidebar [data-testid="open-settings"]'))
+  await act(async () => vi.dynamicImportSettled())
+  await settle()
+  expect(settings()).not.toBeNull()
+  expect(onStage()).toBe('bravo')
+  await press(settings()!.querySelector('[data-testid="close-settings"]'))
+  expect(settings()).toBeNull()
+  expect(onStage()).toBe('bravo')
+  expect(layer()!.textContent).toContain('乙机的会话')
+  // Whatever has been drawn meanwhile reads the one list main pushes.
+  expect(subscriptions).toBe(1)
+})
+
+it('starts what the sidebar starts on the computer in front, and on this Mac once it is back', async () => {
+  const open = () =>
+    [...mac().querySelectorAll<HTMLElement>('.sidebar .session-item-main[aria-current="page"]')].map(
+      row => row.dataset.taskId ?? row.dataset.otherTask,
+    )
+  await goToB()
+  expect(open()).toEqual(['b1'])
+  await press(button(mac().querySelector('.sidebar')!, '新建会话'))
+  expect(onStage()).toBe('bravo')
+  expect(start(layer()!)).not.toBeNull()
+  // The session under a start page stays its computer's current row, which leads back to it.
+  expect(open()).toEqual(['b1'])
+  await send(start(layer()!), '在乙机上开始')
+  expect(sent.map(item => item.hostId)).toEqual([B])
+  await goToMac()
+  expect(onStage()).toBe('mac')
+  expect(open()).toEqual(['a1'])
+  await press(button(mac().querySelector('.sidebar')!, '新建会话'))
+  expect(onStage()).toBe('mac')
+  expect(open()).toEqual(['a1'])
+  await send(start(mac()), '在本机上开始')
+  expect(sent.map(item => [item.hostId, item.body!.prompt])).toEqual([
+    [B, '在乙机上开始'],
+    [MAC, '在本机上开始'],
+  ])
+})
+
+it('brings a computer that stops sharing its Agents back to its Code, says so, and leads 我的 Agent to this Mac’s', async () => {
+  const place = () => mac().querySelector('.sidebar .space-switch [aria-checked="true"]')?.textContent
+  await act(async () => navigate(B, { kind: 'agent', agentId: HELPER }))
+  await settle()
+  expect(onStage()).toBe('bravo')
+  expect(place()).toBe('我的 Agent')
+  expect(layer()!.querySelector('.agents-page:not([hidden])')).not.toBeNull()
+
+  const shared = hosts[B]!.snapshot
+  const { customAgents: _, ...rest } = shared
+  hosts[B]!.snapshot = { ...rest, revision: 2, device: { ...shared.device, dataScope: 'work' } }
+  try {
+    await act(async () => {
+      list(computers.map(({ agents: _agents, ...item }) => item))
+      for (const [url, handlers] of streams)
+        if (url.startsWith(hosts[B]!.base))
+          handlers.onEvent({ event: 'refresh', data: JSON.stringify({ type: 'refresh', instanceId: shared.instanceId, revision: 2 }) })
+    })
+    await settle()
+    expect(onStage()).toBe('bravo')
+    expect(place()).toBe('Code')
+    expect(layer()!.querySelector('.agents-page:not([hidden])')).toBeNull()
+    expect(layer()!.querySelector('.workbench-home')).not.toBeNull()
+    expect(document.body.textContent).toContain('bravo 的 Agent 已不可见')
+    await press(button(mac().querySelector('.sidebar .space-switch')!, '我的 Agent'))
+    expect(onStage()).toBe('mac')
+    expect(place()).toBe('我的 Agent')
+  } finally {
+    hosts[B]!.snapshot = shared
+  }
+})
+
+it('takes away what a computer withdrew while it stood behind this Mac, before anyone goes back there', async () => {
+  const shared = hosts[B]!.snapshot
+  await goToB()
+  expect(layer()!.textContent).toContain('乙机的会话的第一句')
+  await goToMac()
+  expect(layer()!.textContent).toContain('乙机的会话的第一句')
+  // Its own stream says nothing while it rests; main, which still follows that computer, does.
+  hosts[B]!.snapshot = { ...shared, revision: 2, tasks: [], device: { ...shared.device, dataScope: 'work' } }
+  try {
+    await act(async () => list(computers.map(item => (item.hostId === B ? { ...item, generation: 2, sessions: [] } : item))))
+    await settle()
+    expect(layer()!.textContent).not.toContain('乙机的会话')
+  } finally {
+    hosts[B]!.snapshot = shared
+  }
+})
+
+it('leaves the person where they asked from when the place is gone there, and tells a computer that cannot say', async () => {
+  const place = () => mac().querySelector('.sidebar .space-switch [aria-checked="true"]')?.textContent
+  const told = () => mac().querySelector<HTMLElement>('.computer-feedback[data-failed]')?.textContent
+  await press(button(mac().querySelector('.sidebar .space-switch')!, '我的 Agent'))
+  await act(async () => navigate(B, { kind: 'agent', agentId: HELPER.replace(/1$/u, '9') }))
+  await settle()
+  expect(onStage()).toBe('mac')
+  expect(place()).toBe('我的 Agent')
+  expect(told()).toContain('目标已移除或权限已变更')
+  // Not here, and its Host does not answer: nothing says it is gone.
+  silent.add(B)
+  await act(async () => navigate(B, { kind: 'session', taskId: 'b2' }))
+  await settle()
+  expect(onStage()).toBe('mac')
+  expect(told()).toContain('未能打开 bravo')
+})
+
+it('opens a session this page has not read yet', async () => {
+  const known = hosts[B]!.snapshot
+  await goToB()
+  await goToMac()
+  hosts[B]!.snapshot = { ...known, revision: 2, tasks: [...known.tasks, session('b2', '刚开始的会话')] }
+  try {
+    await act(async () => navigate(B, { kind: 'session', taskId: 'b2' }))
+    await settle()
+    expect(mac().querySelector('.computer-feedback')).toBeNull()
+    expect(onStage()).toBe('bravo')
+    expect(layer()!.querySelector('[data-message-id="b2-m1"]')).not.toBeNull()
+  } finally {
+    hosts[B]!.snapshot = known
+  }
+})
+
+it('keeps the choice of computer on the start page of one that stops answering', async () => {
+  const picker = () => layer()!.querySelector<HTMLButtonElement>('[data-start-computer] button')
+  await goToB()
+  await press(button(mac().querySelector('.sidebar')!, '新建会话'))
+  expect(picker()?.textContent).toContain('bravo')
+  await act(async () => list(computers.map(item => (item.hostId === B ? { ...item, state: 'offline' as const } : item))))
+  await settle()
+  expect(onStage()).toBe('bravo')
+  expect(picker()?.textContent).toContain('bravo')
+  expect(picker()?.disabled).toBe(false)
+})
+
+it('keeps a message whose answer was lost on the computer it was sent to, and sends it again only there', async () => {
+  await goToB()
+  await send(conversation(layer()!), '发往乙机的消息')
+  expect(sent).toHaveLength(1)
+  await goToMac()
+  await act(async () => sent[0]!.lose())
+  await settle()
+  const unknown = (scope: ParentNode) => scope.querySelector('.sending-message-status[data-state="unknown"]')
+  expect(unknown(mac())).toBeNull()
+  expect(mac().textContent).not.toContain('发往乙机的消息')
+  await goToB()
+  expect(unknown(layer()!)).not.toBeNull()
+  await press(layer()!.querySelector('.workspace .pending-submission-actions button'))
+  expect(sent).toHaveLength(2)
+  expect(sent.map(item => [item.hostId, item.path, item.body!.requestId])).toEqual([
+    [B, 'tasks/b1/prompt', sent[0]!.body!.requestId],
+    [B, 'tasks/b1/prompt', sent[0]!.body!.requestId],
+  ])
+})
+
+it('remembers what the sidebar folds as this Mac’s, whichever computer is in front', async () => {
+  const kept = () => Object.fromEntries(Object.entries({ ...localStorage }).filter(([key]) => !key.includes(B)))
+  await goToB()
+  const before = kept()
+  const project = mac().querySelector<HTMLElement>('.sidebar [data-task-id="a1"]')!.closest('.session-group')!
+  await press(project.querySelector('.shelf-toggle'))
+  expect(project.querySelector('.shelf-toggle')!.getAttribute('aria-expanded')).toBe('false')
+  expect(kept()).not.toEqual(before)
+  expect(Object.keys({ ...localStorage }).filter(key => key.includes(B) && /collaps|fold|group/iu.test(key))).toEqual([])
+})
+
+it('takes nothing from a computer that answers in this Mac’s name', async () => {
+  const honest = hosts[B]!.snapshot
+  // What the page keeps of a Host, such as the last audit record it saw there, goes by the ID the snapshot states.
+  hosts[B]!.snapshot = { ...honest, host: { ...honest.host, hostId: MAC } }
+  try {
+    await goToB()
+    expect(onStage()).toBe('mac')
+    expect(layer()).toBeNull()
+    expect(mac().querySelector<HTMLElement>('.computer-feedback[data-failed]')?.textContent).toContain('未能打开 bravo')
+    // Asked who it is and nothing more: neither its records nor its sessions.
+    expect(new Set(read.filter(url => url.startsWith(hosts[B]!.base)))).toEqual(new Set([`${hosts[B]!.base}snapshot`]))
+  } finally {
+    hosts[B]!.snapshot = honest
+  }
+})
+
+it('works with a computer of another version only in its own window, and tries one that has not answered', async () => {
+  const feedback = () => mac().querySelector<HTMLElement>('.computer-feedback')
+  await press(container.querySelector(`[data-other-computer="${NEWER}"] .device-select`))
+  expect(onStage()).toBe('mac')
+  expect(feedback()!.dataset.failed).toBe('')
+  expect(read.filter(url => url.includes(NEWER))).toEqual([])
+  await press(button(feedback()!, '在单独窗口打开'))
+  expect(openWindow).toHaveBeenCalledExactlyOnceWith(NEWER, undefined)
+  expect(feedback()).toBeNull()
+
+  await press(container.querySelector(`[data-other-computer="${SILENT}"] .device-select`))
+  expect(feedback()!.dataset.failed).toBeUndefined()
+  expect(feedback()!.textContent).toContain('silent')
+  expect(read.some(url => url.startsWith(`/link/hosts/${SILENT}/api/`))).toBe(true)
+  expect(openWindow).toHaveBeenCalledOnce()
+  // Asking for another computer instead is no failure of the first.
+  await goToB()
+  expect(onStage()).toBe('bravo')
+  expect(feedback()).toBeNull()
+})
+
+it('opens a session at the turn it was asked for, and says when that turn is gone', async () => {
+  await act(async () => navigate(B, { kind: 'session', taskId: 'b1', messageId: 'b1-m1' }))
+  await settle()
+  expect(onStage()).toBe('bravo')
+  expect(layer()!.querySelector('[data-message-id="b1-m1"]')).not.toBeNull()
+  expect(document.body.textContent).not.toContain('原回合已不可用')
+  await goToMac()
+  await act(async () => navigate(B, { kind: 'session', taskId: 'b1', messageId: 'b1-gone' }))
+  await settle()
+  expect(onStage()).toBe('bravo')
+  expect(document.body.textContent).toContain('原回合已不可用')
+})
+
+it('leaves what is open on this Mac alone when this Mac is asked for by name', async () => {
+  await press(mac().querySelector('.sidebar [data-testid="open-settings"]'))
+  await act(async () => vi.dynamicImportSettled())
+  await settle()
+  await act(async () => navigate(MAC))
+  await settle()
+  expect(settings()).not.toBeNull()
+  // Asked for a place, the page goes there, and Settings gives way.
+  await act(async () => navigate(B, { kind: 'session', taskId: 'b1' }))
+  await settle()
+  expect(settings()).toBeNull()
+  expect(onStage()).toBe('bravo')
+  await act(async () => navigate(MAC))
+  await settle()
+  expect(onStage()).toBe('mac')
+})
+
+it('shows 看板 again once this Mac is back in front, unless a place on it is asked for', async () => {
+  const view = () => mac().dataset.view
+  const board = () => press(button(mac().querySelector('.titlebar-lead')!, '看板'))
+  await board()
+  expect(view()).toBe('board')
+  await act(async () => navigate(B, { kind: 'session', taskId: 'b1' }))
+  await settle()
+  expect([onStage(), view()]).toEqual(['bravo', 'chat'])
+  await act(async () => navigate(MAC))
+  await settle()
+  expect([onStage(), view()]).toEqual(['mac', 'board'])
+  // The place is gone there: the person is still where they asked from.
+  await act(async () => navigate(B, { kind: 'session', taskId: 'gone' }))
+  await settle()
+  expect([onStage(), view()]).toEqual(['mac', 'board'])
+  expect(mac().querySelector('.computer-feedback[data-failed]')?.textContent).toContain('目标已移除或权限已变更')
+  // A session of this Mac's opens as itself.
+  await act(async () => navigate(B))
+  await settle()
+  await goToMac()
+  expect([onStage(), view()]).toEqual(['mac', 'chat'])
+  // 看板 is this Mac's: its switch leads there from another computer in one press.
+  await goToB()
+  await board()
+  expect([onStage(), view()]).toEqual(['mac', 'board'])
+})
+
+it('opens a 待办 of the computer on stage there, with its session behind it, and leaves this Mac’s 看板 alone', async () => {
+  const known = hosts[B]!.snapshot
+  const item = {
+    id: 'itm_AAAAAAAAAAAAAAAAAAAAAA',
+    title: '乙机的待办',
+    sessionIds: ['b1'],
+    createdAt: time,
+    updatedAt: time,
+    revision: 1,
+    board: { group: 'attention' },
+  }
+  const { features } = known.catalog!
+  hosts[B]!.snapshot = {
+    ...known,
+    items: [item],
+    catalog: { ...known.catalog!, features: { ...features, workItems: true } },
+  } as AppSnapshot
+  const view = () => layer()!.dataset.view
+  try {
+    await goToB()
+    await press(layer()!.querySelector('.topbar-item'))
+    await act(async () => vi.dynamicImportSettled())
+    await settle()
+    expect([onStage(), view(), mac().dataset.view]).toEqual(['bravo', 'board', 'chat'])
+    expect(layer()!.querySelector('.item-page')?.getAttribute('aria-label')).toContain('乙机的待办')
+    // The computer's mark stays in the title row: it leads to the other computers.
+    expect(layer()!.querySelector('.titlebar .head-computer')?.textContent).toContain('bravo')
+    await press(layer()!.querySelector('.item-page-back'))
+    expect([onStage(), view()]).toEqual(['bravo', 'chat'])
+    expect(layer()!.querySelector('.item-page')).toBeNull()
+    // Its row in the sidebar leads back to the session as well.
+    await press(layer()!.querySelector('.topbar-item'))
+    expect(view()).toBe('board')
+    await goToB()
+    expect(view()).toBe('chat')
+    // What its start page counts is on 看板, which is this Mac's and shows that computer's then.
+    await press(button(mac().querySelector('.sidebar')!, '新建会话'))
+    await press(layer()!.querySelector('.start-count[data-group="attention"]'))
+    expect([onStage(), mac().dataset.view]).toEqual(['mac', 'board'])
+    expect(mac().querySelector('.work-board-computers [aria-pressed="true"]')?.textContent).toBe('bravo')
+  } finally {
+    hosts[B]!.snapshot = known
+  }
+})

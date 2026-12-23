@@ -11,6 +11,7 @@ import { promisify } from 'node:util'
 import QRCode from 'qrcode'
 import {
   escapeSecurityText,
+  HOST_API_VERSION,
   LISTENER_LABELS,
   SCOPE_LABELS,
   type CustomizationReceipt,
@@ -20,13 +21,17 @@ import {
   type InvitationView,
   type RemoteBrowseResult,
   type RemoteHarnessEntry,
+  type RemoteHostDoctorIssue,
+  type RemoteHostDoctorReport,
+  type RemoteHostLogsResult,
   type RemoteHostStartOutcome,
+  type RemoteHostStopOutcome,
   type RemoteProviderSummary,
   type RemoteRestartOutcome,
   type WorkspaceInfo,
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { canonicalJson, sha256Hex, redactSecrets } from '@latch-code/core/node-kit'
+import { canonicalJson, sha256Hex, redactKnownSecrets, redactSecrets } from '@latch-code/core/node-kit'
 import { AuditLog, readLatestAuditRecord, verifyAuditFile, type AuditActor } from '../src/audit.ts'
 import { RELAY_USAGE, RelayCliError, runRelayCommand } from './latch-relay.ts'
 import { createOfflineTicket } from '../src/auth.ts'
@@ -149,9 +154,14 @@ const BROWSER_SCOPES: readonly DeviceScope[] = ['view', 'run', 'approve:standard
 const COMMANDS = `  version                                  查看 Latch 版本
   status [--json]                          查看本机 Host 状态
   stop [--force]                           停止已核对身份的 Host；忙时需要 --force
+  host serve [--foreground|--daemon] [--port <端口>] [--headless] [--json]
+                                           以服务端模式运行本机 Host（默认前台运行；Linux 默认无界面模式）
   host start [--daemon|--foreground] [--port <端口>] [--json]
                                            启动本机 Host（默认后台等待就绪；--foreground 供 systemd 前台托管）
+  host stop [--force] [--json]             停止运行中的 Host（与 stop 相同，支持 --json）
   host restart [--force] [--json]          平滑重启运行中的 Host；有活跃会话时需要 --force
+  host doctor [--json]                     检查运行环境、数据目录权限、systemd 常驻、Harness 与服务健康度
+  host logs [--lines <行数>] [--json]      读取脱敏后的近期 host.log 日志（默认 80 行，最多 300 行）
   fs browse [--path <目录>] [--show-hidden] [--json]
                                            列出本机目录（Host 运行中）
   device list [--json]                     列出已连接的设备（Host 运行中）
@@ -215,6 +225,7 @@ function parseArgs(argv: string[]): { positional: string[]; flags: Map<string, s
     '--file',
     '--path',
     '--limit',
+    '--lines',
     '--url',
     '--parent',
     '--expect-key',
@@ -831,14 +842,14 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       // Reconnecting a stopped Host must never create a fresh identity on a different machine.
       const actual =
         running?.info.hostId
-        ?? (key === 'host start'
+        ?? (key === 'host start' || key === 'host serve' || key === 'host doctor' || key === 'host logs'
           ? (await loadOrCreateHostIdentity(dataDir, { existingOnly: true }).catch(() => undefined))?.hostId
           : undefined)
       if (actual !== expectedHost) throw new CliError(mismatch)
     }
     const port = flags.get('--port')
     if (
-      (key === 'host start' || key === 'host restart')
+      (key === 'host start' || key === 'host serve' || key === 'host restart')
       && port !== undefined
       && (typeof port !== 'string' || !/^\d{1,5}$/u.test(port) || Number(port) > 65535)
     )
@@ -864,6 +875,8 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
         || (recorded?.present && (recorded.pid === undefined || processAlive(recorded.pid)))
       const status = info ? 'running' : unknown ? 'unverified' : 'stopped'
       const needsRestart = Boolean(info && PACKAGED && !(await hostMatchesInstalledBuild(info)))
+      const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+      const uiMode = existsSync(join(latchCodeRoot(), 'dist/web/index.html')) ? 'bundled' : 'headless'
       out(
         flags.has('--json')
           ? JSON.stringify({
@@ -872,6 +885,9 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
               ...(info
                 ? {
                     version: info.version,
+                    apiVersion: HOST_API_VERSION,
+                    uiMode,
+                    timezone,
                     devMode: info.devMode,
                     ...(info.presence.installedHelper ? { installedHelper: true } : {}),
                     hostId: info.hostId,
@@ -892,9 +908,10 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       return status === 'unverified' ? 1 : 0
     }
 
-    if (key === 'host start') {
-      const foreground = flags.has('--foreground')
-      if (foreground && flags.has('--daemon')) {
+    if (key === 'host serve' || key === 'host start') {
+      const isServe = key === 'host serve'
+      const foreground = flags.has('--foreground') || (isServe && !flags.has('--daemon'))
+      if (flags.has('--foreground') && flags.has('--daemon')) {
         throw new CliError('--daemon 与 --foreground 不能同时使用')
       }
       const existing = await compatibleHost(dataDir)
@@ -908,6 +925,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
         dataDir,
         development,
         allowUpgrade: await allowUpgrade(),
+        ...(flags.has('--headless') ? { headless: true } : {}),
         ...(typeof port === 'string' ? { port } : {}),
         ...(typeof workspaceFlag === 'string' ? { workspace: resolve(io.cwd, workspaceFlag) } : {}),
         env: io.env,
@@ -919,6 +937,95 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       const started = await startHostDaemon(startOptions)
       const result: RemoteHostStartOutcome = { status: 'started', pid: started.info.pid }
       out(flags.has('--json') ? JSON.stringify(result) : `Host 已在后台启动（PID ${started.info.pid}）。`)
+      return 0
+    }
+
+    if (key === 'host stop') {
+      const existing = await verifiedHost(dataDir)
+      if (!existing) {
+        const result: RemoteHostStopOutcome = { status: 'not-running' }
+        out(flags.has('--json') ? JSON.stringify(result) : '没有正在运行的 Host。')
+        return 0
+      }
+      const errors: string[] = []
+      const code = await runStop(
+        ['--data-dir', dataDir, ...(flags.has('--force') ? ['--force'] : [])],
+        {
+          cwd: io.cwd,
+          env: io.env,
+          program,
+          out: () => {},
+          error: text => {
+            errors.push(text)
+            if (!flags.has('--json')) io.stderr.write(`${text}\n`)
+          },
+        },
+        existing.state.instanceId,
+      )
+      if (code === 0) {
+        const result: RemoteHostStopOutcome = { status: 'stopped' }
+        out(flags.has('--json') ? JSON.stringify(result) : '已停止 Host。')
+        return 0
+      }
+      const result: RemoteHostStopOutcome = {
+        status: 'failed',
+        code: 'stop-failed',
+        message: errors.join(' ').trim() || '未能停止当前运行中的 Host。',
+      }
+      if (flags.has('--json')) out(JSON.stringify(result))
+      return 1
+    }
+
+    if (key === 'host doctor') {
+      const report = await buildHostDoctorReport({ dataDir, dataDirSource, env: io.env })
+      if (flags.has('--json')) {
+        out(JSON.stringify(report))
+        return 0
+      }
+      const lines = [
+        `Latch ${report.version} (API v${report.apiVersion}, ${report.uiMode === 'headless' ? '无界面服务端' : '完整包'})`,
+        `系统：${report.platform}/${report.arch} · Node ${report.nodeVersion} · 时区 ${report.timezone}`,
+        `状态：${report.hostStatus === 'running' ? `运行中 (PID ${report.pid})` : report.hostStatus === 'stopped' ? '已停止' : '无法核对'}${report.needsRestart ? ' · 需重启以启用新版本' : ''}`,
+        `数据目录：${report.dataDir}`,
+      ]
+      if (report.systemd) {
+        lines.push(
+          `systemd 用户服务：${report.systemd}${report.systemdLinger !== undefined ? `（linger: ${report.systemdLinger ? '已开启' : '未开启'}）` : ''}`,
+        )
+      }
+      if (report.projectsCount !== undefined) {
+        lines.push(
+          `项目：${report.projectsCount} · Harness：${report.harnessesReady ?? 0}/${report.harnessesTotal ?? 0} 就绪 · 模型服务：${report.providersCount ?? 0}`,
+        )
+      }
+      if (report.issues.length === 0) {
+        lines.push('健康检查通过，未发现问题。')
+      } else {
+        lines.push('发现以下注意事项：')
+        for (const issue of report.issues) {
+          lines.push(`  [${issue.level === 'error' ? '错误' : '提示'}] ${issue.message}${issue.hint ? ` — ${issue.hint}` : ''}`)
+        }
+      }
+      out(lines.join('\n'))
+      return report.issues.some(issue => issue.level === 'error') ? 1 : 0
+    }
+
+    if (key === 'host logs') {
+      const rawLines = flags.get('--lines')
+      const count = typeof rawLines === 'string' ? Number(rawLines) : 80
+      if (!Number.isInteger(count) || count < 1 || count > 300) {
+        throw new CliError('--lines 须为 1 到 300 之间的整数')
+      }
+      const result = await readRedactedHostLogs(dataDir, count)
+      if (flags.has('--json')) {
+        out(JSON.stringify(result))
+        return 0
+      }
+      if (result.lines.length === 0) {
+        out('暂无 Host 日志。')
+        return 0
+      }
+      out(result.lines.join('\n'))
       return 0
     }
 
@@ -2100,6 +2207,7 @@ async function resolveHostSpawnArgs(options: {
   dataDir: string
   development: boolean
   allowUpgrade: boolean
+  headless?: boolean
   port?: string
   workspace?: string
 }): Promise<string[]> {
@@ -2116,8 +2224,230 @@ async function resolveHostSpawnArgs(options: {
   if (options.port) args.push('--port', options.port)
   const workspace = options.workspace ?? recorded?.workspaceRoot
   if (workspace) args.push('--workspace', workspace)
-  if (process.platform === 'linux') args.push('--headless')
+  if (process.platform === 'linux' || options.headless) args.push('--headless')
   return args
+}
+
+const NODE_FLOORS: ReadonlyArray<readonly [number, number, number]> = [
+  [22, 23, 4],
+  [24, 22, 1],
+  [26, 12, 1],
+]
+const LAST_PINNED_NODE_MAJOR = Math.max(...NODE_FLOORS.map(([major]) => major))
+
+function isCompatibleNodeVersion(version: string): boolean {
+  const cleaned = version.replace(/^v/u, '')
+  if (!/^\d+\.\d+\.\d+$/u.test(cleaned)) return false
+  const [major, minor, patch] = cleaned.split('.').map(Number)
+  if (major === undefined || minor === undefined || patch === undefined) return false
+  if (major > LAST_PINNED_NODE_MAJOR) return true
+  const floor = NODE_FLOORS.find(([m]) => m === major)
+  return Boolean(floor && (minor > floor[1] || (minor === floor[1] && patch >= floor[2])))
+}
+
+async function buildHostDoctorReport({
+  dataDir,
+  dataDirSource,
+  env,
+}: {
+  dataDir: string
+  dataDirSource: LatchPaths['dataDirSource']
+  env: NodeJS.ProcessEnv
+}): Promise<RemoteHostDoctorReport> {
+  const issues: RemoteHostDoctorIssue[] = []
+  const manifest = JSON.parse(await readFile(join(latchCodeRoot(), 'package.json'), 'utf8')) as { version?: string }
+  const version = typeof manifest.version === 'string' ? manifest.version : '0.0.0'
+  const uiMode = existsSync(join(latchCodeRoot(), 'dist/web/index.html')) ? 'bundled' : 'headless'
+  const platform: RemoteHostDoctorReport['platform'] =
+    process.platform === 'darwin' ? 'darwin' : process.platform === 'linux' ? 'linux' : 'other'
+  const nodeVersion = process.versions.node
+  const nodeCompatible = isCompatibleNodeVersion(nodeVersion)
+  if (!nodeCompatible) {
+    issues.push({
+      level: 'error',
+      code: 'node-incompatible',
+      message: `当前 Node.js 版本（v${nodeVersion}）低于安全基线`,
+      hint: '请升级至受支持的 Node.js 版本（如 24.22.1+）',
+    })
+  }
+
+  const dataStat = await lstat(dataDir).catch(() => undefined)
+  if (dataStat) {
+    if (dataStat.isSymbolicLink() || !dataStat.isDirectory()) {
+      issues.push({
+        level: 'error',
+        code: 'data-dir-invalid',
+        message: '数据目录必须是普通文件夹，不能是符号链接',
+      })
+    } else if ((dataStat.mode & 0o077) !== 0) {
+      issues.push({
+        level: 'warn',
+        code: 'data-dir-permissions',
+        message: '数据目录权限过宽，同机其他用户可能可访问',
+        hint: `建议运行 chmod 700 "${dataDir}"`,
+      })
+    }
+  }
+
+  const state = await readHostState(dataDir)
+  const info = state && (await verifyHostState(state))
+  const lock = info ? undefined : await readDataDirLock(dataDir)
+  const recorded = state || info ? undefined : await readRecordedPid(dataDir)
+  const unknown =
+    (state && processAlive(state.pid))
+    || (lock && (!lock.holder || lock.held))
+    || (recorded?.present && (recorded.pid === undefined || processAlive(recorded.pid)))
+  const hostStatus: RemoteHostDoctorReport['hostStatus'] = info ? 'running' : unknown ? 'unverified' : 'stopped'
+  const needsRestart = Boolean(info && PACKAGED && !(await hostMatchesInstalledBuild(info)))
+  if (hostStatus === 'stopped') {
+    issues.push({
+      level: 'warn',
+      code: 'host-stopped',
+      message: 'Latch Host 当前未运行',
+      hint: '运行 latch host serve --daemon 启动',
+    })
+  } else if (hostStatus === 'unverified') {
+    issues.push({
+      level: 'error',
+      code: 'host-unverified',
+      message: '无法通过 host.sock 核对运行中的 Host 状态',
+      hint: '请检查 host.log 或清理残留进程后重启',
+    })
+  } else if (needsRestart) {
+    issues.push({
+      level: 'warn',
+      code: 'host-needs-restart',
+      message: '磁盘上的 Latch 版本已更新，当前进程仍在运行旧版本',
+      hint: '空闲后运行 latch host restart',
+    })
+  }
+
+  let systemd: RemoteHostDoctorReport['systemd']
+  let systemdLinger: boolean | undefined
+  if (platform === 'linux' && dataDirSource === 'default') {
+    const unitPath = join(env.HOME || homedir(), '.config/systemd/user', 'latch-host.service')
+    const hasUnit = (await lstat(unitPath).catch(() => undefined))?.isFile() === true
+    const show = await run('systemctl', ['--user', 'show', 'latch-host.service', '--property=ActiveState'], {
+      env,
+      timeout: 3_000,
+    }).catch(() => undefined)
+    if (!show) {
+      systemd = 'unavailable'
+    } else if (!hasUnit) {
+      systemd = 'not-installed'
+    } else {
+      const activeLine = show.stdout
+        .split('\n')
+        .find(line => line.startsWith('ActiveState='))
+        ?.slice(12)
+        .trim()
+      systemd = activeLine === 'active' ? 'active' : activeLine === 'failed' ? 'failed' : 'inactive'
+      if (systemd === 'failed') {
+        issues.push({
+          level: 'warn',
+          code: 'systemd-failed',
+          message: 'systemd 用户服务处于失败状态',
+          hint: '运行 systemctl --user status latch-host.service 查看详情',
+        })
+      }
+    }
+    const user = env.USER || env.LOGNAME
+    if (user && /^[A-Za-z0-9._-]+$/u.test(user)) {
+      const linger = await run('loginctl', ['show-user', user, '-p', 'Linger'], { env, timeout: 3_000 }).catch(() => undefined)
+      if (linger) {
+        systemdLinger = linger.stdout.trim() === 'Linger=yes'
+        if (systemd === 'active' && !systemdLinger) {
+          issues.push({
+            level: 'warn',
+            code: 'systemd-no-linger',
+            message: '未开启 systemd linger，SSH 断开且无登录会话时后台 Host 可能退出',
+            hint: `运行 loginctl enable-linger ${user}`,
+          })
+        }
+      }
+    }
+  }
+
+  let projectsCount: number | undefined
+  let harnessesReady: number | undefined
+  let harnessesTotal: number | undefined
+  let providersCount: number | undefined
+  if (state && info) {
+    const [projectsRes, harnessesRes, providersRes] = await Promise.all([
+      api(state, 'GET', 'cli/projects').catch(() => undefined) as Promise<{ workspaces?: WorkspaceInfo[] } | undefined>,
+      api(state, 'GET', 'cli/harnesses').catch(() => undefined) as Promise<{ harnesses?: RemoteHarnessEntry[] } | undefined>,
+      api(state, 'GET', 'cli/providers').catch(() => undefined) as Promise<{ providers?: RemoteProviderSummary[] } | undefined>,
+    ])
+    if (Array.isArray(projectsRes?.workspaces)) {
+      projectsCount = projectsRes.workspaces.filter(item => item.id !== 'default').length
+    }
+    if (Array.isArray(harnessesRes?.harnesses)) {
+      harnessesTotal = harnessesRes.harnesses.length
+      harnessesReady = harnessesRes.harnesses.filter(item => item.enabled && item.status === 'ready').length
+      if (harnessesReady === 0) {
+        issues.push({
+          level: 'warn',
+          code: 'no-ready-harness',
+          message: '当前没有已启用且就绪的 Harness',
+          hint: '在桌面端「设置 › Harness」或运行 latch harness list 检查可用命令',
+        })
+      }
+    }
+    if (Array.isArray(providersRes?.providers)) {
+      providersCount = providersRes.providers.length
+    }
+  }
+
+  const fallbackIdentity = info?.hostId ?? (await loadOrCreateHostIdentity(dataDir, { existingOnly: true }).catch(() => undefined))?.hostId
+  return {
+    version,
+    apiVersion: HOST_API_VERSION,
+    uiMode,
+    platform,
+    arch: process.arch,
+    nodeVersion,
+    nodeCompatible,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    dataDir,
+    hostStatus,
+    ...(fallbackIdentity ? { hostId: fallbackIdentity } : {}),
+    ...(info ? { pid: info.pid, needsRestart } : {}),
+    ...(systemd ? { systemd } : {}),
+    ...(systemdLinger !== undefined ? { systemdLinger } : {}),
+    ...(projectsCount !== undefined ? { projectsCount } : {}),
+    ...(harnessesReady !== undefined ? { harnessesReady } : {}),
+    ...(harnessesTotal !== undefined ? { harnessesTotal } : {}),
+    ...(providersCount !== undefined ? { providersCount } : {}),
+    issues,
+  }
+}
+
+const MAX_LOG_READ_BYTES = 128 * 1024
+
+async function readRedactedHostLogs(dataDir: string, maxLines: number): Promise<RemoteHostLogsResult> {
+  const logPath = join(dataDir, 'host.log')
+  let handle: FileHandle | undefined
+  try {
+    handle = await open(logPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    const info = await handle.stat()
+    if (!info.isFile() || info.size === 0) return { lines: [], truncated: false }
+    const start = Math.max(0, info.size - MAX_LOG_READ_BYTES)
+    const length = info.size - start
+    const buffer = Buffer.alloc(length)
+    const { bytesRead } = await handle.read(buffer, 0, length, start)
+    const raw = buffer.subarray(0, bytesRead).toString('utf8')
+    let split = raw.split(/\r?\n/u)
+    if (start > 0 && split.length > 1) split = split.slice(1)
+    if (split.length > 0 && split[split.length - 1] === '') split.pop()
+    const truncated = start > 0 || split.length > maxLines
+    const tail = split.slice(-maxLines).map(line => redactKnownSecrets(redactSecrets(line)))
+    return { lines: tail, truncated }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { lines: [], truncated: false }
+    throw new CliError('无法读取 host.log 日志文件')
+  } finally {
+    await handle?.close()
+  }
 }
 
 /**
@@ -2128,6 +2458,7 @@ async function runHostForeground(options: {
   dataDir: string
   development: boolean
   allowUpgrade: boolean
+  headless?: boolean
   port?: string
   workspace?: string
   env: NodeJS.ProcessEnv
@@ -2235,6 +2566,7 @@ async function startHostDaemon(options: {
   dataDir: string
   development: boolean
   allowUpgrade: boolean
+  headless?: boolean
   port?: string
   workspace?: string
   env: NodeJS.ProcessEnv

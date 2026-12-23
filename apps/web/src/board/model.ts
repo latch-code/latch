@@ -10,6 +10,7 @@ import {
   type WorkspaceInfo,
 } from '@latch-code/protocol'
 import { findAgent } from '../agents/model.ts'
+import { storageScope, type HostRef } from '../core/apiHost.ts'
 import { harnessName } from '../core/harnessName.ts'
 import { defineCopy, plural } from '../core/i18n.ts'
 import { projectOf } from '../sessions.ts'
@@ -421,7 +422,7 @@ export function reasonWords(task: TaskSummary): string {
 
 // ---- Per-device memory: a convenience only, never the Host's ------------------------------------------------------
 
-export const boardKey = (deviceId: string): string => `latch.board.${location.origin}.${deviceId}`
+export const boardKey = (api: HostRef, deviceId: string): string => `latch.board.${storageScope(api)}.${deviceId}`
 
 const record = (value: unknown): Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : {}

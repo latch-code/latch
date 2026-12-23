@@ -6,7 +6,8 @@ import { ConfirmDialog } from '../components/overlays.tsx'
 import { HarnessLoginSteps, loginDoubted, loginEndDay, loginEndsSoon, useLoginStatus } from '../components/HarnessLogin.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { readHarnessCatalogue, readNeedsLogin } from '../composer/harnessCatalogue.tsx'
-import { api, errorMessage, inlineError, MessageError } from '../core/api.ts'
+import { errorMessage, inlineError, MessageError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import type { LoginSurface } from '../panel/terminal/loginRuns.ts'
 import { IconTile, SettingsGroup, SettingsRow } from './common.tsx'
 import { defineCopy } from '../core/i18n.ts'
@@ -74,6 +75,7 @@ export function LoginGroup({
   /** The last test start's result. */
   probe?: AgentProbeResult | undefined
 }) {
+  const api = useApi()
   const login = harness.login
   const { status, label, expiresAt, loading, check } = useLoginStatus(harness, allowed, probe)
   const [checking, setChecking] = useState(false)
@@ -123,7 +125,7 @@ export function LoginGroup({
     setVerifyError('')
     setLeft(false)
     try {
-      const read = await readHarnessCatalogue(harness, false)
+      const read = await readHarnessCatalogue(api, harness, false)
       if (read?.last?.ok) return 'authenticated'
       if (read?.last?.loginRequired) return 'unauthenticated'
       if (read?.last?.message) setVerifyError(read.last.message)

@@ -2,7 +2,8 @@ import { useState, type ReactNode } from 'react'
 import { Anchor } from 'lucide-react'
 import type { HarnessHook, HarnessInfo, HarnessMcpServer, HarnessMcpState } from '@latch-code/protocol'
 import { Button, CopyButton, GlobeGlyph, InlineNotice, StatusWord, TerminalGlyph, type StatusTone } from '@latch-code/ui'
-import { api, inlineError } from '../core/api.ts'
+import { inlineError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, plural } from '../core/i18n.ts'
 import { dateTime } from '../format.ts'
 import { IconTile, NoteLine, SettingsGroup, SettingsRow } from './common.tsx'
@@ -203,6 +204,7 @@ export function HarnessMcpGroup({
   /** Rows after the Harness's own: what Latch gives it, and the vendor's commands. */
   children?: ReactNode
 }) {
+  const api = useApi()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const own = harness.ownMcp

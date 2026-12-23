@@ -3,7 +3,9 @@ import { memo, useEffect, useRef } from 'react'
 import type { HarnessInfo, HarnessQuota, QuotaState } from '@latch-code/protocol'
 import { Button, InlineNotice, Tooltip } from '@latch-code/ui'
 import { harnessName } from '../composerChoice.ts'
+import type { HostApi } from '../core/api.ts'
 import { hostNow, useTicker } from '../core/hostClock.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { currentShell } from '../core/shell.ts'
 import { registerAuthorityHandler } from '../core/authorityRegistry.ts'
 import { useModelSpend } from '../settings/ModelSpend.tsx'
@@ -20,7 +22,7 @@ import {
   type LimitView,
   type MarkPart,
 } from './limits.ts'
-import { bindQuotaResetAuthority, openUsage, refreshLimits, useQuotaResetState, type UsageRequest } from './surface.ts'
+import { armQuotaReset, forgetQuotaResets, openUsage, refreshLimits, useQuotaResetState, type UsageRequest } from './surface.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 
 /** Matches the Host's freshness window so a visible chip asks again once its reading ages out or a window resets. */
@@ -32,9 +34,12 @@ const SPEND_RETURN_INTERVAL_MS = 30_000
 let quotaRefreshAuthority: string | null = null
 const lastAutoQuotaRefresh = new Map<string, number>()
 
-/** Clears per-Harness automatic refresh throttle timestamps on authority change or sign-out. */
+/**
+ * Clears per-Harness automatic refresh throttle timestamps on authority change or sign-out. Reset-pass receipts are
+ * each Host's own (`bindQuotaResetAuthority`): only signing out of this page forgets them all.
+ */
 export function bindQuotaRefreshAuthority(authority: string | null): void {
-  bindQuotaResetAuthority(authority)
+  if (authority === null) forgetQuotaResets()
   if (quotaRefreshAuthority === authority) return
   quotaRefreshAuthority = authority
   lastAutoQuotaRefresh.clear()
@@ -56,15 +61,15 @@ export function quotaNeedsRefresh(quota: HarnessQuota | undefined, now: number):
   })
 }
 
-function requestQuotaRefresh(harnessId: string, force = false): void {
+function requestQuotaRefresh(api: HostApi, harnessId: string, force = false): void {
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
   const now = Date.now()
   if (!force) {
-    const previous = lastAutoQuotaRefresh.get(harnessId)
+    const previous = lastAutoQuotaRefresh.get(api.scope + harnessId)
     if (previous !== undefined && now - previous < AUTO_REFRESH_COOLDOWN_MS) return
   }
-  lastAutoQuotaRefresh.set(harnessId, now)
-  void refreshLimits([harnessId])
+  lastAutoQuotaRefresh.set(api.scope + harnessId, now)
+  void refreshLimits(api, [harnessId])
 }
 
 const COPY = defineCopy(
@@ -127,6 +132,7 @@ function LimitChip({
   state: QuotaState
   request: UsageRequest
 }) {
+  const api = useApi()
   useShortcutBindings()
   const keys = shortcutKeys('usage', currentShell() !== null) ?? undefined
   return (
@@ -156,7 +162,7 @@ function LimitChip({
           aria-label={COPY.chipLabel(label, ariaText ?? parts.map(partReads).join(' · '))}
           aria-haspopup="dialog"
           onClick={() => {
-            openUsage(request)
+            openUsage(api, request)
           }}>
           <span className="chip-text usage-chip-text">
             {parts.map((part, index) => (
@@ -194,36 +200,37 @@ export const HarnessLimitChip = memo(function HarnessLimitChip({
   active?: boolean | undefined
 }) {
   useLocale()
+  const api = useApi()
   const now = useTicker(harness.quota ? 'minute' : false)
   // Choosing a Harness is looking at it: its limits are asked for when missing or old.
   const reports = harness.capabilities.models.quota === true && harness.offer === undefined
   const latestQuota = useRef(harness.quota)
   latestQuota.current = harness.quota
   useEffect(() => {
-    if (reports) requestQuotaRefresh(harness.id, true)
-  }, [reports, harness.id])
+    if (reports) requestQuotaRefresh(api, harness.id, true)
+  }, [api, reports, harness.id])
   // Keep visible limits fresh as turns settle, when the reading ages past 5 min, or when a window crosses its reset time.
   const wasActive = useRef(active)
   useEffect(() => {
-    if (reports && wasActive.current && !active) requestQuotaRefresh(harness.id)
+    if (reports && wasActive.current && !active) requestQuotaRefresh(api, harness.id)
     wasActive.current = active
-  }, [reports, harness.id, active])
+  }, [api, reports, harness.id, active])
   useEffect(() => {
     if (!reports || !harness.quota) return
-    if (quotaNeedsRefresh(harness.quota, now)) requestQuotaRefresh(harness.id)
-  }, [reports, harness.id, harness.quota, now])
+    if (quotaNeedsRefresh(harness.quota, now)) requestQuotaRefresh(api, harness.id)
+  }, [api, reports, harness.id, harness.quota, now])
   useEffect(() => {
     if (!reports) return undefined
     const onVisible = () => {
-      if (document.visibilityState === 'visible' && quotaNeedsRefresh(latestQuota.current, hostNow())) {
-        requestQuotaRefresh(harness.id)
+      if (document.visibilityState === 'visible' && quotaNeedsRefresh(latestQuota.current, hostNow(api))) {
+        requestQuotaRefresh(api, harness.id)
       }
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => {
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [reports, harness.id])
+  }, [api, reports, harness.id])
   const limits = harnessLimits(harness.quota, now, model)
   // A balance alone is not a limit: the composer says something only once the account cannot be used.
   if (!limits || (!limits.tightest && !limits.account)) return null
@@ -266,6 +273,7 @@ export const ComposerQuotaResetNotice = memo(function ComposerQuotaResetNotice({
   active?: boolean | undefined
 }) {
   useLocale()
+  const api = useApi()
   const now = useTicker(harness.quota ? 'minute' : false)
   const resetState = useQuotaResetState(harness.id)
   if (active) return null
@@ -280,7 +288,7 @@ export const ComposerQuotaResetNotice = memo(function ComposerQuotaResetNotice({
             size="xs"
             variant="outline"
             onClick={() => {
-              openUsage({ view: 'limits', harnessId: harness.id })
+              openUsage(api, { view: 'limits', harnessId: harness.id })
             }}>
             {COPY.checkReset}
           </Button>
@@ -302,7 +310,8 @@ export const ComposerQuotaResetNotice = memo(function ComposerQuotaResetNotice({
           variant="outline"
           disabled={offline}
           onClick={() => {
-            openUsage({ view: 'limits', harnessId: harness.id, armReset: true })
+            armQuotaReset(api, harness.id)
+            openUsage(api, { view: 'limits', harnessId: harness.id, armReset: true })
           }}>
           {COPY.useResetPass}
         </Button>

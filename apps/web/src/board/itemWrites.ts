@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
 import type { BoardAttendInput, WorkItemPatchInput, WorkItemStartAnswer, WorkItemSummary } from '@latch-code/protocol'
-import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
+import { ApiError, errorMessage, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { withConfirmation } from '../core/confirmations.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { unconfirmedReason } from '../core/sendingMessage.ts'
@@ -35,6 +36,7 @@ const settledOnRetry = (cause: unknown) =>
  * delete. One unconfirmed write per 待办; it is retried as it was sent and never replaced by a new one meanwhile.
  */
 export function useItemWrites(refresh: () => Promise<void>, onStartedOutside?: (itemId: string, sessionId: string) => void) {
+  const api = useApi()
   const [states, setStates] = useState<ReadonlyMap<string, ItemWriteState>>(() => new Map())
   const requests = useRef(new Map<string, ItemRequest>())
   const flights = useRef(new Set<string>())
@@ -91,7 +93,7 @@ export function useItemWrites(refresh: () => Promise<void>, onStartedOutside?: (
         flights.current.delete(id)
       }
     },
-    [refresh, onStartedOutside],
+    [refresh, onStartedOutside, api],
   )
 
   /**

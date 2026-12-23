@@ -1,4 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useMounted } from '../hooks/useMounted.ts'
 import type { HostCatalog, TaskSummary } from '@latch-code/protocol'
 import {
   Button,
@@ -17,7 +18,8 @@ import {
 import { MarkTile } from '../components/BrandTile.tsx'
 import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import { runningHarness } from '../composerChoice.ts'
-import { api, errorMessage, newRequestId } from '../core/api.ts'
+import { errorMessage, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { harnessName } from '../core/harnessName.ts'
 import { hostNow } from '../core/hostClock.ts'
 import { defineCopy } from '../core/i18n.ts'
@@ -106,6 +108,7 @@ export function ConversationReferencePicker({
   onRevoke(reference: string): void
   select(reference: string, title: string, source: string): void
 }) {
+  const api = useApi()
   const [search, setSearch] = useState('')
   const [selectedId, setSelectedId] = useState<string>()
   const [includeToolOutputs, setIncludeToolOutputs] = useState(false)
@@ -115,7 +118,7 @@ export function ConversationReferencePicker({
   const busy = pending !== undefined
   const [error, setError] = useState('')
   const flight = useRef(false)
-  const active = useRef(false)
+  const active = useMounted()
   const requests = useRef(new Map<string, string>())
   const searchInput = useRef<HTMLInputElement>(null)
   const firstRow = useRef<HTMLInputElement>(null)
@@ -123,12 +126,6 @@ export function ConversationReferencePicker({
   const scopeId = useId()
   const privateTarget = privateReference(target)
 
-  useLayoutEffect(() => {
-    active.current = true
-    return () => {
-      active.current = false
-    }
-  }, [])
   const [previous, setPrevious] = useState<ReferenceGrant[]>([])
   const [grantError, setGrantError] = useState('')
   const [attempt, setAttempt] = useState(0)
@@ -155,7 +152,7 @@ export function ConversationReferencePicker({
     return () => {
       current = false
     }
-  }, [path, attempt, editing?.reference])
+  }, [path, attempt, editing?.reference, api])
   const write = async (key: string, operation: () => Promise<void>) => {
     if (flight.current) return
     flight.current = true
@@ -198,13 +195,13 @@ export function ConversationReferencePicker({
       const key = JSON.stringify([target.id, selected.id, includeToolOutputs])
       const requestId = requests.current.get(key) ?? newRequestId()
       requests.current.set(key, requestId)
-      const { reference } = await authorizeConversation(target.id, selected.id, requestId, includeToolOutputs)
+      const { reference } = await authorizeConversation(api, target.id, selected.id, requestId, includeToolOutputs)
       if (active.current) select(reference, selected.title || REFERENCE_COPY.untitled, selected.id)
     })
   }
 
   const heading = managing ? REFERENCE_COPY.previous : REFERENCE_COPY.title
-  const now = new Date(hostNow())
+  const now = new Date(hostNow(api))
   return (
     <Modal label={heading} onClose={close} dismissible={!busy} variant={phone ? 'sheet' : 'dialog'} size="lg" className="reference-dialog">
       <ModalHeader

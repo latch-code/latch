@@ -1,6 +1,6 @@
 import { createContext, useMemo, useSyncExternalStore } from 'react'
 import type { CustomizationDocument, CustomizationReceipt, CustomizationState } from '@latch-code/protocol'
-import { api, ApiError, errorMessage, isUncertain, MessageError, newRequestId } from './api.ts'
+import { ApiError, errorMessage, isUncertain, MessageError, newRequestId, pageApi } from './api.ts'
 import { customization, type CustomizationStatus } from './customBoot.ts'
 import { defineCopy } from './i18n.ts'
 
@@ -43,10 +43,11 @@ type WriteResult =
 
 const keyOf = ({ hostId, deviceId }: CustomizationIdentity) => JSON.stringify([hostId, deviceId])
 
+/** This page's own appearance, kept by the Host that served it; another computer on stage never changes it. */
 async function sendCustomization(request: CustomizationRequest) {
   const { kind, ...body } = request
   const path = kind === 'apply' ? 'customization' : `customization/${kind}`
-  const receipt = await api<CustomizationReceipt>(path, { method: 'POST', body })
+  const receipt = await pageApi<CustomizationReceipt>(path, { method: 'POST', body })
   if (receipt?.requestId !== request.requestId) throw new MessageError(() => COPY.missingReceipt)
   return { revision: receipt.revision, doc: receipt.doc }
 }

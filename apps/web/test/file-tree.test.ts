@@ -3,14 +3,15 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FileContext, FileDirectoryListing } from '@latch-code/protocol'
-import { api } from '../src/core/api.ts'
+import { pageApi } from '../src/core/api.ts'
 import { bindSessionCacheAuthority } from '../src/core/sessionCache.ts'
 import { FileTree } from '../src/preview/FileTree.tsx'
 
-vi.mock('../src/core/api.ts', async importOriginal => ({
-  ...(await importOriginal<typeof import('../src/core/api.ts')>()),
-  api: vi.fn(),
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
 }))
+const api = vi.mocked(pageApi)
 
 const context: FileContext = { kind: 'workspace', workspaceId: 'multi', harnessId: 'standard' }
 const roots: FileDirectoryListing['roots'] = [
@@ -71,7 +72,7 @@ afterEach(async () => {
   bindSessionCacheAuthority(null)
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
-  vi.mocked(api).mockReset()
+  api.mockReset()
 })
 
 const treeitem = (name: string) =>
@@ -79,7 +80,7 @@ const treeitem = (name: string) =>
 
 describe('FileTree branch loading stability', () => {
   it('revalidates cached branches silently on remount without inserting a loading row above existing children', async () => {
-    vi.mocked(api).mockImplementation(async path => {
+    api.mockImplementation(async path => {
       const url = new URL(path, 'http://localhost')
       const rootId = url.searchParams.get('rootId') ?? 'latch'
       const dir = url.searchParams.get('dir') ?? ''
@@ -105,7 +106,7 @@ describe('FileTree branch loading stability', () => {
 
     const rootsPending = deferred<FileDirectoryListing>()
     const latchPending = deferred<FileDirectoryListing>()
-    vi.mocked(api).mockImplementation(path => {
+    api.mockImplementation(path => {
       const url = new URL(path, 'http://localhost')
       if (!url.searchParams.has('rootId')) return rootsPending.promise
       if (url.searchParams.get('rootId') === 'latch' && url.searchParams.get('dir') === '') return latchPending.promise
@@ -142,7 +143,7 @@ describe('FileTree branch loading stability', () => {
   })
 
   it('revalidates expanded branches silently on revision changes without flashing a loading row', async () => {
-    vi.mocked(api).mockImplementation(async path => {
+    api.mockImplementation(async path => {
       const url = new URL(path, 'http://localhost')
       if (!url.searchParams.has('rootId')) return listing('latch', '', [])
       return listing('latch', '', [{ name: 'apps', kind: 'directory' }])
@@ -156,7 +157,7 @@ describe('FileTree branch loading stability', () => {
 
     const rootsPending = deferred<FileDirectoryListing>()
     const latchPending = deferred<FileDirectoryListing>()
-    vi.mocked(api).mockImplementation(path => {
+    api.mockImplementation(path => {
       const url = new URL(path, 'http://localhost')
       return url.searchParams.has('rootId') ? latchPending.promise : rootsPending.promise
     })
@@ -189,7 +190,7 @@ describe('FileTree branch loading stability', () => {
     const appsPending = deferred<FileDirectoryListing>()
     const retryPending = deferred<FileDirectoryListing>()
     let appsAttempts = 0
-    vi.mocked(api).mockImplementation(path => {
+    api.mockImplementation(path => {
       const url = new URL(path, 'http://localhost')
       const dir = url.searchParams.get('dir') ?? ''
       if (!url.searchParams.has('rootId')) return Promise.resolve(listing('latch', '', []))
@@ -236,7 +237,7 @@ describe('FileTree branch loading stability', () => {
   })
 
   it('keeps a folder expanded when opened on a warm tree before roots revalidation finishes', async () => {
-    vi.mocked(api).mockImplementation(async path => {
+    api.mockImplementation(async path => {
       const url = new URL(path, 'http://localhost')
       const rootId = url.searchParams.get('rootId') ?? 'latch'
       if (!url.searchParams.has('rootId')) return listing('latch', '', [])
@@ -254,7 +255,7 @@ describe('FileTree branch loading stability', () => {
     root = createRoot(container!)
 
     const rootsPending = deferred<FileDirectoryListing>()
-    vi.mocked(api).mockImplementation(path => {
+    api.mockImplementation(path => {
       const url = new URL(path, 'http://localhost')
       if (!url.searchParams.has('rootId')) return rootsPending.promise
       const rootId = url.searchParams.get('rootId')!

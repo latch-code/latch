@@ -2,6 +2,7 @@
 import { act, createElement, Fragment, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { pageApi as api } from '../src/core/api.ts'
 import { InlineMedia } from '../src/components/InlineMedia.tsx'
 import { PictureGroup, usePictureViewer } from '../src/components/PictureViewer.tsx'
 import { markImageLoaded, unmarkImageLoaded } from '../src/preview/mediaCache.ts'
@@ -113,9 +114,9 @@ describe('the picture viewer’s state', () => {
     })
     try {
       const here = 'https://latch.test/link/'
-      expect((await mediaBytes(`/link/api/files/${HANDLE}?v=${'b'.repeat(32)}`, here)).byteLength).toBe(3)
-      await mediaBytes(`/link/api/attachments/${HANDLE}/content`, here)
-      await expect(mediaBytes('https://evil.test/x.png', here)).rejects.toThrow()
+      expect((await mediaBytes(api, `/link/api/files/${HANDLE}?v=${'b'.repeat(32)}`, here)).byteLength).toBe(3)
+      await mediaBytes(api, `/link/api/attachments/${HANDLE}/content`, here)
+      await expect(mediaBytes(api, 'https://evil.test/x.png', here)).rejects.toThrow()
       expect(asked).toEqual([
         [`/link/api/files/${HANDLE}`, `"${'b'.repeat(32)}"`],
         [`/link/api/attachments/${HANDLE}/content`, null],

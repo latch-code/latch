@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useMounted } from '../hooks/useMounted.ts'
 import type {
   PluginCatalogCheckResult,
   PluginCatalogList,
@@ -9,7 +10,8 @@ import type {
   PluginCatalogStage,
   PluginPackageSummary,
 } from '@latch-code/protocol'
-import { api, ApiError, ApiTimeoutError, inlineError, newRequestId, NoAnswerError } from '../core/api.ts'
+import { ApiError, ApiTimeoutError, inlineError, newRequestId, NoAnswerError, type HostApi } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { isPluginPackageReview } from '../settings/PluginMutationReview.tsx'
 import {
@@ -151,6 +153,7 @@ function settledCatalog(previous: PluginCatalogCheckResult | undefined, plugins:
  * the market is shown without a recent answer, and whenever the connection has returned.
  */
 export function useOfficialPluginList(shown: boolean, connected: boolean, audience: string) {
+  const api = useApi()
   const active = shown && connected
   const [settled, setSettled] = useState<{ audience: string; memo?: CatalogListMemo; error?: string } | null>(() => {
     const memo = peekCatalogList(audience)
@@ -196,7 +199,7 @@ export function useOfficialPluginList(shown: boolean, connected: boolean, audien
       },
     )
     return () => abort.abort()
-  }, [active, attempt, audience])
+  }, [api, active, attempt, audience])
   const current = settled?.audience === audience ? settled : null
   return {
     /** `undefined` until the Host has answered once; an empty list is the Host saying it holds no catalog. */
@@ -218,6 +221,7 @@ export function useOfficialPluginList(shown: boolean, connected: boolean, audien
  * not shown at all. Only a person's own 「检查更新」 asks GitHub regardless (`force`) and is waited for (`waiting`).
  */
 export function useOfficialPluginCheck(shown: boolean, connected: boolean, audience: string) {
+  const api = useApi()
   const active = shown && connected
   const [settled, setSettled] = useState<{ audience: string; memo: CatalogCheckMemo } | null>(() => {
     const memo = peekCatalogCheck(audience)
@@ -287,7 +291,7 @@ export function useOfficialPluginCheck(shown: boolean, connected: boolean, audie
       }
       setRunning(null)
     }
-  }, [active, audience])
+  }, [api, active, audience])
   const memo = settled?.audience === audience ? settled.memo : null
   const current = running?.audience === audience ? running : null
   const waiting = current?.manual === true
@@ -325,7 +329,7 @@ function samePreview(a: PluginCatalogPreview, b: PluginCatalogPreview): boolean 
   return a === b || facts(a) === facts(b)
 }
 
-async function loadCatalogPreview(pluginId: string): Promise<PluginCatalogPreview> {
+async function loadCatalogPreview(api: HostApi, pluginId: string): Promise<PluginCatalogPreview> {
   const value = await api<PluginCatalogPreview>(ROUTE + '/preview', { method: 'POST', body: { pluginId } })
   if (
     !isPluginPackageReview(value?.review)
@@ -339,9 +343,9 @@ async function loadCatalogPreview(pluginId: string): Promise<PluginCatalogPrevie
 }
 
 /** Reads a card's preview before it is opened (pointer or keyboard focus), so the dialog opens with its review. */
-export function prefetchCatalogPreview(audience: string, pluginId: string, key: string): void {
+export function prefetchCatalogPreview(api: HostApi, audience: string, pluginId: string, key: string): void {
   if (peekCatalogPreview(audience, key)) return
-  void readCatalogPreview(audience, key, () => loadCatalogPreview(pluginId)).catch(() => {})
+  void readCatalogPreview(audience, key, () => loadCatalogPreview(api, pluginId)).catch(() => {})
 }
 
 function validStage(value: unknown): value is PluginCatalogStage {
@@ -386,6 +390,7 @@ export function usePluginCatalog({
   audience: string
   onStage: (pluginId: string, revision: string) => void
 }) {
+  const api = useApi()
   const previewKey = selectedId ? catalogPreviewKey(selectedId, checkedCatalog, local) : ''
   const [previewData, setPreviewData] = useState<{
     scope: string
@@ -401,17 +406,11 @@ export function usePluginCatalog({
   const [stageBusy, setStageBusy] = useState(false)
   const [stageError, setStageError] = useState('')
   const stageRunning = useRef(false)
-  const mounted = useRef(false)
+  const mounted = useMounted()
   const onStageRef = useRef(onStage)
   useLayoutEffect(() => {
     onStageRef.current = onStage
   }, [onStage])
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
 
   useEffect(() => {
     setPreviewError('')
@@ -432,7 +431,7 @@ export function usePluginCatalog({
     setPreviewBusy(!known)
     const abort = new AbortController()
     // Read again even when one is shown: the Host answers from memory, and what it holds now is what a stage must match.
-    void readCatalogPreview(audience, previewKey, () => loadCatalogPreview(selectedId), abort.signal).then(
+    void readCatalogPreview(audience, previewKey, () => loadCatalogPreview(api, selectedId), abort.signal).then(
       value => {
         if (abort.signal.aborted) return
         setPreviewBusy(false)
@@ -453,7 +452,7 @@ export function usePluginCatalog({
       },
     )
     return () => abort.abort()
-  }, [active, audience, connected, editable, previewKey, read, selectedId, storageKey])
+  }, [api, active, audience, connected, editable, previewKey, read, selectedId, storageKey])
 
   const retryPreview = () => {
     dropCatalogPreview(audience, previewKey)
@@ -467,7 +466,7 @@ export function usePluginCatalog({
     setStageError('')
     rememberPending(storageKey, input)
     try {
-      const { package: saved } = await marketRequest<{ package: PluginPackageSummary }>(signal, ROUTE + '/stage', {
+      const { package: saved } = await marketRequest<{ package: PluginPackageSummary }>(api, signal, ROUTE + '/stage', {
         method: 'POST',
         body: input,
       })

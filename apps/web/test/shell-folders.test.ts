@@ -2,18 +2,21 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { shellFolders } from '../src/core/shell.ts'
 import { escapeIsLeftover, overlayDismissed } from '../src/escapeGrace.ts'
 import { conversationInFront } from '../src/shell/conversationShown.ts'
+import { fakeHostApi } from './host-api.ts'
+
+const api = fakeHostApi()
 
 afterEach(() => vi.unstubAllGlobals())
 describe('desktop folder protocol compatibility', () => {
   it('requires the signed folder protocol even when an older shell already has folder methods', () => {
     const folders = { pick: vi.fn(), drop: vi.fn(), reveal: vi.fn() }
     vi.stubGlobal('window', { latchShell: { kind: 'electron', folders } })
-    expect(shellFolders()).toBeNull()
+    expect(shellFolders(api)).toBeNull()
     const signed = { ...folders, protocolVersion: 1 }
     vi.stubGlobal('window', { latchShell: { kind: 'electron', folders: signed } })
-    expect(shellFolders()).toBe(signed)
+    expect(shellFolders(api)).toBe(signed)
     vi.stubGlobal('window', { latchShell: { kind: 'electron', folders: { ...signed, reveal: undefined } } })
-    expect(shellFolders()).toBeNull()
+    expect(shellFolders(api)).toBeNull()
   })
 })
 

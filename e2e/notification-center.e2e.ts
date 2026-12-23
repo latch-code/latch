@@ -224,6 +224,8 @@ describe('Notification Center and floating session reminders', () => {
 
     await bell.click()
     await center.waitFor()
+    // 全部已读 speaks for what the page lists: the Host can know of a failure a moment before the page does.
+    await expect.poll(() => center.textContent()).toContain('二次构建失败')
     await center.getByRole('button', { name: '全部已读', exact: true }).click()
     // Host board attention clears automatically across devices without opening the failed session!
     await expect

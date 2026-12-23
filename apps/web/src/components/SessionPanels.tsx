@@ -21,7 +21,8 @@ import {
 } from '@latch-code/protocol'
 import { Maximize2, Minimize2 } from 'lucide-react'
 import { Button, IconButton, InlineNotice, Loading, PanelTabs, type PanelTab } from '@latch-code/ui'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { VisibleText } from './VisibleText.tsx'
 import { ClientPluginPanel } from './ClientPluginPanel.tsx'
@@ -245,7 +246,10 @@ export const SessionPanels = memo(function SessionPanels({
   onCompose?: (text: string) => void
 }) {
   const id = useId()
-  const eligible = summary ? panels.filter(panel => offersPluginPanel(panel, summary)) : []
+  const api = useApi()
+  // A panel with a module is code that runs as this page. Another computer's are left to its own window: its sessions
+  // get the built-in context view here, and its panels the Host draws itself.
+  const eligible = summary ? panels.filter(panel => offersPluginPanel(panel, summary) && (api.own || !panel.moduleHash)) : []
   const bundledContext = eligible.find(panel => isBundledContextPanel(panel))
   const offered = eligible.filter(panel => panel !== bundledContext)
   const offeredApps = summary && renderAppPage ? appPages.filter(page => offersPanelApp(page, summary)) : []
@@ -629,6 +633,7 @@ function BlockContent({ block }: { block: UiPanelBlock }) {
 
 /** A response belongs to its panel and session. Refreshing keeps the shown content in place without jumping to a spinner. */
 function PluginPanel({ panel, summary }: { panel: UiPanelInfo; summary: TaskSummary }) {
+  const api = useApi()
   const [retry, setRetry] = useState(0)
   const identityKey = JSON.stringify([panel.id, summary.id])
   const fetchKey = JSON.stringify([panel.id, summary.id, summary.runId, summary.status, summary.title, retry])
@@ -655,7 +660,7 @@ function PluginPanel({ panel, summary }: { panel: UiPanelInfo; summary: TaskSumm
     return () => {
       controller.abort()
     }
-  }, [identityKey, fetchKey, panel.id, summary.id])
+  }, [identityKey, fetchKey, panel.id, summary.id, api])
   const current = result?.identityKey === identityKey ? result : null
   const hasContent = Boolean(current?.document && current.document.blocks.length > 0)
   const refreshing = hasContent && current !== null && current.fetchKey !== fetchKey

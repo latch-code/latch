@@ -12,6 +12,9 @@ import { defineCopy } from './i18n.ts'
 import { describeFailure } from './securityCopy.ts'
 import { readStorage } from './storageKeys.ts'
 import { conversationIdsIn, isConversationRefIds } from './conversationReferences.ts'
+import { hostApiUrl, isHostId, storageScope, type HostRef, type HostTarget } from './apiHost.ts'
+
+export { storageScope, type HostRef, type HostTarget }
 
 const COPY = defineCopy(
   {
@@ -54,6 +57,8 @@ const COPY = defineCopy(
  */
 export class ApiError extends Error {
   readonly details: Readonly<Partial<ApiFailure>>
+  /** The Host that answered: `null` for the page's own. What follows a refusal (a confirmation's ticket) goes there too. */
+  host: HostTarget = null
   constructor(
     readonly status: number,
     readonly code: string,
@@ -81,6 +86,8 @@ export class ApiTimeoutError extends Error {
  * proxy gave up on the connection). Unlike a bug in the page, this really is the connection.
  */
 export class NoAnswerError extends Error {
+  /** The Host that did not answer: `null` for the page's own. */
+  host: HostTarget = null
   constructor(options?: ErrorOptions) {
     super('No answer', options)
     this.name = 'NoAnswerError'
@@ -206,10 +213,13 @@ async function failureOf(response: Response, signal?: AbortSignal): Promise<ApiE
 }
 
 async function requestApi<T>(
+  target: HostTarget,
   path: string,
   options: ApiOptions,
   allowNotModified: boolean,
 ): Promise<{ status: number; data: T; headers: Headers }> {
+  // The page's credential and its renewal belong to the page's own Host; another computer's are main's.
+  const own = target === null
   const controller = new AbortController()
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
@@ -239,7 +249,7 @@ async function requestApi<T>(
   // A throw from the caller's own onHeaders is the page's, not the connection's.
   let inCaller = false
   try {
-    const response = await fetch(`/link/api/${path}`, init)
+    const response = await fetch(hostApiUrl(target, path), init)
     if (allowNotModified && response.status === 304) {
       inCaller = true
       options.onHeaders?.(response.headers)
@@ -263,20 +273,21 @@ async function requestApi<T>(
     if (controller.signal.reason instanceof ApiTimeoutError) throw controller.signal.reason
     // fetch and reading a truncated/cut body reject with TypeError or SyntaxError; the answer never arrived whole.
     if ((error instanceof TypeError || error instanceof SyntaxError) && !controller.signal.aborted && !inCaller)
-      throw new NoAnswerError({ cause: error })
+      throw Object.assign(new NoAnswerError({ cause: error }), { host: target })
     throw error
   } finally {
     clearTimeout(timer)
     options.signal?.removeEventListener('abort', forwardAbort)
   }
   if (failure === undefined) throw new Error('unreachable')
-  if (failure.status === 401 && failure.code === 'renewal-required' && !options.noRenew && authHooks.renew) {
+  failure.host = target
+  if (own && failure.status === 401 && failure.code === 'renewal-required' && !options.noRenew && authHooks.renew) {
     if (await authHooks.renew().catch(() => false)) {
       if (options.signal?.aborted) throw options.signal.reason ?? new DOMException('Aborted', 'AbortError')
-      return requestApi<T>(path, { ...options, noRenew: true }, allowNotModified)
+      return requestApi<T>(target, path, { ...options, noRenew: true }, allowNotModified)
     }
   }
-  if (failure.status === 401 && failure.code !== 'renewal-required') authHooks.unauthorized?.(failure)
+  if (own && failure.status === 401 && failure.code !== 'renewal-required') authHooks.unauthorized?.(failure)
   // A refused request was not executed, so one automatic retry after a short wait is safe.
   const wait = failure.details.retryAfter
   if (
@@ -288,33 +299,106 @@ async function requestApi<T>(
     && !options.rateRetried
   ) {
     await pause(Math.max(0, wait) * 1000, options.signal)
-    return requestApi<T>(path, { ...options, rateRetried: true }, allowNotModified)
+    return requestApi<T>(target, path, { ...options, rateRetried: true }, allowNotModified)
   }
   throw failure
 }
 
 /** Cookie-authenticated API (the desktop shell adds its own header). Credentials never enter a URL or browser storage. */
-export async function api<T>(path: string, options: ApiOptions = {}): Promise<T> {
-  const result = await requestApi<T>(path, options, options.allowNotModified === true)
+async function callApi<T>(target: HostTarget, path: string, options: ApiOptions = {}): Promise<T> {
+  const result = await requestApi<T>(target, path, options, options.allowNotModified === true)
   options.onMeta?.({ status: result.status, headers: result.headers })
   return result.data
+}
+
+type AvatarOptions = { onProgress?: (loaded: number, total: number) => void; retried?: boolean }
+
+/**
+ * One Host's API, bound when it is made. A component reads the one of its place in the tree with `useApi()`; a plain
+ * function takes it as its first argument. Nothing reads a "current computer" at call time, so a request started for
+ * one computer finishes on that computer whatever the person opens next.
+ */
+export interface HostApi extends HostRef {
+  <T>(path: string, options?: ApiOptions): Promise<T>
+  /** Another computer in the desktop app's unified shell; `null` for the Host this page was served by. */
+  readonly hostId: string | null
+  /** The Host this page was served by: only there do this page's native bridges and its own credential apply. */
+  readonly own: boolean
+  /** Keeps one computer's cached answers apart from another's: empty for the page's own Host, `<hostId>:` otherwise. */
+  readonly scope: string
+  /** The address of `path` for an element that loads it itself. `download` marks a file saved to disk. */
+  url(path: string, options?: { download?: boolean }): string
+  uploadAttachment(file: Blob, metadata: AttachmentUpload, options?: UploadOptions): Promise<AttachmentRef>
+  uploadAgentAvatar<T>(
+    agentId: string,
+    picture: Blob,
+    request: { requestId: string; baseRevision: number },
+    options?: AvatarOptions,
+  ): Promise<T>
+  fileBytes(handle: string, start?: number, end?: number, signal?: AbortSignal, etag?: string, source?: 'attachment'): Promise<ArrayBuffer>
+}
+
+function createHostApi(target: HostTarget): HostApi {
+  const call = <T>(path: string, options?: ApiOptions) => callApi<T>(target, path, options)
+  return Object.freeze(
+    Object.assign(call, {
+      hostId: target,
+      own: target === null,
+      scope: target === null ? '' : `${target}:`,
+      url: (path: string, options?: { download?: boolean }) => hostApiUrl(target, path, options),
+      uploadAttachment: (file: Blob, metadata: AttachmentUpload, options: UploadOptions = {}) =>
+        uploadAttachment(target, file, metadata, options),
+      uploadAgentAvatar: <T>(
+        agentId: string,
+        picture: Blob,
+        request: { requestId: string; baseRevision: number },
+        options: AvatarOptions = {},
+      ) => uploadAgentAvatar<T>(target, agentId, picture, request, options),
+      fileBytes: (handle: string, start?: number, end?: number, signal?: AbortSignal, etag?: string, source?: 'attachment') =>
+        fileBytes(target, handle, start, end, signal, etag, source),
+    }),
+  )
+}
+
+/**
+ * The Host this page was served by. For what belongs to the page itself whichever computer is on screen: signing in,
+ * renewal, this device's appearance and shortcuts, and the places that set a subtree's Host. Feature code takes its
+ * Host from `useApi()` or an argument instead.
+ */
+export const pageApi: HostApi = createHostApi(null)
+
+/** The API of the Host a failure came from, for what continues that same request. */
+export const apiOf = (target: HostTarget): HostApi => (target === null ? pageApi : hostApi(target))
+
+const remoteApis = new Map<string, HostApi>()
+/** Another computer's API in the desktop app's unified shell; one stable object per computer. */
+export function hostApi(hostId: string): HostApi {
+  if (!isHostId(hostId)) throw new TypeError('Invalid host')
+  let made = remoteApis.get(hostId)
+  if (!made) {
+    made = createHostApi(hostId)
+    remoteApis.set(hostId, made)
+  }
+  return made
 }
 
 /**
  * An Agent's picture, as raw bytes with its progress: `requestId` and the revision the person saw go beside it, so a
  * retry of a result that stayed unknown is the same request with the same Blob. Answers the Host's reply as it is.
  */
-export async function uploadAgentAvatar<T>(
+async function uploadAgentAvatar<T>(
+  target: HostTarget,
   agentId: string,
   picture: Blob,
   request: { requestId: string; baseRevision: number },
-  options: { onProgress?: (loaded: number, total: number) => void; retried?: boolean } = {},
+  options: AvatarOptions = {},
 ): Promise<T> {
   if (!/^agt_[a-f0-9-]{36}$/u.test(agentId) || picture.size <= 0) throw new ClientError(() => COPY.avatarInvalid, 'agent-avatar-invalid')
+  const own = target === null
   const query = new URLSearchParams({ requestId: request.requestId, baseRevision: String(request.baseRevision) })
   const response = await new Promise<Response>((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    xhr.open('PUT', `/link/api/custom-agents/${agentId}/avatar-image?${query.toString()}`)
+    xhr.open('PUT', hostApiUrl(target, `custom-agents/${agentId}/avatar-image?${query.toString()}`))
     xhr.withCredentials = true
     xhr.timeout = 60_000
     xhr.setRequestHeader('content-type', 'application/octet-stream')
@@ -339,9 +423,15 @@ export async function uploadAgentAvatar<T>(
   })
   if (response.ok) return (await response.json()) as T
   const failure = await failureOf(response)
-  if (!options.retried && failure.status === 401 && failure.code === 'renewal-required' && (await authHooks.renew?.().catch(() => false)))
-    return uploadAgentAvatar<T>(agentId, picture, request, { ...options, retried: true })
-  if (failure.status === 401 && failure.code !== 'renewal-required') authHooks.unauthorized?.(failure)
+  if (
+    own
+    && !options.retried
+    && failure.status === 401
+    && failure.code === 'renewal-required'
+    && (await authHooks.renew?.().catch(() => false))
+  )
+    return uploadAgentAvatar<T>(target, agentId, picture, request, { ...options, retried: true })
+  if (own && failure.status === 401 && failure.code !== 'renewal-required') authHooks.unauthorized?.(failure)
   throw failure
 }
 
@@ -374,12 +464,12 @@ function invalidUpload() {
   return new ClientError(() => COPY.attachmentResponse, 'attachment-response', { definitive: false })
 }
 
-async function uploadLargeFile(file: Blob, metadata: AttachmentUpload, options: UploadOptions): Promise<AttachmentRef> {
+async function uploadLargeFile(target: HostTarget, file: Blob, metadata: AttachmentUpload, options: UploadOptions): Promise<AttachmentRef> {
   const { secretAcknowledged, ...start } = metadata
   const { signal } = options
   const partsSha256 = await partsDigest(file, options)
   signal?.throwIfAborted()
-  const result = await api<{ upload?: AttachmentUploadView; attachment?: AttachmentRef }>('attachments/uploads', {
+  const result = await callApi<{ upload?: AttachmentUploadView; attachment?: AttachmentRef }>(target, 'attachments/uploads', {
     method: 'POST',
     body: { ...start, kind: 'file', partsSha256 },
     signal,
@@ -412,14 +502,14 @@ async function uploadLargeFile(file: Blob, metadata: AttachmentUpload, options: 
     signal?.throwIfAborted()
     const offset = index * bytes
     const part = file.slice(offset, offset + bytes)
-    const answer = await uploadBody(part, `${base}/parts/${index}`, undefined, {
+    const answer = await uploadBody(target, part, `${base}/parts/${index}`, undefined, {
       signal,
       onProgress: loaded => progress(offset + loaded),
     })
     const { upload } = (await answer.json()) as { upload?: AttachmentUploadView }
     if (upload?.id !== state.id || upload.next !== (index + 1 < count ? index + 1 : null)) throw invalidUpload()
   }
-  const done = await api<{ attachment: unknown }>(`${base}/complete`, {
+  const done = await callApi<{ attachment: unknown }>(target, `${base}/complete`, {
     method: 'POST',
     body: { secretAcknowledged },
     signal,
@@ -429,34 +519,41 @@ async function uploadLargeFile(file: Blob, metadata: AttachmentUpload, options: 
 }
 
 /** Raw upload keeps file bytes out of JSON; every retry carries the same immutable Blob and requestId. */
-export async function uploadAttachment(file: Blob, metadata: AttachmentUpload, options: UploadOptions = {}): Promise<AttachmentRef> {
+async function uploadAttachment(
+  target: HostTarget,
+  file: Blob,
+  metadata: AttachmentUpload,
+  options: UploadOptions = {},
+): Promise<AttachmentRef> {
   if (metadata.size !== file.size || file.size <= 0 || !Number.isSafeInteger(file.size))
     throw new ClientError(() => COPY.attachmentSize, 'attachment-too-large')
-  if (file.size > ATTACHMENT_FILE_BYTES) return uploadLargeFile(file, metadata, options)
+  if (file.size > ATTACHMENT_FILE_BYTES) return uploadLargeFile(target, file, metadata, options)
   const bytes = new TextEncoder().encode(JSON.stringify(metadata)),
     header = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''))
       .replaceAll('+', '-')
       .replaceAll('/', '_')
       .replace(/=+$/u, '')
   if (header.length > 4096) throw new ClientError(() => COPY.attachmentMetadata, 'attachment-invalid')
-  const response = await uploadBody(file, 'attachments', header, options)
+  const response = await uploadBody(target, file, 'attachments', header, options)
   const value = (await response.json()) as { attachment?: unknown }
   if (!isAttachmentRef(value.attachment)) throw invalidUpload()
   return value.attachment
 }
 
 async function uploadBody(
+  target: HostTarget,
   file: Blob,
   path: string,
   header: string | undefined,
   options: UploadOptions,
   retried = false,
 ): Promise<Response> {
+  const own = target === null
   const response = await new Promise<Response>((resolve, reject) => {
     const xhr = new XMLHttpRequest(),
       abort = () => xhr.abort()
     const cleanup = () => options.signal?.removeEventListener('abort', abort)
-    xhr.open(header ? 'POST' : 'PUT', `/link/api/${path}`)
+    xhr.open(header ? 'POST' : 'PUT', hostApiUrl(target, path))
     xhr.withCredentials = true
     xhr.timeout = 60_000
     xhr.setRequestHeader('content-type', 'application/octet-stream')
@@ -498,14 +595,15 @@ async function uploadBody(
     !retried
     && !options.signal?.aborted
     && ((failure.status === 409 && failure.code === 'upload-retry')
-      || (failure.status === 401 && failure.code === 'renewal-required' && (await authHooks.renew?.().catch(() => false))))
+      || (own && failure.status === 401 && failure.code === 'renewal-required' && (await authHooks.renew?.().catch(() => false))))
   )
-    return uploadBody(file, path, header, options, true)
-  if (failure.status === 401 && failure.code !== 'renewal-required') authHooks.unauthorized?.(failure)
+    return uploadBody(target, file, path, header, options, true)
+  if (own && failure.status === 401 && failure.code !== 'renewal-required') authHooks.unauthorized?.(failure)
   throw failure
 }
 
-export function fileBytes(
+function fileBytes(
+  target: HostTarget,
   handle: string,
   start?: number,
   end?: number,
@@ -519,7 +617,7 @@ export function fileBytes(
     || (end !== undefined && (!Number.isSafeInteger(end) || end < (start ?? 0)))
   )
     return Promise.reject(new ClientError(() => COPY.fileRange, 'file-range'))
-  return api<ArrayBuffer>(source === 'attachment' ? `attachments/${handle}/content` : `files/${handle}`, {
+  return callApi<ArrayBuffer>(target, source === 'attachment' ? `attachments/${handle}/content` : `files/${handle}`, {
     response: 'bytes',
     ...(etag && /^"[a-f0-9]{32}"$/u.test(etag) ? { ifMatch: etag } : {}),
     timeoutMs: source === 'attachment' ? 90_000 : 60_000,
@@ -528,10 +626,10 @@ export function fileBytes(
   })
 }
 
-/** The computer the page talks to, as `computerLabel` names it; the shell sets it once the snapshot says. */
-let computer: string | undefined
-export function setErrorComputer(label: string): void {
-  computer = label
+/** Each Host as `computerLabel` names it, by `HostApi.scope`; the shell of that Host sets it once the snapshot says. */
+const computers = new Map<string, string>()
+export function setErrorComputer(api: HostRef, label: string): void {
+  computers.set(api.own || api.hostId === null ? '' : `${api.hostId}:`, label)
 }
 
 const logged = new WeakSet<object>()
@@ -542,8 +640,13 @@ const logged = new WeakSet<object>()
  * one plain sentence that says to reload, with its name and stack in the console only, since nothing is reported anywhere.
  */
 export function errorMessage(error: unknown): string {
+  if (error instanceof NoAnswerError) return COPY.noAnswer(computers.get(error.host === null ? '' : `${error.host}:`))
+  // The desktop app answers for another computer that does not: as without an answer, the words say which one.
+  if (error instanceof ApiError && error.code === 'host-unavailable' && error.host !== null) {
+    const computer = computers.get(`${error.host}:`)
+    if (computer) return COPY.noAnswer(computer)
+  }
   if (error instanceof ApiError || error instanceof ApiTimeoutError || error instanceof ClientError) return error.message
-  if (error instanceof NoAnswerError) return COPY.noAnswer(computer)
   const name = error instanceof Error || error instanceof DOMException ? error.name : ''
   if (name === 'ClipboardError') return (error as Error).message
   if (name === 'AbortError') return COPY.cancelled
@@ -638,7 +741,7 @@ export interface PendingSubmission {
 export const fromInput = (submission: Pick<PendingSubmission, 'resent'>): boolean => submission.resent !== true
 
 /** A stored start point, as the Host accepts it; anything else is dropped. */
-export function worktreeStartOf(value: unknown): true | WorktreeStart | undefined {
+function worktreeStartOf(value: unknown): true | WorktreeStart | undefined {
   if (value === true) return true
   if (typeof value !== 'object' || value === null) return undefined
   const item = value as Record<string, unknown>
@@ -887,7 +990,7 @@ export function readPendingMap(
   return result
 }
 
-export function writePendingMap(key: string, entries: ReadonlyMap<string, PendingSubmission>): void {
+function writePendingMap(key: string, entries: ReadonlyMap<string, PendingSubmission>): void {
   if (entries.size === 0) {
     localStorage.removeItem(key)
     return

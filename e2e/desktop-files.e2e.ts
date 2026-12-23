@@ -467,7 +467,8 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       expect(await preview.getByRole('button', { name: '编辑', exact: true }).count()).toBe(0)
       // Native actions are rate limited, and the checks above just used the bridge.
       await new Promise(done => setTimeout(done, 600))
-      await preview.getByRole('button', { name: '在访达中显示', exact: true }).click()
+      await preview.getByRole('button', { name: '文件操作', exact: true }).click()
+      await page.getByRole('menuitem', { name: '在访达中显示', exact: true }).click()
       await waitFor(async () => (await record()).shown.length === 2)
       expect((await record()).shown.at(-1)).toBe(await realpath(join(projectRoot, 'notes.txt')))
       expect((await host.bridge.listTasks()).length).toBe(1)

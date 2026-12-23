@@ -8,8 +8,10 @@ import type {
   GitPushResult,
   GitStageResult,
 } from '@latch-code/protocol'
-import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { ApiError, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { deliveryStateCache, workbenchDeliveryCache } from '../../core/sessionCache.ts'
+import { useLasting } from '../../hooks/useMounted.ts'
 import { failureDetails, unknownAfter, writeEnd, type FailureDetails, type WriteEnd } from './model.ts'
 
 /** The Host gives a commit with its hooks 10 minutes, a push and a stage 2; the page waits a little longer than that. */
@@ -88,6 +90,7 @@ export function useDelivery(input: {
   open: boolean
   offline: boolean
 }) {
+  const api = useApi()
   const { sessionId, folderId, status, revision, open, offline } = input
   const query = folderId ? `?folderId=${encodeURIComponent(folderId)}` : ''
   const base = `tasks/${encodeURIComponent(sessionId)}/git`
@@ -126,7 +129,7 @@ export function useDelivery(input: {
     openRef.current = open
   }, [open])
 
-  useEffect(() => {
+  useLasting(() => {
     setQueue([])
     setFailure(undefined)
     setUnknown(undefined)
@@ -165,7 +168,7 @@ export function useDelivery(input: {
         return undefined
       }
     },
-    [base, query, cacheKey, setRead],
+    [api, base, query, cacheKey, setRead],
   )
 
   // Opening the tab reads it; so does coming back to it.
@@ -269,7 +272,7 @@ export function useDelivery(input: {
       draining.current = false
       setQueue(previous => previous.filter(item => item !== next))
     })()
-  }, [queue, base, query, load, sessionId])
+  }, [api, queue, base, query, load, sessionId])
 
   const send = useCallback(
     async (write: UnknownWrite, retry = false) => {
@@ -313,7 +316,7 @@ export function useDelivery(input: {
         await load()
       }
     },
-    [base, query, load],
+    [api, base, query, load],
   )
 
   /** 获取, 拉取 and 中止: each a new request; the state read after it shows what took, whatever the answer. */
@@ -345,7 +348,7 @@ export function useDelivery(input: {
         await load()
       }
     },
-    [base, query, load],
+    [api, base, query, load],
   )
 
   const writes: DeliveryWrites = {

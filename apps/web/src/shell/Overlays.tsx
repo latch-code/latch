@@ -4,7 +4,7 @@ import { agentsOverview, OVERVIEW_ROWS } from '../agents/roster.ts'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { CheckCircle2, CircleAlert, Hand } from 'lucide-react'
 import { readsProjectFiles } from '@latch-code/protocol'
-import { api, errorMessage, MessageError } from '../core/api.ts'
+import { errorMessage, MessageError } from '../core/api.ts'
 import { notificationActionLabel, notificationDescription } from '../core/notificationCenter.ts'
 import { ShellPalette } from '../palette/ShellPalette.tsx'
 import { ConfirmDialog, PromptDialog } from '../components/overlays.tsx'
@@ -313,16 +313,17 @@ export function Overlays({ shell }: { shell: ShellState }) {
           <ProjectWork shell={shell} />
         </Dialog>
       )}
-      {commandOpen && <ShellPalette shell={shell} />}
+      {commandOpen && !shell.layer && <ShellPalette shell={shell} />}
       <UsageSurface
         snapshot={snapshot}
         access={access}
         phone={shell.phone}
         offline={shell.connection === 'offline' || shell.connection === 'reconnecting'}
       />
-      {snapshot.catalog?.features?.terminal === true && <LoginTerminalDialog />}
+      {/* Bound to the Host that started them, whichever workbench asked: drawn once, by the page's own shell. */}
+      {!shell.layer && <LoginTerminalDialog />}
       {snapshot.catalog?.features?.terminal === true && <FillTerminalDialog {...detachedWorkspace(snapshot.catalog)} />}
-      {snapshot.catalog?.features?.terminal === true && <RunOutputDialog />}
+      {!shell.layer && <RunOutputDialog />}
       {shortcutsOpen && (
         <ShortcutsOverlay
           spaces={shell.entries.includes('agents')}
@@ -336,7 +337,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
             })
           }}
           onSettings={
-            settingsSections(snapshot, access).includes('shortcuts')
+            settingsSections(snapshot, access, shell.remoteControl !== null).includes('shortcuts')
               ? () => {
                   setShortcutsOpen(false)
                   openSettings('shortcuts')
@@ -395,7 +396,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
           }}
           onSubmit={async title => {
             try {
-              await api<unknown>(`tasks/${encodeURIComponent(renaming.id)}`, { method: 'PATCH', body: { title } })
+              await shell.api<unknown>(`tasks/${encodeURIComponent(renaming.id)}`, { method: 'PATCH', body: { title } })
             } catch (cause) {
               throw new MessageError(errorMessage(cause))
             }
@@ -414,7 +415,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
           }}
           onSave={async tags => {
             try {
-              await api<unknown>(`tasks/${encodeURIComponent(tagging.id)}`, { method: 'PATCH', body: { tags } })
+              await shell.api<unknown>(`tasks/${encodeURIComponent(tagging.id)}`, { method: 'PATCH', body: { tags } })
             } catch (cause) {
               throw new MessageError(errorMessage(cause))
             }

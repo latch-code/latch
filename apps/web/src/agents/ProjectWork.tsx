@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
+import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
 import { escapeSecurityText, PROJECT_SESSIONS_LIMIT, type TaskSummary, type WorkspaceInfo } from '@latch-code/protocol'
 import {
   Button,
@@ -13,9 +13,12 @@ import {
 } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { formatNumber, useLocale } from '../core/i18n.ts'
-import { hostNow } from '../core/hostClock.ts'
+import { storageScope } from '../core/apiHost.ts'
+import { useHostNow } from '../core/hostClock.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { storageDeviceKey } from '../core/deviceStorageScope.ts'
 import { projectReadingKey, projectReadingTime, readProjectReadingMark, saveProjectReadingMark } from '../core/projectReadingMarks.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { askAgentLabel } from './chat.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -86,7 +89,7 @@ export function ProjectWork({ shell }: { shell: ShellState }) {
   // picker mounted with a request already made has nothing to open for.
   const [recipientRequest, setRecipientRequest] = useState(0)
   const askButton = useRef<HTMLButtonElement>(null)
-  useEffect(() => {
+  useLasting(() => {
     if (choosingRecipient) setRecipientRequest(value => value + 1)
   }, [choosingRecipient])
   const searchRef = useRef<HTMLInputElement>(null)
@@ -94,7 +97,7 @@ export function ProjectWork({ shell }: { shell: ShellState }) {
   const { projectId: selectedProjectId, recentRange } = selection
   const { connection, snapshot, stopping } = shell
   const project = index?.projects.get(selectedProjectId)
-  const origin = typeof location === 'undefined' ? '' : location.origin
+  const origin = storageScope(useApi())
   const deviceId = snapshot.device.id
   const markKey =
     project && snapshot.device.status === 'active' ? projectReadingKey(origin, deviceId, snapshot.host.hostId, project.id) : undefined
@@ -120,7 +123,7 @@ export function ProjectWork({ shell }: { shell: ShellState }) {
   const markTime = markKey && online ? projectReadingTime(snapshot) : undefined
   const range = recentRange === 'marked' && markedAt === undefined ? 'day' : recentRange
   const rangeName = range === 'marked' ? COPY.sinceMark : range === 'all' ? COPY.allTime : COPY.pastDay
-  const now = hostNow()
+  const now = useHostNow()
   // A minute is enough for this view's 24-hour window and avoids rebuilding on every clock tick.
   const since = Math.floor(now / 60_000) * 60_000 - PROJECT_DAY
   const timeFilter = range === 'marked' ? markedAt : range === 'day' ? since : undefined

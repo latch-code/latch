@@ -6,6 +6,7 @@ import type { GridCell, SheetInfo } from './types.ts'
 import { boundedQuoteText, columnLabel, type PreviewQuote } from './quote.ts'
 import { MessageError } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 
 const COPY = defineCopy(
   {
@@ -101,7 +102,7 @@ export function SheetGrid({
     saveView()
     return saveView
   }, [active, anchor, widths, frozen])
-  useEffect(() => () => operation.current?.abort(), [])
+  useLasting(() => () => operation.current?.abort(), [])
   const rows = useVirtualizer({ count: sheet.rows, getScrollElement: () => scroll.current, estimateSize: () => 32, overscan: 4 }),
     cols = useVirtualizer({
       horizontal: true,

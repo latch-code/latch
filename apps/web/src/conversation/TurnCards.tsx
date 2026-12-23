@@ -5,7 +5,8 @@ import { Button, Collapse, Hint, ICON_STROKE, WarningGlyph, UndoGlyph } from '@l
 import { FileListToggle, OutputNotes, ProducedFiles } from '../components/FileOutputs.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import type { Turn } from '../conversation.ts'
-import { api, isUncertain, newRequestId } from '../core/api.ts'
+import { isUncertain, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { changeListCache, fetchChangeListShared } from '../core/sessionCache.ts'
 import { useChangesLink, type ChangesTarget } from './changesLink.ts'
 import { TurnSummaryOptions } from './summaryOptions.ts'
@@ -69,6 +70,7 @@ const COPY = defineCopy(
  * on while it stays in view. The card's root element changes with its state, so the observer follows the element.
  */
 function useTurnList(sessionId: string, record: TurnChanges | undefined, revision: string) {
+  const api = useApi()
   const [element, setElement] = useState<HTMLElement | null>(null)
   const [seen, setSeen] = useState(false)
   // A settled turn that changed nothing has nothing to list.
@@ -99,7 +101,7 @@ function useTurnList(sessionId: string, record: TurnChanges | undefined, revisio
     }
     if (!seen) return undefined
     const controller = new AbortController()
-    void fetchChangeListShared(sessionId, search, controller.signal)
+    void fetchChangeListShared(api, sessionId, search, controller.signal)
       .then(answer => {
         if (!controller.signal.aborted) setFetched({ key: cacheKey, list: answer })
       })
@@ -107,7 +109,7 @@ function useTurnList(sessionId: string, record: TurnChanges | undefined, revisio
     return () => {
       controller.abort()
     }
-  }, [seen, sessionId, search, cacheKey, recorded, revision])
+  }, [seen, sessionId, search, cacheKey, recorded, revision, api])
   const list = cacheKey === undefined ? undefined : fetched?.key === cacheKey ? fetched.list : changeListCache.get(cacheKey)
   return { list, cardRef: setElement }
 }
@@ -267,6 +269,7 @@ export function TurnCards({
   outputs: Pick<Message, 'outputs' | 'outputsTruncated' | 'outputsUnavailable' | 'outputsReason'> | undefined
   onError?: ((error: unknown) => void) | undefined
 }) {
+  const api = useApi()
   const { undo: undoGate, offline = false, refresh } = useContext(TurnSummaryOptions)
   const link = useChangesLink()
   const usable = enabled ? record : undefined

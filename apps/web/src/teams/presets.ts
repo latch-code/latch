@@ -22,7 +22,8 @@ import {
   type TeamTaskInput,
 } from '@latch-code/protocol'
 import { draftConfig, findHarness, type ComposerChoice } from '../composerChoice.ts'
-import { api, errorMessage, newRequestId } from '../core/api.ts'
+import { errorMessage, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { unconfirmedReason } from '../core/sendingMessage.ts'
 import { storageGet, storageSet } from '../preferences.ts'
@@ -860,6 +861,7 @@ export type PresetWriteState =
 
 /** Idempotent write controller for creating, updating, and deleting `TeamPreset`s, preserving `requestId` on unknown outcomes. */
 export function useTeamPresetWrites(refresh: () => void | Promise<void>) {
+  const api = useApi()
   const [status, setStatus] = useState<PresetWriteState>({ state: 'idle' })
   const pendingRef = useRef<{ path: string; method: 'POST' | 'PATCH' | 'DELETE'; body: object } | null>(null)
   const flying = useRef(false)
@@ -893,7 +895,7 @@ export function useTeamPresetWrites(refresh: () => void | Promise<void>) {
         flying.current = false
       }
     },
-    [refresh],
+    [api, refresh],
   )
 
   const create = useCallback(

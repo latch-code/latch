@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useMounted } from '../hooks/useMounted.ts'
 import type { TeamAnswer, TeamCreateAnswer, TeamCreateInput, TeamDeleteAnswer, TeamStartInput, TeamSummary } from '@latch-code/protocol'
-import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
+import { ApiError, errorMessage, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { unconfirmedReason } from '../core/sendingMessage.ts'
 import { storageGet, storageSet } from '../preferences.ts'
 import type { TeamRow, TeamSplitWay } from './model.ts'
@@ -31,7 +33,9 @@ function keep<T>(store: Map<string, T>, key: string, value: T | undefined): void
 export const draftKey = (deviceId: string, sessionId: string) => `${deviceId}\n${sessionId}`
 
 /** The rows of a session's list; `initial` fills a list nobody wrote yet. */
-export function useTeamDraft(key: string, initial: () => TeamRow[]): [TeamRow[], (rows: TeamRow[] | undefined) => void] {
+export function useTeamDraft(name: string, initial: () => TeamRow[]): [TeamRow[], (rows: TeamRow[] | undefined) => void] {
+  const api = useApi()
+  const key = api.scope + name
   const [rows, setRows] = useState<TeamRow[]>(() => drafts.get(key) ?? initial())
   const fill = useRef(initial)
   fill.current = initial
@@ -46,7 +50,9 @@ export function useTeamDraft(key: string, initial: () => TeamRow[]): [TeamRow[],
 }
 
 /** Acceptance criteria draft (`验收要求`) for a session, start page or proposal split card, kept in page memory. */
-export function useTeamAcceptanceDraft(key: string, initial = ''): [string, (value: string | undefined) => void] {
+export function useTeamAcceptanceDraft(name: string, initial = ''): [string, (value: string | undefined) => void] {
+  const api = useApi()
+  const key = api.scope + name
   const [value, setValue] = useState<string>(() => acceptances.get(key) ?? initial)
   const write = useCallback(
     (next: string | undefined) => {
@@ -60,9 +66,11 @@ export function useTeamAcceptanceDraft(key: string, initial = ''): [string, (val
 
 /** Keep the drafting choice in page memory. Authorization to start a team is for one submission. */
 export function useTeamSplitWay(
-  key: string,
+  name: string,
   fallback: RememberedSplitWay = 'manual',
 ): [TeamSplitWay, (way: TeamSplitWay) => void, () => void] {
+  const api = useApi()
+  const key = api.scope + name
   const [way, setWay] = useState<TeamSplitWay>(() => splitWays.get(key) ?? fallback)
   const write = useCallback(
     (next: TeamSplitWay) => {
@@ -114,16 +122,12 @@ export type TeamStartState =
  * Starts a team of `sessionId`. A start that got no answer is kept as it was sent and sent again unchanged (same
  * `requestId`, same content: the Host answers the same team); only a refusal lets a new request be made.
  */
-export function useTeamStart(key: string, sessionId: string, refresh: () => Promise<void>) {
+export function useTeamStart(name: string, sessionId: string, refresh: () => Promise<void>) {
+  const api = useApi()
+  const key = api.scope + name
   const [status, setStatus] = useState<TeamStartState>(() => (unanswered.has(key) ? { state: 'unknown', reason: '' } : { state: 'idle' }))
   const flying = useRef(false)
-  const alive = useRef(true)
-  useEffect(() => {
-    alive.current = true
-    return () => {
-      alive.current = false
-    }
-  }, [])
+  const alive = useMounted()
   const set = (next: TeamStartState) => {
     if (alive.current) setStatus(next)
   }
@@ -156,7 +160,7 @@ export function useTeamStart(key: string, sessionId: string, refresh: () => Prom
         flying.current = false
       }
     },
-    [key, sessionId, refresh],
+    [api, key, sessionId, refresh],
   )
   /** Gives up a start that got no answer: the list can be edited again, and the next start is a new request. */
   const forget = useCallback(() => {
@@ -171,18 +175,14 @@ export function useTeamStart(key: string, sessionId: string, refresh: () => Prom
  * Starts a lead session (and optional member tasks) from the start page via `POST /teams`. Reuses the exact `requestId`
  * and payload while the answer is unknown, so retrying never creates a second lead session or team.
  */
-export function useTeamCreate(key: string, refresh: () => Promise<void>) {
+export function useTeamCreate(name: string, refresh: () => Promise<void>) {
+  const api = useApi()
+  const key = api.scope + name
   const [status, setStatus] = useState<TeamStartState>(() =>
     unansweredCreates.has(key) ? { state: 'unknown', reason: '' } : { state: 'idle' },
   )
   const flying = useRef(false)
-  const alive = useRef(true)
-  useEffect(() => {
-    alive.current = true
-    return () => {
-      alive.current = false
-    }
-  }, [])
+  const alive = useMounted()
   const set = (next: TeamStartState) => {
     if (alive.current) setStatus(next)
   }
@@ -213,7 +213,7 @@ export function useTeamCreate(key: string, refresh: () => Promise<void>) {
         flying.current = false
       }
     },
-    [key, refresh],
+    [api, key, refresh],
   )
   const forget = useCallback(() => {
     if (flying.current) return
@@ -225,16 +225,11 @@ export function useTeamCreate(key: string, refresh: () => Promise<void>) {
 
 /** Ends a team (`POST /teams/:id/stop`): in flight until the Host answers; a failure comes back in words. */
 export function useTeamStop(teamId: string, refresh: () => Promise<void>) {
+  const api = useApi()
   const [status, setStatus] = useState<{ state: 'idle' | 'sending' }>({ state: 'idle' })
   const request = useRef<string | undefined>(undefined)
   const flying = useRef(false)
-  const alive = useRef(true)
-  useEffect(() => {
-    alive.current = true
-    return () => {
-      alive.current = false
-    }
-  }, [])
+  const alive = useMounted()
   const stop = useCallback(async (): Promise<string | undefined> => {
     if (flying.current) return undefined
     flying.current = true
@@ -253,22 +248,17 @@ export function useTeamStop(teamId: string, refresh: () => Promise<void>) {
       flying.current = false
       if (alive.current) setStatus({ state: 'idle' })
     }
-  }, [teamId, refresh])
+  }, [api, teamId, refresh])
   return { status, stop }
 }
 
 /** Deletes a settled team record (`DELETE /teams/:id`), reusing the same `requestId` if the response is unknown. */
 export function useTeamDelete(teamId: string, refresh: () => Promise<void>) {
+  const api = useApi()
   const [status, setStatus] = useState<{ state: 'idle' | 'sending' }>({ state: 'idle' })
   const request = useRef<string | undefined>(undefined)
   const flying = useRef(false)
-  const alive = useRef(true)
-  useEffect(() => {
-    alive.current = true
-    return () => {
-      alive.current = false
-    }
-  }, [])
+  const alive = useMounted()
   const remove = useCallback(async (): Promise<string | undefined> => {
     if (flying.current) return undefined
     flying.current = true
@@ -288,6 +278,6 @@ export function useTeamDelete(teamId: string, refresh: () => Promise<void>) {
       flying.current = false
       if (alive.current) setStatus({ state: 'idle' })
     }
-  }, [teamId, refresh])
+  }, [api, teamId, refresh])
   return { status, remove }
 }

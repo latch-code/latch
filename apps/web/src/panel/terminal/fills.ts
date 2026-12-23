@@ -1,5 +1,6 @@
 import { createContext, useContext, useSyncExternalStore } from 'react'
-import { MessageError } from '../../core/api.ts'
+import { MessageError, type HostApi } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { defineCopy } from '../../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -21,6 +22,8 @@ const FILL_DEADLINE_MS = 15_000
 
 export interface FillAsk {
   id: number
+  /** The Host whose terminal takes it (`HostApi.scope`): `DETACHED` names a place on each of them. */
+  scope: string
   /** The session whose terminal takes it, or `DETACHED`. */
   place: string
   command: string
@@ -48,18 +51,19 @@ export class TerminalFills {
   }
 
   /** The request a surface for `place` should take, if one waits. */
-  waiting(place: string | undefined): FillAsk | undefined {
-    return place !== undefined && this.asked?.place === place ? this.asked : undefined
+  waiting(api: HostApi, place: string | undefined): FillAsk | undefined {
+    return place !== undefined && this.asked?.place === place && this.asked.scope === api.scope ? this.asked : undefined
   }
 
   /** Resolves once the command is at the prompt; rejects with the few words the block shows. */
-  request(place: string, command: string): Promise<void> {
+  request(api: HostApi, place: string, command: string): Promise<void> {
     this.asked?.settle(COPY.replaced)
     return new Promise((resolve, reject) => {
       let settled = false
       const failed: Array<() => void> = []
       const ask: FillAsk = {
         id: this.next++,
+        scope: api.scope,
         place,
         command,
         get settled() {
@@ -102,7 +106,8 @@ export class TerminalFills {
 export const terminalFills = new TerminalFills()
 
 export function useFillAsk(place: string | undefined): FillAsk | undefined {
-  const read = () => terminalFills.waiting(place)
+  const api = useApi()
+  const read = () => terminalFills.waiting(api, place)
   return useSyncExternalStore(terminalFills.subscribe, read, read)
 }
 

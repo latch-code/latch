@@ -26,7 +26,8 @@ import {
   DevicesGlyph,
   ShieldGlyph,
 } from '@latch-code/ui'
-import { api, inlineError, isUncertain, newRequestId, type ApiOptions, MessageError } from '../core/api.ts'
+import { inlineError, isUncertain, newRequestId, type ApiOptions, MessageError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { withConfirmation } from '../core/confirmations.ts'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { PLUGIN_REACH_COPY } from '../core/securityCopy.ts'
@@ -221,6 +222,7 @@ export function usePluginAssets({
   onDeleted?: ((id: string) => void) | undefined
   initialBundle?: PluginPackageBundle | undefined
 }) {
+  const api = useApi()
   const bundleToReview = canEdit ? initialBundle : undefined
   const [records, setRecords] = useState<PluginPackageSummary[] | null>(() =>
     canEdit && audience ? (peekPluginPackages(audience) ?? null) : null,
@@ -245,13 +247,14 @@ export function usePluginAssets({
   const fileReadToken = useRef<symbol | null>(null)
   const alive = useRef(true)
   const reloading = useRef(false)
+  const reloadAgain = useRef(false)
   const changed = useRef(onChanged)
   changed.current = onChanged
   const deletedCallback = useRef(onDeleted)
   deletedCallback.current = onDeleted
   async function load(fresh = true) {
     const packages = audience
-      ? await readPluginPackages(audience, { fresh })
+      ? await readPluginPackages(api, audience, { fresh })
       : (await api<{ packages: PluginPackageSummary[] }>('plugin-packages')).packages
     if (alive.current) setRecords(packages)
   }
@@ -283,7 +286,7 @@ export function usePluginAssets({
     return () => {
       alive.current = false
     }
-  }, [canEdit, audience])
+  }, [api, canEdit, audience])
   const open = (next: Editor) => {
     setEditor(next)
     setDirty(false)
@@ -403,7 +406,7 @@ export function usePluginAssets({
     setError('')
     try {
       const detail = audience
-        ? await readPluginDetail(audience, record.id, { revision: record.revision, appliedRevision: record.appliedRevision })
+        ? await readPluginDetail(api, audience, record.id, { revision: record.revision, appliedRevision: record.appliedRevision })
         : (await api<{ package: PluginPackageDetail }>(route(record.id))).package
       if (alive.current) open({ bundle: detail.bundle, record: detail })
     } catch (cause) {
@@ -780,7 +783,7 @@ export function usePluginAssets({
     /** A package's whole content, for what its page says about it. */
     read: async (record: PluginPackageSummary) =>
       audience
-        ? await readPluginDetail(audience, record.id, { revision: record.revision, appliedRevision: record.appliedRevision })
+        ? await readPluginDetail(api, audience, record.id, { revision: record.revision, appliedRevision: record.appliedRevision })
         : (await api<{ package: PluginPackageDetail }>(route(record.id))).package,
     applyingId: busy ? pending?.completedReview?.id : undefined,
     applyDraft: (record: PluginPackageSummary) => review(record, 'apply', record.revision),
@@ -796,15 +799,20 @@ export function usePluginAssets({
         setError(inlineError(cause))
       })
     },
-    /** Reads the list again quietly: a build or an automatic import finished elsewhere. */
+    /** Reads the list again quietly: a build or an automatic import finished elsewhere, also while a read is on its way. */
     reload: () => {
+      reloadAgain.current = true
       if (!alive.current || reloading.current) return
       reloading.current = true
-      void load()
-        .catch(() => {})
-        .finally(() => {
-          reloading.current = false
-        })
+      const read = async () => {
+        while (alive.current && reloadAgain.current) {
+          reloadAgain.current = false
+          await load().catch(() => {})
+        }
+      }
+      void read().finally(() => {
+        reloading.current = false
+      })
     },
     /** Applies an earlier applied revision again (回退), with its confirmation when its pages ask for more. */
     rollback: (record: PluginPackageSummary, revision: string) => review(record, 'rollback', revision),

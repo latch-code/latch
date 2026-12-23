@@ -26,6 +26,7 @@ import {
   spaceMove,
   waitsElsewhere,
 } from '../src/shell/spaces.ts'
+import { pageApi } from '../src/core/api.ts'
 import { delegationAgent } from '../src/agents/AgentsSpaceList.tsx'
 import { shellSpaces } from '../src/shell/SpaceNav.tsx'
 
@@ -140,19 +141,19 @@ describe('the two places', () => {
       setItem: (key: string, value: string) => stored.set(key, value),
       removeItem: (key: string) => stored.delete(key),
     })
-    const key = spaceKey('device-1')
+    const key = spaceKey(pageApi, 'device-1')
     expect(readSpace(key)).toBe('code')
     writeSpace(key, 'agents')
     expect(readSpace(key)).toBe('agents')
-    expect(readSpace(spaceKey('device-2'))).toBe('code')
-    expect(initialRoute('device-1', true, true, false)).toEqual({ entry: 'agents' })
+    expect(readSpace(spaceKey(pageApi, 'device-2'))).toBe('code')
+    expect(initialRoute(pageApi, 'device-1', true, true, false)).toEqual({ entry: 'agents' })
     // A restored session keeps its own place; a phone starts on its list; without 我的 Agent there is only Code.
-    expect(initialRoute('device-1', true, true, true)).toEqual({ entry: 'sessions' })
+    expect(initialRoute(pageApi, 'device-1', true, true, true)).toEqual({ entry: 'sessions' })
     // A reload while the start screen covered the session finds it again; the session stays open under it.
-    expect(initialRoute('device-1', true, true, true, true)).toEqual({ entry: 'sessions', start: true })
-    expect(initialRoute('device-1', true, false, false)).toEqual({ entry: 'sessions' })
-    expect(initialRoute('device-1', true, false, false, true)).toEqual({ entry: 'sessions', start: true })
-    expect(initialRoute('device-1', false, true, false)).toEqual({ entry: 'sessions', start: true })
+    expect(initialRoute(pageApi, 'device-1', true, true, true, true)).toEqual({ entry: 'sessions', start: true })
+    expect(initialRoute(pageApi, 'device-1', true, false, false)).toEqual({ entry: 'sessions' })
+    expect(initialRoute(pageApi, 'device-1', true, false, false, true)).toEqual({ entry: 'sessions', start: true })
+    expect(initialRoute(pageApi, 'device-1', false, true, false)).toEqual({ entry: 'sessions', start: true })
     stored.set(key, 'something else')
     expect(readSpace(key)).toBe('code')
   })

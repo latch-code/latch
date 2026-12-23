@@ -77,7 +77,13 @@ const proxy = require('../src/proxy.cjs') as {
   RENEW_RETRY_MAX_MS: number
   EXTERNAL_URL_LIMIT: number
   ProxyError: new (...args: never[]) => Error & { status: number; code: string }
-  isAllowedRendererRequest(url: string, options: { packaged: boolean }): boolean
+  isAllowedRendererRequest(url: string, options: { packaged: boolean; home?: string }): boolean
+  isAllowedRendererDetails(
+    details: { url: string; resourceType?: string; frame?: { parent?: unknown; url?: string } | null },
+    options: { packaged: boolean; home?: string },
+  ): boolean
+  parseHostProxyPath(url: string): { hostId: string; apiPath: string; search: string; download: boolean } | undefined
+  sanitizeCrossHostResponse(response: Response, options?: { download?: boolean }): Response
   isAppUrl(url: string): boolean
   externalUrl(url: string, userGesture?: boolean): string | undefined
   LOCAL_NETWORK_SETTINGS: string
@@ -2983,5 +2989,222 @@ describe('desktop Host verification (CommonJS)', () => {
     const timedOut = await slowProxy.shellRequest('GET', '/link/api/host-info', undefined, { timeoutMs: 80 })
     expect(timedOut.status).toBe(499)
     expect(slowInvalidated).toBe(0)
+  })
+
+  it('parses and sanitizes unified single-shell cross-host proxy requests and isolated remote frames', async () => {
+    const remoteId = 'b'.repeat(52)
+    expect(proxy.parseHostProxyPath(`latch://app/link/hosts/${remoteId}/api/snapshot?part=full`)).toEqual({
+      hostId: remoteId,
+      apiPath: 'api/snapshot',
+      search: '?part=full',
+      download: false,
+    })
+    // Rejects non-API paths, invalid host IDs, and remote origins
+    expect(proxy.parseHostProxyPath(`latch://app/link/hosts/${remoteId}/index.html`)).toBeUndefined()
+    expect(proxy.parseHostProxyPath('latch://app/link/hosts/short/api/snapshot')).toBeUndefined()
+    expect(proxy.parseHostProxyPath(`latch://h-${remoteId}/link/hosts/${remoteId}/api/snapshot`)).toBeUndefined()
+
+    // Strips Set-Cookie and neutralizes HTML/SVG responses from remote Hosts
+    const withCookie = proxy.sanitizeCrossHostResponse(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'set-cookie': '__Host-latch_12345678=secret; HttpOnly' },
+      }),
+    )
+    expect(withCookie.headers.get('set-cookie')).toBeNull()
+    expect(withCookie.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(await withCookie.json()).toEqual({ ok: true })
+
+    const svgDownload = proxy.sanitizeCrossHostResponse(
+      new Response('<svg onload="alert(1)"/>', { status: 200, headers: { 'content-type': 'image/svg+xml' } }),
+    )
+    expect(svgDownload.headers.get('content-type')).toBe('application/octet-stream')
+    expect(svgDownload.headers.get('content-disposition')).toBe('attachment')
+
+    const htmlError = proxy.sanitizeCrossHostResponse(
+      new Response('<html>oops</html>', { status: 502, headers: { 'content-type': 'text/html; charset=utf-8' } }),
+    )
+    expect(htmlError.status).toBe(502)
+    expect(htmlError.headers.get('content-type')).toContain('application/json')
+
+    // Renderer request gate allows `/link/hosts/<id>/api/*` ONLY from top-level `latch://app/` and remote frames ONLY as subFrame
+    expect(
+      proxy.isAllowedRendererDetails(
+        {
+          url: `latch://app/link/hosts/${remoteId}/api/snapshot`,
+          resourceType: 'xhr',
+          frame: { parent: null, url: 'latch://app/link/' },
+        },
+        { packaged: true, home: 'app' },
+      ),
+    ).toBe(true)
+    expect(
+      proxy.isAllowedRendererDetails(
+        {
+          url: `latch://app/link/hosts/${remoteId}/api/snapshot`,
+          resourceType: 'xhr',
+          frame: { parent: {}, url: `latch-frame://h-${remoteId}/html.html` },
+        },
+        { packaged: true, home: 'app' },
+      ),
+    ).toBe(false)
+    expect(
+      proxy.isAllowedRendererDetails(
+        { url: `latch-frame://h-${remoteId}/app/runtime.html`, resourceType: 'subFrame' },
+        { packaged: true, home: 'app' },
+      ),
+    ).toBe(true)
+    expect(
+      proxy.isAllowedRendererDetails(
+        { url: `latch-frame://h-${remoteId}/html-script.html`, resourceType: 'subFrame' },
+        { packaged: true, home: 'app' },
+      ),
+    ).toBe(false)
+  })
+
+  it("never lets another computer's bytes load as code or as a page in the unified shell", async () => {
+    const remoteId = 'b'.repeat(52)
+    const top = { parent: null, url: 'latch://app/link/' }
+    const allowed = (url: string, resourceType: string, home = 'app') =>
+      proxy.isAllowedRendererDetails({ url, resourceType, frame: top }, { packaged: true, home })
+    const api = `latch://app/link/hosts/${remoteId}/api`
+    // Data, pictures and media drawn in place; nothing the page would run, style itself with, or navigate to.
+    for (const type of ['xhr', 'image', 'media']) expect(allowed(`${api}/tasks`, type)).toBe(true)
+    for (const type of ['script', 'stylesheet', 'font', 'object', 'mainFrame', 'webSocket', 'ping', 'cspReport', 'other'])
+      expect(allowed(`${api}/ui-modules/x/${'a'.repeat(64)}.mjs`, type)).toBe(false)
+    // The address a module specifier with `..` segments resolves to is still this route, and still refused as a script.
+    const traversed = new URL(`/link/api/ui-modules/p/../../../hosts/${remoteId}/api/x.mjs`, 'latch://app/link/').href
+    expect(traversed).toBe(`${api}/x.mjs`)
+    expect(allowed(traversed, 'script')).toBe(false)
+    // Only this Mac's own shell reaches other computers; another computer's window never does.
+    expect(
+      proxy.isAllowedRendererDetails(
+        {
+          url: `latch://h-${remoteId}/link/hosts/${remoteId}/api/tasks`,
+          resourceType: 'xhr',
+          frame: { parent: null, url: `latch://h-${remoteId}/link/` },
+        },
+        { packaged: true, home: `h-${remoteId}` },
+      ),
+    ).toBe(false)
+    expect(allowed(`latch://app/link/hosts/${remoteId}/index.html`, 'xhr')).toBe(false)
+
+    // A file saved to disk: only the two file routes carry the mark, and the mark never reaches the other computer.
+    const handle = 'A'.repeat(22)
+    expect(proxy.parseHostProxyPath(`${api}/attachments/${handle}/content?latch-download=1`)).toEqual({
+      hostId: remoteId,
+      apiPath: `api/attachments/${handle}/content`,
+      search: '',
+      download: true,
+    })
+    expect(proxy.parseHostProxyPath(`${api}/files/${handle}?v=abc&latch-download=1`)).toMatchObject({ search: '?v=abc', download: true })
+    expect(proxy.parseHostProxyPath(`${api}/tasks?latch-download=1`)).toMatchObject({ search: '', download: false })
+    expect(proxy.parseHostProxyPath(`${api}/files/${handle}?latch-download=1&latch-download=1`)).toMatchObject({ download: false })
+    expect(allowed(`${api}/attachments/${handle}/content?latch-download=1`, 'mainFrame')).toBe(true)
+    expect(allowed(`${api}/tasks?latch-download=1`, 'mainFrame')).toBe(false)
+
+    // Types the local origin would interpret reach the page as plain bytes.
+    for (const type of [
+      'text/html',
+      'application/xhtml+xml',
+      'image/svg+xml',
+      'text/xml',
+      'application/xml',
+      'application/rss+xml',
+      'text/javascript',
+      'application/javascript',
+      'application/wasm',
+      'text/css',
+      'application/pdf',
+      'text/x-unknown',
+    ]) {
+      const inert = proxy.sanitizeCrossHostResponse(
+        new Response('x', { status: 200, headers: { 'content-type': `${type}; charset=utf-8` } }),
+      )
+      expect(inert.headers.get('content-type'), type).toBe('application/octet-stream')
+      expect(inert.headers.get('x-content-type-options')).toBe('nosniff')
+    }
+    for (const type of [
+      'application/json',
+      'text/event-stream',
+      'application/octet-stream',
+      'text/plain',
+      'image/png',
+      'video/mp4',
+      'audio/mpeg',
+    ]) {
+      const kept = proxy.sanitizeCrossHostResponse(new Response('x', { status: 200, headers: { 'content-type': type } }))
+      expect(kept.headers.get('content-type'), type).toBe(type)
+    }
+    // A type that only starts like an allowed one is not allowed.
+    expect(
+      proxy.sanitizeCrossHostResponse(new Response('x', { headers: { 'content-type': 'image/pngx' } })).headers.get('content-type'),
+    ).toBe('application/octet-stream')
+
+    // A saved file is an attachment of plain bytes whatever the other computer says it is; a refusal changes nothing.
+    const saved = proxy.sanitizeCrossHostResponse(
+      new Response('<script>1</script>', {
+        status: 200,
+        headers: { 'content-type': 'text/html', 'content-disposition': 'inline', 'content-security-policy': "default-src 'none'" },
+      }),
+      { download: true },
+    )
+    expect(saved.headers.get('content-type')).toBe('application/octet-stream')
+    expect(saved.headers.get('content-disposition')).toBe('attachment')
+    const named = proxy.sanitizeCrossHostResponse(
+      new Response('x', { status: 200, headers: { 'content-type': 'image/png', 'content-disposition': 'attachment; filename="a.png"' } }),
+      { download: true },
+    )
+    expect(named.headers.get('content-disposition')).toBe('attachment; filename="a.png"')
+    const refusedSave = proxy.sanitizeCrossHostResponse(
+      new Response('{"error":{"code":"not-found"}}', { status: 404, headers: { 'content-type': 'application/json' } }),
+      { download: true },
+    )
+    expect(refusedSave.status).toBe(204)
+    expect(await refusedSave.text()).toBe('')
+  })
+
+  it("lets no answer of another computer steer the page's request or its storage", async () => {
+    // Electron follows a redirect: a 307 would carry the request and its body to this Mac's own API, with its credential.
+    for (const status of [301, 302, 303, 307, 308]) {
+      const redirect = () => new Response(null, { status, headers: { location: 'latch://app/link/api/tasks', 'x-latch-audit': 'ok' } })
+      const refused = proxy.sanitizeCrossHostResponse(redirect())
+      expect(refused.status, String(status)).toBe(502)
+      expect(refused.headers.get('location')).toBeNull()
+      expect(((await refused.json()) as { error: string }).error).toBe('host-unavailable')
+      expect(proxy.sanitizeCrossHostResponse(redirect(), { download: true }).status, String(status)).toBe(204)
+    }
+    // What describes the bytes, and Latch's own marks, arrive; what tells a browser to act does not.
+    const unchanged = proxy.sanitizeCrossHostResponse(
+      new Response(null, {
+        status: 304,
+        headers: { etag: '"4"', 'x-latch-instance': 'i', 'x-latch-revision': '7', location: '/link/api/tasks' },
+      }),
+    )
+    expect(unchanged.status).toBe(304)
+    expect(Object.fromEntries(unchanged.headers)).toEqual({
+      etag: '"4"',
+      'x-content-type-options': 'nosniff',
+      'x-latch-instance': 'i',
+      'x-latch-revision': '7',
+    })
+    const media = proxy.sanitizeCrossHostResponse(
+      new Response('x', {
+        status: 206,
+        headers: {
+          'content-type': 'video/mp4',
+          'content-range': 'bytes 0-0/9',
+          'accept-ranges': 'bytes',
+          'cache-control': 'no-store',
+          'clear-site-data': '"*"',
+          link: '</link/api/x>; rel=preload',
+          location: '/link/api/tasks',
+          refresh: '0; url=/link/api/tasks',
+          'reporting-endpoints': 'a="https://example.test/"',
+          'service-worker-allowed': '/',
+        },
+      }),
+    )
+    expect([...media.headers.keys()]).toEqual(['accept-ranges', 'cache-control', 'content-range', 'content-type', 'x-content-type-options'])
   })
 })

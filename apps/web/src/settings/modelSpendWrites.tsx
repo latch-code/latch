@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { ModelBudget, ModelPrices, ModelSpendReceipt, ModelSpendWrite } from '@latch-code/protocol'
-import { api, ApiError, errorMessage, isUncertain, MessageError, newRequestId } from '../core/api.ts'
+import { ApiError, errorMessage, isUncertain, MessageError, newRequestId, type HostApi } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -37,13 +38,14 @@ type Pending = {
 
 type SpendResult = { kind: 'done' | 'unknown' | 'busy' } | { kind: 'conflict' | 'refused'; text: string }
 
-const targetKey = (target: SpendTarget) =>
-  JSON.stringify(target.path === 'model-prices' ? [target.path, target.providerId, target.model] : [target.path, target.scope, target.id])
+const targetKey = (api: HostApi, target: SpendTarget) =>
+  api.scope
+  + JSON.stringify(target.path === 'model-prices' ? [target.path, target.providerId, target.model] : [target.path, target.scope, target.id])
 
 const notAccepted = new Set(['model-spend-audit-unavailable', 'model-spend-write-pending'])
 const conflicting = new Set(['model-spend-conflict', 'request-conflict'])
 
-async function putSpend(request: SpendRequest): Promise<void> {
+async function putSpend(api: HostApi, request: SpendRequest): Promise<void> {
   const reply = await api<ModelSpendReceipt>(request.path, { method: 'PUT', body: request.body })
   if (reply?.ok !== true) {
     const error = new MessageError('')
@@ -52,7 +54,7 @@ async function putSpend(request: SpendRequest): Promise<void> {
   }
 }
 
-/** One pending write per price or budget, for the lifetime of the signed-in device. */
+/** One pending write per price or budget of each Host, for the lifetime of the signed-in device. */
 export class ModelSpendWrites {
   private readonly pending = new Map<string, Pending>()
   private readonly listeners = new Set<() => void>()
@@ -66,31 +68,31 @@ export class ModelSpendWrites {
     }
   }
 
-  read(target: SpendTarget): Pending | undefined {
-    return this.pending.get(targetKey(target))
+  read(api: HostApi, target: SpendTarget): Pending | undefined {
+    return this.pending.get(targetKey(api, target))
   }
 
-  write(change: SpendChange, baseRevision: number): Promise<SpendResult> {
-    const key = targetKey(change)
+  write(api: HostApi, change: SpendChange, baseRevision: number): Promise<SpendResult> {
+    const key = targetKey(api, change)
     if (this.pending.has(key)) return Promise.resolve({ kind: 'busy' })
     const { path, ...body } = change
-    return this.send(key, {
+    return this.send(api, key, {
       request: { path, body: structuredClone({ ...body, requestId: newRequestId(), baseRevision }) },
       sending: true,
       clearing: 'prices' in change ? change.prices === null : change.budget === null,
     })
   }
 
-  retry(target: SpendTarget): Promise<SpendResult> {
-    const key = targetKey(target)
+  retry(api: HostApi, target: SpendTarget): Promise<SpendResult> {
+    const key = targetKey(api, target)
     const pending = this.pending.get(key)
     if (!pending?.unknown?.retryable || pending.sending) return Promise.resolve({ kind: 'busy' })
-    return this.send(key, { ...pending, sending: true })
+    return this.send(api, key, { ...pending, sending: true })
   }
 
-  abandon(target: SpendTarget): void {
-    const pending = this.read(target)
-    if (pending?.unknown && !pending.sending) this.update(targetKey(target))
+  abandon(api: HostApi, target: SpendTarget): void {
+    const pending = this.read(api, target)
+    if (pending?.unknown && !pending.sending) this.update(targetKey(api, target))
   }
 
   private update(key: string, pending?: Pending): void {
@@ -99,10 +101,10 @@ export class ModelSpendWrites {
     for (const listener of this.listeners) listener()
   }
 
-  private async send(key: string, pending: Pending): Promise<SpendResult> {
+  private async send(api: HostApi, key: string, pending: Pending): Promise<SpendResult> {
     this.update(key, pending)
     try {
-      await this.sendRequest(pending.request)
+      await this.sendRequest(api, pending.request)
       this.update(key)
       return { kind: 'done' }
     } catch (cause) {
@@ -140,13 +142,14 @@ export function ModelSpendWritesProvider({ children }: { children: ReactNode }) 
 }
 
 export function useSpendWrite(target: SpendTarget) {
+  const api = useApi()
   const writes = useContext(SpendWrites)
   if (!writes) throw new Error('Missing model spend write provider')
-  const pending = useSyncExternalStore(writes.subscribe, () => writes.read(target))
+  const pending = useSyncExternalStore(writes.subscribe, () => writes.read(api, target))
   return {
     pending,
-    submit: (change: SpendChange, revision: number) => writes.write(change, revision),
-    retry: () => writes.retry(target),
-    abandon: () => writes.abandon(target),
+    submit: (change: SpendChange, revision: number) => writes.write(api, change, revision),
+    retry: () => writes.retry(api, target),
+    abandon: () => writes.abandon(api, target),
   }
 }

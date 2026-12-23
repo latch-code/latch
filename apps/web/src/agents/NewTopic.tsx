@@ -22,8 +22,9 @@ import { FolderControl } from '../composer/FolderControl.tsx'
 import { Menu, type MenuSection } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { cliStartMode, draftConfig, withCliStartMode, withLadderMode, worktreeProject, type ComposerChoice } from '../composerChoice.ts'
-import { api, errorMessage, newRequestId } from '../core/api.ts'
-import { useMounted } from '../hooks/useMounted.ts'
+import { errorMessage, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
+import { useLasting, useMounted } from '../hooks/useMounted.ts'
 import { useAttachments } from '../hooks/useAttachments.ts'
 import { projectFolders, projectName } from '../projects.tsx'
 import { CODE_ROOT_COPY, computerName } from '../core/securityCopy.ts'
@@ -216,6 +217,7 @@ export function NewTopic({
   /** Why the Host cannot be reached, in place of the plain no-network words. */
   unreachable?: string | undefined
 }) {
+  const api = useApi()
   const { snapshot, delegation, access, preferences, coarse, catalog } = shell
   // A kept 通用's chat stays out of projects: the Host refuses a project or a worktree for it.
   const general = owner === GENERAL_AGENT_ID
@@ -240,7 +242,7 @@ export function NewTopic({
     route.current = shell.route
   })
   // A new definition from the Host starts the picks again from its defaults.
-  useEffect(() => {
+  useLasting(() => {
     setChoice(agent ? delegationChoice(agent) : NO_CHOICE)
     setPickedDefaults({
       ...(agent?.model ? { model: agent.model } : {}),
@@ -423,7 +425,7 @@ export function NewTopic({
             }
           },
           onOpen: () => {
-            if (readsOnPermission(harness, access)) readOnSelect(harness, shell.refresh)
+            if (readsOnPermission(api, harness, access)) readOnSelect(api, harness, shell.refresh)
           },
         }
       : draftPermView

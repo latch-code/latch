@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import type { HarnessInfo, SessionBatchResult, TaskSummary } from '@latch-code/protocol'
 import { Button, InlineNotice } from '@latch-code/ui'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { sessionDeletionMessage } from '../deletionCopy.ts'
 import { isActive } from '../format.ts'
 import { ConfirmDialog } from './overlays.tsx'
@@ -42,6 +43,7 @@ export function ArchiveBatch({
   onChanged: () => Promise<unknown>
   onDeleted: (id: string) => void
 }) {
+  const api = useApi()
   const [active, setActive] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [anchor, setAnchor] = useState<number>()

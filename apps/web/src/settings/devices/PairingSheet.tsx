@@ -5,7 +5,8 @@ import { Button, Icon, InlineNotice, Modal, ModalHeader, Spinner, OfflineGlyph }
 import { useViewport } from '../../breakpoints.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { activeFullAccess } from '../../core/blocking.ts'
-import { api, ApiError, inlineError } from '../../core/api.ts'
+import { ApiError, inlineError, type HostApi } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { BLOCKED_COPY, NATIVE_LINK_COPY as COPY, presenceUnavailableText } from '../../core/securityCopy.ts'
 import { hostView } from '../../core/permissions.ts'
 import { PairingBlocked } from '../PairingBlocked.tsx'
@@ -19,7 +20,7 @@ const POLL_MS = 1000
 /** How often a sheet with no QR asks again: the network coming back or a session ending opens it by itself. */
 const RETRY_MS = 3000
 
-const revoke = (id: string) => {
+const revoke = (api: HostApi, id: string) => {
   void api(`native/pairings/${id}`, { method: 'DELETE' }).catch(() => {})
 }
 
@@ -38,6 +39,7 @@ function Center({ children }: { children: ReactNode }) {
  * secret: it only ever becomes the image. After the Host reports completion, the sheet shows the registered device.
  */
 export function PairingSheet({ snapshot, onClose, onChanged }: { snapshot: AppSnapshot; onClose: () => void; onChanged: () => void }) {
+  const api = useApi()
   const phone = useViewport() === 'phone'
   const [invitation, setInvitation] = useState<NativePairingInvitation | null>(null),
     [qr, setQr] = useState(''),
@@ -64,7 +66,7 @@ export function PairingSheet({ snapshot, onClose, onChanged }: { snapshot: AppSn
     try {
       const answer = await api<{ invitation: NativePairingInvitation }>('native/pairings', { method: 'POST', body: {} })
       if (closing.current) {
-        revoke(answer.invitation.id)
+        revoke(api, answer.invitation.id)
         return
       }
       issued.current = [...issued.current.slice(-1), { id: answer.invitation.id, at: Date.now() }]
@@ -98,14 +100,14 @@ export function PairingSheet({ snapshot, onClose, onChanged }: { snapshot: AppSn
     closing.current = false
     return () => {
       closing.current = true
-      for (const item of issued.current) revoke(item.id)
+      for (const item of issued.current) revoke(api, item.id)
     }
-  }, [])
+  }, [api])
 
   // Also when this Mac can confirm again after the sheet opened without a QR.
   useEffect(() => {
     if (!presenceDown && issued.current.length === 0) void create()
-  }, [presenceDown])
+  }, [api, presenceDown])
 
   useEffect(() => {
     if (stop.kind !== 'no-network' && stop.kind !== 'blocked') return undefined
@@ -115,7 +117,7 @@ export function PairingSheet({ snapshot, onClose, onChanged }: { snapshot: AppSn
     return () => {
       clearInterval(timer)
     }
-  }, [stop.kind])
+  }, [api, stop.kind])
 
   useEffect(() => {
     if (!invitation) return undefined
@@ -183,7 +185,7 @@ export function PairingSheet({ snapshot, onClose, onChanged }: { snapshot: AppSn
     return () => {
       clearInterval(timer)
     }
-  }, [done])
+  }, [api, done])
 
   const said = line && <p className="pair-line">{line}</p>
   // A chip with no name yet: the phone has claimed the QR and no confirmation is on this Mac's screen.

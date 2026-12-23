@@ -97,7 +97,8 @@ export function FilterPills<T extends string>({
 }: {
   label: string
   value: T
-  options: ReadonlyArray<{ value: T; label: string }>
+  /** `mark` is the option's own small state before its label (a computer's dot). */
+  options: ReadonlyArray<{ value: T; label: string; mark?: ReactNode }>
   onValueChange: (value: T) => void
   className?: string
 }) {
@@ -127,6 +128,7 @@ export function FilterPills<T extends string>({
           onClick={() => {
             if (option.value !== value) onValueChange(option.value)
           }}>
+          {option.mark}
           {option.label}
         </button>
       ))}

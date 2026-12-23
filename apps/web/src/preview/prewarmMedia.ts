@@ -1,4 +1,5 @@
 import type { AttachmentRef, TaskDetail } from '@latch-code/protocol'
+import type { HostApi } from '../core/api.ts'
 import { tileType } from '../components/AttachmentTile.tsx'
 import { linkTarget, referenceText } from '../fileReference.ts'
 import { mediaTypeOf, type MediaKind } from './fileImages.ts'
@@ -54,7 +55,7 @@ export function extractMediaReferences(text: string): string[] {
  * Eagerly resolves the newest messages' attachments and Markdown media references in a single batched round-trip so
  * opening a hovered or selected conversation draws media on Frame 0 instead of waiting for mount + observer + resolve.
  */
-export function prewarmSessionMedia(detail: TaskDetail): void {
+export function prewarmSessionMedia(api: HostApi, detail: TaskDetail): void {
   const sessionId = detail.summary.id
   const messages = detail.messages
   if (!sessionId || messages.length === 0) return
@@ -85,6 +86,6 @@ export function prewarmSessionMedia(detail: TaskDetail): void {
     }
   }
 
-  if (attachments.length > 0) prewarmAttachments(sessionId, attachments)
-  if (fileRefs.length > 0) prewarmFileMedia(sessionId, fileRefs)
+  if (attachments.length > 0) prewarmAttachments(api, sessionId, attachments)
+  if (fileRefs.length > 0) prewarmFileMedia(api, sessionId, fileRefs)
 }

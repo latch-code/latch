@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useSyncExternalStore } from 'react'
 import { isLoopbackHost, type AttentionItem, type AttentionKind, type ComputerSession, type ComputerSummary } from '@latch-code/protocol'
-import { shellComputers, type ComputersView } from './shell.ts'
+import { shellComputers, type ComputersView, type ShellComputers } from './shell.ts'
 import { currentLocale, defineCopy, formatNumber } from './i18n.ts'
 
 const COPY = defineCopy(
@@ -151,16 +151,6 @@ export function currentDesktopComputer(view: ComputersView | undefined, location
 }
 
 /**
- * The computer currently shown in the main window's stage: on this Mac's page this follows `view.activeHostId` while an
- * embedded remote computer occupies the right stage, otherwise the page's own computer.
- */
-export function activeDesktopComputer(view: ComputersView | undefined, location: Pick<Location, 'protocol' | 'hostname'>) {
-  const own = currentDesktopComputer(view, location)
-  if (!own?.local || !view?.activeHostId) return own
-  return view.computers.find(computer => computer.hostId === view.activeHostId) ?? own
-}
-
-/**
  * The computers other than this page's own Host, in the list's order. A computer counts what waits there only while it
  * answers; one that went away says how much waited before it went. Versions compare against this Mac's Host, which only
  * this Mac's page knows (`reference`).
@@ -205,30 +195,57 @@ export function connectionTransport(
   return protocol === 'http:' && loopback ? COPY.loopback : ''
 }
 
-/** The computers list of the desktop app, kept current by main's pushes; undefined outside it or until it arrives. */
-export function useComputers(enabled = true): ComputersView | undefined {
-  const api = enabled ? shellComputers() : null
-  const [view, setView] = useState<ComputersView | undefined>()
-  useEffect(() => {
-    if (!api) return undefined
+/** One subscription for the page: every part reads the same list, and a part drawn later has it at once. */
+interface ComputersFeed {
+  view: ComputersView | undefined
+  readonly listeners: Set<() => void>
+  stop: (() => void) | undefined
+}
+const feeds = new WeakMap<ShellComputers, ComputersFeed>()
+
+function follow(api: ShellComputers, listener: () => void): () => void {
+  const feed: ComputersFeed = feeds.get(api) ?? { view: undefined, listeners: new Set(), stop: undefined }
+  feeds.set(api, feed)
+  feed.listeners.add(listener)
+  if (!feed.stop) {
     let active = true
     let pushed = false
+    const take = (next: ComputersView) => {
+      if (!active) return
+      feed.view = next
+      for (const tell of feed.listeners) tell()
+    }
     void api
       .list()
       .then(next => {
-        if (active && !pushed && next) setView(next)
+        if (!pushed && next) take(next)
       })
       .catch(() => {})
     const stop = api.subscribe(next => {
       pushed = true
-      if (active) setView(next)
+      take(next)
     })
-    return () => {
+    feed.stop = () => {
       active = false
       stop()
+      feed.view = undefined
+      feed.stop = undefined
     }
-  }, [api])
-  return api ? view : undefined
+  }
+  return () => {
+    feed.listeners.delete(listener)
+    if (feed.listeners.size === 0) feed.stop?.()
+  }
+}
+
+/** The computers list of the desktop app, kept current by main's pushes; undefined outside it or until it arrives. */
+export function useComputers(enabled = true): ComputersView | undefined {
+  const api = enabled ? shellComputers() : null
+  return useSyncExternalStore(
+    useCallback((listener: () => void) => (api ? follow(api, listener) : () => {}), [api]),
+    () => (api ? feeds.get(api)?.view : undefined),
+    () => undefined,
+  )
 }
 
 /** What waits on one other computer, for 等你处理: live while it answers, otherwise what waited before it went. */
@@ -276,6 +293,13 @@ export function olderVersion(a: string | undefined, b: string | undefined): bool
   return left.pre && !right.pre
 }
 
+/**
+ * What the computers let this page see, as a key: it changes when one comes, goes or changes this device's rights there,
+ * and not with their work. A list that stands hidden is drawn again then, so nothing taken back stays in it.
+ */
+export const sharedKey = (computers: readonly ComputerSummary[] | undefined): string =>
+  (computers ?? []).map(computer => `${computer.hostId}:${computer.generation ?? 0}`).join(' ')
+
 /** One project of another computer in the unified list, with its sessions newest first; `id` null for 无项目. */
 export interface OtherProject {
   id: string | null
@@ -293,6 +317,8 @@ export interface OtherComputerList {
   state: ComputerSummary['state']
   /** 在线, or how it stands when it does not answer (离线 · 上次在线 10:42). */
   stateText: string
+  /** The same without the time, for the narrow device row; its hover has the time. */
+  stateWord: string
   /** Semantic tone of the computer's connection state. */
   stateTone: Tone
   /** Hover detail: address · version · last seen (when available on this Mac's page). */
@@ -409,6 +435,7 @@ export function otherComputerLists(view: ComputersView | undefined, hostId: stri
         name: computer.name,
         state: computer.state,
         stateText: state.text,
+        stateWord: computer.state === 'offline' ? COPY.offline : state.text,
         stateTone: state.tone,
         detail: computerDetail(computer),
         live,
@@ -427,13 +454,17 @@ export function otherComputerLists(view: ComputersView | undefined, hostId: stri
 }
 
 /**
- * The computer choice on the start screen: always shown on this Mac's admin desktop page (`canAdd`, where its menu
- * also leads to 添加电脑…), and on other windows whenever more than one computer answers. A remote page can start only
- * on itself or this Mac (main refuses remote-to-remote starts), so other remote computers are omitted there.
+ * The computer choice on the start screen of `current`: always where the menu also leads to 添加电脑… (`canAdd`), else
+ * while a computer other than `current` can take the session, so one that stops answering still offers the way on. A
+ * computer's own window (`ownWindow`) can start only on itself or this Mac (main refuses remote-to-remote starts), so
+ * the others are left out there.
  */
-export function startComputers(view: ComputersView | undefined, canAdd = false, remoteHostId?: string): ComputerSummary[] {
+export function startComputers(
+  view: ComputersView | undefined,
+  { current, canAdd = false, ownWindow = false }: { current?: string | undefined; canAdd?: boolean; ownWindow?: boolean } = {},
+): ComputerSummary[] {
   if (!view || view.computers.length === 0) return []
   if (canAdd) return view.computers
-  const eligible = remoteHostId ? view.computers.filter(computer => computer.local || computer.hostId === remoteHostId) : view.computers
-  return eligible.filter(computer => computer.local || computer.state === 'online').length > 1 ? eligible : []
+  const eligible = ownWindow ? view.computers.filter(computer => computer.local || computer.hostId === current) : view.computers
+  return eligible.some(computer => computer.hostId !== current && (computer.local || computer.state === 'online')) ? eligible : []
 }

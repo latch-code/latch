@@ -40,7 +40,7 @@ import { harnessName, runningHarness, sessionHarness } from '../composerChoice.t
 import { permissionTip, permissionView } from '../composer/permission.ts'
 import { costClause, sessionTotals } from '../composer/sessionTotals.ts'
 import { shownToolTitle } from '../conversation/toolTitles.ts'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
 import { folderBranchesCache } from '../core/sessionCache.ts'
 import { parseTime, useTicker } from '../core/hostClock.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
@@ -249,7 +249,7 @@ export function OverviewProjectSection({
   const folders = frozenFolders(summary)
   const catalog = shell.catalog
   const harness = sessionHarness(catalog, summary)
-  const folderShell = shell.access.local && shell.access.admin ? shellFolders() : null
+  const folderShell = shell.access.local && shell.access.admin ? shellFolders(shell.api) : null
   const allFolders = harness?.projectFolders?.access === 'all'
   const codeRoot = summary.cwd ? codeRootWorkspace(catalog?.workspaces, { path: summary.cwd }) : undefined
   const readMultiBranches = active && canReadBranches && project !== undefined && folders.length > 1
@@ -268,7 +268,8 @@ export function OverviewProjectSection({
       if (document.hidden) return
       const controller = new AbortController()
       pending = controller
-      void api<ProjectFolderBranches>(`workspaces/${encodeURIComponent(project.id)}/folder-branches`, { signal: controller.signal })
+      void shell
+        .api<ProjectFolderBranches>(`workspaces/${encodeURIComponent(project.id)}/folder-branches`, { signal: controller.signal })
         .then(reply => {
           if (!controller.signal.aborted) {
             folderBranchesCache.set(project.id, reply)

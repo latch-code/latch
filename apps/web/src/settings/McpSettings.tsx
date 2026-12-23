@@ -41,7 +41,8 @@ import {
   Icon,
   type StatusTone,
 } from '@latch-code/ui'
-import { api, ApiError, errorMessage, inlineError, newRequestId } from '../core/api.ts'
+import { ApiError, errorMessage, inlineError, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { withConfirmation } from '../core/confirmations.ts'
 import { deviceAccess } from '../core/permissions.ts'
 import { currentShell } from '../core/shell.ts'
@@ -447,6 +448,7 @@ export function computerWord(check: McpComputerCheck): { tone: StatusTone; text:
  * upgrades it (the person runs it), or 添加, which goes through the same confirmation as any local command.
  */
 function ComputerGroup({ revision, onAdded }: { revision: number; onAdded: (server: McpServerView) => void }) {
+  const api = useApi()
   const [check, setCheck] = useState<McpComputerCheck | null>(null)
   const [checking, setChecking] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -462,7 +464,7 @@ function ComputerGroup({ revision, onAdded }: { revision: number; onAdded: (serv
     } finally {
       setChecking(false)
     }
-  }, [])
+  }, [api])
   // Read again whenever the list changes: a removed server makes the entry come back.
   useEffect(() => {
     void read()
@@ -543,6 +545,7 @@ export function xcodeWord(check: McpXcodeCheck): { tone: StatusTone; text: strin
 
 /** 「Xcode」, on this Mac's desktop app only: Xcode's bridge as Latch found it, and 添加 through the usual confirmation. */
 function XcodeGroup({ revision, onAdded }: { revision: number; onAdded: (server: McpServerView) => void }) {
+  const api = useApi()
   const [check, setCheck] = useState<McpXcodeCheck | null>(null)
   const [checking, setChecking] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -557,7 +560,7 @@ function XcodeGroup({ revision, onAdded }: { revision: number; onAdded: (server:
     } finally {
       setChecking(false)
     }
-  }, [])
+  }, [api])
   useEffect(() => {
     void read()
   }, [read, revision])
@@ -699,6 +702,7 @@ function AddServer({
   onSaved: (server: McpServerView) => void
   onCancel: () => void
 }) {
+  const api = useApi()
   const [transport, setTransport] = useState<'stdio' | 'http'>('stdio')
   const [url, setUrl] = useState('')
   const [headers, setHeaders] = useState<Array<{ key: string; value: string }>>([])
@@ -1416,6 +1420,7 @@ function LoginGroup({
   disabled: boolean
   onChanged: (server?: McpServerView) => void
 }) {
+  const api = useApi()
   const oauth = server.oauth
   const [busy, setBusy] = useState<null | 'login' | 'logout'>(null)
   const [error, setError] = useState('')
@@ -1747,11 +1752,12 @@ function StdioGroups({
  * running another of the driver's commands or reading its files, and does neither.
  */
 function ComputerFacts({ snapshot, local }: { snapshot: AppSnapshot; local: boolean }) {
+  const api = useApi()
   const [check, setCheck] = useState<McpComputerCheck | null>(null)
   useEffect(() => {
     if (!local) return
     void api<McpComputerCheck>('mcp/computer').then(setCheck, () => setCheck(null))
-  }, [local])
+  }, [api, local])
   const version = check ? computerVersion(check) : undefined
   const harnesses = computerHarnesses(snapshot.catalog?.harnesses ?? [])
   return (
@@ -1846,6 +1852,7 @@ function ServerPage({
   onChanged: (server?: McpServerView) => void
   onRemoved: () => void
 }) {
+  const api = useApi()
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [dialog, setDialog] = useState<null | 'command' | 'url' | 'env' | { name: string; secret: boolean }>(null)
@@ -2051,10 +2058,11 @@ function ServerPage({
 }
 
 export function McpSettings({ snapshot }: { snapshot: AppSnapshot }) {
+  const api = useApi()
   const [data, setData] = useSectionRead('mcp')
   const [error, setError] = useState('')
   const [editing, setEditing] = useState<null | { kind: 'new' } | { kind: 'server'; id: string }>(null)
-  const access = deviceAccess(snapshot, currentShell())
+  const access = deviceAccess(snapshot, currentShell(), api)
   const local = access.local
   const load = useCallback(async () => {
     try {
@@ -2064,7 +2072,7 @@ export function McpSettings({ snapshot }: { snapshot: AppSnapshot }) {
       setError(errorMessage(cause))
       if (readDenied(cause)) setData(null)
     }
-  }, [setData])
+  }, [api, setData])
   useEffect(() => {
     void load()
     let lastAgainAt = 0

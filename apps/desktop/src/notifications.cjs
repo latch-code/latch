@@ -386,6 +386,8 @@ function attentionOf(snapshot, { limit = ATTENTION_LIMIT, now = Date.now() } = {
 /** How many of another computer's sessions this Mac's unified list holds. */
 const SESSION_LIMIT = 60
 const PROJECT_ID = /^[A-Za-z0-9_-]{1,64}$/u
+/** The name of a Harness's icon; the page draws the neutral one for a name it does not have. */
+const HARNESS_MARK = /^[a-z][a-z-]{0,31}$/u
 /**
  * Another computer's Code sessions for this Mac's unified list: not archived, not 我的 Agent's, newest first, at most
  * `limit`. Each keeps its ID, title, one status word, when it changed and its saved project's ID and name; nothing else
@@ -421,10 +423,14 @@ function sessionsOf(snapshot, { limit = SESSION_LIMIT } = {}) {
             ? 'failed'
             : 'idle'
     const projectName = typeof task.workspaceId === 'string' ? projects.get(task.workspaceId) : undefined
+    const boardGroup =
+      listed(task.board) && ['attention', 'running', 'deliver', 'done'].includes(task.board.group) ? task.board.group : undefined
     items.push({
       taskId: task.id,
       title: attentionTitle(task.title),
       status,
+      ...(boardGroup ? { boardGroup } : {}),
+      ...(typeof task.mark === 'string' && HARNESS_MARK.test(task.mark) ? { mark: task.mark } : {}),
       updatedAt: new Date(updated).toISOString(),
       ...(projectName ? { project: { id: task.workspaceId, name: projectName } } : {}),
     })
@@ -1410,15 +1416,14 @@ function handleNotificationRequests({
   controller,
   gesture = /** @type {(event: Electron.IpcMainInvokeEvent) => boolean} */ (() => false),
   openSettings = /** @type {(() => Promise<boolean>) | undefined} */ (undefined),
-  localPage = /** @type {((event: Electron.IpcMainEvent) => boolean) | undefined} */ (undefined),
   onUnread = /** @type {((sender: Electron.WebContents, ids: string[]) => void) | undefined} */ (undefined),
 }) {
   // Which finished items are unread on this Mac's page, for the Dock and the menu bar: only the page knows what was
-  // read here. Event IDs and nothing else; the page stays the sender while another computer's page is in front.
-  if (onUnread && localPage)
+  // read here. Event IDs and nothing else.
+  if (onUnread)
     ipcMain.on('latch:notifications:unread', (event, value) => {
       const ids = unreadIds(value)
-      if (ids && localPage(event)) onUnread(event.sender, ids)
+      if (ids && trusted(event)) onUnread(event.sender, ids)
     })
   ipcMain.handle('latch:notifications:get', event => (trusted(event) ? controller.view() : undefined))
   ipcMain.handle('latch:notifications:set', (event, input) => (trusted(event) ? controller.set(input) : undefined))

@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { holdsOlder, type TaskDetail } from '@latch-code/protocol'
-import { api } from './api.ts'
+import type { HostApi } from './api.ts'
 
 /**
  * The open session's older history, read a page of whole turns at a time (docs/STREAMING.md#分段读取历史). The page
@@ -45,18 +45,37 @@ export function awaitingHistory(
 }
 
 const IDLE: HistoryLoad = { sessionId: null, loading: false, failed: false }
-let loader: HistoryLoader | null = null
-let state = IDLE
+// One reader per connected computer. Session IDs are unique across them, and a reader answers only for the session it has
+// open, so asking each in turn reaches the right one.
+const loaders = new Set<HistoryLoader>()
+const loads = new Map<string, HistoryLoad>()
 const listeners = new Set<() => void>()
 
-export function registerHistoryLoader(next: HistoryLoader | null): void {
-  loader = next
+/** Registers a connection's reader. Returns the way to take it back. */
+export function registerHistoryLoader(next: HistoryLoader): () => void {
+  loaders.add(next)
+  return () => {
+    loaders.delete(next)
+  }
 }
 
 export function setHistoryLoad(next: HistoryLoad): void {
-  if (next.sessionId === state.sessionId && next.loading === state.loading && next.failed === state.failed) return
-  state = next
+  if (next.sessionId === null) return
+  const before = loads.get(next.sessionId) ?? IDLE
+  if (next.loading === before.loading && next.failed === before.failed) return
+  if (next.loading || next.failed) loads.set(next.sessionId, next)
+  else loads.delete(next.sessionId)
   for (const listener of listeners) listener()
+}
+
+function ask(read: (loader: HistoryLoader) => Promise<boolean>): Promise<boolean> {
+  const [only, ...others] = loaders
+  // One computer connected: its own promise, which every asker of the same page shares.
+  if (only && !others.length) return read(only)
+  return (async () => {
+    for (const loader of [...loaders]) if (await read(loader)) return true
+    return false
+  })()
 }
 
 type HistoryListener = (sessionId: string, trimming: boolean) => void
@@ -72,9 +91,8 @@ export function announceOlderRows(sessionId: string, trimming: boolean): void {
   for (const listener of olderRows) listener(sessionId, trimming)
 }
 
-export const loadOlderHistory = (sessionId: string): Promise<boolean> => loader?.older(sessionId) ?? Promise.resolve(false)
-export const loadHistoryUntil = (sessionId: string, until: string): Promise<boolean> =>
-  loader?.until(sessionId, until) ?? Promise.resolve(false)
+export const loadOlderHistory = (sessionId: string): Promise<boolean> => ask(loader => loader.older(sessionId))
+export const loadHistoryUntil = (sessionId: string, until: string): Promise<boolean> => ask(loader => loader.until(sessionId, until))
 /** Every page of the session's history, for what reads all of it (find, printing, export). */
 export const loadAllHistory = (sessionId: string): Promise<boolean> => loadHistoryUntil(sessionId, 'all')
 
@@ -87,8 +105,7 @@ const subscribe = (listener: () => void) => {
 
 /** Whether the open session's older history is being read, or its last read failed. */
 export function useHistoryLoad(sessionId: string | null | undefined): HistoryLoad {
-  const current = useSyncExternalStore(subscribe, () => state)
-  return current.sessionId === sessionId ? current : IDLE
+  return useSyncExternalStore(subscribe, () => (sessionId ? loads.get(sessionId) : undefined) ?? IDLE)
 }
 
 /**
@@ -108,7 +125,7 @@ export function useWholeHistory(detail: Pick<TaskDetail, 'summary' | 'history'> 
  * The whole session for what is made from all of it at once (a copy, an export): `detail` when it holds everything,
  * otherwise the Host's complete detail, read under the same checks as any read.
  */
-export async function wholeDetail(detail: TaskDetail): Promise<TaskDetail> {
+export async function wholeDetail(api: HostApi, detail: TaskDetail): Promise<TaskDetail> {
   if (!holdsOlder(detail)) return detail
   const whole = await api<TaskDetail>(`tasks/${encodeURIComponent(detail.summary.id)}`)
   if (whole.summary.id !== detail.summary.id) throw new Error('session mismatch')

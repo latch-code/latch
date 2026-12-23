@@ -14510,6 +14510,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (roots === 'removed' || !roots[0]) throw new AppError(409, 'app-draft-missing', '这个会话的文件夹找不到了。')
       return roots[0].path
     }
+    let pluginPackagesVersion = 0
+    const pluginPackagesChanged = () => {
+      pluginPackagesVersion++
+      refresh()
+    }
     const pluginPackageRoutes = createPluginPackageRoutes<Caller>({
       assets: pluginAssets,
       external: {
@@ -14823,7 +14828,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
       },
       mount: mountPlugin,
-      changed: () => refresh(),
+      changed: pluginPackagesChanged,
       wiring: wiringHooks,
       unavailableReason: id =>
         pluginHarnesses(id).some(harnessId => hub!.info(harnessId)?.status !== 'ready')
@@ -14834,7 +14839,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     devices.onRevoked(deviceId => {
       void pluginAssets.stopDev(deviceId).then(
         count => {
-          if (count) refresh()
+          if (count) pluginPackagesChanged()
         },
         error => log(`开发中没有随设备移除而关闭：${errorText(error)}`),
       )
@@ -16565,6 +16570,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           : []
       return {
         promptTemplatesVersion: templateStore.revision(),
+        pluginPackagesVersion: String(pluginPackagesVersion),
         features: catalogFeatures(caller),
         harnesses: [...hub!.drivers(), ...offers].map(harness => {
           const reported = harness.attachmentsReported ?? reportedAttachments(harness)
@@ -24552,6 +24558,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         })
         const directory = wantsDirectory
           ? computerDirectory(snapshot, {
+              mark: id => hub!.info(id)?.capabilities.display.mark,
               ...(after ? { after } : {}),
               ...(privateAgentView(caller) && snapshot.customAgents && !customAgents.hasPending()
                 ? {

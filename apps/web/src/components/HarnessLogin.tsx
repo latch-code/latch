@@ -9,7 +9,9 @@ import {
   type HarnessLoginStatus,
 } from '@latch-code/protocol'
 import { AlertGlyph, Button, CircleCheckGlyph, CopyButton, Icon, InlineNotice, RefreshGlyph, Spinner, TerminalGlyph } from '@latch-code/ui'
-import { api, inlineError } from '../core/api.ts'
+import { type HostApi, inlineError } from '../core/api.ts'
+import { storageScope, type HostRef } from '../core/apiHost.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { readHarnessCatalogue, readNeedsLogin } from '../composer/harnessCatalogue.tsx'
 import { loginRuns, useLoginRun, type LoginRunState, type LoginSurface } from '../panel/terminal/loginRuns.ts'
 import { VisibleText } from './VisibleText.tsx'
@@ -89,8 +91,7 @@ export function loginEndsSoon(expiresAt: string | undefined, now = Date.now()): 
 }
 
 /** Dismissed expiry warnings for one Host, keyed by harness ID. */
-export const loginExpiryNoticeKey = (hostId: string) =>
-  `latch.login-expiry-notice.${typeof location === 'undefined' ? 'browser' : location.origin}.${hostId}`
+export const loginExpiryNoticeKey = (api: HostRef, hostId: string) => `latch.login-expiry-notice.${storageScope(api)}.${hostId}`
 
 function parseLoginExpiryDismissals(raw: string | null): LoginExpiryDismissals {
   try {
@@ -111,18 +112,19 @@ function parseLoginExpiryDismissals(raw: string | null): LoginExpiryDismissals {
   }
 }
 
-export function readLoginExpiryDismissals(hostId: string): LoginExpiryDismissals {
-  return parseLoginExpiryDismissals(storageGet(loginExpiryNoticeKey(hostId)))
+export function readLoginExpiryDismissals(api: HostRef, hostId: string): LoginExpiryDismissals {
+  return parseLoginExpiryDismissals(storageGet(loginExpiryNoticeKey(api, hostId)))
 }
 
 export function writeLoginExpiryDismissal(
+  api: HostRef,
   hostId: string,
   current: LoginExpiryDismissals,
   harnessId: string,
   dismissal: LoginExpiryDismissal,
   now = Date.now(),
 ): LoginExpiryDismissals {
-  const merged = { ...readLoginExpiryDismissals(hostId), ...current }
+  const merged = { ...readLoginExpiryDismissals(api, hostId), ...current }
   const entries = Object.entries(merged).filter(([id, item]) => {
     if (id === harnessId) return false
     const at = Date.parse(item.expiresAt)
@@ -130,7 +132,7 @@ export function writeLoginExpiryDismissal(
   })
   entries.push([harnessId, dismissal])
   const next = Object.fromEntries(entries.slice(-MAX_DISMISSALS))
-  storageSet(loginExpiryNoticeKey(hostId), JSON.stringify(next))
+  storageSet(loginExpiryNoticeKey(api, hostId), JSON.stringify(next))
   return next
 }
 
@@ -164,7 +166,7 @@ export function shownLogin(asked: AskedLogin | undefined, reported: HarnessLogin
 }
 
 /** Asks the Host what the harness says about its login; no answer is undefined. */
-function askLogin(harnessId: string, fresh: boolean): Promise<HarnessLoginCheck | undefined> {
+function askLogin(api: HostApi, harnessId: string, fresh: boolean): Promise<HarnessLoginCheck | undefined> {
   return api<HarnessLoginCheck>(`harnesses/${encodeURIComponent(harnessId)}/login-status`, {
     method: 'POST',
     body: fresh ? { fresh } : {},
@@ -205,6 +207,7 @@ export function useLoginStatus(
   allowed: boolean,
   probe?: Pick<AgentProbeResult, 'checkedAt' | 'login'>,
 ) {
+  const api = useApi()
   const [answer, setAnswer] = useState<AskedLogin & { id: string }>()
   const [pending, setPending] = useState(false)
   const id = allowed && harness?.login?.checkable ? harness.id : undefined
@@ -222,14 +225,14 @@ export function useLoginStatus(
       const round = ++asked.current
       setPending(true)
       try {
-        const reply = await askLogin(id, fresh)
+        const reply = await askLogin(api, id, fresh)
         if (reply && round === asked.current) setAnswer({ id, value: reply, pushed: then })
         return reply?.status
       } finally {
         if (round === asked.current) setPending(false)
       }
     },
-    [id],
+    [api, id],
   )
   useEffect(() => {
     void check()
@@ -284,6 +287,7 @@ function LoginCommand({
   /** The command left with code 0: asks the harness whether it is logged in now. */
   onEnded: () => Promise<HarnessLoginStatus | undefined>
 }) {
+  const api = useApi()
   const run = useLoginRun(harnessId, method)
   const [opened, setOpened] = useState(false)
   const [opening, setOpening] = useState(false)
@@ -309,7 +313,7 @@ function LoginCommand({
     setError('')
     try {
       if (surface.kind === 'latch')
-        await loginRuns.start({
+        await loginRuns.start(api, {
           harnessId,
           ...(method ? { method } : {}),
           ...(surface.sessionId !== undefined ? { sessionId: surface.sessionId } : {}),
@@ -397,6 +401,7 @@ export function HarnessLoginSteps({
   /** A login command ended and the harness itself now says it is logged in. */
   onLoggedIn?: (() => void) | undefined
 }) {
+  const api = useApi()
   const [checking, setChecking] = useState(false)
   const methods = login.methods ?? []
   const runnable = methods.length > 0 || login.command !== undefined
@@ -404,10 +409,10 @@ export function HarnessLoginSteps({
   // A harness that cannot say is not asked: its command having ended is all there is to show.
   const recheck = ended ?? onCheck
   const onEnded = useCallback(async () => {
-    const status = recheck ? await recheck() : checkable ? (await askLogin(harnessId, true))?.status : undefined
+    const status = recheck ? await recheck() : checkable ? (await askLogin(api, harnessId, true))?.status : undefined
     if (status === 'authenticated') onLoggedIn?.()
     return status
-  }, [recheck, checkable, harnessId, onLoggedIn])
+  }, [recheck, checkable, api, harnessId, onLoggedIn])
   return (
     <div className="harness-login">
       {methods.map(method => (
@@ -467,14 +472,15 @@ export function DraftLoginNotice({
   /** Brings the Host's catalog here after a read. */
   onRead?: (() => void | Promise<void>) | undefined
 }) {
+  const api = useApi()
   const { status, expiresAt, check } = useLoginStatus(harness, allowed)
-  const storageKey = loginExpiryNoticeKey(hostId)
+  const storageKey = loginExpiryNoticeKey(api, hostId)
   const [dismissed, setDismissed] = useState<{ key: string; records: LoginExpiryDismissals }>(() => ({
     key: storageKey,
-    records: readLoginExpiryDismissals(hostId),
+    records: readLoginExpiryDismissals(api, hostId),
   }))
   const [tick, setTick] = useState(0)
-  const records = dismissed.key === storageKey ? dismissed.records : readLoginExpiryDismissals(hostId)
+  const records = dismissed.key === storageKey ? dismissed.records : readLoginExpiryDismissals(api, hostId)
   const stage = status === 'authenticated' ? loginExpiryStage(expiresAt) : undefined
   const existing = harness && Object.hasOwn(records, harness.id) ? records[harness.id] : undefined
   const hidden = Boolean(harness && expiresAt && stage && loginExpiryDismissed(existing, expiresAt, stage))
@@ -508,7 +514,7 @@ export function DraftLoginNotice({
     const recheck = async (): Promise<HarnessLoginStatus | undefined> => {
       const [answer, read] = await Promise.all([
         check(true),
-        readable ? readHarnessCatalogue(harness, false).catch(() => undefined) : undefined,
+        readable ? readHarnessCatalogue(api, harness, false).catch(() => undefined) : undefined,
       ])
       if (readable) await onRead?.()
       return answer ?? (read?.last?.ok === false && read.last.loginRequired ? 'unauthenticated' : undefined)
@@ -539,7 +545,7 @@ export function DraftLoginNotice({
         title={COPY.expires(name, loginEndDay(expiresAt))}
         closeLabel={COPY.closeNotice}
         onClose={() => {
-          const next = writeLoginExpiryDismissal(hostId, records, harness.id, { expiresAt, stage })
+          const next = writeLoginExpiryDismissal(api, hostId, records, harness.id, { expiresAt, stage })
           setDismissed({ key: storageKey, records: next })
         }}
       />

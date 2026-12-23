@@ -14,12 +14,14 @@ import {
 import { Lightbulb, ListTodo } from 'lucide-react'
 import { BoardBranch, BoardHarness, BoardPlace } from './BoardPlace.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { Menu, rowOf, type MenuSection } from '../components/overlays.tsx'
-import { hostNow, useTicker } from '../core/hostClock.ts'
+import { useHostNow, useTicker } from '../core/hostClock.ts'
 import { harnessName } from '../core/harnessName.ts'
 import { runningHarness } from '../composerChoice.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import { relativeTime } from '../format.ts'
 import { projectOf } from '../sessions.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
@@ -97,8 +99,9 @@ export function itemState(card: ItemCard, connected: boolean, now: number): { to
  * 全部开始 would send, so it can be read on the card before either.
  */
 function ItemPrompt({ item }: { item: WorkItemSummary }) {
+  const api = useApi()
   const [read, setRead] = useState<{ revision: number; prompt: string } | { error: string } | null>(null)
-  useEffect(() => {
+  useLasting(() => {
     let live = true
     setRead(null)
     api<{ item: WorkItem }>(`work/items/${encodeURIComponent(item.id)}`)
@@ -111,7 +114,7 @@ function ItemPrompt({ item }: { item: WorkItemSummary }) {
     return () => {
       live = false
     }
-  }, [item.id, item.revision])
+  }, [item.id, item.revision, api])
   return (
     <div className="work-board-item-prompt" aria-live="polite">
       {read === null ? (
@@ -130,7 +133,7 @@ function ItemPrompt({ item }: { item: WorkItemSummary }) {
 /** One session of a 待办: its Harness, what it needs or how far it is, its branch. It opens the session in 对话. */
 function SessionRow({ task, shell, onOpen }: { task: TaskSummary; shell: ShellState; onOpen: (id: string) => void }) {
   const connected = shell.connection === 'connected'
-  const now = hostNow()
+  const now = useHostNow()
   const stopping = shell.stopping.has(task.id) || task.live?.activity === 'cancelling'
   const state = cardState(task, { connected, now, stopping, sharedFolder: false })
   const harness = runningHarness(shell.catalog, task)
@@ -208,7 +211,7 @@ export const WorkBoardItemCard = memo(function WorkBoardItemCard({
   const connected = shell.connection === 'connected'
   const live = sessions.some(task => task.status === 'running' || task.status === 'waiting-approval')
   useTicker(shell.board && !shell.settings ? (connected && live ? 'second' : 'minute') : false)
-  const now = hostNow()
+  const now = useHostNow()
   const state = itemState(card, connected, now)
   const harness = shell.catalog?.harnesses.find(entry => entry.id === item.harnessId)
   const workspaces = shell.catalog?.workspaces ?? []

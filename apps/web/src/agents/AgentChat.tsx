@@ -60,8 +60,8 @@ const COPY = defineCopy(
 )
 
 /** The three things `owner` offers before its first message, from what it can really do here. */
-export function agentOpening(shell: Pick<ShellState, 'snapshot' | 'catalog'>, owner: string): OpeningAction[] {
-  const { snapshot, catalog } = shell
+export function agentOpening(shell: Pick<ShellState, 'api' | 'snapshot' | 'catalog'>, owner: string): OpeningAction[] {
+  const { api, snapshot, catalog } = shell
   const agent = findAgent(snapshot, owner)
   const harness = agentHarnesses(catalog ?? undefined).find(item => item.id === (agent?.harnessId ?? 'standard'))
   const schedules = snapshot.automations?.filter(item => item.customAgentId === owner) ?? []
@@ -74,7 +74,7 @@ export function agentOpening(shell: Pick<ShellState, 'snapshot' | 'catalog'>, ow
     schedules,
     canAutomate: catalog?.features?.automations === true && agent?.canAutomate === true,
     project,
-    projectProgress: recentProjectQuestion(snapshot, owner, agent, hostNow()),
+    projectProgress: recentProjectQuestion(snapshot, owner, agent, hostNow(api)),
     canDispatchCode: Boolean(agent?.canDispatchCode),
     canUseGitHub: Boolean(agent?.canUseGitHub),
     canSearchWeb: Boolean(agent?.canSearchWeb),
@@ -314,7 +314,11 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
               />
             )}
             {agent?.workComputer && !pendingHere ? (
-              <AgentWorkDestination owner={owner} target={agent.workComputer} />
+              <AgentWorkDestination
+                owner={owner}
+                target={agent.workComputer}
+                onNavigateInline={(hostId, agentId) => shell.navigateComputer(hostId, { kind: 'agent', agentId })}
+              />
             ) : (
               <NewTopic
                 key={owner}

@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useLasting, useMounted } from '../hooks/useMounted.ts'
 import {
   containsSecret,
   NPM_OFFICIAL_PLUGIN_REGISTRY,
@@ -15,7 +16,8 @@ import { AlertGlyph, Button, ConfirmDialog, Icon, InlineNotice, TextField } from
 import { ArrowLeft, FileArchive, Folder, GitBranch, Package } from 'lucide-react'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { api, ApiError, inlineError, newRequestId, type ApiOptions } from '../core/api.ts'
+import { ApiError, inlineError, newRequestId, type ApiOptions } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { withConfirmation } from '../core/confirmations.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { beforeHan, hereComputer } from '../core/securityCopy.ts'
@@ -304,6 +306,7 @@ export function usePluginAddMarketplace({
   /** Reviews and applies a draft just saved here, without leaving the marketplace. */
   onReview: (id: string, revision: string) => void
 }) {
+  const api = useApi()
   const sourceKey = `${storageKey}:source`
   const stageKey = `${storageKey}:stage`
   const writeSignal = useMarketWriteScope(storageKey, editable && connected)
@@ -334,7 +337,7 @@ export function usePluginAddMarketplace({
   const [stageError, setStageError] = useState('')
   const [replacement, setReplacement] = useState<PluginNpmStage | null>(null)
   const [exporting, setExporting] = useState(false)
-  const mounted = useRef(false)
+  const mounted = useMounted()
   const controlId = useId()
   const heading = useRef<HTMLHeadingElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -379,7 +382,7 @@ export function usePluginAddMarketplace({
     afterRegistry.current = undefined
     lastView.current = 'browse'
   }, [installedView])
-  useEffect(() => {
+  useLasting(() => {
     setCheckedUpdates({})
   }, [editable, storageKey])
   useEffect(() => {
@@ -401,13 +404,7 @@ export function usePluginAddMarketplace({
     setLoading(false)
     setCheckingId(null)
   }, [active, connected, editable, npmEnabled])
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-      previewRequest.current?.abort()
-    }
-  }, [])
+  useLasting(() => () => previewRequest.current?.abort(), [])
 
   const needsRegistry = npmEnabled && (!installedView || configuring || records.some(record => record.npm && record.appliedRevision))
   useEffect(() => {
@@ -429,12 +426,12 @@ export function usePluginAddMarketplace({
       },
     )
     return () => abort.abort()
-  }, [active, connected, editable, needsRegistry, sourceRetry])
+  }, [api, active, connected, editable, needsRegistry, sourceRetry])
 
   const configure = async (change: RegistryChange) => {
     const signal = writeSignal()
     if (!active || !signal || !npmEnabled || sourceBusy) return
-    const request = <T,>(path: string, options?: ApiOptions) => marketRequest<T>(signal, path, options)
+    const request = <T,>(path: string, options?: ApiOptions) => marketRequest<T>(api, signal, path, options)
     setSourceBusy(true)
     setSourceFailure('')
     rememberPending(sourceKey, change)
@@ -576,7 +573,7 @@ export function usePluginAddMarketplace({
     setStageError('')
     rememberPending(stageKey, input)
     try {
-      const { package: record } = await marketRequest<{ package: PluginPackageDetail }>(signal, `${ROUTE}/stage`, {
+      const { package: record } = await marketRequest<{ package: PluginPackageDetail }>(api, signal, `${ROUTE}/stage`, {
         method: 'POST',
         body: input,
         timeoutMs: 45_000,

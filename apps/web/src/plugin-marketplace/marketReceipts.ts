@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { api, ApiError, isUncertain, type ApiOptions } from '../core/api.ts'
+import { ApiError, isUncertain, type ApiOptions, type HostApi } from '../core/api.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 
 export const dataObject = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -21,7 +22,7 @@ export function receiptUnsettled(cause: unknown, retrying: boolean): boolean {
 
 export function useMarketWriteScope(key: string, enabled: boolean) {
   const current = useRef<{ key: string; signal: AbortSignal } | null>(null)
-  useLayoutEffect(() => {
+  useLasting(() => {
     if (!enabled) return
     const controller = new AbortController()
     current.current = { key, signal: controller.signal }
@@ -33,7 +34,7 @@ export function useMarketWriteScope(key: string, enabled: boolean) {
   return () => (current.current?.key === key ? current.current.signal : null)
 }
 
-export async function marketRequest<T>(signal: AbortSignal, path: string, options?: ApiOptions): Promise<T> {
+export async function marketRequest<T>(api: HostApi, signal: AbortSignal, path: string, options?: ApiOptions): Promise<T> {
   signal.throwIfAborted()
   const result = await api<T>(path, { ...options, signal, noRenew: true, rateRetried: true })
   signal.throwIfAborted()

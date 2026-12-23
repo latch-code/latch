@@ -3,14 +3,18 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, Message, TaskDetail } from '@latch-code/protocol'
-import { api } from '../src/core/api.ts'
+import { pageApi } from '../src/core/api.ts'
 import { Transcript } from '../src/components/Transcript.tsx'
 import { MoveHistory } from '../src/conversation/HarnessMove.tsx'
 
 vi.mock('../src/components/Transcript.tsx', () => ({
   Transcript: vi.fn(({ detail }: { detail: TaskDetail }) => detail.messages.map(item => item.text).join(' ')),
 }))
-vi.mock('../src/core/api.ts', async original => ({ ...(await original<typeof import('../src/core/api.ts')>()), api: vi.fn() }))
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 
 const source = (messages: Message[], status: TaskDetail['summary']['status'] = 'idle'): TaskDetail => ({
   liveText: '',
@@ -39,13 +43,13 @@ afterEach(() => {
   element.remove()
   vi.useRealTimers()
   vi.unstubAllGlobals()
-  vi.mocked(api).mockReset()
+  api.mockReset()
 })
 
 async function render(reads: TaskDetail[], listedStatus: TaskDetail['summary']['status'] = 'idle') {
   const onRecord = vi.fn()
   const onBrief = vi.fn()
-  vi.mocked(api).mockImplementation(async (path: string) => {
+  api.mockImplementation(async (path: string) => {
     if (path.endsWith('/prompt')) return { accepted: true }
     return reads.length > 1 ? reads.shift() : reads[0]
   })
@@ -78,15 +82,15 @@ describe('what goes across when a conversation moves to another Harness', () => 
     const { onBrief } = await render([source(said), reply], 'running')
     await writeNote()
     await act(async () => vi.advanceTimersByTimeAsync(11_000))
-    expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['tasks/source', 'tasks/source/prompt'])
+    expect(api.mock.calls.map(([path]) => path)).toEqual(['tasks/source', 'tasks/source/prompt'])
     await act(async () => vi.advanceTimersByTimeAsync(1000))
     expect(onBrief).toHaveBeenCalledWith('note')
     expect(text()).toContain('The note')
-    expect(vi.mocked(api)).toHaveBeenCalledTimes(3)
+    expect(api).toHaveBeenCalledTimes(3)
   })
   it('sizes the record as the Host writes it and names attachments only when there are some', async () => {
     await render([source(said)])
-    expect(vi.mocked(api)).toHaveBeenCalledTimes(1)
+    expect(api).toHaveBeenCalledTimes(1)
     expect(text()).toContain(`1 轮 · 约 ${(('Fix the parser'.length + 2_000 + 'Done'.length) / 1000).toFixed(1)} 千字`)
     expect(text()).not.toContain('附件与图片不会跟过去')
     act(() => root.unmount())
@@ -118,7 +122,7 @@ describe('what goes across when a conversation moves to another Harness', () => 
     expect(onRecord).toHaveBeenLastCalledWith('a')
     // The size is of the record that goes: without the asking and its failure.
     expect(text()).toContain('1 轮 · 约')
-    const prompt = vi.mocked(api).mock.calls.find(([path]) => path.endsWith('/prompt'))![1] as { body: { prompt: string } }
+    const prompt = api.mock.calls.find(([path]) => path.endsWith('/prompt'))![1] as { body: { prompt: string } }
     expect(prompt.body.prompt).toContain('不超过 1500 字')
     expect(prompt.body.prompt).toContain('不写密钥、令牌、密码等凭据')
   })
@@ -199,22 +203,22 @@ describe('reading earlier segments of a moved conversation', () => {
     })
   }
   it('reads one predecessor per request all the way to the oldest segment, and stops at a repeated ID', async () => {
-    vi.mocked(api).mockImplementation(async path => {
+    api.mockImplementation(async path => {
       const index = Number(path.slice('tasks/segment-'.length))
       const detail = segments[index]!
       if (index === 0) return { ...detail, summary: { ...detail.summary, forkOf: segments[11]!.summary.forkOf } }
       return detail
     })
     await show()
-    expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['tasks/segment-11'])
+    expect(api.mock.calls.map(([path]) => path)).toEqual(['tasks/segment-11'])
     for (let i = 10; i >= 0; i--) {
       await click('读取更早的记录')
-      expect(vi.mocked(api).mock.calls.at(-1)?.[0]).toBe('tasks/segment-' + i)
+      expect(api.mock.calls.at(-1)?.[0]).toBe('tasks/segment-' + i)
     }
     expect([...element.querySelectorAll('.move-history')].map(node => node.textContent)).toEqual(
       segments.map((_, i) => expect.stringContaining('original-' + i)),
     )
-    expect(vi.mocked(api)).toHaveBeenCalledTimes(12)
+    expect(api).toHaveBeenCalledTimes(12)
     expect(text()).toContain('更早的记录重复指向已显示的会话')
     vi.mocked(Transcript).mockClear()
     await show({ ...snapshot, tasks: [...snapshot.tasks] })
@@ -224,11 +228,11 @@ describe('reading earlier segments of a moved conversation', () => {
     expect(text()).toContain('original-6')
   })
   it('allows a transient read failure to be retried without losing the record', async () => {
-    vi.mocked(api).mockRejectedValueOnce(new Error('temporary')).mockResolvedValue(segments[11])
+    api.mockRejectedValueOnce(new Error('temporary')).mockResolvedValue(segments[11])
     await show()
     expect(text()).toContain('读取之前的记录失败')
     await click('重新读取')
     expect(text()).toContain('original-11')
-    expect(vi.mocked(api)).toHaveBeenCalledTimes(2)
+    expect(api).toHaveBeenCalledTimes(2)
   })
 })

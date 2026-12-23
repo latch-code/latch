@@ -134,7 +134,7 @@ describe('computers on the start page and in the computer menu', () => {
     expect(render()).not.toContain('添加电脑')
   })
 
-  it('limits a remote page’s start-computer list to this Mac and that remote computer itself', () => {
+  it('limits the start list of a computer’s own window to this Mac and that computer itself', () => {
     const thirdId = 'c'.repeat(52)
     const view: ComputersView = {
       computers: [
@@ -143,8 +143,8 @@ describe('computers on the start page and in the computer menu', () => {
         computer({ hostId: thirdId, name: 'gpu-box' }),
       ],
     }
-    expect(startComputers(view, false).map(item => item.hostId)).toEqual([localId, remoteId, thirdId])
-    expect(startComputers(view, false, remoteId).map(item => item.hostId)).toEqual([localId, remoteId])
+    expect(startComputers(view, { current: remoteId }).map(item => item.hostId)).toEqual([localId, remoteId, thirdId])
+    expect(startComputers(view, { current: remoteId, ownWindow: true }).map(item => item.hostId)).toEqual([localId, remoteId])
   })
 })
 

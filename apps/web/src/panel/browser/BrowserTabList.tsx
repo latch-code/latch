@@ -1,9 +1,9 @@
-import '../../styles/lazy/browser.css'
 import { useEffect, useState } from 'react'
 import { Monitor } from 'lucide-react'
 import { Hint, Icon, Loading, GlobeGlyph } from '@latch-code/ui'
 import { AgentsGlyph } from '../../agents/AgentAvatar.tsx'
-import { api, errorMessage } from '../../core/api.ts'
+import { errorMessage } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { defineCopy } from '../../core/i18n.ts'
 
@@ -58,6 +58,7 @@ export function tabStateText(tab: ListedTab): string | undefined {
  * page itself shows only in the desktop app on that Mac; seeing or driving it from here is not built.
  */
 export function BrowserTabList({ sessionId, shown }: { sessionId: string; shown: boolean }) {
+  const api = useApi()
   const [tabs, setTabs] = useState<ListedTab[]>()
   const [available, setAvailable] = useState(true)
   const [failure, setFailure] = useState<string>()
@@ -84,7 +85,7 @@ export function BrowserTabList({ sessionId, shown }: { sessionId: string; shown:
       controller.abort()
       clearInterval(timer)
     }
-  }, [sessionId, shown])
+  }, [api, sessionId, shown])
 
   return (
     <section className="browser-list" aria-label={COPY.browser}>

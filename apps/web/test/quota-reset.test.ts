@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HarnessQuota } from '@latch-code/protocol'
+import { hostApi, pageApi as api } from '../src/core/api.ts'
 import { setLocale } from '../src/core/i18n.ts'
 import { quotaNeedsRefresh } from '../src/usage/UsageChip.tsx'
 import { exhaustedNoticeWords, expiryWords, harnessLimits, passWords } from '../src/usage/limits.ts'
@@ -8,6 +9,7 @@ import {
   armQuotaReset,
   bindQuotaResetAuthority,
   cancelQuotaReset,
+  forgetQuotaResets,
   getQuotaResetState,
   submitQuotaReset,
 } from '../src/usage/surface.ts'
@@ -21,11 +23,12 @@ let authoritySeq = 0
 
 beforeEach(() => {
   setLocale('zh-CN')
-  bindQuotaResetAuthority(`test-authority:${++authoritySeq}`)
+  bindQuotaResetAuthority(api, `test-authority:${++authoritySeq}`)
 })
 
 afterEach(() => {
   setLocale('zh-CN')
+  forgetQuotaResets()
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
@@ -139,15 +142,15 @@ describe('quota reset controller state machine', () => {
     )
     vi.stubGlobal('fetch', fetcher)
 
-    expect(getQuotaResetState('codex')).toEqual({ phase: 'idle' })
-    armQuotaReset('codex')
-    expect(getQuotaResetState('codex')).toEqual({ phase: 'confirm' })
-    cancelQuotaReset('codex')
-    expect(getQuotaResetState('codex')).toEqual({ phase: 'idle' })
+    expect(getQuotaResetState(api, 'codex')).toEqual({ phase: 'idle' })
+    armQuotaReset(api, 'codex')
+    expect(getQuotaResetState(api, 'codex')).toEqual({ phase: 'confirm' })
+    cancelQuotaReset(api, 'codex')
+    expect(getQuotaResetState(api, 'codex')).toEqual({ phase: 'idle' })
 
-    armQuotaReset('codex')
-    const submitting = submitQuotaReset('codex')
-    const inFlightState = getQuotaResetState('codex')
+    armQuotaReset(api, 'codex')
+    const submitting = submitQuotaReset(api, 'codex')
+    const inFlightState = getQuotaResetState(api, 'codex')
     expect(inFlightState.phase).toBe('submitting')
     expect(inFlightState.requestId).toMatch(/^[0-9a-f-]{36}$/u)
 
@@ -158,10 +161,10 @@ describe('quota reset controller state machine', () => {
     expect(JSON.parse(init?.body as string)).toEqual({ requestId: inFlightState.requestId })
 
     // Cancelling or re-arming during submission is ignored.
-    cancelQuotaReset('codex')
-    armQuotaReset('codex')
-    abandonQuotaReset('codex')
-    expect(getQuotaResetState('codex').phase).toBe('submitting')
+    cancelQuotaReset(api, 'codex')
+    armQuotaReset(api, 'codex')
+    abandonQuotaReset(api, 'codex')
+    expect(getQuotaResetState(api, 'codex').phase).toBe('submitting')
 
     resolvePost(
       Response.json({
@@ -179,7 +182,7 @@ describe('quota reset controller state machine', () => {
     )
     await submitting
 
-    expect(getQuotaResetState('codex')).toEqual({
+    expect(getQuotaResetState(api, 'codex')).toEqual({
       phase: 'done',
       outcome: 'reset',
       remaining: 1,
@@ -187,9 +190,9 @@ describe('quota reset controller state machine', () => {
 
     // Auto-returns to idle after DONE_HOLD_MS (3600ms).
     vi.advanceTimersByTime(3_599)
-    expect(getQuotaResetState('codex').phase).toBe('done')
+    expect(getQuotaResetState(api, 'codex').phase).toBe('done')
     vi.advanceTimersByTime(1)
-    expect(getQuotaResetState('codex')).toEqual({ phase: 'idle' })
+    expect(getQuotaResetState(api, 'codex')).toEqual({ phase: 'idle' })
   })
 
   it('transitions 504 agent-timeout to unknown retaining requestId and settles via GET without POST when done', async () => {
@@ -197,17 +200,17 @@ describe('quota reset controller state machine', () => {
     fetcher.mockResolvedValueOnce(Response.json({ error: 'agent-timeout', message: 'Harness 重置额度超时，请稍后重试' }, { status: 504 }))
     vi.stubGlobal('fetch', fetcher)
 
-    await submitQuotaReset('codex')
-    const unknownState = getQuotaResetState('codex')
+    await submitQuotaReset(api, 'codex')
+    const unknownState = getQuotaResetState(api, 'codex')
     expect(unknownState.phase).toBe('unknown')
     expect(unknownState.requestId).toMatch(/^[0-9a-f-]{36}$/u)
     expect(unknownState.error).toBe('Harness 没有在时限内答复。')
 
     const originalRequestId = unknownState.requestId!
     // Arming or cancelling cannot clear an unknown receipt; only explicit abandon can.
-    armQuotaReset('codex')
-    cancelQuotaReset('codex')
-    expect(getQuotaResetState('codex').phase).toBe('unknown')
+    armQuotaReset(api, 'codex')
+    cancelQuotaReset(api, 'codex')
+    expect(getQuotaResetState(api, 'codex').phase).toBe('unknown')
 
     fetcher.mockResolvedValueOnce(
       Response.json({
@@ -224,11 +227,11 @@ describe('quota reset controller state machine', () => {
       }),
     )
 
-    await submitQuotaReset('codex')
+    await submitQuotaReset(api, 'codex')
     expect(fetcher).toHaveBeenCalledTimes(2)
     expect(fetcher.mock.calls[1]?.[0]).toBe(`/link/api/agents/codex/quota/resets/${originalRequestId}`)
     expect(fetcher.mock.calls[1]?.[1]?.method).toBe('GET')
-    expect(getQuotaResetState('codex')).toEqual({
+    expect(getQuotaResetState(api, 'codex')).toEqual({
       phase: 'done',
       outcome: 'reset',
       remaining: 1,
@@ -240,8 +243,8 @@ describe('quota reset controller state machine', () => {
     fetcher.mockResolvedValueOnce(Response.json({ error: 'agent-timeout', message: 'Harness 重置额度超时，请稍后重试' }, { status: 504 }))
     vi.stubGlobal('fetch', fetcher)
 
-    await submitQuotaReset('codex')
-    const firstId = getQuotaResetState('codex').requestId!
+    await submitQuotaReset(api, 'codex')
+    const firstId = getQuotaResetState(api, 'codex').requestId!
 
     // Case A: GET returns 202 pending -> replays POST with firstId -> done.
     fetcher
@@ -256,21 +259,21 @@ describe('quota reset controller state machine', () => {
         }),
       )
 
-    await submitQuotaReset('codex')
+    await submitQuotaReset(api, 'codex')
     expect(fetcher).toHaveBeenCalledTimes(3)
     expect(fetcher.mock.calls[1]?.[0]).toBe(`/link/api/agents/codex/quota/resets/${firstId}`)
     expect(fetcher.mock.calls[1]?.[1]?.method).toBe('GET')
     expect(fetcher.mock.calls[2]?.[0]).toBe('/link/api/agents/codex/quota/reset')
     expect(fetcher.mock.calls[2]?.[1]?.method).toBe('POST')
     expect(JSON.parse(fetcher.mock.calls[2]?.[1]?.body as string)).toEqual({ requestId: firstId })
-    expect(getQuotaResetState('codex')).toEqual({
+    expect(getQuotaResetState(api, 'codex')).toEqual({
       phase: 'done',
       outcome: 'already-redeemed',
       remaining: 0,
     })
 
     // Reset state, trigger another 504 unknown, and test Case B: 404 quota-reset-missing -> replays POST with secondId.
-    bindQuotaResetAuthority(`test-authority:${++authoritySeq}`)
+    bindQuotaResetAuthority(api, `test-authority:${++authoritySeq}`)
     fetcher.mockReset()
     fetcher
       .mockResolvedValueOnce(Response.json({ error: 'agent-timeout', message: 'timeout' }, { status: 504 }))
@@ -285,16 +288,16 @@ describe('quota reset controller state machine', () => {
         }),
       )
 
-    await submitQuotaReset('codex')
-    const secondId = getQuotaResetState('codex').requestId!
+    await submitQuotaReset(api, 'codex')
+    const secondId = getQuotaResetState(api, 'codex').requestId!
     expect(secondId).not.toBe(firstId)
 
-    await submitQuotaReset('codex')
+    await submitQuotaReset(api, 'codex')
     expect(fetcher).toHaveBeenCalledTimes(3)
     expect(fetcher.mock.calls[1]?.[0]).toBe(`/link/api/agents/codex/quota/resets/${secondId}`)
     expect(fetcher.mock.calls[2]?.[0]).toBe('/link/api/agents/codex/quota/reset')
     expect(JSON.parse(fetcher.mock.calls[2]?.[1]?.body as string)).toEqual({ requestId: secondId })
-    expect(getQuotaResetState('codex')).toEqual({
+    expect(getQuotaResetState(api, 'codex')).toEqual({
       phase: 'done',
       outcome: 'reset',
       remaining: 1,
@@ -316,13 +319,13 @@ describe('quota reset controller state machine', () => {
       )
     vi.stubGlobal('fetch', fetcher)
 
-    await submitQuotaReset('codex')
-    const failed = getQuotaResetState('codex')
+    await submitQuotaReset(api, 'codex')
+    const failed = getQuotaResetState(api, 'codex')
     expect(failed.phase).toBe('error')
     expect(failed.requestId).toBeUndefined()
     expect(failed.error).toBe('Harness 尚未登录，请先登录后重试')
 
-    await submitQuotaReset('codex')
+    await submitQuotaReset(api, 'codex')
     expect(fetcher).toHaveBeenCalledTimes(2)
     expect(fetcher.mock.calls[1]?.[0]).toBe('/link/api/agents/codex/quota/reset')
     expect(fetcher.mock.calls[1]?.[1]?.method).toBe('POST')
@@ -330,7 +333,7 @@ describe('quota reset controller state machine', () => {
     const firstId = (JSON.parse(fetcher.mock.calls[0]?.[1]?.body as string) as { requestId: string }).requestId
     const retryId = (JSON.parse(fetcher.mock.calls[1]?.[1]?.body as string) as { requestId: string }).requestId
     expect(retryId).not.toBe(firstId)
-    expect(getQuotaResetState('codex')).toEqual({
+    expect(getQuotaResetState(api, 'codex')).toEqual({
       phase: 'done',
       outcome: 'reset',
       remaining: 1,
@@ -348,13 +351,13 @@ describe('quota reset controller state machine', () => {
     )
     vi.stubGlobal('fetch', fetcher)
 
-    armQuotaReset('codex')
-    const submitting = submitQuotaReset('codex')
-    expect(getQuotaResetState('codex').phase).toBe('submitting')
+    armQuotaReset(api, 'codex')
+    const submitting = submitQuotaReset(api, 'codex')
+    expect(getQuotaResetState(api, 'codex').phase).toBe('submitting')
 
     // Authority changes while request is still in flight: clears immediately and ignores stale reply.
-    bindQuotaResetAuthority(`test-authority:${++authoritySeq}`)
-    expect(getQuotaResetState('codex')).toEqual({ phase: 'idle' })
+    bindQuotaResetAuthority(api, `test-authority:${++authoritySeq}`)
+    expect(getQuotaResetState(api, 'codex')).toEqual({ phase: 'idle' })
 
     resolvePost(
       Response.json({
@@ -365,13 +368,58 @@ describe('quota reset controller state machine', () => {
       }),
     )
     await submitting
-    expect(getQuotaResetState('codex')).toEqual({ phase: 'idle' })
+    expect(getQuotaResetState(api, 'codex')).toEqual({ phase: 'idle' })
 
     // Explicit abandon clears an unknown state.
     fetcher.mockResolvedValueOnce(Response.json({ error: 'agent-timeout', message: 'timeout' }, { status: 504 }))
-    await submitQuotaReset('codex')
-    expect(getQuotaResetState('codex').phase).toBe('unknown')
-    abandonQuotaReset('codex')
-    expect(getQuotaResetState('codex')).toEqual({ phase: 'idle' })
+    await submitQuotaReset(api, 'codex')
+    expect(getQuotaResetState(api, 'codex').phase).toBe('unknown')
+    abandonQuotaReset(api, 'codex')
+    expect(getQuotaResetState(api, 'codex')).toEqual({ phase: 'idle' })
+  })
+  it('keeps one Host’s unknown receipt when another’s authority changes, and drops every Host’s on sign-out', async () => {
+    const hostA = hostApi('b'.repeat(52))
+    const hostB = hostApi('c'.repeat(52))
+    const timeout = () => Response.json({ error: 'agent-timeout', message: 'timeout' }, { status: 504 })
+    const done = () => Response.json({ requestId: 'x', harnessId: 'codex', state: 'done', outcome: 'reset' })
+    const fetcher = vi.fn<typeof fetch>()
+    vi.stubGlobal('fetch', fetcher)
+    bindQuotaResetAuthority(hostA, 'device-on-a')
+    bindQuotaResetAuthority(hostB, 'device-on-b')
+
+    fetcher.mockResolvedValueOnce(timeout()).mockResolvedValueOnce(timeout())
+    await submitQuotaReset(hostA, 'codex')
+    await submitQuotaReset(hostB, 'codex')
+    const receipt = getQuotaResetState(hostA, 'codex')
+    expect(receipt).toMatchObject({ phase: 'unknown', requestId: expect.stringMatching(/^[0-9a-f-]{36}$/u) })
+    expect(getQuotaResetState(hostB, 'codex').requestId).not.toBe(receipt.requestId)
+
+    bindQuotaResetAuthority(hostB, 'device-on-b-with-other-scopes')
+    expect(getQuotaResetState(hostB, 'codex')).toEqual({ phase: 'idle' })
+    expect(getQuotaResetState(hostA, 'codex')).toEqual(receipt)
+
+    // Checked, then sent again, on Host A under the first ID; still unanswered, so it stays unknown.
+    fetcher.mockReset()
+    fetcher
+      .mockResolvedValueOnce(Response.json({ error: 'quota-reset-missing', message: 'missing' }, { status: 404 }))
+      .mockResolvedValueOnce(timeout())
+    await submitQuotaReset(hostA, 'codex')
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+      hostA.url(`agents/codex/quota/resets/${receipt.requestId}`),
+      hostA.url('agents/codex/quota/reset'),
+    ])
+    expect(JSON.parse(fetcher.mock.calls[1]![1]!.body as string)).toEqual({ requestId: receipt.requestId })
+    expect(getQuotaResetState(hostA, 'codex')).toMatchObject({ phase: 'unknown', requestId: receipt.requestId })
+
+    // Signing out: Host A's receipt and Host B's request still on its way both go, and B's late answer changes nothing.
+    let answer!: (response: Response) => void
+    fetcher.mockImplementationOnce(() => new Promise<Response>(resolve => (answer = resolve)))
+    const late = submitQuotaReset(hostB, 'codex')
+    expect(getQuotaResetState(hostB, 'codex').phase).toBe('submitting')
+    forgetQuotaResets()
+    expect([hostA, hostB].map(host => getQuotaResetState(host, 'codex').phase)).toEqual(['idle', 'idle'])
+    answer(done())
+    await late
+    expect([hostA, hostB].map(host => getQuotaResetState(host, 'codex').phase)).toEqual(['idle', 'idle'])
   })
 })

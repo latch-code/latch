@@ -3,12 +3,16 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { AppSnapshot, DeviceScope, TaskDetail } from '@latch-code/protocol'
-import { api } from '../src/core/api.ts'
+import { pageApi } from '../src/core/api.ts'
 import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
 import { useHarness } from '../src/core/useHarness.ts'
 import type { LatchShell, ShellLifecycle } from '../src/core/shell.ts'
 
-vi.mock('../src/core/api.ts', async original => ({ ...(await original<typeof import('../src/core/api.ts')>()), api: vi.fn() }))
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 vi.mock('../src/core/eventStream.ts', async original => ({
   ...(await original<typeof import('../src/core/eventStream.ts')>()),
   connectEventStream: vi.fn(),
@@ -16,7 +20,7 @@ vi.mock('../src/core/eventStream.ts', async original => ({
 
 afterEach(() => {
   vi.unstubAllGlobals()
-  vi.mocked(api).mockReset()
+  api.mockReset()
   vi.mocked(connectEventStream).mockReset()
 })
 
@@ -71,7 +75,7 @@ async function opened() {
     detail: detailOf('a', ['m1', 'm2', 'm3']) as TaskDetail | null,
     blocked: undefined as Promise<void> | undefined,
   }
-  vi.mocked(api).mockImplementation(async (path, init) => {
+  api.mockImplementation(async (path, init) => {
     if (path === 'snapshot') return host.snapshot
     if (path.startsWith('tasks/other')) return { ...detailOf(host.snapshot.instanceId, ['o1']), summary: other }
     const blocked = host.blocked
@@ -224,7 +228,7 @@ it('never brings the previous instance’s transcript back after looking at anot
 async function underShell(shell: LatchShell) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   window.latchShell = shell
-  vi.mocked(api).mockImplementation(async path => (path === 'snapshot' ? snapshotOf('a') : null))
+  api.mockImplementation(async path => (path === 'snapshot' ? snapshotOf('a') : null))
   const reconnect = vi.fn()
   let handlers!: EventStreamHandlers
   let open = false

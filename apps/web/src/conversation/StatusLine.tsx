@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useMounted } from '../hooks/useMounted.ts'
 
 import type { HarnessLogin, TaskDetail } from '@latch-code/protocol'
 import { Button, ICON_STROKE, Icon, AlertGlyph, CircleCheckGlyph, WarningGlyph } from '@latch-code/ui'
 import { phaseText, runEndLine, runStatus, type LivePhaseOptions, type RunMessageFacts, type RunStatus } from '../conversation.ts'
 import { ApiError, isUncertain } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { RECOVERY_COPY } from '../core/securityCopy.ts'
 import { attend, checkSettle } from '../core/attend.ts'
-import { hostNow, useTicker } from '../core/hostClock.ts'
+import { useHostNow, useTicker } from '../core/hostClock.ts'
 import { HarnessLoginSteps } from '../components/HarnessLogin.tsx'
 import type { LoginSurface } from '../panel/terminal/loginRuns.ts'
 import { personStatus } from '../agents/personWords.ts'
@@ -81,7 +83,7 @@ export function StatusLine({
   onView,
 }: StatusLineProps) {
   useTicker(frozenAt === undefined ? 'second' : false)
-  const now = hostNow()
+  const now = useHostNow()
   const fallbackElapsed = fallbackStart === undefined ? undefined : Math.max(0, Date.now() - fallbackStart)
   const said = runStatus(detail, {
     cancelling,
@@ -138,16 +140,11 @@ const pause = (ms: number) =>
  * answers, the button stays away until the session's place changes.
  */
 function useUnknownCheck(summary: TaskDetail['summary'], onError: ((error: unknown) => void) | undefined) {
+  const api = useApi()
   const settle = checkSettle(summary)
   const [busy, setBusy] = useState(false)
   const [sent, setSent] = useState<string>()
-  const alive = useRef(true)
-  useEffect(() => {
-    alive.current = true
-    return () => {
-      alive.current = false
-    }
-  }, [])
+  const alive = useMounted()
   const id = summary.id
   const run = useCallback(() => {
     if (settle === undefined || busy) return
@@ -155,7 +152,7 @@ function useUnknownCheck(summary: TaskDetail['summary'], onError: ((error: unkno
     void (async () => {
       for (let attempt = 1; ; attempt++) {
         try {
-          await attend(id, { settle, checked: true })
+          await attend(api, id, { settle, checked: true })
           if (alive.current) setSent(`${id}\n${settle}`)
           break
         } catch (cause) {
@@ -170,7 +167,7 @@ function useUnknownCheck(summary: TaskDetail['summary'], onError: ((error: unkno
       }
       if (alive.current) setBusy(false)
     })()
-  }, [id, settle, busy, onError])
+  }, [id, settle, busy, onError, api])
   return { busy, run, sent: settle !== undefined && sent === `${id}\n${settle}` }
 }
 

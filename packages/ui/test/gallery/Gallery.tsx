@@ -1700,6 +1700,7 @@ function Notices() {
         会话出现异常时，可能与适配器和程序的版本不配套有关。
       </Hint>
       <Hint label="由 OpenCode 决定" />
+      <Hint inline label="这台电脑离线时不会运行" />
       <InlineNotice tone="warn" title="连接已中断，正在重连…" action={<Button size="xs">重试</Button>}>
         已显示的内容都在，重连后会补齐这一轮的输出。
       </InlineNotice>

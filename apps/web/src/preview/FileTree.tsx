@@ -29,7 +29,8 @@ import {
   RefreshGlyph,
   SearchGlyph,
 } from '@latch-code/ui'
-import { api, errorMessage, MessageError } from '../core/api.ts'
+import { errorMessage, MessageError, type HostApi } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { fileTreeCache } from '../core/sessionCache.ts'
 import { fileRefusalText } from '../core/securityCopy.ts'
 import { currentShell, revealLabel, shellFiles } from '../core/shell.ts'
@@ -179,12 +180,14 @@ export const FileTree = memo(function FileTree({
   initialView?: FileTreeView
   onViewChange?(view: FileTreeView): void
 }) {
+  const api = useApi()
   const open = useContext(FileOpenContext)
   const copy = useCopy()
   const editors = useEditors()
   const contextKey = fileContextKey(context)
   const [showHidden, setShowHidden] = useState(initialView?.showHidden ?? false)
-  const treeCacheKey = `${contextKey}\0${showHidden ? '1' : '0'}`
+  // A session's id is unique across computers and the cache forgets by it; a project's is not.
+  const treeCacheKey = `${context.kind === 'session' ? '' : api.scope}${contextKey}\0${showHidden ? '1' : '0'}`
   const initialCachedTree = fileTreeCache.get(treeCacheKey)
   const [roots, setRoots] = useState<FileDirectoryListing['roots']>(() => initialCachedTree?.roots ?? [])
   const [branches, setBranches] = useState<Record<string, Branch>>(() => initialCachedTree?.branches ?? {})
@@ -217,7 +220,7 @@ export const FileTree = memo(function FileTree({
   openBranches.current = expanded
   const contextRef = useRef(context)
   contextRef.current = context
-  const lastContext = useRef<{ key: string; showHidden: boolean } | undefined>(undefined)
+  const lastContext = useRef<{ api: HostApi; key: string; showHidden: boolean } | undefined>(undefined)
   const nativeLocal = useRef(local)
   nativeLocal.current = local
   const action = useRef<AbortController | undefined>(undefined)
@@ -229,7 +232,7 @@ export const FileTree = memo(function FileTree({
       action.current = undefined
       setActing(false)
     },
-    [contextKey, local],
+    [api, contextKey, local],
   )
   const load = useCallback(
     async (root: string, path: string) => {
@@ -312,7 +315,7 @@ export const FileTree = memo(function FileTree({
         if (controllers.current.get(key) === controller) controllers.current.delete(key)
       }
     },
-    [contextKey, showHidden],
+    [api, contextKey, showHidden],
   )
   useEffect(() => {
     if (!roots.length) return
@@ -325,8 +328,9 @@ export const FileTree = memo(function FileTree({
   useEffect(() => {
     const controller = new AbortController()
     const priorExpanded = [...openBranches.current]
-    const reset = lastContext.current?.key !== contextKey || lastContext.current.showHidden !== showHidden
-    lastContext.current = { key: contextKey, showHidden }
+    const reset =
+      lastContext.current?.api !== api || lastContext.current.key !== contextKey || lastContext.current.showHidden !== showHidden
+    lastContext.current = { api, key: contextKey, showHidden }
     const warm = reset ? fileTreeCache.get(treeCacheKey) : undefined
     if (reset && !warm) setLoading(true)
     else {
@@ -393,7 +397,7 @@ export const FileTree = memo(function FileTree({
       for (const request of controllers.current.values()) request.abort()
       controllers.current.clear()
     }
-  }, [contextKey, treeCacheKey, generation, showHidden, revision])
+  }, [api, contextKey, treeCacheKey, generation, showHidden, revision])
   // A folder whose only entry is a folder reads as one row, so opening one opens the rest of the run.
   useEffect(() => {
     for (const key of expanded) {
@@ -413,14 +417,14 @@ export const FileTree = memo(function FileTree({
     setActing(true)
     setNotice('')
     try {
-      const file = await readTreeFile(context, { root: row.root, path: row.path }, controller.signal)
+      const file = await readTreeFile(api, context, { root: row.root, path: row.path }, controller.signal)
       if (!nativeLocal.current || fileContextKey(contextRef.current) !== contextKey) return
       if (kind === 'copy') {
         const path = treeFullPath(file, folders, cwd)
         if (!path) throw new MessageError(COPY.missingFolder)
         await copy.copy(path)
       } else {
-        const shell = shellFiles()
+        const shell = shellFiles(api)
         const allowed =
           kind === 'reveal'
             ? file.actions.reveal
@@ -432,7 +436,7 @@ export const FileTree = memo(function FileTree({
         if (!shell || shell.protocolVersion !== 2 || !allowed) throw new MessageError(COPY.cannotOpen)
         const owner = context.kind === 'session' ? context.sessionId : { workspaceId: context.workspaceId, harnessId: context.harnessId }
         const result =
-          kind === 'editor' ? await openInEditor(owner, { handle: file.handle }) : await shell[kind](owner, { handle: file.handle })
+          kind === 'editor' ? await openInEditor(api, owner, { handle: file.handle }) : await shell[kind](owner, { handle: file.handle })
         if (result.status === 'canceled') return
         if (result.status === 'busy') throw new MessageError(COPY.busy)
         if (result.status === 'refused' || result.status === 'failed') throw new MessageError(fileRefusalText(result.code))
@@ -567,7 +571,7 @@ export const FileTree = memo(function FileTree({
   const editorText = editorLabel(editors)
   const fileItems = (row: TreeRow): MenuItem[] => {
     const full = local ? treeFullPath({ root: row.root, path: row.path }, folders, cwd) : undefined
-    const native = local && shellFiles()?.protocolVersion === 2
+    const native = local && shellFiles(api)?.protocolVersion === 2
     return [
       ...(onMention
         ? [

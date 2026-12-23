@@ -721,7 +721,7 @@ describe('visual capture of the real product', () => {
     await row(sessions.done).waitFor({ state: 'detached' })
     await row(sessions.hidden).waitFor()
     // The search of message text answers on its own time, and its results push the list down.
-    await list.locator('.content-search[aria-busy="false"]').waitFor()
+    await list.locator('.message-search[aria-busy="false"]').waitFor()
     await settleMotion(target)
     await recorder.capture(target, viewport, 'navigation-search', 'searching titles and message text')
     await list.getByRole('button', { name: '取消', exact: true }).click()

@@ -3,9 +3,15 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot } from '@latch-code/protocol'
-import * as apiModule from '../src/core/api.ts'
+import { pageApi } from '../src/core/api.ts'
 import { useDelayedFlag } from '../src/hooks/useSteady.ts'
 import { useDelegation, type Delegation } from '../src/agents/useAgentWrites.ts'
+
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -66,7 +72,7 @@ describe('agent message sending loading stability', () => {
     const refreshPending = new Promise<void>(resolve => {
       releaseRefresh = resolve
     })
-    vi.spyOn(apiModule, 'api').mockResolvedValue({ sessionId: 'sess_first_1' })
+    api.mockResolvedValue({ sessionId: 'sess_first_1' })
 
     const snapshot = { device: { id: 'dev_test' } } as AppSnapshot
     let delegation!: Delegation
@@ -105,5 +111,25 @@ describe('agent message sending loading stability', () => {
     })
     expect(delegation.sendingFor('agt_1')).toBe(false)
     expect(delegation.outgoingFor('agt_1')).toBeNull()
+  })
+
+  it('drops a first message shown ahead of its chat when this device may no longer see private chats', async () => {
+    api.mockResolvedValue({ sessionId: 'sess_first_2' })
+    let dataScope: 'all' | 'work' = 'all'
+    let delegation!: Delegation
+    function Harness() {
+      delegation = useDelegation({ device: { id: 'dev_test', dataScope } } as AppSnapshot, async () => {})
+      return null
+    }
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+    await act(async () => root!.render(createElement(Harness)))
+    await act(async () => {
+      await delegation.start({ customAgentId: 'agt_1', prompt: '只给你看' })
+    })
+    expect(delegation.acceptedForSession('sess_first_2')?.submission.prompt).toBe('只给你看')
+    dataScope = 'work'
+    await act(async () => root!.render(createElement(Harness)))
+    expect(delegation.acceptedForSession('sess_first_2')).toBeUndefined()
   })
 })

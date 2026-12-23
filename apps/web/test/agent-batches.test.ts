@@ -5,8 +5,14 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { AgentBatch, AgentBatchItem, AppSnapshot } from '@latch-code/protocol'
 import { AgentBatches } from '../src/agents/AgentBatches.tsx'
 import { batchPlacement, batchProgress, useAgentBatches } from '../src/agents/agentBatches.ts'
-import * as requests from '../src/core/api.ts'
+import { pageApi } from '../src/core/api.ts'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
+
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 
 const createdAt = '2026-12-01T12:30:00Z'
 const item = (id: string, status: AgentBatchItem['status'], overrides: Partial<AgentBatchItem> = {}): AgentBatchItem => ({
@@ -34,6 +40,7 @@ afterEach(() => {
   unmount?.()
   sessionStorage.clear()
   vi.restoreAllMocks()
+  api.mockReset()
   vi.unstubAllGlobals()
 })
 
@@ -106,7 +113,7 @@ it('keeps decisions ahead of 1,000 receipts, renders a page, and counts blocked 
 })
 
 it('holds the reviewed revision, then replays an unanswered control verbatim after leaving the chat', async () => {
-  const post = vi.spyOn(requests, 'api').mockRejectedValueOnce(new Error()).mockResolvedValueOnce({ accepted: true })
+  const post = api.mockRejectedValueOnce(new Error()).mockResolvedValueOnce({ accepted: true })
   const row = batch([item('one', 'queued')])
   const first = mount([row])
   act(() => first.button('暂停新派发').click())
@@ -150,10 +157,7 @@ it('discards late reads, suppresses token-driven refreshes and clears private da
   const delayed = new Promise(resolve => {
     complete = resolve
   })
-  const get = vi
-    .spyOn(requests, 'api')
-    .mockReturnValueOnce(delayed)
-    .mockResolvedValue({ batches: [row] })
+  const get = api.mockReturnValueOnce(delayed).mockResolvedValue({ batches: [row] })
   function Reader({ owner, scope }: { owner: string; scope: string }) {
     const snapshot = {
       catalog: { features: { agentBatches: true, singleAgentChat: true } },

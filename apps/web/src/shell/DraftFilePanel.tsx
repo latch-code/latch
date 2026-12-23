@@ -25,7 +25,7 @@ export function DraftFilePanel({ shell, inline = false }: { shell: ShellState; i
   const { draftFileContext: context, draftFileTabs: tabs, draftFilesOpen: open, setDraftFilesOpen } = shell
   if (!context || context.kind !== 'workspace') return null
   const workspace = shell.catalog?.workspaces.find(item => item.id === context.workspaceId)
-  const folders = shell.access.local && shell.access.admin ? shellFolders() : null
+  const folders = shell.access.local && shell.access.admin ? shellFolders(shell.api) : null
   const canCompose =
     shell.inputId === null && shell.homeComposerState.gate.kind === 'open' && !shell.submission.pending && !shell.submission.sending
   const onClose = () => setDraftFilesOpen(false)

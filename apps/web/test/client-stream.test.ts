@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { api, fileBytes, ApiError, ApiTimeoutError, ClientError, isUncertain, setAuthHooks } from '../src/core/api.ts'
+import { ApiError, ApiTimeoutError, ClientError, isUncertain, pageApi as api, setAuthHooks } from '../src/core/api.ts'
 import { ConfirmationError } from '../src/core/confirmations.ts'
 import {
   createRenewer,
@@ -584,7 +584,7 @@ describe('api()', () => {
     const renew = vi.fn(async () => true)
     const clear = setAuthHooks({ renew })
     try {
-      expect(Array.from(new Uint8Array(await fileBytes('A'.repeat(22), 4, 6)))).toEqual([1, 2, 3])
+      expect(Array.from(new Uint8Array(await api.fileBytes('A'.repeat(22), 4, 6)))).toEqual([1, 2, 3])
       expect(renew).toHaveBeenCalledOnce()
       expect(fetchMock).toHaveBeenCalledTimes(2)
       for (const [path, init] of fetchMock.mock.calls) {
@@ -599,8 +599,8 @@ describe('api()', () => {
   it('refuses a file path or invalid byte range before making a request', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
-    await expect(fileBytes('../private', 0)).rejects.toBeInstanceOf(ClientError)
-    await expect(fileBytes('A'.repeat(22), 10, 9)).rejects.toBeInstanceOf(ClientError)
+    await expect(api.fileBytes('../private', 0)).rejects.toBeInstanceOf(ClientError)
+    await expect(api.fileBytes('A'.repeat(22), 10, 9)).rejects.toBeInstanceOf(ClientError)
     expect(fetchMock).not.toHaveBeenCalled()
   })
   const json = (status: number, body: unknown) =>

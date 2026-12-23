@@ -11,6 +11,7 @@ import {
   type RefObject,
 } from 'react'
 import { flushSync } from 'react-dom'
+import { useApi } from '../core/hostScope.tsx'
 import { observeSize } from './sharedResize.ts'
 import {
   NEED_MARGIN,
@@ -84,6 +85,7 @@ export function useTranscriptWindow({
   keepIds,
   indexOf,
 }: TranscriptWindowInput): TranscriptWindow {
+  const heightsOwner = useApi().scope + sessionId
   const [printing, setPrinting] = useState(false)
   const active = enabled && !printing && scroller !== undefined
   const count = keys.length
@@ -102,7 +104,7 @@ export function useTranscriptWindow({
   if (active && !span) {
     const extent = (typeof window === 'undefined' ? 1000 : window.innerHeight) * (1 + WANT_MARGIN)
     const anchor = getReadingMessageId?.(sessionId)
-    span = initialSpan(count, index => turnHeights.height(sessionId, keys[index]!), extent, anchor ? indexOf(anchor) : undefined)
+    span = initialSpan(count, index => turnHeights.height(heightsOwner, keys[index]!), extent, anchor ? indexOf(anchor) : undefined)
     setState({ sessionId, span, first: keys[span.start] })
   }
 
@@ -137,7 +139,7 @@ export function useTranscriptWindow({
   const live = useRef({ active, sessionId, keys, keyIndex, span, mounted, indexOf, scroller })
   live.current = { active, sessionId, keys, keyIndex, span, mounted, indexOf, scroller }
   const [slots] = useState(() => new Map<string, HTMLElement>())
-  const [unstyled] = useState((): Array<{ key: string; element: HTMLElement; sessionId: string }> => [])
+  const [unstyled] = useState((): Array<{ key: string; element: HTMLElement; owner: string }> => [])
   const frame = useRef<number | null>(null)
   const pendingSpan = useRef<{ sessionId: string; span: TurnSpan } | undefined>(undefined)
 
@@ -205,13 +207,13 @@ export function useTranscriptWindow({
       let stop: (() => void) | undefined
       if (element.hasAttribute('data-turn')) {
         // A turn that mounts while `content-visibility` skips it takes its slot's height, so mounting it moves nothing.
-        const content = turnHeights.measuredContent(sessionId, turnKey)
+        const content = turnHeights.measuredContent(heightsOwner, turnKey)
         if (content !== undefined) element.style.containIntrinsicBlockSize = `auto ${content}px`
-        else unstyled.push({ key: turnKey, element, sessionId })
+        else unstyled.push({ key: turnKey, element, owner: heightsOwner })
         stop = observeSize(element, entry => {
           const height = entry.borderBoxSize?.[0]?.blockSize ?? element.getBoundingClientRect().height
           const box = entry.contentBoxSize?.[0]?.blockSize ?? entry.contentRect.height
-          turnHeights.measure(sessionId, turnKey, height, box)
+          turnHeights.measure(heightsOwner, turnKey, height, box)
           // The latest turn grows as it streams; what that moves arrives as a scroll.
           if (live.current.active && live.current.keyIndex.has(turnKey)) schedule()
         })
@@ -222,7 +224,7 @@ export function useTranscriptWindow({
       }
     },
     // A new session registers its turns again, so no height is kept under another session's name.
-    [slots, unstyled, sessionId, schedule],
+    [slots, unstyled, heightsOwner, schedule],
   )
 
   // A turn never measured takes its estimate. Every padding is read before any size is written, so mounting many turns
@@ -231,7 +233,7 @@ export function useTranscriptWindow({
     if (unstyled.length === 0) return
     const pending = unstyled.splice(0)
     const paddings = pending.map(({ element }) => (element.isConnected ? blockPadding(element) : 0))
-    for (const [index, { key, element, sessionId: owner }] of pending.entries()) {
+    for (const [index, { key, element, owner }] of pending.entries()) {
       if (element.isConnected) element.style.containIntrinsicBlockSize = `auto ${turnHeights.content(owner, key, paddings[index]!)}px`
     }
   })

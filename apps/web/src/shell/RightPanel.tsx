@@ -23,7 +23,6 @@ import { errorMessage } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { shellFolders } from '../core/shell.ts'
 import { projectOf } from '../sessions.ts'
-import { switchWorkView } from '../preferences.ts'
 import { SessionFacts, SessionFolders, frozenFolders, liveFolder } from './SessionEnvironment.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { SubagentConversationPanel } from './SubagentConversationPanel.tsx'
@@ -162,30 +161,7 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
   // Changes and outputs list the whole session's turns and files: shown, they read older turns not yet read.
   const panelVisible = shell.workspacePanelOpen && !shell.inspectedSubagentId
   useWholeHistory(current, panelVisible && (panelSelected === 'changes' || panelSelected === 'outputs'))
-  if (!(summary || filesVisible)) return null
-  if (shell.profileColumn && shell.profileShown) return <ProfileSlot owner={shell.profileShown.owner} />
-  const folderShell = access.local && access.admin ? shellFolders() : null
-  const project = summary ? (catalog ? projectOf(summary, catalog.workspaces) : undefined) : workspaceForFiles
-  // The title row's crumb holds these facts; a session without one keeps them under the launcher.
-  const noCrumb = !shell.project && (summary?.mode === 'chat' || !summary?.cwd)
-  const canCompose = gate.kind === 'open' && !submission.pending && !submission.sending && sessionBlock === undefined
   const offline = connection === 'reconnecting' || connection === 'offline'
-  /** Text for the draft, never sent from here; a page over the conversation steps aside so it can be read. */
-  const compose = (text: string) => {
-    submission.setDraft(previous => (previous.trim() ? `${previous}\n\n${text}` : text))
-    if (pageMode) setInfoPage(false)
-    composerRef.current?.focus()
-  }
-  const readsChanges = canViewChanges && readsProjectFiles(snapshot.device.dataScope)
-  // The page pipeline is this Mac's: the desktop's admin device with all data.
-  const showing = (key: PanelKey) => panelVisible && panelSelected === key
-  const revealContext = (kind: 'turn' | 'tool', messageId: string) => {
-    if (!summary || !access.scopes.has('view') || current?.summary.id !== summary.id) return
-    if (!shell.revealContextRow(summary.id, kind, messageId)) return
-    switchWorkView('chat')
-    if (shell.placement?.kind === 'sheet') shell.closePanel()
-    else if (pageMode) shell.closeInfoPage()
-  }
   const onPanelEscape = useCallback(() => {
     if (pageMode && !document.querySelector('dialog[open], :popover-open')) shell.closeInfoPage()
   }, [pageMode, shell.closeInfoPage])
@@ -206,6 +182,29 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
     ),
     [snapshot, offline, access, choose, shell.frameShortcut, onPanelEscape, shell.refresh],
   )
+  if (!(summary || filesVisible)) return null
+  if (shell.profileColumn && shell.profileShown) return <ProfileSlot owner={shell.profileShown.owner} />
+  const folderShell = access.local && access.admin ? shellFolders(shell.api) : null
+  const project = summary ? (catalog ? projectOf(summary, catalog.workspaces) : undefined) : workspaceForFiles
+  // The title row's crumb holds these facts; a session without one keeps them under the launcher.
+  const noCrumb = !shell.project && (summary?.mode === 'chat' || !summary?.cwd)
+  const canCompose = gate.kind === 'open' && !submission.pending && !submission.sending && sessionBlock === undefined
+  /** Text for the draft, never sent from here; a page over the conversation steps aside so it can be read. */
+  const compose = (text: string) => {
+    submission.setDraft(previous => (previous.trim() ? `${previous}\n\n${text}` : text))
+    if (pageMode) setInfoPage(false)
+    composerRef.current?.focus()
+  }
+  const readsChanges = canViewChanges && readsProjectFiles(snapshot.device.dataScope)
+  // The page pipeline is this Mac's: the desktop's admin device with all data.
+  const showing = (key: PanelKey) => panelVisible && panelSelected === key
+  const revealContext = (kind: 'turn' | 'tool', messageId: string) => {
+    if (!summary || !access.scopes.has('view') || current?.summary.id !== summary.id) return
+    if (!shell.revealContextRow(summary.id, kind, messageId)) return
+    shell.showView('chat')
+    if (shell.placement?.kind === 'sheet') shell.closePanel()
+    else if (pageMode) shell.closeInfoPage()
+  }
   return (
     <SessionPanels
       key={contextKey}

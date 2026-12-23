@@ -1,4 +1,3 @@
-import '../../styles/lazy/browser.css'
 import { shortcutMatches } from '../../workbenchShortcuts.ts'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Camera, Hand, RotateCw, SquareDashedMousePointer } from 'lucide-react'
@@ -29,7 +28,8 @@ import {
   Tooltip,
 } from '@latch-code/ui'
 import { AgentsGlyph } from '../../agents/AgentAvatar.tsx'
-import { api, errorMessage, MessageError } from '../../core/api.ts'
+import { errorMessage, MessageError } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import type {
   BrowserColorScheme,
   BrowserConsoleEntry,
@@ -542,6 +542,7 @@ function useObjectUrl(image: BrowserImage | null): string | undefined {
  * only what main reports, and its own overlays stand in with the tab's last frame.
  */
 export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, terminals, request, onCompose, onAttach }: BrowserPanelProps) {
+  const api = useApi()
   const id = useId()
   const sent = useRef(new Map<string, string>())
   // Main hid a tab: it is placed again from scratch.
@@ -616,8 +617,9 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
       if (shown) void shell.showing?.(null)
     }
   }, [shell, sessionId, shown])
-  // The tabs stay with main when the panel goes (another session, a reload): hidden until a panel places them again.
-  useEffect(() => {
+  // The tabs stay with main when the panel goes (another session, another computer on stage): hidden until a panel places
+  // them again. Before paint, as a native view would stand over what comes next.
+  useLayoutEffect(() => {
     const placedTabs = sent.current
     return () => {
       for (const tabId of placedTabs.keys()) {
@@ -692,7 +694,7 @@ export function BrowserPanel({ shell, sessionId, projectId, deviceId, shown, ter
         if (!controller.signal.aborted) setServices([])
       })
     return () => controller.abort()
-  }, [shown, blank, terminals, sessionId])
+  }, [api, shown, blank, terminals, sessionId])
 
   /** The address field, a service or a recent address: in the tab shown, else (or from the terminal) in a new tab. */
   const openAddress = async (text: string, fresh = false) => {

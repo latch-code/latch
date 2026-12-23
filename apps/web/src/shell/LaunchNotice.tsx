@@ -3,7 +3,9 @@ import { isLocalListener, type AppSnapshot, type HostView } from '@latch-code/pr
 import { InlineNotice } from '@latch-code/ui'
 import { Banner } from '../components/Banner.tsx'
 import { defineCopy } from '../core/i18n.ts'
+import { storageScope, type HostRef } from '../core/apiHost.ts'
 import { DEVELOPMENT_PROFILE } from '../core/commands.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { storageGet, storageSet } from '../preferences.ts'
 
 const COPY = defineCopy(
@@ -56,17 +58,17 @@ export function launchNoticeText(ignored: HostView['ignoredLaunch'], devMode?: b
 }
 
 /** The launch this device closed the notice for last, by the Host's `at`: each launch is said once. */
-export const launchNoticeKey = (hostId: string) =>
-  `latch.launch-notice.${typeof location === 'undefined' ? 'browser' : location.origin}.${hostId}`
+export const launchNoticeKey = (api: HostRef, hostId: string) => `latch.launch-notice.${storageScope(api)}.${hostId}`
 
 /**
  * On this computer only (the desktop app over host.sock): once per launch that reused the running Host, which of the
  * flags it brought, by name, and the Host settings from its environment did not apply, and what makes them apply.
  */
 export function LaunchNotice({ snapshot, hidden = false }: { snapshot: AppSnapshot; hidden?: boolean }) {
+  const api = useApi()
   const ignored = snapshot.host?.ignoredLaunch
   const hostId = snapshot.host?.hostId ?? ''
-  const [closed, setClosed] = useState(() => storageGet(launchNoticeKey(hostId)))
+  const [closed, setClosed] = useState(() => storageGet(launchNoticeKey(api, hostId)))
   const text = isLocalListener(snapshot.device.listener) ? launchNoticeText(ignored, snapshot.host?.devMode) : undefined
   const show = !hidden && text !== undefined && ignored !== undefined && closed !== ignored.at
   return (
@@ -76,7 +78,7 @@ export function LaunchNotice({ snapshot, hidden = false }: { snapshot: AppSnapsh
           tone="warn"
           onClose={() => {
             if (!ignored) return
-            storageSet(launchNoticeKey(hostId), ignored.at)
+            storageSet(launchNoticeKey(api, hostId), ignored.at)
             setClosed(ignored.at)
           }}
           closeLabel={COPY.close}>

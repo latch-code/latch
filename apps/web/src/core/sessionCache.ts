@@ -10,7 +10,7 @@ import type {
   TurnChanges,
   WorkbenchDeliveryEntry,
 } from '@latch-code/protocol'
-import { api } from './api.ts'
+import type { HostApi } from './api.ts'
 import { registerAuthorityHandler } from './authorityRegistry.ts'
 
 let currentAuthority: string | null = null
@@ -107,6 +107,7 @@ export const deliveryStateCache = new SessionLru<GitDeliveryState>(32, { session
 export const prStateCache = new SessionLru<GitPrState>(32, { sessionKey: firstSegment })
 export const reviewNotesCache = new SessionLru<ReviewNoteList>(32, { sessionKey: firstSegment })
 export const outputsListCache = new SessionLru<SessionOutputsList>(32, { sessionKey: firstSegment })
+// Keyed by `api.scope` + project id: a project's id is made from its name, so two computers can share one.
 export const folderBranchesCache = new SessionLru<ProjectFolderBranches>(32)
 export const attachmentCapsCache = new SessionLru<AttachmentCapabilities>(64)
 export const fileTreeCache = new SessionLru<CachedFileTree>(24, {
@@ -214,10 +215,10 @@ function shareFlight<T>(
 }
 
 /** Coalesces concurrent `/changes/turns` reads for the same session and populates `turnListCache`. */
-export function fetchTurnChangesShared(sessionId: string, signal?: AbortSignal): Promise<TurnChanges[]> {
+export function fetchTurnChangesShared(api: HostApi, sessionId: string, signal?: AbortSignal): Promise<TurnChanges[]> {
   const version = authorityVersion
   const writes = writesOf(sessionId)
-  const key = `${version}\0${writes}\0${sessionId}`
+  const key = `${api.scope}${version}\0${writes}\0${sessionId}`
   return shareFlight(
     inflightTurns,
     key,
@@ -233,11 +234,11 @@ export function fetchTurnChangesShared(sessionId: string, signal?: AbortSignal):
 }
 
 /** Coalesces concurrent `/changes?...` reads for the same session+query and populates `changeListCache`. */
-export function fetchChangeListShared(sessionId: string, search: string, signal?: AbortSignal): Promise<ChangeList> {
+export function fetchChangeListShared(api: HostApi, sessionId: string, search: string, signal?: AbortSignal): Promise<ChangeList> {
   const version = authorityVersion
   const writes = writesOf(sessionId)
   const cacheKey = `${sessionId}\0${search}`
-  const flightKey = `${version}\0${writes}\0${cacheKey}`
+  const flightKey = `${api.scope}${version}\0${writes}\0${cacheKey}`
   return shareFlight(
     inflightChangeLists,
     flightKey,

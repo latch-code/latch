@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { PromptTemplate } from '@latch-code/protocol'
-import { api } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 export function usePromptTemplates(enabled: boolean, revision: string | undefined) {
+  const api = useApi()
   const [templates, setTemplates] = useState<PromptTemplate[]>([])
   useEffect(() => {
     if (!enabled) {
@@ -15,7 +16,7 @@ export function usePromptTemplates(enabled: boolean, revision: string | undefine
       })
       .catch(() => {})
     return () => controller.abort()
-  }, [enabled, revision])
+  }, [enabled, revision, api])
   return templates
 }
 export function scopedTemplates(

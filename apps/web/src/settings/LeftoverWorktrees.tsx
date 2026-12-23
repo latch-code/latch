@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { FolderGit2 } from 'lucide-react'
 import type { LatchWorktree, WorkspaceInfo, WorktreeBatchRemovalResult } from '@latch-code/protocol'
 import { Badge, Button, Checkbox, FilterPills, Icon, InlineNotice, Spinner, StatusWord } from '@latch-code/ui'
-import { api, errorMessage, newRequestId } from '../core/api.ts'
+import { errorMessage, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { RemoveWorktreeDialog, batchRemovalWords, removalWords, worktreeTierBadge } from '../components/RemoveWorktreeDialog.tsx'
 import { SettingsGroup, SettingsRow } from './common.tsx'
@@ -59,6 +60,7 @@ const isCleanTier = (entry: LatchWorktree) => entry.tier === 'pristine' || entry
  * project, showing safety tiers, one-click batch safe cleanup, and per-worktree verified removal.
  */
 export function LeftoverWorktrees({ project }: { project: WorkspaceInfo }) {
+  const api = useApi()
   const [listing, setListing] = useState<Listing>({ state: 'reading' })
   const [filter, setFilter] = useState<ScopeFilter>('all')
   const [includeArchived, setIncludeArchived] = useState(false)
@@ -79,7 +81,7 @@ export function LeftoverWorktrees({ project }: { project: WorkspaceInfo }) {
         setListing({ state: 'failed', message: errorMessage(cause) })
       },
     )
-  }, [project.id])
+  }, [api, project.id])
   useEffect(load, [load])
 
   const entries = listing.state === 'ready' ? listing.worktrees : []

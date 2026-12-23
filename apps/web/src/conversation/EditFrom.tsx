@@ -10,7 +10,8 @@ import {
   type RewindReceipt,
 } from '@latch-code/protocol'
 import { Button, Checkbox, InlineNotice, Modal, ModalHeader } from '@latch-code/ui'
-import { api, errorMessage, newRequestId } from '../core/api.ts'
+import { errorMessage, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { ownTextStart } from '../conversation.ts'
 import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
 import { MissedList } from '../panel/changes/MissedList.tsx'
@@ -115,6 +116,7 @@ export function useEditFrom({
   onEdit: (message: Message, before: string | undefined, draft: EditDraft) => void
   onToast: (text: string, tone?: 'ok' | 'error') => void
 }) {
+  const api = useApi()
   const [asked, setAsked] = useState<Asked | null>(null)
   const go = (message: Message, before: string | undefined) => {
     const draft = editDraft(message)
@@ -179,6 +181,7 @@ function EditFromDialog({
   onClose: () => void
   onEdit: (receipt?: RewindReceipt) => void
 }) {
+  const api = useApi()
   const { preview } = asked
   const [rewind, setRewind] = useState(false)
   const [busy, setBusy] = useState(false)

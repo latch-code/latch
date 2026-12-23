@@ -1,4 +1,3 @@
-import '../../styles/lazy/delivery.css'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowDownToLine, CircleHelp, FolderGit2, GitPullRequest, MessageSquarePlus, RefreshCw, Upload, Webhook } from 'lucide-react'
 import type {
@@ -29,7 +28,7 @@ import {
   InfoGlyph,
   WarningGlyph,
 } from '@latch-code/ui'
-import { api } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { RemoveWorktreeDialog, removalWords } from '../../components/RemoveWorktreeDialog.tsx'
 import { escapeHiddenCharacters, VisibleText } from '../../components/VisibleText.tsx'
 import { computerName, SETUP_COPY } from '../../core/securityCopy.ts'
@@ -347,6 +346,7 @@ export { FailureLine, HookCard, UnknownLine }
 
 /** The right panel's 交付 tab: stage, commit and push the session's repository. */
 export function DeliveryPanel(props: DeliveryPanelProps) {
+  const api = useApi()
   const {
     summary,
     revision,
@@ -395,7 +395,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
     return () => {
       cancelled = true
     }
-  }, [multiFolder, open, offline, summary.id, revision, repoRefreshTick])
+  }, [api, multiFolder, open, offline, summary.id, revision, repoRefreshTick])
 
   const activeFolderId = multiFolder ? selectedFolderId : undefined
   const delivery = useDelivery({ sessionId: summary.id, folderId: activeFolderId, status: summary.status, revision, open, offline })

@@ -38,7 +38,8 @@ import type {
   SimulatorPrivacyService,
 } from '@latch-code/protocol'
 import { AgentsGlyph } from '../../agents/AgentAvatar.tsx'
-import { ApiError, MessageError, api, errorMessage } from '../../core/api.ts'
+import { ApiError, MessageError, errorMessage } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { currentShell } from '../../core/shell.ts'
 import { VisibleText, escapeHiddenCharacters } from '../../components/VisibleText.tsx'
 import { DeviceAnnotate, type AnnotateImage } from './DeviceAnnotate.tsx'
@@ -69,6 +70,7 @@ import {
 } from './model.ts'
 import { deviceLayout, readZoom, writeZoom, zoomIn, zoomLabel, zoomOut, type Zoom } from './zoom.ts'
 import { defineCopy, useLocale } from '../../core/i18n.ts'
+import { useLasting } from '../../hooks/useMounted.ts'
 
 const COPY = defineCopy(
   {
@@ -316,6 +318,7 @@ function deliver(file: File, onAttach: DevicePanelProps['onAttach']): void {
  * The bottom bar has the device's tools; each button is one Host action, recorded there.
  */
 export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 0 }: DevicePanelProps) {
+  const api = useApi()
   useLocale()
   const [list, setList] = useState<SimulatorList | null>(null)
   const [chosen, setChosen] = useState<string>()
@@ -387,7 +390,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
       controller.abort()
       clearTimeout(timer)
     }
-  }, [shown, devicesRevision, revision])
+  }, [api, shown, devicesRevision, revision])
 
   // Follow the simulator the current session's Agent is acting on (keyed by nonce so manual picks stick afterwards).
   const followedNonce = useRef<number | undefined>(undefined)
@@ -464,7 +467,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
       setFrameMs(undefined)
       setFrameFailure(undefined)
     }
-  }, [shown, udid, running, liveOff, annotating])
+  }, [api, shown, udid, running, liveOff, annotating])
 
   // A new device, or the same one started again: its live picture is tried first.
   useEffect(() => {
@@ -573,7 +576,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
       setKeysOn(false)
       void api(`simulators/${target}/control`, { method: 'POST', body: { action: 'release' } }).catch(() => {})
     }
-  }, [shown, udid, running])
+  }, [api, shown, udid, running])
 
   // Keys to the device while the toggle is on and focus is in the panel, never while a field of Latch's has focus.
   const section = useRef<HTMLElement>(null)
@@ -605,7 +608,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
       })
       .catch(() => {})
     return () => controller.abort()
-  }, [shown, udid, running])
+  }, [api, shown, udid, running])
 
   // Whether devicectl can turn this device: asked again a few times, since right after a boot it may not say yet.
   useEffect(() => {
@@ -629,7 +632,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
       controller.abort()
       if (timer) clearTimeout(timer)
     }
-  }, [shown, udid, running, abilities.rotate])
+  }, [api, shown, udid, running, abilities.rotate])
 
   const fail = (text: string) => udid && setFailure({ udid, text })
 
@@ -699,7 +702,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
     }
   }
 
-  useEffect(() => {
+  useLasting(() => {
     if (!annotating) return
     return () => URL.revokeObjectURL(annotating.url)
   }, [annotating])
@@ -714,27 +717,30 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
 
   /** A take in flight: the timer's poll and the button must not both take it. */
   const taking = useRef(false)
-  const takeRecording = useCallback(async (target: string, name: string) => {
-    if (taking.current) return
-    taking.current = true
-    setPending('record')
-    try {
-      const bytes = await api<ArrayBuffer>(`simulators/${target}/record`, {
-        method: 'POST',
-        body: { action: 'stop' },
-        response: 'bytes',
-        timeoutMs: 60_000,
-      })
-      // A movie is saved, not put in the draft: most model services take no video, and the draft's limits would refuse it.
-      deliver(new File([bytes], name, { type: 'video/mp4' }), undefined)
-    } catch (error) {
-      setFailure({ udid: target, text: errorMessage(error) })
-    } finally {
-      taking.current = false
-      setRecording(undefined)
-      setPending(undefined)
-    }
-  }, [])
+  const takeRecording = useCallback(
+    async (target: string, name: string) => {
+      if (taking.current) return
+      taking.current = true
+      setPending('record')
+      try {
+        const bytes = await api<ArrayBuffer>(`simulators/${target}/record`, {
+          method: 'POST',
+          body: { action: 'stop' },
+          response: 'bytes',
+          timeoutMs: 60_000,
+        })
+        // A movie is saved, not put in the draft: most model services take no video, and the draft's limits would refuse it.
+        deliver(new File([bytes], name, { type: 'video/mp4' }), undefined)
+      } catch (error) {
+        setFailure({ udid: target, text: errorMessage(error) })
+      } finally {
+        taking.current = false
+        setRecording(undefined)
+        setPending(undefined)
+      }
+    },
+    [api],
+  )
 
   const record = async () => {
     if (!udid || !device || !abilities.record) return
@@ -788,7 +794,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
       controller.abort()
       clearInterval(timer)
     }
-  }, [recording, udid, running, shown, takeRecording])
+  }, [api, recording, udid, running, shown, takeRecording])
 
   // Hidden, another device chosen or the device stopped: a recording is thrown away.
   useEffect(() => {
@@ -796,7 +802,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
     if (shown && recording.udid === udid && running) return
     void api(`simulators/${recording.udid}/record`, { method: 'POST', body: { action: 'discard' } }).catch(() => {})
     setRecording(undefined)
-  }, [shown, udid, running, recording])
+  }, [api, shown, udid, running, recording])
 
   // ── Apps ──
 
@@ -815,7 +821,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
         setFailure({ udid, text: errorMessage(error) })
       })
     return () => controller.abort()
-  }, [pane, udid, running, shown, appRevision])
+  }, [api, pane, udid, running, shown, appRevision])
 
   useEffect(() => {
     if (!running) setPane(undefined)

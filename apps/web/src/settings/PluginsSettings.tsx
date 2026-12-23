@@ -1,3 +1,4 @@
+import '../styles/lazy/plugin-marketplace.css'
 import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { Upload } from 'lucide-react'
 import {
@@ -9,7 +10,8 @@ import {
 } from '@latch-code/protocol'
 import { Button, ChevronRightGlyph, EmptyState, Icon, InlineNotice, PlusGlyph, Switch } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { computerName } from '../core/securityCopy.ts'
@@ -157,6 +159,7 @@ export function PluginsSettings({
   onCreatePlugin?: (query?: string) => void
   creatorBlockedReason?: string | undefined
 }) {
+  const api = useApi()
   useLocale()
   const reasonId = useId()
   const audience = pluginAudienceKey(snapshot, access)
@@ -171,14 +174,14 @@ export function PluginsSettings({
 
   const load = useCallback(async () => {
     try {
-      const list = await readPluginList(audience, { fresh: true })
+      const list = await readPluginList(api, audience, { fresh: true })
       setSectionPlugins(list)
       setError('')
     } catch (cause) {
       setError(errorMessage(cause))
       if (readDenied(cause)) setSectionPlugins(null)
     }
-  }, [audience, setSectionPlugins])
+  }, [api, audience, setSectionPlugins])
 
   useEffect(() => {
     void load()
@@ -436,7 +439,7 @@ export function PluginsSettings({
                     onSelect={setChosen}
                     onPrefetch={
                       item.kind === 'package'
-                        ? () => prefetchPluginDetail(audience, item.record.id, item.record.revision, item.record.appliedRevision)
+                        ? () => prefetchPluginDetail(api, audience, item.record.id, item.record.revision, item.record.appliedRevision)
                         : undefined
                     }
                     control={switchFor(item)}

@@ -5,7 +5,7 @@ import { Hint, Kbd, MessageGlyph, Spinner, Suggest, Tooltip } from '@latch-code/
 import { runningHarness } from '../composerChoice.ts'
 import { SuggestionFilters, suggestionFilterKey } from '../composer/SuggestionFilters.tsx'
 import { conversationDate } from '../format.ts'
-import { hostNow } from '../core/hostClock.ts'
+import { useHostNow } from '../core/hostClock.ts'
 import { harnessName } from '../core/harnessName.ts'
 import { activeConversationMention, conversationSources, matchingConversations, type ConversationTarget } from './conversationMentions.ts'
 import { MAX_LISTED_FILES, useMentionFileSearch } from './useMentionFileSearch.ts'
@@ -470,7 +470,8 @@ export function useFileMentions(
         : rows.length
           ? COPY.mixed
           : COPY.mention
-  const now = rows.length ? new Date(hostNow()) : undefined
+  const hostTime = useHostNow()
+  const now = rows.length ? new Date(hostTime) : undefined
   const suggestions = (
     <Suggest
       frosted={!hiddenOpen}

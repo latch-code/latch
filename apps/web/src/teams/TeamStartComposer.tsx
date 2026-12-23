@@ -32,6 +32,7 @@ import {
   type ComposerChoice,
 } from '../composerChoice.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { computerName } from '../core/securityCopy.ts'
 import { primarySendKeys } from '../workbenchShortcuts.ts'
 import { useDraft } from '../hooks/draftStore.ts'
@@ -82,6 +83,7 @@ export function TeamStartComposer({
   skillsTruncated?: boolean | undefined
   templates?: readonly PromptTemplate[] | undefined
 }) {
+  const api = useApi()
   const {
     access,
     owner,
@@ -108,7 +110,7 @@ export function TeamStartComposer({
   const leadHarness = rememberedLeadId ? findHarness(catalog, rememberedLeadId) : undefined
   const validLeadId = leadHarness ? leadHarness.id : undefined
 
-  const rememberedChoice = useMemo(() => readChoice(deviceId), [deviceId])
+  const rememberedChoice = useMemo(() => readChoice(api, deviceId), [api, deviceId])
   const resolvedLeadChoice = useMemo<ComposerChoice>(() => {
     if (!validLeadId) {
       return {
@@ -471,7 +473,7 @@ export function TeamStartComposer({
                         ...(!locked
                           ? {
                               onOpen: () => {
-                                if (readsOnPermission(leadHarness, access)) readOnSelect(leadHarness, refresh)
+                                if (readsOnPermission(api, leadHarness, access)) readOnSelect(api, leadHarness, refresh)
                               },
                             }
                           : {}),

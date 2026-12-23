@@ -1,26 +1,26 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { ComputerDestination, ComputerPosition } from '@latch-code/protocol'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { needsOwnWindow, type ComputerDestination, type ComputerPosition } from '@latch-code/protocol'
 import { useComputers } from '../core/computers.ts'
+import { useHostRegistry, type StageAnswer, type StageResult } from '../core/hostRegistry.tsx'
 import { defineCopy } from '../core/i18n.ts'
-import { currentShell, shellComputers, type ComputerResult } from '../core/shell.ts'
+import { shellComputers } from '../core/shell.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
+import type { SettingsSection } from './routes.ts'
 
 const COPY = defineCopy(
   {
     opening: (name: string) => `正在打开 ${name}…`,
     failed: (name: string) => `未能打开 ${name}，请检查连接后重试。`,
     missing: '目标已移除或权限已变更，请刷新列表。',
-    update: '请先更新远端 Latch，再打开这个位置。',
-    localUiFailed: '本机桌面端界面未能加载，请重新加载或修复桌面端。',
+    update: '这台电脑的 Latch 版本与这台 Mac 不同，请更新，或在它自己的窗口中打开。',
     busy: '请先在那台电脑上完成当前操作。',
-    draft: '远端新会话已有草稿。请先处理草稿，再切换项目。',
+    draft: '那台电脑的新会话已有草稿。请先处理草稿，再切换项目。',
   },
   {
     opening: (name: string) => `Opening ${name}…`,
     failed: (name: string) => `Couldn’t open ${name}. Check the connection and try again.`,
     missing: 'The item was removed or permissions changed. Refresh the list.',
-    update: 'Update Latch on that computer to open this location.',
-    localUiFailed: 'Local desktop UI failed to load. Reload or repair the Latch desktop app.',
+    update: 'That computer runs a different Latch version. Update it, or open it in its own window.',
     busy: 'Finish the current action on that computer first.',
     draft: 'There is a draft on the other computer. Review it before switching projects.',
   },
@@ -29,71 +29,126 @@ const COPY = defineCopy(
 interface Visit {
   hostId: string
   destination?: ComputerDestination
+  draft?: string
   separate?: true
+  /** Runs once the place was opened there, for what the asking side lets go of then. */
+  onOpened?: () => void
   error?: string
 }
 
-export function useComputerNavigation(localHostId: string | undefined) {
+export interface ComputerNavigationOptions {
+  /** This shell is another computer's workbench on this Mac's stage: the stage is never "away" from it. */
+  layer?: boolean
+  /** A settings place of another computer (`workspaces` / `engines` / `providers`): this Mac's Settings opens on it. */
+  onSettings?: (hostId: string, section: SettingsSection) => void
+  /** The person asked for a computer on this stage: what covers the stage gives way, so how it goes is seen. */
+  onLeave?: () => void
+}
+
+/**
+ * Going to a computer from this Mac's page. One that speaks this app's API comes on stage (`HostRegistry.show`) and its
+ * workbench answers for the place asked; any computer can open in a window of its own, which is also where one with
+ * another Latch version is worked with until it is updated.
+ */
+export function useComputerNavigation({ layer = false, onSettings, onLeave }: ComputerNavigationOptions = {}) {
   const desktopComputers = useComputers()
+  const registry = useHostRegistry()
+  const localHostId = registry?.localHostId
   const pending = useRef<Visit | null>(null)
   const [feedback, setFeedback] = useState<Visit | null>(null)
-  const [legacySelection, setLegacySelection] = useState<{ hostId: string; taskId: string } | null>(null)
-  const settledHostId = currentShell()?.remote ? localHostId : (desktopComputers?.activeHostId ?? localHostId)
-  // Optimistically highlight the destination computer/item immediately on click so switching feels instant.
+  const settledHostId = registry?.stageHostId ?? localHostId
+  // The destination is marked from the click on, so the switch reads as immediate.
   const optimistic = feedback && !feedback.error && !feedback.separate ? feedback : null
   const activeHostId = optimistic?.hostId ?? settledHostId
-  const remoteStageActive = Boolean(localHostId && settledHostId && settledHostId !== localHostId)
-  const position = remoteStageActive ? desktopComputers?.position : undefined
+  /** This Mac's shell while another computer's workbench stands on its stage. */
+  const remoteStageActive = !layer && Boolean(registry?.isRemoteStage)
+  const position = remoteStageActive && settledHostId ? registry?.positions.get(settledHostId) : undefined
   const activeRemoteSession = useMemo(() => {
     if (optimistic?.destination?.kind === 'session') return { hostId: optimistic.hostId, taskId: optimistic.destination.taskId }
-    if (!remoteStageActive || !settledHostId) return null
-    if (position) return position.taskId ? { hostId: settledHostId, taskId: position.taskId } : null
-    return legacySelection?.hostId === settledHostId ? legacySelection : null
-  }, [optimistic, settledHostId, remoteStageActive, position, legacySelection])
+    if (!remoteStageActive || !settledHostId || !position?.taskId) return null
+    return { hostId: settledHostId, taskId: position.taskId }
+  }, [optimistic, settledHostId, remoteStageActive, position])
+
+  const openSettings = useStableCallback((hostId: string, section: SettingsSection) => onSettings?.(hostId, section))
+  const leave = useStableCallback(() => onLeave?.())
 
   const visit = useStableCallback((request: Visit) => {
-    const api = shellComputers()
-    if (!api) return
-    const { hostId, destination, separate } = request
+    const { hostId, destination, draft, separate } = request
+    // Asked from another computer's workbench: this Mac's shell goes there, and shows how it went beside its list.
+    if (layer && registry?.frame) {
+      registry.frame.visit(hostId, destination, {
+        ...(draft !== undefined ? { draft } : {}),
+        ...(separate ? { separate } : {}),
+        ...(request.onOpened ? { onOpened: request.onOpened } : {}),
+      })
+      return
+    }
+    // This Mac asked for by name while it is already in front (the menu bar, another computer's window): what the person
+    // has open here stays.
+    if (hostId === localHostId && !destination && draft === undefined && !separate && !registry?.isRemoteStage && !pending.current) return
     const computer = desktopComputers?.computers.find(item => item.hostId === hostId)
-    const session = destination?.kind === 'session' ? destination.taskId : undefined
-    const start = destination?.kind === 'new-session' && !destination.workspaceId
-    // On older Hosts use only destinations with the exact same meaning. In particular, never
-    // convert an explicit project to the default folder.
-    const open = (): Promise<ComputerResult> => {
-      if (separate) return api.open(hostId, session)
-      if (destination && api.navigate && computer?.directoryVersion === 1) return api.navigate(hostId, destination)
-      if (start && api.start) return api.start(hostId)
-      if (destination && !session) return Promise.resolve({ ok: false, error: 'computer-update-required', message: '' })
-      return api.switchTo ? api.switchTo(hostId, session) : api.open(hostId, session)
+    let open: () => Promise<StageResult>
+    if (separate || !registry) {
+      const api = shellComputers()
+      if (!api) return
+      open = () => api.open(hostId, destination?.kind === 'session' ? destination.taskId : undefined)
+    } else if (destination?.kind === 'settings' && hostId !== localHostId) {
+      // Settings is this Mac's page's own: it opens on that computer without the stage moving.
+      pending.current = null
+      setFeedback(null)
+      openSettings(hostId, destination.section)
+      return
+    } else if (destination?.kind === 'add-project' && hostId !== localHostId) {
+      pending.current = null
+      setFeedback(null)
+      if (registry.remoteControlFor(hostId)) {
+        registry.openRemoteProjectDialog({
+          hostId,
+          tab: 'browse',
+          onAdded: workspaceId => visit({ hostId, destination: { kind: 'new-session', workspaceId } }),
+        })
+      } else setFeedback({ ...request, error: 'computer-target-unavailable' })
+      return
+    } else if (hostId !== localHostId && (!computer || needsOwnWindow(computer))) {
+      // Its Latch speaks another version of the API than this app: nothing here is sent to it. One that has not
+      // answered yet is asked, and the person sees it connecting or why it did not open.
+      pending.current = null
+      setFeedback({ ...request, error: computer ? 'computer-update-required' : 'computer-not-found' })
+      return
+    } else {
+      leave()
+      open = () => registry.show(hostId, destination, draft !== undefined ? { draft } : {})
     }
     pending.current = request
     setFeedback(request)
     void open()
-      .catch(() => ({ ok: false, error: 'failed' }) as const)
+      .catch((): StageResult => ({ ok: false, error: 'failed' }))
       .then(result => {
         if (pending.current !== request) return
         pending.current = null
-        if (!result.ok) {
-          setFeedback({ ...request, error: result.error })
-          return
-        }
-        setFeedback(null)
-        if (!separate) setLegacySelection(session ? { hostId, taskId: session } : null)
+        // Going elsewhere instead is not a failure to tell.
+        const left = !result.ok && (result.error === 'superseded' || result.error === 'cancelled')
+        setFeedback(result.ok || left ? null : { ...request, error: result.error })
+        if (result.ok) request.onOpened?.()
       })
   })
+  /** This Mac's workbench comes back on stage; a computer still connecting is no longer waited for. */
   const returnToLocalStage = useStableCallback(() => {
+    // A layer is the stage: what it opens, it opens in itself.
+    if (layer) return
     const switching = pending.current && !pending.current.separate
     pending.current = null
     setFeedback(null)
-    setLegacySelection(null)
-    if ((remoteStageActive || switching) && localHostId) void shellComputers()?.switchTo?.(localHostId)
+    if (registry && localHostId && (registry.isRemoteStage || registry.pending || switching)) void registry.show(localHostId)
   })
   const switchToComputer = useStableCallback((hostId: string) => visit({ hostId }))
-  const navigateComputer = useStableCallback((hostId: string, destination: ComputerDestination) => visit({ hostId, destination }))
+  const navigateComputer = useStableCallback((hostId: string, destination: ComputerDestination, draft?: string, onOpened?: () => void) =>
+    visit({ hostId, destination, ...(draft !== undefined ? { draft } : {}), ...(onOpened ? { onOpened } : {}) }),
+  )
   const openRemoteSession = useStableCallback((hostId: string, taskId: string, separateWindow = false) =>
     visit({ hostId, destination: { kind: 'session', taskId }, ...(separateWindow ? { separate: true } : {}) }),
   )
+  const openComputerWindow = useStableCallback((hostId: string) => visit({ hostId, separate: true }))
   const startOnComputer = useStableCallback((hostId: string, destination?: ComputerDestination) =>
     navigateComputer(hostId, destination ?? { kind: 'new-session' }),
   )
@@ -103,7 +158,12 @@ export function useComputerNavigation(localHostId: string | undefined) {
       visit(request)
     }
   })
-  const clearComputerError = useStableCallback(() => setFeedback(null))
+  const clearComputerError = useStableCallback(() => {
+    const waited = pending.current
+    pending.current = null
+    setFeedback(null)
+    if (waited && !waited.separate && registry?.pending?.hostId === waited.hostId) registry.cancelPending()
+  })
   const name = desktopComputers?.computers.find(item => item.hostId === feedback?.hostId)?.name
   const feedbackText =
     !feedback || !name
@@ -114,15 +174,14 @@ export function useComputerNavigation(localHostId: string | undefined) {
           ? COPY.draft
           : feedback.error === 'computer-target-busy'
             ? COPY.busy
-            : feedback.error === 'local-ui-load-failed'
-              ? COPY.localUiFailed
-              : feedback.error === 'computer-update-required'
-                ? COPY.update
-                : feedback.error === 'computer-not-found' || feedback.error === 'computer-target-unavailable'
-                  ? COPY.missing
-                  : COPY.failed(name)
+            : feedback.error === 'computer-update-required'
+              ? COPY.update
+              : feedback.error === 'computer-not-found' || feedback.error === 'computer-target-unavailable'
+                ? COPY.missing
+                : COPY.failed(name)
   return {
     desktopComputers,
+    localHostId,
     activeHostId,
     settledHostId,
     remoteStageActive,
@@ -132,62 +191,137 @@ export function useComputerNavigation(localHostId: string | undefined) {
     switchToComputer,
     navigateComputer,
     openRemoteSession,
+    openComputerWindow,
     startOnComputer,
+    /** `visit` for the frame this shell offers the workbenches on its stage. */
+    visitComputer: (
+      hostId: string,
+      destination?: ComputerDestination,
+      options?: { draft?: string; separate?: boolean; onOpened?: () => void },
+    ) =>
+      visit({
+        hostId,
+        ...(destination ? { destination } : {}),
+        ...(options?.draft !== undefined ? { draft: options.draft } : {}),
+        ...(options?.separate ? { separate: true as const } : {}),
+        ...(options?.onOpened ? { onOpened: options.onOpened } : {}),
+      }),
     feedbackText,
+    feedbackPending: !!feedback && !feedback.error,
+    feedbackHostId: feedback?.hostId,
     feedbackFailed: !!feedback?.error,
+    /** The computer is worked with in a window of its own until its Latch matches this app's. */
+    feedbackNeedsWindow: feedback?.error === 'computer-update-required',
     retryComputer,
     clearComputerError,
   }
 }
 
-type NavigationResult = 'opened' | 'busy' | 'draft' | 'unavailable'
+/** How long a workbench may take to show the place it was sent to before it is taken to have been kept from it. */
+const ARRIVAL_MS = 1_000
+
 interface Incoming {
   id: number
   target: ComputerDestination
-  phase: 'requested' | 'refreshing' | 'refreshed' | 'applied'
+  draft?: string
+  /** `read`: its Host was asked again, and what it said reaches this workbench with the next render. */
+  phase: 'requested' | 'refreshing' | 'read' | 'refreshed' | 'applied'
 }
 
-/** Only a mounted, authorized remote page can acknowledge a request. Compare the rendered route after
- * applying the intent, including when an unsaved file or a modal prevented the move. */
-export function useEmbeddedNavigation(
+/**
+ * A workbench's side of going somewhere: while it is on stage it takes the place asked of its computer, goes there, and
+ * answers with what it then shows, so an unsaved file or an open dialog that kept it where it was is told to the person
+ * who asked. It also says where it is, which the sidebar marks.
+ */
+export function useStageNavigation(
+  hostId: string | undefined,
   position: ComputerPosition,
+  /** The last read of its Host succeeded: only then is what is not here known to be gone. */
+  answered: boolean,
   refresh: () => Promise<unknown>,
-  apply: (target: ComputerDestination) => NavigationResult,
+  apply: (target: ComputerDestination, draft: string | undefined) => StageAnswer,
   arrived: (target: ComputerDestination) => boolean,
 ) {
-  const api = shellComputers()
+  const registry = useHostRegistry()
   const [incoming, setIncoming] = useState<Incoming | null>(null)
   const { space, taskId, roomId, agentId } = position
-  const publish = useStableCallback((id: number, result: NavigationResult) => api?.reportPosition?.(id, result, position))
-  useEffect(
-    () =>
-      api?.subscribeDestination?.((id, target) => {
-        setIncoming({ id, target, phase: 'requested' })
-      }),
-    [api],
-  )
-  useEffect(() => {
-    if (api?.reportPosition) publish(0, 'opened')
-  }, [api, space, taskId, roomId, agentId, publish])
+  const onStage = Boolean(registry && hostId && registry.stageHostId === hostId)
+  const report = registry?.reportPosition
+  useLayoutEffect(() => {
+    if (!report || !hostId) return undefined
+    report(hostId, {
+      space,
+      ...(taskId ? { taskId } : {}),
+      ...(agentId ? { agentId } : {}),
+      ...(roomId ? { roomId } : {}),
+    })
+    return undefined
+  }, [report, hostId, space, taskId, roomId, agentId])
+  useLayoutEffect(() => (report && hostId ? () => report(hostId, null) : undefined), [report, hostId])
+  const taken = useRef(0)
+  const tick = registry?.requestTick
+  useLayoutEffect(() => {
+    if (!registry || !hostId || !onStage) return
+    const request = registry.takeRequest(hostId)
+    if (!request || request.id === taken.current) return
+    taken.current = request.id
+    if (!request.destination && request.draft === undefined) {
+      setIncoming(null)
+      registry.settleRequest(hostId, request.id, 'opened')
+      return
+    }
+    setIncoming({
+      id: request.id,
+      target: request.destination ?? { kind: 'new-session' },
+      ...(request.draft !== undefined ? { draft: request.draft } : {}),
+      phase: 'requested',
+    })
+  }, [registry, hostId, onStage, tick])
   const applyRequest = useStableCallback(apply)
   const check = useStableCallback(arrived)
+  const settle = useStableCallback((id: number, answer: StageAnswer) => {
+    if (registry && hostId) registry.settleRequest(hostId, id, answer)
+  })
+  const wanted = useStableCallback((id: number) => Boolean(registry && hostId && registry.takeRequest(hostId)?.id === id))
+  // What it opened shows once its session is selected there, which its connection may tell a render later: every
+  // render is looked at, and only one that never gets there (an unsaved file, a dialog) is told as busy.
+  useLayoutEffect(() => {
+    if (incoming?.phase !== 'applied' || !check(incoming.target)) return
+    settle(incoming.id, 'opened')
+    setIncoming(null)
+  })
   useEffect(() => {
-    if (!incoming || incoming.phase === 'refreshing') return
-    const { id, target, phase } = incoming
-    if (phase === 'applied') {
-      publish(id, check(target) ? 'opened' : 'busy')
+    if (incoming?.phase !== 'applied') return undefined
+    const { id } = incoming
+    const timer = setTimeout(() => {
+      settle(id, 'busy')
+      setIncoming(previous => (previous?.id === id ? null : previous))
+    }, ARRIVAL_MS)
+    return () => clearTimeout(timer)
+  }, [incoming, settle])
+  useLayoutEffect(() => {
+    if (!incoming || incoming.phase === 'refreshing' || incoming.phase === 'applied') return
+    // The connection hands its snapshot on as the render that ended the read commits: the one after has it.
+    if (incoming.phase === 'read') {
+      setIncoming({ ...incoming, phase: 'refreshed' })
+      return
+    }
+    const { id, target, draft, phase } = incoming
+    // The person went elsewhere while this one was being read: nothing opens behind them.
+    if (!wanted(id)) {
       setIncoming(null)
       return
     }
-    const result = applyRequest(target)
+    const result = applyRequest(target, draft)
     if (result === 'unavailable' && phase === 'requested') {
-      setIncoming({ id, target, phase: 'refreshing' })
-      const finish = () => setIncoming(previous => (previous?.id === id ? { id, target, phase: 'refreshed' } : previous))
+      // What was asked for may be newer than what this page last read.
+      setIncoming({ ...incoming, phase: 'refreshing' })
+      const finish = () => setIncoming(previous => (previous?.id === id ? { ...previous, phase: 'read' } : previous))
       void refresh().then(finish, finish)
-    } else if (result === 'opened') setIncoming({ id, target, phase: 'applied' })
+    } else if (result === 'opened') setIncoming({ ...incoming, phase: 'applied' })
     else {
-      publish(id, result)
+      settle(id, result === 'unavailable' && !answered ? 'unreachable' : result)
       setIncoming(null)
     }
-  }, [api, incoming, publish, applyRequest, refresh, check])
+  }, [incoming, answered, settle, applyRequest, refresh, wanted])
 }

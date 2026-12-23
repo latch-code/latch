@@ -73,25 +73,33 @@ describe('the unified list across computers', () => {
     )
     expect(lists[0]).toMatchObject({ live: false, count: 1 })
     expect(lists[0]!.stateText).toMatch(/^离线 · 上次在线 \d{2}:\d{2}$/u)
+    expect(lists[0]!.stateWord).toBe('离线')
     expect(lists[1]).toMatchObject({ live: false, count: 0, projects: [] })
   })
 
-  it('offers the computer choice always on this Mac when adding is available, and on other windows once more than one answers', () => {
-    expect(startComputers(undefined)).toEqual([])
-    expect(startComputers(undefined, true)).toEqual([])
-    expect(startComputers({ computers: [here] })).toEqual([])
-    expect(startComputers({ computers: [here] }, true)).toEqual([here])
-    // Without `canAdd`, shown only while another computer answers; with `canAdd`, offline entries stay listed (disabled).
-    expect(startComputers({ computers: [here, { hostId: B, name: 'b', local: false, state: 'offline' }] })).toEqual([])
-    expect(startComputers({ computers: [here, { hostId: B, name: 'b', local: false, state: 'offline' }] }, true)).toHaveLength(2)
+  it('offers the computer choice where adding is available, and while another computer than the one shown can take the session', () => {
+    const current = here.hostId
+    expect(startComputers(undefined, { current })).toEqual([])
+    expect(startComputers(undefined, { current, canAdd: true })).toEqual([])
+    expect(startComputers({ computers: [here] }, { current })).toEqual([])
+    expect(startComputers({ computers: [here] }, { current, canAdd: true })).toEqual([here])
+    const offline = { computers: [here, { hostId: B, name: 'b', local: false, state: 'offline' as const }] }
+    expect(startComputers(offline, { current })).toEqual([])
+    expect(startComputers(offline, { current, canAdd: true })).toHaveLength(2)
+    // On the start page of the computer that stopped answering, this Mac is the way on.
+    expect(startComputers(offline, { current: B })).toHaveLength(2)
+    expect(startComputers(offline, { current: B, ownWindow: true })).toHaveLength(2)
     expect(
-      startComputers({
-        computers: [
-          here,
-          { hostId: B, name: 'b', local: false, state: 'online' },
-          { hostId: C, name: 'c', local: false, state: 'revoked' },
-        ],
-      }),
+      startComputers(
+        {
+          computers: [
+            here,
+            { hostId: B, name: 'b', local: false, state: 'online' },
+            { hostId: C, name: 'c', local: false, state: 'revoked' },
+          ],
+        },
+        { current },
+      ),
     ).toHaveLength(3)
   })
 })

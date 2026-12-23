@@ -1,18 +1,19 @@
 import { UserText } from './MentionedText.tsx'
 import { MessageAttachments } from './MessageAttachments.tsx'
-import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { GitFork, RotateCcw } from 'lucide-react'
 import { splitChangeNote, type HarnessInfo, type Message } from '@latch-code/protocol'
 import { MessageContent, ReasoningContent } from '../MessageContent.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
 import { CodeSideTextQuestion } from '../conversation/CodeSideQuestions.tsx'
 import { ownTextStart, reasoningSections, type ReasoningSection } from '../conversation.ts'
-import { hostNow, parseDuration, parseTime, useTicker } from '../core/hostClock.ts'
+import { parseDuration, parseTime, useHostNow, useTicker } from '../core/hostClock.ts'
 import { useLocale } from '../core/i18n.ts'
 import { absoluteTime, formatDuration, messageTime } from '../format.ts'
 import { useHeightTransition } from '../hooks/useHeightTransition.ts'
 import { observeSize } from '../hooks/sharedResize.ts'
 import { usePacedText } from '../hooks/usePacedText.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import { MarkTile } from './BrandTile.tsx'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { isolationBrief } from '../agents/helpers.ts'
@@ -107,7 +108,8 @@ export function ThinkingRow({
   // Re-renders every second while the live reasoning counts up.
   useTicker(live && !frozen && started !== undefined ? 'second' : false)
   const settledMs = streaming ? parseDuration(liveTimes?.ms) : parseDuration(reasoningMs)
-  const elapsed = live && !frozen && started !== undefined ? formatDuration(hostNow() - started, true) : undefined
+  const now = useHostNow()
+  const elapsed = live && !frozen && started !== undefined ? formatDuration(now - started, true) : undefined
   const liveWord = person ? THOUGHT_WORDS.live : COPY.thinking
   return (
     <div className={`thinking ${live && !frozen ? 'is-live' : ''}`}>
@@ -550,7 +552,7 @@ function AssistantMessage({
   useStreamingLayer(stream, observeStream && isStreaming && !!message.text)
   const wasStreamingRef = useRef(isStreaming)
   const [justSettled, setJustSettled] = useState(false)
-  useEffect(() => {
+  useLasting(() => {
     const prev = wasStreamingRef.current
     wasStreamingRef.current = isStreaming
     if (personalBubble && prev && !isStreaming && message.text.length > 0) {

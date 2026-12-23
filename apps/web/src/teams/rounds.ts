@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
+import { useMounted } from '../hooks/useMounted.ts'
 import {
   TEAM_LIMITS,
   type FileMention,
@@ -13,7 +14,8 @@ import {
   type TeamRoundInput,
   type TeamSummary,
 } from '@latch-code/protocol'
-import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
+import { ApiError, errorMessage, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { unconfirmedReason } from '../core/sendingMessage.ts'
 import { promptChips } from '../composer/prompt-tokens.ts'
 import { TEAM_COPY } from './copy.ts'
@@ -163,16 +165,11 @@ export type RoundState = { state: 'idle' } | { state: 'sending' } | { state: 'fa
  * it, so the Host makes the round once. Any other answer lets the next be a new request.
  */
 export function useTeamRound(teamId: string | undefined, refresh: () => Promise<void>) {
+  const api = useApi()
   const [status, setStatus] = useState<RoundState>({ state: 'idle' })
   const held = useRef<TeamRoundInput | undefined>(undefined)
   const flying = useRef(false)
-  const alive = useRef(true)
-  useEffect(() => {
-    alive.current = true
-    return () => {
-      alive.current = false
-    }
-  }, [])
+  const alive = useMounted()
   const set = (next: RoundState) => {
     if (alive.current) setStatus(next)
   }
@@ -199,7 +196,7 @@ export function useTeamRound(teamId: string | undefined, refresh: () => Promise<
         flying.current = false
       }
     },
-    [teamId, refresh],
+    [api, teamId, refresh],
   )
   const clear = useCallback(() => set({ state: 'idle' }), [])
   return { status, send, clear }
@@ -207,14 +204,9 @@ export function useTeamRound(teamId: string | undefined, refresh: () => Promise<
 
 /** The switch: in flight until the Host answers; a failure comes back in words for the page to say. */
 export function useDispatchSwitch(teamId: string, refresh: () => Promise<void>) {
+  const api = useApi()
   const [sending, setSending] = useState<boolean | undefined>(undefined)
-  const alive = useRef(true)
-  useEffect(() => {
-    alive.current = true
-    return () => {
-      alive.current = false
-    }
-  }, [])
+  const alive = useMounted()
   const change = useCallback(
     async (agentDispatch: boolean): Promise<string | undefined> => {
       setSending(agentDispatch)
@@ -229,7 +221,7 @@ export function useDispatchSwitch(teamId: string, refresh: () => Promise<void>) 
         if (alive.current) setSending(undefined)
       }
     },
-    [teamId, refresh],
+    [api, teamId, refresh],
   )
   /** `sending`: the value it is being turned to, while that is on its way. */
   return { sending, change }
@@ -237,14 +229,9 @@ export function useDispatchSwitch(teamId: string, refresh: () => Promise<void>) 
 
 /** 「成员之间互通说明」 (`PATCH /teams/:id` `notesShared`): `sending` is the value it is being turned to. */
 export function useNotesSwitch(teamId: string, refresh: () => Promise<void>) {
+  const api = useApi()
   const [sending, setSending] = useState<boolean | undefined>(undefined)
-  const alive = useRef(true)
-  useEffect(() => {
-    alive.current = true
-    return () => {
-      alive.current = false
-    }
-  }, [])
+  const alive = useMounted()
   const change = useCallback(
     async (notesShared: boolean): Promise<string | undefined> => {
       setSending(notesShared)
@@ -259,13 +246,14 @@ export function useNotesSwitch(teamId: string, refresh: () => Promise<void>) {
         if (alive.current) setSending(undefined)
       }
     },
-    [teamId, refresh],
+    [api, teamId, refresh],
   )
   return { sending, change }
 }
 
 /** Updates a team's `acceptance` before results return, reusing `requestId` on uncertain outcomes. */
 export function useTeamAcceptance(teamId: string, refresh: () => Promise<void>) {
+  const api = useApi()
   const [sending, setSending] = useState(false)
   const held = useRef<{ requestId: string; acceptance: string | null } | undefined>(undefined)
   const flying = useRef(false)
@@ -291,13 +279,14 @@ export function useTeamAcceptance(teamId: string, refresh: () => Promise<void>) 
         setSending(false)
       }
     },
-    [teamId, refresh],
+    [api, teamId, refresh],
   )
   return { sending, save }
 }
 
 /** Stops and holds all currently working members (`POST /teams/:id/hold`), reusing `requestId` when unconfirmed. */
 export function useTeamHold(teamId: string, refresh: () => Promise<void>) {
+  const api = useApi()
   const [sending, setSending] = useState(false)
   const request = useRef<string | undefined>(undefined)
   const flying = useRef(false)
@@ -319,12 +308,13 @@ export function useTeamHold(teamId: string, refresh: () => Promise<void>) {
       flying.current = false
       setSending(false)
     }
-  }, [teamId, refresh])
+  }, [api, teamId, refresh])
   return { sending, hold }
 }
 
 /** Continues all held members (`POST /teams/:id/resume`), reusing `requestId` for identical prompts when unconfirmed. */
 export function useTeamResume(teamId: string, refresh: () => Promise<void>) {
+  const api = useApi()
   const [sending, setSending] = useState(false)
   const held = useRef<TeamResumeInput | undefined>(undefined)
   const flying = useRef(false)
@@ -350,13 +340,14 @@ export function useTeamResume(teamId: string, refresh: () => Promise<void>) {
         setSending(false)
       }
     },
-    [teamId, refresh],
+    [api, teamId, refresh],
   )
   return { sending, resume }
 }
 
 /** Adds members to a non-kept team (`POST /teams/:id/members`), reusing `requestId` when unconfirmed. */
 export function useTeamAddMembers(teamId: string, refresh: () => Promise<void>) {
+  const api = useApi()
   const [sending, setSending] = useState(false)
   const held = useRef<TeamAddMembersInput | undefined>(undefined)
   const flying = useRef(false)
@@ -382,7 +373,7 @@ export function useTeamAddMembers(teamId: string, refresh: () => Promise<void>) 
         setSending(false)
       }
     },
-    [teamId, refresh],
+    [api, teamId, refresh],
   )
   return { sending, add }
 }
@@ -396,6 +387,7 @@ export type MemberOpBody =
 
 /** Runs a mid-flight member operation (`POST /teams/:id/members/:itemId`), reusing `requestId` per `(itemId, body)` when unconfirmed. */
 export function useTeamMemberOp(teamId: string, refresh: () => Promise<void>) {
+  const api = useApi()
   const [busyKey, setBusyKey] = useState<string>()
   const held = useRef<Map<string, TeamMemberActionInput>>(new Map())
   const flying = useRef(new Set<string>())
@@ -425,7 +417,7 @@ export function useTeamMemberOp(teamId: string, refresh: () => Promise<void>) {
         setBusyKey(undefined)
       }
     },
-    [teamId, refresh],
+    [api, teamId, refresh],
   )
   return { busyKey, act }
 }

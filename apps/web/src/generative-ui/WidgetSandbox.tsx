@@ -3,7 +3,7 @@ import { containsSecret, type LatchUiWidgetDocument, type McpAppMeta } from '@la
 import { Button, InlineNotice, Loading, writeClipboard } from '@latch-code/ui'
 import { Play, RotateCcw } from 'lucide-react'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { api } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { useShellTheme } from '../hooks/useShellTheme.ts'
 import { useSecureCover } from '../plugin-pages/secureCover.ts'
@@ -122,6 +122,7 @@ export function WidgetSandbox({
   staged?: boolean
   expanding?: boolean
 }) {
+  const api = useApi()
   useLocale()
   const slotId = useId()
   const theme = useShellTheme()
@@ -181,7 +182,7 @@ export function WidgetSandbox({
       () => settle(null),
     )
     return () => request.abort()
-  }, [mcpLoading, resourceUrl])
+  }, [api, mcpLoading, resourceUrl])
 
   // Sync live theme tokens into an active widget iframe whenever theme changes.
   useEffect(() => {
@@ -350,7 +351,7 @@ export function WidgetSandbox({
         )
       }
     },
-    [actions, mcpApp],
+    [api, actions, mcpApp],
   )
 
   const onChannel = useCallback((send: ((cmd: FrameCommand) => void) | undefined) => {

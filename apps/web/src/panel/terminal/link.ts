@@ -1,5 +1,5 @@
 import type { TerminalStreamEvents, TerminalSummary, TerminalTarget } from '@latch-code/protocol'
-import { ApiError, MessageError, api } from '../../core/api.ts'
+import { ApiError, MessageError, type HostApi } from '../../core/api.ts'
 import { backoffDelay, EventStreamParser } from '../../core/eventStream.ts'
 import { fromBase64, inputChunks, PARSE_HIGH_WATER, streamPath, terminalPath, toBase64 } from './model.ts'
 import { defineCopy } from '../../core/i18n.ts'
@@ -66,6 +66,7 @@ export class TerminalLink {
   private readonly fetchImpl: typeof fetch
 
   constructor(
+    private readonly api: HostApi,
     readonly target: TerminalTarget | string,
     readonly terminalId: string,
     private readonly sink: TerminalSink,
@@ -142,7 +143,7 @@ export class TerminalLink {
     }
     try {
       armStall(Math.min(10_000, this.options.stallMs ?? 45_000))
-      const response = await this.fetchImpl(`/link/api/${streamPath(this.target, this.terminalId, this.offset)}`, {
+      const response = await this.fetchImpl(this.api.url(streamPath(this.target, this.terminalId, this.offset)), {
         credentials: 'same-origin',
         cache: 'no-store',
         headers: { Accept: 'text/event-stream' },
@@ -244,7 +245,7 @@ export class TerminalLink {
       while (this.queue.length && !this.closedByPage) {
         const chunk = this.queue[0]!
         try {
-          await api(`${this.base}/input`, { method: 'POST', body: { data: toBase64(chunk.bytes) } })
+          await this.api(`${this.base}/input`, { method: 'POST', body: { data: toBase64(chunk.bytes) } })
           this.queue.shift()
           chunk.settle?.()
         } catch (error) {
@@ -268,7 +269,10 @@ export class TerminalLink {
   async resize(cols: number, rows: number): Promise<TerminalSummary | undefined> {
     if (this.closedByPage) return undefined
     try {
-      const { terminal } = await api<{ terminal: TerminalSummary }>(`${this.base}/resize`, { method: 'POST', body: { cols, rows } })
+      const { terminal } = await this.api<{ terminal: TerminalSummary }>(`${this.base}/resize`, {
+        method: 'POST',
+        body: { cols, rows },
+      })
       return terminal
     } catch {
       return undefined

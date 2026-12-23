@@ -25,6 +25,7 @@ import { PromptEditor, type PromptInput } from '../../composer/PromptEditor.tsx'
 import type { PromptCatalogue } from '../../composer/prompt-tokens.ts'
 import { joinDraft } from '../../core/draftHandoff.ts'
 import { errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import type { SendKey } from '../../preferences.ts'
 import { shellComputers } from '../../core/shell.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
@@ -32,6 +33,7 @@ import { mentionMarker } from '../../fileMentions.ts'
 import { useAttachments } from '../../hooks/useAttachments.ts'
 import { useMentionFileSearch } from '../../hooks/useMentionFileSearch.ts'
 import { useDelayedFlag } from '../../hooks/useSteady.ts'
+import { useLasting } from '../../hooks/useMounted.ts'
 import { peekLocalAttachmentRefs } from '../../preview/mediaCache.ts'
 import { AgentAvatar } from '../AgentAvatar.tsx'
 import { RoomRemoteBadge } from './RoomRichCards.tsx'
@@ -148,6 +150,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   onReloadRoom: () => void
   onToast: (toast: { text: string; tone: 'ok' | 'error' }) => void
 }) {
+  const api = useApi()
   const computersBridge = shellComputers()
 
   const [draft, setDraft] = useState('')
@@ -204,7 +207,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   }, [pendingUnknown, optimisticStatus, attachments])
 
   // Clear stale unknown-outcome state if switching to a different room.
-  useEffect(() => {
+  useLasting(() => {
     setPendingUnknown(null)
   }, [roomId])
 
@@ -418,7 +421,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
 
     const optimisticAttachments: AttachmentRef[] = attachmentIds.length
       ? (() => {
-          const cached = peekLocalAttachmentRefs(attachmentIds)
+          const cached = peekLocalAttachmentRefs(api, attachmentIds)
           if (cached.length === attachmentIds.length) return cached
           const byId = new Map(attachments.items.flatMap(item => (item.ref ? [[item.ref.id, item.ref] as const] : [])))
           return attachmentIds.flatMap(id => {
@@ -457,7 +460,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     }
     onOptimisticMessage(optimisticBase)
     try {
-      const result = await postAgentRoomMessage(roomId, {
+      const result = await postAgentRoomMessage(api, roomId, {
         requestId,
         text: clean,
         ...(refs.length ? { sessionRefs: refs } : {}),
@@ -527,7 +530,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     }
     onOptimisticMessage(optimisticBase)
     try {
-      const result = await postAgentRoomMessage(roomId, {
+      const result = await postAgentRoomMessage(api, roomId, {
         requestId: payload.requestId,
         text: payload.text,
         ...(payload.sessionRefs.length ? { sessionRefs: payload.sessionRefs } : {}),

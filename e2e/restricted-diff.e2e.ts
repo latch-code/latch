@@ -94,7 +94,7 @@ it('exports only authorized file presentation through the normal session menu, i
 
     const projectedDetail = full.waitForResponse(
       async response =>
-        response.url().endsWith(`/link/api/tasks/${sessionId}`)
+        new URL(response.url()).pathname === `/link/api/tasks/${sessionId}`
         && response.status() === 200
         && !JSON.stringify(await response.json()).includes(after.trim()),
     )

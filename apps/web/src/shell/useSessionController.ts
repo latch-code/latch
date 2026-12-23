@@ -45,8 +45,8 @@ import { projectScopeCaption } from '../projects.tsx'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { writeClipboard } from '@latch-code/ui'
 import type { Approval, SessionConfigOption, TaskDetail, TaskSummary } from '@latch-code/protocol'
+import { useApi } from '../core/hostScope.tsx'
 import {
-  api,
   ApiError,
   ClientError,
   errorMessage,
@@ -54,6 +54,7 @@ import {
   inlineError,
   isUncertain,
   readPendingMap,
+  storageScope,
   submissionTargetKey,
   targetKeyFor,
   type PendingSubmission,
@@ -250,12 +251,13 @@ const COPY = defineCopy(
 
 /** A row can keep its unread callback after the conversation it was rendered beside has closed. */
 function useReadMarkers(
+  origin: string,
   deviceId: string,
   tasks: TaskSummary[],
   selected: Pick<TaskSummary, 'id' | 'updatedAt'> | undefined,
   activelyViewing: boolean,
 ) {
-  const seenKey = `latch.seen.${location.origin}.${deviceId}`
+  const seenKey = `latch.seen.${origin}.${deviceId}`
   const [seen, setSeen] = useState<SeenState>(() => readSeen(seenKey) ?? emptySeen())
   const loadedKey = useRef(seenKey)
   useEffect(() => {
@@ -374,6 +376,7 @@ export function useSessionController({
   snapshot,
   inputTarget = 'session',
   inFront = true,
+  onStage = true,
   board,
   atStart,
   onBeforeSelect,
@@ -387,6 +390,8 @@ export function useSessionController({
   inputTarget?: 'session' | 'new'
   /** Whether `selectedId` is actually shown in front (not covered by 新会话, 应用, 我的 Agent, 看板 or 设置). */
   inFront?: boolean
+  /** Whether this controller's workbench is the one on the window's stage: only that one names the window and takes its keys. */
+  onStage?: boolean
   board: boolean
   atStart: () => boolean
   /** Runs as the selection changes, for what the shell keeps per open session. */
@@ -397,6 +402,9 @@ export function useSessionController({
   onForegroundSent: () => void
 }) {
   const locale = useLocale()
+  // One controller serves one Host for its whole life: its requests and what it stores go by that Host.
+  const api = useApi()
+  const origin = storageScope(api)
   const { selectedId, detail, cachedDetail, retainedDetail, select, adoptDetail, refresh, waitSync } = harness
   const inputId = inputTarget === 'new' ? null : selectedId
   const catalog = snapshot.catalog
@@ -406,18 +414,18 @@ export function useSessionController({
     ? `${snapshot.device.listener}:${snapshot.device.scopes.join(',')}:${snapshot.device.dataScope}:${snapshot.device.status}`
     : 'legacy'
   // Ignore last-seen churn, but invalidate every access boundary used by private editors.
-  const access = useMemo(() => deviceAccess(snapshot, shell), [scopesKey, shell])
+  const access = useMemo(() => deviceAccess(snapshot, shell, api), [scopesKey, shell, api])
   const privateVisible = snapshot.device.dataScope === 'all' && snapshot.device.scopes.includes('view')
   const creatorAllowed = privateVisible && access.local && access.admin && access.scopes.has('run')
   const creatorAvailable = creatorAllowed && catalog?.features?.pluginCreation === true
   const pendingCreator = () => {
-    const pending = readPendingMap(`latch.pending.${location.origin}.${snapshot.device.id}`).get('creator')
+    const pending = readPendingMap(`latch.pending.${origin}.${snapshot.device.id}`).get('creator')
     return pending?.pluginCreation ? pending : null
   }
   const [initialDrafts] = useState(() => {
     // Only this device's drafts stay on this origin: another device's could otherwise open here.
-    forgetStoredDrafts(location.origin, snapshot.device.id)
-    return new SessionDrafts(browserDraftStorage(location.origin, snapshot.device.id))
+    forgetStoredDrafts(origin, snapshot.device.id)
+    return new SessionDrafts(browserDraftStorage(origin, snapshot.device.id))
   })
   const sessionDrafts = useRef(initialDrafts)
   const [creatorSelected, setCreator] = useState(() => creatorAllowed && pendingCreator() !== null)
@@ -595,12 +603,12 @@ export function useSessionController({
   const clearSubmissionInputs = (sent: Pick<PendingSubmission, 'sessionId' | 'pluginCreation'>) => {
     if (sent.pluginCreation) return
     if (sent.sessionId === undefined) {
-      clearAttachmentTray('new')
+      clearAttachmentTray(api, 'new')
       sessionDrafts.current.newConversationRefs.clear()
       setNewMentions([])
       return
     }
-    clearAttachmentTray(`session:${sent.sessionId}`)
+    clearAttachmentTray(api, `session:${sent.sessionId}`)
     clearSessionMentions(sent.sessionId)
   }
   const submission = useSubmission({
@@ -634,7 +642,7 @@ export function useSessionController({
       stopSession(sessionId, cause, { from: 'send', ...(resent ? { prompt: resent.prompt, teamRequest: resent.teamRequest } : {}) }),
     // Not delivered, for certain: the text goes back where it was written, and the released rows say so.
     onReleased: (sent, restored) => {
-      if (!sent.pluginCreation) markAttachmentTrayReleased(sent.sessionId ? `session:${sent.sessionId}` : 'new', COPY.released)
+      if (!sent.pluginCreation) markAttachmentTrayReleased(api, sent.sessionId ? `session:${sent.sessionId}` : 'new', COPY.released)
       if (restored || !sent.prompt) return
       const home = sent.sessionId ?? (sent.pluginCreation ? PLUGIN_CREATION_DRAFT : NEW_SESSION_DRAFT)
       if (!sessionDrafts.current.read(home, privateVisible))
@@ -778,8 +786,8 @@ export function useSessionController({
     submission.setError('', draftKeyToTarget(previous))
   }, [inputKey])
   useLayoutEffect(() => {
-    if (!privateVisible || !access.scopes.has('view')) forgetRoomCreate(location.origin, snapshot.device.id)
-    if (!privateVisible || !access.scopes.has('run')) forgetPrivateAgentCreation(location.origin, snapshot.device.id)
+    if (!privateVisible || !access.scopes.has('view')) forgetRoomCreate(origin, snapshot.device.id)
+    if (!privateVisible || !access.scopes.has('run')) forgetPrivateAgentCreation(origin, snapshot.device.id)
     if (!creatorAllowed) {
       setCreator(false)
       sessionDrafts.current.remove(PLUGIN_CREATION_DRAFT)
@@ -788,8 +796,8 @@ export function useSessionController({
     if (draftDevice.current !== snapshot.device.id) {
       sessionDrafts.current.clear()
       draftDevice.current = snapshot.device.id
-      forgetStoredDrafts(location.origin, snapshot.device.id)
-      sessionDrafts.current.bind(browserDraftStorage(location.origin, snapshot.device.id))
+      forgetStoredDrafts(origin, snapshot.device.id)
+      sessionDrafts.current.bind(browserDraftStorage(origin, snapshot.device.id))
       submission.setDraft('')
     } else if (!access.scopes.has('view')) {
       sessionDrafts.current.clear()
@@ -979,7 +987,7 @@ export function useSessionController({
   useEffect(() => {
     // Prune trays and mentions for sessions that were deleted from the snapshot.
     const liveIds = new Set(snapshot.tasks.map(task => task.id))
-    pruneSessionAttachmentTrays(liveIds)
+    pruneSessionAttachmentTrays(api, liveIds)
     setSessionMentionsById(previous => {
       const stale = Object.keys(previous).filter(id => !liveIds.has(id))
       if (!stale.length) return previous
@@ -994,20 +1002,21 @@ export function useSessionController({
     // so its chip, back. Only those still in the text count (`mentionChoice.refs`).
     submission.setDraft(text)
   }
-  const receiveStartDraft = useStableCallback((incoming: string) => {
-    if (!incoming.trim()) return
+  /** Adds words to the new session's draft, whichever input is open; false when they are too long to keep. */
+  const receiveStartDraft = useStableCallback((incoming: string): boolean => {
+    if (!incoming.trim()) return true
     const targetKey = newDraftKey
     const secret = targetKey === PLUGIN_CREATION_DRAFT
     if (draftSessionId.current === targetKey && inputKey === targetKey) {
       const existing = draftStore.get()
       const merged = existing.trim() && existing.trim() !== incoming.trim() ? `${existing.trimEnd()}\n${incoming}` : incoming
-      sessionDrafts.current.save(targetKey, merged, secret)
+      if (!sessionDrafts.current.save(targetKey, merged, secret)) return false
       setSubmissionDraft(merged)
-      return
+      return true
     }
     const existing = sessionDrafts.current.peek(targetKey, privateVisible)
     const merged = existing.trim() && existing.trim() !== incoming.trim() ? `${existing.trimEnd()}\n${incoming}` : incoming
-    sessionDrafts.current.save(targetKey, merged, secret)
+    return sessionDrafts.current.save(targetKey, merged, secret)
   })
   const mentionHarness = inputId === null ? findHarness(catalog, choice.harnessId) : harnessInfo
   const mentionable =
@@ -1332,8 +1341,14 @@ export function useSessionController({
     return () => document.removeEventListener('visibilitychange', sync)
   }, [])
   // Per-device read markers; the selected session is marked read only while actively shown in a visible tab.
-  const { seen, seenKey, setSeen, unread } = useReadMarkers(snapshot.device.id, snapshot.tasks, current?.summary, inFront && pageVisible)
-  const ledgerKey = notificationLedgerKey(snapshot.device.id)
+  const { seen, seenKey, setSeen, unread } = useReadMarkers(
+    origin,
+    snapshot.device.id,
+    snapshot.tasks,
+    current?.summary,
+    inFront && pageVisible,
+  )
+  const ledgerKey = notificationLedgerKey(api, snapshot.device.id)
   const [notificationLedger, setNotificationLedger] = useState<NotificationLedgerState>(() => readNotificationLedger(ledgerKey))
   const ledgerLoadedKey = useRef(ledgerKey)
   const ledgerDirty = useRef(false)
@@ -1414,8 +1429,8 @@ export function useSessionController({
     hasUnreadReady,
   )
   useEffect(() => {
-    document.title = DEVELOPMENT_PROFILE ? `[Dev] ${title}` : title
-  }, [title])
+    if (onStage) document.title = DEVELOPMENT_PROFILE ? `[Dev] ${title}` : title
+  }, [title, onStage])
 
   useEffect(() => {
     // The list can pass over a settlement: a newer run is not the one being stopped.
@@ -1556,17 +1571,17 @@ export function useSessionController({
   }
   // A confirmation refused for a running full-access session names it: 查看会话 opens it, 停止会话 stops it.
   const openBlocking = useStableCallback((id: string) => {
-    openSession(id)
+    openSession(id, api.scope)
   })
   const stopBlocking = useStableCallback(async (id: string) => {
     await cancelSession(id)
   })
   useLayoutEffect(() => {
-    provideSessionLinks({ open: openBlocking, stop: stopBlocking, snapshot })
+    provideSessionLinks({ open: openBlocking, stop: stopBlocking, snapshot }, api.scope)
     return () => {
-      provideSessionLinks(null)
+      provideSessionLinks(null, api.scope)
     }
-  }, [openBlocking, stopBlocking, snapshot])
+  }, [openBlocking, stopBlocking, snapshot, api])
   const { reveal, jumpToLatest } = reading
   /** The session that waits longest: its oldest request, or a run still waiting for another kind of input. */
   const openApprovals = () => {
@@ -1607,7 +1622,7 @@ export function useSessionController({
       if (attendedProblemSent.current.has(key)) continue
       attendedProblemSent.current.add(key)
       requests.push(
-        attend(task.id, { settle, opened: true })
+        attend(api, task.id, { settle, opened: true })
           .then(() => true)
           .catch((cause: unknown) => {
             if (!(cause instanceof ApiError && cause.code === 'attend-stale')) attendedProblemSent.current.delete(key)
@@ -1934,9 +1949,10 @@ export function useSessionController({
         nextApproval()
       }
     }
+    if (!onStage) return undefined
     window.addEventListener('keydown', handle)
     return () => window.removeEventListener('keydown', handle)
-  }, [nextApproval])
+  }, [nextApproval, onStage])
   // `note`: with a rejection, for a harness that hands it on, what to do instead (see `rejectionNoteFor`).
   const decide = useCallback(
     async (
@@ -2276,7 +2292,7 @@ export function useSessionController({
       // The open session's newest pages, or the whole of it from the Host when older turns were not read.
       const data =
         task.id === current?.summary.id
-          ? await wholeDetail(harness.liveDetail.freshest(current))
+          ? await wholeDetail(api, harness.liveDetail.freshest(current))
           : await api<TaskDetail>(`tasks/${encodeURIComponent(task.id)}`)
       await saveText(
         exportFileName(data.summary.title),
@@ -2307,7 +2323,7 @@ export function useSessionController({
       // The open session's newest pages, or the whole of it from the Host when older turns were not read.
       const data =
         task.id === current?.summary.id
-          ? await wholeDetail(harness.liveDetail.freshest(current))
+          ? await wholeDetail(api, harness.liveDetail.freshest(current))
           : await api<TaskDetail>(`tasks/${encodeURIComponent(task.id)}`)
       await writeClipboard(transcriptMarkdown(data))
       setToast({
@@ -2322,7 +2338,7 @@ export function useSessionController({
   })
   const saveSessionProject = useStableCallback(async (task: TaskSummary) => {
     try {
-      const result = await shellFolders()!.saveSessionFolder!(task.id)
+      const result = await shellFolders(api)!.saveSessionFolder!(task.id)
       if (result.status === 'added') {
         await refresh()
         setToast(result.refused.length ? { text: COPY.saveFolderFailed, tone: 'error' } : { text: COPY.savedAsProject, tone: 'ok' })
@@ -2351,12 +2367,12 @@ export function useSessionController({
     return item
       ? {
           leave: () => {
-            void leaveItem({ refresh, setToast }, item.id, task.id)
+            void leaveItem(api, { refresh, setToast }, item.id, task.id)
           },
         }
       : {
           join: () => {
-            askJoinItem(task.id)
+            askJoinItem(api, task.id)
           },
         }
   })
@@ -2423,7 +2439,7 @@ export function useSessionController({
           : {}),
         ...(access.local
         && access.admin
-        && shellFolders()?.saveSessionFolder
+        && shellFolders(api)?.saveSessionFolder
         && task.sessionFolder
         && catalog
         && !projectOf(task, catalog.workspaces)
@@ -2740,7 +2756,7 @@ export function useSessionController({
       selectedId,
     }
     const canPreview = catalog?.features?.filePreview === true
-    harness.prefetch(mayReadAhead(task, reader) ? task.id : null, canPreview ? detail => prewarmSessionMedia(detail) : undefined)
+    harness.prefetch(mayReadAhead(task, reader) ? task.id : null, canPreview ? detail => prewarmSessionMedia(api, detail) : undefined)
   })
 
   const sessionPending = sessionTarget ? submission.pendingFor(sessionTarget) : null
@@ -2793,15 +2809,6 @@ export function useSessionController({
       sendingView: sendingMessageFor(snapshot, sessionOutgoing, selectedId, current),
     },
     startingChoice,
-    hasSessionDraft: () =>
-      Boolean(
-        draftStore.get()
-        || sessionAttachments.items.length
-        || sessionAttachments.preparing
-        || sessionPending
-        || sessionPreparing
-        || sessionSending,
-      ),
     hasStartDraft: () =>
       Boolean(
         (inputId === null ? draftStore.get() : sessionDrafts.current.peek(newDraftKey, privateVisible))

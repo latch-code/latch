@@ -285,7 +285,7 @@ describe('plugin pages in their opaque frame', () => {
     await expect.poll(() => iframe.getAttribute('inert')).toBe('')
     await page.screenshot({ path: `${OUTPUT}/desktop-approval.png` })
     // The look-alike card inside the frame takes no input while the real one waits; the real one is reached and decided.
-    await toast.getByRole('button', { name: '查看', exact: true }).click()
+    await toast.getByRole('button', { name: '去处理', exact: true }).click()
     const allow = page
       .locator('[data-secure]')
       .getByRole('button', { name: /^允许/u })
@@ -522,7 +522,8 @@ export default defineApp({ page: Page })
       await expect.poll(() => frame.locator('#result').textContent()).toBe(`pong:你好:${mode}`)
       await frame.getByRole('button', { name: '未声明的方法' }).click()
       await expect.poll(() => frame.locator('#result').textContent()).toBe('capability-denied')
-      // The generic options stay below the page.
+      // The generic options stay below the page, folded.
+      await settings.getByRole('button', { name: '原始选项（高级）', exact: true }).click()
       await settings.getByText('模式', { exact: true }).first().waitFor()
       const box = await surface.boundingBox()
       expect(box!.width).toBeLessThanOrEqual(viewport.width)

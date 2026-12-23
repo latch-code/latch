@@ -1,4 +1,5 @@
 import '../src/styles/index.css'
+import '../src/styles/lazy/documents.css'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { FileMetadata } from '@latch-code/protocol'

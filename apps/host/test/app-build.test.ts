@@ -703,6 +703,8 @@ describe('the build pipeline on the Host', () => {
     await owner.json(`tasks/${sessionId}/prompt`, { body: { prompt: '改一下', requestId: randomUUID() } })
     await idle(host, sessionId)
     const next = async () => (await owner.json<{ package: PluginPackageDetail }>(`plugin-packages/${draft.id}`)).package
+    // Drafts are not in the snapshot: this mark tells an open plugin page that the Host changed one by itself.
+    const packagesVersion = async () => (await owner.json<AppSnapshot>('snapshot')).catalog!.pluginPackagesVersion
     await expect
       .poll(
         async () => {
@@ -714,6 +716,9 @@ describe('the build pipeline on the Host', () => {
       .toBe('ok')
     const second = await next()
     expect(second.preview?.revision).toBe(second.revision)
+    const settled = await packagesVersion()
+    expect(settled).toBeTypeOf('string')
+    expect(await packagesVersion()).toBe(settled)
 
     await writeFile(
       join(cwd, 'latch-app', 'index.tsx'),
@@ -723,6 +728,7 @@ describe('the build pipeline on the Host', () => {
     await idle(host, sessionId)
     await expect.poll(async () => (await next()).build?.status, { timeout: 15_000 }).toBe('failed')
     expect((await next()).preview?.revision).toBe(second.revision)
+    expect(await packagesVersion()).not.toBe(settled)
 
     // Only a session in its own folder takes a draft.
     const plain = await startTestHost()

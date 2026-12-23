@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useId, useState, type ReactNode } from 'react'
-import { FolderPlus, Plus, RefreshCw, Server, SlidersHorizontal } from 'lucide-react'
-
+import { Activity, FileText, FolderPlus, Plus, RefreshCw, Server, SlidersHorizontal } from 'lucide-react'
+import { needsOwnWindow } from '@latch-code/protocol'
 import {
   Button,
   Checkbox,
@@ -10,6 +10,7 @@ import {
   InlineNotice,
   StatusWord,
   LaptopGlyph,
+  ModelGlyph,
   TerminalGlyph,
   Tooltip,
 } from '@latch-code/ui'
@@ -18,6 +19,7 @@ import { describeAddFailure, describeFailure } from '../core/securityCopy.ts'
 import { computerState } from '../core/computers.ts'
 import {
   shellComputers,
+  shellRemoteControlFor,
   type ComputerResult,
   type ComputersView,
   type ComputerView,
@@ -26,6 +28,8 @@ import {
   type SshPromptView,
   type SystemdInstallStatus,
 } from '../core/shell.ts'
+import type { SettingsSection } from '../shell/routes.ts'
+import { RemoteDoctorDialog, RemoteLogsDialog } from './SettingsHostBar.tsx'
 import { IconTile, NavRow, NoteLine, ObjectRow, SettingsGroup, SettingsRow, SkeletonRows } from './common.tsx'
 import { useSectionRead } from './sectionMemory.ts'
 import { MessageError } from '../core/api.ts'
@@ -142,6 +146,9 @@ const COPY = defineCopy(
     actionFailed: '操作没有完成，请重试。',
     project: '添加项目',
     harnesses: '配置 Harness',
+    providers: '模型服务',
+    doctor: '诊断',
+    logs: '日志',
     connected: '已连接',
     next: '下一步',
     verified: '通过 SSH 管理',
@@ -263,6 +270,9 @@ const COPY = defineCopy(
     actionFailed: 'The action did not finish. Try again.',
     project: 'Add project',
     harnesses: 'Set up Harness',
+    providers: 'Model services',
+    doctor: 'Diagnostics',
+    logs: 'Logs',
     connected: 'Connected',
     next: 'Next',
     verified: 'Managed over SSH',
@@ -736,17 +746,25 @@ export function ComputersSettings({
   onSwitched,
   initialAdd = false,
   initialComputer,
+  onOpenRemoteSection,
+  onOpenRemoteAddProject,
+  onSwitchHost,
 }: {
   onSwitched?: (() => void) | undefined
   initialAdd?: boolean | undefined
   initialComputer?: string | undefined
+  /** Opens a Host-scoped Settings section in place for `hostId` without closing Settings. */
+  onOpenRemoteSection?: (hostId: string, section: SettingsSection) => void
+  /** Opens the remote folder picker dialog in place over the current Settings modal. */
+  onOpenRemoteAddProject?: (hostId: string) => void
+  /** Switches the active computer inside Mac's unified single-shell workbench. */
+  onSwitchHost?: (hostId: string) => void
 }) {
   useLocale()
   const api = shellComputers()
   const [view, setView] = useSectionRead('computers')
   const [listFailed, setListFailed] = useState(false)
   const [removedComputer, setNotice] = useState('')
-  const [switchingHostId, setSwitchingHostId] = useState<string>()
   const [expanded, setExpanded] = useState(initialComputer)
   const [panel, setPanel] = useState(initialAdd)
   /** The row a link or file add started on: main's progress names an SSH alias, but not these two. */
@@ -755,6 +773,7 @@ export function ComputersSettings({
   const [systemdByHost, setSystemdByHost] = useState<Record<string, SystemdInstallStatus>>({})
   const [serviceTarget, setServiceTarget] = useState<string>()
   const [trustFailures, setTrustFailures] = useState<Record<string, string>>({})
+  const [diagDialog, setDiagDialog] = useState<{ kind: 'doctor' | 'logs'; hostId: string; name: string } | null>(null)
   const panelId = useId()
   const notice = removedComputer ? COPY.removeThere(removedComputer) : ''
   const [removing, setRemoving] = useState<ComputerView | null>(null)
@@ -916,8 +935,6 @@ export function ComputersSettings({
               if (result.ok) onSwitched?.()
               return result
             })
-          const navigate = (target: Parameters<NonNullable<ShellComputers['navigate']>>[1]) =>
-            openTool(() => api.navigate!(computer.hostId, target))
           return (
             <Fragment key={computer.hostId}>
               <ObjectRow
@@ -961,26 +978,24 @@ export function ComputersSettings({
                         {COPY.retry}
                       </Button>
                     )}
-                    {(!computer.local || location.hostname !== 'app') && api.switchTo && (computer.state !== 'offline' || !canManage) && (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        data-computer-switch=""
-                        disabled={switchingHostId !== undefined}
-                        onClick={() => {
-                          setSwitchingHostId(computer.hostId)
-                          void api.switchTo!(computer.hostId)
-                            .then(result => {
-                              if (result.ok) onSwitched?.()
-                            })
-                            .finally(() => {
-                              setSwitchingHostId(undefined)
-                            })
-                        }}>
-                        {COPY.switchTo}
-                      </Button>
-                    )}
-                    {canManage && computer.state !== 'offline' && (
+                    {/* Its own window is the way to a computer whose Latch differs, and the only one from another computer's window. */}
+                    {location.hostname === 'app'
+                      && !computer.local
+                      && onSwitchHost
+                      && !needsOwnWindow(computer)
+                      && (computer.state !== 'offline' || !canManage) && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          data-computer-switch=""
+                          onClick={() => {
+                            onSwitchHost(computer.hostId)
+                            onSwitched?.()
+                          }}>
+                          {COPY.switchTo}
+                        </Button>
+                      )}
+                    {canManage && (
                       <Button
                         size="sm"
                         variant="ghost"
@@ -1070,63 +1085,94 @@ export function ComputersSettings({
                       {outcomes[manage]?.kind === 'failed' && (
                         <InlineNotice tone="error">{describeAddFailure(outcomes[manage].code).detail}</InlineNotice>
                       )}
-                      {computer.state === 'online' && (
-                        <div className="computers-tools-bar">
-                          {computer.sshAllowed && api.navigate && (
-                            <div className="computers-tools-group">
+                      <div className="computers-tools-bar">
+                        {computer.state === 'online' && computer.sshAllowed && (
+                          <div className="computers-tools-group">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              icon={FolderPlus}
+                              data-ssh-project=""
+                              onClick={() => onOpenRemoteAddProject?.(computer.hostId)}>
+                              {COPY.project}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              icon={SlidersHorizontal}
+                              data-ssh-harnesses=""
+                              onClick={() => onOpenRemoteSection?.(computer.hostId, 'engines')}>
+                              {COPY.harnesses}
+                            </Button>
+                            {onOpenRemoteSection && (
                               <Button
                                 size="sm"
                                 variant="secondary"
-                                icon={FolderPlus}
-                                data-ssh-project=""
-                                onClick={() => navigate({ kind: 'add-project' })}>
-                                {COPY.project}
+                                icon={ModelGlyph}
+                                data-ssh-providers=""
+                                onClick={() => onOpenRemoteSection(computer.hostId, 'providers')}>
+                                {COPY.providers}
                               </Button>
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                icon={SlidersHorizontal}
-                                onClick={() => navigate({ kind: 'settings', section: 'engines' })}>
-                                {COPY.harnesses}
-                              </Button>
-                              {api.sshTools && (
-                                <Button
-                                  size="sm"
-                                  variant="secondary"
-                                  icon={TerminalGlyph}
-                                  onClick={() => openTool(() => api.sshTools!.show(computer.hostId))}>
-                                  {COPY.sshTools}
-                                </Button>
-                              )}
-                            </div>
-                          )}
-                          <div className="computers-tools-maintenance">
-                            {canCheckSystemd && !systemdWarning && (
-                              <Tooltip content={COPY.systemdManageTip}>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  icon={Server}
-                                  data-ssh-systemd=""
-                                  disabled={!!adding}
-                                  onClick={() => setServiceTarget(computer.hostId)}>
-                                  {COPY.systemdManage}
-                                </Button>
-                              </Tooltip>
                             )}
-                            {canCheckSystemd && (
+                            {api.sshTools && (
                               <Button
                                 size="sm"
-                                variant="ghost"
-                                icon={RefreshCw}
-                                disabled={!!adding}
-                                onClick={() => start(manage, () => api.manageSsh!(computer.hostId, 'update'))}>
-                                {COPY.update}
+                                variant="secondary"
+                                icon={TerminalGlyph}
+                                onClick={() => openTool(() => api.sshTools!.show(computer.hostId))}>
+                                {COPY.sshTools}
                               </Button>
                             )}
                           </div>
+                        )}
+                        <div className="computers-tools-maintenance">
+                          {shellRemoteControlFor(computer.hostId)?.doctor && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              icon={Activity}
+                              data-ssh-doctor=""
+                              disabled={!!adding}
+                              onClick={() => setDiagDialog({ kind: 'doctor', hostId: computer.hostId, name: computer.name })}>
+                              {COPY.doctor}
+                            </Button>
+                          )}
+                          {shellRemoteControlFor(computer.hostId)?.logs && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              icon={FileText}
+                              data-ssh-logs=""
+                              disabled={!!adding}
+                              onClick={() => setDiagDialog({ kind: 'logs', hostId: computer.hostId, name: computer.name })}>
+                              {COPY.logs}
+                            </Button>
+                          )}
+                          {computer.state === 'online' && canCheckSystemd && !systemdWarning && (
+                            <Tooltip content={COPY.systemdManageTip}>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                icon={Server}
+                                data-ssh-systemd=""
+                                disabled={!!adding}
+                                onClick={() => setServiceTarget(computer.hostId)}>
+                                {COPY.systemdManage}
+                              </Button>
+                            </Tooltip>
+                          )}
+                          {computer.state === 'online' && canCheckSystemd && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              icon={RefreshCw}
+                              disabled={!!adding}
+                              onClick={() => start(manage, () => api.manageSsh!(computer.hostId, 'update'))}>
+                              {COPY.update}
+                            </Button>
+                          )}
                         </div>
-                      )}
+                      </div>
                       {outcomes[manage]?.kind === 'current' && (
                         <p className="computers-tools-outcome" role="status">
                           {COPY.currentVersion}
@@ -1200,6 +1246,16 @@ export function ComputersSettings({
           }}
         />
       )}
+      {diagDialog
+        && (() => {
+          const remote = shellRemoteControlFor(diagDialog.hostId)
+          if (!remote) return null
+          return diagDialog.kind === 'doctor' ? (
+            <RemoteDoctorDialog computerName={diagDialog.name} remote={remote} onClose={() => setDiagDialog(null)} />
+          ) : (
+            <RemoteLogsDialog computerName={diagDialog.name} remote={remote} onClose={() => setDiagDialog(null)} />
+          )
+        })()}
     </>
   )
 }

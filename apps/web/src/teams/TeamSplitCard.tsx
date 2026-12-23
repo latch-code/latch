@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useMounted } from '../hooks/useMounted.ts'
 import {
   escapeSecurityText,
   type TaskDetail,
@@ -14,7 +15,8 @@ import type { ProposalWrites, TodoProposal } from '../board/proposals.ts'
 import { ExternalMark } from '../board/WorkBoardProposalCard.tsx'
 import { ItemWriteLine } from '../board/WriteLine.tsx'
 import { readChoice } from '../composerChoice.ts'
-import { api, errorMessage, newRequestId } from '../core/api.ts'
+import { errorMessage, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { computerName } from '../core/securityCopy.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { TEAM_COPY } from './copy.ts'
@@ -41,6 +43,7 @@ export function TeamSplitCard({
   writes: ProposalWrites
   shell: ShellState
 }) {
+  const api = useApi()
   const catalog = shell.catalog
   const [read, setRead] = useState<WorkProposal | null>(null)
   const [rows, setRows] = useState<TeamRow[]>([])
@@ -50,19 +53,13 @@ export function TeamSplitCard({
   const [savingPreset, setSavingPreset] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const mounted = useRef(true)
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
+  const mounted = useMounted()
 
   const deviceId = shell.snapshot.device.id
   const key = draftKey(deviceId, `split:${proposal.id}`)
   const [acceptance, setAcceptance] = useTeamAcceptanceDraft(key, proposal.acceptance ?? '')
   const teamStart = useTeamStart(key, detail.summary.id, shell.refresh)
-  const remembered = useMemo(() => readChoice(deviceId), [deviceId])
+  const remembered = useMemo(() => readChoice(api, deviceId), [api, deviceId])
   const ready = useMemo(() => (catalog ? autoPickHarnesses(catalog) : []), [catalog])
 
   const [reread, setReread] = useState(0)
@@ -132,7 +129,7 @@ export function TeamSplitCard({
     return () => {
       live = false
     }
-  }, [proposal.id, proposal.revision, detail.summary.harnessId, ready, reread])
+  }, [api, proposal.id, proposal.revision, detail.summary.harnessId, ready, reread])
 
   if (!catalog) return null
   const write = writes.states.get(proposal.id)

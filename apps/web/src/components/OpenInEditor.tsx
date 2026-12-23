@@ -1,5 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Button, ChoiceList, Dialog } from '@latch-code/ui'
+import type { HostApi } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { shellEditors, type EditorList, type FileActionResult } from '../core/shell.ts'
 import { defineCopy } from '../core/i18n.ts'
 
@@ -35,7 +37,7 @@ type View = Pick<EditorList, 'editors' | 'chosen'>
 
 let view: View | undefined
 let loading: Promise<View | undefined> | undefined
-let asking: { resolve(id: string | null): void } | undefined
+let asking: { api: HostApi; resolve(id: string | null): void } | undefined
 const listeners = new Set<() => void>()
 const changed = () => {
   for (const listener of listeners) listener()
@@ -55,8 +57,8 @@ function accept(answer: Awaited<ReturnType<NonNullable<ReturnType<typeof shellEd
 }
 
 /** Reads main's list once (again with `fresh`); undefined outside the desktop app's own window. */
-export function loadEditors(fresh = false): Promise<View | undefined> {
-  const shell = shellEditors()
+export function loadEditors(api: HostApi, fresh = false): Promise<View | undefined> {
+  const shell = shellEditors(api)
   if (!shell) return Promise.resolve(undefined)
   if (!fresh && view) return Promise.resolve(view)
   if (!fresh && loading) return loading
@@ -70,23 +72,24 @@ export function loadEditors(fresh = false): Promise<View | undefined> {
   return loading
 }
 
-export async function chooseEditor(id: string): Promise<View | undefined> {
-  const shell = shellEditors()
+export async function chooseEditor(api: HostApi, id: string): Promise<View | undefined> {
+  const shell = shellEditors(api)
   if (!shell) return undefined
   return accept(await shell.choose(id).catch(() => ({ status: 'failed' as const, code: 'shell-failed' })))
 }
 
 /** The editors and the choice; undefined while unknown and outside the desktop app's own window. */
 export function useEditors(): View | undefined {
+  const api = useApi()
   const current = useSyncExternalStore(
     subscribe,
     () => view,
     () => undefined,
   )
   useEffect(() => {
-    void loadEditors()
-  }, [])
-  return current
+    void loadEditors(api)
+  }, [api])
+  return api.own ? current : undefined
 }
 
 /** What a file's menu calls the action: the chosen editor by name, or a question when none is chosen yet. */
@@ -101,18 +104,19 @@ export function editorLabel(current: View | undefined): string | undefined {
  * chooser.
  */
 export async function openInEditor(
+  api: HostApi,
   context: string | { workspaceId: string; harnessId: string },
   target: string | { handle: string },
   line?: number,
 ): Promise<FileActionResult | { status: 'canceled' }> {
-  const shell = shellEditors()
+  const shell = shellEditors(api)
   if (!shell) return { status: 'failed', code: 'unsupported' }
-  const current = await loadEditors()
+  const current = await loadEditors(api)
   if (!current?.editors.length) return { status: 'refused', code: 'no-editor' }
   if (!current.editors.some(editor => editor.id === current.chosen)) {
     const picked = await new Promise<string | null>(resolve => {
       asking?.resolve(null)
-      asking = { resolve }
+      asking = { api, resolve }
       changed()
     })
     if (!picked) return { status: 'canceled' }
@@ -146,9 +150,9 @@ export function EditorChooser() {
   const options = (current?.editors ?? []).map(editor => ({ value: editor.id, title: editor.name }))
   const confirm = async () => {
     const id = picked ?? options[0]?.value
-    if (!id) return
+    if (!id || !asking) return
     setBusy(true)
-    const next = await chooseEditor(id)
+    const next = await chooseEditor(asking.api, id)
     setBusy(false)
     if (next?.chosen === id) finish(id)
     else setFailed(true)

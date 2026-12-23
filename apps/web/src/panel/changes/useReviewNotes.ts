@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeScope, ReviewNote, ReviewNoteList, ReviewNoteSendResult, ReviewNoteSide } from '@latch-code/protocol'
-import { api, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { reviewNotesCache } from '../../core/sessionCache.ts'
 import { CHANGE_WRITE_COPY } from './write.copy.ts'
 
@@ -40,6 +41,7 @@ export interface ReviewNoteActions {
  * here. Writes carry a request ID that a retry after an unknown answer reuses; nothing shows as done until the Host says so.
  */
 export function useReviewNotes(sessionId: string, options: { enabled: boolean; revision: number; poke: string; offline: boolean }) {
+  const api = useApi()
   const { enabled, revision, poke, offline } = options
   const base = `tasks/${encodeURIComponent(sessionId)}/review-notes`
   const cachedList = enabled ? reviewNotesCache.get(sessionId) : undefined
@@ -88,7 +90,7 @@ export function useReviewNotes(sessionId: string, options: { enabled: boolean; r
         if (mine === asked.current && !activeSignal?.aborted) setReadError(errorMessage(cause))
       }
     },
-    [base, enabled, sessionId],
+    [api, base, enabled, sessionId],
   )
 
   useEffect(() => {
@@ -124,7 +126,7 @@ export function useReviewNotes(sessionId: string, options: { enabled: boolean; r
         setBusy(false)
       }
     },
-    [load],
+    [api, load],
   )
 
   /** One press of 发给 Agent or 重试: a new send keeps its request ID until the Host answers it. */

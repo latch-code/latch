@@ -4,6 +4,7 @@ import { Button, CodeGlyph, InlineNotice, Menu, SegmentedControl, SelectButton, 
 import { useViewport } from '../breakpoints.ts'
 import { CustomizationActionsContext } from '../core/customization.ts'
 import { DICTATION_LANGUAGES, DICTATION_SETTINGS_COPY, dictationMicrophoneNote, type DictationLanguage } from '../core/dictation.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, type LocalePreference } from '../core/i18n.ts'
 import { deviceAccess } from '../core/permissions.ts'
 import { computerLabel } from '../core/securityCopy.ts'
@@ -92,6 +93,7 @@ const COPY = defineCopy(
  * state; the page asks.
  */
 function ThisMac({ hostName, local }: { hostName: string; local: boolean }) {
+  const api = useApi()
   const lifecycle = useShellLifecycle()
   const [busy, setBusy] = useState<'login' | 'awake' | null>(null)
   const [error, setError] = useState('')
@@ -124,7 +126,7 @@ function ThisMac({ hostName, local }: { hostName: string; local: boolean }) {
                     checked: editor.id === editors.chosen,
                     onSelect: () => {
                       setError('')
-                      void chooseEditor(editor.id).then(next => {
+                      void chooseEditor(api, editor.id).then(next => {
                         if (next?.chosen !== editor.id) setError(COPY.editorFailed)
                       })
                     },
@@ -171,6 +173,8 @@ function ThisMac({ hostName, local }: { hostName: string; local: boolean }) {
 }
 
 export function GeneralSettings({ snapshot, admin, onChanged }: { snapshot: AppSnapshot; admin: boolean; onChanged: () => void }) {
+  const api = useApi()
+  const access = deviceAccess(snapshot, currentShell(), api)
   const preferences = usePreferences()
   const phone = useViewport() === 'phone'
   const writer = useContext(CustomizationActionsContext)
@@ -263,10 +267,10 @@ export function GeneralSettings({ snapshot, admin, onChanged }: { snapshot: AppS
       </SettingsGroup>
       <NotificationSettings deviceId={snapshot.device.id} />
       <PushChannelsSection
-        enabled={admin && deviceAccess(snapshot, currentShell()).local}
-        appleKey={admin && snapshot.device.listener === 'unix' && deviceAccess(snapshot, currentShell()).scopes.has('secrets')}
+        enabled={admin && access.local}
+        appleKey={admin && access.local && snapshot.device.listener === 'unix' && access.scopes.has('secrets')}
       />
-      <ThisMac hostName={snapshot.hostName} local={deviceAccess(snapshot, currentShell()).local} />
+      <ThisMac hostName={snapshot.hostName} local={access.local} />
       {admin && snapshot.catalog?.features?.promptTemplates && <PromptTemplatesSettings snapshot={snapshot} onChanged={onChanged} />}
     </>
   )

@@ -14,6 +14,9 @@ import {
   withoutSideForks,
 } from '../src/conversation/SideQuestion.tsx'
 import { slashOptions } from '../src/composer/SlashCommands.tsx'
+import { fakeHostApi } from './host-api.ts'
+
+const api = fakeHostApi()
 
 const message = (id: string, role: Message['role'], extra: Partial<Message> = {}) =>
   ({ id, role, text: id, createdAt: '2026-11-13T00:00:00.000Z', ...extra }) as Message
@@ -113,7 +116,7 @@ describe('/btw', () => {
     const calls: string[] = []
     let answer: ((value: { sessionId: string }) => void) | undefined
     const original = sideQuestionTransport.request
-    sideQuestionTransport.request = (async (path: string, init?: { method?: string; body?: unknown }) => {
+    sideQuestionTransport.request = (async (_api: unknown, path: string, init?: { method?: string; body?: unknown }) => {
       calls.push(`${init?.method ?? 'GET'} ${path} ${JSON.stringify(init?.body ?? {})}`)
       if (path === 'tasks') return new Promise(resolve => (answer = resolve as never))
       return {}
@@ -124,28 +127,28 @@ describe('/btw', () => {
         messages: [message('u1', 'user'), message('a1', 'assistant')],
       } as unknown as TaskDetail
       // Closed while the fork starts: the late answer stops and archives that fork and opens nothing.
-      const started = askSideQuestion(detail, '顺便问', undefined, false)
-      expect(currentSideQuestion('src')?.phase).toBe('starting')
-      await closeSideQuestion('src', true)
+      const started = askSideQuestion(api, detail, '顺便问', undefined, false)
+      expect(currentSideQuestion(api, 'src')?.phase).toBe('starting')
+      await closeSideQuestion(api, 'src', true)
       answer!({ sessionId: 'fork-1' })
       await started
-      expect(currentSideQuestion('src')).toBeUndefined()
+      expect(currentSideQuestion(api, 'src')).toBeUndefined()
       expect(calls.slice(1).map(call => call.split(' ').slice(0, 2).join(' '))).toEqual(['POST tasks/fork-1/cancel', 'PATCH tasks/fork-1'])
       // Open with its answer still running: cancel first, then archive.
       calls.length = 0
-      const second = askSideQuestion(detail, '再问', undefined, false)
+      const second = askSideQuestion(api, detail, '再问', undefined, false)
       answer!({ sessionId: 'fork-2' })
       await second
-      expect(currentSideQuestion('src')?.forkId).toBe('fork-2')
-      await closeSideQuestion('src', true)
+      expect(currentSideQuestion(api, 'src')?.forkId).toBe('fork-2')
+      await closeSideQuestion(api, 'src', true)
       expect(calls.slice(1).map(call => call.split(' ').slice(0, 2).join(' '))).toEqual(['POST tasks/fork-2/cancel', 'PATCH tasks/fork-2'])
       expect(calls.at(-1)).toContain('"archived":true')
       // A settled answer is only archived.
       calls.length = 0
-      const third = askSideQuestion(detail, '第三问', undefined, false)
+      const third = askSideQuestion(api, detail, '第三问', undefined, false)
       answer!({ sessionId: 'fork-3' })
       await third
-      await closeSideQuestion('src', false)
+      await closeSideQuestion(api, 'src', false)
       expect(calls.slice(1).map(call => call.split(' ').slice(0, 2).join(' '))).toEqual(['PATCH tasks/fork-3'])
     } finally {
       sideQuestionTransport.request = original
@@ -158,38 +161,38 @@ describe('/btw', () => {
       messages: [message('u1', 'user'), message('a1', 'assistant')],
     } as unknown as TaskDetail
     const request = vi.spyOn(sideQuestionTransport, 'request')
-    const attempt = () => askSideQuestion(detail, '第二问', undefined, false)
+    const attempt = () => askSideQuestion(api, detail, '第二问', undefined, false)
     try {
       const receipt = pendingReceipt()
       request.mockReturnValueOnce(receipt.promise)
-      const original = askSideQuestion(detail, '第一问', undefined, false)
-      const first = currentSideQuestion(detail.summary.id)!
+      const original = askSideQuestion(api, detail, '第一问', undefined, false)
+      const first = currentSideQuestion(api, detail.summary.id)!
       expect(first.phase).toBe('starting')
       expect(attempt()).toBeUndefined()
-      expect(currentSideQuestion(detail.summary.id)).toBe(first)
+      expect(currentSideQuestion(api, detail.summary.id)).toBe(first)
       receipt.reject(new NoAnswerError())
       await original
-      expect(currentSideQuestion(detail.summary.id)).toMatchObject({ phase: 'unknown', body: first.body })
+      expect(currentSideQuestion(api, detail.summary.id)).toMatchObject({ phase: 'unknown', body: first.body })
       expect(attempt()).toBeUndefined()
       expect(request).toHaveBeenCalledTimes(1)
 
       request.mockRejectedValueOnce(new ApiError(400, 'invalid-prompt', '没有开始'))
-      const failed = askSideQuestion(detail, '下一问', undefined, false, { requestId: first.body.requestId })
+      const failed = askSideQuestion(api, detail, '下一问', undefined, false, { requestId: first.body.requestId })
       await failed
-      const next = currentSideQuestion(detail.summary.id)!
+      const next = currentSideQuestion(api, detail.summary.id)!
       expect(next).toMatchObject({ phase: 'failed', question: '下一问' })
       expect(attempt()).toBeUndefined()
-      expect(askSideQuestion(detail, '迟到的确认', undefined, false, { requestId: first.body.requestId })).toBeUndefined()
+      expect(askSideQuestion(api, detail, '迟到的确认', undefined, false, { requestId: first.body.requestId })).toBeUndefined()
       expect(request).toHaveBeenCalledTimes(2)
 
       request.mockResolvedValueOnce({ sessionId: 'fork-answer' })
-      await askSideQuestion(detail, '第二问', undefined, false, { requestId: next.body.requestId })
+      await askSideQuestion(api, detail, '第二问', undefined, false, { requestId: next.body.requestId })
       expect(attempt()).toBeUndefined()
-      expect(currentSideQuestion(detail.summary.id)).toMatchObject({ phase: 'open', forkId: 'fork-answer' })
+      expect(currentSideQuestion(api, detail.summary.id)).toMatchObject({ phase: 'open', forkId: 'fork-answer' })
       expect(request).toHaveBeenCalledTimes(3)
     } finally {
       request.mockResolvedValue({})
-      await closeSideQuestion(detail.summary.id, false)
+      await closeSideQuestion(api, detail.summary.id, false)
       request.mockRestore()
     }
   })
@@ -203,21 +206,21 @@ describe('/btw', () => {
     try {
       const receipt = pendingReceipt()
       request.mockReturnValueOnce(receipt.promise)
-      const first = askSideQuestion(detail, '第一问', undefined, false)
-      const requestId = currentSideQuestion(detail.summary.id)!.body.requestId
+      const first = askSideQuestion(api, detail, '第一问', undefined, false)
+      const requestId = currentSideQuestion(api, detail.summary.id)!.body.requestId
       request.mockResolvedValueOnce({ sessionId: 'fork-second' })
-      await askSideQuestion(detail, '第二问', undefined, false, { requestId })
+      await askSideQuestion(api, detail, '第二问', undefined, false, { requestId })
       receipt.resolve({ sessionId: 'fork-first' })
       await first
-      expect(currentSideQuestion(detail.summary.id)).toMatchObject({ phase: 'open', forkId: 'fork-second' })
-      expect(request.mock.calls.map(([path, init]) => [init?.method, path])).toEqual([
-        ['POST', 'tasks'],
-        ['POST', 'tasks'],
-        ['POST', 'tasks/fork-first/cancel'],
-        ['PATCH', 'tasks/fork-first'],
+      expect(currentSideQuestion(api, detail.summary.id)).toMatchObject({ phase: 'open', forkId: 'fork-second' })
+      expect(request.mock.calls.map(([host, path, init]) => [host.scope, init?.method, path])).toEqual([
+        ['', 'POST', 'tasks'],
+        ['', 'POST', 'tasks'],
+        ['', 'POST', 'tasks/fork-first/cancel'],
+        ['', 'PATCH', 'tasks/fork-first'],
       ])
     } finally {
-      await closeSideQuestion(detail.summary.id, false)
+      await closeSideQuestion(api, detail.summary.id, false)
       request.mockRestore()
     }
   })

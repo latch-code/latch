@@ -9,7 +9,9 @@ import {
   type QuestionSubmission,
 } from '@latch-code/protocol'
 import { Badge, Button, ChevronRightGlyph, Drawer, EditGlyph, Icon, InlineNotice, Kbd, MessageGlyph } from '@latch-code/ui'
-import { api, ApiError, inlineError, MessageError } from '../core/api.ts'
+import { ApiError, inlineError, MessageError } from '../core/api.ts'
+import { storageScope } from '../core/apiHost.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { cardTakesKeys, useArmed } from './useArmed.ts'
 import { defineCopy, formatNumber, listText, plural } from '../core/i18n.ts'
@@ -282,7 +284,8 @@ export function useQuestionDrawer(
   sessionId: string,
   actions: QuestionActions,
 ): QuestionDrawerState | undefined {
-  const storageKey = question && `latch.questions.${location.origin}.${actions.deviceId}.${sessionId}.${question.id}`
+  const api = useApi()
+  const storageKey = question && `latch.questions.${storageScope(api)}.${actions.deviceId}.${sessionId}.${question.id}`
   const store = useMemo(() => (question && storageKey ? answerStore(storageKey, question) : undefined), [question?.id, storageKey])
   const shared = useSyncExternalStore(store?.subscribe ?? noAnswer.subscribe, store?.get ?? noAnswer.get, noAnswer.get)
   if (!question || !storageKey || !store || !shared) return undefined

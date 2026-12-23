@@ -306,7 +306,7 @@ function resolveShownBaseline(
 /** Returns true when this window can offer one-click Cloud Handoff (local Mac main window with at least one paired remote computer). */
 export function canOfferCloudHandoff(shell: ShellState): boolean {
   const desktop = currentShell()
-  if (!desktop || desktop.remote || shell.embeddedStage) return false
+  if (!desktop || desktop.remote || shell.layer) return false
   const api = shellComputers()
   if (!api?.cloudHandoff || !api?.inspectCloudHandoff) return false
   const computers = shell.desktopComputers?.computers ?? []

@@ -19,13 +19,13 @@ import {
   OfflineGlyph,
 } from '@latch-code/ui'
 import type { AppDiagnostic, AppSummary, PluginPackageDetail } from '@latch-code/protocol'
-import { api, inlineError, isUncertain, newRequestId, type ApiOptions } from '../core/api.ts'
+import { inlineError, isUncertain, newRequestId, type ApiOptions } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { withConfirmation } from '../core/confirmations.ts'
 import { computerName } from '../core/securityCopy.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { NavTop, NewSessionRow, ShellNewAgent, ShellNavFoot, shellSidebarLinks, shellSpaces } from '../shell/SpaceNav.tsx'
 import { SidebarComputer } from '../shell/WorkbenchNav.tsx'
-import '../styles/lazy/apps.css'
 import { settingsSections } from '../settings/sections.ts'
 import {
   PluginMutationDialog,
@@ -270,6 +270,7 @@ interface PendingChange {
 
 /** One page: its header (title, 「插件 · 名称 版本」, ⋯) over the frame, or the state that stands in for it. */
 function AppView({ shell, page, onBack }: { shell: ShellState; page: AppSummary; onBack?: (() => void) | undefined }) {
+  const api = useApi()
   const { snapshot, connection, access } = shell
   const online = connection === 'connected'
   const canRun = access.scopes.has('run')
@@ -300,7 +301,7 @@ function AppView({ shell, page, onBack }: { shell: ShellState; page: AppSummary;
     return () => {
       live = false
     }
-  }, [manager, page.pluginId, page.revision])
+  }, [api, manager, page.pluginId, page.revision])
 
   const change = async (next: PendingChange) => {
     if (busy || (pending && next !== pending) || !manager || !online) return
@@ -582,6 +583,7 @@ const SOURCE_LABEL = defineCopy<Record<AppDiagnostic['source'], string>>(
 
 /** The page's last diagnostics, newest first, as the Host keeps them (redacted, at most 2 KiB each). */
 export function DiagnosticsDialog({ page, onClose }: { page: AppSummary; onClose: () => void }) {
+  const api = useApi()
   const [state, setState] = useState<{ kind: 'loading' } | { kind: 'ready'; items: AppDiagnostic[] } | { kind: 'failed'; message: string }>(
     {
       kind: 'loading',
@@ -602,7 +604,7 @@ export function DiagnosticsDialog({ page, onClose }: { page: AppSummary; onClose
     return () => {
       live = false
     }
-  }, [page.pluginId, page.appId, page.revision])
+  }, [api, page.pluginId, page.appId, page.revision])
   return (
     <Modal label={COPY.diagnosticsFor(page.title)} onClose={onClose} className="app-diagnostics">
       <ModalHeader title={COPY.diagnostics} onClose={onClose} />

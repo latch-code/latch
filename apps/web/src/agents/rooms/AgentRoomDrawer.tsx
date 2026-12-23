@@ -15,9 +15,11 @@ import {
   Skeleton,
   type ResizePhase,
 } from '@latch-code/ui'
-import { api, errorMessage } from '../../core/api.ts'
+import { errorMessage } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { hostNow } from '../../core/hostClock.ts'
-import { onAnyAgentRoomLive } from '../../core/roomEvents.ts'
+import { onAgentRoomLive } from '../../core/roomEvents.ts'
+import { useLasting } from '../../hooks/useMounted.ts'
 import { storageGet, storageSet } from '../../preferences.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { RemoveWorktreeDialog, batchRemovalWords, removalWords } from '../../components/RemoveWorktreeDialog.tsx'
@@ -58,6 +60,7 @@ function RoomChangesTab({
   connected: boolean
   emptyText?: string
 }) {
+  const api = useApi()
   const [list, setList] = useState<ChangeList | undefined>(undefined)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -65,7 +68,7 @@ function RoomChangesTab({
   const [fileDetails, setFileDetails] = useState<Record<string, FileChangeDetail>>({})
   const [loadingFileKey, setLoadingFileKey] = useState<string | null>(null)
 
-  useEffect(() => {
+  useLasting(() => {
     setList(undefined)
     setError('')
     setOpenFileKey(null)
@@ -113,7 +116,7 @@ function RoomChangesTab({
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [sessionId, syncStamp, connected])
+  }, [api, sessionId, syncStamp, connected])
 
   const toggleFile = (file: ChangedFile) => {
     const key = `${file.root}:${file.path}`
@@ -259,6 +262,7 @@ export function AgentRoomDrawer({
   onSelectSession: (sessionId: string) => void
   onClose: () => void
 }) {
+  const api = useApi()
   const { snapshot, catalog, phone } = shell
   const room = detail.room
   const asideRef = useRef<HTMLElement>(null)
@@ -405,7 +409,7 @@ export function AgentRoomDrawer({
     && shell.access.scopes.has('run')
     && shell.connection === 'connected'
     && shell.access.device?.dataScope !== 'work'
-  const statusInfo = activeTask ? workStatus(activeTask, { connected: true, now: hostNow() }) : undefined
+  const statusInfo = activeTask ? workStatus(activeTask, { connected: true, now: hostNow(api) }) : undefined
   const hasWorkspace =
     catalog?.features?.changes === true
     && !!activeTask
@@ -420,7 +424,7 @@ export function AgentRoomDrawer({
   const [liveTick, setLiveTick] = useState(0)
   const sideEtagRef = useRef<{ sessionId: string; etag?: string }>({ sessionId: '' })
 
-  useEffect(() => {
+  useLasting(() => {
     setSideDetail(undefined)
     setSideError('')
     setLoadingSide(false)
@@ -433,8 +437,7 @@ export function AgentRoomDrawer({
     if (filesOpen || !activeSid || isCodeSession || shell.connection !== 'connected') return
     let lastCount = -1
     let timer: number | undefined
-    const unsub = onAnyAgentRoomLive(event => {
-      if (event.roomId !== room.id) return
+    const unsub = onAgentRoomLive(api, room.id, event => {
       const match = event.messages.find(m => m.sideSessionId === activeSid)
       if (!match) return
       const count = match.toolCount ?? 0
@@ -452,7 +455,7 @@ export function AgentRoomDrawer({
       unsub()
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [filesOpen, activeSid, isCodeSession, room.id, shell.connection])
+  }, [api, filesOpen, activeSid, isCodeSession, room.id, shell.connection])
 
   useEffect(() => {
     if (!activeSid || !showSteps || shell.connection !== 'connected') return
@@ -484,7 +487,7 @@ export function AgentRoomDrawer({
     return () => {
       controller.abort()
     }
-  }, [activeSid, syncStamp, liveTick, shell.connection, showSteps])
+  }, [api, activeSid, syncStamp, liveTick, shell.connection, showSteps])
 
   const submitSteer = async (event: FormEvent) => {
     event.preventDefault()
@@ -492,7 +495,7 @@ export function AgentRoomDrawer({
     if (!clean || !activeSid || steering) return
     setSteering(true)
     try {
-      await steerAgentRoomSession(room.id, activeSid, clean)
+      await steerAgentRoomSession(api, room.id, activeSid, clean)
       setSteerText('')
       shell.setToast({ text: ROOM_COPY.steerSent, tone: 'ok' })
       void shell.refresh()

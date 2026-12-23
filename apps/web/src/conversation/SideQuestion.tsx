@@ -13,7 +13,8 @@ import {
   StatusWord,
   useStreamingLayer,
 } from '@latch-code/ui'
-import { api, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
+import { type ApiOptions, type HostApi, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { MessageContent } from '../MessageContent.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -154,15 +155,15 @@ export interface SideQuestion {
   minimized?: boolean
 }
 
-/** One side question per session, in memory: it is a panel of this window, not a record. */
+/** One side question per session (`api.scope` + session), in memory: it is a panel of this window, not a record. */
 const questions = new Map<string, SideQuestion>()
 const listeners = new Set<() => void>()
 const NO_FORKS: ReadonlySet<string> = new Set()
 /** The forks of the open panels: kept as one value, so a list re-renders only when they change. */
 let forks: ReadonlySet<string> = NO_FORKS
-const put = (question: SideQuestion | undefined, sourceId: string) => {
-  if (question) questions.set(sourceId, question)
-  else questions.delete(sourceId)
+const put = (api: HostApi, question: SideQuestion | undefined, sourceId: string) => {
+  if (question) questions.set(api.scope + sourceId, question)
+  else questions.delete(api.scope + sourceId)
   const ids = [...questions.values()].flatMap(item => (item.forkId ? [item.forkId] : []))
   if (ids.length !== forks.size || ids.some(id => !forks.has(id))) forks = ids.length ? new Set(ids) : NO_FORKS
   for (const listener of listeners) listener()
@@ -175,9 +176,10 @@ const subscribe = (listener: () => void) => {
 }
 
 export function useSideQuestion(sourceId: string | null): SideQuestion | undefined {
+  const api = useApi()
   return useSyncExternalStore(
     subscribe,
-    () => (sourceId ? questions.get(sourceId) : undefined),
+    () => (sourceId ? questions.get(api.scope + sourceId) : undefined),
     () => undefined,
   )
 }
@@ -206,20 +208,20 @@ export function withoutSideForks<T extends { tasks: readonly TaskSummary[] }>(
 
 /** How the panel reaches the Host; tests replace it. */
 export const sideQuestionTransport = {
-  request: <T,>(path: string, init: Parameters<typeof api>[1]): Promise<T> => api<T>(path, init),
+  request: <T,>(api: HostApi, path: string, init: ApiOptions): Promise<T> => api<T>(path, init),
 }
 
 /** The side question shown for a session, if any. */
-export const currentSideQuestion = (sourceId: string): SideQuestion | undefined => questions.get(sourceId)
+export const currentSideQuestion = (api: HostApi, sourceId: string): SideQuestion | undefined => questions.get(api.scope + sourceId)
 
-async function send(question: SideQuestion): Promise<void> {
-  put({ ...question, phase: 'starting' }, question.sourceId)
+async function send(api: HostApi, question: SideQuestion): Promise<void> {
+  put(api, { ...question, phase: 'starting' }, question.sourceId)
   const mine = () => {
-    const latest = questions.get(question.sourceId)
+    const latest = questions.get(api.scope + question.sourceId)
     return latest?.body.requestId === question.body.requestId ? latest : undefined
   }
   try {
-    const { sessionId } = await sideQuestionTransport.request<{ sessionId: string }>('tasks', {
+    const { sessionId } = await sideQuestionTransport.request<{ sessionId: string }>(api, 'tasks', {
       method: 'POST',
       body: question.body,
       timeoutMs: 30_000,
@@ -227,20 +229,21 @@ async function send(question: SideQuestion): Promise<void> {
     // Closed (or replaced) while it started: the fork stops and goes to 已归档, and the panel stays shut.
     const latest = mine()
     if (!latest) {
-      await dismiss(sessionId, true)
+      await dismiss(api, sessionId, true)
       return
     }
-    put({ ...latest, phase: 'open', forkId: sessionId }, question.sourceId)
+    put(api, { ...latest, phase: 'open', forkId: sessionId }, question.sourceId)
   } catch (cause) {
     const latest = mine()
     if (!latest) return
     // An unknown outcome keeps the request: 重试 sends the same one, and the Host answers it once.
-    put({ ...latest, phase: isUncertain(cause) ? 'unknown' : 'failed', error: errorMessage(cause) }, question.sourceId)
+    put(api, { ...latest, phase: isUncertain(cause) ? 'unknown' : 'failed', error: errorMessage(cause) }, question.sourceId)
   }
 }
 
 /** Starts a side question. Replacement requires consent for the exact request still holding the card. */
 export function askSideQuestion(
+  api: HostApi,
   detail: TaskDetail,
   question: string,
   workspaceId: string | undefined,
@@ -248,11 +251,11 @@ export function askSideQuestion(
   replace?: { requestId: string; status?: TaskSummary['status'] | undefined },
 ): Promise<void> | undefined {
   const sourceId = detail.summary.id
-  const previous = questions.get(sourceId)
+  const previous = questions.get(api.scope + sourceId)
   if (previous?.body.requestId !== replace?.requestId) return undefined
   const body = sideQuestionBody(detail, question, workspaceId, running)
-  if (previous?.forkId) void dismiss(previous.forkId, mayAnswer(replace?.status))
-  return send({
+  if (previous?.forkId) void dismiss(api, previous.forkId, mayAnswer(replace?.status))
+  return send(api, {
     sourceId,
     question,
     body,
@@ -261,21 +264,23 @@ export function askSideQuestion(
 }
 
 /** Stops the fork's answer when it may still run, then archives it; neither failure keeps the panel open. */
-async function dismiss(forkId: string, mayRun: boolean): Promise<void> {
+async function dismiss(api: HostApi, forkId: string, mayRun: boolean): Promise<void> {
   const path = `tasks/${encodeURIComponent(forkId)}`
   if (mayRun)
-    await sideQuestionTransport.request<unknown>(`${path}/cancel`, { method: 'POST', body: { requestId: newRequestId() } }).catch(() => {})
-  await sideQuestionTransport.request<unknown>(path, { method: 'PATCH', body: { archived: true } }).catch(() => {})
+    await sideQuestionTransport
+      .request<unknown>(api, `${path}/cancel`, { method: 'POST', body: { requestId: newRequestId() } })
+      .catch(() => {})
+  await sideQuestionTransport.request<unknown>(api, path, { method: 'PATCH', body: { archived: true } }).catch(() => {})
 }
 
 /**
  * Closes the panel at once: an answer still running is cancelled before the fork is archived, and a start or a read
  * that answers afterwards changes nothing here.
  */
-export function closeSideQuestion(sourceId: string, running: boolean): Promise<void> {
-  const question = questions.get(sourceId)
-  put(undefined, sourceId)
-  return question?.forkId ? dismiss(question.forkId, running) : Promise.resolve()
+export function closeSideQuestion(api: HostApi, sourceId: string, running: boolean): Promise<void> {
+  const question = questions.get(api.scope + sourceId)
+  put(api, undefined, sourceId)
+  return question?.forkId ? dismiss(api, question.forkId, running) : Promise.resolve()
 }
 
 export function ReplaceSideQuestionDialog({
@@ -347,6 +352,7 @@ export function SideQuestionPanel({
   onInsert(text: string): void
   onOpen(sessionId: string): void
 }) {
+  const api = useApi()
   const summary = question?.forkId ? tasks.find(task => task.id === question.forkId) : undefined
   const [detail, setDetail] = useState<TaskDetail>()
   const [readError, setReadError] = useState('')
@@ -382,10 +388,10 @@ export function SideQuestionPanel({
       stopped = true
       if (timer) clearInterval(timer)
     }
-  }, [forkId, status, summary?.updatedAt])
+  }, [forkId, status, summary?.updatedAt, api])
   const minimize = (value: boolean) => {
-    const latest = currentSideQuestion(sourceId)
-    if (latest && latest.body.requestId === requestId) put({ ...latest, minimized: value }, sourceId)
+    const latest = currentSideQuestion(api, sourceId)
+    if (latest && latest.body.requestId === requestId) put(api, { ...latest, minimized: value }, sourceId)
   }
   // Back returns to the conversation; the separate close action archives the fork.
   const answering = mayAnswer(status)
@@ -405,7 +411,7 @@ export function SideQuestionPanel({
   const settled = !!detail && !answer.streaming && (status === undefined || ENDED.has(status))
   const failed = status === 'failed' || status === 'interrupted' || detail?.summary.status === 'failed'
   const close = () => {
-    void closeSideQuestion(sourceId, answering)
+    void closeSideQuestion(api, sourceId, answering)
   }
   return (
     <aside
@@ -454,7 +460,7 @@ export function SideQuestionPanel({
       </div>
       <footer className="side-question-actions">
         {question.phase === 'unknown' || question.phase === 'failed' ? (
-          <Button size={phone ? 'lg' : 'sm'} variant="primary" onClick={() => void send(question)}>
+          <Button size={phone ? 'lg' : 'sm'} variant="primary" onClick={() => void send(api, question)}>
             {COPY.retry}
           </Button>
         ) : (
@@ -476,7 +482,7 @@ export function SideQuestionPanel({
               onClick={() => {
                 const id = question.forkId!
                 // Opened as a session it is kept, not archived.
-                put(undefined, sourceId)
+                put(api, undefined, sourceId)
                 onOpen(id)
               }}>
               {COPY.open}

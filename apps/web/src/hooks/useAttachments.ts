@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import {
   ATTACHMENT_EMBEDDED_TEXT_BYTES,
   ATTACHMENT_FILE_BYTES,
@@ -7,12 +7,14 @@ import {
   type AttachmentRef,
   type AttachmentSelection,
 } from '@latch-code/protocol'
-import { api, ApiError, ApiTimeoutError, errorMessage, MessageError, newRequestId, NoAnswerError, uploadAttachment } from '../core/api.ts'
+import { type HostApi, ApiError, ApiTimeoutError, errorMessage, MessageError, newRequestId, NoAnswerError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { tileType } from '../components/AttachmentTile.tsx'
 import { formatSize } from '../format.ts'
 import { attachmentCapsCache } from '../core/sessionCache.ts'
 import { clearLocalAttachments, forgetDraftFilePreview, releasePublishedDraftFile, rememberLocalAttachment } from '../preview/mediaCache.ts'
 import { looksLikeImage, SHRINK_INPUT_BYTES, ShrinkRefusal, shrinkImage } from './imageShrink.ts'
+import { useLasting } from './useMounted.ts'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -81,6 +83,7 @@ export const draftSize = (item: DraftAttachment): number => item.ref?.size ?? it
 
 /** Only read a copy back for preview if the tile can use its bytes. */
 async function reuseAttachment(
+  api: HostApi,
   source: AttachmentRef,
   body: { requestId: string; selection: AttachmentSelection; sessionId?: string; secretAcknowledged?: true },
   signal: AbortSignal,
@@ -218,6 +221,8 @@ export function attachmentDraftError(
 }
 
 interface SharedAttachmentTray {
+  /** The Host its uploads went to: they are released there. */
+  api: HostApi
   items: DraftAttachment[]
   jobs: Map<string, { controller: AbortController; promise: Promise<void> }>
   generation: number
@@ -226,16 +231,18 @@ interface SharedAttachmentTray {
 }
 
 const MAX_SHARED_TRAYS = 64
+/** By `api.scope` + tray key. */
 const sharedTrays = new Map<string, SharedAttachmentTray>()
 
-function createTray(): SharedAttachmentTray {
-  return { items: [], jobs: new Map(), generation: 0, error: '', listeners: new Set() }
+function createTray(api: HostApi): SharedAttachmentTray {
+  return { api, items: [], jobs: new Map(), generation: 0, error: '', listeners: new Set() }
 }
 
-function getSharedTray(key: string): SharedAttachmentTray {
+function getSharedTray(api: HostApi, trayKey: string): SharedAttachmentTray {
+  const key = api.scope + trayKey
   let tray = sharedTrays.get(key)
   if (!tray) {
-    tray = createTray()
+    tray = createTray(api)
     sharedTrays.set(key, tray)
     while (sharedTrays.size > MAX_SHARED_TRAYS) {
       const oldestKey = [...sharedTrays.keys()].find(candidate => {
@@ -243,7 +250,8 @@ function getSharedTray(key: string): SharedAttachmentTray {
         return candidate !== key && entry && entry.listeners.size === 0 && entry.jobs.size === 0
       })
       if (!oldestKey) break
-      for (const item of sharedTrays.get(oldestKey)!.items) releaseParts(item.uploadId)
+      const oldest = sharedTrays.get(oldestKey)!
+      for (const item of oldest.items) releaseParts(oldest.api, item.uploadId)
       sharedTrays.delete(oldestKey)
     }
   }
@@ -254,16 +262,16 @@ function notifyTray(tray: SharedAttachmentTray, cleared = false): void {
   for (const listener of tray.listeners) listener(cleared)
 }
 
-function rememberUploadedRef(ref: AttachmentRef, file: File, secret: boolean): void {
+function rememberUploadedRef(api: HostApi, ref: AttachmentRef, file: File, secret: boolean): void {
   const type = tileType(ref)
-  rememberLocalAttachment(ref, file, {
+  rememberLocalAttachment(api, ref, file, {
     drawable: type === 'image' || type === 'video' || type === 'audio',
     image: type === 'image',
     secret,
   })
 }
 
-function releaseParts(uploadId: string | undefined): void {
+function releaseParts(api: HostApi, uploadId: string | undefined): void {
   if (uploadId) void api(`attachments/uploads/${encodeURIComponent(uploadId)}`, { method: 'DELETE' }).catch(() => {})
 }
 
@@ -272,12 +280,12 @@ function resetTray(tray: SharedAttachmentTray, published = false, deleteParts = 
   for (const job of tray.jobs.values()) job.controller.abort()
   tray.jobs.clear()
   for (const item of tray.items) {
-    if (deleteParts) releaseParts(item.uploadId)
+    if (deleteParts) releaseParts(tray.api, item.uploadId)
     if (published) {
       releasePublishedDraftFile(item.file)
     } else {
-      forgetDraftFilePreview(item.file, item.ref?.id)
-      if (item.ref) void api(`attachments/${item.ref.id}`, { method: 'DELETE' }).catch(() => {})
+      forgetDraftFilePreview(tray.api, item.file, item.ref?.id)
+      if (item.ref) void tray.api(`attachments/${item.ref.id}`, { method: 'DELETE' }).catch(() => {})
     }
   }
   tray.items = []
@@ -286,35 +294,36 @@ function resetTray(tray: SharedAttachmentTray, published = false, deleteParts = 
 }
 
 /** Clears one tray whose uploads were handed to a submission (the Host owns them now; no DELETE). */
-export function clearAttachmentTray(trayKey: string): void {
-  const tray = sharedTrays.get(trayKey)
+export function clearAttachmentTray(api: HostApi, trayKey: string): void {
+  const tray = sharedTrays.get(api.scope + trayKey)
   if (!tray) return
   resetTray(tray, true)
-  if (tray.listeners.size === 0) sharedTrays.delete(trayKey)
+  if (tray.listeners.size === 0) sharedTrays.delete(api.scope + trayKey)
 }
 
 /** Marks uploaded items in one tray as released on the Host so they can only be removed. */
-export function markAttachmentTrayReleased(trayKey: string, text: string): void {
-  const tray = sharedTrays.get(trayKey)
+export function markAttachmentTrayReleased(api: HostApi, trayKey: string, text: string): void {
+  const tray = sharedTrays.get(api.scope + trayKey)
   if (!tray) return
   tray.items = tray.items.map(item => (item.ref ? { ...item, status: 'refused' as const, error: text } : item))
   notifyTray(tray)
 }
 
 /** Discards one session/composer tray and releases its unsent Host uploads (e.g. when a session is deleted). */
-export function discardAttachmentTray(trayKey: string): void {
-  const tray = sharedTrays.get(trayKey)
+export function discardAttachmentTray(api: HostApi, trayKey: string): void {
+  const tray = sharedTrays.get(api.scope + trayKey)
   if (!tray) return
   resetTray(tray, false)
-  if (tray.listeners.size === 0) sharedTrays.delete(trayKey)
+  if (tray.listeners.size === 0) sharedTrays.delete(api.scope + trayKey)
 }
 
 /** Removes any `session:<id>` trays whose session is no longer present in `liveSessionIds`. */
-export function pruneSessionAttachmentTrays(liveSessionIds: ReadonlySet<string>): void {
+export function pruneSessionAttachmentTrays(api: HostApi, liveSessionIds: ReadonlySet<string>): void {
+  const prefix = `${api.scope}session:`
   for (const key of [...sharedTrays.keys()]) {
-    if (!key.startsWith('session:') || key === 'session:none') continue
-    const id = key.slice('session:'.length)
-    if (!liveSessionIds.has(id)) discardAttachmentTray(key)
+    if (!key.startsWith(prefix) || key === `${prefix}none`) continue
+    const id = key.slice(prefix.length)
+    if (!liveSessionIds.has(id)) discardAttachmentTray(api, `session:${id}`)
   }
 }
 
@@ -331,7 +340,7 @@ export function useAttachments({
   selection,
   sessionId,
   trayKey,
-  ephemeral = false,
+  ephemeral,
   locked,
   revision = '',
   connectionReported = false,
@@ -344,8 +353,11 @@ export function useAttachments({
   sessionId?: string
   /** Stable key for preserving unsent drafts across session/view switches. Defaults to `sessionId ?? 'new'`. */
   trayKey?: string
-  /** When true, keeps a private per-instance tray that is not persisted across unmounts (e.g. queue item editor). */
-  ephemeral?: boolean
+  /**
+   * Gives this instance a tray of its own, which goes with it (the editor of a queued message): what it uploaded is
+   * released on the Host, unless this says that a save on its way may have taken the files.
+   */
+  ephemeral?: RefObject<boolean>
   locked: boolean
   /** Changes when what the Harness takes may have changed (it started, or was tested): capabilities are read again. */
   revision?: string
@@ -358,10 +370,11 @@ export function useAttachments({
   /** Files already held by the queue count towards the same per-message limit as new uploads. */
   retainedCount?: number
 }) {
+  const api = useApi()
   const resolvedKey = trayKey ?? (sessionId ? `session:${sessionId}` : 'new')
   const ephemeralTray = useRef<SharedAttachmentTray | null>(null)
-  if (ephemeral && !ephemeralTray.current) ephemeralTray.current = createTray()
-  const activeTray = (): SharedAttachmentTray => (ephemeral ? ephemeralTray.current! : getSharedTray(resolvedKey))
+  if (ephemeral && !ephemeralTray.current) ephemeralTray.current = createTray(api)
+  const activeTray = (): SharedAttachmentTray => (ephemeral ? ephemeralTray.current! : getSharedTray(api, resolvedKey))
   const trayRef = useRef<SharedAttachmentTray>(activeTray())
   const tray = activeTray()
   if (trayRef.current !== tray) trayRef.current = tray
@@ -370,7 +383,7 @@ export function useAttachments({
   const items = tray.items
   const error = tray.error
   const [capsState, setCaps] = useState<AttachmentCapabilities>()
-  const caps = capsState ?? attachmentCapsCache.get(JSON.stringify({ selection, ...(sessionId ? { sessionId } : {}) }))
+  const caps = capsState ?? attachmentCapsCache.get(api.scope + JSON.stringify({ selection, ...(sessionId ? { sessionId } : {}) }))
   const [checking, setChecking] = useState(false)
   /** Why the button does nothing, shown when it is pressed (there is no hover on a touch screen). */
   const [note, setNote] = useState('')
@@ -402,11 +415,7 @@ export function useAttachments({
     notifyTray(target)
   }
   const context = JSON.stringify({ selection, ...(sessionId ? { sessionId } : {}) })
-  const reset = (published = false) => {
-    resetTray(trayRef.current, published)
-    setPreparing(false)
-    setNote('')
-  }
+  const preparedFor = useRef<SharedAttachmentTray>(undefined)
   useLayoutEffect(() => {
     const current = activeTray()
     trayRef.current = current
@@ -418,40 +427,36 @@ export function useAttachments({
       setTick(value => value + 1)
     }
     current.listeners.add(listener)
-    setPreparing(false)
-    setNote('')
+    // The same one back on stage is still preparing what it was.
+    if (preparedFor.current !== current) {
+      preparedFor.current = current
+      setPreparing(false)
+      setNote('')
+    }
     setTick(value => value + 1)
     return () => {
       current.listeners.delete(listener)
     }
-  }, [resolvedKey, ephemeral])
-  useEffect(
+  }, [resolvedKey, ephemeral, api])
+  // One that only rests off stage keeps its files, and those on their way arrive.
+  useLasting(
     () => () => {
-      if (ephemeral && ephemeralTray.current) {
-        ephemeralTray.current.generation++
-        for (const job of ephemeralTray.current.jobs.values()) job.controller.abort()
-        ephemeralTray.current.jobs.clear()
-        for (const item of ephemeralTray.current.items) {
-          releaseParts(item.uploadId)
-          if (item.ref) releasePublishedDraftFile(item.file)
-          else forgetDraftFilePreview(item.file)
-        }
-        ephemeralTray.current.items = []
-      }
+      if (ephemeral && ephemeralTray.current) resetTray(ephemeralTray.current, ephemeral.current)
     },
     [ephemeral],
   )
-  const known = useRef(context)
+  const capsKey = api.scope + context
+  const known = useRef(capsKey)
   useEffect(() => {
     // Capabilities and any refusal belong to the selection they were read for; seed from warm cache when returning.
-    const warm = attachmentCapsCache.get(context)
-    if (known.current !== context) {
+    const warm = attachmentCapsCache.get(capsKey)
+    if (known.current !== capsKey) {
       setCaps(warm)
       setReadFailure(undefined)
     } else if (warm && capsState === undefined) {
       setCaps(warm)
     }
-    known.current = context
+    known.current = capsKey
     setNote('')
     const read = enabled && !connectionReported
     setChecking(read && warm === undefined)
@@ -468,13 +473,13 @@ export function useAttachments({
     })
       .then(result => {
         if (controller.signal.aborted) return
-        attachmentCapsCache.set(context, result.capabilities)
+        attachmentCapsCache.set(capsKey, result.capabilities)
         setCaps(result.capabilities)
         setReadFailure(undefined)
       })
       .catch(cause => {
         if (controller.signal.aborted) return
-        attachmentCapsCache.delete(context)
+        attachmentCapsCache.delete(capsKey)
         setCaps(undefined)
         setReadFailure({ text: errorMessage(cause), noAnswer: cause instanceof NoAnswerError || cause instanceof ApiTimeoutError })
       })
@@ -482,7 +487,7 @@ export function useAttachments({
         if (!controller.signal.aborted) setChecking(false)
       })
     return () => controller.abort()
-  }, [enabled, context, revision, connectionReported])
+  }, [enabled, context, revision, connectionReported, api])
   const start = (key: string, acknowledged = false, target = trayRef.current) => {
     const item = target.items.find(item => item.key === key)
     if (!item || target.jobs.has(key)) return
@@ -506,6 +511,7 @@ export function useAttachments({
       const source = item.source
       const promise = inTurn(controller.signal, () =>
         reuseAttachment(
+          api,
           source,
           {
             requestId: item.requestId,
@@ -522,7 +528,7 @@ export function useAttachments({
             return
           }
           if (current !== target.generation) return
-          rememberUploadedRef(ref, file, acknowledgedSecret)
+          rememberUploadedRef(api, ref, file, acknowledgedSecret)
           update(target, items => items.map(entry => (entry.key === key ? { ...entry, ref, file, status: 'ready', progress: 1 } : entry)))
         })
         .catch(cause => {
@@ -557,7 +563,7 @@ export function useAttachments({
         file => {
           if (current !== target.generation || target.jobs.get(key)?.controller !== controller) return
           target.jobs.delete(key)
-          forgetDraftFilePreview(item.file)
+          forgetDraftFilePreview(api, item.file)
           update(target, items =>
             items.map(entry => (entry.key === key ? { ...entry, file, shrink: undefined, shrunkFrom: item.file.size } : entry)),
           )
@@ -601,7 +607,7 @@ export function useAttachments({
       ),
     )
     const promise = inTurn(controller.signal, () =>
-      uploadAttachment(
+      api.uploadAttachment(
         item.file,
         {
           requestId: item.requestId,
@@ -617,7 +623,7 @@ export function useAttachments({
             const entry = target.items.find(entry => entry.key === key)
             if (!entry) {
               // The user removed it while the Host was starting the upload.
-              releaseParts(uploadId)
+              releaseParts(api, uploadId)
               return
             }
             // Cancel keeps the file for retry. An older job must never replace the retry's upload.
@@ -638,7 +644,7 @@ export function useAttachments({
           return
         }
         if (current !== target.generation) return
-        rememberUploadedRef(ref, entryItem.file, acknowledgedSecret)
+        rememberUploadedRef(api, ref, entryItem.file, acknowledgedSecret)
         update(target, items =>
           items.map(entry => (entry.key === key ? { ...entry, uploadId: undefined, ref, status: 'ready', progress: 1 } : entry)),
         )
@@ -720,8 +726,8 @@ export function useAttachments({
     const item = target.items.find(item => item.key === key)
     target.jobs.get(key)?.controller.abort()
     target.jobs.delete(key)
-    releaseParts(item?.uploadId)
-    if (item) forgetDraftFilePreview(item.file, item.ref?.id)
+    releaseParts(api, item?.uploadId)
+    if (item) forgetDraftFilePreview(api, item.file, item.ref?.id)
     if (item?.ref) void api(`attachments/${item.ref.id}`, { method: 'DELETE' }).catch(() => {})
     setError('', target)
     update(target, items => items.filter(item => item.key !== key))
@@ -834,8 +840,8 @@ export function useAttachments({
       )
       setPreparing(false)
     },
-    clear: () => reset(true),
-    discard: () => reset(),
+    /** Its files went with a message: the Host owns them now. */
+    clear: () => resetTray(trayRef.current, true),
     setError: (text: string) => setError(text),
   }
 }

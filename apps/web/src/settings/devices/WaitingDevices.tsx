@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { isNativeListener, type WaitingEnrollmentView } from '@latch-code/protocol'
 import { ConnectionDetails } from '../../components/ConnectionDetails.tsx'
 import { VisibleText } from '../../components/VisibleText.tsx'
-import { api, ApiError } from '../../core/api.ts'
+import { ApiError } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { CONNECTION_DETAILS_COPY, WAITING_DEVICES_COPY as COPY } from '../../core/securityCopy.ts'
 
 const POLL_MS = 1000
@@ -14,6 +15,7 @@ const POLL_MS = 1000
  * this Mac's admins.
  */
 export function WaitingDevices({ place }: { place: 'page' | 'sheet' }) {
+  const api = useApi()
   const [waiting, setWaiting] = useState<WaitingEnrollmentView[]>([])
   useEffect(() => {
     let active = true
@@ -35,7 +37,7 @@ export function WaitingDevices({ place }: { place: 'page' | 'sheet' }) {
       active = false
       clearInterval(timer)
     }
-  }, [])
+  }, [api])
   const shown = place === 'sheet' ? waiting : waiting.filter(item => !isNativeListener(item.listener))
   if (shown.length === 0) return null
   return (

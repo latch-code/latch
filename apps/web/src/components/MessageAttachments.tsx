@@ -20,6 +20,7 @@ import {
 } from '../preview/mediaCache.ts'
 import { useSeen } from '../preview/viewportGate.ts'
 import { defineCopy } from '../core/i18n.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { formatSize } from '../format.ts'
 
 const COPY = defineCopy(
@@ -58,6 +59,7 @@ export function MessageAttachment({
   corner?: ReactNode
   stripSeen?: boolean
 }) {
+  const api = useApi()
   const fileSession = useContext(FileSession),
     open = useContext(FileOpenContext),
     viewport = useContext(ReplyViewport)
@@ -78,10 +80,11 @@ export function MessageAttachment({
   const seen = visible || stripSeen
   const cached =
     !queued && drawn && sessionId && open && retry?.key !== key
-      ? peekAttachmentMedia(sessionId, attachment.id, attachment.sha256)
+      ? peekAttachmentMedia(api, sessionId, attachment.id, attachment.sha256)
       : undefined
   const resolved = failed === key ? undefined : media?.key === key ? media.resolved : cached && cached !== 'failed' ? cached : undefined
-  const localSrc = drawn && !inline && failed !== key ? peekLocalAttachmentPreview(attachment.id, attachment.sha256, sessionId) : undefined
+  const localSrc =
+    drawn && !inline && failed !== key ? peekLocalAttachmentPreview(api, attachment.id, attachment.sha256, sessionId) : undefined
   const picture = type === 'image' ? (resolved ? resolved.url : localSrc) : undefined
   const needsResolve = drawn && !!sessionId && !!open && !resolved && failed !== key && cached !== 'failed'
 
@@ -89,7 +92,7 @@ export function MessageAttachment({
     const again = retry?.key === key
     if (!needsResolve || !sessionId || (!seen && !again && !localSrc)) return
     const controller = new AbortController()
-    void resolveAttachmentMedia(sessionId, attachment, type, controller.signal, { force: again, queued })
+    void resolveAttachmentMedia(api, sessionId, attachment, type, controller.signal, { force: again, queued })
       .then(found => {
         if (!controller.signal.aborted) {
           setFailed(undefined)
@@ -102,20 +105,20 @@ export function MessageAttachment({
     return () => {
       controller.abort()
     }
-  }, [needsResolve, seen, localSrc, key, sessionId, attachment, type, retry, queued])
+  }, [needsResolve, seen, localSrc, key, sessionId, attachment, type, retry, queued, api])
 
   const openPane = () => {
     if (sessionId) open?.({ sessionId, reference: attachment.name, attachmentId: attachment.id })
   }
   const renewHandle = (at?: number) => {
-    if (sessionId && !queued) invalidateAttachmentMedia(sessionId, attachment.id, attachment.sha256)
+    if (sessionId && !queued) invalidateAttachmentMedia(api, sessionId, attachment.id, attachment.sha256)
     setMedia(undefined)
     if (retry?.key === key) setFailed(key)
     else setRetry({ key, ...(at ? { at } : {}) })
   }
   const refresh =
     sessionId && open && drawn
-      ? (signal: AbortSignal) => resolveAttachmentMedia(sessionId, attachment, type, signal, { force: true, queued })
+      ? (signal: AbortSignal) => resolveAttachmentMedia(api, sessionId, attachment, type, signal, { force: true, queued })
       : undefined
   // An agent's picture, video or sound is drawn in its reply at its own size, as media a reply links to is; until the
   // Host answers, it holds its place with a calm breathing skeleton, and what cannot be drawn is the tile.

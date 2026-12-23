@@ -1,7 +1,8 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { AppSnapshot, HistoryImportResult, HostCatalog } from '@latch-code/protocol'
 import { Button } from '@latch-code/ui'
-import { api, ApiError, newRequestId } from '../core/api.ts'
+import { type HostApi, ApiError, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { harnessName } from '../composerChoice.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -64,7 +65,7 @@ function restore(key: string): Pending | null {
   return null
 }
 
-export function closePreview(id: string): void {
+export function closePreview(api: HostApi, id: string): void {
   void api(`history/previews/${id}`, { method: 'DELETE' }).catch(() => {})
 }
 
@@ -79,6 +80,7 @@ const HistoryWrites = createContext<Writes | null>(null)
 
 /** The shell remounts this provider on a Host or device change. Only one preview can be held on that device. */
 export function HistoryWritesProvider({ snapshot, children }: { snapshot: AppSnapshot; children: ReactNode }) {
+  const api = useApi()
   const key = `latch.history-import.${JSON.stringify([snapshot.host?.hostId, snapshot.device.id])}`
   const [pending, setPending] = useState(() => restore(key))
   const current = useRef(pending)
@@ -157,6 +159,7 @@ export function useImportWrite(
   page: string,
   onImported?: (taskId: string) => void,
 ) {
+  const api = useApi()
   const writes = useContext(HistoryWrites)
   if (!writes) throw new Error('Missing history writes provider')
   const [failure, setFailure] = useState<Refusal>()
@@ -175,7 +178,7 @@ export function useImportWrite(
     if (!outcome || outcome.kind === 'unknown') return
     // A response belongs to the originating page. It may settle the request after that page has gone.
     if (request.kind === 'preview' && (request.source !== page || active.current !== view) && !writes.holds(request.source))
-      closePreview(request.source)
+      closePreview(api, request.source)
     if (!view || active.current !== view) {
       if (outcome.kind === 'open') onImported?.(outcome.taskId)
       return
@@ -202,7 +205,7 @@ export function useImportWrite(
       if (!canResume || !pending || pending.sending) return
       writes.abandon()
       const { kind, source } = pending.request
-      if (kind === 'preview' && source !== page) closePreview(source)
+      if (kind === 'preview' && source !== page) closePreview(api, source)
     },
   }
 }

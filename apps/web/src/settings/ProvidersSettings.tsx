@@ -13,7 +13,8 @@ import {
   type ProviderPreset,
   type ProviderSettings,
 } from '@latch-code/protocol'
-import { api, ApiError, errorMessage, inlineError, isUncertain, MessageError } from '../core/api.ts'
+import { ApiError, errorMessage, inlineError, isUncertain, MessageError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { keepWhileAway } from '../core/blocking.ts'
 import {
   checkAction,
@@ -698,7 +699,7 @@ function ModelsGroups({
             </span>
             <span className="settings-row-text">
               <span className="settings-row-title settings-row-name">
-                <code className="settings-mono model-id">{model}</code>
+                <MiddleEllipsis text={model} tail="branch" className="settings-mono model-id" />
                 {defaultModel === model && <Badge>{COPY.default}</Badge>}
               </span>
               <span className="model-thinking">
@@ -798,7 +799,7 @@ function ModelsGroups({
             {shown.map(model => (
               <SettingsRow
                 key={model}
-                title={<code className="settings-mono model-id">{model}</code>}
+                title={<MiddleEllipsis text={model} tail="branch" className="settings-mono model-id" />}
                 trailing={
                   <Button
                     variant="ghost"
@@ -857,7 +858,7 @@ function FoundModels({
         <div className="provider-found-list">
           {shown.map(model => (
             <div key={model} className="provider-found-row">
-              <code className="settings-mono model-id">{model}</code>
+              <MiddleEllipsis text={model} tail="branch" className="settings-mono model-id" />
               <Switch
                 label={COPY.useModel(model)}
                 checked={models.includes(model)}
@@ -933,8 +934,9 @@ export function ProviderAddForm({
   onSaved: (provider: ProviderSettings, check: boolean) => void
   onCancel: () => void
 }) {
+  const api = useApi()
   // What was typed before 查看会话 left settings for a session, handed back once.
-  const [restored] = useState(() => (offer ? undefined : peekProviderDraft(preset.id)))
+  const [restored] = useState(() => (offer ? undefined : peekProviderDraft(api, preset.id)))
   const [name, setName] = useState(restored?.name ?? preset.name)
   const [kind, setKind] = useState<ProviderKind>(restored?.kind ?? preset.kind)
   const [baseURL, setBaseURL] = useState(restored?.baseURL ?? preset.baseURL)
@@ -951,9 +953,9 @@ export function ProviderAddForm({
       offer
         ? undefined
         : keepWhileAway(() => {
-            keepProviderDraft(typed.current)
+            keepProviderDraft(api, typed.current)
           }),
-    [offer],
+    [api, offer],
   )
   const [saving, setSaving] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -973,7 +975,7 @@ export function ProviderAddForm({
   const typedKey = keyEditable ? apiKey.trim() || undefined : undefined
   const presenter = trackedPresenter(setWaiting)
   const probe = useProbe(
-    () => checkAddress({ kind, baseURL, ...(typedKey ? { apiKey: typedKey } : {}) }),
+    () => checkAddress(api, { kind, baseURL, ...(typedKey ? { apiKey: typedKey } : {}) }),
     () => {
       setApiKey('')
     },
@@ -1005,7 +1007,7 @@ export function ProviderAddForm({
     setConfirming(true)
     setError('')
     try {
-      const result = await confirmAddress(baseURL, { presenter })
+      const result = await confirmAddress(api, baseURL, { presenter })
       onConfirmed(result.address ?? keyScopeOf(baseURL) ?? result.origin)
       return true
     } catch (cause) {
@@ -1095,7 +1097,7 @@ export function ProviderAddForm({
     }
     const input = additionOwner ? rememberProviderAddition(additionOwner, preset.id, body) : body
     try {
-      const provider = await createProvider(input, { presenter })
+      const provider = await createProvider(api, input, { presenter })
       if (additionOwner) clearProviderAddition(additionOwner)
       // A check right after saving is a model listing: not when the form already showed there is none, nor without a key.
       onSaved(provider, !listingFailed && !missingKey(provider, data.presets))
@@ -1152,7 +1154,7 @@ export function ProviderAddForm({
     try {
       const input = retry ? previousProviderInput(additionOwner) : undefined
       const result = input
-        ? { state: 'saved' as const, provider: await createProvider(input, { presenter }) }
+        ? { state: 'saved' as const, provider: await createProvider(api, input, { presenter }) }
         : await api<{ state: 'unknown' } | { state: 'saved'; provider: ProviderSettings }>(`providers/additions/${addition.requestId}`, {
             method: 'POST',
             body: {},
@@ -1496,6 +1498,7 @@ export function ProviderPage({
   onDeleted: () => void
   onOpenPlugin?: ((pluginId: string) => void) | undefined
 }) {
+  const api = useApi()
   const [saving, setSaving] = useState(false)
   const [waiting, setWaiting] = useState(false)
   const [error, setError] = useState('')
@@ -1528,7 +1531,7 @@ export function ProviderPage({
   const presenter = trackedPresenter(setWaiting)
   const probe = useProbe(async () => {
     try {
-      const listed = await listModels(provider.id)
+      const listed = await listModels(api, provider.id)
       onProbed(null)
       return listed
     } catch (cause) {
@@ -1556,7 +1559,7 @@ export function ProviderPage({
     setSaving(true)
     setError('')
     try {
-      onSaved(await updateProvider(provider, body, { presenter }))
+      onSaved(await updateProvider(api, provider, body, { presenter }))
       return ''
     } catch (cause) {
       onTargetError(cause)

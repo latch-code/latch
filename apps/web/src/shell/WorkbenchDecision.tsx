@@ -25,7 +25,7 @@ import { harnessName, runningHarness } from '../composerChoice.ts'
 import { composerGate } from '../core/permissions.ts'
 import { APPROVAL_COPY } from '../core/securityCopy.ts'
 import { projectOf, workStatus } from '../sessions.ts'
-import { hostNow } from '../core/hostClock.ts'
+import { useHostNow } from '../core/hostClock.ts'
 import { useWorkbenchSession } from './useWorkbenchEvidence.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import { failureAction } from '../conversation/failureAction.ts'
@@ -214,7 +214,7 @@ export function WorkbenchDecision({
     },
     onSettledElsewhere: text => shell.setToast({ text, tone: 'ok' }),
   })
-  const status = workStatus(task, { connected: enabled, now: hostNow() })
+  const status = workStatus(task, { connected: enabled, now: useHostNow() })
   const [index, setIndex] = useState<number>()
   // Offscreen decisions start reading only after they intersect the room viewport.
   useEffect(() => {

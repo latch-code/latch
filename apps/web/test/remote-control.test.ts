@@ -2,9 +2,10 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot } from '@latch-code/protocol'
+import { pageApi } from '../src/core/api.ts'
 import { oldHostWords } from '../src/core/build.ts'
 import { deviceAccess, isHeadlessHost } from '../src/core/permissions.ts'
-import type { LatchShell, ShellRemoteControl } from '../src/core/shell.ts'
+import { shellRemoteControl, type LatchShell, type ShellRemoteControl } from '../src/core/shell.ts'
 import { settingsSections } from '../src/settings/SettingsPage.tsx'
 import { RemoteSetupCard, SetupCard } from '../src/newSession/NewSession.tsx'
 import { RemoteProviderForm } from '../src/components/RemoteProviderForm.tsx'
@@ -135,9 +136,9 @@ describe('SSH control plane settings unlocking and headless components', () => {
     } as unknown as LatchShell
     vi.stubGlobal('window', { latchShell: shell })
 
-    const access = deviceAccess(snapshot, shell)
+    const access = deviceAccess(snapshot, shell, pageApi)
     expect(access.admin).toBe(false)
-    const allowed = settingsSections(snapshot, access)
+    const allowed = settingsSections(snapshot, access, shellRemoteControl(pageApi) !== null)
     expect(allowed).toContain('workspaces')
     expect(allowed).toContain('engines')
     expect(allowed).toContain('providers')

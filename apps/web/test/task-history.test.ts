@@ -7,6 +7,7 @@ import {
   type TaskMessagesEvent,
   type TaskStateEvent,
 } from '@latch-code/protocol'
+import { pageApi } from '../src/core/api.ts'
 import { ProjectionGuard } from '../src/core/projection.ts'
 import { bodyOnlyChange } from '../src/core/liveDetail.ts'
 import { TaskStreamProjection } from '../src/core/taskStream.ts'
@@ -14,6 +15,7 @@ import {
   awaitingHistory,
   holdsMessage,
   loadAllHistory,
+  loadOlderHistory,
   registerHistoryLoader,
   wholeDetail,
   type HistoryLoader,
@@ -70,8 +72,9 @@ function page(all: readonly Message[], start: number, end: number, revision = 1)
   }
 }
 
+let unregister = () => {}
 afterEach(() => {
-  registerHistoryLoader(null)
+  unregister()
   vi.unstubAllGlobals()
 })
 
@@ -351,7 +354,7 @@ describe('rows wanted before they are read', () => {
       return true
     })
     const loader: HistoryLoader = { older: vi.fn(async () => false), until }
-    registerHistoryLoader(loader)
+    unregister = registerHistoryLoader(loader)
     expect(awaitingHistory(held, ['m9'])).toBe(false)
     expect(awaitingHistory(held, [undefined, 'm2'])).toBe(true)
     expect(until).toHaveBeenCalledWith(SESSION, 'm2')
@@ -363,6 +366,39 @@ describe('rows wanted before they are read', () => {
     expect(awaitingHistory(held, ['m0'])).toBe(false)
   })
 
+  it('asks every connection’s loader, each answering only for the session it has open', async () => {
+    const held = new Map<HistoryLoader, string[]>()
+    const loaderOf = (own: string) => {
+      const answered: string[] = []
+      const answer = async (sessionId: string) => {
+        if (sessionId !== own) return false
+        answered.push(sessionId)
+        return true
+      }
+      const loader: HistoryLoader = { older: vi.fn(answer), until: vi.fn(answer) }
+      held.set(loader, answered)
+      return loader
+    }
+    const [first, second] = [loaderOf('on-first'), loaderOf('on-second')]
+    const disposeFirst = registerHistoryLoader(first)
+    const disposeSecond = registerHistoryLoader(second)
+    try {
+      expect(await loadOlderHistory('on-first')).toBe(true)
+      expect(await loadOlderHistory('on-second')).toBe(true)
+      expect(await loadAllHistory('on-first')).toBe(true)
+      expect(await loadOlderHistory('elsewhere')).toBe(false)
+      expect([held.get(first), held.get(second)]).toEqual([['on-first', 'on-first'], ['on-second']])
+      disposeSecond()
+      expect(await loadOlderHistory('on-second')).toBe(false)
+      expect(await loadOlderHistory('on-first')).toBe(true)
+      expect(held.get(second)).toEqual(['on-second'])
+    } finally {
+      disposeFirst()
+      disposeSecond()
+    }
+    expect(await loadOlderHistory('on-first')).toBe(false)
+  })
+
   it('reads the whole detail for what is made from all of it, and nothing when it is already held', async () => {
     const all = rows(12)
     const whole = { ...tail(all, 0, 2), history: undefined }
@@ -372,9 +408,9 @@ describe('rows wanted before they are read', () => {
     )
     vi.stubGlobal('fetch', fetch)
     const held = tail(all, 0, 2)
-    expect(await wholeDetail(held)).toBe(held)
+    expect(await wholeDetail(pageApi, held)).toBe(held)
     expect(fetch).not.toHaveBeenCalled()
-    const read = await wholeDetail(tail(all, 8, 2))
+    const read = await wholeDetail(pageApi, tail(all, 8, 2))
     expect(read.messages).toHaveLength(12)
     expect(fetch.mock.calls[0][0]).not.toContain('history=')
   })

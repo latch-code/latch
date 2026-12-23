@@ -1,5 +1,3 @@
-import '../styles/lazy/teams.css'
-import '../styles/lazy/team-rounds.css'
 import { useState } from 'react'
 import { waitKindOf, type TaskSummary, type TeamMember, type TeamSummary, type WaitKind } from '@latch-code/protocol'
 import { BranchGlyph, Button, ChevronDownGlyph, ChevronRightGlyph, Count, Icon, StatusWord } from '@latch-code/ui'

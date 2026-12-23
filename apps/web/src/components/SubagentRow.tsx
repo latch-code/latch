@@ -2,7 +2,7 @@ import { createContext, memo, useContext, useEffect, useMemo, useState } from 'r
 import type { Approval, Message, Subagent, SubagentWorkspaceMode } from '@latch-code/protocol'
 import { Badge, Button, ChevronRightGlyph, Collapse, ICON_STROKE, StatusWord, type StatusTone } from '@latch-code/ui'
 import { APPROVAL_COPY } from '../core/securityCopy.ts'
-import { hostNow, useTicker } from '../core/hostClock.ts'
+import { useHostNow, useTicker } from '../core/hostClock.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { formatDuration } from '../format.ts'
 import {
@@ -107,7 +107,7 @@ export const SubagentFacts = memo(function SubagentFacts({
 }) {
   useLocale()
   useTicker(live ? 'second' : false)
-  const now = hostNow()
+  const now = useHostNow()
   const duration = subagentDuration(agent, message, now)
   const durationText = duration ? (duration.live ? runClock(duration.ms) : formatDuration(duration.ms) || undefined) : undefined
   const facts = [stepsCount > 0 ? COPY.stepCount(stepsCount) : undefined, durationText, tokensFact].filter(Boolean).join(' · ')

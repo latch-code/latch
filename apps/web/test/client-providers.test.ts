@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PROVIDER_PRESETS } from '@latch-code/protocol'
 import { confirmationStore } from '../src/core/confirmations.ts'
-import { ApiError, ApiTimeoutError } from '../src/core/api.ts'
+import { ApiError, ApiTimeoutError, pageApi } from '../src/core/api.ts'
 import {
   checkAction,
   createProvider,
@@ -183,8 +183,8 @@ describe('model-service addresses', () => {
       models: ['m'],
       defaultModel: 'm',
     }
-    await createProvider({ ...input, offer: { pluginId: 'local-models', id: 'runner' } })
-    await createProvider(input)
+    await createProvider(pageApi, { ...input, offer: { pluginId: 'local-models', id: 'runner' } })
+    await createProvider(pageApi, input)
     const bodies = fetcher.mock.calls.map(call => JSON.parse(call[1]!.body as string) as Record<string, unknown>)
     expect(bodies[0]).toMatchObject({ offer: { pluginId: 'local-models', id: 'runner' }, baseURL: input.baseURL })
     expect(bodies[0]).not.toHaveProperty('presetId')

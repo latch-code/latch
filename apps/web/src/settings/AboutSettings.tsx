@@ -18,6 +18,7 @@ import {
   WarningGlyph,
 } from '@latch-code/ui'
 import { currentShell, shellRemoteControl, type UpdateView } from '../core/shell.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { DEVELOPMENT_PROFILE, LATCH_COMMAND } from '../core/commands.ts'
 import { ConfirmDialog } from '../components/overlays.tsx'
 import { defineCopy, listText, useLocale } from '../core/i18n.ts'
@@ -400,12 +401,13 @@ export function AboutSettings({
   access: Pick<DeviceAccess, 'legacy'> & Partial<Pick<DeviceAccess, 'local'>>
   onOpenSession?: (id: string) => void
 }) {
+  const api = useApi()
   const [licences, setLicences] = useState(false)
   const [remoteRestarting, setRemoteRestarting] = useState(false)
   const [remoteRestartError, setRemoteRestartError] = useState('')
   const [remoteRestartBusy, setRemoteRestartBusy] = useState<{ running: number; waiting: number; terminals: number } | null>(null)
   const updates = useShellUpdates()
-  const remoteControl = shellRemoteControl()
+  const remoteControl = shellRemoteControl(api)
   const diagnostics = currentShell()?.remote ? undefined : currentShell()?.diagnostics
   const runRemoteRestart = async (force = false) => {
     if (!remoteControl || remoteRestarting) return

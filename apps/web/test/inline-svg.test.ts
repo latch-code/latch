@@ -8,6 +8,7 @@ import { DRAWING_LIMITS, drawingSizeHint, isSafeDiagramSvg, isSafeDrawingSvg, va
 import { DIAGRAM_THEMES, DRAWING_COLOURS, followsTheme, themeDrawingValue } from '../src/preview/diagramTheme.ts'
 import { drawingFromAnswer, drawingTypeOf } from '../src/preview/fileImages.ts'
 import { isFrameEvent } from '../src/preview/types.ts'
+import { fakeHostApi } from './host-api.ts'
 
 const ROOT = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 240" width="680" height="240">'
 const drawing = (body: string, root = ROOT) => `${root}${body}</svg>`
@@ -222,17 +223,18 @@ describe('an SVG file a reply names', () => {
       ...overrides,
     } satisfies FileMetadata,
   })
+  const api = fakeHostApi()
   it('is read through its version-bound handle only when the Host would preview it and it is small enough', () => {
     expect(drawingTypeOf('out/Flow.SVG')).toBe(true)
     expect(drawingTypeOf('out/flow.svg.png')).toBe(false)
-    expect(drawingFromAnswer(file())).toEqual({ url: `/link/api/files/${'A'.repeat(22)}?v=${'a'.repeat(32)}`, name: 'flow.svg' })
-    expect(drawingFromAnswer(file({ secret: true }))).toBeUndefined()
+    expect(drawingFromAnswer(api, file())).toEqual({ url: `/link/api/files/${'A'.repeat(22)}?v=${'a'.repeat(32)}`, name: 'flow.svg' })
+    expect(drawingFromAnswer(api, file({ secret: true }))).toBeUndefined()
     expect(
-      drawingFromAnswer(file({ actions: { reveal: false, quicklook: false, open: false, download: true, preview: false } })),
+      drawingFromAnswer(api, file({ actions: { reveal: false, quicklook: false, open: false, download: true, preview: false } })),
     ).toBeUndefined()
-    expect(drawingFromAnswer(file({ size: DRAWING_LIMITS.sourceBytes + 1 }))).toBeUndefined()
-    expect(drawingFromAnswer(file({ kind: 'text', mime: 'application/octet-stream' }))).toBeUndefined()
-    expect(drawingFromAnswer({ status: 'outside-roots' })).toBeUndefined()
+    expect(drawingFromAnswer(api, file({ size: DRAWING_LIMITS.sourceBytes + 1 }))).toBeUndefined()
+    expect(drawingFromAnswer(api, file({ kind: 'text', mime: 'application/octet-stream' }))).toBeUndefined()
+    expect(drawingFromAnswer(api, { status: 'outside-roots' })).toBeUndefined()
   })
 })
 

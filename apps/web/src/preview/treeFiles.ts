@@ -7,7 +7,7 @@ import {
   type FileMetadata,
   type FileMention,
 } from '@latch-code/protocol'
-import { api, MessageError } from '../core/api.ts'
+import { MessageError, type HostApi } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { fileContextBody, fileRoute } from './fileContext.ts'
 
@@ -69,7 +69,7 @@ export function treeFullPath(
 }
 
 /** Resolve again at action time; tree names and old handles are never native-action authority. */
-export async function readTreeFile(context: FileContext, target: FileMention, signal: AbortSignal): Promise<FileMetadata> {
+export async function readTreeFile(api: HostApi, context: FileContext, target: FileMention, signal: AbortSignal): Promise<FileMetadata> {
   if (!isFileMention(target)) throw new MessageError(COPY.invalid)
   signal.throwIfAborted()
   const result = await api<{ files?: Array<{ status?: string; file?: unknown }> }>(fileRoute(context, 'resolve'), {

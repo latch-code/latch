@@ -3,6 +3,7 @@ import { FolderGit2 } from 'lucide-react'
 import type { AgentRoomWorktreesSummary } from '@latch-code/protocol'
 import { Badge, Button, Checkbox, Icon, InlineNotice, Modal, ModalHeader, Skeleton, StatusWord } from '@latch-code/ui'
 import { errorMessage } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { defineCopy, formatNumber, plural } from '../../core/i18n.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { worktreeTierBadge } from '../../components/RemoveWorktreeDialog.tsx'
@@ -74,6 +75,7 @@ export function AgentRoomDeleteDialog({
   onClose: () => void
   onDeleted: (summaryText?: string) => Promise<void>
 }) {
+  const api = useApi()
   const [summary, setSummary] = useState<AgentRoomWorktreesSummary | null>(null)
   const [loading, setLoading] = useState(true)
   const [mode, setMode] = useState<'clean' | 'keep' | 'selected'>(defaultClean ? 'clean' : 'keep')
@@ -86,7 +88,7 @@ export function AgentRoomDeleteDialog({
   useEffect(() => {
     let cancelled = false
     setLoading(true)
-    void fetchAgentRoomWorktrees(roomId)
+    void fetchAgentRoomWorktrees(api, roomId)
       .then(data => {
         if (cancelled) return
         setSummary(data)
@@ -114,7 +116,7 @@ export function AgentRoomDeleteDialog({
     return () => {
       cancelled = true
     }
-  }, [roomId])
+  }, [api, roomId])
 
   const cleanTotal = (summary?.summary.pristine ?? 0) + (summary?.summary.mergedClean ?? 0)
   const keptOnClean = Math.max(0, (summary?.summary.total ?? 0) - cleanTotal)
@@ -152,7 +154,7 @@ export function AgentRoomDeleteDialog({
                 }
               })
           : undefined
-      const result = await deleteAgentRoom(roomId, {
+      const result = await deleteAgentRoom(api, roomId, {
         worktreeRelease: mode,
         ...(picks ? { slots: picks } : {}),
       })

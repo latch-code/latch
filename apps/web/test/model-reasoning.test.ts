@@ -30,6 +30,9 @@ import {
   unreportedThinkingNote,
   withPicked,
 } from '../src/composer/modelReasoning.ts'
+import { fakeHostApi } from './host-api.ts'
+
+const api = fakeHostApi()
 
 const model: SessionConfigOption = {
   id: 'opaque-model',
@@ -412,7 +415,7 @@ describe('the 权限 chip', () => {
     const note = (target: Parameters<typeof draftPermission>[0], read?: 'reading' | 'readable') =>
       draftPermission(target, 'agent', undefined, read)?.note
     // Its read opens a session, which reports the modes: the menu reads it, and the rows come once it is read.
-    expect(readsOnPermission(reads, run)).toBe(true)
+    expect(readsOnPermission(api, reads, run)).toBe(true)
     expect(note(reads, 'reading')).toEqual({ label: '正在读取 Fake Agent 的权限…' })
     expect(note(reads, 'readable')).toBeUndefined()
     expect(note({ ...reads, catalogueRead: { ...reads.catalogueRead, last: { at: 'x', ok: false } } }, 'readable')).toEqual({
@@ -420,7 +423,7 @@ describe('the 权限 chip', () => {
     })
     // Its read lists models only, as Codex's own model list does: the modes come with the session.
     const models = { ...reads, catalogueRead: { when: 'select' as const, modes: false } }
-    expect(readsOnPermission(models, run)).toBe(false)
+    expect(readsOnPermission(api, models, run)).toBe(false)
     for (const read of ['reading', 'readable', undefined] as const) expect(note(models, read)).toBeUndefined()
     expect(note({ ...reads, catalogueRead: undefined }, undefined)).toBeUndefined()
     // What it reported had no modes: nothing to change to, so no promise of it.
@@ -463,9 +466,9 @@ describe('the 权限 chip', () => {
     })
     expect(draftPermission(readable, 'chat', undefined, 'reading')).toMatchObject({ label: '不读写文件' })
     // Opening 权限 reads only where the read is what tells Latch the modes.
-    expect(readsOnPermission(readable, run)).toBe(true)
-    expect(readsOnPermission({ ...readable, catalogueRead: { when: 'request', modes: true } }, run)).toBe(false)
-    expect(readsOnPermission(readable, { scopes: new Set(['view'] as const) })).toBe(false)
+    expect(readsOnPermission(api, readable, run)).toBe(true)
+    expect(readsOnPermission(api, { ...readable, catalogueRead: { when: 'request', modes: true } }, run)).toBe(false)
+    expect(readsOnPermission(api, readable, { scopes: new Set(['view'] as const) })).toBe(false)
   })
 
   it('offers every row, the model and never-asking ones too, on another device without a confirmation', () => {

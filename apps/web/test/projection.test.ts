@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, CurrentDevice, CustomAgent, HostView, TaskDetail } from '@latch-code/protocol'
-import { api, ApiTimeoutError } from '../src/core/api.ts'
+import { ApiTimeoutError, pageApi as api } from '../src/core/api.ts'
 import {
   AHEAD_LIMIT,
   detailOwnsSummary,

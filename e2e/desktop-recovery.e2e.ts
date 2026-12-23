@@ -224,7 +224,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
     })
   })
 
-  it('restores both remote views on their own partition and still withdraws a revoked workbench', async () => {
+  it('restores this Mac’s page and another computer’s window each on its own after a crash, and withdraws a revoked computer from both', async () => {
     const remote = await startTestHost({ tls: true })
     try {
       await withWorkbench(async (application, page, localHost) => {
@@ -234,8 +234,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         await page.getByRole('button', { name: '发送', exact: true }).click()
         await expect.poll(() => localHost.host.bridge.listTasks()).toHaveLength(1)
         const localTask = (await localHost.host.bridge.listTasks())[0]!.id
-        const localSelection = page.locator(`[data-task-id="${localTask}"][aria-current="page"]`)
-        await localSelection.waitFor()
+        await page.locator(`[data-task-id="${localTask}"][aria-current="page"]`).waitFor()
         await openEntry(page, '设置')
         const settings = page.locator('.settings-page')
         await openSection(settings, '电脑')
@@ -251,63 +250,106 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         const separate = application.waitForEvent('window')
         await row.getByRole('button', { name: '新窗口', exact: true }).click()
         await (await separate).locator('.app-shell[data-connection="connected"]').waitFor()
+        const remoteWindowId = await application.evaluate(
+          ({ BrowserWindow }, id) => BrowserWindow.getAllWindows().find(window => window.id !== id)!.id,
+          localId,
+        )
         await application.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)!.focus(), localId)
         await openSessions(page)
-        await page.getByRole('group', { name: '连接状态', exact: true }).locator('.workbench-computer-button').click()
-        await page.getByRole('dialog', { name: '电脑' }).locator(`[data-computer-row="${remoteId}"] .computer-pop-other`).click()
-        const remoteViews = (previousProcesses: number[] = []) =>
-          application.evaluate(
-            async ({ BrowserWindow, session }, { localId, remoteId, previousProcesses }) => {
-              const partition = session.fromPartition(`persist:latch-host-${remoteId}`)
-              const main = BrowserWindow.fromId(localId)!
-              const separate = BrowserWindow.getAllWindows().find(window => window.webContents.session === partition)
-              const view = main.contentView.children.find(
-                (child): child is Electron.WebContentsView =>
-                  'webContents' in child && (child as Electron.WebContentsView).webContents.session === partition,
-              )
-              return Promise.all(
-                [view?.webContents, separate?.webContents].map(async (contents, index) => {
-                  if (!contents || contents.isCrashed() || contents.isLoadingMainFrame()) return null
-                  const processId = contents.getOSProcessId()
-                  if (!processId || processId === previousProcesses[index]) return null
-                  const connected = await Promise.race<boolean>([
-                    contents
-                      .executeJavaScript(`Boolean(document.querySelector('.app-shell[data-connection="connected"]'))`)
-                      .catch(() => false),
-                    new Promise(resolve => setTimeout(resolve, 500, false)),
-                  ])
-                  return connected ? { id: contents.id, processId, url: contents.getURL() } : null
-                }),
-              )
-            },
-            { localId, remoteId, previousProcesses },
-          )
-        const url = `latch://h-${remoteId}/link/`
-        await expect.poll(() => remoteViews()).toMatchObject([{ url }, { url }])
-        const before = await remoteViews()
-        await application.evaluate(
-          ({ webContents }, ids) => {
-            const contents = ids.map(id => webContents.fromId(id)!)
-            const processes = new Map(contents.map(contents => [contents.getOSProcessId(), contents]))
-            for (const contents of processes.values()) contents.forcefullyCrashRenderer()
-          },
-          before.map(view => view!.id),
-        )
-        await expect
-          .poll(() => remoteViews(before.map(view => view!.processId)), { timeout: 10_000 })
-          .toMatchObject(before.map(view => ({ id: view!.id, url })))
 
+        // A crashed page is out of Playwright's reach once main has loaded it again, so both are read and driven through main.
+        const read = (windowId: number) =>
+          application.evaluate(
+            async ({ BrowserWindow, Menu, session }, { windowId, remoteId, localTask }) => {
+              const contents = BrowserWindow.fromId(windowId)?.webContents
+              if (!contents || contents.isCrashed() || contents.isLoadingMainFrame()) return null
+              const page = await Promise.race<{ connected: boolean; remoteStage: boolean; localTask: boolean } | null>([
+                contents
+                  .executeJavaScript(
+                    `({
+                      connected: Boolean(document.querySelector('.app-shell[data-connection="connected"]')),
+                      remoteStage: Boolean(document.querySelector('.app-shell[data-remote-stage]')),
+                      localTask: Boolean(document.querySelector('[data-task-id="${localTask}"][aria-current="page"]')),
+                    })`,
+                  )
+                  .catch(() => null),
+                new Promise(resolve => setTimeout(resolve, 500, null)),
+              ])
+              if (!page?.connected) return null
+              return {
+                ...page,
+                url: contents.getURL(),
+                processId: contents.getOSProcessId(),
+                ownPartition: contents.session === session.fromPartition(`persist:latch-host-${remoteId}`),
+                returnsToMac: Menu.getApplicationMenu()?.getMenuItemById('return-to-mac')?.enabled,
+              }
+            },
+            { windowId, remoteId, localTask },
+          )
+        const click = (selector: string) =>
+          application.evaluate(
+            ({ BrowserWindow }, { localId, selector }) =>
+              BrowserWindow.fromId(localId)!.webContents.executeJavaScript(
+                `(async () => {
+                  for (let tries = 0; tries < 100; tries++) {
+                    const target = [...document.querySelectorAll(${JSON.stringify(selector)})].find(node => node.checkVisibility())
+                    if (target) { target.click(); return true }
+                    await new Promise(done => setTimeout(done, 50))
+                  }
+                  return false
+                })()`,
+                true,
+              ),
+            { localId, selector },
+          )
+        const bringOnStage = async () => {
+          expect(await click('.workbench-connection .workbench-computer-button')).toBe(true)
+          expect(await click(`[data-computer-row="${remoteId}"] .computer-pop-other`)).toBe(true)
+          await expect.poll(() => read(localId), { timeout: 15_000 }).toMatchObject({ remoteStage: true, returnsToMac: true })
+        }
+        const crash = (windowId: number) =>
+          application.evaluate(({ BrowserWindow }, id) => {
+            const contents = BrowserWindow.fromId(id)!.webContents
+            return new Promise<void>(done => {
+              contents.once('render-process-gone', () => done())
+              contents.forcefullyCrashRenderer()
+            })
+          }, windowId)
+        const remoteUrl = `latch://h-${remoteId}/link/`
+
+        await bringOnStage()
+        const [main, own] = [(await read(localId))!, (await read(remoteWindowId))!]
+        expect(main).toMatchObject({ url: URL, ownPartition: false })
+        expect(own).toMatchObject({ url: remoteUrl, ownPartition: true })
+
+        // That computer's own window comes back on its own partition; this Mac's page goes on showing the computer.
+        await crash(remoteWindowId)
+        await expect.poll(() => read(remoteWindowId), { timeout: 10_000 }).toMatchObject({ url: remoteUrl, ownPartition: true })
+        const restored = (await read(remoteWindowId))!
+        expect(restored.processId).not.toBe(own.processId)
+        expect(await read(localId)).toMatchObject({ remoteStage: true, processId: main.processId })
+
+        // This Mac's page starts again on this Mac, where the person left it.
+        await crash(localId)
+        await expect
+          .poll(() => read(localId), { timeout: 10_000 })
+          .toMatchObject({ url: URL, ownPartition: false, remoteStage: false, localTask: true, returnsToMac: false })
+        expect((await read(localId))!.processId).not.toBe(main.processId)
+        expect((await read(remoteWindowId))!.processId).toBe(restored.processId)
+
+        await bringOnStage()
         const { devices } = (await (await remote.raw('unix', 'api/devices')).json()) as { devices: Array<{ id: string; status: string }> }
         const device = devices.find(item => item.status === 'active')!
         expect((await remote.raw('unix', `api/devices/${encodeURIComponent(device.id)}`, { method: 'DELETE' })).status).toBe(200)
         const revokedStatus = await application.evaluate(
-          ({ webContents }, id) =>
-            webContents.fromId(id)!.executeJavaScript(`fetch('/link/api/snapshot').then(response => response.status)`),
-          before[1]!.id,
+          ({ BrowserWindow }, id) =>
+            BrowserWindow.fromId(id)!.webContents.executeJavaScript(`fetch('/link/api/snapshot').then(response => response.status)`),
+          remoteWindowId,
         )
         expect(revokedStatus).toBe(401)
-        await expect.poll(() => application.evaluate(({ webContents }, id) => Boolean(webContents.fromId(id)), before[0]!.id)).toBe(false)
-        await localSelection.waitFor({ state: 'visible' })
+        await expect
+          .poll(() => read(localId), { timeout: 15_000 })
+          .toMatchObject({ remoteStage: false, localTask: true, returnsToMac: false })
       }, remote.tlsCa)
     } finally {
       await remote.close()

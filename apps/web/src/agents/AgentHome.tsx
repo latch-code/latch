@@ -4,6 +4,7 @@ import { Button, Hint, InlineNotice, FolderOpenGlyph } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { currentShell, revealLabel, shellFolders } from '../core/shell.ts'
 import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -35,9 +36,10 @@ function homeLabel(home: Home | undefined): string {
 }
 
 export function AgentHome({ home, local, admin }: { home: Home | undefined; local: boolean; admin: boolean }) {
+  const api = useApi()
   const [failure, setFailure] = useState<{ unverified: true } | { cause: unknown }>()
   const [busy, setBusy] = useState(false)
-  const folders = local && admin ? shellFolders() : null
+  const folders = local && admin ? shellFolders(api) : null
   const error = failure && ('unverified' in failure ? COPY.failed : errorMessage(failure.cause))
   return (
     <section className="agent-form-section">

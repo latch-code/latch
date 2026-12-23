@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 
 import type { FileMention, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { Badge, Button, Checkbox, Dialog, EmptyState, Loading, Sheet, HistoryGlyph } from '@latch-code/ui'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { relativeTime } from '../format.ts'
 import { fileName, messageLine, sessionFiles } from '../handoffs/model.ts'
 import { finalReply, type CarriedResult } from './scheduleModel.ts'
 import { defineCopy } from '../core/i18n.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 
 const COPY = defineCopy(
   {
@@ -77,15 +79,11 @@ export function CarryResults({
     } else setOwn(value)
   }
   const [picks, setPicks] = useState<ReadonlyMap<string, Pick>>(new Map())
+  const api = useApi()
   const [reads, setReads] = useState<ReadonlyMap<string, Read>>(new Map())
   const shown = sessions.slice(0, SHOWN)
   const reading = useRef<AbortController | null>(null)
-  useEffect(
-    () => () => {
-      reading.current?.abort()
-    },
-    [],
-  )
+  useLasting(() => () => reading.current?.abort(), [])
   /** Reads a chosen delegation once, for its last reply and its files. */
   const read = (id: string) => {
     if (reads.get(id)?.state === 'ready' || reads.get(id)?.state === 'loading') return

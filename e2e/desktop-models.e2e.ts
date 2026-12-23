@@ -152,9 +152,8 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           .first()
           .click()
         const input = page.getByRole('textbox', { name: '继续对话', exact: true })
-        const modelPicker = page.locator('button.model-picker')
-        // 思考 is set in the model's entry: the level stands on the model's chip, which opens both.
-        const thinkingPicker = page.locator('button.model-picker').filter({ visible: true }).first()
+        // The page keeps other inputs out of sight. 思考 is set in the model's entry: its level stands on the model's chip.
+        const modelPicker = page.locator('button.model-picker').filter({ visible: true }).first()
         await input.fill('切换设置时保留这份草稿。')
         const beforePresence = host.presence.requests.length
         await page.evaluate(() => {
@@ -193,9 +192,9 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           }, width)
           await page.waitForFunction(value => innerWidth === value, width)
           await page.emulateMedia({ colorScheme: width === 900 ? 'dark' : 'light' })
-          // 思考 opens the model panel on its levels (a sheet on a phone), which closes on the choice. Each chip draws
-          // its own panel, so the level is the one shown.
-          await thinkingPicker.click()
+          // The chip opens the model panel with its levels (a sheet on a phone); a choice leaves it open. Each chip draws its
+          // own panel, so the level is the one shown.
+          await modelPicker.click()
           const effort = width === 900 ? 'Low' : 'High'
           // In the panel now open: the model chip's, shut by Escape above, may still be fading out in place.
           await page
@@ -207,8 +206,11 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           await expect
             .poll(async () => (await owner.json<TaskDetail>('tasks/' + sessionId)).config?.find(item => item.id === 'effort')?.currentValue)
             .toBe(effort.toLowerCase())
-          await expect.poll(() => thinkingPicker.getAttribute('aria-busy')).not.toBe('true')
-          await expect.poll(() => thinkingPicker.locator('.model-level').innerText()).toBe(effort)
+          await expect.poll(() => modelPicker.getAttribute('aria-busy')).not.toBe('true')
+          await expect.poll(() => modelPicker.locator('.model-level').innerText()).toBe(effort)
+          expect(await modelMenu.isVisible()).toBe(true)
+          await page.keyboard.press('Escape')
+          await modelMenu.waitFor({ state: 'hidden' })
           expect(await promptValue(input)).toBe('切换设置时保留这份草稿。')
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
           await mkdir('test-results/model-controls', { recursive: true })
@@ -248,7 +250,8 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           if (width === 390) await backToPhoneSessions(page)
           await page.getByRole('button', { name: '新建会话', exact: true }).filter({ visible: true }).first().click()
           await homeInput(page).waitFor()
-          await page.getByRole('button', { name: 'Harness：配置测试 Harness', exact: true }).filter({ visible: true }).click()
+          // The session's own input may still be leaving.
+          await page.locator('.workbench-home').getByRole('button', { name: 'Harness：配置测试 Harness', exact: true }).click()
           expect(await page.locator(':is(.ui-menu-item-description, .ui-choice-description) .middle-ellipsis').count()).toBe(0)
           if (width === 1440) {
             const row = page.getByRole('menuitemradio', { name: /配置测试 Harness/u }).filter({ visible: true })

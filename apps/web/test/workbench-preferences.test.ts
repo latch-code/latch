@@ -230,7 +230,7 @@ describe('对话 or 看板 on this device', () => {
     expect(motion.match(/aria-checked="true"/gu)).toHaveLength(1)
   })
 
-  it('switches at once where the window cannot cross-fade, and toggles between the two', async () => {
+  it('switches at once where the window cannot cross-fade, with what the view needs in the same step', async () => {
     const entries = new Map<string, string>()
     vi.stubGlobal('localStorage', {
       getItem: (key: string) => entries.get(key) ?? null,
@@ -240,10 +240,13 @@ describe('对话 or 看板 on this device', () => {
     const preferences = await import('../src/preferences.ts')
     preferences.switchWorkView('board')
     expect(JSON.parse(entries.get('latch.preferences')!).workView).toBe('board')
-    preferences.toggleWorkView()
+    const before: string[] = []
+    const along = () => before.push(preferences.readPreferences().workView)
+    preferences.switchWorkView('chat', along)
     expect(JSON.parse(entries.get('latch.preferences')!).workView).toBe('chat')
-    preferences.toggleWorkView()
-    expect(JSON.parse(entries.get('latch.preferences')!).workView).toBe('board')
+    // Already there, what goes along with it is still done.
+    preferences.switchWorkView('chat', along)
+    expect(before).toEqual(['board', 'chat'])
   })
 
   it('deduplicates and caps device-local computerOrder and remoteProjectOrder preferences', async () => {

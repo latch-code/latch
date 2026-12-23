@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { HostNotificationsView } from '@latch-code/protocol'
+import { pageApi } from '../src/core/api.ts'
 import { browserNotificationsFor } from '../src/core/browserNotifications.ts'
 import { NotificationOffer } from '../src/shell/NotificationOffer.tsx'
 
@@ -59,7 +60,7 @@ it('offers browser notifications after a decision in the background, asks inside
   await act(async () => root!.render(createElement(NotificationOffer, { deviceId })))
   expect(container.textContent).not.toContain('浏览器通知未开启')
 
-  const controller = browserNotificationsFor(deviceId)!
+  const controller = browserNotificationsFor(pageApi, deviceId)!
   await act(async () => {
     controller.observe({ notifications: { sequence: 1, activeIds: [], items: [] } }, { appFocused: false, visibleSessionId: null })
     controller.observe({ notifications: decision(2) }, { appFocused: false, visibleSessionId: null })

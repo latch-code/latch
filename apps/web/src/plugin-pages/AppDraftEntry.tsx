@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Badge, Button, Drawer, DrawerStack, Icon, InlineNotice, PanelRightGlyph, PluginsGlyph } from '@latch-code/ui'
-import { api, ApiError, inlineError, isUncertain, newRequestId } from '../core/api.ts'
+import { ApiError, inlineError, isUncertain, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { useMounted } from '../hooks/useMounted.ts'
 
@@ -150,6 +151,7 @@ export function AppDraftEntry({
   /** A creator's entry follows the conversation or its Changes panel without losing an outstanding import receipt. */
   target?: HTMLElement | null
 }) {
+  const api = useApi()
   useLocale()
   const [probe, setProbe] = useState<DraftProbe | null>(null)
   const [error, setError] = useState('')
@@ -177,7 +179,7 @@ export function AppDraftEntry({
     return () => {
       live = false
     }
-  }, [sessionId, revision, refresh])
+  }, [api, sessionId, revision, refresh])
 
   const send = async (kind: DraftKind) => {
     if (busy || (request.current && request.current.kind !== kind)) return

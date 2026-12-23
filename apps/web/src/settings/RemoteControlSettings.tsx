@@ -4,7 +4,6 @@ import { AGENT_PRESETS, PROVIDER_PRESETS, type RemoteHarnessEntry, type RemotePr
 import { Badge, Button, Checkbox, CopyButton, Dialog, InlineNotice, PlusGlyph, RefreshGlyph, StatusPill } from '@latch-code/ui'
 import type { ShellRemoteControl } from '../core/shell.ts'
 import { MessageError } from '../core/api.ts'
-import { useSurfaceVisibility } from '../core/attend.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { MarkTile } from '../components/BrandTile.tsx'
 import { RemoteProviderForm } from '../components/RemoteProviderForm.tsx'
@@ -121,10 +120,9 @@ export function RemoteHarnessesSettings({ remote, onChanged }: { remote: ShellRe
     [remote],
   )
 
-  const { workspace } = useSurfaceVisibility()
   useEffect(() => {
-    if (workspace.active) void load(false)
-  }, [load, workspace])
+    void load(false)
+  }, [load])
 
   const enable = async (presetId: string) => {
     setBusyId(presetId)
@@ -246,10 +244,9 @@ export function RemoteProvidersSettings({ remote, onChanged }: { remote: ShellRe
     setProviders(res.data.providers)
   }, [remote])
 
-  const { workspace } = useSurfaceVisibility()
   useEffect(() => {
-    if (workspace.active) void load()
-  }, [load, workspace])
+    void load()
+  }, [load])
 
   const keyOrigin = keyTarget ? originOf(keyTarget.baseURL) : undefined
   const keyNeedsConfirm = keyOrigin !== undefined && !PRESET_ORIGINS.has(keyOrigin)

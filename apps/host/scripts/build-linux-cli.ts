@@ -121,7 +121,8 @@ Sessions, project files and CLI configuration stay on this computer.
 
 \`\`\`sh
 npm install --global --ignore-scripts ${NAME}@${root.version}
-latch host start --daemon
+latch host serve --daemon     # 或前台运行：latch host serve
+latch host doctor             # 检查运行环境、Harness、服务与目录权限
 latch status
 latch --help
 \`\`\`
@@ -129,7 +130,7 @@ latch --help
 Use the SSH address in Latch on your Mac to connect. No public port, browser or desktop app is needed on Linux.
 Run commands as the same user as your projects. Install and sign in to any agent CLIs separately.
 To upgrade, wait until work is idle, install the desired version, then run \`latch host restart\`.
-\`latch stop\` leaves your data in place. See [Latch](https://latch.codes) for more information.
+\`latch host stop\` leaves your data in place. See [Latch](https://latch.codes) for more information.
 `,
   )
   const tarball = await npmPack(directory, outRoot)

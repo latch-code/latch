@@ -5,7 +5,21 @@ const { attentionTitle, sessionsOf, SESSION_LIMIT, watchNotificationEvents } = r
 const PROJECT = /^[A-Za-z0-9_-]{1,64}$/u
 const AGENT = /^(?:general|agt_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/u
 const ROOM = /^rm_[A-Za-z0-9_-]{22}$/u
+const SCHEDULE_ID = /^[A-Za-z0-9_-]{1,80}$/u
+const TIMEZONE = /^[A-Za-z0-9_/+.-]{1,64}$/u
 const STATUSES = new Set(['waiting', 'running', 'idle', 'failed'])
+const SCHEDULE_STATES = new Set(['off', 'ready', 'running', 'paused'])
+const SCHEDULE_RUN_STATES = new Set([
+  'running',
+  'waiting',
+  'completed',
+  'failed',
+  'cancelled',
+  'interrupted',
+  'unknown',
+  'missed',
+  'skipped',
+])
 const validTime = value => typeof value === 'string' && value.length <= 40 && Number.isFinite(Date.parse(value))
 const validId = (value, pattern) => typeof value === 'string' && pattern.test(value)
 const vector = value => typeof value === 'string' && /^[a-z]{1,12}$/u.test(value)
@@ -38,6 +52,8 @@ function directoryOf(snapshot, hostId, deviceId) {
   })
   const apiVersion = Number.isSafeInteger(snapshot.apiVersion) && snapshot.apiVersion > 0 ? snapshot.apiVersion : undefined
   const uiMode = snapshot.uiMode === 'bundled' || snapshot.uiMode === 'headless' ? snapshot.uiMode : undefined
+  const rawTimezone = typeof directory.timezone === 'string' ? directory.timezone : snapshot.timezone
+  const timezone = typeof rawTimezone === 'string' && TIMEZONE.test(rawTimezone) ? rawTimezone : undefined
   const reach = snapshot.reachability
   const reachability =
     reach && typeof reach === 'object'
@@ -55,6 +71,7 @@ function directoryOf(snapshot, hostId, deviceId) {
     ...(directory.hasMore === true ? { hasMoreSessions: true } : {}),
     ...(apiVersion !== undefined ? { apiVersion } : {}),
     ...(uiMode !== undefined ? { uiMode } : {}),
+    ...(timezone ? { timezone } : {}),
     ...(reachability ? { reachability } : {}),
   }
   if (device.dataScope !== 'all' || !Array.isArray(directory.agents)) return base
@@ -90,7 +107,35 @@ function directoryOf(snapshot, hostId, deviceId) {
       },
     ]
   })
-  return { ...base, agents, rooms }
+  const schedules = Array.isArray(directory.schedules)
+    ? directory.schedules.slice(0, 64).flatMap(item => {
+        const name = attentionTitle(item?.name)
+        const agentName = attentionTitle(item?.agentName)
+        if (
+          !name
+          || !agentName
+          || !validId(item?.id, SCHEDULE_ID)
+          || !validId(item?.customAgentId, AGENT)
+          || typeof item.enabled !== 'boolean'
+          || !SCHEDULE_STATES.has(item.state)
+        )
+          return []
+        return [
+          {
+            id: item.id,
+            name,
+            customAgentId: item.customAgentId,
+            agentName,
+            enabled: item.enabled,
+            state: item.state,
+            ...(validTime(item.nextRunAt) ? { nextRunAt: item.nextRunAt } : {}),
+            ...(validTime(item.lastRunAt) ? { lastRunAt: item.lastRunAt } : {}),
+            ...(SCHEDULE_RUN_STATES.has(item.lastRunState) ? { lastRunState: item.lastRunState } : {}),
+          },
+        ]
+      })
+    : undefined
+  return { ...base, agents, rooms, ...(schedules ? { schedules } : {}) }
 }
 
 function directorySessions(snapshot) {

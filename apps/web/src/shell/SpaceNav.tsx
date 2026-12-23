@@ -1,3 +1,4 @@
+import { useApi } from '../core/hostScope.tsx'
 import { SHELL_COPY } from './copy.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
@@ -271,7 +272,7 @@ export function NavTop({
   const computers = useComputers()
   const several = computers !== undefined && computers.computers.length > 1
   // 「这台电脑」 is only the Latch app on the Host's own socket; a loopback browser is told which computer it is reading.
-  const remote = !deviceAccess(snapshot, currentShell()).local
+  const remote = !deviceAccess(snapshot, currentShell(), useApi()).local
   return (
     <div className={className ? `sidebar-top ${className}` : 'sidebar-top'}>
       {!computerAtFoot && (several || remote) && (computer ? computer(computers) : <HostName name={computerName(snapshot.hostName)} />)}
@@ -283,8 +284,9 @@ export function NavTop({
       )}
       {overview ? (
         <div className="sidebar-nav-line sidebar-agent-actions">
-          <Button variant="ghost" className="sidebar-nav-row" icon={OverviewGlyph} aria-pressed={overview.active} onClick={overview.open}>
-            {SHELL_COPY.overview}
+          <Button variant="ghost" className="sidebar-nav-row" aria-pressed={overview.active} onClick={overview.open}>
+            <Icon icon={OverviewGlyph} size={16} />
+            <span>{SHELL_COPY.overview}</span>
           </Button>
           {primary}
         </div>
@@ -303,7 +305,6 @@ export function NavTop({
           key={item.id}
           variant="ghost"
           className="sidebar-nav-row"
-          icon={item.icon}
           aria-current={item.active ? 'page' : undefined}
           data-marketplace-nav={item.marketplace ? '' : undefined}
           onPointerEnter={
@@ -334,7 +335,8 @@ export function NavTop({
             event.preventDefault()
             moreRef.current?.openCustomize(item.id)
           }}>
-          {item.label}
+          <Icon icon={item.icon} size={16} />
+          <span>{item.label}</span>
         </Button>
       ))}
       {nav && nav.available.length > 0 && <SidebarMore ref={moreRef} nav={nav} showSpaceName={spaces !== undefined} />}

@@ -4,6 +4,7 @@ import { isPersonalChat } from '../agents/chat.ts'
 import {
   FoldMark,
   foldSummary,
+  NoProjectMark,
   ProjectGroupHeading,
   ShelfHead,
   type FoldSummary,
@@ -16,10 +17,11 @@ import { HARNESS_MARKS, harnessArt, presetOf } from '../brands.ts'
 import { harnessName, runningHarness } from '../composerChoice.ts'
 import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
 import { useMinuteClock } from '../core/hostClock.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { hostView } from '../core/permissions.ts'
 import { computerName } from '../core/securityCopy.ts'
 import { setPreference, setRemoteProjectOrder, usePreferences, type SessionLayout, type SessionSort } from '../preferences.ts'
-import { orderComputerLists, otherComputerLists, otherWaiting, useComputers, type OtherWaiting } from '../core/computers.ts'
+import { orderComputerLists, otherComputerLists, otherWaiting, sharedKey, useComputers, type OtherWaiting } from '../core/computers.ts'
 import { LocalComputerBar, OtherComputersSessions, OtherComputersWaiting, type StartOnComputer } from './Computers.tsx'
 import { middleEllipsis, relativeTime } from '../format.ts'
 import { useListMotion, usePresence } from '../hooks/useListMotion.ts'
@@ -680,6 +682,7 @@ const SessionGroupView = memo(function SessionGroupView({
       className={hideHead ? 'session-group session-group-flat' : 'session-group'}
       aria-label={group.label}
       data-shelf={group.id}
+      data-empty={rows.length === 0 ? '' : undefined}
       data-flip-id={`group:${group.id}`}
       data-flip-scope="">
       {!hideHead
@@ -699,6 +702,8 @@ const SessionGroupView = memo(function SessionGroupView({
             lead={
               group.id === 'here' ? (
                 <LaptopGlyph className="other-computer-glyph" size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
+              ) : group.id === 'other' && workspaces ? (
+                <NoProjectMark />
               ) : undefined
             }
             label={group.label}
@@ -744,12 +749,15 @@ const SessionGroupView = memo(function SessionGroupView({
  * an Agent; 我的 Agent lists your Agents and their recent delegations. 「项目」 heads the projects with a + that adds one (on
  * this Mac). At the foot, shared: one row of icons (`NavFoot`). A shelf folds with its chevron; what ended up there stays one click away.
  */
-/** Freezes an inactive keep-alive sidebar space pane so Code and 我的 Agent never re-render each other while hidden. */
+/**
+ * Freezes an inactive keep-alive sidebar space pane so Code and 我的 Agent never re-render each other while hidden, but
+ * for what a computer takes back (`sharedKey`).
+ */
 const FrozenSidebarPane = memo(
-  function FrozenSidebarPane({ children }: { active: boolean; children: ReactNode }) {
+  function FrozenSidebarPane({ children }: { active: boolean; shared: string; children: ReactNode }) {
     return <>{children}</>
   },
-  (_prev, next) => !next.active,
+  (prev, next) => !next.active && prev.shared === next.shared,
 )
 
 export const Sidebar = memo(function Sidebar({
@@ -763,6 +771,7 @@ export const Sidebar = memo(function Sidebar({
   onFilter,
   onSelect,
   onNew,
+  onNewHere,
   onNewIn,
   onNewWithoutProject,
   onSearch,
@@ -842,7 +851,10 @@ export const Sidebar = memo(function Sidebar({
   filter: SessionFilter
   onFilter: (filter: SessionFilter) => void
   onSelect: (id: string) => void
+  /** 新会话 at the top: on the computer in front. */
   onNew: () => void
+  /** 新会话 on this Mac's own row; the same as `onNew` where the page is one computer's. */
+  onNewHere?: (() => void) | undefined
   /** Starts a new session in a saved project; absent where this device cannot start one. */
   onNewIn?: (workspaceId: string) => void
   onNewWithoutProject?: () => void
@@ -874,6 +886,7 @@ export const Sidebar = memo(function Sidebar({
     if (inAgents) setSeenAgents(true)
     else setSeenCode(true)
   }, [inAgents])
+  const shared = sharedKey(computersView?.computers)
   const awake = keepAwake !== undefined && keepAwake !== '' && connection === 'connected'
   return (
     <div className="sidebar-body" data-space={spaces?.space ?? 'code'}>
@@ -891,12 +904,16 @@ export const Sidebar = memo(function Sidebar({
       {computerFeedback}
       {agents && (
         <div className="sidebar-space-pane" hidden={!inAgents} aria-hidden={!inAgents || undefined}>
-          {(inAgents || seenAgents) && <FrozenSidebarPane active={inAgents}>{agents.list}</FrozenSidebarPane>}
+          {(inAgents || seenAgents) && (
+            <FrozenSidebarPane active={inAgents} shared={shared}>
+              {agents.list}
+            </FrozenSidebarPane>
+          )}
         </div>
       )}
       <div className="sidebar-space-pane" hidden={inAgents} aria-hidden={inAgents || undefined}>
         {(!inAgents || seenCode) && (
-          <FrozenSidebarPane active={!inAgents}>
+          <FrozenSidebarPane active={!inAgents} shared={shared}>
             {archiveBatch}
             <CodeList
               projectTree={projectTree}
@@ -910,6 +927,7 @@ export const Sidebar = memo(function Sidebar({
               onFilter={onFilter}
               onSelect={onSelect}
               onNew={onNew}
+              onNewHere={onNewHere}
               onNewIn={onNewIn}
               onNewWithoutProject={onNewWithoutProject}
               onEditProject={onEditProject}
@@ -1134,6 +1152,7 @@ const CodeList = memo(function CodeList({
   onFilter,
   onSelect,
   onNew,
+  onNewHere,
   onNewIn,
   onNewWithoutProject,
   onEditProject,
@@ -1169,7 +1188,10 @@ const CodeList = memo(function CodeList({
   filter: SessionFilter
   onFilter: (filter: SessionFilter) => void
   onSelect: (id: string) => void
+  /** 新会话 at the top: on the computer in front. */
   onNew: () => void
+  /** 新会话 on this Mac's own row; the same as `onNew` where the page is one computer's. */
+  onNewHere?: (() => void) | undefined
   onNewIn?: ((workspaceId: string) => void) | undefined
   onNewWithoutProject?: (() => void) | undefined
   connection: ConnectionStatus
@@ -1212,9 +1234,7 @@ const CodeList = memo(function CodeList({
         onOpenRemoteSession(hostId, taskId, separateWindow)
         return
       }
-      const api = shellComputers()
-      if (!api) return
-      void (separateWindow || !api.switchTo ? api.open(hostId, taskId) : api.switchTo(hostId, taskId))
+      void shellComputers()?.open(hostId, taskId)
     },
     [onOpenRemoteSession],
   )
@@ -1261,7 +1281,7 @@ const CodeList = memo(function CodeList({
       cancelAnimationFrame(frame)
     }
   }, [activeRemoteSession])
-  const [folded, toggleShelf] = useFoldedShelves(shelvesKey(snapshot.device.id))
+  const [folded, toggleShelf] = useFoldedShelves(shelvesKey(useApi(), snapshot.device.id))
   const preferences = usePreferences()
   // Only the wide window's project tree is arranged and cut; the keys step through the same rows (`listedSessions`).
   const layout: SessionLayout = projectTree ? preferences.sessionLayout : 'project'
@@ -1283,7 +1303,7 @@ const CodeList = memo(function CodeList({
   const fallbackComputers = useComputers()
   const computers = computersView ?? fallbackComputers
   const localHostId = hostView(snapshot)?.hostId
-  const resolvedActiveHostId = activeHostId ?? computers?.activeHostId ?? localHostId
+  const resolvedActiveHostId = activeHostId ?? localHostId
   // Only this Mac's page holds what waits on other computers (main gives it to no other page).
   const others = useMemo(() => (archived ? [] : otherWaiting(computers, localHostId)), [archived, computers, localHostId])
   // The unified list's other computers (O2): memoized + locally ordered so local streaming never re-renders remote trees.
@@ -1293,9 +1313,7 @@ const CodeList = memo(function CodeList({
     return orderComputerLists(base, preferences.computerOrder, preferences.remoteProjectOrder)
   }, [archived, space, computers, localHostId, preferences.computerOrder, preferences.remoteProjectOrder])
   const handleSelectLocal = useCallback(() => {
-    if (!localHostId) return
-    if (onSwitchComputer) onSwitchComputer(localHostId)
-    else void shellComputers()?.switchTo?.(localHostId)
+    if (localHostId) onSwitchComputer?.(localHostId)
   }, [localHostId, onSwitchComputer])
   const handleFoldLocal = useCallback(() => {
     toggleShelf('device:local')
@@ -1394,7 +1412,6 @@ const CodeList = memo(function CodeList({
   const headAt = groups.findIndex(group => group.id !== 'waiting' && group.id !== 'pinned')
   const waitingGroup = multiDevice ? groups.find(group => group.id === 'waiting') : undefined
   const localGroups = multiDevice ? groups.filter(group => group.id !== 'waiting') : groups
-  const localHeadAt = localGroups.findIndex(group => group.id !== 'pinned')
   const projectsHead = !archived && (
     <div className="sidebar-group-label">
       {onBrowseProjects ? (
@@ -1432,25 +1449,6 @@ const CodeList = memo(function CodeList({
           <IconButton size="xs" label={COPY.addProject} tooltip={COPY.addProject} icon={PlusGlyph} onClick={onCreateProject} />
         )}
       </span>
-    </div>
-  )
-  const localProjectsSubhead = multiDevice && layout === 'project' && (onBrowseProjects || onCreateProject) && (
-    <div className="device-subhead">
-      {onBrowseProjects ? (
-        <button
-          type="button"
-          className="project-browser-link"
-          aria-label={COPY.browseProjects}
-          title={COPY.browseProjects}
-          onClick={onBrowseProjects}>
-          {COPY.projects} <ChevronRightGlyph size={12} aria-hidden="true" />
-        </button>
-      ) : (
-        <span>{COPY.projects}</span>
-      )}
-      {onCreateProject && (
-        <IconButton size="xs" label={COPY.addProject} tooltip={COPY.addProject} icon={PlusGlyph} onClick={onCreateProject} />
-      )}
     </div>
   )
   const renderGroup = (group: SessionGroup) => (
@@ -1577,22 +1575,16 @@ const CodeList = memo(function CodeList({
             count={visible.length}
             activity={localActivity}
             onSelect={handleSelectLocal}
-            onNew={onNew}
+            onNew={onNewHere ?? onNew}
             onCreateProject={onCreateProject}
             onBrowseProjects={onBrowseProjects}
             onManageComputers={onManageComputers}>
-            {localHeadAt < 0 && localProjectsSubhead}
             {localGroups.length === 0 ? (
               <div className="device-empty">
                 <p>{own.length === 0 ? COPY.savedHere : COPY.noSessions}</p>
               </div>
             ) : (
-              localGroups.map((group, index) => (
-                <Fragment key={group.id}>
-                  {index === localHeadAt && localProjectsSubhead}
-                  {renderGroup(group)}
-                </Fragment>
-              ))
+              localGroups.map(group => <Fragment key={group.id}>{renderGroup(group)}</Fragment>)
             )}
           </LocalComputerBar>
           <OtherComputersSessions

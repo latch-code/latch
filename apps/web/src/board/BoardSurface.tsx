@@ -1,8 +1,13 @@
-import '../styles/lazy/work-board.css'
-import '../styles/lazy/item-page.css'
 import '../styles/lazy/item-thread.css'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { CARD_NOTE_CHARS, escapeSecurityText, type TaskSummary, type WorkItemSummary } from '@latch-code/protocol'
+import {
+  CARD_NOTE_CHARS,
+  escapeSecurityText,
+  type BoardGroup,
+  type ComputerSummary,
+  type TaskSummary,
+  type WorkItemSummary,
+} from '@latch-code/protocol'
 import {
   Button,
   EditGlyph,
@@ -17,10 +22,12 @@ import {
 import { ListTodo, StickyNote, Store } from 'lucide-react'
 import { SHELL_COPY } from '../shell/copy.ts'
 import type { SendingMessage } from '../core/sendingMessage.ts'
-import { hostNow, useTicker } from '../core/hostClock.ts'
+import { useHostNow, useTicker } from '../core/hostClock.ts'
 import { ConfirmDialog, type MenuSection } from '../components/overlays.tsx'
 import { knownTags, SessionTagsDialog } from '../components/SessionTagsDialog.tsx'
-import { api, errorMessage, isUncertain, MessageError } from '../core/api.ts'
+import { errorMessage, isUncertain, MessageError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
+import { useHostRegistry } from '../core/hostRegistry.tsx'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import { useWorkbenchDelivery } from '../shell/useWorkbenchEvidence.ts'
@@ -48,7 +55,7 @@ import {
   type BoardView,
   type ListState,
 } from './model.ts'
-import { readPreferences, switchWorkView } from '../preferences.ts'
+import { readPreferences } from '../preferences.ts'
 import { DropConfirm } from './DropConfirm.tsx'
 import { dropTargets, type DropAction } from './drag.ts'
 import { useBoardDrag } from './useBoardDrag.ts'
@@ -103,6 +110,9 @@ const COPY = defineCopy(
     editNote: '修改备注…',
     addNote: '备注…',
     clearNote: '清除备注',
+    allComputers: '全部电脑',
+    thisMac: '这台 Mac',
+    computerFilter: '电脑筛选',
   },
   {
     board: 'Board',
@@ -131,8 +141,13 @@ const COPY = defineCopy(
     editNote: 'Edit note…',
     addNote: 'Add note…',
     clearNote: 'Clear note',
+    allComputers: 'All computers',
+    thisMac: 'This Mac',
+    computerFilter: 'Filter by computer',
   },
 )
+
+const NO_COMPUTERS: readonly ComputerSummary[] = []
 
 /** Whether the board itself is narrower than two columns: its own width, not the window's. */
 function useNarrow(element: RefObject<HTMLElement | null>): boolean {
@@ -161,8 +176,23 @@ function useNarrow(element: RefObject<HTMLElement | null>): boolean {
  * without leaving, and starts a 待办 with 开始 or the whole 未开始 column with 全部开始.
  */
 export function BoardSurface({ shell }: { shell: ShellState }) {
-  const { snapshot, connection } = shell
-  const key = boardKey(snapshot.device.id)
+  const api = useApi()
+  const registry = useHostRegistry()
+  const snapshot = shell.snapshot
+  const connection = shell.connection
+  const localHostId = shell.ownHostId
+  // Another computer's workbench shows only a 待办 of its own here, never the others' cards.
+  const allComputers = (shell.layer ? undefined : shell.desktopComputers?.computers) ?? NO_COMPUTERS
+  const onlineRemoteComputers = useMemo(
+    () => allComputers.filter(computer => !computer.local && computer.hostId !== localHostId && computer.state === 'online'),
+    [allComputers, localHostId],
+  )
+  const [computerFilter, setComputerFilter] = useState<'all' | string>('all')
+  const effectiveComputerFilter =
+    computerFilter === 'all' || computerFilter === localHostId || onlineRemoteComputers.some(item => item.hostId === computerFilter)
+      ? computerFilter
+      : 'all'
+  const key = boardKey(api, snapshot.device.id)
   const [memory, setMemory] = useState<BoardMemory>(() => readBoardMemory(key))
   const remember = (next: BoardMemory) => {
     setMemory(next)
@@ -181,7 +211,7 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
   const [newSince, setNewSince] = useState<SendingMessage | null | undefined>(undefined)
   const [newMode, setNewMode] = useState<NewMode>({ kind: 'new' })
   // A 待办's page stands in the board's place while it is open.
-  const itemPage = useItemPage(snapshot.device.id)
+  const itemPage = useItemPage(api, snapshot.device.id)
   const showItem = itemPage !== null && shell.catalog?.features?.workItems === true
   const [tagging, setTagging] = useState<WorkItemSummary | null>(null)
   const [editing, setEditing] = useState<WorkItemSummary | null>(null)
@@ -213,16 +243,83 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
   const narrow = useNarrow(root)
   const boardVisible = shell.board && !shell.settings && !showItem
   useTicker(boardVisible && connection === 'connected' ? 'minute' : false)
-  const now = hostNow()
-  const tasks = snapshot.tasks
-  const items = useMemo(() => snapshot.items ?? [], [snapshot.items])
+  const now = useHostNow()
+  const { tasks, remoteTaskMeta } = useMemo(() => {
+    const meta = new Map<string, { hostId: string; taskId: string; computerName: string; projectName?: string }>()
+    const combined: TaskSummary[] = []
+    if (effectiveComputerFilter === 'all' || effectiveComputerFilter === localHostId) {
+      combined.push(...snapshot.tasks)
+    }
+    for (const computer of onlineRemoteComputers) {
+      if (effectiveComputerFilter !== 'all' && effectiveComputerFilter !== computer.hostId) continue
+      const liveEntry = registry?.entries.get(computer.hostId)
+      const liveSnapshot = liveEntry?.snapshot
+      if (liveSnapshot) {
+        const remoteWorkspaces = liveSnapshot.catalog?.workspaces ?? []
+        for (const task of liveSnapshot.tasks) {
+          if (task.archived || task.reviewOf || task.roomOf || task.teamOf) continue
+          const syntheticId = `${computer.hostId}::${task.id}`
+          const projectName = remoteWorkspaces.find(ws => ws.id === task.workspaceId && ws.id !== 'default')?.name
+          meta.set(syntheticId, {
+            hostId: computer.hostId,
+            taskId: task.id,
+            computerName: computer.name,
+            ...(projectName ? { projectName } : {}),
+          })
+          combined.push({ ...task, id: syntheticId })
+        }
+        continue
+      }
+      for (const session of computer.sessions ?? []) {
+        const syntheticId = `${computer.hostId}::${session.taskId}`
+        const group: BoardGroup =
+          session.boardGroup
+          ?? (session.status === 'waiting' || session.status === 'failed' ? 'attention' : session.status === 'running' ? 'running' : 'done')
+        meta.set(syntheticId, {
+          hostId: computer.hostId,
+          taskId: session.taskId,
+          computerName: computer.name,
+          ...(session.project?.name ? { projectName: session.project.name } : {}),
+        })
+        combined.push({
+          id: syntheticId,
+          title: session.title || COPY.untitled,
+          harnessId: 'remote',
+          mode: 'agent',
+          status:
+            session.status === 'waiting'
+              ? 'waiting-approval'
+              : session.status === 'running'
+                ? 'running'
+                : session.status === 'failed'
+                  ? 'failed'
+                  : 'idle',
+          createdAt: session.updatedAt,
+          updatedAt: session.updatedAt,
+          workspaceId: session.project?.id ?? 'default',
+          board: {
+            card: true,
+            group,
+            ...(session.status === 'waiting'
+              ? { reason: 'approval' as const }
+              : session.status === 'failed'
+                ? { reason: 'failed' as const }
+                : {}),
+          },
+        } as TaskSummary)
+      }
+    }
+    return { tasks: combined, remoteTaskMeta: meta }
+  }, [effectiveComputerFilter, localHostId, snapshot.tasks, onlineRemoteComputers, registry?.entries])
+  const includeLocalItems = effectiveComputerFilter === 'all' || effectiveComputerFilter === localHostId
+  const items = useMemo(() => (includeLocalItems ? (snapshot.items ?? []) : []), [includeLocalItems, snapshot.items])
   const outsideSessions = (itemId: string) =>
     (outsideByItem.get(itemId) ?? []).flatMap(sessionId => {
       const session = tasks.find(task => task.id === sessionId)
       return session && !items.some(item => item.sessionIds.includes(sessionId)) ? [session] : []
     })
-  const proposals = useMemo(() => snapshot.workProposals ?? [], [snapshot.workProposals])
-  const workspaces = shell.catalog?.workspaces ?? []
+  const proposals = useMemo(() => (includeLocalItems ? (snapshot.workProposals ?? []) : []), [includeLocalItems, snapshot.workProposals])
+  const workspaces = snapshot.catalog?.workspaces ?? []
   const liveAgents = useMemo(() => listedAgents(snapshot), [snapshot.customAgents, snapshot.generalAgent])
   const filters = useMemo<BoardFilters>(() => {
     if (!liveAgents || memory.filters.who.length === 0) return memory.filters
@@ -248,8 +345,8 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
     marked !== null && (card.id === marked || (card.kind === 'item' && card.item.sessionIds.includes(marked)))
   const deliverable = column('deliver').cards
   const deliveryIds = useMemo(
-    () => deliverable.flatMap(card => (card.kind === 'session' ? [card.id] : [])).slice(0, DELIVERY_READS),
-    [deliverable],
+    () => deliverable.flatMap(card => (card.kind === 'session' && !remoteTaskMeta.has(card.id) ? [card.id] : [])).slice(0, DELIVERY_READS),
+    [deliverable, remoteTaskMeta],
   )
   const delivery = useDeliveryFor(shell, deliveryIds, boardVisible && !narrow && memory.view === 'board')
   const sharedFolders = useMemo(() => {
@@ -266,10 +363,16 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
   const open = useCallback(
     (id: string) => {
       setStarted(null)
+      const remote = remoteTaskMeta.get(id)
+      if (remote) {
+        // 看板 gives way once that computer is on stage: one that does not answer leaves the person here.
+        shell.openRemoteSession(remote.hostId, remote.taskId)
+        return
+      }
       shell.choose(id)
-      switchWorkView('chat')
+      shell.showView('chat')
     },
-    [shell],
+    [shell, remoteTaskMeta],
   )
   // Back on the board, the card last opened (or just started or kept) is in view, marked.
   useEffect(() => {
@@ -282,12 +385,29 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
   const openItem = useCallback(
     (item: WorkItemSummary) => {
       setStarted(item.id)
-      openItemPage(deviceId, item.id)
+      openItemPage(api, deviceId, item.id)
     },
-    [deviceId],
+    [api, deviceId],
   )
 
   const menuFor = (task: TaskSummary): MenuSection[] => {
+    if (remoteTaskMeta.has(task.id)) {
+      return [
+        {
+          id: 'session',
+          items: [
+            {
+              id: 'open',
+              label: COPY.openConversation,
+              icon: MessageGlyph,
+              onSelect: () => {
+                open(task.id)
+              },
+            },
+          ],
+        },
+      ]
+    }
     const marks = shell.boardMarks(task)
     const session = shell
       .sessionMenu(task)
@@ -426,7 +546,8 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
       if (canStart) startNew()
       return
     }
-    closeItemPage()
+    closeItemPage(api)
+    if (request.computer) setComputerFilter(request.computer)
     setListState(request.group)
     setPhoneState(request.group)
     requestAnimationFrame(() => {
@@ -442,12 +563,12 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
       choose: (...args: Parameters<ShellState['choose']>) => {
         setStarted(null)
         shell.choose(...args)
-        switchWorkView('chat')
+        shell.showView('chat')
       },
       openApproval: (...args: Parameters<ShellState['openApproval']>) => {
         setStarted(null)
         shell.openApproval(...args)
-        switchWorkView('chat')
+        shell.showView('chat')
       },
     }),
     [shell],
@@ -488,6 +609,7 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
     return (state !== undefined && state.state !== 'refused') || stopUnknown(id)
   }
   const placeOf = (id: string) => {
+    if (remoteTaskMeta.has(id)) return undefined
     const card = columns.flatMap(item => item.cards).find(item => item.id === id)
     if (!card) return undefined
     const stopping = card.kind === 'session' && (shell.stopping.has(id) || card.task.live?.activity === 'cancelling')
@@ -599,23 +721,37 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
       )
     }
     const { task } = card
+    const remote = remoteTaskMeta.get(task.id)
     return (
       <WorkBoardCard
         task={task}
         shell={shell}
         marked={marked === task.id}
-        delivery={delivery.get(task.id)}
-        sharedFolder={!!task.cwd && !task.worktree && sharedFolders.has(task.cwd)}
+        delivery={remote ? undefined : delivery.get(task.id)}
+        sharedFolder={!remote && !!task.cwd && !task.worktree && sharedFolders.has(task.cwd)}
         menu={menuFor(task)}
         onOpen={open}
-        decision={decide ? <WorkbenchDecision task={task} shell={decisionShell} /> : undefined}
-        write={sessionWrite(task.id)}
-        onRetry={id => {
-          if (writes.states.has(id)) void writes.retry(id)
-          else stop(id)
-        }}
-        onDismiss={writes.states.has(task.id) ? writes.dismiss : stopRefused.has(task.id) && !stopUnknown(task.id) ? forgetStop : undefined}
-        suggestion={suggestionFor({ sessionId: task.id })}
+        decision={!remote && decide ? <WorkbenchDecision task={task} shell={decisionShell} /> : undefined}
+        write={remote ? undefined : sessionWrite(task.id)}
+        onRetry={
+          remote
+            ? undefined
+            : id => {
+                if (writes.states.has(id)) void writes.retry(id)
+                else stop(id)
+              }
+        }
+        onDismiss={
+          remote
+            ? undefined
+            : writes.states.has(task.id)
+              ? writes.dismiss
+              : stopRefused.has(task.id) && !stopUnknown(task.id)
+                ? forgetStop
+                : undefined
+        }
+        suggestion={remote ? undefined : suggestionFor({ sessionId: task.id })}
+        {...(remote ? { computerName: remote.computerName, ...(remote.projectName ? { projectName: remote.projectName } : {}) } : {})}
       />
     )
   }
@@ -743,9 +879,26 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
       />
     )
   }
+  const computerOptions = useMemo(() => {
+    if (onlineRemoteComputers.length === 0 || !localHostId) return null
+    return [
+      { value: 'all', label: COPY.allComputers },
+      { value: localHostId, label: COPY.thisMac },
+      ...onlineRemoteComputers.map(item => ({ value: item.hostId, label: item.name })),
+    ]
+  }, [onlineRemoteComputers, localHostId])
   const header = (
     <header className="work-board-head">
       <div className="work-board-filters">
+        {computerOptions && (
+          <FilterPills
+            className="work-board-computers"
+            label={COPY.computerFilter}
+            value={effectiveComputerFilter}
+            options={computerOptions}
+            onValueChange={setComputerFilter}
+          />
+        )}
         <FilterMenus options={options} filters={filters} onFilters={setFilters} />
         <FilterChips options={options} filters={filters} noMatches={noMatches} onFilters={setFilters} />
       </div>

@@ -1,3 +1,5 @@
+import type { AutomationRunState } from './automations.ts'
+import type { BoardGroup } from './board.ts'
 import type { HostReachability, HostUiMode } from './snapshot.ts'
 
 /**
@@ -42,9 +44,10 @@ export type ComputerSessionStatus = 'waiting' | 'running' | 'failed' | 'idle'
 
 /** Navigation stays within one authenticated computer. No path, message or command crosses the sidebar. */
 export type ComputerDestination =
-  | { kind: 'session'; taskId: string }
+  /** `messageId`: the turn to show in it. */
+  | { kind: 'session'; taskId: string; messageId?: string }
   | { kind: 'new-session'; workspaceId?: string }
-  | { kind: 'agent'; agentId: string; tab?: 'home' | 'memory' | 'settings' | 'code' }
+  | { kind: 'agent'; agentId: string; tab?: 'home' | 'memory' | 'schedules' | 'settings' | 'code' }
   | { kind: 'new-agent' }
   | { kind: 'room'; roomId: string }
   | { kind: 'settings'; section: 'workspaces' | 'engines' | 'providers' }
@@ -54,6 +57,7 @@ export type ComputerDestination =
 /** The visible right stage. Settings and other transient surfaces keep the underlying location. */
 export interface ComputerPosition {
   space: 'code' | 'agents'
+  /** The session open there, also while its start page or board covers it. */
   taskId?: string
   agentId?: string
   roomId?: string
@@ -84,6 +88,19 @@ export interface ComputerRoom {
   lastReplyAt?: string
 }
 
+/** Non-sensitive schedule summary projected to this Mac for unified Overview and Schedules views. */
+export interface ComputerScheduleSummary {
+  id: string
+  name: string
+  customAgentId: string
+  agentName: string
+  enabled: boolean
+  state: 'off' | 'ready' | 'running' | 'paused'
+  nextRunAt?: string
+  lastRunAt?: string
+  lastRunState?: AutomationRunState
+}
+
 /**
  * One session of another computer for this Mac's unified list, as main read it from that Host's authenticated snapshot
  * through that Host's own connection. Only these fields cross: no message, path, folder, argument or model.
@@ -93,6 +110,10 @@ export interface ComputerSession {
   /** One line of at most 80 characters; empty for an untitled session. */
   title: string
   status: ComputerSessionStatus
+  /** Board column bucket reported by the Host, when available. */
+  boardGroup?: BoardGroup
+  /** The icon of the Harness it runs on (`HarnessInfo.capabilities.display.mark`); absent from an older Host. */
+  mark?: string
   /** When it last changed (ISO). */
   updatedAt: string
   /** Its saved project there, by that Host's ID and name; absent for a session outside a project. */
@@ -129,6 +150,10 @@ export interface ComputerSummary {
   projects?: ComputerProject[]
   agents?: ComputerAgent[]
   rooms?: ComputerRoom[]
+  /** Scheduled tasks summary on this computer (this Mac only, no prompts or paths). */
+  schedules?: ComputerScheduleSummary[]
+  /** IANA timezone reported by this computer's Host (e.g. `Asia/Shanghai`, `UTC`). */
+  timezone?: string
   canRun?: boolean
   /** Whether this computer supports cross-computer Agent deliveries (`agentDelivery` feature). */
   canDeliverAgent?: boolean

@@ -2,7 +2,7 @@ import { Fragment, useRef, useState } from 'react'
 
 import { escapeSecurityText, isFileDirectoryListing, type FileContext, type FileDirectoryListing } from '@latch-code/protocol'
 import { Icon, Menu, MenuFooterNote, CheckGlyph, ChevronRightGlyph, InfoGlyph } from '@latch-code/ui'
-import { api } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, plural } from '../core/i18n.ts'
 import { referenceIcon, referenceText } from '../fileReference.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -65,6 +65,7 @@ function FolderCrumb({
   current: string
   onOpen(path: string): void
 }) {
+  const api = useApi()
   const [listing, setListing] = useState<FileDirectoryListing | 'failed'>()
   const reading = useRef<AbortController | undefined>(undefined)
   const read = () => {

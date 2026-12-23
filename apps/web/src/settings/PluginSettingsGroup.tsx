@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PluginSettingField, PluginSettingValue, PluginSettingsView } from '@latch-code/protocol'
 import { Button, InlineNotice, SwitchRow, TextField } from '@latch-code/ui'
-import { api, ApiError, auditFailed, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
+import { ApiError, auditFailed, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { NOTICE_COPY } from '../core/securityCopy.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -93,6 +94,7 @@ export function PluginSettingsGroup({
   only?: string
   onSaved?: () => void
 }) {
+  const api = useApi()
   useLocale()
   const [view, setView] = useState<PluginSettingsView | null>(null)
   const [draft, setDraft] = useState<Draft>({})
@@ -118,7 +120,7 @@ export function PluginSettingsGroup({
     } catch (cause) {
       if (!controller.signal.aborted) setError(errorMessage(cause))
     }
-  }, [pluginId])
+  }, [api, pluginId])
   useEffect(() => {
     setView(null)
     setDraft({})
@@ -141,10 +143,10 @@ export function PluginSettingsGroup({
   // Saved elsewhere in this shell (the plugin's own page, its editor): read again, keeping what is being typed.
   useEffect(
     () =>
-      onPluginSettingsSaved(id => {
+      onPluginSettingsSaved(api, id => {
         if (id === pluginId) void load()
       }),
-    [pluginId, load],
+    [api, pluginId, load],
   )
 
   if (!view) return error ? <InlineNotice tone="error">{error}</InlineNotice> : <Loading label={COPY.loading} />
@@ -176,7 +178,7 @@ export function PluginSettingsGroup({
       setDraft({})
       setEditing(new Set())
       setSaved(true)
-      pluginSettingsSaved(pluginId)
+      pluginSettingsSaved(api, pluginId)
       onSaved?.()
     } catch (cause) {
       if (!isUncertain(cause)) pending.current = null

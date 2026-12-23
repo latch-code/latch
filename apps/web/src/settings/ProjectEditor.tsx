@@ -23,7 +23,8 @@ import {
   ShieldGlyph,
   TrashGlyph,
 } from '@latch-code/ui'
-import { api, errorMessage, isUncertain } from '../core/api.ts'
+import { errorMessage, isUncertain } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { computerName, describeFailure, SETUP_COPY } from '../core/securityCopy.ts'
 import { currentShell, revealLabel, type FolderResult, type ShellFolders } from '../core/shell.ts'
 import { basename, relativeTime, statusLabels } from '../format.ts'
@@ -167,6 +168,7 @@ export function ProjectEditor({
   onRemoved(): void
   onOpenSession?(id: string): void
 }) {
+  const api = useApi()
   useLocale()
   const folders = projectFolders(project)
   const name = projectName(project)

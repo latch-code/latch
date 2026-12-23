@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Button, Dialog, Spinner, TextField, ValuePicker } from '@latch-code/ui'
 import { SIMULATOR_NAME, type SimulatorCatalogView } from '@latch-code/protocol'
-import { api, errorMessage } from '../../core/api.ts'
+import { errorMessage } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { parseCatalog, typesFor } from './model.ts'
 import { defineCopy } from '../../core/i18n.ts'
 
@@ -41,6 +42,7 @@ const COPY = defineCopy(
  * new device is not started.
  */
 export function NewDeviceDialog({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (udid: string) => void }) {
+  const api = useApi()
   const [catalog, setCatalog] = useState<SimulatorCatalogView>()
   const [name, setName] = useState('')
   const [runtime, setRuntime] = useState<string>()
@@ -63,7 +65,7 @@ export function NewDeviceDialog({ open, onClose, onCreated }: { open: boolean; o
         if (!controller.signal.aborted) setFailure(errorMessage(error))
       })
     return () => controller.abort()
-  }, [open])
+  }, [api, open])
 
   const types = catalog ? typesFor(catalog, runtime) : []
   const chosenType = types.some(type => type.id === deviceType) ? deviceType : types[0]?.id

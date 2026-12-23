@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { TerminalSummary } from '@latch-code/protocol'
 import { Button, Dialog, InlineNotice, Spinner, Tooltip } from '@latch-code/ui'
+import { HostScope } from '../../core/hostScope.tsx'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { endedText } from './model.ts'
 import { commandRuns, useCommandRuns, type RunOutput } from './runs.ts'
@@ -29,7 +30,11 @@ const COPY = defineCopy(
  */
 export function RunOutputDialog() {
   const shown = useCommandRuns().revealed()
-  return shown ? <RunOutputScreen key={shown.at.terminalId} shown={shown} /> : null
+  return shown ? (
+    <HostScope api={shown.api}>
+      <RunOutputScreen key={shown.at.terminalId} shown={shown} />
+    </HostScope>
+  ) : null
 }
 
 function RunOutputScreen({ shown }: { shown: RunOutput }) {

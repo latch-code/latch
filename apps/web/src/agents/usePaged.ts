@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { lockedRead } from './model.ts'
 
 /** A paged read: the pages so far, whether more can be read, and why a read failed. */
@@ -18,6 +19,7 @@ export interface PagedRead<T> {
  * changes. `null` reads nothing. What was shown stays while it reads again.
  */
 export function usePaged<P extends { next?: string }, T>(path: string | null, version: string, items: (page: P) => T[]) {
+  const api = useApi()
   const [read, setRead] = useState<PagedRead<T>>({ state: 'loading', items: [], more: false, loadingMore: false })
   const next = useRef<string | undefined>(undefined)
   /** The first-page load the shown pages belong to: a later page from an earlier load is dropped, never appended. */
@@ -48,7 +50,7 @@ export function usePaged<P extends { next?: string }, T>(path: string | null, ve
     return () => {
       controller.abort()
     }
-  }, [path, version, attempt])
+  }, [api, path, version, attempt])
   const loadMore = useCallback(() => {
     if (path === null || next.current === undefined) return
     const cursor = next.current
@@ -72,7 +74,7 @@ export function usePaged<P extends { next?: string }, T>(path: string | null, ve
         next.current = cursor
         setRead(previous => ({ ...previous, loadingMore: false, message: errorMessage(error) }))
       })
-  }, [path])
+  }, [api, path])
   const reload = useCallback(() => {
     setAttempt(value => value + 1)
   }, [])

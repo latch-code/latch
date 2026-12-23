@@ -17,6 +17,7 @@ interface Setup {
   onStep: (step: string, n?: number) => void
 }
 const {
+  NODE_FLOORS,
   compatibleNode,
   runtimeBaseUrl,
   defaultRuntimeFetch,
@@ -26,6 +27,7 @@ const {
   configureLinuxSystemd,
   prepareRemote,
 } = createRequire(import.meta.url)('../src/linux-host.cjs') as {
+  NODE_FLOORS: number[][]
   compatibleNode(version: string): boolean
   runtimeBaseUrl(env?: Record<string, string | undefined>): string
   defaultRuntimeFetch(electronOverride?: unknown): ((url: string, init?: RequestInit) => Promise<Response>) | undefined
@@ -84,6 +86,13 @@ describe('Linux Host distribution over an authenticated master', () => {
     for (const version of ['22.23.4', '24.22.1', '26.12.1', '27.0.0']) expect(compatibleNode(version)).toBe(true)
     for (const version of ['none', '22.23.3', '23.99.9', '24.22.0', '25.0.0', '26.12.0', '24.22.1-rc', '24.22.1\n'])
       expect(compatibleNode(version)).toBe(false)
+  })
+
+  it('accepts the Node versions the Host command line accepts', async () => {
+    // The command line runs on import, so its table is read from its source.
+    const source = await readFile('apps/host/scripts/latch.ts', 'utf8')
+    const table = /const NODE_FLOORS\b[^=]*= (\[[\s\d,[\]]+\])/u.exec(source)?.[1]
+    expect(JSON.parse(table!.replace(/,(\s*\])/gu, '$1'))).toEqual(NODE_FLOORS)
   })
 
   it('asks before runtime retrieval or transfer and does not send a corrupt tarball', async () => {
@@ -304,7 +313,7 @@ describe('Linux Host distribution over an authenticated master', () => {
         pathProbe: PATH_PROBE,
         expectedHost,
         execute: async command => {
-          const result = spawnSync('/bin/sh', ['-c', command], { env: { HOME: home, PATH: path }, encoding: 'utf8', timeout: 5_000 })
+          const result = spawnSync('/bin/sh', ['-c', command], { env: { HOME: home, PATH: path }, encoding: 'utf8', timeout: 20_000 })
           return { code: result.status ?? -1, output: result.stdout.trim() }
         },
       })

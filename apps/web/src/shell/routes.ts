@@ -34,6 +34,8 @@ export interface ShellRoute {
   pluginId?: string
   /** The model service whose details should open in 设置 › 模型服务. */
   providerId?: string
+  /** Target computer `hostId` for Host-scoped Settings sections in Mac's unified shell. */
+  targetHostId?: string
   addComputer?: boolean
   manageComputer?: string
   /** The page an Agent section opens on. */

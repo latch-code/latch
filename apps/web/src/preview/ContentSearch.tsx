@@ -12,7 +12,8 @@ import {
   SearchField,
   Spinner,
 } from '@latch-code/ui'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { fileContextBody, fileContextKey, fileRoute, FileOpenContext, targetIn } from './fileContext.ts'
@@ -64,6 +65,7 @@ type State =
  * Host too. Nothing is sent for an empty field.
  */
 function useContentSearch(context: FileContext, query: ContentQuery): State {
+  const api = useApi()
   const [state, setState] = useState<State>({ phase: 'idle' })
   const key = fileContextKey(context)
   useEffect(() => {
@@ -92,7 +94,7 @@ function useContentSearch(context: FileContext, query: ContentQuery): State {
       controller.abort()
     }
     // The context object changes identity on every render; its key does not.
-  }, [key, query.q, query.caseSensitive, query.wholeWord])
+  }, [api, key, query.q, query.caseSensitive, query.wholeWord])
   return state
 }
 

@@ -363,19 +363,10 @@
   }
 
   /* ---- Start page Team composer & Lead row ---- */
-  /* The start page's team panel grows with its members: its scroll area takes the page's height, not the input's 60dvh. */
-  .code-home-input:has(.team-start-stack) {
-    max-height: 100%;
-  }
   .team-start-box {
     display: grid;
     gap: 0;
     padding: 0;
-  }
-  /* The start page pads its input box at the top; this box opens with the lead band, flush with the rounded edge. */
-  .workbench-home-composer .composer.team-start-box {
-    padding-top: 0;
-    --composer-notice-top: var(--sp-12);
   }
   .team-start-head {
     display: grid;
@@ -1771,5 +1762,18 @@
     .team-role-handle-box.is-compact {
       width: 76px;
     }
+  }
+}
+
+/* The start page's input area fitted to the team box: after the shell's sheets, which no rule above can overrule. */
+@layer app.post-shell {
+  /* The team panel grows with its members: its scroll area takes the page's height, not the input's 60dvh. */
+  .code-home-input:has(.team-start-stack) {
+    max-height: 100%;
+  }
+  /* The start page pads its input box at the top; this box opens with the lead band, flush with the rounded edge. */
+  .workbench-home-composer .composer.team-start-box {
+    padding-top: 0;
+    --composer-notice-top: var(--sp-12);
   }
 }

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { GitCheckLog, GitPrResult, GitPrState } from '@latch-code/protocol'
-import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { ApiError, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { prStateCache } from '../../core/sessionCache.ts'
+import { useLasting } from '../../hooks/useMounted.ts'
 import { unknownAfter, writeEnd, type WriteEnd } from './model.ts'
 
 /** The Host gives `gh pr create` 60 s; its reads 30 s each, two of them for a pull request with its comments. */
@@ -64,6 +66,7 @@ export function usePullRequest(input: {
   /** Changes after each push that went through: the pull request's checks start over. */
   pushed?: string | undefined
 }) {
+  const api = useApi()
   const { sessionId, folderId, enabled, open, offline, canReadFiles, pushed } = input
   const query = folderId ? `?folderId=${encodeURIComponent(folderId)}` : ''
   const base = `tasks/${encodeURIComponent(sessionId)}/git/pr`
@@ -123,12 +126,12 @@ export function usePullRequest(input: {
       setRead(previous => (previous.kind === 'ready' ? { kind: 'ready', state: prMetadata(previous.state) } : previous))
     }
   }, [canReadFiles, scopePrefix, setRead])
-  useEffect(() => {
+  useLasting(() => {
     setFailure(undefined)
     setUnknown(undefined)
     setCreated(undefined)
   }, [scopePrefix])
-  useLayoutEffect(() => {
+  useLasting(() => {
     const requests = logRequests.current
     logVersion.current = version
     setLogReads(undefined)
@@ -174,7 +177,7 @@ export function usePullRequest(input: {
         return undefined
       }
     },
-    [base, query, scopePrefix, setRead],
+    [api, base, query, scopePrefix, setRead],
   )
 
   useEffect(() => {
@@ -270,7 +273,7 @@ export function usePullRequest(input: {
         await load()
       }
     },
-    [base, query, load],
+    [api, base, query, load],
   )
 
   const readLog = useCallback(
@@ -296,7 +299,7 @@ export function usePullRequest(input: {
         if (logRequests.current.get(job) === request) logRequests.current.delete(job)
       }
     },
-    [base, query, version],
+    [api, base, query, version],
   )
 
   return {

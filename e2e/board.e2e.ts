@@ -273,10 +273,10 @@ it('lays the Host’s groups out as a board that reflows by its own width, and w
       })
     await page.setViewportSize({ width: 1440, height: 900 })
     const wide = await titleRow()
-    for (const width of [768, 900, 1023]) {
+    for (const width of [768, 900, 1023, 1100, 1440]) {
       await page.setViewportSize({ width, height: 900 })
       expect(await titleRow()).toEqual(wide)
-      // Its computer stays in reach of the pointer there too.
+      // Its computer is in reach of the pointer at each.
       await page.locator('.titlebar[data-board] .titlebar-board-computer button').first().click({ trial: true })
     }
     await page.mouse.move(0, 0)

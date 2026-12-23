@@ -10,9 +10,9 @@ const RETRY_DELAY_MS = 200
  * loadURL performs a new GET. Chromium's reload of its last navigation could resubmit a form.
  * @param {Pick<import('electron').WebContents, 'on' | 'once' | 'isCrashed' | 'isDestroyed' | 'loadURL'>} contents
  * @param {{ url: string, active: () => boolean, offerReload: (signal: AbortSignal) => Promise<'reload' | 'start' | undefined>,
- *   discardUnselected?: () => boolean, log: (message: string) => void }} options
+ *   log: (message: string) => void }} options
  */
-function createWorkbenchRecovery(contents, { url, active, offerReload, discardUnselected, log }) {
+function createWorkbenchRecovery(contents, { url, active, offerReload, log }) {
   const home = new URL(url).hostname
   /** @type {NodeJS.Timeout | undefined} */
   let pending
@@ -67,7 +67,6 @@ function createWorkbenchRecovery(contents, { url, active, offerReload, discardUn
   function reportFailure(reason) {
     if (contents.isDestroyed() || pending || failed) return
     log(`工作台页面故障（${reason}）。`)
-    if (discardUnselected?.()) return
     if (recovering || Date.now() < retryAfter) {
       failed = true
       update()
@@ -76,7 +75,6 @@ function createWorkbenchRecovery(contents, { url, active, offerReload, discardUn
     pending = setTimeout(() => {
       pending = undefined
       if (contents.isDestroyed()) return
-      if (discardUnselected?.()) return
       retryAfter = Date.now() + RETRY_INTERVAL_MS
       void load({ recovery: true })?.catch(() => {})
     }, RETRY_DELAY_MS)

@@ -299,7 +299,7 @@
 
 /* Enhanced in-app floating attention toast */
 .attention-toast-content {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: var(--sp-8);
   min-width: 0;

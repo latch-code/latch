@@ -16,6 +16,7 @@ const held = (id: string): Held =>
   }) as unknown as Held
 
 let root: Root
+let unregister = () => {}
 let container: HTMLElement
 const failed = vi.fn<(text: string) => void>()
 const print = vi.fn()
@@ -40,7 +41,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
-  registerHistoryLoader(null)
+  unregister()
   failed.mockReset()
   print.mockReset()
   vi.unstubAllGlobals()
@@ -48,7 +49,7 @@ afterEach(() => {
 
 describe('the print shortcut on a session that holds only its newest pages', () => {
   it('prints once every page is in', async () => {
-    registerHistoryLoader({ older: async () => true, until: async () => true })
+    unregister = registerHistoryLoader({ older: async () => true, until: async () => true })
     await show(held('a'))
     await act(async () => {
       pressPrint()
@@ -59,7 +60,7 @@ describe('the print shortcut on a session that holds only its newest pages', () 
   })
 
   it('prints nothing and says so when an older page fails to load', async () => {
-    registerHistoryLoader({ older: async () => false, until: async () => false })
+    unregister = registerHistoryLoader({ older: async () => false, until: async () => false })
     await show(held('a'))
     await act(async () => {
       pressPrint()
@@ -71,7 +72,7 @@ describe('the print shortcut on a session that holds only its newest pages', () 
 
   it('prints nothing once the reader has moved to another session', async () => {
     let finish!: (whole: boolean) => void
-    registerHistoryLoader({ older: async () => true, until: () => new Promise<boolean>(resolve => (finish = resolve)) })
+    unregister = registerHistoryLoader({ older: async () => true, until: () => new Promise<boolean>(resolve => (finish = resolve)) })
     await show(held('a'))
     await act(async () => {
       pressPrint()

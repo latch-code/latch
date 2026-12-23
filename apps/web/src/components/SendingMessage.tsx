@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Count, Spinner } from '@latch-code/ui'
 import type { SendingMessage as SendingView } from '../core/sendingMessage.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { peekLocalAttachmentRefs } from '../preview/mediaCache.ts'
 import { MessageRow, SpeakerLine, type Speaker } from './MessageRow.tsx'
@@ -49,13 +50,14 @@ export function SendingMessage({
   /** When starting a personal Agent's turn, show the calm in-message reply loading state right under the bubble. */
   speaker?: Speaker | undefined
 }) {
+  const api = useApi()
   const [slow, setSlow] = useState(false)
   useEffect(() => {
     setSlow(false)
     const timer = setTimeout(() => setSlow(true), Math.max(0, 500 - (Date.now() - view.startedAt)))
     return () => clearTimeout(timer)
   }, [view.startedAt])
-  const shownAttachments = view.attachments?.length ? view.attachments : peekLocalAttachmentRefs(view.submission.attachmentIds)
+  const shownAttachments = view.attachments?.length ? view.attachments : peekLocalAttachmentRefs(api, view.submission.attachmentIds)
   const totalAttachments = view.submission.attachmentIds?.length ?? shownAttachments.length
   const unshownAttachments = Math.max(0, totalAttachments - shownAttachments.length)
   const showMessage = Boolean(view.submission.prompt) || shownAttachments.length > 0

@@ -9,7 +9,8 @@ import {
   type ProviderPreset,
   type AppSnapshot,
 } from '@latch-code/protocol'
-import { api, inlineError } from '../core/api.ts'
+import { inlineError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { computerName, SETUP_COPY } from '../core/securityCopy.ts'
 import { withConfirmation } from '../core/confirmations.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
@@ -131,6 +132,7 @@ function SetupPanel({
  * 「Mac」 until it arrives or when it cannot be read.
  */
 function useComputerName(needed: boolean): string {
+  const api = useApi()
   const [hostName, setHostName] = useState<string | undefined>(undefined)
   useEffect(() => {
     if (!needed) return undefined
@@ -146,7 +148,7 @@ function useComputerName(needed: boolean): string {
     return () => {
       active = false
     }
-  }, [needed])
+  }, [needed, api])
   return computerName(hostName)
 }
 
@@ -250,6 +252,7 @@ export function AgentSetupPanel({
   onRecheck?: () => Promise<void>
   onAdded: (agent: AgentSettings) => void
 }) {
+  const api = useApi()
   const [busy, setBusy] = useState<'add' | 'check' | null>(null)
   const [error, setError] = useState('')
   const computer = useComputerName(!canAdd)
@@ -300,8 +303,8 @@ export function AgentSetupPanel({
       <p className="setup-panel-text">{words.description}</p>
       <Detected preset={preset} detected={preset.detected} />
       {(missing !== undefined || !preset.detected || upgrade) && command && (
-        <div className="agent-install">
-          <span className="agent-install-command">
+        <div className="setup-install">
+          <span className="setup-install-command">
             <code>{command}</code>
             <CopyButton text={command} label={upgrade ? COPY.copyUpgrade : COPY.copyInstall} size="xs" />
             <TerminalFillButton command={command} detached />
@@ -358,6 +361,7 @@ export function ProviderSetupPanel({
   onBusy?: (busy: boolean) => void
   additionOwner?: string
 }) {
+  const api = useApi()
   const [preset, setPreset] = useState<ProviderPreset | null>(
     () => PROVIDER_PRESETS.find(item => item.id === providerAddition(additionOwner)?.presetId) ?? null,
   )
@@ -381,7 +385,7 @@ export function ProviderSetupPanel({
     return () => {
       active = false
     }
-  }, [access.admin])
+  }, [access.admin, api])
   if (!access.admin)
     return (
       <SetupPanel title={SERVICE_FORM.title} panelId="provider" onBack={onCancel}>

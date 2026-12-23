@@ -2,7 +2,8 @@ import { useCallback, useRef, useState } from 'react'
 
 import type { CustomAgent, CustomAgentSummary } from '@latch-code/protocol'
 import { Button, InlineNotice, Meter, StatusWord } from '@latch-code/ui'
-import { ApiError, newRequestId, uploadAgentAvatar } from '../core/api.ts'
+import { ApiError, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { AVATAR_PROBLEM_WORDS, preparePicture, type AvatarProblem } from './avatarImage.ts'
 import { writeOutcome } from './model.ts'
 import { defineCopy } from '../core/i18n.ts'
@@ -66,6 +67,7 @@ export function hostProblem(code: string | undefined): AvatarProblem | undefined
  * A result that stays unknown keeps the request, so 重试 sends the same one.
  */
 export function useAvatarUpload(agent: Pick<CustomAgentSummary, 'id' | 'revision'>, onSettled: () => void) {
+  const api = useApi()
   const [state, setState] = useState<PictureUpload>({ phase: 'idle' })
   const held = useRef<PictureRequest | undefined>(undefined)
   const busy = useRef(false)
@@ -74,7 +76,7 @@ export function useAvatarUpload(agent: Pick<CustomAgentSummary, 'id' | 'revision
       held.current = request
       setState({ phase: 'uploading', loaded: 0, total: request.picture.size, requestId: request.requestId })
       try {
-        await uploadAgentAvatar<CustomAgent>(agent.id, request.picture, request, {
+        await api.uploadAgentAvatar<CustomAgent>(agent.id, request.picture, request, {
           onProgress: (loaded, total) => {
             setState(current => (current.phase === 'uploading' ? { ...current, loaded, total } : current))
           },
@@ -97,7 +99,7 @@ export function useAvatarUpload(agent: Pick<CustomAgentSummary, 'id' | 'revision
         }
       }
     },
-    [agent.id, onSettled],
+    [api, agent.id, onSettled],
   )
   const choose = useCallback(
     async (file: File | undefined) => {

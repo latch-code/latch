@@ -1,4 +1,3 @@
-import '../styles/lazy/documents.css'
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { GitCompare, MessageSquareQuote } from 'lucide-react'
 import { ATTACHMENT_FILE_BYTES, isFileMetadata, type FileMetadata, type FileMention } from '@latch-code/protocol'
@@ -20,7 +19,8 @@ import {
   EditGlyph,
   RefreshGlyph,
 } from '@latch-code/ui'
-import { api, ApiError, errorMessage, fileBytes, MessageError } from '../core/api.ts'
+import { ApiError, errorMessage, MessageError, type HostApi } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { currentShell, revealLabel, shellFiles } from '../core/shell.ts'
 import { editorLabel, openInEditor, useEditors } from '../components/OpenInEditor.tsx'
 import { describeFailure, fileRefusalText } from '../core/securityCopy.ts'
@@ -46,6 +46,7 @@ import { notePersonEdit } from './personEdits.ts'
 import { draftKey, editDraft, setEditDraft } from './editDrafts.ts'
 import { useViewport } from '../breakpoints.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 
 const COPY = defineCopy(
   {
@@ -140,7 +141,7 @@ interface ResolveResult {
   files: Array<{ status: string; code?: string; line?: number; file?: unknown; directory?: unknown }>
 }
 
-async function resolveAttachment(id: string, signal?: AbortSignal): Promise<FileMetadata> {
+async function resolveAttachment(api: HostApi, id: string, signal?: AbortSignal): Promise<FileMetadata> {
   const { file } = await api<{ file: unknown }>(`attachments/${encodeURIComponent(id)}/resolve`, {
     method: 'POST',
     ...(signal ? { signal } : {}),
@@ -181,6 +182,7 @@ export function FilePreview({
   onMention?(mention: FileMention): void
   onQuote?(value: FileQuote): void
 }) {
+  const api = useApi()
   const editors = useEditors()
   const [file, setFile] = useState<FileMetadata>(),
     [error, setError] = useState(''),
@@ -228,7 +230,7 @@ export function FilePreview({
   const downloadController = useRef<AbortController | undefined>(undefined)
   const expiredRetry = useRef(false)
   const playback = useRef({ time: 0, playing: false })
-  useEffect(() => () => downloadController.current?.abort(), [])
+  useLasting(() => () => downloadController.current?.abort(), [])
   const current = useRef<FileMetadata | undefined>(undefined),
     resolved = useRef(onResolved)
   current.current = file
@@ -251,7 +253,7 @@ export function FilePreview({
   const load = useCallback(
     async (signal?: AbortSignal, announce = false) => {
       if (attachmentId) {
-        const attachment = await resolveAttachment(attachmentId, signal)
+        const attachment = await resolveAttachment(api, attachmentId, signal)
         if (signal?.aborted) return
         setFile(attachment)
         resolved.current(attachment)
@@ -292,7 +294,7 @@ export function FilePreview({
       setError('')
       setRetained(false)
     },
-    [contextKey, reference, rootId, showSecret, attachmentId, openFolder, tab.id],
+    [api, contextKey, reference, rootId, showSecret, attachmentId, openFolder, tab.id],
   )
   useEffect(() => {
     const controller = new AbortController()
@@ -358,7 +360,7 @@ export function FilePreview({
       controller.abort()
       clearInterval(timer)
     }
-  }, [file?.handle, file?.etag, load])
+  }, [api, file?.handle, file?.etag, load])
   useEffect(() => {
     if (!updated) return
     const timer = setTimeout(() => setUpdated(false), 6000)
@@ -381,7 +383,7 @@ export function FilePreview({
   const read = useCallback(
     (start?: number, end?: number, signal?: AbortSignal) => {
       if (!file) return Promise.reject(new Error('file-unavailable'))
-      return fileBytes(file.handle, start, end, signal, file.etag, file.source).catch(cause => {
+      return api.fileBytes(file.handle, start, end, signal, file.etag, file.source).catch(cause => {
         if (
           !signal?.aborted
           && cause instanceof ApiError
@@ -397,7 +399,7 @@ export function FilePreview({
         throw cause
       })
     },
-    [file?.handle, file?.etag, file?.source],
+    [api, file?.handle, file?.etag, file?.source],
   )
   useEffect(() => {
     if (
@@ -476,11 +478,11 @@ export function FilePreview({
       if (largeAttachment) {
         // The preview handle may have expired. Give the browser a fresh one to stream directly to disk.
         if (!attachmentId || file.attachmentId !== attachmentId) throw new MessageError(COPY.badAttachment)
-        const fresh = await resolveAttachment(attachmentId, controller.signal)
+        const fresh = await resolveAttachment(api, attachmentId, controller.signal)
         if (controller.signal.aborted || current.current !== file) return
         if (fresh.etag !== file.etag || fresh.size !== file.size) throw new MessageError(COPY.badAttachment)
         if (!fresh.actions.download) throw new MessageError(COPY.cannotRead)
-        anchor.href = `/link/api/attachments/${fresh.handle}/content`
+        anchor.href = api.url(`attachments/${fresh.handle}/content`, { download: true })
       } else {
         const bytes = await read(undefined, undefined, controller.signal)
         if (controller.signal.aborted) return
@@ -506,7 +508,7 @@ export function FilePreview({
   const base = file ? (file.folder ?? (folders?.length ? folders.find(folder => folder.id === file.root)?.path : cwd)) : undefined
   const fullPath = file && base ? `${base.replace(/[\\/]+$/u, '')}/${file.path}` : (file?.path ?? reference)
   const editorText = editorLabel(editors)
-  const shell = shellFiles()
+  const shell = shellFiles(api)
   const nativeFiles = local && file?.source !== 'attachment' && (context.kind === 'session' || shell?.protocolVersion === 2) ? shell : null
   const native = async (action: 'reveal' | 'quickLook' | 'open') => {
     if (!nativeFiles || !file) return
@@ -542,13 +544,13 @@ export function FilePreview({
   }
   const source = file
     ? file.source === 'attachment'
-      ? `/link/api/attachments/${file.handle}/content`
-      : `/link/api/files/${file.handle}?v=${file.etag.slice(1, -1)}`
+      ? api.url(`attachments/${file.handle}/content`)
+      : api.url(`files/${file.handle}?v=${file.etag.slice(1, -1)}`)
     : ''
   const imageRoot = file?.root ?? rootId
   const resolveImage = useCallback(
-    (reference: string, signal: AbortSignal) => resolveFileImageCached(context, reference, imageRoot, signal),
-    [contextKey, imageRoot],
+    (reference: string, signal: AbortSignal) => resolveFileImageCached(api, context, reference, imageRoot, signal),
+    [api, contextKey, imageRoot],
   )
   // A document's own renderer knows its selection and page. In text, the selection quotes, and without one the file itself.
   const quoteAction = viewer.quote
@@ -716,7 +718,7 @@ export function FilePreview({
                                 context.kind === 'session'
                                   ? context.sessionId
                                   : { workspaceId: context.workspaceId, harnessId: context.harnessId }
-                              void openInEditor(owner, { handle: file.handle }, tab.target.line).then(result => {
+                              void openInEditor(api, owner, { handle: file.handle }, tab.target.line).then(result => {
                                 if (result.status === 'refused' || result.status === 'failed') setError(fileRefusalText(result.code))
                                 if (result.status === 'busy') setError(COPY.busy)
                               })

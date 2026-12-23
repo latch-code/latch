@@ -42,7 +42,7 @@ export const SHELL_COPY = defineCopy(
     demo: '演示',
     demoModel: '演示模型',
     project: '项目',
-    noProject: '不选项目',
+    noProject: '无项目',
     untitled: '未命名会话',
     changes: '改动',
     worktree: '工作树',

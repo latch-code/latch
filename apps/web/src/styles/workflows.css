@@ -1,20 +1,20 @@
-.content-search {
+.message-search {
   padding: var(--sp-12);
   display: grid;
   gap: var(--sp-8);
 }
-.content-search h3 {
+.message-search h3 {
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   color: var(--muted);
   font-weight: 500;
 }
-.content-search p {
+.message-search p {
   color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }
-.content-search > button {
+.message-search > button {
   display: grid;
   gap: var(--sp-4);
   text-align: start;
@@ -24,10 +24,10 @@
   background: none;
   color: var(--ink);
 }
-.content-search > button:hover {
+.message-search > button:hover {
   background: var(--hover);
 }
-.content-search small {
+.message-search small {
   color: var(--muted);
   margin-inline-start: var(--sp-8);
 }
@@ -317,10 +317,6 @@
 .shortcuts-search {
   justify-self: start;
   width: 240px;
-}
-.settings-row.shortcut-row {
-  min-height: 40px;
-  padding-block: var(--sp-6);
 }
 .shortcut-caps,
 .shortcut-alternative {

@@ -1,13 +1,14 @@
 import { DROP_COPY, ReferenceDrag, useReferenceDrag } from '../conversation/referenceDrag.ts'
 import { SHELL_COPY } from './copy.ts'
 import { DETACHED, DetachedPlace } from '../panel/terminal/fills.ts'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { AttachmentDropTarget, DocumentPreview, dropAttachments, type AttachmentReceiver } from '../composer/AttachmentDrafts.tsx'
 import { overlayDismissed } from '../escapeGrace.ts'
 import { FileOpenContext, FolderOpenContext } from '../preview/fileContext.ts'
 
-import { SIDEBAR_MIN } from './panelLayout.ts'
+import { SIDEBAR_MIN, TABLET_RAIL } from './panelLayout.ts'
+import { sharedKey } from '../core/computers.ts'
 import { keepAwakeLine } from '../core/shellLifecycle.ts'
 import { openLayer, useBackLayer } from '../hooks/backStack.ts'
 import { useRowPrefetch } from '../hooks/useRowPrefetch.ts'
@@ -22,7 +23,6 @@ import {
   Backdrop,
   Button,
   IconButton,
-  LaptopGlyph,
   LiveChanges,
   LayerHistory,
   Modal,
@@ -76,48 +76,34 @@ import { codeSession } from '../board/items.ts'
 import { FilePreview } from '../components/SessionPanels.tsx'
 import { boardCounts } from '../sessions.ts'
 import { conversationInFront } from './conversationShown.ts'
+import { OnStage } from './OnStage.tsx'
 import { backdropLevel } from '../preferences.ts'
-import type { AppSnapshot } from '@latch-code/protocol'
+import type { AppSnapshot, ComputerDestination } from '@latch-code/protocol'
 import type { useHarness } from '../core/useHarness.ts'
 import { canEditPluginPackages } from '../settings/pluginAssets.ts'
 import { shellComputers, type ComputersView } from '../core/shell.ts'
-import { computerState } from '../core/computers.ts'
-
-const OVERLAY_SELECTOR = 'dialog, [popover]:not(.ui-tooltip), [role="menu"], [role="listbox"], .ssh-tools[data-mode="dialog"]'
-
-function isOverlayNode(node: Node): boolean {
-  return node instanceof Element && (node.matches(OVERLAY_SELECTOR) || node.querySelector(OVERLAY_SELECTOR) !== null)
-}
-
-type StageInsets = { left: number; top: number; right: number; bottom: number }
-
-function sameInsets(a: StageInsets | null, b: StageInsets | null): boolean {
-  return a === b || (a !== null && b !== null && a.left === b.left && a.top === b.top && a.right === b.right && a.bottom === b.bottom)
-}
-
-/** Whether an open local dialog, popover or menu intersects the embedded right stage. */
-function overlayCoversStage(left: number, bottom: number): boolean {
-  const stageBottom = Math.max(0, window.innerHeight - bottom)
-  for (const element of document.querySelectorAll<HTMLElement>(
-    'dialog[open], [popover]:popover-open:not(.ui-tooltip), [role="menu"], [role="listbox"], .ssh-tools[data-mode="dialog"]:not([hidden])',
-  )) {
-    // A menu or listbox inside a closed popover or dialog is only finishing an allow-discrete exit fade, not covering the stage.
-    const hostPopover = element.closest('[popover]')
-    if (hostPopover && !hostPopover.matches(':popover-open')) continue
-    const hostDialog = element.closest('dialog')
-    if (hostDialog && !hostDialog.hasAttribute('open')) continue
-    const rect = element.getBoundingClientRect()
-    if (rect.width <= 0 || rect.height <= 0) continue
-    if (rect.right > left && rect.left < window.innerWidth && rect.top < stageBottom && rect.bottom > 0) return true
-  }
-  return false
-}
 
 type Harness = ReturnType<typeof useHarness>
 
-/** The signed-in shell. Mounted once per device identity, so per-device state starts fresh. */
-export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: AppSnapshot }) {
-  const shell = useShellLayout({ harness, snapshot })
+/**
+ * The signed-in shell of one computer. Mounted once per device identity, so per-device state starts fresh, and bound to
+ * its Host (`HostScope`) for as long as it is mounted.
+ *
+ * This Mac's shell owns the window's frame and takes `stage`: the workbenches of other computers, drawn over its stage
+ * while one of them is in front. Each of those is this component again as a `layer`, with no frame of its own.
+ */
+export function AppShell({
+  harness,
+  snapshot,
+  layer = false,
+  stage,
+}: {
+  harness: Harness
+  snapshot: AppSnapshot
+  layer?: boolean
+  stage?: ReactNode
+}) {
+  const shell = useShellLayout({ harness, snapshot, layer })
   const [baseStageAnchor, setBaseStageAnchor] = useState<{ left: number; right?: number; bottom: number } | null>(null)
   const {
     phoneSession: selectedPhoneSession,
@@ -250,7 +236,6 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   const hasAgents = entries.includes('agents')
   const hasApps = entries.includes('apps')
   const sidebarSelect = useStableCallback((id: string) => {
-    shell.returnToLocalStage()
     choose(id)
   })
   const sidebarSettings = useStableCallback(() => {
@@ -258,6 +243,19 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   })
   const sidebarClose = useStableCallback(() => {
     drawer.setOpen(false)
+  })
+  // A tablet's drawer gives way to what was chosen in it, as for this Mac's own sessions.
+  const sidebarSwitchComputer = useStableCallback((hostId: string) => {
+    drawer.setOpen(false)
+    shell.switchToComputer(hostId)
+  })
+  const sidebarOpenRemote = useStableCallback((hostId: string, taskId: string, separateWindow?: boolean) => {
+    if (!separateWindow) drawer.setOpen(false)
+    shell.openRemoteSession(hostId, taskId, separateWindow)
+  })
+  const sidebarStartOn = useStableCallback((hostId: string, destination?: ComputerDestination) => {
+    drawer.setOpen(false)
+    shell.startOnComputer(hostId, destination)
   })
   const sidebarRefresh = useStableCallback(() => {
     void resync()
@@ -317,6 +315,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
       shell.preferences?.sidebarNav,
     ],
   )
+  const shared = sharedKey(shell.desktopComputers?.computers)
   const sidebarAgents = useMemo(
     () =>
       hasAgents
@@ -325,12 +324,12 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
             list: <AgentsSpaceList shell={shell} />,
           }
         : undefined,
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- Only re-create agent sidebar slots while Agents space is active.
-    [hasAgents, shell.space === 'agents' ? shell : null],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- Only re-create agent sidebar slots while Agents space is active, or when what computers share changes.
+    [hasAgents, shell.space === 'agents' ? shell : null, shared],
   )
   const sidebarKeepAwake = lifecycle.view?.keepAwake.active ? keepAwakeLine(lifecycle.view.keepAwake) : undefined
   const hasConnectionStrip =
-    !phone && (route.entry === 'sessions' || (!drawerMode && (route.entry === 'agents' || shell.marketplace))) && !shell.embeddedStage
+    !phone && (route.entry === 'sessions' || (!drawerMode && (route.entry === 'agents' || shell.marketplace))) && !shell.layer
   const agentsActive = route.entry === 'agents' && !shell.marketplace
   const [agentsKeepAlive, setAgentsKeepAlive] = useState(agentsActive)
   useEffect(() => {
@@ -340,58 +339,33 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   // Keep desktop AgentsPage mounted when stepping from an AgentsPage view (overview/room/schedules) to Code for
   // instant return, while unmounting cleanly on Agent chats, phones, Settings, or Marketplace without remounting on Code clicks.
   const keepAgents = agentsActive || (!phone && agentsKeepAlive && shell.space === 'code' && !shell.marketplace && !settings)
-  const canEmbedStage =
-    !shell.embeddedStage
+  // Where another computer's workbench stands: beside the open sidebar, between the title row's lead and the status bar.
+  const stageDocked =
+    !layer
     && sidebarColumn
     && !sidebarCollapsed
     && (route.entry === 'sessions' || route.entry === 'agents')
     && !board
     && !shell.marketplace
     && !settings
-  const [stageInsets, setStageInsets] = useState<StageInsets | null>(null)
-  const stageInsetsRef = useRef<StageInsets | null>(null)
-  const [stageOccluded, setStageOccluded] = useState(false)
   const [cloudHandoffOpen, setCloudHandoffOpen] = useState(false)
   const closeCloudHandoff = useCallback(() => {
     setCloudHandoffOpen(false)
     requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-cloud-handoff]')?.focus())
   }, [])
+  const offStage = !shell.onStage
   const sshDockRight =
-    !shell.remoteStageActive && columnOpen && placement?.kind === 'column' && !shell.marketplace ? Math.round(shell.liveInspectorWidth) : 0
+    !offStage && columnOpen && placement?.kind === 'column' && !shell.marketplace ? Math.round(shell.liveInspectorWidth) : 0
   const sshAnchor = useMemo(
-    () => (canEmbedStage && baseStageAnchor ? { ...baseStageAnchor, right: sshDockRight } : null),
-    [canEmbedStage, baseStageAnchor, sshDockRight],
+    () => (stageDocked && baseStageAnchor ? { ...baseStageAnchor, right: sshDockRight } : null),
+    [stageDocked, baseStageAnchor, sshDockRight],
   )
-  const ssh = useSshPanels(shell.desktopComputers, sshAnchor)
+  // SSH tools are the window's: one set, kept by this Mac's shell.
+  const ssh = useSshPanels(layer ? undefined : shell.desktopComputers, sshAnchor)
   const sshDockBottom = ssh.dockReservedBottom
-  const sentStageInsets = useRef<StageInsets | null | undefined>(undefined)
-  const sentStageOccluded = useRef<boolean | undefined>(undefined)
-  const sendStageInsets = useCallback((next: StageInsets | null) => {
-    if (sentStageInsets.current !== undefined && sameInsets(sentStageInsets.current, next)) return
-    sentStageInsets.current = next
-    shellComputers()?.setStageInsets?.(next)
-  }, [])
-  const sendStageOccluded = useCallback((covered: boolean) => {
-    if (sentStageOccluded.current === covered) return
-    sentStageOccluded.current = covered
-    shellComputers()?.setStageOccluded?.(covered)
-  }, [])
-  const remoteStageActive = shell.remoteStageActive
   useLayoutEffect(() => {
-    if (remoteStageActive) {
-      setStageInsets(previous => (sameInsets(previous, stageInsetsRef.current) ? previous : stageInsetsRef.current))
-    } else {
-      setStageInsets(previous => (previous === null ? previous : null))
-    }
-  }, [remoteStageActive])
-  useLayoutEffect(() => {
-    const computers = shellComputers()
-    if (!computers?.setStageInsets) return undefined
-    if (!canEmbedStage) {
-      stageInsetsRef.current = null
+    if (!stageDocked) {
       setBaseStageAnchor(null)
-      setStageInsets(null)
-      sendStageInsets(null)
       return undefined
     }
     let frame = 0
@@ -399,16 +373,9 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
       const aside = navigation.current
       const strip = appShell.current?.querySelector<HTMLElement>(':scope > .workbench-connection')
       const left = Math.round(aside ? aside.getBoundingClientRect().right : sidebarWidth)
-      const baseBottom = hasConnectionStrip ? Math.round(strip ? strip.offsetHeight : 26) : 0
-      const nextAnchor = left > 0 ? { left, bottom: baseBottom } : null
-      setBaseStageAnchor(previous =>
-        previous?.left === nextAnchor?.left && previous?.bottom === nextAnchor?.bottom ? previous : nextAnchor,
-      )
-      const next = left > 0 ? { left, top: 0, right: 0, bottom: baseBottom + sshDockBottom } : null
-      stageInsetsRef.current = next
-      // Avoid re-rendering the entire AppShell on every sidebar drag pixel unless an embedded remote stage is active.
-      if (remoteStageActive) setStageInsets(previous => (sameInsets(previous, next) ? previous : next))
-      sendStageInsets(next)
+      const bottom = hasConnectionStrip ? Math.round(strip ? strip.offsetHeight : 26) : 0
+      const next = left > 0 ? { left, bottom } : null
+      setBaseStageAnchor(previous => (previous?.left === next?.left && previous?.bottom === next?.bottom ? previous : next))
     }
     const scheduleRead = () => {
       if (frame) return
@@ -421,89 +388,32 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
     const observer = new ResizeObserver(scheduleRead)
     if (navigation.current) observer.observe(navigation.current)
     if (appShell.current) observer.observe(appShell.current)
-    window.addEventListener('resize', scheduleRead)
     return () => {
       cancelAnimationFrame(frame)
       observer.disconnect()
-      window.removeEventListener('resize', scheduleRead)
     }
-  }, [canEmbedStage, remoteStageActive, sidebarWidth, hasConnectionStrip, sshDockBottom, navigation, appShell, sendStageInsets])
-  useEffect(() => {
-    const computers = shellComputers()
-    if (!computers?.setStageOccluded) return undefined
-    if (!shell.remoteStageActive) {
-      setStageOccluded(false)
-      sendStageOccluded(false)
+  }, [stageDocked, sidebarWidth, hasConnectionStrip, navigation, appShell])
+  // The frame's lead (window lights, 对话 | 看板, the sidebar's toggle) stays this Mac's when the sidebar is shut: the
+  // workbench of another computer starts its own title row after it.
+  const [frameLead, setFrameLead] = useState(0)
+  useLayoutEffect(() => {
+    const lead = offStage && !layer ? appShell.current?.querySelector<HTMLElement>(':scope > .titlebar > .titlebar-lead') : null
+    if (!lead) {
+      setFrameLead(0)
       return undefined
     }
-    let frame = 0
-    const check = () => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => {
-        const covered = overlayCoversStage(stageInsets?.left ?? 0, stageInsets?.bottom ?? 0)
-        setStageOccluded(covered)
-        sendStageOccluded(covered)
-      })
-    }
-    const onMutation = (records: MutationRecord[]) => {
-      for (const record of records) {
-        if (record.type === 'attributes') {
-          check()
-          return
-        }
-        for (const node of record.addedNodes) {
-          if (isOverlayNode(node)) {
-            check()
-            return
-          }
-        }
-        for (const node of record.removedNodes) {
-          if (isOverlayNode(node)) {
-            check()
-            return
-          }
-        }
-      }
-    }
-    const onToggle = (event: Event) => {
-      if (event.target instanceof Element && event.target.classList.contains('ui-tooltip')) return
-      check()
-    }
-    const observer = new MutationObserver(onMutation)
-    observer.observe(document.body, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: ['open', 'hidden', 'data-mode'],
-    })
-    document.addEventListener('toggle', onToggle, true)
-    window.addEventListener('resize', check)
-    check()
-    return () => {
-      cancelAnimationFrame(frame)
-      observer.disconnect()
-      document.removeEventListener('toggle', onToggle, true)
-      window.removeEventListener('resize', check)
-      setStageOccluded(false)
-      sendStageOccluded(false)
-    }
-  }, [shell.remoteStageActive, stageInsets, sendStageOccluded])
-  useEffect(
-    () => () => {
-      sendStageOccluded(false)
-      sendStageInsets(null)
-    },
-    [sendStageOccluded, sendStageInsets],
-  )
+    const read = () => setFrameLead(Math.round(lead.getBoundingClientRect().right))
+    read()
+    const observer = new ResizeObserver(read)
+    observer.observe(lead)
+    return () => observer.disconnect()
+  }, [offStage, layer, appShell, shell.viewport])
   const openComputerSettings = useCallback(
     (hostId?: string) => {
       openSettings('computers', hostId ? { manageComputer: hostId } : undefined)
     },
     [openSettings],
   )
-  const activeRemoteComputer = shell.remoteStageActive
-    ? shell.desktopComputers?.computers.find(computer => computer.hostId === shell.activeHostId)
-    : undefined
   useLayoutEffect(() => {
     if (!pendingStartId || settings || document.activeElement !== document.body) return
     if (phone) {
@@ -554,7 +464,8 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
       observer.disconnect()
       frame.style.removeProperty('--window-controls')
     }
-  }, [appShell, phone, board])
+    // This Mac's row draws these anew each time its workbench comes back on stage.
+  }, [appShell, phone, board, offStage])
   // A phone's start screen is pushed over its session list: back goes to the list, not to a session kept under it.
   const toPhoneList = () => {
     setRoute({ entry: 'sessions' })
@@ -570,12 +481,12 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
     selectedId,
     start: startRoute,
     board,
-    settings: !!settings,
+    settings: shell.underSettings,
     panelPage: !!(pageMode && infoPage),
     phoneReview: phoneReview.present,
   })
   const level = backdropLevel(shell.preferences, phone)
-  const backdropEnabled = level !== 'off' && shell.space === 'code' && !settings && !shell.marketplace
+  const backdropEnabled = level !== 'off' && shell.space === 'code' && !shell.underSettings && !shell.marketplace
   const homeBackdrop = backdropEnabled && start
   const referenceDrag = useReferenceDrag(
     !phone
@@ -637,6 +548,25 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
       {fileDrag.queued ? SHELL_COPY.dropQueuedAttachments : SHELL_COPY.dropAttachments}
     </div>
   ) : null
+  // How going to another computer is going: at the sidebar's foot, or over the stage's corner while that is out of view.
+  const sidebarInView = drawerMode ? drawer.open : sidebarColumn && !sidebarCollapsed && !board
+  const computerFeedback = (
+    <>
+      {ssh.minimized}
+      {shell.feedbackText && (
+        <ComputerFeedback
+          text={shell.feedbackText}
+          failed={shell.feedbackFailed}
+          retry={shell.retryComputer}
+          close={shell.clearComputerError}
+          {...(shell.feedbackPending ? { cancel: shell.clearComputerError } : {})}
+          {...(shell.feedbackNeedsWindow && shell.feedbackHostId
+            ? { openWindow: () => shell.openComputerWindow(shell.feedbackHostId!) }
+            : {})}
+        />
+      )}
+    </>
+  )
   const workbench = (
     <FileOpenContext.Provider value={catalog?.features?.filePreview ? openFile : undefined}>
       <DetachedPlace.Provider value={catalog?.features?.terminal === true && !phone ? DETACHED : undefined}>
@@ -651,15 +581,13 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
               data-view={board ? 'board' : 'chat'}
               data-start={start ? '' : undefined}
               data-connection-strip={hasConnectionStrip ? '' : undefined}
-              data-embedded-stage={shell.embeddedStage ? '' : undefined}
+              data-embedded-stage={shell.layer ? '' : undefined}
               data-remote-stage={shell.remoteStageActive ? '' : undefined}
               data-folding={folding ? '' : undefined}
-              data-sidebar={sidebarColumn ? (sidebarCollapsed ? 'collapsed' : 'open') : undefined}
+              data-sidebar={sidebarColumn || layer ? (sidebarCollapsed ? 'collapsed' : 'open') : undefined}
               data-inspector={columnOpen && !shell.marketplace ? (placement?.kind === 'sheet' ? 'sheet' : 'open') : undefined}
               data-home-inspector={shell.homeInspectorOpen && !shell.marketplace ? '' : undefined}
-              data-terminal-dock={
-                (shell.terminalOpen && !shell.marketplace) || (!shell.remoteStageActive && sshDockBottom > 0) ? '' : undefined
-              }
+              data-terminal-dock={(shell.terminalOpen && !shell.marketplace) || (!offStage && sshDockBottom > 0) ? '' : undefined}
               data-resizing={(sidebarDrag !== null && !sidebarSnapping) || inspectorDrag || shell.dockDrag ? '' : undefined}
               style={{
                 '--sidebar-width': sidebarColumn && !sidebarCollapsed ? `${shell.liveSidebarWidth}px` : '0px',
@@ -669,8 +597,8 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                 '--inspector-open-width': `${shell.liveInspectorWidth}px`,
                 '--dock-height':
                   shell.terminalOpen && !shell.marketplace
-                    ? `${Math.max(shell.liveDockHeight, !shell.remoteStageActive ? sshDockBottom : 0)}px`
-                    : !shell.remoteStageActive && sshDockBottom > 0
+                    ? `${Math.max(shell.liveDockHeight, offStage ? 0 : sshDockBottom)}px`
+                    : !offStage && sshDockBottom > 0
                       ? `${sshDockBottom}px`
                       : '0px',
                 '--workbench-pane-count': Number(panes.terminal) + Number(panes.right),
@@ -683,8 +611,8 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   onOpenCloudHandoff={() => setCloudHandoffOpen(true)}
                 />
               )}
-              {viewport === 'tablet' && !shell.embeddedStage && <TabletRail shell={shell} boardWaiting={counts.attention} />}
-              {!shell.embeddedStage && (
+              {viewport === 'tablet' && !shell.layer && <TabletRail shell={shell} boardWaiting={counts.attention} />}
+              {!shell.layer && (
                 <Scrim
                   open={drawerMode && drawer.open}
                   label={SHELL_COPY.closeSessions}
@@ -709,7 +637,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     || undefined
                   }>
                   <div className="phone-view-switch">
-                    <ViewSwitch value={shell.preferences.workView} waiting={counts.attention} />
+                    <ViewSwitch value={shell.preferences.workView} waiting={counts.attention} onView={shell.showView} />
                   </div>
                   <PhoneSessionList
                     host={<PhoneComputer shell={shell} />}
@@ -743,7 +671,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     onReview={phoneReview.open}
                   />
                 </section>
-              ) : !shell.embeddedStage ? (
+              ) : !shell.layer ? (
                 <aside
                   ref={navigation}
                   id="session-navigation"
@@ -772,7 +700,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     snapshot={listed}
                     archiveBatch={archiveBatch}
                     archiveUndo={archiveUndo}
-                    selectedId={shell.marketplace || shell.remoteStageActive ? null : selectedId}
+                    selectedId={shell.marketplace || offStage ? null : selectedId}
                     isUnread={unread}
                     cancelling={stopping}
                     onSearch={openSearch}
@@ -780,7 +708,8 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     filter={filter}
                     onFilter={setFilter}
                     onSelect={sidebarSelect}
-                    onNew={startNew}
+                    onNew={shell.startOnStage}
+                    onNewHere={startNew}
                     onNewIn={startIn}
                     onCreateProject={createProjectAndStart}
                     onSettings={hasSettings ? sidebarSettings : undefined}
@@ -801,25 +730,13 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     clearing={shell.selectedClearing}
                     apps={sidebarApps}
                     computerChip={sidebarComputerChip}
-                    computerFeedback={
-                      <>
-                        {ssh.minimized}
-                        {shell.feedbackText && (
-                          <ComputerFeedback
-                            text={shell.feedbackText}
-                            failed={shell.feedbackFailed}
-                            retry={shell.retryComputer}
-                            close={shell.clearComputerError}
-                          />
-                        )}
-                      </>
-                    }
+                    computerFeedback={sidebarInView ? computerFeedback : undefined}
                     computersView={shell.desktopComputers}
                     activeHostId={shell.activeHostId}
                     activeRemoteSession={shell.activeRemoteSession}
-                    onSwitchComputer={shell.switchToComputer}
-                    onOpenRemoteSession={shell.openRemoteSession}
-                    onStartOnComputer={shell.startOnComputer}
+                    onSwitchComputer={sidebarSwitchComputer}
+                    onOpenRemoteSession={sidebarOpenRemote}
+                    onStartOnComputer={sidebarStartOn}
                     onManageComputers={hasSettings ? openComputerSettings : undefined}
                     onAddComputer={
                       hasSettings && shellComputers()?.add ? () => openSettings('computers', { addComputer: true }) : undefined
@@ -828,7 +745,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   />
                 </aside>
               ) : null}
-              {sidebarColumn && !shell.embeddedStage && (
+              {sidebarColumn && !shell.layer && (
                 <ResizeHandle
                   className="sidebar-resize"
                   label={SHELL_COPY.sidebarWidth}
@@ -844,277 +761,280 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   }}
                 />
               )}
-              <LiveChanges value={conversationEpoch}>
-                {(!phone || phoneSession) && (
-                  <main
-                    ref={main}
-                    inert={route.entry !== 'sessions' || start || board || undefined}
-                    {...dropEvents}
-                    className={`workspace ${selectedId === null && !pendingStart ? 'is-new' : 'has-task'}`}
-                    data-backdrop-hidden={visibleConversation || (pendingStart && !settings) ? undefined : ''}
-                    data-pending-start={pendingStartId}
-                    data-info-page={pageMode && infoPage ? '' : undefined}
-                    data-pushed={phone && pushed ? '' : undefined}
-                    data-leaving={phone && popping ? '' : undefined}>
-                    {!start && dropMask}
-                    {/* Under the panel's page the conversation cannot be reached until the page is closed. */}
-                    <div className="workspace-view" inert={(pageMode && infoPage) || undefined}>
-                      <ConversationHeader shell={shell} starting={pendingStart || null} onStartBack={toPhoneList} />
-                      {shell.mentionReturnLabel && (
-                        <div className="item-conversation-back">
-                          <Button size="xs" variant="ghost" icon={ChevronLeftGlyph} data-mention-return="" onClick={shell.returnToMention}>
-                            {shell.mentionReturnLabel}
-                          </Button>
-                        </div>
-                      )}
-                      {shell.projectReturnLabel && !phone && (
-                        <div className="item-conversation-back">
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            icon={ChevronLeftGlyph}
-                            data-project-return=""
-                            onClick={shell.returnToProjectWork}>
-                            {shell.projectReturnLabel}
-                          </Button>
-                        </div>
-                      )}
-                      {shell.itemReturn && !phone && (
-                        <div className="item-conversation-back">
-                          <Button size="xs" variant="ghost" icon={ChevronLeftGlyph} onClick={shell.returnToWorkItem}>
-                            {SHELL_COPY.backToItem}
-                          </Button>
-                        </div>
-                      )}
-                      {/* The conversation's paper: on phones it rises under the header on the ground. */}
-                      <AttachmentDropTarget.Provider value={conversationDrop}>
-                        <ConversationView
-                          shell={shell}
-                          visible={visibleConversation}
-                          starting={pendingStart || null}
-                          backdrop={backdropEnabled ? level : 'off'}
-                          backdropKind={shell.preferences.backdropStyle}
-                        />
-                      </AttachmentDropTarget.Provider>
-                    </div>
-                    {page.present && (summary || filesVisible) && (
-                      <section
-                        ref={infoPageRef}
-                        className="info-page"
-                        data-leaving={page.leaving ? '' : undefined}
-                        aria-label={SHELL_COPY.sidePanel}
-                        onKeyDown={event => {
-                          if (event.key === 'Escape' && !event.defaultPrevented) {
-                            event.preventDefault()
-                            if (shell.inspectedSubagentId) shell.inspectSubagent(null)
-                            else closeInfoPage()
-                          }
-                        }}>
-                        {!shell.inspectedSubagentId && (
-                          <header className="info-page-head">
-                            {shell.itemReturn ? (
-                              <Button ref={infoBack} size="sm" variant="ghost" icon={ChevronLeftGlyph} onClick={shell.returnToWorkItem}>
-                                {SHELL_COPY.backToItem}
-                              </Button>
-                            ) : phone ? (
-                              <IconButton
-                                ref={infoBack}
-                                size="lg"
-                                label={SHELL_COPY.back}
-                                icon={ChevronLeftGlyph}
-                                onClick={closeInfoPage}
-                              />
-                            ) : (
-                              <Button ref={infoBack} variant="ghost" icon={ChevronLeftGlyph} onClick={closeInfoPage}>
-                                {SHELL_COPY.backToChat}
-                              </Button>
-                            )}
-                            <div className="info-page-title">
-                              <h2>
-                                {fileTabs.active?.target.view === 'changes'
-                                  ? SHELL_COPY.codeReview
-                                  : fileTabs.active
-                                    ? SHELL_COPY.filePreview
-                                    : (shell.panelChoiceList.find(choice => choice.key === shell.panelSelected)?.label ?? SHELL_COPY.panel)}
-                              </h2>
-                              <span>{summary?.title || workspaceForFiles?.name || SHELL_COPY.projectFiles}</span>
-                            </div>
-                          </header>
+              <OnStage away={offStage}>
+                <LiveChanges value={conversationEpoch}>
+                  {(!phone || phoneSession) && (
+                    <main
+                      ref={main}
+                      inert={route.entry !== 'sessions' || start || board || undefined}
+                      {...dropEvents}
+                      className={`workspace ${selectedId === null && !pendingStart ? 'is-new' : 'has-task'}`}
+                      data-backdrop-hidden={visibleConversation || (pendingStart && !settings) ? undefined : ''}
+                      data-pending-start={pendingStartId}
+                      data-info-page={pageMode && infoPage ? '' : undefined}
+                      data-pushed={phone && pushed ? '' : undefined}
+                      data-leaving={phone && popping ? '' : undefined}>
+                      {!start && dropMask}
+                      {/* Under the panel's page the conversation cannot be reached until the page is closed. */}
+                      <div className="workspace-view" inert={(pageMode && infoPage) || undefined}>
+                        <ConversationHeader shell={shell} starting={pendingStart || null} onStartBack={toPhoneList} />
+                        {shell.mentionReturnLabel && (
+                          <div className="item-conversation-back">
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              icon={ChevronLeftGlyph}
+                              data-mention-return=""
+                              onClick={shell.returnToMention}>
+                              {shell.mentionReturnLabel}
+                            </Button>
+                          </div>
                         )}
-                        <div className="info-page-body">
-                          <RightPanel shell={shell} stagingWrites={stagingWrites} />
-                        </div>
-                      </section>
-                    )}
-                  </main>
-                )}
-                {placement !== null && placement.kind !== 'page' && (
-                  <aside
-                    className="inspector-column"
-                    aria-label={SHELL_COPY.sidePanel}
-                    // A floating panel that closes keeps its place while it fades out.
-                    data-leaving={column.leaving && placement.kind === 'sheet' && !shell.marketplace ? '' : undefined}
-                    inert={!columnOpen || route.entry !== 'sessions' || board || (start && !shell.homeInspectorOpen) || undefined}
-                    onKeyDown={event => {
-                      // Esc inside the panel shuts it, after what is inside had its turn; it never reaches a run or a request.
-                      // Fields, menus, dialogs and editors keep their own Esc.
-                      if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
-                      if (
-                        event.target instanceof Element
-                        && event.target.closest(
-                          'dialog, [popover], [role="menu"], [role="listbox"], [role="dialog"], input, textarea, select, [contenteditable]:not([contenteditable="false"])',
-                        )
-                      )
-                        return
-                      event.preventDefault()
-                      overlayDismissed()
-                      if (shell.inspectedSubagentId) shell.inspectSubagent(null)
-                      else if (shell.homeInspector) shell.togglePanel()
-                      else shell.closePanel()
-                    }}>
-                    {column.present && (
-                      <div className="inspector-column-inner">
-                        {shell.homeInspector ? (
-                          <DraftFilePanel shell={shell} inline />
-                        ) : (
-                          <RightPanel shell={shell} stagingWrites={stagingWrites} />
+                        {shell.projectReturnLabel && !phone && (
+                          <div className="item-conversation-back">
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              icon={ChevronLeftGlyph}
+                              data-project-return=""
+                              onClick={shell.returnToProjectWork}>
+                              {shell.projectReturnLabel}
+                            </Button>
+                          </div>
                         )}
+                        {shell.itemReturn && !phone && (
+                          <div className="item-conversation-back">
+                            <Button size="xs" variant="ghost" icon={ChevronLeftGlyph} onClick={shell.returnToWorkItem}>
+                              {SHELL_COPY.backToItem}
+                            </Button>
+                          </div>
+                        )}
+                        {/* The conversation's paper: on phones it rises under the header on the ground. */}
+                        <AttachmentDropTarget.Provider value={conversationDrop}>
+                          <ConversationView
+                            shell={shell}
+                            visible={visibleConversation}
+                            starting={pendingStart || null}
+                            backdrop={backdropEnabled ? level : 'off'}
+                            backdropKind={shell.preferences.backdropStyle}
+                          />
+                        </AttachmentDropTarget.Provider>
                       </div>
-                    )}
-                  </aside>
-                )}
-                {placement !== null && placement.kind !== 'page' && columnOpen && (sidebarColumn || shell.embeddedStage) && (
-                  <ResizeHandle
-                    className="inspector-resize"
-                    label={SHELL_COPY.panelWidth}
-                    edge="start"
-                    value={inspectorWidth}
-                    min={RIGHT_PANEL_MIN}
-                    max={shell.inspectorMax}
-                    onDragStart={shell.startInspectorDrag}
-                    onResize={resizeInspector}
-                    onReset={resetInspector}
-                  />
-                )}
-              </LiveChanges>
-              <TerminalDock shell={shell} />
-              {(start || coveredHome) && (
-                <section
-                  className={homeBackdrop ? 'workbench-home code-home ui-backdrop-host' : 'workbench-home code-home'}
-                  data-moving={moving ? '' : undefined}
-                  hidden={coveredHome}
-                  inert={coveredHome}
-                  aria-label={SHELL_COPY.newSession}
-                  {...dropEvents}>
-                  {homeBackdrop && (
-                    <Backdrop
-                      className="workbench-backdrop"
-                      kind={shell.preferences.backdropStyle}
-                      ambient
-                      level={level}
-                      paused={coveredHome || route.entry !== 'sessions'}
-                      running={connection === 'connected' ? counts.running : 0}
+                      {page.present && (summary || filesVisible) && (
+                        <section
+                          ref={infoPageRef}
+                          className="info-page"
+                          data-leaving={page.leaving ? '' : undefined}
+                          aria-label={SHELL_COPY.sidePanel}
+                          onKeyDown={event => {
+                            if (event.key === 'Escape' && !event.defaultPrevented) {
+                              event.preventDefault()
+                              if (shell.inspectedSubagentId) shell.inspectSubagent(null)
+                              else closeInfoPage()
+                            }
+                          }}>
+                          {!shell.inspectedSubagentId && (
+                            <header className="info-page-head">
+                              {shell.itemReturn ? (
+                                <Button ref={infoBack} size="sm" variant="ghost" icon={ChevronLeftGlyph} onClick={shell.returnToWorkItem}>
+                                  {SHELL_COPY.backToItem}
+                                </Button>
+                              ) : phone ? (
+                                <IconButton
+                                  ref={infoBack}
+                                  size="lg"
+                                  label={SHELL_COPY.back}
+                                  icon={ChevronLeftGlyph}
+                                  onClick={closeInfoPage}
+                                />
+                              ) : (
+                                <Button ref={infoBack} variant="ghost" icon={ChevronLeftGlyph} onClick={closeInfoPage}>
+                                  {SHELL_COPY.backToChat}
+                                </Button>
+                              )}
+                              <div className="info-page-title">
+                                <h2>
+                                  {fileTabs.active?.target.view === 'changes'
+                                    ? SHELL_COPY.codeReview
+                                    : fileTabs.active
+                                      ? SHELL_COPY.filePreview
+                                      : (shell.panelChoiceList.find(choice => choice.key === shell.panelSelected)?.label
+                                        ?? SHELL_COPY.panel)}
+                                </h2>
+                                <span>{summary?.title || workspaceForFiles?.name || SHELL_COPY.projectFiles}</span>
+                              </div>
+                            </header>
+                          )}
+                          <div className="info-page-body">
+                            <RightPanel shell={shell} stagingWrites={stagingWrites} />
+                          </div>
+                        </section>
+                      )}
+                    </main>
+                  )}
+                  {placement !== null && placement.kind !== 'page' && (
+                    <aside
+                      className="inspector-column"
+                      aria-label={SHELL_COPY.sidePanel}
+                      // A floating panel that closes keeps its place while it fades out.
+                      data-leaving={column.leaving && placement.kind === 'sheet' && !shell.marketplace ? '' : undefined}
+                      inert={!columnOpen || route.entry !== 'sessions' || board || (start && !shell.homeInspectorOpen) || undefined}
+                      onKeyDown={event => {
+                        // Esc inside the panel shuts it, after what is inside had its turn; it never reaches a run or a request.
+                        // Fields, menus, dialogs and editors keep their own Esc.
+                        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
+                        if (
+                          event.target instanceof Element
+                          && event.target.closest(
+                            'dialog, [popover], [role="menu"], [role="listbox"], [role="dialog"], input, textarea, select, [contenteditable]:not([contenteditable="false"])',
+                          )
+                        )
+                          return
+                        event.preventDefault()
+                        overlayDismissed()
+                        if (shell.inspectedSubagentId) shell.inspectSubagent(null)
+                        else if (shell.homeInspector) shell.togglePanel()
+                        else shell.closePanel()
+                      }}>
+                      {column.present && (
+                        <div className="inspector-column-inner">
+                          {shell.homeInspector ? (
+                            <DraftFilePanel shell={shell} inline />
+                          ) : (
+                            <RightPanel shell={shell} stagingWrites={stagingWrites} />
+                          )}
+                        </div>
+                      )}
+                    </aside>
+                  )}
+                  {placement !== null && placement.kind !== 'page' && columnOpen && (sidebarColumn || shell.layer) && (
+                    <ResizeHandle
+                      className="inspector-resize"
+                      label={SHELL_COPY.panelWidth}
+                      edge="start"
+                      value={inspectorWidth}
+                      min={RIGHT_PANEL_MIN}
+                      max={shell.inspectorMax}
+                      onDragStart={shell.startInspectorDrag}
+                      onResize={resizeInspector}
+                      onReset={resetInspector}
                     />
                   )}
-                  {start && dropMask}
-                  {phone && (
-                    <header className="workbench-phone-heading">
-                      <IconButton size="lg" label={SHELL_COPY.backToSessions} icon={ChevronLeftGlyph} onClick={toPhoneList} />
-                      <h1>{SHELL_COPY.newSession}</h1>
-                      {draftSummary}
-                      <NotificationCenter shell={shell} size="lg" />
-                      <IconButton size="lg" label={SHELL_COPY.search} icon={SearchGlyph} onClick={openSearch} />
-                      {access.scopes.has('view') && <UsageEntry />}
-                      <ShellUpdateCheck shell={shell} />
-                    </header>
-                  )}
-                  {/* Going on with another Harness: what was said so far stays in view, over a line that says where it goes next. */}
-                  {moving && (
-                    <MovingThread>
-                      <MoveHistory
-                        snapshot={snapshot}
-                        fork={{ taskId: moving.taskId, moved: { from: moving.from } }}
-                        harnesses={catalog?.harnesses}
-                        to={moving.to}
-                        pending
-                        onCancel={() => {
-                          submission.setFork(null)
-                          choose(moving.taskId)
-                        }}
-                        carry={{
-                          brief: movingFork?.brief === true,
-                          canWrite: access.scopes.has('run'),
-                          onRecord: upToMessageId => {
-                            if (movingFork) submission.setFork({ ...movingFork, upToMessageId, brief: undefined } as typeof movingFork)
-                          },
-                          onBrief: messageId => {
-                            if (movingFork) submission.setFork({ ...movingFork, upToMessageId: messageId, brief: true })
-                          },
-                        }}
+                </LiveChanges>
+                <TerminalDock shell={shell} />
+                {(start || coveredHome) && (
+                  <section
+                    className={homeBackdrop ? 'workbench-home code-home ui-backdrop-host' : 'workbench-home code-home'}
+                    data-moving={moving ? '' : undefined}
+                    hidden={coveredHome}
+                    inert={coveredHome}
+                    aria-label={SHELL_COPY.newSession}
+                    {...dropEvents}>
+                    {homeBackdrop && (
+                      <Backdrop
+                        className="workbench-backdrop"
+                        kind={shell.preferences.backdropStyle}
+                        ambient
+                        level={level}
+                        paused={coveredHome || route.entry !== 'sessions'}
+                        running={connection === 'connected' ? counts.running : 0}
                       />
-                    </MovingThread>
-                  )}
-                  {/* The whole column of words keeps the background clear: notices, counts and the history entry too. */}
-                  <div className="code-home-input" data-backdrop-clear="">
-                    {usesDemoModel(snapshot, choice.harnessId, choice.model?.providerId) && (
-                      <p className="workbench-home-demo" data-backdrop-clear="">
-                        <StatusPill tone="warn">{SHELL_COPY.demoModel}</StatusPill>
-                      </p>
                     )}
-                    <ConnectionBanners shell={shell} />
-                    <div className="code-home-notices">
-                      <SetupNotices shell={homeShell} />
-                      {listsFoundHarnesses(catalog, snapshot.tasks.length, shell.access) && <FoundHarnessesCard onRecheck={refresh} />}
-                    </div>
-                    <div className="workbench-home-composer" data-backdrop-clear="">
-                      {/* On a phone the input keeps to the foot, and the count line stands over it. */}
-                      {phone && <StartCounts counts={counts} onGroup={shell.askBoardGroup} />}
-                      <SendingBubble shell={homeShell} />
-                      <AttachmentDropTarget.Provider value={homeDrop}>
-                        <SessionComposer shell={shell} home />
-                      </AttachmentDropTarget.Provider>
-                    </div>
-                    {!phone && <StartCounts counts={counts} onGroup={shell.askBoardGroup} />}
-                    {!submission.fork && !shell.creator && (
-                      <div className="workbench-home-history">
-                        <HistoryImportEntry snapshot={snapshot} workspaceId={choice.workspaceId} phone={phone} onOpen={choose} />
+                    {start && dropMask}
+                    {phone && (
+                      <header className="workbench-phone-heading">
+                        <IconButton size="lg" label={SHELL_COPY.backToSessions} icon={ChevronLeftGlyph} onClick={toPhoneList} />
+                        <h1>{SHELL_COPY.newSession}</h1>
+                        {draftSummary}
+                        <NotificationCenter shell={shell} size="lg" />
+                        <IconButton size="lg" label={SHELL_COPY.search} icon={SearchGlyph} onClick={openSearch} />
+                        {access.scopes.has('view') && <UsageEntry />}
+                        <ShellUpdateCheck shell={shell} />
+                      </header>
+                    )}
+                    {/* Going on with another Harness: what was said so far stays in view, over a line that says where it goes next. */}
+                    {moving && (
+                      <MovingThread>
+                        <MoveHistory
+                          snapshot={snapshot}
+                          fork={{ taskId: moving.taskId, moved: { from: moving.from } }}
+                          harnesses={catalog?.harnesses}
+                          to={moving.to}
+                          pending
+                          onCancel={() => {
+                            submission.setFork(null)
+                            choose(moving.taskId)
+                          }}
+                          carry={{
+                            brief: movingFork?.brief === true,
+                            canWrite: access.scopes.has('run'),
+                            onRecord: upToMessageId => {
+                              if (movingFork) submission.setFork({ ...movingFork, upToMessageId, brief: undefined } as typeof movingFork)
+                            },
+                            onBrief: messageId => {
+                              if (movingFork) submission.setFork({ ...movingFork, upToMessageId: messageId, brief: true })
+                            },
+                          }}
+                        />
+                      </MovingThread>
+                    )}
+                    {/* The whole column of words keeps the background clear: notices, counts and the history entry too. */}
+                    <div className="code-home-input" data-backdrop-clear="">
+                      {usesDemoModel(snapshot, choice.harnessId, choice.model?.providerId) && (
+                        <p className="workbench-home-demo" data-backdrop-clear="">
+                          <StatusPill tone="warn">{SHELL_COPY.demoModel}</StatusPill>
+                        </p>
+                      )}
+                      <ConnectionBanners shell={shell} />
+                      <div className="code-home-notices">
+                        <SetupNotices shell={homeShell} />
+                        {listsFoundHarnesses(catalog, snapshot.tasks.length, shell.access) && <FoundHarnessesCard onRecheck={refresh} />}
                       </div>
-                    )}
+                      <div className="workbench-home-composer" data-backdrop-clear="">
+                        {/* On a phone the input keeps to the foot, and the count line stands over it. */}
+                        {phone && <StartCounts counts={counts} onGroup={shell.openBoard} />}
+                        <SendingBubble shell={homeShell} />
+                        <AttachmentDropTarget.Provider value={homeDrop}>
+                          <SessionComposer shell={shell} home />
+                        </AttachmentDropTarget.Provider>
+                      </div>
+                      {!phone && <StartCounts counts={counts} onGroup={shell.openBoard} />}
+                      {!submission.fork && !shell.creator && (
+                        <div className="workbench-home-history">
+                          <HistoryImportEntry snapshot={snapshot} workspaceId={choice.workspaceId} phone={phone} onOpen={choose} />
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                )}
+                {/* 看板 covers 对话 between the title row and the status bar; 对话 stays mounted, hidden and inert, under it. */}
+                {/* A phone's 看板 keeps the switch over it, where the list had it. */}
+                {board && phone && (
+                  <div className="phone-view-switch board-phone-switch">
+                    <ViewSwitch value={shell.preferences.workView} waiting={counts.attention} onView={shell.showView} />
                   </div>
-                </section>
-              )}
-              {/* 看板 covers 对话 between the title row and the status bar; 对话 stays mounted, hidden and inert, under it. */}
-              {/* A phone's 看板 keeps the switch over it, where the list had it. */}
-              {board && phone && (
-                <div className="phone-view-switch board-phone-switch">
-                  <ViewSwitch value={shell.preferences.workView} waiting={counts.attention} />
-                </div>
-              )}
-              {(shell.keepBoard || shell.itemReturn) && <BoardSurface shell={shell} />}
-              {shell.remoteStageActive && stageOccluded && stageInsets && (
-                <div className="remote-stage-scrim" aria-hidden="true">
-                  <div className="remote-stage-scrim-card">
-                    <LaptopGlyph size={20} aria-hidden="true" />
-                    <span className="remote-stage-scrim-name">{activeRemoteComputer?.name ?? ''}</span>
-                    {activeRemoteComputer && <span className="remote-stage-scrim-state">{computerState(activeRemoteComputer).text}</span>}
-                  </div>
-                </div>
-              )}
+                )}
+                {(shell.keepBoard || shell.itemReturn) && <BoardSurface shell={shell} />}
+              </OnStage>
+              {!layer && !phone && !sidebarInView && <div className="computer-feedback-float">{computerFeedback}</div>}
               {hasConnectionStrip && <WorkbenchConnection shell={shell} inert={drawer.open || !!settings} />}
-              {keepAgents && (
-                <AttachmentDropTarget.Provider value={agentsDrop}>
-                  <AgentsPage shell={shell} active={agentsActive} />
-                </AttachmentDropTarget.Provider>
-              )}
-              {route.entry === 'apps' && <AppsPage shell={shell} />}
-              {shell.showCreatorDraft && <SessionDraftEntry shell={shell} creator />}
-              {settings && (
+              <OnStage away={offStage}>
+                {keepAgents && (
+                  <AttachmentDropTarget.Provider value={agentsDrop}>
+                    <AgentsPage shell={shell} active={agentsActive} />
+                  </AttachmentDropTarget.Provider>
+                )}
+                {route.entry === 'apps' && <AppsPage shell={shell} />}
+                {shell.showCreatorDraft && <SessionDraftEntry shell={shell} creator />}
+              </OnStage>
+              {settings && !layer && (
                 <Modal label={SHELL_COPY.settings} variant="page" className="settings-overlay" onClose={closeSettings}>
                   <SettingsPage
                     snapshot={snapshot}
                     access={access}
                     onClose={closeSettings}
                     section={settings.section}
+                    targetHostId={settings.targetHostId}
                     initialPluginId={settings.pluginId}
                     addComputer={settings.addComputer}
                     manageComputer={settings.manageComputer}
@@ -1125,89 +1045,95 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     {...(shell.creatorBlockedReason ? { creatorBlockedReason: shell.creatorBlockedReason } : {})}
                     {...(settings.agent ? { initialAgent: settings.agent } : {})}
                     onSection={(section, extra) => openSettings(section, extra)}
-                    onOpenSession={id => {
+                    onOpenSession={(id, hostId) => {
                       shell.closeMarketplace()
-                      choose(id, closeSettings)
+                      closeSettings()
+                      if (hostId && hostId !== shell.localHostId) void shell.openRemoteSession(hostId, id)
+                      else choose(id)
                     }}
                     onOpenApp={app => {
                       closeSettings()
                       shell.closeMarketplace()
+                      shell.returnToLocalStage()
                       setRoute({ entry: 'apps', app })
                     }}
                     onChanged={refresh}
                   />
                 </Modal>
               )}
-              {shell.marketplaceVisited && (
-                <div
-                  ref={shell.marketFocus}
-                  className="marketplace-workspace"
-                  role="main"
-                  aria-label={shell.canBrowseMarketplace ? SHELL_COPY.marketplace : SHELL_COPY.addPlugin}
-                  hidden={!shell.marketplace}
-                  inert={!shell.marketplace || drawer.open}
-                  tabIndex={-1}>
-                  {shell.marketplaceBackInPage && !shell.marketplacePluginId && (
-                    <div className="marketplace-workspace-controls">
-                      <IconButton label={SHELL_COPY.back} icon={ChevronLeftGlyph} onClick={shell.dismissMarketplace} />
-                    </div>
-                  )}
-                  <PluginMarketplace
-                    key={`${snapshot.instanceId}:${snapshot.device.id}:${canEditPluginPackages(snapshot, access)}`}
-                    open={shell.marketplace}
-                    connected={connection === 'connected'}
+              <OnStage away={offStage}>
+                {shell.marketplaceVisited && (
+                  <div
+                    ref={shell.marketFocus}
+                    className="marketplace-workspace"
+                    role="main"
+                    aria-label={shell.canBrowseMarketplace ? SHELL_COPY.marketplace : SHELL_COPY.addPlugin}
+                    hidden={!shell.marketplace}
+                    inert={!shell.marketplace || drawer.open}
+                    tabIndex={-1}>
+                    {shell.marketplaceBackInPage && !shell.marketplacePluginId && (
+                      <div className="marketplace-workspace-controls">
+                        <IconButton label={SHELL_COPY.back} icon={ChevronLeftGlyph} onClick={shell.dismissMarketplace} />
+                      </div>
+                    )}
+                    <PluginMarketplace
+                      key={`${snapshot.instanceId}:${snapshot.device.id}:${canEditPluginPackages(snapshot, access)}`}
+                      open={shell.marketplace}
+                      connected={connection === 'connected'}
+                      snapshot={snapshot}
+                      access={access}
+                      showBundled={shell.canBrowseMarketplace}
+                      source={shell.marketplaceSource}
+                      onSourceChange={next => {
+                        shell.setMarketplacePluginId(null)
+                        shell.setMarketplaceSource(next)
+                      }}
+                      managingPluginId={shell.marketplacePluginId}
+                      onManagingPluginChange={shell.setMarketplacePluginId}
+                      onManage={shell.manageMarketPlugin}
+                      onChanged={refresh}
+                      onOpenSession={id => {
+                        shell.closeMarketplace()
+                        choose(id)
+                      }}
+                      onOpenApp={app => {
+                        shell.closeMarketplace()
+                        setRoute({ entry: 'apps', app })
+                      }}
+                      onOpenProvider={providerId => openSettings('providers', { providerId })}
+                      onOpenHarness={agentId => openSettings('engines', { agent: { kind: 'agent', id: agentId } })}
+                      {...(shell.creatorAvailable ? { onCreatePlugin: shell.openCreator } : {})}
+                      creatorBlockedReason={shell.creatorBlockedReason}
+                    />
+                  </div>
+                )}
+                {phone && phoneReview.present && phoneReview.target && phoneReview.summary && (
+                  <PhoneReview
+                    key={phoneReview.summary.id}
+                    target={phoneReview.target}
+                    summary={phoneReview.summary}
                     snapshot={snapshot}
-                    access={access}
-                    showBundled={shell.canBrowseMarketplace}
-                    source={shell.marketplaceSource}
-                    onSourceChange={next => {
-                      shell.setMarketplacePluginId(null)
-                      shell.setMarketplaceSource(next)
-                    }}
-                    managingPluginId={shell.marketplacePluginId}
-                    onManagingPluginChange={shell.setMarketplacePluginId}
-                    onManage={shell.manageMarketPlugin}
-                    onChanged={refresh}
-                    onOpenSession={id => {
-                      shell.closeMarketplace()
-                      choose(id)
-                    }}
-                    onOpenApp={app => {
-                      shell.closeMarketplace()
-                      setRoute({ entry: 'apps', app })
-                    }}
-                    onOpenProvider={providerId => openSettings('providers', { providerId })}
-                    onOpenHarness={agentId => openSettings('engines', { agent: { kind: 'agent', id: agentId } })}
-                    {...(shell.creatorAvailable ? { onCreatePlugin: shell.openCreator } : {})}
-                    creatorBlockedReason={shell.creatorBlockedReason}
+                    canRun={access.scopes.has('run')}
+                    canDeliver={catalog?.features?.gitDelivery === true && access.scopes.has('view') && phoneReview.summary.mode !== 'chat'}
+                    offline={connection === 'reconnecting' || connection === 'offline'}
+                    leaving={phoneReview.leaving}
+                    progress={phoneReview.progress}
+                    onProgress={phoneReview.remember}
+                    onTarget={phoneReview.setTarget}
+                    onClose={phoneReview.close}
                   />
-                </div>
-              )}
-              {phone && phoneReview.present && phoneReview.target && phoneReview.summary && (
-                <PhoneReview
-                  key={phoneReview.summary.id}
-                  target={phoneReview.target}
-                  summary={phoneReview.summary}
-                  snapshot={snapshot}
-                  canRun={access.scopes.has('run')}
-                  canDeliver={catalog?.features?.gitDelivery === true && access.scopes.has('view') && phoneReview.summary.mode !== 'chat'}
-                  offline={connection === 'reconnecting' || connection === 'offline'}
-                  leaving={phoneReview.leaving}
-                  progress={phoneReview.progress}
-                  onProgress={phoneReview.remember}
-                  onTarget={phoneReview.setTarget}
-                  onClose={phoneReview.close}
-                />
-              )}
-              {phone && <PhoneTabBar shell={shell} />}
-              {hasAgents && (profileVisited || shell.profileShown) && <ProfileLayer shell={shell} />}
-              {phone && <DraftFilePanel shell={shell} />}
+                )}
+                {phone && <PhoneTabBar shell={shell} />}
+                {hasAgents && (profileVisited || shell.profileShown) && <ProfileLayer shell={shell} />}
+                {phone && <DraftFilePanel shell={shell} />}
+              </OnStage>
               <Overlays shell={shell} />
               {cloudHandoffOpen && canOfferCloudHandoff(shell) && <CloudHandoffDialog shell={shell} onClose={closeCloudHandoff} />}
               {ssh.dialogs}
-              <OnboardingLayer shell={shell} />
-              <EditLeaveGuard />
-              <EditorChooser />
+              {/* The window's own, asked for from any computer's workbench: drawn once, by this Mac's shell. */}
+              {!layer && <OnboardingLayer shell={shell} />}
+              {!layer && <EditLeaveGuard />}
+              {!layer && <EditorChooser />}
             </div>
           </LiveChanges>
         </LayerHistory>
@@ -1239,7 +1165,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
     && submission.pending === null
   const sideQuestionAgents = useMemo(() => listedAgents(snapshot), [snapshot.customAgents, snapshot.generalAgent])
   const focusCodeComposer = useCallback(() => shell.composerRef.current?.focus({ preventScroll: true }), [shell.composerRef])
-  return (
+  const body = (
     <FolderOpenContext.Provider value={shell.openFolder}>
       <CodeSideQuestions
         identity={JSON.stringify([snapshot.instanceId, snapshot.device.id, questionSource, canAskQuestion])}
@@ -1269,5 +1195,21 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
         <ReferenceDrag.Provider value={referenceDrag.channel}>{workbench}</ReferenceDrag.Provider>
       </CodeSideQuestions>
     </FolderOpenContext.Provider>
+  )
+  if (layer) return <OnStage away={offStage}>{body}</OnStage>
+  return (
+    <div
+      className="shell-stack"
+      data-connection-strip={hasConnectionStrip ? '' : undefined}
+      data-resizing={sidebarDrag !== null && !sidebarSnapping ? '' : undefined}
+      data-folding={folding ? '' : undefined}
+      style={{
+        '--stage-left': `${sidebarColumn && !sidebarCollapsed ? shell.liveSidebarWidth : viewport === 'tablet' ? TABLET_RAIL : 0}px`,
+        '--stage-dock': `${sshDockBottom}px`,
+        '--frame-lead': `${frameLead}px`,
+      }}>
+      {body}
+      {stage}
+    </div>
   )
 }

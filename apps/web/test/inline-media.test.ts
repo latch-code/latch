@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isFileMetadata, type FileMetadata } from '@latch-code/protocol'
 import { MessageContent } from '../src/MessageContent.tsx'
+import { pageApi as api } from '../src/core/api.ts'
 import { InlineMedia, inlineImageWidth } from '../src/components/InlineMedia.tsx'
 import { MessageAttachments } from '../src/components/MessageAttachments.tsx'
 import { drawableMedia, mediaFromAnswer, mediaTypeOf, resolveFileMedia, trustedMediaUrl } from '../src/preview/fileImages.ts'
@@ -53,7 +54,7 @@ describe('inline media in a reply', () => {
   })
 
   it('takes the Host’s word from the file’s bytes: secrets, refused previews and other kinds stay chips', () => {
-    expect(mediaFromAnswer({ status: 'ok', file: metadata() })).toEqual({
+    expect(mediaFromAnswer(api, { status: 'ok', file: metadata() })).toEqual({
       kind: 'image',
       url: `/link/api/files/${HANDLE}?v=${'a'.repeat(32)}`,
       width: 1536,
@@ -63,16 +64,17 @@ describe('inline media in a reply', () => {
       download: true,
     })
     expect(
-      mediaFromAnswer({ status: 'ok', file: metadata({ kind: 'video', mime: 'video/mp4', width: undefined, height: undefined }) })?.kind,
+      mediaFromAnswer(api, { status: 'ok', file: metadata({ kind: 'video', mime: 'video/mp4', width: undefined, height: undefined }) })
+        ?.kind,
     ).toBe('video')
-    expect(mediaFromAnswer({ status: 'ok', file: metadata({ kind: 'audio', mime: 'audio/mpeg' }) })?.kind).toBe('audio')
-    expect(mediaFromAnswer({ status: 'ok', file: metadata({ secret: true }) })).toBeUndefined()
-    expect(mediaFromAnswer({ status: 'ok', file: metadata({ actions: { ...metadata().actions, preview: false } }) })).toBeUndefined()
-    expect(mediaFromAnswer({ status: 'ok', file: metadata({ width: undefined }) })).toBeUndefined()
-    expect(mediaFromAnswer({ status: 'ok', file: metadata({ kind: 'svg', mime: 'image/svg+xml' }) })).toBeUndefined()
-    expect(mediaFromAnswer({ status: 'ok', file: metadata({ kind: 'video', mime: 'application/octet-stream' }) })).toBeUndefined()
-    expect(mediaFromAnswer({ status: 'outside-roots' })).toBeUndefined()
-    expect(mediaFromAnswer({ status: 'ok', file: { ...metadata(), handle: '../x' } })).toBeUndefined()
+    expect(mediaFromAnswer(api, { status: 'ok', file: metadata({ kind: 'audio', mime: 'audio/mpeg' }) })?.kind).toBe('audio')
+    expect(mediaFromAnswer(api, { status: 'ok', file: metadata({ secret: true }) })).toBeUndefined()
+    expect(mediaFromAnswer(api, { status: 'ok', file: metadata({ actions: { ...metadata().actions, preview: false } }) })).toBeUndefined()
+    expect(mediaFromAnswer(api, { status: 'ok', file: metadata({ width: undefined }) })).toBeUndefined()
+    expect(mediaFromAnswer(api, { status: 'ok', file: metadata({ kind: 'svg', mime: 'image/svg+xml' }) })).toBeUndefined()
+    expect(mediaFromAnswer(api, { status: 'ok', file: metadata({ kind: 'video', mime: 'application/octet-stream' }) })).toBeUndefined()
+    expect(mediaFromAnswer(api, { status: 'outside-roots' })).toBeUndefined()
+    expect(mediaFromAnswer(api, { status: 'ok', file: { ...metadata(), handle: '../x' } })).toBeUndefined()
   })
 
   it('reserves a picture’s shape from its size and keeps a tall one within the height cap', () => {
@@ -209,7 +211,7 @@ describe('a picture the conversation names outside the session folders', () => {
         headers: { 'content-type': 'application/json' },
       })
     })
-    const media = await resolveFileMedia('session-1', generated, 'primary', new AbortController().signal)
+    const media = await resolveFileMedia(api, 'session-1', generated, 'primary', new AbortController().signal)
     expect(asked).toEqual([['/link/api/tasks/session-1/files/resolve', { paths: [generated], rootId: 'primary' }]])
     expect(media).toEqual({
       kind: 'image',
@@ -226,8 +228,8 @@ describe('a picture the conversation names outside the session folders', () => {
   it('keeps an outside answer to a whole folder path; a relative one is not a file’s answer', () => {
     expect(isFileMetadata(outside)).toBe(true)
     expect(isFileMetadata({ ...outside, folder: 'generated_images' })).toBe(false)
-    expect(mediaFromAnswer({ status: 'not-referenced' })).toBeUndefined()
-    expect(mediaFromAnswer({ status: 'protected' })).toBeUndefined()
+    expect(mediaFromAnswer(api, { status: 'not-referenced' })).toBeUndefined()
+    expect(mediaFromAnswer(api, { status: 'protected' })).toBeUndefined()
   })
 
   it('names its folder plainly in the file pane, never as a session folder to walk', () => {

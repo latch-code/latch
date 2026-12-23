@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, AttachmentCapabilities, AttachmentRef } from '@latch-code/protocol'
 import * as client from '../src/core/api.ts'
 import { AttachmentDrafts } from '../src/composer/AttachmentDrafts.tsx'
+import { QueueEditForm } from '../src/composer/QueueEditForm.tsx'
+import { OnStage } from '../src/shell/OnStage.tsx'
 import {
   clearAllAttachmentTrays,
   clearAttachmentTray,
@@ -28,6 +30,12 @@ import {
   resetMediaCaches,
 } from '../src/preview/mediaCache.ts'
 
+// The page's own Host as it is, in a copy a test can spy on: the real one is frozen.
+vi.mock('../src/core/api.ts', async original => {
+  const real = await original<typeof import('../src/core/api.ts')>()
+  return { ...real, pageApi: Object.assign(((path, options) => real.pageApi(path, options)) as client.HostApi, real.pageApi) }
+})
+const api = client.pageApi
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const CAPS: AttachmentCapabilities = {
@@ -183,7 +191,7 @@ describe('large attachment drafts', () => {
       expect(draft().items[0]!.file.size).toBe(0)
       expect(container.querySelector('.attachment-tile-ext')?.textContent).toBe('2 GB')
       expect(container.querySelector('video, img, button.attachment-tile-face')).toBeNull()
-      expect(peekLocalAttachmentPreview(video.id, video.sha256)).toBeUndefined()
+      expect(peekLocalAttachmentPreview(api, video.id, video.sha256)).toBeUndefined()
     } finally {
       act(() => root.unmount())
     }
@@ -195,7 +203,7 @@ describe('large attachment drafts', () => {
     const file = new File([], video.name, { type: video.mime })
     Object.defineProperty(file, 'size', { value: video.size })
     const ids = ['u'.repeat(22), 'w'.repeat(22), 'z'.repeat(22)]
-    const upload = vi.spyOn(client, 'uploadAttachment')
+    const upload = vi.spyOn(api, 'uploadAttachment')
     try {
       let deliver!: (id: string) => void
       upload
@@ -231,13 +239,86 @@ describe('large attachment drafts', () => {
       expect(deleted).toEqual([`/link/api/attachments/uploads/${ids[0]}`])
       await act(async () => draft().add([file, file]))
       expect(container.querySelector('video')).toBeNull()
-      await act(async () => draft().discard())
+      await act(async () => discardAttachmentTray(api, 'large'))
       await act(async () => deliver(ids[2]!))
       expect(deleted).toEqual(ids.map(id => `/link/api/attachments/uploads/${id}`))
       expect(draft().items).toHaveLength(0)
     } finally {
       upload.mockRestore()
       act(() => root.unmount())
+    }
+  })
+})
+
+describe('files added to a queued message being edited', () => {
+  const mount = async (away = false) => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    const form = createElement(QueueEditForm, {
+      sessionId: 'session-1',
+      itemId: 'item-1',
+      position: 1,
+      stale: false,
+      original: { text: '接着看看', attachments: [], contentRevision: 0 },
+      selection: { harnessId: 'standard' },
+      allowAttachments: true,
+      writable: true,
+      online: true,
+      sendKey: 'enter',
+      coarse: false,
+      onClose: () => {},
+      onChanged: async () => {},
+    })
+    const draw = (off: boolean) => act(async () => root.render(createElement(OnStage, { away: off, children: form })))
+    await draw(away)
+    return {
+      draw,
+      tiles: () => [...container.querySelectorAll('.attachment-draft')].map(tile => tile.getAttribute('data-state')),
+      add: async (name: string) => {
+        const input = container.querySelector<HTMLInputElement>('input[type="file"]')!
+        const file = new File([new Uint8Array([1, 2, 3, 4])], name, { type: 'image/png' })
+        Object.defineProperty(input, 'files', { configurable: true, value: [file] })
+        await act(async () => {
+          input.dispatchEvent(new Event('change', { bubbles: true }))
+          await new Promise(resolve => setTimeout(resolve, 0))
+        })
+      },
+      save: () => act(async () => container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click()),
+      close: () => act(async () => root.unmount()),
+      dispose: () => container.remove(),
+    }
+  }
+
+  it('keeps them while their computer is off the stage, and releases them on the Host once the edit is left', async () => {
+    const { deleted } = stubAttachmentNetwork()
+    const edit = await mount()
+    try {
+      await edit.add('note.png')
+      expect(edit.tiles()).toEqual(['ready'])
+      await edit.draw(true)
+      await edit.draw(false)
+      expect(edit.tiles()).toEqual(['ready'])
+      expect(deleted).toEqual([])
+      await edit.close()
+      expect(deleted).toEqual([`/link/api/attachments/${'a'.repeat(21)}1`])
+    } finally {
+      edit.dispose()
+    }
+  })
+
+  it('leaves them to the Host when the edit is left while its save is on its way', async () => {
+    const { deleted, fetchMock } = stubAttachmentNetwork()
+    const edit = await mount()
+    try {
+      await edit.add('note.png')
+      fetchMock.mockImplementationOnce(() => new Promise<Response>(() => {}))
+      await edit.save()
+      expect(fetchMock.mock.lastCall![1]).toMatchObject({ method: 'PATCH' })
+      await edit.close()
+      expect(deleted).toEqual([])
+    } finally {
+      edit.dispose()
     }
   })
 })
@@ -265,7 +346,7 @@ describe('clearing attachments synchronously when a submission is accepted', () 
         select: () => {},
         refresh: () => refreshPending,
         onSent: (_id, sent, { consumedDraft }) => {
-          if (consumedDraft && !sent.pluginCreation) clearAttachmentTray(sent.sessionId ? `session:${sent.sessionId}` : 'new')
+          if (consumedDraft && !sent.pluginCreation) clearAttachmentTray(api, sent.sessionId ? `session:${sent.sessionId}` : 'new')
         },
       })
       attachments = useAttachments({
@@ -354,10 +435,10 @@ describe('clearing attachments synchronously when a submission is accepted', () 
         select: () => {},
         refresh: async () => {},
         onSent: (_id, sent, { consumedDraft }) => {
-          if (consumedDraft && !sent.pluginCreation) clearAttachmentTray(sent.sessionId ? `session:${sent.sessionId}` : 'new')
+          if (consumedDraft && !sent.pluginCreation) clearAttachmentTray(api, sent.sessionId ? `session:${sent.sessionId}` : 'new')
         },
         onReleased: sent => {
-          if (!sent.pluginCreation) markAttachmentTrayReleased(sent.sessionId ? `session:${sent.sessionId}` : 'new', '已释放')
+          if (!sent.pluginCreation) markAttachmentTrayReleased(api, sent.sessionId ? `session:${sent.sessionId}` : 'new', '已释放')
         },
       })
       attachments = useAttachments({
@@ -415,7 +496,7 @@ describe('clearing attachments synchronously when a submission is accepted', () 
 
       // markAttachmentTrayReleased also targets only the specified tray.
       act(() => {
-        markAttachmentTrayReleased('session:session-2', '已释放')
+        markAttachmentTrayReleased(api, 'session:session-2', '已释放')
       })
       await act(async () => {
         root.render(createElement(Harness, { sessionId: 'session-2' }))
@@ -528,7 +609,7 @@ describe('rendering attachment tiles immediately during send and across confirma
         select: () => {},
         refresh: async () => {},
         onSent: (_id, sent, { consumedDraft }) => {
-          if (consumedDraft && !sent.pluginCreation) clearAttachmentTray(sent.sessionId ? `session:${sent.sessionId}` : 'new')
+          if (consumedDraft && !sent.pluginCreation) clearAttachmentTray(api, sent.sessionId ? `session:${sent.sessionId}` : 'new')
         },
       })
       attachments = useAttachments({
@@ -571,7 +652,7 @@ describe('rendering attachment tiles immediately during send and across confirma
       })
       expect(attachments.items).toHaveLength(1)
       const uploadedRef = attachments.items[0]!.ref!
-      expect(peekLocalAttachmentPreview(uploadedRef.id, uploadedRef.sha256)).toBe(draftUrl)
+      expect(peekLocalAttachmentPreview(api, uploadedRef.id, uploadedRef.sha256)).toBe(draftUrl)
 
       // Send an image-only message (empty prompt): while POST is still in flight, the image tile renders directly with no count text or skeleton.
       const ids = await act(async () => attachments.wait())
@@ -689,8 +770,8 @@ describe('rendering attachment tiles immediately during send and across confirma
       })
       const firstRef = attachments.items[0]!.ref!
       const secondRef = attachments.items[1]!.ref!
-      const firstUrl = peekLocalAttachmentPreview(firstRef.id, firstRef.sha256)!
-      const secondUrl = peekLocalAttachmentPreview(secondRef.id, secondRef.sha256)!
+      const firstUrl = peekLocalAttachmentPreview(api, firstRef.id, firstRef.sha256)!
+      const secondUrl = peekLocalAttachmentPreview(api, secondRef.id, secondRef.sha256)!
       expect(firstUrl).toContain('blob:')
       expect(secondUrl).toContain('blob:')
 
@@ -698,14 +779,14 @@ describe('rendering attachment tiles immediately during send and across confirma
       await act(async () => {
         attachments.remove(attachments.items[0]!.key)
       })
-      expect(peekLocalAttachmentRef(firstRef.id)).toBeUndefined()
+      expect(peekLocalAttachmentRef(api, firstRef.id)).toBeUndefined()
       expect(revokedUrls).toContain(firstUrl)
 
       // Discarding the tray or switching authority revokes remaining previews.
       act(() => {
-        discardAttachmentTray('session:session-a')
+        discardAttachmentTray(api, 'session:session-a')
       })
-      expect(peekLocalAttachmentRef(secondRef.id)).toBeUndefined()
+      expect(peekLocalAttachmentRef(api, secondRef.id)).toBeUndefined()
       expect(revokedUrls).toContain(secondUrl)
 
       // An unconfirmed submission restored from localStorage after a reload (only attachmentIds known) still displays the count fallback.

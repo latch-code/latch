@@ -1,7 +1,7 @@
-import '../styles/lazy/apps.css'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import type { AppSnapshot, AppSummary } from '@latch-code/protocol'
 import { Button, EmptyState, ErrorState, Loading } from '@latch-code/ui'
+import { useApi } from '../core/hostScope.tsx'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { AppFrame, type FrameOutcome } from './AppFrame.tsx'
@@ -58,7 +58,7 @@ export const PluginSettingsPage = memo(function PluginSettingsPage({
   const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [phase, setPhase] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [reported, setReported] = useState<number | undefined>(undefined)
-  const ref = appRef(page)
+  const ref = useApi().scope + appRef(page)
   const version = `${page.revision}:${page.bundleHash ?? ''}:${page.status}`
   const onOpenSessionRef = useRef(onOpenSession)
   onOpenSessionRef.current = onOpenSession

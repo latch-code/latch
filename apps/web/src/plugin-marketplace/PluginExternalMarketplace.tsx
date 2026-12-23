@@ -1,4 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { useLasting, useMounted } from '../hooks/useMounted.ts'
 import type {
   PluginCatalogUpdateStatus,
   PluginExternalEntry,
@@ -11,7 +12,8 @@ import { Button, InlineNotice } from '@latch-code/ui'
 import { ArrowLeft } from 'lucide-react'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { api, inlineError, MessageError, newRequestId } from '../core/api.ts'
+import { inlineError, MessageError, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { withConfirmation } from '../core/confirmations.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { beforeHan, hereComputer } from '../core/securityCopy.ts'
@@ -122,6 +124,7 @@ export function usePluginExternalMarketplace({
   storageKey: string
   onStage: (record: PluginPackageDetail) => void
 }) {
+  const api = useApi()
   const writeSignal = useMarketWriteScope(storageKey, editable && connected)
   const [pending, setPending] = useMarketReceipt(storageKey, editable, validStage)
   const [busy, setBusy] = useState(false)
@@ -137,20 +140,14 @@ export function usePluginExternalMarketplace({
   const [lastLookup, setLastLookup] = useState<Lookup | null>(null)
   const request = useRef<AbortController | null>(null)
   const retry = useRef<(() => void) | null>(null)
-  const mounted = useRef(false)
+  const mounted = useMounted()
   const stageRunning = useRef(false)
 
-  useLayoutEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
-  useLayoutEffect(() => {
+  useLasting(() => {
     if (!active || !editable || !connected) return
     return () => request.current?.abort()
   }, [active, connected, editable])
-  useEffect(() => {
+  useLasting(() => {
     setCheckedUpdates({})
   }, [editable, storageKey])
 
@@ -310,7 +307,7 @@ export function usePluginExternalMarketplace({
     setError('')
     rememberPending(storageKey, input)
     try {
-      const { package: saved } = await marketRequest<{ package: PluginPackageDetail }>(signal, ROUTE + '/stage', {
+      const { package: saved } = await marketRequest<{ package: PluginPackageDetail }>(api, signal, ROUTE + '/stage', {
         method: 'POST',
         body: input,
         timeoutMs: 45_000,

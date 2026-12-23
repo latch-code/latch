@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readChoice, readWorktreeHabit, writeWorktreeHabit } from '../src/composerChoice.ts'
-import { readPending, type PendingSubmission } from '../src/core/api.ts'
+import { pageApi, readPending, type PendingSubmission } from '../src/core/api.ts'
 import { readStorage } from '../src/core/storageKeys.ts'
 import { parseModelPreferences } from '../src/modelPreferences.ts'
 import { parsePreferences, storageGet } from '../src/preferences.ts'
@@ -83,7 +83,7 @@ describe('browser storage keys from before the rename', () => {
     expect(parsePreferences(storageGet('latch.preferences'))).toMatchObject({ theme: 'dark', sendKey: 'mod-enter' })
     expect(parseModelPreferences(storageGet('latch.model-preferences'))).toEqual({ recent: ['p\u0000m'], hidden: [], folded: [] })
     expect(readSeen(`latch.seen.${ORIGIN}.dev_1`)).toMatchObject({ baseline: '2026-10-01T00:00:00.000Z', seen: { s1: 'a' } })
-    expect(readChoice('dev_1')).toEqual({ mode: 'chat', harnessId: 'codex' })
+    expect(readChoice(pageApi, 'dev_1')).toEqual({ mode: 'chat', harnessId: 'codex' })
     expect(readStorage('sessionStorage', `latch.selected.${ORIGIN}.dev_1`)).toBe('task_1')
     expect([...local.values.keys()].filter(key => key.startsWith('harness-link.'))).toEqual([])
     expect([...session.values.keys()]).toEqual([`latch.selected.${ORIGIN}.dev_1`])
@@ -103,15 +103,15 @@ describe('the worktree habit of each project', () => {
     const storage = memoryStorage({ [`latch.worktree-habit.${ORIGIN}.dev_1`]: '{"version":1,"projects":["ws-old",7,""]}' })
     vi.stubGlobal('localStorage', storage)
     vi.stubGlobal('location', { origin: ORIGIN })
-    expect(readWorktreeHabit('dev_1')).toEqual(['ws-old'])
-    expect(writeWorktreeHabit('dev_1', 'ws-a', true)).toEqual(['ws-old', 'ws-a'])
-    expect(writeWorktreeHabit('dev_1', 'ws-old', false)).toEqual(['ws-a'])
-    expect(readWorktreeHabit('dev_1')).toEqual(['ws-a'])
+    expect(readWorktreeHabit(pageApi, 'dev_1')).toEqual(['ws-old'])
+    expect(writeWorktreeHabit(pageApi, 'dev_1', 'ws-a', true)).toEqual(['ws-old', 'ws-a'])
+    expect(writeWorktreeHabit(pageApi, 'dev_1', 'ws-old', false)).toEqual(['ws-a'])
+    expect(readWorktreeHabit(pageApi, 'dev_1')).toEqual(['ws-a'])
     // Another device on the same browser keeps its own.
-    expect(readWorktreeHabit('dev_2')).toEqual([])
-    expect(writeWorktreeHabit('dev_1', 'ws-a', false)).toEqual([])
+    expect(readWorktreeHabit(pageApi, 'dev_2')).toEqual([])
+    expect(writeWorktreeHabit(pageApi, 'dev_1', 'ws-a', false)).toEqual([])
     expect(storage.values.has(`latch.worktree-habit.${ORIGIN}.dev_1`)).toBe(false)
     storage.values.set(`latch.worktree-habit.${ORIGIN}.dev_1`, 'not json')
-    expect(readWorktreeHabit('dev_1')).toEqual([])
+    expect(readWorktreeHabit(pageApi, 'dev_1')).toEqual([])
   })
 })

@@ -313,6 +313,12 @@
   .html-preview > .file-sandbox > iframe {
     min-height: 0;
   }
+  /* A reply's widget says its own height, on the conversation's ground. */
+  .genui-widget-frame > .file-sandbox,
+  .genui-widget-frame > .file-sandbox > iframe {
+    min-height: 0;
+    background: transparent;
+  }
   .file-sandbox.fitted {
     overflow: hidden;
     background: var(--sidebar);
@@ -772,6 +778,10 @@
   }
   .syn-keyword {
     font-weight: 600;
+  }
+  /* Colour alone: a heavier keyword could re-wrap lines already laid out, and move the conversation when tokens land. */
+  .tool-output .syn-keyword {
+    font-weight: 400;
   }
 
   .message-math.is-display {

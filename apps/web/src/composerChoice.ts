@@ -17,6 +17,7 @@ import {
   type TaskSummary,
   type WorkspaceInfo,
 } from '@latch-code/protocol'
+import { storageScope, type HostRef } from './core/apiHost.ts'
 import type { DeviceAccess } from './core/permissions.ts'
 import { harnessName } from './core/harnessName.ts'
 import { defineCopy, formatNumber, plural } from './core/i18n.ts'
@@ -981,11 +982,11 @@ export function sessionModel(summary: TaskSummary | undefined): ModelRef | undef
     : undefined
 }
 
-const choiceKey = (deviceId: string) => `latch.composer.${location.origin}.${deviceId}`
+const choiceKey = (api: HostRef, deviceId: string) => `latch.composer.${storageScope(api)}.${deviceId}`
 
-export function readChoice(deviceId: string): Partial<ComposerChoice> | null {
+export function readChoice(api: HostRef, deviceId: string): Partial<ComposerChoice> | null {
   try {
-    const value: unknown = JSON.parse(storageGet(choiceKey(deviceId)) ?? 'null')
+    const value: unknown = JSON.parse(storageGet(choiceKey(api, deviceId)) ?? 'null')
     if (typeof value !== 'object' || value === null) return null
     const item = value as Record<string, unknown>
     const model = item.model as Record<string, unknown> | undefined
@@ -1031,11 +1032,11 @@ function otherPicks(value: unknown): Record<string, Record<string, string>> | un
   return entries.length && entries.length <= 16 ? Object.fromEntries(entries) : undefined
 }
 
-export function writeChoice(deviceId: string, choice: ComposerChoice): void {
-  storageSet(choiceKey(deviceId), JSON.stringify(choice))
+export function writeChoice(api: HostRef, deviceId: string, choice: ComposerChoice): void {
+  storageSet(choiceKey(api, deviceId), JSON.stringify(choice))
 }
 
-const worktreeHabitKey = (deviceId: string) => `latch.worktree-habit.${location.origin}.${deviceId}`
+const worktreeHabitKey = (api: HostRef, deviceId: string) => `latch.worktree-habit.${storageScope(api)}.${deviceId}`
 /** Projects remembered at most; the oldest choice goes first. */
 const WORKTREE_HABITS = 64
 
@@ -1043,9 +1044,9 @@ const WORKTREE_HABITS = 64
  * The projects (by ID) whose last new session on this device started in a new worktree: only whether to use one, never
  * the start point, which names that project's branches. Unreadable or malformed storage remembers none.
  */
-export function readWorktreeHabit(deviceId: string): string[] {
+export function readWorktreeHabit(api: HostRef, deviceId: string): string[] {
   try {
-    const value: unknown = JSON.parse(storageGet(worktreeHabitKey(deviceId)) ?? 'null')
+    const value: unknown = JSON.parse(storageGet(worktreeHabitKey(api, deviceId)) ?? 'null')
     if (typeof value !== 'object' || value === null || (value as { version?: unknown }).version !== 1) return []
     const projects = (value as { projects?: unknown }).projects
     return Array.isArray(projects)
@@ -1057,10 +1058,10 @@ export function readWorktreeHabit(deviceId: string): string[] {
 }
 
 /** Remembers whether the project's last new session started in a new worktree; returns the projects now remembered. */
-export function writeWorktreeHabit(deviceId: string, projectId: string, worktree: boolean): string[] {
-  const projects = readWorktreeHabit(deviceId).filter(id => id !== projectId)
+export function writeWorktreeHabit(api: HostRef, deviceId: string, projectId: string, worktree: boolean): string[] {
+  const projects = readWorktreeHabit(api, deviceId).filter(id => id !== projectId)
   if (worktree && projectId.length <= 128) projects.push(projectId)
   const kept = projects.slice(-WORKTREE_HABITS)
-  storageSet(worktreeHabitKey(deviceId), kept.length ? JSON.stringify({ version: 1, projects: kept }) : null)
+  storageSet(worktreeHabitKey(api, deviceId), kept.length ? JSON.stringify({ version: 1, projects: kept }) : null)
   return kept
 }

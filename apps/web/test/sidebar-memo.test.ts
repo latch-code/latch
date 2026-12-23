@@ -127,6 +127,58 @@ describe('Sidebar memoization and minute-clock isolation', () => {
     }
   })
 
+  it('leaves the space that is not shown alone, until a computer takes back what it shared', async () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    const snapshot = makeSnapshot()
+    const cancelling = new Set<string>()
+    const noop = () => {}
+    const draw = (space: 'code' | 'agents', chats: string, generation: number) =>
+      act(async () => {
+        root.render(
+          createElement(Sidebar, {
+            snapshot,
+            selectedId: null,
+            isUnread: () => false,
+            cancelling,
+            filter: 'all',
+            onFilter: noop,
+            onSelect: noop,
+            onNew: noop,
+            onSearch: noop,
+            onSettings: noop,
+            hostProblem: null,
+            drawer: false,
+            onClose: noop,
+            connection: 'connected',
+            onRefresh: noop,
+            sessionMenu: () => [],
+            spaces: { space, onSpace: noop, waits: { code: false, agents: false } },
+            agents: { primary: null, list: createElement('p', { className: 'chats' }, chats) },
+            computersView: { computers: [{ hostId: 'h_other', name: 'B', local: false, state: 'online', generation }] },
+          }),
+        )
+      })
+    const chats = () => container.querySelector('.chats')?.textContent
+
+    try {
+      await draw('agents', '两个群聊', 1)
+      expect(chats()).toBe('两个群聊')
+      await draw('code', '两个群聊', 1)
+      // Its work goes on; the hidden list waits for the next visit.
+      await draw('code', '两个群聊，一条新消息', 1)
+      expect(chats()).toBe('两个群聊')
+      await draw('code', '没有群聊', 2)
+      expect(chats()).toBe('没有群聊')
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      container.remove()
+    }
+  })
+
   it('updates useMinuteClock subscribers on minute rollover without re-rendering an unsubscribed parent', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-12-20T10:00:59.000Z'))

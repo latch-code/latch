@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
+import { storageScope, type HostRef } from '../core/apiHost.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { listedAgentMap, retiredAgentChat } from '../core/projection.ts'
 import { readSpace, spaceKey, spaceOf, waitingCount, writeSpace, type Space } from '../sessions.ts'
 import type { MyAgentTarget, ShellEntry, ShellRoute } from './routes.ts'
@@ -126,20 +128,20 @@ export function keepSwitchFocus(before: Element | null): (() => void) | undefine
 }
 
 /** Whether the home was showing over the open session when this tab last drew Code; kept for the tab, per device. */
-const homeKey = (deviceId: string) => `latch.home.${location.origin}.${deviceId}`
+const homeKey = (api: HostRef, deviceId: string) => `latch.home.${storageScope(api)}.${deviceId}`
 
-export function readHomeShown(deviceId: string): boolean {
+export function readHomeShown(api: HostRef, deviceId: string): boolean {
   try {
-    return sessionStorage.getItem(homeKey(deviceId)) === '1'
+    return sessionStorage.getItem(homeKey(api, deviceId)) === '1'
   } catch {
     return false
   }
 }
 
-export function writeHomeShown(deviceId: string, shown: boolean): void {
+export function writeHomeShown(api: HostRef, deviceId: string, shown: boolean): void {
   try {
-    if (shown) sessionStorage.setItem(homeKey(deviceId), '1')
-    else sessionStorage.removeItem(homeKey(deviceId))
+    if (shown) sessionStorage.setItem(homeKey(api, deviceId), '1')
+    else sessionStorage.removeItem(homeKey(api, deviceId))
   } catch {
     /* Without storage a reload opens the session, which is still there under the home. */
   }
@@ -150,8 +152,8 @@ export function writeHomeShown(deviceId: string, shown: boolean): void {
  * phone opens on its session list. A reload restores the open session, and the start screen over it when that is what
  * was showing: it is a place, not a way to a session.
  */
-export function initialRoute(deviceId: string, agents: boolean, wide: boolean, restoring: boolean, home = false): ShellRoute {
-  return agents && wide && !restoring && readSpace(spaceKey(deviceId)) === 'agents'
+export function initialRoute(api: HostRef, deviceId: string, agents: boolean, wide: boolean, restoring: boolean, home = false): ShellRoute {
+  return agents && wide && !restoring && readSpace(spaceKey(api, deviceId)) === 'agents'
     ? { entry: 'agents' }
     : { entry: 'sessions', ...((wide && !restoring) || home ? { start: true } : {}) }
 }
@@ -181,7 +183,7 @@ export function useSpaces({
   /** Closes what a move away closes: the tablet's drawer, a phone's new-session sheet. */
   leave: () => void
 }) {
-  const key = spaceKey(snapshot.device.id)
+  const key = spaceKey(useApi(), snapshot.device.id)
   const remembered = useRef<Space | null>(null)
   if (remembered.current === null) remembered.current = readSpace(key)
   const space = currentSpace({

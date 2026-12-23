@@ -41,7 +41,7 @@ import { HarnessTile } from '../components/BrandTile.tsx'
 import { SessionRowGlyph, SessionStatus, statusLabel } from '../components/SessionStatus.tsx'
 import { relativeTime } from '../format.ts'
 import { currentShell, shellComputers } from '../core/shell.ts'
-import { BACKDROP_CHOICES, DENSITY_CHOICES, MOTION_CHOICES, backdropLevel, setPreference, toggleWorkView } from '../preferences.ts'
+import { BACKDROP_CHOICES, DENSITY_CHOICES, MOTION_CHOICES, backdropLevel, setPreference } from '../preferences.ts'
 import { movedFrom, projectOf, rowStatus, sessionBranch } from '../sessions.ts'
 import { sectionLabel, settingsSections } from '../settings/sections.ts'
 import { paletteSettingsSections, settingsKeywords } from '../settings/search.ts'
@@ -148,6 +148,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
   useShortcutBindings()
   const {
     snapshot,
+    remoteStageActive,
     catalog,
     access,
     route,
@@ -181,6 +182,12 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
     stopping,
     unread,
   } = shell
+  // The palette is the window's, drawn by the page's own shell: what it lists is this Mac's, and opening one of its
+  // sessions brings this Mac's workbench back on stage (`choose`).
+  const localSnapshot = snapshot
+  const localAccess = access
+  const selectLocalSession = choose
+  const localCatalog = localSnapshot.catalog
   const now = useMinuteClock()
   const fileContext = route.start ? shell.draftFileContext : readingFileContext
   const fileTabs = route.start ? shell.draftFileTabs : readingFileTabs
@@ -192,12 +199,13 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
   }
   /** A command for the open session, whose columns a page entry or 看板 hides: it goes back to them to show its result. */
   const inSession = (run: () => void) => () => {
+    shell.returnToLocalStage()
     shell.showChat()
     setRoute({ entry: 'sessions' })
     run()
   }
 
-  const allowed = settingsSections(snapshot, access)
+  const allowed = settingsSections(localSnapshot, localAccess, shell.remoteControl !== null)
   const canSearchFiles =
     catalog?.features?.fileSearch === true && catalog.features.filePreview === true && readsProjectFiles(snapshot.device.dataScope)
   const canDefineAgents = allowed.includes('engines')
@@ -212,13 +220,14 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
     [folders],
   )
 
-  const allAgents = useMemo(() => listedAgents(snapshot), [snapshot.customAgents, snapshot.generalAgent])
+  const allAgents = useMemo(() => listedAgents(localSnapshot), [localSnapshot.customAgents, localSnapshot.generalAgent])
   const myAgents: PaletteEntry[] = (allAgents ?? []).map(agent => ({
     id: `my-agent:${agent.id}`,
     label: agent.name,
     ...(agent.description ? { sub: agent.description } : {}),
     icon: <AgentAvatar avatar={agent.avatar} size={16} />,
     run: () => {
+      shell.returnToLocalStage()
       shell.openMyAgent({ id: agent.id })
     },
   }))
@@ -227,7 +236,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
   // These are already authorized, projected rows. Typing here never sends a query to other computers.
   const remote = useMemo(() => {
     const rows: PaletteEntry[] = []
-    if (!desktopComputers?.activeHostId) return rows
+    if (!desktopComputers || currentShell()?.remote) return rows
     for (const computer of desktopComputers.computers) {
       if (computer.local) continue
       const { name, hostId } = computer
@@ -285,14 +294,14 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
   }, [desktopComputers, navigateComputer, switchToComputer, showSettings])
   const frozen = connection === 'reconnecting' || connection === 'offline'
   const sessionEntry = useMemo(() => {
-    const workspaces = catalog?.workspaces ?? []
+    const workspaces = localCatalog?.workspaces ?? []
     const at = new Date(now)
-    return (task: (typeof snapshot.tasks)[number]): PaletteEntry => {
+    return (task: (typeof localSnapshot.tasks)[number]): PaletteEntry => {
       const project = projectOf(task, workspaces)
-      const harness = catalog?.harnesses.find(item => item.id === task.harnessId)
+      const harness = localCatalog?.harnesses.find(item => item.id === task.harnessId)
       // Where it lives: Code, or the Agent it was delegated to (found by the Agent's name as well).
       const ownerId = topicOwner(task)
-      const owner = ownerId ? findAgent(snapshot, ownerId) : undefined
+      const owner = ownerId ? findAgent(localSnapshot, ownerId) : undefined
       const agent = ownerId ? ownerName(allAgents, ownerId) : undefined
       const sub = [project?.name, agent, task.archived ? COPY.archived : ''].filter(Boolean).join(' · ')
       const branch = sessionBranch(task)
@@ -321,17 +330,16 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
         ),
         description: [statusLabel(status, task.live), time].filter(Boolean).join(' · '),
         run: () => {
-          choose(task.id)
+          selectLocalSession(task.id)
         },
       }
     }
   }, [
-    catalog?.workspaces,
-    catalog?.harnesses,
+    localCatalog?.workspaces,
+    localCatalog?.harnesses,
     allAgents,
-    snapshot.customAgents,
-    snapshot.generalAgent,
-    choose,
+    localSnapshot,
+    selectLocalSession,
     spaces,
     locale,
     selectedId,
@@ -342,19 +350,19 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
   ])
   // A session its conversation left for another Harness is found as the one it went on in; hidden review and room backing sessions stay out.
   const listed = useMemo(() => {
-    const left = movedFrom(snapshot.tasks)
-    return snapshot.tasks.filter(task => !left.has(task.id) && !task.reviewOf && !task.roomOf)
-  }, [snapshot.tasks])
+    const left = movedFrom(localSnapshot.tasks)
+    return localSnapshot.tasks.filter(task => !left.has(task.id) && !task.reviewOf && !task.roomOf)
+  }, [localSnapshot.tasks])
   const reviewSessionIds = useMemo(
-    () => new Set(snapshot.tasks.filter(task => task.reviewOf !== undefined).map(task => task.id)),
-    [snapshot.tasks],
+    () => new Set(localSnapshot.tasks.filter(task => task.reviewOf !== undefined).map(task => task.id)),
+    [localSnapshot.tasks],
   )
   const hasVisibleApprovals = useMemo(
-    () => snapshot.approvals.some(approval => !reviewSessionIds.has(approval.sessionId)),
-    [snapshot.approvals, reviewSessionIds],
+    () => localSnapshot.approvals.some(approval => !reviewSessionIds.has(approval.sessionId)),
+    [localSnapshot.approvals, reviewSessionIds],
   )
   // The session already in front of you is not a way anywhere; one under 看板, a page or the start screen still is.
-  const open = route.entry === 'sessions' && !route.start && !shell.board ? selectedId : null
+  const open = !remoteStageActive && route.entry === 'sessions' && !route.start && !shell.board ? selectedId : null
   const recent = useMemo(() => recentSessions(listed, 4, open).map(sessionEntry), [listed, sessionEntry, open])
   const sessions = useMemo(
     () => listed.toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(sessionEntry),
@@ -362,7 +370,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
   )
 
   const agents: PaletteEntry[] = allowed.includes('engines')
-    ? (catalog?.harnesses ?? [])
+    ? (localCatalog?.harnesses ?? [])
         .filter(harness => harness.editable || harness.offer)
         .map(harness => ({
           id: `agent:${harness.id}`,
@@ -526,7 +534,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
             ...keys('usage'),
             run: () => {
               closePalette()
-              openUsage({ view: 'limits' })
+              openUsage(shell.api, { view: 'limits' })
             },
           },
         ]
@@ -615,7 +623,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
       icon: glyph(shell.board ? MessagesSquare : SquareKanban),
       root: true,
       ...keys('view'),
-      run: toggleWorkView,
+      run: () => shell.showView(shell.board ? 'chat' : 'board'),
     },
     ...(['system', 'light', 'dark'] as const).map(theme => ({
       id: `theme:${theme}`,

@@ -3,6 +3,7 @@ import { escapeSecurityText, type WorkItem } from '@latch-code/protocol'
 import { Dialog } from '@latch-code/ui'
 import { SessionComposer } from '../shell/SessionComposers.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
+import { useLasting } from '../hooks/useMounted.ts'
 
 /**
  * 再开一个 (开始 while it has none): the home's own input in a dialog, its text the 待办's 要求 and its project the
@@ -32,7 +33,7 @@ export function ItemPageStart({
   const latest = useRef({ shell, onClose })
   latest.current = { shell, onClose }
   // Opening moves 对话 to its start screen, where the new-session input lives, and puts it back on close.
-  useEffect(() => {
+  useLasting(() => {
     const { shell: opened } = latest.current
     before.current = opened.route
     opened.submission.setStay(true)

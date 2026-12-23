@@ -561,6 +561,20 @@
     color: var(--plugin-art-ink);
   }
 
+  /* 设置 › 插件: smaller on a plugin's row, and on its page on a phone. */
+  .plugin-nav-title-group .plugin-market-icon {
+    width: var(--sp-28);
+    height: var(--sp-28);
+    border-radius: var(--r-6);
+  }
+  @media (max-width: 599px) {
+    .plugin-detail-hero-main .plugin-market-icon {
+      width: var(--sp-40);
+      height: var(--sp-40);
+      border-radius: var(--r-8);
+    }
+  }
+
   .plugin-market-inline-icon {
     display: inline-flex;
     flex: none;
@@ -586,17 +600,6 @@
   .plugin-mutation-dialog .ui-dialog-footer,
   .plugin-market-dialog .ui-dialog-footer {
     flex-wrap: wrap;
-  }
-
-  /* Keep the result beside the action even when someone is reading a long source file. */
-  .plugin-write-feedback {
-    flex-basis: 100%;
-    min-width: 0;
-    max-height: 30dvh;
-    overflow: auto;
-    display: grid;
-    gap: var(--sp-8);
-    font-size: var(--fs-ui);
   }
 
   .ui-sheet.plugin-market-dialog .ui-dialog-note {
@@ -718,24 +721,6 @@
     background: var(--sunken);
     font-size: var(--fs-ui);
     line-height: var(--lh-ui);
-  }
-
-  .plugin-applied-result {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-10);
-    padding: var(--sp-16);
-    border: 1px solid var(--line);
-    border-radius: var(--r-12);
-    background: var(--sunken);
-    color: var(--ink);
-    font-size: var(--fs-prose);
-    font-weight: 500;
-    line-height: var(--lh-prose);
-  }
-
-  .plugin-applied-result .ui-icon {
-    color: var(--green);
   }
 
   .plugin-market-facts {

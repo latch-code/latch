@@ -1,4 +1,3 @@
-import '../styles/lazy/agents.css'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ProfileSlot } from './ProfileSlot.tsx'
@@ -33,8 +32,10 @@ import {
   EditGlyph,
   PlusGlyph,
 } from '@latch-code/ui'
-import { api, newRequestId } from '../core/api.ts'
+import { newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import { isActive } from '../format.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
@@ -190,6 +191,7 @@ export function AgentProfile({
   phone?: boolean
   onClose: () => void
 }) {
+  const api = useApi()
   const { snapshot, catalog, connection, access } = shell
   const unreachable = unreachableWords(connection, snapshot.hostName)
   const offline = unreachable !== undefined
@@ -246,12 +248,12 @@ export function AgentProfile({
       void refreshShell()
     }, [reloadComputer, refreshShell]),
   )
-  useEffect(() => {
+  useLasting(() => {
     setView(viewOf(section))
     if (section === 'memory') setTab('memory')
     body.current?.scrollTo({ top: 0 })
   }, [section, nonce])
-  useEffect(() => {
+  useLasting(() => {
     writes.clear()
   }, [owner, writes.clear])
   const locked = detail.read.state === 'locked'
@@ -343,7 +345,7 @@ export function AgentProfile({
         // Best-effort background sync; live session controls also expose direct retry/verification.
       }
     },
-    [settle, canRun, offline, chat, snapshot.tasks, catalog, shell, refreshShell],
+    [api, settle, canRun, offline, chat, snapshot.tasks, catalog, shell, refreshShell],
   )
 
   const back = (
@@ -590,6 +592,8 @@ export function AgentProfile({
             writes={scheduleWrites}
             offline={offline}
             unreachable={unreachable}
+            timezone={snapshot.timezone}
+            computerLabel={shell.layer ? shell.computer : undefined}
             onOpenSession={shell.choose}
             onReload={settle}
             prefill={prefill}
@@ -716,7 +720,8 @@ function AgentSettingsView({
             </FoldHeader>
             <Collapse open={showRuntimeExpanded} onReveal={() => onRuntimeOpenChange(true)}>
               <div className="helper-more-stack">
-                {catalog.features?.agentWorkComputer && access.local && canRun && (
+                {/* Converged legacy proxy binding: keep existing bindings inspectable/removable, do not create new proxies. */}
+                {effective.workComputer && catalog.features?.agentWorkComputer && access.local && canRun && (
                   <AgentWorkComputerField
                     target={effective.workComputer}
                     disabled={controlDisabled}
@@ -726,7 +731,13 @@ function AgentSettingsView({
                     }}
                   />
                 )}
-                {phone && effective.workComputer && <AgentWorkDestination owner={owner} target={effective.workComputer} />}
+                {phone && effective.workComputer && (
+                  <AgentWorkDestination
+                    owner={owner}
+                    target={effective.workComputer}
+                    onNavigateInline={(hostId, agentId) => shell.navigateComputer(hostId, { kind: 'agent', agentId })}
+                  />
+                )}
                 <ComputerSection
                   hostName={snapshot.hostName}
                   read={computerRead}

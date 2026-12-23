@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Button, ConfirmDialog, InlineNotice } from '@latch-code/ui'
 import { errorMessage, MessageError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { addressRows, readPolicy, removeFromPolicy, type PolicyView } from '../core/policyView.ts'
 import { NOTICE_COPY, PROVIDER_COPY } from '../core/securityCopy.ts'
 import { NoteLine, SettingsGroup, SettingsRow } from './common.tsx'
@@ -27,16 +28,17 @@ export function ConfirmedAddresses({
   revision: string
   onChanged: () => void
 }) {
+  const api = useApi()
   const [policy, setPolicy] = useState<PolicyView | null>(null)
   const [error, setError] = useState('')
   const [removing, setRemoving] = useState<Removal | null>(null)
   const [auditMissing, setAuditMissing] = useState(false)
   const load = useCallback(() => {
     setError('')
-    return readPolicy().then(setPolicy, (cause: unknown) => {
+    return readPolicy(api).then(setPolicy, (cause: unknown) => {
       setError(errorMessage(cause))
     })
-  }, [])
+  }, [api])
   useEffect(() => {
     void load()
   }, [load, revision])
@@ -115,7 +117,7 @@ export function ConfirmedAddresses({
           }}
           onConfirm={async () => {
             try {
-              const result = await removeFromPolicy({
+              const result = await removeFromPolicy(api, {
                 ...(removing.address ? { address: removing.address } : {}),
                 ...(removing.allowance ? { allowance: removing.allowance } : {}),
               })

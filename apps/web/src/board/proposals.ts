@@ -9,7 +9,9 @@ import {
 } from '@latch-code/protocol'
 import { findAgent } from '../agents/model.ts'
 import { AGENT_SPACE_COPY } from '../agents/spaceCopy.ts'
-import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
+import { ApiError, errorMessage, newRequestId } from '../core/api.ts'
+import { storageScope, type HostRef } from '../core/apiHost.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { harnessName } from '../core/harnessName.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { unconfirmedReason } from '../core/sendingMessage.ts'
@@ -89,10 +91,10 @@ type ProposalTarget = Pick<WorkProposalSummary, 'id' | 'revision'> & Partial<Pic
 const PROPOSAL_ID = /^wpp_[A-Za-z0-9_-]{22}$/u
 const MAX_STORED = 256_000
 
-function readRequests(key: string, deviceId: string, all: boolean): Map<string, ProposalRequest> {
+function readRequests(api: HostRef, key: string, deviceId: string, all: boolean): Map<string, ProposalRequest> {
   const stored = new Map<string, ProposalRequest>()
   try {
-    if (!storageDeviceCurrent(location.origin, deviceId)) return stored
+    if (!storageDeviceCurrent(storageScope(api), deviceId)) return stored
     const raw = readStorage('sessionStorage', key)
     if (!raw || raw.length > MAX_STORED || containsSecret(raw)) return stored
     const rows = JSON.parse(raw) as Array<[string, ProposalRequest]>
@@ -120,9 +122,10 @@ export type ProposalWriteResult = { ok: true; itemIds?: string[] } | { ok: false
  * replaced by another meanwhile. Each names the revision the person saw.
  */
 export function useProposalWrites(refresh: () => Promise<void>, { device, tasks }: Pick<AppSnapshot, 'device' | 'tasks'>) {
-  const key = `latch.board.proposals.${location.origin}.${device.id}`
+  const api = useApi()
+  const key = `latch.board.proposals.${storageScope(api)}.${device.id}`
   const all = device.dataScope === 'all'
-  const [saved] = useState(() => readRequests(key, device.id, all))
+  const [saved] = useState(() => readRequests(api, key, device.id, all))
   const [states, setStates] = useState<ReadonlyMap<string, ProposalWriteState>>(
     () =>
       new Map(
@@ -145,7 +148,7 @@ export function useProposalWrites(refresh: () => Promise<void>, { device, tasks 
     || (!request.private && (!request.sessionId || authority.current.tasks.some(task => task.id === request.sessionId)))
   const save = useCallback(() => {
     try {
-      if (!storageDeviceCurrent(location.origin, device.id)) return
+      if (!storageDeviceCurrent(storageScope(api), device.id)) return
       const rows = [...requests.current].filter(([, request]) => {
         const encoded = JSON.stringify(request)
         const edits = request.action === 'accept' ? (request.body.entries as WorkProposalEntryEdit[] | undefined) : undefined
@@ -157,7 +160,7 @@ export function useProposalWrites(refresh: () => Promise<void>, { device, tasks 
     } catch {
       // The current tab still has the requests if storage is unavailable.
     }
-  }, [device.id, key])
+  }, [api, device.id, key])
   useEffect(() => {
     if (!all)
       for (const [id, request] of requests.current) {
@@ -216,7 +219,7 @@ export function useProposalWrites(refresh: () => Promise<void>, { device, tasks 
         flights.current.delete(id)
       }
     },
-    [refresh, save],
+    [refresh, save, api],
   )
   const accept = useCallback(
     (proposal: ProposalTarget, entries?: WorkProposalEntryEdit[]) =>

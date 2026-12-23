@@ -3,6 +3,7 @@ import { Ticket } from 'lucide-react'
 import type { HarnessInfo } from '@latch-code/protocol'
 import { AlertGlyph, Button, CheckGlyph, Collapse, Icon, WarningGlyph } from '@latch-code/ui'
 import { harnessName } from '../composerChoice.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import type { HarnessLimits } from './limits.ts'
 import {
@@ -86,6 +87,7 @@ export function QuotaResetCard({
   autoArm?: boolean
 }) {
   useLocale()
+  const api = useApi()
   const state = useQuotaResetState(harness.id)
   const promptId = useId()
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -100,9 +102,9 @@ export function QuotaResetCard({
     if (!autoArm || !visible) return
     clearUsageArmReset(harness.id)
     if (availableCount > 0 && asks && !offline && limits.hasUsage) {
-      armQuotaReset(harness.id)
+      armQuotaReset(api, harness.id)
     }
-  }, [autoArm, visible, harness.id, availableCount, asks, offline, limits.hasUsage])
+  }, [api, autoArm, visible, harness.id, availableCount, asks, offline, limits.hasUsage])
 
   const prevPhase = useRef<QuotaResetPhase | undefined>(undefined)
   useEffect(() => {
@@ -126,7 +128,7 @@ export function QuotaResetCard({
   const remainingAfter = Math.max(0, availableCount - 1)
 
   const cancelAndRestoreFocus = () => {
-    cancelQuotaReset(harness.id)
+    cancelQuotaReset(api, harness.id)
     requestAnimationFrame(() => {
       triggerRef.current?.focus()
     })
@@ -176,7 +178,7 @@ export function QuotaResetCard({
             size="sm"
             variant={limits.state === 'limited' ? 'primary' : 'outline'}
             onClick={() => {
-              armQuotaReset(harness.id)
+              armQuotaReset(api, harness.id)
             }}>
             {COPY.usePass}
           </Button>
@@ -203,7 +205,7 @@ export function QuotaResetCard({
                   loading={state.phase === 'submitting'}
                   loadingLabel={COPY.resetting}
                   onClick={() => {
-                    void submitQuotaReset(harness.id)
+                    void submitQuotaReset(api, harness.id)
                   }}>
                   {COPY.confirm}
                 </Button>
@@ -225,7 +227,7 @@ export function QuotaResetCard({
                   size="xs"
                   variant="ghost"
                   onClick={() => {
-                    abandonQuotaReset(harness.id)
+                    abandonQuotaReset(api, harness.id)
                   }}>
                   {COPY.abandon}
                 </Button>
@@ -234,7 +236,7 @@ export function QuotaResetCard({
                   variant="outline"
                   disabled={offline || !asks}
                   onClick={() => {
-                    void submitQuotaReset(harness.id)
+                    void submitQuotaReset(api, harness.id)
                   }}>
                   {COPY.check}
                 </Button>
@@ -255,7 +257,7 @@ export function QuotaResetCard({
                   size="xs"
                   variant="ghost"
                   onClick={() => {
-                    cancelQuotaReset(harness.id)
+                    cancelQuotaReset(api, harness.id)
                   }}>
                   {COPY.dismiss}
                 </Button>
@@ -264,7 +266,7 @@ export function QuotaResetCard({
                   variant="outline"
                   disabled={offline || !asks}
                   onClick={() => {
-                    void submitQuotaReset(harness.id)
+                    void submitQuotaReset(api, harness.id)
                   }}>
                   {COPY.retry}
                 </Button>

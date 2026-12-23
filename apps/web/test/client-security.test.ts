@@ -15,7 +15,7 @@ import type {
 import { sha256Hex } from '@latch-code/core/node-kit'
 import { SECURITY_VECTORS_FILE, testHarness } from '@latch-code/testkit'
 import { hashDisplay as hostHashDisplay } from '@latch-code/host/crypto'
-import { ApiError, ApiTimeoutError } from '../src/core/api.ts'
+import { ApiError, ApiTimeoutError, pageApi } from '../src/core/api.ts'
 import { choiceKind, DecisionRequests, rejectionNoteFor, retryApprovalOption, settledOutcome } from '../src/core/approvalDecision.ts'
 import { cancelAnswer, CancelRequests } from '../src/core/cancelRequest.ts'
 import {
@@ -90,6 +90,7 @@ import type { LatchShell } from '../src/core/shell.ts'
 import { setLocale } from '../src/core/i18n.ts'
 import { settingsSections } from '../src/settings/SettingsPage.tsx'
 import { authStateFor, renewalFailureOf } from '../src/core/useHarness.ts'
+import { fakeHostApi } from './host-api.ts'
 
 interface Vectors {
   base32: { cases: Array<{ utf8: string; base32: string }> }
@@ -126,6 +127,8 @@ const device = (extra: Partial<CurrentDevice> = {}): CurrentDevice => ({
   renewAfter: '2100-01-01T00:00:00.000Z',
   ...extra,
 })
+/** A browser's access on the Host that serves the page. */
+const accessOf = (snapshot: AppSnapshot) => deviceAccess(snapshot, null, pageApi)
 const desktop: LatchShell = { kind: 'electron', devMode: true, platform: 'darwin' }
 const allScopes: DeviceScope[] = ['view', 'run', 'approve:standard', 'approve:elevated', 'admin', 'secrets']
 const approval = (extra: Partial<Approval> = {}): Approval => ({
@@ -309,23 +312,30 @@ describe('approval gating', () => {
 
 describe('session and harness gating', () => {
   it('opens a session to any device with the scope, whatever its Harness; only a stopped session or a missing scope closes it', () => {
-    const browser = deviceAccess(snapshotOf(device()), null)
+    const browser = accessOf(snapshotOf(device()))
     expect(composerGate({ summary: {}, access: browser })).toEqual({ kind: 'open' })
     expect(composerGate({ summary: { permissionDrift: true }, access: browser })).toEqual({ kind: 'stopped' })
-    expect(composerGate({ summary: {}, access: deviceAccess(snapshotOf(device({ status: 'review', scopes: ['view'] })), null) }).kind).toBe(
+    expect(composerGate({ summary: {}, access: accessOf(snapshotOf(device({ status: 'review', scopes: ['view'] }))) }).kind).toBe(
       'read-only',
     )
   })
 
+  it('is not at the Host’s own computer when another one, reached through an SSH tunnel, says its listener is local', () => {
+    const snapshot = snapshotOf(device({ listener: 'unix', scopes: allScopes }))
+    // The same words from the page's own Host do make it local.
+    expect(deviceAccess(snapshot, desktop, pageApi)).toMatchObject({ local: true, admin: true })
+    expect(deviceAccess(snapshot, desktop, fakeHostApi('b'.repeat(52)))).toMatchObject({ local: false, admin: true })
+  })
+
   it('opens a session an assistant ran only to be read, on every device', () => {
     const summary = { personal: { assistantId: 'asst_1' } }
-    for (const access of [deviceAccess(snapshotOf(device()), null), deviceAccess(snapshotOf(device({ scopes: ['view'] })), null)])
+    for (const access of [accessOf(snapshotOf(device())), accessOf(snapshotOf(device({ scopes: ['view'] })))])
       expect(composerGate({ summary, access })).toEqual({ kind: 'read-only', text: '这个会话来自已移除的 Agent，只能查看' })
   })
 
   it('reads a session whose worktree was removed on every device, with the reason behind its Hint', () => {
     const summary = { worktree: { branch: 'latch/x', removed: true as const } }
-    for (const access of [deviceAccess(snapshotOf(device()), null), deviceAccess(snapshotOf(device({ scopes: ['view'] })), null)]) {
+    for (const access of [accessOf(snapshotOf(device())), accessOf(snapshotOf(device({ scopes: ['view'] })))]) {
       const gate = composerGate({ summary, access })
       expect(gate).toMatchObject({ kind: 'read-only', text: '只能查看', reason: expect.stringContaining('工作树已移除') })
     }
@@ -371,7 +381,7 @@ describe('a Host of the previous build (no snapshot.host)', () => {
   } as unknown as AppSnapshot
 
   it('falls back to the old rules: plain approvals, owner settings, no device pages, no L3 gating', () => {
-    const access = deviceAccess(legacy, null)
+    const access = accessOf(legacy)
     expect(access).toMatchObject({ legacy: true, local: false, admin: true, device: null })
     expect(settingsSections(legacy, access)).toEqual([
       'general',
@@ -385,7 +395,7 @@ describe('a Host of the previous build (no snapshot.host)', () => {
     ])
     expect(composerGate({ summary: {}, access })).toEqual({ kind: 'open' })
     expect(labels(approvalActions(approval({ risk: 'R2' }), access.device))).toEqual(['允许一次', '本会话始终允许', '拒绝'])
-    const controller = deviceAccess({ ...legacy, device: { ...legacy.device, role: 'controller' } } as unknown as AppSnapshot, null)
+    const controller = accessOf({ ...legacy, device: { ...legacy.device, role: 'controller' } } as unknown as AppSnapshot)
     expect(controller.admin).toBe(false)
     expect(DEVICE_PERMISSION_COPY.legacyHost).toBe('这台 Mac 上的 Latch 还是旧版本，重新启动后才能确认设备。')
   })
@@ -1139,7 +1149,8 @@ describe('local confirmation', () => {
     try {
       const preset = { id: 'custom', name: '自定义 OpenAI 兼容', kind: 'openai-compatible' as const, baseURL: '', requiresKey: false }
       const models = ['lab-model']
-      keepProviderDraft({
+      const api = fakeHostApi()
+      keepProviderDraft(api, {
         preset,
         name: '实验室',
         kind: 'openai-compatible',
@@ -1149,13 +1160,15 @@ describe('local confirmation', () => {
         defaultModel: 'lab-model',
       })
       models.push('changed later')
-      expect(peekProviderDraft('custom')).toMatchObject({ name: '实验室', apiKey: 'sk-typed', models: ['lab-model'] })
-      expect(peekProviderDraft('ollama')).toBeUndefined()
+      expect(peekProviderDraft(api, 'custom')).toMatchObject({ name: '实验室', apiKey: 'sk-typed', models: ['lab-model'] })
+      expect(peekProviderDraft(api, 'ollama')).toBeUndefined()
+      // A key typed for one computer is never handed to another's form.
+      expect(peekProviderDraft(fakeHostApi('h-other'), 'custom')).toBeUndefined()
       dropProviderDraft()
-      expect(peekProviderDraft()).toBeUndefined()
-      keepProviderDraft({ preset, name: '实验室', kind: 'openai-compatible', baseURL: '', apiKey: '', models: [], defaultModel: '' })
+      expect(peekProviderDraft(api)).toBeUndefined()
+      keepProviderDraft(api, { preset, name: '实验室', kind: 'openai-compatible', baseURL: '', apiKey: '', models: [], defaultModel: '' })
       vi.advanceTimersByTime(10 * 60_000)
-      expect(peekProviderDraft()).toBeUndefined()
+      expect(peekProviderDraft(api)).toBeUndefined()
     } finally {
       vi.useRealTimers()
     }

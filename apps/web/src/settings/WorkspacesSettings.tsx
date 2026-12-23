@@ -2,9 +2,18 @@ import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react'
 import { FolderPlus, GitBranch } from 'lucide-react'
 import { escapeSecurityText, type AppSnapshot, type WorkspaceInfo } from '@latch-code/protocol'
 import { isHeadlessHost, type DeviceAccess } from '../core/permissions.ts'
-import { api, errorMessage, MessageError } from '../core/api.ts'
+import { errorMessage, MessageError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { computerName, describeFailure, SETUP_COPY } from '../core/securityCopy.ts'
-import { currentShell, revealLabel, shellFolders, shellRemoteControl, type FolderResult, type ShellFolders } from '../core/shell.ts'
+import {
+  currentShell,
+  revealLabel,
+  shellFolders,
+  shellRemoteControl,
+  type FolderResult,
+  type ShellFolders,
+  type ShellRemoteControl,
+} from '../core/shell.ts'
 import { DELETION_COPY } from '../deletionCopy.ts'
 import { basename } from '../format.ts'
 import { ProjectIcon, projectFolders } from '../projects.tsx'
@@ -13,6 +22,7 @@ import { ConfirmDialog } from '../components/overlays.tsx'
 import { RemoteFolderDialog } from '../components/RemoteFolderDialog.tsx'
 import {
   Button,
+  Icon,
   InlineNotice,
   Menu,
   PromptDialog,
@@ -23,7 +33,7 @@ import {
   EditGlyph,
   TrashGlyph,
 } from '@latch-code/ui'
-import { FoldRows, IconTile, Loading, MiddleEllipsis, moreButton, NoteLine, ObjectRow, SettingsGroup, SettingsRow } from './common.tsx'
+import { FoldRows, Loading, MiddleEllipsis, moreButton, NoteLine, ObjectRow, SettingsGroup, SettingsRow } from './common.tsx'
 import { ProjectEditor } from './ProjectEditor.tsx'
 import { useCloneProject } from './CloneProject.tsx'
 import { SettingsPages } from './navigation.tsx'
@@ -257,20 +267,24 @@ function draggedFolders(event: DragEvent): 'folders' | 'files' | 'none' {
 export function WorkspacesSettings({
   snapshot,
   access,
+  remoteControl: givenRemoteControl,
   onChanged,
   onOpenSession,
 }: {
   snapshot: AppSnapshot
   access: Pick<DeviceAccess, 'admin'>
+  /** Bound SSH control plane when editing a remote SSH-managed computer inside Mac's unified Settings. */
+  remoteControl?: ShellRemoteControl | null
   onChanged: () => void
   onOpenSession?: (id: string) => void
 }) {
+  const api = useApi()
   const owner = access.admin
-  const folders = owner ? shellFolders() : null
-  const remoteControl = !owner ? shellRemoteControl() : null
+  const folders = owner ? shellFolders(api) : null
+  const remoteControl = givenRemoteControl !== undefined ? givenRemoteControl : !owner ? shellRemoteControl(api) : null
   const headless = isHeadlessHost(snapshot)
   // Another computer's page in the desktop app has no folder panel to restart into: it says where to add, as a browser does.
-  const desktop = currentShell() !== null && currentShell()?.remote !== true
+  const desktop = api.own && currentShell() !== null && currentShell()?.remote !== true
   const [workspaces, setWorkspaces] = useState<WorkspaceInfo[] | null>(snapshot.catalog?.workspaces ?? null)
   const [remoteDialog, setRemoteDialog] = useState<{ tab: 'browse' | 'clone'; project?: WorkspaceInfo } | null>(null)
   const [error, setError] = useState('')
@@ -293,7 +307,7 @@ export function WorkspacesSettings({
     } catch (cause) {
       setError(errorMessage(cause))
     }
-  }, [owner, snapshot.catalog?.workspaces])
+  }, [api, owner, snapshot.catalog?.workspaces])
   useEffect(() => {
     void load()
   }, [load])
@@ -415,7 +429,7 @@ export function WorkspacesSettings({
             )}
             {projects.length === 0 && (
               <SettingsRow
-                leading={<IconTile icon={FolderGlyph} />}
+                leading={<Icon icon={FolderGlyph} size={16} />}
                 title={COPY.noProjects}
                 {...(folders ? { description: COPY.chooseFirst } : {})}
               />
@@ -451,7 +465,7 @@ export function WorkspacesSettings({
                 <ObjectRow
                   className="project-row"
                   label={COPY.defaultFolder}
-                  leading={<IconTile icon={FolderGlyph} />}
+                  leading={<Icon icon={FolderGlyph} size={16} />}
                   title={<span className="settings-row-name">{COPY.defaultFolder}</span>}
                   description={<MiddleEllipsis text={escapeSecurityText(start.path)} />}
                   trailing={

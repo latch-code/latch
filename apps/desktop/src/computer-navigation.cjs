@@ -1,142 +1,85 @@
 'use strict'
 
-// IPC may name a destination the local sidebar has actually been shown. A Host cannot supply
-// an arbitrary route, URL, or path, even when a page and the registered computer go out of sync.
-const AGENT_TABS = new Set(['home', 'memory', 'settings', 'code'])
-const CONTROL_SECTIONS = new Set(['workspaces', 'engines', 'providers'])
-const space = value => value === 'code' || value === 'agents'
-const member = (list, id) => typeof id === 'string' && list?.some(item => item.id === id) === true
+/** How long a click waits to learn which API a computer speaks before the main window's page takes it over. */
+const PROBE_WAIT_MS = 3_000
+const NOT_FOUND = Object.freeze({ ok: false, error: 'computer-not-found', message: '找不到这台电脑。' })
+const SWITCH_FAILED = Object.freeze({ ok: false, error: 'computer-switch-failed', message: '无法切换到这台电脑，请稍后再试。' })
+/** The person asked for another place meanwhile: nothing failed, and nothing was opened. */
+const SUPERSEDED = Object.freeze({ ok: false, error: 'superseded', message: '' })
+/** This device was removed there, or another Host answers at the address: nothing new starts on it. */
+const REFUSING_STATES = new Set(['revoked', 'wrong-host'])
 
-function destinationFor(computer, input, knowsSession, managed) {
-  if (!computer || computer.local || computer.state !== 'online' || !input || typeof input !== 'object' || Array.isArray(input)) return
-  const { kind } = input
-  switch (kind) {
-    case 'session':
-      if (typeof input.taskId === 'string' && knowsSession(input.taskId)) return { kind, taskId: input.taskId }
-      break
-    case 'new-session':
-      if (!computer.canRun) return
-      if (input.workspaceId === undefined) return { kind }
-      if (member(computer.projects, input.workspaceId)) return { kind, workspaceId: input.workspaceId }
-      break
-    case 'agent':
-      if (!member(computer.agents, input.agentId)) return
-      if (input.tab === undefined) return { kind, agentId: input.agentId }
-      if (AGENT_TABS.has(input.tab)) return { kind, agentId: input.agentId, tab: input.tab }
-      break
-    case 'new-agent':
-      if (computer.agents && computer.canRun) return { kind }
-      break
-    case 'room':
-      if (member(computer.rooms, input.roomId)) return { kind, roomId: input.roomId }
-      break
-    case 'settings':
-      if (managed && CONTROL_SECTIONS.has(input.section)) return { kind, section: input.section }
-      break
-    case 'add-project':
-      if (managed) return { kind }
-      break
-    case 'space':
-      if (space(input.space) && (input.space === 'code' || computer.agents)) return { kind, space: input.space }
-      break
-  }
+/**
+ * Whether a computer speaks this build's API. The pinned health answer decides once there is one (a Host that names no
+ * version there is older than versions are); before it, what the computer's last directory said.
+ * @param {{ verified: boolean, apiVersion?: number }} seen
+ * @param {number | undefined} listedVersion
+ * @param {number} localVersion
+ * @returns {'same' | 'other' | 'unknown'}
+ */
+function apiOf(seen, listedVersion, localVersion) {
+  if (!seen.verified && listedVersion === undefined) return 'unknown'
+  return (seen.verified ? seen.apiVersion : listedVersion) === localVersion ? 'same' : 'other'
 }
 
-// Selection reports never authorize a navigation. Match them to the authoritative directory again on
-// every read: a newly-created conversation may be reported before the refresh, or access may have changed.
-function visiblePosition(computer, position, listed = _id => false) {
-  if (!computer || !position || !space(position.space) || computer.state === 'revoked') return
-  if (position.space === 'agents') {
-    if (!computer.agents) return
-    if (member(computer.rooms, position.roomId)) return { space: 'agents', roomId: position.roomId }
-    if (member(computer.agents, position.agentId)) return { space: 'agents', agentId: position.agentId }
-    return { space: 'agents' }
-  }
-  const selected = computer.sessions?.find(item => item.taskId === position.taskId)
-  return selected || (typeof position.taskId === 'string' && listed(position.taskId))
-    ? { space: 'code', taskId: position.taskId }
-    : { space: 'code' }
+/**
+ * Which window shows a computer. The main window's page drives this Mac and every computer that speaks this build's API,
+ * and shows one that does not answer as connecting or offline. Only a computer known to speak another version needs its
+ * own window. Whether the main window is open now does not matter: it is opened for this.
+ * @param {{ local: boolean, ownWindow: boolean, api: 'same' | 'other' | 'unknown', probed: boolean }} computer
+ * @returns {'main' | 'own' | 'probe'}
+ */
+function windowFor({ local, ownWindow, api, probed }) {
+  if (local) return 'main'
+  if (ownWindow) return 'own'
+  if (api === 'unknown' && !probed) return 'probe'
+  return api === 'other' ? 'own' : 'main'
 }
 
-/** Only the requested document may settle its navigation. Every exit path releases the timer and listener. */
-function createNavigation({ timeoutMs = 12_000 } = {}) {
-  let pending
-  let sequence = 0
-  function cancel() {
-    pending?.finish('superseded')
-  }
-  function send(contents, destination) {
-    cancel()
-    if (contents.isDestroyed()) return Promise.resolve('unavailable')
-    const id = ++sequence
-    return new Promise(resolve => {
-      const frame = contents.mainFrame
-      const finish = result => {
-        if (pending?.id !== id) return
-        pending = undefined
-        clearTimeout(timer)
-        contents.removeListener('destroyed', failed)
-        contents.removeListener('did-start-navigation', navigating)
-        resolve(result)
-      }
-      const failed = () => finish('unavailable')
-      const navigating = event => {
-        if (event.isMainFrame && !event.isSameDocument) failed()
-      }
-      const timer = setTimeout(failed, timeoutMs)
-      timer.unref?.()
-      pending = { id, frame, contents, finish }
-      contents.once('destroyed', failed)
-      contents.on('did-start-navigation', navigating)
-      try {
-        contents.send('latch:computers:destination', id, destination)
-      } catch {
-        failed()
-      }
-    })
-  }
-  function settle(event, id, result) {
-    if (!pending || id !== pending.id || event.sender !== pending.contents || event.senderFrame !== pending.frame) return false
-    if (event.sender.isDestroyed() || event.sender.mainFrame !== pending.frame) return false
-    pending.finish(result === 'opened' || result === 'draft' || result === 'busy' ? result : 'unavailable')
-    return true
-  }
-  return { send, settle, cancel }
+function settledWithin(promise, ms) {
+  let timer
+  const elapsed = new Promise(resolve => {
+    timer = setTimeout(resolve, ms)
+  })
+  return Promise.race([promise, elapsed]).finally(() => clearTimeout(timer))
 }
 
-/** Retire only a parked, untouched conversation. A draft, any direct interaction, an overlay
- * or another navigation keeps the live view. Remember only the last confirmed session ID. */
-function createViewRetention({ active, known, drop, limit = 2 }) {
-  const retained = new WeakSet()
-  const parked = new Map()
-  const positions = new Map()
-  function visit(entry, pin = false) {
-    parked.delete(entry)
-    if (pin) retained.add(entry)
-  }
-  function park(entry, taskId) {
-    if (retained.has(entry) || active(entry) || entry.position?.space !== 'code' || entry.position.taskId !== taskId) return
-    const generation = known(entry.hostId, taskId)
-    if (!generation) return
-    parked.set(entry, { taskId, generation })
-    for (const [candidate, position] of parked) {
-      if (parked.size <= limit) break
-      parked.delete(candidate)
-      if (
-        active(candidate)
-        || candidate.position?.taskId !== position.taskId
-        || position.generation !== known(candidate.hostId, position.taskId)
-      )
-        continue
-      positions.set(candidate.hostId, position)
-      drop(candidate)
+/**
+ * Goes to a place on a computer, for the tray, notifications, 新会话 and work Agents. `begin` marks this request as the
+ * latest and answers whether it still is, so a slow probe never pulls a window forward over a newer click.
+ * @typedef {{ destination?: { kind: string, taskId?: string, messageId?: string, agentId?: string }, draft?: string }} Place
+ * @param {{
+ *   localHostId: string,
+ *   computers: { isListed(): boolean, whenListed(): Promise<unknown>, proxyFor(hostId: string): any, stateOf(hostId: string): string | undefined, probe(hostId: string): Promise<unknown> },
+ *   begin: () => () => boolean,
+ *   hasOwnWindow: (hostId: string) => boolean,
+ *   api: (hostId: string, proxy: any) => 'same' | 'other' | 'unknown',
+ *   showInMain: (hostId: string, place: Place) => any,
+ *   showInOwn: (hostId: string, place: Place) => any,
+ *   probeWaitMs?: number,
+ * }} options
+ */
+function createPlaceOpener({ localHostId, computers, begin, hasOwnWindow, api, showInMain, showInOwn, probeWaitMs = PROBE_WAIT_MS }) {
+  /** @param {string} hostId @param {Place} [place] */
+  return async function goTo(hostId, place = {}) {
+    const isLatest = begin()
+    if (hostId === localHostId) return showInMain(hostId, place)
+    // The window opens before the saved list is read: a click on the tray or a notification that early waits for it.
+    if (!computers.isListed()) await computers.whenListed()
+    const proxy = computers.proxyFor(hostId)
+    if (!proxy) return NOT_FOUND
+    const choose = probed => windowFor({ local: false, ownWindow: hasOwnWindow(hostId), api: api(hostId, proxy), probed })
+    let target = choose(false)
+    if (target === 'probe') {
+      await settledWithin(computers.probe(hostId), probeWaitMs)
+      target = choose(true)
     }
+    if (computers.proxyFor(hostId) !== proxy) return NOT_FOUND
+    if (!isLatest()) return SUPERSEDED
+    const starts = place.destination !== undefined && place.destination.kind !== 'session'
+    if (starts && REFUSING_STATES.has(computers.stateOf(hostId) ?? '')) return SWITCH_FAILED
+    return target === 'own' ? showInOwn(hostId, place) : showInMain(hostId, place)
   }
-  function restore(hostId) {
-    const position = positions.get(hostId)
-    if (position && known(hostId, position.taskId) === position.generation) return { kind: 'session', taskId: position.taskId }
-  }
-  return { visit, park, restore, forget: hostId => positions.delete(hostId) }
 }
 
-module.exports = { createNavigation, destinationFor, visiblePosition, createViewRetention }
+module.exports = { apiOf, windowFor, createPlaceOpener }

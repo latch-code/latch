@@ -1,4 +1,5 @@
 import { SHELL_COPY } from './copy.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { useMemo, useRef, type ReactNode, type RefObject } from 'react'
 import { appRef, listedApps, originTitle, panelApps } from '../plugin-pages/model.ts'
@@ -28,7 +29,6 @@ import {
   PanelRightGlyph,
   EditGlyph,
   BranchGlyph,
-  LaptopGlyph,
   ScheduleGlyph,
   Icon,
 } from '@latch-code/ui'
@@ -47,11 +47,9 @@ import { listedAgents, readsAgents } from '../agents/model.ts'
 import { queueRoomSessionRef, roomsEnabled } from '../agents/rooms/roomsModel.ts'
 import { TopicFrame } from '../agents/TopicFrame.tsx'
 import { sessionSource } from '../sessionSource.ts'
-import { computerName } from '../core/securityCopy.ts'
+import { HeadComputer } from './WorkbenchNav.tsx'
 import { ComputerChip } from './ComputerChip.tsx'
 import { itemOfSession } from '../board/items.ts'
-import { openItemPage } from '../board/itemPage.ts'
-import { switchWorkView } from '../preferences.ts'
 import { defineCopy } from '../core/i18n.ts'
 
 const HEADER_COPY = defineCopy(
@@ -202,7 +200,7 @@ function ProjectCrumb({
   after,
   branchProject,
 }: {
-  /** Absent for a session in a folder of its own: 「不选项目」 keeps the way to its path. */
+  /** Absent for a session in a folder of its own: 「无项目」 keeps the way to its path. */
   project?: string | undefined
   /** The session works in this project's folder and this device may switch its branch. */
   branchProject?: string | undefined
@@ -563,13 +561,12 @@ export function SessionHeader({
   summary?: TaskSummary
   startingTitle?: string | undefined
   /** Known project, branch and computer while a new session start is still in flight, keeping the two-line head steady. */
-  startingMeta?:
-    | { project?: string | undefined; branch?: string | undefined; worktree?: boolean | undefined; computer?: string | undefined }
-    | undefined
+  startingMeta?: { project?: string | undefined; branch?: string | undefined; worktree?: boolean | undefined } | undefined
   harness?: Pick<HarnessInfo, 'capabilities' | 'status'> | undefined
   /** The basename of the session's working directory. */
   project?: string
-  computer?: string
+  /** The computer it is on (`HeadComputer`). */
+  computer?: ReactNode
   cancelling: boolean
   demo: boolean
   phone: boolean
@@ -656,6 +653,7 @@ export function SessionHeader({
               </h1>
             </div>
             <div className="topbar-session-meta">
+              {startingMeta && computer}
               {startingMeta?.project && (
                 <span className="topbar-crumb">
                   <span className="topbar-crumb-button" aria-disabled="true">
@@ -670,12 +668,6 @@ export function SessionHeader({
                       <BranchName branch={startingMeta.branch} title className="topbar-crumb-text" />
                     </span>
                   )}
-                </span>
-              )}
-              {startingMeta?.computer && (
-                <span className="topbar-computer">
-                  <Icon icon={LaptopGlyph} size={14} />
-                  <span className="topbar-crumb-text">{startingMeta.computer}</span>
                 </span>
               )}
             </div>
@@ -696,18 +688,13 @@ export function SessionHeader({
               </div>
             </div>
             <div className="topbar-session-meta">
+              {computer}
               {(project || (summary.mode !== 'chat' && summary.cwd)) && (
                 <ProjectCrumb project={project} summary={summary} after={crumb?.after} branchProject={branchProject}>
                   {crumb?.folders}
                 </ProjectCrumb>
               )}
               {item && <ItemLink item={item} />}
-              {computer && (
-                <span className="topbar-computer">
-                  <Icon icon={LaptopGlyph} size={14} />
-                  <span className="topbar-crumb-text">{computer}</span>
-                </span>
-              )}
             </div>
             {from && (
               <span className="topbar-crumb">
@@ -791,6 +778,7 @@ export function ConversationHeader({
     openSettings,
     entries,
   } = shell
+  const api = useApi()
   useShortcutBindings()
   const desktop = currentShell() !== null
   const changesKeys = shortcutKeys('changes', desktop) ?? undefined
@@ -903,8 +891,8 @@ export function ConversationHeader({
           project: place?.name,
           branch: startingBranch,
           worktree: Boolean(worktree),
-          computer: shell.access.local ? computerName(snapshot.hostName) : shell.computer,
         }}
+        computer={<HeadComputer shell={shell} />}
         cancelling={false}
         demo={usesDemoModel(snapshot, harnessId, model?.providerId)}
         phone={phone}
@@ -928,7 +916,7 @@ export function ConversationHeader({
       projectSummary={
         !shell.route.start && shell.savedProject && !summary?.personal && !summary?.agent && shell.renderProjectSummary(shell.savedProject)
       }
-      computer={shell.access.local ? computerName(snapshot.hostName) : shell.computer}
+      computer={<HeadComputer shell={shell} />}
       cancelling={selectedId !== null && stopping.has(selectedId)}
       demo={demo}
       phone={phone}
@@ -1006,8 +994,7 @@ export function ConversationHeader({
             item: {
               title: item.title,
               onOpen: () => {
-                openItemPage(snapshot.device.id, item.id)
-                switchWorkView('board')
+                shell.openItem(item.id)
               },
             },
           }

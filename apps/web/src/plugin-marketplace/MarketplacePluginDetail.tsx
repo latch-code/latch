@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { AppSnapshot, PluginInfo, PluginPackageDetail, PluginPackageSummary } from '@latch-code/protocol'
 import { Button, ChevronLeftGlyph, EmptyState, InlineNotice, Switch } from '@latch-code/ui'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
@@ -82,6 +83,7 @@ export function MarketplacePluginDetail({
   onOpenProvider?: ((providerId: string) => void) | undefined
   onOpenHarness?: ((agentId: string) => void) | undefined
 }) {
+  const api = useApi()
   useLocale()
   const audience = pluginAudienceKey(snapshot, access)
   const structureKey = pluginSnapshotKey(snapshot)
@@ -104,13 +106,13 @@ export function MarketplacePluginDetail({
   const loadPlugins = useCallback(async () => {
     if (!connected) return
     try {
-      const list = await readPluginList(audience, { fresh: true })
+      const list = await readPluginList(api, audience, { fresh: true })
       setPlugins(list)
       setError('')
     } catch (cause) {
       setError(errorMessage(cause))
     }
-  }, [audience, connected])
+  }, [api, audience, connected])
 
   useEffect(() => {
     void loadPlugins()

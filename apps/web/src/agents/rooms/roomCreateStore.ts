@@ -1,8 +1,11 @@
 import { useLayoutEffect, useSyncExternalStore } from 'react'
 import { containsSecret, type AppSnapshot } from '@latch-code/protocol'
-import { ApiError, errorMessage, isUncertain } from '../../core/api.ts'
+import { ApiError, errorMessage, isUncertain, type HostApi } from '../../core/api.ts'
+import { storageScope, type HostRef } from '../../core/apiHost.ts'
 import { storageDeviceCurrent } from '../../core/deviceStorageScope.ts'
-import { registerAgentDataCache } from '../useAgentData.ts'
+import { useApi } from '../../core/hostScope.tsx'
+import { snapshotAuthority } from '../../core/useHarness.ts'
+import { currentAgentDataAuthority, registerAgentDataCache } from '../useAgentData.ts'
 import { AGENT_ROOM_LIMITS, createAgentRoom, ensureWorkComputerAgent, type DirectRemoteRoomAgent } from './roomsModel.ts'
 
 export interface FrozenRoomCreateAttempt {
@@ -41,20 +44,40 @@ function initialState(): RoomCreateDraftState {
   }
 }
 
-let state: RoomCreateDraftState = initialState()
-// Stable per-target request IDs & resolved local proxy IDs kept outside component lifecycle so partial-failure
-// retries and modal close/reopen reuse bindings idempotently without duplicating remote proxies or rooms.
-const bindingRequestIds = new Map<string, string>()
-let generation = 0
-let resolvedBindings = new Map<string, string>()
+/**
+ * One Host's dialog (by `api.scope`): a group being made on one computer is never shown, retried or dropped by
+ * another's. Its request IDs and resolved local proxy IDs are kept outside the component's lifecycle so retries after a
+ * partial failure and closing and reopening the dialog reuse them without duplicating remote proxies or rooms.
+ */
+interface RoomCreateStore {
+  state: RoomCreateDraftState
+  generation: number
+  /** Whose attempt this is there (Host process, device, scopes); another's starts clean. */
+  authority: string | null | undefined
+  bindingRequestIds: Map<string, string>
+  resolvedBindings: Map<string, string>
+}
+
+const stores = new Map<string, RoomCreateStore>()
 const listeners = new Set<() => void>()
+
+function storeOf(api: HostRef): RoomCreateStore {
+  const scope = storageScope(api)
+  let store = stores.get(scope)
+  if (!store) {
+    store = { state: initialState(), generation: 0, authority: undefined, bindingRequestIds: new Map(), resolvedBindings: new Map() }
+    stores.set(scope, store)
+  }
+  return store
+}
 
 function emit(): void {
   for (const listener of listeners) listener()
 }
 
-function setState(updater: (current: RoomCreateDraftState) => RoomCreateDraftState): void {
-  state = updater(state)
+function setState(api: HostRef, updater: (current: RoomCreateDraftState) => RoomCreateDraftState): void {
+  const store = storeOf(api)
+  store.state = updater(store.state)
   emit()
 }
 
@@ -65,29 +88,37 @@ function subscribe(listener: () => void): () => void {
   }
 }
 
-export function resetRoomCreateStore(): void {
-  generation++
-  bindingRequestIds.clear()
-  resolvedBindings = new Map()
-  state = initialState()
+function resetStore(store: RoomCreateStore): void {
+  store.generation++
+  store.bindingRequestIds.clear()
+  store.resolvedBindings = new Map()
+  store.state = initialState()
+}
+
+/** Forgets one Host's dialog, or every Host's when none is named (signing out of this page). */
+export function resetRoomCreateStore(api?: HostRef): void {
+  if (api) resetStore(storeOf(api))
+  else for (const store of stores.values()) resetStore(store)
   emit()
 }
 
+// Another computer joining or leaving this window changes the page's authority too, and must not drop an attempt whose
+// outcome is unknown here: each Host's own authority is bound where its dialog reads it (`useRoomCreateDraft`).
 registerAgentDataCache(() => {
-  resetRoomCreateStore()
+  if (currentAgentDataAuthority() === null) resetRoomCreateStore()
 })
 
-function storageOwner(snapshot?: AppSnapshot) {
+function storageOwner(api: HostRef, snapshot?: AppSnapshot) {
   const device = snapshot?.device
   if (!snapshot?.host?.hostId || device?.status !== 'active' || device.dataScope !== 'all' || !device.scopes.includes('view')) return
-  return { hostId: snapshot.host.hostId, deviceId: device.id, key: `latch.room-create.${location.origin}.${device.id}` }
+  return { hostId: snapshot.host.hostId, deviceId: device.id, key: `latch.room-create.${storageScope(api)}.${device.id}` }
 }
 
-function saveAttempt(snapshot: AppSnapshot | undefined, attempt: FrozenRoomCreateAttempt | null) {
-  const owner = storageOwner(snapshot)
+function saveAttempt(api: HostRef, snapshot: AppSnapshot | undefined, attempt: FrozenRoomCreateAttempt | null) {
+  const owner = storageOwner(api, snapshot)
   if (!owner) return
   try {
-    if (!storageDeviceCurrent(location.origin, owner.deviceId)) return
+    if (!storageDeviceCurrent(storageScope(api), owner.deviceId)) return
     const encoded = attempt && JSON.stringify({ ...attempt, hostId: owner.hostId })
     if (encoded && !containsSecret(encoded) && !containsSecret(attempt.title.trim().replace(/\s+/gu, ' '))) {
       sessionStorage.setItem(owner.key, encoded)
@@ -99,9 +130,9 @@ function saveAttempt(snapshot: AppSnapshot | undefined, attempt: FrozenRoomCreat
   }
 }
 
-function readAttempt(deviceId: string, key: string, hostId: string): FrozenRoomCreateAttempt | null {
+function readAttempt(api: HostRef, deviceId: string, key: string, hostId: string): FrozenRoomCreateAttempt | null {
   try {
-    if (!storageDeviceCurrent(location.origin, deviceId)) return null
+    if (!storageDeviceCurrent(storageScope(api), deviceId)) return null
     const raw = sessionStorage.getItem(key)
     if (!raw || raw.length > 8192 || containsSecret(raw)) return null
     const value = JSON.parse(raw) as FrozenRoomCreateAttempt & { hostId: string }
@@ -131,15 +162,23 @@ function readAttempt(deviceId: string, key: string, hostId: string): FrozenRoomC
 }
 
 export function useRoomCreateDraft(snapshot?: AppSnapshot): RoomCreateDraftState {
-  const owner = storageOwner(snapshot)
+  const api = useApi()
+  const owner = storageOwner(api, snapshot)
   const deviceId = owner?.deviceId
   const key = owner?.key
   const hostId = owner?.hostId
+  const authority = snapshot ? snapshotAuthority(snapshot) : null
   useLayoutEffect(() => {
-    if (!deviceId || !key || !hostId || state.saving || state.frozenAttempt) return
-    const attempt = readAttempt(deviceId, key, hostId)
+    const store = storeOf(api)
+    if (store.authority !== authority) {
+      const bound = store.authority !== undefined
+      store.authority = authority
+      if (bound) resetRoomCreateStore(api)
+    }
+    if (!deviceId || !key || !hostId || store.state.saving || store.state.frozenAttempt) return
+    const attempt = readAttempt(api, deviceId, key, hostId)
     if (!attempt) return
-    setState(current => ({
+    setState(api, current => ({
       ...current,
       frozenAttempt: attempt,
       selected: attempt.memberIds,
@@ -148,24 +187,25 @@ export function useRoomCreateDraft(snapshot?: AppSnapshot): RoomCreateDraftState
       worktree: attempt.worktree,
       syncRemoteReplies: attempt.syncRemoteReplies ?? true,
     }))
-  }, [deviceId, key, hostId, snapshot?.instanceId])
+  }, [api, authority, deviceId, key, hostId])
   return useSyncExternalStore(
     subscribe,
-    () => state,
-    () => state,
+    () => storeOf(api).state,
+    () => storeOf(api).state,
   )
 }
 
 export function updateRoomCreateDraft(
+  api: HostRef,
   patch: Partial<Pick<RoomCreateDraftState, 'selected' | 'title' | 'workspaceId' | 'worktree' | 'syncRemoteReplies' | 'error'>>,
 ): void {
-  setState(current => ({ ...current, ...patch }))
+  setState(api, current => ({ ...current, ...patch }))
 }
 
-export function discardFrozenRoomCreateAttempt(snapshot?: AppSnapshot): void {
-  if (state.saving) return
-  saveAttempt(snapshot, null)
-  setState(current => ({
+export function discardFrozenRoomCreateAttempt(api: HostRef, snapshot?: AppSnapshot): void {
+  if (storeOf(api).state.saving) return
+  saveAttempt(api, snapshot, null)
+  setState(api, current => ({
     ...current,
     frozenAttempt: null,
     needsAccess: false,
@@ -177,17 +217,18 @@ export function discardFrozenRoomCreateAttempt(snapshot?: AppSnapshot): void {
  * Resets transient form inputs when the user closes a clean dialog, while ALWAYS preserving any in-flight or
  * unconfirmed `frozenAttempt` (and resolved remote proxy IDs) across Esc / Cancel / reopen.
  */
-export function closeRoomCreateDialog(): void {
+export function closeRoomCreateDialog(api: HostRef): void {
+  const { state } = storeOf(api)
   if (state.saving || state.frozenAttempt) return
-  setState(current => ({
+  setState(api, current => ({
     ...initialState(),
     resolvedProxyIds: current.resolvedProxyIds,
   }))
 }
 
-function migrateBoundMember(remoteKey: string, proxyId: string): void {
-  resolvedBindings.set(remoteKey, proxyId)
-  setState(current => {
+function migrateBoundMember(api: HostApi, remoteKey: string, proxyId: string): void {
+  storeOf(api).resolvedBindings.set(api.scope + remoteKey, proxyId)
+  setState(api, current => {
     const nextResolved = new Set(current.resolvedProxyIds)
     nextResolved.add(proxyId)
     const nextSelected = current.selected ? [...new Set(current.selected.map(item => (item === remoteKey ? proxyId : item)))] : null
@@ -199,24 +240,28 @@ function migrateBoundMember(remoteKey: string, proxyId: string): void {
   })
 }
 
-export async function submitRoomCreate(input: {
-  snapshot: AppSnapshot | undefined
-  effectiveSelected: readonly string[]
-  directRemoteByKey: ReadonlyMap<string, DirectRemoteRoomAgent>
-  title: string
-  autoTitle: string
-  workspaceId: string
-  worktree: boolean
-  hasRemoteSelected: boolean
-  syncRemoteReplies: boolean
-  refresh: () => Promise<void>
-}): Promise<{ ok: true; roomId: string } | { ok: false }> {
-  if (state.saving) return { ok: false }
-  const epoch = generation
-  const retrying = state.frozenAttempt !== null
-  let attempt = state.frozenAttempt
+export async function submitRoomCreate(
+  api: HostApi,
+  input: {
+    snapshot: AppSnapshot | undefined
+    effectiveSelected: readonly string[]
+    directRemoteByKey: ReadonlyMap<string, DirectRemoteRoomAgent>
+    title: string
+    autoTitle: string
+    workspaceId: string
+    worktree: boolean
+    hasRemoteSelected: boolean
+    syncRemoteReplies: boolean
+    refresh: () => Promise<void>
+  },
+): Promise<{ ok: true; roomId: string } | { ok: false }> {
+  const store = storeOf(api)
+  if (store.state.saving) return { ok: false }
+  const epoch = store.generation
+  const retrying = store.state.frozenAttempt !== null
+  let attempt = store.state.frozenAttempt
   if (!attempt && input.effectiveSelected.length === 0) return { ok: false }
-  setState(current => ({
+  setState(api, current => ({
     ...current,
     selected: current.selected ?? [...input.effectiveSelected],
     saving: true,
@@ -229,19 +274,19 @@ export async function submitRoomCreate(input: {
         const direct = input.directRemoteByKey.get(id)
         if (direct) {
           if (!direct.deliverable) continue
-          let reqId = bindingRequestIds.get(direct.key)
+          let reqId = store.bindingRequestIds.get(api.scope + direct.key)
           if (!reqId) {
             reqId = crypto.randomUUID()
-            bindingRequestIds.set(direct.key, reqId)
+            store.bindingRequestIds.set(api.scope + direct.key, reqId)
           }
-          const proxyId = await ensureWorkComputerAgent(input.snapshot ?? { customAgents: [] }, direct, {
+          const proxyId = await ensureWorkComputerAgent(api, input.snapshot ?? { customAgents: [] }, direct, {
             requestId: reqId,
-            resolvedCache: resolvedBindings,
+            resolvedCache: store.resolvedBindings,
           })
-          if (epoch !== generation) return { ok: false }
+          if (epoch !== store.generation) return { ok: false }
           // Migrate immediately after EACH remote binding succeeds so if a subsequent binding fails,
           // already-created proxy members stay selected and never duplicate on retry.
-          migrateBoundMember(direct.key, proxyId)
+          migrateBoundMember(api, direct.key, proxyId)
           resolvedMemberIds.push(proxyId)
         } else {
           resolvedMemberIds.push(id)
@@ -257,15 +302,15 @@ export async function submitRoomCreate(input: {
         memberIds,
         ...(input.hasRemoteSelected ? { syncRemoteReplies: input.syncRemoteReplies } : {}),
       }
-      saveAttempt(input.snapshot, attempt)
-      setState(current => ({
+      saveAttempt(api, input.snapshot, attempt)
+      setState(api, current => ({
         ...current,
         title: finalTitle,
         selected: memberIds,
         frozenAttempt: attempt,
       }))
     }
-    const created = await createAgentRoom({
+    const created = await createAgentRoom(api, {
       requestId: attempt.requestId,
       title: attempt.title,
       ...(attempt.workspaceId ? { workspaceId: attempt.workspaceId, worktree: attempt.worktree } : {}),
@@ -274,21 +319,21 @@ export async function submitRoomCreate(input: {
       ...(attempt.syncRemoteReplies !== undefined ? { syncRemoteReplies: attempt.syncRemoteReplies } : {}),
       relayLimit: AGENT_ROOM_LIMITS.relayLimitDefault,
     })
-    if (epoch !== generation) return { ok: false }
+    if (epoch !== store.generation) return { ok: false }
     const roomId = created?.room?.room?.id
     // An incomplete success body cannot identify the created room. Keep its request ID for reconciliation.
     if (typeof roomId !== 'string' || !/^rm_[A-Za-z0-9_-]+$/u.test(roomId)) throw new Error('Missing room receipt')
-    saveAttempt(input.snapshot, null)
-    resetRoomCreateStore()
+    saveAttempt(api, input.snapshot, null)
+    resetRoomCreateStore(api)
     // Navigation uses the receipt directly. Never block it on a second network round trip.
     void input.refresh().catch(() => {})
     return { ok: true, roomId }
   } catch (cause) {
-    if (epoch !== generation) return { ok: false }
+    if (epoch !== store.generation) return { ok: false }
     // A later refusal says nothing about a previous POST whose response was lost.
     const definitiveRefusal = !retrying && !isUncertain(cause)
-    if (definitiveRefusal) saveAttempt(input.snapshot, null)
-    setState(current => {
+    if (definitiveRefusal) saveAttempt(api, input.snapshot, null)
+    setState(api, current => {
       const keepFrozen = !definitiveRefusal && current.frozenAttempt !== null
       return {
         ...current,

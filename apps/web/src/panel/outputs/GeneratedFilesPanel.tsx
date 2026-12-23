@@ -1,4 +1,3 @@
-import '../../styles/lazy/outputs.css'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { FileAudio, FileImage, FileVideo, LayoutGrid, List, Presentation, RotateCw, Sheet, Trash2 } from 'lucide-react'
 import type {
@@ -30,7 +29,8 @@ import {
 } from '@latch-code/ui'
 import { VisiblePath, VisibleText } from '../../components/VisibleText.tsx'
 import { useFileMediaPreview } from '../../components/FileReferences.tsx'
-import { api, errorMessage, newRequestId } from '../../core/api.ts'
+import { errorMessage, newRequestId } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { outputsListCache } from '../../core/sessionCache.ts'
 import { defineCopy, formatNumber, plural } from '../../core/i18n.ts'
 import { FileOpenContext } from '../../preview/fileContext.ts'
@@ -188,6 +188,7 @@ const folderOf = (path: string): string => {
 }
 
 function OutputVisual({ sessionId, file, large = false }: { sessionId: string; file: SessionOutputFile; large?: boolean }) {
+  const api = useApi()
   const anchor = useRef<HTMLSpanElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
   const key = `${sessionId}\n${file.root}\n${file.path}`
@@ -197,7 +198,7 @@ function OutputVisual({ sessionId, file, large = false }: { sessionId: string; f
   const [loadedSrc, setLoadedSrc] = useState<string>()
   const [failedKey, setFailedKey] = useState('')
   const seen = useSeen(anchor)
-  const cached = isImage ? peekFileMediaThumb(sessionId, file.path, file.root, 360) : undefined
+  const cached = isImage ? peekFileMediaThumb(api, sessionId, file.path, file.root, 360) : undefined
   const resolved = value?.key === key ? value : cached ? { key, ...cached } : undefined
   const displaySrc = resolved ? (fallbackKey === key || !resolved.thumbUrl ? resolved.url : resolved.thumbUrl) : undefined
   const cachedReady = !!displaySrc && (typeof window === 'undefined' || isImageLoaded(displaySrc))
@@ -207,7 +208,7 @@ function OutputVisual({ sessionId, file, large = false }: { sessionId: string; f
   useEffect(() => {
     if (!isImage || !seen || resolved || failedKey === key) return
     const controller = new AbortController()
-    void resolveFileImageCached(sessionId, file.path, file.root, controller.signal, { thumbMax: 360 }).then(
+    void resolveFileImageCached(api, sessionId, file.path, file.root, controller.signal, { thumbMax: 360 }).then(
       image => {
         if (!controller.signal.aborted) setValue({ key, ...image })
       },
@@ -218,7 +219,7 @@ function OutputVisual({ sessionId, file, large = false }: { sessionId: string; f
     return () => {
       controller.abort()
     }
-  }, [isImage, seen, resolved, failedKey, key, sessionId, file.path, file.root])
+  }, [api, isImage, seen, resolved, failedKey, key, sessionId, file.path, file.root])
 
   useLayoutEffect(() => {
     if (!imageSrc || loaded) return
@@ -269,7 +270,7 @@ function OutputVisual({ sessionId, file, large = false }: { sessionId: string; f
               setFallbackKey(key)
               return
             }
-            invalidateFileMedia(sessionId, file.path, file.root)
+            invalidateFileMedia(api, sessionId, file.path, file.root)
             setFailedKey(key)
           }}
         />
@@ -328,6 +329,7 @@ export function GeneratedFilesPanel({
   onChanged: () => Promise<void> | void
   onToast: (text: string, tone?: 'ok' | 'error') => void
 }) {
+  const api = useApi()
   const [reloadNonce, setReloadNonce] = useState(0)
   const [state, setState] = useState<{ sessionId: string; key: string; list?: SessionOutputsList; error?: unknown } | null>(() => {
     const cached = outputsListCache.get(sessionId)
@@ -369,7 +371,7 @@ export function GeneratedFilesPanel({
     return () => {
       controller.abort()
     }
-  }, [shown, sessionId, fetchKey])
+  }, [api, shown, sessionId, fetchKey])
 
   const currentState = state?.sessionId === sessionId ? state : null
   const effectiveList = currentState?.list ?? outputsListCache.get(sessionId)
@@ -439,7 +441,7 @@ export function GeneratedFilesPanel({
         setPreviewBusy(false)
       }
     },
-    [previewBusy, writable, sessionId, onToast],
+    [api, previewBusy, writable, sessionId, onToast],
   )
 
   const toggleKeys = (keys: readonly string[], check: boolean) => {

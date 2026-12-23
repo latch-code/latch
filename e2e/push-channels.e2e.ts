@@ -128,9 +128,8 @@ describe('low-power push channels settings and dialog UI', () => {
         const section = settings.locator('[data-settings-anchor="mobile-push"]')
         await section.waitFor({ state: 'visible' })
         await section.scrollIntoViewIfNeeded()
-        await section.getByText('尚未添加通用低功耗推送通道', { exact: true }).waitFor()
-        await expect.poll(() => section.textContent()).toContain('通过上述低功耗推送通道即时送达')
-        await expect.poll(() => section.textContent()).not.toContain('通过下方低功耗推送')
+        await section.getByText('Bark · ntfy · Webhook', { exact: true }).waitFor()
+        await expect.poll(() => section.textContent()).toContain('通过上述推送通道即时送达')
 
         // Both rows inside the low-power push card share an icon tile column so titles align cleanly.
         const rowAlignment = await section.evaluate(element => {

@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { FolderPlus } from 'lucide-react'
 import type { AppSnapshot, HarnessInfo, HostCatalog, ModelRef, SessionConfigOption, TaskMode, WorkspaceInfo } from '@latch-code/protocol'
-import { api } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { findProvider, noProjectLine, pinnedChoice, startableWorkspaces } from '../composerChoice.ts'
 import {
   fuzzyModelMatch,
@@ -82,6 +82,7 @@ const modelOf = (key: string): ModelRef => {
  * such a line shows; 「Mac」 until it arrives or when it cannot be read.
  */
 export function useComputerName(needed: boolean): string {
+  const api = useApi()
   const [hostName, setHostName] = useState<string | undefined>(undefined)
   useEffect(() => {
     if (!needed || hostName !== undefined) return undefined
@@ -97,7 +98,7 @@ export function useComputerName(needed: boolean): string {
     return () => {
       active = false
     }
-  }, [needed, hostName])
+  }, [needed, hostName, api])
   return computerName(hostName)
 }
 

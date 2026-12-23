@@ -129,8 +129,8 @@ async function readComputers(directory, { uid = /** @type {() => number} */ (pro
   let stats
   try {
     stats = await lstat(file)
-  } catch {
-    return { computers: [], damaged: false }
+  } catch (error) {
+    return { computers: [], damaged: /** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT' }
   }
   if (stats.isSymbolicLink() || !stats.isFile() || stats.uid !== uid) return { computers: [], damaged: true }
   try {
@@ -340,7 +340,7 @@ const START_DRAFT_LIMIT = 64_000
 /**
  * `latch:computers:start` (新会话 on a computer): only from a Latch page, only after a real click or key on it, only for a
  * listed computer; a remote computer's page only for itself or this Mac. Carries at most 64,000 characters of plain-text draft.
- * @param {{ senderOf: (event: any) => ({ kind: string, hostId?: string } | undefined), gestureOf: (event: any) => boolean, has: (hostId: string) => boolean, localHostId: string, startOn: (hostId: string, agentId?: string, draftText?: string) => any }} options
+ * @param {{ senderOf: (event: any) => ({ kind: string, hostId?: string } | undefined), gestureOf: (event: any) => boolean, has: (hostId: string) => boolean, localHostId: string, startOn: (hostId: string, draftText?: string) => any }} options
  */
 function createStartHandler({ senderOf, gestureOf, has, localHostId, startOn }) {
   return (event, hostId, draftText) => {
@@ -352,7 +352,7 @@ function createStartHandler({ senderOf, gestureOf, has, localHostId, startOn }) 
     if (draftText !== undefined && typeof draftText !== 'string') return FORBIDDEN
     if (!gestureOf(event)) return NO_GESTURE
     const draft = typeof draftText === 'string' && draftText.trim().length > 0 ? draftText.slice(0, START_DRAFT_LIMIT) : undefined
-    return draft !== undefined ? startOn(hostId, undefined, draft) : startOn(hostId)
+    return startOn(hostId, draft)
   }
 }
 
@@ -476,7 +476,6 @@ function refusal(status, error, message) {
  * @param {(kind?: 'list' | 'attention') => void} [options.onChange]  the list, a state or what waits on a computer changed
  * @param {() => boolean} [options.focused]  a Latch window is in front
  * @param {(hostId: string, snapshot: any) => void} [options.onSnapshot]  a computer's authenticated snapshot (notifications)
- * @param {(hostId:string)=>void} [options.onNarrowed]  retire stale background pages before they can be shown again
  * @param {(message: string) => void} [options.log]
  * @param {() => number} [options.now]
  * @param {(callback: () => void, ms: number) => any} [options.setTimer]
@@ -495,7 +494,6 @@ function createComputers(options) {
     onChange = () => {},
     focused = () => true,
     onSnapshot = () => {},
-    onNarrowed = () => {},
     log = () => {},
     now = Date.now,
     setTimer = setTimeout,
@@ -518,6 +516,8 @@ function createComputers(options) {
     void previous?.close().catch(() => {})
   }
   let damaged = false
+  /** The saved list was read whole at start: only then does a computer missing from it mean one that was removed. */
+  let whole = false
   let adding
   let promptSeq = 0
   let directoryGeneration = 0
@@ -690,7 +690,6 @@ function createComputers(options) {
       const attentionKey = attention === entry.attention ? entry.attentionKey : JSON.stringify(attention)
       const authority = authorityOf(result.snapshot)
       const sshAllowed = Boolean(directory?.canRun && result.snapshot.device?.dataScope === 'all')
-      const narrowed = entry.authority !== undefined && narrower(entry.authority, result.snapshot.device)
       const generation = entry.authority === authority && entry.directory ? entry.directory.generation : ++directoryGeneration
       if (entry.authority !== authority || !directory) {
         entry.page = undefined
@@ -711,7 +710,6 @@ function createComputers(options) {
         entry.sessions = sessions
         entry.directory = directory ? { ...directory, sshAllowed, generation } : undefined
         entry.sessionsKey = sessionsKey
-        if (narrowed) onNarrowed(hostId)
         // Both are this Mac's page's alone: no other computer's window hears of the change.
         changed('attention')
       }
@@ -799,6 +797,7 @@ function createComputers(options) {
     try {
       const saved = await readComputers(directory)
       damaged = saved.damaged
+      whole = !saved.damaged
       if (damaged) log('电脑列表文件无法读取，已按空列表处理')
       const remoteRecords = saved.computers.filter(
         record => (record.kind === 'https' || record.kind === 'ssh') && record.hostId !== localHostId,
@@ -874,7 +873,7 @@ function createComputers(options) {
     if (!full) return { computers }
     return {
       computers,
-      ...(readOnly() ? { problem: 'credentials' } : {}),
+      ...(readOnly() ? { problem: 'credentials' } : whole && listed ? { complete: true } : {}),
       adding: adding
         ? {
             stage: adding.stage,
@@ -1285,15 +1284,6 @@ function createComputers(options) {
       Array.isArray(device?.scopes) ? [...device.scopes].sort() : null,
     ])
   }
-  function narrower(authority, device) {
-    const [, id, scope, scopes] = JSON.parse(authority)
-    return (
-      (id && id !== device?.id)
-      || (scope === 'all' && device?.dataScope !== 'all')
-      || (scope === 'files' && device?.dataScope === 'work')
-      || (Array.isArray(scopes) && scopes.some(value => !device?.scopes?.includes(value)))
-    )
-  }
 
   /** Bounded per-Host paged navigation authority (retains loaded pages 2..N until authority changes or device is revoked). */
   const MAX_PAGED_SESSIONS = 2_000
@@ -1443,8 +1433,8 @@ function createComputers(options) {
     stateOf: hostId => entries.get(hostId)?.status.state,
     generation: hostId => entries.get(hostId)?.directory?.generation,
     has: hostId => hostId === localHostId || entries.has(hostId),
-    /** Listed, even when its credentials could not be opened: its page storage stays. */
-    known: hostId => entries.has(hostId) || unavailable.has(hostId),
+    /** Listed, even when its credentials could not be opened, or not to be told from a list that did not read: its page storage stays. */
+    known: hostId => !whole || entries.has(hostId) || unavailable.has(hostId),
     remotes: () => [...entries.keys()],
     /** Set of remote computer hostIds currently online, without rebuilding the full view. */
     onlineRemotes() {

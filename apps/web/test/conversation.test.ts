@@ -928,13 +928,26 @@ describe('the live run', () => {
 
   it('follows the Host clock, ignoring an offset that changed by less than a second', () => {
     vi.useFakeTimers({ now: T0 - 30_000, toFake: ['Date'] })
-    observeHostTime(new Date(T0).toISOString(), T0 - 30_000)
-    expect(hostNow()).toBe(T0)
-    observeHostTime(new Date(T0 + 500).toISOString(), T0 - 30_000)
-    expect(hostNow()).toBe(T0)
-    observeHostTime('not a time')
+    const mac = { scope: '' }
+    observeHostTime(mac, new Date(T0).toISOString(), T0 - 30_000)
+    expect(hostNow(mac)).toBe(T0)
+    observeHostTime(mac, new Date(T0 + 500).toISOString(), T0 - 30_000)
+    expect(hostNow(mac)).toBe(T0)
+    observeHostTime(mac, 'not a time')
     vi.setSystemTime(T0 - 20_000)
-    expect(hostNow()).toBe(T0 + 10_000)
+    expect(hostNow(mac)).toBe(T0 + 10_000)
+  })
+
+  it("keeps each computer's clock apart, so one that is off shifts its own times only", () => {
+    vi.useFakeTimers({ now: T0, toFake: ['Date'] })
+    const mac = { scope: '' }
+    const other = { scope: 'other:' }
+    observeHostTime(other, new Date(T0 + 3_600_000).toISOString())
+    expect(hostNow(other)).toBe(T0 + 3_600_000)
+    expect(hostNow(mac)).toBe(T0)
+    observeHostTime(mac, new Date(T0 + 5_000).toISOString())
+    expect(hostNow(mac)).toBe(T0 + 5_000)
+    expect(hostNow(other)).toBe(T0 + 3_600_000)
   })
 
   it('says what the run does: stopping, waiting for you, a running tool, the reply, reasoning, starting or the model', () => {

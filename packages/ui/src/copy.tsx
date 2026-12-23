@@ -11,32 +11,24 @@ const FAILED_MS = 1500
 
 /** Copies through `writeClipboard`; a failure of both ways is reported instead of a false success. */
 export function useCopy(copiedMs: number = COPIED_MS): { state: 'idle' | 'copied' | 'failed'; copy: (text: string) => Promise<void> } {
-  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  useEffect(
-    () => () => {
-      clearTimeout(timer.current)
-    },
-    [],
-  )
+  const [result, setResult] = useState<{ state: 'copied' | 'failed' }>()
+  // Timed by an effect: one whose page was hidden meanwhile says it when it shows again, and then lets go.
+  useEffect(() => {
+    if (!result) return undefined
+    const timer = setTimeout(() => setResult(undefined), result.state === 'copied' ? copiedMs : FAILED_MS)
+    return () => clearTimeout(timer)
+  }, [result, copiedMs])
   const copy = async (text: string) => {
-    clearTimeout(timer.current)
-    let result: 'copied' | 'failed'
+    let state: 'copied' | 'failed'
     try {
       await writeClipboard(text)
-      result = 'copied'
+      state = 'copied'
     } catch {
-      result = 'failed'
+      state = 'failed'
     }
-    setState(result)
-    timer.current = setTimeout(
-      () => {
-        setState('idle')
-      },
-      result === 'copied' ? copiedMs : FAILED_MS,
-    )
+    setResult({ state })
   }
-  return { state, copy }
+  return { state: result?.state ?? 'idle', copy }
 }
 
 /**

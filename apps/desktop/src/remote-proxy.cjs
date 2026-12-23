@@ -58,6 +58,8 @@ const HOST_ID = /^[a-z2-7]{52}$/
 const INVITATION = /^lpi1-[A-Z2-7]{26}$/
 /** Host HTTP/SSE API protocol version supported by this Mac Desktop's local UI (matches HOST_API_VERSION). */
 const LOCAL_API_VERSION = 1
+/** What this Mac's page is told about a computer it cannot drive; that computer's own window still opens its own page. */
+const API_MISMATCH = '这台电脑上的 Latch 版本与这台 Mac 不同，请在它自己的窗口中打开。'
 /** An invitation link as another computer's 「复制链接」 or `pnpm latch device invite --code-file` writes it. */
 const LINK_LIMIT = 2048
 const CONTROL_TIMEOUT_MS = 15_000
@@ -1323,8 +1325,9 @@ function createRemoteProxy(options) {
   /** The scheme handler of this computer's partition. Main can bound a foreground operation including its response body.
    * @param {Request} request
    * @param {AbortSignal} [signal]
+   * @param {{ sameApiOnly?: boolean }} [options] `sameApiOnly`: the caller is this Mac's own page, which only speaks this build's API.
    */
-  async function handle(request, signal) {
+  async function handle(request, signal, { sameApiOnly = false } = {}) {
     if (request.headers.get('origin') === 'null') {
       await discardRequestBody(request)
       return errorResponse(403, 'untrusted-frame', '文档预览不能访问工作台接口')
@@ -1335,6 +1338,15 @@ function createRemoteProxy(options) {
       return errorResponse(404, 'not-found', '页面不存在')
     }
     try {
+      if (sameApiOnly) {
+        // Decided on the pinned health answer and before anything is forwarded: a Host that reports another version, or none
+        // (it predates the field), gets no request written for this build's API.
+        await verify()
+        if (remoteHealth.apiVersion !== LOCAL_API_VERSION) {
+          await discardRequestBody(request)
+          return errorResponse(409, 'computer-update-required', API_MISMATCH)
+        }
+      }
       const route = classifyRoute(request.method, target.pathname)
       // What only this Mac's own Host does with the desktop app: credentials, enrollment, links for other devices,
       // reporting sleep and stops, updates, files and folders. Another computer's page has none of them.
@@ -1366,7 +1378,7 @@ function createRemoteProxy(options) {
   }
 
   /** The `latch-frame:` handler of this computer's partition: its fixed preview and plugin page bootstraps. */
-  async function previewFrame(request) {
+  async function previewFrame(request, { ancestorHome = home } = {}) {
     if (!['GET', 'HEAD'].includes(request.method)) return errorResponse(404, 'not-found', '页面不存在')
     const app = isAppFrameUrl(request.url, home)
     const name = app ? undefined : previewFrameName(request.url, home)
@@ -1380,7 +1392,7 @@ function createRemoteProxy(options) {
           return errorResponse(404, 'preview-unavailable', '文档预览器不可用')
         }
       }
-      return localUi.serveFrame(request, home)
+      return localUi.serveFrame(request, home, ancestorHome)
     }
     // Sandboxed preview/app frames communicate only via postMessage, so a remote-sourced window whose Host upgraded
     // in-place to pure headless (`uiMode: 'headless'`) can safely serve local verified frames instead of returning 404.
@@ -1391,7 +1403,7 @@ function createRemoteProxy(options) {
       && localUi?.available()
     ) {
       if (!credentialCookie()) return errorResponse(404, 'preview-unavailable', '文档预览器不可用')
-      return localUi.serveFrame(request, home)
+      return localUi.serveFrame(request, home, ancestorHome)
     }
     try {
       // The Host serves a bootstrap off host.sock only to a frame; main fetches it as one, without a credential.
@@ -1401,7 +1413,7 @@ function createRemoteProxy(options) {
       if (result.response.statusCode === 404 && activeUiSource === 'remote' && localUi?.available()) {
         await verify().catch(() => {})
         if (remoteHealth.uiMode === 'headless' && remoteHealth.apiVersion === LOCAL_API_VERSION && credentialCookie()) {
-          return localUi.serveFrame(request, home)
+          return localUi.serveFrame(request, home, ancestorHome)
         }
       }
       const bytes = await readBody(result.response, app ? 16 * 1024 * 1024 : 32 * 1024 * 1024)
@@ -1421,7 +1433,7 @@ function createRemoteProxy(options) {
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
           'referrer-policy': 'no-referrer',
-          'content-security-policy': app ? appFrameCsp(hash, home) : previewFrameCsp(name, hash, home),
+          'content-security-policy': app ? appFrameCsp(hash, ancestorHome) : previewFrameCsp(name, hash, ancestorHome),
         },
       })
     } catch {
@@ -1519,6 +1531,8 @@ function createRemoteProxy(options) {
         }
         return { state: revoked ? 'revoked' : 'offline' }
       }
+      // What this device may see changed while the Host was answering: it is there, and what it says now is what counts.
+      if (attempt === 0 && status === 403 && json?.error === 'device-scope-changed') return probeOnce(1, false, after)
       if (status !== 200) {
         verifiedAt = 0
         pool.retire()

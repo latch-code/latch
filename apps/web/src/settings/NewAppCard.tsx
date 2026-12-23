@@ -9,7 +9,8 @@ import type {
   PluginPackageSummary,
 } from '@latch-code/protocol'
 import { Button, Hint, Icon, InlineNotice, Switch, CheckGlyph, RefreshGlyph } from '@latch-code/ui'
-import { api, inlineError, isUncertain, newRequestId, type ApiOptions } from '../core/api.ts'
+import { inlineError, isUncertain, newRequestId, type ApiOptions } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { withConfirmation } from '../core/confirmations.ts'
 import { handDraft } from '../core/draftHandoff.ts'
 import { AppFrame, hostInfo } from '../plugin-pages/AppFrame.tsx'
@@ -157,6 +158,7 @@ export function AppDraftCard({
   onOpenSession?: (id: string) => void
   onOpenApp?: (target: { pluginId: string; appId: string }) => void
 }) {
+  const api = useApi()
   const [busy, setBusy] = useState<Pending['kind'] | null>(null)
   const [pending, setPending] = useState<Pending | null>(null)
   const [error, setError] = useState('')
@@ -180,7 +182,7 @@ export function AppDraftCard({
     return () => {
       live = false
     }
-  }, [record.id, record.revision])
+  }, [api, record.id, record.revision])
   const build = record.build
   // A failed build's own lines, for the card and 交回 Agent.
   useEffect(() => {
@@ -198,7 +200,7 @@ export function AppDraftCard({
     return () => {
       live = false
     }
-  }, [record.id, build?.id])
+  }, [api, record.id, build?.id])
 
   const perform = async (change: Pending) => {
     if (busy || (pending && pending !== change)) return

@@ -1,6 +1,7 @@
 import { createElement, Fragment } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AttachmentRef, FileMetadata } from '@latch-code/protocol'
+import { pageApi as api } from '../src/core/api.ts'
 import { createStreamingMarkdown } from '../src/markdown/renderBlocks.tsx'
 import { peekDiagramCache, storeDiagramCache, updateDiagramSize } from '../src/preview/diagramCache.ts'
 import { mediaBytes, thumbnailUrlFor, trustedMediaUrl } from '../src/preview/fileImages.ts'
@@ -100,7 +101,7 @@ describe('thumbnail URLs and media URL validation', () => {
       return new Response(new Uint8Array([1, 2, 3]), { status: 200 })
     })
     try {
-      const bytes = await mediaBytes(`/link/api/files/${HANDLE_A}?v=${'a'.repeat(32)}&variant=thumb&max=360`, HERE)
+      const bytes = await mediaBytes(api, `/link/api/files/${HANDLE_A}?v=${'a'.repeat(32)}&variant=thumb&max=360`, HERE)
       expect(bytes.byteLength).toBe(3)
       expect(requested).toEqual([{ url: `/link/api/files/${HANDLE_A}`, ifMatch: ETAG_A }])
     } finally {
@@ -137,9 +138,9 @@ describe('authority-bound media cache and micro-batching', () => {
     })
 
     const [first, second, duplicate] = await Promise.all([
-      resolveFileMediaCached('session-1', 'out/a.png', undefined),
-      resolveFileMediaCached('session-1', 'out/b.png', undefined),
-      resolveFileMediaCached('session-1', 'out/a.png', undefined),
+      resolveFileMediaCached(api, 'session-1', 'out/a.png', undefined),
+      resolveFileMediaCached(api, 'session-1', 'out/b.png', undefined),
+      resolveFileMediaCached(api, 'session-1', 'out/a.png', undefined),
     ])
 
     expect(calls).toHaveLength(1)
@@ -147,15 +148,15 @@ describe('authority-bound media cache and micro-batching', () => {
     expect(first.url).toBe(`/link/api/files/${HANDLE_A}?v=${'a'.repeat(32)}`)
     expect(second.url).toBe(`/link/api/files/${HANDLE_B}?v=${'b'.repeat(32)}`)
     expect(duplicate).toEqual(first)
-    expect(peekFileMedia('session-1', 'out/a.png')).toEqual(first)
+    expect(peekFileMedia(api, 'session-1', 'out/a.png')).toEqual(first)
 
     // Cache hit makes no additional network call.
-    const again = await resolveFileMediaCached('session-1', 'out/a.png', undefined)
+    const again = await resolveFileMediaCached(api, 'session-1', 'out/a.png', undefined)
     expect(again).toEqual(first)
     expect(calls).toHaveLength(1)
 
     // Forced renewal bypasses cache and asks the Host directly.
-    await resolveFileMediaCached('session-1', 'out/a.png', undefined, undefined, { force: true })
+    await resolveFileMediaCached(api, 'session-1', 'out/a.png', undefined, undefined, { force: true })
     expect(calls).toHaveLength(2)
   })
 
@@ -176,8 +177,8 @@ describe('authority-bound media cache and micro-batching', () => {
     })
 
     const abortA = new AbortController()
-    const callerA = resolveFileMediaCached('session-1', 'out/a.png', undefined, abortA.signal)
-    const callerB = resolveFileMediaCached('session-1', 'out/b.png', undefined)
+    const callerA = resolveFileMediaCached(api, 'session-1', 'out/a.png', undefined, abortA.signal)
+    const callerB = resolveFileMediaCached(api, 'session-1', 'out/b.png', undefined)
     abortA.abort()
     release()
 
@@ -213,8 +214,8 @@ describe('authority-bound media cache and micro-batching', () => {
     const attA = attachmentRef(HANDLE_A, { size: 500_000, width: 1920, height: 1080 })
     const attB = attachmentRef(HANDLE_B, { size: 20_000, width: 640, height: 400 })
     const [resA, resB] = await Promise.all([
-      resolveAttachmentMedia('session-1', attA, 'image'),
-      resolveAttachmentMedia('session-1', attB, 'image'),
+      resolveAttachmentMedia(api, 'session-1', attA, 'image'),
+      resolveAttachmentMedia(api, 'session-1', attB, 'image'),
     ])
 
     expect(calls).toEqual([{ url: '/link/api/attachments/resolve', body: { ids: [HANDLE_A, HANDLE_B] } }])
@@ -222,7 +223,7 @@ describe('authority-bound media cache and micro-batching', () => {
     expect(resA.thumbUrl).toBe(`/link/api/attachments/${HANDLE_A}/content?variant=thumb&max=360`)
     expect(resB.url).toBe(`/link/api/attachments/${HANDLE_B}/content`)
     expect(resB.thumbUrl).toBeUndefined()
-    expect(peekAttachmentMedia('session-1', HANDLE_A, attA.sha256)).toEqual(resA)
+    expect(peekAttachmentMedia(api, 'session-1', HANDLE_A, attA.sha256)).toEqual(resA)
   })
 
   it('purges every in-memory cache immediately on authority change, sign-out, or session removal', async () => {
@@ -238,30 +239,30 @@ describe('authority-bound media cache and micro-batching', () => {
       )
     })
 
-    await resolveFileMediaCached('session-1', 'out/a.png', undefined)
-    await resolveFileMediaCached('session-1', 'out/missing.png', undefined).catch(() => undefined)
-    await resolveFileMediaCached('session-2', 'out/b.png', undefined)
+    await resolveFileMediaCached(api, 'session-1', 'out/a.png', undefined)
+    await resolveFileMediaCached(api, 'session-1', 'out/missing.png', undefined).catch(() => undefined)
+    await resolveFileMediaCached(api, 'session-2', 'out/b.png', undefined)
     markImageLoaded(`/link/api/files/${HANDLE_A}?v=${'a'.repeat(32)}`)
     storeDiagramCache('mermaid', 'light', 'graph TD; A-->B', { svg: '<svg/>' })
     updateDiagramSize('mermaid', 'light', 'graph TD; A-->B', { width: 320, height: 180 })
 
-    expect(peekFileMedia('session-1', 'out/a.png')).toBeDefined()
-    expect(peekFileMedia('session-1', 'out/missing.png')).toBe('plain')
+    expect(peekFileMedia(api, 'session-1', 'out/a.png')).toBeDefined()
+    expect(peekFileMedia(api, 'session-1', 'out/missing.png')).toBe('plain')
     expect(peekDiagramCache('mermaid', 'light', 'graph TD; A-->B')?.size).toEqual({ width: 320, height: 180 })
 
     // Turn settle drops only negative misses for that session.
     clearPlainFileMedia('session-1')
-    expect(peekFileMedia('session-1', 'out/missing.png')).toBeUndefined()
-    expect(peekFileMedia('session-1', 'out/a.png')).toBeDefined()
+    expect(peekFileMedia(api, 'session-1', 'out/missing.png')).toBeUndefined()
+    expect(peekFileMedia(api, 'session-1', 'out/a.png')).toBeDefined()
 
     // Forgetting session-1 keeps session-2 intact.
     forgetSessionMedia('session-1')
-    expect(peekFileMedia('session-1', 'out/a.png')).toBeUndefined()
-    expect(peekFileMedia('session-2', 'out/b.png')).toBeDefined()
+    expect(peekFileMedia(api, 'session-1', 'out/a.png')).toBeUndefined()
+    expect(peekFileMedia(api, 'session-2', 'out/b.png')).toBeDefined()
 
     // Authority change wipes everything including diagrams and loaded image state.
     bindMediaAuthority('auth-2')
-    expect(peekFileMedia('session-2', 'out/b.png')).toBeUndefined()
+    expect(peekFileMedia(api, 'session-2', 'out/b.png')).toBeUndefined()
     expect(isImageLoaded(`/link/api/files/${HANDLE_A}?v=${'a'.repeat(32)}`)).toBe(false)
     expect(peekDiagramCache('mermaid', 'light', 'graph TD; A-->B')).toBeUndefined()
   })
@@ -275,10 +276,10 @@ describe('authority-bound media cache and micro-batching', () => {
       .mockResolvedValueOnce(Response.json({ file: original }))
       .mockResolvedValueOnce(Response.json({ file: { ...original, handle: HANDLE_B } }))
     vi.stubGlobal('fetch', read)
-    const queued = await resolveAttachmentMedia('session-1', ref, 'image', undefined, { queued: true })
+    const queued = await resolveAttachmentMedia(api, 'session-1', ref, 'image', undefined, { queued: true })
     expect(queued.url).toContain(HANDLE_A)
-    expect(peekAttachmentMedia('session-1', ref.id, ref.sha256)).toBeUndefined()
-    const sent = await resolveAttachmentMedia('session-1', ref, 'image')
+    expect(peekAttachmentMedia(api, 'session-1', ref.id, ref.sha256)).toBeUndefined()
+    const sent = await resolveAttachmentMedia(api, 'session-1', ref, 'image')
     expect(sent.url).toContain(HANDLE_B)
     expect(read).toHaveBeenCalledTimes(3)
   })
@@ -294,8 +295,8 @@ describe('authority-bound media cache and micro-batching', () => {
         return Response.json({ error: 'attachment-missing' }, { status: 404 })
       })
     vi.stubGlobal('fetch', read)
-    await expect(resolveAttachmentMedia('session-1', ref, 'image')).rejects.toMatchObject({ status: 403 })
-    await expect(resolveAttachmentMedia('session-1', ref, 'image', controller.signal, { queued: true })).rejects.toMatchObject({
+    await expect(resolveAttachmentMedia(api, 'session-1', ref, 'image')).rejects.toMatchObject({ status: 403 })
+    await expect(resolveAttachmentMedia(api, 'session-1', ref, 'image', controller.signal, { queued: true })).rejects.toMatchObject({
       name: 'AbortError',
     })
     await new Promise<void>(resolve => setTimeout(resolve, 300))

@@ -102,6 +102,8 @@ export interface HostView {
 /** What a device may choose when it starts a session. */
 export interface HostCatalog {
   promptTemplatesVersion?: string
+  /** Another value after every change of a plugin package or its build, so an open list reads again; absent from older Hosts. */
+  pluginPackagesVersion?: string
   features?: HostFeatures
   /** Active contributions that the installed Web distribution can load. */
   workspacePages?: BundledWorkspacePage[]

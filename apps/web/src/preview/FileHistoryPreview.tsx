@@ -9,6 +9,7 @@ import { FileOpenContext } from './fileContext.ts'
 import type { FileHistory } from './fileHistory.ts'
 import type { FileDiffFocus } from './useFileTabs.ts'
 import { defineCopy, plural } from '../core/i18n.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import { absoluteTime, clockTime } from '../format.ts'
 
 const HISTORY_COPY = defineCopy(
@@ -77,7 +78,7 @@ export function FileHistoryPreview({
   const [scopeOverride, setScopeOverride] = useState<'history' | undefined>()
   const entriesRef = useRef<HTMLDivElement>(null)
   // Opening an older edit directly from the conversation keeps it visible even if the device prefers 本轮.
-  useEffect(() => {
+  useLasting(() => {
     if (!focus || !history) {
       setScopeOverride(undefined)
       return

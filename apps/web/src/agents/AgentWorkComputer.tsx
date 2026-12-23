@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
-import type { CustomAgentSummary } from '@latch-code/protocol'
+import { useEffect, useState } from 'react'
+import { useMounted } from '../hooks/useMounted.ts'
+import { needsOwnWindow, type CustomAgentSummary } from '@latch-code/protocol'
 import { Button, InlineNotice, LaptopGlyph, MenuFooterLink, PlusGlyph, ValuePicker } from '@latch-code/ui'
 import { useViewport } from '../breakpoints.ts'
 import { computerState, useComputers } from '../core/computers.ts'
+import { useHostRegistry } from '../core/hostRegistry.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { computerLabel, describeFailure, hereComputer } from '../core/securityCopy.ts'
-import { shellComputers } from '../core/shell.ts'
+import { currentShell, shellComputers } from '../core/shell.ts'
 
 type Target = NonNullable<CustomAgentSummary['workComputer']>
 
@@ -38,24 +40,37 @@ const COPY = defineCopy(
   },
 )
 
-/** The bound destination of manual requests. Only a real click opens its own authenticated window. */
-export function AgentWorkDestination({ owner, target }: { owner: string; target: Target }) {
+/** The bound destination of manual requests. Routes in-place inside Mac's unified shell when compatible. */
+export function AgentWorkDestination({
+  owner,
+  target,
+  onNavigateInline,
+}: {
+  owner: string
+  target: Target
+  onNavigateInline?: (hostId: string, agentId: string) => void
+}) {
   const api = shellComputers()
   const view = useComputers()
+  const registry = useHostRegistry()
   const computer = view?.computers.find(item => item.hostId === target.hostId)
   const name = computer?.name ?? COPY.cloud(target.hostId.slice(0, 8))
   const [failure, setFailure] = useState('')
   const [opening, setOpening] = useState(false)
+  const canInline = Boolean(
+    !currentShell()?.remote && registry && onNavigateInline && computer?.state === 'online' && !needsOwnWindow(computer),
+  )
   const open = api?.openWorkAgent
-  const unavailable = !open
-    ? COPY.needApp(name)
-    : !view
-      ? COPY.reading
-      : !computer
-        ? COPY.missing
-        : computer.state !== 'online'
-          ? computerState(computer).text
-          : undefined
+  const unavailable =
+    !canInline && !open
+      ? COPY.needApp(name)
+      : !view
+        ? COPY.reading
+        : !computer
+          ? COPY.missing
+          : computer.state !== 'online'
+            ? computerState(computer).text
+            : undefined
   return (
     <div className="agent-work-destination" data-work-destination="">
       <Button
@@ -63,12 +78,17 @@ export function AgentWorkDestination({ owner, target }: { owner: string; target:
         disabled={Boolean(unavailable) || opening}
         loading={opening}
         onClick={async () => {
-          if (!open || unavailable || opening) return
+          if (unavailable || opening) return
+          if (canInline && onNavigateInline) {
+            onNavigateInline(target.hostId, target.agentId)
+            return
+          }
+          if (!open) return
           setFailure('')
           setOpening(true)
           try {
             const result = await open(target.hostId, target.agentId, owner)
-            if (!result.ok) setFailure(describeFailure(0, result.error))
+            if (!result.ok && result.error !== 'superseded') setFailure(describeFailure(0, result.error))
           } catch {
             setFailure(describeFailure(0, 'work-computer-unavailable'))
           } finally {
@@ -102,13 +122,9 @@ export function AgentWorkComputerField({
   const view = useComputers()
   const phone = useViewport() === 'phone'
   const [notice, setNotice] = useState('')
-  const alive = useRef(false)
+  const alive = useMounted()
   useEffect(() => {
-    alive.current = true
-    return () => {
-      alive.current = false
-      onPicking?.(false)
-    }
+    return () => onPicking?.(false)
   }, [onPicking])
   const local = view?.computers.find(row => row.local)
   const pick = api?.pickWorkAgent

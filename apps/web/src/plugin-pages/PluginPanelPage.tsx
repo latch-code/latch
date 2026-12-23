@@ -1,4 +1,3 @@
-import '../styles/lazy/apps.css'
 import { memo, useRef, useState } from 'react'
 import type { AppSnapshot, AppSummary } from '@latch-code/protocol'
 import { Button, EmptyState, ErrorState, InlineNotice, Loading } from '@latch-code/ui'

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, useEffect, useLayoutEffect } from 'react'
+import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
@@ -180,7 +180,7 @@ it('resumes a remote folder read after disconnection, discards the late answer a
   }
 })
 
-it('keeps a failed switch open so the same control can retry it', async () => {
+it('keeps the menu open when a window could not be opened, so the same row can retry it', async () => {
   // The menu focuses its first row, whose hover is a tooltip: happy-dom has no popover layer to show it in.
   const layer = HTMLElement.prototype as unknown as { showPopover?: () => void; hidePopover?: () => void }
   layer.showPopover ??= () => {}
@@ -189,13 +189,12 @@ it('keeps a failed switch open so the same control can retry it', async () => {
   const reply = new Promise<ComputerResult>(resolve => {
     respond = resolve
   })
-  const switchTo = vi.fn<(hostId: string) => Promise<ComputerResult>>().mockReturnValueOnce(reply).mockResolvedValue({ ok: true })
-  const open = vi.fn(async () => ({ ok: true }) as const)
+  const open = vi.fn<(hostId: string) => Promise<ComputerResult>>().mockReturnValueOnce(reply).mockResolvedValue({ ok: true })
   const shell: LatchShell = {
     kind: 'electron',
     devMode: true,
     platform: 'darwin',
-    computers: { list: async () => view, subscribe: () => () => {}, open, switchTo },
+    computers: { list: async () => view, subscribe: () => () => {}, open },
   }
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('matchMedia', (query: string) => ({
@@ -224,9 +223,8 @@ it('keeps a failed switch open so the same control can retry it', async () => {
     const target = container.querySelector<HTMLButtonElement>(`[data-computer-row="${remoteId}"] > button`)!
     act(() => target.click())
     act(() => target.click())
-    expect(switchTo).toHaveBeenCalledExactlyOnceWith(remoteId)
-    expect(open).not.toHaveBeenCalled()
-    expect(target.textContent).toContain('正在切换')
+    expect(open).toHaveBeenCalledExactlyOnceWith(remoteId)
+    expect(target.textContent).toContain('正在打开')
     expect(target.getAttribute('aria-disabled')).toBe('true')
 
     await act(async () => respond({ ok: false, error: 'offline', message: '' }))
@@ -235,7 +233,7 @@ it('keeps a failed switch open so the same control can retry it', async () => {
     expect(target.getAttribute('aria-disabled')).toBeNull()
 
     await act(async () => target.click())
-    expect(switchTo).toHaveBeenCalledTimes(2)
+    expect(open).toHaveBeenCalledTimes(2)
     expect(trigger.getAttribute('aria-expanded')).toBe('false')
     expect(container.querySelector('[role="alert"]')).toBeNull()
   } finally {
@@ -246,17 +244,18 @@ it('keeps a failed switch open so the same control can retry it', async () => {
   }
 })
 
-it('shows the active remote computer in ComputerChip when activeHostId points to another computer', () => {
+it('names the computer on stage, switches back in place and opens that computer in a window of its own', () => {
   const layer = HTMLElement.prototype as unknown as { showPopover?: () => void; hidePopover?: () => void }
   layer.showPopover ??= () => {}
   layer.hidePopover ??= () => {}
-  const activeView: ComputersView = { ...view, activeHostId: remoteId }
-  const switchTo = vi.fn(async () => ({ ok: true }) as const)
+  const open = vi.fn(async () => ({ ok: true }) as const)
+  const onSwitch = vi.fn()
+  const onOpenWindow = vi.fn()
   window.latchShell = {
     kind: 'electron',
     devMode: true,
     platform: 'darwin',
-    computers: { list: async () => activeView, subscribe: () => () => {}, open: async () => ({ ok: true }), switchTo },
+    computers: { list: async () => view, subscribe: () => () => {}, open },
   }
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('matchMedia', (query: string) => ({
@@ -271,10 +270,13 @@ it('shows the active remote computer in ComputerChip when activeHostId points to
       root.render(
         createElement(ComputerChip, {
           snapshot,
-          view: activeView,
+          view,
+          stageHostId: remoteId,
           connection: 'connected',
           transport: 'host.sock',
           links: {},
+          onSwitch,
+          onOpenWindow,
           trigger: (props, here) => createElement('button', { ...props, 'data-trigger': '' }, here.name),
         }),
       )
@@ -285,7 +287,15 @@ it('shows the active remote computer in ComputerChip when activeHostId points to
     const localRow = container.querySelector<HTMLButtonElement>(`[data-computer-row="${localId}"] > button`)!
     expect(localRow).toBeTruthy()
     act(() => localRow.click())
-    expect(switchTo).toHaveBeenCalledExactlyOnceWith(localId)
+    expect(onSwitch).toHaveBeenCalledExactlyOnceWith(localId)
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    act(() => trigger.click())
+    const separate = [...container.querySelectorAll<HTMLButtonElement>('.computer-pop button')].find(
+      button => button.textContent === '在单独窗口打开',
+    )!
+    act(() => separate.click())
+    expect(onOpenWindow).toHaveBeenCalledExactlyOnceWith(remoteId)
+    expect(open).not.toHaveBeenCalled()
   } finally {
     act(() => root.unmount())
     container.remove()
@@ -301,7 +311,6 @@ it('shows every paired computer with status, quick new session, in-window switch
   const idleRemoteId = 'c'.repeat(52)
   const offlineRemoteId = 'd'.repeat(52)
   const multiView: ComputersView = {
-    activeHostId: remoteId,
     computers: [
       { hostId: localId, name: 'studio', local: true, state: 'online' },
       {
@@ -324,14 +333,14 @@ it('shows every paired computer with status, quick new session, in-window switch
       { hostId: offlineRemoteId, name: 'old-air', local: false, state: 'offline', sessions: [] },
     ],
   }
-  const switchTo = vi.fn(async () => ({ ok: true }) as const)
   const open = vi.fn(async () => ({ ok: true }) as const)
-  const start = vi.fn(async () => ({ ok: true }) as const)
+  const onOpenSession = vi.fn()
+  const onStartOnComputer = vi.fn()
   window.latchShell = {
     kind: 'electron',
     devMode: true,
     platform: 'darwin',
-    computers: { list: async () => multiView, subscribe: () => () => {}, open, switchTo, start },
+    computers: { list: async () => multiView, subscribe: () => () => {}, open },
   }
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const container = document.body.appendChild(document.createElement('div'))
@@ -354,7 +363,7 @@ it('shows every paired computer with status, quick new session, in-window switch
             onSelect: onSelectLocal,
             onNew: onNewLocal,
           }),
-          createElement(OtherComputersWaiting, { others: waiting, now: Date.parse('2026-12-18T00:05:00.000Z') }),
+          createElement(OtherComputersWaiting, { others: waiting, now: Date.parse('2026-12-18T00:05:00.000Z'), onOpenSession }),
           createElement(OtherComputersSessions, {
             lists,
             now: Date.parse('2026-12-18T00:05:00.000Z'),
@@ -362,6 +371,8 @@ it('shows every paired computer with status, quick new session, in-window switch
             onFold: () => {},
             activeHostId: remoteId,
             activeRemoteSession: { hostId: remoteId, taskId: 'task-1' },
+            onOpenSession,
+            onStartOnComputer,
           }),
         ),
       )
@@ -376,28 +387,29 @@ it('shows every paired computer with status, quick new session, in-window switch
     // Waiting item switches in-window on click and opens separate window on ⌘+click.
     const waitButton = container.querySelector<HTMLButtonElement>('[data-attention-task="task-1"]')!
     act(() => waitButton.click())
-    expect(switchTo).toHaveBeenLastCalledWith(remoteId, 'task-1')
+    expect(onOpenSession).toHaveBeenLastCalledWith(remoteId, 'task-1', false)
     act(() => waitButton.dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true })))
-    expect(open).toHaveBeenLastCalledWith(remoteId, 'task-1')
+    expect(onOpenSession).toHaveBeenLastCalledWith(remoteId, 'task-1', true)
 
     // Active computer shelf, active session row, online empty computer + quick new session, and offline stale computer.
     const activeShelf = container.querySelector<HTMLElement>(`[data-other-computer="${remoteId}"]`)!
     expect(activeShelf.hasAttribute('data-active')).toBe(true)
     const sessionButton = activeShelf.querySelector<HTMLButtonElement>('[data-other-task="task-1"]')!
     expect(sessionButton.getAttribute('aria-current')).toBe('page')
-    switchTo.mockClear()
-    open.mockClear()
+    onOpenSession.mockClear()
     act(() => sessionButton.click())
-    expect(switchTo).toHaveBeenCalledExactlyOnceWith(remoteId, 'task-1')
+    expect(onOpenSession).toHaveBeenCalledExactlyOnceWith(remoteId, 'task-1', false)
     act(() => sessionButton.dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true })))
-    expect(open).toHaveBeenCalledExactlyOnceWith(remoteId, 'task-1')
+    expect(onOpenSession).toHaveBeenLastCalledWith(remoteId, 'task-1', true)
+    expect(open).not.toHaveBeenCalled()
 
     const idleShelf = container.querySelector<HTMLElement>(`[data-other-computer="${idleRemoteId}"]`)!
     expect(idleShelf.textContent).toContain('gpu-box')
     expect(idleShelf.textContent).toContain('在线')
     const quickNew = idleShelf.querySelector<HTMLButtonElement>(`[data-other-new="${idleRemoteId}"]`)!
     act(() => quickNew.click())
-    expect(start).toHaveBeenCalledExactlyOnceWith(idleRemoteId)
+    expect(onStartOnComputer).toHaveBeenCalledOnce()
+    expect(onStartOnComputer.mock.lastCall![0]).toBe(idleRemoteId)
 
     const offlineShelf = container.querySelector<HTMLElement>(`[data-other-computer="${offlineRemoteId}"]`)!
     expect(offlineShelf.hasAttribute('data-stale')).toBe(true)
@@ -415,7 +427,6 @@ it('renders a symmetric 3-level Device → Project → Session tree with device/
   layer.showPopover ??= () => {}
   layer.hidePopover ??= () => {}
   const multiView: ComputersView = {
-    activeHostId: localId,
     computers: [
       { hostId: localId, name: 'studio', local: true, state: 'online' },
       {
@@ -428,6 +439,7 @@ it('renders a symmetric 3-level Device → Project → Session tree with device/
             taskId: 'task-1',
             title: '审批部署',
             status: 'waiting',
+            mark: 'codex',
             updatedAt: '2026-12-18T00:00:00.000Z',
             project: { id: 'p1', name: '后端服务' },
           },
@@ -441,15 +453,15 @@ it('renders a symmetric 3-level Device → Project → Session tree with device/
       },
     ],
   }
-  const switchTo = vi.fn(async () => ({ ok: true }) as const)
   const open = vi.fn(async () => ({ ok: true }) as const)
+  const onSwitchComputer = vi.fn()
   const onFold = vi.fn()
   const onFoldLocal = vi.fn()
   window.latchShell = {
     kind: 'electron',
     devMode: true,
     platform: 'darwin',
-    computers: { list: async () => multiView, subscribe: () => () => {}, open, switchTo },
+    computers: { list: async () => multiView, subscribe: () => () => {}, open },
   }
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const container = document.body.appendChild(document.createElement('div'))
@@ -482,6 +494,7 @@ it('renders a symmetric 3-level Device → Project → Session tree with device/
             onFold,
             layout: 'project',
             activeHostId: localId,
+            onSwitchComputer,
           }),
         ),
       )
@@ -498,14 +511,18 @@ it('renders a symmetric 3-level Device → Project → Session tree with device/
 
     const remoteSelect = remoteSection.querySelector<HTMLButtonElement>('.device-select')!
     act(() => remoteSelect.click())
-    expect(switchTo).toHaveBeenCalledExactlyOnceWith(remoteId)
+    expect(onSwitchComputer).toHaveBeenCalledExactlyOnceWith(remoteId)
+    expect(open).not.toHaveBeenCalled()
     act(() => remoteSelect.dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true })))
     expect(open).toHaveBeenCalledExactlyOnceWith(remoteId)
 
     // Level 2: remote projects are collapsible shelves with folder glyph and nested Level-3 session glyphs.
     const projectNode = remoteSection.querySelector<HTMLElement>('[data-other-project="p1"]')!
     expect(projectNode.querySelector('.other-project-icon')).toBeTruthy()
-    expect(projectNode.querySelector('.other-session-glyph[data-status="waiting"]')).toBeTruthy()
+    // Drawn as this Mac's rows: the Harness's icon with the state on its corner, said in words to a screen reader.
+    expect(projectNode.querySelector('.session-row-glyph[data-tone="waiting"] .session-row-state')).toBeTruthy()
+    expect(projectNode.querySelector('.session-row-glyph img')).toBeTruthy()
+    expect(projectNode.querySelector('[data-other-task="task-1"] .sr-only')!.textContent).toContain('等你处理')
     act(() => projectNode.querySelector<HTMLButtonElement>('.other-project-toggle')!.click())
     expect(onFold).toHaveBeenLastCalledWith(`computer:${remoteId}:project:p1`)
 
@@ -537,38 +554,7 @@ function OpenedMark({ summary }: { summary: TaskSummary }) {
   return null
 }
 
-function SwitchDuringCommit({ summary, report }: { summary: TaskSummary; report: (active: boolean) => void }) {
-  useLayoutEffect(() => {
-    if (summary.status === 'failed') report(false)
-  }, [summary.status, report])
-  useEffect(() => {
-    if (summary.status === 'failed') report(true)
-  }, [summary.status, report])
-  return createElement(OpenedMark, { summary })
-}
-
-it('marks a visible failure opened only after its workspace is selected', async () => {
-  let finishRead!: (value: boolean) => void
-  const result = new Promise<boolean>(resolve => {
-    finishRead = resolve
-  })
-  let reportActive!: (value: boolean) => void
-  const unsubscribe = vi.fn()
-  window.latchShell = {
-    kind: 'electron',
-    devMode: true,
-    platform: 'darwin',
-    computers: {
-      list: async () => view,
-      subscribe: () => () => {},
-      open: async () => ({ ok: true }),
-      isWorkspaceActive: () => result,
-      subscribeWorkspaceActive: callback => {
-        reportActive = callback
-        return unsubscribe
-      },
-    },
-  }
+it('marks a failure opened once, and only while the page is visible', async () => {
   const summary: TaskSummary = {
     id: 'session',
     harnessId: 'standard',
@@ -578,48 +564,29 @@ it('marks a visible failure opened only after its workspace is selected', async 
     board: { group: 'attention', reason: 'failed', settle: 'run-1' },
   }
   const receive = vi.fn(async () => Response.json({ summary }))
-  const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('fetch', receive)
   const root = createRoot(document.createElement('div'))
+  const look = (state: 'visible' | 'hidden') =>
+    act(async () => {
+      visible.mockReturnValue(state)
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
   try {
-    act(() => root.render(createElement(OpenedMark, { summary })))
+    await act(async () => root.render(createElement(OpenedMark, { summary })))
     expect(receive).not.toHaveBeenCalled()
-
-    act(() => reportActive(false))
-    await act(async () => finishRead(true))
-    expect(receive).not.toHaveBeenCalled()
-
-    visible.mockReturnValue('hidden')
-    act(() => {
-      document.dispatchEvent(new Event('visibilitychange'))
-      reportActive(true)
-    })
-    expect(receive).not.toHaveBeenCalled()
-
-    visible.mockReturnValue('visible')
-    await act(async () => {
-      document.dispatchEvent(new Event('visibilitychange'))
-    })
+    await look('visible')
     expect(receive).toHaveBeenCalledExactlyOnceWith(
       '/link/api/tasks/session/attend',
       expect.objectContaining({ method: 'POST', body: '{"settle":"run-1","opened":true}' }),
     )
-
-    const report = (next: boolean) => reportActive(next)
-    const update = (pending: TaskSummary) => root.render(createElement(SwitchDuringCommit, { summary: pending, report }))
-    await act(async () => update({ ...summary, status: 'idle' }))
-    receive.mockClear()
-    await act(async () => update(summary))
-    expect(receive).toHaveBeenCalledExactlyOnceWith(
-      '/link/api/tasks/session/attend',
-      expect.objectContaining({ method: 'POST', body: '{"settle":"run-1","opened":true}' }),
-    )
+    await look('hidden')
+    await look('visible')
+    expect(receive).toHaveBeenCalledTimes(1)
   } finally {
     act(() => root.unmount())
-    expect(unsubscribe).toHaveBeenCalledTimes(2)
     visible.mockRestore()
-    delete window.latchShell
     vi.unstubAllGlobals()
   }
 })
@@ -637,7 +604,6 @@ it('orders remote computers and remote projects locally while keeping 无项目 
     project: { id: 'p1', name: '项目甲' },
   }))
   const multiView: ComputersView = {
-    activeHostId: localId,
     computers: [
       { hostId: localId, name: 'studio', local: true, state: 'online' },
       {
@@ -1136,7 +1102,7 @@ it('preserves pending handoff requestId and locked offline target across Esc/unm
       selectedId: 'sess-local-1',
       route: { entry: 'sessions', start: false },
       board: null,
-      embeddedStage: false,
+      layer: false,
       summary: { id: 'sess-local-1', harnessId: 'codex', title: '本地会话', status: 'idle', updatedAt: '', workspaceId: 'local-proj' },
       current: {
         summary: { id: 'sess-local-1', harnessId: 'codex', title: '本地会话', status: 'idle', updatedAt: '', workspaceId: 'local-proj' },
@@ -1401,7 +1367,7 @@ it('observes live in-flight handoff settlement across Esc/reopen, preserves requ
     selectedId: 'sess-live-1',
     route: { entry: 'sessions', start: false },
     board: null,
-    embeddedStage: false,
+    layer: false,
     summary: { id: 'sess-live-1', harnessId: 'codex', title: '本地会话', status: 'idle', updatedAt: '' },
     current: {
       summary: { id: 'sess-live-1', harnessId: 'codex', title: '本地会话', status: 'idle', updatedAt: '' },
@@ -1503,7 +1469,6 @@ it('releases the Settings modal only after the terminal panel accepts the select
       }),
       subscribe: () => () => {},
       open: ok,
-      navigate: ok,
       manageSsh: ok,
       sshTools: {
         subscribe: () => () => {},
@@ -1701,7 +1666,7 @@ it('hydrates locked pending Cloud Handoff record from Electron main process afte
     selectedId: 'sess-reloaded-1',
     route: { entry: 'sessions', start: false },
     board: null,
-    embeddedStage: false,
+    layer: false,
     summary: { id: 'sess-reloaded-1', harnessId: 'codex', title: '本地会话', status: 'idle', updatedAt: '' },
     current: { summary: { id: 'sess-reloaded-1', harnessId: 'codex', title: '本地会话', status: 'idle', updatedAt: '' }, messages: [] },
     choice: { harnessId: 'codex' },
@@ -1951,7 +1916,7 @@ it.each(['live', 'hidden', 'rejected'])('restores a reloaded Cloud Handoff after
     selectedId: 'sess-inflight-reload',
     route: { entry: 'sessions', start: false },
     board: null,
-    embeddedStage: false,
+    layer: false,
     summary: { id: 'sess-inflight-reload', harnessId: 'codex', title: '本地会话', status: 'idle', updatedAt: '' },
     current: {
       summary: { id: 'sess-inflight-reload', harnessId: 'codex', title: '本地会话', status: 'idle', updatedAt: '' },

@@ -1,4 +1,5 @@
 import { SIMULATOR_STREAM, type SimulatorInputOwner, type SimulatorLiveDescription } from '@latch-code/protocol'
+import type { HostApi } from '../../core/api.ts'
 import { currentShell } from '../../core/shell.ts'
 import { LiveReader, chooseCodec, parseDescription, parseOwner, streamQuery, type LiveMessage } from './live.ts'
 
@@ -20,7 +21,13 @@ type Outcome = 'device' | 'retry' | 'jpeg' | { message: string }
 const decoderError = new Error('decoder')
 
 /** All decoder state belongs to one response. Closing it also retires any unfinished JPEG decodes. */
-async function readPicture(udid: string, codec: 'h264' | 'jpeg', attempt: AbortController, display: LiveDisplay): Promise<Outcome> {
+async function readPicture(
+  api: HostApi,
+  udid: string,
+  codec: 'h264' | 'jpeg',
+  attempt: AbortController,
+  display: LiveDisplay,
+): Promise<Outcome> {
   const { signal } = attempt
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
   let current: SimulatorLiveDescription | undefined
@@ -65,7 +72,7 @@ async function readPicture(udid: string, codec: 'h264' | 'jpeg', attempt: AbortC
       () => {
         keyframe = undefined
         lastAsked = performance.now()
-        void fetch(`/link/api/simulators/${udid}/keyframe`, {
+        void fetch(api.url(`simulators/${udid}/keyframe`), {
           method: 'POST',
           credentials: 'same-origin',
           cache: 'no-store',
@@ -135,7 +142,7 @@ async function readPicture(udid: string, codec: 'h264' | 'jpeg', attempt: AbortC
     }
   }
 
-  const response = await fetch(`/link/api/simulators/${udid}/stream?${streamQuery(codec)}`, {
+  const response = await fetch(api.url(`simulators/${udid}/stream?${streamQuery(codec)}`), {
     credentials: 'same-origin',
     cache: 'no-store',
     headers: { Accept: 'application/octet-stream' },
@@ -215,7 +222,7 @@ async function readPicture(udid: string, codec: 'h264' | 'jpeg', attempt: AbortC
 }
 
 /** A decoder failure reopens in JPEG. Only an actual draw restores the reconnect budget. */
-export function watchLiveScreen(udid: string, display: LiveDisplay): () => void {
+export function watchLiveScreen(api: HostApi, udid: string, display: LiveDisplay): () => void {
   let codec = chooseCodec(globalThis)
   let reconnects = 0
   let active: AbortController | undefined
@@ -234,7 +241,7 @@ export function watchLiveScreen(udid: string, display: LiveDisplay): () => void 
     active = attempt
     let outcome: Outcome
     try {
-      outcome = await readPicture(udid, codec, attempt, attemptDisplay)
+      outcome = await readPicture(api, udid, codec, attempt, attemptDisplay)
     } catch {
       outcome = attempt.signal.reason === decoderError ? 'jpeg' : 'retry'
     } finally {

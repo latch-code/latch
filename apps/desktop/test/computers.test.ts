@@ -98,7 +98,7 @@ const computers = require('../src/computers.cjs') as {
   createWorkComputerHandler(
     options: Record<string, unknown>,
   ): (event: unknown, hostId: unknown, agentId?: unknown, owner?: unknown) => Promise<unknown>
-  createStartHandler(options: Record<string, unknown>): (event: unknown, hostId: unknown) => unknown
+  createStartHandler(options: Record<string, unknown>): (event: unknown, hostId: unknown, draftText?: unknown) => unknown
   whenLoaded(contents: unknown, send: () => void): void
   parseComputers(value: unknown): { version: 1; computers: Array<Record<string, unknown>> } | undefined
   readComputers(directory: string): Promise<{ computers: Array<Record<string, unknown>>; damaged: boolean }>
@@ -125,7 +125,7 @@ const computers = require('../src/computers.cjs') as {
     olderSessions(hostId: string, after: string): Promise<{ items: { taskId: string }[]; hasMore: boolean } | undefined>
     cancelAdd(): void
     whenListed(): Promise<unknown>
-    view(options?: { full?: boolean }): { computers: Array<Record<string, unknown>>; adding?: unknown }
+    view(options?: { full?: boolean }): { computers: Array<Record<string, unknown>>; adding?: unknown; complete?: true }
     add(
       text: string | undefined,
       via?: {
@@ -173,6 +173,7 @@ const credentials = require('../src/credentials.cjs') as {
 }
 const proxyModule = require('../src/proxy.cjs') as {
   isAllowedRendererDetails(details: Record<string, unknown>, options: { packaged: boolean; home?: string }): boolean
+  allowsFrameNavigation(navigation: Record<string, unknown>, home?: string): boolean
   isAppUrl(url: string, home?: string): boolean
   isPreviewFrameUrl(url: string, home?: string): boolean
   isAppFrameUrl(url: string, home?: string): boolean
@@ -560,6 +561,40 @@ describe('computer links and the remote request policy', () => {
     expect(proxyModule.isPreviewFrameUrl(`latch-frame://${home}/preview/office.html`)).toBe(false)
     expect(proxyModule.isAppFrameUrl(`latch-frame://${home}/app/runtime.html`, home)).toBe(true)
     expect(proxyModule.isAppFrameUrl('latch-frame://app/runtime.html', home)).toBe(false)
+  })
+
+  it('points frames only at bootstraps of the window’s own computer, and at another computer’s only from this Mac’s page', () => {
+    const own = `h-${HOST_B}`
+    const elsewhere = `h-${HOST_A}`
+    const page = (home: string) => ({ url: `latch://${home}/link/`, parent: null })
+    const allowed = (url: string, home: string, initiator: unknown = page(home), frame: unknown = { url: 'about:blank' }) =>
+      proxyModule.allowsFrameNavigation({ url, frame, initiator }, home)
+    const bootstraps = (home: string) => [`latch-frame://${home}/app/runtime.html#nonce=x`, `latch-frame://${home}/preview/office.html`]
+    for (const url of bootstraps(own)) {
+      expect(allowed(url, own), url).toBe(true)
+      expect(allowed(url, 'app'), url).toBe(true)
+      // Not from a frame inside this Mac's page, nor for another computer's window.
+      expect(allowed(url, 'app', { url: 'latch://app/link/', parent: {} }), url).toBe(false)
+      expect(allowed(url, 'app', { url: 'latch-frame://preview/html.html', parent: {} }), url).toBe(false)
+      expect(allowed(url, 'app', null), url).toBe(false)
+    }
+    for (const url of [...bootstraps(elsewhere), 'latch-frame://app/runtime.html', 'latch-frame://preview/html.html']) {
+      expect(allowed(url, own), url).toBe(false)
+      expect(proxyModule.isAllowedRendererDetails({ url, resourceType: 'subFrame' }, { packaged: true, home: own }), url).toBe(false)
+    }
+    expect(allowed('latch-frame://app/runtime.html', 'app')).toBe(true)
+    expect(allowed('latch-frame://preview/html.html', 'app')).toBe(true)
+    for (const url of [
+      `latch-frame://${own}/preview/html-script.html`,
+      `latch://${own}/link/`,
+      'latch://app/link/',
+      'https://example.test/',
+    ])
+      expect(allowed(url, 'app'), url).toBe(false)
+    // A plugin page frame stays where it is, whichever computer it belongs to.
+    for (const frame of ['latch-frame://app/runtime.html#nonce=x', `latch-frame://${own}/app/runtime.html#nonce=x`])
+      for (const url of [frame, 'latch-frame://preview/html-script.html', `latch-frame://${own}/preview/office.html`])
+        expect(allowed(url, 'app', page('app'), { url: frame }), `${frame} → ${url}`).toBe(false)
   })
 })
 
@@ -1084,6 +1119,40 @@ describe('names, opening windows and a list that cannot be saved', () => {
     await registry.settled()
     expect(await readFile(join(userData, 'computers.json'), 'utf8')).toBe(before)
     registry.stop()
+  })
+
+  it('says the list is whole only when every saved computer was read, so only then is one missing from it gone', async () => {
+    const cases = [
+      { saved: undefined, whole: true },
+      { saved: [record(HOST_B)], whole: true },
+      { saved: '{"version":1,"computers":[{', whole: false },
+      { saved: [record(HOST_B)], whole: false, locked: true },
+    ]
+    for (const { saved, whole, locked } of cases) {
+      const userData = await directory()
+      if (typeof saved === 'string') await writeFile(join(userData, 'computers.json'), saved)
+      else if (saved) await computers.writeComputers(userData, saved)
+      const registry = computers.createComputers({
+        directory: userData,
+        localHostId: HOST_A,
+        local: () => ({ state: 'online' }),
+        openStore: async (hostId: string) => {
+          if (locked) throw new Error('keychain locked')
+          return { hostId, current: () => undefined, binding: () => undefined, commit: async () => {}, clear: async () => {} }
+        },
+        makeProxy: () => ({ probe: async () => ({ state: 'offline' }), revokeSelf: async () => true }),
+        enroll: () => Promise.reject(new Error('not reached')),
+        parseLink: () => undefined,
+      })
+      expect(registry.view({ full: true })).not.toHaveProperty('complete')
+      await registry.start()
+      expect(registry.view({ full: true }).complete).toBe(whole || undefined)
+      expect(registry.view()).not.toHaveProperty('complete')
+      // The page storage of a computer that could not be read is not taken for a removed one's.
+      expect(registry.known('d'.repeat(52))).toBe(typeof saved === 'string')
+      registry.stop()
+      await registry.settled()
+    }
   })
 
   it('adds and removes computers only once the saved list is read, so nothing saved is written over', async () => {
@@ -1974,7 +2043,6 @@ describe('what waits on other computers', () => {
     await computers.writeComputers(userData, [record(HOST_B), record(HOST_C, { origin: 'https://other.example.ts.net', name: 'other' })])
     const timers: Array<{ at: number; run: () => void; cleared: boolean; ms: number; hostId?: string }> = []
     const snapshots: Array<[string, unknown]> = []
-    const narrowed = vi.fn()
     let changes = 0
     let time = 1_000_000
     const hooks: { change?: (kind: string) => void } = {}
@@ -1996,7 +2064,6 @@ describe('what waits on other computers', () => {
       parseLink: () => undefined,
       focused: () => focus.value,
       onSnapshot: (hostId: string, snapshot: unknown) => snapshots.push([hostId, snapshot]),
-      onNarrowed: narrowed,
       onChange: (kind: string) => {
         changes += 1
         hooks.change?.(kind)
@@ -2019,7 +2086,6 @@ describe('what waits on other computers', () => {
     return {
       reg,
       snapshots,
-      narrowed,
       timers,
       changes: () => changes,
       hooks,
@@ -2137,7 +2203,7 @@ describe('what waits on other computers', () => {
       [HOST_B, () => ({ state: 'online', snapshot: response })],
       [HOST_C, () => ({ state: 'offline' })],
     ])
-    const { reg, narrowed } = await registry(answers)
+    const { reg } = await registry(answers)
     await reg.start()
     await reg.probe(HOST_B)
     const shown = () => reg.view({ full: true }).computers.find(item => item.hostId === HOST_B)!
@@ -2158,13 +2224,11 @@ describe('what waits on other computers', () => {
     response = first
     await reg.probe(HOST_B)
     expect(shown().generation).toBe(generation)
-    expect(narrowed).not.toHaveBeenCalled()
     expect(reg.waits(HOST_B, 'four')).toBe(true)
     expect(reg.waits(HOST_B, 'six')).toBe(true)
     first.device.dataScope = 'work'
     await reg.probe(HOST_B)
     expect(shown().generation).not.toBe(generation)
-    expect(narrowed).toHaveBeenCalledExactlyOnceWith(HOST_B)
     expect(reg.waits(HOST_B, 'four')).toBe(false)
     expect(reg.waits(HOST_B, 'six')).toBe(false)
   })
@@ -2342,24 +2406,15 @@ describe('the computers preload', () => {
     remote?: true
     about?: { setAppearance(value: unknown): void }
     computers: {
-      list(): Promise<{ computers: Array<Record<string, unknown>>; activeHostId?: string } | undefined>
-      subscribe(callback: (view: { computers: Array<Record<string, unknown>>; activeHostId?: string }) => void): () => void
+      list(): Promise<{ computers: Array<Record<string, unknown>>; complete?: true } | undefined>
+      subscribe(callback: (view: { computers: Array<Record<string, unknown>>; complete?: true }) => void): () => void
       open(hostId: string, taskId?: string): Promise<unknown>
-      switchTo(hostId: string, taskId?: string): Promise<unknown>
-      switchesInMainWindow?: true
-      embeddedStage?: true
-      reportStageReady?(): void
-      getStageMode?(): Promise<unknown>
-      subscribeStageMode?(callback: (mode: string) => void): () => void
-      setStageInsets?(insets: unknown): void
-      setStageOccluded?(occluded: unknown): void
-      isWorkspaceActive(): Promise<boolean | undefined>
-      subscribeWorkspaceActive(callback: (active: boolean) => void): () => void
+      subscribeShellNavigate?(callback: (hostId: string, destination?: unknown, draftText?: string) => void): () => void
       subscribeSession?(callback: (id: string) => void): () => void
     }
   }
   async function load(href: string, isMainFrame = true, argv: string[] = []) {
-    const listeners = new Map<string, (event: unknown, value: unknown, anchor?: string) => void>()
+    const listeners = new Map<string, (event: unknown, value: unknown, ...rest: unknown[]) => void>()
     const invoke = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ ok: true }))
     const send = vi.fn()
     let shell: Shell | undefined
@@ -2385,109 +2440,60 @@ describe('the computers preload', () => {
     return { shell: shell!, invoke, send, listeners }
   }
 
-  it('switches computers with only an identity and labels the explicit remote windows separately', async () => {
-    const marker = ['--latch-switch-in-main-window']
-    const local = await load('latch://app/link/', true, marker)
-    const remoteView = await load(`latch://h-${HOST_B}/link/`)
-    const remoteWindow = await load(`latch://h-${HOST_B}/link/`, true, marker)
-    expect(local.shell.computers.switchesInMainWindow).toBeUndefined()
-    expect(remoteView.shell.computers.switchesInMainWindow).toBeUndefined()
-    expect(remoteWindow.shell.computers.switchesInMainWindow).toBe(true)
-    for (const { shell, invoke } of [local, remoteView, remoteWindow]) {
-      expect(await shell.computers.switchTo('https://other-computer/')).toMatchObject({ ok: false })
-      expect(invoke).not.toHaveBeenCalled()
-      expect(await shell.computers.switchTo(HOST_A)).toEqual({ ok: true })
-      expect(invoke).toHaveBeenCalledExactlyOnceWith('latch:computers:switch', HOST_A)
-    }
-    local.invoke.mockClear()
-    await local.shell.computers.switchTo(HOST_B, 'session-1')
-    expect(local.invoke).toHaveBeenLastCalledWith('latch:computers:switch', HOST_B, 'session-1')
-    await local.shell.computers.switchTo(HOST_B, '../bad')
-    expect(local.invoke).toHaveBeenLastCalledWith('latch:computers:switch', HOST_B)
-    remoteView.invoke.mockClear()
-    await remoteView.shell.computers.switchTo(HOST_A, 'session-1')
-    expect(remoteView.invoke).toHaveBeenLastCalledWith('latch:computers:switch', HOST_A)
-  })
-
-  it('exposes activeHostId and stage bounds only on this Mac, and embedded stage controls only on embedded remote views', async () => {
+  it('tells this Mac’s page alone that the list is whole, and only when main says so', async () => {
     const local = await load('latch://app/link/')
-    const embeddedRemote = await load(`latch://h-${HOST_B}/link/`, true, ['--latch-embedded-stage'])
-    const separateRemote = await load(`latch://h-${HOST_B}/link/`, true, ['--latch-switch-in-main-window'])
-
+    const remoteWindow = await load(`latch://h-${HOST_B}/link/`)
     const payload = {
       computers: [
         { hostId: HOST_A, name: 'studio', local: true, state: 'online' },
         { hostId: HOST_B, name: 'build-mini', local: false, state: 'online' },
       ],
-      activeHostId: HOST_B,
+      complete: true,
     }
     local.invoke.mockResolvedValueOnce(payload)
-    expect((await local.shell.computers.list())?.activeHostId).toBe(HOST_B)
-    local.invoke.mockResolvedValueOnce({ ...payload, activeHostId: 'not-a-host-id' })
-    expect((await local.shell.computers.list())?.activeHostId).toBeUndefined()
-
-    embeddedRemote.invoke.mockResolvedValueOnce(payload)
-    expect((await embeddedRemote.shell.computers.list())?.activeHostId).toBeUndefined()
-    separateRemote.invoke.mockResolvedValueOnce(payload)
-    expect((await separateRemote.shell.computers.list())?.activeHostId).toBeUndefined()
-
-    expect(local.shell.computers.embeddedStage).toBeUndefined()
-    expect(local.shell.computers.reportStageReady).toBeUndefined()
-    expect(local.shell.computers.getStageMode).toBeUndefined()
-    expect(local.shell.computers.subscribeStageMode).toBeUndefined()
-    expect(typeof local.shell.computers.setStageInsets).toBe('function')
-    expect(typeof local.shell.computers.setStageOccluded).toBe('function')
-
-    local.shell.computers.setStageInsets!({ left: -1, top: 0, right: 0, bottom: 0 })
-    local.shell.computers.setStageInsets!({ left: Number.NaN, top: 0, right: 0, bottom: 0 })
-    local.shell.computers.setStageOccluded!('yes')
-    expect(local.send).not.toHaveBeenCalled()
-    local.shell.computers.setStageInsets!({ left: 260, top: 0, right: 0, bottom: 26 })
-    local.shell.computers.setStageInsets!(null)
-    local.shell.computers.setStageOccluded!(true)
-    expect(local.send.mock.calls).toEqual([
-      ['latch:computers:stage-insets', { left: 260, top: 0, right: 0, bottom: 26 }],
-      ['latch:computers:stage-insets', null],
-      ['latch:computers:stage-occluded', true],
-    ])
-
-    expect(separateRemote.shell.computers.embeddedStage).toBeUndefined()
-    expect(separateRemote.shell.computers.reportStageReady).toBeUndefined()
-    expect(separateRemote.shell.computers.setStageInsets).toBeUndefined()
-    expect(separateRemote.shell.computers.setStageOccluded).toBeUndefined()
-
-    expect(embeddedRemote.shell.computers.embeddedStage).toBe(true)
-    expect(embeddedRemote.shell.computers.setStageInsets).toBeUndefined()
-    expect(embeddedRemote.shell.computers.setStageOccluded).toBeUndefined()
-    embeddedRemote.shell.computers.reportStageReady!()
-    expect(embeddedRemote.send).toHaveBeenCalledExactlyOnceWith('latch:computers:stage-ready')
-    embeddedRemote.invoke.mockResolvedValueOnce('embedded')
-    expect(await embeddedRemote.shell.computers.getStageMode!()).toBe('embedded')
-    embeddedRemote.invoke.mockResolvedValueOnce('invalid-mode')
-    expect(await embeddedRemote.shell.computers.getStageMode!()).toBeUndefined()
-    const modes = vi.fn()
-    const unsub = embeddedRemote.shell.computers.subscribeStageMode!(modes)
-    embeddedRemote.listeners.get('latch:computers:stage-mode')!({}, 'invalid')
-    embeddedRemote.listeners.get('latch:computers:stage-mode')!({}, 'embedded')
-    embeddedRemote.listeners.get('latch:computers:stage-mode')!({}, 'full')
-    expect(modes.mock.calls).toEqual([['embedded'], ['full']])
-    unsub()
+    expect((await local.shell.computers.list())?.complete).toBe(true)
+    local.invoke.mockResolvedValueOnce({ ...payload, complete: 'yes' })
+    expect((await local.shell.computers.list())?.complete).toBeUndefined()
+    remoteWindow.invoke.mockResolvedValueOnce(payload)
+    expect((await remoteWindow.shell.computers.list())?.complete).toBeUndefined()
+    expect(remoteWindow.shell.computers.subscribeShellNavigate).toBeUndefined()
   })
 
-  it('only reports whether the requesting workbench page is selected', async () => {
-    const { shell, invoke, listeners } = await load(`latch://h-${HOST_B}/link/`)
-    const channel = 'latch:computers:workspace-active'
-    invoke.mockResolvedValueOnce(false)
-    expect(await shell.computers.isWorkspaceActive()).toBe(false)
-    expect(invoke).toHaveBeenCalledExactlyOnceWith(channel)
-    expect(await shell.computers.isWorkspaceActive()).toBeUndefined()
-    const changed = vi.fn()
-    const unsubscribe = shell.computers.subscribeWorkspaceActive(changed)
-    listeners.get(channel)!({}, { hostId: HOST_A, active: false })
-    listeners.get(channel)!({}, true)
-    listeners.get(channel)!({}, false)
-    expect(changed.mock.calls).toEqual([[true], [false]])
-    unsubscribe()
+  it('takes this Mac’s page to a checked place on a computer, and holds the newest one asked before the page listens', async () => {
+    const { shell, listeners } = await load('latch://app/link/')
+    const channel = 'latch:computers:shell-navigate'
+    const tell = (...message: [unknown, ...unknown[]]) => listeners.get(channel)!({}, ...message)
+    const start = { kind: 'new-session' }
+    const session = { kind: 'session', taskId: 'wait-1', messageId: 'reply-1' }
+    tell(HOST_A, session)
+    tell(HOST_B, start, '早期到达的草稿')
+    // A refused message does not push out the one that waits.
+    tell(HOST_B, { kind: 'session', taskId: '../x' })
+    const went = vi.fn()
+    const stop = shell.computers.subscribeShellNavigate!(went)
+    expect(went.mock.calls).toEqual([[HOST_B, start, '早期到达的草稿']])
+    went.mockClear()
+
+    tell(HOST_B)
+    tell(HOST_B, { ...session, url: 'file:///private' })
+    tell(HOST_B, { ...session, messageId: '../x' })
+    // A draft goes only with a new session, as plain text within the limit; without a usable one the place still opens.
+    tell(HOST_B, session, '不该带走')
+    for (const bad of [undefined, '  ', { text: 'x' }, 'x'.repeat(64_001)]) tell(HOST_B, start, bad)
+    tell(HOST_B, start, 'x'.repeat(64_000))
+    expect(went.mock.calls).toEqual([
+      [HOST_B, undefined],
+      [HOST_B, session],
+      [HOST_B, { kind: 'session', taskId: 'wait-1' }],
+      [HOST_B, session],
+      ...Array.from({ length: 4 }, () => [HOST_B, start]),
+      [HOST_B, start, 'x'.repeat(64_000)],
+    ])
+    went.mockClear()
+    tell('not a host', start)
+    for (const bad of [null, '/link/', { kind: 'url' }]) tell(HOST_B, bad)
+    expect(went).not.toHaveBeenCalled()
+    stop()
     expect(listeners.has(channel)).toBe(false)
   })
 
@@ -2549,6 +2555,7 @@ describe('the computers preload', () => {
       taskId: 'a',
       title: '首页改版',
       status: 'running',
+      mark: 'codex',
       updatedAt: '2026-11-12T08:00:00.000Z',
       project: { id: 'web', name: '官网' },
     }
@@ -2556,6 +2563,12 @@ describe('the computers preload', () => {
     const local = await load('latch://app/link/')
     local.invoke.mockResolvedValueOnce(withSessions)
     expect((await local.shell.computers.list())!.computers[1]!.sessions).toEqual([session])
+    // An icon name it cannot draw is left out; the session stays.
+    const { mark: _mark, ...unmarked } = session
+    local.invoke.mockResolvedValueOnce({
+      computers: [view.computers[0], { ...view.computers[1], sessions: [{ ...session, mark: 'javascript:x' }] }],
+    })
+    expect((await local.shell.computers.list())!.computers[1]!.sessions).toEqual([unmarked])
     for (const bad of [
       { ...session, status: 'thinking' },
       { ...session, title: 'a\u0000b' },
@@ -2760,17 +2773,19 @@ describe('main’s 新会话 on a computer (latch:computers:start)', () => {
   const event = (sender: unknown, url: string, parent: unknown = null) => ({ sender, senderFrame: { url, parent } })
   function handler(gesture = true) {
     const started: string[] = []
+    const drafts: unknown[] = []
     const start = computers.createStartHandler({
       senderOf,
       gestureOf: () => gesture,
       has: (hostId: string) => hostId === HOST_A || hostId === HOST_B || hostId === HOST_C,
       localHostId: HOST_A,
-      startOn: (hostId: string) => {
+      startOn: (hostId: string, draft?: string) => {
         started.push(hostId)
+        drafts.push(draft)
         return { ok: true }
       },
     })
-    return { start, started }
+    return { start, started, drafts }
   }
 
   it('starts on a listed computer from this Mac’s page after a real gesture', () => {
@@ -2779,6 +2794,15 @@ describe('main’s 新会话 on a computer (latch:computers:start)', () => {
     expect(start(event(bContents, `latch://h-${HOST_B}/link/`), HOST_A)).toEqual({ ok: true })
     expect(start(event(bContents, `latch://h-${HOST_B}/link/`), HOST_B)).toEqual({ ok: true })
     expect(started).toEqual([HOST_B, HOST_A, HOST_B])
+  })
+
+  it('carries only a plain-text draft, cut to the limit', () => {
+    const { start, drafts } = handler()
+    const page = event(mainContents, 'latch://app/link/')
+    for (const draft of ['带走的草稿', '   ', 'x'.repeat(64_001)]) expect(start(page, HOST_B, draft)).toEqual({ ok: true })
+    expect(drafts).toEqual(['带走的草稿', undefined, 'x'.repeat(64_000)])
+    expect(start(page, HOST_B, { text: 'x' })).toMatchObject({ error: 'forbidden' })
+    expect(drafts).toHaveLength(3)
   })
 
   it('refuses an unknown frame, a child frame, a null origin, no gesture, an unknown computer and another’s computer', () => {
@@ -2954,6 +2978,39 @@ describe('remote probe 1-RTT fast path and per-computer asset cache', () => {
     mode = 'unauthorized-wrong-host'
     expect((await proxy.probe()).state).toBe('wrong-host')
     expect(calls).toEqual(['/link/api/snapshot?part=attention', '/link/api/health'])
+  })
+
+  it('reads again when what this device may see changed during the read, instead of calling the computer offline', async () => {
+    const origin = 'https://mini.example.ts.net'
+    const store = await pinnedStore(HOST_B, origin)
+    const calls: string[] = []
+    const statuses: string[] = []
+    let changing = 0
+    const request: Send = async (_origin, init) => {
+      calls.push(init.path)
+      if (init.path === '/link/api/health') return jsonExchange(200, { ok: true, hostId: HOST_B })
+      if (changing > 0) {
+        changing -= 1
+        return jsonExchange(403, { error: 'device-scope-changed' })
+      }
+      return jsonExchange(200, { host: { hostId: HOST_B }, hostName: 'build-mini.local', device: { dataScope: 'work' }, tasks: [] })
+    }
+    const proxy = remote.createRemoteProxy({ hostId: HOST_B, origin, store, request, onStatus: event => statuses.push(event.kind) })
+    cleanups.push(async () => proxy.close())
+    expect((await proxy.probe()).state).toBe('online')
+
+    calls.length = 0
+    statuses.length = 0
+    changing = 1
+    expect(await proxy.probe()).toMatchObject({ state: 'online', snapshot: { device: { dataScope: 'work' } } })
+    expect(calls).toEqual(['/link/api/snapshot?part=attention', '/link/api/snapshot?part=attention'])
+    expect(statuses).not.toContain('offline')
+
+    // Once: a computer that keeps refusing is looked at later, as any other that does not answer.
+    calls.length = 0
+    changing = Number.POSITIVE_INFINITY
+    expect((await proxy.probe()).state).toBe('offline')
+    expect(calls.filter(path => path.startsWith('/link/api/snapshot'))).toHaveLength(2)
   })
 
   it('opens multiple remote credential stores concurrently in start() and forces re-verification on resume()', async () => {

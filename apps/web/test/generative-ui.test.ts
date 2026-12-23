@@ -15,9 +15,15 @@ import { isFrameEvent, type FrameInput } from '../src/preview/types.ts'
 import * as frames from '../src/preview/FileSandbox.tsx'
 import { MessageContent } from '../src/MessageContent.tsx'
 import { RoomAgentText } from '../src/agents/rooms/RoomMessageText.tsx'
-import * as roomApi from '../src/core/api.ts'
+import { pageApi } from '../src/core/api.ts'
 import * as viewport from '../src/preview/viewportGate.ts'
 import { secureSurfaceOpen } from '../src/plugin-pages/secureCover.ts'
+
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -43,6 +49,7 @@ afterEach(() => {
   }
   clearWidgetPool()
   vi.restoreAllMocks()
+  api.mockReset()
 })
 
 const calculatorDoc: LatchUiDeclarativeDocument = {
@@ -559,9 +566,54 @@ describe('Generative UI delivery and revision boundaries', () => {
     expect(host.querySelector('.genui-version-pill[aria-pressed=true]')?.textContent).toBe('v2')
   })
 
+  it('starts another conversation with nothing pinned, in the tree that is there', () => {
+    const doc = (title: string): LatchUiDeclarativeDocument => ({
+      version: 1,
+      kind: 'declarative',
+      id: 'panel',
+      title,
+      blocks: [{ type: 'text', text: title }],
+    })
+    const [kept, left, next] = [doc('一直在屏上'), doc('上一个会话'), doc('下一个会话')]
+    const render = (scope: string, cards: Array<[string, LatchUiDeclarativeDocument]>) =>
+      createElement(GenerativeUiStageProvider, {
+        scope,
+        children: [
+          createElement('textarea', { key: 'input' }),
+          ...cards.map(([key, document]) => createElement(GenerativeUiCard, { key, revisionId: key, document })),
+          createElement(GenerativeUiStage, { key: 'stage' }),
+        ],
+      })
+    const stage = () => mounted.host.querySelector('[data-genui-stage]')
+    const pin = (index: number) => act(() => mounted.host.querySelectorAll<HTMLButtonElement>('.genui-pin-btn')[index]!.click())
+    const mounted = mount(
+      render('starting', [
+        ['kept', kept],
+        ['left', left],
+      ]),
+    )
+    pin(1)
+    expect(stage()?.textContent).toContain('上一个会话')
+    const input = mounted.host.querySelector('textarea')
+    act(() =>
+      mounted.root.render(
+        render('s1', [
+          ['kept', kept],
+          ['next', next],
+        ]),
+      ),
+    )
+    // The input is the same element, what was pinned is not carried over, and the versions are this conversation's own.
+    expect(mounted.host.querySelector('textarea')).toBe(input)
+    expect(stage()).toBeNull()
+    pin(1)
+    expect(stage()?.textContent).toContain('下一个会话')
+    expect(mounted.host.querySelectorAll('.genui-version-pill')).toHaveLength(2)
+  })
+
   it('fetches tool cards only near the room viewport and cancels obsolete loads', async () => {
     const seen = vi.spyOn(viewport, 'useSeen').mockReturnValue(false)
-    const load = vi.spyOn(roomApi, 'api').mockResolvedValue({ cards: [{ messageId: 'tool1', document: calculatorDoc }] })
+    const load = api.mockResolvedValue({ cards: [{ messageId: 'tool1', document: calculatorDoc }] })
     const message = (id: string) =>
       createElement(RoomAgentText, {
         key: id,
@@ -602,8 +654,7 @@ describe('MCP view lifetimes', () => {
   it('does not evict live widgets for a late resource after unmount or an unopened static preview', async () => {
     vi.spyOn(viewport, 'useSeen').mockReturnValue(true)
     let resolve!: (value: { html: string }) => void
-    const load = vi
-      .spyOn(roomApi, 'api')
+    const load = api
       .mockReturnValueOnce(
         new Promise(done => {
           resolve = done
@@ -634,8 +685,7 @@ describe('MCP view lifetimes', () => {
       return createElement('div')
     })
     let resolve!: (value: { text: string }) => void
-    const load = vi
-      .spyOn(roomApi, 'api')
+    const load = api
       .mockResolvedValueOnce({ html: '<p>ready</p>' })
       .mockReturnValueOnce(
         new Promise(done => {

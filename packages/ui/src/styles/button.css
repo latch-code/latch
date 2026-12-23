@@ -303,6 +303,11 @@
   background: var(--surface);
   box-shadow: 0 0 0 2px var(--surface);
 }
+/* The 44px circle reaches far past its 20px glyph: there the count keeps to the glyph. */
+.ui-icon-button[data-size='lg'] > .ui-icon-button-badge {
+  top: calc(50% - 20px);
+  right: calc(50% - 20px);
+}
 @media (pointer: coarse) {
   .ui-icon-button {
     min-width: 44px;

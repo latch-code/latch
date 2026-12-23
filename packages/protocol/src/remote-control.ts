@@ -72,3 +72,44 @@ export type RemoteHostStartOutcome =
   | { status: 'started'; pid?: number }
   | { status: 'already-running'; pid?: number }
   | { status: 'failed'; code: string; message: string }
+
+/** Result of stopping a running Latch Host via CLI/SSH control. */
+export type RemoteHostStopOutcome = { status: 'stopped' } | { status: 'not-running' } | { status: 'failed'; code: string; message: string }
+
+/** One actionable health issue reported by `latch host doctor`. */
+export interface RemoteHostDoctorIssue {
+  level: 'warn' | 'error'
+  code: string
+  message: string
+  hint?: string
+}
+
+/** Structured read-only health and readiness report returned by `latch host doctor --json` (never contains secrets). */
+export interface RemoteHostDoctorReport {
+  version: string
+  apiVersion: number
+  uiMode: 'bundled' | 'headless'
+  platform: 'darwin' | 'linux' | 'other'
+  arch: string
+  nodeVersion: string
+  nodeCompatible: boolean
+  timezone: string
+  dataDir: string
+  hostStatus: 'running' | 'stopped' | 'unverified'
+  hostId?: string
+  pid?: number
+  needsRestart?: boolean
+  systemd?: 'active' | 'inactive' | 'failed' | 'not-installed' | 'unavailable'
+  systemdLinger?: boolean
+  projectsCount?: number
+  harnessesReady?: number
+  harnessesTotal?: number
+  providersCount?: number
+  issues: RemoteHostDoctorIssue[]
+}
+
+/** Bounded, secret-redacted tail of `host.log` returned by `latch host logs --json`. */
+export interface RemoteHostLogsResult {
+  lines: string[]
+  truncated: boolean
+}

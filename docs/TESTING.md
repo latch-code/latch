@@ -224,7 +224,8 @@ exit "$check_rc"
 | 终端 | `terminal-service.test.ts`、`terminal-routes.test.ts`、`terminal-environment.test.ts` |
 | 模拟器画面、输入与归属 | `simulator-live.test.ts`、`simulator-input.test.ts`、`simulator-helper.test.ts`、`simulators-public.test.ts`、`simulators.test.ts`、`apps/web/test/device-live.test.ts`、`device-panel.test.ts`、`panel-auto-open.test.ts`、`e2e/desktop-device.e2e.ts` 的受影响用例 |
 | 客户端安全逻辑与开发代理 | `apps/web/test/` 的 `client-security.test.ts`、`client-devproxy.test.ts` |
-| 桌面端壳：转发、凭据、其他电脑、更新 | `apps/desktop/test/` 的 `desktop-proxy.test.ts`、`computers.test.ts`、`updater.test.ts`；Host 侧 `desktop-host.test.ts` |
+| 桌面端壳：转发、凭据、其他电脑、更新 | `apps/desktop/test/` 的 `desktop-proxy.test.ts`、`computers.test.ts`、`computer-navigation.test.ts`、`updater.test.ts`；Host 侧 `desktop-host.test.ts` |
+| 一个页面里的多台电脑：绑定、切换、断线与清理 | `apps/web/test/` 的 `host-client.test.ts`、`host-scope.test.ts`、`host-registry.test.ts`、`host-layer.test.ts`，以及用真实外壳和两台假 Host 的 `two-computers.test.ts`（写请求、草稿与结果未知的消息留在原来的电脑） |
 | 测试辅助（`packages/testkit`、各 `helpers/`） | 完整的 `pnpm test` 与 `pnpm test:e2e` |
 
 ### 需要显式开启的用例
@@ -688,7 +689,7 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 - `desktop-recovery.e2e.ts` 终止隔离 Electron 的真实渲染进程，核对原窗口、原分区重新连上同一 Host，且读回已保存的草稿。主文档加载失败时检查原生重载，连续退出时检查「回到起始页」保留未确认的请求且没有重发。两台临时 Host 的用例覆盖主窗口内的远端视图、单独打开的远端窗口及恢复后的设备撤销。
 - `desktop-startup.e2e.ts` 记录主进程注册的 IPC 通道，核对首个窗口创建时已全部注册、之后没有新的；登记与持有凭据（启动续期在窗口之后）两次启动都要连上，并读到这台 Mac 在线。另一用例让 `host.json` 指向不存在的 `host.sock`，在启动失败页上展开「详情」，再以鼠标点按三个操作（剪贴板、访达、`app.relaunch` 与 `app.exit` 换成记录），最后检查页面自己发起的同一导航什么都不做。
 - `desktop-onboarding.e2e.ts` 走完首次引导的四步：Esc 不关闭、⌘↵ 前进、外观即时生效、测试通知与系统设置链接要一次真实点击、「继续」保存通知开关、末步写入记录后打开项目面板；已有会话的 Host 只写记录不显示。
-- `linux-host.e2e.ts` 用临时目录和假 SSH 检查键盘连接、安装前取消、传输校验失败、原地重试及三宽浅深色。`multi-host-list.e2e.ts` 暂缓远端首个文档验证最后点击，核对首击选中、目录更新、隐藏后释放详情流、恢复草稿、跨电脑搜索及 Agent 首聊。两者均需 `pnpm build` 及 `LATCH_ELECTRON_E2E=1`。
+- `linux-host.e2e.ts` 用临时目录和假 SSH 检查键盘连接、安装前取消、传输校验失败、原地重试及三宽浅深色。`multi-host-list.e2e.ts` 用两台临时 Host 和一个主窗口核对：点哪台的会话就在哪台继续、各自的阅读位置与草稿、设置停在舞台上的电脑、跨电脑搜索、在另一台电脑上新建会话与 Agent、数据范围收窄后私有内容立即撤下、离线时不回落到本机，并给三宽浅深色截图。`multi-host-return.e2e.ts` 核对离开再回来：画布、图与插件页接着运行且每一帧都在原位，应用页与其他电脑的待办页仍打开，丢了回执的消息只发到那台电脑一次。三者均需 `pnpm build` 及 `LATCH_ELECTRON_E2E=1`。
 - `apps/host/test/linux-cli.test.ts` 验证独立 npm 包、两种架构的 TLS 组件和 Linux 临时目录启动。`apps/desktop/test/ssh-computers.test.ts` 区分主连接确认转发后正常退出和隧道断开。`apps/web/test/computer-switch.test.ts` 验证目录断线恢复不重复写入，权限收窄后收起的 SSH 终端不再恢复。`apps/desktop/test/{linux-host,computer-navigation,ssh-tools}.test.ts` 检查安装与原端口、导航权限、后台回收、终端和转发的撤销。发布前还需另验实际 Linux 登录环境、目标 CPU 架构及组织的多因素认证。
 - `session-handoff.test.ts` 覆盖超时、无效回执和核对被拒时不重放写请求。`computer-switch.test.ts` 覆盖窗口隐藏后重开、分支变更和同一标签页刷新恢复建群。`agent-rooms.test.ts` 检查迟到的接力正文、成员撤销及驱动不能恢复时的手动重试。`linux-cli.test.ts` 检查设备间的请求隔离、旧索引恢复和日志中断。
 - 在一次性 Linux 环境验收时，分别检查系统 Node、版本管理器和私有运行时。在另一账号或目录启动独立测试实例，确认更新时只重启已核对的服务，退出 SSH 和重启系统后核对原身份。端口、目录和登录凭据只在隔离环境中使用。

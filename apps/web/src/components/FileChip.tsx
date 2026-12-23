@@ -43,6 +43,7 @@ const CHIP_COPY = defineCopy(
   },
 )
 import { currentShell, revealLabel, shellFiles, type FileActionResult, type FileInspection, type ShellFiles } from '../core/shell.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { absoluteReference, referenceName, splitPath } from '../fileReference.ts'
 import { editorLabel, openInEditor, useEditors } from './OpenInEditor.tsx'
 import { ReplyFileIcon } from './ReplyFileIcon.tsx'
@@ -88,8 +89,9 @@ interface ChipProps {
  * elsewhere it offers 复制路径 and says where the file can be opened.
  */
 export function FileChip(props: ChipProps) {
+  const api = useApi()
   const session = useContext(FileSession)
-  const files = shellFiles()
+  const files = shellFiles(api)
   const open = useContext(FileOpenContext)
   const previewFile = useContext(FileMediaContext)
   const openFolder = useContext(FolderOpenContext)
@@ -309,10 +311,11 @@ function ChipMenu({ name, checking = false, sections, note, copied, onOpen, trig
 
 /** Phones, other computers and the browser: the menu copies the path and says where the file can be opened. */
 function CopyFileChip(props: ChipProps) {
+  const api = useApi()
   const { state, copy } = useCopy()
   // A desktop shell from before file actions can do it once it is restarted; another computer's page never has them.
   const shell = currentShell()
-  const outdated = shell !== null && shell.remote !== true && shellFiles() === null
+  const outdated = shell !== null && shell.remote !== true && shellFiles(api) === null
   return (
     <>
       <ChipMenu
@@ -362,6 +365,7 @@ function DesktopFileChip({ files, session, line, ...props }: ChipProps & { files
   const trigger = useRef<MenuTriggerProps | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => () => clearTimeout(timer.current), [])
+  const api = useApi()
   const platform = currentShell()?.platform
   const name = inspection?.status === 'ok' && inspection.name ? inspection.name : referenceName(props.path)
   const context = { name, ...(platform ? { platform } : {}) }
@@ -396,7 +400,7 @@ function DesktopFileChip({ files, session, line, ...props }: ChipProps & { files
     const call = action === 'quickLook' ? files.quickLook : action === 'open' ? files.open : files.reveal
     const result =
       action === 'editor'
-        ? await openInEditor(session.id, target, line)
+        ? await openInEditor(api, session.id, target, line)
         : await call(session.id, target).catch((): FileActionResult => ({
             status: 'failed',
             code: 'shell-failed',

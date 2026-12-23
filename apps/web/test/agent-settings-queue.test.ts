@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CustomAgent, CustomAgentDetail } from '@latch-code/protocol'
-import * as apiModule from '../src/core/api.ts'
+import { ApiError, ApiTimeoutError, pageApi } from '../src/core/api.ts'
 import {
   applySettingsPatch,
   mergeSettingsPatches,
@@ -13,6 +13,13 @@ import {
   type SettingsPatch,
 } from '../src/agents/agentSettingsQueue.ts'
 import { draftOf, rebaseDraft } from '../src/agents/model.ts'
+import { OnStage } from '../src/shell/OnStage.tsx'
+
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -139,6 +146,7 @@ describe('useAgentSettingsQueue', () => {
     host?.remove()
     host = undefined
     vi.restoreAllMocks()
+    api.mockReset()
   })
 
   function mount(initial: CustomAgentDetail['agent']) {
@@ -162,9 +170,9 @@ describe('useAgentSettingsQueue', () => {
 
     host = document.body.appendChild(document.createElement('div'))
     root = createRoot(host)
-    const render = (agent: CustomAgentDetail['agent'], disabled = false) =>
+    const render = (agent: CustomAgentDetail['agent'], { disabled = false, away = false } = {}) =>
       act(() => {
-        root!.render(createElement(Harness, { agent, disabled }))
+        root!.render(createElement(OnStage, { away, children: createElement(Harness, { agent, disabled }) }))
       })
     render(initial)
     return { get: () => latest, render, onAdopt, onAdoptDetail, onDrained, onConflictReload }
@@ -175,7 +183,7 @@ describe('useAgentSettingsQueue', () => {
     const sent: Array<{ path: string; body: Record<string, unknown> }> = []
     const resolvers: Array<(saved: CustomAgent) => void> = []
 
-    vi.spyOn(apiModule, 'api').mockImplementation((path, options) => {
+    api.mockImplementation((path, options) => {
       sent.push({ path, body: (options?.body ?? {}) as Record<string, unknown> })
       return new Promise(resolve => {
         resolvers.push(resolve as (saved: CustomAgent) => void)
@@ -272,13 +280,13 @@ describe('useAgentSettingsQueue', () => {
     const savedAfterReplay = asSaved(freshAgent, { canSearchWeb: true }, 7)
     let patchCount = 0
 
-    vi.spyOn(apiModule, 'api').mockImplementation(async (path, options) => {
+    api.mockImplementation(async (path, options) => {
       if (options?.method === 'PATCH') {
         patchCount++
         const body = options.body as { baseRevision: number }
         if (patchCount === 1) {
           expect(body.baseRevision).toBe(5)
-          throw new apiModule.ApiError(409, 'agent-changed', '已在别处修改')
+          throw new ApiError(409, 'agent-changed', '已在别处修改')
         }
         expect(body.baseRevision).toBe(6)
         return savedAfterReplay
@@ -307,11 +315,11 @@ describe('useAgentSettingsQueue', () => {
     const seenRequestIds: string[] = []
     let attempt = 0
 
-    vi.spyOn(apiModule, 'api').mockImplementation(async (_path, options) => {
+    api.mockImplementation(async (_path, options) => {
       attempt++
       const body = options?.body as { requestId: string; name: string }
       seenRequestIds.push(body.requestId)
-      if (attempt === 1) throw new apiModule.ApiTimeoutError()
+      if (attempt === 1) throw new ApiTimeoutError()
       return asSaved(initial, { name: body.name }, 4)
     })
 
@@ -339,5 +347,31 @@ describe('useAgentSettingsQueue', () => {
     expect(get().held).toBe(false)
     expect(get().notice).toBeNull()
     expect(get().serverAgent.revision).toBe(4)
+  })
+
+  it('settles a switch pressed just before its computer left the stage, and keeps a lost answer to send again', async () => {
+    const initial = makeAgent({ revision: 3, canSearchWeb: false })
+    const seen: string[] = []
+    let answer: (lost?: Error) => void = () => {}
+    api.mockImplementation(
+      (_path, options) =>
+        new Promise((resolve, reject) => {
+          seen.push((options?.body as { requestId: string }).requestId)
+          answer = lost => (lost ? reject(lost) : resolve(asSaved(initial, { canSearchWeb: true }, 4)))
+        }),
+    )
+    const { get, render } = mount(initial)
+    act(() => void get().enqueue({ canSearchWeb: true }))
+    render(initial, { away: true })
+    await act(async () => answer(new ApiTimeoutError()))
+    render(initial)
+    expect(get()).toMatchObject({ held: true, effectiveAgent: { canSearchWeb: true } })
+
+    act(() => void get().retry())
+    render(initial, { away: true })
+    await act(async () => answer())
+    render(initial)
+    expect(get()).toMatchObject({ held: false, syncing: false, notice: null, serverAgent: { revision: 4, canSearchWeb: true } })
+    expect(seen).toEqual([seen[0], seen[0]])
   })
 })

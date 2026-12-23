@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fakeHostApi } from './host-api.ts'
 import type { BrowserTabState } from '../src/core/shell.ts'
 import { shellBrowser } from '../src/core/shell.ts'
 import { panelChoices } from '../src/panel/panelTabs.ts'
@@ -74,13 +75,14 @@ describe('the 浏览器 tab is only where the desktop app can keep tabs for a se
   it('takes latchShell.browser from version 2 on, never from another computer’s page or an older shell', () => {
     const browser = { protocolVersion: 2, list: () => {}, open: () => {}, subscribe: () => {} }
     vi.stubGlobal('window', { latchShell: { kind: 'electron', browser } })
-    expect(shellBrowser()).toBe(browser)
+    expect(shellBrowser(fakeHostApi())).toBe(browser)
+    expect(shellBrowser(fakeHostApi('b'.repeat(52)))).toBeNull()
     vi.stubGlobal('window', { latchShell: { kind: 'electron', browser: { ...browser, protocolVersion: 1 } } })
-    expect(shellBrowser()).toBeNull()
+    expect(shellBrowser(fakeHostApi())).toBeNull()
     vi.stubGlobal('window', { latchShell: { kind: 'electron', remote: true, browser } })
-    expect(shellBrowser()).toBeNull()
+    expect(shellBrowser(fakeHostApi())).toBeNull()
     vi.stubGlobal('window', {})
-    expect(shellBrowser()).toBeNull()
+    expect(shellBrowser(fakeHostApi())).toBeNull()
   })
 
   it('leads the panel’s 「+」 with B, and ⇧⌘B only in the desktop app', () => {

@@ -1,3 +1,4 @@
+import { useApi } from '../core/hostScope.tsx'
 import { sessionsAwaitingReturn } from '../handoffs/model.ts'
 import { originTitle } from '../plugin-pages/model.ts'
 import { ProjectGroupHeading, type ProjectNavigationActions } from './ProjectNavigation.tsx'
@@ -465,7 +466,8 @@ export function PhoneSessionList({
   const locale = useLocale()
   const list = useRef<HTMLElement>(null)
   const [held, setHeld] = useState<TaskSummary | null>(null)
-  const [foldedSet, toggleFold] = useFoldedShelves(shelvesKey(snapshot.device.id))
+  const api = useApi()
+  const [foldedSet, toggleFold] = useFoldedShelves(shelvesKey(api, snapshot.device.id))
   const empty = inSpace(snapshot.tasks, space).length === 0
   const closeSearch = () => {
     onSearch('')
@@ -490,7 +492,7 @@ export function PhoneSessionList({
   const remeasure = useListMotion(list, context, signature)
   const heldTask = held ? snapshot.tasks.find(task => task.id === held.id) : undefined
   const heldMenu = useMemo(() => (heldTask ? sessionMenu(heldTask) : null), [heldTask, sessionMenu, locale])
-  const remote = !deviceAccess(snapshot, currentShell()).local
+  const remote = !deviceAccess(snapshot, currentShell(), api).local
   return (
     <div className="phone-list-page">
       {remote

@@ -67,12 +67,14 @@ function sameArtifact(a: StageArtifact, b: StageArtifact): boolean {
 }
 
 interface StageState {
+  scope: string | undefined
   versions: ReadonlyMap<string, readonly StageArtifact[]>
   pinnedKey: string | null
   selectedId: string | null
 }
 
 const EMPTY: readonly StageArtifact[] = []
+const emptyStage = (scope: string | undefined): StageState => ({ scope, versions: new Map(), pinnedKey: null, selectedId: null })
 
 /** Backfilling older transcript rows must neither duplicate a version nor move the selected revision. */
 function register(state: StageState, artifact: StageArtifact, pin = false): StageState {
@@ -97,16 +99,27 @@ function register(state: StageState, artifact: StageArtifact, pin = false): Stag
     versions = new Map(versions).set(artifact.key, updated)
   }
   return {
+    scope: state.scope,
     versions,
     pinnedKey: pin ? artifact.key : state.pinnedKey,
     selectedId: pin || (newest && state.pinnedKey === artifact.key) ? artifact.instanceId : state.selectedId,
   }
 }
 
-export function GenerativeUiStageProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<StageState>(() => ({ versions: new Map(), pinnedKey: null, selectedId: null }))
-  const registerArtifact = useCallback((artifact: StageArtifact) => setState(prev => register(prev, artifact)), [])
-  const pin = useCallback((artifact: StageArtifact) => setState(prev => register(prev, artifact, true)), [])
+/**
+ * `scope` names the conversation. Another one starts with nothing registered or pinned, in the tree that is there: a key
+ * here would remake the transcript and the message input on every switch, and once more when a new session is confirmed.
+ */
+export function GenerativeUiStageProvider({ scope, children }: { scope?: string; children: ReactNode }) {
+  const [state, setState] = useState<StageState>(() => emptyStage(scope))
+  if (state.scope !== scope) setState(emptyStage(scope))
+  // Bound to the scope, so a card that stays on screen across a change registers again.
+  const add = useCallback(
+    (artifact: StageArtifact, pinned: boolean) => setState(prev => (prev.scope === scope ? register(prev, artifact, pinned) : prev)),
+    [scope],
+  )
+  const registerArtifact = useCallback((artifact: StageArtifact) => add(artifact, false), [add])
+  const pin = useCallback((artifact: StageArtifact) => add(artifact, true), [add])
   const unpin = useCallback(() => setState(prev => ({ ...prev, pinnedKey: null, selectedId: null })), [])
   const selectVersion = useCallback(
     (index: number) =>

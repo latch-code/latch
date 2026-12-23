@@ -12,7 +12,7 @@ import {
   SegmentedControl,
   StatusWord,
 } from '@latch-code/ui'
-import { api } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
 import { GENERAL_AGENT_ID } from '@latch-code/protocol'
@@ -77,6 +77,7 @@ export function TopicFrame({
   /** Whether the frame sits over the Agent's chat or its Home workbench. */
   viewMode?: 'chat' | 'home'
 }) {
+  const api = useApi()
   const { snapshot, connection, phone, access } = shell
   const frozen = useLastConfirmed(connection, snapshot)
   // Opening one of your Agents' chat warms its process, so the first words come sooner. The Host decides whether anything
@@ -97,7 +98,7 @@ export function TopicFrame({
   useEffect(() => {
     if (!warmable) return
     void api(`custom-agents/${encodeURIComponent(owner)}/warm`, { method: 'POST', body: {} }).catch(() => undefined)
-  }, [warmable, owner, current])
+  }, [api, warmable, owner, current])
   const named = sessionAgent(snapshot, owner === GENERAL_AGENT_ID ? { generalChat: true } : { agent: { customAgentId: owner } })
   const name = named?.name ?? 'Agent'
   const state = useMemo(() => agentActivity(snapshot, found ?? { id: owner, available: false }), [snapshot, found, owner])

@@ -1,5 +1,5 @@
 import { AGENT_PRESETS } from '@latch-code/protocol'
-import { api, ApiError } from './api.ts'
+import { ApiError, type HostApi } from './api.ts'
 import { withConfirmation } from './confirmations.ts'
 
 /**
@@ -7,7 +7,7 @@ import { withConfirmation } from './confirmations.ts'
  * own command needs no confirmation; one the Host finds elsewhere than it was bound asks, which the card shows. Saved by
  * another window meanwhile is saved. False: no such preset, so there is nothing to save.
  */
-export async function saveOfferedPreset(presetId: string | undefined): Promise<boolean> {
+export async function saveOfferedPreset(api: HostApi, presetId: string | undefined): Promise<boolean> {
   const preset = AGENT_PRESETS.find(item => item.id === presetId)
   if (!preset) return false
   const body = { id: preset.id, name: preset.name, presetId: preset.id, command: preset.command, args: preset.args, env: {}, enabled: true }

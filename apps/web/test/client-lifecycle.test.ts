@@ -242,8 +242,16 @@ describe('the connection banner says only what the page knows', () => {
     expect(connectionFailure(new ApiError(502, 'host-unavailable', '连不上'))).toEqual({ kind: 'unreachable' })
     expect(connectionFailure(new ApiError(503, 'host-stopping', '正在停止'))).toEqual({ kind: 'unreachable' })
     expect(connectionFailure(new ApiError(503, 'host-closing', '正在关闭'))).toEqual({ kind: 'unreachable' })
-    expect(connectionFailure(new ApiError(502, 'cert-changed', '证书已变化'))).toEqual({ kind: 'refused', message: '证书已变化' })
-    expect(connectionFailure(new ApiError(502, 'wrong-host', '不是这台电脑'))).toEqual({ kind: 'refused', message: '不是这台电脑' })
+    expect(connectionFailure(new ApiError(502, 'cert-changed', '证书已变化'))).toEqual({
+      kind: 'refused',
+      message: '证书已变化',
+      code: 'cert-changed',
+    })
+    expect(connectionFailure(new ApiError(502, 'wrong-host', '不是这台电脑'))).toEqual({
+      kind: 'refused',
+      message: '不是这台电脑',
+      code: 'wrong-host',
+    })
   })
 })
 

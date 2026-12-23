@@ -1,4 +1,5 @@
 import '../src/styles/index.css'
+import '../src/styles/lazy/documents.css'
 import { useMemo, useRef, useState, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { TaskDetail } from '@latch-code/protocol'

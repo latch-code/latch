@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { GitPrFollow, PrFollowRestriction } from '@latch-code/protocol'
 import { Button, SegmentedControl, WaitingGlyph } from '@latch-code/ui'
-import { api, errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { defineCopy, formatNumber } from '../../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -74,6 +75,7 @@ export function PrFollowControl({
   disabled: boolean
   reload: () => void
 }) {
+  const api = useApi()
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
   const [pending, setPending] = useState<Change>()
@@ -146,16 +148,9 @@ export function noticeWords(notice: { comments: number; failures: number }): { c
   }
 }
 
-let deliveryStylesLoaded: Promise<unknown> | undefined
-function ensureDeliveryStyles(): void {
-  deliveryStylesLoaded ??= import('../../styles/lazy/delivery.css')
-}
-
 export function PrFollowNotice({ sessionId, open }: { sessionId: string; open: () => void }) {
+  const api = useApi()
   const [notice, setNotice] = useState<GitPrFollow['notice']>()
-  useEffect(() => {
-    if (notice) ensureDeliveryStyles()
-  }, [notice])
   const [dismissed, setDismissed] = useState('')
   const controller = useRef<AbortController | undefined>(undefined)
   useEffect(() => {
@@ -184,7 +179,7 @@ export function PrFollowNotice({ sessionId, open }: { sessionId: string; open: (
       controller.current = undefined
       document.removeEventListener('visibilitychange', visible)
     }
-  }, [sessionId])
+  }, [api, sessionId])
   if (!notice || dismissed === notice.at) return null
   const words = noticeWords(notice)
   return (

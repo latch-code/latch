@@ -3,11 +3,15 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import type { AppSnapshot, ChangeEvent, RunLive, TaskDetail } from '@latch-code/protocol'
-import { api, ApiError } from '../src/core/api.ts'
+import { ApiError, pageApi } from '../src/core/api.ts'
 import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
 import { useHarness } from '../src/core/useHarness.ts'
 
-vi.mock('../src/core/api.ts', async original => ({ ...(await original<typeof import('../src/core/api.ts')>()), api: vi.fn() }))
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 vi.mock('../src/core/eventStream.ts', async original => ({
   ...(await original<typeof import('../src/core/eventStream.ts')>()),
   connectEventStream: vi.fn(),
@@ -54,7 +58,7 @@ it('reuses reads for a connection opening during recovery and probes again if a 
     },
   })
   let blocked: Promise<void> | undefined
-  vi.mocked(api).mockImplementation(async path => {
+  api.mockImplementation(async path => {
     if (path === 'snapshot') return snapshot()
     await blocked
     return detail()
@@ -90,7 +94,7 @@ it('reuses reads for a connection opening during recovery and probes again if a 
     await act(async () => harness.select('session'))
     await act(async () => handlers.onOpen())
     expect(harness.detail?.messages).toHaveLength(100)
-    vi.mocked(api).mockClear()
+    api.mockClear()
     open = false
     revision++
     let release!: () => void
@@ -99,7 +103,7 @@ it('reuses reads for a connection opening during recovery and probes again if a 
     })
     await act(async () => window.dispatchEvent(new Event('online')))
     await act(async () => document.dispatchEvent(new Event('visibilitychange')))
-    expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['snapshot', 'tasks/session?history=tail'])
+    expect(api.mock.calls.map(([path]) => path)).toEqual(['snapshot', 'tasks/session?history=tail'])
     open = true
     await act(async () => handlers.onOpen())
     await act(async () => {
@@ -107,17 +111,17 @@ it('reuses reads for a connection opening during recovery and probes again if a 
     })
     expect(harness.connection).toBe('connected')
     expect(harness.detail).toEqual(detail())
-    expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['snapshot', 'tasks/session?history=tail'])
+    expect(api.mock.calls.map(([path]) => path)).toEqual(['snapshot', 'tasks/session?history=tail'])
 
     // If the HTTP read finishes while disconnected, a later open must still read the changes made in the gap.
-    vi.mocked(api).mockClear()
+    api.mockClear()
     open = false
     await act(async () => window.dispatchEvent(new Event('online')))
     revision++
     open = true
     await act(async () => handlers.onOpen())
     expect(harness.detail).toEqual(detail())
-    expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual([
+    expect(api.mock.calls.map(([path]) => path)).toEqual([
       'snapshot',
       'tasks/session?history=tail',
       'snapshot',
@@ -145,11 +149,11 @@ it('reuses reads for a connection opening during recovery and probes again if a 
     await act(async () => handlers.onEvent({ event: 'task-delta', data: 'bad-delta' }))
     expect(repair).toHaveBeenCalledOnce()
     expect(harness.connection).toBe('connected')
-    vi.mocked(api).mockClear()
-    vi.mocked(api).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    api.mockClear()
+    api.mockRejectedValueOnce(new TypeError('Failed to fetch'))
     await act(async () => handlers.onError(503))
     expect(harness.connection).toBe('reconnecting')
-    expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['snapshot'])
+    expect(api.mock.calls.map(([path]) => path)).toEqual(['snapshot'])
     expect(harness.failure).toEqual({ kind: 'unreachable' })
     revision++
     open = true
@@ -214,7 +218,7 @@ it('auto-retries after initial load failure, recovers transient sync errors whil
     },
   })
   let failNext = true
-  vi.mocked(api).mockImplementation(async () => {
+  api.mockImplementation(async () => {
     if (failNext) {
       failNext = false
       throw new TypeError('Failed to fetch')
@@ -293,7 +297,7 @@ it('auto-retries after initial load failure, recovers transient sync errors whil
     // A disconnected stream alone leaves the Host's reachability open, including after the HTTP probe succeeds.
     open = false
     let answer!: () => void
-    vi.mocked(api).mockImplementationOnce(() => new Promise(resolve => (answer = () => resolve(snapshot()))))
+    api.mockImplementationOnce(() => new Promise(resolve => (answer = () => resolve(snapshot()))))
     await act(async () => handlers.onError())
     expect(harness.connection).toBe('reconnecting')
     expect(harness.failure).toBeNull()
@@ -343,18 +347,18 @@ it('auto-retries after initial load failure, recovers transient sync errors whil
       window.dispatchEvent(new Event('offline'))
     })
     expect(harness.connection).toBe('connected')
-    vi.mocked(api).mockClear()
+    api.mockClear()
     streamReconnect.mockClear()
     await act(async () => {
       window.dispatchEvent(new Event('online'))
     })
     expect(harness.connection).toBe('connected')
     expect(streamReconnect).not.toHaveBeenCalled()
-    expect(vi.mocked(api)).not.toHaveBeenCalled()
+    expect(api).not.toHaveBeenCalled()
 
     // 5. Shell resume aborts an in-flight hung snapshot read, forces an SSE reconnect immediately, and shares one in-flight sync pass.
     let abortedHung = false
-    vi.mocked(api).mockImplementationOnce(
+    api.mockImplementationOnce(
       (_path, init) =>
         new Promise((_resolve, reject) => {
           init?.signal?.addEventListener('abort', () => {
@@ -365,7 +369,7 @@ it('auto-retries after initial load failure, recovers transient sync errors whil
     )
     const hungRefresh = harness.refresh()
     let releaseResumeSnapshot!: () => void
-    vi.mocked(api).mockImplementationOnce(
+    api.mockImplementationOnce(
       () =>
         new Promise(resolve => {
           releaseResumeSnapshot = () => resolve(snapshot())
@@ -375,7 +379,7 @@ it('auto-retries after initial load failure, recovers transient sync errors whil
     streamReconnect.mockImplementationOnce(() => {
       open = false
     })
-    vi.mocked(api).mockClear()
+    api.mockClear()
     await act(async () => {
       for (const callback of resumeCallbacks) callback()
     })
@@ -388,7 +392,7 @@ it('auto-retries after initial load failure, recovers transient sync errors whil
       await hungRefresh.catch(() => {})
     })
     expect(harness.connection).toBe('connected')
-    expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['snapshot'])
+    expect(api.mock.calls.map(([path]) => path)).toEqual(['snapshot'])
   } finally {
     act(() => root.unmount())
     container.remove()
@@ -442,7 +446,7 @@ it('shows a refusal of one session’s read at that session and keeps the connec
     },
   })
   let read: 'refused' | 'no-answer' | 'ok' = 'refused'
-  vi.mocked(api).mockImplementation(async path => {
+  api.mockImplementation(async path => {
     if (path === 'snapshot') return snapshot()
     if (read === 'refused') throw new ApiError(403, 'scope-required', '这台设备没有这个权限。')
     if (read === 'no-answer') throw new TypeError('Failed to fetch')
@@ -513,7 +517,7 @@ it('shows a refusal of one session’s read at that session and keeps the connec
     read = 'ok'
     await refresh()
     let failListing!: (error: Error) => void
-    vi.mocked(api).mockImplementationOnce(() => new Promise((_resolve, reject) => (failListing = reject)))
+    api.mockImplementationOnce(() => new Promise((_resolve, reject) => (failListing = reject)))
     const pending = harness.refresh()
     // This hint was queued while connected. When the earlier read fails it must retry the detail too.
     await act(async () =>
@@ -522,18 +526,138 @@ it('shows a refusal of one session’s read at that session and keeps the connec
         data: JSON.stringify({ type: 'tasks-invalidated', instanceId: 'host', revision: ++revision }),
       }),
     )
-    vi.mocked(api).mockClear()
+    api.mockClear()
     await act(async () => {
       failListing(new TypeError('Failed to fetch'))
       await pending
     })
-    expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['snapshot', 'tasks/session?history=tail'])
+    expect(api.mock.calls.map(([path]) => path)).toEqual(['snapshot', 'tasks/session?history=tail'])
     expect(harness.connection).toBe('connected')
     expect(harness.failure).toBeNull()
   } finally {
     act(() => root.unmount())
     container.remove()
     vi.useRealTimers()
+    vi.resetAllMocks()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('closes a private session at once when this device may no longer see it, and keeps one that is still listed', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const root = createRoot(document.createElement('div'))
+  const ordinary: TaskDetail['summary'] = { id: 'ordinary', harnessId: 'standard', title: 'Ordinary', status: 'idle', updatedAt: '' }
+  const secret: TaskDetail['summary'] = { id: 'secret', harnessId: 'standard', title: 'Secret', status: 'idle', updatedAt: '' }
+  let revision = 1
+  let dataScope: 'all' | 'work' = 'all'
+  let whole = true
+  const snapshot = (): AppSnapshot => ({
+    instanceId: 'host',
+    host: { hostId: 'host', devMode: false, presence: { status: 'unavailable' }, tls: null },
+    demo: true,
+    hostName: 'test',
+    revision,
+    tasks: dataScope === 'all' ? [ordinary, secret] : [ordinary],
+    ...(whole ? { tasksComplete: true as const } : {}),
+    approvals: [],
+    device: {
+      id: 'reader',
+      name: 'Reader',
+      current: true,
+      listener: 'loopback-tcp',
+      scopes: ['view'],
+      status: 'active',
+      dataScope,
+      renewAfter: '',
+      createdAt: '',
+      lastSeenAt: '',
+      credentialExpiresAt: '',
+      fingerprint: '',
+      pairedBy: { method: 'invitation' },
+    },
+  })
+  api.mockImplementation(async path => {
+    if (path === 'snapshot') return snapshot()
+    const summary = path.startsWith('tasks/secret') ? secret : ordinary
+    if (summary === secret && dataScope !== 'all') throw new ApiError(403, 'agent-scope-required', '这台设备不能看全部数据。')
+    return {
+      summary,
+      liveText: '',
+      cursor: revision,
+      approvals: [],
+      sync: { instanceId: 'host', revision },
+      messages: [{ id: `${summary.id}-1`, role: 'user', text: `${summary.title} words` }],
+    } satisfies TaskDetail
+  })
+  let handlers!: EventStreamHandlers
+  vi.mocked(connectEventStream).mockImplementation((_url, next) => {
+    handlers = next
+    return { open: true, close() {}, reconnect() {}, repair: () => false, suspend() {}, deferReconnect() {} }
+  })
+  let harness!: ReturnType<typeof useHarness>
+  const seen: string[] = []
+  function App() {
+    harness = useHarness(true)
+    seen.push(`${harness.connection} ${harness.error}`)
+    return null
+  }
+  const narrow = async (scope: typeof dataScope) => {
+    dataScope = scope
+    revision++
+    await act(async () => {
+      await harness.refresh()
+    })
+  }
+  try {
+    await act(async () => root.render(createElement(App)))
+    await act(async () => harness.select('secret'))
+    await act(async () => handlers.onOpen())
+    expect(harness.detail?.messages[0]?.text).toBe('Secret words')
+
+    await narrow('work')
+    expect(harness.selectedId).toBeNull()
+    expect(harness.detail).toBeNull()
+    expect(harness.sessionError).toBe('')
+    expect(harness.removed).toEqual({ sessionId: 'secret', deleted: false })
+    await act(async () => handlers.onOpen())
+    expect(harness.connection).toBe('connected')
+    expect(harness.error).toBe('')
+    expect(JSON.stringify(sessionStorage)).not.toContain('secret')
+
+    // Caught in the middle of a read, the change is read again at once: the connection was never in doubt.
+    await narrow('all')
+    await act(async () => handlers.onOpen())
+    seen.length = 0
+    api.mockRejectedValueOnce(new ApiError(403, 'device-scope-changed', '这台设备的权限刚变了，请重试。'))
+    await narrow('work')
+    expect(harness.snapshot?.device.dataScope).toBe('work')
+    await act(async () => handlers.onOpen())
+    expect(harness.connection).toBe('connected')
+    expect(seen.filter(state => state !== 'connected ' && state !== 'connecting ')).toEqual([])
+    // Only once in a row: a Host that keeps saying so is told as any other failed read.
+    api.mockRejectedValueOnce(new ApiError(403, 'device-scope-changed', '这台设备的权限刚变了，请重试。'))
+    api.mockRejectedValueOnce(new ApiError(403, 'device-scope-changed', '这台设备的权限刚变了，请重试。'))
+    await act(async () => harness.refresh())
+    expect(harness.error).toBe('这台设备的权限刚变了，请重试。')
+
+    // One it may still see stays open across the same change.
+    await narrow('all')
+    await act(async () => harness.select('ordinary'))
+    await narrow('work')
+    expect(harness.selectedId).toBe('ordinary')
+    expect(harness.detail?.messages[0]?.text).toBe('Ordinary words')
+
+    // A listing that is not whole proves nothing about the session: it stays named, with the refusal, and shows nothing.
+    await narrow('all')
+    await act(async () => harness.select('secret'))
+    whole = false
+    await narrow('work')
+    expect(harness.selectedId).toBe('secret')
+    expect(harness.detail).toBeNull()
+    expect(harness.sessionError).toBe('这台设备不能看全部数据。')
+  } finally {
+    act(() => root.unmount())
+    sessionStorage.clear()
     vi.resetAllMocks()
     vi.unstubAllGlobals()
   }
@@ -590,7 +714,7 @@ it('applies repeated background phase changes from the same run and reads the li
       pairedBy: { method: 'invitation' },
     },
   })
-  vi.mocked(api).mockImplementation(async path => {
+  api.mockImplementation(async path => {
     if (path === 'snapshot') return snapshot()
     expect(path).toBe('tasks/b?history=tail')
     if (dataScope !== 'all') throw new ApiError(403, 'scope-required', '这台设备没有这个权限。')
@@ -637,14 +761,14 @@ it('applies repeated background phase changes from the same run and reads the li
       sessionId,
       activityUpdate: { baseRevision: 10, live: liveOf(sessionId, current), updatedAt: updateAt, ...options },
     })
-  const requests = () => vi.mocked(api).mock.calls.map(([path]) => path)
+  const requests = () => api.mock.calls.map(([path]) => path)
 
   try {
     await act(async () => root.render(createElement(App)))
     await act(async () => handlers.onOpen())
     expect(harness.connection).toBe('connected')
     expect(vi.mocked(connectEventStream).mock.calls.at(-1)?.[0]).toBe('/link/api/events?activity=1')
-    vi.mocked(api).mockClear()
+    api.mockClear()
     const untouched = listed('b')
     const usage = { inputTokens: 132, outputTokens: 31 }
     await activity(11, 'a', 'tool', { usage })
@@ -663,7 +787,7 @@ it('applies repeated background phase changes from the same run and reads the li
     await act(async () => handlers.onOpen())
     expect(harness.detail?.summary.id).toBe('b')
     const revokedReader = handlers
-    vi.mocked(api).mockClear()
+    api.mockClear()
     await activity(12, 'a', 'tool')
     expect(listed('a')?.live?.activity).toBe('tool')
 
@@ -690,7 +814,7 @@ it('applies repeated background phase changes from the same run and reads the li
     expect(requests()).toEqual(['snapshot', 'tasks/b?history=tail'])
     await act(async () => harness.select(null))
     await act(async () => handlers.onOpen())
-    vi.mocked(api).mockClear()
+    api.mockClear()
 
     // A live hint from before a more recent projected phase must never roll it back.
     await activity(14, 'a', 'tool', { baseRevision: 12 })
@@ -702,7 +826,7 @@ it('applies repeated background phase changes from the same run and reads the li
     await advance()
 
     // A missing row and a baseline newer than the confirmed snapshot require HTTP.
-    vi.mocked(api).mockClear()
+    api.mockClear()
     revision = 15
     tasks = [row('a')]
     await activity(15, 'unknown', 'tool', { baseRevision: 14 })
@@ -717,7 +841,7 @@ it('applies repeated background phase changes from the same run and reads the li
     expect(requests()).toEqual(['snapshot'])
     await advance()
     expect(requests()).toEqual(['snapshot', 'snapshot'])
-    vi.mocked(api).mockClear()
+    api.mockClear()
     revision = 18
     await activity(18, 'a', 'tool', { baseRevision: 17 })
     expect(listed('a')?.live?.activity).toBe('model')
@@ -726,10 +850,10 @@ it('applies repeated background phase changes from the same run and reads the li
     await advance()
 
     // An in-flight read can have sampled the old state. Leave it in charge and queue a new listing.
-    vi.mocked(api).mockClear()
+    api.mockClear()
     const earlier = snapshot()
     let finishListing!: () => void
-    vi.mocked(api).mockImplementationOnce(
+    api.mockImplementationOnce(
       () =>
         new Promise(resolve => {
           finishListing = () => resolve(earlier)

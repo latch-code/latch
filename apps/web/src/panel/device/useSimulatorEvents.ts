@@ -6,6 +6,8 @@ import {
   type SimulatorGestureHint,
 } from '@latch-code/protocol'
 
+import type { HostApi } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { currentShell } from '../../core/shell.ts'
 import type { DeviceAgentActivity } from './model.ts'
 
@@ -95,6 +97,7 @@ export function parseSimulatorDevices(raw: unknown): SimulatorDevicesEvent | und
  * them, including their short grace periods after a gesture or a shell boot.
  */
 export function useSimulatorEvents(enabled: boolean, onReveal: (sessionId: string) => void) {
+  const api = useApi()
   const [deviceActivities, setDeviceActivities] = useState<ReadonlyMap<string, DeviceAgentActivity>>(() => new Map())
   const [simulatorDevicesRevision, setSimulatorDevicesRevision] = useState(0)
   const nonce = useRef(0)
@@ -139,18 +142,19 @@ export function useSimulatorEvents(enabled: boolean, onReveal: (sessionId: strin
       }
       if (phase === 'start' && action !== 'list') reveal(sessionId)
     }
-    const stop = subscribeSimulatorEvents(onActivity, () => setSimulatorDevicesRevision(revision => revision + 1), clearActivities)
+    const stop = subscribeSimulatorEvents(api, onActivity, () => setSimulatorDevicesRevision(revision => revision + 1), clearActivities)
     return () => {
       stop()
       clearActivities()
     }
-  }, [enabled])
+  }, [api, enabled])
 
   return { deviceActivities, simulatorDevicesRevision }
 }
 
 /** The local-only SSE connection. Drop its reader on suspend/resume and reconnect with bounded backoff. */
 function subscribeSimulatorEvents(
+  api: HostApi,
   onActivity: (event: SimulatorActivityEvent) => void,
   onDevices: () => void,
   onDisconnect: () => void,
@@ -187,7 +191,7 @@ function subscribeSimulatorEvents(
       }
       try {
         arm(CONNECT_TIMEOUT_MS)
-        const response = await fetch('/link/api/simulators/events', {
+        const response = await fetch(api.url('simulators/events'), {
           credentials: 'same-origin',
           cache: 'no-store',
           headers: { Accept: 'text/event-stream' },

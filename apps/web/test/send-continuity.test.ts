@@ -3,12 +3,16 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { emptyHistoryFacts, type AppSnapshot, type AttachmentRef, type TaskDetail, type TaskSummary } from '@latch-code/protocol'
-import { api } from '../src/core/api.ts'
+import { pageApi } from '../src/core/api.ts'
 import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
 import { useHarness } from '../src/core/useHarness.ts'
 import { useSubmission } from '../src/hooks/useSubmission.ts'
 
-vi.mock('../src/core/api.ts', async original => ({ ...(await original<typeof import('../src/core/api.ts')>()), api: vi.fn() }))
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 vi.mock('../src/core/eventStream.ts', async original => ({
   ...(await original<typeof import('../src/core/eventStream.ts')>()),
   connectEventStream: vi.fn(),
@@ -18,7 +22,7 @@ afterEach(() => {
   localStorage.clear()
   sessionStorage.clear()
   vi.unstubAllGlobals()
-  vi.mocked(api).mockReset()
+  api.mockReset()
 })
 
 const time = '2026-12-08T00:00:00.000Z'
@@ -107,7 +111,7 @@ it.each(['receipt', 'stream'] as const)(
       size: 10,
       sha256: 'a'.repeat(64),
     }
-    vi.mocked(api).mockImplementation(async (_path, options) => {
+    api.mockImplementation(async (_path, options) => {
       const { requestId } = options!.body as { requestId: string }
       first.messages = [{ id: 'first', requestId, role: 'user', text: prompt, attachments: [attachment] }]
       return { sessionId, ...(via === 'receipt' ? { detail: first } : {}) }
@@ -163,6 +167,41 @@ it.each(['receipt', 'stream'] as const)(
   },
 )
 
+it('drops a message shown ahead of the Host’s page when this device may see less', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const root = createRoot(document.createElement('div'))
+  let snap = makeSnapshot([makeSummary('s1')])
+  api.mockResolvedValue({ accepted: true })
+  let sub!: ReturnType<typeof useSubmission>
+  function Probe() {
+    sub = useSubmission({
+      snapshot: snap,
+      access: { legacy: false, local: true },
+      selectedId: 's1',
+      atStart: () => false,
+      creating: false,
+      creatorAllowed: false,
+      select: () => {},
+      refresh: async () => {},
+      onSent: () => {},
+    })
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(Probe)))
+    await act(async () => sub.setDraft('只给这台设备看的话'))
+    await act(async () => {
+      expect(await sub.submit()).toBe(true)
+    })
+    expect(sub.sendingMessage?.submission.prompt).toBe('只给这台设备看的话')
+    snap = { ...snap, device: { ...snap.device, dataScope: 'work' } }
+    await act(async () => root.render(createElement(Probe)))
+    expect(sub.sendingMessage).toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+  }
+})
+
 it('clears the sent draft even when the user switched away and returned while the POST was in flight', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const container = document.createElement('div')
@@ -170,7 +209,7 @@ it('clears the sent draft even when the user switched away and returned while th
   const root = createRoot(container)
   const snap = makeSnapshot([makeSummary('s1'), makeSummary('s2')])
   let resolvePost!: (value: { accepted: boolean }) => void
-  vi.mocked(api).mockImplementation(
+  api.mockImplementation(
     () =>
       new Promise(resolve => {
         resolvePost = resolve as (value: { accepted: boolean }) => void
@@ -268,7 +307,7 @@ it('seeds detail synchronously on select(id, initialDetail), keeps connection co
   let revision = 1
   let tasks: TaskSummary[] = []
   const created = makeDetail('fresh', 2, '立刻出现')
-  vi.mocked(api).mockImplementation(async path => {
+  api.mockImplementation(async path => {
     if (path === 'snapshot') return makeSnapshot(tasks, revision)
     return created
   })
@@ -300,7 +339,7 @@ it('seeds detail synchronously on select(id, initialDetail), keeps connection co
     await act(async () => handlers.onOpen())
     expect(harness.connection).toBe('connected')
     connections.length = 0
-    vi.mocked(api).mockClear()
+    api.mockClear()
 
     // Now simulate POST /tasks returning `{ sessionId: 'fresh', detail: created }` at revision 2.
     revision = 2
@@ -315,7 +354,7 @@ it('seeds detail synchronously on select(id, initialDetail), keeps connection co
     expect(harness.snapshot?.tasks.some(task => task.id === 'fresh')).toBe(true)
     expect(connections.every(state => state === 'connected')).toBe(true)
     // Snapshot came back at revision 2 === created.sync.revision: no redundant GET /tasks/fresh!
-    expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['snapshot'])
+    expect(api.mock.calls.map(([path]) => path)).toEqual(['snapshot'])
   } finally {
     await act(async () => root.unmount())
     container.remove()

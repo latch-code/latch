@@ -2,7 +2,9 @@ import { useRef, useState, type ComponentProps } from 'react'
 import type { AgentBatch, AgentBatchControl } from '@latch-code/protocol'
 import { Button, Dialog, IconButton, MoreGlyph } from '@latch-code/ui'
 import { Menu } from '../components/overlays.tsx'
-import { api, newRequestId } from '../core/api.ts'
+import { newRequestId } from '../core/api.ts'
+import { storageScope } from '../core/apiHost.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { storageDeviceCurrent } from '../core/deviceStorageScope.ts'
 import { defineCopy } from '../core/i18n.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
@@ -88,6 +90,7 @@ export function AgentBatchControls({
   waiting: boolean
   active: boolean
 }) {
+  const api = useApi()
   const { agentBatches, snapshot } = shell
   const device = snapshot.device.id
   const key = 'latch.batch.' + JSON.stringify([snapshot.host?.hostId, device, batch.sourceAgentId, batch.id])
@@ -116,7 +119,7 @@ export function AgentBatchControls({
   const send = async (write: AgentWrite, retry = false) => {
     if (sending.current || !agentBatches.online || (!retry && disabled)) return
     try {
-      if (!storageDeviceCurrent(location.origin, device)) return
+      if (!storageDeviceCurrent(storageScope(api), device)) return
       sessionStorage.setItem(key, JSON.stringify(write.body))
     } catch {
       if (!retry) setState({ write, kind: 'refused', message: COPY.storage })

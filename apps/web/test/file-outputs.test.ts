@@ -63,7 +63,7 @@ describe('produced files', () => {
       expect(resolve).not.toHaveBeenCalled()
       act(() => host.querySelector<HTMLButtonElement>('button.file-chip')!.click())
       await act(async () => second!.click())
-      expect(resolve.mock.calls.map(args => args.slice(0, 3))).toEqual([
+      expect(resolve.mock.calls.map(args => args.slice(1, 4))).toEqual([
         ['one', 'first.wav', 'a'],
         ['one', 'second.wav', 'b'],
       ])

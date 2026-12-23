@@ -10,7 +10,9 @@ import {
   type RemoteProviderSummary,
 } from '@latch-code/protocol'
 import { HostConfig } from '../src/config.ts'
+import { computerDirectory } from '../src/computer-directory.ts'
 import { detectPresetCommands } from '../src/server.ts'
+import { runLatch } from '../scripts/latch.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -283,5 +285,124 @@ describe('local host.sock cli-admin routes', () => {
     } finally {
       t.host.security.presence.activeBlockingTasks = original
     }
+  })
+
+  it('projects non-sensitive schedules, boardGroup, icon and timezone in computerDirectory without leaking prompts', () => {
+    const snapshot: AppSnapshot = {
+      instanceId: 'inst-1',
+      device: { id: 'dev-1', name: 'Mac', scopes: ['view', 'run'], dataScope: 'all', listener: 'tls', status: 'active' } as never,
+      host: { hostId: 'a'.repeat(52), devMode: false, presence: { status: 'unavailable' }, tls: null },
+      tasks: [
+        {
+          id: 'task-1',
+          title: 'Build feature',
+          status: 'running',
+          updatedAt: '2026-12-22T10:00:00.000Z',
+          harnessId: 'codex-work',
+          board: { group: 'running', card: true },
+        } as never,
+        { id: 'task-2', title: 'Old one', status: 'idle', updatedAt: '2026-12-21T10:00:00.000Z', harnessId: 'removed' } as never,
+      ],
+      approvals: [],
+      demo: false,
+      hostName: 'devbox',
+      timezone: 'Asia/Shanghai',
+      customAgents: [{ id: 'agt_11111111-1111-1111-1111-111111111111', name: 'Ops', available: true } as never],
+      automations: [
+        {
+          id: 'auto-1',
+          revision: 1,
+          name: 'Nightly Check',
+          customAgentId: 'agt_11111111-1111-1111-1111-111111111111',
+          schedule: { kind: 'daily', time: '09:00' },
+          notify: true,
+          enabled: true,
+          state: 'ready',
+          nextRunAt: '2026-12-23T01:00:00.000Z',
+          lastRun: { at: '2026-12-22T01:00:00.000Z', state: 'completed', trigger: 'schedule' },
+        },
+      ],
+    }
+    const dir = computerDirectory(snapshot, { mark: id => (id === 'codex-work' ? 'codex' : undefined) })
+    expect(dir.directory.timezone).toBe('Asia/Shanghai')
+    // The icon's name crosses, not the ID its owner gave the Harness; one this Host no longer knows has none.
+    expect(dir.tasks).toEqual([
+      {
+        id: 'task-1',
+        status: 'running',
+        updatedAt: '2026-12-22T10:00:00.000Z',
+        title: 'Build feature',
+        mark: 'codex',
+        board: { group: 'running' },
+      },
+      { id: 'task-2', status: 'idle', updatedAt: '2026-12-21T10:00:00.000Z', title: 'Old one' },
+    ])
+    expect(computerDirectory(snapshot).tasks[0]).not.toHaveProperty('mark')
+    expect(dir.directory.schedules).toEqual([
+      {
+        id: 'auto-1',
+        name: 'Nightly Check',
+        customAgentId: 'agt_11111111-1111-1111-1111-111111111111',
+        agentName: 'Ops',
+        enabled: true,
+        state: 'ready',
+        nextRunAt: '2026-12-23T01:00:00.000Z',
+        lastRunAt: '2026-12-22T01:00:00.000Z',
+        lastRunState: 'completed',
+      },
+    ])
+  })
+
+  it('supports latch host doctor, host stop, and redacted host logs (refusing symlinks)', async () => {
+    const dataDir = await tempDir('lt-doc-')
+    await chmod(dataDir, 0o700)
+    const fakeToken = `lmg1.${'A'.repeat(43)}`
+    await writeFile(join(dataDir, 'host.log'), `line1 ok\nline2 token ${fakeToken}\nline3 done\n`, { mode: 0o600 })
+    const runCli = async (...args: string[]) => {
+      let stdout = ''
+      let stderr = ''
+      const code = await runLatch(args, {
+        stdout: { write: s => (stdout += s), isTTY: false },
+        stderr: { write: s => (stderr += s) },
+        stdin: { isTTY: false },
+        readSecret: async () => '',
+        readLine: async () => '',
+        env: process.env,
+        cwd: dataDir,
+        program: 'latch',
+      })
+      return { code, stdout, stderr }
+    }
+
+    const doc = await runCli('host', 'doctor', '--json', '--data-dir', dataDir)
+    expect(doc.code).toBe(0)
+    const report = JSON.parse(doc.stdout)
+    expect(report).toMatchObject({
+      apiVersion: 1,
+      hostStatus: 'stopped',
+      dataDir,
+      nodeCompatible: true,
+    })
+    expect(report.issues.some((i: { code: string }) => i.code === 'host-stopped')).toBe(true)
+
+    const logs = await runCli('host', 'logs', '--lines', '2', '--json', '--data-dir', dataDir)
+    expect(logs.code).toBe(0)
+    const parsedLogs = JSON.parse(logs.stdout)
+    expect(parsedLogs.truncated).toBe(true)
+    expect(parsedLogs.lines).toHaveLength(2)
+    expect(parsedLogs.lines.join('\n')).not.toContain(fakeToken)
+    expect(parsedLogs.lines[0]).toContain('[redacted]')
+    expect(parsedLogs.lines[1]).toBe('line3 done')
+
+    const stop = await runCli('host', 'stop', '--json', '--data-dir', dataDir)
+    expect(stop.code).toBe(0)
+    expect(JSON.parse(stop.stdout)).toEqual({ status: 'not-running' })
+
+    const symDir = await tempDir('lt-sym-')
+    const realFile = join(symDir, 'real.txt')
+    await writeFile(realFile, 'secret')
+    await symlink(realFile, join(symDir, 'host.log'))
+    const symLogs = await runCli('host', 'logs', '--json', '--data-dir', symDir)
+    expect(symLogs.code).toBe(1)
   })
 })

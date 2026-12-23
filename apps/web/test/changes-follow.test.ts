@@ -3,10 +3,14 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ChangeList, TaskSummary, TurnChanges } from '@latch-code/protocol'
-import { api } from '../src/core/api.ts'
+import { pageApi } from '../src/core/api.ts'
 import { FOLLOW_MS, useChanges } from '../src/panel/changes/useChanges.ts'
 
-vi.mock('../src/core/api.ts', async original => ({ ...(await original<typeof import('../src/core/api.ts')>()), api: vi.fn() }))
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 
 let root: Root | undefined
 let container: HTMLElement | undefined
@@ -17,7 +21,7 @@ afterEach(async () => {
   container = undefined
   vi.useRealTimers()
   vi.unstubAllGlobals()
-  vi.mocked(api).mockReset()
+  api.mockReset()
 })
 
 const turn: TurnChanges = { turnId: 't1', startedAt: '2026-12-08T00:00:00.000Z', state: 'running', files: 1 }
@@ -35,7 +39,7 @@ async function mount(id: string, follow: boolean, status: TaskSummary['status'] 
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
   let files = ['a.ts']
   const reads: string[] = []
-  vi.mocked(api).mockImplementation(async (path: string) => {
+  api.mockImplementation(async (path: string) => {
     reads.push(path)
     if (path.endsWith('/changes/turns')) return { turns: [{ ...turn, state: status === 'running' ? 'running' : 'settled' }] }
     return listOf(files)
@@ -90,7 +94,7 @@ it('reads a running turn’s list again on its own while it is in front, and dra
 
 it('keeps the last list without a word when a quiet read fails', async () => {
   const { reads, seen, tick } = await mount('follow-2', true)
-  vi.mocked(api).mockImplementation(async (path: string) => {
+  api.mockImplementation(async (path: string) => {
     reads.push(path)
     throw new TypeError('Failed to fetch')
   })

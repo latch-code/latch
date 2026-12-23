@@ -7,7 +7,8 @@ import {
   type WorkbenchDelivery,
   type WorkbenchDeliveryEntry,
 } from '@latch-code/protocol'
-import { api, ApiError, errorMessage } from '../core/api.ts'
+import { ApiError, errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { describeFailure } from '../core/securityCopy.ts'
 import { workbenchDeliveryCache } from '../core/sessionCache.ts'
 import { sameJson } from '../core/structuralShare.ts'
@@ -87,6 +88,7 @@ export function useWorkbenchDelivery(
   active: boolean,
   ids?: readonly string[],
 ): DeliveryRead {
+  const api = useApi()
   const [readState, setReadState] = useState<{ scope: string; entries: ReadonlyMap<string, WorkbenchDeliveryEntry>; error?: string }>()
   const [loading, setLoading] = useState(false)
   const [showLoading, setShowLoading] = useState(false)
@@ -223,7 +225,7 @@ export function useWorkbenchDelivery(
       document.removeEventListener('visibilitychange', foreground)
       window.removeEventListener('focus', focused)
     }
-  }, [enabled, scope, signature, revision])
+  }, [api, enabled, scope, signature, revision])
   // A narrower device scope must not expose the previous read for even one render.
   const scopeAllowed =
     snapshot.catalog?.features?.gitDelivery === true
@@ -263,6 +265,7 @@ export function useWorkbenchSession<Element extends HTMLElement = HTMLElement>(
   refreshMs?: number,
   settling?: (detail: TaskDetail) => boolean,
 ) {
+  const api = useApi()
   const element = useRef<Element>(null)
   const [visible, setVisible] = useState(false)
   const [read, setRead] = useState<{ key: string; detail?: TaskDetail; error?: string }>()
@@ -322,7 +325,7 @@ export function useWorkbenchSession<Element extends HTMLElement = HTMLElement>(
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', load)
     }
-  }, [key, visible, enabled, revision, refreshMs, settling])
+  }, [api, key, visible, enabled, revision, refreshMs, settling])
   return {
     element,
     loading: enabled && visible && read?.key !== key && loadingKey === key,

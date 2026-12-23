@@ -20,7 +20,7 @@ import {
   SwitchRow,
   TextField,
 } from '@latch-code/ui'
-import { api } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { currentAgentDataAuthority, registerAgentDataCache } from './useAgentData.ts'
 
@@ -72,21 +72,25 @@ registerAgentDataCache(() => {
 
 /** `gh` on this Mac as the Host last read it; hydrates from the current authority cache to avoid flicker and revalidates in background. */
 function useGitHubStatus(on: boolean): GitHubCliStatus | undefined {
+  const api = useApi()
   const authority = currentAgentDataAuthority()
   const [status, setStatus] = useState<GitHubCliStatus | undefined>(() =>
-    authority && cachedGitHubStatus?.authority === authority ? cachedGitHubStatus.value : undefined,
+    authority && cachedGitHubStatus?.authority === api.scope + authority ? cachedGitHubStatus.value : undefined,
   )
-  const load = useCallback(async (refresh: boolean, signal?: AbortSignal) => {
-    try {
-      const next = await api<GitHubCliStatus>(`github/status${refresh ? '?refresh=1' : ''}`, { signal })
-      if (signal?.aborted) return
-      const currentAuthority = currentAgentDataAuthority()
-      if (currentAuthority) cachedGitHubStatus = { authority: currentAuthority, value: next }
-      setStatus(next)
-    } catch {
-      if (!signal?.aborted) setStatus(undefined)
-    }
-  }, [])
+  const load = useCallback(
+    async (refresh: boolean, signal?: AbortSignal) => {
+      try {
+        const next = await api<GitHubCliStatus>(`github/status${refresh ? '?refresh=1' : ''}`, { signal })
+        if (signal?.aborted) return
+        const currentAuthority = currentAgentDataAuthority()
+        if (currentAuthority) cachedGitHubStatus = { authority: api.scope + currentAuthority, value: next }
+        setStatus(next)
+      } catch {
+        if (!signal?.aborted) setStatus(undefined)
+      }
+    },
+    [api],
+  )
   useEffect(() => {
     if (!on) return
     const controller = new AbortController()

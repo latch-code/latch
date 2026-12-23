@@ -15,16 +15,25 @@ export const PluginMarketplace = deferredComponent<Parameters<typeof Marketplace
   (_props, body) => <div className="marketplace-workspace-status">{body}</div>,
 )
 
+// A page kept under another one is hidden while it loads, as it is once it is there.
 export const AgentsPage = deferredComponent<Parameters<typeof AgentsView>[0]>(
   () => import('../agents/AgentsPage.tsx').then(module => ({ default: module.AgentsPage })),
   () => SHELL_COPY.agents,
-  (_props, body) => <section className="settings-page agents-page">{body}</section>,
+  ({ active = true }, body) => (
+    <section className="settings-page agents-page" hidden={!active || undefined}>
+      {body}
+    </section>
+  ),
 )
 
 export const BoardSurface = deferredComponent<Parameters<typeof BoardView>[0]>(
   () => import('../board/BoardSurface.tsx').then(module => ({ default: module.BoardSurface })),
   () => SHELL_COPY.board,
-  (_props, body) => <section className="board-surface work-board">{body}</section>,
+  ({ shell }, body) => (
+    <section className="board-surface work-board" hidden={!shell.board || undefined}>
+      {body}
+    </section>
+  ),
 )
 
 export const SettingsPage = deferredComponent<Parameters<typeof SettingsView>[0]>(

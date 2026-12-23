@@ -1,6 +1,6 @@
 import { useLayoutEffect, useSyncExternalStore } from 'react'
 import type { BlockingTask, ConfirmationTicket, PresenceAction } from '@latch-code/protocol'
-import { api as defaultApi, ApiError, ClientError, type ApiOptions } from './api.ts'
+import { apiOf, ApiError, ClientError, pageApi, type ApiOptions } from './api.ts'
 import { blockedDetail } from './blocking.ts'
 import { CONFIRMATION_RESULT_TEXT, describeFailure } from './securityCopy.ts'
 
@@ -57,6 +57,7 @@ export interface ConfirmationOptions {
   presenter?: ConfirmationPresenter
   /** The authority that opened the confirmation. Its loss stops polling and any approved resend. */
   signal?: AbortSignal
+  /** Tests only: the ticket is otherwise read from the Host that asked for the confirmation. */
   api?: <T>(path: string, options?: ApiOptions) => Promise<T>
   pollMs?: number
   sleep?: (ms: number, wake: AbortSignal) => Promise<void>
@@ -100,7 +101,8 @@ export async function withConfirmation<T>(send: (confirmation?: string) => Promi
   const scope = options.signal
   scope?.throwIfAborted()
   const presenter = options.presenter ?? confirmationStore.begin()
-  const request = options.api ?? defaultApi
+  // The ticket belongs to the Host that refused `send`: its state is read there, never on another computer.
+  let request = options.api ?? pageApi
   const pollMs = Math.max(500, options.pollMs ?? 500)
   const sleep = options.sleep ?? defaultSleep
   const closed = { cancel: () => presenter.close(), dismiss: () => presenter.close() }
@@ -133,6 +135,7 @@ export async function withConfirmation<T>(send: (confirmation?: string) => Promi
     if (!(error instanceof ApiError && error.status === 403 && error.code === 'stepup-required')) throw error
     if (!error.details.confirmation) throw error
     ticket = error.details.confirmation
+    if (!options.api) request = apiOf(error.host)
   }
 
   scope?.throwIfAborted()

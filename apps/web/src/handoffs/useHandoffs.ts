@@ -7,7 +7,8 @@ import {
   type HandoffList,
   type HandoffSummary,
 } from '@latch-code/protocol'
-import { api, fileBytes } from '../core/api.ts'
+import type { HostApi } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { HandoffMessageError, sha256Hex } from './model.ts'
 
@@ -42,6 +43,7 @@ export function useSessionHandoffs({
   summaries: readonly HandoffSummary[] | undefined
   enabled: boolean
 }) {
+  const api = useApi()
   const signature = useMemo(
     () =>
       !enabled || sessionId === null
@@ -67,7 +69,7 @@ export function useSessionHandoffs({
     } finally {
       if (request.current === controller) request.current = null
     }
-  }, [sessionId, enabled])
+  }, [sessionId, enabled, api])
   useEffect(() => {
     if (!enabled || !signature) setHeld(null)
     else void reload()
@@ -91,7 +93,7 @@ export function useSessionHandoffs({
 export type SessionHandoffs = ReturnType<typeof useSessionHandoffs>
 
 /** SHA-256 of a session file's bytes, read through the same authorised handle as the preview. */
-export async function fileHash(sessionId: string, file: FileMention, signal?: AbortSignal): Promise<string> {
+export async function fileHash(api: HostApi, sessionId: string, file: FileMention, signal?: AbortSignal): Promise<string> {
   const result = await api<{ files: Array<{ status: string; code?: string; file?: unknown }> }>(
     `tasks/${encodeURIComponent(sessionId)}/files/resolve`,
     { method: 'POST', body: { paths: [file.path], rootId: file.root }, ...(signal ? { signal } : {}) },
@@ -101,7 +103,7 @@ export async function fileHash(sessionId: string, file: FileMention, signal?: Ab
   const meta = answer.file
   if (meta.size > FILE_LIMIT) throw new HandoffMessageError(() => COPY.tooLarge)
   if (meta.secret || meta.truncated || meta.size > meta.limit) throw new HandoffMessageError(() => COPY.partial)
-  const bytes = await fileBytes(meta.handle, undefined, undefined, signal)
+  const bytes = await api.fileBytes(meta.handle, undefined, undefined, signal)
   if (bytes.byteLength !== meta.size) throw new HandoffMessageError(() => COPY.changed)
   return sha256Hex(bytes)
 }

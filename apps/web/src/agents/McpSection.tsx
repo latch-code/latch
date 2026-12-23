@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { HarnessInfo, McpServerView, McpServersResponse } from '@latch-code/protocol'
 import { Hint, InlineNotice, Loading, Switch } from '@latch-code/ui'
-import { api, inlineError, newRequestId } from '../core/api.ts'
+import { inlineError, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { McpStatusWord } from '../settings/mcpStatus.tsx'
 import { defineCopy } from '../core/i18n.ts'
+import { useMounted } from '../hooks/useMounted.ts'
 import { currentAgentDataAuthority, registerAgentDataCache } from './useAgentData.ts'
 
 const COPY = defineCopy(
@@ -74,22 +76,17 @@ export function McpSection({
   /** False for a kept 通用: a server's scope names only `agt_` IDs, so it receives the servers scoped to every session. */
   assignable?: boolean
 }) {
+  const api = useApi()
   const authority = currentAgentDataAuthority()
   const [data, setData] = useState<McpServersResponse | null>(() =>
-    authority && cachedMcpServers?.authority === authority ? cachedMcpServers.value : null,
+    authority && cachedMcpServers?.authority === api.scope + authority ? cachedMcpServers.value : null,
   )
   const [error, setError] = useState('')
   /** Per-server optimistic toggle intent so switches respond on Frame 0 without disabling siblings. */
   const [optimistic, setOptimistic] = useState<ReadonlyMap<string, boolean>>(() => new Map())
   const serversRef = useRef<Map<string, McpServerView>>(new Map())
   const queueRef = useRef<Map<string, { wanted: boolean; running: boolean }>>(new Map())
-  const mountedRef = useRef(true)
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
+  const mounted = useMounted()
   useEffect(() => {
     if (!data) return
     const next = new Map<string, McpServerView>()
@@ -99,17 +96,20 @@ export function McpSection({
 
   const canRead = access.scopes.has('view')
   const canAttach = assignable && access.local && access.admin
-  const load = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const response = await api<McpServersResponse>('mcp/servers', { signal })
-      if (signal?.aborted || !mountedRef.current) return
-      const currentAuthority = currentAgentDataAuthority()
-      if (currentAuthority) cachedMcpServers = { authority: currentAuthority, value: response }
-      setData(response)
-    } catch (cause) {
-      if (!signal?.aborted && mountedRef.current) setError(inlineError(cause))
-    }
-  }, [])
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const response = await api<McpServersResponse>('mcp/servers', { signal })
+        if (signal?.aborted || !mounted.current) return
+        const currentAuthority = currentAgentDataAuthority()
+        if (currentAuthority) cachedMcpServers = { authority: api.scope + currentAuthority, value: response }
+        setData(response)
+      } catch (cause) {
+        if (!signal?.aborted && mounted.current) setError(inlineError(cause))
+      }
+    },
+    [api],
+  )
   useEffect(() => {
     if (!canRead) return
     const controller = new AbortController()
@@ -122,7 +122,7 @@ export function McpSection({
       const slot = queueRef.current.get(serverId)
       if (!slot || slot.running) return
       slot.running = true
-      while (mountedRef.current) {
+      while (mounted.current) {
         const target = slot.wanted
         const latest = serversRef.current.get(serverId)
         if (!latest) break
@@ -134,7 +134,7 @@ export function McpSection({
             method: 'PATCH',
             body: { requestId: newRequestId(), baseRevision: latest.revision, scope: { ...latest.scope, agents } },
           })
-          if (!mountedRef.current) return
+          if (!mounted.current) return
           if (reply.server) {
             const updated = reply.server
             serversRef.current.set(serverId, updated)
@@ -145,20 +145,20 @@ export function McpSection({
                 servers: previous.servers.map(item => (item.id === serverId ? updated : item)),
               }
               const currentAuthority = currentAgentDataAuthority()
-              if (currentAuthority) cachedMcpServers = { authority: currentAuthority, value: next }
+              if (currentAuthority) cachedMcpServers = { authority: api.scope + currentAuthority, value: next }
               return next
             })
           } else {
             await load()
           }
         } catch (cause) {
-          if (mountedRef.current) setError(inlineError(cause))
+          if (mounted.current) setError(inlineError(cause))
           break
         }
       }
       slot.running = false
       queueRef.current.delete(serverId)
-      if (mountedRef.current) {
+      if (mounted.current) {
         setOptimistic(previous => {
           if (!previous.has(serverId)) return previous
           const next = new Map(previous)
@@ -167,7 +167,7 @@ export function McpSection({
         })
       }
     },
-    [agentId, load],
+    [api, agentId, load],
   )
 
   if (!canRead) return null

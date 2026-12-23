@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { CloseGlyph, FolderOpenGlyph, IconButton, Modal, Spinner } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import { drawableMedia, trustedMediaUrl, type ResolvedMedia } from '../preview/fileImages.ts'
 import { invalidateMediaUrl } from '../preview/mediaCache.ts'
 import { PicturePreview } from './PictureViewer.tsx'
@@ -37,7 +38,7 @@ export function MediaPreview(props: PreviewProps) {
   const { name, previewUrl, openInFiles, onClose, refresh } = props
   const [retry, setRetry] = useState<ResolvedMedia | 'loading' | 'failed'>()
   const request = useRef<AbortController | null>(null)
-  useEffect(() => () => request.current?.abort(), [])
+  useLasting(() => () => request.current?.abort(), [])
   // A lapsed handle belongs to this preview. Keep the original tile and the playback position while replacing it.
   const media = typeof retry === 'object' ? retry : props.media
   const renew = () => {

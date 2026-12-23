@@ -356,12 +356,14 @@ process.stdout.write('Banner line\\n' + fence + '\\nHOME:/home/dev\\nPWD:/home/d
 })
 
 describe('createSshControlHandlers authorization and gesture enforcement', () => {
-  it('enforces remote sender, kind === ssh binding, and user gesture on mutations', async () => {
+  it('enforces explicit hostId for Mac unified shell, remote sender binding, and user gesture on mutations', async () => {
     const browse = vi.fn(async () => ({ ok: true, data: { path: '/', entries: [], roots: [], home: '/', parent: null, source: 'latch' } }))
     const addProject = vi.fn(async () => ({
       ok: true,
       data: { workspace: { id: 'p1', name: 'Repo', path: '/repo' }, added: [], refused: [] },
     }))
+    const doctor = vi.fn(async () => ({ ok: true, data: { version: '0.1.1', issues: [] } }))
+    const logs = vi.fn(async () => ({ ok: true, data: { lines: ['ok'], truncated: false } }))
     const onMutated = vi.fn()
     let sender: { kind: string; hostId?: string } | undefined = { kind: 'full' }
     let hasGesture = false
@@ -372,34 +374,47 @@ describe('createSshControlHandlers authorization and gesture enforcement', () =>
       senderOf: () => sender,
       gestureOf: () => hasGesture,
       sshBinding: hostId => (hostId === sshHostId ? { sshTarget: 'dev@ssh-box', managedKey: true } : undefined),
-      control: { browse, addProject },
+      control: { browse, addProject, doctor, logs },
       onMutated,
     })
 
-    // Local Mac ('full') sender cannot invoke SSH control-plane remote channels
-    expect(await handlers[sshControl.SSH_CONTROL_CHANNELS.browse]!({}, {})).toMatchObject({ ok: false, error: 'forbidden' })
+    // Local Mac ('full') sender must supply an explicit valid hostId
+    expect(await handlers[sshControl.SSH_CONTROL_CHANNELS.browse]!({}, {})).toMatchObject({ ok: false, error: 'invalid-input' })
+    // Unbound / HTTPS hostId from Mac is forbidden
+    expect(await handlers[sshControl.SSH_CONTROL_CHANNELS.browse]!({}, httpsHostId, {})).toMatchObject({ ok: false, error: 'forbidden' })
+    // Bound SSH hostId from Mac unified shell can read, doctor, and logs without gesture
+    expect(await handlers[sshControl.SSH_CONTROL_CHANNELS.browse]!({}, sshHostId, { path: '~' })).toMatchObject({ ok: true })
+    expect(await handlers[sshControl.SSH_CONTROL_CHANNELS.doctor]!({}, sshHostId)).toMatchObject({ ok: true })
+    expect(await handlers[sshControl.SSH_CONTROL_CHANNELS.logs]!({}, sshHostId, 50)).toMatchObject({ ok: true })
+    expect(await handlers[sshControl.SSH_CONTROL_CHANNELS.logs]!({}, sshHostId, 999)).toMatchObject({ ok: false, error: 'invalid-input' })
+    // Write from Mac without gesture is refused, with gesture succeeds
+    hasGesture = false
+    expect(await handlers[sshControl.SSH_CONTROL_CHANNELS.addProject]!({}, sshHostId, { paths: ['/repo'] })).toMatchObject({
+      ok: false,
+      error: 'gesture-required',
+    })
+    hasGesture = true
+    expect(await handlers[sshControl.SSH_CONTROL_CHANNELS.addProject]!({}, sshHostId, { paths: ['/repo'] })).toMatchObject({ ok: true })
+    expect(onMutated).toHaveBeenCalledWith(sshHostId)
 
     // Non-SSH (HTTPS) remote host is forbidden
     sender = { kind: 'remote', hostId: httpsHostId }
     expect(await handlers[sshControl.SSH_CONTROL_CHANNELS.browse]!({}, {})).toMatchObject({ ok: false, error: 'forbidden' })
 
-    // SSH remote host can read without gesture
+    // SSH remote host window can still read without gesture and write with gesture
     sender = { kind: 'remote', hostId: sshHostId }
     expect(await handlers[sshControl.SSH_CONTROL_CHANNELS.browse]!({}, { path: '~' })).toMatchObject({ ok: true })
-    expect(browse).toHaveBeenCalledTimes(1)
+    expect(browse).toHaveBeenCalledTimes(2)
 
-    // Write without user gesture is refused
     hasGesture = false
     expect(await handlers[sshControl.SSH_CONTROL_CHANNELS.addProject]!({}, { paths: ['/repo'] })).toMatchObject({
       ok: false,
       error: 'gesture-required',
     })
-    expect(addProject).not.toHaveBeenCalled()
+    expect(addProject).toHaveBeenCalledTimes(1)
 
-    // Write with gesture succeeds and triggers onMutated
     hasGesture = true
     expect(await handlers[sshControl.SSH_CONTROL_CHANNELS.addProject]!({}, { paths: ['/repo'] })).toMatchObject({ ok: true })
-    expect(addProject).toHaveBeenCalledTimes(1)
-    expect(onMutated).toHaveBeenCalledWith(sshHostId)
+    expect(addProject).toHaveBeenCalledTimes(2)
   })
 })

@@ -340,7 +340,7 @@ function createLocalUi({ uiDir }) {
   }
 
   /** Serves verified local `preview-frame` (`office`, `diagram`, `html` only — NEVER `html-script`) or `app-frame` for `home`. */
-  async function serveFrame(request, home) {
+  async function serveFrame(request, home, ancestorHome = home) {
     if (request.method !== 'GET' && request.method !== 'HEAD') return errorResponse(404, 'not-found', '页面不存在')
     const isApp = isAppFrameUrl(request.url, home)
     const previewName = isApp ? undefined : previewFrameName(request.url, home)
@@ -361,7 +361,7 @@ function createLocalUi({ uiDir }) {
       'x-content-type-options': 'nosniff',
       'x-latch-ui-source': 'local',
       'referrer-policy': 'no-referrer',
-      'content-security-policy': isApp ? appFrameCsp(frame.hash, home) : previewFrameCsp(previewName, frame.hash, home),
+      'content-security-policy': isApp ? appFrameCsp(frame.hash, ancestorHome) : previewFrameCsp(previewName, frame.hash, ancestorHome),
       'content-length': String(payload.length),
       vary: 'accept-encoding',
     })

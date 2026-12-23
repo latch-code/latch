@@ -11,6 +11,7 @@ import {
   type TeamSummary,
 } from '@latch-code/protocol'
 import { defineCopy } from './i18n.ts'
+import { storageScope, type HostRef } from './apiHost.ts'
 import { remoteWorkItemOf } from './notificationCenter.ts'
 import { currentShell, type NotificationPreferences } from './shell.ts'
 import { readStorage } from './storageKeys.ts'
@@ -564,11 +565,10 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
 
 const controllers = new Map<string, ReturnType<typeof createBrowserNotifications>>()
 
-/** Returns the shared browser notification controller for `(origin, deviceId)` when running outside Electron. */
-export function browserNotificationsFor(deviceId?: string) {
+/** Returns the shared browser notification controller for one device of one Host when running outside Electron. */
+export function browserNotificationsFor(api: HostRef, deviceId?: string) {
   if (currentShell()?.notifications) return undefined
-  const origin = typeof location !== 'undefined' ? location.origin : 'browser'
-  const key = `latch.notifications.${origin}.${deviceId ?? 'default'}`
+  const key = `latch.notifications.${storageScope(api)}.${deviceId ?? 'default'}`
   let controller = controllers.get(key)
   if (!controller) {
     controller = createBrowserNotifications(key)

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useMounted } from '../hooks/useMounted.ts'
 import {
   escapeSecurityText,
   TEAM_LIMITS,
@@ -10,10 +11,10 @@ import {
   type WorkProposalEntryEdit,
 } from '@latch-code/protocol'
 import { Button, Checkbox, InlineNotice, Loading, Modal, ModalHeader, TextAreaField, TextField } from '@latch-code/ui'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { harnessName } from '../core/harnessName.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
-import { switchWorkView } from '../preferences.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import type { TodoProposal, ProposalWrites } from './proposals.ts'
 import { ExternalMark, ProposedBy } from './WorkBoardProposalCard.tsx'
@@ -124,25 +125,20 @@ export function ProposalReview({
   /** 一起开始: the entries chosen start at once as this session's team, each on the Harness chosen in its row. */
   team?: ProposalTeam | undefined
 }) {
+  const api = useApi()
   const [read, setRead] = useState<WorkProposal | null>(null)
   const [drafts, setDrafts] = useState<Draft[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [accepted, setAccepted] = useState<string[]>([])
-  const mounted = useRef(false)
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
+  const mounted = useMounted()
   const write = writes.states.get(proposal.id)
   const unknown = write?.state === 'unknown'
   const leadHarness = team?.lead.harnessId
   const teamStart = useTeamStart(draftKey(team?.deviceId ?? '', `proposal:${proposal.id}`), team?.lead.id ?? '', team?.refresh ?? noRefresh)
   const starting = teamStart.status.state === 'sending'
   const startUnknown = teamStart.status.state === 'unknown'
-  const remembered = useMemo(() => (team ? readChoice(team.deviceId) : null), [team?.deviceId])
+  const remembered = useMemo(() => (team ? readChoice(api, team.deviceId) : null), [api, team?.deviceId])
   const ready = useMemo(() => team?.catalog.harnesses.filter(harness => harness.status === 'ready') ?? [], [team?.catalog.harnesses])
   const modelOf = (harnessId: string) =>
     team ? memberModel(team.catalog, remembered, harnessId, { projectId: team.lead.workspaceId, access: team.access }) : undefined
@@ -177,7 +173,7 @@ export function ProposalReview({
     return () => {
       live = false
     }
-  }, [proposal.id, proposal.revision, leadHarness, reread])
+  }, [proposal.id, proposal.revision, leadHarness, reread, api])
   const chosen = drafts.filter(draft => draft.chosen)
   const invalid = chosen.some(
     draft =>
@@ -284,7 +280,7 @@ export function ProposalReview({
                   : id => {
                       close()
                       shell.choose(id, () => shell.setRoute({ entry: 'sessions' }))
-                      switchWorkView('chat')
+                      shell.showView('chat')
                     }
               }
             />

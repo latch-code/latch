@@ -9,7 +9,7 @@ import {
   type ShortcutsReceipt,
   type ShortcutsState,
 } from '@latch-code/protocol'
-import { api, ApiError, errorMessage, isUncertain, MessageError, newRequestId } from './api.ts'
+import { ApiError, errorMessage, isUncertain, MessageError, newRequestId, pageApi } from './api.ts'
 import { currentShell } from './shell.ts'
 import { defineCopy } from './i18n.ts'
 
@@ -46,9 +46,10 @@ export interface BindingsView {
 
 export const clientKind = (): ShortcutClient => (currentShell() !== null ? 'desktop' : 'browser')
 
+/** This page's own shortcuts, kept by the Host that served it; another computer on stage never changes them. */
 async function send(request: Pending['request']): Promise<ShortcutsReceipt> {
   const { kind, ...body } = request
-  const receipt = await api<ShortcutsReceipt>(kind === 'apply' ? 'shortcuts' : 'shortcuts/reset', { method: 'POST', body })
+  const receipt = await pageApi<ShortcutsReceipt>(kind === 'apply' ? 'shortcuts' : 'shortcuts/reset', { method: 'POST', body })
   if (receipt?.requestId !== request.requestId) throw new MessageError(() => COPY.missingReceipt)
   return receipt
 }
@@ -61,7 +62,7 @@ export class ShortcutBindings {
 
   constructor(
     private readonly sendRequest = send,
-    private readonly read = (signal?: AbortSignal) => api<ShortcutsState>('shortcuts', signal ? { signal } : {}),
+    private readonly read = (signal?: AbortSignal) => pageApi<ShortcutsState>('shortcuts', signal ? { signal } : {}),
     private readonly client = clientKind,
   ) {}
 

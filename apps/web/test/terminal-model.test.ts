@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TerminalSummary } from '@latch-code/protocol'
+import { pageApi } from '../src/core/api.ts'
 import { terminalExcerpts } from '../src/composer/terminalExcerpt.ts'
 import { TerminalLink, type TerminalSink } from '../src/panel/terminal/link.ts'
 import {
@@ -250,7 +251,11 @@ describe('terminal stream', () => {
       return answers.shift() ?? new Response(null, { status: 500 })
     })
     const { record, sink } = recorder()
-    const link = new TerminalLink('s', 't', sink, { fetch: fetch as unknown as typeof globalThis.fetch, initialDelayMs: 1, maxDelayMs: 1 })
+    const link = new TerminalLink(pageApi, 's', 't', sink, {
+      fetch: fetch as unknown as typeof globalThis.fetch,
+      initialDelayMs: 1,
+      maxDelayMs: 1,
+    })
     link.start()
     await vi.waitFor(() => expect(record.closed).toBe(1))
     expect(urls).toEqual(['/link/api/tasks/s/terminals/t/stream', '/link/api/tasks/s/terminals/t/stream?from=16'])
@@ -270,7 +275,7 @@ describe('terminal stream', () => {
       ]),
     ]
     const { record, sink } = recorder()
-    const link = new TerminalLink('s', 't', sink, { fetch: (async () => answers.shift()!) as unknown as typeof fetch })
+    const link = new TerminalLink(pageApi, 's', 't', sink, { fetch: (async () => answers.shift()!) as unknown as typeof fetch })
     link.offset = 12
     link.start()
     await vi.waitFor(() => expect(record.closed).toBe(1))
@@ -283,7 +288,7 @@ describe('terminal stream', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const fetch = vi.fn(async () => Response.json({ error: 'terminal-not-found' }, { status: 404 }))
     const { record, sink } = recorder()
-    new TerminalLink('s', 't', sink, { fetch: fetch as unknown as typeof globalThis.fetch, initialDelayMs: 1 }).start()
+    new TerminalLink(pageApi, 's', 't', sink, { fetch: fetch as unknown as typeof globalThis.fetch, initialDelayMs: 1 }).start()
     await vi.waitFor(() => expect(record.closed).toBe(1))
     await vi.advanceTimersByTimeAsync(60_000)
     expect(fetch).toHaveBeenCalledTimes(1)
@@ -321,7 +326,9 @@ describe('terminal stream', () => {
       record.output += new TextDecoder().decode(bytes)
       return parsed
     }
-    const link = new TerminalLink('s', 't', sink, { fetch: (async () => new Response(body, { status: 200 })) as unknown as typeof fetch })
+    const link = new TerminalLink(pageApi, 's', 't', sink, {
+      fetch: (async () => new Response(body, { status: 200 })) as unknown as typeof fetch,
+    })
     link.start()
     await vi.waitFor(() => expect(record.output.length).toBe(big.length * 2))
     await vi.advanceTimersByTimeAsync(1_000)
@@ -345,7 +352,7 @@ describe('terminal stream', () => {
       }),
     )
     const { record, sink } = recorder()
-    const link = new TerminalLink('s', 't', sink, { busyDelayMs: 1 })
+    const link = new TerminalLink(pageApi, 's', 't', sink, { busyDelayMs: 1 })
     link.send('l')
     link.send('s')
     link.send('\r')
@@ -361,7 +368,7 @@ describe('terminal stream', () => {
       }),
     )
     const { record, sink } = recorder()
-    const link = new TerminalLink('s', 't', sink)
+    const link = new TerminalLink(pageApi, 's', 't', sink)
     link.send('a')
     link.send('b')
     await vi.waitFor(() => expect(record.failures).toHaveLength(1))

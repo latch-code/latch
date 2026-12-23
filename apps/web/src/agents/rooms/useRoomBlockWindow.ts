@@ -2,6 +2,7 @@ import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useR
 import { flushSync } from 'react-dom'
 import { observeSize } from '../../hooks/sharedResize.ts'
 import { registerAuthorityCleanup } from '../../core/authorityRegistry.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import {
   initialSpan,
   isMounted,
@@ -55,7 +56,8 @@ const NO_KEYS: readonly string[] = []
  * windowing contract: preserves scroll anchor, jump-to-message, focus, click-unfolded state,
  * and cross-block text selection while replacing far blocks with measured-height slots.
  */
-export function useRoomBlockWindow({ scroller, roomId, keys, keepKeys, enabled = true }: RoomBlockWindowInput): RoomBlockWindow {
+export function useRoomBlockWindow({ scroller, roomId: room, keys, keepKeys, enabled = true }: RoomBlockWindowInput): RoomBlockWindow {
+  const roomId = useApi().scope + room
   const [printing, setPrinting] = useState(false)
   const active = enabled && !printing && keys.length > ROOM_WINDOW_FROM_BLOCKS
   const count = keys.length

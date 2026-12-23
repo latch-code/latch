@@ -49,12 +49,14 @@ import {
 } from '../src/agents/rooms/roomsModel.ts'
 import { bindAgentDataAuthority } from '../src/agents/useAgentData.ts'
 import { agentIndex } from '../src/agents/agentIndex.ts'
+import { pageApi } from '../src/core/api.ts'
 import { onAgentRoomLive, publishAgentRoomLive } from '../src/core/roomEvents.ts'
 import { RoomAgentText, RoomPersonText } from '../src/agents/rooms/RoomMessageText.tsx'
 import { buildNotificationCenter } from '../src/core/notificationCenter.ts'
 import { projectGitFolderCount, worktreeProject } from '../src/composerChoice.ts'
 import { batchRemovalWords, worktreeTierBadge } from '../src/components/RemoveWorktreeDialog.tsx'
 import { filterSessions, inSpace, spaceOf, waitingCount } from '../src/sessions.ts'
+import { fakeHostApi } from './host-api.ts'
 
 const makeRoom = (overrides: Partial<AgentRoomSummary>): AgentRoomSummary => ({
   id: 'rm_AAAAAAAAAAAAAAAAAAAAAA',
@@ -757,7 +759,7 @@ describe('agent rooms web model', () => {
   })
 
   it('caches prefetched room details per device, skips duplicate fetches at matching syncKey, and isolates across devices', async () => {
-    evictCachedRoom()
+    evictCachedRoom(pageApi)
     const room = makeRoom({ id: 'rm_cache_test', revision: 4, liveRevision: 2 })
     const detail: AgentRoomDetail = {
       room,
@@ -783,31 +785,35 @@ describe('agent rooms web model', () => {
     const origFetch = globalThis.fetch
     globalThis.fetch = fetchMock as typeof fetch
     try {
-      prefetchAgentRoom('dev_a', room.id, room)
+      prefetchAgentRoom(pageApi, 'dev_a', room.id, room)
       await vi.waitFor(() => {
-        expect(readCachedRoom('dev_a', room.id)?.detail.messages[0]?.id).toBe('rmsg_cached_1')
+        expect(readCachedRoom(pageApi, 'dev_a', room.id)?.detail.messages[0]?.id).toBe('rmsg_cached_1')
       })
-      expect(readCachedRoom('dev_a', room.id)?.syncKey).toBe(roomSyncKeyOf(room.id, room))
+      expect(readCachedRoom(pageApi, 'dev_a', room.id)?.syncKey).toBe(roomSyncKeyOf(room.id, room))
       expect(fetchMock).toHaveBeenCalledTimes(1)
 
       // Calling prefetch again with the exact same revision/liveRevision performs 0 network requests.
-      prefetchAgentRoom('dev_a', room.id, room)
+      prefetchAgentRoom(pageApi, 'dev_a', room.id, room)
       await Promise.resolve()
       expect(fetchMock).toHaveBeenCalledTimes(1)
 
+      // Another computer's room under the same ID is not this one.
+      expect(readCachedRoom(fakeHostApi('b'.repeat(52)), 'dev_a', room.id)).toBeUndefined()
+      expect(readCachedRoom(pageApi, 'dev_a', room.id)).toBeDefined()
+
       // Switching device scope immediately clears the previous device's cached room messages.
-      expect(readCachedRoom('dev_b', room.id)).toBeUndefined()
+      expect(readCachedRoom(pageApi, 'dev_b', room.id)).toBeUndefined()
 
       // Switching Host authority/dataScope also evicts room cache via the registered agent-data cache cleaner.
-      prefetchAgentRoom('dev_a', room.id, room)
+      prefetchAgentRoom(pageApi, 'dev_a', room.id, room)
       await vi.waitFor(() => {
-        expect(readCachedRoom('dev_a', room.id)).toBeDefined()
+        expect(readCachedRoom(pageApi, 'dev_a', room.id)).toBeDefined()
       })
       bindAgentDataAuthority('inst_new|dev_a|work|view')
-      expect(readCachedRoom('dev_a', room.id)).toBeUndefined()
+      expect(readCachedRoom(pageApi, 'dev_a', room.id)).toBeUndefined()
     } finally {
       globalThis.fetch = origFetch
-      evictCachedRoom()
+      evictCachedRoom(pageApi)
     }
   })
 
@@ -1120,11 +1126,14 @@ describe('agent rooms web model', () => {
 
     // Room SSE event bus fans out strictly to matching roomId + instanceId and ignores malformed or foreign payloads.
     const received: AgentRoomLiveEvent[] = []
-    const unsub = onAgentRoomLive('rm_live', e => received.push(e))
-    publishAgentRoomLive(JSON.stringify(liveEvent), 'inst_1')
-    publishAgentRoomLive(JSON.stringify(liveEvent), 'inst_other')
-    publishAgentRoomLive(JSON.stringify({ ...liveEvent, roomId: 'rm_other' }), 'inst_1')
-    publishAgentRoomLive('not-json', 'inst_1')
+    const here = { scope: '' }
+    const unsub = onAgentRoomLive(here, 'rm_live', e => received.push(e))
+    publishAgentRoomLive(here, JSON.stringify(liveEvent), 'inst_1')
+    publishAgentRoomLive(here, JSON.stringify(liveEvent), 'inst_other')
+    publishAgentRoomLive(here, JSON.stringify({ ...liveEvent, roomId: 'rm_other' }), 'inst_1')
+    publishAgentRoomLive(here, 'not-json', 'inst_1')
+    // Another computer’s stream naming this room.
+    publishAgentRoomLive({ scope: 'other:' }, JSON.stringify(liveEvent), 'inst_1')
     unsub()
     expect(received).toHaveLength(1)
     expect(received[0]?.liveRevision).toBe(2)

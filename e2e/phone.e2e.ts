@@ -520,6 +520,12 @@ describe('the phone stack', () => {
             return box.y + box.height
           })
           .toBeLessThanOrEqual(bar.y)
+        // Its words give way, not its buttons.
+        const card = (await toast.boundingBox())!
+        for (const button of await toast.getByRole('button').all()) {
+          const box = (await button.boundingBox())!
+          expect(box.x + box.width).toBeLessThanOrEqual(card.x + card.width)
+        }
         await page.screenshot({ path: `test-results/phone-toast--${width}.png` })
       }
     } finally {

@@ -1,7 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'react'
+import { useMounted } from '../hooks/useMounted.ts'
 import type { AttachmentSelection, QueuedPromptContent } from '@latch-code/protocol'
 import { Button, InlineNotice } from '@latch-code/ui'
-import { api, inlineError, isUncertain } from '../core/api.ts'
+import { inlineError, isUncertain } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { useAttachments } from '../hooks/useAttachments.ts'
 import type { SendKey } from '../preferences.ts'
@@ -66,6 +68,7 @@ export function QueueEditForm({
   onClose: () => void
   onChanged: () => Promise<void>
 }) {
+  const api = useApi()
   const input = useRef<PromptInput>(null)
   const [text, setText] = useState(original.text)
   const [retained, setRetained] = useState(original.attachments)
@@ -75,11 +78,11 @@ export function QueueEditForm({
   // The Host may publish our own edit before its reply arrives. A lost reply still needs the exact original retry.
   const conflict = stale && !saving && !retry
   const locked = saving || !!retry || !writable || conflict
-  const live = useRef(false)
+  const live = useMounted()
   const writing = useRef(false)
   const uploads = useAttachments({
     enabled: allowAttachments && writable && online,
-    ephemeral: true,
+    ephemeral: writing,
     trayKey: `queue:${itemId}`,
     sessionId,
     selection,
@@ -87,15 +90,8 @@ export function QueueEditForm({
     connectionReported: !online,
     retainedCount: retained.length,
   })
-  const initialUploads = useRef(uploads.discard)
   useLayoutEffect(() => {
-    const discard = initialUploads.current
-    live.current = true
     input.current?.focus({ preventScroll: true })
-    return () => {
-      live.current = false
-      if (!writing.current) discard()
-    }
   }, [])
   const lengthError = promptLengthError(text)
   const changed = text.trim() !== original.text || retained.length !== original.attachments.length || uploads.items.length > 0

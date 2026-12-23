@@ -19,18 +19,22 @@ import { Transcript } from '../src/components/Transcript.tsx'
 import { commandLine, sameData, type TranscriptProjection } from '../src/conversation.ts'
 import { announceChangesWrite, bindTurnChangesAuthority, forgetTurnChanges, useTurnChanges } from '../src/conversation/useTurnChanges.ts'
 import { useTranscriptProjection } from '../src/conversation/useTranscriptProjection.ts'
-import { api } from '../src/core/api.ts'
+import { pageApi } from '../src/core/api.ts'
 import { argumentView } from '../src/format.ts'
 import { bindModelSpendAuthority, useModelSpend } from '../src/settings/ModelSpend.tsx'
 import { bindQuotaRefreshAuthority, HarnessLimitChip, quotaNeedsRefresh } from '../src/usage/UsageChip.tsx'
 
-vi.mock('../src/core/api.ts', async original => ({ ...(await original<typeof import('../src/core/api.ts')>()), api: vi.fn() }))
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
-  vi.mocked(api).mockReset()
+  api.mockReset()
   bindTurnChangesAuthority(null)
   bindAgentDataAuthority(null)
   bindModelSpendAuthority(null)
@@ -296,7 +300,7 @@ describe('quota freshness triggers and cooldowns', () => {
   it('refreshes on mount, turn settle, and visibility return after cooldown, and resets throttle on authority change', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     vi.useFakeTimers({ now: baseNow, toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
-    vi.mocked(api).mockResolvedValue({ asked: ['claude'] })
+    api.mockResolvedValue({ asked: ['claude'] })
     bindQuotaRefreshAuthority('host-a')
     const container = document.createElement('div')
     document.body.append(container)
@@ -305,12 +309,12 @@ describe('quota freshness triggers and cooldowns', () => {
     try {
       // Mount triggers initial look refresh.
       await act(async () => root.render(createElement(HarnessLimitChip, { harness: fresh, active: true })))
-      expect(vi.mocked(api)).toHaveBeenCalledTimes(1)
-      expect(vi.mocked(api)).toHaveBeenLastCalledWith('quota/refresh', { method: 'POST', body: { ids: ['claude'] } })
+      expect(api).toHaveBeenCalledTimes(1)
+      expect(api).toHaveBeenLastCalledWith('quota/refresh', { method: 'POST', body: { ids: ['claude'] } })
 
       // Immediate turn settle inside 30s cooldown is throttled.
       await act(async () => root.render(createElement(HarnessLimitChip, { harness: fresh, active: false })))
-      expect(vi.mocked(api)).toHaveBeenCalledTimes(1)
+      expect(api).toHaveBeenCalledTimes(1)
 
       // Advance past 30s cooldown and settle another turn -> refreshes proactively.
       await act(async () => {
@@ -318,7 +322,7 @@ describe('quota freshness triggers and cooldowns', () => {
       })
       await act(async () => root.render(createElement(HarnessLimitChip, { harness: fresh, active: true })))
       await act(async () => root.render(createElement(HarnessLimitChip, { harness: fresh, active: false })))
-      expect(vi.mocked(api)).toHaveBeenCalledTimes(2)
+      expect(api).toHaveBeenCalledTimes(2)
 
       // Returning to visible after quota ages past 5 minutes triggers a refresh.
       await act(async () => {
@@ -328,13 +332,13 @@ describe('quota freshness triggers and cooldowns', () => {
       await act(async () => {
         document.dispatchEvent(new Event('visibilitychange'))
       })
-      expect(vi.mocked(api)).toHaveBeenCalledTimes(3)
+      expect(api).toHaveBeenCalledTimes(3)
 
       // Authority switch clears cooldown immediately.
       bindQuotaRefreshAuthority('host-b')
       await act(async () => root.render(createElement(HarnessLimitChip, { harness: fresh, active: true })))
       await act(async () => root.render(createElement(HarnessLimitChip, { harness: fresh, active: false })))
-      expect(vi.mocked(api)).toHaveBeenCalledTimes(4)
+      expect(api).toHaveBeenCalledTimes(4)
     } finally {
       await act(async () => root.unmount())
       container.remove()
@@ -347,7 +351,7 @@ describe('authority-scoped SWR caches', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     bindTurnChangesAuthority('host-a')
     const sampleTurns: TurnChanges[] = [{ turnId: 'r1', startedAt: TIME, state: 'settled', files: 1 }]
-    vi.mocked(api).mockResolvedValue({ turns: sampleTurns })
+    api.mockResolvedValue({ turns: sampleTurns })
     const turns = [{ key: 'u1', user: { id: 'u1', role: 'user' as const, text: 'Hi', turnId: 'r1', createdAt: TIME }, replies: [] }]
     const container = document.createElement('div')
     document.body.append(container)
@@ -360,7 +364,7 @@ describe('authority-scoped SWR caches', () => {
     const root1 = createRoot(container)
     try {
       await act(async () => root1.render(createElement(Probe, { revision: 'rev-1' })))
-      expect(vi.mocked(api)).toHaveBeenCalledTimes(1)
+      expect(api).toHaveBeenCalledTimes(1)
     } finally {
       await act(async () => root1.unmount())
     }
@@ -371,7 +375,7 @@ describe('authority-scoped SWR caches', () => {
     try {
       await act(async () => root2.render(createElement(Probe, { revision: 'rev-1' })))
       expect(observed[0]?.size).toBe(1)
-      expect(vi.mocked(api)).toHaveBeenCalledTimes(1)
+      expect(api).toHaveBeenCalledTimes(1)
     } finally {
       await act(async () => root2.unmount())
     }
@@ -383,7 +387,7 @@ describe('authority-scoped SWR caches', () => {
     try {
       await act(async () => root3.render(createElement(Probe, { revision: 'rev-1' })))
       expect(observed[0]?.size).toBe(0)
-      expect(vi.mocked(api)).toHaveBeenCalledTimes(2)
+      expect(api).toHaveBeenCalledTimes(2)
     } finally {
       await act(async () => root3.unmount())
     }
@@ -396,7 +400,7 @@ describe('authority-scoped SWR caches', () => {
     try {
       await act(async () => root4.render(createElement(Probe, { revision: 'rev-1' })))
       expect(observed[0]?.size).toBe(0)
-      expect(vi.mocked(api)).toHaveBeenCalledTimes(3)
+      expect(api).toHaveBeenCalledTimes(3)
     } finally {
       await act(async () => root4.unmount())
       container.remove()
@@ -437,7 +441,7 @@ describe('authority-scoped SWR caches', () => {
       prices: [],
       budgets: [],
     }
-    vi.mocked(api).mockImplementation(path => {
+    api.mockImplementation(path => {
       if (path === 'custom-agents/writer') return Promise.resolve(agentDetail)
       if (path === 'model-spend') return Promise.resolve(spendPayload)
       return Promise.reject(new Error(`Unexpected path ${path}`))
@@ -483,7 +487,7 @@ describe('authority-scoped SWR caches', () => {
       await act(async () => root1.render(createElement(Probe)))
       expect(firstAgentState).toBe('loading')
       expect(firstSpendMonth).toBeUndefined()
-      expect(vi.mocked(api)).toHaveBeenCalledTimes(2)
+      expect(api).toHaveBeenCalledTimes(2)
     } finally {
       await act(async () => root1.unmount())
     }
@@ -498,7 +502,7 @@ describe('authority-scoped SWR caches', () => {
       expect(firstAgentState).toBe('ready')
       expect(firstSpendMonth).toBe('2026-12')
       // Agent read skipped because version matched; model-spend still revalidates in background.
-      expect(vi.mocked(api).mock.calls.filter(([path]) => path === 'custom-agents/writer')).toHaveLength(1)
+      expect(api.mock.calls.filter(([path]) => path === 'custom-agents/writer')).toHaveLength(1)
     } finally {
       await act(async () => root2.unmount())
     }
@@ -514,7 +518,7 @@ describe('authority-scoped SWR caches', () => {
       await act(async () => root3.render(createElement(Probe)))
       expect(firstAgentState).toBe('loading')
       expect(firstSpendMonth).toBeUndefined()
-      expect(vi.mocked(api).mock.calls.filter(([path]) => path === 'custom-agents/writer')).toHaveLength(2)
+      expect(api.mock.calls.filter(([path]) => path === 'custom-agents/writer')).toHaveLength(2)
     } finally {
       await act(async () => root3.unmount())
       container.remove()
@@ -543,7 +547,7 @@ it('shares one preview read across a large inbox and drops stale rows on deletio
     finishOld = resolve
   })
   const previews = { conversations: tasks.map(task => ({ sessionId: task.id, title: 'Original ' + task.id })) }
-  vi.mocked(api).mockResolvedValueOnce(previews).mockReturnValueOnce(old).mockResolvedValue({ conversations: [] })
+  api.mockResolvedValueOnce(previews).mockReturnValueOnce(old).mockResolvedValue({ conversations: [] })
   const container = document.createElement('div')
   const root = createRoot(container)
   function Probe({ value }: { value: AppSnapshot }) {

@@ -8,7 +8,9 @@ import type {
   SessionReviewerRequest,
   TaskDetail,
 } from '@latch-code/protocol'
-import { api, errorMessage, newRequestId } from '../core/api.ts'
+import { errorMessage, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
+import { useLasting } from '../hooks/useMounted.ts'
 import { listReviewerOptions, parseReviewCommandArgument } from './sessionReviewModel.ts'
 
 type CommandStarter = (argument?: string) => void
@@ -51,6 +53,7 @@ export function useSessionReviews({
   enabled: boolean
   onToast: (text: string, tone?: 'ok' | 'error') => void
 }) {
+  const api = useApi()
   const [reviews, setReviews] = useState<SessionReview[]>([])
   const [starting, setStarting] = useState(false)
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set())
@@ -67,7 +70,7 @@ export function useSessionReviews({
   const hasCompleted = summaries.some(item => item.status === 'completed' || item.status === 'applied')
   const settleTrigger = hasCompleted ? (detail?.summary.updatedAt ?? '') : ''
 
-  useEffect(() => {
+  useLasting(() => {
     setReviews([])
     setStarting(false)
     setBusyIds(new Set())
@@ -89,7 +92,7 @@ export function useSessionReviews({
         /* Transient disconnect or permission shift; next snapshot revision retries cleanly. */
       })
     return () => controller.abort()
-  }, [enabled, sessionId, summarySignature, settleTrigger, summaries.length])
+  }, [enabled, sessionId, summarySignature, settleTrigger, summaries.length, api])
 
   const upsert = useCallback((next: SessionReview) => {
     setReviews(prev => {
@@ -140,7 +143,7 @@ export function useSessionReviews({
         if (latestSessionRef.current === targetId) setStarting(false)
       }
     },
-    [sessionId, starting, upsert, onToast],
+    [sessionId, starting, upsert, onToast, api],
   )
 
   const stopReview = useCallback(
@@ -162,7 +165,7 @@ export function useSessionReviews({
         }
       })
     },
-    [sessionId, withBusy, upsert, onToast],
+    [sessionId, withBusy, upsert, onToast, api],
   )
 
   const applyReview = useCallback(
@@ -195,7 +198,7 @@ export function useSessionReviews({
         }
       })
     },
-    [sessionId, withBusy, upsert, onToast],
+    [sessionId, withBusy, upsert, onToast, api],
   )
 
   const reviewerOptions = useMemo(() => listReviewerOptions(snapshot, catalog, detail?.summary), [snapshot, catalog, detail?.summary])

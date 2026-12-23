@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { SearchResults } from '@latch-code/protocol'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 
 export interface SessionSearchState extends SearchResults {
   loading: boolean
@@ -10,6 +11,7 @@ const empty: SessionSearchState = { hits: [], truncated: false, loading: false, 
 
 /** A response belongs to the exact query and is discarded when it changes or the view closes. */
 export function useSessionSearch(query: string, enabled: boolean): SessionSearchState {
+  const api = useApi()
   const [state, setState] = useState<SessionSearchState>(empty)
   useEffect(() => {
     const q = query.trim()
@@ -33,6 +35,6 @@ export function useSessionSearch(query: string, enabled: boolean): SessionSearch
       clearTimeout(timer)
       controller.abort()
     }
-  }, [query, enabled])
+  }, [query, enabled, api])
   return state
 }

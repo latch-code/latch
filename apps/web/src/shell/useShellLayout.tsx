@@ -11,6 +11,7 @@ import {
   type AgentMention,
   type AppSnapshot,
   type BoardGroup,
+  type ComputerDestination,
   type TaskDetail,
   type TerminalTarget,
   type WorkspaceInfo,
@@ -50,8 +51,8 @@ import { setSessionOpener } from '../core/blocking.ts'
 import { ArchiveUndo } from '../components/ArchiveUndo.tsx'
 import { ProjectSummary } from '../components/ProjectSummary.tsx'
 import { basename } from '../format.ts'
-import { readPreferences, setPreference, storageSet, switchWorkView, toggleWorkView, usePreferences } from '../preferences.ts'
-import { openItemPage, type WorkItemSessionTarget } from '../board/itemPage.ts'
+import { fadeView, readPreferences, setPreference, storageSet, switchWorkView, usePreferences, type WorkView } from '../preferences.ts'
+import { openItemPage, useItemPage, type WorkItemSessionTarget } from '../board/itemPage.ts'
 import { useProposalWrites } from '../board/proposals.ts'
 import {
   shortcutMatches,
@@ -108,7 +109,16 @@ import {
 } from '../agents/projectWork.ts'
 import { useSessionHandoffs } from '../handoffs/useHandoffs.ts'
 import { writeFailure } from '../handoffs/model.ts'
-import { api, errorMessage, newRequestId, setErrorComputer } from '../core/api.ts'
+import { errorMessage, newRequestId, setErrorComputer } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
+import { useHostRegistry } from '../core/hostRegistry.tsx'
+import {
+  buildNotificationCenter,
+  emptyNotificationLedger,
+  mergeRemoteNotifications,
+  notificationLedgerKey,
+  readNotificationLedger,
+} from '../core/notificationCenter.ts'
 import type { Handoff } from '@latch-code/protocol'
 
 import type { PaletteLevel } from '../palette/model.ts'
@@ -130,8 +140,8 @@ import { computerLabel } from '../core/securityCopy.ts'
 import { deviceAccess, hostView, isHeadlessHost } from '../core/permissions.ts'
 import { hostIsOlder, oldHostWords } from '../core/build.ts'
 import { hostLine, useShellLifecycle } from '../core/shellLifecycle.ts'
-import { currentShell, shellBrowser, shellFolders, shellRemoteControl, useEmbeddedStage } from '../core/shell.ts'
-import { useComputerNavigation, useEmbeddedNavigation } from './useComputerNavigation.ts'
+import { currentShell, shellBrowser, shellComputers, shellFolders, shellRemoteControl } from '../core/shell.ts'
+import { useComputerNavigation, useStageNavigation } from './useComputerNavigation.ts'
 import { browserNotificationsFor } from '../core/browserNotifications.ts'
 import { useDrawer } from '../hooks/useDrawer.ts'
 import { useEndedSessionTabs } from '../panel/browser/useBrowserTabs.ts'
@@ -176,6 +186,7 @@ import { canEditPluginPackages } from '../settings/pluginAssets.ts'
 const COPY = defineCopy(
   {
     roomUnavailable: '聊天室已不可用，请刷新列表。',
+    agentsWithheld: (computer: string) => `${computer} 的 Agent 已不可见`,
     missingFolder: '找不到所选项目的文件夹',
     sshToolsFailed: '无法打开 SSH 终端与端口。请在电脑设置中检查连接和项目权限。',
     openFolderFailed: '没有打开文件夹。请在设置 › 项目中重试。',
@@ -189,6 +200,9 @@ const COPY = defineCopy(
     backToAgent: (name: string) => `返回${name}`,
     originalTurnUnavailable: '原回合已不可用',
     mentionUnavailable: '原协作记录已不可用',
+    switchedDropAttachments: (name: string) => `已切换到 ${name}，原电脑上的附件未随草稿迁移`,
+    remoteRestartFailed: '远端 Latch 重启失败。',
+    remoteRestartedSyncing: '远端 Latch 已重启，正在重新连接…',
   },
   {
     missingFolder: 'Can’t find the selected project’s folder',
@@ -201,10 +215,14 @@ const COPY = defineCopy(
     endingUnknown: 'Ending the handoff is unconfirmed. Click again to retry the same request.',
     endHandoff: 'End handoff',
     roomUnavailable: 'The chat room is unavailable. Refresh the list.',
+    agentsWithheld: (computer: string) => `Agents on ${computer} are no longer available`,
     backToSessions: 'Back to sessions',
     backToAgent: (name: string) => `Back to ${name}`,
     originalTurnUnavailable: 'The original turn is unavailable',
     mentionUnavailable: 'The original exchange is no longer available',
+    switchedDropAttachments: (name: string) => `Switched to ${name}. Attachments from the previous computer were not moved.`,
+    remoteRestartFailed: 'Failed to restart remote Latch.',
+    remoteRestartedSyncing: 'Remote Latch restarted. Reconnecting…',
   },
 )
 
@@ -251,8 +269,33 @@ const TOGGLES: ReadonlySet<WorkbenchAction> = new Set([
 ])
 export const ignoresRepeat = (action: WorkbenchAction, repeat: boolean): boolean => repeat && TOGGLES.has(action)
 
+/** The keys of the window itself (its sidebar, Settings, the two spaces, 对话 ⇄ 看板, the shortcut list), whatever computer is on stage. */
+const FRAME_KEYS: ReadonlySet<string> = new Set(['sidebar', 'settings', 'shortcuts', 'view'])
+const isFrameKey = (action: NonNullable<ReturnType<typeof workbenchShortcut>>): boolean =>
+  typeof action === 'object' ? action.kind === 'space' : FRAME_KEYS.has(action)
+
 /** Everything the signed-in shell holds beside the open session: its columns, its pages, its keys and its lists. */
-export function useShellLayout({ harness, snapshot }: { harness: Harness; snapshot: AppSnapshot }) {
+export function useShellLayout({
+  harness,
+  snapshot,
+  layer = false,
+}: {
+  harness: Harness
+  snapshot: AppSnapshot
+  /**
+   * Another computer's workbench on this Mac's stage. This Mac's shell keeps the window's sidebar, Settings and search;
+   * a layer draws only its computer's sessions and Agents and asks the frame for the rest.
+   */
+  layer?: boolean
+}) {
+  const api = useApi()
+  const registry = useHostRegistry()
+  const ownHostId = hostView(snapshot)?.hostId
+  const frame = layer ? (registry?.frame ?? null) : null
+  // The desktop window's own events (its menu, its notifications, its Host's state) are this Mac's shell's to answer.
+  const windowShell = layer ? null : currentShell()
+  // On this Mac's stage another computer is controlled over SSH only where it was added that way.
+  const remoteControl = layer ? (ownHostId && registry?.remoteControlFor(ownHostId)) || null : shellRemoteControl(api)
   const { selectedId, adoptAgent, dropAgent, refresh, resync, connection, confirmedDetailRead, currentSyncPass } = harness
   const proposalWrites = useProposalWrites(refresh, snapshot)
   const [projectBrowserOpen, setProjectBrowserOpen] = useState(false)
@@ -299,17 +342,34 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     && snapshot.tasks.some(task => task.id === itemVisit.target.sessionId)
       ? itemVisit
       : undefined
-  const embeddedStage = useEmbeddedStage()
+  // A layer is laid out as the stage it stands on: no sidebar of its own, and the stage's width for its columns.
   const rawViewport = useViewport()
-  // An embedded right-stage view inside a desktop main window keeps desktop chrome rather than dropping into phone/tablet rail.
-  const viewport = embeddedStage && (rawViewport === 'phone' || rawViewport === 'tablet') ? 'laptop' : rawViewport
+  const viewport = layer && (rawViewport === 'phone' || rawViewport === 'tablet') ? 'laptop' : rawViewport
   const phone = viewport === 'phone'
-  const computers = useComputerNavigation(hostView(snapshot)?.hostId)
-  const { desktopComputers, activeHostId, remoteStageActive, returnToLocalStage, navigateComputer } = computers
-  const canBrowseMarketplace = marketplaceAvailable(snapshot, navigator)
-  const marketAccess = deviceAccess(snapshot, currentShell())
+  const computers = useComputerNavigation({
+    layer,
+    onSettings: (hostId, section) => {
+      if (frame) frame.openSettings(section, hostId)
+      else openSettings(section, { targetHostId: hostId })
+    },
+    onLeave: () => setSettings(null),
+  })
+  const { desktopComputers, activeHostId, remoteStageActive, navigateComputer } = computers
+  /** What gave way here to another computer's workbench, until this Mac is back in front (`turnStage`). */
+  const [givenWay, setGivenWay] = useState<{ board: boolean; marketplace: boolean; app?: ShellRoute } | null>(null)
+  /** Whether this shell's workbench is the one on stage: only that one acts on the window's keys and title. */
+  const onStage = layer ? !registry || registry.stageHostId === ownHostId : !remoteStageActive && givenWay === null
+  /** A place on this Mac was asked for: this Mac comes back in front with it, not with what gave way. */
+  const returnToLocalStage = useStableCallback(() => {
+    setGivenWay(null)
+    computers.returnToLocalStage()
+  })
+  // Plugins, apps and their market are this Mac's page's own; a layer has none.
+  const canBrowseMarketplace = !layer && marketplaceAvailable(snapshot, navigator)
+  const marketAccess = useMemo(() => deviceAccess(snapshot, currentShell(), api), [snapshot, api])
   const canAddPlugins =
-    marketAccess.scopes.has('view')
+    !layer
+    && marketAccess.scopes.has('view')
     && canEditPluginPackages(snapshot, marketAccess)
     && (snapshot.catalog?.features?.pluginExternalSources === true || snapshot.catalog?.features?.pluginNpmRegistry === true)
   const [marketplaceSource, setMarketplaceSource] = useState<MarketplaceTab>('bundled')
@@ -337,17 +397,13 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       if (isMarketplaceLink(location.href)) history.replaceState(history.state, '', marketplaceUrl(location.href, false))
     }
   }, [marketAvailable])
+  // On this Mac's stage a computer has 我的 Agent only while it shares its Agents: the switch leads to this Mac's otherwise.
+  const agentsHere = snapshot.catalog?.features?.customAgents === true && (!layer || readsAgents(snapshot))
   const [storedRoute, updateRoute] = useState<ShellRoute>(() => {
     if (harness.startAtHome) return { entry: 'sessions', start: true }
     if (harness.restoredRoomId && snapshot.agentRooms?.some(room => room.id === harness.restoredRoomId && !room.archived))
       return { entry: 'agents', roomId: harness.restoredRoomId }
-    return initialRoute(
-      snapshot.device.id,
-      snapshot.catalog?.features?.customAgents === true,
-      !phone,
-      selectedId !== null,
-      readHomeShown(snapshot.device.id),
-    )
+    return initialRoute(api, snapshot.device.id, agentsHere, !phone, selectedId !== null, readHomeShown(api, snapshot.device.id))
   })
   // Code without an open session is its start screen: 新会话 is its input, not a page of its own. A phone keeps its list.
   const pageUnderMarket = useMemo<ShellRoute>(
@@ -362,7 +418,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const routeRef = useRef(route)
   const [settings, setSettings] = useState<Pick<
     ShellRoute,
-    'section' | 'pluginId' | 'providerId' | 'agent' | 'addComputer' | 'manageComputer'
+    'section' | 'pluginId' | 'providerId' | 'targetHostId' | 'agent' | 'addComputer' | 'manageComputer'
   > | null>(null)
   const closeSettings = useCallback(() => setSettings(null), [])
   const [projectEditor, setProjectEditor] = useState<{ id: string } | null>(null)
@@ -380,24 +436,46 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   if (pageUnderMarket.entry === 'sessions') codePlace.current = hasStart ? { start: true } : {}
   const homeShown = codePlace.current.start === true
   const preferences = usePreferences()
+  /** 看板 is this Mac's. Another computer's workbench has only the page of a 待办 of its own, in the conversation's place. */
+  const [itemShown, setItemShown] = useState(false)
+  const itemPage = useItemPage(api, snapshot.device.id)
   /** 看板 covers 对话, which stays mounted under it; a page, a session or 设置 opened from anywhere comes back to 对话. */
-  const keepBoard = preferences.workView === 'board'
+  const keepBoard = layer ? itemShown && itemPage !== null : preferences.workView === 'board'
   const board = keepBoard && !marketplace
   const leaveBoard = () => {
-    if (readPreferences().workView === 'board') setPreference('workView', 'chat')
+    if (layer) setItemShown(false)
+    else if (readPreferences().workView === 'board') setPreference('workView', 'chat')
   }
-  /** The start screen's count line: 看板, with that group in view. */
-  const askBoardGroup = (group: BoardGroup) => {
-    switchWorkView('board')
-    requestBoard({ kind: 'group', group })
-  }
+  /** 看板, this Mac back in front with it in one step; from the start screen's count line, at that group of its computer. */
+  const openBoard = useStableCallback((group?: BoardGroup, hostId: string | undefined = ownHostId) => {
+    if (layer) {
+      frame?.openBoard(group, hostId)
+      return
+    }
+    switchWorkView('board', () => {
+      returnToLocalStage()
+      closeMarketplace()
+    })
+    if (group) requestBoard({ kind: 'group', group, ...(hostId ? { computer: hostId } : {}) })
+  })
+  const showView = useStableCallback((view: WorkView) => {
+    if (view === 'board') openBoard()
+    else if (!layer) switchWorkView('chat')
+    else if (itemShown) fadeView(() => setItemShown(false))
+  })
+  /** A 待办's page, where this workbench shows one. */
+  const openItem = useStableCallback((id: string) => {
+    openItemPage(api, snapshot.device.id, id)
+    if (layer) fadeView(() => setItemShown(true))
+    else openBoard()
+  })
   /** ⌘N and 新会话 while 看板 is in front open its 新建, which holds the one new-session input then. */
   const askBoardNew = () => {
     requestBoard({ kind: 'new' })
   }
   useEffect(() => {
-    writeHomeShown(snapshot.device.id, homeShown)
-  }, [snapshot.device.id, homeShown])
+    writeHomeShown(api, snapshot.device.id, homeShown)
+  }, [api, snapshot.device.id, homeShown])
   const parkInput = useRef<() => boolean>(() => true)
   const setRoute: Dispatch<SetStateAction<ShellRoute>> = useCallback(
     next => {
@@ -417,16 +495,24 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     },
     [hasStart, closeMarketplace],
   )
-  const prevRemoteStageActive = useRef(remoteStageActive)
-  useEffect(() => {
-    const entered = remoteStageActive && !prevRemoteStageActive.current
-    prevRemoteStageActive.current = remoteStageActive
-    if (!entered) return
-    closeSettings()
-    closeMarketplace()
-    leaveBoard()
-    if (routeRef.current.entry !== 'sessions' && routeRef.current.entry !== 'agents') setRoute({ entry: 'sessions' })
-  }, [remoteStageActive, closeSettings, closeMarketplace, setRoute])
+  // 看板, 插件市场 and 应用 stand where the window's list does, so they give way to another computer's workbench. They show
+  // again once this Mac is back in front, unless a place on it was asked for.
+  const turnStage = useStableCallback(() => {
+    if (remoteStageActive) {
+      const app = pageUnderMarket.entry === 'apps' ? pageUnderMarket : undefined
+      setGivenWay(keepBoard || marketplace || app ? { board: keepBoard, marketplace, ...(app ? { app } : {}) } : null)
+      setMarketplaceVisit(previous => (previous === null ? previous : 'closed'))
+      leaveBoard()
+      if (app) setRoute({ entry: 'sessions', ...codePlace.current })
+      return
+    }
+    if (!givenWay) return
+    if (givenWay.app) setRoute(givenWay.app)
+    if (givenWay.board) setPreference('workView', 'board')
+    if (givenWay.marketplace) setMarketplaceVisit('open')
+    setGivenWay(null)
+  })
+  useLayoutEffect(turnStage, [remoteStageActive, turnStage])
   const [appFocused, setAppFocused] = useState(
     () => typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus(),
   )
@@ -444,13 +530,16 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     }
   }, [])
   const [notificationsOpen, setNotificationsOpen] = useState(false)
-  const sessionInFront = !remoteStageActive && route.entry === 'sessions' && !hasStart && !board && settings === null && !infoPage
+  /** 设置 stands over this workbench. It is the window's, so it covers another computer's on the stage just the same. */
+  const underSettings = layer ? frame?.settingsOpen === true : settings !== null
+  const sessionInFront = onStage && route.entry === 'sessions' && !hasStart && !board && !underSettings && !infoPage
   const session = useSessionController({
     board: keepBoard,
     harness,
     snapshot,
     inputTarget: hasStart ? 'new' : 'session',
     inFront: sessionInFront,
+    onStage,
     atStart: () => {
       const place = routeRef.current
       return place.entry === 'sessions' && place.start === true
@@ -513,19 +602,24 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     setFileMentions,
     quoteSnapshots,
     mentionChoice,
-    choose,
+    choose: chooseSession,
     reveal,
     sessionMenu,
     gate,
     askProject,
   } = session
+  // Opening one of this Mac's sessions, from the sidebar, search, a notification or a card, brings its workbench back on stage.
+  const choose: typeof chooseSession = useStableCallback((id, afterSelect, intent) => {
+    if (id !== null) returnToLocalStage()
+    chooseSession(id, afterSelect, intent)
+  })
 
   // Rows that catch a cached conversation up to its first confirmed detail arrived while the reader was away.
   const conversationEpoch = harness.cachedDetail || harness.retainedDetail ? null : `${harness.resyncs}:${selectedId ?? ''}`
   const coarse = useCoarsePointer()
-  const drawerMode = !embeddedStage && usesDrawer(viewport)
+  const drawerMode = !layer && usesDrawer(viewport)
   // From 1024px the sidebar can be dragged wider or narrower, or shut. An embedded right stage hides its own sidebar.
-  const sidebarColumn = !embeddedStage && (viewport === 'laptop' || viewport === 'desktop')
+  const sidebarColumn = !layer && (viewport === 'laptop' || viewport === 'desktop')
   const windowWidth = useWindowWidth()
   const windowHeight = useWindowHeight()
   /** A drag in progress, and whether it is past the snap point; the width under the pointer goes straight to the page. */
@@ -645,11 +739,20 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   /** 我的 Agent's list: 已归档 or not, and whether 最近委托 shows 全部; the keys step through what it shows. */
   const [agentsFilter, setAgentsFilter] = useState<SessionFilter>('all')
   const [agentsExpanded, setAgentsExpanded] = useState(false)
-  const entries = visibleEntries(
-    settingsSections(snapshot, access),
+  const allEntries = visibleEntries(
+    settingsSections(snapshot, access, remoteControl !== null),
     phone,
-    snapshot.catalog?.features?.customAgents === true,
+    agentsHere,
     listedApps(snapshot).length > 0,
+  )
+  // A layer shows its computer's sessions and Agents; 设置 there opens this Mac's Settings on that computer.
+  const entries = useMemo(
+    () =>
+      layer
+        ? allEntries.filter(entry => entry === 'sessions' || entry === 'agents' || (entry === 'settings' && frame !== null))
+        : allEntries,
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `allEntries` is a fresh array of the same few words.
+    [layer, frame !== null, allEntries.join(' ')],
   )
   /** The delegation this device sent from 我的 Agent and has no answer for; kept apart from the new session's draft. */
   const delegation = useDelegation(snapshot, refresh, text => {
@@ -757,6 +860,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     if (conversationVisible && !wasConversationVisible.current) conversationShown()
     wasConversationVisible.current = conversationVisible
   }, [conversationVisible])
+  useLayoutEffect(() => {
+    if (onStage) conversationShown()
+  }, [onStage])
   useEffect(() => {
     const visible = () => {
       if (document.visibilityState === 'visible') conversationShown()
@@ -769,7 +875,13 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const entriesKey = entries.join()
   // An entry this device can no longer use closes at once.
   useLayoutEffect(() => {
-    if (route.entry !== 'marketplace' && !entries.includes(route.entry)) setRoute({ entry: 'sessions' })
+    if (route.entry !== 'marketplace' && !entries.includes(route.entry)) {
+      setRoute({ entry: 'sessions' })
+      if (route.entry === 'agents' && !readsAgents(snapshot)) {
+        const name = desktopComputers?.computers.find(item => item.hostId === ownHostId)?.name ?? snapshot.hostName
+        setToast({ text: COPY.agentsWithheld(escapeSecurityText(name)), tone: 'ok' })
+      }
+    }
     if (!entries.includes('settings')) closeSettings()
   }, [closeSettings, entriesKey, route.entry])
   const panelToggle = useRef<HTMLButtonElement>(null)
@@ -852,7 +964,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const dockHeight = clampDockHeight(preferences.dockHeight ?? DOCK_DEFAULT, windowHeight)
   const dockLimit = dockMax(windowHeight)
   // Only the desktop app's own window on this Mac (`latchShell.browser` version 2), for a live session of a project.
-  const browserShell = shellBrowser()
+  const browserShell = shellBrowser(api)
   const browserProject =
     summary && catalog && access.local && !summary.archived && !summary.personal ? projectOf(summary, catalog.workspaces) : undefined
   // Anywhere else (a phone, a browser, another computer), the session's tabs on the Mac as a read-only list.
@@ -868,8 +980,11 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const canDevice = catalog?.features?.simulators === true && !phone && !!summary && !summary.archived
   /** The session's terminals may stand in the right panel instead of the dock (not on a phone, which has neither). */
   const panelTerminal = terminalAvailable && !!summary && terminalTarget?.sessionId === summary.id
+  // Module panels run as this page, so only this page's own Host offers them (`panelModuleUrl`).
   const sessionPanels =
-    summary && access.scopes.has('view') ? (catalog?.uiPanels ?? []).filter(panel => offersPluginPanel(panel, summary)) : []
+    summary && access.scopes.has('view')
+      ? (catalog?.uiPanels ?? []).filter(panel => offersPluginPanel(panel, summary) && (api.own || !panel.moduleHash))
+      : []
   const offeredPanels = sessionPanels.filter(panel => !isBundledContextPanel(panel))
   const sessionAppPages = summary && access.scopes.has('view') ? panelApps(snapshot).filter(page => offersPanelApp(page, summary)) : []
   const panelAvailable = (key: PanelKey): boolean =>
@@ -980,9 +1095,16 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }, [contextKey, fileAuthority])
   const storedSidebar = preferences.sidebar.width ?? SIDEBAR_DEFAULT
   const sidebarWidth = clampSidebar(storedSidebar, windowWidth)
-  const sidebarCollapsed = embeddedStage || sidebarShut
+  // The window has one sidebar: a layer lays its title row out by whether this Mac's is open beside it.
+  const sidebarCollapsed = layer ? (frame?.sidebarShut ?? false) : sidebarShut
   // What stands left of the conversation: the open sidebar, or a tablet's rail.
-  const panelLeft = sidebarColumn && !sidebarCollapsed ? sidebarWidth : !embeddedStage && viewport === 'tablet' ? TABLET_RAIL : 0
+  const panelLeft = layer
+    ? (frame?.stageLeft ?? 0)
+    : sidebarColumn && !sidebarCollapsed
+      ? sidebarWidth
+      : viewport === 'tablet'
+        ? TABLET_RAIL
+        : 0
   const homeInspector = hasStart && !phone && canBrowseDraftFiles
   const homeInspectorOpen = homeInspector && draftFilesOpen
   const showingChanges = panelSelected === 'changes'
@@ -1170,7 +1292,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     detail: current,
     available:
       snapshot.catalog?.features?.filePreview === true
-      && (sidebarColumn || embeddedStage)
+      && (sidebarColumn || layer)
       && documentPlacement.kind !== 'page'
       && conversationVisible
       && !fileExpanded,
@@ -1184,7 +1306,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
    * position; an explicit action (a fork, a continuation) lets go of it and may replace the home's draft atomically.
    */
   const startNewDraft = (intent?: SessionSelectionIntent, afterSelect?: () => void) => {
-    returnToLocalStage()
+    if (remoteStageActive) returnToLocalStage()
     // A creator's private folder is only for authoring; the ordinary draft keeps the project the person picked.
     const project = session.inputId === null || summary?.pluginCreation ? undefined : projectFor(catalog, summary)
     const arrived = () => {
@@ -1215,6 +1337,17 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }
   /** 新会话: the start screen's input. Under 看板 it moves 对话 there without showing it (看板's 新建 hosts that input). */
   const startNew = useStableCallback(() => startNewDraft())
+  /**
+   * 新会话 as the window's sidebar and rail offer it: on the computer in front, as its key does. A computer that lets
+   * this Mac only look starts none; the session is then this Mac's.
+   */
+  const startOnStage = useStableCallback(() => {
+    const staged = remoteStageActive ? desktopComputers?.computers.find(item => item.hostId === computers.settledHostId) : undefined
+    if (staged && staged.canRun !== false) {
+      drawer.setOpen(false)
+      computers.startOnComputer(staged.hostId)
+    } else startNew()
+  })
   /**
    * Phones: the open session slides back to the list (180ms), then is let go, and focus lands on its row; at once without
    * motion, or when the browser has already drawn the way back (its own edge swipe).
@@ -1258,25 +1391,33 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       setSessionOpener(id => {
         setRoute({ entry: 'sessions' })
         choose(id, closeSettings)
-      }),
-    [choose, closeSettings],
+      }, api.scope),
+    [choose, closeSettings, api],
   )
   const openSettings = useStableCallback(
-    (section?: SettingsSection, extra?: Pick<ShellRoute, 'providerId' | 'pluginId' | 'agent' | 'addComputer' | 'manageComputer'>) => {
-      returnToLocalStage()
-      if (!marketplace) leaveBoard()
-      setSettings(section ? { section, ...extra } : {})
+    (
+      section?: SettingsSection,
+      extra?: Pick<ShellRoute, 'providerId' | 'pluginId' | 'targetHostId' | 'agent' | 'addComputer' | 'manageComputer'>,
+    ) => {
+      // Settings is the window's, drawn by this Mac's shell over whatever is on stage, and opens on that computer.
+      if (layer) {
+        if (ownHostId) frame?.openSettings(section, ownHostId, extra)
+        return
+      }
+      if (!marketplace && !remoteStageActive) leaveBoard()
+      const targetHostId = extra?.targetHostId ?? (remoteStageActive ? computers.settledHostId : undefined)
+      setSettings({ ...(section ? { section } : {}), ...extra, ...(targetHostId ? { targetHostId } : {}) })
     },
   )
-  /** 会话 returns to the last open session. 设置 covers the current route without changing it. */
+  /** 会话 returns to the last open session. 设置 covers what is on stage without changing it; the other pages are this Mac's. */
   const goEntry = useStableCallback((entry: ShellEntry) => {
+    if (entry === 'settings') {
+      openSettings()
+      return
+    }
     returnToLocalStage()
     if (entry === 'marketplace') {
       openMarketplace()
-      return
-    }
-    if (entry === 'settings') {
-      openSettings()
       return
     }
     drawer.setOpen(false)
@@ -1322,7 +1463,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     if (refocus) requestAnimationFrame(refocus)
   })
   // Code ⇄ 我的 Agent shares one persistent sidebar and keeps lists/pages mounted, so switching is instant with no
-  // opacity-0 blink; 对话 ⇄ 看板 still cross-fades the whole window via `switchWorkView`.
+  // opacity-0 blink; 对话 ⇄ 看板 still cross-fades the whole window via `showView`.
   // 对话 ⇄ 看板 keeps the focus where it can stay. Focus that stood on what the other view hides (a sidebar row, a card)
   // has nowhere to stay: it lands on the view itself, never on the document.
   const shownView = useRef(preferences.workView)
@@ -1389,9 +1530,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   // The desktop app's menu bar goes to a place as the keys do; the page says it can only where the Host has 我的 Agent.
   const showSpace = useStableCallback(keyToSpace)
   const spacesHere = entries.includes('agents')
-  useEffect(() => (spacesHere ? currentShell()?.spaces?.onShow(showSpace) : undefined), [showSpace, spacesHere])
+  useEffect(() => (spacesHere ? windowShell?.spaces?.onShow(showSpace) : undefined), [showSpace, spacesHere, windowShell])
   // The list and its shortcuts share the same order even when local storage is blocked.
-  const orderKey = projectOrderKey(snapshot.device.id)
+  const orderKey = projectOrderKey(api, snapshot.device.id)
   const [projectOrder, setProjectOrder] = useState(() => readShelfIds(orderKey))
   const reorderProjects = useCallback(
     (ids: string[]) => {
@@ -1416,7 +1557,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     return listedSessions(snapshot.tasks, catalog?.workspaces, {
       filter,
       search: phone ? search : '',
-      folded: readFolded(shelvesKey(snapshot.device.id)),
+      folded: readFolded(shelvesKey(api, snapshot.device.id)),
       projectTree: !phone,
       projectOrder,
       teams: snapshot.teams,
@@ -1443,7 +1584,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
    * 我的 Agent opens its Host-selected chat. The first-message page also holds this device's unconfirmed receipt.
    */
   const openMyAgent = (target?: MyAgentTarget) => {
-    returnToLocalStage()
+    // 总览 (no target) is the unified cross-host overview on Mac; opening an Agent or New Agent operates on the active Host.
+    if (target === undefined || remoteStageActive) returnToLocalStage()
     drawer.setOpen(false)
     const opening = openAgent(target, snapshot)
     const owner = opening.kind === 'topic' ? opening.owner : opening.target?.id !== 'new' ? opening.target?.id : undefined
@@ -1504,7 +1646,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       const agent = findAgent(snapshot, owner)
       const target = chat.state === 'ready' ? snapshot.tasks.find(task => task.id === chat.sessionId) : undefined
       if (!projectQueryAvailable(snapshot, owner, target, agent)) return
-      fillAgentDraft(owner, projectQuestion(project, projectWorkIndex, hostNow(), scope))
+      fillAgentDraft(owner, projectQuestion(project, projectWorkIndex, hostNow(api), scope))
     },
   )
   const canContinueCodeQuestion = useStableCallback((owner: string): boolean => {
@@ -1782,7 +1924,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     closeSettings()
     openMyAgent({ id: agentId })
   })
-  useEffect(() => currentShell()?.computers?.subscribeStart?.(showComputerDestination), [showComputerDestination])
+  useEffect(() => windowShell?.computers?.subscribeStart?.(showComputerDestination), [showComputerDestination, windowShell])
   /**
    * The profile of the Agent in view, at a section; again on the same section brings it back to the top. `prefill` opens
    * the schedule editor filled in from a schedule proposal.
@@ -1810,8 +1952,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }
   const handleAgentDeleted = useStableCallback((agentId: string, notice?: string) => {
     dropAgent(agentId)
-    evictAgentData(agentId)
-    discardAttachmentTray(`topic:${agentId}`)
+    evictAgentData(api, agentId)
+    discardAttachmentTray(api, `topic:${agentId}`)
     setProfile(current => (current?.owner === agentId ? null : current))
     if (routeRef.current.entry === 'agents' && routeRef.current.myAgent?.id === agentId) {
       setRoute({ entry: 'agents' })
@@ -1834,7 +1976,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }
   /** 协作房间: an open Agent Chat Room inside 我的 Agent. */
   const openAgentRoom = (roomId: string, roomDecision?: ShellRoute['roomDecision']) => {
-    returnToLocalStage()
+    if (remoteStageActive) returnToLocalStage()
     closeSettings()
     leaveBoard()
     drawer.setOpen(false)
@@ -1933,6 +2075,11 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }
   /** The start screen keeps its input underneath search; the phone's list has its own field. */
   const openSearch = useStableCallback(() => {
+    // Search is the window's: it lists this Mac's sessions, as the sidebar does.
+    if (frame) {
+      frame.openSearch()
+      return
+    }
     if (!phone || route.start || board) {
       setCommandMode('root')
       setCommandOpen(true)
@@ -1950,6 +2097,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     const desktopKeys = currentShell() !== null
     if (
       shortcutMatches(event, 'find', desktopKeys)
+      && onStage
       && selectedId !== null
       && route.entry === 'sessions'
       && !route.start
@@ -1961,7 +2109,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       setFindFocus(value => value + 1)
       return
     }
-    if (!shortcutMatches(event, 'palette', desktopKeys)) return
+    // The palette is the window's: this Mac's shell opens it whatever is on stage.
+    if (layer || !shortcutMatches(event, 'palette', desktopKeys)) return
     // The same keys put away the palette they opened; nothing opens over another dialog.
     if (commandOpen) {
       event.preventDefault()
@@ -1985,32 +2134,46 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   showAbout.current = () => {
     if (!document.querySelector('dialog:modal:not(.settings-overlay)')) openSettings('about')
   }
-  useEffect(() => currentShell()?.updates?.onShow?.(() => showAbout.current()), [])
+  useEffect(() => windowShell?.updates?.onShow?.(() => showAbout.current()), [windowShell])
   // 「设置…」 in the desktop app's menu.
   const showSettings = useRef(() => {})
   showSettings.current = () => {
     if (!document.querySelector('dialog:modal')) openSettings()
   }
-  useEffect(() => currentShell()?.settings?.onShow?.(() => showSettings.current()), [])
+  useEffect(() => windowShell?.settings?.onShow?.(() => showSettings.current()), [windowShell])
   // The desktop app reads the Host itself, so its notification can be ahead of this page, even about a session the page
   // already lists: go as soon as the session is known, and keep looking for its request until the page has read again.
   const [computerTurn, setComputerTurn] = useState<{ id: string; messageId: string; afterPass: number } | null>(null)
-  const [notified, setNotified] = useState<{ id: string; read: boolean; arrived: boolean; messageId?: string; approvalId?: string } | null>(
-    null,
-  )
+  const [notified, setNotified] = useState<{
+    id: string
+    read: boolean
+    arrived: boolean
+    /** The turn to show there. Only a read begun after `afterPass`, when it was asked for, can say it is gone. */
+    turn?: { messageId: string; afterPass: number }
+    approvalId?: string
+  } | null>(null)
   useEffect(() => {
     const open = (id: string, messageId?: string, approvalId?: string) => {
-      setNotified({ id, read: false, arrived: false, ...(messageId ? { messageId } : {}), ...(approvalId ? { approvalId } : {}) })
+      returnToLocalStage()
+      setNotified({
+        id,
+        read: false,
+        arrived: false,
+        ...(messageId ? { turn: { messageId, afterPass: currentSyncPass() } } : {}),
+        ...(approvalId ? { approvalId } : {}),
+      })
       void refresh().finally(() => {
         setNotified(previous =>
-          previous?.id === id && previous.messageId === messageId && previous.approvalId === approvalId
+          previous?.id === id && previous.turn?.messageId === messageId && previous.approvalId === approvalId
             ? { ...previous, read: true }
             : previous,
         )
       })
     }
+    // Main and the browser name sessions of this page's own Host: a layer, which shows another Host's, hears neither.
+    if (layer) return undefined
     const shell = currentShell()
-    const browserNotifications = browserNotificationsFor(snapshot.device.id)
+    const browserNotifications = browserNotificationsFor(api, snapshot.device.id)
     // Another computer's window: main asks it to open a session of its own Host (from this Mac's 等你处理 or a notification).
     const stops = [
       shell?.notifications?.subscribe((id, approvalId) => open(id, undefined, approvalId)),
@@ -2022,7 +2185,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     }
   }, [refresh, snapshot.device.id])
   useEffect(() => {
-    browserNotificationsFor(snapshot.device.id)?.observe(
+    if (layer) return
+    browserNotificationsFor(api, snapshot.device.id)?.observe(
       {
         notifications: snapshot.notifications,
         tasks: snapshot.tasks,
@@ -2061,12 +2225,11 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }, [selectedFeedKey, current, selectedId, sessionInFront, appFocused, refresh])
   useEffect(() => {
     if (notified === null || !snapshot.tasks.some(task => task.id === notified.id)) return
-    if (notified.messageId) {
-      const { id, messageId } = notified
-      const afterPass = currentSyncPass()
+    if (notified.turn) {
+      const { id, turn } = notified
       choose(id, () => {
-        switchWorkView('chat')
-        setComputerTurn({ id, messageId, afterPass })
+        showView('chat')
+        setComputerTurn({ id, ...turn })
       })
       setNotified(null)
       return
@@ -2084,7 +2247,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     // and each run would put this session back over a newer click.
     if (done || notified.read) setNotified(null)
     else if (!notified.arrived) setNotified({ ...notified, arrived: true })
-  }, [notified, snapshot.tasks, snapshot.approvals, openNotified, session.openApproval, choose, currentSyncPass])
+  }, [notified, snapshot.tasks, snapshot.approvals, openNotified, session.openApproval, choose])
   useEffect(() => {
     if (!computerTurn) return
     if (!conversationVisible || selectedId !== computerTurn.id) {
@@ -2122,8 +2285,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     submission.updateChoice({ workspaceId, projectSkipped: workspaceId === 'default' })
     requestAnimationFrame(() => (route.start ? homeComposerRef : composerRef).current?.focus())
   }
-  const folders = shellFolders()
-  const remoteControl = shellRemoteControl()
+  const folders = shellFolders(api)
   const openSshTools =
     remoteControl?.showTools && access.scopes.has('run') && snapshot.device.dataScope === 'all'
       ? () => {
@@ -2173,7 +2335,14 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
         return
       }
       if (res.data.status === 'failed') {
-        setToast({ text: res.data.message || '远端 Latch 重启失败。', tone: 'error' })
+        setToast({ text: res.data.message || COPY.remoteRestartFailed, tone: 'error' })
+        return
+      }
+      if (layer) {
+        setToast({ text: COPY.remoteRestartedSyncing, tone: 'ok' })
+        window.setTimeout(() => {
+          void harness.resync()
+        }, 400)
         return
       }
       setToast({ text: '远端 Latch 已重启，正在重新载入…', tone: 'ok' })
@@ -2254,6 +2423,17 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
         }
       : undefined
   const openRemoteProjectPicker = useStableCallback((start: boolean) => {
+    if (layer && ownHostId && registry) {
+      registry.openRemoteProjectDialog({
+        hostId: ownHostId,
+        tab: 'browse',
+        onAdded: workspaceId => {
+          if (start) startNew()
+          chooseProject(workspaceId)
+        },
+      })
+      return
+    }
     setRemoteFolderDialog({ start })
   })
   const createProject = pickProject
@@ -2285,10 +2465,50 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }
   /** A tablet's drawer is the session list, which a page entry does not show. */
   const toggleSidebar = () => {
+    if (frame) {
+      frame.toggleSidebar()
+      return
+    }
     if (board) return
     if (!drawerMode) setSidebarShut(!sidebarCollapsed)
     else if (route.entry === 'sessions' || marketplace) drawer.setOpen(!drawer.open)
   }
+  // What this Mac's shell offers the workbench of another computer standing on its stage.
+  const frameShut = sidebarColumn && sidebarCollapsed
+  const frameSidebar = useStableCallback(toggleSidebar)
+  const frameSettings = useStableCallback((section: string | undefined, hostId: string, extra?: object) => {
+    openSettings(section as SettingsSection | undefined, { ...extra, targetHostId: hostId })
+  })
+  const frameVisit = useStableCallback(computers.visitComputer)
+  const canAddComputer = layer ? registry?.frame?.canAddComputer === true : entries.includes('settings') && access.admin
+  const provideFrame = registry?.provideFrame
+  useLayoutEffect(() => {
+    if (layer || !provideFrame) return
+    provideFrame({
+      stageLeft: panelLeft,
+      sidebarShut: frameShut,
+      toggleSidebar: frameSidebar,
+      openSettings: frameSettings,
+      settingsOpen,
+      openSearch,
+      openBoard,
+      visit: frameVisit,
+      canAddComputer,
+    })
+  }, [
+    layer,
+    provideFrame,
+    panelLeft,
+    frameShut,
+    frameSidebar,
+    frameSettings,
+    settingsOpen,
+    openSearch,
+    openBoard,
+    frameVisit,
+    canAddComputer,
+  ])
+  useEffect(() => (layer || !provideFrame ? undefined : () => provideFrame(null)), [layer, provideFrame])
   const startSidebarDrag = () => {
     clearTimeout(snapTimer.current)
     if (sidebarSnappingRef.current) {
@@ -2423,7 +2643,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
         viewingSessionId: summary?.id,
         runId: summary?.runId,
         available,
-        workbenchActive: conversationVisible && !settingsOpen && !profileColumn,
+        workbenchActive: conversationVisible && !underSettings && !profileColumn,
         hasModalDialog,
       })
     )
@@ -2656,6 +2876,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     const typing = focused?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])') != null
     const action = workbenchShortcut({ ...stroke(event), typing }, currentShell() !== null)
     if (!action) return
+    // One shell answers each key: the window's own keys go to this Mac's shell, every other to the workbench on stage.
+    if (isFrameKey(action) ? layer : !onStage) return
     const paneKey = typeof action === 'object' && (action.kind === 'terminal-split' || action.kind === 'terminal-pane')
     // 看板 has no session list, panel, terminal or input of its own: their keys wait for 对话.
     if (
@@ -2761,8 +2983,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     event.preventDefault()
     if (ignoresRepeat(action, event.repeat)) return
     if (action === 'view') {
-      returnToLocalStage()
-      toggleWorkView()
+      showView(board ? 'chat' : 'board')
       return
     }
     if (action === 'new') {
@@ -2811,7 +3032,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       return
     }
     if (action === 'usage') {
-      if (access.scopes.has('view')) toggleUsage()
+      if (access.scopes.has('view')) toggleUsage(api)
       return
     }
     const target = steppedSession(steppedRows(), selectedId, action === 'next' ? 1 : -1)
@@ -3124,8 +3345,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const returnToWorkItem = useStableCallback(() => {
     if (!itemReturn) return
     const restore = () => {
-      openItemPage(snapshot.device.id, itemReturn.itemId)
-      switchWorkView('board')
+      openItem(itemReturn.itemId)
       const previous = itemReturn.previous
       requestAnimationFrame(() => {
         if (previous?.body.isConnected) {
@@ -3143,8 +3363,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   })
   const openWorkItem = useStableCallback((id: string) => {
     setRoute({ entry: 'sessions' })
-    openItemPage(snapshot.device.id, id)
-    switchWorkView('board')
+    openItem(id)
   })
   // A delegation on a work computer has no session here: its system notification opens its 待办, as its row in the
   // notification center does, once this page lists it (the desktop app can be a read ahead of the page).
@@ -3156,9 +3375,10 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       setNotifiedItem({ id, read: false })
       void refresh().finally(() => setNotifiedItem(previous => (previous?.id === id ? { ...previous, read: true } : previous)))
     }
+    if (layer) return undefined
     const stops = [
       currentShell()?.notifications?.subscribeWorkItem?.(open),
-      browserNotificationsFor(snapshot.device.id)?.subscribeWorkItem(open),
+      browserNotificationsFor(api, snapshot.device.id)?.subscribeWorkItem(open),
     ]
     return () => {
       for (const stop of stops) stop?.()
@@ -3181,7 +3401,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
         : undefined
     choose(target.sessionId, () => {
       setItemVisit({ itemId, target, ...(previous ? { previous } : {}) })
-      switchWorkView('chat')
+      showView('chat')
     })
   })
   const jumpedItemVisit = useRef<typeof itemVisit>(undefined)
@@ -3293,7 +3513,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     if (current && !editedIn(current) && holdsOlder(current)) {
       // Older turns than the pages held may have edited it: the whole session decides.
       const sessionId = selectedId
-      void wholeDetail(current)
+      void wholeDetail(api, current)
         .then(whole => editedIn(whole))
         .catch(() => false)
         .then(edited => openChangesFile(sessionId, target, edited))
@@ -3319,7 +3539,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const handoffs = useSessionHandoffs({
     sessionId: selectedId,
     summaries: snapshot.handoffs,
-    enabled: conversationVisible && !settingsOpen && catalog?.features?.handoffs === true,
+    enabled: conversationVisible && !underSettings && catalog?.features?.handoffs === true,
   })
   /** 结束交接: the target of a started handoff closes it; a close without an answer is retried with the same request. */
   const closing = useRef(new Map<string, string>())
@@ -3375,56 +3595,60 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   })
   const startIn = canStart ? startInProject : undefined
   const startWithoutProject = canStart ? startUnassigned : undefined
+
+  /** The start screen's computer picker: the new session moves to another computer and takes its words along. */
+  const switchStartComputer = useStableCallback((nextHostId: string, draftText: string, hadAttachments: boolean) => {
+    if (nextHostId === ownHostId) return
+    navigateComputer(nextHostId, { kind: 'new-session' }, draftText || undefined, () => {
+      // Moved, not copied: the words now stand in that computer's input. Files do not cross computers.
+      if (draftText) submission.setDraft('')
+      if (hadAttachments) {
+        attachmentDraft.clear()
+        const targetName = desktopComputers?.computers.find(item => item.hostId === nextHostId)?.name ?? ''
+        if (targetName) setToast({ text: COPY.switchedDropAttachments(targetName), tone: 'ok' })
+      }
+    })
+  })
+  // The window has one notification list, this Mac's own and what the connected computers report. This Mac's shell
+  // builds it; a layer's title row shows that same list (`frameShell`).
+  const liveSnapshotsByHost = useMemo(() => {
+    const map = new Map<string, AppSnapshot | null>()
+    if (registry && !layer) {
+      for (const [id, entry] of registry.entries) {
+        if (!entry.isLocal) map.set(id, entry.snapshot)
+      }
+    }
+    return map
+  }, [registry?.entries, layer])
+  const unifiedNotificationCenter = useMemo(() => {
+    const base = session.notificationCenter
+    const list = desktopComputers?.computers ?? []
+    if (layer || list.length <= 1) return base
+    return mergeRemoteNotifications(base, {
+      localHostId: ownHostId,
+      computers: list,
+      liveSnapshots: liveSnapshotsByHost,
+      ledger: readNotificationLedger(notificationLedgerKey(api, snapshot.device.id)),
+    })
+  }, [layer, snapshot.device.id, ownHostId, session.notificationCenter, desktopComputers?.computers, liveSnapshotsByHost])
   const activeTask = conversationVisible && selectedId ? selectedId : undefined
   const activeRoom = route.entry === 'agents' ? route.roomId : undefined
-  const interacted = useRef(false)
-  useEffect(() => {
-    if (!currentShell()?.computers?.reportParked) return
-    // IME input, drops or a paste from a system menu need not produce a key event in main.
-    const mark = () => {
-      interacted.current = true
-    }
-    const events = ['input', 'beforeinput', 'compositionstart', 'paste', 'drop', 'pointerdown', 'wheel', 'keydown']
-    for (const type of events) window.addEventListener(type, mark, { once: true, capture: true, passive: true })
-    return () => {
-      for (const type of events) window.removeEventListener(type, mark, true)
-    }
-  }, [])
-  const releaseInactive = useStableCallback((id: string) => {
-    if (
-      interacted.current
-      || localSpace !== 'code'
-      || activeTask !== id
-      || current?.summary.id !== id
-      || connection !== 'connected'
-      || submission.pending
-      || submission.sending
-      || session.hasStartDraft()
-      || session.hasSessionDraft()
-      || settings
-      || remoteFolderDialog
-      || projectEditor
-      || document.querySelector('dialog:modal')
-    )
-      return
-    currentShell()?.computers?.reportParked?.(id)
-  })
-  useEffect(() => {
-    if (harness.parkedSession) releaseInactive(harness.parkedSession)
-  }, [harness.parkedSession, releaseInactive])
-  useEmbeddedNavigation(
+  useStageNavigation(
+    ownHostId,
     {
       space: localSpace,
-      ...(activeTask ? { taskId: activeTask } : {}),
+      // As in this Mac's own list, a session under the start page or the board stays the marked one: its row leads back.
+      ...(selectedId ? { taskId: selectedId } : {}),
       ...(profileOwner && !route.start ? { agentId: profileOwner } : {}),
       ...(activeRoom ? { roomId: activeRoom } : {}),
     },
+    harness.failure === null,
     refresh,
-    target => {
+    (target, carried) => {
       if (document.querySelector('dialog:modal:not(.settings-overlay)') || remoteRestarting) return 'busy'
       if (!access.scopes.has('view') || connection === 'offline') return 'unavailable'
       if (target.kind === 'settings') {
-        if (!remoteControl || !settingsSections(snapshot, access).includes(target.section)) return 'unavailable'
+        if (!settingsSections(snapshot, access, remoteControl !== null).includes(target.section)) return 'unavailable'
         openSettings(target.section)
         return 'opened'
       }
@@ -3439,6 +3663,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       if (target.kind === 'room' && !snapshot.agentRooms?.some(room => room.id === target.roomId && !room.archived)) return 'unavailable'
       if (target.kind === 'add-project' && !remoteControl) return 'unavailable'
       if (target.kind === 'space' && target.space === 'agents' && !readsAgents(snapshot)) return 'unavailable'
+      // Words moved here from another computer's input join the new session's, never those of the session open here.
+      if (target.kind === 'new-session' && carried && !session.receiveStartDraft(carried)) return 'busy'
       closeSettings()
       closeMarketplace()
       leaveBoard()
@@ -3449,7 +3675,12 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
           else startNew()
           break
         case 'session':
-          openNotified(target.taskId, true)
+          if (target.messageId) {
+            const turn = { messageId: target.messageId, afterPass: currentSyncPass() }
+            setNotified({ id: target.taskId, read: true, arrived: false, turn })
+            // The transcript kept here may be older than the turn asked for.
+            void refresh()
+          } else openNotified(target.taskId, true)
           break
         case 'new-agent':
           openMyAgent({ id: 'new' })
@@ -3495,7 +3726,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   )
   const connectionTrouble = Boolean(harness.error) || connection === 'reconnecting' || connection === 'offline'
   // What is known about why the Host does not answer: main's own view on the desktop, else the Host's announcement.
-  const shellHost = lifecycle.view?.host
+  // Main's view is of this Mac's Host; it explains nothing about another computer's.
+  const shellHost = layer ? undefined : lifecycle.view?.host
   const hostProblemLine = shellHost && shellHost.status !== 'running' ? hostLine(shellHost) : null
   const hostProblemText = hostProblemLine?.text ?? null
   const hostProblemTone = hostProblemLine?.tone ?? null
@@ -3519,12 +3751,14 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const connectionShown: ConnectionStatus = connectionProblem ? troubleShown : connectionTrouble ? 'connected' : connection
   // Live parts freeze at the last time known up, only once the page says the connection is down.
   const frozenAt = connectionProblem ? downSince : undefined
-  const computer = currentShell()?.remote
-    ? (desktopComputers?.computers.find(item => item.hostId === activeHostId)?.name ?? computerLabel(false, snapshot.hostName))
-    : computerLabel(access.local, snapshot.hostName)
+  const computer =
+    layer || currentShell()?.remote
+      ? (desktopComputers?.computers.find(item => item.hostId === (layer ? ownHostId : activeHostId))?.name
+        ?? computerLabel(false, snapshot.hostName))
+      : computerLabel(access.local, snapshot.hostName)
   useEffect(() => {
-    setErrorComputer(computer)
-  }, [computer])
+    setErrorComputer(api, computer)
+  }, [api, computer])
   // The Host started before this page was built: it may lack what the page calls (core/build.ts).
   const oldHost = hostIsOlder(snapshot.build, undefined, {
     apiVersion: snapshot.apiVersion,
@@ -3667,7 +3901,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     setSubagentView(null)
     if (placement?.kind === 'sheet') closePanel()
     else if (pageMode) closeInfoPage()
-    switchWorkView('chat')
+    showView('chat')
   }
   // A pushed page holds a place in the browser's history, so the platform's back returns to the page under it.
   const underMarket = marketplace ? pageUnderMarket : route
@@ -3691,6 +3925,14 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
 
   return {
     ...session,
+    notificationCenter: unifiedNotificationCenter,
+    choose,
+    api,
+    layer,
+    onStage,
+    frame,
+    ownHostId,
+    switchStartComputer,
     external,
     folding,
     route,
@@ -3698,7 +3940,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     board,
     keepBoard,
     showChat: leaveBoard,
-    askBoardGroup,
+    showView,
+    openBoard,
+    openItem,
     askBoardNew,
     entries,
     goEntry,
@@ -3711,8 +3955,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     setTitleSlot,
     appShell,
     titlebar,
-    embeddedStage,
     ...computers,
+    returnToLocalStage,
     sidebarColumn,
     sidebarToggle,
     resetInspector,
@@ -3883,10 +4127,12 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     saveSidebar,
     openFile,
     startNew,
+    startOnStage,
     startNewDraft,
     back,
     openSettings,
     settings: settingsOpen ? settings : null,
+    underSettings,
     closeSettings,
     openAgentPage,
     openMyAgent,
@@ -3991,6 +4237,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     chooseProject,
     createProjectAndStart,
     newChoicesLocked,
+    canAddComputer,
     inspectorBeside,
     sidebarLimit,
     sidebarWidth,

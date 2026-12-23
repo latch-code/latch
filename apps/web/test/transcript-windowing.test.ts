@@ -6,10 +6,14 @@ import type { Message, TaskDetail } from '@latch-code/protocol'
 import { Transcript } from '../src/components/Transcript.tsx'
 import { ALWAYS_MOUNTED, MAX_WINDOW_TURNS, requestTranscriptRow } from '../src/components/transcriptWindow.ts'
 import { useReadingPosition } from '../src/core/useReadingPosition.ts'
-import { api } from '../src/core/api.ts'
+import { pageApi } from '../src/core/api.ts'
 import { useWindowedReading } from '../src/hooks/useWindowedReading.ts'
 
-vi.mock('../src/core/api.ts', async original => ({ ...(await original<typeof import('../src/core/api.ts')>()), api: vi.fn() }))
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 
 const TIME = '2026-12-08T00:00:00.000Z'
 /** Every turn, and every slot, is this tall in the layout below; the viewport shows three of them. */
@@ -89,7 +93,7 @@ afterAll(() => {
   vi.restoreAllMocks()
 })
 afterEach(() => {
-  vi.mocked(api).mockReset()
+  api.mockReset()
   extraHeight = 0
   document.getSelection()?.removeAllRanges()
 })

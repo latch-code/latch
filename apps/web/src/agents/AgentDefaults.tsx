@@ -8,6 +8,7 @@ import { draftConfig, withLadderMode, type ComposerChoice } from '../composerCho
 import type { DeviceAccess } from '../core/permissions.ts'
 import { agentDefaultChoice, usesHostModels, withAgentDefaultChoice, type AgentDraft } from './model.ts'
 import { defineCopy } from '../core/i18n.ts'
+import { useApi } from '../core/hostScope.tsx'
 
 const COPY = defineCopy(
   {
@@ -44,6 +45,7 @@ export function AgentDefaults({
   onRead?: () => void | Promise<void>
   onManage?: (providerId?: string) => void
 }) {
+  const api = useApi()
   const harness = catalog.harnesses.find(item => item.id === draft.harnessId)
   const choice = agentDefaultChoice(catalog, draft)
   const reading = useReading(harness)
@@ -86,7 +88,7 @@ export function AgentDefaults({
               update({ config: usesHostModels(harness) ? { [option.id]: value } : { ...choice.config, [option.id]: value } })
             }
             onOpenChange={open => {
-              if (open && !disabled && readsOnPermission(harness, access)) readOnSelect(harness, onRead)
+              if (open && !disabled && readsOnPermission(api, harness, access)) readOnSelect(api, harness, onRead)
             }}
           />
         )}

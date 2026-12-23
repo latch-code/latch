@@ -4,6 +4,7 @@ import { Button, InlineNotice } from '@latch-code/ui'
 import type { PromptInput } from '../composer/PromptEditor.tsx'
 import { reserveReference } from '../composer/referenceCompletion.ts'
 import { errorMessage, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { canReferenceSource, type ConversationTarget } from '../hooks/conversationMentions.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
@@ -38,6 +39,7 @@ export function useConversationReferences(
   catalog: HostCatalog | undefined,
   phone: boolean,
 ) {
+  const api = useApi()
   const channel = useContext(ReferenceDrag)
   const [, refresh] = useReducer((n: number) => n + 1, 0)
   const destination = target?.id
@@ -79,7 +81,7 @@ export function useConversationReferences(
     delete entry.error
     refresh()
     try {
-      const { reference } = await authorizeConversation(destination, entry.source, entry.requestId)
+      const { reference } = await authorizeConversation(api, destination, entry.source, entry.requestId)
       if (!state.active || state.pending.get(entry.source) !== entry) return
       if (!visibleSource(entry.source)) {
         complete(entry)

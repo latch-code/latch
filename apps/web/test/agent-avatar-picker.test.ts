@@ -3,9 +3,15 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentAvatar as Avatar, CustomAgentSummary } from '@latch-code/protocol'
-import * as apiModule from '../src/core/api.ts'
+import { ApiError, pageApi } from '../src/core/api.ts'
 import { AvatarPicker, DraftAvatarPicker } from '../src/agents/AvatarPicker.tsx'
 import type { AgentWrites } from '../src/agents/useAgentWrites.ts'
+
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -70,13 +76,14 @@ describe('AvatarPicker zero-flicker optimistic updates and coalesced saves', () 
     host = undefined
     vi.useRealTimers()
     vi.restoreAllMocks()
+    api.mockReset()
   })
 
   it('updates tone, hue, and icon in 0ms without dimming options, coalesces rapid clicks into one PATCH, and reconciles cleanly', async () => {
     vi.useFakeTimers()
     const patches: Array<{ path: string; body: Record<string, unknown> }> = []
     let resolvePatch: ((value: unknown) => void) | undefined
-    vi.spyOn(apiModule, 'api').mockImplementation((path, init) => {
+    api.mockImplementation((path, init) => {
       if (init?.method === 'PATCH') {
         patches.push({ path, body: init.body as Record<string, unknown> })
         return new Promise(resolve => {
@@ -173,12 +180,12 @@ describe('AvatarPicker zero-flicker optimistic updates and coalesced saves', () 
   it('retries automatically once on 409 revision conflict without losing the chosen avatar', async () => {
     vi.useFakeTimers()
     const calls: Array<{ method: string; rev?: number }> = []
-    vi.spyOn(apiModule, 'api').mockImplementation(async (_path, init) => {
+    api.mockImplementation(async (_path, init) => {
       const method = init?.method ?? 'GET'
       if (method === 'PATCH') {
         const rev = (init?.body as { baseRevision?: number } | undefined)?.baseRevision
         calls.push({ method, rev })
-        if (calls.length === 1) throw new apiModule.ApiError(409, 'agent-conflict', '已在别处修改')
+        if (calls.length === 1) throw new ApiError(409, 'agent-conflict', '已在别处修改')
         return { revision: 9 }
       }
       calls.push({ method })
@@ -221,7 +228,7 @@ describe('AvatarPicker zero-flicker optimistic updates and coalesced saves', () 
   it('flushes a pending coalesced save immediately when closing the popover', async () => {
     vi.useFakeTimers()
     const patches: Array<Record<string, unknown>> = []
-    vi.spyOn(apiModule, 'api').mockImplementation(async (_path, init) => {
+    api.mockImplementation(async (_path, init) => {
       if (init?.method === 'PATCH') {
         patches.push(init.body as Record<string, unknown>)
         return { revision: 2 }
@@ -270,7 +277,7 @@ describe('AvatarPicker zero-flicker optimistic updates and coalesced saves', () 
     vi.useFakeTimers()
     const resolvers: Array<(value: unknown) => void> = []
     const bodies: Array<Record<string, unknown>> = []
-    vi.spyOn(apiModule, 'api').mockImplementation((_path, init) => {
+    api.mockImplementation((_path, init) => {
       if (init?.method === 'PATCH') {
         bodies.push(init.body as Record<string, unknown>)
         return new Promise(resolve => {
@@ -337,7 +344,7 @@ describe('AvatarPicker zero-flicker optimistic updates and coalesced saves', () 
   it('omits classic bracket faces from both pickers and upgrades legacy face records to matrix on edit', async () => {
     vi.useFakeTimers()
     const patches: Array<Record<string, unknown>> = []
-    vi.spyOn(apiModule, 'api').mockImplementation((_path, init) => {
+    api.mockImplementation((_path, init) => {
       if (init?.method === 'PATCH') {
         patches.push(init.body as Record<string, unknown>)
         return Promise.resolve({ revision: 2 })

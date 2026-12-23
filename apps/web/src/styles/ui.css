@@ -260,6 +260,24 @@
   white-space: nowrap;
 }
 
+/* One line that keeps its end: the head gives way with an ellipsis, the tail (the last path parts) always shows. */
+.middle-ellipsis {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.middle-ellipsis-head {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.middle-ellipsis-tail {
+  flex: none;
+}
+
 /* Reduced motion: progress steps without sliding. */
 :where(:root[data-motion='reduce']) .progress > i {
   transition: none;

@@ -10,7 +10,8 @@ import {
 import { Button, Dialog, Hint, InlineNotice, SegmentedControl, StatusWord, TextField } from '@latch-code/ui'
 import { LimitBar } from '../usage/LimitWindow.tsx'
 import { budgetLimit } from '../usage/limits.ts'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { registerAuthorityHandler } from '../core/authorityRegistry.ts'
 import { SettingsRow } from './common.tsx'
 import { useSpendWrite, type SpendChange } from './modelSpendWrites.tsx'
@@ -118,13 +119,14 @@ const CURRENCY_OPTIONS = COST_CURRENCIES.map(value => ({
 }))
 
 let modelSpendAuthority: string | null = null
-let cachedModelSpend: { value: ModelSpend; at: number } | undefined
+/** By `HostApi.scope`. */
+const cachedModelSpend = new Map<string, { value: ModelSpend; at: number }>()
 
 /** Purges the shared in-memory model spend snapshot synchronously on authority change or sign-out. */
 export function bindModelSpendAuthority(authority: string | null): void {
   if (modelSpendAuthority === authority) return
   modelSpendAuthority = authority
-  cachedModelSpend = undefined
+  cachedModelSpend.clear()
 }
 registerAuthorityHandler(bindModelSpendAuthority)
 
@@ -134,7 +136,8 @@ registerAuthorityHandler(bindModelSpendAuthority)
  * so budget chips render on Frame 0 across session switches without flicker.
  */
 export function useModelSpend(enabled: boolean, revision: unknown, reads?: ModelSettingsReads) {
-  const initial = reads?.spend ?? (modelSpendAuthority !== null ? cachedModelSpend?.value : undefined)
+  const api = useApi()
+  const initial = reads?.spend ?? (modelSpendAuthority !== null ? cachedModelSpend.get(api.scope)?.value : undefined)
   const [spend, setSpend] = useState(initial)
   const [error, setError] = useState<() => string>()
   const reading = useRef<AbortController | undefined>(undefined)
@@ -146,7 +149,7 @@ export function useModelSpend(enabled: boolean, revision: unknown, reads?: Model
     try {
       const result = await api<ModelSpend>('model-spend', { signal: controller.signal })
       if (controller.signal.aborted) return undefined
-      if (modelSpendAuthority !== null) cachedModelSpend = { value: result, at: Date.now() }
+      if (modelSpendAuthority !== null) cachedModelSpend.set(api.scope, { value: result, at: Date.now() })
       reads?.keepSpend(result)
       setSpend(result)
       setError(undefined)
@@ -154,14 +157,14 @@ export function useModelSpend(enabled: boolean, revision: unknown, reads?: Model
     } catch (cause) {
       if (controller.signal.aborted) return undefined
       if (readDenied(cause)) {
-        cachedModelSpend = undefined
+        cachedModelSpend.delete(api.scope)
         reads?.keepSpend(undefined)
         setSpend(undefined)
       }
       setError(() => () => errorMessage(cause))
       return undefined
     }
-  }, [enabled, reads])
+  }, [api, enabled, reads])
   useEffect(() => {
     void reload()
     return () => reading.current?.abort()

@@ -9,7 +9,7 @@ import {
   type TaskDetail,
   type TaskHistoryPage,
 } from '@latch-code/protocol'
-import { api, ApiError, errorMessage, setAuthHooks } from './api.ts'
+import { ApiError, errorMessage, pageApi, setAuthHooks, storageScope, type HostApi } from './api.ts'
 import { browserRenewal, RenewalScheduler } from './credentials.ts'
 import type { EnrolledResult } from './enrollment.ts'
 import { backoffDelay, connectEventStream, STREAM_STALE_MS, type EventStreamConnection } from './eventStream.ts'
@@ -34,7 +34,7 @@ import {
 import { mergeTaskActivity } from './task-list-activity.ts'
 import { TaskStreamProjection } from './taskStream.ts'
 import { announceOlderRows, holdsMessage, registerHistoryLoader, setHistoryLoad } from './sessionHistory.ts'
-import type { EnrollmentReason } from './securityCopy.ts'
+import { describeFailure, type EnrollmentReason } from './securityCopy.ts'
 import { currentShell } from './shell.ts'
 import { readStorage } from './storageKeys.ts'
 import { forgetStoredDrafts } from './sessionDrafts.ts'
@@ -49,7 +49,8 @@ function streamIsFresh(stream: EventStreamConnection | undefined): boolean {
  * Whether many clients may lose this Host at once and must not all come back in the same instant: another computer's
  * window, or a browser reaching the Host over the network rather than this computer's loopback.
  */
-function sharedReconnect(): boolean {
+function sharedReconnect(isRemoteHost = false): boolean {
+  if (isRemoteHost) return true
   const shell = currentShell()
   if (shell) return shell.remote === true
   if (typeof location === 'undefined' || location.protocol !== 'https:') return false
@@ -93,8 +94,11 @@ export interface AuthState {
 /** A session the Host answers 404 for is gone only when the same answer's listing was whole (`tasksComplete`). */
 export const missingMeansDeleted = (snapshot: Pick<AppSnapshot, 'tasksComplete'>): boolean => snapshot.tasksComplete === true
 export const isMissingTask = (cause: unknown) => cause instanceof ApiError && cause.status === 404 && cause.code === 'task-not-found'
+/** The Host refuses a session that holds private content to a device whose data scope no longer covers it. */
+const withheldFromDevice = (cause: unknown) => cause instanceof ApiError && cause.status === 403 && cause.code === 'agent-scope-required'
 
 async function readTaskDetail(
+  api: HostApi,
   id: string,
   signal: AbortSignal,
   conditional?: { detail: TaskDetail; etag: string },
@@ -128,7 +132,7 @@ async function readTaskDetail(
           etag: etag ?? conditional.etag,
         }
       }
-      return await readTaskDetail(id, signal)
+      return await readTaskDetail(api, id, signal)
     }
     if (data === undefined) return null
     return { detail: data, ...(etag ? { etag } : {}) }
@@ -155,11 +159,25 @@ export function authStateFor(error: ApiError, renewalFailure: EnrollmentReason |
 /** How often, at most, text-only frames redraw the page around the transcript (the list's times, the head's clocks). */
 const BODY_LIST_PACE_MS = 1000
 
+export interface UseHarnessOptions {
+  /** The Host this harness reads and follows for its whole life; the page's own when omitted. Never changes. */
+  api?: HostApi
+  /**
+   * False while nothing on screen shows this Host: after a short absence its event stream is suspended (drafts and
+   * writes under way are kept) and resumes in place when it is shown again. True when omitted.
+   */
+  active?: boolean
+}
+
 /**
  * HTTP establishes authority; streamed state replaces only the selected slice. A tab opens on the session it last showed
  * (a reload); a cold start opens on 新会话.
  */
-export function useHarness(startAtHome = false) {
+export function useHarness(startAtHome = false, options: UseHarnessOptions = {}) {
+  // One Host for the life of the hook: every read, the event stream and the stored selection are that Host's.
+  const [api] = useState(() => options.api ?? pageApi)
+  const isRemoteTarget = !api.own
+  const storageName = storageScope(api)
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null)
   const [detailView, setDetailView] = useState(EMPTY_DETAIL)
   const [confirmedDetailRead, setConfirmedDetailRead] = useState<{ sessionId: string; pass: number } | null>(null)
@@ -181,14 +199,19 @@ export function useHarness(startAtHome = false) {
   }, [])
   /** Local Electron windows talk to this Mac's Host over host.sock and do not depend on OS network interfaces. */
   const isLocalShell = () => {
+    if (isRemoteTarget) return false
     const shell = currentShell()
     return shell != null && shell.remote !== true
   }
   const isOnline = () => isLocalShell() || navigator.onLine
   const lastHostStatusRef = useRef<string | undefined>(undefined)
-  const workspaceActiveRef = useRef(true)
+  const shown = options.active ?? true
+  const workspaceActiveRef = useRef(shown)
   const workspaceStream = useRef<((active: boolean) => void) | undefined>(undefined)
-  const [parkedSession, setParkedSession] = useState<string | null>(null)
+  useEffect(() => {
+    workspaceActiveRef.current = shown
+    workspaceStream.current?.(shown)
+  }, [shown])
   /** The Host said it is stopping or the computer is going to sleep; cleared once the Host answers again. */
   const [hostNotice, setHostNotice] = useState<HostNotice | null>(null)
   const noticeRef = useRef<HostNotice | null>(null)
@@ -387,16 +410,19 @@ export function useHarness(startAtHome = false) {
     },
     [drawBody],
   )
-  const storeSelection = useCallback((id: string | null) => {
-    if (restoredDevice.current === null) return
-    const key = `latch.selected.${location.origin}.${restoredDevice.current}`
-    try {
-      if (id === null) sessionStorage.removeItem(key)
-      else sessionStorage.setItem(key, id)
-    } catch {
-      /* Selection stays functional when storage is unavailable. */
-    }
-  }, [])
+  const storeSelection = useCallback(
+    (id: string | null) => {
+      if (restoredDevice.current === null) return
+      const key = `latch.selected.${storageName}.${restoredDevice.current}`
+      try {
+        if (id === null) sessionStorage.removeItem(key)
+        else sessionStorage.setItem(key, id)
+      } catch {
+        /* Selection stays functional when storage is unavailable. */
+      }
+    },
+    [storageName],
+  )
   const publishRemoval = useCallback(
     (sessionId: string, deleted: boolean) => {
       activeStream.current?.clear()
@@ -421,7 +447,7 @@ export function useHarness(startAtHome = false) {
       clearSyncRetry()
       syncRetryAttempt.current = 0
       // Signed out, removed or no longer accepted: what this origin's devices were writing goes now.
-      forgetStoredDrafts(location.origin)
+      forgetStoredDrafts(storageName)
       renewal.stop()
       setAuth(state)
       setSessionRefusal(null)
@@ -465,6 +491,7 @@ export function useHarness(startAtHome = false) {
       if (running.current) return running.current
       const sync = async () => {
         let synchronized = false
+        let readAgain = false
         while (pending.current && alive.current) {
           clearSyncRetry()
           const pass = ++syncPass.current
@@ -480,6 +507,7 @@ export function useHarness(startAtHome = false) {
           const confirmRead = activeStream.current?.confirmRead()
           const finishSync = () => {
             synchronized = true
+            readAgain = false
             syncRetryAttempt.current = 0
             lastSyncFailure.current = null
             setPageError(null)
@@ -504,7 +532,7 @@ export function useHarness(startAtHome = false) {
                 earlyDetail = adopted.promise.catch(() => null)
               } else {
                 adopted?.controller.abort()
-                earlyDetail = readTaskDetail(ticket.sessionId, controller.signal, guard.current.conditionalOf(ticket.sessionId)).catch(
+                earlyDetail = readTaskDetail(api, ticket.sessionId, controller.signal, guard.current.conditionalOf(ticket.sessionId)).catch(
                   () => null,
                 )
               }
@@ -513,8 +541,11 @@ export function useHarness(startAtHome = false) {
             }
             const listing = api<AppSnapshot>('snapshot', { signal: controller.signal })
             const next = await listing
+            // What this page keeps of a Host goes by the ID its snapshot states: another computer speaks only for itself.
+            if (api.hostId !== null && next.host?.hostId !== api.hostId)
+              throw new ApiError(502, 'wrong-host', () => describeFailure(502, 'wrong-host'))
             listingSucceeded = true
-            observeHostTime(next.hostTime)
+            observeHostTime(api, next.hostTime)
             if (!alive.current || controller.signal.aborted || !guard.current.current(ticket)) continue
             listedTaskIds.current = next.tasksComplete === true ? new Set(next.tasks.map(task => task.id)) : null
             const previous = latestSnapshot.current
@@ -552,7 +583,7 @@ export function useHarness(startAtHome = false) {
               const skip = skipInitialSelection.current
               skipInitialSelection.current = false
               if (skip) storeSelection(null)
-              const restored = skip ? null : readStorage('sessionStorage', `latch.selected.${location.origin}.${next.device.id}`)
+              const restored = skip ? null : readStorage('sessionStorage', `latch.selected.${storageName}.${next.device.id}`)
               const saved = restored ? next.tasks.find(task => task.id === restored) : undefined
               // Older clients could select a member's private backing session. Never fetch it as a conversation.
               const initial = saved && !saved.roomOf && !retiredAgentChat(saved, listedAgentMap(next)) ? saved.id : null
@@ -656,7 +687,7 @@ export function useHarness(startAtHome = false) {
                   nextRead =
                     early && detailOwnsSummary(next, early.detail) && listed
                       ? early
-                      : await readTaskDetail(detailTicket.sessionId, controller.signal, conditional)
+                      : await readTaskDetail(api, detailTicket.sessionId, controller.signal, conditional)
                 } catch (cause) {
                   if (holdForDetail && alive.current && guard.current.current(detailTicket))
                     publishSnapshot(mergeTaskSnapshot(next, acceptedOf(latestDetail.current)), currentResync, pass)
@@ -712,10 +743,24 @@ export function useHarness(startAtHome = false) {
             }
           } catch (cause) {
             if (!alive.current || controller.signal.aborted || !guard.current.current(readTicket)) continue
+            // What this device may see changed while the Host was answering: it is there, and what it says now counts.
+            if (!readAgain && cause instanceof ApiError && cause.code === 'device-scope-changed') {
+              readAgain = true
+              pending.current = 'all'
+              pendingResync.current ||= currentResync
+              continue
+            }
             if (detailSession !== null && refusesOnlySession(cause, listingSucceeded)) {
-              // The Host answered this pass: the connection holds, and the session says why.
-              if (latestDetail.current.retained) publishDetail(null)
-              setSessionRefusal({ sessionId: detailSession, cause })
+              // The Host answered this pass: the connection holds, and the session says why. One this device may no longer
+              // see, left out of the whole listing as well, is closed instead: nothing of it stays on the page.
+              if (withheldFromDevice(cause) && listedTaskIds.current?.has(detailSession) === false) {
+                guard.current.forget(detailSession)
+                guard.current.select(null)
+                publishRemoval(detailSession, false)
+              } else {
+                if (latestDetail.current.retained) publishDetail(null)
+                setSessionRefusal({ sessionId: detailSession, cause })
+              }
               finishSync()
               continue
             }
@@ -914,10 +959,7 @@ export function useHarness(startAtHome = false) {
     },
     [loadOlder, publishDetail],
   )
-  useEffect(() => {
-    registerHistoryLoader({ older: loadOlder, until: loadUntil })
-    return () => registerHistoryLoader(null)
-  }, [loadOlder, loadUntil])
+  useEffect(() => registerHistoryLoader({ older: loadOlder, until: loadUntil }), [loadOlder, loadUntil])
   const ahead = useRef<{
     id: string
     ticket: AheadTicket
@@ -938,7 +980,7 @@ export function useHarness(startAtHome = false) {
     if (!latestSnapshot.current?.tasks.some(task => task.id === id)) return
     const ticket = guard.current.aheadTicket()
     const controller = new AbortController()
-    const promise = readTaskDetail(id, controller.signal, guard.current.conditionalOf(id))
+    const promise = readTaskDetail(api, id, controller.signal, guard.current.conditionalOf(id))
     ahead.current = { id, ticket, controller, promise }
     void promise
       .then(read => {
@@ -1060,17 +1102,16 @@ export function useHarness(startAtHome = false) {
     [publishDetail],
   )
 
-  useEffect(
-    () =>
-      setAuthHooks({
-        renew,
-        // Any request can learn that this device lost its credential; the snapshot decides where the page goes.
-        unauthorized: () => {
-          if (latestSnapshot.current !== null) void synchronize('all', true)
-        },
-      }),
-    [renew, synchronize],
-  )
+  useEffect(() => {
+    if (isRemoteTarget) return undefined
+    return setAuthHooks({
+      renew,
+      // Any request can learn that this device lost its credential; the snapshot decides where the page goes.
+      unauthorized: () => {
+        if (latestSnapshot.current !== null) void synchronize('all', true)
+      },
+    })
+  }, [isRemoteTarget, renew, synchronize])
 
   useEffect(() => {
     alive.current = true
@@ -1100,20 +1141,6 @@ export function useHarness(startAtHome = false) {
     const stopLifecycle = shellLifecycle?.subscribe?.(next => {
       if (next.host.status === 'running' && latestSnapshot.current === null && lastSyncFailure.current !== null) recoverInitialConnection()
     })
-    let receivedActive = false
-    const updateActivity = (active: boolean) => {
-      workspaceActiveRef.current = active
-      workspaceStream.current?.(active)
-    }
-    const stopWorkspaceActive = shell?.computers?.subscribeWorkspaceActive?.(active => {
-      receivedActive = true
-      updateActivity(active)
-    })
-    void Promise.resolve(shell?.computers?.isWorkspaceActive?.())
-      .then(active => {
-        if (!receivedActive && typeof active === 'boolean') updateActivity(active)
-      })
-      .catch(() => {})
     window.addEventListener('online', recoverInitialConnection)
     document.addEventListener('visibilitychange', visibleInitial)
     return () => {
@@ -1132,10 +1159,8 @@ export function useHarness(startAtHome = false) {
       adoptedAhead.current = null
       request.current?.abort()
       renewal.stop()
-      receivedActive = true
       stopResume?.()
       stopLifecycle?.()
-      stopWorkspaceActive?.()
       window.removeEventListener('online', recoverInitialConnection)
       document.removeEventListener('visibilitychange', visibleInitial)
     }
@@ -1332,7 +1357,7 @@ export function useHarness(startAtHome = false) {
       }
     }
     const stream = connectEventStream(
-      `/link/api/events?${query}`,
+      api.url(`events?${query}`),
       {
         onOpen: () => {
           if (disposed || !guard.current.current(ticket)) return
@@ -1367,7 +1392,7 @@ export function useHarness(startAtHome = false) {
               return
             }
             if (result?.kind !== 'detail') return
-            observeHostTime(result.detail.sync?.hostTime)
+            observeHostTime(api, result.detail.sync?.hostTime)
             const shown = guard.current.admit(ticket, result.detail, 'stream', result.outside, result.continuous === true)
             if (!shown) return
             const merged = latestSnapshot.current ? mergeTaskSnapshot(latestSnapshot.current, shown) : null
@@ -1378,10 +1403,10 @@ export function useHarness(startAtHome = false) {
             }
           } else if (message.event === 'refresh' || message.event === 'tasks-invalidated') invalidate(message.data)
           else if (message.event === 'host-state') hostState(message.data)
-          else if (message.event === 'app.data') publishAppData(message.data, guard.current.instanceId ?? undefined)
-          else if (message.event === 'agent-room.live') publishAgentRoomLive(message.data, guard.current.instanceId ?? undefined)
+          else if (message.event === 'app.data') publishAppData(api, message.data, guard.current.instanceId ?? undefined)
+          else if (message.event === 'agent-room.live') publishAgentRoomLive(api, message.data, guard.current.instanceId ?? undefined)
           // A plugin's pages changed: the snapshot names the new revision and bundle, and open frames rebuild from it.
-          else if (message.event === 'app.updated' && publishAppUpdated(message.data, guard.current.instanceId ?? undefined))
+          else if (message.event === 'app.updated' && publishAppUpdated(api, message.data, guard.current.instanceId ?? undefined))
             void synchronize('all')
         },
         onError: status => {
@@ -1419,7 +1444,7 @@ export function useHarness(startAtHome = false) {
       {
         // Other computers' windows too: their proxy passes the header on, and a Host that does not know it sends whole states.
         taskDelta: ticket.sessionId !== null,
-        jitter: sharedReconnect(),
+        jitter: sharedReconnect(isRemoteTarget),
       },
     )
     activeStream.current = {
@@ -1502,14 +1527,13 @@ export function useHarness(startAtHome = false) {
       if (!disposed && previous !== undefined && previous !== 'running' && next.host.status === 'running' && isOnline()) reconnect(true)
     })
     // Main keeps the small, authenticated directory stream alive. After a short absence, stop
-    // the embedded page's full transcript stream. Neither drafts nor in-flight writes are torn down.
+    // this computer's full transcript stream. Neither drafts nor in-flight writes are torn down.
     const onWorkspace = (active: boolean) => {
       if (active) {
         clearTimeout(idleTimer)
         idleTimer = undefined
         if (!parked) return
         parked = false
-        setParkedSession(null)
         // Resume silently in the background without flashing `reconnecting` or disabling controls;
         // real network failures still transition state via the SSE error handler.
         if (!disposed && isOnline() && guard.current.current(ticket)) {
@@ -1525,16 +1549,12 @@ export function useHarness(startAtHome = false) {
           openGeneration++
           wakeRead = undefined
           openingRead = undefined
-          const settled = stream.open && connectionRef.current === 'connected' && noticeRef.current === null
           stream.suspend()
-          setParkedSession(settled ? ticket.sessionId : null)
         }, 15000)
       }
     }
-    if (currentShell()?.computers?.embeddedStage) {
-      workspaceStream.current = onWorkspace
-      onWorkspace(workspaceActiveRef.current)
-    }
+    workspaceStream.current = onWorkspace
+    onWorkspace(workspaceActiveRef.current)
     const metadataTimer = setInterval(() => {
       if (!document.hidden && workspaceActiveRef.current && isOnline() && noticeRef.current === null) void synchronize('poll')
     }, 30_000)
@@ -1563,7 +1583,6 @@ export function useHarness(startAtHome = false) {
   return {
     startAtHome,
     restoredRoomId,
-    parkedSession,
     snapshot,
     detail: detailView.detail,
     /** The open session's newest text, ahead of `detail` while a reply streams; only the transcript reads it. */
@@ -1573,12 +1592,16 @@ export function useHarness(startAtHome = false) {
     retainedDetail: detailView.retained,
     confirmedDetailRead,
     currentSyncPass,
+    /** The Host this harness follows. */
+    api,
     selectedId,
     select,
     adoptAgent,
     dropAgent,
     adoptDetail,
     prefetch,
+    loadOlder,
+    loadUntil,
     forgetSession,
     refresh,
     waitSync,

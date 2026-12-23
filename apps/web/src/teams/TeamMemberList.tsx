@@ -21,6 +21,7 @@ import { PromptEditor, type PromptInput } from '../composer/PromptEditor.tsx'
 import { SlashCommands, useSlashCommands } from '../composer/SlashCommands.tsx'
 import { findHarness, readChoice, type ComposerChoice } from '../composerChoice.ts'
 import { newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { MODE_COPY } from '../core/securityCopy.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { useFileMentions } from '../hooks/useFileMentions.tsx'
@@ -335,8 +336,9 @@ export function TeamMemberList({
   presetMode = false,
   personalAgents,
 }: TeamMemberListProps) {
+  const api = useApi()
   const ready = useMemo(() => catalog.harnesses.filter(harness => harness.status === 'ready'), [catalog.harnesses])
-  const remembered = useMemo(() => readChoice(deviceId), [deviceId])
+  const remembered = useMemo(() => readChoice(api, deviceId), [api, deviceId])
   const place = { projectId, access }
   const choiceOf = (row: TeamRow): ComposerChoice | undefined => {
     const base = row.harnessId ? memberChoice(catalog, remembered, row.harnessId, place) : undefined
@@ -671,7 +673,7 @@ export function TeamMemberList({
                         ...(!locked
                           ? {
                               onOpen: () => {
-                                if (readsOnPermission(harness, access)) readOnSelect(harness, refresh)
+                                if (readsOnPermission(api, harness, access)) readOnSelect(api, harness, refresh)
                               },
                             }
                           : {}),

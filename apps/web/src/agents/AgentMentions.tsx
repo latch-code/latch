@@ -8,7 +8,9 @@ import {
 } from '@latch-code/protocol'
 import { Button, ChevronRightGlyph, Icon, InlineNotice } from '@latch-code/ui'
 import { runningHarness } from '../composerChoice.ts'
-import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
+import { ApiError, errorMessage, isUncertain, newRequestId, type HostApi } from '../core/api.ts'
+import { storageScope, type HostRef } from '../core/apiHost.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { sameData } from '../conversation.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
@@ -127,7 +129,7 @@ type MentionRead = {
   pageError?: string | undefined
 }
 
-export async function readMention(source: string, id: string, signal: AbortSignal) {
+export async function readMention(api: HostApi, source: string, id: string, signal: AbortSignal) {
   const { mention } = await api<{ mention: AgentMention }>(path(source) + '/' + encodeURIComponent(id), { signal })
   return mention.id === id && mention.sourceAgentId === source ? mention : undefined
 }
@@ -146,14 +148,14 @@ type MentionScope = {
   expanded: Set<string>
 }
 
-const storageKey = (device: string) => `latch.agent-mentions.${location.origin}.${device}`
+const storageKey = (api: HostRef, device: string) => `latch.agent-mentions.${storageScope(api)}.${device}`
 
-function restoreRequests(device: string, allowed: boolean): MentionScope {
+function restoreRequests(api: HostRef, device: string, allowed: boolean): MentionScope {
   const scope: MentionScope = { recipients: new Map(), attempts: new Map(), delivered: new Map(), expanded: new Set() }
   if (!allowed) return scope
   try {
-    if (!storageDeviceCurrent(location.origin, device)) return scope
-    const raw = readStorage('sessionStorage', storageKey(device))
+    if (!storageDeviceCurrent(storageScope(api), device)) return scope
+    const raw = readStorage('sessionStorage', storageKey(api, device))
     if (!raw || containsSecret(raw)) return scope
     for (const row of JSON.parse(raw) as Request[]) {
       const body = row?.body
@@ -179,13 +181,13 @@ function restoreRequests(device: string, allowed: boolean): MentionScope {
   return scope
 }
 
-function saveRequests(device: string, scope: MentionScope) {
-  if (!storageDeviceCurrent(location.origin, device)) throw new Error()
+function saveRequests(api: HostRef, device: string, scope: MentionScope) {
+  if (!storageDeviceCurrent(storageScope(api), device)) throw new Error()
   const rows = [...scope.attempts.values()]
     .filter(a => a.state !== 'failed')
     .map(({ request }) => (containsSecret(request.body.text) ? { ...request, body: { ...request.body, text: '' } } : request))
-  if (rows.length) sessionStorage.setItem(storageKey(device), JSON.stringify(rows))
-  else sessionStorage.removeItem(storageKey(device))
+  if (rows.length) sessionStorage.setItem(storageKey(api, device), JSON.stringify(rows))
+  else sessionStorage.removeItem(storageKey(api, device))
 }
 
 export function useAgentMentions(
@@ -195,21 +197,22 @@ export function useAgentMentions(
   canRun: boolean,
   restoreId?: string,
 ) {
+  const api = useApi()
   const allowed =
     snapshot.catalog?.features?.agentMentions === true && readsAgents(snapshot) && snapshot.device.scopes?.includes('view') === true
   const source = allowed && listedAgents(snapshot)?.some(a => a.id === candidate && !a.workComputer) ? candidate : undefined
   const device = snapshot.device.id
   // Navigation keeps recipients and unanswered writes. A new device or a loss of private access drops both.
-  const scope = useMemo(() => restoreRequests(device, allowed && canRun), [device, allowed, canRun])
+  const scope = useMemo(() => restoreRequests(api, device, allowed && canRun), [api, device, allowed, canRun])
   useEffect(() => {
     if (!allowed || !canRun) {
       try {
-        sessionStorage.removeItem(storageKey(device))
+        sessionStorage.removeItem(storageKey(api, device))
       } catch {
         /* No readable storage. */
       }
     }
-  }, [device, allowed, canRun])
+  }, [api, device, allowed, canRun])
   const liveScope = useRef<MentionScope | undefined>(scope)
   useLayoutEffect(() => {
     liveScope.current = scope
@@ -278,7 +281,7 @@ export function useAgentMentions(
         if (!signal.aborted) setPage(undefined)
       })
     return () => controller.abort()
-  }, [page, source, window, before, online])
+  }, [api, page, source, window, before, online])
   const active = rows.some(unsettled)
   // SSE only wakes a receipt read. A later turn on the same recipient must never settle this exchange.
   const pendingTargets = new Set(rows.filter(unsettled).map(row => row.targetSessionId))
@@ -303,7 +306,7 @@ export function useAgentMentions(
         let mentions = latest
         if (signal.aborted) return
         if (restoreId && !mentions.some(row => row.id === restoreId)) {
-          const exact = await readMention(source, restoreId, signal).catch((error: unknown) => {
+          const exact = await readMention(api, source, restoreId, signal).catch((error: unknown) => {
             if (error instanceof ApiError && error.status === 404) return undefined
             throw error
           })
@@ -347,7 +350,7 @@ export function useAgentMentions(
             scope.attempts.set(source, { request: held.request, state: 'failed', reason: confirmed.failure ?? MENTION_COPY.state.failed })
           }
           try {
-            saveRequests(device, scope)
+            saveRequests(api, device, scope)
           } catch {
             /* A later read can settle the same receipt again. */
           }
@@ -418,7 +421,7 @@ export function useAgentMentions(
       clearTimeout(timer)
       controller.abort()
     }
-  }, [scope, source, online, active, atWork, targetStates, revision, device, window, restoreId])
+  }, [api, scope, source, online, active, atWork, targetStates, revision, device, window, restoreId])
 
   const agents = listedAgents(snapshot) ?? []
   const targets =
@@ -462,7 +465,7 @@ export function useAgentMentions(
     scope.attempts.set(source, { request, state: 'sending' })
     update(n => n + 1)
     try {
-      saveRequests(device, scope)
+      saveRequests(api, device, scope)
     } catch {
       scope.attempts.set(source, { request, state: retry ? 'unknown' : 'failed', reason: MENTION_COPY.storageFailed })
       return false
@@ -493,7 +496,7 @@ export function useAgentMentions(
     } finally {
       if (liveScope.current === scope) {
         try {
-          saveRequests(device, scope)
+          saveRequests(api, device, scope)
         } catch {
           /* The original request still has the same receipt. */
         }
@@ -523,7 +526,7 @@ export function useAgentMentions(
     if (source && scope.attempts.get(source)?.state === 'unknown') {
       scope.attempts.delete(source)
       try {
-        saveRequests(device, scope)
+        saveRequests(api, device, scope)
       } catch {
         /* The Host still owns the receipt. */
       }

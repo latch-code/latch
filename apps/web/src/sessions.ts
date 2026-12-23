@@ -10,6 +10,7 @@ import {
   type WorkspaceInfo,
 } from '@latch-code/protocol'
 import { runClock, runElapsed } from './conversation.ts'
+import { storageScope, type HostRef } from './core/apiHost.ts'
 import { parseTime } from './core/hostClock.ts'
 import { basename } from './format.ts'
 import { storageGet, storageSet, type SessionLayout, type SessionSort } from './preferences.ts'
@@ -749,7 +750,7 @@ export function recentDelegations(tasks: readonly TaskSummary[], limit = RECENT_
 }
 
 /** Where this device was last, kept per device; Code when nothing (or nothing readable) was kept. */
-export const spaceKey = (deviceId: string) => `latch.space.${location.origin}.${deviceId}`
+export const spaceKey = (api: HostRef, deviceId: string) => `latch.space.${storageScope(api)}.${deviceId}`
 
 export function readSpace(key: string): Space {
   return storageGet(key) === 'agents' ? 'agents' : 'code'
@@ -766,8 +767,8 @@ export function steppedSession(ordered: readonly TaskSummary[], selectedId: stri
   return ordered[(index + step + ordered.length) % ordered.length]
 }
 
-export const shelvesKey = (deviceId: string) => `latch.shelves.${location.origin}.${deviceId}`
-export const projectOrderKey = (deviceId: string) => `latch.projectOrder.${location.origin}.${deviceId}`
+export const shelvesKey = (api: HostRef, deviceId: string) => `latch.shelves.${storageScope(api)}.${deviceId}`
+export const projectOrderKey = (api: HostRef, deviceId: string) => `latch.projectOrder.${storageScope(api)}.${deviceId}`
 
 export function readShelfIds(key: string): string[] {
   try {

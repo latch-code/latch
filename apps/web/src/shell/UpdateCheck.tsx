@@ -14,7 +14,8 @@ import {
   useLayerClose,
   useLayerOpen,
 } from '@latch-code/ui'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage, type HostApi } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import {
   PAGE_BUILD,
   buildStatus,
@@ -130,7 +131,7 @@ function set(next: Partial<typeof state>) {
   for (const listener of listeners) listener()
 }
 
-async function checkHarnesses(recheck: boolean, refresh: () => Promise<unknown>) {
+async function checkHarnesses(api: HostApi, recheck: boolean, refresh: () => Promise<unknown>) {
   await api(recheck ? 'agents' : 'agents?recheck=0')
   // Background startup check (`recheck=0`) only reads cached Harness state; avoid triggering a duplicate full snapshot sync.
   if (recheck) await refresh()
@@ -138,14 +139,16 @@ async function checkHarnesses(recheck: boolean, refresh: () => Promise<unknown>)
 
 async function recheck(options?: {
   alsoApp?: (() => Promise<unknown>) | undefined
-  harnesses?: { recheck: boolean; refresh: () => Promise<unknown> } | undefined
+  harnesses?: { api: HostApi; recheck: boolean; refresh: () => Promise<unknown> } | undefined
 }) {
   if (state.checking || state.harnessChecking) return
   set({ checking: true, harnessChecking: Boolean(options?.harnesses) })
   const [served] = await Promise.all([
     readServedBuild(),
     options?.alsoApp?.().catch(() => {}),
-    options?.harnesses ? checkHarnesses(options.harnesses.recheck, options.harnesses.refresh).catch(() => {}) : undefined,
+    options?.harnesses
+      ? checkHarnesses(options.harnesses.api, options.harnesses.recheck, options.harnesses.refresh).catch(() => {})
+      : undefined,
   ])
   set({ served, checking: false, harnessChecking: false })
 }
@@ -157,7 +160,7 @@ let afterRunChecks = 0
  * with the keys the Host still lists as needing an update, from its own answer rather than the page's next render.
  * A moved binary did change on disk and now needs confirmation rather than retry output.
  */
-async function recheckAfterRun(refresh: () => Promise<unknown>, keys: readonly string[]): Promise<readonly string[]> {
+async function recheckAfterRun(api: HostApi, refresh: () => Promise<unknown>, keys: readonly string[]): Promise<readonly string[]> {
   afterRunChecks++
   set({ harnessChecking: true })
   try {
@@ -176,10 +179,10 @@ async function recheckAfterRun(refresh: () => Promise<unknown>, keys: readonly s
   }
 }
 
-async function recheckHarnessesOnce(refresh: () => Promise<unknown>) {
+async function recheckHarnessesOnce(api: HostApi, refresh: () => Promise<unknown>) {
   if (state.checking || state.harnessChecking) return
   set({ harnessChecking: true })
-  await checkHarnesses(false, refresh).catch(() => {})
+  await checkHarnesses(api, false, refresh).catch(() => {})
   set({ harnessChecking: false })
 }
 
@@ -239,6 +242,7 @@ function UpdateCheck({
   /** Settings › Harness › `<id>`, for confirming a moved binary or inspecting a Harness. */
   openAgent?: ((id: string) => void) | undefined
 }) {
+  const api = useApi()
   const { served, checking, harnessChecking } = useSyncExternalStore(
     subscribe,
     () => state,
@@ -254,15 +258,15 @@ function UpdateCheck({
       readOnce = true
       if (canAskHarnesses && hostId) readHarnessHosts.add(hostId)
       void recheck({
-        harnesses: canAskHarnesses && refresh ? { recheck: false, refresh } : undefined,
+        harnesses: canAskHarnesses && refresh ? { api, recheck: false, refresh } : undefined,
       })
       return
     }
     if (canAskHarnesses && hostId && refresh) {
       readHarnessHosts.add(hostId)
-      void recheckHarnessesOnce(refresh)
+      void recheckHarnessesOnce(api, refresh)
     }
-  }, [editableHarnesses, hostId, refresh])
+  }, [api, editableHarnesses, hostId, refresh])
   const status = buildStatus({ page: PAGE_BUILD, host: hostBuild, served, checking, harnessChecking, app, apiVersion, uiMode, remote })
   const words = buildStatusWords(status, harnesses)
   return (
@@ -273,10 +277,10 @@ function UpdateCheck({
       size={harnesses.length > 0 || status.kind === 'app' ? 'md' : 'sm'}
       onOpenChange={open => {
         // While an update is running, keep its rows and 「查看输出」 reachable instead of probing binaries mid-upgrade.
-        if (open && !commandRuns.anyRunning())
+        if (open && !commandRuns.anyRunning(api))
           void recheck({
             alsoApp: app ? () => updates.check() : undefined,
-            harnesses: editableHarnesses && refresh ? { recheck: true, refresh } : undefined,
+            harnesses: editableHarnesses && refresh ? { api, recheck: true, refresh } : undefined,
           })
       }}
       trigger={props => (
@@ -326,17 +330,18 @@ function updateLine(items: readonly RunnableItem[]): string {
  * updated goes, one that did not says so and keeps the output.
  */
 function runUpdates(
+  api: HostApi,
   runs: CommandRuns,
   place: RunPlace,
   items: readonly RunnableItem[],
   refresh: (() => Promise<unknown>) | undefined,
 ): Promise<void> {
   const keys = items.map(item => item.id)
-  return runs.run({
+  return runs.run(api, {
     place,
     title: items.map(item => item.name).join(', '),
     keys,
-    onFinished: async started => (refresh ? recheckAfterRun(refresh, started) : started),
+    onFinished: async started => (refresh ? recheckAfterRun(api, refresh, started) : started),
   })
 }
 
@@ -518,17 +523,18 @@ export function UpdateCheckBody({
   // Only where this Mac's desktop has Latch's terminals (the devices the Host lets use them); elsewhere only copy.
   const place = useContext(DetachedPlace) === undefined ? undefined : runPlace
   const runs = useCommandRuns()
+  const api = useApi()
   const ready = place === undefined ? [] : harnesses.filter(runnable)
   const all = ready.length >= 2 ? ready : undefined
   const runOf = (item: HarnessUpdateItem): RowRun | undefined =>
     place !== undefined && runnable(item)
       ? {
           command: item.command,
-          busy: runs.running(item.id),
-          failed: runs.failed(item.id),
-          viewable: runs.viewable(item.id),
-          view: () => runs.reveal(item.id),
-          start: () => runUpdates(runs, place, [item], refresh),
+          busy: runs.running(api, item.id),
+          failed: runs.failed(api, item.id),
+          viewable: runs.viewable(api, item.id),
+          view: () => runs.reveal(api, item.id),
+          start: () => runUpdates(api, runs, place, [item], refresh),
         }
       : undefined
   const layerOpen = useLayerOpen()
@@ -668,8 +674,8 @@ export function UpdateCheckBody({
                 label={COPY.runAll}
                 name={COPY.runAll}
                 command={updateLine(all)}
-                busy={all.some(item => runs.running(item.id))}
-                start={() => runUpdates(runs, place, all, refresh)}
+                busy={all.some(item => runs.running(api, item.id))}
+                start={() => runUpdates(api, runs, place, all, refresh)}
               />
             )}
           </span>
@@ -700,8 +706,8 @@ export function ShellUpdateCheck({ shell }: { shell: ShellState }) {
       : undefined
   // A failed run whose Harness a later check no longer lists did update after all: its kept terminal goes.
   useEffect(() => {
-    if (listed !== undefined) commandRuns.settle(listed ? listed.split('\n') : [])
-  }, [listed])
+    if (listed !== undefined) commandRuns.settle(shell.api, listed ? listed.split('\n') : [])
+  }, [shell.api, listed])
   return (
     <UpdateCheck
       hostId={shell.snapshot.instanceId}

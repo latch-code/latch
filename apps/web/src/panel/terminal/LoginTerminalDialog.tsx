@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { TerminalSummary } from '@latch-code/protocol'
 import { Button, ConfirmDialog, Dialog, InlineNotice, Spinner, Tooltip } from '@latch-code/ui'
 import { errorMessage, MessageError } from '../../core/api.ts'
+import { HostScope } from '../../core/hostScope.tsx'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { endedText } from './model.ts'
 import { loginRuns, useDetachedLogin, type LoginRun } from './loginRuns.ts'
@@ -37,7 +38,11 @@ const COPY = defineCopy(
  */
 export function LoginTerminalDialog() {
   const run = useDetachedLogin()
-  return run ? <DetachedLogin key={run.terminal.id} run={run} /> : null
+  return run ? (
+    <HostScope api={run.api}>
+      <DetachedLogin key={run.terminal.id} run={run} />
+    </HostScope>
+  ) : null
 }
 
 function DetachedLogin({ run }: { run: LoginRun }) {

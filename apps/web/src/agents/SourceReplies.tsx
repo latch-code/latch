@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { Button, Dialog, InlineNotice, StatusWord, TextAreaField } from '@latch-code/ui'
 import type { Message, PluginReplyView, TaskDetail } from '@latch-code/protocol'
 import type { Turn } from '../conversation.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { VisibleText, escapeHiddenCharacters } from '../components/VisibleText.tsx'
-import { api, errorMessage, MessageError } from '../core/api.ts'
+import { errorMessage, MessageError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { sessionReadOnly } from '../core/permissions.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import { isPersonalChat, topicOwner } from './chat.ts'
 import { readsAgents } from './model.ts'
 import { sourceReplyPath, useSourceReplies, useSourceReply } from './useAgentData.ts'
@@ -202,7 +204,7 @@ export function useTopicSourceReplies(
   const version = `${arrival ?? ''}:${connection}:${detail?.summary.status}:${turns.at(-1)?.key ?? ''}`
   const { read, reload, fresh } = useSourceReplies(snapshot, sessionId, version, connection === 'connected')
   const [target, setTarget] = useState<SourceReplyTarget | null>(null)
-  useEffect(() => setTarget(null), [sessionId, snapshot.device.id])
+  useLasting(() => setTarget(null), [sessionId, snapshot.device.id])
   const rows = 'value' in read ? read.value?.replies : undefined
   const { device, instanceId } = snapshot
   const acknowledge = arrival && fresh && sessionId && rows ? shell.external.markVisible : undefined
@@ -311,6 +313,7 @@ export function SourceReplyDialog({
   answers?: readonly Message[] | undefined
   onClose: () => void
 }) {
+  const api = useApi()
   const { snapshot, access, connection, refresh } = shell
   const session = snapshot.tasks.find(task => task.id === target.sessionId)
   const allowed = readsAgents(snapshot) && access.scopes.has('view') && !!session && shell.catalog?.features?.sourceReplies === true

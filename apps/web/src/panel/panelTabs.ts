@@ -12,6 +12,8 @@ import {
   type IconComponent,
 } from '@latch-code/ui'
 import type { UiPanelInfo } from '@latch-code/protocol'
+import { storageScope, type HostRef } from '../core/apiHost.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { appIconComponent } from '../plugin-pages/appIcons.ts'
 import { storageGet, storageSet } from '../preferences.ts'
@@ -128,14 +130,14 @@ function restore(key: string): Record<string, PanelMemory> {
   return result
 }
 
-const keyFor = (deviceId: string) => `latch.panel-tabs.${location.origin}.${deviceId}`
+const keyFor = (api: HostRef, deviceId: string) => `latch.panel-tabs.${storageScope(api)}.${deviceId}`
 
 /**
  * The right panel's tabs for each session or project files context, kept per device in this browser like the panel's
  * width; never sent to the Host.
  */
 export function usePanelTabs(deviceId: string, contextKey: string) {
-  const key = keyFor(deviceId)
+  const key = keyFor(useApi(), deviceId)
   const [bank, setBank] = useState(() => ({ key, contexts: restore(key) }))
   const contexts = bank.key === key ? bank.contexts : restore(key)
   if (bank.key !== key) setBank({ key, contexts })

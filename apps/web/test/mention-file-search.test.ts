@@ -3,11 +3,14 @@ import { act, createElement, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { FileContext } from '@latch-code/protocol'
-import { api, ApiError } from '../src/core/api.ts'
+import { ApiError, pageApi } from '../src/core/api.ts'
 import { useMentionFileSearch } from '../src/hooks/useMentionFileSearch.ts'
 
-vi.mock(import('../src/core/api.ts'), async original => ({ ...(await original()), api: vi.fn() }))
-const search = vi.mocked(api)
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const search = vi.mocked(pageApi)
 const context: FileContext = { kind: 'workspace', workspaceId: 'work', harnessId: 'standard' }
 const file = (name: string) => ({ root: 'main', path: name, name })
 

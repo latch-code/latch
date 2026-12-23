@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { readsProjectFiles, type AppSnapshot, type TaskSummary, type TurnChanges } from '@latch-code/protocol'
-import { api } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { reviewable, reviewShortcut, shortcutCandidates, type ReviewProgress } from './model.ts'
 
 /** How long to wait before reading a session's records again while its last run is still being recorded. */
@@ -17,6 +17,7 @@ export function useReviewShortcuts(
   authority: string,
   progress: ReadonlyMap<string, ReviewProgress>,
 ): ReadonlyMap<string, { label: string; turn?: TurnChanges }> {
+  const api = useApi()
   const changesEnabled = enabled && snapshot.catalog?.features?.changes === true
   const reads = changesEnabled && readsProjectFiles(snapshot.device.dataScope)
   const candidates = useMemo(() => {
@@ -83,7 +84,7 @@ export function useReviewShortcuts(
       asked.current.add(entry)
       read(entry)
     }
-  }, [authority, key])
+  }, [authority, key, api])
 
   return useMemo(() => {
     const counts = new Map((snapshot.reviewNotes ?? []).map(entry => [entry.sessionId, entry]))

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api as defaultApi, ApiError, type ApiOptions } from './api.ts'
+import { ApiError, type ApiOptions } from './api.ts'
+import { useApi } from './hostScope.tsx'
 import { defineCopy } from './i18n.ts'
 
 /**
@@ -152,6 +153,7 @@ function safeStorage(kind: 'localStorage' | 'sessionStorage'): CheckpointStorage
 
 /** Runs the check each time the connection becomes healthy. Off for Hosts without the audit API. */
 export function useAuditCheckpoint(hostId: string | undefined, connected: boolean) {
+  const defaultApi = useApi()
   const [rollback, setRollback] = useState(false)
   const head = useRef<AuditCheckpoint | null>(null)
   const shown = useRef<RollbackDismissal | null>(null)
@@ -173,7 +175,7 @@ export function useAuditCheckpoint(hostId: string | undefined, connected: boolea
     return () => {
       active = false
     }
-  }, [hostId, connected])
+  }, [defaultApi, hostId, connected])
 
   const dismiss = useCallback(() => {
     setRollback(false)
@@ -191,7 +193,7 @@ export function useAuditCheckpoint(hostId: string | undefined, connected: boolea
       .catch(() => {
         if (head.current !== null) writeCheckpoint(hostId, head.current, storage, true)
       })
-  }, [hostId])
+  }, [defaultApi, hostId])
   return { rollback, dismiss, accept }
 }
 

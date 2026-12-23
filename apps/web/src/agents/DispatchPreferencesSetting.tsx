@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { DispatchCatalog, DispatchPreferences } from '@latch-code/protocol'
 import { Button, ChoiceList, Collapse, FoldHeader, Hint, InlineNotice, Loading } from '@latch-code/ui'
 import { DispatchPick, DispatchProfileFields, isDispatchProfileValid } from '../composer/DispatchProfileFields.tsx'
-import { api } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { DISPATCH_LEVELS, LEVEL_COPY, type DispatchLevel } from './dispatchLevels.ts'
@@ -56,9 +56,10 @@ registerAgentDataCache(() => {
 
 /** A permission change can narrow the options even while the Agent settings stay open. */
 export function useDispatchOptions(enabled: boolean, { device, scopes }: DeviceAccess) {
+  const api = useApi()
   const [attempt, setAttempt] = useState(0)
   const authority = currentAgentDataAuthority()
-  const scopeKey = enabled ? JSON.stringify([authority, device?.id, device?.dataScope, [...scopes].toSorted()]) : undefined
+  const scopeKey = enabled ? api.scope + JSON.stringify([authority, device?.id, device?.dataScope, [...scopes].toSorted()]) : undefined
   const key = scopeKey ? `${attempt}:${scopeKey}` : undefined
   const cached = scopeKey ? dispatchCatalogCache.get(scopeKey) : undefined
   const [read, setRead] = useState<{ key: string; catalog: DispatchCatalog | null } | undefined>(() =>
@@ -85,7 +86,7 @@ export function useDispatchOptions(enabled: boolean, { device, scopes }: DeviceA
       },
     )
     return () => controller.abort()
-  }, [key, scopeKey, attempt])
+  }, [api, key, scopeKey, attempt])
   const resolved = read && read.key === key ? read.catalog : cached
   return { catalog: resolved, retry: () => setAttempt(value => value + 1) }
 }

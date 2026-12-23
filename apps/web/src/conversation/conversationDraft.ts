@@ -1,5 +1,5 @@
 import { codeContextStart, MAX_CONVERSATION_REFS } from '@latch-code/protocol'
-import { api } from '../core/api.ts'
+import type { HostApi } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { promptChips } from '../composer/prompt-tokens.ts'
 
@@ -37,7 +37,7 @@ export function firstMessageReferences(text: string, selected: ReadonlySet<strin
 export const grantPath = (target: string | null) =>
   target === null ? 'conversation-references' : 'tasks/' + encodeURIComponent(target) + '/conversation-references'
 
-export function authorizeConversation(target: string | null, source: string, requestId: string, includeToolOutputs = false) {
+export function authorizeConversation(api: HostApi, target: string | null, source: string, requestId: string, includeToolOutputs = false) {
   return api<{ reference: string }>(grantPath(target), {
     method: 'POST',
     body: { requestId, source, history: 'all-settled', ...(includeToolOutputs ? { includeToolOutputs: true } : {}) },

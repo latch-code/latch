@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ReservedAttachments as Reserved } from '@latch-code/protocol'
 import { Button, ConfirmDialog, Hint } from '@latch-code/ui'
-import { api, ApiError, errorMessage, newRequestId, readPendingMap, MessageError } from '../../core/api.ts'
+import { ApiError, errorMessage, newRequestId, readPendingMap, MessageError } from '../../core/api.ts'
+import { storageScope } from '../../core/apiHost.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { defineCopy, formatNumber, plural, useLocale } from '../../core/i18n.ts'
 import { sizeText } from '../../hooks/useAttachments.ts'
 import { heldSubmissions } from '../../hooks/useSubmission.ts'
@@ -47,6 +49,7 @@ export const reservedLabel = (reserved: { count: number; bytes: number }) =>
  * submission of this device that carries attachments keeps the button off, since retrying it needs them.
  */
 export function ReservedAttachments({ deviceId }: { deviceId: string }) {
+  const api = useApi()
   useLocale()
   const [reserved, setReserved] = useState<Reserved | null>(null)
   const [asking, setAsking] = useState(false)
@@ -62,7 +65,7 @@ export function ReservedAttachments({ deviceId }: { deviceId: string }) {
       if (!(cause instanceof ApiError)) throw cause
       setReserved(null)
     }
-  }, [])
+  }, [api])
   useEffect(() => {
     void load().catch(() => setReserved(null))
   }, [load])
@@ -70,8 +73,8 @@ export function ReservedAttachments({ deviceId }: { deviceId: string }) {
   // This device's unconfirmed submissions keep what they carry: retrying any of them needs them. Stored, or held in
   // memory when storage cannot keep them.
   const held = [
-    ...readPendingMap(`latch.pending.${location.origin}.${deviceId}`).values(),
-    ...readPendingMap(`latch.delegation.${location.origin}.${deviceId}`, item => item.customAgentId ?? item.requestId).values(),
+    ...readPendingMap(`latch.pending.${storageScope(api)}.${deviceId}`).values(),
+    ...readPendingMap(`latch.delegation.${storageScope(api)}.${deviceId}`, item => item.customAgentId ?? item.requestId).values(),
     ...heldSubmissions(),
   ]
   const keep = new Set(held.map(item => item.requestId))

@@ -48,8 +48,11 @@ const SSH_CONTROL_CHANNELS = Object.freeze({
   setProviderKey: 'latch:ssh-control:providers-set-key',
   removeProvider: 'latch:ssh-control:providers-remove',
   restartHost: 'latch:ssh-control:host-restart',
+  doctor: 'latch:ssh-control:host-doctor',
+  logs: 'latch:ssh-control:host-logs',
 })
 
+const HOST_ID_PATTERN = /^[a-z2-7]{52}$/u
 const FORBIDDEN = Object.freeze({ ok: false, error: 'forbidden', message: '只接受该 SSH 电脑页面的请求。' })
 const NO_GESTURE = Object.freeze({ ok: false, error: 'gesture-required', message: '请在 Latch 页面上点按后再试。' })
 const INVALID_INPUT = Object.freeze({ ok: false, error: 'invalid-input', message: '请求参数无效。' })
@@ -851,127 +854,178 @@ function createSshControl({
         timeoutMs: LIFECYCLE_TIMEOUT_MS,
       }).then(res => (res.ok ? res : { ok: false, error: res.error, message: res.message }))
     },
+    doctor({ hostId, sshTarget, managedKey }) {
+      return runLatchJson({
+        hostId,
+        sshTarget,
+        managedKey,
+        latchArgs: 'host doctor --json',
+        timeoutMs: DEFAULT_TIMEOUT_MS,
+      }).then(res => (res.ok ? res : { ok: false, error: res.error, message: res.message }))
+    },
+    logs({ hostId, sshTarget, managedKey, lines = 80 }) {
+      const count = Number.isInteger(lines) && lines >= 1 && lines <= 300 ? lines : 80
+      return runLatchJson({
+        hostId,
+        sshTarget,
+        managedKey,
+        latchArgs: `host logs --lines ${count} --json`,
+        timeoutMs: DEFAULT_TIMEOUT_MS,
+        outputLimit: BROWSE_OUTPUT_LIMIT,
+      }).then(res => (res.ok ? res : { ok: false, error: res.error, message: res.message }))
+    },
   }
 }
 
 /**
  * Creates strict IPC handler map for `SSH_CONTROL_CHANNELS`.
- * Every call verifies top-level remote sender belonging to an SSH-managed computer, validates input strictly, and
- * requires a real user gesture (`gestureOf`) for every state-changing action.
+ * Accepts both:
+ * - Mac's unified top-level workbench (`sender.kind === 'full'`), passing explicit `(hostId, payload)`
+ * - A separate SSH remote window (`sender.kind === 'remote'`), implicitly pinned to `sender.hostId`
+ * Validates input strictly and requires a real user gesture (`gestureOf`) for every state-changing action.
  */
 function createSshControlHandlers({ senderOf, gestureOf, sshBinding, control, onMutated }) {
-  const resolveTarget = (event, requireGesture) => {
+  const resolveTarget = (event, requireGesture, firstArg, secondArg) => {
     const sender = senderOf(event)
-    if (!sender || sender.kind !== 'remote' || !sender.hostId) return { error: FORBIDDEN }
-    const binding = sshBinding(sender.hostId)
+    let hostId
+    let payload
+    if (sender && sender.kind === 'full') {
+      if (typeof firstArg !== 'string' || !HOST_ID_PATTERN.test(firstArg)) return { error: INVALID_INPUT }
+      hostId = firstArg
+      payload = secondArg
+    } else if (sender && sender.kind === 'remote' && sender.hostId) {
+      hostId = sender.hostId
+      payload = firstArg
+    } else {
+      return { error: FORBIDDEN }
+    }
+    const binding = sshBinding(hostId)
     if (!binding) return { error: FORBIDDEN }
     if (requireGesture && !gestureOf(event)) return { error: NO_GESTURE }
-    return { hostId: sender.hostId, sshTarget: binding.sshTarget, managedKey: binding.managedKey === true }
+    return { hostId, sshTarget: binding.sshTarget, managedKey: binding.managedKey === true, payload }
   }
 
   return {
-    [SSH_CONTROL_CHANNELS.browse]: async (event, rawInput) => {
-      const target = resolveTarget(event, false)
+    [SSH_CONTROL_CHANNELS.browse]: async (event, arg1, arg2) => {
+      const target = resolveTarget(event, false, arg1, arg2)
       if (target.error) return target.error
-      const input = validateBrowseInput(rawInput)
+      const input = validateBrowseInput(target.payload)
       if (!input) return INVALID_INPUT
       return control.browse({ ...target, ...input })
     },
-    [SSH_CONTROL_CHANNELS.addProject]: async (event, rawInput) => {
-      const target = resolveTarget(event, true)
+    [SSH_CONTROL_CHANNELS.addProject]: async (event, arg1, arg2) => {
+      const target = resolveTarget(event, true, arg1, arg2)
       if (target.error) return target.error
-      const input = validateAddProjectInput(rawInput)
+      const input = validateAddProjectInput(target.payload)
       if (!input) return INVALID_INPUT
       const res = await control.addProject({ ...target, ...input })
       if (res.ok) onMutated?.(target.hostId)
       return res
     },
-    [SSH_CONTROL_CHANNELS.addProjectFolders]: async (event, rawInput) => {
-      const target = resolveTarget(event, true)
+    [SSH_CONTROL_CHANNELS.addProjectFolders]: async (event, arg1, arg2) => {
+      const target = resolveTarget(event, true, arg1, arg2)
       if (target.error) return target.error
-      const input = validateAddProjectFoldersInput(rawInput)
+      const input = validateAddProjectFoldersInput(target.payload)
       if (!input) return INVALID_INPUT
       const res = await control.addProjectFolders({ ...target, ...input })
       if (res.ok) onMutated?.(target.hostId)
       return res
     },
-    [SSH_CONTROL_CHANNELS.removeProject]: async (event, projectId) => {
-      const target = resolveTarget(event, true)
+    [SSH_CONTROL_CHANNELS.removeProject]: async (event, arg1, arg2) => {
+      const target = resolveTarget(event, true, arg1, arg2)
       if (target.error) return target.error
+      const projectId = target.payload
       if (typeof projectId !== 'string' || !PROJECT_ID.test(projectId) || projectId === 'default') return INVALID_INPUT
       const res = await control.removeProject({ ...target, projectId })
       if (res.ok) onMutated?.(target.hostId)
       return res
     },
-    [SSH_CONTROL_CHANNELS.cloneProject]: async (event, rawInput) => {
-      const target = resolveTarget(event, true)
+    [SSH_CONTROL_CHANNELS.cloneProject]: async (event, arg1, arg2) => {
+      const target = resolveTarget(event, true, arg1, arg2)
       if (target.error) return target.error
-      const input = validateCloneInput(rawInput)
+      const input = validateCloneInput(target.payload)
       if (!input) return INVALID_INPUT
       const res = await control.cloneProject({ ...target, ...input })
       if (res.ok) onMutated?.(target.hostId)
       return res
     },
-    [SSH_CONTROL_CHANNELS.listHarnesses]: async (event, recheck) => {
-      const target = resolveTarget(event, false)
+    [SSH_CONTROL_CHANNELS.listHarnesses]: async (event, arg1, arg2) => {
+      const target = resolveTarget(event, false, arg1, arg2)
       if (target.error) return target.error
+      const recheck = target.payload
       if (recheck !== undefined && typeof recheck !== 'boolean') return INVALID_INPUT
       return control.listHarnesses({ ...target, recheck: recheck === true })
     },
-    [SSH_CONTROL_CHANNELS.enableHarness]: async (event, presetId) => {
-      const target = resolveTarget(event, true)
+    [SSH_CONTROL_CHANNELS.enableHarness]: async (event, arg1, arg2) => {
+      const target = resolveTarget(event, true, arg1, arg2)
       if (target.error) return target.error
+      const presetId = target.payload
       if (typeof presetId !== 'string' || !PRESET_ID.test(presetId)) return INVALID_INPUT
       const res = await control.enableHarness({ ...target, presetId })
       if (res.ok) onMutated?.(target.hostId)
       return res
     },
-    [SSH_CONTROL_CHANNELS.disableHarness]: async (event, id) => {
-      const target = resolveTarget(event, true)
+    [SSH_CONTROL_CHANNELS.disableHarness]: async (event, arg1, arg2) => {
+      const target = resolveTarget(event, true, arg1, arg2)
       if (target.error) return target.error
+      const id = target.payload
       if (typeof id !== 'string' || !HARNESS_ID.test(id)) return INVALID_INPUT
       const res = await control.disableHarness({ ...target, id })
       if (res.ok) onMutated?.(target.hostId)
       return res
     },
-    [SSH_CONTROL_CHANNELS.listProviders]: async event => {
-      const target = resolveTarget(event, false)
+    [SSH_CONTROL_CHANNELS.listProviders]: async (event, arg1, arg2) => {
+      const target = resolveTarget(event, false, arg1, arg2)
       if (target.error) return target.error
       return control.listProviders(target)
     },
-    [SSH_CONTROL_CHANNELS.addProvider]: async (event, rawInput) => {
-      const target = resolveTarget(event, true)
+    [SSH_CONTROL_CHANNELS.addProvider]: async (event, arg1, arg2) => {
+      const target = resolveTarget(event, true, arg1, arg2)
       if (target.error) return target.error
-      const provider = validateProviderAddInput(rawInput)
+      const provider = validateProviderAddInput(target.payload)
       if (!provider) return INVALID_INPUT
       const res = await control.addProvider({ ...target, provider })
       if (res.ok) onMutated?.(target.hostId)
       return res
     },
-    [SSH_CONTROL_CHANNELS.setProviderKey]: async (event, rawInput) => {
-      const target = resolveTarget(event, true)
+    [SSH_CONTROL_CHANNELS.setProviderKey]: async (event, arg1, arg2) => {
+      const target = resolveTarget(event, true, arg1, arg2)
       if (target.error) return target.error
-      const input = validateProviderKeyInput(rawInput)
+      const input = validateProviderKeyInput(target.payload)
       if (!input) return INVALID_INPUT
       const res = await control.setProviderKey({ ...target, ...input })
       if (res.ok) onMutated?.(target.hostId)
       return res
     },
-    [SSH_CONTROL_CHANNELS.removeProvider]: async (event, id) => {
-      const target = resolveTarget(event, true)
+    [SSH_CONTROL_CHANNELS.removeProvider]: async (event, arg1, arg2) => {
+      const target = resolveTarget(event, true, arg1, arg2)
       if (target.error) return target.error
+      const id = target.payload
       if (typeof id !== 'string' || !PROVIDER_ID.test(id)) return INVALID_INPUT
       const res = await control.removeProvider({ ...target, id })
       if (res.ok) onMutated?.(target.hostId)
       return res
     },
-    [SSH_CONTROL_CHANNELS.restartHost]: async (event, force) => {
-      const target = resolveTarget(event, true)
+    [SSH_CONTROL_CHANNELS.restartHost]: async (event, arg1, arg2) => {
+      const target = resolveTarget(event, true, arg1, arg2)
       if (target.error) return target.error
+      const force = target.payload
       if (force !== undefined && typeof force !== 'boolean') return INVALID_INPUT
       const res = await control.restartHost({ ...target, force: force === true })
       if (res.ok) onMutated?.(target.hostId)
       return res
+    },
+    [SSH_CONTROL_CHANNELS.doctor]: async (event, arg1, arg2) => {
+      const target = resolveTarget(event, false, arg1, arg2)
+      if (target.error) return target.error
+      return control.doctor(target)
+    },
+    [SSH_CONTROL_CHANNELS.logs]: async (event, arg1, arg2) => {
+      const target = resolveTarget(event, false, arg1, arg2)
+      if (target.error) return target.error
+      const lines = target.payload
+      if (lines !== undefined && (!Number.isInteger(lines) || lines < 1 || lines > 300)) return INVALID_INPUT
+      return control.logs({ ...target, ...(lines !== undefined ? { lines } : {}) })
     },
   }
 }

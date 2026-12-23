@@ -6,7 +6,6 @@ import { overviewAgents } from './overviewAgents.ts'
 import { OverviewChangesSection } from './OverviewChangesSection.tsx'
 import { OverviewAgentSection } from './OverviewAgentSection.tsx'
 import { OverviewPendingSection, OverviewPlanSection, OverviewProjectSection, OverviewSessionSection } from './SessionOverviewMeta.tsx'
-import { switchWorkView } from '../preferences.ts'
 import { BranchName } from '../components/MiddleEllipsis.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { projectOf } from '../sessions.ts'
@@ -126,7 +125,7 @@ export function SessionOverview({ shell, summary }: { shell: ShellState; summary
     [summary.id, shell.snapshot.teams, detail?.messages, detail?.approvals],
   )
   const showConversation = () => {
-    switchWorkView('chat')
+    shell.showView('chat')
     if (shell.placement?.kind === 'sheet') shell.closePanel()
     else if (shell.pageMode) shell.closeInfoPage()
   }

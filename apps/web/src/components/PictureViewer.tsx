@@ -28,7 +28,10 @@ import {
   Toast,
   type MenuItem,
 } from '@latch-code/ui'
+import type { HostApi } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import { pictureBlob, pngBlob } from '../preview/fileImages.ts'
 import { invalidateMediaUrl, markImageLoaded, preloadImage, unmarkImageLoaded } from '../preview/mediaCache.ts'
 import {
@@ -82,8 +85,8 @@ const COPY = defineCopy(
 type MenuPicture = Pick<ViewerPicture, 'url' | 'name' | 'fileName' | 'download'>
 
 /** Saves the picture under its own name, read through the handle it is drawn from. */
-async function savePicture(picture: MenuPicture, signal?: AbortSignal): Promise<void> {
-  const blob = await pictureBlob(picture.url, location.href, signal)
+async function savePicture(api: HostApi, picture: MenuPicture, signal?: AbortSignal): Promise<void> {
+  const blob = await pictureBlob(api, picture.url, location.href, signal)
   if (signal?.aborted) return
   const url = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }))
   const link = document.createElement('a')
@@ -99,8 +102,8 @@ function copiesPictures(): boolean {
 }
 
 /** Puts the picture on the clipboard as PNG. The bytes are read inside the press, so the browser keeps its permission. */
-function copyPicture(picture: MenuPicture): Promise<void> {
-  const png = pictureBlob(picture.url, location.href).then(pngBlob)
+function copyPicture(api: HostApi, picture: MenuPicture): Promise<void> {
+  const png = pictureBlob(api, picture.url, location.href).then(pngBlob)
   return navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
 }
 
@@ -118,6 +121,7 @@ function PictureMenu({
   /** On the page: in the body, since a picture may stand inside a paragraph. In the viewer: inside its dialog. */
   portal?: boolean
 }) {
+  const api = useApi()
   const [failed, setFailed] = useState<string>()
   const items: MenuItem[] = []
   if (picture.download && copiesPictures())
@@ -126,7 +130,7 @@ function PictureMenu({
       label: COPY.copyPicture,
       icon: CopyGlyph,
       onSelect: () => {
-        copyPicture(picture).catch(() => setFailed(COPY.copyFailed))
+        copyPicture(api, picture).catch(() => setFailed(COPY.copyFailed))
       },
     })
   if (picture.download)
@@ -135,7 +139,7 @@ function PictureMenu({
       label: COPY.savePicture,
       icon: DownloadGlyph,
       onSelect: () => {
-        savePicture(picture).catch(() => setFailed(COPY.saveFailed))
+        savePicture(api, picture).catch(() => setFailed(COPY.saveFailed))
       },
     })
   const menu = (
@@ -353,6 +357,7 @@ function Viewer({
   const image = useRef<HTMLImageElement>(null)
   const [room, setRoom] = useState<Room>()
   const [natural, setNatural] = useState<{ drawing: string; width: number; height: number }>()
+  const api = useApi()
   const [download, setDownload] = useState<{ url: string; state: 'running' | 'failed' }>()
   const gesture = useRef<Gesture | null>(null)
   const lastTap = useRef<{ time: number; x: number; y: number } | null>(null)
@@ -394,7 +399,7 @@ function Viewer({
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
-  useEffect(
+  useLasting(
     () => () => {
       controller.current?.abort()
       if (settleTimer.current !== undefined) window.clearTimeout(settleTimer.current)
@@ -690,7 +695,7 @@ function Viewer({
     controller.current = current
     setDownload({ url: picture.url, state: 'running' })
     try {
-      await savePicture(picture, current.signal)
+      await savePicture(api, picture, current.signal)
       if (!current.signal.aborted) setDownload(undefined)
     } catch {
       if (!current.signal.aborted) setDownload({ url: picture.url, state: 'failed' })

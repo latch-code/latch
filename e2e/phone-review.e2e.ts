@@ -261,7 +261,7 @@ it('goes on a phone from a waiting card to the diff, two notes, the revision, on
     await shot(page, 'committed')
     await push.tap()
     await delivery.getByText(/^已推送到/u).waitFor(SLOW)
-    expect(git(remote, 'rev-parse', 'main')).toBe(git(repo, 'rev-parse', 'HEAD'))
+    expect(git(scratch, '--git-dir', remote, 'rev-parse', 'main')).toBe(git(repo, 'rev-parse', 'HEAD'))
 
     // Back from 提交 after the commit goes straight to the list; the row has nothing new to offer.
     await review.getByRole('button', { name: '返回会话列表', exact: true }).last().tap()

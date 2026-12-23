@@ -34,7 +34,8 @@ import {
   type MenuTriggerProps,
   type StatusTone,
 } from '@latch-code/ui'
-import { api, ApiError, errorMessage, inlineError, isUncertain, MessageError } from '../core/api.ts'
+import { ApiError, errorMessage, inlineError, isUncertain, MessageError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { useInlineConfirmation, withConfirmation } from '../core/confirmations.ts'
 import { ConfirmationContent } from '../components/InlineConfirm.tsx'
 import { TerminalFillButton } from '../components/TerminalFillButton.tsx'
@@ -544,6 +545,7 @@ export function RelaySettings({
   active: boolean
   terminal?: boolean
 }) {
+  const api = useApi()
   useLocale()
   const manage = access.admin && access.local
   const [info, setInfo] = useState<NativeLinkInfo | null>(null)
@@ -643,7 +645,7 @@ export function RelaySettings({
       controller.abort()
       refresh.current = null
     }
-  }, [showing, manage])
+  }, [api, showing, manage])
   const watchingFiles = showing && manage && adding && !candidate && !progress
   useEffect(() => {
     if (!watchingFiles) return
@@ -1275,6 +1277,7 @@ function AddRelay({
   onClose: () => void
   onInfo: (info: NativeLinkInfo) => void
 }) {
+  const api = useApi()
   const pending = pendingRelay?.canRetry ? pendingRelay.requestId : undefined
   const fileInput = useRef<HTMLInputElement>(null)
   const setupTerminalBox = useRef<HTMLLIElement>(null)

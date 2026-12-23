@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 
 import type { AttachmentRef, Message } from '@latch-code/protocol'
 import { Backdrop, CloseGlyph, ICON_STROKE, MOTION, Shimmer, usePresence } from '@latch-code/ui'
 import { toolDuration } from '../conversation.ts'
-import { hostNow, useTicker } from '../core/hostClock.ts'
+import { useHostNow, useTicker } from '../core/hostClock.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { formatDuration } from '../format.ts'
 import { MessageAttachments } from './MessageAttachments.tsx'
@@ -60,7 +60,7 @@ function MakingCanvas({
   const inView = useInView(own)
   const running = message.state === 'running' || message.state === 'queued'
   useTicker(running && !frozen ? 'second' : false)
-  const duration = toolDuration(message, hostNow())
+  const duration = toolDuration(message, useHostNow())
   const time = duration ? formatDuration(duration.ms, duration.live) : undefined
   return (
     <div

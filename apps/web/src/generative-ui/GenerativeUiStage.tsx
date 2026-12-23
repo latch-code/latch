@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Badge, CloseGlyph, CodeGlyph, EyeGlyph, IconButton, Modal, ModalHeader, UI_COPY, useCopy } from '@latch-code/ui'
 import { Maximize2 } from 'lucide-react'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy, useLocale } from '../core/i18n.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import { DeclarativeRenderer } from './DeclarativeRenderer.tsx'
 import { useGenerativeUiStage } from './stageContext.tsx'
 import { WidgetSandbox } from './WidgetSandbox.tsx'
@@ -44,7 +45,7 @@ export function GenerativeUiStage() {
   const { state: copyState, copy } = useCopy()
 
   const active = stage.activeEntry
-  useEffect(() => {
+  useLasting(() => {
     setShowSource(false)
     setExpanded(false)
   }, [active?.key])

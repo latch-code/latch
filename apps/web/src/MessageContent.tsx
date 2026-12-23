@@ -12,8 +12,8 @@ import {
   useState,
   type ComponentProps,
   type ReactNode,
-  type RefObject,
 } from 'react'
+import { useLasting, useMounted } from './hooks/useMounted.ts'
 import Markdown, { type Components, type Options, type UrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -53,6 +53,7 @@ import { isGenerativeUiFenceLanguage } from '@latch-code/protocol'
 import { ICON_STROKE, CheckGlyph, ChevronDownGlyph, ChevronUpGlyph, CopyGlyph, writeClipboard } from '@latch-code/ui'
 import { GenerativeUiFence } from './generative-ui/GenerativeUiCard.tsx'
 import { defineCopy, plural, useLocale } from './core/i18n.ts'
+import { useApi } from './core/hostScope.tsx'
 import { registerAuthorityCleanup } from './core/authorityRegistry.ts'
 
 const COPY = defineCopy(
@@ -281,7 +282,7 @@ const CodeBlock = memo(function CodeBlock({
   const viewport = useContext(ReplyViewport)
   const seen = useSeen(pre, viewport)
   const held = useMemo(() => closed && hasHighlightedTokens(code, language), [closed, code, language])
-  const mounted = useRef(false)
+  const mounted = useMounted()
   const resetTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const lines = useMemo(() => (code ? code.split('\n').length - (code.endsWith('\n') ? 1 : 0) : 0), [code])
   const hidden = useMemo(() => hasHiddenCharacters(code), [code])
@@ -291,13 +292,7 @@ const CodeBlock = memo(function CodeBlock({
   const copied = copyResult?.status === 'copied' && copyResult.value === code
   const failed = copyResult?.status === 'failed'
 
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-      clearTimeout(resetTimer.current)
-    }
-  }, [])
+  useLasting(() => () => clearTimeout(resetTimer.current), [])
 
   async function copy() {
     setCopying(true)
@@ -1114,6 +1109,7 @@ export const MessageContent = memo(function MessageContent({
   onOpenFile,
   resolveImage,
 }: MessageContentProps) {
+  const api = useApi()
   useLocale()
   const id = useId()
   const session = useContext(FileSession),
@@ -1124,14 +1120,14 @@ export const MessageContent = memo(function MessageContent({
       openFile && session
         ? {
             onOpenFile: reference => openFile({ sessionId: session.id, reference, ...(rootId ? { rootId } : {}) }),
-            resolveMedia: (reference, signal, options) => resolveFileMediaCached(session.id, reference, rootId, signal, options),
-            peekMedia: reference => peekFileMedia(session.id, reference, rootId),
-            invalidateMedia: reference => invalidateFileMedia(session.id, reference, rootId),
-            resolveDrawing: (reference, signal) => resolveFileDrawingCached(session.id, reference, rootId, signal),
-            peekDrawing: reference => peekFileDrawing(session.id, reference, rootId),
+            resolveMedia: (reference, signal, options) => resolveFileMediaCached(api, session.id, reference, rootId, signal, options),
+            peekMedia: reference => peekFileMedia(api, session.id, reference, rootId),
+            invalidateMedia: reference => invalidateFileMedia(api, session.id, reference, rootId),
+            resolveDrawing: (reference, signal) => resolveFileDrawingCached(api, session.id, reference, rootId, signal),
+            peekDrawing: reference => peekFileDrawing(api, session.id, reference, rootId),
           }
         : {},
-    [openFile, session?.id, rootId],
+    [openFile, session?.id, rootId, api],
   )
   const effectiveOpenFile = onOpenFile ?? inherited.onOpenFile
   // A document given its own image resolver draws only its pictures, as before; a reply draws any media it names.

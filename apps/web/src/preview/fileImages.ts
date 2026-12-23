@@ -1,5 +1,5 @@
 import { isFileMetadata, type FileContext } from '@latch-code/protocol'
-import { api, fileBytes } from '../core/api.ts'
+import type { HostApi } from '../core/api.ts'
 import { fileContextBody, fileRoute } from './fileContext.ts'
 import { DRAWING_LIMITS } from './diagram-svg.ts'
 
@@ -52,10 +52,10 @@ export function trustedMediaUrl(value: string, here: string): boolean {
     url.protocol === page.protocol
     && url.host === page.host
     && !url.hash
-    && ((/^\/link\/api\/files\/[A-Za-z0-9_-]{22}$/u.test(url.pathname)
+    && ((/^\/link\/(?:hosts\/[a-z2-7]{52}\/)?api\/files\/[A-Za-z0-9_-]{22}$/u.test(url.pathname)
       && (!url.search
         || /^\?(?:v=[a-f0-9]{32}(?:&variant=thumb&max=(?:360|960|1600))?|variant=thumb&max=(?:360|960|1600))$/u.test(url.search)))
-      || (/^\/link\/api\/attachments\/[A-Za-z0-9_-]{22}\/content$/u.test(url.pathname)
+      || (/^\/link\/(?:hosts\/[a-z2-7]{52}\/)?api\/attachments\/[A-Za-z0-9_-]{22}\/content$/u.test(url.pathname)
         && (!url.search || /^\?variant=thumb&max=(?:360|960|1600)$/u.test(url.search))))
   )
 }
@@ -81,8 +81,10 @@ export function thumbnailUrlFor(
   const largeBytes = meta.size !== undefined && meta.size > THUMB_MIN_BYTES
   const largePixels = Math.max(meta.width ?? 0, meta.height ?? 0) > THUMB_MIN_EDGE
   if (!largeBytes && !largePixels) return undefined
-  if (/^\/link\/api\/files\/[A-Za-z0-9_-]{22}\?v=[a-f0-9]{32}$/u.test(url)) return `${url}&variant=thumb&max=${meta.max}`
-  if (/^\/link\/api\/attachments\/[A-Za-z0-9_-]{22}\/content$/u.test(url)) return `${url}?variant=thumb&max=${meta.max}`
+  if (/^\/link\/(?:hosts\/[a-z2-7]{52}\/)?api\/files\/[A-Za-z0-9_-]{22}\?v=[a-f0-9]{32}$/u.test(url))
+    return `${url}&variant=thumb&max=${meta.max}`
+  if (/^\/link\/(?:hosts\/[a-z2-7]{52}\/)?api\/attachments\/[A-Za-z0-9_-]{22}\/content$/u.test(url))
+    return `${url}?variant=thumb&max=${meta.max}`
   return undefined
 }
 
@@ -104,10 +106,10 @@ export function drawableMedia(value: ResolvedMedia, here: string): boolean {
  * may not hold a secret, whose bytes say picture, video or sound and are served with that type; a picture needs its
  * size from its header and a bounded pixel count. Anything else stays a path chip.
  */
-export function mediaFromAnswer(answer: { status?: string; file?: unknown } | undefined): ResolvedMedia | undefined {
+export function mediaFromAnswer(api: HostApi, answer: { status?: string; file?: unknown } | undefined): ResolvedMedia | undefined {
   const file = answer?.file
   if (answer?.status !== 'ok' || !isFileMetadata(file) || file.secret || !file.actions.preview || file.size > file.limit) return undefined
-  const url = `/link/api/files/${file.handle}?v=${file.etag.slice(1, -1)}`
+  const url = api.url(`files/${file.handle}?v=${file.etag.slice(1, -1)}`)
   if (file.kind === 'image') {
     if (
       !file.mime.startsWith('image/')
@@ -135,28 +137,32 @@ export function mediaFromAnswer(answer: { status?: string; file?: unknown } | un
 
 /**
  * The bytes behind a media URL the page may draw, read through the same authorized handle (a file handle bound to its
- * version, or an attachment's content handle), for a download. Anything else is refused before a request is made.
+ * version, or an attachment's content handle), for a download. Anything else, a URL of another Host than `api` included,
+ * is refused before a request is made.
  */
-export function mediaBytes(url: string, here: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+export function mediaBytes(api: HostApi, url: string, here: string, signal?: AbortSignal): Promise<ArrayBuffer> {
   if (!trustedMediaUrl(url, here)) return Promise.reject(new Error('media-unavailable'))
   const { pathname, search } = new URL(url, here)
-  const attachment = /^\/link\/api\/attachments\/([A-Za-z0-9_-]{22})\/content$/u.exec(pathname)
-  if (attachment) return fileBytes(attachment[1]!, undefined, undefined, signal, undefined, 'attachment')
-  const file = /^\/link\/api\/files\/([A-Za-z0-9_-]{22})$/u.exec(pathname)
+  const base = api.url('')
+  if (!pathname.startsWith(base)) return Promise.reject(new Error('media-unavailable'))
+  const path = pathname.slice(base.length)
+  const attachment = /^attachments\/([A-Za-z0-9_-]{22})\/content$/u.exec(path)
+  if (attachment) return api.fileBytes(attachment[1]!, undefined, undefined, signal, undefined, 'attachment')
+  const file = /^files\/([A-Za-z0-9_-]{22})$/u.exec(path)
   if (!file) return Promise.reject(new Error('media-unavailable'))
   const rawVersion = new URLSearchParams(search).get('v')
   const version = rawVersion && /^[a-f0-9]{32}$/u.test(rawVersion) ? rawVersion : undefined
-  return fileBytes(file[1]!, undefined, undefined, signal, version ? `"${version}"` : undefined)
+  return api.fileBytes(file[1]!, undefined, undefined, signal, version ? `"${version}"` : undefined)
 }
 
 /**
  * A picture's bytes, for copying or saving: a blob this page made (a draft) is read as it is; anything else only through
  * the authorized handle it is drawn from (`mediaBytes`).
  */
-export async function pictureBlob(url: string, here: string, signal?: AbortSignal): Promise<Blob> {
+export async function pictureBlob(api: HostApi, url: string, here: string, signal?: AbortSignal): Promise<Blob> {
   if (!trustedMediaUrl(url, here)) throw new Error('media-unavailable')
   if (new URL(url, here).protocol === 'blob:') return (await fetch(url, signal ? { signal } : {})).blob()
-  return new Blob([await mediaBytes(url, here, signal)])
+  return new Blob([await mediaBytes(api, url, here, signal)])
 }
 
 /** The picture as PNG, the one picture type every clipboard takes. */
@@ -179,6 +185,7 @@ export async function pngBlob(picture: Blob): Promise<Blob> {
 
 /** Resolve a reference as media through the same session authorization as a clicked file reference. */
 export async function resolveFileMedia(
+  api: HostApi,
   scope: string | FileContext,
   reference: string,
   rootId: string | undefined,
@@ -190,14 +197,20 @@ export async function resolveFileMedia(
     body: { ...fileContextBody(context), paths: [reference], ...(rootId ? { rootId } : {}) },
     signal,
   })
-  const media = mediaFromAnswer(result.files?.[0])
+  const media = mediaFromAnswer(api, result.files?.[0])
   if (!media) throw new Error('media-unavailable')
   return media
 }
 
 /** Resolve an image through the same session authorization as a clicked file reference. */
-export async function resolveFileImage(scope: string | FileContext, reference: string, rootId: string | undefined, signal: AbortSignal) {
-  const media = await resolveFileMedia(scope, reference, rootId, signal)
+export async function resolveFileImage(
+  api: HostApi,
+  scope: string | FileContext,
+  reference: string,
+  rootId: string | undefined,
+  signal: AbortSignal,
+) {
+  const media = await resolveFileMedia(api, scope, reference, rootId, signal)
   if (media.kind !== 'image') throw new Error('image-unavailable')
   return { url: media.url, width: media.width!, height: media.height! }
 }
@@ -215,15 +228,16 @@ export const drawingTypeOf = (reference: string): boolean => /\.svg$/iu.test(ref
  * The Host's answer for one reference as a drawing: a regular SVG file the Host would preview, that may not hold a
  * secret, small enough for a drawing's source. Its bytes are read through the same version-bound handle.
  */
-export function drawingFromAnswer(answer: { status?: string; file?: unknown } | undefined): FileDrawing | undefined {
+export function drawingFromAnswer(api: HostApi, answer: { status?: string; file?: unknown } | undefined): FileDrawing | undefined {
   const file = answer?.file
   if (answer?.status !== 'ok' || !isFileMetadata(file) || file.secret || !file.actions.preview || file.size > file.limit) return undefined
   if (file.kind !== 'svg' || file.mime !== 'image/svg+xml' || file.size > DRAWING_LIMITS.sourceBytes) return undefined
-  return { url: `/link/api/files/${file.handle}?v=${file.etag.slice(1, -1)}`, name: file.name }
+  return { url: api.url(`files/${file.handle}?v=${file.etag.slice(1, -1)}`), name: file.name }
 }
 
 /** Resolve a reference as a drawing through the same session authorization as a clicked file reference, and read its text. */
 export async function resolveFileDrawing(
+  api: HostApi,
   scope: string | FileContext,
   reference: string,
   rootId: string | undefined,
@@ -235,9 +249,9 @@ export async function resolveFileDrawing(
     body: { ...fileContextBody(context), paths: [reference], ...(rootId ? { rootId } : {}) },
     signal,
   })
-  const drawing = drawingFromAnswer(result.files?.[0])
+  const drawing = drawingFromAnswer(api, result.files?.[0])
   if (!drawing) throw new Error('drawing-unavailable')
-  const bytes = await mediaBytes(drawing.url, location.href, signal)
+  const bytes = await mediaBytes(api, drawing.url, location.href, signal)
   if (bytes.byteLength > DRAWING_LIMITS.sourceBytes) throw new Error('drawing-unavailable')
   return { source: new TextDecoder('utf-8', { fatal: true }).decode(bytes), name: drawing.name }
 }

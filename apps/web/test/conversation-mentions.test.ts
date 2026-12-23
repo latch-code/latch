@@ -3,7 +3,7 @@ import { act, createElement, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TaskSummary } from '@latch-code/protocol'
-import { api } from '../src/core/api.ts'
+import { pageApi } from '../src/core/api.ts'
 import {
   activeConversationMention,
   canReferenceSource,
@@ -12,7 +12,11 @@ import {
 } from '../src/hooks/conversationMentions.ts'
 import { useFileMentions } from '../src/hooks/useFileMentions.tsx'
 
-vi.mock(import('../src/core/api.ts'), async original => ({ ...(await original()), api: vi.fn() }))
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 const task = (id: string, title: string, day: number, extra: Partial<TaskSummary> = {}): TaskSummary => ({
   id,
   harnessId: 'standard',
@@ -104,7 +108,7 @@ function picker() {
   }
 }
 afterEach(() => {
-  vi.mocked(api).mockReset()
+  api.mockReset()
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -112,7 +116,7 @@ afterEach(() => {
 it('keeps an explicit row by source through late file results and a change of order', async () => {
   const list = picker()
   try {
-    vi.mocked(api).mockResolvedValueOnce({ files: [{ root: 'r', name: 'web.ts', path: 'web.ts' }], truncated: false })
+    api.mockResolvedValueOnce({ files: [{ root: 'r', name: 'web.ts', path: 'web.ts' }], truncated: false })
     await list.update('@web')
     expect(await list.press('Enter')).toBe(true)
     expect(list.onChoose).not.toHaveBeenCalled()
@@ -150,7 +154,7 @@ it('does not treat a missing, composing or double-@ query as a file request or a
 it('keeps file completion and lets a person switch to sessions without editing the word', async () => {
   const list = picker()
   try {
-    vi.mocked(api).mockResolvedValueOnce({ files: [{ root: 'r', name: 'web.ts', path: 'web.ts' }], truncated: false })
+    api.mockResolvedValueOnce({ files: [{ root: 'r', name: 'web.ts', path: 'web.ts' }], truncated: false })
     await list.update('@web')
     await act(async () => vi.advanceTimersByTimeAsync(100))
     await list.press('Tab')

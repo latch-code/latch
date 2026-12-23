@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { isFileMention, type FileContext } from '@latch-code/protocol'
-import { api, errorMessage, MessageError } from '../core/api.ts'
+import { errorMessage, MessageError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { fileContextBody, fileContextKey, fileRoute } from '../preview/fileContext.ts'
 import { defineCopy } from '../core/i18n.ts'
 
@@ -21,6 +22,7 @@ interface FileResults {
 }
 const isCount = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 export function useFileSearch(query: string, context: FileContext | undefined) {
+  const api = useApi()
   const [state, setState] = useState<FileResults & { loading: boolean; error: string }>({
     files: [],
     truncated: false,
@@ -67,6 +69,6 @@ export function useFileSearch(query: string, context: FileContext | undefined) {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [query, key])
+  }, [query, key, api])
   return state
 }

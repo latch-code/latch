@@ -289,6 +289,7 @@ sources:
 - 那台设备被移除时开发中立即关掉。
 - 它过期或不再是这台 Mac 拥有完整数据范围的管理设备时，下一轮不导入，并关掉开发中（审计 `plugin.package.changed`，`operation: dev`，执行者为 Host）。
 - 构建失败时预览仍是上一个成功的构建；导入被拒绝也记成页面的 `build` 诊断。
+- 快照不列草稿：插件包或构建每次变化都换 `catalog.pluginPackagesVersion`，开着的插件页据此重读列表。
 
 ## 页面框
 
@@ -298,9 +299,9 @@ sources:
 | --- | --- |
 | Host | `/link/app-frame/runtime.html`，不需要凭据；非本机入口只在 `sec-fetch-dest: iframe` 时得到它 |
 | 桌面端，这台 Mac | `latch-frame://app/runtime.html`，经 `host.sock` 取来并核对 |
-| 桌面端，另一台电脑的窗口 | `latch-frame://h-<hostId>/app/runtime.html`，主进程经 HTTPS 从那台 Host 取来并核对；`frame-ancestors` 只是那台电脑的来源（[ARCHITECTURE.md](./ARCHITECTURE.md#桌面端与其他电脑)） |
+| 桌面端，另一台电脑 | `latch-frame://h-<hostId>/app/runtime.html`，主进程经那台电脑的代理取来并核对；`frame-ancestors` 只写显示它的页面，主窗口是 `latch://app`，单独窗口是那台电脑的来源（[ARCHITECTURE.md](./ARCHITECTURE.md#桌面端与其他电脑)） |
 
-响应头（`appFrameCsp`；桌面端的 `frame-ancestors` 是 `latch://app`）：
+响应头（`appFrameCsp`；桌面端主窗口的 `frame-ancestors` 是 `latch://app`）：
 
 ```
 sandbox allow-scripts; default-src 'none'; script-src 'sha256-<runtime>' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data:; connect-src 'none'; media-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'

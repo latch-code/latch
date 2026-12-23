@@ -30,7 +30,7 @@ import {
   RefreshGlyph,
   WarningGlyph,
 } from '@latch-code/ui'
-import { api } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { computerName, HISTORY_COPY } from '../core/securityCopy.ts'
 import { MarkTile } from '../components/BrandTile.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -268,6 +268,7 @@ function HistoryImportDialog({
   /** A session brought in now or before: open it. */
   onOpen: (taskId: string) => void
 }) {
+  const api = useApi()
   const sourceId = source.harnessId
   const [level, setLevel] = useState<Level>({ kind: 'list' })
   const write = useImportWrite(onOpen, 'list', level.kind)
@@ -293,7 +294,7 @@ function HistoryImportDialog({
       },
     )
     return () => controller.abort()
-  }, [project.id, sourceId, listNonce])
+  }, [project.id, sourceId, listNonce, api])
 
   const back = () => {
     setLevel({ kind: 'list' })
@@ -611,6 +612,7 @@ function PreviewLevel({
   onImported: (taskId: string) => void
   onExpired: () => void
 }) {
+  const api = useApi()
   const [state, setState] = useState<PreviewState>({ kind: 'loading' })
   const [nonce, setNonce] = useState(0)
   const targets = importTargets(catalog, source.harnessId)
@@ -631,7 +633,7 @@ function PreviewLevel({
     }).then(
       preview => {
         opened = preview.previewId
-        if (controller.signal.aborted) closePreview(preview.previewId)
+        if (controller.signal.aborted) closePreview(api, preview.previewId)
         else setState({ kind: 'ready', preview })
       },
       (error: unknown) => {
@@ -644,9 +646,9 @@ function PreviewLevel({
     return () => {
       controller.abort()
       // The Host holds the session open while a preview lasts; an import closes it there itself.
-      if (opened && !write.holds(opened)) closePreview(opened)
+      if (opened && !write.holds(opened)) closePreview(api, opened)
     }
-  }, [row.handle, nonce])
+  }, [row.handle, nonce, api])
 
   if (state.kind === 'loading')
     return (

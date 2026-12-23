@@ -2,7 +2,7 @@ import { Fragment, memo, useEffect, useMemo, useRef, useState, type KeyboardEven
 import { FileText, Hash, UserRound } from 'lucide-react'
 import type { AgentRoomFileRef, AgentRoomUi, CustomAgentSummary } from '@latch-code/protocol'
 import { Button, Icon, InlineNotice } from '@latch-code/ui'
-import { api } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { GenerativeUiCard } from '../../generative-ui/GenerativeUiCard.tsx'
 import { useSeen } from '../../preview/viewportGate.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
@@ -237,6 +237,7 @@ const RoomToolCards = memo(function RoomToolCards({
   messageId: string
   messageAt: string
 }) {
+  const api = useApi()
   const container = useRef<HTMLDivElement>(null)
   const visible = useSeen(container)
   const [retry, setRetry] = useState(0)
@@ -254,7 +255,7 @@ const RoomToolCards = memo(function RoomToolCards({
       },
     )
     return () => request.abort()
-  }, [visible, roomId, messageId, retry])
+  }, [api, visible, roomId, messageId, retry])
   return (
     <div ref={container} aria-busy={visible && cards === undefined}>
       {cards === null ? (

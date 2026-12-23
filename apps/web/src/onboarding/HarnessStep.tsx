@@ -17,6 +17,7 @@ import {
   Tooltip,
 } from '@latch-code/ui'
 import { foundWithoutAdapter } from '../core/agentDetection.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { SETUP_COPY } from '../core/securityCopy.ts'
 import { readOnSelect, readsOnSelect } from '../composer/harnessCatalogue.tsx'
@@ -81,6 +82,7 @@ function missing(presets: readonly AgentPresetSettings[]): AgentPresetSettings[]
  */
 export function HarnessStep({ shell }: { shell: ShellState }) {
   useLocale()
+  const api = useApi()
   const { catalog, choice, submission, access, refresh, snapshot } = shell
   const { presets, failure, look } = usePresetLook()
   const [checking, setChecking] = useState(false)
@@ -108,7 +110,7 @@ export function HarnessStep({ shell }: { shell: ShellState }) {
     if (entry.harness.id === choice.harnessId) return
     // The same as choosing it in the input's Harness control, including the model read it starts there.
     submission.updateChoice({ harnessId: entry.harness.id })
-    if (readsOnSelect(entry.harness, access)) readOnSelect(entry.harness, refresh)
+    if (readsOnSelect(api, entry.harness, access)) readOnSelect(api, entry.harness, refresh)
   }
   // One tab stop, the chosen row (else the first); the arrow keys move and choose, as a radio group does.
   const radioKeys = (event: KeyboardEvent<HTMLDivElement>) => {

@@ -426,6 +426,8 @@
   display: flex !important;
   flex-wrap: wrap;
   align-items: baseline;
+  /* The space is the row's own: a part that wraps starts at the row's edge. */
+  column-gap: var(--sp-8);
   color: var(--red) !important;
   font-size: var(--fs-ui) !important;
   line-height: var(--lh-ui-para) !important;
@@ -434,30 +436,23 @@
 .approval-clause-reason {
   display: inline !important;
 }
-/* The Host's sentence follows the red reason in plain ink, a space apart. */
+/* The Host's sentence follows the red reason in plain ink. */
 .approval-clause-sentence {
   display: inline-flex !important;
   flex: 1 1 0;
   min-width: 0;
-  margin-inline-start: var(--sp-12);
   color: var(--ink-2) !important;
   font-weight: 400;
 }
-/* As a hint it keeps the row: the short fact, ⓘ beside it, and the Host's sentence unfolding under both. */
+/* As a hint it is the short fact on the reason's baseline, with the Host's sentence in the tooltip of its ⓘ. */
 .approval-clause > .ui-hint.approval-clause-sentence {
   display: grid !important;
   flex: 1 1 160px;
-  grid-template-columns: 0 max-content max-content minmax(0, 1fr);
-  column-gap: var(--sp-4);
   min-height: 0;
   font-size: var(--fs-ui);
   line-height: var(--lh-ui-para);
 }
-.approval-clause > .ui-hint.approval-clause-sentence > .ui-hint-label {
-  overflow: visible;
-}
 .approval-plugin-tag {
-  margin-inline-start: var(--sp-8);
   padding: 1px var(--sp-6);
   border-radius: var(--r-4);
   background: var(--tag) !important;

@@ -20,8 +20,10 @@ import {
   TrashGlyph,
   type MenuSection,
 } from '@latch-code/ui'
-import { api, inlineError } from '../core/api.ts'
+import { inlineError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import { VisibleText, escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { rowOf } from '../components/overlays.tsx'
 import { useClipped } from '../components/useClipped.ts'
@@ -214,6 +216,7 @@ function SessionQueue({
   onRemovedUnknown,
   onChanged,
 }: QueueDrawerProps) {
+  const api = useApi()
   const [expanded, setExpanded] = useState(false)
   const panelId = useId()
   const summaryId = useId()
@@ -237,7 +240,7 @@ function SessionQueue({
   }
   const queuePath = `tasks/${encodeURIComponent(sessionId)}/queue`
   const editRead = useRef<AbortController | undefined>(undefined)
-  useEffect(() => () => editRead.current?.abort(), [])
+  useLasting(() => () => editRead.current?.abort(), [])
   const openEditor = async (item: PromptQueueItem, path: string) => {
     if (changing.current || editRead.current) return
     const controller = new AbortController()

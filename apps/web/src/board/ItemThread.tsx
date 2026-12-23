@@ -17,7 +17,8 @@ import { findAgent } from '../agents/model.ts'
 import { MarkTile } from '../components/BrandTile.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { MessageContent } from '../MessageContent.tsx'
-import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
+import { ApiError, errorMessage, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { unconfirmedReason } from '../core/sendingMessage.ts'
 import { computerState, useComputers } from '../core/computers.ts'
 import { describeFailure } from '../core/securityCopy.ts'
@@ -120,6 +121,7 @@ export function useItemThread(
   snapshot: AppSnapshot,
   { connected, visible }: { connected: boolean; visible: boolean },
 ) {
+  const api = useApi()
   const itemId = item?.id
   const scope = JSON.stringify([snapshot.instanceId, snapshot.device.id, snapshot.device.dataScope, snapshot.device.scopes, itemId])
   const [state, setState] = useState<{ scope: string; answer: WorkThreadAnswer; versions: Map<string, string> } | null>(null)
@@ -161,7 +163,7 @@ export function useItemThread(
       if (cause instanceof ApiError && cause.status === 404) return
       setFailure({ scope, message: errorMessage(cause) })
     }
-  }, [itemId, scope])
+  }, [itemId, scope, api])
   const current = state?.scope === scope ? state : null
   const posts = current?.answer.posts ?? null
   const visiblePosts = useMemo(
@@ -233,6 +235,7 @@ export function ItemThread({
   item: WorkItemSummary
   thread: ReturnType<typeof useItemThread>
 }) {
+  const api = useApi()
   const { snapshot } = shell
   const canWrite = shell.access.scopes.has('run')
   const locale = useLocale()
@@ -424,7 +427,7 @@ export function ItemThread({
     }
   }
 
-  const now = new Date(hostNow())
+  const now = new Date(hostNow(api))
   const label = (post: WorkPost) => (post.target ? targetLabel(post.target, targets) : '')
   const unknown = pending?.state === 'unknown'
   const pendingReason = unknown && pending.target && 'workComputer' in pending.target ? pending.reason : undefined
@@ -732,6 +735,7 @@ function ThreadReply({
   onDenied: (postId: string, messageId: string) => void
   onOpen?: (() => void) | undefined
 }) {
+  const api = useApi()
   const [open, setOpen] = useState(false)
   const [full, setFull] = useState<{ text: string; nextOffset?: number }>()
   const [failed, setFailed] = useState<string>()
@@ -764,7 +768,7 @@ function ThreadReply({
         if (!controller.signal.aborted) setLoading(false)
       }
     },
-    [path, postId, reply.messageId, onDenied],
+    [path, postId, reply.messageId, onDenied, api],
   )
   useLayoutEffect(() => () => request.current?.abort(), [])
   useEffect(() => {

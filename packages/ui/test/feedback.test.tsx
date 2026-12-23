@@ -143,22 +143,33 @@ describe('notices and toasts', () => {
 
   it('holds a toast while the mouse rests on it, then gives it its full time again', async () => {
     const dismissed = vi.fn()
-    const screen = await render(
-      <div>
-        <button type="button">别处</button>
-        <Toast duration={600} onDismiss={dismissed}>
-          已由「我的手机」处理
-        </Toast>
-      </div>,
-    )
-    const toast = screen.getByRole('status')
-    await userEvent.hover(toast)
-    await new Promise(done => setTimeout(done, 1000))
-    expect(dismissed).not.toHaveBeenCalled()
-    await userEvent.hover(screen.getByRole('button', { name: '别处' }))
-    await expect.poll(() => dismissed.mock.calls.length).toBe(1)
-    // A plain toast has nothing to close; only a failure does.
-    expect(toast.element().querySelector('button')).toBeNull()
+    // The mouse really moves; only the toast's clock is faked, since a busy machine can bring the mouse too late for it.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const screen = await render(
+        <div>
+          <button type="button">别处</button>
+          <Toast duration={600} onDismiss={dismissed}>
+            已由「我的手机」处理
+          </Toast>
+        </div>,
+      )
+      const toast = screen.getByRole('status')
+      await userEvent.hover(toast)
+      await expect.poll(() => vi.getTimerCount()).toBe(0)
+      vi.advanceTimersByTime(60_000)
+      expect(dismissed).not.toHaveBeenCalled()
+      await userEvent.hover(screen.getByRole('button', { name: '别处' }))
+      await expect.poll(() => vi.getTimerCount()).toBe(1)
+      vi.advanceTimersByTime(599)
+      expect(dismissed).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1)
+      expect(dismissed).toHaveBeenCalledOnce()
+      // A plain toast has nothing to close; only a failure does.
+      expect(toast.element().querySelector('button')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps a failure until it is closed, by 关闭 or Escape, with neither hover nor focus on it', async () => {

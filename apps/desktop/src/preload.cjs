@@ -6,6 +6,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 const PROJECT_ID = /^[A-Za-z0-9_-]{1,64}$/
+const HARNESS_MARK = /^[a-z][a-z-]{0,31}$/
 const FOLDER_ID = /^[a-z0-9][a-z0-9-]{0,31}$/
 const AGENT_ID = /^(?:general|agt_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/
@@ -518,22 +519,17 @@ const SESSION_LIMIT = 60
 const oneLine = (value, limit) => shortText(value, limit * 2) && [...value].length <= limit && !/[\p{C}]/u.test(value)
 const ROOM_ID = /^rm_[A-Za-z0-9_-]{22}$/
 const matches = (value, pattern) => typeof value === 'string' && pattern.test(value)
-const positionOf = value => {
-  if (value?.space === 'code') return { space: 'code', ...(matches(value.taskId, SESSION_ID) ? { taskId: value.taskId } : {}) }
-  if (value?.space !== 'agents') return undefined
-  if (matches(value.roomId, ROOM_ID)) return { space: 'agents', roomId: value.roomId }
-  return { space: 'agents', ...(matches(value.agentId, AGENT_ID) ? { agentId: value.agentId } : {}) }
-}
 function destinationOf(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return
   const { kind } = value
   switch (kind) {
     case 'session':
-      return matches(value.taskId, SESSION_ID) ? { kind, taskId: value.taskId } : undefined
+      if (!matches(value.taskId, SESSION_ID)) return
+      return { kind, taskId: value.taskId, ...(matches(value.messageId, SESSION_ID) ? { messageId: value.messageId } : {}) }
     case 'agent':
       if (!matches(value.agentId, AGENT_ID)) return
       if (value.tab === undefined) return { kind, agentId: value.agentId }
-      if (['home', 'code', 'memory', 'settings'].includes(value.tab)) return { kind, agentId: value.agentId, tab: value.tab }
+      if (['home', 'code', 'memory', 'schedules', 'settings'].includes(value.tab)) return { kind, agentId: value.agentId, tab: value.tab }
       return
     case 'room':
       return matches(value.roomId, ROOM_ID) ? { kind, roomId: value.roomId } : undefined
@@ -550,12 +546,14 @@ function destinationOf(value) {
       if (value.space === 'code' || value.space === 'agents') return { kind, space: value.space }
   }
 }
-/** One session of another computer for this Mac's unified list: its ID, title, status word, time and project only. */
+/** One session of another computer for this Mac's unified list: its ID, title, status word, icon name, time and project only. */
 function sessionItem(value) {
   if (!value || typeof value !== 'object' || typeof value.taskId !== 'string' || !SESSION_ID.test(value.taskId)) return undefined
   if (!oneLine(value.title, 80) || !SESSION_STATUSES.has(value.status)) return undefined
   if (!shortText(value.updatedAt, 40) || !Number.isFinite(Date.parse(value.updatedAt))) return undefined
   const item = { taskId: value.taskId, title: value.title, status: value.status, updatedAt: value.updatedAt }
+  if (['attention', 'running', 'deliver', 'done'].includes(value.boardGroup)) item.boardGroup = value.boardGroup
+  if (matches(value.mark, HARNESS_MARK)) item.mark = value.mark
   if (value.project !== undefined) {
     const project = value.project
     if (!project || typeof project !== 'object' || typeof project.id !== 'string' || !PROJECT_ID.test(project.id)) return undefined
@@ -711,9 +709,48 @@ function computerItem(value, full) {
         pushConfigured: value.reachability.pushConfigured === true,
       }
     }
+    if (typeof value.timezone === 'string' && /^[A-Za-z0-9_/+.-]{1,64}$/u.test(value.timezone)) item.timezone = value.timezone
     for (const key of ['projects', 'agents', 'rooms']) {
       const rows = directoryItems(value[key], key)
       if (rows) item[key] = rows
+    }
+    if (Array.isArray(value.schedules) && value.schedules.length <= 64) {
+      const schedules = []
+      let valid = true
+      for (const row of value.schedules) {
+        if (
+          !row
+          || typeof row !== 'object'
+          || typeof row.id !== 'string'
+          || !/^[A-Za-z0-9_-]{1,80}$/u.test(row.id)
+          || !oneLine(row.name, 80)
+          || !row.name
+          || !matches(row.customAgentId, AGENT_ID)
+          || !oneLine(row.agentName, 80)
+          || !row.agentName
+          || typeof row.enabled !== 'boolean'
+          || !['off', 'ready', 'running', 'paused'].includes(row.state)
+        ) {
+          valid = false
+          break
+        }
+        schedules.push({
+          id: row.id,
+          name: row.name,
+          customAgentId: row.customAgentId,
+          agentName: row.agentName,
+          enabled: row.enabled,
+          state: row.state,
+          ...(directoryTime(row.nextRunAt) ? { nextRunAt: row.nextRunAt } : {}),
+          ...(directoryTime(row.lastRunAt) ? { lastRunAt: row.lastRunAt } : {}),
+          ...(['running', 'waiting', 'completed', 'failed', 'cancelled', 'interrupted', 'unknown', 'missed', 'skipped'].includes(
+            row.lastRunState,
+          )
+            ? { lastRunState: row.lastRunState }
+            : {}),
+        })
+      }
+      if (valid) item.schedules = schedules
     }
   }
   return item
@@ -732,12 +769,7 @@ function computersView(value, full) {
       delete item.sessions
     }
   const view = { computers }
-  if (full && value.activeHostId !== undefined) {
-    if (typeof value.activeHostId !== 'string' || !HOST_ID.test(value.activeHostId)) return undefined
-    view.activeHostId = value.activeHostId
-    const position = positionOf(value.position)
-    if (position) view.position = position
-  }
+  if (full && value.complete === true) view.complete = true
   if (value.problem !== undefined) {
     if (value.problem !== 'credentials') return undefined
     view.problem = 'credentials'
@@ -889,67 +921,8 @@ function computersApi(full) {
             .invoke('latch:computers:open', hostId, ...(full && typeof taskId === 'string' && SESSION_ID.test(taskId) ? [taskId] : []))
             .then(computerResult)
         : Promise.resolve(computerResult(undefined)),
-    switchTo: (hostId, taskId) =>
-      typeof hostId === 'string' && HOST_ID.test(hostId)
-        ? ipcRenderer
-            .invoke('latch:computers:switch', hostId, ...(full && typeof taskId === 'string' && SESSION_ID.test(taskId) ? [taskId] : []))
-            .then(computerResult)
-        : Promise.resolve(computerResult(undefined)),
-    isWorkspaceActive: () =>
-      ipcRenderer.invoke('latch:computers:workspace-active').then(value => (typeof value === 'boolean' ? value : undefined)),
-    subscribeWorkspaceActive: callback => {
-      if (typeof callback !== 'function') return () => {}
-      const listener = (_event, value) => {
-        if (typeof value === 'boolean') callback(value)
-      }
-      ipcRenderer.on('latch:computers:workspace-active', listener)
-      return () => ipcRenderer.removeListener('latch:computers:workspace-active', listener)
-    },
   }
-  if (!full && process.argv.includes('--latch-switch-in-main-window')) api.switchesInMainWindow = true
-  if (!full && process.argv.includes('--latch-embedded-stage')) {
-    api.embeddedStage = true
-    api.reportStageReady = version =>
-      version === 1 ? ipcRenderer.send('latch:computers:stage-ready', 1) : ipcRenderer.send('latch:computers:stage-ready')
-    // A cold view may finish its document before the authenticated React tree mounts.
-    let early
-    let subscriber
-    ipcRenderer.on('latch:computers:destination', (_event, id, value) => {
-      const target = destinationOf(value)
-      if (!target || !Number.isSafeInteger(id) || id <= 0) return
-      if (subscriber) subscriber(id, target)
-      else early = { id, target }
-    })
-    api.subscribeDestination = callback => {
-      if (typeof callback !== 'function') return () => {}
-      subscriber = callback
-      const held = early
-      early = undefined
-      if (held) callback(held.id, held.target)
-      return () => {
-        if (subscriber === callback) subscriber = undefined
-      }
-    }
-    api.reportParked = taskId => {
-      if (matches(taskId, SESSION_ID)) ipcRenderer.send('latch:computers:parked', taskId)
-    }
-    api.reportPosition = (id, result, position) => {
-      if (!Number.isSafeInteger(id) || id < 0 || !['opened', 'unavailable', 'draft', 'busy'].includes(result)) return
-      const checked = positionOf(position)
-      if (checked) ipcRenderer.send('latch:computers:position', id, result, checked)
-    }
-    api.getStageMode = () =>
-      ipcRenderer.invoke('latch:computers:stage-mode').then(value => (value === 'embedded' || value === 'full' ? value : undefined))
-    api.subscribeStageMode = callback => {
-      if (typeof callback !== 'function') return () => {}
-      const listener = (_event, value) => {
-        if (value === 'embedded' || value === 'full') callback(value)
-      }
-      ipcRenderer.on('latch:computers:stage-mode', listener)
-      return () => ipcRenderer.removeListener('latch:computers:stage-mode', listener)
-    }
-  }
-  /** 新会话 on that computer: its own window comes forward on its start screen, carrying optional plain-text draft. */
+  /** 新会话 on that computer: its start screen comes forward, carrying an optional plain-text draft. */
   api.start = (hostId, draftText) => {
     if (typeof hostId !== 'string' || !HOST_ID.test(hostId) || (draftText !== undefined && typeof draftText !== 'string'))
       return Promise.resolve(computerResult(undefined))
@@ -1002,43 +975,12 @@ function computersApi(full) {
       return () => ipcRenderer.removeListener('latch:computers:session', listener)
     }
   if (full) {
-    /** Reports the main window's right-stage insets (or null for full window) for an embedded remote computer view. */
-    api.navigate = (hostId, value) => {
-      const target = destinationOf(value)
-      if (!target || !matches(hostId, HOST_ID)) return Promise.resolve(computerResult(undefined))
-      return ipcRenderer.invoke('latch:computers:navigate', hostId, target).then(computerResult)
-    }
     api.olderSessions = async (hostId, after) => {
       if (!matches(hostId, HOST_ID) || !matches(after, SESSION_ID)) return
       const page = await ipcRenderer.invoke('latch:computers:older', hostId, after)
       if (!page || !Array.isArray(page.items) || page.items.length > SESSION_LIMIT || typeof page.hasMore !== 'boolean') return
       const items = page.items.map(sessionItem)
       if (items.every(Boolean)) return { items, hasMore: page.hasMore }
-    }
-    api.setStageInsets = insets => {
-      if (insets === null) {
-        ipcRenderer.send('latch:computers:stage-insets', null)
-        return
-      }
-      if (
-        insets
-        && typeof insets === 'object'
-        && !Array.isArray(insets)
-        && ['left', 'top', 'right', 'bottom'].every(
-          key => typeof insets[key] === 'number' && Number.isFinite(insets[key]) && insets[key] >= 0 && insets[key] <= 10_000,
-        )
-      ) {
-        ipcRenderer.send('latch:computers:stage-insets', {
-          left: Math.round(insets.left),
-          top: Math.round(insets.top),
-          right: Math.round(insets.right),
-          bottom: Math.round(insets.bottom),
-        })
-      }
-    }
-    /** Temporarily hides the embedded right-stage remote view while a local popover or dialog overlaps it. */
-    api.setStageOccluded = occluded => {
-      if (typeof occluded === 'boolean') ipcRenderer.send('latch:computers:stage-occluded', occluded)
     }
     /** Choosing returns only the one assistant picked in the native menu. Opening never takes a free-form route. */
     api.pickWorkAgent = hostId =>
@@ -1433,6 +1375,41 @@ function computersApi(full) {
       typeof hostId === 'string' && HOST_ID.test(hostId)
         ? ipcRenderer.invoke('latch:computers:remove', hostId).then(computerResult)
         : Promise.resolve(computerResult(undefined))
+    /** Tells main which computer this page shows: whose notifications are in view, and whether 返回这台 Mac has an effect. */
+    api.setActiveHost = hostId => {
+      if (typeof hostId === 'string' && HOST_ID.test(hostId)) ipcRenderer.send('latch:computers:set-active', hostId)
+    }
+    /**
+     * Main asks this page to show a computer and, with a destination, a place on it (from the menu bar, a notification
+     * or another window); 新会话 may carry a plain-text draft. One that arrives before the page subscribes waits for the
+     * first subscriber, the newest alone.
+     */
+    const navigationOf = (hostId, value, draftValue) => {
+      if (!matches(hostId, HOST_ID)) return undefined
+      const destination = value === undefined ? undefined : destinationOf(value)
+      if (value !== undefined && !destination) return undefined
+      return { hostId, destination, draft: destination?.kind === 'new-session' ? validStartDraft(draftValue) : undefined }
+    }
+    let earlyNavigation
+    const holdEarlyNavigation = (_event, ...message) => {
+      earlyNavigation = navigationOf(...message) ?? earlyNavigation
+    }
+    ipcRenderer.on('latch:computers:shell-navigate', holdEarlyNavigation)
+    api.subscribeShellNavigate = callback => {
+      if (typeof callback !== 'function') return () => {}
+      const deliver = ({ hostId, destination, draft }) =>
+        draft === undefined ? callback(hostId, destination) : callback(hostId, destination, draft)
+      const listener = (_event, ...message) => {
+        const navigation = navigationOf(...message)
+        if (navigation) deliver(navigation)
+      }
+      ipcRenderer.removeListener('latch:computers:shell-navigate', holdEarlyNavigation)
+      ipcRenderer.on('latch:computers:shell-navigate', listener)
+      const held = earlyNavigation
+      earlyNavigation = undefined
+      if (held) deliver(held)
+      return () => ipcRenderer.removeListener('latch:computers:shell-navigate', listener)
+    }
   }
   return Object.freeze(api)
 }
@@ -1535,8 +1512,122 @@ const remoteControlApi = SSH_MANAGED
         if (force !== undefined && typeof force !== 'boolean') return Promise.resolve(REMOTE_CONTROL_INVALID)
         return ipcRenderer.invoke('latch:ssh-control:host-restart', force === true).then(remoteControlResult)
       },
+      doctor: () => ipcRenderer.invoke('latch:ssh-control:host-doctor').then(remoteControlResult),
+      logs: lines => {
+        if (lines !== undefined && (!Number.isInteger(lines) || lines < 1 || lines > 300)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+        return ipcRenderer.invoke('latch:ssh-control:host-logs', lines).then(remoteControlResult)
+      },
     })
   : undefined
+/** Parameterized SSH control plane exposed only to Mac's unified top-level `latch://app/` workbench. */
+const localRemoteControlApi =
+  !REMOTE && HOME === 'app' && process.isMainFrame
+    ? Object.freeze({
+        showTools: (hostId, projectId) => {
+          if (typeof hostId !== 'string' || !HOST_ID.test(hostId)) return Promise.resolve(computerResult(undefined))
+          return ipcRenderer.invoke('latch:computers:ssh-show', hostId, projectId).then(computerResult)
+        },
+        browse: (hostId, input) => {
+          if (typeof hostId !== 'string' || !HOST_ID.test(hostId)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+          if (input !== undefined && (!input || typeof input !== 'object' || Array.isArray(input)))
+            return Promise.resolve(REMOTE_CONTROL_INVALID)
+          return ipcRenderer.invoke('latch:ssh-control:browse', hostId, input ?? {}).then(remoteControlResult)
+        },
+        addProject: (hostId, input) => {
+          if (typeof hostId !== 'string' || !HOST_ID.test(hostId)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+          if (!input || typeof input !== 'object' || Array.isArray(input) || !Array.isArray(input.paths))
+            return Promise.resolve(REMOTE_CONTROL_INVALID)
+          return ipcRenderer.invoke('latch:ssh-control:project-add', hostId, input).then(remoteControlResult)
+        },
+        addProjectFolders: (hostId, input) => {
+          if (typeof hostId !== 'string' || !HOST_ID.test(hostId)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+          if (
+            !input
+            || typeof input !== 'object'
+            || Array.isArray(input)
+            || typeof input.projectId !== 'string'
+            || !Array.isArray(input.paths)
+          )
+            return Promise.resolve(REMOTE_CONTROL_INVALID)
+          return ipcRenderer.invoke('latch:ssh-control:project-add-folders', hostId, input).then(remoteControlResult)
+        },
+        removeProject: (hostId, projectId) => {
+          if (typeof hostId !== 'string' || !HOST_ID.test(hostId) || typeof projectId !== 'string' || !PROJECT_ID.test(projectId))
+            return Promise.resolve(REMOTE_CONTROL_INVALID)
+          return ipcRenderer.invoke('latch:ssh-control:project-remove', hostId, projectId).then(remoteControlResult)
+        },
+        cloneProject: (hostId, input) => {
+          if (typeof hostId !== 'string' || !HOST_ID.test(hostId)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+          if (
+            !input
+            || typeof input !== 'object'
+            || Array.isArray(input)
+            || typeof input.url !== 'string'
+            || typeof input.parent !== 'string'
+          )
+            return Promise.resolve(REMOTE_CONTROL_INVALID)
+          return ipcRenderer.invoke('latch:ssh-control:project-clone', hostId, input).then(remoteControlResult)
+        },
+        listHarnesses: (hostId, recheck) => {
+          if (typeof hostId !== 'string' || !HOST_ID.test(hostId)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+          if (recheck !== undefined && typeof recheck !== 'boolean') return Promise.resolve(REMOTE_CONTROL_INVALID)
+          return ipcRenderer.invoke('latch:ssh-control:harnesses-list', hostId, recheck === true).then(remoteControlResult)
+        },
+        enableHarness: (hostId, presetId) => {
+          if (
+            typeof hostId !== 'string'
+            || !HOST_ID.test(hostId)
+            || typeof presetId !== 'string'
+            || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(presetId)
+          )
+            return Promise.resolve(REMOTE_CONTROL_INVALID)
+          return ipcRenderer.invoke('latch:ssh-control:harnesses-enable', hostId, presetId).then(remoteControlResult)
+        },
+        disableHarness: (hostId, id) => {
+          if (
+            typeof hostId !== 'string'
+            || !HOST_ID.test(hostId)
+            || typeof id !== 'string'
+            || !/^[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}$/.test(id)
+          )
+            return Promise.resolve(REMOTE_CONTROL_INVALID)
+          return ipcRenderer.invoke('latch:ssh-control:harnesses-disable', hostId, id).then(remoteControlResult)
+        },
+        listProviders: hostId => {
+          if (typeof hostId !== 'string' || !HOST_ID.test(hostId)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+          return ipcRenderer.invoke('latch:ssh-control:providers-list', hostId).then(remoteControlResult)
+        },
+        addProvider: (hostId, input) => {
+          if (typeof hostId !== 'string' || !HOST_ID.test(hostId) || !input || typeof input !== 'object' || Array.isArray(input))
+            return Promise.resolve(REMOTE_CONTROL_INVALID)
+          return ipcRenderer.invoke('latch:ssh-control:providers-add', hostId, input).then(remoteControlResult)
+        },
+        setProviderKey: (hostId, input) => {
+          if (typeof hostId !== 'string' || !HOST_ID.test(hostId) || !input || typeof input !== 'object' || Array.isArray(input))
+            return Promise.resolve(REMOTE_CONTROL_INVALID)
+          return ipcRenderer.invoke('latch:ssh-control:providers-set-key', hostId, input).then(remoteControlResult)
+        },
+        removeProvider: (hostId, id) => {
+          if (typeof hostId !== 'string' || !HOST_ID.test(hostId) || typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id))
+            return Promise.resolve(REMOTE_CONTROL_INVALID)
+          return ipcRenderer.invoke('latch:ssh-control:providers-remove', hostId, id).then(remoteControlResult)
+        },
+        restartHost: (hostId, force) => {
+          if (typeof hostId !== 'string' || !HOST_ID.test(hostId)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+          if (force !== undefined && typeof force !== 'boolean') return Promise.resolve(REMOTE_CONTROL_INVALID)
+          return ipcRenderer.invoke('latch:ssh-control:host-restart', hostId, force === true).then(remoteControlResult)
+        },
+        doctor: hostId => {
+          if (typeof hostId !== 'string' || !HOST_ID.test(hostId)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+          return ipcRenderer.invoke('latch:ssh-control:host-doctor', hostId).then(remoteControlResult)
+        },
+        logs: (hostId, lines) => {
+          if (typeof hostId !== 'string' || !HOST_ID.test(hostId)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+          if (lines !== undefined && (!Number.isInteger(lines) || lines < 1 || lines > 300)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+          return ipcRenderer.invoke('latch:ssh-control:host-logs', hostId, lines).then(remoteControlResult)
+        },
+      })
+    : undefined
 const DICTATION_ID = /^[A-Za-z0-9_-]{1,80}$/u
 const DICTATION_LANG = /^[A-Za-z0-9-]{1,80}$/u
 const DICTATION_EVENTS = 'latch:dictation:event'
@@ -1640,6 +1731,7 @@ if (!REMOTE)
       kind: 'electron',
       devMode: DEV_MODE,
       computers: computersApi(true),
+      ...(localRemoteControlApi ? { remoteControlForHost: localRemoteControlApi } : {}),
       spaces: spacesApi,
       settings: settingsApi,
       ...(ABOUT ? { about: ABOUT } : {}),

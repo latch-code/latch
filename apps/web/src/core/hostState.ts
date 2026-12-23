@@ -102,7 +102,7 @@ export function hostNoticeCopy(notice: HostNotice, computer = computerName()): {
 export type ConnectionFailure =
   | { kind: 'unreachable' | 'sync-failed' }
   | { kind: 'host-error'; status: number }
-  | { kind: 'refused'; message: string }
+  | { kind: 'refused'; message: string; code: string }
 
 const REMOTE_REFUSED_CODES = new Set(['cert-error', 'cert-changed', 'wrong-host', 'outdated'])
 const UNREACHABLE_5XX_CODES = new Set(['host-unavailable', 'host-closing', 'host-stopping'])
@@ -114,6 +114,7 @@ export function connectionFailure(cause: unknown, hostAnswered = false): Connect
   if (cause.status === 502 && REMOTE_REFUSED_CODES.has(cause.code)) {
     return {
       kind: 'refused',
+      code: cause.code,
       get message() {
         return cause.message
       },
@@ -122,6 +123,7 @@ export function connectionFailure(cause: unknown, hostAnswered = false): Connect
   if (cause.status >= 500) return { kind: 'host-error', status: cause.status }
   return {
     kind: 'refused',
+    code: cause.code,
     get message() {
       return cause.message
     },

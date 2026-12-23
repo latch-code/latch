@@ -21,7 +21,7 @@ import {
   TextField,
   writeClipboard,
 } from '@latch-code/ui'
-import { api } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { activityWords } from '../sessions.ts'
 import { HarnessTile } from '../components/BrandTile.tsx'
@@ -170,6 +170,7 @@ function ReviewProcessModal({
   phone: boolean
   onClose: () => void
 }) {
+  const api = useApi()
   const [detail, setDetail] = useState<TaskDetail | null>(null)
   const [loading, setLoading] = useState(true)
 
@@ -184,7 +185,7 @@ function ReviewProcessModal({
         setLoading(false)
       })
     return () => controller.abort()
-  }, [reviewSessionId, liveUpdatedAt, isRunning])
+  }, [reviewSessionId, liveUpdatedAt, isRunning, api])
 
   const steps = useMemo(() => {
     if (!detail) return []

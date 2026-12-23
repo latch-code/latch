@@ -4,6 +4,7 @@ import {
   type AppSnapshot,
   type ComputerAgent,
   type ComputerRoom,
+  type ComputerScheduleSummary,
   type ComputerSessionStatus,
   type CustomAgentSummary,
   type HandoffSummary,
@@ -13,6 +14,7 @@ import {
 
 const PAGE_SIZE = 60
 const MAX_NAMES = 256
+const MAX_SCHEDULES = 64
 
 function ownerOf(task: TaskSummary | undefined) {
   if (task && !task.roomOf && !task.reviewOf) return task.agent?.customAgentId ?? (task.generalChat ? 'general' : undefined)
@@ -142,9 +144,17 @@ export function computerDirectory(
     handoffs?: HandoffSummary[]
     teams?: TeamSummary[]
     after?: string
+    /** A Harness's icon by its ID, as this Host knows it. */
+    mark?: (harnessId: string) => string | undefined
   } = {},
 ) {
   const byId = new Map(snapshot.tasks.map(task => [task.id, task]))
+  const marks = new Map<string, string | undefined>()
+  const markOf = ({ harnessId }: TaskSummary) => {
+    if (!harnessId || !context.mark) return undefined
+    if (!marks.has(harnessId)) marks.set(harnessId, context.mark(harnessId))
+    return marks.get(harnessId)
+  }
   const approvals = new Set(snapshot.approvals.map(item => item.sessionId))
   const agents =
     snapshot.device.dataScope === 'all' && snapshot.device.scopes.includes('view') && snapshot.customAgents
@@ -161,18 +171,21 @@ export function computerDirectory(
     const live = active(task) && !task.archived
     const needed = keep.has(task.id) || live || approvals.has(task.id)
     if (!needed && !(feed.has(task.id) && (task.roomOf || task.reviewOf))) return []
+    const mark = keep.has(task.id) ? markOf(task) : undefined
     return [
       {
         id: task.id,
         status: task.status,
         updatedAt: task.updatedAt,
         ...(needed ? { title: [...task.title].slice(0, 80).join('') } : {}),
+        ...(mark ? { mark } : {}),
         ...(task.archived ? { archived: true } : {}),
         ...(task.roomOf ? { roomOf: {} } : {}),
         ...(task.reviewOf ? { reviewOf: {} } : {}),
         ...(task.agent ? { agent: {} } : {}),
         ...(task.generalChat ? { generalChat: true } : {}),
         ...(task.workspaceId ? { workspaceId: task.workspaceId } : {}),
+        ...(task.board?.group ? { board: { group: task.board.group } } : {}),
         ...(task.pendingQuestions ? { pendingQuestions: task.pendingQuestions } : {}),
         ...(live && task.live
           ? {
@@ -186,10 +199,34 @@ export function computerDirectory(
       },
     ]
   })
+  const agentNames = new Map<string, string>(agents?.map(agent => [agent.id, agent.name]) ?? [])
+  const schedules: ComputerScheduleSummary[] | undefined =
+    agents && snapshot.automations
+      ? snapshot.automations.slice(0, MAX_SCHEDULES).flatMap(item => {
+          const agentId = item.customAgentId ?? 'general'
+          const name = [...item.name].slice(0, 80).join('').trim()
+          if (!name) return []
+          return [
+            {
+              id: item.id,
+              name,
+              customAgentId: agentId,
+              agentName: agentNames.get(agentId) ?? agentId,
+              enabled: item.enabled,
+              state: item.state,
+              ...(item.nextRunAt ? { nextRunAt: item.nextRunAt } : {}),
+              ...(item.lastRun?.at ? { lastRunAt: item.lastRun.at } : {}),
+              ...(item.lastRun?.state ? { lastRunState: item.lastRun.state } : {}),
+            },
+          ]
+        })
+      : undefined
+  const timezone = snapshot.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
   const directory = {
     version: 1,
     sessionIds: page.map(task => task.id),
     hasMore: offset + PAGE_SIZE < sessions.length,
+    ...(timezone ? { timezone } : {}),
     ...(agents
       ? {
           agents: roster(snapshot, agents, byId, approvals, context.teams ?? [], context.handoffs ?? [], context.chats),
@@ -198,6 +235,7 @@ export function computerDirectory(
               ?.filter(room => !room.archived)
               .slice(0, MAX_NAMES)
               .map(roomRow) ?? [],
+          ...(schedules ? { schedules } : {}),
         }
       : {}),
   }

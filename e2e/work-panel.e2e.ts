@@ -253,6 +253,8 @@ describe('the v8 work canvas', () => {
           await changes.click()
           await page.locator('.app-shell[data-inspector]').waitFor()
           await settleShell(page)
+          // Shut before it has read them, the panel leaves the button without totals.
+          await page.locator('.inspector-column-inner .changes-stat-total', { hasText: '+3' }).waitFor()
           // A conversation the open 改动 narrows folds the button into ⋯ (ConversationHeader `foldChanges`).
           if (await changes.count()) await title.locator('.topbar-changes-stat', { hasText: '+3' }).waitFor()
           panel = await canvas(page)

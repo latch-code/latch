@@ -1,12 +1,12 @@
 import { memo, type ReactNode } from 'react'
 import { escapeSecurityText, type TaskSummary, type WorkbenchDeliveryEntry } from '@latch-code/protocol'
-import { IconButton, Icon, MoreGlyph, RunningEdge, ScheduleGlyph, StatusWord, type StatusTone } from '@latch-code/ui'
+import { IconButton, Icon, LaptopGlyph, MoreGlyph, RunningEdge, ScheduleGlyph, StatusWord, type StatusTone } from '@latch-code/ui'
 import { StickyNote } from 'lucide-react'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { findAgent } from '../agents/model.ts'
 import { BoardPlace } from './BoardPlace.tsx'
 import { Menu, rowOf, type MenuSection } from '../components/overlays.tsx'
-import { hostNow, useTicker } from '../core/hostClock.ts'
+import { useHostNow, useTicker } from '../core/hostClock.ts'
 import { harnessName } from '../core/harnessName.ts'
 import { runningHarness } from '../composerChoice.ts'
 import { defineCopy, plural, useLocale } from '../core/i18n.ts'
@@ -166,6 +166,10 @@ export interface CardProps {
   onDismiss?: ((id: string) => void) | undefined
   /** An agent's suggestion for this card, waiting for the person. */
   suggestion?: ReactNode
+  /** Optional paired remote computer label when this card originates from another computer. */
+  computerName?: string
+  /** Optional explicit project name override for remote cards whose workspace lives on another Host. */
+  projectName?: string
 }
 
 /**
@@ -186,12 +190,14 @@ export const WorkBoardCard = memo(function WorkBoardCard({
   onRetry,
   onDismiss,
   suggestion,
+  computerName,
+  projectName,
 }: CardProps) {
   useLocale()
   const connected = shell.connection === 'connected'
   const live = task.status === 'running' || task.status === 'waiting-approval'
   useTicker(shell.board && !shell.settings ? (connected && live ? 'second' : 'minute') : false)
-  const now = hostNow()
+  const now = useHostNow()
   const stopping = shell.stopping.has(task.id) || task.live?.activity === 'cancelling'
   const state = cardState(task, { connected, now, stopping, delivery, sharedFolder })
   const harness = runningHarness(shell.catalog, task)
@@ -229,10 +235,16 @@ export const WorkBoardCard = memo(function WorkBoardCard({
               label: harness ? harnessName(harness) : task.harnessId,
             }}
             who={hasWho(task, shell) ? <WhoMark task={task} shell={shell} /> : undefined}
-            project={whoOf(task) === WHO_CODE ? (project?.name ?? BOARD_CARD_COPY.noProject) : null}
+            project={whoOf(task) === WHO_CODE ? (projectName ?? project?.name ?? BOARD_CARD_COPY.noProject) : null}
             branch={branch || undefined}
             worktree={task.worktree !== undefined}
           />
+          {computerName && (
+            <span className="work-board-computer-chip">
+              <Icon icon={LaptopGlyph} size={12} />
+              <span>{escapeSecurityText(computerName)}</span>
+            </span>
+          )}
           <StatusWord className="work-board-card-state" tone={state.tone}>
             {state.words}
           </StatusWord>

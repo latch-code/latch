@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Bell } from 'lucide-react'
 import { Button, ExternalGlyph, Icon, InlineNotice, StatusWord, SwitchRow } from '@latch-code/ui'
+import { useApi } from '../core/hostScope.tsx'
 import { browserNotificationsFor, type BrowserNotificationView } from '../core/browserNotifications.ts'
 import { currentShell, type NotificationPreferences } from '../core/shell.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
@@ -86,10 +87,11 @@ export function effectiveSwitches(value: BrowserNotificationView, desktop: boole
 
 /** This device's notification preferences: the desktop app's main process, or this browser's own store. */
 export function useNotificationPreferences(deviceId?: string) {
+  const host = useApi()
   const shellNotifications = currentShell()?.notifications
   const browserNotifications = useMemo(
-    () => (shellNotifications ? undefined : browserNotificationsFor(deviceId)),
-    [shellNotifications, deviceId],
+    () => (shellNotifications ? undefined : browserNotificationsFor(host, deviceId)),
+    [shellNotifications, host, deviceId],
   )
   const api = shellNotifications ?? browserNotifications
   const [value, setValue] = useState<BrowserNotificationView>(),
@@ -219,10 +221,11 @@ export function NotificationTools({
   onEnableBrowser?: () => void
 } = {}) {
   useLocale()
+  const host = useApi()
   const shellNotifications = currentShell()?.notifications
   const browserNotifications = useMemo(
-    () => (shellNotifications ? undefined : browserNotificationsFor(deviceId)),
-    [shellNotifications, deviceId],
+    () => (shellNotifications ? undefined : browserNotificationsFor(host, deviceId)),
+    [shellNotifications, host, deviceId],
   )
   const test = shellNotifications?.test ?? (browserNotifications ? () => browserNotifications.test() : undefined)
   const open = shellNotifications?.openSettings

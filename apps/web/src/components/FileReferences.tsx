@@ -17,13 +17,15 @@ import { FileOpenContext } from '../preview/fileContext.ts'
 import { drawableMedia, mediaTypeOf } from '../preview/fileImages.ts'
 import { isImageLoaded, peekFileMediaThumb, resolveFileMediaCached } from '../preview/mediaCache.ts'
 import { resolvedFolder } from '../preview/treeFiles.ts'
-import { api } from '../core/api.ts'
+import type { HostApi } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { registerAuthorityHandler } from '../core/authorityRegistry.ts'
 import type { FileKind, FileMention, Message } from '@latch-code/protocol'
 import { FILE_COPY } from '../core/securityCopy.ts'
 import { referenceName } from '../fileReference.ts'
 import { MediaPreview } from './MediaPreview.tsx'
 import { shellFiles, type FileKnownResult } from '../core/shell.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import { argumentView } from '../format.ts'
 import { toolKind } from '../icons.tsx'
 
@@ -44,7 +46,7 @@ type PathAnswer = 'file' | 'unavailable' | FolderAnswer
 type KnownResult = FileKnownResult & { folders?: Map<string, FolderAnswer> }
 type Known = (sessionId: string, paths: string[], rootId?: string) => Promise<KnownResult>
 
-const apiKnown: Known = async (sessionId, paths, rootId) => {
+async function askKnown(api: HostApi, sessionId: string, paths: string[], rootId?: string): Promise<KnownResult> {
   const result = await api<{ files: Array<{ input: string; status: string; directory?: unknown }> }>(
     `tasks/${encodeURIComponent(sessionId)}/files/resolve`,
     {
@@ -59,6 +61,17 @@ const apiKnown: Known = async (sessionId, paths, rootId) => {
     folders.set(entry.input, { kind: 'folder', ...(directory ? { directory } : {}) })
   }
   return { status: 'ok', known: result.files.filter(file => file.status === 'ok').map(file => file.input), folders }
+}
+
+/** One question per Host, so a session's kept answers find the one they were asked with again. */
+const knownByApi = new WeakMap<HostApi, Known>()
+function apiKnown(api: HostApi): Known {
+  let known = knownByApi.get(api)
+  if (!known) {
+    known = (sessionId, paths, rootId) => askKnown(api, sessionId, paths, rootId)
+    knownByApi.set(api, known)
+  }
+  return known
 }
 
 /** The answers for one session: which references are files, asked in batches. */
@@ -246,6 +259,7 @@ export const FileMediaContext = createContext<PreviewAction>((_button, _file, op
 
 /** One pending press and viewer per transcript or generated-files panel, regardless of the length of the file list. */
 export function useFileMediaPreview(sessionId: string | undefined) {
+  const api = useApi()
   const authorityEpoch = useSyncExternalStore(subscribeKnownFilesAuthority, getKnownFilesEpoch, getKnownFilesEpoch)
   const pending = useRef<AbortController | undefined>(undefined)
   const [waiting, setWaiting] = useState(false)
@@ -286,13 +300,13 @@ export function useFileMediaPreview(sessionId: string | undefined) {
       document.addEventListener('keydown', close, true)
       signal.addEventListener('abort', stopWaiting, { once: true })
       const resolve = async () => {
-        const media = await resolveFileMediaCached(sessionId, path, root, signal).catch(() => undefined)
+        const media = await resolveFileMediaCached(api, sessionId, path, root, signal).catch(() => undefined)
         if (signal.aborted || authorityEpoch !== getKnownFilesEpoch()) return
         stopWaiting()
         setWaiting(false)
         if (!button.isConnected || document.activeElement !== focus) return
         if (!media || !drawableMedia(media, location.href)) return openInFiles()
-        const thumb = media.kind === 'image' ? peekFileMediaThumb(sessionId, path, root) : undefined
+        const thumb = media.kind === 'image' ? peekFileMediaThumb(api, sessionId, path, root) : undefined
         const source = button.closest('.message-media')?.querySelector<HTMLMediaElement>('video, audio')
         // The handle can change while the same inline player is still playing.
         source?.pause()
@@ -309,13 +323,13 @@ export function useFileMediaPreview(sessionId: string | undefined) {
               ? { source }
               : {}),
             ...(thumb?.url === media.url && thumb.thumbUrl && isImageLoaded(thumb.thumbUrl) ? { previewUrl: thumb.thumbUrl } : {}),
-            refresh: signal => resolveFileMediaCached(sessionId, path, root, signal, { force: true }),
+            refresh: signal => resolveFileMediaCached(api, sessionId, path, root, signal, { force: true }),
           },
         })
       }
       void resolve()
     },
-    [sessionId, authorityEpoch, close],
+    [sessionId, authorityEpoch, close, api],
   )
 
   const viewer =
@@ -340,9 +354,9 @@ export function forgetKnownFiles(sessionId: string): void {
   }
 }
 
-function acquireKnownFiles(sessionId: string, known: Known, mode: 'api' | 'shell'): { store: KnownFiles; cached: boolean } {
+function acquireKnownFiles(api: HostApi, sessionId: string, known: Known, mode: 'api' | 'shell'): { store: KnownFiles; cached: boolean } {
   if (knownFilesAuthority === null) return { store: new KnownFiles(sessionId, known), cached: false }
-  const key = `${sessionId}\0${mode}`
+  const key = `${api.scope}${sessionId}\0${mode}`
   const existing = knownFilesCache.get(key)
   if (existing && existing.known === known) {
     knownFilesCache.delete(key)
@@ -370,16 +384,17 @@ function acquireKnownFiles(sessionId: string, known: Known, mode: 'api' | 'shell
  * references that named no file are asked about again.
  */
 export function FileReferences({ sessionId, active, children }: { sessionId: string; active: boolean; children: ReactNode }) {
+  const api = useApi()
   const preview = useContext(FileOpenContext)
-  const known = preview ? apiKnown : shellFiles()?.known
+  const known = preview ? apiKnown(api) : shellFiles(api)?.known
   const mode: 'api' | 'shell' = preview ? 'api' : 'shell'
   const { preview: previewMedia, viewer, authorityEpoch } = useFileMediaPreview(preview ? sessionId : undefined)
   const acquired = useMemo(() => {
     void authorityEpoch
-    return typeof known === 'function' ? acquireKnownFiles(sessionId, known, mode) : null
-  }, [sessionId, known, mode, authorityEpoch])
+    return typeof known === 'function' ? acquireKnownFiles(api, sessionId, known, mode) : null
+  }, [api, sessionId, known, mode, authorityEpoch])
   const store = acquired?.store ?? null
-  useEffect(() => {
+  useLasting(() => {
     if (!acquired || acquired.cached) return undefined
     return () => {
       acquired.store.close()

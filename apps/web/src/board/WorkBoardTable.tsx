@@ -4,7 +4,7 @@ import { ChevronDownGlyph, ChevronRightGlyph, FilterPills, Icon, IconButton, Mor
 import { Lightbulb, ListTodo } from 'lucide-react'
 import { MarkTile } from '../components/BrandTile.tsx'
 import { Menu, rowOf, type MenuSection } from '../components/overlays.tsx'
-import { hostNow, useTicker } from '../core/hostClock.ts'
+import { useHostNow, useTicker } from '../core/hostClock.ts'
 import { harnessName } from '../core/harnessName.ts'
 import { runningHarness } from '../composerChoice.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
@@ -66,7 +66,7 @@ function Row({
   nested?: boolean
 }) {
   const connected = shell.connection === 'connected'
-  const now = hostNow()
+  const now = useHostNow()
   const stopping = shell.stopping.has(task.id) || task.live?.activity === 'cancelling'
   const state = task.archived
     ? { tone: 'neutral' as const, words: COPY.archived }
@@ -153,7 +153,7 @@ function ItemRow({
 }) {
   const { item, sessions } = card
   const connected = shell.connection === 'connected'
-  const now = hostNow()
+  const now = useHostNow()
   const state = itemState(card, connected, now) ?? { tone: 'neutral' as const, words: GROUP_LABELS.todo }
   const workspaces = shell.catalog?.workspaces ?? []
   const suggested = item.projectId && item.projectId !== 'default' ? workspaces.find(entry => entry.id === item.projectId) : undefined
@@ -260,6 +260,7 @@ function ProposalRow({
   const entries = pendingEntries(proposal)
   const title = escapeSecurityText(proposal.goal ?? entries[0]?.title ?? '')
   const updatedAt = cardUpdatedAt(card)
+  const now = useHostNow()
   return (
     <li className="work-board-row" data-kind="proposal" data-work-proposal={proposal.id} data-external={proposal.external ? '' : undefined}>
       <button
@@ -287,7 +288,7 @@ function ProposalRow({
           <ProposedBy proposal={proposal} shell={shell} />
         </span>
         <time className="work-board-row-time" dateTime={updatedAt}>
-          {relativeTime(updatedAt, new Date(hostNow()))}
+          {relativeTime(updatedAt, new Date(now))}
         </time>
       </button>
     </li>

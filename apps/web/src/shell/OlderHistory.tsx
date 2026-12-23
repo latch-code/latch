@@ -169,12 +169,13 @@ export function usePrintWholeHistory(detail: Held | null, onFailed: (text: strin
   const failed = useRef(onFailed)
   failed.current = onFailed
   const pending = useRef<string | null>(null)
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    open.current = sessionId
+    return () => {
+      // Gone, or off stage: what is on the page now is not what was asked for.
       open.current = null
-    },
-    [],
-  )
+    }
+  }, [sessionId])
   useEffect(() => {
     if (sessionId === null || !older) return
     const key = (event: KeyboardEvent) => {

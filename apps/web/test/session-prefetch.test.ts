@@ -4,14 +4,18 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { AppSnapshot, CustomAgent, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { emptyHistoryFacts } from '@latch-code/protocol'
-import { api, ApiError } from '../src/core/api.ts'
+import { ApiError, pageApi } from '../src/core/api.ts'
 import { loadOlderHistory, useHistoryLoad } from '../src/core/sessionHistory.ts'
 import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
 import { useHarness } from '../src/core/useHarness.ts'
 import { ROW_REST_MS, useRowPrefetch } from '../src/hooks/useRowPrefetch.ts'
 import { useOlderHistory } from '../src/shell/OlderHistory.tsx'
 
-vi.mock('../src/core/api.ts', async original => ({ ...(await original<typeof import('../src/core/api.ts')>()), api: vi.fn() }))
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 vi.mock('../src/core/eventStream.ts', async original => ({
   ...(await original<typeof import('../src/core/eventStream.ts')>()),
   connectEventStream: vi.fn(),
@@ -20,7 +24,7 @@ vi.mock('../src/core/eventStream.ts', async original => ({
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
-  vi.mocked(api).mockReset()
+  api.mockReset()
 })
 
 const time = '2026-12-05T00:00:00.000Z'
@@ -65,7 +69,7 @@ it('reads a session ahead of its opening, one at a time and never on a hidden pa
   document.body.append(container)
   const root = createRoot(container)
   const reads: Array<{ path: string; signal: AbortSignal | undefined; answer: (value: TaskDetail) => void }> = []
-  vi.mocked(api).mockImplementation((path, options) => {
+  api.mockImplementation((path, options) => {
     if (path === 'snapshot') return Promise.resolve(snapshot())
     if (path === 'tasks/open?history=tail') return Promise.resolve(detail('open'))
     return new Promise(resolve => {
@@ -187,7 +191,7 @@ it('adopts the selected prefetch and lets a newer selection proceed while the pr
   const reads: Array<{ path: string; signal: AbortSignal | undefined; answer: (value: TaskDetail) => void }> = []
   let holdSnapshot = false
   let resolveHeldSnapshot: ((value: AppSnapshot) => void) | undefined
-  vi.mocked(api).mockImplementation((path, options) => {
+  api.mockImplementation((path, options) => {
     if (path === 'snapshot') {
       if (!holdSnapshot) return Promise.resolve(snapshot())
       return new Promise<AppSnapshot>(resolve => {
@@ -296,7 +300,7 @@ it.each(['updated', 'failed', 'switched', 'revoked', 'following', 'offscreen'] a
     })
     let signal: AbortSignal | undefined
     let requests = 0
-    vi.mocked(api).mockImplementation(async (path, options) => {
+    api.mockImplementation(async (path, options) => {
       if (path === 'snapshot') return { ...listing, device: { ...listing.device } }
       if (path === 'tasks/open/history?before=before') {
         signal = options?.signal
@@ -388,7 +392,7 @@ it.each(['unchanged', 'updated', 'switched'] as const)('holds a stale history cu
   let recovering = false
   let polls = 0
   let pages = 0
-  vi.mocked(api).mockImplementation(async path => {
+  api.mockImplementation(async path => {
     if (path === 'snapshot') {
       if (recovering) {
         enter()
@@ -488,7 +492,7 @@ it('adoptAgent immediately exposes a created Agent, preserves it across older in
   }
   const pendingListings: Array<(value: AppSnapshot) => void> = []
   let listingCount = 0
-  vi.mocked(api).mockImplementation(async path => {
+  api.mockImplementation(async path => {
     if (path === 'snapshot') {
       listingCount++
       if (listingCount === 1) return agentBaseSnapshot()

@@ -7,7 +7,8 @@ import {
   type EnrollmentInvitationOffer,
   type EnrollmentView,
 } from '@latch-code/protocol'
-import { api, ApiError, errorMessage } from './api.ts'
+// Signing this page in: always with the Host that served it.
+import { ApiError, errorMessage, pageApi as api } from './api.ts'
 import {
   base64urlDecode,
   browserKeySupport,

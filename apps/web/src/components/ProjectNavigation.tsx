@@ -92,6 +92,11 @@ export interface ProjectNavigationActions {
   onEditProject?: (id: string) => void
 }
 
+/** Before the sessions of no project: a dot in the box a project's icon takes, so every heading's name starts in one line. */
+export function NoProjectMark() {
+  return <span className="shelf-lead shelf-lead-none" aria-hidden="true" />
+}
+
 /**
  * A shelf's header (20): its name, the chevron that folds it (on hover, or always while folded), and at the right a
  * count or the shelf's actions, which take the count's place on hover. Folded, the count has the mark of what it hides

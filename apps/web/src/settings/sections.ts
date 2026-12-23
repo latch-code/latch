@@ -1,8 +1,8 @@
 import type { AppSnapshot } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
-import { deviceAccess, type DeviceAccess } from '../core/permissions.ts'
+import type { DeviceAccess } from '../core/permissions.ts'
 import { computerName, SETTINGS_ADMIN_HIDDEN } from '../core/securityCopy.ts'
-import { currentShell, shellComputers, shellRemoteControl } from '../core/shell.ts'
+import { shellComputers } from '../core/shell.ts'
 import type { SettingsSection } from '../shell/routes.ts'
 
 export type { SettingsSection }
@@ -86,11 +86,32 @@ export function hiddenSectionsCaption(snapshot: AppSnapshot, access: DeviceAcces
     : undefined
 }
 
+/** Sections whose configuration belongs to a specific Host (and can be switched across computers in-place). */
+const HOST_SCOPED_SECTIONS: ReadonlySet<SettingsSection> = new Set([
+  'workspaces',
+  'providers',
+  'engines',
+  'teams',
+  'mcp',
+  'extensions',
+  'plugins',
+  'devices',
+  'relays',
+  'data',
+])
+
+export function isHostScopedSection(section: SettingsSection | null | undefined): boolean {
+  return section !== null && section !== undefined && HOST_SCOPED_SECTIONS.has(section)
+}
+
 /** Sections manageable over the SSH control plane even without HTTP `admin` scope. */
 const REMOTE_CONTROL_SECTIONS: ReadonlySet<SettingsSection> = new Set(['workspaces', 'engines', 'providers'])
 
-export function settingsSections(snapshot: AppSnapshot, access: DeviceAccess = deviceAccess(snapshot, currentShell())): SettingsSection[] {
-  const remoteManaged = shellRemoteControl() !== null
+/**
+ * The sections this device may open for the Host that sent `snapshot`. `remoteManaged`: that computer is controlled over
+ * SSH from this Mac, which opens its projects, Harnesses and model services without the `admin` scope.
+ */
+export function settingsSections(snapshot: AppSnapshot, access: DeviceAccess, remoteManaged = false): SettingsSection[] {
   return SETTINGS_SECTION_META.filter(
     section =>
       (access.admin || !section.admin || (remoteManaged && REMOTE_CONTROL_SECTIONS.has(section.id)))

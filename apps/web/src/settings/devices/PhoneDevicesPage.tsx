@@ -4,7 +4,8 @@ import type { AppSnapshot, Device } from '@latch-code/protocol'
 import { InlineNotice, Menu, Toast } from '@latch-code/ui'
 import { ConfirmDialog } from '../../components/overlays.tsx'
 import { VisibleText } from '../../components/VisibleText.tsx'
-import { api, errorMessage, MessageError } from '../../core/api.ts'
+import { errorMessage, MessageError } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import type { DeviceAccess } from '../../core/permissions.ts'
 import { computerName, DEVICES_COPY as COPY } from '../../core/securityCopy.ts'
 import { currentShell } from '../../core/shell.ts'
@@ -25,6 +26,7 @@ const PHONE_COPY = defineCopy({ actions: (name: string) => `${name} 的操作` }
 
 /** The device list while this page is open. Without 管理此 Host the Host lists none, and a device sees only itself. */
 function useDevices(current: AppSnapshot['device'], admin: boolean) {
+  const api = useApi()
   const [devices, setDevices] = useSectionRead('devices')
   const [error, setError] = useState('')
   const generation = useRef(0),
@@ -42,7 +44,7 @@ function useDevices(current: AppSnapshot['device'], admin: boolean) {
       setError(errorMessage(cause))
       if (readDenied(cause)) setDevices(null)
     }
-  }, [admin, setDevices])
+  }, [api, admin, setDevices])
   useEffect(() => {
     mounted.current = true
     void load()
@@ -64,6 +66,7 @@ function useDevices(current: AppSnapshot['device'], admin: boolean) {
  * the Latch app's main process makes and hands them out, and the Host still enforces all of it.
  */
 export function PhoneDevicesPage({ snapshot, access, onChanged }: { snapshot: AppSnapshot; access: DeviceAccess; onChanged: () => void }) {
+  const api = useApi()
   const { phone } = useContext(NavigationContext)
   const { devices, error, load } = useDevices(snapshot.device, access.admin)
   const [chosen, setChosen] = useState<string | null>(null)

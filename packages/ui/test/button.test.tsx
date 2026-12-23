@@ -286,7 +286,8 @@ describe('buttons', () => {
     // The inline hint's ⓘ is a mark with a tooltip, not a button: nothing to press.
     expect(screen.container.querySelectorAll('.ui-hint .ui-icon-button')).toHaveLength(0)
     expect(screen.container.querySelectorAll('.ui-hint .ui-hint-more')).toHaveLength(1)
-    expect(screen.container.querySelector('.ui-hint[data-tip] .ui-hint-lead')).toBeNull()
+    // One mark at most: none before the words where the ⓘ follows them.
+    expect(screen.container.querySelector('.ui-hint-lead')).toBeNull()
     await userEvent.keyboard('{Tab}')
     expect(document.activeElement).toBe(label)
     await expect.poll(openTooltips).toEqual(['按这台 Mac 当前的时区。'])

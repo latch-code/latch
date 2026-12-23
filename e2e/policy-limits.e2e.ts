@@ -253,7 +253,7 @@ describe('what this computer can take back', () => {
     await enrollBrowser(elsewhere, host, { name: 'elsewhere', scopes: ['view', 'run', 'approve:standard', 'admin'] })
     const there = await openSettings(elsewhere)
     await openSection(there, '模型服务')
-    await there.getByRole('heading', { name: '模型服务', exact: true }).waitFor()
+    await there.getByRole('heading', { name: '模型服务', exact: true }).first().waitFor()
     await elsewhere.waitForTimeout(300)
     expect(await there.getByRole('heading', { name: '已确认的地址', exact: true }).count()).toBe(0)
     await remote.close()
@@ -292,11 +292,7 @@ describe('what this computer can take back', () => {
     await page.getByRole('searchbox', { name: '搜索模型', exact: true }).filter({ visible: true }).first().fill('model-b')
     await page.getByRole('menuitemradio', { name: /model-b/u }).click()
     await page.locator('.composer-stack .composer-input [role="textbox"]').filter({ visible: true }).fill('这一次用另一个模型')
-    await page
-      .locator('.composer-stack')
-      .filter({ visible: true })
-      .getByRole('button', { name: /发送|开始/u })
-      .click()
+    await page.locator('.composer-stack').filter({ visible: true }).getByRole('button', { name: '发送', exact: true }).click()
     await expect
       .poll(async () => {
         const { tasks } = await local.json<{ tasks: Array<{ id: string }> }>('snapshot')

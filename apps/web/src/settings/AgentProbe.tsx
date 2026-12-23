@@ -3,7 +3,8 @@ import { Play } from 'lucide-react'
 import { AGENT_PROBE_MAX_MS, type AgentProbeResult, type AgentSettings } from '@latch-code/protocol'
 import { Button, Hint, InlineNotice, CopyButton } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { api, inlineError, isUncertain } from '../core/api.ts'
+import { inlineError, isUncertain } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { dateTime } from '../format.ts'
 import { NoteLine, SettingsGroup, SettingsRow } from './common.tsx'
 import { defineCopy, formatNumber, listText, plural } from '../core/i18n.ts'
@@ -111,6 +112,7 @@ export function AgentProbe({
   disabled?: boolean
   onSaved(): void
 }) {
+  const api = useApi()
   const [result, setResult] = useState(agent.lastProbe)
   const [seen, setSeen] = useState(agent.lastProbe)
   const [busy, setBusy] = useState(false)

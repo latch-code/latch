@@ -403,7 +403,8 @@ it.each([
           await expect.poll(() => newInput.evaluate(element => element === document.activeElement)).toBe(true)
           expect(await page.locator('main.workspace').getAttribute('inert')).toBe('')
           await newInput.fill('新会话草稿')
-          expect(await opens('draft')).toEqual(controls)
+          // This Host has one Harness: a new session names it, with no menu to open.
+          expect(await opens('draft')).toEqual(controls.filter(control => control !== 'harness'))
           expect(await promptValue(newInput)).toBe('新会话草稿')
           await choose(page, '键位浮层的运行中会话')
           await stayed()

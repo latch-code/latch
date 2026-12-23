@@ -187,7 +187,7 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
       await chip(page).click()
       await surface(page).waitFor()
       // Scoped to this Harness: its windows, each the one limit-window component, then the plan and the masked account.
-      expect(await surface(page).getByRole('region').count()).toBe(1)
+      await expect.poll(() => surface(page).getByRole('region').count()).toBe(1)
       const rows = surface(page).locator('.limit-window')
       expect(await rows.count()).toBe(2)
       expect(await rows.locator('.limit-window-name').allTextContents()).toEqual(['5 小时', '每周'])

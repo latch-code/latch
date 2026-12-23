@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ensureTeamStyles } from './loadTeamStyles.ts'
 import {
   canPropose,
   type CustomAgentSummary,
@@ -17,6 +16,7 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import type { PermissionView } from '../composer/permission.ts'
 import { findHarness, harnessName, readChoice } from '../composerChoice.ts'
 import { useLocale } from '../core/i18n.ts'
+import { useApi } from '../core/hostScope.tsx'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { AutoTeamEdits } from './AutoTeamEdits.tsx'
 import { TEAM_COPY } from './copy.ts'
@@ -100,6 +100,7 @@ function TeamPanel({
   onManagePresets,
   computer,
 }: TeamEntryProps) {
+  const api = useApi()
   const close = useLayerClose()
   const ready = useMemo(() => autoPickHarnesses(catalog), [catalog])
   const key = draftKey(deviceId, summary.id)
@@ -126,7 +127,7 @@ function TeamPanel({
   const editsOffered = supportsAutoTeamEdits(catalog, access.scopes, leadHarness)
 
   const { status, start, forget } = useTeamStart(key, summary.id, refresh)
-  const remembered = useMemo(() => readChoice(deviceId), [deviceId])
+  const remembered = useMemo(() => readChoice(api, deviceId), [api, deviceId])
   const place = { projectId: summary.workspaceId, access }
 
   const [splitting, setSplitting] = useState(false)
@@ -458,7 +459,7 @@ function TeamPanel({
 export function TeamEntry(props: TeamEntryProps) {
   useLocale()
   return (
-    <div className="codex-team-control" onPointerEnter={ensureTeamStyles} onFocus={ensureTeamStyles}>
+    <div className="codex-team-control">
       <Popover
         label={TEAM_COPY.team}
         size="xl"

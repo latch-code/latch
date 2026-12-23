@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { ListTree } from 'lucide-react'
 import type { ProjectFolderBranches, WorkspaceInfo } from '@latch-code/protocol'
 import { BranchGlyph, Button, EditGlyph, FolderGlyph, Icon, InlineNotice, Popover, Tooltip, useLayerClose } from '@latch-code/ui'
-import { api, errorMessage } from '../core/api.ts'
+import { errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { BranchName } from './MiddleEllipsis.tsx'
 import { ProjectIcon, projectFolderLabels, projectFolders, projectName } from '../projects.tsx'
@@ -99,6 +100,7 @@ function SummaryBody({ project, canReadBranches, onEdit }: SummaryProps) {
 
 /** Mounted for one open summary and one ordered set of folder identities. */
 function FolderList({ project, canReadBranches }: Pick<SummaryProps, 'project' | 'canReadBranches'>) {
+  const api = useApi()
   const [branches, setBranches] = useState<ProjectFolderBranches>()
   const [error, setError] = useState('')
   useEffect(() => {
@@ -129,7 +131,7 @@ function FolderList({ project, canReadBranches }: Pick<SummaryProps, 'project' |
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', read)
     }
-  }, [project.id, canReadBranches])
+  }, [project.id, canReadBranches, api])
   const folders = projectFolders(project)
   const names = projectFolderLabels(folders)
   return (

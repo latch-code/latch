@@ -3,14 +3,18 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, TaskDeltaEvent, TaskDetail, TaskStateEvent } from '@latch-code/protocol'
-import { api } from '../src/core/api.ts'
+import { pageApi } from '../src/core/api.ts'
 import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
 import { bodyOnlyChange, LiveDetail, useLiveDetail } from '../src/core/liveDetail.ts'
 import { TaskStreamProjection } from '../src/core/taskStream.ts'
 import { useHarness } from '../src/core/useHarness.ts'
 import { newestTurnOf } from '../src/shell/ConversationHeader.tsx'
 
-vi.mock('../src/core/api.ts', async original => ({ ...(await original<typeof import('../src/core/api.ts')>()), api: vi.fn() }))
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 vi.mock('../src/core/eventStream.ts', async original => ({
   ...(await original<typeof import('../src/core/eventStream.ts')>()),
   connectEventStream: vi.fn(),
@@ -215,7 +219,7 @@ it('keeps the root detail and snapshot, which the shell and sidebar read, still 
       pairedBy: { method: 'invitation' },
     },
   })
-  vi.mocked(api).mockImplementation(async path => (path === 'snapshot' ? snapshot() : full(1, 0, '').detail))
+  api.mockImplementation(async path => (path === 'snapshot' ? snapshot() : full(1, 0, '').detail))
   let handlers!: EventStreamHandlers
   vi.mocked(connectEventStream).mockImplementation((_url, next) => {
     handlers = next
@@ -306,7 +310,7 @@ it('publishes a message change at once, keeping the history objects it leaves al
       pairedBy: { method: 'invitation' },
     },
   })
-  vi.mocked(api).mockImplementation(async path => (path === 'snapshot' ? snapshot() : full(1, 0, '').detail))
+  api.mockImplementation(async path => (path === 'snapshot' ? snapshot() : full(1, 0, '').detail))
   let handlers!: EventStreamHandlers
   vi.mocked(connectEventStream).mockImplementation((_url, next) => {
     handlers = next

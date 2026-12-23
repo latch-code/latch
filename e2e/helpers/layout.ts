@@ -3,9 +3,12 @@ import { expect } from 'vitest'
 
 /** Child-frame coordinates do not reflect the parent shell's changing grid tracks during a transition. */
 export async function settleShell(page: Page): Promise<void> {
-  await page.locator('.app-shell').evaluate(async element => {
+  const shells = page.locator('.app-shell')
+  await shells.first().waitFor({ state: 'attached' })
+  // In the desktop app another computer's workbench is a second shell over this Mac's.
+  await shells.evaluateAll(async elements => {
     await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))
-    await Promise.allSettled(element.getAnimations().map(animation => animation.finished))
+    await Promise.allSettled(elements.flatMap(element => element.getAnimations().map(animation => animation.finished)))
   })
 }
 
@@ -145,6 +148,8 @@ export async function showShelvesWhole(page: Page): Promise<void> {
 
 /** Opens an exact Host session through the visible history, project tree or tablet drawer. */
 export async function openSession(page: Page, sessionId: string): Promise<void> {
+  // Which way in there is shows only once the shell is drawn, which a page just reloaded has not done yet.
+  await settleShell(page)
   if ((await page.locator('.phone-tabs').count()) > 0) {
     if ((await page.locator('.app-shell').getAttribute('data-entry')) !== 'sessions')
       await page.locator('.phone-tabs').getByRole('button', { name: 'Code', exact: true }).click()

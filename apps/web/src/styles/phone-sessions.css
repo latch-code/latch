@@ -312,3 +312,14 @@ button.phone-list-host:focus-visible {
     transition: opacity var(--m-micro) var(--e-micro);
   }
 }
+/* The review pill under a session on a phone. */
+.phone-row-review {
+  display: flex;
+  align-items: center;
+  /* The 44px tap area of the button fits the strip, so it never reaches the row above. */
+  height: 44px;
+  margin-top: calc(-1 * var(--sp-8));
+}
+.phone-row-review > .ui-button {
+  max-width: 100%;
+}

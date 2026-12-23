@@ -2,7 +2,8 @@ import { useRef, useState } from 'react'
 
 import type { Handoff, HandoffReturn } from '@latch-code/protocol'
 import { Button, Checkbox, ICON_STROKE, IconButton, InlineNotice, StatusWord, TextAreaField, EnterGlyph, CloseGlyph } from '@latch-code/ui'
-import { api, newRequestId } from '../core/api.ts'
+import { newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import {
@@ -88,6 +89,7 @@ const COPY = defineCopy(
  * also when no result is due.
  */
 export function TargetHandoffDock({ shell, handoffs }: { shell: ShellState; handoffs: SessionHandoffs }) {
+  const api = useApi()
   const { current, snapshot, access, connection, catalog } = shell
   const [open, setOpen] = useState(false)
   const [summary, setSummary] = useState('')
@@ -179,7 +181,7 @@ export function TargetHandoffDock({ shell, handoffs }: { shell: ShellState; hand
           choice,
           hash:
             choice.kind === 'file'
-              ? await fileHash(here, choice.file)
+              ? await fileHash(api, here, choice.file)
               : await sha256Hex(current.messages.find(message => message.id === choice.messageId)?.text ?? ''),
         })),
       )

@@ -421,8 +421,9 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
   )
   // Aggregate online remote computers' waiting/failed/running Agents & Rooms into the unified command center on this Mac.
   const remoteActivity = useMemo(() => {
-    if (locked || currentShell()?.remote || !shell.desktopComputers?.computers.length) {
-      return { attention: [], running: [] }
+    const computerList = shell.desktopComputers?.computers ?? []
+    if (locked || currentShell()?.remote || !computerList.length) {
+      return { attention: [], running: [], agents: [], upcoming: [] }
     }
     const remoteAttention: Array<{
       key: string
@@ -445,7 +446,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
       avatar?: Exclude<import('@latch-code/protocol').AgentAvatar, { kind: 'image' }>
       at: string
     }> = []
-    for (const computer of shell.desktopComputers.computers) {
+    for (const computer of computerList) {
       if (computer.local || computer.state !== 'online') continue
       for (const agent of computer.agents ?? []) {
         if (agent.status === 'waiting' || agent.status === 'failed') {
@@ -498,7 +499,50 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
         }
       }
     }
-    return { attention: remoteAttention, running: remoteRunning }
+    const remoteAgents: Array<{
+      key: string
+      hostId: string
+      computerName: string
+      agent: NonNullable<(typeof computerList)[number]['agents']>[number]
+    }> = []
+    const remoteUpcoming: Array<{
+      key: string
+      hostId: string
+      computerName: string
+      timezone?: string
+      scheduleId: string
+      name: string
+      agentId?: string
+      agentName?: string
+      at: string
+    }> = []
+    for (const computer of computerList) {
+      if (computer.local || computer.state !== 'online') continue
+      for (const agent of computer.agents ?? []) {
+        remoteAgents.push({
+          key: `remote-card:${computer.hostId}:${agent.id}`,
+          hostId: computer.hostId,
+          computerName: computer.name,
+          agent,
+        })
+      }
+      for (const sched of computer.schedules ?? []) {
+        if (!sched.enabled || !sched.nextRunAt) continue
+        remoteUpcoming.push({
+          key: `remote-sched:${computer.hostId}:${sched.id}`,
+          hostId: computer.hostId,
+          computerName: computer.name,
+          ...(computer.timezone ? { timezone: computer.timezone } : {}),
+          scheduleId: sched.id,
+          name: sched.name,
+          ...(sched.customAgentId ? { agentId: sched.customAgentId } : {}),
+          ...(sched.agentName ? { agentName: sched.agentName } : {}),
+          at: sched.nextRunAt,
+        })
+      }
+    }
+    remoteUpcoming.sort((a, b) => a.at.localeCompare(b.at))
+    return { attention: remoteAttention, running: remoteRunning, agents: remoteAgents, upcoming: remoteUpcoming }
   }, [locked, shell.desktopComputers?.computers])
   if (locked)
     return (
@@ -520,17 +564,19 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
     + extraAttention.held.length
     + remoteActivity.attention.length
   const runningTotal = running.length + runningRooms.length + extraAttention.runningDelegated.length + remoteActivity.running.length
+  const totalAgentsCount = liveAgents.length + remoteActivity.agents.length
   const showAgentCards =
     !compact
-    && liveAgents.length > 0
-    && (liveAgents.length > 1
+    && totalAgentsCount > 0
+    && (totalAgentsCount > 1
       || activeRooms.length > 0
       || attentionTotal > 0
       || runningTotal > 0
       || Boolean(recent)
       || incoming.length > 0
       || results.length > 0
-      || upcoming.length > 0)
+      || upcoming.length > 0
+      || remoteActivity.upcoming.length > 0)
   return (
     <div className={compact ? 'agents-home agents-home-compact' : 'workbench-home agents-home'}>
       <div className="agents-home-content">
@@ -798,7 +844,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
             <header className="work-overview-group-heading">
               <Icon icon={OverviewGlyph} size={16} />
               <h3>{HOME_COPY.yourAgents}</h3>
-              <Count value={liveAgents.length} />
+              <Count value={totalAgentsCount} />
               {online && (
                 <div className="agents-roster-head-actions">
                   {shell.catalog?.features?.teamPresets && (
@@ -891,6 +937,48 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                   </li>
                 )
               })}
+              {remoteActivity.agents.map(({ key, hostId, computerName, agent }) => (
+                <li key={key} className="agent-overview-card" data-overview-remote-agent={`${hostId}:${agent.id}`}>
+                  <div className="agent-overview-card-head">
+                    <RemoteAgentAvatar
+                      agent={{ name: agent.name, ...(agent.avatar ? { avatar: agent.avatar } : {}) }}
+                      size={32}
+                      state={agent.status}
+                    />
+                    <div className="agent-overview-card-info">
+                      <strong className="agent-overview-card-name">
+                        <VisibleText text={agent.name} />
+                      </strong>
+                      <span className="agent-overview-card-duty">
+                        <span className="agents-home-computer-chip">{computerName}</span>
+                      </span>
+                    </div>
+                    {agent.status === 'waiting' ? (
+                      <StatusWord tone="warn">{HOME_COPY.remoteWaiting}</StatusWord>
+                    ) : agent.status === 'failed' ? (
+                      <StatusWord tone="failed">{HOME_COPY.remoteFailed}</StatusWord>
+                    ) : agent.status === 'running' ? (
+                      <StatusWord tone="running">{HOME_COPY.runningBadge}</StatusWord>
+                    ) : null}
+                  </div>
+                  <div className="agent-overview-card-actions">
+                    <Button
+                      size="xs"
+                      variant={agent.status === 'waiting' ? 'outline' : 'ghost'}
+                      icon={OverviewGlyph}
+                      onClick={() => shell.navigateComputer(hostId, { kind: 'agent', agentId: agent.id, tab: 'home' })}>
+                      {HOME_COPY.openHome}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      icon={MessageGlyph}
+                      onClick={() => shell.navigateComputer(hostId, { kind: 'agent', agentId: agent.id })}>
+                      {HOME_COPY.openChat}
+                    </Button>
+                  </div>
+                </li>
+              ))}
             </ul>
           </section>
         )}
@@ -1011,7 +1099,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                   </>
                 ))}
         <ExternalMessages shell={shell} showOwner />
-        {upcoming.length > 0 && (
+        {(upcoming.length > 0 || remoteActivity.upcoming.length > 0) && (
           <section aria-label={COPY.nextRun}>
             <header className="work-overview-group-heading">
               <Icon icon={ScheduleGlyph} size={16} />
@@ -1032,6 +1120,39 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                   </li>
                 )
               })}
+              {remoteActivity.upcoming.slice(0, OVERVIEW_ROWS).map(item => (
+                <li key={item.key}>
+                  <Button
+                    variant="ghost"
+                    className="agents-home-schedule-row"
+                    onClick={() => {
+                      if (item.agentId) shell.navigateComputer(item.hostId, { kind: 'agent', agentId: item.agentId, tab: 'schedules' })
+                      else shell.switchToComputer(item.hostId)
+                    }}>
+                    <Icon icon={ScheduleGlyph} size={16} />
+                    <span className="agents-home-schedule-text">
+                      <span className="work-overview-row-title">
+                        <VisibleText text={item.name} />
+                      </span>
+                      <span className="work-overview-row-context">
+                        <span className="agents-home-computer-chip">
+                          {item.computerName}
+                          {item.timezone ? ` · ${item.timezone}` : ''}
+                        </span>
+                        {item.agentName && (
+                          <span>
+                            <VisibleText text={item.agentName} />
+                          </span>
+                        )}
+                        <time dateTime={item.at}>{whenWords(item.at, now)}</time>
+                      </span>
+                    </span>
+                    <span className="agents-home-link">
+                      <Icon icon={ChevronRightGlyph} size={14} />
+                    </span>
+                  </Button>
+                </li>
+              ))}
             </ul>
           </section>
         )}

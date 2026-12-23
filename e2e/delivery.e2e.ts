@@ -260,7 +260,7 @@ touch '${control}/commit-ran'`,
     await shots(page, 'committed', true)
     await primary.click()
     await panel.getByText('已设为上游', { exact: false }).waitFor()
-    expect(git(remote, 'rev-parse', 'main')).toBe(git(repo, 'rev-parse', 'HEAD'))
+    expect(git(scratch, '--git-dir', remote, 'rev-parse', 'main')).toBe(git(repo, 'rev-parse', 'HEAD'))
     // Nothing fetched yet: the branch is pushed, and no behind count claims it is up to date.
     await panel.getByText('已推送', { exact: true }).waitFor()
     expect(await panel.getByText('已是最新').count()).toBe(0)
@@ -315,7 +315,7 @@ touch '${control}/commit-ran'`,
     await panel.locator('.delivery-line', { hasText: '已推送到' }).waitFor()
     expect(pushes.slice(before)).toEqual([unknownId, unknownId])
     await rm(join(repo, 'installing.txt'))
-    expect(git(remote, 'rev-parse', 'main')).toBe(git(repo, 'rev-parse', 'HEAD'))
+    expect(git(scratch, '--git-dir', remote, 'rev-parse', 'main')).toBe(git(repo, 'rev-parse', 'HEAD'))
 
     // A turn waiting in this folder: staging and committing wait for it.
     await writeFile(join(repo, 'during.txt'), 'x\n')
@@ -366,7 +366,7 @@ touch '${control}/commit-ran'`,
     expect(git(repo, 'log', '-1', '--format=%s')).toBe('commit from the phone')
     await lockedPanel.getByRole('button', { name: '推送', exact: true }).click()
     await lockedPanel.locator('.delivery-line', { hasText: '已推送到' }).waitFor()
-    expect(git(remote, 'rev-parse', 'main')).toBe(git(repo, 'rev-parse', 'HEAD'))
+    expect(git(scratch, '--git-dir', remote, 'rev-parse', 'main')).toBe(git(repo, 'rev-parse', 'HEAD'))
     await noHorizontalOverflow(locked.page)
     await shots(locked.page, 'locked')
 
@@ -606,7 +606,7 @@ it('keeps a retried push and PR unknown on a refusal, shows it, and lets the pag
           throw new Error(`No pushed line (new request sent: ${sent}); the panel shows: ${await panel.innerText()}`, { cause })
         })
       expect(pushes.at(-1)).not.toBe(unknownId)
-      expect(execFileSync('git', ['rev-parse', branchName], { cwd: bare, env }).toString('utf8').trim()).toBe(git('rev-parse', 'HEAD'))
+      expect(git('--git-dir', bare, 'rev-parse', branchName)).toBe(git('rev-parse', 'HEAD'))
 
       // A PR whose answer never came (gh made it, then took longer than the Host waits): the same, for 创建 PR.
       await gh.update(state => {

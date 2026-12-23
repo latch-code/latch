@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMinuteClock } from '../core/hostClock.ts'
+import { useApi } from '../core/hostScope.tsx'
 import type { AgentBatch, AgentBatchItem, AgentMention, Handoff, HandoffSummary } from '@latch-code/protocol'
 import { Button, ChevronDownGlyph, ChevronRightGlyph, CodeGlyph, Icon, InlineNotice, MessageGlyph, StatusWord } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -139,6 +140,7 @@ export function BatchProvider({
 
 /** Expanding one old result should not read every page between that result and today. */
 function useBatchMention(batch: AgentBatch, item: AgentBatchItem, view: Context) {
+  const api = useApi()
   const { agentMentions } = view.shell
   const id = item.kind === 'consult' ? item.mentionId : undefined
   const live = id ? view.mentions.get(id) : undefined
@@ -149,7 +151,7 @@ function useBatchMention(batch: AgentBatch, item: AgentBatchItem, view: Context)
   useEffect(() => {
     if (!lookup) return undefined
     const controller = new AbortController()
-    void readMention(source, lookup, controller.signal).then(
+    void readMention(api, source, lookup, controller.signal).then(
       receipt => {
         if (!controller.signal.aborted) setRead({ id: lookup, receipt })
       },
@@ -158,7 +160,7 @@ function useBatchMention(batch: AgentBatch, item: AgentBatchItem, view: Context)
       },
     )
     return () => controller.abort()
-  }, [source, lookup, tick])
+  }, [api, source, lookup, tick])
   const exact = lookup && read?.id === lookup ? read : undefined
   const receipt = live ?? exact?.receipt
   const mention =

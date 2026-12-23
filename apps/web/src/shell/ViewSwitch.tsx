@@ -3,7 +3,7 @@ import { MessagesSquare, SquareKanban } from 'lucide-react'
 import { Count, Icon, SegmentedControl, useLivePrevious } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { currentShell } from '../core/shell.ts'
-import { switchWorkView, VIEW_NAMES, type WorkView } from '../preferences.ts'
+import { VIEW_NAMES, type WorkView } from '../preferences.ts'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
 import { BoardSurface } from './lazyRoutes.tsx'
 
@@ -22,13 +22,13 @@ export function ViewSwitch({
   waiting,
   className,
   icons = false,
-  onSwitch,
+  onView,
 }: {
   value: WorkView
   waiting: number
+  onView: (view: WorkView) => void
   className?: string
   icons?: boolean
-  onSwitch?: ((view: WorkView) => void) | undefined
 }) {
   useShortcutBindings()
   const keys = shortcutKeys('view', currentShell() !== null)
@@ -49,10 +49,7 @@ export function ViewSwitch({
       onOptionIntent={next => {
         if (next === 'board' && value !== 'board') BoardSurface.preload()
       }}
-      onValueChange={next => {
-        onSwitch?.(next)
-        switchWorkView(next)
-      }}
+      onValueChange={onView}
     />
   )
 }

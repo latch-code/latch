@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CustomAgent, CustomAgentDetail, CustomAgentPatch } from '@latch-code/protocol'
-import { api, newRequestId } from '../core/api.ts'
+import { newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
+import { useLasting, useMounted } from '../hooks/useMounted.ts'
 import { writeOutcome } from './model.ts'
 import { mergeSavedAgent } from './useAgentData.ts'
 import type { AgentWrite, WriteState } from './useAgentWrites.ts'
@@ -161,6 +163,7 @@ export function useAgentSettingsQueue({
   onDrained: (latestSaved: CustomAgent, accumulatedPatch: SettingsPatch) => void
   onConflictReload: () => void
 }): AgentSettingsQueue {
+  const api = useApi()
   const [serverAgent, setServerAgent] = useState<CustomAgentDetail['agent']>(agent)
   const serverRef = useRef<CustomAgentDetail['agent']>(agent)
   const [inFlightPatch, setInFlightPatch] = useState<SettingsPatch | undefined>()
@@ -174,18 +177,12 @@ export function useAgentSettingsQueue({
   const heldEntryRef = useRef<InFlightEntry | null>(null)
   const disabledRef = useRef(disabled)
   disabledRef.current = disabled
-  const mountedRef = useRef(true)
+  const mounted = useMounted()
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const callbacksRef = useRef({ onAdopt, onAdoptDetail, onDrained, onConflictReload })
   callbacksRef.current = { onAdopt, onAdoptDetail, onDrained, onConflictReload }
 
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-      clearTimeout(savedTimerRef.current)
-    }
-  }, [])
+  useLasting(() => () => clearTimeout(savedTimerRef.current), [])
 
   // Keep serverRef synchronized with newer authoritative props without mutating refs during a discarded render.
   const latestServer =
@@ -216,10 +213,10 @@ export function useAgentSettingsQueue({
 
   const flashJustSaved = useCallback(() => {
     clearTimeout(savedTimerRef.current)
-    if (!mountedRef.current) return
+    if (!mounted.current) return
     setJustSaved(true)
     savedTimerRef.current = setTimeout(() => {
-      if (mountedRef.current) setJustSaved(false)
+      if (mounted.current) setJustSaved(false)
     }, JUST_SAVED_MS)
   }, [])
 
@@ -228,7 +225,7 @@ export function useAgentSettingsQueue({
     const syntheticDetail: CustomAgentDetail = { agent: base, memories: [], memoryChanges: [], sessions: [] }
     const merged = mergeSavedAgent(syntheticDetail, saved).agent
     serverRef.current = merged
-    if (mountedRef.current) setServerAgent(merged)
+    if (mounted.current) setServerAgent(merged)
     return merged
   }, [])
 
@@ -236,10 +233,10 @@ export function useAgentSettingsQueue({
     if (inFlightRef.current || heldEntryRef.current) return
     let latestSaved: CustomAgent | undefined
     let accumulatedPatch: SettingsPatch | undefined
-    while (queuedRef.current && !heldEntryRef.current && mountedRef.current) {
+    while (queuedRef.current && !heldEntryRef.current && mounted.current) {
       const next = queuedRef.current
       queuedRef.current = null
-      if (mountedRef.current) setQueuedPatch(undefined)
+      if (mounted.current) setQueuedPatch(undefined)
 
       const baseAgent = serverRef.current
       const path = `custom-agents/${encodeURIComponent(baseAgent.id)}`
@@ -257,7 +254,7 @@ export function useAgentSettingsQueue({
         resolvers: next.resolvers,
       }
       inFlightRef.current = entry
-      if (mountedRef.current) {
+      if (mounted.current) {
         setInFlightPatch(entry.patch)
         if (entry.source === 'manual') setManualSaving(true)
         setNotice(prev => (prev && 'kind' in prev && prev.kind === 'unknown' ? prev : null))
@@ -273,7 +270,7 @@ export function useAgentSettingsQueue({
           if (outcome.kind === 'conflict' && entry.source === 'auto' && !retriedConflict) {
             try {
               const fresh = await api<CustomAgentDetail>(path)
-              if (!mountedRef.current || fresh.agent.id !== baseAgent.id) return undefined
+              if (!mounted.current || fresh.agent.id !== baseAgent.id) return undefined
               serverRef.current = fresh.agent
               setServerAgent(fresh.agent)
               callbacksRef.current.onAdoptDetail(fresh)
@@ -296,7 +293,7 @@ export function useAgentSettingsQueue({
 
       try {
         const saved = await execute(entry.write, false)
-        if (!mountedRef.current) return
+        if (!mounted.current) return
         inFlightRef.current = null
         setInFlightPatch(undefined)
         if (entry.source === 'manual') setManualSaving(false)
@@ -310,7 +307,7 @@ export function useAgentSettingsQueue({
           for (const resolve of entry.resolvers) resolve(undefined)
         }
       } catch (error) {
-        if (!mountedRef.current) return
+        if (!mounted.current) return
         const outcome = writeOutcome(error)
         inFlightRef.current = null
         if (entry.source === 'manual') setManualSaving(false)
@@ -343,11 +340,11 @@ export function useAgentSettingsQueue({
         }
       }
     }
-    if (latestSaved && accumulatedPatch && mountedRef.current) {
+    if (latestSaved && accumulatedPatch && mounted.current) {
       callbacksRef.current.onDrained(latestSaved, accumulatedPatch)
       flashJustSaved()
     }
-  }, [applySavedLocally, flashJustSaved])
+  }, [api, applySavedLocally, flashJustSaved])
 
   const submit = useCallback(
     (patch: SettingsPatch, source: PatchSource): Promise<CustomAgent | undefined> => {
@@ -380,7 +377,7 @@ export function useAgentSettingsQueue({
     setNotice({ write: heldEntry.write, phase: 'saving' })
     try {
       const saved = await api<CustomAgent>(heldEntry.write.path, { method: 'PATCH', body: heldEntry.write.body })
-      if (!mountedRef.current) return undefined
+      if (!mounted.current) return undefined
       inFlightRef.current = null
       heldEntryRef.current = null
       setInFlightPatch(undefined)
@@ -397,7 +394,7 @@ export function useAgentSettingsQueue({
       }
       return saved
     } catch (error) {
-      if (!mountedRef.current) return undefined
+      if (!mounted.current) return undefined
       const outcome = writeOutcome(error)
       inFlightRef.current = null
       if (heldEntry.source === 'manual') setManualSaving(false)
@@ -412,7 +409,7 @@ export function useAgentSettingsQueue({
       if (outcome.kind === 'conflict') callbacksRef.current.onConflictReload()
       return undefined
     }
-  }, [applySavedLocally, flashJustSaved, flush])
+  }, [api, applySavedLocally, flashJustSaved, flush])
 
   const clearNotice = useCallback(() => {
     setNotice(previous => (previous && 'kind' in previous && previous.kind === 'unknown' ? previous : null))

@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AppShellMessage, AppSnapshot, AppSummary, TaskSummary } from '@latch-code/protocol'
 import { appFrameCsp, readAppFrame } from '@latch-code/host/app-frame'
 import { ApiError, ApiTimeoutError } from '../src/core/api.ts'
+import { fakeHostApi } from './host-api.ts'
 import { AppFrame, FRAME_ALLOW, frameSource, hostInfo, isFrameReady } from '../src/plugin-pages/AppFrame.tsx'
 import {
   acceptFrameKey,
@@ -163,12 +164,14 @@ describe('the page frame element', () => {
     )
     expect(html).toMatch(/sandbox="allow-scripts"/u)
     expect(html).not.toContain('allow-same-origin')
-    expect(html).toMatch(/src="\/link\/app-frame\/runtime\.html#nonce=[a-f0-9]{32}"/u)
+    // Its address is set once the page listens for its first word.
+    expect(html).not.toContain('src=')
+    expect(frameSource(fakeHostApi(), 'c'.repeat(32), false)).toBe(`/link/app-frame/runtime.html#nonce=${'c'.repeat(32)}`)
     expect(html).toContain('referrerPolicy="no-referrer"')
     expect(html).toContain('inert=""')
     for (const feature of ['fullscreen', 'camera', 'microphone', 'clipboard-read', 'clipboard-write', 'display-capture'])
       expect(FRAME_ALLOW).toContain(`${feature} 'none'`)
-    expect(frameSource('c'.repeat(32), true)).toBe(`latch-frame://app/runtime.html#nonce=${'c'.repeat(32)}`)
+    expect(frameSource(fakeHostApi(), 'c'.repeat(32), true)).toBe(`latch-frame://app/runtime.html#nonce=${'c'.repeat(32)}`)
     const open = renderToStaticMarkup(
       createElement(AppFrame, {
         page: PAGE,

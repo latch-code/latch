@@ -1,10 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { PluginInfo, PluginPackageSummary } from '@latch-code/protocol'
 import { Button, InlineNotice, Switch } from '@latch-code/ui'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
-import { api, inlineError, type ApiOptions } from '../core/api.ts'
+import { inlineError, type ApiOptions } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { withConfirmation } from '../core/confirmations.ts'
 import { defineCopy } from '../core/i18n.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import { pluginInUseReason } from '../settings/pluginAssets.ts'
 import { invalidatePluginCache, peekPluginList, readPluginList } from '../settings/pluginCache.ts'
 import { pluginEnabledBody, PluginMutationDialog, type PluginMutationTarget } from '../settings/PluginMutationReview.tsx'
@@ -71,6 +73,7 @@ export function useInstalledPluginSwitch({
   revision: number | string | undefined
   onChanged: () => void
 }) {
+  const api = useApi()
   const available = active && editable && connected
   const key = 'latch:market-enabled:' + storageKey
   const writeSignal = useMarketWriteScope(key, available)
@@ -88,7 +91,7 @@ export function useInstalledPluginSwitch({
   const [retry, setRetry] = useState(0)
 
   // Keep the last runtime list across tab switches on the same Host/device so switches do not flash disabled.
-  useLayoutEffect(() => {
+  useLasting(() => {
     setTarget(null)
     setReadError('')
     setError('')
@@ -100,7 +103,7 @@ export function useInstalledPluginSwitch({
     if (!available) return
     const abort = new AbortController()
     const request = audience
-      ? readPluginList(audience, { signal: abort.signal, fresh: true })
+      ? readPluginList(api, audience, { signal: abort.signal, fresh: true })
       : api<{ plugins: PluginInfo[] }>('plugins', { signal: abort.signal }).then(result => result.plugins)
     void request.then(
       plugins => {
@@ -115,7 +118,7 @@ export function useInstalledPluginSwitch({
       },
     )
     return () => abort.abort()
-  }, [audience, available, key, revision, retry])
+  }, [api, audience, available, key, revision, retry])
 
   const send = async (change: Change) => {
     const signal = writeSignal()
@@ -126,7 +129,7 @@ export function useInstalledPluginSwitch({
     rememberPending(key, change)
     setPending(change)
     const { id, ...body } = change
-    const request = <T,>(path: string, options?: ApiOptions) => marketRequest<T>(signal, path, options)
+    const request = <T,>(path: string, options?: ApiOptions) => marketRequest<T>(api, signal, path, options)
     try {
       await withConfirmation(
         confirmation =>

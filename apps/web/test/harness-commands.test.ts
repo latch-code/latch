@@ -3,10 +3,14 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import type { HarnessCommandCatalogue } from '@latch-code/protocol'
-import { api } from '../src/core/api.ts'
+import { pageApi } from '../src/core/api.ts'
 import { useHarnessCommandsState } from '../src/hooks/useHarnessCommands.ts'
 
-vi.mock('../src/core/api.ts', () => ({ api: vi.fn() }))
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 
 function Draft({ index, scope, harnessId }: { index: number; scope: string; harnessId: string }) {
   const { catalogue, loading } = useHarnessCommandsState({ harnessId, mode: 'agent' }, scope)
@@ -16,7 +20,7 @@ function Draft({ index, scope, harnessId }: { index: number; scope: string; harn
 it('shares a pending lookup within the same authority and ignores a stale catalogue when the selection changes', async () => {
   type Reply = { catalogue: HarnessCommandCatalogue }
   const requests: Array<{ signal: AbortSignal; finish: (name: string) => void }> = []
-  vi.mocked(api).mockImplementation((_path, options) => {
+  api.mockImplementation((_path, options) => {
     const signal = options?.signal
     if (!signal) throw new Error('Expected a cancellable lookup')
     return new Promise<Reply>(resolve => {

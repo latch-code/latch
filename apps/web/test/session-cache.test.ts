@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChangeList, TurnChanges } from '@latch-code/protocol'
+import { pageApi } from '../src/core/api.ts'
 import {
   bindSessionCacheAuthority,
   changeListCache,
@@ -95,8 +96,8 @@ describe('session SWR cache & shared reads', () => {
 
     const c1 = new AbortController()
     const c2 = new AbortController()
-    const p1 = fetchTurnChangesShared('s1', c1.signal)
-    const p2 = fetchTurnChangesShared('s1', c2.signal)
+    const p1 = fetchTurnChangesShared(pageApi, 's1', c1.signal)
+    const p2 = fetchTurnChangesShared(pageApi, 's1', c2.signal)
     expect(fetchMock).toHaveBeenCalledTimes(1)
 
     c1.abort()
@@ -116,7 +117,7 @@ describe('session SWR cache & shared reads', () => {
     })
     vi.stubGlobal('fetch', listFetch)
     const c3 = new AbortController()
-    const p3 = fetchChangeListShared('s1', 'scope=turn', c3.signal)
+    const p3 = fetchChangeListShared(pageApi, 's1', 'scope=turn', c3.signal)
     c3.abort()
     await expect(p3).rejects.toMatchObject({ name: 'AbortError' })
     expect(listSignal?.aborted).toBe(true)
@@ -140,9 +141,9 @@ describe('session SWR cache & shared reads', () => {
 
     // A card's effect re-runs: its cleanup aborts the read it alone waited on, and the next run asks in the same tick.
     const first = new AbortController()
-    const before = fetchChangeListShared('s1', 'scope=turn&turn=t1', first.signal)
+    const before = fetchChangeListShared(pageApi, 's1', 'scope=turn&turn=t1', first.signal)
     first.abort()
-    const after = fetchChangeListShared('s1', 'scope=turn&turn=t1', new AbortController().signal)
+    const after = fetchChangeListShared(pageApi, 's1', 'scope=turn&turn=t1', new AbortController().signal)
     await expect(before).rejects.toMatchObject({ name: 'AbortError' })
     await expect(after).resolves.toEqual(undone)
     expect(fetchMock).toHaveBeenCalledTimes(2)
@@ -167,11 +168,11 @@ describe('session SWR cache & shared reads', () => {
       const undoneTurns: TurnChanges[] = []
 
       // The reads reach the Host before the undo and are still on their way back when the undo lands.
-      const earlyList = fetchChangeListShared('s1', 'scope=turn&turn=t1', new AbortController().signal)
-      const earlyTurns = fetchTurnChangesShared('s1', new AbortController().signal)
+      const earlyList = fetchChangeListShared(pageApi, 's1', 'scope=turn&turn=t1', new AbortController().signal)
+      const earlyTurns = fetchTurnChangesShared(pageApi, 's1', new AbortController().signal)
       forgetSessionChangesCache('s1')
-      const lateList = fetchChangeListShared('s1', 'scope=turn&turn=t1', new AbortController().signal)
-      const lateTurns = fetchTurnChangesShared('s1', new AbortController().signal)
+      const lateList = fetchChangeListShared(pageApi, 's1', 'scope=turn&turn=t1', new AbortController().signal)
+      const lateTurns = fetchTurnChangesShared(pageApi, 's1', new AbortController().signal)
       expect(fetchMock).toHaveBeenCalledTimes(4)
 
       const early = () => {

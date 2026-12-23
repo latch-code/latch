@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AppSnapshot, RunLive } from '@latch-code/protocol'
 import { AlertGlyph, CheckGlyph, Icon, Spinner, StatusGlyph, StatusSlot, WaitingGlyph, type SlotStatus } from '@latch-code/ui'
-import { hostNow, useTicker } from '../core/hostClock.ts'
+import { useHostNow, useTicker } from '../core/hostClock.ts'
 import { currentLocale, defineCopy, plural, useLocale } from '../core/i18n.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
 import { useSteady } from '../hooks/useSteady.ts'
@@ -47,7 +47,7 @@ const COPY = defineCopy(
  */
 export function RunningWords({ live, person = false }: { live: RunLive | undefined; person?: boolean }) {
   useTicker('second')
-  const words = runningWords(live, hostNow())
+  const words = runningWords(live, useHostNow())
   const said = person ? personActivity(live)?.words : undefined
   return <>{said ? words.replace(activityWords(live), said) : words}</>
 }
@@ -55,7 +55,7 @@ export function RunningWords({ live, person = false }: { live: RunLive | undefin
 /** The whole turn's working time, including earlier tools and excluding approval waits. Only this leaf ticks. */
 export function RunClock({ live, named = false }: { live: RunLive; named?: boolean }) {
   useTicker(live.runStartedAt ? 'second' : false)
-  const ms = runElapsed(live, hostNow())
+  const ms = runElapsed(live, useHostNow())
   if (ms === undefined) return null
   const clock = runClock(ms)
   return <span className="thinking-clock">{named ? COPY.turnTime(clock) : clock}</span>

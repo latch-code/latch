@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { GITHUB_LABEL_MAX, type AgentWakeOn, type GitHubWakeStatus } from '@latch-code/protocol'
 import { Button, Collapse, Hint, StatusWord, SwitchRow, TextField } from '@latch-code/ui'
-import { api } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { currentAgentDataAuthority, registerAgentDataCache } from './useAgentData.ts'
 import {
   WAKE_COPY as COPY,
@@ -21,21 +21,25 @@ registerAgentDataCache(() => {
 
 /** How looking is going, read while an event is on: hydrates from cache and revalidates in background. */
 function useWakeStatus(on: boolean): GitHubWakeStatus | undefined {
+  const api = useApi()
   const authority = currentAgentDataAuthority()
   const [status, setStatus] = useState<GitHubWakeStatus | undefined>(() =>
-    authority && cachedWakeStatus?.authority === authority ? cachedWakeStatus.value : undefined,
+    authority && cachedWakeStatus?.authority === api.scope + authority ? cachedWakeStatus.value : undefined,
   )
-  const load = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const next = await api<GitHubWakeStatus>('github/wakes', { signal })
-      if (signal?.aborted) return
-      const currentAuthority = currentAgentDataAuthority()
-      if (currentAuthority) cachedWakeStatus = { authority: currentAuthority, value: next }
-      setStatus(next)
-    } catch {
-      if (!signal?.aborted) setStatus(undefined)
-    }
-  }, [])
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const next = await api<GitHubWakeStatus>('github/wakes', { signal })
+        if (signal?.aborted) return
+        const currentAuthority = currentAgentDataAuthority()
+        if (currentAuthority) cachedWakeStatus = { authority: api.scope + currentAuthority, value: next }
+        setStatus(next)
+      } catch {
+        if (!signal?.aborted) setStatus(undefined)
+      }
+    },
+    [api],
+  )
   useEffect(() => {
     if (!on) return
     const controller = new AbortController()

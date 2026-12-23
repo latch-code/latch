@@ -21,7 +21,6 @@ import type { ShellRemoteControl } from '../core/shell.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { basename } from '../format.ts'
 import { useComputers } from '../core/computers.ts'
-import { useSurfaceVisibility } from '../core/attend.ts'
 import { VisibleText } from './VisibleText.tsx'
 
 const COPY = defineCopy(
@@ -169,7 +168,6 @@ export function RemoteFolderDialog({
   const [partial, setPartial] = useState<{ id: string; notes: string[] }>()
   const [submitting, setSubmitting] = useState(false)
   const [cloneUrl, setCloneUrl] = useState('')
-  const { workspace } = useSurfaceVisibility()
   const computers = useComputers()
   const offline = !!computers && !computers.computers.some(item => item.hostId === hostId && item.state === 'online')
   const loading = offline || settled !== requested
@@ -182,7 +180,7 @@ export function RemoteFolderDialog({
     request({ path, showHidden: hidden })
   }
 
-  // The page may mount before the stage is visible. Only replay reads, never an add or clone.
+  // Only replay reads, never an add or clone.
   // Invalidate a stalled response on disconnect so it cannot replace the directory after reconnect.
   useEffect(() => {
     if (offline) {
@@ -190,7 +188,7 @@ export function RemoteFolderDialog({
       setReadError('')
       return
     }
-    if (!workspace.active || settled === requested) return
+    if (settled === requested) return
     let current = true
     const timer = setTimeout(() => setSlow(requested), 5000)
     const read = async () => {
@@ -218,7 +216,7 @@ export function RemoteFolderDialog({
       current = false
       clearTimeout(timer)
     }
-  }, [offline, remote, requested, settled, workspace.active])
+  }, [offline, remote, requested, settled])
 
   const crumbs = useMemo(() => (data ? buildCrumbs(data.path) : []), [data])
   const posixOnly = data?.source === 'posix-fallback'

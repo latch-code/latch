@@ -8,7 +8,8 @@ import { useInlineConfirmation } from '../core/confirmations.ts'
 import { CONFIRMATION_COPY } from '../core/securityCopy.ts'
 import { pluginChangeCopy } from './pluginAssets.ts'
 import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
-import { api, inlineError, newRequestId, type ApiOptions } from '../core/api.ts'
+import { inlineError, newRequestId, type ApiOptions } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, formatNumber, listText, plural } from '../core/i18n.ts'
 import { Loading, SettingsGroup, SettingsRow } from './common.tsx'
 
@@ -745,6 +746,7 @@ export function PluginMutationDialog(props: PluginMutationDialogProps) {
  * Host described that revision with its install identity; a result for an earlier target is never returned.
  */
 export function usePluginMutationReview(target: PluginMutationTarget | null) {
+  const api = useApi()
   const id = target?.id
   const operation = target?.operation
   const revision = target?.revision
@@ -763,7 +765,7 @@ export function usePluginMutationReview(target: PluginMutationTarget | null) {
       cause => settle({ error: inlineError(cause) }),
     )
     return () => controller.abort()
-  }, [id, operation, revision, key, retry])
+  }, [api, id, operation, revision, key, retry])
   const result = state?.key === key ? state.result : null
   return {
     review: result && 'review' in result ? result.review : null,

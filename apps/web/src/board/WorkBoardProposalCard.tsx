@@ -3,7 +3,7 @@ import { escapeSecurityText } from '@latch-code/protocol'
 import { Button, Hint, Icon, StatusWord, Tooltip } from '@latch-code/ui'
 import { Lightbulb } from 'lucide-react'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
-import { hostNow } from '../core/hostClock.ts'
+import { useHostNow } from '../core/hostClock.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { relativeTime } from '../format.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
@@ -117,6 +117,7 @@ export const WorkBoardProposalCard = memo(function WorkBoardProposalCard({
   onOpenSession: (id: string) => void
 }) {
   useLocale()
+  const now = useHostNow()
   const { proposal } = card
   const entries = pendingEntries(proposal)
   const group = proposal.goal !== undefined
@@ -143,7 +144,7 @@ export const WorkBoardProposalCard = memo(function WorkBoardProposalCard({
         <span className="work-board-card-head">
           <Icon icon={Lightbulb} size={14} className="work-board-proposal-glyph" />
           <span className="work-board-card-title">{title}</span>
-          <time dateTime={updatedAt}>{relativeTime(updatedAt, new Date(hostNow()))}</time>
+          <time dateTime={updatedAt}>{relativeTime(updatedAt, new Date(now))}</time>
         </span>
         {group && (
           <ol className="work-board-proposal-entries">

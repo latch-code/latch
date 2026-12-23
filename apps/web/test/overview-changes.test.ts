@@ -3,8 +3,14 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import type { ChangeList, TaskDetail } from '@latch-code/protocol'
-import * as client from '../src/core/api.ts'
+import { pageApi } from '../src/core/api.ts'
 import { OverviewChangesSection } from '../src/shell/OverviewChangesSection.tsx'
+
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 
 it('opens the displayed scope, and replaces legacy observations with the retained Host list when available', async () => {
   const detail: TaskDetail = {
@@ -21,7 +27,7 @@ it('opens the displayed scope, and replaces legacy observations with the retaine
     files: Array.from({ length: 105 }, (_, i) => ({ root: `folder-${i}`, path: 'same.txt', status: 'M' })),
     totals: { files: 105, add: 0, del: 0 },
   }
-  const read = vi.spyOn(client, 'api').mockImplementation(async <T>(path: string) => (path.endsWith('/turns') ? { turns: [] } : list) as T)
+  const read = api.mockImplementation(async (path: string) => (path.endsWith('/turns') ? { turns: [] } : list))
   const open = vi.fn()
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const host = document.createElement('div')

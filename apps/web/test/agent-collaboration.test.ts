@@ -5,8 +5,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentMention, AppSnapshot } from '@latch-code/protocol'
 import { AgentCollaboration } from '../src/agents/AgentCollaboration.tsx'
 import { useAgentMentions, type AgentMentions } from '../src/agents/AgentMentions.tsx'
-import * as requests from '../src/core/api.ts'
+import { pageApi } from '../src/core/api.ts'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
+
+vi.mock('../src/core/api.ts', async original => ({
+  ...(await original<typeof import('../src/core/api.ts')>()),
+  pageApi: (await import('./host-api.ts')).fakeHostApi(),
+}))
+const api = vi.mocked(pageApi)
 
 const createdAt = '2026-12-01T12:30:00Z'
 const owner = 'agt_lead'
@@ -29,6 +35,7 @@ let unmount: (() => void) | undefined
 afterEach(() => {
   unmount?.()
   vi.restoreAllMocks()
+  api.mockReset()
   vi.unstubAllGlobals()
 })
 
@@ -108,8 +115,7 @@ describe('Agent collaboration in the workbench', () => {
       tasks: [],
     } as unknown as AppSnapshot
     const latest = { mentions: [exchange('latest')], before: 'latest' }
-    const get = vi
-      .spyOn(requests, 'api')
+    const get = api
       .mockResolvedValueOnce(latest)
       .mockResolvedValueOnce({ mentions: [exchange('older'), exchange('latest')] })
       .mockResolvedValueOnce(latest)

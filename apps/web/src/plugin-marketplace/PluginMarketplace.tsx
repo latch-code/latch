@@ -1,4 +1,3 @@
-import '../styles/lazy/settings.css'
 import '../styles/lazy/plugin-marketplace.css'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { OFFICIAL_PLUGIN_CATALOG_REPOSITORY } from '@latch-code/protocol'
@@ -30,6 +29,7 @@ import {
 import { ArrowRight, LibraryBig, ListChecks, Package } from 'lucide-react'
 import releasePreview from '../../../../examples/marketplace/release-check-preview.webp?url'
 import { inlineError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { onAppUpdated } from '../core/appEvents.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
@@ -442,6 +442,7 @@ export function PluginMarketplace({
   onCreatePlugin?: (query?: string) => void
   creatorBlockedReason?: string | undefined
 }) {
+  const api = useApi()
   const lang = useLocale() === 'en' ? 'en' : 'zh'
   const canEdit = access.scopes.has('view') && canEditPluginPackages(snapshot, access)
   const npmEnabled = snapshot.catalog?.features?.pluginNpmRegistry === true
@@ -523,7 +524,7 @@ export function PluginMarketplace({
     if (!open || !connected) return
     const abort = new AbortController()
     setRecordsError('')
-    void readPluginPackages(audience, { signal: abort.signal, fresh: true }).then(
+    void readPluginPackages(api, audience, { signal: abort.signal, fresh: true }).then(
       packages => {
         if (!abort.signal.aborted) setInstallationList({ scope: storageKey, catalog: checkedCatalog, packages })
       },
@@ -532,15 +533,15 @@ export function PluginMarketplace({
       },
     )
     return () => abort.abort()
-  }, [audience, canEdit, connected, open, retry, structureKey, storageKey, checkedCatalog])
+  }, [api, audience, canEdit, connected, open, retry, structureKey, storageKey, checkedCatalog])
 
   useEffect(() => {
     if (!canEdit || !open) return undefined
-    return onAppUpdated(() => {
+    return onAppUpdated(api, () => {
       invalidatePluginCache(audience)
       setRetry(current => current + 1)
     })
-  }, [audience, canEdit, open])
+  }, [api, audience, canEdit, open])
 
   const reloadRecords = () => {
     invalidatePluginCache(audience)
@@ -750,8 +751,8 @@ export function PluginMarketplace({
     forget()
     if (!canEdit || !connected) return
     intent.current = window.setTimeout(() => {
-      prefetchCatalogPreview(audience, id, catalogPreviewKey(id, checkedCatalog, record))
-      if (record) prefetchPluginDetail(audience, record.id, record.revision, record.appliedRevision)
+      prefetchCatalogPreview(api, audience, id, catalogPreviewKey(id, checkedCatalog, record))
+      if (record) prefetchPluginDetail(api, audience, record.id, record.revision, record.appliedRevision)
     }, 80)
   }
   useEffect(() => () => window.clearTimeout(intent.current), [])
@@ -1344,7 +1345,7 @@ export function PluginMarketplace({
                     onReviewUpdate={setSelected}
                     onReviewDraft={id => setReview({ id })}
                     onManage={manage}
-                    onPrefetch={record => prefetchPluginDetail(audience, record.id, record.revision, record.appliedRevision)}
+                    onPrefetch={record => prefetchPluginDetail(api, audience, record.id, record.revision, record.appliedRevision)}
                   />
                 )}
               </div>

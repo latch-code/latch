@@ -2,6 +2,7 @@ import { AgentWorkDestination } from '../agents/AgentWorkComputer.tsx'
 import { SHELL_COPY } from './copy.ts'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 
 import { firstUserForked, holdsOlder, readsProjectFiles, type HarnessInfo } from '@latch-code/protocol'
 import { errorMessage } from '../core/api.ts'
@@ -87,7 +88,7 @@ import { currentShell } from '../core/shell.ts'
 import { GenerativeUiActionContext, type GenerativeUiActions } from '../generative-ui/actionContext.tsx'
 import { GenerativeUiStage } from '../generative-ui/GenerativeUiStage.tsx'
 import { GenerativeUiStageProvider } from '../generative-ui/stageContext.tsx'
-import { hostNow } from '../core/hostClock.ts'
+import { useHostNow } from '../core/hostClock.ts'
 
 const COPY = defineCopy(
   {
@@ -288,7 +289,7 @@ export function ConversationView({
   const projectOwner = current && isPersonalChat(snapshot, current.summary) ? topicOwner(current.summary) : undefined
   const projectIndex = projectOwner ? shell.projectWorkIndex : undefined
   const queryAvailable = !!projectOwner && projectQueryAvailable(snapshot, projectOwner, current?.summary, personalAgent)
-  const projectTime = Math.floor(hostNow() / 60_000) * 60_000
+  const projectTime = Math.floor(useHostNow() / 60_000) * 60_000
   const projectContext = useMemo<ProjectSessionContextValue | undefined>(
     () =>
       projectIndex
@@ -562,7 +563,7 @@ export function ConversationView({
   ])
   const [handoffRequest, setHandoffRequest] = useState<HandoffRequest | null>(null)
   const [rebuilding, setRebuilding] = useState<string>()
-  useEffect(() => setRebuilding(undefined), [selectedId])
+  useLasting(() => setRebuilding(undefined), [selectedId])
   // A session brought in as it was whose Harness lost it: rebuilt as text, through the same choice as an import.
   const lostImport =
     stopCode === 'harness-session-lost'
@@ -915,7 +916,7 @@ export function ConversationView({
       )}
       {starting || selectedId !== null ? (
         <GenerativeUiActionContext.Provider value={generativeUiActions}>
-          <GenerativeUiStageProvider key={selectedId ?? 'starting'}>
+          <GenerativeUiStageProvider scope={selectedId ?? 'starting'}>
             <div className="genui-stage-layout">
               <div className="conversation">
                 {!starting && selectedId && !sideQuestionPage && <ExternalConversationHeader shell={shell} sessionId={selectedId} />}
@@ -1214,7 +1215,11 @@ export function ConversationView({
                     && !shell.stopping.has(selectedId ?? '')
                     && current?.summary.status !== 'running'
                     && current?.summary.status !== 'waiting-approval' ? (
-                      <AgentWorkDestination owner={personalAgent.id} target={personalAgent.workComputer} />
+                      <AgentWorkDestination
+                        owner={personalAgent.id}
+                        target={personalAgent.workComputer}
+                        onNavigateInline={(hostId, agentId) => shell.navigateComputer(hostId, { kind: 'agent', agentId })}
+                      />
                     ) : (
                       <>
                         {!starting && (

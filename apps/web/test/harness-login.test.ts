@@ -16,6 +16,7 @@ import {
   type LoginExpiryStage,
 } from '../src/components/HarnessLogin.tsx'
 import { loginHarness } from '../src/composerChoice.ts'
+import { pageApi } from '../src/core/api.ts'
 import { LoginGroup } from '../src/settings/LoginGroup.tsx'
 
 const ends = '2026-12-01T00:00:00.000Z'
@@ -276,7 +277,7 @@ describe('dismissing an expiring login notice on the start page', () => {
     const expiresA = iso(5 * day)
     const expiresB = iso(3 * day)
     const stale = iso(-40 * day)
-    const keyA = loginExpiryNoticeKey('host-a')
+    const keyA = loginExpiryNoticeKey(pageApi, 'host-a')
     values.set(
       keyA,
       JSON.stringify({
@@ -287,22 +288,22 @@ describe('dismissing an expiring login notice on the start page', () => {
       }),
     )
 
-    const loaded = readLoginExpiryDismissals('host-a')
+    const loaded = readLoginExpiryDismissals(pageApi, 'host-a')
     expect(loaded).toEqual({
       stale: { expiresAt: stale, stage: 'imminent' },
       claude: { expiresAt: expiresA, stage: 'soon' },
     })
-    expect(readLoginExpiryDismissals('host-b')).toEqual({})
+    expect(readLoginExpiryDismissals(pageApi, 'host-b')).toEqual({})
 
-    const updated = writeLoginExpiryDismissal('host-a', loaded, 'codex', { expiresAt: expiresB, stage: 'imminent' }, now)
+    const updated = writeLoginExpiryDismissal(pageApi, 'host-a', loaded, 'codex', { expiresAt: expiresB, stage: 'imminent' }, now)
     expect(updated).toEqual({
       claude: { expiresAt: expiresA, stage: 'soon' },
       codex: { expiresAt: expiresB, stage: 'imminent' },
     })
-    expect(readLoginExpiryDismissals('host-a')).toEqual(updated)
+    expect(readLoginExpiryDismissals(pageApi, 'host-a')).toEqual(updated)
 
     values.set(keyA, '{broken')
-    expect(readLoginExpiryDismissals('host-a')).toEqual({})
+    expect(readLoginExpiryDismissals(pageApi, 'host-a')).toEqual({})
 
     // Even if storage rejects writes, the returned map keeps both the previous in-memory entries and the new dismissal.
     vi.stubGlobal('localStorage', {
@@ -314,7 +315,7 @@ describe('dismissing an expiring login notice on the start page', () => {
       },
       removeItem: () => {},
     })
-    expect(writeLoginExpiryDismissal('host-a', updated, 'claude', { expiresAt: expiresA, stage: 'imminent' }, now)).toEqual({
+    expect(writeLoginExpiryDismissal(pageApi, 'host-a', updated, 'claude', { expiresAt: expiresA, stage: 'imminent' }, now)).toEqual({
       claude: { expiresAt: expiresA, stage: 'imminent' },
       codex: { expiresAt: expiresB, stage: 'imminent' },
     })

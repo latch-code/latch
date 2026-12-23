@@ -1,4 +1,3 @@
-import '../../styles/lazy/terminal.css'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import type { Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
@@ -31,6 +30,7 @@ import {
   TerminalGlyph,
 } from '@latch-code/ui'
 import { errorMessage, MessageError } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { readStorage } from '../../core/storageKeys.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { isTerminalPaneKey, shortcutKeys, type TerminalPaneAction } from '../../workbenchShortcuts.ts'
@@ -975,6 +975,7 @@ export function TerminalScreen({
   /** Typing in for the person, once xterm is ready; null when the screen goes. */
   onHandle?: ((handle: ScreenHandle | null) => void) | undefined
 }) {
+  const api = useApi()
   const host = useRef<HTMLDivElement>(null)
   const term = useRef<{ terminal: Terminal; fit: FitAddon; link: TerminalLink } | null>(null)
   const [ready, setReady] = useState(false)
@@ -1033,7 +1034,7 @@ export function TerminalScreen({
       const fit = new FitAddon()
       terminal.loadAddon(fit)
       terminal.open(element)
-      const link = new TerminalLink(workspaceId === undefined ? { sessionId } : { workspaceId }, tab.id, {
+      const link = new TerminalLink(api, workspaceId === undefined ? { sessionId } : { workspaceId }, tab.id, {
         write: bytes => new Promise<void>(resolve => terminal.write(bytes, resolve)),
         reset: () => terminal.reset(),
         summary: next => handlers.current.onSummary(next),
@@ -1083,7 +1084,7 @@ export function TerminalScreen({
       for (const step of cleanup) step()
       term.current = null
     }
-  }, [sessionId, workspaceId, tab.id, layout])
+  }, [api, sessionId, workspaceId, tab.id, layout])
 
   // The Host's word on size and state: a screen that is not the owner follows it; an ended one takes no more input.
   useEffect(() => {

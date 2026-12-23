@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { FileContext, FileMetadata } from '@latch-code/protocol'
+import { storageScope, type HostRef } from '../core/apiHost.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { storageGet, storageSet } from '../preferences.ts'
 import { contextOf, fileContextKey, targetIn, type PreviewTarget } from './fileContext.ts'
 import type { FileTreeView } from './treeFiles.ts'
@@ -59,7 +61,7 @@ export function closeTab(tabs: FileTab[], selected: string | undefined, id: stri
   const next = selected === id ? left.at(-1)?.id : selected
   return { tabs: left.map(tab => (tab.id === next ? looked(tab) : tab)), selected: next }
 }
-const keyFor = (deviceId: string) => `latch.file-tabs.${location.origin}.${deviceId}`
+const keyFor = (api: HostRef, deviceId: string) => `latch.file-tabs.${storageScope(api)}.${deviceId}`
 const validId = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(value)
 
@@ -135,7 +137,7 @@ function restore(key: string): Record<string, ContextTabs> {
 
 /** Only context IDs, relative paths and root IDs survive reload. Bytes and handles stay in memory. */
 export function useFileTabs(deviceId: string, context: FileContext | null, authority = '') {
-  const key = keyFor(deviceId)
+  const key = keyFor(useApi(), deviceId)
   const [bank, setBank] = useState(() => ({ key, authority, epoch: 0, contexts: restore(key) }))
   let contexts = bank.contexts
   let epoch = bank.epoch

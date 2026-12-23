@@ -55,6 +55,7 @@
   transition-duration: var(--m-micro);
 }
 .titlebar {
+  --surface: var(--canvas);
   background: var(--canvas);
 }
 .titlebar-wordmark {
@@ -74,6 +75,7 @@
   padding-right: var(--sp-8);
 }
 .titlebar[data-shut] .titlebar-lead {
+  padding-right: var(--sp-8);
   background: var(--canvas);
   color: var(--ink);
 }
@@ -86,6 +88,11 @@
 }
 .sidebar-body {
   padding: var(--sp-4) var(--sp-12) var(--sp-12);
+}
+@media (max-width: 1023.98px) {
+  .sidebar.is-open .sidebar-body {
+    padding-top: 0;
+  }
 }
 .sidebar-top {
   border: 0;
@@ -173,6 +180,19 @@
   margin-right: var(--sp-6);
   color: var(--muted);
 }
+.shelf-lead-none {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+}
+.shelf-lead-none::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: var(--r-full);
+  background: var(--faint);
+}
 .sidebar-host {
   box-shadow: none;
   background: transparent;
@@ -220,7 +240,8 @@
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-.sidebar :is(.session-group, .other-computer-project) > .shelf-head .shelf-toggle:focus-visible {
+.sidebar :is(.session-group, .other-computer-project) > .shelf-head .shelf-toggle:focus-visible,
+.sidebar :is(.session-group, .other-computer-project)[data-project-source] > .shelf-head:has(.shelf-toggle:focus-visible) {
   outline: none;
 }
 .sidebar .shelf-toggle {
@@ -249,16 +270,15 @@
 .sidebar .device-body .session-group {
   margin-top: var(--sp-4);
 }
-.sidebar .device-body .session-group:first-child,
-.sidebar .device-body .device-subhead + .session-group {
+.sidebar .device-body .session-group:first-child {
   margin-top: 0;
 }
-.sidebar .device-body .session-group > .shelf-head {
+.sidebar .device-body :is(.session-group, .other-computer-project) > .shelf-head {
   position: static;
   height: 26px;
   padding: 0 var(--sp-4) 0 var(--sp-6);
 }
-.sidebar .device-body .session-group > .shelf-head .shelf-toggle {
+.sidebar .device-body :is(.session-group, .other-computer-project) > .shelf-head .shelf-toggle {
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }
@@ -271,6 +291,10 @@
   margin-left: 0;
   padding-left: 0;
   border-left: 0;
+}
+/* A project without sessions shows no end of the rail under its name. */
+.sidebar .session-group[data-empty] > .ui-collapse {
+  border-left-color: transparent;
 }
 .sidebar .device-body .session-item-main,
 .sidebar .other-session-main {
@@ -358,15 +382,12 @@
 .sidebar .session-status {
   display: none;
 }
-.session-row-glyph {
-  display: none;
-}
 /*
  * The state on the 16px Harness mark uses a 10px shape in a 12px disc. An outline in the sidebar's surface separates
  * the disc from the brand's artwork.
  */
 @media (hover: hover) {
-  .sidebar .session-item:hover {
+  .sidebar .session-item:hover:not(:where(.session-list[data-scrolling] *)) {
     --row-tint: var(--hover);
   }
 }
@@ -643,11 +664,13 @@
 .workbench-home-composer .composer-toolbar {
   padding: 0 var(--sp-12) var(--sp-12);
 }
+@container composer-stack (max-width: 359.98px) {
+  .workbench-home-composer .composer-toolbar {
+    padding-inline: var(--sp-4);
+  }
+}
 .workbench-home-composer .composer-meta {
   margin-left: 0;
-}
-.workbench-home-composer .send-button {
-  border-radius: var(--r-8);
 }
 /*
  * 概要: compact sections of one row style. A section is a small heading with its count and at most one action, over
@@ -1018,18 +1041,22 @@ button.overview-agent-line:hover {
   flex-shrink: 0;
 }
 .code-home-input > .code-home-notices {
+  --notices-end: var(--sp-12);
   flex-shrink: 1;
   min-height: 0;
   overflow: auto;
-  /* Room above and below for a card's rounded edge and shadow inside the scroll, and a clear step to the headline. */
+  /* Room above and below for a card's rounded edge and shadow inside the scroll, and a clear step to the headline. What
+     scrolls past an edge fades within that room. */
   margin-block: calc(-1 * var(--sp-12)) var(--sp-12);
-  padding-block: var(--sp-12);
+  padding-block: var(--sp-12) var(--notices-end);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--sp-12), #000 calc(100% - var(--notices-end)), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--sp-12), #000 calc(100% - var(--notices-end)), transparent 100%);
 }
 .code-home-input > .code-home-notices:empty {
   display: none;
 }
-/* Use the available height before asking the user to scroll through detected Harnesses. Other notices keep their own height. */
-.code-home-input:has(.harness-found[data-open], .remote-setup-card) {
+/* Use the available height before asking the user to scroll through what is open here. Other notices keep their own height. */
+.code-home-input:has(.harness-found[data-open], .remote-setup-card, .setup-card-panel) {
   max-height: 100%;
 }
 .code-home-notices:has(> .harness-found) {
@@ -1055,8 +1082,8 @@ button.overview-agent-line:hover {
     padding-bottom: var(--sp-8);
   }
   .code-home-input > .code-home-notices:has(> .harness-found[data-open]) {
+    --notices-end: var(--sp-4);
     margin-bottom: var(--sp-8);
-    padding-bottom: var(--sp-4);
   }
 }
 /* The start page makes room for the list as it grows. Keep that change in step with the disclosure. */
@@ -1136,13 +1163,19 @@ button.overview-agent-line:hover {
   border-bottom: 1px solid var(--line);
   gap: var(--sp-16);
 }
-.workspace .topbar-title {
+/* The two-line title is the desktop's: a phone's header keeps its own (phone-conversation.css). */
+.workspace :where(.topbar:not([data-phone])) .topbar-title {
   flex-wrap: wrap;
   row-gap: var(--sp-6);
   align-content: center;
 }
+/* Title, computer and conversation start on one edge: what a button's hover fill needs beside its words lies outside it. */
 .workspace .topbar-title-line {
   flex-basis: 100%;
+  margin-inline-start: calc(-1 * var(--sp-8));
+}
+.topbar-session-meta > :is(.head-computer, .topbar-crumb):first-child {
+  margin-inline-start: calc(-1 * var(--sp-4));
 }
 .topbar-session-meta {
   display: flex;
@@ -1157,7 +1190,7 @@ button.overview-agent-line:hover {
 .topbar-session-meta .topbar-crumb {
   min-width: 0;
 }
-.workspace .topbar-title h1 {
+.workspace :where(.topbar:not([data-phone])) .topbar-title h1 {
   font-size: var(--fs-work-title);
   line-height: var(--lh-work-title);
   letter-spacing: var(--ls-work-title);
@@ -1205,6 +1238,28 @@ button.overview-agent-line:hover {
 .topbar-computer {
   max-width: 180px;
 }
+/* With several computers its name is the way to another: a quiet button, as the project's beside it. */
+.head-computer {
+  height: 24px;
+  max-width: 200px;
+  padding: 0 var(--sp-4);
+  border: 0;
+  border-radius: var(--r-6);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.head-computer:is(:hover, [aria-expanded='true']) {
+  background: var(--hover);
+  color: var(--ink);
+}
+.head-computer:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.head-computer-chevron {
+  color: var(--faint);
+}
 .topbar-session-branch > svg,
 .topbar-computer > svg {
   flex-shrink: 0;
@@ -1243,6 +1298,12 @@ button.overview-agent-line:hover {
   align-self: center;
   min-height: 28px;
   margin-inline-start: auto;
+}
+/* The window's controls stand over the end of the title's line alone: this one goes on under them, to their own end. */
+@media (min-width: 768px) {
+  .app-shell:not([data-inspector='open']) .workspace .topbar-title > .topbar-actions {
+    margin-inline-end: calc(var(--sp-12) - max(var(--gutter), calc(var(--window-controls) + var(--sp-12))));
+  }
 }
 .workspace.is-new .topbar:has(.topbar-title:empty):not(:has(.ui-status-word, .connection-pill)) {
   display: none;
@@ -1624,21 +1685,29 @@ button.overview-agent-line:hover {
   .app-shell :is(.workspace, .workbench-home) {
     grid-row: 1 / 3;
   }
-  .app-shell:is([data-sidebar='collapsed'], [data-embedded-stage]) :is(.workspace, .workbench-home) {
+  .app-shell[data-sidebar='collapsed'] :is(.workspace, .workbench-home) {
     grid-row: 2 / 3;
   }
   /* The window's controls stand over the head's end, unless the right panel holds that end of the title row. */
   .app-shell:not([data-inspector='open']) .workspace .topbar {
     padding-right: max(var(--gutter), calc(var(--window-controls) + var(--sp-12)));
   }
-  .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage], [data-inspector='open'])
-    .workspace
-    .topbar.topbar-frame:not([data-phone]) {
+  .app-shell:not([data-sidebar='collapsed'], [data-inspector='open']) .workspace .topbar.topbar-frame:not([data-phone]),
+  .app-shell:not([data-sidebar='collapsed'])
+    > .agents-page[data-view='chat']
+    .agent-chat:not([data-profile])
+    > .agent-chat-main
+    > .topbar-frame:not([data-phone]) {
     padding-right: max(var(--sp-16), calc(var(--window-controls) + var(--sp-16)));
   }
-  .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage], [data-inspector='open']):has(> .titlebar > .titlebar-views:not(:empty))
+  .app-shell:not([data-sidebar='collapsed'], [data-inspector='open']):has(> .titlebar > .titlebar-views:not(:empty))
     .workspace
-    .topbar.topbar-frame:not([data-phone])::after {
+    .topbar.topbar-frame:not([data-phone])::after,
+  .app-shell:not([data-sidebar='collapsed']):has(> .titlebar > .titlebar-views:not(:empty))
+    > .agents-page[data-view='chat']
+    .agent-chat:not([data-profile])
+    > .agent-chat-main
+    > .topbar-frame:not([data-phone])::after {
     content: '';
     position: absolute;
     top: calc(var(--title-row) / 2);
@@ -1649,7 +1718,7 @@ button.overview-agent-line:hover {
     background: var(--line);
     pointer-events: none;
   }
-  .app-shell:is([data-sidebar='collapsed'], [data-embedded-stage]) .workspace .topbar.topbar-frame:not([data-phone]) {
+  .app-shell[data-sidebar='collapsed'] .workspace .topbar.topbar-frame:not([data-phone]) {
     padding-right: var(--sp-16);
   }
   .app-shell .titlebar {
@@ -1686,32 +1755,28 @@ button.overview-agent-line:hover {
 .app-shell[data-embedded-stage] {
   --sidebar-width: 0px;
 }
+/* With the sidebar shut, the row of a computer on stage goes on after this Mac's lead, which reaches into the stage. */
 .titlebar[data-embedded] .titlebar-lead {
-  padding-left: var(--sp-12);
-}
-.titlebar[data-embedded] .workbench-computer-button {
-  max-width: 180px;
-  height: 28px;
-  padding-inline: var(--sp-8);
+  padding-left: var(--frame-lead-inset, 0px);
 }
 @media (min-width: 768px) and (max-width: 1023.98px) {
   .app-shell:not([data-embedded-stage]) {
     grid-template-columns: 60px minmax(0, 1fr) var(--inspector-width);
   }
-  .app-shell:not([data-embedded-stage]) :is(.workspace, .workbench-home) {
+  .app-shell[data-viewport] :is(.workspace, .workbench-home) {
     grid-row: 1 / 3;
   }
-  .app-shell:not([data-embedded-stage]) > .titlebar {
+  .app-shell[data-viewport] > .titlebar {
     grid-column: 2 / -1;
     pointer-events: none;
   }
-  .app-shell:not([data-embedded-stage]) .titlebar-lead {
+  .app-shell[data-viewport] .titlebar-lead {
     display: none;
   }
-  .app-shell:not([data-embedded-stage]) .titlebar-views {
+  .app-shell[data-viewport] .titlebar-views {
     pointer-events: auto;
   }
-  .app-shell:not([data-embedded-stage]) .titlebar-page {
+  .app-shell[data-viewport] .titlebar-page {
     display: none;
   }
   .workbench-tablet-rail {
@@ -1753,10 +1818,10 @@ button.overview-agent-line:hover {
   .app-shell:not([data-inspector='open']) .workspace .topbar {
     padding-right: max(var(--gutter), calc(var(--window-controls) + var(--sp-12)));
   }
-  .app-shell:not([data-embedded-stage], [data-inspector='open']) .workspace .topbar.topbar-frame:not([data-phone]) {
+  .app-shell:not([data-inspector='open']) .workspace .topbar.topbar-frame:not([data-phone]) {
     padding-right: max(var(--sp-16), calc(var(--window-controls) + var(--sp-16)));
   }
-  .app-shell:not([data-embedded-stage], [data-inspector='open']):has(> .titlebar > .titlebar-views:not(:empty))
+  .app-shell:not([data-inspector='open']):has(> .titlebar > .titlebar-views:not(:empty))
     .workspace
     .topbar.topbar-frame:not([data-phone])::after {
     content: '';
@@ -1857,7 +1922,7 @@ button.overview-agent-line:hover {
   .workbench-home-composer .composer-input {
     font-size: var(--fs-input);
     line-height: var(--lh-input);
-    --prompt-padding: var(--sp-8) var(--sp-4);
+    --prompt-padding: var(--sp-8) var(--sp-12);
     --prompt-min-height: calc(var(--lh-input) + 16px);
   }
   .workbench-phone-heading .space-switch {
@@ -1876,10 +1941,6 @@ button.overview-agent-line:hover {
   .workspace .topbar {
     min-height: var(--topbar-height);
     padding: var(--sp-8) var(--sp-12);
-  }
-  .workspace .topbar-title h1 {
-    font-size: var(--fs-title);
-    line-height: var(--lh-title);
   }
   .workspace .topbar-actions {
     align-self: center;

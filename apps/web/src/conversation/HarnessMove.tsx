@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useMounted } from '../hooks/useMounted.ts'
 import type { AppSnapshot, HarnessInfo, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { ArrowRight, ArrowRightLeft } from 'lucide-react'
 import { Button, Icon, SegmentedControl, Spinner } from '@latch-code/ui'
-import { api, errorMessage, newRequestId } from '../core/api.ts'
+import { errorMessage, newRequestId } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { isMissingTask, snapshotAuthority } from '../core/useHarness.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { HarnessTile } from '../components/BrandTile.tsx'
@@ -254,6 +256,7 @@ function MoveSource({
   line: ReactNode
   carry: CarryOptions | undefined
 } & HistoryAccess) {
+  const api = useApi()
   const [source, setSource] = useState<TaskDetail | 'missing' | 'failed'>()
   const [attempt, setAttempt] = useState(0)
   const [opened, setOpened] = useState(false)
@@ -278,7 +281,7 @@ function MoveSource({
         if (!controller.signal.aborted) setSource(isMissingTask(error) ? 'missing' : 'failed')
       })
     return () => controller.abort()
-  }, [id, instanceId, attempt])
+  }, [id, instanceId, attempt, api])
 
   const transcript = useMemo(
     () =>
@@ -442,6 +445,7 @@ function MoveCarry({
   latest: TaskSummary | undefined
   instanceId: string
 }) {
+  const api = useApi()
   const sourceId = detail.summary.id
   const listed = useRef(latest)
   useEffect(() => {
@@ -450,15 +454,9 @@ function MoveCarry({
   const [mode, setMode] = useState<'record' | 'brief'>(brief ? 'brief' : 'record')
   const [writing, setWriting] = useState(false)
   const [failed, setFailed] = useState<string>()
-  const alive = useRef(true)
+  const alive = useMounted()
   /** Where the record ends: the last message before a note was first asked for, so the asking is not part of it. */
   const recordAt = useRef<string>(undefined)
-  useEffect(() => {
-    alive.current = true
-    return () => {
-      alive.current = false
-    }
-  }, [])
   const at = recordAt.current
   const record = useMemo(() => recordOf(detail, at), [detail, at])
   const toRecord = () => {

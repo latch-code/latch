@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { InlineNotice, Loading } from '@latch-code/ui'
+import { useApi } from '../core/hostScope.tsx'
 import { currentShell, shellFrameUrl } from '../core/shell.ts'
 import { isFrameCommand, isFrameEvent, type FrameInput } from './types.ts'
 import { currentLocale, defineCopy, useLocale } from '../core/i18n.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 
 const COPY = defineCopy(
   {
@@ -32,6 +34,7 @@ export function FileSandbox({
   canvas,
   focusOnReady,
 }: FrameInput) {
+  const api = useApi()
   const frame = useRef<HTMLIFrameElement>(null)
   const locale = useLocale()
   const notesPort = useRef<MessagePort>(undefined)
@@ -40,17 +43,8 @@ export function FileSandbox({
   }, [locale])
   const latest = useRef({ onMessage, onChannel, onStopped, options })
   latest.current = { onMessage, onChannel, onStopped, options }
-  const [stopped, setStopped] = useState(false)
-  const [ready, setReady] = useState(false)
   const box = useRef<HTMLDivElement>(null)
   const [room, setRoom] = useState<{ width: number; height: number }>()
-  // Only what this frame was opened for: an update to the file must not take the keyboard from the composer.
-  const focusWhenShown = useRef(focusOnReady === true)
-  useEffect(() => {
-    if (!ready || !focusWhenShown.current) return
-    focusWhenShown.current = false
-    frame.current?.focus()
-  }, [ready])
   const fitted = canvas !== undefined
   useEffect(() => {
     const element = box.current
@@ -66,31 +60,59 @@ export function FileSandbox({
   const scale = canvas && room ? Math.min(room.width / canvas.width, room.height / canvas.height) : 0
   // Widgets receive live theme token updates over MessagePort, so theme switches must not tear down widget state.
   const themeReloadKey = kind === 'widget' ? undefined : options?.theme
-  const nonce = useMemo(() => crypto.randomUUID().replaceAll('-', ''), [kind, data, versionKey, themeReloadKey, options?.showChanges])
+  const [start, setStart] = useState(0)
+  /** Ends a frame that has drawn nothing yet. */
+  const undrawn = useRef<() => void>(undefined)
+  const nonce = useMemo(
+    () => crypto.randomUUID().replaceAll('-', ''),
+    [api, kind, data, versionKey, themeReloadKey, options?.showChanges, start],
+  )
+  // Each frame's own: the next one is loading, whatever became of the last.
+  const [stoppedFrame, setStoppedFrame] = useState('')
+  const [readyFrame, setReadyFrame] = useState('')
+  const stopped = stoppedFrame === nonce
+  const ready = readyFrame === nonce
+  // Only what this frame was opened for: an update to the file must not take the keyboard from the composer.
+  const focusWhenShown = useRef(focusOnReady === true)
+  useEffect(() => {
+    if (!ready || !focusWhenShown.current) return
+    focusWhenShown.current = false
+    frame.current?.focus()
+  }, [ready])
   const name =
     kind === 'html' || kind === 'html-script' || kind === 'widget' ? kind : kind === 'mermaid' || kind === 'svg' ? 'diagram' : 'office'
   const src = currentShell()
-    ? `${shellFrameUrl('preview', `${name}.html`)}#nonce=${nonce}`
+    ? `${shellFrameUrl('preview', `${name}.html`, api)}#nonce=${nonce}`
     : `/link/preview-frame/${name}.html#nonce=${nonce}`
-  useEffect(() => {
-    setStopped(false)
-    setReady(false)
+  // What a frame shows and has been told lives in it alone, so it goes on while its computer is off stage.
+  useLasting(() => {
     let disposed = false,
       initialized = false,
       loaded = false
     const channel = new MessageChannel()
-    const fail = () => {
-      if (disposed) return
-      disposed = true
+    const element = frame.current
+    const drawn = () => {
       clearTimeout(timer)
+      undrawn.current = undefined
+    }
+    const end = () => {
+      disposed = true
+      drawn()
+      window.removeEventListener('message', receive)
+      element?.removeEventListener('load', load)
       channel.port1.close()
       channel.port2.close()
       notesPort.current = undefined
       latest.current.onChannel?.(undefined)
-      setStopped(true)
+    }
+    const fail = () => {
+      if (disposed) return
+      end()
+      setStoppedFrame(nonce)
       latest.current.onStopped?.()
     }
     const timer = setTimeout(fail, 15_000)
+    undrawn.current = end
     const receive = (event: MessageEvent<unknown>) => {
       const value = event.data
       if (
@@ -138,10 +160,10 @@ export function FileSandbox({
         const value = message.data
         if (value.type === 'rendered' || value.type === 'diagram' || value.type === 'html') {
           // A page's scripts run after its first report and can hang, so only the last one ends the watch.
-          if (value.type !== 'html' || value.settled) clearTimeout(timer)
-          if (kind !== 'widget' || (value.type === 'html' && value.settled)) setReady(true)
+          if (value.type !== 'html' || value.settled) drawn()
+          if (kind !== 'widget' || (value.type === 'html' && value.settled)) setReadyFrame(nonce)
         }
-        if (value.type === 'error') clearTimeout(timer)
+        if (value.type === 'error') drawn()
         latest.current.onMessage?.(value, { versionKey, data })
       }
       channel.port1.onmessageerror = fail
@@ -159,23 +181,22 @@ export function FileSandbox({
       if (loaded) fail()
       else loaded = true
     }
-    const element = frame.current
     // Attach listeners before navigating the iframe so fast cached bootstraps (like 16 KiB `widget.html`) can never
     // post `ready` before `receive` is listening.
     window.addEventListener('message', receive)
     element?.addEventListener('load', load)
     if (element) element.src = src
-    return () => {
-      disposed = true
-      clearTimeout(timer)
-      window.removeEventListener('message', receive)
-      element?.removeEventListener('load', load)
-      channel.port1.close()
-      channel.port2.close()
-      notesPort.current = undefined
-      latest.current.onChannel?.(undefined)
-    }
+    return end
   }, [kind, data, nonce, src, versionKey, themeReloadKey, options?.showChanges])
+  // Off stage a frame has no room to draw in: one that has drawn nothing yet starts over when it is back.
+  useEffect(
+    () => () => {
+      if (!undrawn.current) return
+      undrawn.current()
+      setStart(count => count + 1)
+    },
+    [],
+  )
   return (
     <div ref={box} className={canvas ? 'file-sandbox fitted' : 'file-sandbox'} onClick={canvas ? () => frame.current?.focus() : undefined}>
       {stopped ? (

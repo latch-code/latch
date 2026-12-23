@@ -29,6 +29,7 @@
   max-width: 100%;
   font-size: var(--fs-prose);
   line-height: var(--lh-ui);
+  letter-spacing: var(--ls-work-title);
   font-weight: 600;
 }
 .topbar[data-phone] .topbar-title h1 > .topbar-title-text {

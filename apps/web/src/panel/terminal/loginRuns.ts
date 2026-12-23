@@ -6,7 +6,8 @@ import {
   type TerminalListResponse,
   type TerminalSummary,
 } from '@latch-code/protocol'
-import { api, ApiError, MessageError, type ApiOptions } from '../../core/api.ts'
+import { ApiError, MessageError, type HostApi } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { defineCopy } from '../../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -39,6 +40,8 @@ export function loginRunState(terminal: Pick<TerminalSummary, 'status' | 'exitCo
 }
 
 export interface LoginRun {
+  /** The Host the terminal runs on. */
+  api: HostApi
   harnessId: string
   method?: string
   /** `HARNESS_LOGIN_SESSION` for a login outside any session. */
@@ -47,14 +50,14 @@ export interface LoginRun {
   state: LoginRunState
 }
 
-type Request = <T>(path: string, options?: ApiOptions) => Promise<T>
 /** Starts calling `run` every `ms`; the result stops it. */
 type Every = (run: () => void, ms: number) => () => void
 
 const POLL_MS = 1000
 /** The panel sizes the terminal to its own area as soon as it shows it; until then, a terminal's usual size. */
 const OPENING_SIZE = { cols: 80, rows: 24 }
-const keyOf = (harnessId: string, method?: string) => `${harnessId}\n${method ?? ''}`
+/** Two computers list the same Harness IDs, so a run belongs to its Host's. */
+const keyOf = (api: HostApi, harnessId: string, method?: string) => `${api.scope}\n${harnessId}\n${method ?? ''}`
 const terminalsOf = (sessionId: string) => `tasks/${encodeURIComponent(sessionId)}/terminals`
 
 /**
@@ -71,7 +74,6 @@ export class LoginRuns {
   private asked: { run: LoginRun; nonce: number } | undefined
 
   constructor(
-    private readonly request: Request = api,
     private readonly every: Every = (run, ms) => {
       const timer = setInterval(run, ms)
       return () => clearInterval(timer)
@@ -83,8 +85,8 @@ export class LoginRuns {
     return () => this.listeners.delete(listener)
   }
 
-  runOf(harnessId: string, method?: string): LoginRun | undefined {
-    return this.runs.get(keyOf(harnessId, method))
+  runOf(api: HostApi, harnessId: string, method?: string): LoginRun | undefined {
+    return this.runs.get(keyOf(api, harnessId, method))
   }
 
   /** The run asked into view, for the surface that shows its terminal. */
@@ -95,7 +97,7 @@ export class LoginRuns {
   /** The login outside any session that the dialog shows. */
   detached(): LoginRun | undefined {
     const run = this.asked?.run
-    return run && run.sessionId === HARNESS_LOGIN_SESSION ? this.runs.get(keyOf(run.harnessId, run.method)) : undefined
+    return run && run.sessionId === HARNESS_LOGIN_SESSION ? this.runs.get(keyOf(run.api, run.harnessId, run.method)) : undefined
   }
 
   /**
@@ -103,14 +105,17 @@ export class LoginRuns {
    * only the Harness, a login it advertised, and the session whose terminal tab takes it. One still running is shown
    * again instead of started twice.
    */
-  async start(input: {
-    harnessId: string
-    method?: string
-    sessionId?: string
-    /** Asks the Host some other way (a plugin page's login); `harnessId` is then only this run's key. */
-    open?: (terminal: { cols: number; rows: number }) => Promise<HarnessLoginTerminalResponse>
-  }): Promise<LoginRun> {
-    const key = keyOf(input.harnessId, input.method)
+  async start(
+    api: HostApi,
+    input: {
+      harnessId: string
+      method?: string
+      sessionId?: string
+      /** Asks the Host some other way (a plugin page's login); `harnessId` is then only this run's key. */
+      open?: (terminal: { cols: number; rows: number }) => Promise<HarnessLoginTerminalResponse>
+    },
+  ): Promise<LoginRun> {
+    const key = keyOf(api, input.harnessId, input.method)
     const before = this.runs.get(key)
     if (before?.state === 'running') {
       this.reveal(before)
@@ -120,7 +125,7 @@ export class LoginRuns {
     if (before) await this.close(before).catch(() => undefined)
     const { terminal } = input.open
       ? await input.open(OPENING_SIZE)
-      : await this.request<HarnessLoginTerminalResponse>(`harnesses/${encodeURIComponent(input.harnessId)}/login-terminal`, {
+      : await api<HarnessLoginTerminalResponse>(`harnesses/${encodeURIComponent(input.harnessId)}/login-terminal`, {
           method: 'POST',
           body: {
             ...(input.method !== undefined ? { method: input.method } : {}),
@@ -130,6 +135,7 @@ export class LoginRuns {
         })
     if (!terminal) throw new MessageError(COPY.notOpen)
     const run: LoginRun = {
+      api,
       harnessId: input.harnessId,
       ...(input.method !== undefined ? { method: input.method } : {}),
       sessionId: terminal.sessionId,
@@ -174,7 +180,7 @@ export class LoginRuns {
   /** Closes the run's terminal. A command still running needs `force`, which is sent once the person confirmed. */
   async close(run: LoginRun, force = run.state !== 'running'): Promise<void> {
     try {
-      await this.request(`${terminalsOf(run.sessionId)}/${encodeURIComponent(run.terminal.id)}/close`, {
+      await run.api(`${terminalsOf(run.sessionId)}/${encodeURIComponent(run.terminal.id)}/close`, {
         method: 'POST',
         body: force ? { force: true } : {},
       })
@@ -203,12 +209,13 @@ export class LoginRuns {
     if (this.polling) return
     this.polling = true
     try {
-      const sessions = new Set([...this.runs.values()].filter(run => run.state === 'running').map(run => run.sessionId))
-      for (const sessionId of sessions) {
+      const sameList = (a: LoginRun, b: LoginRun) => a.api.scope === b.api.scope && a.sessionId === b.sessionId
+      const running = [...this.runs.values()].filter(run => run.state === 'running')
+      for (const followed of running.filter((run, index) => running.findIndex(item => sameList(item, run)) === index)) {
         // No answer says nothing: the next round asks again.
-        const listed = await this.request<TerminalListResponse>(terminalsOf(sessionId)).catch(() => undefined)
+        const listed = await followed.api<TerminalListResponse>(terminalsOf(followed.sessionId)).catch(() => undefined)
         if (!listed) continue
-        for (const run of [...this.runs.values()].filter(item => item.sessionId === sessionId && item.state === 'running')) {
+        for (const run of [...this.runs.values()].filter(item => sameList(item, followed) && item.state === 'running')) {
           const terminal = listed.terminals.find(item => item.id === run.terminal.id)
           if (terminal) this.report(terminal)
           else this.gone(run.terminal.id)
@@ -224,7 +231,8 @@ export const loginRuns = new LoginRuns()
 
 /** The login this page started for the Harness (and advertised login), while its terminal exists. */
 export function useLoginRun(harnessId: string, method?: string): LoginRun | undefined {
-  const read = () => loginRuns.runOf(harnessId, method)
+  const api = useApi()
+  const read = () => loginRuns.runOf(api, harnessId, method)
   return useSyncExternalStore(loginRuns.subscribe, read, read)
 }
 

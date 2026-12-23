@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { GitBranch } from 'lucide-react'
 import type { GitCloneState } from '@latch-code/protocol'
 import { Button, Hint, PromptDialog, Spinner, StatusWord } from '@latch-code/ui'
-import { api, ApiError, MessageError } from '../core/api.ts'
+import { ApiError, MessageError } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import type { ShellFolders } from '../core/shell.ts'
 import { cloneCopy, cloneProgress } from './clone.ts'
 import { defineCopy } from '../core/i18n.ts'
@@ -47,6 +48,7 @@ export function useCloneProject(
   folders: ShellFolders | null,
   onCloned: (workspaceId: string) => void,
 ): { button: ReactNode; status: ReactNode } {
+  const api = useApi()
   const [asking, setAsking] = useState(false)
   const [clone, setClone] = useState<GitCloneState>()
   const [failed, setFailed] = useState<string>()
@@ -69,7 +71,7 @@ export function useCloneProject(
     return () => {
       clearInterval(timer)
     }
-  }, [running, clone?.id])
+  }, [api, running, clone?.id])
 
   useEffect(() => {
     if (clone?.state === 'done' && clone.workspaceId && done.current !== clone.id) {

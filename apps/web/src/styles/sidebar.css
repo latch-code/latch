@@ -572,7 +572,6 @@
 :is(.session-group, .device-section, .other-computer-project)[data-project-source] {
   opacity: 0.45;
 }
-.sidebar :is(.session-group, .other-computer-project)[data-project-source] > .shelf-head:has(.shelf-toggle:focus-visible),
 .sidebar .device-section[data-project-source] > .device-head .device-select:focus-visible {
   outline: none;
 }
@@ -999,7 +998,6 @@
  */
 @media (hover: hover) and (pointer: fine) {
   .session-list[data-scrolling] .session-item:not(.is-selected, :has([aria-expanded='true'])):hover {
-    --row-tint: transparent;
     background: transparent;
   }
   .session-list[data-scrolling] .session-item:hover:not(:has(:focus-visible), :has([aria-expanded='true'])) .session-actions {
@@ -1471,6 +1469,9 @@ button.update-check-item-main:focus-visible {
 .session-item[data-stale] .session-item-main {
   color: var(--muted);
 }
+.session-item[data-stale] .session-row-glyph {
+  opacity: 0.45;
+}
 .other-computers-stale {
   flex-shrink: 0;
   color: var(--muted);
@@ -1608,10 +1609,8 @@ button.update-check-item-main:focus-visible {
 .device-section[data-stale] > .device-head .device-select {
   color: var(--muted);
 }
-.device-dot {
+.other-computer-dot {
   flex-shrink: 0;
-  width: 8px;
-  height: 8px;
   margin: 0;
 }
 .device-glyph,
@@ -1716,17 +1715,6 @@ button.update-check-item-main:focus-visible {
 .device-section[data-active] .device-body {
   border-left-color: var(--line-strong);
 }
-.device-subhead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 22px;
-  margin: var(--sp-2) 0;
-  padding: 0 var(--sp-4) 0 var(--sp-6);
-  color: var(--muted);
-  font-size: var(--fs-meta);
-  line-height: var(--lh-meta);
-}
 .device-empty {
   padding: var(--sp-6) var(--sp-8);
   color: var(--muted);
@@ -1773,8 +1761,6 @@ button.update-check-item-main:focus-visible {
 }
 .other-project-head {
   contain: layout style;
-  height: 26px;
-  padding: 0 var(--sp-4) 0 var(--sp-6);
 }
 .other-project-head > .shelf-tail {
   flex: 0 0 auto;
@@ -1783,10 +1769,7 @@ button.update-check-item-main:focus-visible {
 .other-project-toggle {
   flex: 1;
   min-width: 0;
-  gap: var(--sp-6);
   color: var(--ink-2);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
   font-weight: 500;
 }
 .device-section[data-stale] .other-project-toggle {
@@ -1795,14 +1778,6 @@ button.update-check-item-main:focus-visible {
 .other-project-icon {
   flex-shrink: 0;
   color: var(--muted);
-}
-.other-project-none-dot {
-  flex-shrink: 0;
-  width: 5px;
-  height: 5px;
-  margin: 0 4px;
-  border-radius: var(--r-full);
-  background: var(--faint);
 }
 .other-computer-project-name {
   min-width: 0;
@@ -1833,52 +1808,6 @@ button.update-check-item-main:focus-visible {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1px;
-}
-/* Level-3 remote sessions: leading status glyph aligned with local sessions + compact status or time. */
-.other-session-glyph {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 14px;
-  width: 14px;
-  height: 14px;
-  color: var(--muted);
-}
-.other-session-glyph[data-status='running'],
-.other-session-glyph .ui-spinner {
-  color: var(--work-running);
-}
-.other-session-glyph[data-status='waiting'] {
-  color: var(--amber-icon);
-}
-.other-session-glyph[data-status='failed'] {
-  color: var(--red);
-}
-.other-session-dot {
-  width: 4px;
-  height: 4px;
-  border-radius: var(--r-full);
-  background: var(--faint);
-}
-.other-computer-status {
-  flex-shrink: 0;
-  color: var(--muted);
-  font-size: var(--fs-meta);
-  line-height: var(--lh-meta);
-}
-.other-computer-status[data-status='waiting'] {
-  color: var(--amber);
-}
-.other-computer-status[data-status='failed'] {
-  color: var(--red);
-}
-.other-session-time {
-  flex-shrink: 0;
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: var(--fs-meta);
-  line-height: var(--lh-meta);
-  font-variant-numeric: tabular-nums;
 }
 .other-computer-more {
   display: block;
@@ -1922,12 +1851,21 @@ button.update-check-item-main:focus-visible {
   gap: var(--sp-4);
 }
 
-.unified-im-preview[data-remote-state='waiting'] {
-  color: var(--amber);
+/* The same line while the sidebar is out of view: over the stage's corner, above the status bar. */
+.computer-feedback-float {
+  position: absolute;
+  z-index: var(--z-float);
+  inset-inline-start: calc(var(--stage-left) + var(--sp-12));
+  bottom: calc(var(--workbench-connection-height, 0px) + var(--sp-12));
+  max-width: min(360px, calc(100% - var(--sp-24)));
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-8);
+  background: var(--canvas);
+  box-shadow: var(--sh-pop);
 }
-
-.unified-im-preview[data-remote-state='failed'] {
-  color: var(--red);
+.computer-feedback-float:empty {
+  display: none;
 }
 .ssh-resume {
   display: flex;

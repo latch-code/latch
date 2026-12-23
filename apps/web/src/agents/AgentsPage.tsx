@@ -1,21 +1,21 @@
-import '../styles/lazy/settings.css'
-import '../styles/lazy/agents.css'
-import '../styles/lazy/external-messages.css'
 import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Store } from 'lucide-react'
 
-import type { AgentWorkComputer } from '@latch-code/protocol'
 import { Button, ICON_STROKE, IconButton, InlineNotice, ChevronLeftGlyph, HistoryGlyph, PlusGlyph, OfflineGlyph } from '@latch-code/ui'
+import { storageScope } from '../core/apiHost.ts'
+import { sharedKey } from '../core/computers.ts'
+import { useHostRegistry } from '../core/hostRegistry.tsx'
+import { useApi } from '../core/hostScope.tsx'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { useRowPrefetch } from '../hooks/useRowPrefetch.ts'
+import { SettingsHostBar } from '../settings/SettingsHostBar.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { NavTop, shellSidebarLinks, shellSpaces, ShellNewAgent, ShellNavFoot } from '../shell/SpaceNav.tsx'
 import { WorkbenchComputer } from '../shell/WorkbenchNav.tsx'
 import { AgentsSpaceList } from './AgentsSpaceList.tsx'
 import { askDelegateFocus } from './delegateFocus.ts'
-import { AgentWorkComputerField } from './AgentWorkComputer.tsx'
 import { BotWords } from './BotWords.tsx'
 import { useAgentList } from './useAgentData.ts'
 import { HelperCreate } from './HelperCreate.tsx'
@@ -68,6 +68,8 @@ function AgentsNav({ shell }: { shell: ShellState }) {
  */
 export const AgentsPage = memo(
   function AgentsPage({ shell, active = true }: { shell: ShellState; active?: boolean }) {
+    const api = useApi()
+    const registry = useHostRegistry()
     const { snapshot, route, phone, drawerMode, connection, titleSlot } = shell
     // Preserve the last visited 我的 Agent sub-route while hidden so switching to Code and back never unmounts live views,
     // but drop hidden routes whose target Agent or Room has since been deleted so they unmount cleanly instead of staying stale.
@@ -92,15 +94,12 @@ export const AgentsPage = memo(
     // 导入 is the creation page's other way in: from a file instead of the two steps. It has no route of its own and closes
     // when the creation page does.
     const [importing, setImporting] = useState(false)
-    const [computerDraft, setComputerDraft] = useState<{ deviceId: string; target: AgentWorkComputer }>()
-    const workComputer = computerDraft?.deviceId === snapshot.device.id ? computerDraft.target : undefined
-    const [pickingComputer, setPickingComputer] = useState(false)
     useEffect(() => {
-      if (id !== 'new') {
-        setImporting(false)
-        setComputerDraft(undefined)
-      }
+      if (id !== 'new') setImporting(false)
     }, [id])
+    const allComputers = registry?.computers ?? []
+    // An Agent is made on the computer whose workbench this is; another computer's creation page is its own.
+    const createHostId = shell.ownHostId ?? snapshot.host?.hostId
     const creating = importing ? COPY.importAgent : COPY.newAgent
     const topics = id === undefined && shownRoute.topics === true
     const schedules = id === undefined && !topics && shownRoute.schedules === true
@@ -112,7 +111,7 @@ export const AgentsPage = memo(
     const writes = useAgentWrites(
       useCallback(() => void refreshShell(), [refreshShell]),
       {
-        origin: location.origin,
+        origin: storageScope(api),
         deviceId: snapshot.device.id,
         allowed: snapshot.device.dataScope === 'all' && shell.access.scopes.has('view') && shell.access.scopes.has('run'),
       },
@@ -294,7 +293,7 @@ export const AgentsPage = memo(
                         }}
                       />
                     )}
-                    {!locked && !importing && snapshot.catalog && (
+                    {!locked && !importing && (
                       <div className="agent-page">
                         <div className="agents-create-head">
                           {!phone && <h1 className="settings-title">{COPY.newAgent}</h1>}
@@ -310,41 +309,46 @@ export const AgentsPage = memo(
                             {COPY.importFile}
                           </Button>
                         </div>
-                        <BotWords fold />
-                        {snapshot.catalog.features?.agentWorkComputer && shell.access.local && canCreate && (
-                          <AgentWorkComputerField
-                            target={workComputer}
-                            creating
-                            disabled={offline || writes.saving || writes.held}
-                            onManage={() => shell.openSettings('computers')}
-                            onPicking={setPickingComputer}
-                            onChange={next => setComputerDraft(next ? { deviceId: snapshot.device.id, target: next } : undefined)}
+                        {registry && allComputers.length > 1 && createHostId && (
+                          <SettingsHostBar
+                            computers={allComputers}
+                            selectedHostId={createHostId}
+                            onSelect={nextHostId => {
+                              if (writes.saving || writes.held) return
+                              writes.clear()
+                              shell.navigateComputer(nextHostId, { kind: 'new-agent' })
+                            }}
                           />
                         )}
-                        <HelperCreate
-                          workComputer={workComputer}
-                          initialTemplate={target?.template}
-                          key={`${snapshot.device.id}:${target?.template ?? ''}`}
-                          catalog={snapshot.catalog}
-                          hostName={snapshot.hostName}
-                          access={shell.access}
-                          agents={listedAgents(snapshot) ?? []}
-                          plugins={creationList.state === 'ready' ? creationList.value.plugins : undefined}
-                          writes={writes}
-                          onOptionsRead={() => shell.refresh()}
-                          disabled={offline || locked || pickingComputer}
-                          onCreated={agent => {
-                            writes.clear()
-                            shell.adoptAgent(agent)
-                            void shell.refresh()
-                            askDelegateFocus()
-                            shell.setRoute({ entry: 'agents', myAgent: { id: agent.id } })
-                          }}
-                          onCancel={back}
-                          {...(shell.owner
-                            ? { onSettings: () => shell.openSettings('engines'), onManageProviders: shell.manageProviders }
-                            : {})}
-                        />
+                        <BotWords fold />
+                        {snapshot.catalog ? (
+                          <HelperCreate
+                            initialTemplate={target?.template}
+                            key={`${snapshot.host?.hostId ?? ''}:${snapshot.device.id}:${target?.template ?? ''}`}
+                            catalog={snapshot.catalog}
+                            hostName={snapshot.hostName}
+                            access={shell.access}
+                            agents={listedAgents(snapshot) ?? []}
+                            plugins={creationList.state === 'ready' ? creationList.value.plugins : undefined}
+                            writes={writes}
+                            onOptionsRead={() => shell.refresh()}
+                            disabled={offline || locked}
+                            onCreated={agent => {
+                              writes.clear()
+                              shell.adoptAgent(agent)
+                              void shell.refresh()
+                              askDelegateFocus()
+                              shell.setRoute({ entry: 'agents', myAgent: { id: agent.id } })
+                            }}
+                            onCancel={back}
+                            {...(shell.owner || shell.remoteControl
+                              ? {
+                                  onSettings: () => shell.openSettings('engines', { targetHostId: createHostId }),
+                                  onManageProviders: () => shell.openSettings('providers', { targetHostId: createHostId }),
+                                }
+                              : {})}
+                          />
+                        ) : null}
                       </div>
                     )}
                   </div>
@@ -361,5 +365,6 @@ export const AgentsPage = memo(
     && !next.active
     && prev.shell.snapshot.customAgents === next.shell.snapshot.customAgents
     && prev.shell.snapshot.generalAgent === next.shell.snapshot.generalAgent
-    && prev.shell.snapshot.agentRooms === next.shell.snapshot.agentRooms,
+    && prev.shell.snapshot.agentRooms === next.shell.snapshot.agentRooms
+    && sharedKey(prev.shell.desktopComputers?.computers) === sharedKey(next.shell.desktopComputers?.computers),
 )

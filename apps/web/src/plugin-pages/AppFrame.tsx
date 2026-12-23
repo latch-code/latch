@@ -13,7 +13,8 @@ import {
   type PluginSettingField,
 } from '@latch-code/protocol'
 import { Dialog } from '@latch-code/ui'
-import { api } from '../core/api.ts'
+import type { HostApi } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { loginRuns } from '../panel/terminal/loginRuns.ts'
 import { PluginSettingsGroup } from '../settings/PluginSettingsGroup.tsx'
@@ -21,6 +22,7 @@ import { pluginSettingsSaved } from '../settings/pluginSettingsChanges.ts'
 import { onAppData } from '../core/appEvents.ts'
 import { currentShell, shellFrameUrl } from '../core/shell.ts'
 import { useShellAppearance } from '../hooks/useShellTheme.ts'
+import { useLasting } from '../hooks/useMounted.ts'
 import { acceptFrameKey, appRef, storageDocument } from './model.ts'
 import { appModuleCache } from './moduleCache.ts'
 import { createParentBridge, type ParentBridge } from './parentBridge.ts'
@@ -43,8 +45,8 @@ export type FrameOutcome =
   | { kind: 'migrate-failed'; message: string }
 
 /** The frame's address: the fixed runtime, with the nonce it must say back in its `ready`. */
-export function frameSource(nonce: string, desktop = currentShell() !== null): string {
-  return desktop ? `${shellFrameUrl('app', 'runtime.html')}#nonce=${nonce}` : `/link/app-frame/runtime.html#nonce=${nonce}`
+export function frameSource(api: HostApi, nonce: string, desktop = currentShell() !== null): string {
+  return desktop ? `${shellFrameUrl('app', 'runtime.html', api)}#nonce=${nonce}` : `/link/app-frame/runtime.html#nonce=${nonce}`
 }
 
 /** Only the frame this shell made, from an opaque origin, with its nonce, says `ready` once. */
@@ -62,7 +64,7 @@ export function isFrameReady(event: Pick<MessageEvent, 'source' | 'origin' | 'da
   )
 }
 
-export function reportDiagnostic(page: AppSummary, source: 'runtime' | 'handshake' | 'bridge', message: string): void {
+export function reportDiagnostic(api: HostApi, page: AppSummary, source: 'runtime' | 'handshake' | 'bridge', message: string): void {
   void api(`apps/${encodeURIComponent(page.pluginId)}/diagnostics`, {
     method: 'POST',
     body: { via: { app: appRef(page), revision: page.revision }, source, message: message.slice(0, 2000) },
@@ -127,6 +129,7 @@ export const AppFrame = memo(function AppFrame({
   terminals = false,
   workbench = false,
 }: FrameProps) {
+  const api = useApi()
   const frame = useRef<HTMLIFrameElement>(null)
   const bridge = useRef<ParentBridge | null>(null)
   const portRef = useRef<MessagePort | null>(null)
@@ -167,11 +170,15 @@ export const AppFrame = memo(function AppFrame({
     local,
     terminals,
   }
-  const nonce = useMemo(() => crypto.randomUUID().replaceAll('-', ''), [page.revision, page.bundleHash, migration])
+  const [start, setStart] = useState(0)
+  /** Closes a frame that has drawn nothing yet. */
+  const undrawn = useRef<() => void>(undefined)
+  const nonce = useMemo(() => crypto.randomUUID().replaceAll('-', ''), [api, page.revision, page.bundleHash, migration, start])
   // A preview keeps its view state apart from the applied page's.
-  const key = (preview ? 'preview:' : '') + appRef(page)
+  const key = api.scope + (preview ? 'preview:' : '') + appRef(page)
 
-  useEffect(() => {
+  // The page's own state lives in its frame alone, so it goes on while its computer is off stage.
+  useLasting(() => {
     let disposed = false
     let initialized = false
     let rendered = false
@@ -184,11 +191,15 @@ export const AppFrame = memo(function AppFrame({
         previewing?.moduleUrl ?? `app-modules/${encodeURIComponent(page.pluginId)}/${encodeURIComponent(page.appId)}/${page.bundleHash}.js`,
         { response: 'bytes', timeoutMs: 30_000 },
       )
-    const module = previewing ? fetchModule() : appModuleCache.load(`${appRef(page)}:${page.bundleHash}`, fetchModule)
+    const module = previewing ? fetchModule() : appModuleCache.load(`${api.scope}${appRef(page)}:${page.bundleHash}`, fetchModule)
     module.catch(() => {})
+    const drawn = () => {
+      clearTimeout(timer)
+      undrawn.current = undefined
+    }
     const close = () => {
       disposed = true
-      clearTimeout(timer)
+      drawn()
       window.removeEventListener('message', receive)
       element?.removeEventListener('load', load)
       channel.port1.onmessage = null
@@ -201,12 +212,14 @@ export const AppFrame = memo(function AppFrame({
     const finish = (outcome: FrameOutcome) => {
       if (disposed) return
       close()
-      if (outcome.kind === 'failed' && latest.current.online && !previewing) reportDiagnostic(page, outcome.source, outcome.message)
+      if (outcome.kind === 'failed' && latest.current.online && !previewing) reportDiagnostic(api, page, outcome.source, outcome.message)
       latest.current.onOutcome(outcome)
     }
     const timer = setTimeout(() => {
       finish({ kind: 'failed', source: 'handshake', message: initialized ? '页面 15 秒内没有显示' : '页面框 15 秒内没有就绪' })
     }, FRAME_TIMEOUT_MS)
+    // One that only moves the page's data draws nothing at any time.
+    if (!latest.current.migration) undrawn.current = close
     // The frame may load once; a second load means it navigated away from the runtime.
     const load = () => {
       if (++loads > 1) finish({ kind: 'failed', source: 'runtime', message: '页面框离开了运行环境' })
@@ -272,13 +285,13 @@ export const AppFrame = memo(function AppFrame({
                 setEditing(entry)
               }),
             settingsSaved: () => {
-              pluginSettingsSaved(page.pluginId)
+              pluginSettingsSaved(api, page.pluginId)
             },
             openLink: url => {
               window.open(url, '_blank', 'noopener,noreferrer')
             },
             login: async (key, open) => {
-              if (latest.current.terminals) await loginRuns.start({ harnessId: key, open })
+              if (latest.current.terminals) await loginRuns.start(api, { harnessId: key, open })
               else await open()
             },
           })
@@ -320,13 +333,13 @@ export const AppFrame = memo(function AppFrame({
           case 'rendered':
             if (lease || rendered) return
             rendered = true
-            clearTimeout(timer)
+            drawn()
             latest.current.onOutcome({ kind: 'ready' })
             return
           case 'error':
             if (lease) finish({ kind: 'migrate-failed', message: message.message })
             else if (!rendered) finish({ kind: 'failed', source: 'runtime', message: message.message })
-            else if (latest.current.online && !previewing) reportDiagnostic(page, 'runtime', message.message)
+            else if (latest.current.online && !previewing) reportDiagnostic(api, page, 'runtime', message.message)
             return
           case 'height':
             if (!lease) latest.current.onHeight?.(message.px)
@@ -358,20 +371,31 @@ export const AppFrame = memo(function AppFrame({
       }
       element?.contentWindow?.postMessage(init, '*', [channel.port2, bytes])
     }
+    // Listening comes before loading: a frame says it is ready once.
     element?.addEventListener('load', load)
     window.addEventListener('message', receive)
+    if (element) element.src = frameSource(api, nonce)
     return close
   }, [nonce])
+  // Off stage a frame has no room to draw in: one that has drawn nothing yet starts over when it is back.
+  useEffect(
+    () => () => {
+      if (!undrawn.current) return
+      undrawn.current()
+      setStart(count => count + 1)
+    },
+    [],
+  )
 
   useEffect(() => {
     bridge.current?.update()
   }, [snapshot, online])
-  useEffect(
+  useLasting(
     () =>
-      onAppData(change => {
+      onAppData(api, change => {
         bridge.current?.dataChanged(change)
       }),
-    [],
+    [api],
   )
   const harnessesKey = info.harnesses.map(harness => `${harness.id}\0${harness.name}`).join('\n')
   useEffect(() => {
@@ -382,7 +406,7 @@ export const AppFrame = memo(function AppFrame({
   }, [appearance.palette, appearance.accent, appearance.density, appearance.motion, appearance.workbench, appearance.placement])
 
   // A frame that goes away answers an editor still open: nothing was saved for it.
-  useEffect(
+  useLasting(
     () => () => {
       editor.current?.done(false)
       editor.current = null
@@ -402,7 +426,6 @@ export const AppFrame = memo(function AppFrame({
         ref={frame}
         className="app-frame"
         title={page.title}
-        src={frameSource(nonce)}
         sandbox="allow-scripts"
         allow={FRAME_ALLOW}
         referrerPolicy="no-referrer"

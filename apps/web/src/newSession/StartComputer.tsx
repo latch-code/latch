@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { LaptopGlyph, MenuFooterLink, StatusWord, Tooltip, ValuePicker } from '@latch-code/ui'
-import type { ComputerSummary } from '@latch-code/protocol'
+import { needsOwnWindow, type ComputerSummary } from '@latch-code/protocol'
 import { computerState, startComputers, useComputers } from '../core/computers.ts'
+import { useHostRegistry } from '../core/hostRegistry.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { computerLabel, describeFailure } from '../core/securityCopy.ts'
 import { currentShell, shellComputers } from '../core/shell.ts'
@@ -54,31 +55,35 @@ export function startComputerOption(computer: ComputerSummary) {
 }
 
 /**
- * 电脑 on the start screen, before 项目: always present on this Mac's desktop page (with 添加电脑… at the foot of the list),
- * and on other windows once more than one computer answers. Choosing another brings that computer's window forward on its
- * own start screen, carrying plain-text `draftText` across (attachments live on this Host and stay behind).
+ * 电脑 on the start screen, before 项目: always present in this Mac's window (with 添加电脑… at the foot of the list), and in
+ * another computer's own window while this Mac can be chosen. Choosing another goes to that computer's start screen,
+ * carrying plain-text `draftText` across (attachments live on this Host and stay behind).
  */
 export function StartComputer({
   hostId,
   disabled = false,
   draftText,
+  onSelectInline,
   onTransferredDraft,
   onAddComputer,
 }: {
   hostId: string | undefined
   disabled?: boolean
   draftText?: string | undefined
+  /** Switches the active computer purely as a data change inside Mac's single shell, preserving the entire draft. */
+  onSelectInline?: ((nextHostId: string) => void) | undefined
   onTransferredDraft?: (() => void) | undefined
   onAddComputer?: (() => void) | undefined
 }) {
   const view = useComputers()
+  const registry = useHostRegistry()
   const api = shellComputers()
   const [failed, setFailed] = useState('')
   const [draftKept, setDraftKept] = useState(false)
   const [switching, setSwitching] = useState(false)
   const canAdd = Boolean(api?.add && onAddComputer)
-  const computers = startComputers(view, canAdd, currentShell()?.remote ? hostId : undefined)
-  if (!api?.start || !hostId || computers.length === 0) return null
+  const computers = startComputers(view, { current: hostId, canAdd, ownWindow: currentShell()?.remote === true })
+  if ((!api?.start && !onSelectInline) || !hostId || computers.length === 0) return null
   const fail = (code: string) => {
     setFailed(code || 'computer-switch-failed')
   }
@@ -110,14 +115,23 @@ export function StartComputer({
           if (next === hostId || switching) return
           setFailed('')
           setDraftKept(false)
+          const target = computers.find(item => item.hostId === next)
+          const canInline =
+            !currentShell()?.remote && onSelectInline !== undefined && registry !== null && target !== undefined && !needsOwnWindow(target)
+          if (canInline) {
+            onSelectInline(next)
+            return
+          }
           setSwitching(true)
           const { carried, kept } = carriedStartDraft(draftText)
-          const request = carried !== undefined ? api.start?.(next, carried) : api.start?.(next)
+          const request = carried !== undefined ? api?.start?.(next, carried) : api?.start?.(next)
           void request
             ?.then(
               result => {
-                if (!result.ok) fail(result.error)
-                else if (carried !== undefined) onTransferredDraft?.()
+                if (!result.ok) {
+                  // The person chose another place meanwhile: nothing to tell, and the words stay here.
+                  if (result.error !== 'superseded') fail(result.error)
+                } else if (carried !== undefined) onTransferredDraft?.()
                 else if (kept) setDraftKept(true)
               },
               () => {

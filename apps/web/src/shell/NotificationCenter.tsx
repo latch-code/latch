@@ -373,21 +373,28 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
    * Where a row leads: its chat room, its session, the 待办 of a delegation on a work computer, or the schedules for a
    * scheduled task's run; a row with none is not a button.
    */
-  const leadsTo = (entry: NotificationCenterEntry): 'room' | 'session' | 'item' | 'schedules' | undefined =>
-    entry.roomId && shell.entries.includes('agents') && snapshot.agentRooms?.some(room => room.id === entry.roomId && !room.archived)
-      ? 'room'
-      : entry.sessionId
-        ? 'session'
-        : remoteItem(entry)
-          ? 'item'
-          : entry.automationId && shell.entries.includes('agents')
-            ? 'schedules'
-            : undefined
+  const leadsTo = (entry: NotificationCenterEntry): 'remote-session' | 'room' | 'session' | 'item' | 'schedules' | undefined =>
+    entry.hostId && entry.sessionId
+      ? 'remote-session'
+      : entry.roomId && shell.entries.includes('agents') && snapshot.agentRooms?.some(room => room.id === entry.roomId && !room.archived)
+        ? 'room'
+        : entry.sessionId
+          ? 'session'
+          : remoteItem(entry)
+            ? 'item'
+            : entry.automationId && shell.entries.includes('agents')
+              ? 'schedules'
+              : undefined
 
   const handleOpen = (entry: NotificationCenterEntry) => {
     const place = leadsTo(entry)
     if (place === undefined) return
     close()
+    if (place === 'remote-session' && entry.hostId && entry.sessionId) {
+      shell.markNotificationRead(entry.eventId)
+      shell.openRemoteSession(entry.hostId, entry.sessionId)
+      return
+    }
     if (place === 'room' && entry.roomId) {
       shell.markNotificationRead(entry.eventId)
       shell.dismissApprovalToast(entry.eventId)
@@ -401,6 +408,7 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
       return
     }
     if (place === 'session') {
+      // This Mac's session: its workbench comes back on stage with it (`openNotification`).
       openNotification(entry)
       return
     }
@@ -467,10 +475,10 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
           filtered.map((entry, slot) => {
             const Glyph = entryIcon(entry)
             const timeLabel = notificationRelativeTime(entry.at, nowMs)
-            const contextParts = [entry.projectName, entry.agentName].filter(Boolean)
+            const contextParts = [entry.computerName, entry.projectName, entry.agentName].filter(Boolean)
             const canDismiss = !isActionRequiredEntry(entry)
             const liveApproval =
-              entry.active && entry.kind === 'approval' && entry.targetId && !remoteWorkItemOf(entry)
+              !entry.hostId && entry.active && entry.kind === 'approval' && entry.targetId && !remoteWorkItemOf(entry)
                 ? approvalsById.get(entry.targetId)
                 : undefined
             const approvalGate = liveApproval ? shell.gateFor(liveApproval) : undefined

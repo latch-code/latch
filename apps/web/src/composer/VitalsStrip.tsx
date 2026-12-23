@@ -4,6 +4,7 @@ import { ICON_STROKE, Popover, Tooltip } from '@latch-code/ui'
 import type { HarnessInfo, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { exactTokens, formatTokens } from '../format.ts'
 import { openUsage } from '../usage/surface.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { hasVitals, sessionVitals, type SessionVitals } from './vitals.ts'
 import { harnessName } from '../core/harnessName.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
@@ -101,6 +102,7 @@ function VitalsStrip({
   by: string
   phone?: boolean
 }) {
+  const api = useApi()
   const { turns, speed, tokens, context } = vitals
   const work = (turns || speed !== undefined) && (
     <Tooltip
@@ -147,7 +149,7 @@ function VitalsStrip({
         aria-haspopup="dialog"
         // What was used, never the plan's limits: those are the quota mark's own.
         onClick={() => {
-          openUsage({ view: 'usage' })
+          openUsage(api, { view: 'usage' })
         }}>
         <Database size={12} strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
         <span>{formatTokens(tokens.total)} tok</span>

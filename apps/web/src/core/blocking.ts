@@ -1,5 +1,5 @@
 import { escapeSecurityText, type ApiFailure, type AppSnapshot, type BlockingTask, type PresenceAction } from '@latch-code/protocol'
-import { api } from './api.ts'
+import type { HostApi } from './api.ts'
 import { BLOCKED_ACTION_TEXT, CONFIRMATION_COPY, type NamedSession } from './securityCopy.ts'
 
 /**
@@ -89,17 +89,18 @@ export function namedSession(task: BlockingTask, snapshot: Pick<AppSnapshot, 'ca
 }
 
 /** Asks the Host to stop a session; it settles on the Host, so the caller watches the snapshot for the outcome. */
-export async function stopBlockingSession(id: string): Promise<void> {
+export async function stopBlockingSession(api: HostApi, id: string): Promise<void> {
   await api<unknown>(`tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
 }
 
-let opener: ((sessionId: string) => void) | null = null
+/** By computer (`HostApi.scope`): each workbench opens its own computer's sessions. This Mac's is under ''. */
+const openers = new Map<string, (sessionId: string) => void>()
 
 /** The workspace installs how a session is opened from outside it (the confirmation dock); returns the removal. */
-export function setSessionOpener(open: (sessionId: string) => void): () => void {
-  opener = open
+export function setSessionOpener(open: (sessionId: string) => void, scope = ''): () => void {
+  openers.set(scope, open)
   return () => {
-    if (opener === open) opener = null
+    if (openers.get(scope) === open) openers.delete(scope)
   }
 }
 
@@ -116,12 +117,11 @@ export function keepWhileAway(keep: () => void): () => void {
   }
 }
 
-/** Opens a session in the workspace; false when no workspace is shown (the enrollment page). */
-export function openSession(sessionId: string): boolean {
-  if (opener === null) return false
+/** Opens a session in its computer's workspace; false when that is not shown (the enrollment page). */
+export function openSession(sessionId: string, scope = ''): boolean {
+  const open = openers.get(scope)
+  if (!open) return false
   for (const keep of keepers) keep()
-  opener(sessionId)
+  open(sessionId)
   return true
 }
-
-export const canOpenSessions = (): boolean => opener !== null

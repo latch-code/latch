@@ -1,4 +1,3 @@
-import '../../styles/lazy/terminal.css'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Terminal as Xterm } from '@xterm/xterm'
 import type { FitAddon as XtermFitAddon } from '@xterm/addon-fit'

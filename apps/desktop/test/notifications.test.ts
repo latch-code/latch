@@ -330,9 +330,8 @@ describe('Host-authorized notifications', () => {
         handle: vi.fn(),
         on: (channel: string, listener: (event: { sender: string }, ids?: unknown) => void) => listeners.set(channel, listener),
       },
-      trusted: () => true,
+      trusted: (event: { sender: string }) => event.sender === 'local',
       controller,
-      localPage: (event: { sender: string }) => event.sender === 'local',
       onUnread,
     })
     const report = listeners.get('latch:notifications:unread')!
@@ -497,8 +496,9 @@ describe('Host-authorized notifications', () => {
     unopen()
     unsubscribe()
     unclick()
-    // Only the early holders for 新会话 from another window and 「检查更新…」 are left, until the page subscribes to them.
-    expect([...listeners.keys()]).toEqual(['latch:computers:start-here', 'latch:updates:show'])
+    // Only the early holders for 新会话 from another window, 「检查更新…」 and a place main asks for are left, until the page
+    // subscribes to them.
+    expect([...listeners.keys()]).toEqual(['latch:computers:start-here', 'latch:updates:show', 'latch:computers:shell-navigate'])
     invoke.mockResolvedValueOnce({ ...state, consent: 'invalid' })
     expect(await shell!.notifications.get()).toBeUndefined()
   })
@@ -1379,6 +1379,9 @@ describe('what waits, from Host snapshots', () => {
       items: [expect.objectContaining({ taskId: 's-room-apr', kind: 'approval' })],
     })
     expect(sessionsOf(snapshot).map((item: { taskId: string }) => item.taskId)).toEqual(['s-live-exec'])
+    const marked = (mark: unknown) => sessionsOf({ tasks: [{ ...snapshot.tasks.at(-1), mark }] })[0].mark
+    expect(marked('claude-agent')).toBe('claude-agent')
+    for (const bad of ['../x', 'Codex', '', 'a'.repeat(40), 7, { kind: 'brand' }]) expect(marked(bad), JSON.stringify(bad)).toBeUndefined()
     expect(dockBadgeCount(snapshot)).toBe(1)
     expect(summarizeForTray({ key: 'local' }, snapshot)).toMatchObject({
       waitingCount: 1,

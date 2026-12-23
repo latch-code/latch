@@ -268,6 +268,8 @@ describe('SSH aliases from ~/.ssh/config', () => {
       home: root,
       sshPath: fake.path,
       env: { USER: 'me', PATH: '/usr/bin:/bin', LATCH_API_KEY: 'sk-x' },
+      // Not a test of the limit: a busy machine starts eleven programs slowly.
+      timeoutMs: 20_000,
     })
     expect(hosts).toEqual([
       // Shown first, by alias: the user only when it is not this Mac's own, the host only when it is not the alias.

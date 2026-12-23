@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { TerminalSize, TerminalSummary, TerminalTarget, TerminalText } from '@latch-code/protocol'
-import { api, ApiError, errorMessage, isUncertain } from '../../core/api.ts'
+import { ApiError, errorMessage, isUncertain } from '../../core/api.ts'
+import { useApi } from '../../core/hostScope.tsx'
 import { ATTACH_LAST_LINES, keepActive, nameTabs, opensFirstTerminal, terminalPath, type TerminalTab } from './model.ts'
 
 export type TerminalsRead = { kind: 'loading' } | { kind: 'ready' } | { kind: 'failed'; text: string }
@@ -20,6 +21,7 @@ export function useTerminals(input: {
   /** Which terminal takes the focus when the focused one goes (a sibling pane); else its neighbour by number. */
   successor?: (id: string) => string | undefined
 }) {
+  const api = useApi()
   const { target, shown, autoOpen } = input
   const sizeRef = useRef(input.size)
   sizeRef.current = input.size
@@ -53,7 +55,7 @@ export function useTerminals(input: {
       setRead({ kind: 'failed', text: errorMessage(cause) })
       return undefined
     }
-  }, [apply, base])
+  }, [api, apply, base])
 
   const open = useCallback(
     /**
@@ -93,7 +95,7 @@ export function useTerminals(input: {
       inFlight.current = run()
       return inFlight.current
     },
-    [apply, base, list],
+    [api, apply, base, list],
   )
 
   useEffect(() => {
@@ -139,7 +141,7 @@ export function useTerminals(input: {
         return { kind: 'failed', text: errorMessage(cause) }
       }
     },
-    [base, gone, list],
+    [api, base, gone, list],
   )
 
   /** An ended terminal makes way for a new one under the same name (and, with `placed`, in the same pane). */
@@ -159,7 +161,7 @@ export function useTerminals(input: {
         method: 'POST',
         body: recentError ? { recentError: true } : selection ? { selection } : { lines: ATTACH_LAST_LINES },
       }),
-    [base],
+    [api, base],
   )
 
   return { tabs, active, setActive, read, opening, failure, setFailure, list, open, close, reopen, updated, gone, extract }

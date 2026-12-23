@@ -1,5 +1,5 @@
 import type { AppSnapshot } from '@latch-code/protocol'
-import { useEffect, useRef } from 'react'
+import { useMounted } from '../hooks/useMounted.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { ItemWriteLine } from './WriteLine.tsx'
 import type { ProposalWrites } from './proposals.ts'
@@ -18,13 +18,7 @@ export function ProposalRecovery({
   sessionId?: string
   onAccepted: (itemIds: string[]) => void
 }) {
-  const mounted = useRef(false)
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
+  const mounted = useMounted()
   if (!snapshot.device.scopes.includes('run')) return null
   const rows = [...writes.states].filter(
     ([id, state]) =>

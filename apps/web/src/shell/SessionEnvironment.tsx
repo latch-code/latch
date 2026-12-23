@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { useApi } from '../core/hostScope.tsx'
 
 import type { AppSnapshot, HarnessInfo, HostCatalog, SessionConfigOption, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { Badge, CopyButton, IconButton, InlineNotice, Tooltip, FolderOpenGlyph } from '@latch-code/ui'
@@ -96,12 +97,13 @@ export function SessionFolders({
   local: boolean
   admin: boolean
 }) {
+  const api = useApi()
   const [error, setError] = useState('')
   const catalog = snapshot.catalog
   const harness = sessionHarness(catalog, summary)
   const project = catalog ? projectOf(summary, catalog.workspaces) : undefined
   const folders = frozenFolders(summary)
-  const shell = local && admin ? shellFolders() : null
+  const shell = local && admin ? shellFolders(api) : null
   const allFolders = harness?.projectFolders?.access === 'all'
   const codeRoot = summary.cwd ? codeRootWorkspace(catalog?.workspaces, { path: summary.cwd }) : undefined
   const wtSlotByFolder = new Map((summary.worktrees ?? []).map(slot => [slot.folderId, slot]))

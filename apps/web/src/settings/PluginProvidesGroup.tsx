@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { PluginProvidedModel, PluginProvidesView } from '@latch-code/protocol'
 import { Button, InlineNotice, StatusPill } from '@latch-code/ui'
-import { api, ApiError, errorMessage } from '../core/api.ts'
+import { ApiError, errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { SettingsGroup, SettingsRow } from './common.tsx'
@@ -57,6 +58,7 @@ export function PluginProvidesGroup({
   onOpenProvider?: ((providerId: string) => void) | undefined
   onOpenHarness?: ((agentId: string) => void) | undefined
 }) {
+  const api = useApi()
   useLocale()
   const [view, setView] = useState<PluginProvidesView | null>(null)
   const [error, setError] = useState('')
@@ -73,7 +75,7 @@ export function PluginProvidesGroup({
         else setError(errorMessage(cause))
       }
     },
-    [pluginId],
+    [api, pluginId],
   )
   useEffect(() => {
     const controller = new AbortController()

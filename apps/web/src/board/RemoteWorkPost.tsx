@@ -85,7 +85,6 @@ export function useRemoteWorkRefresh(
     const post = candidates[index % candidates.length]
     if (!post || !bridge?.refreshWorkPost || document.visibilityState !== 'visible') return false
     try {
-      if (bridge.isWorkspaceActive && !(await bridge.isWorkspaceActive())) return false
       await bridge.refreshWorkPost(itemId, post.id)
     } catch {
       // The source may already have recorded the latest observation.

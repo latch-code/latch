@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { AgentBatch, AgentBatchItem, AppSnapshot } from '@latch-code/protocol'
 import { sameData } from '../conversation.ts'
-import { api, ApiError, errorMessage } from '../core/api.ts'
+import { ApiError, errorMessage } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import { agentIndex, isLive } from './agentIndex.ts'
 import { personalChat, topicOwner } from './chat.ts'
@@ -66,6 +67,7 @@ const EMPTY: AgentBatch[] = []
 
 /** One subscription follows the visible Agent. Streaming text does not invalidate a batch receipt. */
 export function useAgentBatches(snapshot: AppSnapshot, candidate: string | undefined, online: boolean) {
+  const api = useApi()
   const allowed =
     snapshot.catalog?.features?.agentBatches === true
     && readsAgents(snapshot)
@@ -121,7 +123,7 @@ export function useAgentBatches(snapshot: AppSnapshot, candidate: string | undef
       document.removeEventListener('visibilitychange', wake)
       stop()
     }
-  }, [scope, source, sessionId, online, busy, current?.runId, tick])
+  }, [api, scope, source, sessionId, online, busy, current?.runId, tick])
   const rows = read?.scope === scope ? read.rows : EMPTY
   const error = read?.scope === scope ? read.error : undefined
   return {

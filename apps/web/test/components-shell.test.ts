@@ -15,6 +15,8 @@ import { ComputerChip } from '../src/components/Computers.tsx'
 import { Sidebar } from '../src/components/Sidebar.tsx'
 import { PhoneSessionList } from '../src/components/PhoneSessionList.tsx'
 import { sessionMenuSections } from '../src/sessionMenu.ts'
+import { pageApi } from '../src/core/api.ts'
+import { deviceAccess } from '../src/core/permissions.ts'
 import { settingsSections } from '../src/settings/SettingsPage.tsx'
 import type { ComputersView } from '../src/core/shell.ts'
 
@@ -299,8 +301,10 @@ it('shows the configured local Host name and the registered remote name in the d
 })
 
 describe('设置 sections', () => {
+  const sectionsOf = (snapshot: AppSnapshot) => settingsSections(snapshot, deviceAccess(snapshot, null, pageApi))
+
   it('gives a device that manages this Mac every section, and one that does not 通用 · 设备 · 快捷键 · 关于', () => {
-    expect(settingsSections(snapshotOf('loopback-tcp'))).toEqual([
+    expect(sectionsOf(snapshotOf('loopback-tcp'))).toEqual([
       'general',
       'appearance',
       'providers',
@@ -312,13 +316,7 @@ describe('设置 sections', () => {
       'shortcuts',
       'about',
     ])
-    expect(settingsSections(snapshotOf('loopback-tcp', ['view', 'run']))).toEqual([
-      'general',
-      'appearance',
-      'devices',
-      'shortcuts',
-      'about',
-    ])
+    expect(sectionsOf(snapshotOf('loopback-tcp', ['view', 'run']))).toEqual(['general', 'appearance', 'devices', 'shortcuts', 'about'])
   })
 })
 

@@ -190,20 +190,148 @@ function previewFrameCsp(name, scriptHash, home = LOCAL_HOME) {
   return `sandbox allow-scripts; default-src 'none'; script-src ${name === 'html-script' || name === 'widget' ? "'unsafe-inline' 'unsafe-eval'" : `'${scriptHash}'`}; style-src 'unsafe-inline'; img-src blob: data:; font-src blob: data:; media-src blob: data:; worker-src 'none'; frame-src 'none'; object-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors latch://${home}`
 }
 
+const REMOTE_FRAME_HOME = /^h-[a-z2-7]{52}$/u
+const HOST_PROXY_PATH = /^\/link\/hosts\/([a-z2-7]{52})\/(api\/.*)$/u
+
+/** Marks a request the page makes only to save a file: main answers it as an attachment of plain bytes, whatever the type. */
+const HOST_PROXY_DOWNLOAD = 'latch-download'
+const HOST_PROXY_DOWNLOAD_PATH = /^api\/(?:attachments\/[A-Za-z0-9_-]{22}\/content|files\/[A-Za-z0-9_-]{22})$/u
+
+/**
+ * Parses a unified single-shell multi-host API URL on `latch://app/link/hosts/<hostId>/api/...`.
+ * Strictly rejects traversal, credentials, non-app origins, and non-API paths. `download` is the page's mark for a file
+ * it saves to disk; the mark never reaches the other computer.
+ */
+function parseHostProxyPath(raw) {
+  let url
+  try {
+    url = new URL(raw)
+  } catch {
+    return undefined
+  }
+  if (url.protocol !== 'latch:' || url.hostname !== LOCAL_HOME || url.port || url.username || url.password) return undefined
+  const match = HOST_PROXY_PATH.exec(url.pathname)
+  if (!match) return undefined
+  const marks = url.searchParams.getAll(HOST_PROXY_DOWNLOAD)
+  const download = marks.length === 1 && marks[0] === '1' && HOST_PROXY_DOWNLOAD_PATH.test(match[2])
+  if (marks.length > 0) url.searchParams.delete(HOST_PROXY_DOWNLOAD)
+  return { hostId: match[1], apiPath: match[2], search: url.search, download }
+}
+
+/**
+ * What the unified shell loads from another computer: data for `fetch`, and pictures or media drawn in place. Never a
+ * script, a worker, a stylesheet, a font, a frame or a navigation: another computer's bytes are data, not code.
+ */
+const HOST_PROXY_RESOURCE_TYPES = new Set(['xhr', 'image', 'media'])
+
+/** The response types a data request can use as they are; any other type reaches the page as plain bytes. */
+const SAFE_CROSS_HOST_MIME =
+  /^(?:application\/(?:json|x-ndjson|octet-stream)|text\/(?:event-stream|plain)|image\/(?:png|jpeg|gif|webp|avif|bmp|apng|x-icon|vnd\.microsoft\.icon)|(?:video|audio)\/[a-z0-9][a-z0-9.+-]*)\s*(?:;|$)/iu
+
+/** The headers that describe an answer's bytes, and Latch's own. Any other one tells a browser to do something. */
+const CROSS_HOST_HEADERS = new Set([
+  'accept-ranges',
+  'cache-control',
+  'content-disposition',
+  'content-encoding',
+  'content-length',
+  'content-range',
+  'content-type',
+  'date',
+  'etag',
+  'last-modified',
+  'retry-after',
+  'vary',
+])
+const REDIRECTS = new Set([301, 302, 303, 307, 308])
+
+/**
+ * Hardens another computer's API response before it enters `latch://app/`: only the headers above, `nosniff`, and only
+ * the data types above keep their type. Everything else (HTML, SVG, XML, scripts, styles, WebAssembly, unknown types)
+ * becomes `application/octet-stream`, so the local origin never interprets it. A redirect is refused: the Host API has
+ * none, and followed it would take the page's request, body and all, to this Mac's own API with this Mac's credential.
+ * A `download` request is always an attachment of plain bytes; when the other computer refuses it, the answer is an
+ * empty 204, which leaves the page where it is.
+ */
+function sanitizeCrossHostResponse(response, { download = false } = {}) {
+  const headers = new Headers()
+  for (const [name, value] of response.headers) if (CROSS_HOST_HEADERS.has(name) || name.startsWith('x-latch-')) headers.append(name, value)
+  headers.set('x-content-type-options', 'nosniff')
+  if (download) {
+    if (response.status < 200 || response.status >= 300) {
+      void response.body?.cancel().catch(() => {})
+      return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } })
+    }
+    const disposition = headers.get('content-disposition') ?? ''
+    headers.set('content-type', 'application/octet-stream')
+    headers.set('content-disposition', /^attachment\s*(?:;|$)/iu.test(disposition) ? disposition : 'attachment')
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+  }
+  if (REDIRECTS.has(response.status)) {
+    void response.body?.cancel().catch(() => {})
+    return errorResponse(502, 'host-unavailable', '无法连接到这台电脑。')
+  }
+  const contentType = headers.get('content-type') ?? ''
+  if (contentType && !SAFE_CROSS_HOST_MIME.test(contentType)) {
+    if (response.status >= 400) {
+      void response.body?.cancel().catch(() => {})
+      return errorResponse(response.status >= 500 ? response.status : 502, 'host-unavailable', '无法连接到这台电脑。')
+    }
+    headers.set('content-type', 'application/octet-stream')
+    if (!headers.has('content-disposition')) headers.set('content-disposition', 'attachment')
+  }
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+}
+
+function isRemoteSandboxedFrameUrl(raw) {
+  const url = frameUrl(raw)
+  if (!url || !REMOTE_FRAME_HOME.test(url.hostname)) return false
+  return isAppFrameUrl(raw, url.hostname) || isPreviewFrameUrl(raw, url.hostname)
+}
+
+/**
+ * Whether a subframe may navigate: only the top-level app page of `home` points one at a fixed bootstrap of a computer
+ * it shows (this Mac's page also at another computer's, another computer's page only at its own), and a plugin page
+ * frame never leaves its runtime, not even for itself or another bootstrap.
+ * @param {{ url: string, frame?: { url: string } | null, initiator?: { url: string, parent: unknown } | null }} navigation
+ */
+function allowsFrameNavigation({ url, frame, initiator }, home = LOCAL_HOME) {
+  const from = frame ? frameUrl(frame.url) : undefined
+  const fromHome = home === LOCAL_HOME && from && REMOTE_FRAME_HOME.test(from.hostname) ? from.hostname : home
+  if (from && isAppFrameUrl(frame?.url, fromHome)) return false
+  if (isPreviewFrameUrl(url, home)) return true
+  if (!isAppFrameUrl(url, home) && !(home === LOCAL_HOME && isRemoteSandboxedFrameUrl(url))) return false
+  return Boolean(initiator && initiator.parent === null && isAppUrl(initiator.url, home))
+}
+
 function isAllowedRendererDetails(details, options) {
   const home = options.home ?? LOCAL_HOME
   if (isPreviewFrameUrl(details.url, home) || isAppFrameUrl(details.url, home)) return details.resourceType === 'subFrame'
+  // Unified Mac shell may embed per-host isolated sandbox frames (`latch-frame://h-<hostId>/...`) for remote previews and plugin pages.
+  if (home === LOCAL_HOME && isRemoteSandboxedFrameUrl(details.url)) return details.resourceType === 'subFrame'
   if (details.resourceType === 'subFrame') return false
   // A page's module: only the Blob the runtime made from the bytes the app page handed it.
-  if (details.frame?.parent && isAppFrameUrl(details.frame.url, home) && details.resourceType === 'script')
+  if (
+    details.frame?.parent
+    && (isAppFrameUrl(details.frame.url, home) || (home === LOCAL_HOME && isRemoteSandboxedFrameUrl(details.frame.url)))
+    && details.resourceType === 'script'
+  )
     return details.url.startsWith('blob:')
   if (details.frame?.parent) return ['image', 'font', 'media'].includes(details.resourceType) && /^(?:blob:|data:)/u.test(details.url)
   if (details.initiatorOrigin === 'null') return false
   try {
     const url = new URL(details.url)
-    if (isAppUrl(url.href, home) && url.pathname.startsWith('/link/api/')) {
-      return details.frame !== undefined && details.frame !== null && details.frame.parent === null && isAppUrl(details.frame.url, home)
+    const topAppFrame = () =>
+      details.frame !== undefined && details.frame !== null && details.frame.parent === null && isAppUrl(details.frame.url, home)
+    if (isAppUrl(url.href, home) && url.pathname.startsWith('/link/hosts/')) {
+      // Another computer's API in the unified shell: data only. A file saved to disk carries the download mark and is
+      // answered as an attachment of plain bytes, so no resource type can interpret it.
+      if (home !== LOCAL_HOME) return false
+      const parsed = parseHostProxyPath(url.href)
+      if (!parsed || !topAppFrame()) return false
+      return parsed.download || HOST_PROXY_RESOURCE_TYPES.has(details.resourceType)
     }
+    if (isAppUrl(url.href, home) && url.pathname.startsWith('/link/api/')) return topAppFrame()
   } catch {
     return false
   }
@@ -1822,7 +1950,10 @@ module.exports = {
   EXTERNAL_URL_LIMIT,
   ProxyError,
   isAllowedRendererRequest,
+  allowsFrameNavigation,
   isAllowedRendererDetails,
+  parseHostProxyPath,
+  sanitizeCrossHostResponse,
   isPreviewFrameUrl,
   isAppFrameUrl,
   previewFrameName,

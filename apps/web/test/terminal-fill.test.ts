@@ -4,11 +4,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TerminalSummary } from '@latch-code/protocol'
 import { atPrompt, FILL_MAX_CHARS, fillCommand, fillRefusal, fillTab, isShellLanguage, pasteData } from '../src/panel/terminal/fill.ts'
 import { CommandRuns, runFinished } from '../src/panel/terminal/runs.ts'
-import type { ApiOptions } from '../src/core/api.ts'
+import { pageApi, type ApiOptions, type HostApi } from '../src/core/api.ts'
 import { DETACHED, TerminalFills } from '../src/panel/terminal/fills.ts'
 import { TerminalLink, type TerminalSink } from '../src/panel/terminal/link.ts'
 import { FillPlace } from '../src/panel/terminal/fills.ts'
 import { MessageContent, ReasoningContent } from '../src/MessageContent.tsx'
+import { fakeHostApi } from './host-api.ts'
 
 const summary = (patch: Partial<TerminalSummary & { sessionId: string }> = {}): TerminalSummary => ({
   id: 't1',
@@ -110,25 +111,30 @@ describe('fill requests', () => {
     vi.unstubAllGlobals()
   })
 
+  const api = fakeHostApi()
+  const other = fakeHostApi('b'.repeat(52))
+
   it('waits for the surface of its place, which takes it once; a newer request replaces it, and the deadline ends it', async () => {
     vi.useFakeTimers()
     const fills = new TerminalFills(1000)
-    const first = fills.request('s1', 'pnpm test')
-    expect(fills.waiting('s2')).toBeUndefined()
-    expect(fills.waiting(DETACHED)).toBeUndefined()
-    const asked = fills.waiting('s1')!
+    const first = fills.request(api, 's1', 'pnpm test')
+    expect(fills.waiting(api, 's2')).toBeUndefined()
+    expect(fills.waiting(api, DETACHED)).toBeUndefined()
+    // The same place on another computer is another place.
+    expect(fills.waiting(other, 's1')).toBeUndefined()
+    const asked = fills.waiting(api, 's1')!
     expect(asked.command).toBe('pnpm test')
-    const second = fills.request('s1', 'pnpm build')
+    const second = fills.request(api, 's1', 'pnpm build')
     await expect(first).rejects.toThrow('已换成新的命令')
-    const taken = fills.waiting('s1')!
+    const taken = fills.waiting(api, 's1')!
     fills.take(taken)
-    expect(fills.waiting('s1')).toBeUndefined()
+    expect(fills.waiting(api, 's1')).toBeUndefined()
     taken.settle()
     await expect(second).resolves.toBeUndefined()
-    const late = fills.request(DETACHED, 'npm i -g x')
+    const late = fills.request(api, DETACHED, 'npm i -g x')
     vi.advanceTimersByTime(1000)
     await expect(late).rejects.toThrow('终端没有准备好')
-    expect(fills.waiting(DETACHED)).toBeUndefined()
+    expect(fills.waiting(api, DETACHED)).toBeUndefined()
   })
 
   it('tells when a Host-started update run is over: the terminal exited, failed or went', () => {
@@ -160,7 +166,7 @@ describe('fill requests', () => {
         return {} as T
       },
     }
-    return host
+    return Object.assign(host, { api: fakeHostApi().mockImplementation(host.request as HostApi) })
   }
   const workspaceSummary = (patch: Partial<TerminalSummary & { workspaceId: string }> = {}): TerminalSummary & { workspaceId: string } => ({
     id: 't1',
@@ -180,19 +186,19 @@ describe('fill requests', () => {
   it('asks the Host to start an update terminal out of view and keeps the output of what did not update', async () => {
     const host = fakeHost(workspaceSummary({ id: 't1' }))
     let ticking: (() => void) | undefined
-    const runs = new CommandRuns(host.request, run => {
+    const runs = new CommandRuns(run => {
       ticking = run
       return () => (ticking = undefined)
     })
     const finished = vi.fn(async () => ['pi'])
-    const started = runs.run({
+    const started = runs.run(host.api, {
       place: { workspaceId: 'default' },
       title: 'Codex, pi',
       keys: ['codex', 'pi'],
       onFinished: finished,
     })
     // Busy from the press, before the Host answers.
-    expect(runs.running('codex') && runs.running('pi') && runs.anyRunning()).toBe(true)
+    expect(runs.running(host.api, 'codex') && runs.running(host.api, 'pi') && runs.anyRunning(host.api)).toBe(true)
     await started
     expect(host.calls).toEqual([
       {
@@ -202,38 +208,41 @@ describe('fill requests', () => {
       },
     ])
     expect(runs.title('t1')).toBe('Codex, pi')
-    expect(runs.viewable('codex') && runs.viewable('pi')).toBe(true)
+    expect(runs.viewable(host.api, 'codex') && runs.viewable(host.api, 'pi')).toBe(true)
     expect(ticking).toBeDefined()
     // A key already running is not run twice.
-    await runs.run({ place: { workspaceId: 'default' }, title: 'pi', keys: ['pi'], onFinished: finished })
+    await runs.run(host.api, { place: { workspaceId: 'default' }, title: 'pi', keys: ['pi'], onFinished: finished })
     expect(host.calls.filter(call => call.method === 'POST')).toHaveLength(1)
+
+    // Another computer lists the same Harness; its run is its own.
+    expect(runs.running(other, 'codex') || runs.anyRunning(other) || runs.viewable(other, 'codex')).toBe(false)
 
     await runs.poll()
     expect(finished).not.toHaveBeenCalled()
     host.listed = [workspaceSummary({ id: 't1', status: 'exited', exitCode: 1, busy: false })]
     await runs.poll()
-    await vi.waitFor(() => expect(runs.failed('pi')).toBe(true))
+    await vi.waitFor(() => expect(runs.failed(host.api, 'pi')).toBe(true))
     expect(finished).toHaveBeenCalledWith(['codex', 'pi'])
     // Codex updated; pi did not, and its output is there to read.
-    expect(runs.running('codex') || runs.running('pi') || runs.anyRunning()).toBe(false)
-    expect(runs.failed('codex')).toBe(false)
-    expect(runs.viewable('pi')).toBe(true)
+    expect(runs.running(host.api, 'codex') || runs.running(host.api, 'pi') || runs.anyRunning(host.api)).toBe(false)
+    expect(runs.failed(host.api, 'codex')).toBe(false)
+    expect(runs.viewable(host.api, 'pi')).toBe(true)
     expect(ticking).toBeUndefined()
 
-    runs.reveal('pi')
+    runs.reveal(host.api, 'pi')
     expect(runs.revealed()).toMatchObject({ workspaceId: 'default', title: 'Codex, pi', running: false, at: { terminalId: 't1' } })
     // Closing the output: it was read, and the terminal goes.
     runs.dismiss()
     expect(runs.revealed()).toBeUndefined()
-    expect(runs.failed('pi')).toBe(false)
+    expect(runs.failed(host.api, 'pi')).toBe(false)
     expect(runs.title('t1')).toBeUndefined()
     expect(host.calls.at(-1)).toEqual({ method: 'POST', path: 'workspaces/default/terminals/t1/close', body: {} })
   })
 
   it('closes the terminal of a run that did what it was for, and of one a later check finds updated after all', async () => {
     const host = fakeHost(workspaceSummary({ id: 't1' }))
-    const runs = new CommandRuns(host.request, () => () => undefined)
-    await runs.run({
+    const runs = new CommandRuns(() => () => undefined)
+    await runs.run(host.api, {
       place: { workspaceId: 'default' },
       title: 'Antigravity',
       keys: ['agy'],
@@ -242,12 +251,12 @@ describe('fill requests', () => {
     host.listed = [workspaceSummary({ id: 't1', status: 'exited', exitCode: 0, busy: false })]
     await runs.poll()
     await vi.waitFor(() => expect(host.calls.at(-1)).toEqual({ method: 'POST', path: 'workspaces/default/terminals/t1/close', body: {} }))
-    expect(runs.failed('agy') || runs.viewable('agy')).toBe(false)
+    expect(runs.failed(host.api, 'agy') || runs.viewable(host.api, 'agy')).toBe(false)
 
     // The read after it did not come: every key keeps the output, until a later check no longer lists them.
     const again = fakeHost(workspaceSummary({ id: 't2' }))
-    const later = new CommandRuns(again.request, () => () => undefined)
-    await later.run({
+    const later = new CommandRuns(() => () => undefined)
+    await later.run(again.api, {
       place: { workspaceId: 'default' },
       title: 'Codex, Antigravity',
       keys: ['codex', 'agy'],
@@ -255,12 +264,12 @@ describe('fill requests', () => {
     })
     again.listed = [workspaceSummary({ id: 't2', status: 'exited', exitCode: 0, busy: false })]
     await later.poll()
-    await vi.waitFor(() => expect(later.failed('codex') && later.failed('agy')).toBe(true))
-    later.settle(['codex'])
-    expect([later.failed('codex'), later.failed('agy')]).toEqual([true, false])
+    await vi.waitFor(() => expect(later.failed(again.api, 'codex') && later.failed(again.api, 'agy')).toBe(true))
+    later.settle(again.api, ['codex'])
+    expect([later.failed(again.api, 'codex'), later.failed(again.api, 'agy')]).toEqual([true, false])
     expect(again.calls.some(call => call.path.endsWith('/close'))).toBe(false)
-    later.settle([])
-    expect(later.failed('codex')).toBe(false)
+    later.settle(again.api, [])
+    expect(later.failed(again.api, 'codex')).toBe(false)
     expect(again.calls.at(-1)).toEqual({ method: 'POST', path: 'workspaces/default/terminals/t2/close', body: {} })
   })
 
@@ -268,22 +277,22 @@ describe('fill requests', () => {
     const finished = vi.fn(async () => [])
     const input = { title: 'Antigravity', keys: ['agy'], onFinished: finished }
     const host = fakeHost(workspaceSummary({ id: 't1' }))
-    const runs = new CommandRuns(host.request, () => () => undefined)
-    await expect(runs.run({ ...input, place: { workspaceId: 'default', unavailable: '默认项目的文件夹不在了' } })).rejects.toThrow(
-      '默认项目的文件夹不在了',
-    )
+    const runs = new CommandRuns(() => () => undefined)
+    await expect(
+      runs.run(host.api, { ...input, place: { workspaceId: 'default', unavailable: '默认项目的文件夹不在了' } }),
+    ).rejects.toThrow('默认项目的文件夹不在了')
     host.refuse = '已有 8 个终端'
-    await expect(runs.run({ ...input, place: { workspaceId: 'default' } })).rejects.toThrow('已有 8 个终端')
-    expect(runs.running('agy') || runs.viewable('agy')).toBe(false)
+    await expect(runs.run(host.api, { ...input, place: { workspaceId: 'default' } })).rejects.toThrow('已有 8 个终端')
+    expect(runs.running(host.api, 'agy') || runs.viewable(host.api, 'agy')).toBe(false)
     expect(runs.title('t1')).toBeUndefined()
     expect(finished).not.toHaveBeenCalled()
 
     // Host only started the key that still had an update command.
     host.refuse = undefined
     host.keys = ['codex']
-    await runs.run({ place: { workspaceId: 'default' }, title: 'Codex, pi', keys: ['codex', 'pi'], onFinished: finished })
-    expect(runs.running('codex')).toBe(true)
-    expect(runs.running('pi')).toBe(false)
+    await runs.run(host.api, { place: { workspaceId: 'default' }, title: 'Codex, pi', keys: ['codex', 'pi'], onFinished: finished })
+    expect(runs.running(host.api, 'codex')).toBe(true)
+    expect(runs.running(host.api, 'pi')).toBe(false)
   })
 
   it('types the paste in one input call behind earlier keys, and says when the Host turned it down', async () => {
@@ -306,7 +315,7 @@ describe('fill requests', () => {
       connection: () => undefined,
       inputFailed: text => failures.push(text),
     }
-    const link = new TerminalLink('s', 't', sink)
+    const link = new TerminalLink(pageApi, 's', 't', sink)
     link.send('l')
     await link.sendWhole(pasteData('pnpm test')!)
     expect(bodies).toEqual(['l', '\x1b[200~pnpm test\x1b[201~'])

@@ -2,10 +2,10 @@ import { useEffect, useRef } from 'react'
 import type { BoardGroup } from '@latch-code/protocol'
 
 /**
- * What the shell asks of the board from outside it: show one group (the start screen's counts) or open 新建 (⌘N on the
- * board). A request made before the board is mounted waits for it.
+ * What the shell asks of the board from outside it: show one group (the start screen's counts, which are one
+ * `computer`'s) or open 新建 (⌘N on the board). A request made before the board is mounted waits for it.
  */
-export type BoardRequest = { kind: 'group'; group: BoardGroup } | { kind: 'new' }
+export type BoardRequest = { kind: 'group'; group: BoardGroup; computer?: string } | { kind: 'new' }
 
 const listeners = new Set<(request: BoardRequest) => void>()
 let waiting: BoardRequest | null = null

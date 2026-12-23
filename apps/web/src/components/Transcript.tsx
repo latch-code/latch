@@ -98,6 +98,7 @@ import { QuestionResultCard } from '../composer/QuestionDrawer.tsx'
 import { TurnFooter, type TurnRetry } from './TurnFooter.tsx'
 import { VisibleText } from './VisibleText.tsx'
 import { transcriptMarkdown } from '../exportMarkdown.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { wholeDetail } from '../core/sessionHistory.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useLiveDetail, type LiveDetail } from '../core/liveDetail.ts'
@@ -1488,6 +1489,7 @@ export const Transcript = memo(function Transcript({
     findOpen = false,
     revealMessageId,
   } = props
+  const api = useApi()
   const detail = useLiveDetail(props.detail, props.live)
   const ownProjection = useTranscriptProjection(props.projection ? null : detail)
   const projection = props.projection ?? ownProjection
@@ -1509,7 +1511,7 @@ export const Transcript = memo(function Transcript({
   const forkFrom = useStableCallback((messageId: string) => onFork?.(messageId))
   const copyUpTo = useStableCallback((messageId: string) => {
     // Everything up to here, older history the pages held do not reach included.
-    wholeDetail(detail)
+    wholeDetail(api, detail)
       .then(whole => {
         const index = whole.messages.findIndex(message => message.id === messageId)
         return writeClipboard(transcriptMarkdown({ ...whole, messages: whole.messages.slice(0, index + 1), liveText: '' }))
@@ -1548,8 +1550,8 @@ export const Transcript = memo(function Transcript({
   latestDetailRef.current = detail
   useEffect(() => {
     if (!openFile) return
-    prewarmSessionMedia(latestDetailRef.current)
-  }, [openFile, detailSessionId, detailMessageCount])
+    prewarmSessionMedia(api, latestDetailRef.current)
+  }, [openFile, detailSessionId, detailMessageCount, api])
   const wasActiveRef = useRef(active)
   useEffect(() => {
     if (wasActiveRef.current && !active) clearPlainFileMedia(detailSessionId)
@@ -1840,7 +1842,7 @@ export const Transcript = memo(function Transcript({
       const insert = inserts?.get(turn.key)
       return (
         <Fragment key={turn.key}>
-          <TurnPlaceholder turnKey={turn.key} height={turnHeights.height(sessionId, turn.key)} hasInsert={Boolean(insert)} />
+          <TurnPlaceholder turnKey={turn.key} height={turnHeights.height(api.scope + sessionId, turn.key)} hasInsert={Boolean(insert)} />
           {insert}
         </Fragment>
       )

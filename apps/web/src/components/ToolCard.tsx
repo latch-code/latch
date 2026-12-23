@@ -32,7 +32,7 @@ import {
   type CommandLine,
   type ShownToolState,
 } from '../conversation.ts'
-import { hostNow, useTicker } from '../core/hostClock.ts'
+import { useHostNow, useTicker } from '../core/hostClock.ts'
 import { argumentView, basename, formatDuration } from '../format.ts'
 import { TerminalFillButton } from './TerminalFillButton.tsx'
 import { PlanText } from '../composer/ApprovalDrawer.tsx'
@@ -269,7 +269,7 @@ const WELL_AFTER_MS = 1000
 /** How long the tool ran, ticking every second while it runs and frozen once it settles; nothing under a second. */
 function ToolTime({ message, frozen }: { message: Message; frozen: boolean }) {
   useTicker(message.state === 'running' && !frozen ? 'second' : false)
-  const duration = toolDuration(message, hostNow())
+  const duration = toolDuration(message, useHostNow())
   const text = duration ? formatDuration(duration.ms, duration.live) : undefined
   if (!text) return null
   return <span className="process-time">{text}</span>
@@ -695,7 +695,8 @@ export const ToolCard = memo(
     }, [open, headed, object])
     // Most commands end within a moment: one drawn as a well and then as a row again moved every row under it twice.
     // A running command is a row first, and a well once the Host's clock says it has run a second.
-    const ranMs = command && state === 'running' && message?.startedAt !== undefined ? toolDuration(message, hostNow())?.ms : undefined
+    const now = useHostNow()
+    const ranMs = command && state === 'running' && message?.startedAt !== undefined ? toolDuration(message, now)?.ms : undefined
     const wellIn = ranMs === undefined ? 0 : Math.max(0, WELL_AFTER_MS - ranMs)
     const rowId = message?.id
     const [waitedFor, setWaitedFor] = useState<string>()

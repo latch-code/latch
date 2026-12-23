@@ -4,12 +4,14 @@ import {
   GENERAL_AGENT_ID,
   waitKindOf,
   type AppSnapshot,
+  type ComputerSummary,
   type HostNotificationItem,
   type NotificationCategory,
   type NotificationKind,
   type RunEnd,
   type TaskSummary,
 } from '@latch-code/protocol'
+import { storageScope, type HostRef } from './apiHost.ts'
 import { harnessName } from './harnessName.ts'
 import { defineCopy, plural } from './i18n.ts'
 import { listedAgentMap, retiredAgentChat } from './projection.ts'
@@ -43,6 +45,10 @@ export interface NotificationCenterEntry {
   excerpt?: string
   /** Whether the target session is a My Agents chat/topic (for accurate wording). */
   isAgentSpace?: boolean
+  /** Present when this notification originates from a paired remote computer in Mac's unified shell. */
+  hostId?: string
+  /** Display name of the paired remote computer when `hostId` is set. */
+  computerName?: string
 }
 
 export interface NotificationLedgerState {
@@ -201,9 +207,8 @@ export function notificationRelativeTime(iso: string, nowMs: number): string {
   return COPY.daysAgo(diffDays)
 }
 
-export function notificationLedgerKey(deviceId: string): string {
-  const origin = typeof location !== 'undefined' ? location.origin : 'browser'
-  return `latch.notif-ledger.${origin}.${deviceId}`
+export function notificationLedgerKey(api: HostRef, deviceId: string): string {
+  return `latch.notif-ledger.${storageScope(api)}.${deviceId}`
 }
 
 export function emptyNotificationLedger(): NotificationLedgerState {
@@ -616,4 +621,99 @@ export function filterNotificationEntries(
 ): NotificationCenterEntry[] {
   if (filter === 'all') return [...entries]
   return entries.filter(entry => entry.category === filter)
+}
+
+/**
+ * Merges Mac's local notification center with waiting/live notifications from online paired remote computers so
+ * approvals, questions, and failures across all computers appear in one unified inbox and open in-place on click.
+ */
+export function mergeRemoteNotifications(
+  local: NotificationCenterSummary,
+  options: {
+    localHostId: string | undefined
+    computers: readonly ComputerSummary[]
+    liveSnapshots?: ReadonlyMap<string, AppSnapshot | null>
+    ledger: NotificationLedgerState
+  },
+): NotificationCenterSummary {
+  const remoteEntries: NotificationCenterEntry[] = []
+  const readSet = new Set(options.ledger.readIds)
+  const dismissedSet = new Set(options.ledger.dismissedIds)
+
+  for (const computer of options.computers) {
+    if (computer.local || computer.hostId === options.localHostId || computer.state !== 'online') continue
+    const liveSnapshot = options.liveSnapshots?.get(computer.hostId)
+    const coveredSessions = new Set<string>()
+    if (liveSnapshot) {
+      const summary = buildNotificationCenter(liveSnapshot, {
+        ledger: options.ledger,
+        isSessionUnread: () => false,
+      })
+      for (const entry of summary.entries) {
+        if (!entry.active && !entry.unread) continue
+        const eventId = `host:${computer.hostId}:${entry.eventId}`
+        const actionRequired = isActionRequiredEntry(entry)
+        if (dismissedSet.has(eventId) && !actionRequired) continue
+        if (entry.sessionId) coveredSessions.add(entry.sessionId)
+        remoteEntries.push({
+          ...entry,
+          eventId,
+          unread: actionRequired ? true : entry.unread && !readSet.has(eventId),
+          hostId: computer.hostId,
+          computerName: computer.name,
+        })
+      }
+    }
+    for (const item of computer.waiting ?? []) {
+      if (coveredSessions.has(item.taskId)) continue
+      const kind: NotificationKind = item.kind === 'question' ? 'question' : 'approval'
+      const eventId = `host:${computer.hostId}:wait:${item.taskId}:${item.since}`
+      remoteEntries.push({
+        eventId,
+        category: 'decision',
+        kind,
+        at: item.since,
+        active: true,
+        unread: true,
+        sessionId: item.taskId,
+        sessionTitle: cleanNotificationTitle(item.title, 80) || undefined,
+        hostId: computer.hostId,
+        computerName: computer.name,
+      })
+    }
+  }
+
+  if (remoteEntries.length === 0) return local
+
+  const entries = [...local.entries, ...remoteEntries]
+    .toSorted((a, b) => {
+      const aUrgent = isActionRequiredEntry(a) ? 2 : a.unread ? 1 : 0
+      const bUrgent = isActionRequiredEntry(b) ? 2 : b.unread ? 1 : 0
+      if (aUrgent !== bUrgent) return bUrgent - aUrgent
+      if (aUrgent > 0 && CATEGORY_PRIORITY[a.category] !== CATEGORY_PRIORITY[b.category]) {
+        return CATEGORY_PRIORITY[b.category] - CATEGORY_PRIORITY[a.category]
+      }
+      return (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0)
+    })
+    .slice(0, MAX_CENTER_ITEMS)
+
+  let decisionCount = 0
+  let problemCount = 0
+  let readyUnreadCount = 0
+  let unreadCount = 0
+  for (const entry of entries) {
+    if (entry.category === 'decision' && entry.active) decisionCount += 1
+    else if (entry.category === 'problem' && entry.unread) problemCount += 1
+    else if (entry.category === 'ready' && entry.unread) readyUnreadCount += 1
+    if (entry.unread && !isActionRequiredEntry(entry)) unreadCount += 1
+  }
+
+  return {
+    entries,
+    decisionCount,
+    problemCount,
+    readyUnreadCount,
+    badgeCount: decisionCount + problemCount + readyUnreadCount,
+    unreadCount,
+  }
 }

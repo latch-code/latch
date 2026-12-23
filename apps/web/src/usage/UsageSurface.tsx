@@ -5,7 +5,9 @@ import { harnessName } from '../composerChoice.ts'
 import { deferredComponent } from '../components/DeferredContent.tsx'
 import { formatTokens } from '../format.ts'
 import { costsText } from '../settings/modelSpend.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { hostView, type DeviceAccess } from '../core/permissions.ts'
+import { computerName } from '../core/securityCopy.ts'
 import type { UsageTotals } from './usage.ts'
 import { bindQuotaResetAuthority, closeUsage, openUsage, refreshLimits, useUsageRequest } from './surface.ts'
 import type { UsageBody as UsageBodyView } from './UsageSurfaceBody.tsx'
@@ -14,6 +16,7 @@ import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 const COPY = defineCopy(
   {
     title: '额度与用量',
+    titleOf: (computer: string) => `${computer} 的额度与用量`,
     reading: '正在读取额度',
     signedOut: '未登录',
     missingKey: '无 API 密钥',
@@ -29,6 +32,7 @@ const COPY = defineCopy(
   },
   {
     title: 'Limits and usage',
+    titleOf: (computer: string) => `Limits and usage on ${computer}`,
     reading: 'Reading limits',
     signedOut: 'Signed out',
     missingKey: 'No API key',
@@ -81,17 +85,23 @@ export function UsageSurface({
 }) {
   useLocale()
   const request = useUsageRequest()
+  const api = useApi()
   const audience = audienceOf(snapshot, access)
   useEffect(() => {
-    bindQuotaResetAuthority(audience)
-  }, [audience])
+    bindQuotaResetAuthority(api, audience)
+  }, [api, audience])
   const viewing = access.scopes.has('view')
   useEffect(() => {
-    if (!viewing) closeUsage()
-  }, [viewing])
+    if (!viewing) closeUsage(api)
+  }, [api, viewing])
   if (!viewing || !request) return null
   return (
-    <Modal label={COPY.title} variant={phone ? 'sheet' : 'dialog'} size="xl" className="usage-surface" onClose={closeUsage}>
+    <Modal
+      label={api.own ? COPY.title : COPY.titleOf(computerName(snapshot.hostName))}
+      variant={phone ? 'sheet' : 'dialog'}
+      size="xl"
+      className="usage-surface"
+      onClose={() => closeUsage(api)}>
       <UsageSurfaceBody
         key={audience}
         request={request}
@@ -109,6 +119,7 @@ export function UsageSurface({
  * `reading`: this view asked the Host to read it and has not heard the end of that yet.
  */
 export function NoLimits({ harness, asks, reading }: { harness: HarnessInfo; asks: boolean; reading: boolean }) {
+  const api = useApi()
   const read = harness.quotaRead
   if (read?.running)
     return (
@@ -129,7 +140,7 @@ export function NoLimits({ harness, asks, reading }: { harness: HarnessInfo; ask
               size="xs"
               variant="link"
               onClick={() => {
-                void refreshLimits([harness.id], true)
+                void refreshLimits(api, [harness.id], true)
               }}>
               {COPY.retry}
             </Button>
@@ -151,6 +162,7 @@ export function NoLimits({ harness, asks, reading }: { harness: HarnessInfo; ask
 
 /** A Harness with no figure of its plan: what it used through Latch lately, opening its usage. */
 export function RecentUse({ harness, totals }: { harness: HarnessInfo; totals: UsageTotals }) {
+  const api = useApi()
   const parts = [
     COPY.recent,
     totals.turns > 0 ? COPY.turns(formatNumber(totals.turns)) : undefined,
@@ -164,7 +176,7 @@ export function RecentUse({ harness, totals }: { harness: HarnessInfo; totals: U
       className="usage-recent"
       title={COPY.recentTip(harnessName(harness))}
       onClick={() => {
-        openUsage({ view: 'usage', harnessId: harness.id })
+        openUsage(api, { view: 'usage', harnessId: harness.id })
       }}>
       {parts.join(' · ')}
     </Button>

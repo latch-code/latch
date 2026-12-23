@@ -17,7 +17,8 @@ import {
   type CustomAgentSummary,
 } from '@latch-code/protocol'
 import { Button, Icon, InlineNotice, Popover } from '@latch-code/ui'
-import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
+import { ApiError, errorMessage, newRequestId, type HostApi } from '../core/api.ts'
+import { useApi } from '../core/hostScope.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { WriteNotice } from './AgentForm.tsx'
 import { avatarName, HUE_NAMES, type AvatarState } from './avatarFace.ts'
@@ -384,7 +385,7 @@ function AvatarPickerBody({
 
 const AVATAR_SAVE_COALESCE_MS = 90
 
-async function patchAgentAvatarOnHost(agentId: string, baseRevision: number, avatar: Avatar): Promise<number> {
+async function patchAgentAvatarOnHost(api: HostApi, agentId: string, baseRevision: number, avatar: Avatar): Promise<number> {
   const send = async (rev: number): Promise<number> => {
     const res = await api<CustomAgent & { agent?: CustomAgent }>(`custom-agents/${encodeURIComponent(agentId)}`, {
       method: 'PATCH',
@@ -424,6 +425,7 @@ export function AvatarPicker({
   onReload: () => void
 }) {
   useLocale()
+  const api = useApi()
   const key = `avatar:${agent.id}`
   const write = writeFor(writes.state, key)
   const upload = useAvatarUpload(agent, onReload)
@@ -479,7 +481,7 @@ export function AvatarPicker({
       while (queuedRef.current && agentIdRef.current === targetAgentId) {
         const next = queuedRef.current
         queuedRef.current = null
-        const nextRev = await patchAgentAvatarOnHost(targetAgentId, revRef.current, next)
+        const nextRev = await patchAgentAvatarOnHost(api, targetAgentId, revRef.current, next)
         if (agentIdRef.current !== targetAgentId) return
         revRef.current = Math.max(revRef.current, nextRev)
         settledRef.current = next
@@ -501,7 +503,7 @@ export function AvatarPicker({
         if (queuedRef.current) void flush()
       }
     }
-  }, [])
+  }, [api])
 
   // Flush any coalesced pending pick cleanly on unmount so closing fast never drops the user's last choice.
   useEffect(
