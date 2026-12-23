@@ -2127,13 +2127,18 @@ struct PhoneWindowKey: Equatable {
             await refreshControlPending()
             if generation == current, storageAvailable, contentGeneration == initialSelection, sessionId == nil, selectedRoomId == nil,
                !PhonePush.shared.hasPendingTarget(for: host.id, in: hosts) {
+                // `lock()` leaves `tab` alone, so it is still where the person was or has gone since: 我的 Agent's pages come
+                // back under it without bringing that tab forward.
                 if let savedRoomId, offersAgentRooms {
-                    tab = .agents
                     selectedRoomId = savedRoomId
+                    if tab != .agents, let resume, snapshot["tasks"].array.contains(where: { $0["id"].string == resume }) {
+                        await openSession(resume)
+                    }
                 } else if !savedAgentPath.isEmpty, snapshot["catalog"]["features"]["customAgents"].bool {
-                    tab = .agents
                     agentPath = savedAgentPath
-                    if let resume, snapshot["tasks"].array.contains(where: { $0["id"].string == resume }) {
+                    // Someone who went to Code since does not find an Agent's topic open there, as switching tabs closes it.
+                    if let resume, snapshot["tasks"].array.contains(where: { $0["id"].string == resume }),
+                       tab != .code || !PhoneSpaces.belongsElsewhere(snapshot, sessionId: resume, from: .code) {
                         await openSession(resume)
                     }
                 } else if let resume, snapshot["tasks"].array.contains(where: { $0["id"].string == resume }) {
