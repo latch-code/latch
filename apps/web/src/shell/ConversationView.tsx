@@ -1,11 +1,13 @@
 import { AgentWorkDestination } from '../agents/AgentWorkComputer.tsx'
 import { SHELL_COPY } from './copy.ts'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useLasting } from '../hooks/useMounted.ts'
+import { readAfterCommit } from '../hooks/sharedResize.ts'
 
 import { firstUserForked, holdsOlder, readsProjectFiles, type HarnessInfo } from '@latch-code/protocol'
 import { errorMessage } from '../core/api.ts'
+import { detailOwnsSummary } from '../core/projection.ts'
 import { joinDraft } from '../core/draftHandoff.ts'
 import { sessionReadOnly } from '../core/permissions.ts'
 import { draftConfig, findHarness, harnessName as harnessLabel, projectFor } from '../composerChoice.ts'
@@ -13,6 +15,7 @@ import { ownModelName } from '../composer/modelReasoning.ts'
 import { FORK_CONTINUATION_PROMPT, forkSource } from '../forkChoice.ts'
 import { APPROVAL_COPY, RECOVERY_COPY } from '../core/securityCopy.ts'
 import { FindBar } from '../components/FindBar.tsx'
+import { OPENING_HOLD_MS, useOpeningReferences } from '../components/FileReferences.tsx'
 import { OlderHistoryRow, useFindWholeHistory, useOlderHistory, usePrintWholeHistory } from './OlderHistory.tsx'
 import { RebuildLostDialog } from '../history/RebuildLost.tsx'
 import { Banner } from '../components/Banner.tsx'
@@ -110,19 +113,61 @@ const COPY = defineCopy(
 )
 
 /** A typical first turn's bubble and reply in the same content column as the loaded transcript. */
-function TranscriptSkeleton() {
+function TranscriptSkeleton({ loading }: { loading: boolean }) {
+  // The detail can arrive before we know whether its rows fill the pane. Retire the skeleton in the same
+  // pre-paint pass that measures them, so a short tail keeps the existing announcement and fade.
+  const [shown, setShown] = useState(loading)
+  if (loading && !shown) setShown(true)
+  useLayoutEffect(() => (!loading && shown ? readAfterCommit(() => setShown(false)) : undefined), [loading, shown])
+  if (!shown) return null
   return (
-    <div className="transcript-skeleton" role="status" aria-label={SHELL_COPY.loadingTranscript}>
-      <div className="message-user">
-        <Skeleton width="48%" height={40} />
-      </div>
-      <div className="turn-reply">
-        <Skeleton width={88} height={16} />
-        <Skeleton width="89%" height={18} />
-        <Skeleton width="72%" height={18} />
+    <div className="transcript-loading">
+      <div className="transcript-skeleton" role="status" aria-label={SHELL_COPY.loadingTranscript}>
+        <div className="message-user">
+          <Skeleton width="48%" height={40} />
+        </div>
+        <div className="turn-reply">
+          <Skeleton width={88} height={16} />
+          <Skeleton width="89%" height={18} />
+          <Skeleton width="72%" height={18} />
+        </div>
       </div>
     </div>
   )
+}
+
+/** Only an update the listing actually reports warrants waiting longer than the first quick check. */
+const CHANGED_SESSION_MS = 400
+
+/** A running turn can change before even the list hears about it. Let a fresh listing confirm a matching cache
+ * while the detail is still in flight. Once drawn, the conversation stays visible through all later updates. */
+function useOpeningUpdate({ current, summary, harness, connection, snapshot, sessionError }: ShellState) {
+  const held = current?.summary
+  const id = held?.id
+  const changed =
+    held !== undefined
+    && summary !== undefined
+    && held.id === summary.id
+    && (held.status !== summary.status || held.runId !== summary.runId || held.updatedAt < summary.updatedAt)
+  const check = harness.cachedDetail && connection === 'connected' && !sessionError && (changed || held?.status === 'running')
+  const [opening, setOpening] = useState({ id, before: check ? snapshot : null })
+  if (opening.id !== id) setOpening({ id, before: check ? snapshot : null })
+  else if (opening.before && (!check || (!changed && opening.before !== snapshot && detailOwnsSummary(snapshot, current))))
+    setOpening({ id, before: null })
+  const hasChanged = useStableCallback(() => changed)
+  useLayoutEffect(() => {
+    if (!opening.before) return undefined
+    const show = () => setOpening({ id: opening.id, before: null })
+    const quick = setTimeout(() => {
+      if (!hasChanged()) show()
+    }, OPENING_HOLD_MS)
+    const limit = setTimeout(show, CHANGED_SESSION_MS)
+    return () => {
+      clearTimeout(quick)
+      clearTimeout(limit)
+    }
+  }, [opening, hasChanged])
+  return opening.before !== null
 }
 
 /** Keep the document listener in a scope that has no reference to the transcript. */
@@ -247,12 +292,14 @@ export function ConversationView({
   useOpenedMark(current?.summary, !!canMarkOpened && visible && (access.legacy || access.scopes.has('view')), connection === 'connected')
   // Only the newest whole turns are read on opening; older ones as the reader nears the top, and all of them to find or print.
   // Rows read earlier stay while they are read again across a Host restart: the scope, not the instance, bounds them.
-  const { preparing: preparingHistory, refresh: historyRefresh } = useOlderHistory(
-    current,
-    reading,
-    showTranscript && !starting,
-    snapshotScope(snapshot),
-  )
+  // Resolve file chips and measure the tail in parallel. Neither should delay the other or blank the composer.
+  const preparingPaths = useOpeningReferences(selectedId, current, catalog?.features?.filePreview === true)
+  const updating = useOpeningUpdate(shell)
+  const {
+    preparing: preparingHistory,
+    refresh: historyRefresh,
+    alignLatest,
+  } = useOlderHistory(current, reading, showTranscript && !starting, snapshotScope(snapshot))
   const projection = useTranscriptProjection(current, historyRefresh?.messages)
   const displayedHistory = historyRefresh ? historyRefresh.history : current?.history
   const delegationAccepted = selectedId !== null ? shell.delegation.acceptedForSession(selectedId) : undefined
@@ -270,7 +317,8 @@ export function ConversationView({
       )
     : null
   const activeSendingView = shell.sendingView ?? delegationSendingView
-  const loadingTranscript = !starting && (preparingHistory || (current === null && !activeSendingView))
+  const preparing = !starting && (preparingHistory || preparingPaths || updating)
+  const loadingTranscript = preparing || (!starting && current === null && !activeSendingView && !sessionError)
   const printFailed = (text: string) => shell.setToast({ text, tone: 'error' })
   usePrintWholeHistory(current, printFailed)
   const findComplete = useFindWholeHistory(current, findOpen)
@@ -920,7 +968,7 @@ export function ConversationView({
             <div className="genui-stage-layout">
               <div className="conversation">
                 {!starting && selectedId && !sideQuestionPage && <ExternalConversationHeader shell={shell} sessionId={selectedId} />}
-                <div className="transcript-shell" data-preparing={preparingHistory || undefined} inert={sideQuestionPage || undefined}>
+                <div className="transcript-shell" data-preparing={preparing || undefined} inert={sideQuestionPage || undefined}>
                   {!starting && visible && current && access.scopes.has('run') && !current.summary.archived && !submission.pending && (
                     <ReplyQuoteControl key={current.summary.id} sessionId={current.summary.id} insert={handleInsertReplyQuote} />
                   )}
@@ -960,7 +1008,8 @@ export function ConversationView({
                     <div
                       className="transcript-content"
                       ref={reading.contentRef}
-                      inert={preparingHistory || undefined}
+                      inert={preparing || undefined}
+                      data-align-latest={alignLatest && !starting ? '' : undefined}
                       data-retained={shell.retainedDetail ? '' : undefined}>
                       {starting ? (
                         <SendingMessage view={starting} showUnknown={false} />
@@ -1081,23 +1130,18 @@ export function ConversationView({
                         </FillPlace.Provider>
                       )}
                     </div>
-                    {loadingTranscript && (
-                      <div className="transcript-loading">
-                        <TranscriptSkeleton />
-                      </div>
-                    )}
+                    <TranscriptSkeleton loading={loadingTranscript} />
                   </div>
-                  {/* Keyed by session: another session's block count is not news here. */}
-                  {!starting && (
+                  {/* A restored reader can be away from the bottom before the first detail arrives. Count from that
+                      first visible detail, never from the empty skeleton. */}
+                  {!starting && current && !preparing && (
                     <JumpLatest
                       key={`latest:${selectedId}`}
                       show={!reading.isFollowing}
                       onJump={jumpToLatest}
                       blocks={
-                        current
-                          ? (current.history?.total ?? current.messages.length)
-                            + (isLive(current) && !projection.ids.has(liveMessageId(current)) ? 1 : 0)
-                          : 0
+                        (current.history?.total ?? current.messages.length)
+                        + (isLive(current) && !projection.ids.has(liveMessageId(current)) ? 1 : 0)
                       }
                     />
                   )}

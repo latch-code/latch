@@ -40,8 +40,15 @@ import { readStorage } from './storageKeys.ts'
 import { forgetStoredDrafts } from './sessionDrafts.ts'
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'offline'
-type SyncMode = 'list' | 'poll' | 'all'
-const SYNC_PRIORITY: Record<SyncMode, number> = { list: 0, poll: 1, all: 2 }
+type SyncMode = 'list' | 'poll' | 'refresh' | 'all'
+const SYNC_PRIORITY: Record<SyncMode, number> = { list: 0, poll: 1, refresh: 2, all: 3 }
+
+/** Only an SSE refresh on its own can be satisfied by an already running selection. */
+function queueSync(pending: SyncMode | null, mode: SyncMode): SyncMode {
+  if (pending === null || pending === mode) return mode
+  if (pending === 'refresh' || mode === 'refresh') return 'all'
+  return SYNC_PRIORITY[mode] > SYNC_PRIORITY[pending] ? mode : pending
+}
 function streamIsFresh(stream: EventStreamConnection | undefined): boolean {
   return stream?.open === true && stream.lastActivityAt !== undefined && Date.now() - stream.lastActivityAt < STREAM_STALE_MS
 }
@@ -235,8 +242,11 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
   /** The one read of older history under way, for the session it was asked for. */
   const olderRead = useRef<{ ticket: ProjectionTicket; controller: AbortController; promise: Promise<boolean> } | null>(null)
   const cancelOlderRead = useCallback((sessionId: string | null) => {
-    olderRead.current?.controller.abort()
+    const pending = olderRead.current
+    pending?.controller.abort()
     olderRead.current = null
+    if (pending && pending.ticket.sessionId !== sessionId)
+      setHistoryLoad({ sessionId: pending.ticket.sessionId, loading: false, failed: false })
     setHistoryLoad({ sessionId, loading: false, failed: false })
   }, [])
   const restoredDevice = useRef<string | null>(null)
@@ -490,7 +500,7 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
   const synchronize = useCallback(
     (mode: SyncMode, resync = false): Promise<boolean> => {
       pendingResync.current = (pending.current !== null && pendingResync.current) || resync
-      if (pending.current === null || SYNC_PRIORITY[mode] > SYNC_PRIORITY[pending.current]) pending.current = mode
+      pending.current = queueSync(pending.current, mode)
       if (running.current) return running.current
       const sync = async () => {
         let synchronized = false
@@ -508,7 +518,9 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
           const ticket = guard.current.capture()
           let readTicket = ticket
           const confirmRead = activeStream.current?.confirmRead()
+          let coveredRefresh = false
           const finishSync = () => {
+            if (coveredRefresh && pending.current === 'refresh') pending.current = null
             synchronized = true
             readAgain = false
             syncRetryAttempt.current = 0
@@ -710,9 +722,12 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
                     publishSnapshot(mergeTaskSnapshot(next, acceptedOf(latestDetail.current)), currentResync, pass)
                   throw cause
                 }
-                if (!alive.current || !guard.current.current(detailTicket)) continue
+                if (!alive.current || controller.signal.aborted || !guard.current.current(detailTicket)) continue
                 settleSessionRead(detailTicket.sessionId)
                 const nextDetail = nextRead?.detail ?? null
+                // The subscription can open before the listing returns. If both reads cover its revision, there is no
+                // gap left to check. A newer refresh aborts this controller, and other queued work always wins.
+                coveredRefresh = answered && earlyUsable && nextDetail !== null && detailOwnsSummary(next, nextDetail)
                 let shownRead: TaskDetail | undefined
                 if (nextRead?.etag) guard.current.rememberEtag(detailTicket.sessionId, nextRead.etag)
                 // Missing while a Harness is off, starting or failed to list is not a deletion: only a whole listing
@@ -1377,7 +1392,7 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
             newestRefresh.current = { instanceId: event.instanceId, revision: event.revision }
           detailRequest.current?.abort()
         }
-        void synchronize('all')
+        void synchronize(event.type === 'refresh' ? 'refresh' : 'all')
       } catch {
         /* Malformed events cannot replace browser state. */
       }

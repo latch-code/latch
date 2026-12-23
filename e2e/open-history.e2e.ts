@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { chromium, type Browser } from '@playwright/test'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { TaskDetail } from '@latch-code/protocol'
+import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { openSession } from './helpers/layout.ts'
@@ -19,6 +19,8 @@ declare global {
   interface Window {
     historyFrames: HistoryFrame[]
     unreadableHistoryFrames: number
+    loadingDrawn: boolean
+    loadingFlashed: boolean
   }
 }
 
@@ -28,11 +30,19 @@ const afterPaint = () => new Promise<void>(done => requestAnimationFrame(() => r
 function watchHistoryFrames(promptId: string) {
   window.historyFrames = []
   window.unreadableHistoryFrames = 0
+  window.loadingDrawn = false
+  window.loadingFlashed = false
   const channel = new MessageChannel()
   const next = () => requestAnimationFrame(() => channel.port2.postMessage(0))
   channel.port1.onmessage = () => {
     let drawn = false
     const scroller = document.querySelector('main.workspace:not([inert]) .transcript')
+    const loader = scroller?.querySelector('.transcript-loading')
+    if (loader) {
+      const opacity = Number(getComputedStyle(loader).opacity)
+      if (window.loadingDrawn && opacity < 1) window.loadingFlashed = true
+      if (opacity === 1) window.loadingDrawn = true
+    }
     const turns = scroller?.querySelectorAll('.message-user[data-message-id], [data-message-id] .message-user')
     const first = turns?.[0]
     const row = scroller?.querySelector(`[data-message-id="${CSS.escape(promptId)}"]`)
@@ -204,28 +214,46 @@ describe('opening a session on a short newest page', () => {
     }
   })
 
-  it('keeps a visible loading state until a slow first read fills the pane', async () => {
-    const { page, open, frames, filled } = await setup(3200)
-    let release = () => {}
+  it.each([3200, 6000])('lets the reader use a short tail while a slow page fills in above it at %i px', async height => {
+    const { page, open, frames, filled } = await setup(height)
+    let release!: () => void
+    let releaseTail!: () => void
+    let readStarted!: () => void
+    const tail = new Promise<void>(done => (releaseTail = done))
+    const held = new Promise<void>(done => (release = done))
+    const reading = new Promise<void>(done => (readStarted = done))
     try {
-      const held = new Promise<void>(done => (release = done))
-      let readStarted = () => {}
-      const reading = new Promise<void>(done => (readStarted = done))
+      await page.route(`**/tasks/${sessionId}?history=tail`, async route => {
+        await tail
+        await route.fallback()
+      })
       await page.route('**/history?before=*', async route => {
         readStarted()
         await held
         await route.fallback()
       })
       await open()
+      // A slow detail and a slow fill page share one loading surface, even through the pre-paint measurement.
+      await page.waitForFunction(() => window.loadingDrawn)
+      releaseTail()
       await reading
-      await page.waitForTimeout(350)
-      expect(await frames()).toHaveLength(0)
-      // The wait remains visible and announced until there is enough to draw.
-      expect(await page.getByRole('status', { name: '正在读取会话记录' }).isVisible()).toBe(true)
+      // A stalled older read must not keep an authorized, already mounted answer hidden.
+      await page.waitForFunction(() => window.historyFrames.length >= 3, undefined, { timeout: 1500 })
+      const first = await frames()
+      expect(first.every(frame => frame.turns === 10 && frame.opacity === 1)).toBe(true)
+      expect(await page.evaluate(() => window.loadingFlashed)).toBe(false)
+      expect(await page.getByRole('status', { name: '正在读取会话记录' }).count()).toBe(0)
+      expect(await page.locator('.older-history[role="status"]').isVisible()).toBe(true)
+      expect(await page.locator('.transcript-content').getAttribute('inert')).toBeNull()
+      await page.evaluate(() => void (window.unreadableHistoryFrames = 0))
       release()
       await filled()
-      aligned(await frames())
+      const samples = await frames()
+      expect(samples.at(-1)!.turns).toBe(turns)
+      expect(samples.every(frame => Math.abs(frame.top - first[0].top) <= 1)).toBe(true)
+      expect(await page.evaluate(() => window.unreadableHistoryFrames)).toBe(0)
     } finally {
+      releaseTail()
       release()
       await page.close()
     }
@@ -254,6 +282,51 @@ describe('opening a session on a short newest page', () => {
     }
   })
 
+  it('restores a reader without treating all history as new after a scope change cleared the cached detail', async () => {
+    const { page, open } = await setup(900)
+    let release!: () => void
+    const held = new Promise<void>(done => (release = done))
+    try {
+      await openSession(page, sessionId)
+      const pane = page.locator('main.workspace:not([inert]) .transcript')
+      await pane.hover()
+      await page.mouse.wheel(0, -220)
+      const latest = page.getByRole('button', { name: '回到最新', exact: true })
+      await latest.waitFor()
+      await openSession(page, otherSessionId)
+      await page.mouse.move(800, 450)
+      const owner = await host.enroll({ listener: 'unix' })
+      const device = await page.evaluate(async () => {
+        const snapshot: AppSnapshot = await (await fetch('/link/api/snapshot')).json()
+        return { id: snapshot.device.id, dataScope: snapshot.device.dataScope }
+      })
+      const dataScope = device.dataScope === 'all' ? 'work' : 'all'
+      const changed = page.waitForResponse(async res => {
+        if (new URL(res.url()).pathname !== '/link/api/snapshot' || !res.ok()) return false
+        const snapshot: AppSnapshot = await res.json()
+        return snapshot.device.dataScope === dataScope
+      })
+      expect((await owner.confirmed(`devices/${device.id}`, { method: 'PATCH', body: { dataScope } })).status).toBe(200)
+      await changed
+      await page.evaluate(afterPaint)
+      await page.route(`**/tasks/${sessionId}?history=tail`, async route => {
+        await held
+        await route.fallback()
+      })
+      await open()
+      await page.getByRole('status', { name: '正在读取会话记录' }).waitFor()
+      await page.evaluate(afterPaint)
+      expect(await page.locator('.jump-latest').count()).toBe(0)
+      release()
+      await pane.locator(`[data-message-id="${lastPromptId}"]`).first().waitFor()
+      await latest.waitFor()
+      expect(await page.locator('.jump-latest').textContent()).toBe('回到最新')
+    } finally {
+      release()
+      await page.close()
+    }
+  })
+
   it('starts the complete history at the normal top inset when even all pages are short', async () => {
     const { page, open, filled, frames } = await setup(6000)
     try {
@@ -276,6 +349,26 @@ describe('opening a session on a short newest page', () => {
       const retry = page.getByRole('button', { name: '重试', exact: true }).and(page.locator('.older-history-action'))
       await retry.waitFor()
       await expect.poll(async () => (await frames()).at(-1)?.turns).toBe(10)
+      await retry.click()
+      await filled()
+      await retry.waitFor({ state: 'detached' })
+    } finally {
+      await page.close()
+    }
+  })
+
+  it('ends the loading announcement on a refused detail and retries in place', async () => {
+    const { page, open, filled } = await setup(3200)
+    let refused = true
+    try {
+      await page.route(`**/tasks/${sessionId}?history=tail`, route =>
+        refused ? route.fulfill({ status: 403, json: { error: 'forbidden', message: '拒绝读取' } }) : route.fallback(),
+      )
+      await open()
+      const retry = page.locator('main.workspace:not([inert]) .banner-region').getByRole('button', { name: '重试', exact: true })
+      await retry.waitFor()
+      expect(await page.getByRole('status', { name: '正在读取会话记录' }).count()).toBe(0)
+      refused = false
       await retry.click()
       await filled()
       await retry.waitFor({ state: 'detached' })

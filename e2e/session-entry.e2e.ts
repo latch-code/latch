@@ -774,6 +774,16 @@ describe('entering a session from the sidebar', () => {
     await writeFile(control, '4')
     await expect.poll(async () => (await detail(ids.running)).messages.length, { timeout: 20_000 }).toBeGreaterThan(before)
     await page.waitForTimeout(400)
+    // Let the listing announce the extra steps well before the detail brings them, past the ordinary first-frame hold.
+    if (!bench)
+      await page.route(
+        `**/tasks/${ids.running}?history=tail`,
+        async route => {
+          await new Promise(done => setTimeout(done, 220))
+          await route.fallback()
+        },
+        { times: 1 },
+      )
     entries.push({ kind: 'warm-stale', ...(await enter('running')) })
     entries.push({ kind: 'warm', ...(await enter('history')) })
     entries.push({ kind: 'warm', ...(await enter('short')) })
@@ -817,11 +827,10 @@ describe('entering a session from the sidebar', () => {
     if (bench) return
     // Another session is another content of the same conversation and composer. Rebuilding them is what flashed.
     expect(rebuilt).toEqual([])
-    // A session the page holds, one that moved on meanwhile and one it never held: reached with a pointer, each is
-    // drawn as it is. Entries made with no press at all (`cold`, `warm-stale`) are measured only: their reads start
-    // with the click, so what they bring can land a frame after it.
-    const byHand = entries.filter(entry => entry.kind !== 'cold' && entry.kind !== 'warm-stale')
-    expect(byHand.map(entry => [entry.kind, entry.session, entry.maxMove])).toEqual(byHand.map(entry => [entry.kind, entry.session, 0]))
+    // Include a click that beats even pointerdown prefetch when the running conversation has changed. Its cached
+    // table used to be drawn and jump by the height of the new steps a frame later.
+    const stable = entries.filter(entry => entry.kind !== 'cold')
+    expect(stable.map(entry => [entry.kind, entry.session, entry.maxMove])).toEqual(stable.map(entry => [entry.kind, entry.session, 0]))
     // However it was reached, what a session already held is not drawn as arriving: a reply being written when the
     // session is opened stands there, and only what comes in under the reader's eyes fades in.
     expect(entries.map(entry => [entry.kind, entry.session, entry.arrived])).toEqual(entries.map(entry => [entry.kind, entry.session, 0]))
