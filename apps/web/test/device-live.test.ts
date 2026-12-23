@@ -19,7 +19,7 @@ import {
   uprightTransform,
   writtenTouch,
 } from '../src/panel/device/live.ts'
-import { watchLiveScreen } from '../src/panel/device/liveStream.ts'
+import { watchLiveScreen, type LiveStats } from '../src/panel/device/liveStream.ts'
 
 const PORTRAIT: SimulatorLiveDescription = {
   codec: 'h264',
@@ -94,7 +94,7 @@ describe('the live stream on the page', () => {
   it('asks for H.264 only where VideoDecoder exists', () => {
     expect(chooseCodec({ VideoDecoder: class {} })).toBe('h264')
     expect(chooseCodec({})).toBe('jpeg')
-    expect(streamQuery('h264')).toBe('codec=h264&fps=30&size=1280')
+    expect(streamQuery('h264')).toBe('codec=h264&fps=60&size=1280')
     expect(streamQuery('jpeg')).toBe('codec=jpeg&fps=20&size=960')
   })
 
@@ -142,7 +142,8 @@ describe('live picture recovery', () => {
         }),
       )
     })
-    const display = { draw: vi.fn(() => true), reset: vi.fn(), owner: vi.fn(), unavailable: vi.fn() }
+    const stats = vi.fn<(stats: LiveStats) => void>()
+    const display = { draw: vi.fn(() => true), reset: vi.fn(), owner: vi.fn(), unavailable: vi.fn(), stats }
     stop = watchLiveScreen(fakeHostApi(), 'test', display)
     const send = (type: number, stamp: number, payload = new Uint8Array([1])) => feeds.at(-1)!.enqueue(message(type, stamp, payload))
     const describeFrame = (codec: 'jpeg' | 'h264') =>
@@ -230,6 +231,66 @@ describe('live picture recovery', () => {
     await vi.advanceTimersByTimeAsync(500)
     expect(requestKey).toHaveBeenCalledTimes(2)
     expect(display.draw).toHaveBeenCalledTimes(3)
+    // Counted since watching began; frames after the first say nothing.
+    expect(display.stats).toHaveBeenLastCalledWith({ firstFrameMs: 0, flushes: 2, keyframes: 2 })
+    expect(display.stats).toHaveBeenCalledTimes(5)
+  })
+
+  it('measures the first frame of each attempt once, never carrying an earlier attempt’s over', async () => {
+    vi.stubGlobal('VideoDecoder', undefined)
+    vi.stubGlobal('createImageBitmap', async () => ({ close: vi.fn() }))
+    const { feeds, display, send, describeFrame } = watch()
+    await vi.advanceTimersByTimeAsync(400)
+    describeFrame('jpeg')
+    send(SIMULATOR_STREAM.jpeg, 1)
+    await vi.advanceTimersByTimeAsync(0)
+    send(SIMULATOR_STREAM.jpeg, 2)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(display.draw).toHaveBeenCalledTimes(2)
+    expect(display.stats.mock.calls).toEqual([[{ firstFrameMs: 400, flushes: 0, keyframes: 0 }]])
+    feeds.at(-1)!.close()
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(150)
+    expect(feeds).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(70)
+    describeFrame('jpeg')
+    send(SIMULATOR_STREAM.jpeg, 3)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(display.stats.mock.calls.slice(1)).toEqual([[{ firstFrameMs: 70, flushes: 0, keyframes: 0 }]])
+  })
+
+  it('leaves the first frame out while a reopened stream still waits for its keyframe', async () => {
+    let output!: (stamp: number) => void
+    vi.stubGlobal(
+      'VideoDecoder',
+      class {
+        state = 'configured'
+        decodeQueueSize = 0
+        flush = vi.fn(async () => {})
+        configure = vi.fn()
+        close = vi.fn()
+        decode = vi.fn()
+        constructor(callbacks: { output(frame: { timestamp: number; close(): void }): void }) {
+          output = stamp => callbacks.output({ timestamp: stamp, close: vi.fn() })
+        }
+      },
+    )
+    vi.stubGlobal('EncodedVideoChunk', vi.fn())
+    const { feeds, display, requestKey, send, describeFrame } = watch()
+    describeFrame('h264')
+    send(SIMULATOR_STREAM.key, 1)
+    await vi.advanceTimersByTimeAsync(0)
+    output(1)
+    feeds.at(-1)!.close()
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(150)
+    expect(feeds).toHaveLength(2)
+    describeFrame('h264')
+    send(SIMULATOR_STREAM.delta, 2)
+    await vi.advanceTimersByTimeAsync(5)
+    expect(requestKey).toHaveBeenCalledOnce()
+    expect(display.stats).toHaveBeenLastCalledWith({ flushes: 0, keyframes: 1 })
+    expect(display.stats.mock.lastCall![0]).not.toHaveProperty('firstFrameMs')
   })
 })
 

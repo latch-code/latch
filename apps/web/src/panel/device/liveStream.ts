@@ -9,16 +9,37 @@ const DRAW_MS = 8_000
 const QUIET_MS = 50
 const KEYFRAME_MS = 1_000
 
+/** For measuring a real device: what opening the picture took and what keeping it going cost. */
+export interface LiveStats {
+  /** From opening the current stream to its first drawn frame; absent until then. */
+  firstFrameMs?: number
+  /** Decoder flushes after a quiet gap, since watching began. */
+  flushes: number
+  /** Keyframe requests sent, since watching began. */
+  keyframes: number
+}
+
 interface LiveDisplay {
   reset(): void
   owner(value: SimulatorInputOwner | undefined): void
   unavailable(reason: 'device' | 'disconnected' | { message: string }): void
   /** True only if the picture was actually drawn. */
   draw(shape: SimulatorLiveDescription, source: CanvasImageSource, width: number, height: number): boolean
+  /** Called only when a value changes, never per frame. */
+  stats?(stats: LiveStats): void
 }
 
 type Outcome = 'device' | 'retry' | 'jpeg' | { message: string }
 const decoderError = new Error('decoder')
+
+/** Shows the first frame's wait in a performance recording. Never lets a measuring failure end the stream. */
+function measureFirstFrame(start: number, end: number) {
+  try {
+    if (typeof performance.measure === 'function') performance.measure('latch-simulator-first-frame', { start, end })
+  } catch {
+    // Only the recording goes without it.
+  }
+}
 
 /** All decoder state belongs to one response. Closing it also retires any unfinished JPEG decodes. */
 async function readPicture(
@@ -27,7 +48,9 @@ async function readPicture(
   codec: 'h264' | 'jpeg',
   attempt: AbortController,
   display: LiveDisplay,
+  stats: LiveStats,
 ): Promise<Outcome> {
+  const started = performance.now()
   const { signal } = attempt
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
   let current: SimulatorLiveDescription | undefined
@@ -39,6 +62,7 @@ async function readPicture(
   let decodingJpeg = false
   let pendingJpeg: LiveMessage | undefined
   let latest: number | undefined
+  let painted = false
   let deadline: ReturnType<typeof setTimeout> | undefined = setTimeout(() => attempt.abort(), CONNECT_MS)
 
   // A still screen can be quiet indefinitely. Only time out while an expected picture hasn't been drawn.
@@ -80,6 +104,8 @@ async function readPicture(
           body: '{}',
           signal,
         }).catch(() => undefined)
+        stats.keyframes++
+        display.stats?.({ ...stats })
       },
       Math.max(0, lastAsked + KEYFRAME_MS - performance.now()),
     )
@@ -90,6 +116,12 @@ async function readPicture(
     deadline = undefined
     if (latest === timestamp) clearTimeout(quiet)
     else expectPicture()
+    if (painted) return
+    painted = true
+    const now = performance.now()
+    stats.firstFrameMs = Math.round(now - started)
+    display.stats?.({ ...stats })
+    measureFirstFrame(started, now)
   }
 
   const decodeJpeg = async (message: LiveMessage) => {
@@ -216,6 +248,8 @@ async function readPicture(
         if (flushing.state !== 'configured') return
         waitingKey = true
         void flushing.flush().catch(() => undefined)
+        stats.flushes++
+        display.stats?.({ ...stats })
       }, QUIET_MS)
     }
   }
@@ -228,6 +262,7 @@ export function watchLiveScreen(api: HostApi, udid: string, display: LiveDisplay
   let active: AbortController | undefined
   let retry: ReturnType<typeof setTimeout> | undefined
   let stopped = false
+  const stats: LiveStats = { flushes: 0, keyframes: 0 }
   const attemptDisplay: LiveDisplay = {
     ...display,
     draw(...args) {
@@ -239,9 +274,10 @@ export function watchLiveScreen(api: HostApi, udid: string, display: LiveDisplay
   const connect = async () => {
     const attempt = new AbortController()
     active = attempt
+    delete stats.firstFrameMs
     let outcome: Outcome
     try {
-      outcome = await readPicture(api, udid, codec, attempt, attemptDisplay)
+      outcome = await readPicture(api, udid, codec, attempt, attemptDisplay, stats)
     } catch {
       outcome = attempt.signal.reason === decoderError ? 'jpeg' : 'retry'
     } finally {
