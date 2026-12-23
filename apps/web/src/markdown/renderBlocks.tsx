@@ -1,4 +1,4 @@
-import { Children, Fragment, isValidElement, useDeferredValue, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Children, Fragment, isValidElement, memo, useDeferredValue, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { closeInline } from './closeInline.ts'
 import { blockSource, definitionContext, splitStreamBlocks, streamSource, type StreamBlock } from './streamBlocks.ts'
 
@@ -94,14 +94,18 @@ export function createStreamingMarkdown(
         cache = next
         return undefined
       }
-      if (entry.children.length && result.length) result.push(wrap('', '\n', result.length, true, block.start))
-      if (entry.from !== result.length || entry.settled !== settled) {
-        const from = result.length
+      // The separator has the same context providers as a block. Keep it with that block so one new chunk
+      // doesn't recreate the providers between every pair of paragraphs in the reply.
+      const separated = entry.children.length > 0 && result.length > 0
+      const from = result.length + (separated ? 1 : 0)
+      if (entry.from !== from || entry.settled !== settled) {
+        const wrapped = entry.children.map((child, offset) => wrap(text, child, from + offset, settled, sourceOffset))
+        if (separated) wrapped.unshift(wrap('', '\n', from - 1, true, block.start))
         entry = {
           ...entry,
           from,
           settled,
-          wrapped: entry.children.map((child, offset) => wrap(text, child, from + offset, settled, sourceOffset)),
+          wrapped,
         }
       }
       result.push(...entry.wrapped)
@@ -138,6 +142,16 @@ export function createStreamingMarkdown(
   return Object.defineProperty(draw, 'due', { get: () => due }) as StreamingMarkdown
 }
 
+// Keep the same parent across settlement, so a code block's controls keep focus. Appending to the tail
+// can then skip reconciliation of all the completed groups without adding anything to the DOM.
+const GROUP_SIZE = 16
+const BlockGroup = memo(
+  function BlockGroup({ nodes }: { nodes: ReactNode[] }) {
+    return <>{nodes}</>
+  },
+  (a, b) => a.nodes.length === b.nodes.length && a.nodes.every((node, index) => node === b.nodes[index]),
+)
+
 /**
  * Draws `source` through `renderer`, and once more when a held-back source falls due. The commit that ends a reply also
  * settles its turn and lays the conversation out again, so it keeps the blocks already drawn, with the text complete,
@@ -145,6 +159,7 @@ export function createStreamingMarkdown(
  */
 export function useStreamingMarkdown(renderer: StreamingMarkdown, source: string, streaming: boolean, plain: boolean): ReactNode | null {
   const [fallen, setFallen] = useState(0)
+  const [grouped] = useState(streaming)
   const settling = useDeferredValue(streaming)
   const byBlock = streaming || settling
   const rendered = useMemo(
@@ -160,5 +175,12 @@ export function useStreamingMarkdown(renderer: StreamingMarkdown, source: string
       clearTimeout(timer)
     }
   }, [wait, source])
-  return rendered
+  return useMemo(() => {
+    if (!grouped || !Array.isArray(rendered)) return rendered
+    const groups: ReactNode[] = []
+    for (let i = 0; i < rendered.length; i += GROUP_SIZE) {
+      groups.push(<BlockGroup key={i} nodes={rendered.slice(i, i + GROUP_SIZE)} />)
+    }
+    return groups
+  }, [grouped, rendered])
 }

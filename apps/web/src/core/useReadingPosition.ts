@@ -572,7 +572,11 @@ export function useReadingPosition({
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
-  const observedSize = useRef<{ container: HTMLDivElement; content: HTMLDivElement } | null>(null)
+  const observedSize = useRef<{ container: HTMLDivElement; content: HTMLDivElement; visible: boolean } | null>(null)
+  const hasObservedViewport = useCallback(() => {
+    const observed = observedSize.current
+    return !!observed?.visible && observed.container === containerRef.current && observed.content === contentRef.current
+  }, [])
   const [isFollowing, setFollowing] = useState(true)
   const controllerRef = useRef<ReadingPositionController | null>(null)
   if (controllerRef.current === null) controllerRef.current = new ReadingPositionController(setFollowing)
@@ -688,8 +692,10 @@ export function useReadingPosition({
     const content = contentRef.current
     if (!container || !content || typeof ResizeObserver === 'undefined') return
     let frame: number | null = null
-    const observer = new ResizeObserver(() => {
-      if (containerRef.current !== container || contentRef.current !== content) return
+    const observed = { container, content, visible: false }
+    const observer = new ResizeObserver(entries => {
+      if (observedSize.current !== observed || containerRef.current !== container || contentRef.current !== content) return
+      for (const entry of entries) if (entry.target === container) observed.visible = entry.contentRect.height > 0
       // Write scrollTop before this paint: scrollTop alone never resizes either box, which prevents 1-frame oscillation.
       observerState.current.active = true
       observerState.current.needsDraw = false
@@ -707,7 +713,7 @@ export function useReadingPosition({
     })
     observer.observe(container)
     observer.observe(content, { box: 'border-box' })
-    observedSize.current = { container, content }
+    observedSize.current = observed
     return () => {
       observedSize.current = null
       observer.disconnect()
@@ -862,6 +868,7 @@ export function useReadingPosition({
   return {
     containerRef,
     contentRef,
+    hasObservedViewport,
     isFollowing,
     following,
     jumpToLatest,
@@ -1015,11 +1022,12 @@ export class NewContentMark {
 interface MarkReading {
   containerRef: { current: HTMLDivElement | null }
   contentRef: { current: HTMLDivElement | null }
+  hasObservedViewport: () => boolean
   isFollowing: boolean
   /** Whether the reader follows the latest now, as the controller knows it (the state can be a render behind). */
-  following(): boolean
-  holdAnchor(trimming: boolean): string | null
-  reveal(messageId: string, offset?: number, hold?: boolean, mark?: boolean): void
+  following: () => boolean
+  holdAnchor: (trimming: boolean) => string | null
+  reveal: (messageId: string, offset?: number, hold?: boolean, mark?: boolean) => void
 }
 
 /**
@@ -1061,7 +1069,7 @@ export function useNewContentMark(
   const [shownId, setShownId] = useState<string | null>(null)
   const pendingLand = useRef<string | null>(null)
   const wasFollowing = useRef(reading.isFollowing)
-  const { containerRef, contentRef, isFollowing, following, holdAnchor, reveal } = reading
+  const { containerRef, contentRef, hasObservedViewport, isFollowing, following, holdAnchor, reveal } = reading
   const lastSending = useRef(sending)
 
   useLayoutEffect(() => {
@@ -1081,8 +1089,10 @@ export function useNewContentMark(
     }
     const container = containerRef.current
     const content = contentRef.current
-    const laidOut = container !== null && content !== null && container.clientHeight > 0
-    const candidate = mark.update(sessionId, ids, { ready: ready && laidOut, surfaceAway, hidden, disconnected, restarted }, following())
+    // A normal append should not force layout between the composer and transcript commits. A new or previously
+    // hidden viewport still needs a measurement before the new-content marker can advance.
+    const laidOut = ready && container !== null && content !== null && (hasObservedViewport() || container.clientHeight > 0)
+    const candidate = mark.update(sessionId, ids, { ready: laidOut, surfaceAway, hidden, disconnected, restarted }, following())
     if (candidate !== null && container && content) {
       if (overflowsViewport(container, content, ids, candidate.messageId)) {
         mark.accept(candidate.messageId, ids)
@@ -1106,6 +1116,7 @@ export function useNewContentMark(
     restarted,
     isFollowing,
     following,
+    hasObservedViewport,
     sending,
     containerRef,
     contentRef,

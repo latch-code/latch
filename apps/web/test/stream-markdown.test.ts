@@ -55,6 +55,11 @@ const samples = [
   '```\n\n段落\n\n```\n\n后文',
   '- a\n- b\n\n后文',
   '- a\n\n- b\n\n后文',
+  '前文\n\n- a\n\n- b\n\n后文',
+  'Prose\n\n    code\n\n    more\n\nNext',
+  '按步骤\n\n1. first\n\n   nested\n2. next',
+  'A list starts here\n- a\n\n- b',
+  'From [text][id]\n\n- first\n\n[id]: /a',
   '1. a\n2. b\n\n后文',
   '1. a\n\n2. b',
   '- a\n  - b\n\n后文',
@@ -177,6 +182,7 @@ describe('streaming Markdown blocks', () => {
   it('does not freeze a trailing blank line before its following block is known', () => {
     expect(splitStreamBlocks('- first\n\n')).toHaveLength(1)
     expect(splitStreamBlocks('- first\n\n- second')).toHaveLength(1)
+    expect(splitStreamBlocks('Intro\n\n- first\n\n- second')?.map(block => block.text)).toEqual(['Intro\n\n', '- first\n\n- second'])
     expect(splitStreamBlocks('- first\n\nparagraph')).toHaveLength(2)
     expect(splitStreamBlocks('```\n\nparagraph')).toHaveLength(1)
   })
@@ -193,6 +199,16 @@ describe('streaming Markdown blocks', () => {
     const final = 'first\n\n**second word'
     expect(renderToStaticMarkup(render(final, false))).toBe(html(final))
     expect(parse.mock.calls.map(call => call[0])).toEqual([final])
+  })
+
+  it('reuses the separators of earlier paragraphs as well as the paragraphs themselves', () => {
+    const render = createStreamingMarkdown(markdown, (_source, child, index) => createElement(Fragment, { key: index }, child))
+    const before = render('First\n\nSecond\n\nThird', true)
+    const after = render('First\n\nSecond\n\nThird line', true)
+    if (!Array.isArray(before) || !Array.isArray(after)) throw new Error('Expected a block sequence')
+    expect(after).toHaveLength(5)
+    for (const index of [0, 1, 2]) expect(after[index]).toBe(before[index])
+    expect(renderToStaticMarkup(createElement(Fragment, null, after))).toBe(html('First\n\nSecond\n\nThird line'))
   })
 
   it('keeps blocks for `<` inside fenced code and for raw HTML in a paragraph, and falls back for an HTML block', () => {
@@ -397,6 +413,34 @@ describe('whole parses while a reply arrives', () => {
     act(() => root.unmount())
   })
 
+  it('keeps a focused link in a long reply through appends, corrections and final parsing', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const intro = 'One paragraph.\n\n'.repeat(18)
+    const draw = (tail: string, streaming: boolean) =>
+      act(async () => root.render(createElement(MessageContent, { text: intro + '[read](https://example.com)\n\n' + tail, streaming })))
+    try {
+      await draw('First', true)
+      const link = host.querySelector('a')!
+      link.focus()
+      for (const [tail, streaming] of [
+        ['First', true],
+        ['Corrected', true],
+        ['Corrected', false],
+      ] as const) {
+        await draw(tail + '\n\n' + 'Next\n\n'.repeat(23) + 'Done', streaming)
+        expect(host.querySelector('a')).toBe(link)
+        expect(document.activeElement).toBe(link)
+        expect(host.textContent).toContain(tail)
+        expect(host.textContent).toContain('Done')
+      }
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+    }
+  })
+
   it('ends a reply on the blocks already drawn and parses the whole in a later render; one first drawn settled at once', async () => {
     const source = '第一段。\n\n第二段 `code`。\n\n- 一\n- 二\n'
     const calls: Array<{ settled: boolean; whole: boolean }> = []
@@ -472,6 +516,30 @@ describe('display-only inline completion', () => {
     '[a](https://example.com/a_b*c)',
     '[a](https://example.com/a_(b))',
   ])('keeps literal or complete syntax %j', source => expect(closeInline(source)).toBe(source))
+
+  it.each([
+    '这是普通文字，也保留标点。',
+    'A plain paragraph with digits 123 and punctuation.\n\n',
+    'A short line followed by a break  \nand another line',
+    'More at www.example.com or https://example.com',
+    'Use &amp; and *emphasis*',
+    '1. A list item',
+    'Header\n===',
+    'A bare URL: www.example.test/path',
+    'A name \u202E hidden',
+  ])('keeps prose and Markdown equivalent across streaming and settlement for %j', text => {
+    const render = (streaming: boolean) =>
+      renderToStaticMarkup(createElement(MessageContent, { text, streaming })).replace(' aria-busy="true"', '')
+    expect(render(true)).toBe(render(false))
+  })
+
+  it('keeps indented text in its code block, marked open only while streaming', () => {
+    const text = '    indented code'
+    const render = (streaming: boolean) => renderToStaticMarkup(createElement(MessageContent, { text, streaming }))
+    expect(render(true)).toContain('class="message-code is-open"')
+    expect(render(false)).toContain('class="message-code"')
+    for (const streaming of [true, false]) expect(render(streaming)).toContain('indented code')
+  })
 
   it('uses the original Markdown again when streaming ends', () => {
     const text = '**重点'

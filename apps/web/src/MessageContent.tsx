@@ -1099,6 +1099,10 @@ export function renderReplyMarkdown(
   })
 }
 
+// An ordinary, single line of prose has only one paragraph. Exclude ASCII dots within the line (GFM links),
+// indentation, entities and every inline marker. Anything else goes through the full Markdown pipeline.
+const PLAIN_PARAGRAPH = /^(\p{L}[\p{L}\p{M}\p{N} ,!?;:'"()，。！？；：、…“”‘’（）—-]*\.?)\n*$/u
+
 export const MessageContent = memo(function MessageContent({
   text,
   streaming = false,
@@ -1147,6 +1151,10 @@ export const MessageContent = memo(function MessageContent({
     () =>
       createStreamingMarkdown(
         (source, settled) => {
+          if (!settled && path === undefined) {
+            const line = PLAIN_PARAGRAPH.exec(source)?.[1]
+            if (line && !line.endsWith(' ')) return <Paragraph>{line}</Paragraph>
+          }
           const draw = () =>
             renderReplyMarkdown(source, { document: path !== undefined, remarkRehypeOptions, components: messageComponents })
           // The elements carry this row's link handler and its footnotes' ids; without either they are any row's.

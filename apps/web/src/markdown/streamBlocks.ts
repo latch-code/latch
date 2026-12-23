@@ -11,6 +11,9 @@ const LINE_CONTEXT = /[\r﻿]/u
 const FENCE = /^ {0,3}(`{3,}|~{3,})/u
 const LIST_FENCE = /^(`{3,}|~{3,})/u
 const CONTINUATION = /^(?:[ \t]|(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$))/u
+// A single line that begins with a letter cannot be a list or an indented block. After a blank line,
+// even a list marker or indentation starts a new block and cannot change the paragraph already drawn.
+const STANDALONE_LINE = /^\p{L}[^\n]*\n+$/u
 // Indentation, quote markers and list markers: what may stand before a block's first character on its line.
 const CONTAINERS = /^(?:[ \t>]|(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$))*/u
 // Display math runs across blank lines like a fence: two or more dollar signs and a meta with none.
@@ -94,7 +97,7 @@ export function splitStreamBlocks(source: string): StreamBlock[] | null {
       const definition = first === '[' && definitionAt(source, offset + lead)
       // A footnote numbers its calls across the document and gathers its notes at the end: that is the whole parse's.
       if (definition && (!top || line[lead + 1] === '^')) return null
-      if (blank && offset > from && !CONTINUATION.test(line)) {
+      if (blank && offset > from && (!CONTINUATION.test(line) || STANDALONE_LINE.test(source.slice(from, offset)))) {
         blocks.push({ start: from, text: source.slice(from, offset), ...(defines ? { definitions: true as const } : {}) })
         from = offset
         defines = false

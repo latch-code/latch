@@ -119,6 +119,7 @@ function longDetail(turns: number, extra: Partial<TaskDetail> = {}): TaskDetail 
 const frames = () => act(async () => new Promise(resolve => setTimeout(resolve, 40)))
 const mountedTurns = () => [...scroller.querySelectorAll('[data-turn]')].map(turn => turn.getAttribute('data-turn')!)
 const isMountedTurn = (key: string) => scroller.querySelector(`[data-turn="${key}"]`) !== null
+const mountedTurn = (index: number) => scroller.querySelector<HTMLElement>(`[data-turn="u${index}"]`)!
 const scrollTo = (top: number) =>
   act(async () => {
     scroller.scrollTop = top
@@ -550,6 +551,29 @@ describe('revealing a far row with the reading position', () => {
 })
 
 describe('a long transcript while a reply streams', () => {
+  it('estimates skipped turns but takes the newest turn’s real size from the observer', async () => {
+    const detail = longDetail(80, {
+      summary: { id: 'first-size', harnessId: 'claude', title: 'Long', status: 'running', updatedAt: TIME },
+    })
+    const first = await open(detail)
+    try {
+      expect(mountedTurn(78).style.containIntrinsicBlockSize).toMatch(/^auto \d+px$/)
+      expect(mountedTurn(79).style.containIntrinsicBlockSize).toBeFalsy()
+      await act(async () => {
+        deliverSizes()
+      })
+    } finally {
+      await first.close()
+    }
+    const next = await open(longDetail(81, { summary: detail.summary }))
+    try {
+      expect(mountedTurn(79).style.containIntrinsicBlockSize).toBe(`auto ${TURN - 32}px`)
+      expect(mountedTurn(80).style.containIntrinsicBlockSize).toBeFalsy()
+    } finally {
+      await next.close()
+    }
+  })
+
   it('keeps the view at the bottom and the newest turns mounted as the reply grows', async () => {
     const element = document.createElement('div')
     document.body.append(element)

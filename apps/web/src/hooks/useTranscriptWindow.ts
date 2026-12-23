@@ -209,7 +209,9 @@ export function useTranscriptWindow({
         // A turn that mounts while `content-visibility` skips it takes its slot's height, so mounting it moves nothing.
         const content = turnHeights.measuredContent(heightsOwner, turnKey)
         if (content !== undefined) element.style.containIntrinsicBlockSize = `auto ${content}px`
-        else unstyled.push({ key: turnKey, element, owner: heightsOwner })
+        // Only settled turns can be skipped by content-visibility. The newest turn is always laid out and its
+        // ResizeObserver will have a real height before it needs a slot. Avoid forcing layout on every send.
+        else if (element.hasAttribute('data-settled')) unstyled.push({ key: turnKey, element, owner: heightsOwner })
         stop = observeSize(element, entry => {
           const height = entry.borderBoxSize?.[0]?.blockSize ?? element.getBoundingClientRect().height
           const box = entry.contentBoxSize?.[0]?.blockSize ?? entry.contentRect.height
