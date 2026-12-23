@@ -21,6 +21,14 @@ private final class UploadProgressThrottle: @unchecked Sendable {
     }
 }
 
+/** Returns once `task` ends or the caller is cancelled. A task group cannot: it waits for a child stuck on `task.value`. */
+private func settledOrCancelled(_ task: Task<Void, Never>?) async {
+    guard let task else { return }
+    let (ended, end) = AsyncStream<Void>.makeStream()
+    Task { await task.value; end.finish() }
+    for await _ in ended {}
+}
+
 /** What the composer of one place may attach: the Host's answer for one selection, or that it could not be read. */
 struct PhoneAttachState: Equatable {
     var revision = ""
@@ -246,11 +254,7 @@ extension PhoneModel {
         let current = generation, previous = uploadTail, sessionId = sessionOf(key)
         let job = Task { @MainActor in
             // Waiting behind the upload before it, yet a cancel of this row answers at once.
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask { await previous?.value }
-                group.addTask { while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) } }
-                await group.next(); group.cancelAll()
-            }
+            await settledOrCancelled(previous)
             defer { if uploadJobs[id] != nil, generation == current { uploadJobs[id] = nil } }
             guard generation == current, let draft = attachTrays[key]?.items.first(where: { $0.id == id }) else { return }
             if Task.isCancelled { attachTrays[key]?.failed(id, refusal: nil, cancelled: true); return }
@@ -284,7 +288,8 @@ extension PhoneModel {
             }
         }
         uploadJobs[id] = job
-        uploadTail = job
+        // A row cancelled in the queue ends before the upload ahead of it: the next one still waits for both.
+        uploadTail = Task { await previous?.value; await job.value }
     }
     /** Cancel closes this upload's stream and waits for it; the row can be tried again with the same request. */
     func cancelUpload(_ id: UUID) async {
