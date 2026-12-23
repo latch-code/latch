@@ -55,6 +55,8 @@ const COPY = defineCopy(
     cancel: '取消编辑',
     approve: '批准并发送',
     reject: '拒绝',
+    notOffered:
+      'Agent 这一轮有回答，但没有自动成为草稿：它没有把整段回答写成回复，或回答超过 4,000 字、含有像密钥的内容。对方还没有收到回复，可以选用下面的一条，或自己写。',
     chooseAnswer: '选用本轮的一条 Agent 回复',
     pick: '选择回复…',
     reload: '重新读取',
@@ -125,6 +127,8 @@ const COPY = defineCopy(
     cancel: 'Cancel edit',
     approve: 'Approve and send',
     reject: 'Reject',
+    notOffered:
+      'The Agent answered this turn, but nothing became a draft: it did not write the whole answer as a reply, or the answer is over 4,000 characters or holds something that looks like a secret. Nothing has been sent yet. Pick one of its responses below, or write your own.',
     chooseAnswer: 'Use an Agent response from this turn',
     pick: 'Choose a response…',
     reload: 'Reload',
@@ -513,6 +517,7 @@ export function SourceReplyDialog({
           </StatusWord>
           {editing ? (
             <>
+              {row.status === 'available' && candidates?.length ? <InlineNotice tone="warn">{COPY.notOffered}</InlineNotice> : null}
               {!text && candidates?.length ? (
                 <label className="source-reply-picker">
                   {COPY.chooseAnswer}
