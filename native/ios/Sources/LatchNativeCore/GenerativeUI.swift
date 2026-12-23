@@ -25,13 +25,42 @@ public enum LatchUIStateValue: Equatable, Hashable, Sendable {
         switch self {
         case let .string(s): return s
         case let .bool(b): return b ? "true" : "false"
-        case let .number(n):
-            guard n.isFinite else { return "0" }
-            if n.rounded() == n, abs(n) < 1e15 {
-                return String(Int64(n))
-            }
-            return String(format: "%.2f", n)
+        case let .number(n): return Self.numberText(n)
         }
+    }
+
+    /** Whole numbers without a fraction, others with `decimals` digits. Any `Double` is safe, as formulas reach past `Int`. */
+    public static func numberText(_ n: Double, decimals: Int = 2) -> String {
+        guard n.isFinite else { return "0" }
+        if n.rounded() == n, abs(n) < 1e15 {
+            return String(Int64(n))
+        }
+        return String(format: "%.\(decimals)f", n)
+    }
+}
+
+/**
+ * Bounds and step a SwiftUI `Slider` accepts, or nil when the range has no usable span. Models write any numbers, and a
+ * streaming prefix cuts them short (`"min":50,"max":2`), while `Slider` traps on an inverted range or a step past its span.
+ */
+public struct LatchUISliderDomain: Equatable, Sendable {
+    /** Far more positions than a track has pixels; `Slider` hangs or traps when it counts vastly more. */
+    static let maxSteps = 1_000_000.0
+    public let bounds: ClosedRange<Double>
+    public let step: Double
+
+    public init?(min: Double?, max: Double?, step: Double?) {
+        let lo = min ?? 0, hi = max ?? 100, span = hi - lo
+        guard lo.isFinite, hi.isFinite, span.isFinite, span > 0 else { return nil }
+        let wanted = step.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 1
+        bounds = lo...hi
+        self.step = Swift.min(span, Swift.max(wanted, span / Self.maxSteps))
+    }
+
+    /** The value a slider shows: the lower bound when nothing usable is held yet. */
+    public func clamp(_ value: Double?) -> Double {
+        guard let value, !value.isNaN else { return bounds.lowerBound }
+        return Swift.min(bounds.upperBound, Swift.max(bounds.lowerBound, value))
     }
 }
 

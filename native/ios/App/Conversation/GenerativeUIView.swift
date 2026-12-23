@@ -553,20 +553,22 @@ private struct DeclarativeUIView: View {
                 HStack {
                     Text(label).font(.caption.weight(.medium)).foregroundStyle(PhoneTheme.ink)
                     Spacer()
-                    let valText = current.rounded() == current ? "\(Int(current))" : String(format: "%.2f", current)
+                    let valText = LatchUIStateValue.numberText(current)
                     Text(unit.map { "\(valText) \($0)" } ?? valText)
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(PhoneTheme.ink)
                 }
-                Slider(
-                    value: Binding(
-                        get: { state[bind]?.asDouble ?? minV },
-                        set: { setStateValue(bind, .number($0)) }
-                    ),
-                    in: minV...maxV,
-                    step: step
-                )
-                .tint(PhoneTheme.accent)
+                if let domain = LatchUISliderDomain(min: minV, max: maxV, step: step) {
+                    Slider(
+                        value: Binding(
+                            get: { domain.clamp(state[bind]?.asDouble) },
+                            set: { setStateValue(bind, .number($0)) }
+                        ),
+                        in: domain.bounds,
+                        step: domain.step
+                    )
+                    .tint(PhoneTheme.accent)
+                }
             }
         case let .toggle(bind, label, description):
             Toggle(isOn: Binding(
@@ -826,7 +828,7 @@ private struct NativeTableBlockView: View {
                                 let text: String = {
                                     switch cell {
                                     case let .string(s): return s.contains("{{") ? LatchUIExpression.resolveTemplate(s, state: state) : s
-                                    case let .number(n): return n.rounded() == n ? "\(Int(n))" : String(format: "%.2f", n)
+                                    case let .number(n): return LatchUIStateValue.numberText(n)
                                     case let .bool(b): return b ? "是" : "否"
                                     case .empty: return "—"
                                     }
@@ -1096,7 +1098,7 @@ private struct NativeChartBlockView: View {
     }
 
     private func formatUnit(_ value: Double, unit: String?) -> String {
-        let base = value.rounded() == value ? "\(Int(value))" : String(format: "%.1f", value)
+        let base = LatchUIStateValue.numberText(value, decimals: 1)
         return unit.map { "\(base) \($0)" } ?? base
     }
 }
@@ -1198,14 +1200,14 @@ private struct NativeFormBlockView: View {
                         .textFieldStyle(.roundedBorder)
                         .font(.subheadline)
                     case .range:
-                        let minV = field.min ?? 0
-                        let maxV = field.max ?? 100
-                        Slider(
-                            value: Binding(get: { nums[field.id] ?? minV }, set: { nums[field.id] = $0 }),
-                            in: minV...maxV,
-                            step: field.step ?? 1
-                        )
-                        .tint(PhoneTheme.accent)
+                        if let domain = LatchUISliderDomain(min: field.min, max: field.max, step: field.step) {
+                            Slider(
+                                value: Binding(get: { domain.clamp(nums[field.id]) }, set: { nums[field.id] = $0 }),
+                                in: domain.bounds,
+                                step: domain.step
+                            )
+                            .tint(PhoneTheme.accent)
+                        }
                     case .boolean:
                         Toggle(field.description ?? field.label, isOn: Binding(
                             get: { bools[field.id] ?? false },
@@ -1260,7 +1262,8 @@ private struct NativeFormBlockView: View {
             case .boolean:
                 formatted = (bools[field.id] ?? false) ? "已开启" : "已关闭"
             case .range:
-                formatted = String(nums[field.id] ?? field.min ?? 0)
+                // The value its slider shows; without a slider nobody chose one.
+                formatted = LatchUISliderDomain(min: field.min, max: field.max, step: field.step).map { String($0.clamp(nums[field.id])) } ?? ""
             case .multiselect:
                 let list = Array(picks[field.id] ?? []).sorted()
                 if field.required && list.isEmpty { error = "请填写「\(field.label)」"; return }
