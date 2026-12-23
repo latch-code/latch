@@ -7,7 +7,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { chromium, type Locator, type Page } from '@playwright/test'
 import { expect, it } from 'vitest'
 import { seedLegacyAgents } from '@latch-code/testkit'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
 import { showShelvesWhole } from './helpers/layout.ts'
 
@@ -136,12 +136,12 @@ it.skipIf(process.env.LATCH_SPACE_BENCH !== '1')(
       })
       // Only the filler sidebar rows are synthesized. Both open chats, reads, writes and event streams use the test Host.
       await page.route('**/link/api/snapshot*', async route => {
-        const response = await route.fetch()
+        const response = await fetchUnconditional(route)
         const snapshot = (await response.json()) as AppSnapshot
         const source = snapshot.tasks?.find(task => task.id === sessionId)
         if (!source) return route.fulfill({ response })
         const rows = Array.from({ length: 59 }, (_, i) => ({ ...source, id: 'fixture-' + i, title: '已完成的会话 ' + i }))
-        return route.fulfill({ response, json: { ...snapshot, tasks: [...snapshot.tasks, ...rows] } })
+        return fulfillModifiedJson(route, response, { ...snapshot, tasks: [...snapshot.tasks, ...rows] })
       })
       await enrollBrowser(page, host, { name: '交互验收' })
       const device = host.host.security.devices.list().find(device => device.name === '交互验收')!

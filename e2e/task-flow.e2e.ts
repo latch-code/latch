@@ -15,7 +15,7 @@ import type {
   WorkspaceInfo,
 } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, installFakeGh } from '@latch-code/testkit'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, settleShell } from './helpers/layout.ts'
 import { stillMotion } from './helpers/visual.ts'
@@ -341,12 +341,13 @@ it('recovers a private proposal, reads its precise Agent turn and opens evidence
     type Listing = 'visible' | 'partial' | 'missing'
     let listing: Listing = 'visible'
     await page.route('**/link/api/snapshot', async route => {
-      const response = await route.fetch()
+      const response = await fetchUnconditional(route)
       if (listing === 'visible') return route.fulfill({ response })
       const { tasks, tasksComplete: _complete, ...rest } = (await response.json()) as AppSnapshot
-      return route.fulfill({
-        response,
-        json: { ...rest, tasks: tasks.filter(task => task.id !== chat), ...(listing === 'missing' ? { tasksComplete: true } : {}) },
+      return fulfillModifiedJson(route, response, {
+        ...rest,
+        tasks: tasks.filter(task => task.id !== chat),
+        ...(listing === 'missing' ? { tasksComplete: true } : {}),
       })
     })
     const showListing = async (value: Listing) => {

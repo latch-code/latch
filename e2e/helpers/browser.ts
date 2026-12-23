@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test'
+import type { APIResponse, Page, Route } from '@playwright/test'
 import type { DataScope, Device, DeviceScope } from '@latch-code/protocol'
 import { latchEnv } from '@latch-code/host/env'
 import type { TestHost } from './host.ts'
@@ -64,6 +64,20 @@ export async function enrollBrowser(
     testHost.presence.approveNext()
   }
   await connected(page)
+}
+
+/** Fetches an intercepted route unconditionally (stripping `If-None-Match`) so tests can read and rewrite JSON bodies. */
+export async function fetchUnconditional(route: Route): Promise<APIResponse> {
+  const headers = { ...route.request().headers() }
+  delete headers['if-none-match']
+  return await route.fetch({ headers })
+}
+
+/** Fulfills an intercepted JSON route without forwarding an upstream `etag` that no longer matches the rewritten body. */
+export async function fulfillModifiedJson(route: Route, response: APIResponse, json: unknown): Promise<void> {
+  const headers = { ...response.headers() }
+  delete headers.etag
+  await route.fulfill({ status: response.status(), headers, json })
 }
 
 /** Browser options shared by the e2e files: an installed Chrome when LATCH_BROWSER_PATH is set. */

@@ -8,7 +8,7 @@ import { AGENT_PRESETS, type AppSnapshot, type TaskDetail } from '@latch-code/pr
 import type { HarnessPlugin, ModelDelta } from '@latch-code/sdk'
 import { latchEnv } from '@latch-code/host/env'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import {
   backToPhoneSessions,
@@ -1166,7 +1166,7 @@ describe('streamed messages in the real workspace', () => {
       let polling = false
       await pinDetailRevision(page, id)
       await page.route('**/link/api/snapshot', async route => {
-        const response = await route.fetch()
+        const response = await fetchUnconditional(route)
         const listing = (await response.json()) as AppSnapshot
         expect(response.ok()).toBe(true)
         expect(listing.tasksComplete).toBe(true)
@@ -1175,7 +1175,7 @@ describe('streamed messages in the real workspace', () => {
           if (kind === 'partial') delete listing.tasksComplete
           listing.hostName = marker
         }
-        await route.fulfill({ response, json: listing })
+        await fulfillModifiedJson(route, response, listing)
       })
       await page.reload()
       await connected(page)
@@ -1215,11 +1215,11 @@ describe('streamed messages in the real workspace', () => {
       await pinDetailRevision(page, id)
       await page.route('**/link/api/snapshot', async route => {
         if (selecting) await listing.waiting
-        const response = await route.fetch()
+        const response = await fetchUnconditional(route)
         const snapshot = (await response.json()) as AppSnapshot
         expect(response.ok()).toBe(true)
         expect(snapshot.tasksComplete).toBe(true)
-        await route.fulfill({ response, json: { ...snapshot, revision: FIXTURE_REVISION } })
+        await fulfillModifiedJson(route, response, { ...snapshot, revision: FIXTURE_REVISION })
       })
       // Start the reader on the same fixed revision, so unrelated changes on this suite's shared Host do not ask it to sync.
       await page.reload()

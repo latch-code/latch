@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 import type { AppSnapshot, McpHttpServerView, McpServersResponse } from '@latch-code/protocol'
 import { startFakeMcpHttp, startFakeOAuth, type FakeOAuth, type FakeOAuthOptions, type TestDevice } from '@latch-code/testkit'
 import { latchEnv } from '@latch-code/host/env'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { backToSection, noHorizontalOverflow, openSection, openSettings } from './helpers/layout.ts'
 import { stillMotion } from './helpers/visual.ts'
@@ -22,9 +22,9 @@ async function asDesktop(page: Page, desktop: TestDevice): Promise<void> {
     Object.defineProperty(window, 'latchShell', { value: { kind: 'electron', devMode: false, platform: 'darwin' } })
   })
   await page.route('**/link/api/snapshot', async route => {
-    const response = await route.fetch()
+    const response = await fetchUnconditional(route)
     const snapshot: AppSnapshot = await response.json()
-    await route.fulfill({ response, json: { ...snapshot, device: { ...snapshot.device, listener: 'unix' } } })
+    await fulfillModifiedJson(route, response, { ...snapshot, device: { ...snapshot.device, listener: 'unix' } })
   })
   await page.route('**/link/api/mcp/**', async route => {
     const request = route.request()

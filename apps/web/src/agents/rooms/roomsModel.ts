@@ -155,6 +155,7 @@ export const ROOM_COPY = defineCopy(
     noAvailableAgents: '还没有可用的 Agent。',
     emptyNoMembers: '房间里的成员已被移除，点击右上角添加成员，或直接 @ 提及一位 Agent 拉入房间。',
     loadFailed: '读取聊天室失败',
+    loadingRoom: '正在加载聊天室…',
     syncFailed: '同步聊天室更新失败',
     unknownSendTitle: '发送结果未确认，Latch 可能已在处理。',
     unknownSendHint: '请先同步状态，或重试同一次提交（沿用原请求标识，不会重复发送）。',
@@ -352,6 +353,7 @@ export const ROOM_COPY = defineCopy(
     noAvailableAgents: 'No Agents available yet.',
     emptyNoMembers: 'This room has no members left. Add one from the top right, or @mention an Agent to invite them.',
     loadFailed: 'Could not load chat room',
+    loadingRoom: 'Loading chat room…',
     syncFailed: 'Could not sync latest room updates',
     unknownSendTitle: 'Send outcome unconfirmed; Latch may still be processing it.',
     unknownSendHint: 'Sync to check, or retry the same request (reuses the original request ID so it will not duplicate).',
@@ -1904,7 +1906,7 @@ export function lastSettledMessageId(messages: readonly AgentRoomMessage[]): str
  * Fetches full room detail once on open, then switches to incremental `?after=<lastSettledId>` delta updates
  * driven strictly by SSE snapshot `revision` / `liveRevision` changes — zero background polling.
  */
-const ROOM_CACHE_LIMIT = 8
+const ROOM_CACHE_LIMIT = 24
 const ROOM_INITIAL_LIMIT = 40
 
 interface CachedRoomEntry {
@@ -1916,7 +1918,10 @@ interface CachedRoomEntry {
 
 let cachedRoomScope = ''
 const roomDetailCache = new Map<string, CachedRoomEntry>()
-const roomPrefetchInFlight = new Map<string, { wantedKey: string; promise: Promise<AgentRoomDetail | undefined> }>()
+const roomPrefetchInFlight = new Map<
+  string,
+  { wantedKey: string; queryTag: string; isInitial: boolean; promise: Promise<AgentRoomDetail | undefined> }
+>()
 
 registerAgentDataCache(() => {
   cachedRoomScope = ''
@@ -2008,21 +2013,35 @@ export function prefetchAgentRoom(api: HostApi, deviceId: string | undefined, ro
   const wantedKey = roomSyncKeyOf(roomId, summary)
   const existing = roomDetailCache.get(key)
   if (existing && summary && existing.syncKey === wantedKey) return
-  if (roomPrefetchInFlight.get(key)?.wantedKey === wantedKey) return
   const after = existing ? lastSettledMessageId(existing.detail.messages) : undefined
-  const promise = fetchAgentRoom(api, roomId, after ? { after } : { limit: ROOM_INITIAL_LIMIT })
-    .then(data => {
+  const queryTag = after ? `after:${after}` : `limit:${ROOM_INITIAL_LIMIT}`
+  const inflight = roomPrefetchInFlight.get(key)
+  if (inflight && (inflight.wantedKey === wantedKey || (!after && inflight.isInitial))) return
+  const ifNoneMatch = existing && existing.etagQuery === queryTag ? existing.etag : undefined
+  const promise = fetchAgentRoomConditional(api, roomId, {
+    ...(after ? { after } : { limit: ROOM_INITIAL_LIMIT }),
+    ...(ifNoneMatch ? { ifNoneMatch } : {}),
+  })
+    .then(res => {
       if (cachedRoomScope !== scope) return undefined
+      if (res.status === 304) {
+        const base = roomDetailCache.get(key)?.detail ?? existing?.detail
+        if (base) {
+          writeCachedRoom(api, deviceId, base, wantedKey, { etag: res.etag ?? ifNoneMatch, etagQuery: queryTag })
+        }
+        return base
+      }
+      if (!res.data) return undefined
       const latest = roomDetailCache.get(key)?.detail
-      const merged = mergeRoomDelta(latest, data)
-      writeCachedRoom(api, deviceId, merged, wantedKey)
+      const merged = mergeRoomDelta(latest, res.data)
+      writeCachedRoom(api, deviceId, merged, wantedKey, { etag: res.etag, etagQuery: queryTag })
       return merged
     })
     .catch(() => undefined)
     .finally(() => {
       if (roomPrefetchInFlight.get(key)?.promise === promise) roomPrefetchInFlight.delete(key)
     })
-  roomPrefetchInFlight.set(key, { wantedKey, promise })
+  roomPrefetchInFlight.set(key, { wantedKey, queryTag, isInitial: !after, promise })
 }
 
 /**
@@ -2215,17 +2234,31 @@ export function useAgentRoomDetail(
     const ifNoneMatch = cached && cached.etagQuery === queryTag ? cached.etag : undefined
     setLoading(prev => (current ? prev : true))
     const inflight = nonce === 0 ? roomPrefetchInFlight.get(api.scope + roomId) : undefined
+    const canReuseInflight = Boolean(inflight && (inflight.wantedKey === syncKey || (!after && inflight.isInitial)))
     const pendingFetch =
-      inflight && inflight.wantedKey === syncKey
-        ? inflight.promise.then(hit =>
-            hit
-              ? { status: 200, data: hit, etag: undefined }
-              : fetchAgentRoomConditional(api, roomId, {
-                  ...(after ? { after } : { limit: ROOM_INITIAL_LIMIT }),
-                  signal: controller.signal,
-                  ...(ifNoneMatch ? { ifNoneMatch } : {}),
-                }),
-          )
+      canReuseInflight && inflight
+        ? inflight.promise.then(hit => {
+            if (!hit) {
+              return fetchAgentRoomConditional(api, roomId, {
+                ...(after ? { after } : { limit: ROOM_INITIAL_LIMIT }),
+                signal: controller.signal,
+                ...(ifNoneMatch ? { ifNoneMatch } : {}),
+              })
+            }
+            const latestSum = summaryRef.current
+            if (latestSum && hit.room.revision < latestSum.revision) {
+              const deltaAfter = lastSettledMessageId(hit.messages)
+              return fetchAgentRoomConditional(api, roomId, {
+                ...(deltaAfter ? { after: deltaAfter } : { limit: ROOM_INITIAL_LIMIT }),
+                signal: controller.signal,
+              }).then(delta =>
+                delta.data
+                  ? { ...delta, data: mergeRoomDelta(hit, delta.data) }
+                  : { status: 200, data: hit, etag: roomDetailCache.get(api.scope + roomId)?.etag },
+              )
+            }
+            return { status: 200, data: hit, etag: roomDetailCache.get(api.scope + roomId)?.etag }
+          })
         : fetchAgentRoomConditional(api, roomId, {
             ...(after ? { after } : { limit: ROOM_INITIAL_LIMIT }),
             signal: controller.signal,

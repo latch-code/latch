@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { AppSnapshot, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { noHorizontalOverflow } from './helpers/layout.ts'
 
@@ -93,12 +93,12 @@ describe('the composer without a status line', () => {
     const { rewrite } = options
     if (rewrite) {
       await page.route('**/link/api/snapshot*', async route => {
-        const response = await route.fetch()
+        const response = await fetchUnconditional(route)
         const snapshot = (await response.json()) as AppSnapshot
         if (!Array.isArray(snapshot.tasks)) return route.fulfill({ response })
         const tasks = snapshot.tasks.map(task => (task.id === rewrite.id ? { ...task, ...rewrite.summary } : task))
         const catalog = snapshot.catalog && { ...snapshot.catalog, providers: [...snapshot.catalog.providers, OPENAI] }
-        await route.fulfill({ response, json: { ...snapshot, tasks, ...(catalog ? { catalog } : {}) } })
+        await fulfillModifiedJson(route, response, { ...snapshot, tasks, ...(catalog ? { catalog } : {}) })
       })
       await page.route(
         url => url.pathname.endsWith(`/api/tasks/${rewrite.id}`),

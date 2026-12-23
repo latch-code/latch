@@ -9,7 +9,7 @@ import type { AgentPresetSettings, AgentSettings, AppSnapshot, Approval, TaskDet
 import { AppError, type HarnessPlugin, type ModelDelta, type ToolDefinition } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { latchEnv } from '@latch-code/host/env'
-import { browserLaunchOptions, connected, nameNextEnrollment } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, fetchUnconditional, fulfillModifiedJson, nameNextEnrollment } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import {
   backToSection,
@@ -1159,14 +1159,14 @@ describe('visual capture of the real product', () => {
       // Nothing to start with yet: no model service. The card above the input offers one, and the same panel as the
       // model picker's opens inside it. The Host's catalog is read without its services for this.
       await target.route('**/link/api/snapshot', async route => {
-        const response = await route.fetch()
+        const response = await fetchUnconditional(route)
         const snapshot: AppSnapshot = await response.json()
         const catalog = snapshot.catalog && {
           ...snapshot.catalog,
           providers: [],
           defaults: { ...snapshot.catalog.defaults, model: undefined },
         }
-        await route.fulfill({ response, json: { ...snapshot, ...(catalog ? { catalog } : {}) } })
+        await fulfillModifiedJson(route, response, { ...snapshot, ...(catalog ? { catalog } : {}) })
       })
       await newSession(target)
       await target.getByRole('button', { name: /^Harness：/ }).click()
@@ -1188,7 +1188,7 @@ describe('visual capture of the real product', () => {
       // The built-in demo model is marked, on the page's header or the sheet. The catalog reads the scripted service as
       // the demo one for this.
       await target.route('**/link/api/snapshot', async route => {
-        const response = await route.fetch()
+        const response = await fetchUnconditional(route)
         const snapshot: AppSnapshot = await response.json()
         const catalog = snapshot.catalog && {
           ...snapshot.catalog,
@@ -1196,7 +1196,7 @@ describe('visual capture of the real product', () => {
             provider.id === PROVIDER ? { ...provider, kind: 'demo' as const } : provider,
           ),
         }
-        await route.fulfill({ response, json: { ...snapshot, ...(catalog ? { catalog } : {}) } })
+        await fulfillModifiedJson(route, response, { ...snapshot, ...(catalog ? { catalog } : {}) })
       })
       await newSession(target)
       await target.getByRole('button', { name: /^Harness：/ }).click()
@@ -1218,9 +1218,9 @@ describe('visual capture of the real product', () => {
           Object.defineProperty(window, 'latchShell', { value: { kind: 'electron', devMode: false, platform: 'darwin' } })
         })
         await desktopApp.route('**/link/api/snapshot', async route => {
-          const response = await route.fetch()
+          const response = await fetchUnconditional(route)
           const snapshot: AppSnapshot = await response.json()
-          await route.fulfill({ response, json: { ...snapshot, device: { ...snapshot.device, listener: 'unix' } } })
+          await fulfillModifiedJson(route, response, { ...snapshot, device: { ...snapshot.device, listener: 'unix' } })
         })
         // A device with nothing remembered: more than one engine, so it asks, with none marked.
         await desktopApp.addInitScript(() => {
@@ -1661,10 +1661,10 @@ describe('visual capture of the real product', () => {
       // The ordinary request on a device without 批准普通操作: the lock and the reason stand where allowing was, and the
       // card still waits for someone (待批准). The snapshot is the Host's own, less that one scope.
       await target.route('**/link/api/snapshot', async route => {
-        const response = await route.fetch()
+        const response = await fetchUnconditional(route)
         const snapshot: AppSnapshot = await response.json()
         snapshot.device.scopes = snapshot.device.scopes.filter(scope => scope !== 'approve:standard')
-        await route.fulfill({ response, json: snapshot })
+        await fulfillModifiedJson(route, response, snapshot)
       })
       await openSession(target, viewport, sessions.r1)
       const locked = target.locator('[data-approval-id]')
@@ -1678,9 +1678,9 @@ describe('visual capture of the real product', () => {
 
       // Keep the required Host identity: missing optional risk/options/advisory metadata is treated as R2.
       await target.route('**/link/api/snapshot', async route => {
-        const response = await route.fetch()
+        const response = await fetchUnconditional(route)
         const snapshot: AppSnapshot = await response.json()
-        await route.fulfill({ response, json: { ...snapshot, approvals: withoutApprovalMetadata(snapshot.approvals) } })
+        await fulfillModifiedJson(route, response, { ...snapshot, approvals: withoutApprovalMetadata(snapshot.approvals) })
       })
       const detailRoute = (url: URL) => url.pathname === `/link/api/tasks/${sessions.r1}`
       await target.route(detailRoute, async route => {

@@ -36,10 +36,16 @@ const AGENT_READ_CACHE_LIMIT = 64
 let agentDataAuthority: string | null = null
 const agentReadCache = new Map<string, { version: string; value: unknown }>()
 const authorityClearListeners = new Set<() => void>()
+const agentEvictListeners = new Set<(api: HostApi, agentId: string) => void>()
 
 /** Registers a module-level cache to clear synchronously whenever the Host/device/scope authority changes. */
 export function registerAgentDataCache(clear: () => void): void {
   authorityClearListeners.add(clear)
+}
+
+/** Registers a module-level cache hook to evict a single Agent when it is deleted. */
+export function registerAgentEvict(evict: (api: HostApi, agentId: string) => void): void {
+  agentEvictListeners.add(evict)
 }
 
 /** Current Host/device/scope cache authority, or null when disconnected / locked. */
@@ -64,6 +70,7 @@ export function evictAgentData(api: HostApi, agentId: string): void {
   for (const key of agentReadCache.keys()) {
     if (key === prefix || key.startsWith(`${prefix}/`)) agentReadCache.delete(key)
   }
+  for (const evict of agentEvictListeners) evict(api, agentId)
 }
 
 /** Merges a freshly saved CustomAgent record into an existing CustomAgentDetail without dropping summary metrics. */

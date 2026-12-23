@@ -11,7 +11,7 @@ import {
 } from '@latch-code/protocol'
 import type { Message, TaskDetail, TaskHistory, TaskHistoryFacts, TaskHistoryPage } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { isDeepFrozen } from './task-content.ts'
+import { frozenJson, isDeepFrozen } from './task-content.ts'
 
 /**
  * Paged reading of a session's history (docs/STREAMING.md#分段读取历史). Pages are whole turns: a page never starts
@@ -24,8 +24,9 @@ const SIZES = new WeakMap<Message, number>()
 function messageBytes(message: Message): number {
   const known = SIZES.get(message)
   if (known !== undefined) return known
-  const size = Buffer.byteLength(JSON.stringify(message) ?? 'null') + 1
-  if (isDeepFrozen(message)) SIZES.set(message, size)
+  const frozen = frozenJson(message)
+  const size = Buffer.byteLength(frozen ?? JSON.stringify(message) ?? 'null') + 1
+  if (frozen !== undefined) SIZES.set(message, size)
   return size
 }
 

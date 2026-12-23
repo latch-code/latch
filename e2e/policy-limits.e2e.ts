@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { latchEnv } from '@latch-code/host/env'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { recordClipboardWrites } from './helpers/clipboard.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { motionEnded, noHorizontalOverflow, openSection, openSession, openSettings } from './helpers/layout.ts'
@@ -64,9 +64,9 @@ async function asThisComputer(context: BrowserContext): Promise<void> {
     ;(window as unknown as { latchShell: unknown }).latchShell = { kind: 'electron', platform: 'darwin', windowFocused: () => true }
   })
   await context.route('**/link/api/snapshot*', async route => {
-    const response = await route.fetch()
+    const response = await fetchUnconditional(route)
     const snapshot = (await response.json()) as AppSnapshot
-    await route.fulfill({ response, json: { ...snapshot, device: { ...snapshot.device, listener: 'unix' } } })
+    await fulfillModifiedJson(route, response, { ...snapshot, device: { ...snapshot.device, listener: 'unix' } })
   })
 }
 

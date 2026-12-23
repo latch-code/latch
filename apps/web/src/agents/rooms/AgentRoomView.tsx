@@ -2357,12 +2357,141 @@ export function AgentRoomView({
     )
   }
 
+  const avatarSigOf = (avatars: ReadonlyArray<CustomAgentSummary['avatar'] | 'unknown'>) =>
+    avatars
+      .map(avatar => {
+        if (avatar === 'unknown') return 'u'
+        if (avatar.kind === 'matrix') return `m:${avatar.icon}:${avatar.tone ?? 'spark'}:${avatar.hue}`
+        if (avatar.kind === 'image') return `i:${avatar.image.slice(0, 8)}:${avatar.hue}`
+        return `f:${avatar.bracket}:${avatar.eyes}:${avatar.hue}`
+      })
+      .join('|')
+  const nameOf = (agentId: string) => findAgent(snapshot, agentId)?.name ?? allRoomAgents.find(a => a.id === agentId)?.name
+  const inTitlebar = Boolean(active && !phone && !shell.drawerMode && !shell.sidebarCollapsed && shell.titleSlot)
+
   if (loading) {
+    const loadingMembers = snapshotRoom?.memberIds ?? []
+    const loadingAvatars = loadingMembers.slice(0, 4).map(id => agentById.get(id)?.avatar ?? findAgent(snapshot, id)?.avatar ?? 'unknown')
+    const loadingAvatarSig = avatarSigOf(loadingAvatars)
+    const loadingSpeakers = snapshotRoom ? activeSpeakersOf(snapshotRoom) : []
+    const loadingMemberNames = loadingMembers.map(id => nameOf(id)).filter((name): name is string => Boolean(name))
+    const loadingSpeakerSubtitle =
+      loadingSpeakers.length === 1
+        ? ROOM_COPY.speaking(nameOf(loadingSpeakers[0]!.agentId) ?? loadingSpeakers[0]!.agentId)
+        : loadingSpeakers.length > 1
+          ? ROOM_COPY.speakingMany(loadingSpeakers.length)
+          : null
+    const loadingSubtitleText = loadingSpeakerSubtitle ?? ROOM_COPY.memberSummary(loadingMemberNames, loadingMembers.length)
+    const loadingProjectName = snapshotRoom?.workspaceId ? workspaces.find(w => w.id === snapshotRoom.workspaceId)?.name : undefined
+    const loadingHeader = (
+      <>
+        <div className="agent-room-header-left">
+          {phone && <IconButton label="返回" icon={ChevronLeftGlyph} onClick={onBack} />}
+          {snapshotRoom ? (
+            <>
+              <RoomAvatarCollage
+                avatars={loadingAvatars}
+                signature={loadingAvatarSig}
+                size={phone ? 28 : 32}
+                className="agent-room-header-avatar"
+              />
+              <div className="agent-room-identity-text">
+                <h1 className="agent-room-title">
+                  <span className="agent-room-title-btn">
+                    <VisibleText text={snapshotRoom.title} />
+                  </span>
+                </h1>
+                <div className="agent-room-subtitle" data-tone={loadingSpeakerSubtitle ? 'running' : undefined}>
+                  {loadingProjectName && (
+                    <span className="agent-room-project-crumb">
+                      <Icon icon={FolderGlyph} size={12} />
+                      <VisibleText text={loadingProjectName} />
+                    </span>
+                  )}
+                  {loadingProjectName && loadingSubtitleText && (
+                    <span className="agent-room-subtitle-sep" aria-hidden="true">
+                      ·
+                    </span>
+                  )}
+                  {loadingSubtitleText && (
+                    <span className="agent-room-subtitle-text">
+                      <VisibleText text={loadingSubtitleText} />
+                    </span>
+                  )}
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <Skeleton width={phone ? 28 : 32} height={phone ? 28 : 32} />
+              <div className="agent-room-identity-text agent-room-loading-identity">
+                <Skeleton width={132} height={16} />
+                <Skeleton width={96} height={12} />
+              </div>
+            </>
+          )}
+        </div>
+        {snapshotRoom && (
+          <div className="agent-room-header-right" aria-hidden="true">
+            <span className="agent-room-avatar-stack agent-room-avatar-stack-static">
+              <span className="agent-room-avatar-overlap">
+                {loadingMembers.slice(0, 4).map(id => {
+                  const info = agentById.get(id) ?? findAgent(snapshot, id)
+                  return <AgentAvatar key={id} avatar={info?.avatar ?? 'unknown'} size={20} state="idle" />
+                })}
+              </span>
+              <span className="agent-room-avatar-count">{loadingMembers.length}</span>
+            </span>
+          </div>
+        )}
+      </>
+    )
     return (
-      <div className="agent-room-shell agent-room-loading">
-        <Skeleton width="36%" height={20} />
-        <Skeleton width="68%" height={48} />
-        <Skeleton width="54%" height={48} />
+      <div className="agent-room-shell" data-in-titlebar={inTitlebar ? '' : undefined}>
+        {inTitlebar && shell.titleSlot && createPortal(<div className="agent-room-titlebar-inner">{loadingHeader}</div>, shell.titleSlot)}
+        <div className="agent-room-main">
+          {!inTitlebar && <header className="agent-room-header">{loadingHeader}</header>}
+          <div className="agent-room-body">
+            <div className="agent-room-timeline-shell">
+              <div className="agent-room-timeline">
+                <div className="agent-room-stream agent-room-loading-stream" role="status" aria-label={ROOM_COPY.loadingRoom}>
+                  <div className="agent-room-loading-user">
+                    <Skeleton width="44%" height={40} />
+                  </div>
+                  <div className="agent-room-loading-reply">
+                    <Skeleton width={24} height={24} />
+                    <div className="agent-room-loading-reply-body">
+                      <Skeleton width={96} height={14} />
+                      <Skeleton width="88%" height={18} />
+                      <Skeleton width="66%" height={18} />
+                    </div>
+                  </div>
+                  <div className="agent-room-loading-reply">
+                    <Skeleton width={24} height={24} />
+                    <div className="agent-room-loading-reply-body">
+                      <Skeleton width={82} height={14} />
+                      <Skeleton width="76%" height={18} />
+                      <Skeleton width="52%" height={18} />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <footer className="agent-room-composer-wrap" aria-hidden="true">
+              <div className="composer-stack agent-room-composer-inner">
+                <div className="composer agent-room-composer agent-room-composer-skeleton">
+                  <div className="agent-room-composer-skeleton-line">
+                    <Skeleton width="38%" height={16} />
+                  </div>
+                  <div className="agent-room-composer-skeleton-bar">
+                    <Skeleton width={64} height={22} />
+                    <Skeleton width={28} height={28} />
+                  </div>
+                </div>
+              </div>
+            </footer>
+          </div>
+        </div>
       </div>
     )
   }
@@ -2414,20 +2543,11 @@ export function AgentRoomView({
   )
   const backdrop = backdropLevel(shell.preferences, phone)
   const showBackdrop = backdrop !== 'off'
-  const inTitlebar = Boolean(active && !phone && !shell.drawerMode && !shell.sidebarCollapsed && shell.titleSlot)
 
   const headerAvatars = detail.members
     .slice(0, 4)
     .map(member => agentById.get(member.agentId)?.avatar ?? findAgent(snapshot, member.agentId)?.avatar ?? 'unknown')
-  const headerAvatarSig = headerAvatars
-    .map(avatar => {
-      if (avatar === 'unknown') return 'u'
-      if (avatar.kind === 'matrix') return `m:${avatar.icon}:${avatar.tone ?? 'spark'}:${avatar.hue}`
-      if (avatar.kind === 'image') return `i:${avatar.image.slice(0, 8)}:${avatar.hue}`
-      return `f:${avatar.bracket}:${avatar.eyes}:${avatar.hue}`
-    })
-    .join('|')
-  const nameOf = (agentId: string) => findAgent(snapshot, agentId)?.name ?? allRoomAgents.find(a => a.id === agentId)?.name
+  const headerAvatarSig = avatarSigOf(headerAvatars)
   const memberNames = detail.members.map(member => nameOf(member.agentId)).filter((name): name is string => Boolean(name))
   const speakerSubtitle =
     activeSpeakers.length === 1

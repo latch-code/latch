@@ -7,7 +7,7 @@ import { expect, it } from 'vitest'
 import type { AppSnapshot, TaskDetail, WorkItem, WorkItemAnswer, WorkItemStartAnswer, WorkspaceInfo } from '@latch-code/protocol'
 import { latchEnv } from '@latch-code/host/env'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, openSession, settleShell } from './helpers/layout.ts'
 import { stillMotion } from './helpers/visual.ts'
@@ -186,10 +186,10 @@ it('opens a 待办 inside 看板 with its sessions, starts another, brings a rep
     // Changed elsewhere while this page still shows the older revision: refused, nothing starts, and the page reads it again.
     const shown = (await itemOf(mixed.id)).revision
     await page.route('**/link/api/snapshot', async route => {
-      const response = await route.fetch()
+      const response = await fetchUnconditional(route)
       const body = (await response.json()) as AppSnapshot
       for (const entry of body.items ?? []) if (entry.id === mixed.id) entry.revision = shown
-      await route.fulfill({ response, json: body })
+      await fulfillModifiedJson(route, response, body)
     })
     await owner.json(`work/items/${mixed.id}`, { method: 'PATCH', body: { baseRevision: shown, priority: 'low' } })
     const rejected = page.waitForResponse(

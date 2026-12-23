@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Device, NativeLinkInfo, NativePairingStatus, WaitingEnrollmentView } from '@latch-code/protocol'
 import { latchEnv } from '@latch-code/host/env'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { expectUnmovedByInjectedStyles } from './helpers/security.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { backToSection, openEntry, openSettings, tooltipText } from './helpers/layout.ts'
@@ -65,12 +65,12 @@ async function asDesktop(page: Page, state: PageState, options: { tls?: boolean 
     })
   })
   await page.route('**/link/api/snapshot', async route => {
-    const response = await route.fetch()
+    const response = await fetchUnconditional(route)
     const snapshot = (await response.json()) as { device: Device; host: { presence: unknown; tls: { origin: string } | null } }
     snapshot.device = { ...snapshot.device, listener: 'unix', scopes: ['view', 'run', 'approve:standard', 'admin'] }
     if (state.presenceDown) snapshot.host.presence = { status: 'unavailable', message: '测试中的原因' }
     if (options.tls) snapshot.host.tls = { origin: 'https://studio.example.test:4318' }
-    await route.fulfill({ response, json: snapshot })
+    await fulfillModifiedJson(route, response, snapshot)
   })
   await page.route('**/link/api/devices', route =>
     state.listFails

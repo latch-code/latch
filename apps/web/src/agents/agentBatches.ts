@@ -7,6 +7,7 @@ import { snapshotAuthority } from '../core/useHarness.ts'
 import { agentIndex, isLive } from './agentIndex.ts'
 import { personalChat, topicOwner } from './chat.ts'
 import { findAgent, readsAgents } from './model.ts'
+import { currentAgentDataAuthority, registerAgentDataCache, registerAgentEvict } from './useAgentData.ts'
 
 export const batchPath = (owner: string) => 'custom-agents/' + encodeURIComponent(owner) + '/batches'
 
@@ -64,6 +65,47 @@ export function batchProgress(batch: AgentBatch) {
 
 type Read = { scope: string; rows: AgentBatch[]; error?: string }
 const EMPTY: AgentBatch[] = []
+const BATCHES_CACHE_LIMIT = 24
+let cachedBatchesScope = ''
+const batchesCache = new Map<string, AgentBatch[]>()
+
+registerAgentDataCache(() => {
+  cachedBatchesScope = ''
+  batchesCache.clear()
+})
+
+registerAgentEvict((api, agentId) => {
+  const prefix = `${api.scope}\0${agentId}\0`
+  for (const key of batchesCache.keys()) {
+    if (key.startsWith(prefix)) batchesCache.delete(key)
+  }
+})
+
+function ensureBatchesScope(scope: string): void {
+  if (cachedBatchesScope !== scope) {
+    cachedBatchesScope = scope
+    batchesCache.clear()
+  }
+}
+
+function readCachedBatches(key: string): AgentBatch[] | undefined {
+  const hit = batchesCache.get(key)
+  if (!hit) return undefined
+  batchesCache.delete(key)
+  batchesCache.set(key, hit)
+  return hit
+}
+
+function writeCachedBatches(cacheScope: string, key: string, rows: AgentBatch[]): void {
+  if (cachedBatchesScope !== cacheScope) return
+  batchesCache.delete(key)
+  batchesCache.set(key, rows)
+  while (batchesCache.size > BATCHES_CACHE_LIMIT) {
+    const oldest = batchesCache.keys().next().value
+    if (oldest === undefined) break
+    batchesCache.delete(oldest)
+  }
+}
 
 /** One subscription follows the visible Agent. Streaming text does not invalidate a batch receipt. */
 export function useAgentBatches(snapshot: AppSnapshot, candidate: string | undefined, online: boolean) {
@@ -78,10 +120,18 @@ export function useAgentBatches(snapshot: AppSnapshot, candidate: string | undef
   const chat = source ? personalChat(snapshot, source) : undefined
   const sessionId = chat?.state === 'ready' ? chat.sessionId : undefined
   const current = sessionId ? agentIndex(snapshot).tasks.get(sessionId) : undefined
-  const authority = source ? snapshotAuthority(snapshot) : undefined
+  const snapshotAuth = snapshotAuthority(snapshot)
+  const cacheScope = `${currentAgentDataAuthority() ?? ''}|${snapshotAuth}`
+  ensureBatchesScope(cacheScope)
+  const authority = source ? snapshotAuth : undefined
   const scope = JSON.stringify([source, authority, sessionId])
-  const [read, setRead] = useState<Read>()
-  if (read && read.scope !== scope) setRead(undefined)
+  const cacheKey = source ? `${api.scope}\0${source}\0${scope}` : undefined
+  const cached = cacheKey ? readCachedBatches(cacheKey) : undefined
+  const [read, setRead] = useState<Read | undefined>(() => (cached ? { scope, rows: cached } : undefined))
+  if (read?.scope !== scope) {
+    if (cached) setRead({ scope, rows: cached })
+    else if (read !== undefined) setRead(undefined)
+  }
   const [tick, setTick] = useState(0)
   const reload = useCallback(() => setTick(n => n + 1), [])
   const busy = !!current && isLive(current)
@@ -104,17 +154,19 @@ export function useAgentBatches(snapshot: AppSnapshot, candidate: string | undef
         if (signal.aborted) return
         const rows = batches.filter(row => row.sourceAgentId === source && row.sourceSessionId === sessionId)
         active ||= rows.some(row => row.allowAdditions || row.items.some(item => !batchSettled(item)))
+        if (cacheKey) writeCachedBatches(cacheScope, cacheKey, rows)
         setRead(previous => (previous?.scope === scope && !previous.error && sameData(previous.rows, rows) ? previous : { scope, rows }))
       } catch (cause) {
         if (signal.aborted) return
         const denied = cause instanceof ApiError && [401, 403, 404].includes(cause.status)
+        if (denied && cacheKey) batchesCache.delete(cacheKey)
         setRead(previous => ({
           scope,
           rows: !denied && previous?.scope === scope ? previous.rows : EMPTY,
           error: errorMessage(cause),
         }))
       }
-      timer = setTimeout(() => void load(), active ? 2500 : 15000)
+      timer = setTimeout(() => void load(), active ? 2500 : 60000)
     }
     const wake = () => void load()
     document.addEventListener('visibilitychange', wake)
@@ -123,9 +175,10 @@ export function useAgentBatches(snapshot: AppSnapshot, candidate: string | undef
       document.removeEventListener('visibilitychange', wake)
       stop()
     }
-  }, [api, scope, source, sessionId, online, busy, current?.runId, tick])
-  const rows = read?.scope === scope ? read.rows : EMPTY
-  const error = read?.scope === scope ? read.error : undefined
+  }, [api, scope, source, sessionId, online, busy, current?.runId, tick, cacheKey, cacheScope])
+  const visible = read?.scope === scope ? read : cached ? { scope, rows: cached } : undefined
+  const rows = visible?.rows ?? EMPTY
+  const error = visible?.error
   return {
     source,
     authority,
@@ -133,7 +186,7 @@ export function useAgentBatches(snapshot: AppSnapshot, candidate: string | undef
     error,
     reload,
     online,
-    loading: !!source && online && read?.scope !== scope,
+    loading: !!source && online && !visible,
     writable:
       !!current && topicOwner(current) === source && !current.archived && snapshot.device.scopes.includes('run') ? sessionId : undefined,
   }

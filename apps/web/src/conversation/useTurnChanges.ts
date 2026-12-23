@@ -17,6 +17,8 @@ const RETURN_INTERVAL = 30_000
 const TURN_CHANGES_CACHE_LIMIT = 32
 /** How many of a session's last recorded turns have their file lists read ahead: the cards that stand at its foot. */
 const PREWARM_LISTS = 3
+/** Speculative hover pre-warms only the latest turn's card so sweeping across rows does not saturate Host diff work. */
+const PREWARM_AHEAD_LISTS = 1
 
 let turnChangesAuthority: string | null = null
 /** By `api.scope` + session. */
@@ -75,7 +77,8 @@ export function prewarmTurnChanges(api: HostApi, sessionId: string, ahead = fals
     .then(turns => {
       if (turnChangesAuthority !== authority || turnChangesCache.has(key)) return
       writeCachedTurnChanges(api, sessionId, '', turns)
-      const listed = turns.filter(turn => turn.state === 'settled' && (turn.files ?? 0) > 0 && !turn.undone).slice(-PREWARM_LISTS)
+      const count = ahead ? PREWARM_AHEAD_LISTS : PREWARM_LISTS
+      const listed = turns.filter(turn => turn.state === 'settled' && (turn.files ?? 0) > 0 && !turn.undone).slice(-count)
       for (const turn of listed) {
         const search = turnListSearch(turn.turnId)
         if (!changeListCache.get(`${sessionId}\0${search}`)) void fetchChangeListShared(api, sessionId, search).catch(() => undefined)

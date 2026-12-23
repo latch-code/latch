@@ -805,6 +805,8 @@ class HarnessRuntime implements Bridge {
   private readonly pending = new Map<string, PendingApproval>()
   private readonly live = new Map<string, LiveStep>()
   private readonly notifications = new SessionNotifications()
+  /** Frozen message snapshots per session so Host `observeHistory` and entity caches hit O(1) reference equality. */
+  private readonly detailMessagesCache = new Map<string, { revision: number; messages: Message[] }>()
   /** Per-session commit queues so concurrent sessions serialize independently without blocking each other. */
   private readonly sessionQueues = new Map<string, Promise<void>>()
   /** Serializes index-level mutations (`createTask`, `remove`) and custom-store commits. */
@@ -1447,6 +1449,26 @@ class HarnessRuntime implements Bridge {
     return { summary: structuredClone(this.projected(task)), count, ...(message ? { message } : {}) }
   }
 
+  private frozenDetailMessages(sessionId: string, task: StoredTask): Message[] {
+    const cached = this.detailMessagesCache.get(sessionId)
+    if (
+      cached
+      && cached.revision === task.revision
+      && cached.messages.length === task.messages.length
+      && cached.messages.every((row, index) => row === task.messages[index])
+    ) {
+      this.detailMessagesCache.delete(sessionId)
+      this.detailMessagesCache.set(sessionId, cached)
+      return cached.messages
+    }
+    const messages = task.messages.map(deepFreezeMessage)
+    Object.freeze(messages)
+    this.detailMessagesCache.delete(sessionId)
+    this.detailMessagesCache.set(sessionId, { revision: task.revision, messages })
+    while (this.detailMessagesCache.size > 128) this.detailMessagesCache.delete(this.detailMessagesCache.keys().next().value!)
+    return messages
+  }
+
   async detail(sessionId: string): Promise<DriverTaskDetail> {
     await this.ready()
     const task = this.task(this.state, sessionId)
@@ -1458,7 +1480,7 @@ class HarnessRuntime implements Bridge {
     const contextSteps = run?.contextStep ? withContextStep(task.contextSteps, run.contextStep) : task.contextSteps
     const fileChanges = this.fileTracking.projection(sessionId, task.summary.runId)
     // A row in the state never changes (`editableMessage`), so it is shown as it is: the same object until it is edited.
-    const messages = task.messages.map(deepFreezeMessage)
+    const messages = this.frozenDetailMessages(sessionId, task)
     const plan = currentTurnPlan(task.messages, task.plan)
     return {
       ...structuredClone({

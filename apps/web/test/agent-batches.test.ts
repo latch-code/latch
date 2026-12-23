@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { AgentBatch, AgentBatchItem, AppSnapshot } from '@latch-code/protocol'
 import { AgentBatches } from '../src/agents/AgentBatches.tsx'
 import { batchPlacement, batchProgress, useAgentBatches } from '../src/agents/agentBatches.ts'
+import { bindAgentDataAuthority, evictAgentData } from '../src/agents/useAgentData.ts'
 import { pageApi } from '../src/core/api.ts'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 
@@ -180,4 +181,62 @@ it('discards late reads, suppresses token-driven refreshes and clears private da
   await render('lead', 'work')
   expect(host.textContent).toBe('')
   expect(get).toHaveBeenCalledTimes(2)
+})
+
+it('renders cached batches on Frame 0 when returning to a visited Agent and evicts them on deletion', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  unmount = () => {
+    act(() => root.unmount())
+    host.remove()
+    bindAgentDataAuthority(null)
+  }
+  const leadBatch = batch([item('alpha', 'returned')])
+  let resolveReturn!: (value: { batches: AgentBatch[] }) => void
+  api
+    .mockResolvedValueOnce({ batches: [leadBatch] })
+    .mockResolvedValueOnce({ batches: [] })
+    .mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveReturn = resolve
+        }),
+    )
+    .mockResolvedValueOnce({ batches: [] })
+    .mockReturnValueOnce(new Promise(() => {}))
+  let latest!: ReturnType<typeof useAgentBatches>
+  function Reader({ owner }: { owner: string }) {
+    const snapshot = {
+      instanceId: 'inst_batch_cache',
+      catalog: { features: { agentBatches: true, singleAgentChat: true } },
+      agentChats: { lead: { state: 'ready', sessionId: 'chat' }, other: { state: 'ready', sessionId: 'chat-2' } },
+      customAgents: [{ id: 'lead' }, { id: 'other' }],
+      device: { id: 'dev-batch', status: 'active', scopes: ['view'], dataScope: 'all' },
+      tasks: [
+        { id: 'chat', status: 'idle', agent: { customAgentId: 'lead' } },
+        { id: 'chat-2', status: 'idle', agent: { customAgentId: 'other' } },
+      ],
+    } as unknown as AppSnapshot
+    latest = useAgentBatches(snapshot, owner, true)
+    return null
+  }
+  await act(async () => root.render(createElement(Reader, { owner: 'lead' })))
+  expect(latest.loading).toBe(false)
+  expect(latest.rows).toEqual([leadBatch])
+
+  // Switch away and come back while revalidation is still pending: Frame 0 shows cached batches without loading flash.
+  await act(async () => root.render(createElement(Reader, { owner: 'other' })))
+  expect(latest.rows).toEqual([])
+  await act(async () => root.render(createElement(Reader, { owner: 'lead' })))
+  expect(latest.loading).toBe(false)
+  expect(latest.rows).toEqual([leadBatch])
+  await act(async () => resolveReturn({ batches: [leadBatch] }))
+
+  // Evicting the deleted Agent clears its cached batches so a subsequent mount starts fresh.
+  evictAgentData(api, 'lead')
+  await act(async () => root.render(createElement(Reader, { owner: 'other' })))
+  await act(async () => root.render(createElement(Reader, { owner: 'lead' })))
+  expect(latest.loading).toBe(true)
+  expect(latest.rows).toEqual([])
 })

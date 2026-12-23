@@ -1263,4 +1263,75 @@ describe('agent rooms web model', () => {
     })
     expect(narrowIdx).not.toBe(idx1)
   })
+
+  it('revalidates prefetched rooms with If-None-Match 304 and deduplicates in-flight initial prefetch across liveRevision ticks', async () => {
+    const room = makeRoom({ id: 'rm_etag_prefetch', revision: 1, liveRevision: 1 })
+    const detail: AgentRoomDetail = {
+      room,
+      members: [{ agentId: 'general', addedAt: '2026-12-18T00:00:00.000Z' }],
+      messages: [
+        {
+          id: 'rmsg_etag_1',
+          at: '2026-12-18T00:01:00.000Z',
+          author: { kind: 'person', deviceId: 'dev_etag' },
+          text: '首条消息',
+        },
+      ],
+    }
+    let releaseFirst!: () => void
+    let call = 0
+    const seenHeaders: Array<string | null> = []
+    const fetchMock = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+      call += 1
+      const headers = new Headers(init?.headers)
+      seenHeaders.push(headers.get('if-none-match'))
+      if (call === 1) {
+        await new Promise<void>(resolve => {
+          releaseFirst = resolve
+        })
+        return new Response(JSON.stringify(detail), {
+          status: 200,
+          headers: { 'content-type': 'application/json', etag: '"room-v1"' },
+        })
+      }
+      if (call === 2) {
+        return new Response(JSON.stringify({ ...detail, delta: true, messages: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', etag: '"room-after-1"' },
+        })
+      }
+      return new Response(null, { status: 304, headers: { etag: '"room-after-1"' } })
+    })
+    const origFetch = globalThis.fetch
+    globalThis.fetch = fetchMock as typeof fetch
+    try {
+      // Hover prefetch starts initial ?limit=40 read; liveRevision ticks while in flight must reuse it (no duplicate GET).
+      prefetchAgentRoom(pageApi, 'dev_etag', room.id, room)
+      prefetchAgentRoom(pageApi, 'dev_etag', room.id, { ...room, liveRevision: 2 })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      releaseFirst()
+      await vi.waitFor(() => {
+        expect(readCachedRoom(pageApi, 'dev_etag', room.id)?.etag).toBe('"room-v1"')
+      })
+
+      // First incremental ?after= prefetch records its ETag for that queryTag.
+      const rev2 = { ...room, revision: 2, liveRevision: 2 }
+      prefetchAgentRoom(pageApi, 'dev_etag', room.id, rev2)
+      await vi.waitFor(() => {
+        expect(readCachedRoom(pageApi, 'dev_etag', room.id)?.etag).toBe('"room-after-1"')
+      })
+
+      // Subsequent prefetch with same lastSettledMessageId sends If-None-Match and keeps cached messages on 304.
+      const rev3 = { ...room, revision: 3, liveRevision: 3 }
+      prefetchAgentRoom(pageApi, 'dev_etag', room.id, rev3)
+      await vi.waitFor(() => {
+        expect(readCachedRoom(pageApi, 'dev_etag', room.id)?.syncKey).toBe(roomSyncKeyOf(room.id, rev3))
+      })
+      expect(seenHeaders[2]).toBe('"room-after-1"')
+      expect(readCachedRoom(pageApi, 'dev_etag', room.id)?.detail.messages[0]?.id).toBe('rmsg_etag_1')
+    } finally {
+      globalThis.fetch = origFetch
+      evictCachedRoom(pageApi)
+    }
+  })
 })

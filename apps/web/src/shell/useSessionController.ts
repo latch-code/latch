@@ -1534,8 +1534,18 @@ export function useSessionController({
     if (intent?.consumeDraft) setFileMentions([])
     setQueuedRetry(null)
     onBeforeSelect(id)
-    if (id !== null && readsTurnChanges) prewarmTurnChanges(api, id)
-    select(id, undefined, readsFiles ? detail => prewarmContent(api, detail) : undefined)
+    const warm = id !== null && harness.hasWarmDetail(id)
+    if (warm && readsTurnChanges) prewarmTurnChanges(api, id)
+    select(
+      id,
+      undefined,
+      readsFiles || readsTurnChanges
+        ? detail => {
+            if (readsFiles) prewarmContent(api, detail)
+            if (readsTurnChanges && !warm) prewarmTurnChanges(api, detail.summary.id)
+          }
+        : undefined,
+    )
     afterSelect?.()
     if (id !== inputId) submission.setError('', currentTarget)
     setActionError(previous => (previous?.sessionId === id ? previous : null))
@@ -2738,8 +2748,18 @@ export function useSessionController({
       selectedId,
     }
     const ahead = mayReadAhead(task, reader) ? task.id : null
-    if (ahead !== null && readsTurnChanges) prewarmTurnChanges(api, ahead, true)
-    harness.prefetch(ahead, readsFiles ? detail => prewarmSessionMedia(api, detail) : undefined)
+    // Let the session's transcript finish before firing speculative git/diff reads so sweeping across rows never
+    // starves the critical-path detail fetch.
+    if (ahead !== null && pressed && readsTurnChanges && harness.hasWarmDetail(ahead)) prewarmTurnChanges(api, ahead, true)
+    harness.prefetch(
+      ahead,
+      readsFiles || readsTurnChanges
+        ? detail => {
+            if (readsFiles) prewarmSessionMedia(api, detail)
+            if (readsTurnChanges) prewarmTurnChanges(api, detail.summary.id, true)
+          }
+        : undefined,
+    )
     if (pressed && ahead !== null && readsFiles)
       void harness.aheadDetail(ahead).then(detail => detail && prewarmFileReferences(api, detail))
   })

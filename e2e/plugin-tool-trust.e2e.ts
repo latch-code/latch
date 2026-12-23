@@ -3,7 +3,7 @@ import { chromium, type Browser, type BrowserContext, type Page } from '@playwri
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { AppSnapshot } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, openSection, openSettings } from './helpers/layout.ts'
 
@@ -53,9 +53,9 @@ async function routeAsLocalDesktop(context: BrowserContext, host: TestHost): Pro
     ;(window as unknown as { latchShell: unknown }).latchShell = { kind: 'electron', platform: 'darwin', windowFocused: () => true }
   })
   await context.route('**/link/api/snapshot*', async route => {
-    const response = await route.fetch()
+    const response = await fetchUnconditional(route)
     const snapshot = (await response.json()) as AppSnapshot
-    await route.fulfill({ response, json: { ...snapshot, device: { ...snapshot.device, listener: 'unix' } } })
+    await fulfillModifiedJson(route, response, { ...snapshot, device: { ...snapshot.device, listener: 'unix' } })
   })
   const local = await host.enroll({ listener: 'unix', dataScope: 'all' })
   await context.route('**/link/api/plugins/*/tool-trust', async route => {

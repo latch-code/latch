@@ -961,3 +961,68 @@ it('keeps a custom answer and keyboard approval in the room, including a legacy 
     await host.close()
   }
 })
+
+it(
+  'preserves room header and composer shell while cold-loading across desktop, tablet, and phone in light and dark themes',
+  SLOW,
+  async () => {
+    const host = await startTestHost({ demo: true })
+    const browser = await chromium.launch(browserLaunchOptions())
+    await mkdir(OUT, { recursive: true })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const agent = await owner.json<CustomAgent>('custom-agents', {
+        method: 'POST',
+        body: { requestId: randomUUID(), name: '小满', harnessId: 'standard', mode: 'agent', skills: [] },
+      })
+      const { room } = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '性能验收聊天室', memberIds: [agent.id] },
+      })
+      const roomId = room.room.id
+      const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+      page.setDefaultTimeout(10_000)
+      await fullScopeBrowser(page, host, owner, 'Room loading shell')
+      let releaseDetail!: () => void
+      const holdDetail = new Promise<void>(resolve => {
+        releaseDetail = resolve
+      })
+      await page.route(`**/link/api/agent-rooms/${roomId}*`, async route => {
+        if (route.request().method() !== 'GET') return route.fallback()
+        await holdDetail
+        return route.continue()
+      })
+      await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+      const roomRow = page.getByRole('button', { name: /性能验收聊天室/u }).first()
+      await roomRow.waitFor()
+      await roomRow.click()
+      await page.locator('.agent-room-loading-stream').waitFor()
+      await page.locator('.agent-room-composer-skeleton').waitFor()
+      await page.getByRole('heading', { name: '性能验收聊天室', exact: true }).waitFor()
+
+      for (const vp of VISUAL_VIEWPORTS) {
+        await page.setViewportSize({ width: vp.width, height: vp.height })
+        await page.getByRole('heading', { name: '性能验收聊天室', exact: true }).waitFor()
+        await page.locator('.agent-room-loading-stream').waitFor()
+        await page.locator('.agent-room-composer-skeleton').waitFor()
+        if (vp.name === 'phone') {
+          await reachable(page.getByRole('button', { name: '返回', exact: true }))
+        }
+        await noHorizontalOverflow(page)
+        for (const theme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme: theme })
+          await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+          await page.screenshot({ path: join(OUT, `room-loading-${vp.name}-${theme}.png`), animations: 'disabled' })
+        }
+      }
+
+      releaseDetail()
+      await page.locator('.agent-room-loading-stream').waitFor({ state: 'detached' })
+      await page.locator('.agent-room-composer:not(.agent-room-composer-skeleton)').waitFor()
+      await noHorizontalOverflow(page)
+    } finally {
+      await browser.close()
+      await host.close()
+    }
+  },
+)

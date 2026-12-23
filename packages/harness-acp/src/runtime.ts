@@ -1735,6 +1735,7 @@ export class AgentRuntime implements Bridge {
           )
           for (const index of fresh) deepFreeze(messages[index])
         }
+        Object.freeze(messages)
         cached = { messagesRevision: msgRev, stopsKey, messages, dirtyFrom: Infinity, dirtyIndices: new Set() }
       } else {
         const cleanPrefix = prior && earlier ? Math.min(prior.dirtyFrom, earlier.length, total) : 0
@@ -1774,11 +1775,12 @@ export class AgentRuntime implements Bridge {
           )
           for (const index of fresh) deepFreeze(messages[index])
         }
+        Object.freeze(messages)
         cached = { messagesRevision: msgRev, stopsKey, messages, dirtyFrom: Infinity, dirtyIndices: new Set() }
       }
       this.detailMessagesCache.delete(sessionId)
       this.detailMessagesCache.set(sessionId, cached)
-      while (this.detailMessagesCache.size > 32) this.detailMessagesCache.delete(this.detailMessagesCache.keys().next().value!)
+      while (this.detailMessagesCache.size > 128) this.detailMessagesCache.delete(this.detailMessagesCache.keys().next().value!)
     } else {
       this.detailMessagesCache.delete(sessionId)
       this.detailMessagesCache.set(sessionId, cached)
@@ -1803,7 +1805,7 @@ export class AgentRuntime implements Bridge {
       staticFields = { staticRevision: staticRev, fields }
       this.detailStaticCache.delete(sessionId)
       this.detailStaticCache.set(sessionId, staticFields)
-      while (this.detailStaticCache.size > 32) this.detailStaticCache.delete(this.detailStaticCache.keys().next().value!)
+      while (this.detailStaticCache.size > 128) this.detailStaticCache.delete(this.detailStaticCache.keys().next().value!)
     } else {
       this.detailStaticCache.delete(sessionId)
       this.detailStaticCache.set(sessionId, staticFields)
@@ -1827,7 +1829,8 @@ export class AgentRuntime implements Bridge {
         ...(codexTeam ? { codexTeam } : {}),
       }),
       ...staticFields.fields,
-      messages: cached.messages.slice(),
+      // Frozen array shared with Host readers so `observeHistory` and entity caches hit O(1) reference equality.
+      messages: cached.messages,
     }
     return detail
   }

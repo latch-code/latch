@@ -24,6 +24,7 @@ import { splitStreamBlocks } from '../markdown/streamBlocks.ts'
 import { AgentReplyContent } from './AgentReplyContent.tsx'
 import { isPersonalChat, ownerName, personalChat, topicOwner } from './chat.ts'
 import { listedAgents, readsAgents } from './model.ts'
+import { currentAgentDataAuthority, registerAgentDataCache, registerAgentEvict } from './useAgentData.ts'
 
 export const MENTION_COPY = defineCopy(
   {
@@ -119,14 +120,58 @@ const path = (source: string) => `custom-agents/${encodeURIComponent(source)}/me
 const unsettled = (item: AgentMention) => ['sending', 'running', 'waiting-approval', 'unknown'].includes(item.status)
 
 type MentionPage = { mentions: AgentMention[]; before?: string }
-type MentionRead = {
-  window: object
+type CachedMentions = {
   rows: AgentMention[]
   before?: string | undefined
   extended?: boolean
   restored?: string | undefined
+}
+type MentionRead = CachedMentions & {
+  window: object
   error?: string
   pageError?: string | undefined
+}
+
+const MENTIONS_CACHE_LIMIT = 24
+let cachedMentionsScope = ''
+const mentionsCache = new Map<string, CachedMentions>()
+
+registerAgentDataCache(() => {
+  cachedMentionsScope = ''
+  mentionsCache.clear()
+})
+
+registerAgentEvict((api, agentId) => {
+  const prefix = `${api.scope}\0${agentId}\0`
+  for (const key of mentionsCache.keys()) {
+    if (key.startsWith(prefix)) mentionsCache.delete(key)
+  }
+})
+
+function ensureMentionsScope(scope: string): void {
+  if (cachedMentionsScope !== scope) {
+    cachedMentionsScope = scope
+    mentionsCache.clear()
+  }
+}
+
+function readCachedMentions(key: string): CachedMentions | undefined {
+  const hit = mentionsCache.get(key)
+  if (!hit) return undefined
+  mentionsCache.delete(key)
+  mentionsCache.set(key, hit)
+  return hit
+}
+
+function writeCachedMentions(cacheScope: string, key: string, entry: CachedMentions): void {
+  if (cachedMentionsScope !== cacheScope) return
+  mentionsCache.delete(key)
+  mentionsCache.set(key, entry)
+  while (mentionsCache.size > MENTIONS_CACHE_LIMIT) {
+    const oldest = mentionsCache.keys().next().value
+    if (oldest === undefined) break
+    mentionsCache.delete(oldest)
+  }
 }
 
 export async function readMention(api: HostApi, source: string, id: string, signal: AbortSignal) {
@@ -223,21 +268,29 @@ export function useAgentMentions(
   const [, update] = useState(0)
   const [revision, setRevision] = useState(0)
   const reload = useCallback(() => setRevision(n => n + 1), [])
-  // A removed peer or a reassigned personal chat invalidates retained history just like a private-access change.
+  const snapshotAuth = snapshotAuthority(snapshot)
+  const cacheScope = `${currentAgentDataAuthority() ?? ''}|${snapshotAuth}`
+  ensureMentionsScope(cacheScope)
+  // A removed peer or a reassigned personal chat of this Agent invalidates retained history just like a private-access change.
+  const ownSlot = source ? personalChat(snapshot, source) : undefined
   const authority =
     source
     && JSON.stringify([
-      snapshotAuthority(snapshot),
-      listedAgents(snapshot)?.map(agent => {
-        const slot = personalChat(snapshot, agent.id)
-        return [agent.id, slot?.state === 'ready' ? slot.sessionId : slot?.state]
-      }),
+      snapshotAuth,
+      source,
+      ownSlot?.state === 'ready' ? ownSlot.sessionId : ownSlot?.state,
+      listedAgents(snapshot)?.map(agent => agent.id),
     ])
+  const cacheKey = source && authority ? `${api.scope}\0${source}\0${authority}` : undefined
+  const cached = cacheKey ? readCachedMentions(cacheKey) : undefined
   const window = useMemo(() => ({ scope, source, authority }), [scope, source, authority])
-  const [read, setRead] = useState<MentionRead>()
+  const [read, setRead] = useState<MentionRead | undefined>(() => (cached ? { window, ...cached } : undefined))
   const [page, setPage] = useState<{ window: object; before: string }>()
-  if (read && read.window !== window) setRead(undefined)
-  const visible = read?.window === window ? read : undefined
+  if (read?.window !== window) {
+    if (cached) setRead({ window, ...cached })
+    else if (read !== undefined) setRead(undefined)
+  }
+  const visible = read?.window === window ? read : cached ? { window, ...cached } : undefined
   const rows = visible?.rows ?? []
   const readError = visible?.error
   const before = visible?.before
@@ -253,21 +306,30 @@ export function useAgentMentions(
       .then(
         next => {
           if (signal.aborted) return
-          setRead(previous =>
-            previous?.window === window && previous.before === page.before
-              ? {
-                  ...previous,
-                  extended: true,
-                  before: next.before,
-                  pageError: undefined,
-                  rows: mergeMentions(previous.rows, next.mentions),
-                }
-              : previous,
-          )
+          setRead(previous => {
+            if (previous?.window !== window || previous.before !== page.before) return previous
+            const updated: MentionRead = {
+              ...previous,
+              extended: true,
+              before: next.before,
+              pageError: undefined,
+              rows: mergeMentions(previous.rows, next.mentions),
+            }
+            if (cacheKey) {
+              writeCachedMentions(cacheScope, cacheKey, {
+                rows: updated.rows,
+                before: updated.before,
+                extended: updated.extended,
+                restored: updated.restored,
+              })
+            }
+            return updated
+          })
         },
         (cause: unknown) => {
           if (signal.aborted) return
           const denied = cause instanceof ApiError && [401, 403, 404, 409].includes(cause.status)
+          if (denied && cacheKey) mentionsCache.delete(cacheKey)
           setRead(previous =>
             previous?.window !== window
               ? previous
@@ -281,7 +343,7 @@ export function useAgentMentions(
         if (!signal.aborted) setPage(undefined)
       })
     return () => controller.abort()
-  }, [api, page, source, window, before, online])
+  }, [api, page, source, window, before, online, cacheKey, cacheScope])
   const active = rows.some(unsettled)
   // SSE only wakes a receipt read. A later turn on the same recipient must never settle this exchange.
   const pendingTargets = new Set(rows.filter(unsettled).map(row => row.targetSessionId))
@@ -293,6 +355,23 @@ export function useAgentMentions(
           .map(task => [task.id, task.runId, task.status, task.runOutcome]),
       )
     : ''
+  // If a peer that appears in retained mentions has its personal chat reset or reassigned, revalidate immediately.
+  const peerSlotsRef = useRef<{ window: object; slots: Map<string, string | undefined> }>({ window, slots: new Map() })
+  useEffect(() => {
+    if (peerSlotsRef.current.window !== window) {
+      peerSlotsRef.current = { window, slots: new Map() }
+    }
+    let changed = false
+    for (const row of rows) {
+      const slot = personalChat(snapshot, row.targetAgentId)
+      const value = slot?.state === 'ready' ? slot.sessionId : slot?.state
+      if (peerSlotsRef.current.slots.has(row.targetAgentId) && peerSlotsRef.current.slots.get(row.targetAgentId) !== value) {
+        changed = true
+      }
+      peerSlotsRef.current.slots.set(row.targetAgentId, value)
+    }
+    if (changed) setRevision(n => n + 1)
+  }, [window, rows, snapshot])
   const atWork =
     source && snapshot.tasks.some(task => topicOwner(task) === source && (task.status === 'running' || task.status === 'waiting-approval'))
   useEffect(() => {
@@ -365,6 +444,14 @@ export function useAgentMentions(
           const nextRows = older.length ? mergeMentions(older, mentions) : mentions
           const nextBefore = contiguous ? prior?.before : next
           const nextPageError = prior?.pageError
+          if (cacheKey) {
+            writeCachedMentions(cacheScope, cacheKey, {
+              rows: nextRows,
+              before: nextBefore,
+              restored,
+              extended,
+            })
+          }
           if (
             previous
             && previous.window === window
@@ -389,6 +476,7 @@ export function useAgentMentions(
       } catch (cause) {
         if (controller.signal.aborted) return
         const denied = cause instanceof ApiError && [401, 403, 404].includes(cause.status)
+        if (denied && cacheKey) mentionsCache.delete(cacheKey)
         const nextError = errorMessage(cause)
         setRead(previous => {
           if (!denied && previous?.window === window && previous.error === nextError) return previous
@@ -399,7 +487,7 @@ export function useAgentMentions(
         })
       }
       if (!controller.signal.aborted && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
-        timer = setTimeout(() => void load(), active || atWork ? 2000 : 15000)
+        timer = setTimeout(() => void load(), active || atWork ? 2000 : 45000)
       }
     }
     const onVisibility = () => {
@@ -421,7 +509,7 @@ export function useAgentMentions(
       clearTimeout(timer)
       controller.abort()
     }
-  }, [api, scope, source, online, active, atWork, targetStates, revision, device, window, restoreId])
+  }, [api, scope, source, online, active, atWork, targetStates, revision, device, window, restoreId, cacheKey, cacheScope])
 
   const agents = listedAgents(snapshot) ?? []
   const targets =

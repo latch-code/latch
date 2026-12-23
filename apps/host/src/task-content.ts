@@ -289,6 +289,7 @@ function simulatorInputApproval(approval: Approval): Approval | undefined {
 }
 
 const DEEP_FROZEN_MESSAGES = new WeakSet<object>()
+const FROZEN_JSON = new WeakMap<object, string>()
 const ALL_MESSAGE_CACHE = new WeakMap<Message, Message>()
 const SHOWN_MESSAGE_CACHE = new WeakMap<Message, Message>()
 
@@ -308,6 +309,19 @@ export function isDeepFrozen(value: unknown, depth = 0): boolean {
     if (!('value' in property) || !isDeepFrozen(property.value, depth + 1)) return false
   DEEP_FROZEN_MESSAGES.add(value)
   return true
+}
+
+/**
+ * Shared JSON text of a deep-frozen value, computed once across history sizing, entity serialization and native
+ * sizing. Returns undefined for mutable values so callers serialize them fresh.
+ */
+export function frozenJson(value: object): string | undefined {
+  const cached = FROZEN_JSON.get(value)
+  if (cached !== undefined) return cached
+  if (!isDeepFrozen(value)) return undefined
+  const json = JSON.stringify(value) ?? 'null'
+  FROZEN_JSON.set(value, json)
+  return json
 }
 
 /** For newly projected plain data whose shared members have already passed isDeepFrozen. */

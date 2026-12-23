@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { composerEntry, noHorizontalOverflow, openSession } from './helpers/layout.ts'
 
@@ -106,11 +106,11 @@ describe('a config change the Harness never answers', () => {
     // Simulate the public Host responses for a driver that can recover text but cannot switch accounts.
     const page = await open(1440, 'light', async target => {
       await target.route('**/link/api/snapshot*', async route => {
-        const response = await route.fetch()
+        const response = await fetchUnconditional(route)
         const snapshot: AppSnapshot = await response.json()
         const info = snapshot.catalog?.harnesses.find(item => item.id === 'opencode-shaped')
         if (info) info.capabilities.models.textRecovery = true
-        await route.fulfill({ response, json: snapshot })
+        await fulfillModifiedJson(route, response, snapshot)
       })
     })
     const before = await model()

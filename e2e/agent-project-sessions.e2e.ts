@@ -6,7 +6,7 @@ import { expect, it } from 'vitest'
 import type { AppSnapshot, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import type { TestDevice } from '@latch-code/testkit'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { noHorizontalOverflow } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
@@ -281,7 +281,7 @@ it('keeps project filtering local and the project list bounded with a thousand C
     const asOf = new Date(Date.now() - 60_000).toISOString()
     let complete = true
     await page.route('**/link/api/snapshot*', async route => {
-      const response = await route.fetch()
+      const response = await fetchUnconditional(route)
       const snapshot = (await response.json()) as AppSnapshot
       const original = snapshot.tasks?.find(task => task.id === sessionId)
       if (!original) return route.fulfill({ response })
@@ -292,7 +292,7 @@ it('keeps project filtering local and the project list bounded with a thousand C
         title: (n % 2 ? '工单' : '结算') + ' ' + n,
         updatedAt: n === 872 ? asOf : new Date(Date.parse(asOf) - 1).toISOString(),
       }))
-      return route.fulfill({ response, json: { ...snapshot, tasks, tasksComplete: complete, tasksAsOf: complete ? asOf : undefined } })
+      return fulfillModifiedJson(route, response, { ...snapshot, tasks, tasksComplete: complete, tasksAsOf: complete ? asOf : undefined })
     })
     await enroll(page, host, owner)
     await page.getByRole('radio', { name: 'Code', exact: true }).filter({ visible: true }).first().click()

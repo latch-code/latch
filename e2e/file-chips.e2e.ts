@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { latchEnv } from '@latch-code/host/env'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { openSession as chooseSession } from './helpers/layout.ts'
 
@@ -81,10 +81,10 @@ describe('file references with an older Host without content preview', () => {
     const page = await context.newPage()
     // Keep the older catalog contract while the real Host handles registration and sessions.
     await page.route('**/link/api/snapshot', async route => {
-      const response = await route.fetch()
+      const response = await fetchUnconditional(route)
       const snapshot = await response.json()
       if (snapshot.catalog?.features) delete snapshot.catalog.features.filePreview
-      await route.fulfill({ response, json: snapshot })
+      await fulfillModifiedJson(route, response, snapshot)
     })
     await enrollBrowser(page, testHost, { name: `文件引用 ${colorScheme} ${width}` })
     await chooseSession(page, sessionId)

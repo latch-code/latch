@@ -4,7 +4,7 @@ import { chromium, type Page } from '@playwright/test'
 import { expect, it } from 'vitest'
 import type { AppSnapshot, CustomAgent, PluginReplySummary, TaskDetail } from '@latch-code/protocol'
 import type { PluginAgentBridge } from '@latch-code/sdk'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, reachable } from './helpers/layout.ts'
 import { stillMotion, VISUAL_VIEWPORTS } from './helpers/visual.ts'
@@ -153,9 +153,9 @@ it('reviews the full reply to one bound message and checks an unknown delivery w
     })
     // Mirror the local desktop transport for this page; the Host still checks the device over its real socket.
     await desktop.route('**/link/api/snapshot*', async route => {
-      const response = await route.fetch()
+      const response = await fetchUnconditional(route)
       const snapshot: AppSnapshot = await response.json()
-      await route.fulfill({ response, json: { ...snapshot, device: { ...snapshot.device, listener: 'unix' } } })
+      await fulfillModifiedJson(route, response, { ...snapshot, device: { ...snapshot.device, listener: 'unix' } })
     })
     for (const pattern of ['**/source-replies/*/policy', '**/link/api/confirmations/*']) {
       await desktop.route(pattern, async route => {

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentMention, AppSnapshot } from '@latch-code/protocol'
 import { AgentCollaboration } from '../src/agents/AgentCollaboration.tsx'
 import { useAgentMentions, type AgentMentions } from '../src/agents/AgentMentions.tsx'
+import { bindAgentDataAuthority } from '../src/agents/useAgentData.ts'
 import { pageApi } from '../src/core/api.ts'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 
@@ -191,5 +192,77 @@ describe('Agent collaboration in the workbench', () => {
   it('does not expose a previous Agent’s receipt while changing the active chat', () => {
     const { host } = mount({ source: 'agt_other', rows: [exchange('private')] })
     expect(host.childElementCount).toBe(0)
+  })
+
+  it('serves cached mentions on Frame 0 when returning to a visited Agent, ignores unrelated peer starts, and clears on scope loss', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    unmount = () => {
+      act(() => root.unmount())
+      host.remove()
+      bindAgentDataAuthority(null)
+    }
+    const makeSnap = (extra?: Partial<AppSnapshot>): AppSnapshot =>
+      ({
+        instanceId: 'inst_cache',
+        customAgents: [{ id: owner }, { id: 'agt_qa' }, { id: 'agt_idle' }],
+        agentChats: { [owner]: { state: 'ready', sessionId: 'main' } },
+        device: { id: 'viewer-cache', status: 'active', scopes: ['view'], dataScope: 'all' },
+        catalog: { features: { agentMentions: true, singleAgentChat: true } },
+        tasks: [],
+        ...extra,
+      }) as unknown as AppSnapshot
+    let holdRevalidate!: (value: { mentions: AgentMention[] }) => void
+    const get = api
+      .mockResolvedValueOnce({ mentions: [exchange('cached-1')] })
+      .mockResolvedValueOnce({ mentions: [] })
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            holdRevalidate = resolve
+          }),
+      )
+    let current!: AgentMentions
+    function Reader({ snap, target }: { snap: AppSnapshot; target: string }) {
+      current = useAgentMentions(snap, target, true, false)
+      return null
+    }
+    const base = makeSnap()
+    await act(async () => root.render(createElement(Reader, { snap: base, target: owner })))
+    expect(current.rows.map(r => r.id)).toEqual(['cached-1'])
+    expect(get).toHaveBeenCalledTimes(1)
+
+    // Starting an unrelated peer Agent's first personal chat must not wipe or refetch this Agent's mentions.
+    const peerStarted = makeSnap({
+      agentChats: {
+        [owner]: { state: 'ready', sessionId: 'main' },
+        agt_idle: { state: 'ready', sessionId: 'idle-chat' },
+      },
+    })
+    await act(async () => root.render(createElement(Reader, { snap: peerStarted, target: owner })))
+    expect(current.rows.map(r => r.id)).toEqual(['cached-1'])
+    expect(get).toHaveBeenCalledTimes(1)
+
+    // Switch away to agt_qa, then return to owner while revalidation is still pending: cached rows draw on Frame 0.
+    await act(async () => root.render(createElement(Reader, { snap: peerStarted, target: 'agt_qa' })))
+    expect(current.rows).toEqual([])
+    await act(async () => root.render(createElement(Reader, { snap: peerStarted, target: owner })))
+    expect(current.loaded).toBe(true)
+    expect(current.rows.map(r => r.id)).toEqual(['cached-1'])
+    await act(async () => holdRevalidate({ mentions: [exchange('cached-1'), exchange('cached-2')] }))
+    expect(current.rows.map(r => r.id)).toEqual(['cached-1', 'cached-2'])
+
+    // Dropping private dataScope immediately clears retained mentions and purges the SWR cache.
+    const workScope = makeSnap({
+      device: { id: 'viewer-cache', status: 'active', scopes: ['view'], dataScope: 'work' } as AppSnapshot['device'],
+    })
+    await act(async () => root.render(createElement(Reader, { snap: workScope, target: owner })))
+    expect(current.rows).toEqual([])
+    const callsBeforeRestore = get.mock.calls.length
+    api.mockReturnValueOnce(new Promise(() => {}))
+    await act(async () => root.render(createElement(Reader, { snap: peerStarted, target: owner })))
+    expect(current.rows).toEqual([])
+    expect(get.mock.calls.length).toBe(callsBeforeRestore + 1)
   })
 })

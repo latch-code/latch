@@ -2073,8 +2073,8 @@ function withVersion(preset: AgentPreset, detected: CommandDetection): CommandDe
   return record && versionUnread(record, path) ? { ...detected, versionUnread: true } : detected
 }
 
-/** PATH lookups touch the file system and the catalog is read often; as long as a driver's own status keeps one. */
-const PRESET_LOOKUP_TTL_MS = 5_000
+/** PATH lookups touch the file system and the catalog is read often; invalidated explicitly on agent/command changes. */
+const PRESET_LOOKUP_TTL_MS = 15_000
 /** dsh writes its session events in batches 200 ms apart (`enqueueLive`): the wait before its log is read for a turn. */
 const TURN_LOG_SETTLE_MS = 1_000
 /** How long reading the agent settings waits for commands to print their versions. */
@@ -4050,12 +4050,24 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const latest = await hub!.transcriptMessage(sessionId, 'latest')
           let message = extractAgentChatPreview(latest.message, task.updatedAt)
           if (!message && latest.count > 1) {
-            const detail = await hub!.detail(sessionId)
-            for (let i = detail.messages.length - 1; i >= 0; i -= 1) {
-              const candidate = extractAgentChatPreview(detail.messages[i], task.updatedAt)
+            // Walk back up to 16 trailing rows via O(1) indexed reads before falling back to a full detail clone.
+            const floor = Math.max(0, latest.count - 17)
+            for (let i = latest.count - 2; i >= floor; i -= 1) {
+              const row = await hub!.transcriptMessage(sessionId, i)
+              const candidate = extractAgentChatPreview(row.message, task.updatedAt)
               if (candidate) {
                 message = candidate
                 break
+              }
+            }
+            if (!message && floor > 0) {
+              const detail = await hub!.detail(sessionId)
+              for (let i = Math.min(floor - 1, detail.messages.length - 1); i >= 0; i -= 1) {
+                const candidate = extractAgentChatPreview(detail.messages[i], task.updatedAt)
+                if (candidate) {
+                  message = candidate
+                  break
+                }
               }
             }
           }

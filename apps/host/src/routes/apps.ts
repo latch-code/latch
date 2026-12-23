@@ -590,38 +590,41 @@ export function createAppRoutes(context: RouteContext, deps: AppRouteDeps): AppR
 
     async summaries() {
       const assets = deps.assets()
-      const out: AppSummary[] = []
-      for (const record of assets.list()) {
-        const bundle = record.appliedBundle
-        if (!bundle?.manifest.apps?.length || !record.appliedRevision) continue
-        const enabled = record.enabled && deps.pluginEnabled(record.id)
-        const codeVersion = bundle.manifest.apps[0]!.dataVersion
-        const owner = { id: record.id, owner: installIdOf(record) }
-        const status = !enabled
-          ? 'disabled'
-          : (await deps.data.claim(owner).catch(() => undefined)) === 'other'
-            ? 'ready'
-            : (await deps.data.status(owner, codeVersion).catch(() => undefined))?.status
-        if (!status) continue
-        for (const app of bundle.manifest.apps) {
-          const built = await moduleOf(record, app.id)
-          out.push({
-            pluginId: record.id,
-            appId: app.id,
-            title: app.title,
-            ...(app.icon ? { icon: app.icon } : {}),
-            pluginName: bundle.manifest.name,
-            version: bundle.manifest.version,
-            revision: record.appliedRevision,
-            capabilities: structuredClone(app.capabilities),
-            ...(app.placement ? { placement: app.placement } : {}),
-            dataVersion: app.dataVersion,
-            status,
-            ...(built ? { bundleHash: built.hash } : {}),
-          })
-        }
-      }
-      return out
+      const groups = await Promise.all(
+        assets.list().map(async (record): Promise<AppSummary[]> => {
+          const bundle = record.appliedBundle
+          if (!bundle?.manifest.apps?.length || !record.appliedRevision) return []
+          const enabled = record.enabled && deps.pluginEnabled(record.id)
+          const codeVersion = bundle.manifest.apps[0]!.dataVersion
+          const owner = { id: record.id, owner: installIdOf(record) }
+          const status = !enabled
+            ? 'disabled'
+            : (await deps.data.claim(owner).catch(() => undefined)) === 'other'
+              ? 'ready'
+              : (await deps.data.status(owner, codeVersion).catch(() => undefined))?.status
+          if (!status) return []
+          return Promise.all(
+            bundle.manifest.apps.map(async (app): Promise<AppSummary> => {
+              const built = await moduleOf(record, app.id)
+              return {
+                pluginId: record.id,
+                appId: app.id,
+                title: app.title,
+                ...(app.icon ? { icon: app.icon } : {}),
+                pluginName: bundle.manifest.name,
+                version: bundle.manifest.version,
+                revision: record.appliedRevision!,
+                capabilities: structuredClone(app.capabilities),
+                ...(app.placement ? { placement: app.placement } : {}),
+                dataVersion: app.dataVersion,
+                status,
+                ...(built ? { bundleHash: built.hash } : {}),
+              }
+            }),
+          )
+        }),
+      )
+      return groups.flat()
     },
 
     async route({ req, res, caller, path, method }) {

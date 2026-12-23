@@ -7,7 +7,7 @@ import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import type { TestDevice } from '@latch-code/testkit'
 import { latchEnv } from '@latch-code/host/env'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { backToPhoneSessions, showShelvesWhole, tooltipText } from './helpers/layout.ts'
 
@@ -371,7 +371,7 @@ describe('resizable sidebar', () => {
   it('keeps the next project below the folding project throughout the animation', async () => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.route('**/link/api/snapshot*', async route => {
-      const response = await route.fetch()
+      const response = await fetchUnconditional(route)
       const snapshot = (await response.json()) as AppSnapshot
       const workspaces = [
         { id: 'first', name: '项目一', path: '/fixture/first' },
@@ -387,7 +387,7 @@ describe('resizable sidebar', () => {
         workspaceId: index < 10 ? 'first' : 'next',
         updatedAt: new Date(now - index * 1000).toISOString(),
       }))
-      await route.fulfill({ response, json: { ...snapshot, tasks, catalog: { ...snapshot.catalog, workspaces } } })
+      await fulfillModifiedJson(route, response, { ...snapshot, tasks, catalog: { ...snapshot.catalog, workspaces } })
     })
     await page.goto(new URL('/link/', page.url()).href)
     const first = page.locator('.session-group[data-shelf="project:first"]')
@@ -560,10 +560,10 @@ describe('session panel', () => {
     await page.route('**/link/api/snapshot*', async route => {
       if (frozen) return route.abort('connectionreset')
       snapshotReads += 1
-      const response = await route.fetch()
+      const response = await fetchUnconditional(route)
       const snapshot = (await response.json()) as Record<string, unknown>
       const listed = tasks().map(task => ({ ...task, title: renamed.get(task.id) ?? task.title }))
-      await route.fulfill({ response, json: { ...snapshot, tasks: listed } })
+      await fulfillModifiedJson(route, response, { ...snapshot, tasks: listed })
     })
     await page.route('**/link/api/tasks/*', async route => {
       const request = route.request()
@@ -1031,15 +1031,15 @@ describe('a notification ahead of the page', () => {
       let behind = true
       await page.route('**/link/api/snapshot*', async route => {
         const reading = behind
-        const response = await route.fetch()
+        const response = await fetchUnconditional(route)
         const snapshot = (await response.json()) as AppSnapshot
         if (!reading) {
           // The answer comes after the click has been handled, as it does over any real connection.
           await new Promise(done => setTimeout(done, 400))
-          return route.fulfill({ response, json: snapshot })
+          return fulfillModifiedJson(route, response, snapshot)
         }
         const tasks = snapshot.tasks.map(task => (task.id === sessionId ? { ...task, status: 'running' as const } : task))
-        return route.fulfill({ response, json: { ...snapshot, tasks, approvals: [] } })
+        return fulfillModifiedJson(route, response, { ...snapshot, tasks, approvals: [] })
       })
       await page.reload()
       await page.locator(`[data-task-id="${sessionId}"]`).waitFor()

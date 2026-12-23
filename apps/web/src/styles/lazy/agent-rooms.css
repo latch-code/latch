@@ -300,6 +300,57 @@
     width: 100%;
     margin: 0 auto;
   }
+  .agent-room-loading-identity {
+    gap: var(--sp-4);
+  }
+  .agent-room-avatar-stack-static {
+    cursor: default;
+    pointer-events: none;
+  }
+  .agent-room-loading-stream {
+    padding-top: var(--sp-12);
+  }
+  .agent-room-loading-user {
+    display: flex;
+    justify-content: flex-end;
+  }
+  .agent-room-loading-user > .ui-skeleton {
+    border-radius: var(--r-16) var(--r-16) var(--r-4) var(--r-16);
+  }
+  .agent-room-loading-reply {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-10);
+  }
+  .agent-room-loading-reply > .ui-skeleton {
+    flex-shrink: 0;
+    border-radius: var(--r-8);
+  }
+  .agent-room-loading-reply-body {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    gap: var(--sp-8);
+  }
+  .agent-room-composer-skeleton {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-16);
+    padding: var(--sp-14) var(--sp-16) var(--sp-10);
+    pointer-events: none;
+  }
+  .agent-room-composer-skeleton-line {
+    display: flex;
+    align-items: center;
+  }
+  .agent-room-composer-skeleton-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .agent-room-composer-skeleton-bar > .ui-skeleton:last-child {
+    border-radius: var(--r-full);
+  }
   .agent-room-main {
     display: flex;
     flex-direction: column;

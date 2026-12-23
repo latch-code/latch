@@ -723,3 +723,151 @@ it('adoptAgent immediately exposes a created Agent, preserves it across older in
     await act(async () => root.unmount())
   }
 })
+
+it('revalidates GET /snapshot with If-None-Match, reuses sub-objects on 304, and falls back when x-latch-instance mismatches', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const root = createRoot(document.createElement('div'))
+  const snapCalls: Array<{ ifNoneMatch?: string; allowNotModified?: boolean }> = []
+  let mode: 'initial' | 'not-modified' | 'wrong-instance' | 'fallback' = 'initial'
+  api.mockImplementation(async (path, options) => {
+    if (path === 'snapshot') {
+      snapCalls.push({ ifNoneMatch: options?.ifNoneMatch, allowNotModified: options?.allowNotModified })
+      if (mode === 'initial') {
+        options?.onMeta?.({ status: 200, headers: new Headers({ etag: '"snap-v1"' }) })
+        return { ...snapshot(), revision: 1, hostTime: '2026-12-05T00:00:00.000Z' }
+      }
+      if (mode === 'not-modified') {
+        options?.onMeta?.({
+          status: 304,
+          headers: new Headers({
+            etag: '"snap-v1"',
+            'x-latch-instance': 'host',
+            'x-latch-revision': '4',
+            'x-latch-host-time': '2026-12-05T00:00:30.000Z',
+            'x-latch-tasks-as-of': '2026-12-05T00:00:29.000Z',
+          }),
+        })
+        return undefined
+      }
+      if (mode === 'wrong-instance') {
+        mode = 'fallback'
+        options?.onMeta?.({
+          status: 304,
+          headers: new Headers({
+            etag: '"snap-v1"',
+            'x-latch-instance': 'host-other',
+            'x-latch-revision': '5',
+          }),
+        })
+        return undefined
+      }
+      options?.onMeta?.({ status: 200, headers: new Headers({ etag: '"snap-v2"' }) })
+      return { ...snapshot(), instanceId: 'host-other', revision: 5, hostTime: '2026-12-05T00:01:00.000Z' }
+    }
+    return detail('open')
+  })
+  vi.mocked(connectEventStream).mockImplementation(() => ({
+    open: true,
+    close() {},
+    reconnect() {},
+    repair: () => false,
+    suspend() {},
+    deferReconnect() {},
+  }))
+  let harness!: ReturnType<typeof useHarness>
+  function App() {
+    harness = useHarness(true)
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(App)))
+    const initialTasks = harness.snapshot?.tasks
+    expect(harness.snapshot?.revision).toBe(1)
+    expect(snapCalls[0]).toEqual({ ifNoneMatch: undefined, allowNotModified: undefined })
+
+    // Healthy follow-up refresh sends If-None-Match; 304 advances revision/clocks while keeping tasks reference intact.
+    mode = 'not-modified'
+    await act(async () => harness.refresh())
+    expect(snapCalls[1]).toEqual({ ifNoneMatch: '"snap-v1"', allowNotModified: true })
+    expect(harness.snapshot?.revision).toBe(4)
+    expect(harness.snapshot?.hostTime).toBe('2026-12-05T00:00:30.000Z')
+    expect(harness.snapshot?.tasksAsOf).toBe('2026-12-05T00:00:29.000Z')
+    expect(harness.snapshot?.tasks).toBe(initialTasks)
+
+    // Mismatched x-latch-instance on 304 immediately falls back to an unconditional GET /snapshot.
+    mode = 'wrong-instance'
+    await act(async () => harness.refresh())
+    expect(snapCalls[2]).toEqual({ ifNoneMatch: '"snap-v1"', allowNotModified: true })
+    expect(snapCalls[3]).toEqual({ ifNoneMatch: undefined, allowNotModified: undefined })
+    expect(harness.snapshot?.instanceId).toBe('host-other')
+    expect(harness.snapshot?.revision).toBe(5)
+  } finally {
+    await act(async () => root.unmount())
+  }
+})
+
+it('warms listed sessions during idle without interrupting hover prefetch, and adopts in-flight idle reads on select', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const root = createRoot(document.createElement('div'))
+  const reads: Array<{ path: string; signal: AbortSignal | undefined; answer: (value: TaskDetail) => void }> = []
+  api.mockImplementation((path, options) => {
+    if (path === 'snapshot') return Promise.resolve(snapshot())
+    if (path === 'tasks/open?history=tail') return Promise.resolve(detail('open'))
+    return new Promise((resolve, reject) => {
+      reads.push({ path, signal: options?.signal, answer: resolve as (value: TaskDetail) => void })
+      options?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+    })
+  })
+  let handlers!: EventStreamHandlers
+  vi.mocked(connectEventStream).mockImplementation((_url, next) => {
+    handlers = next
+    return { open: true, close() {}, reconnect() {}, repair: () => false, suspend() {}, deferReconnect() {} }
+  })
+  let harness!: ReturnType<typeof useHarness>
+  function App() {
+    harness = useHarness(true)
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(App)))
+    await act(async () => handlers.onOpen())
+    await act(async () => harness.select('open'))
+    await act(async () => handlers.onOpen())
+    expect(harness.hasWarmDetail('next')).toBe(false)
+
+    // Idle warming warms a cold session into memory without touching selection.
+    let warmed = false
+    const warming = harness.warmAhead('next').then(ok => {
+      warmed = ok
+    })
+    expect(reads.map(r => r.path)).toEqual(['tasks/next?history=tail'])
+    await act(async () => {
+      reads[0]!.answer(detail('next'))
+      await warming
+    })
+    expect(warmed).toBe(true)
+    expect(harness.hasWarmDetail('next')).toBe(true)
+
+    // Hover prefetch takes priority: warmAhead yields immediately while hover prefetch is active.
+    await act(async () => harness.prefetch('third'))
+    expect(reads.map(r => r.path)).toEqual(['tasks/next?history=tail', 'tasks/third?history=tail'])
+    expect(await harness.warmAhead('third')).toBe(false)
+    expect(reads).toHaveLength(2)
+    await act(async () => harness.prefetch(null))
+    expect(reads[1]!.signal?.aborted).toBe(true)
+
+    // Opening a session while its idle warmAhead is still in flight adopts that request instead of duplicating it.
+    const idleThird = harness.warmAhead('third')
+    expect(reads.map(r => r.path)).toEqual(['tasks/next?history=tail', 'tasks/third?history=tail', 'tasks/third?history=tail'])
+    await act(async () => harness.select('third'))
+    expect(reads).toHaveLength(3)
+    expect(reads[2]!.signal?.aborted).toBe(false)
+    await act(async () => {
+      reads[2]!.answer(detail('third'))
+      await idleThird
+    })
+    expect(harness.detail?.summary.id).toBe('third')
+  } finally {
+    await act(async () => root.unmount())
+  }
+})

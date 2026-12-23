@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Message, MessageClip, Subagent, TaskDetail } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { NATIVE_JSON, nativeJsonFits, nativeJsonGrowth } from './native-json.ts'
-import { deepFreezePlain, isDeepFrozen, messageTextUnits, taskTextExceeds } from './task-content.ts'
+import { deepFreezePlain, frozenJson, isDeepFrozen, messageTextUnits, taskTextExceeds } from './task-content.ts'
 
 const PAGE_UNITS = 12_000
 const MAX_PAGE_UNITS = 96_000
@@ -88,17 +88,15 @@ const FROZEN_BYTES = new WeakMap<object, number>()
 
 /** Sizes as the phone measures them: its own re-encoding, against the same cap. */
 function bytes(value: unknown): number {
-  if (value !== null && typeof value === 'object' && isDeepFrozen(value)) {
+  if (value !== null && typeof value === 'object') {
     const cached = FROZEN_BYTES.get(value)
     if (cached !== undefined) return cached
-    let json = FROZEN_MESSAGE_JSON.get(value)
-    if (json === undefined) {
-      json = JSON.stringify(value) ?? ''
-      FROZEN_MESSAGE_JSON.set(value, json)
+    const json = frozenJson(value)
+    if (json !== undefined) {
+      const total = Buffer.byteLength(json) + nativeJsonGrowth(value)
+      FROZEN_BYTES.set(value, total)
+      return total
     }
-    const total = Buffer.byteLength(json) + nativeJsonGrowth(value)
-    FROZEN_BYTES.set(value, total)
-    return total
   }
   return Buffer.byteLength(JSON.stringify(value) ?? '') + nativeJsonGrowth(value)
 }
@@ -529,8 +527,8 @@ function tailWindowEntity(
   return appendSyncWithEtag(tailWindowParts(shown, sync), sync)
 }
 
-const FROZEN_MESSAGE_JSON = new WeakMap<object, string>()
-const ENTITY_CACHE_LIMIT = 32
+const ENTITY_CACHE_LIMIT = 96
+const ENTITY_CACHE_MAX_CHARS = 32 * 1024 * 1024
 
 interface CachedDetailEntity {
   prefix: string
@@ -542,6 +540,7 @@ interface CachedDetailEntity {
 }
 
 const ENTITY_CACHE = new Map<string, CachedDetailEntity>()
+let entityCacheChars = 0
 
 function sameMessageRefs(a: readonly unknown[], b: readonly unknown[]): boolean {
   if (a.length !== b.length) return false
@@ -595,12 +594,8 @@ function appendSyncWithEtag(
       const serializedMessages = new Array<string>(rawMessages.length)
       for (let i = 0; i < rawMessages.length; i++) {
         const message = rawMessages[i]
-        if (message !== null && typeof message === 'object' && isDeepFrozen(message)) {
-          let json = FROZEN_MESSAGE_JSON.get(message)
-          if (json === undefined) {
-            json = JSON.stringify(message) ?? 'null'
-            FROZEN_MESSAGE_JSON.set(message, json)
-          }
+        const json = message !== null && typeof message === 'object' ? frozenJson(message) : undefined
+        if (json !== undefined) {
           serializedMessages[i] = json
         } else {
           allFrozen = false
@@ -610,14 +605,21 @@ function appendSyncWithEtag(
       const content = `${prefix}${serializedMessages.join(',')}${suffix}`
       const etag = `"${createHash('sha256').update(sync.instanceId).update('\0').update(content).digest('hex').slice(0, 32)}"`
       let cachedEntry: CachedDetailEntity | undefined
-      if (allFrozen) {
+      if (allFrozen && content.length <= ENTITY_CACHE_MAX_CHARS / 2) {
         cachedEntry = { prefix, suffix, messages: rawMessages.slice(), content, etag }
-        ENTITY_CACHE.delete(cacheKey)
+        const previous = ENTITY_CACHE.get(cacheKey)
+        if (previous) {
+          entityCacheChars -= previous.content.length
+          ENTITY_CACHE.delete(cacheKey)
+        }
         ENTITY_CACHE.set(cacheKey, cachedEntry)
-        while (ENTITY_CACHE.size > ENTITY_CACHE_LIMIT) {
+        entityCacheChars += content.length
+        while (ENTITY_CACHE.size > ENTITY_CACHE_LIMIT || entityCacheChars > ENTITY_CACHE_MAX_CHARS) {
           const oldest = ENTITY_CACHE.keys().next().value
           if (oldest === undefined) break
+          const removed = ENTITY_CACHE.get(oldest)
           ENTITY_CACHE.delete(oldest)
+          if (removed) entityCacheChars -= removed.content.length
         }
       }
       return { body: appendSyncField(content, sync), etag, cachedEntry }

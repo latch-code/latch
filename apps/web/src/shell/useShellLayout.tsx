@@ -88,6 +88,8 @@ import { visibleEntries, type AgentPageTarget, type AppTarget, type MyAgentTarge
 import { useAgentRemoval, useDelegation } from '../agents/useAgentWrites.ts'
 import { conversationRows, useExternalNavigation } from '../agents/externalNavigation.ts'
 import { evictAgentData } from '../agents/useAgentData.ts'
+import { prefetchAgentRoom } from '../agents/rooms/roomsModel.ts'
+import { mayReadAhead } from './frontSession.ts'
 import { useAgentMentions } from '../agents/AgentMentions.tsx'
 import { useAgentBatches } from '../agents/agentBatches.ts'
 import { openAgent, isPersonalChat, newTopicShowing, ownerName, personalChat, topicOwner, type ProfileSection } from '../agents/chat.ts'
@@ -1445,6 +1447,131 @@ export function useShellLayout({
     },
   })
   const space = remoteStageActive ? (computers.position?.space ?? 'code') : localSpace
+  // Quietly pre-warm the top recent sessions (and top rooms in 我的 Agent) once the person has engaged with this page
+  // and the view settles calmly with no active streaming, strictly obeying `mayReadAhead` and yielding to hover/select.
+  const [warmEngaged, setWarmEngaged] = useState(false)
+  useEffect(() => {
+    if (phone || warmEngaged) return undefined
+    const engage = () => setWarmEngaged(true)
+    window.addEventListener('pointermove', engage, { passive: true, once: true })
+    window.addEventListener('keydown', engage, { passive: true, once: true })
+    return () => {
+      window.removeEventListener('pointermove', engage)
+      window.removeEventListener('keydown', engage)
+    }
+  }, [phone, warmEngaged])
+  const anyLive = useMemo(
+    () =>
+      snapshot.tasks.some(task => task.status === 'running')
+      || (snapshot.agentRooms?.some(room => (room.activeSpeakers?.length ?? 0) > 0) ?? false),
+    [snapshot.tasks, snapshot.agentRooms],
+  )
+  const idleWarmPlan = useMemo(() => {
+    if (
+      phone
+      || !warmEngaged
+      || !onStage
+      || remoteStageActive
+      || connection !== 'connected'
+      || anyLive
+      || (!selectedId && !route.roomId)
+      || !(access.legacy || access.scopes.has('view'))
+    ) {
+      return { key: '', sessionIds: [] as string[], roomIds: [] as string[] }
+    }
+    const reader = {
+      privateVisible: session.privateVisible,
+      view: access.legacy || access.scopes.has('view'),
+      connected: true,
+      selectedId,
+    }
+    const byId = new Map(snapshot.tasks.map(task => [task.id, task] as const))
+    const recentCode = snapshot.tasks
+      .filter(task => !task.archived && !task.reviewOf && !task.roomOf && !task.teamOf && codeSession(task) && mayReadAhead(task, reader))
+      .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map(task => task.id)
+    const recentChats =
+      session.privateVisible && snapshot.agentChats
+        ? Object.values(snapshot.agentChats)
+            .flatMap(slot => {
+              if (slot.state !== 'ready') return []
+              const task = byId.get(slot.sessionId)
+              return task && !task.archived && mayReadAhead(task, reader) ? [task] : []
+            })
+            .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+            .map(task => task.id)
+        : []
+    const sessionIds = [
+      ...new Set(
+        space === 'agents'
+          ? [...recentChats.slice(0, 3), ...recentCode.slice(0, 1)]
+          : [...recentCode.slice(0, 3), ...recentChats.slice(0, 1)],
+      ),
+    ]
+    const roomIds =
+      space === 'agents' && session.privateVisible && readsAgents(snapshot) && snapshot.agentRooms?.length
+        ? snapshot.agentRooms
+            .filter(room => !room.archived && room.id !== route.roomId)
+            .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+            .slice(0, 2)
+            .map(room => room.id)
+        : []
+    return {
+      key: `${snapshotAuthority(snapshot)}\0${space}\0${sessionIds.join(',')}\0${roomIds.join(',')}`,
+      sessionIds,
+      roomIds,
+    }
+  }, [
+    phone,
+    warmEngaged,
+    onStage,
+    remoteStageActive,
+    connection,
+    anyLive,
+    access.legacy,
+    access.scopes,
+    session.privateVisible,
+    selectedId,
+    snapshot,
+    space,
+    route.roomId,
+  ])
+  const idleWarmRef = useRef({ snapshot, sessionIds: idleWarmPlan.sessionIds, roomIds: idleWarmPlan.roomIds })
+  idleWarmRef.current = { snapshot, sessionIds: idleWarmPlan.sessionIds, roomIds: idleWarmPlan.roomIds }
+  useEffect(() => {
+    if (!idleWarmPlan.key) return undefined
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const pause = (ms: number) =>
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, ms)
+      })
+    timer = setTimeout(() => {
+      void (async () => {
+        const { sessionIds, roomIds } = idleWarmRef.current
+        for (const id of sessionIds) {
+          if (cancelled || document.visibilityState !== 'visible') return
+          if (harness.hasWarmDetail(id)) continue
+          await harness.warmAhead(id)
+          if (cancelled) return
+          await pause(150)
+        }
+        if (cancelled || document.visibilityState !== 'visible') return
+        const latest = idleWarmRef.current.snapshot
+        if (!readsAgents(latest)) return
+        for (const roomId of roomIds) {
+          if (cancelled || document.visibilityState !== 'visible') return
+          const summary = latest.agentRooms?.find(room => room.id === roomId)
+          if (summary && !summary.archived) prefetchAgentRoom(api, latest.device.id, roomId, summary)
+          await pause(150)
+        }
+      })()
+    }, 1200)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [idleWarmPlan.key, harness.warmAhead, harness.hasWarmDetail, api])
   const { external, markExternalUnread } = useExternalNavigation(
     snapshot,
     space === 'agents' && connection === 'connected',

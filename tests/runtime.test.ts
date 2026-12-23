@@ -3491,6 +3491,25 @@ describe('incremental snapshot store serialization', () => {
       await reader.close()
     }
   })
+
+  it('returns a frozen messages array reused by identity across unchanged StandardRuntime detail reads', async () => {
+    const dataDir = await directory()
+    const bridge = own(createRuntime({ dataDir, workspaceRoot: dataDir, registry: registry(textProvider(), []), providerId: 'fixture' }))
+    const { sessionId } = await bridge.createTask({ prompt: 'hello', requestId: 'freeze-1' })
+    await waitStatus(bridge, sessionId, 'idle')
+    const first = await bridge.detail(sessionId)
+    const second = await bridge.detail(sessionId)
+    expect(Object.isFrozen(first.messages)).toBe(true)
+    expect(second.messages).toBe(first.messages)
+
+    await bridge.prompt(sessionId, 'follow up', 'freeze-2')
+    await waitStatus(bridge, sessionId, 'idle')
+    const third = await bridge.detail(sessionId)
+    expect(Object.isFrozen(third.messages)).toBe(true)
+    expect(third.messages).not.toBe(first.messages)
+    expect(third.messages.length).toBeGreaterThan(first.messages.length)
+  })
+
   it('writes replaced receipts and tombstones under immutableTasks, and the same ones again unchanged', async () => {
     const dataDir = await directory()
     const store = createSnapshotStore(dataDir)

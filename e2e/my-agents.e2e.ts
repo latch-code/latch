@@ -6,7 +6,7 @@ import { expect, it } from 'vitest'
 import type { AppSnapshot, CustomAgent, CustomAgentDetail, CustomAgentList, Handoff, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, seedLegacyAgents, type TestDevice } from '@latch-code/testkit'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { closeSettings, noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
 import { stillMotion, VISUAL_TIME } from './helpers/visual.ts'
@@ -1064,11 +1064,11 @@ it('opens the Agent row actions by keyboard and retries a lost deletion response
     const previous = (await owner.json<AppSnapshot>('snapshot')).customAgents!.find(row => row.id === agent.id)!
     let holdOldList = true
     await page.route('**/link/api/snapshot', async route => {
-      const response = await route.fetch()
+      const response = await fetchUnconditional(route)
       if (holdOldList && response.ok()) {
         const snapshot = (await response.json()) as AppSnapshot
         if (snapshot.customAgents?.every(row => row.id !== agent.id)) {
-          await route.fulfill({ response, json: { ...snapshot, customAgents: [...snapshot.customAgents, previous] } })
+          await fulfillModifiedJson(route, response, { ...snapshot, customAgents: [...snapshot.customAgents, previous] })
           return
         }
       }

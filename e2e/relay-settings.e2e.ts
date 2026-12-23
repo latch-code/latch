@@ -12,7 +12,7 @@ import {
   type TerminalSummary,
 } from '@latch-code/protocol'
 import { latchEnv } from '@latch-code/host/env'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { openEntry } from './helpers/layout.ts'
 
@@ -117,7 +117,7 @@ async function scripted(page: Page, local: boolean, relays: Relay[], listening =
     relays: state.relays,
   })
   await page.route('**/link/api/snapshot', async route => {
-    const response = await route.fetch()
+    const response = await fetchUnconditional(route)
     const snapshot = (await response.json()) as { device: Device; catalog?: { features?: Record<string, unknown> } }
     snapshot.device = {
       ...snapshot.device,
@@ -125,7 +125,7 @@ async function scripted(page: Page, local: boolean, relays: Relay[], listening =
       scopes: ['view', 'run', 'approve:standard', 'admin'],
     }
     if (local && snapshot.catalog) snapshot.catalog.features = { ...snapshot.catalog.features, terminal: true }
-    await route.fulfill({ response, json: snapshot })
+    await fulfillModifiedJson(route, response, snapshot)
   })
   await page.route('**/link/api/native/relay-setup-terminal', route => {
     const body = route.request().postDataJSON() as (typeof state.setupStarts)[number]

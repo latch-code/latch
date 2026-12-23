@@ -53,7 +53,7 @@ export const RECENT_DETAILS = 24
 export const RECENT_DETAIL_BUDGET = 64 * 1024 * 1024
 export const MAX_SINGLE_DETAIL_COST = 32 * 1024 * 1024
 export const MAX_DETAIL_SLOTS = 500_000
-export const AHEAD_LIMIT = 8
+export const AHEAD_LIMIT = 12
 
 const messageCostCache = new WeakMap<object, { cost: number; slots: number }>()
 

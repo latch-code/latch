@@ -8,7 +8,7 @@ import type { AppSnapshot, Automation, BoardGroup, CustomAgent, TaskDetail, Task
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { latchEnv } from '@latch-code/host/env'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, settleShell } from './helpers/layout.ts'
 import { stillMotion } from './helpers/visual.ts'
@@ -447,14 +447,14 @@ it('lays the Host’s groups out as a board that reflows by its own width, and w
     // A run the Host says has gone quiet: no fixture Harness goes silent within a test, so the Host's snapshot is
     // answered once with that one fact changed, which is all the board reads.
     await page.route('**/link/api/snapshot', async route => {
-      const response = await route.fetch()
+      const response = await fetchUnconditional(route)
       const body = (await response.json()) as AppSnapshot
       const quiet = new Date(Date.now() - 4 * 60_000).toISOString()
       for (const task of body.tasks)
         if (task.id === running && task.live) {
           task.live = { ...task.live, silent: true, lastEventAt: quiet }
         }
-      await route.fulfill({ response, json: body })
+      await fulfillModifiedJson(route, response, body)
     })
     await page.reload()
     await connected(page)

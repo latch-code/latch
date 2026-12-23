@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import { latchEnv } from '@latch-code/host/env'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { showShelvesWhole, tooltipText } from './helpers/layout.ts'
 
@@ -96,27 +96,24 @@ describe('sidebar rows', () => {
     context.setDefaultTimeout(15_000)
     const page = await context.newPage()
     await page.route('**/link/api/snapshot*', async route => {
-      const response = await route.fetch()
+      const response = await fetchUnconditional(route)
       const snapshot = (await response.json()) as AppSnapshot
       // Before the page has connected the Host answers with an error, which goes through as it is.
       if (!Array.isArray(snapshot.tasks)) return route.fulfill({ response })
-      await route.fulfill({
-        response,
-        json: {
-          ...snapshot,
-          tasks: [...snapshot.tasks, ...fakes()],
-          handoffs: [
-            ...(snapshot.handoffs ?? []),
-            {
-              id: 'handoff-return',
-              sourceSessionId: realId,
-              targetSessionId: 'returning',
-              status: 'started',
-              returnScope: 'summary',
-              updatedAt: now(),
-            },
-          ],
-        },
+      await fulfillModifiedJson(route, response, {
+        ...snapshot,
+        tasks: [...snapshot.tasks, ...fakes()],
+        handoffs: [
+          ...(snapshot.handoffs ?? []),
+          {
+            id: 'handoff-return',
+            sourceSessionId: realId,
+            targetSessionId: 'returning',
+            status: 'started',
+            returnScope: 'summary',
+            updatedAt: now(),
+          },
+        ],
       })
     })
     await enrollBrowser(page, host, { name: `侧栏行 ${width} ${colorScheme}` })
