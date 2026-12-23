@@ -1,5 +1,5 @@
-import { useSyncExternalStore } from 'react'
-import { shellComputers, type PendingCloudHandoffSnapshot } from '../core/shell.ts'
+import { useEffect, useSyncExternalStore } from 'react'
+import { shellComputers, type CloudHandoffTrail, type PendingCloudHandoffSnapshot } from '../core/shell.ts'
 
 export type PendingCloudHandoff = PendingCloudHandoffSnapshot
 export type HandoffMode = PendingCloudHandoff['mode']
@@ -55,6 +55,68 @@ function subscribeCloudHandoff(listener: () => void): () => void {
       unsubMainPending = undefined
     }
   }
+}
+
+/**
+ * Where each source was last handed off, as the desktop app keeps it across restarts. `null` is a source that was read
+ * and has none, so a session that was never handed off costs one IPC read for the life of the page.
+ */
+const trailBySource = new Map<string, CloudHandoffTrail | null>()
+const trailReads = new Map<string, Promise<void>>()
+const MAX_TRAILS = 256
+
+function setTrail(sourceKey: string, trail: CloudHandoffTrail | null): void {
+  const previous = trailBySource.get(sourceKey)
+  if (previous === trail || (previous && trail && previous.at === trail.at && previous.hostId === trail.hostId)) return
+  trailBySource.delete(sourceKey)
+  trailBySource.set(sourceKey, trail)
+  // Oldest read first: a long-lived window that visits many sessions keeps the recent ones.
+  if (trailBySource.size > MAX_TRAILS) trailBySource.delete(trailBySource.keys().next().value!)
+  emit()
+}
+
+function readTrail(sourceKey: string): void {
+  if (trailBySource.has(sourceKey) || trailReads.has(sourceKey)) return
+  const read = shellComputers()?.cloudHandoffTrail?.(sourceKey)
+  if (!read) return
+  const pending = read
+    .then(trail => {
+      // A handoff that finished while the read was in flight is newer than the file.
+      if (!trailBySource.has(sourceKey)) setTrail(sourceKey, trail ?? null)
+    })
+    .catch(() => {})
+    .finally(() => {
+      trailReads.delete(sourceKey)
+    })
+  trailReads.set(sourceKey, pending)
+}
+
+/** The last successful handoff of this source, or undefined while unknown or when there is none. */
+export function useCloudHandoffTrail(sourceKey: string | undefined): CloudHandoffTrail | undefined {
+  useEffect(() => {
+    if (sourceKey) readTrail(sourceKey)
+  }, [sourceKey])
+  return (
+    useSyncExternalStore(
+      subscribeCloudHandoff,
+      () => (sourceKey ? trailBySource.get(sourceKey) : undefined),
+      () => undefined,
+    ) ?? undefined
+  )
+}
+
+/** Forgets the record here and in the desktop app. The work on the other computer is untouched. */
+export function forgetCloudHandoffTrail(sourceKey: string): void {
+  setTrail(sourceKey, null)
+  void shellComputers()
+    ?.forgetCloudHandoffTrail?.(sourceKey)
+    ?.catch(() => {})
+}
+
+/** Tests start from an empty page. */
+export function resetCloudHandoffTrails(): void {
+  trailBySource.clear()
+  trailReads.clear()
 }
 
 export function getPendingCloudHandoff(sourceKey: string): PendingCloudHandoff | undefined {
@@ -232,6 +294,19 @@ export async function submitCloudHandoff(input: {
       ...(res.status ? { status: res.status } : {}),
       ...(res.failure ? { failure: res.failure } : {}),
     })
+    // Mirrors what the desktop app just wrote, so the source shows it without another read.
+    const agentId = res.agentId ?? input.agentId
+    if (res.status !== 'failed' && res.status !== 'cancelled' && res.status !== 'interrupted' && (input.mode === 'code' || agentId)) {
+      setTrail(input.sourceKey, {
+        sourceKey: input.sourceKey,
+        hostId: input.hostId,
+        hostName: input.hostName,
+        mode: input.mode,
+        ...(input.mode === 'code' && res.sessionId ? { sessionId: res.sessionId } : {}),
+        ...(input.mode === 'agent' && agentId ? { agentId } : {}),
+        at: new Date().toISOString(),
+      })
+    }
     return
   } catch {
     if (!stillMine()) return

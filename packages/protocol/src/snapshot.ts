@@ -39,6 +39,13 @@ export interface HostReachability {
   relayConnected: boolean
   /** Whether at least one low-power push channel (Bark / ntfy / Webhook) is enabled. */
   pushConfigured: boolean
+  /**
+   * Whether a paired phone or tablet app can still answer an approval on this Host: a native device with a live credential
+   * and an approve scope. Absent from older Hosts, which says nothing either way.
+   */
+  phonePaired?: boolean
+  /** Whether such a phone turned on this Host's lock-screen alerts (Apple push). Absent from older Hosts. */
+  phoneAlerts?: boolean
 }
 
 export interface HostRuntimeInfo {

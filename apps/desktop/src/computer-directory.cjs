@@ -61,6 +61,8 @@ function directoryOf(snapshot, hostId, deviceId) {
           relayConfigured: reach.relayConfigured === true || reach.relay === true,
           relayConnected: reach.relayConnected === true,
           pushConfigured: reach.pushConfigured === true || reach.pushChannels === true,
+          ...(typeof reach.phonePaired === 'boolean' ? { phonePaired: reach.phonePaired } : {}),
+          ...(typeof reach.phoneAlerts === 'boolean' ? { phoneAlerts: reach.phoneAlerts } : {}),
         }
       : undefined
   const base = {

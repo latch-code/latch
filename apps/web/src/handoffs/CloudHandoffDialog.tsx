@@ -1,18 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ComputerSummary, HostReachability } from '@latch-code/protocol'
+import type { ComputerSummary, GitDeliveryState, HostReachability } from '@latch-code/protocol'
 import { Button, Checkbox, Dialog, Icon, InfoGlyph, InlineNotice, SegmentedControl, Spinner, Tooltip } from '@latch-code/ui'
-import { AlertCircle, Bell, CheckCircle2, CloudUpload, Radio, ShieldAlert, WifiOff } from 'lucide-react'
+import { AlertCircle, CheckCircle2, CloudUpload, ShieldAlert } from 'lucide-react'
+import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { currentShell, shellComputers } from '../core/shell.ts'
+import { dateTime, isActive } from '../format.ts'
+import { readPreferences, setPreference } from '../preferences.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import {
   clearPendingCloudHandoff,
+  forgetCloudHandoffTrail,
   hydratePendingCloudHandoff,
   submitCloudHandoff,
+  useCloudHandoffTrail,
   usePendingCloudHandoff,
   type AgentDeliveryStatus,
   type HandoffMode,
 } from './handoffStore.ts'
+import { lidCheck } from './lidCheck.ts'
+import { LidCheckPanel } from './LidCheckPanel.tsx'
+import { leavesWorkBehind, sameCommit, sourceWork } from './sourceWork.ts'
 
 interface InspectedFolder {
   id: string
@@ -86,13 +94,6 @@ const COPY = defineCopy(
     discardWarning: '放弃只会清除本机记录，云电脑上的任务可能仍在运行。再次提交可能重复执行。',
     confirmDiscard: '确认放弃',
     keepRequest: '保留请求',
-    relayConnected: 'Relay 在线',
-    relayConnectedTip: '已连接 Relay，合盖后手机仍可接收审批与查看进展。',
-    relayConfiguredOnly: 'Relay 未连上',
-    relayConfiguredOnlyTip: '已配置 Relay，但当前未连上，合盖后可达性未知。',
-    relayMissing: '未配 Relay',
-    relayMissingTip: '未配置 Relay，合盖后手机无法直连这台云电脑。',
-    pushConfigured: '已启用推送',
     approvalCaveat: '中途触发审批或提问时将暂停等待你确认',
     approvalCaveatTip: '任务若中途触发审批或提问，将等待你在手机或另一设备确认后继续，不会在无人确认时自动绕过。',
     noRunScope: '当前连接缺少这台云电脑的运行权限（run）。',
@@ -128,6 +129,24 @@ const COPY = defineCopy(
     doneClose: '留在当前页面',
     fallbackTitle: '云端交接任务',
     serverTag: 'Linux Server',
+    trailLine: (when: string, name: string, agent: boolean) =>
+      `上次交接：${when} 交给 ${name}（${agent ? '云端 Agent 接手' : '云端 Code 会话'}）`,
+    trailOpen: '打开',
+    trailForget: '不再显示',
+    trailForgetTip: '只清除这条记录，不影响那台电脑上的任务。',
+    localStillRunning: '本机的原会话还在运行。两边同时做同一件事容易互相覆盖。',
+    stopLocal: '停止本机这一轮',
+    stopLocalAsked: '已请求停止本机这一轮，结果以会话里的状态为准。',
+    stopLocalFailed: '没能停止本机这一轮，请回到会话里再试。',
+    workBehind: (name: string, files: number, commits: number | undefined, neverPushed: boolean) => {
+      const parts = [
+        files > 0 ? `${files} 个文件未提交` : '',
+        neverPushed ? '这个分支还没有推送过' : commits ? `${commits} 个提交未推送` : '',
+      ].filter(Boolean)
+      return `本机有${parts.join('、')}，都不会带到 ${name}。要带上它们，先在本会话的「交付」里提交并推送，再让那台电脑拉取。`
+    },
+    baselineDiffers: (name: string, local: string, remote: string) =>
+      `本机在提交 ${local}，${name} 上是 ${remote}。任务会从那台电脑上的提交开始。`,
   },
   {
     title: 'Hand off to cloud computer',
@@ -171,13 +190,6 @@ const COPY = defineCopy(
     discardWarning: 'Discarding removes the local record. The remote task may still be running. Sending again could run it twice.',
     confirmDiscard: 'Confirm discard',
     keepRequest: 'Keep request',
-    relayConnected: 'Relay online',
-    relayConnectedTip: 'Relay connected; phone can still receive approvals after lid close.',
-    relayConfiguredOnly: 'Relay offline',
-    relayConfiguredOnlyTip: 'Relay configured but not currently connected; reachability after lid close is unknown.',
-    relayMissing: 'No Relay',
-    relayMissingTip: 'Relay not configured; phone cannot reach directly after lid close.',
-    pushConfigured: 'Push ready',
     approvalCaveat: 'Pauses for your confirmation on approvals or questions',
     approvalCaveatTip: 'If the cloud task triggers an approval or question, it will pause until you confirm on another device.',
     noRunScope: 'This connection does not have run permission on the selected computer.',
@@ -212,6 +224,24 @@ const COPY = defineCopy(
     jumpToCloud: 'Switch to cloud computer',
     jumpToApprove: 'Approve on cloud computer',
     doneClose: 'Stay here',
+    trailLine: (when: string, name: string, agent: boolean) =>
+      `Last handoff: ${when}, to ${name} (${agent ? 'cloud Agent' : 'cloud Code session'})`,
+    trailOpen: 'Open',
+    trailForget: 'Hide',
+    trailForgetTip: 'Removes this note only. The task on that computer is not affected.',
+    localStillRunning: 'The session on this computer is still running. Two runs on the same task can overwrite each other.',
+    stopLocal: 'Stop this turn here',
+    stopLocalAsked: 'Asked this turn to stop. The session shows the outcome.',
+    stopLocalFailed: 'Could not stop this turn. Try again in the session.',
+    workBehind: (name: string, files: number, commits: number | undefined, neverPushed: boolean) => {
+      const parts = [
+        files > 0 ? `${files} uncommitted ${files === 1 ? 'file' : 'files'}` : '',
+        neverPushed ? 'a branch that was never pushed' : commits ? `${commits} unpushed ${commits === 1 ? 'commit' : 'commits'}` : '',
+      ].filter(Boolean)
+      return `This computer has ${parts.join(' and ')}. None of it goes to ${name}. To bring it along, commit and push in this session's Delivery tab, then pull on that computer.`
+    },
+    baselineDiffers: (name: string, local: string, remote: string) =>
+      `This computer is at commit ${local}; ${name} is at ${remote}. The task starts from the commit on that computer.`,
     fallbackTitle: 'Cloud handoff task',
     serverTag: 'Linux Server',
   },
@@ -304,12 +334,12 @@ function resolveShownBaseline(
 }
 
 /** Returns true when this window can offer one-click Cloud Handoff (local Mac main window with at least one paired remote computer). */
-import { canOfferCloudHandoff } from './canOfferCloudHandoff.ts'
+import { canOfferCloudHandoff, cloudHandoffSourceKey } from './canOfferCloudHandoff.ts'
 
 export { canOfferCloudHandoff }
 
 export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onClose: () => void }) {
-  const sourceKey = shell.selectedId ?? (shell.route.entry === 'agents' ? shell.route.myAgent?.id : undefined) ?? 'default'
+  const sourceKey = cloudHandoffSourceKey(shell)
   const record = usePendingCloudHandoff(sourceKey)
   const [hydrating, setHydrating] = useState(() => record === undefined && Boolean(shellComputers()?.pendingCloudHandoff))
   useEffect(() => {
@@ -342,14 +372,21 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
   }, [shell.catalog?.workspaces, localWorkspaceId])
 
   const initialBrief = useMemo(() => record?.brief ?? buildInitialBrief(shell), [])
-  const [selectedHostId, setSelectedHostId] = useState<string>(() => record?.hostId ?? remoteComputers[0]?.hostId ?? '')
-  const [mode, setMode] = useState<HandoffMode>(() => record?.mode ?? 'code')
+  // The destination and manner of the last handoff from this device: the common case is the same one again.
+  const remembered = useMemo(() => {
+    const last = readPreferences().handoffTarget
+    return last && remoteComputers.some(item => item.hostId === last.hostId) ? last : undefined
+  }, [])
+  const [selectedHostId, setSelectedHostId] = useState<string>(
+    () => record?.hostId ?? remembered?.hostId ?? remoteComputers[0]?.hostId ?? '',
+  )
+  const [mode, setMode] = useState<HandoffMode>(() => record?.mode ?? remembered?.mode ?? 'code')
   const [workspaceId, setWorkspaceId] = useState<string>(() => record?.workspaceId ?? '')
   const [selectedFolderId, setSelectedFolderId] = useState<string | undefined>(() => record?.folderId)
   const [matchedByRepo, setMatchedByRepo] = useState(false)
   const [harnessId, setHarnessId] = useState<string>(() => record?.harnessId ?? '')
   const [agentId, setAgentId] = useState<string>(() => record?.agentId ?? '')
-  const [useWorktree, setUseWorktree] = useState<boolean>(() => record?.useWorktree ?? true)
+  const [useWorktree, setUseWorktree] = useState<boolean>(() => record?.useWorktree ?? remembered?.worktree ?? true)
   const [brief, setBrief] = useState<string>(initialBrief)
   const [inspected, setInspected] = useState<InspectedComputer | null>(null)
   const [inspecting, setInspecting] = useState(false)
@@ -459,6 +496,8 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
             ?? ''
           setHarnessId(readyHarness)
           setAgentId(next.agents[0]?.id ?? '')
+          // A remembered 云端 Agent 接手 on a computer without one would leave nothing to submit.
+          if (next.agents.length === 0) setMode('code')
         } else if (projectsChanged) {
           initializedHostRef.current = effectiveHostId
         }
@@ -537,6 +576,10 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
 
   const selectionInvalid = workspaceInvalid || folderRemoved || folderSelectionRequired || harnessInvalid || agentInvalid
   const reachability = (inspected?.hostId === effectiveHostId ? inspected.reachability : undefined) ?? selectedComputer?.reachability
+  const lid = useMemo(
+    () => lidCheck({ reachability, ...(selectedComputer?.systemdStatus ? { systemdStatus: selectedComputer.systemdStatus } : {}) }),
+    [reachability, selectedComputer?.systemdStatus],
+  )
   const canRun = targetOnline && (inspected?.hostId === effectiveHostId ? inspected.canRun : selectedComputer?.canRun !== false)
   const briefCharCount = useMemo(() => [...activeBrief.trim()].length, [activeBrief])
 
@@ -607,6 +650,52 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
     if (done) clearPendingCloudHandoff(sourceKey)
     onClose()
   }, [done, sourceKey, onClose])
+
+  const doneRequestId = done?.requestId
+  const doneFailed = done?.status === 'failed' || done?.status === 'cancelled' || done?.status === 'interrupted'
+  useEffect(() => {
+    if (!done || doneFailed) return
+    setPreference('handoffTarget', { hostId: done.hostId, mode: done.mode, worktree: done.useWorktree })
+  }, [doneRequestId])
+
+  // What the source repository holds that the handoff leaves here, read once: the dialog is short-lived.
+  const api = useApi()
+  const localSessionId = shell.route.entry === 'sessions' ? (shell.selectedId ?? undefined) : undefined
+  const [localGit, setLocalGit] = useState<GitDeliveryState>()
+  useEffect(() => {
+    if (!localSessionId || !localWorkspaceId) return undefined
+    const abort = new AbortController()
+    api<GitDeliveryState>(`tasks/${encodeURIComponent(localSessionId)}/git`, { signal: abort.signal })
+      .then(state => {
+        if (!abort.signal.aborted) setLocalGit(state)
+      })
+      // No repository, no file scope or an older Host: the dialog then says nothing about local work.
+      .catch(() => {})
+    return () => abort.abort()
+  }, [api, localSessionId, localWorkspaceId])
+  const localWork = useMemo(() => (localGit ? sourceWork(localGit) : undefined), [localGit])
+
+  const trail = useCloudHandoffTrail(sourceKey)
+  const trailComputer = trail ? computers.find(item => !item.local && item.hostId === trail.hostId) : undefined
+  const openTrail = useCallback(() => {
+    if (!trail) return
+    onClose()
+    if (trail.mode === 'code' && trail.sessionId) shell.navigateComputer(trail.hostId, { kind: 'session', taskId: trail.sessionId })
+    else if (trail.mode === 'agent' && trail.agentId) shell.navigateComputer(trail.hostId, { kind: 'agent', agentId: trail.agentId })
+    else shell.switchToComputer(trail.hostId)
+  }, [trail, onClose, shell])
+
+  const localSummary = localSessionId ? (shell.current?.summary.id === localSessionId ? shell.current.summary : shell.summary) : undefined
+  const localRunning = Boolean(localSummary && localSummary.id === localSessionId && isActive(localSummary.status))
+  const [stopLocal, setStopLocal] = useState<'idle' | 'asking' | 'asked' | 'failed'>('idle')
+  const stopLocalTurn = useCallback(() => {
+    if (!localSessionId || stopLocal === 'asking') return
+    setStopLocal('asking')
+    shell.cancelSession(localSessionId).then(
+      () => setStopLocal('asked'),
+      () => setStopLocal('failed'),
+    )
+  }, [localSessionId, stopLocal, shell])
 
   const handleJump = useCallback(() => {
     const target = done ?? (record?.state === 'sending' ? record : null)
@@ -719,11 +808,43 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
                 : COPY.doneAgentDetail(done.hostName, done.status, done.failure)}
             </p>
           )}
+          {!doneIsFailed && stopLocal === 'asked' ? (
+            <InlineNotice tone="neutral">{COPY.stopLocalAsked}</InlineNotice>
+          ) : (
+            !doneIsFailed
+            && localRunning && (
+              <InlineNotice
+                tone={stopLocal === 'failed' ? 'error' : 'warn'}
+                action={
+                  <Button size="xs" variant="secondary" loading={stopLocal === 'asking'} onClick={stopLocalTurn} data-stop-local="">
+                    {COPY.stopLocal}
+                  </Button>
+                }>
+                {stopLocal === 'failed' ? COPY.stopLocalFailed : COPY.localStillRunning}
+              </InlineNotice>
+            )
+          )}
         </div>
       ) : !locked && remoteComputers.length === 0 ? (
         <InlineNotice tone="neutral">{COPY.noComputers}</InlineNotice>
       ) : (
         <div className="cloud-handoff-body">
+          {trail && !locked && (
+            <div className="cloud-handoff-trail" data-cloud-handoff-trail="">
+              <Icon icon={CheckCircle2} size={14} />
+              <span>{COPY.trailLine(dateTime(trail.at), trailComputer?.name ?? trail.hostName, trail.mode === 'agent')}</span>
+              {trailComputer && (
+                <Button size="xs" variant="secondary" onClick={openTrail}>
+                  {COPY.trailOpen}
+                </Button>
+              )}
+              <Tooltip content={COPY.trailForgetTip}>
+                <Button size="xs" variant="ghost" onClick={() => forgetCloudHandoffTrail(sourceKey)}>
+                  {COPY.trailForget}
+                </Button>
+              </Tooltip>
+            </div>
+          )}
           {submitError && !inspectError && <InlineNotice tone="error">{submitError}</InlineNotice>}
           <div className="cloud-handoff-top">
             <div className="ui-field">
@@ -731,33 +852,6 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
                 <label className="ui-field-label" htmlFor="cloud-handoff-computer">
                   {COPY.computer}
                 </label>
-                {reachability && targetOnline && (
-                  <div className="cloud-handoff-reach">
-                    <Tooltip
-                      content={
-                        reachability.relayConnected
-                          ? COPY.relayConnectedTip
-                          : reachability.relayConfigured
-                            ? COPY.relayConfiguredOnlyTip
-                            : COPY.relayMissingTip
-                      }>
-                      <span className="cloud-handoff-pill" data-ok={reachability.relayConnected ? 'true' : 'false'} tabIndex={0}>
-                        <Icon icon={reachability.relayConnected || reachability.relayConfigured ? Radio : WifiOff} size={12} />
-                        {reachability.relayConnected
-                          ? COPY.relayConnected
-                          : reachability.relayConfigured
-                            ? COPY.relayConfiguredOnly
-                            : COPY.relayMissing}
-                      </span>
-                    </Tooltip>
-                    {reachability.pushConfigured && (
-                      <span className="cloud-handoff-pill" data-ok="true">
-                        <Icon icon={Bell} size={12} />
-                        {COPY.pushConfigured}
-                      </span>
-                    )}
-                  </div>
-                )}
               </div>
               <select
                 id="cloud-handoff-computer"
@@ -798,6 +892,8 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
               />
             </div>
           </div>
+
+          {lid && targetOnline && <LidCheckPanel key={`${effectiveHostId}:${lid.verdict}`} check={lid} />}
 
           {inspecting && (
             <div className="cloud-handoff-loading">
@@ -962,6 +1058,32 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
                 </div>
               )}
 
+              {activeMode === 'code' && !locked && localWork && leavesWorkBehind(localWork) ? (
+                <InlineNotice tone="warn">
+                  {COPY.workBehind(
+                    selectedComputer?.name ?? effectiveHostId,
+                    localWork.uncommitted,
+                    localWork.unpushed,
+                    localWork.neverPushed,
+                  )}
+                </InlineNotice>
+              ) : (
+                activeMode === 'code'
+                && !locked
+                && localWork?.head
+                && shownBaseline.fullCommit
+                && matchedByRepo
+                && !sameCommit(localWork.head, shownBaseline.fullCommit) && (
+                  <InlineNotice tone="neutral">
+                    {COPY.baselineDiffers(
+                      selectedComputer?.name ?? effectiveHostId,
+                      localWork.head.slice(0, 7),
+                      shownBaseline.fullCommit.slice(0, 7),
+                    )}
+                  </InlineNotice>
+                )
+              )}
+
               <div className="ui-field">
                 <div className="cloud-handoff-label-row">
                   <label className="ui-field-label" htmlFor="cloud-handoff-brief">
@@ -986,12 +1108,14 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
                 />
               </div>
 
-              <Tooltip content={COPY.approvalCaveatTip}>
-                <p className="cloud-handoff-caveat" tabIndex={0}>
-                  <Icon icon={ShieldAlert} size={14} />
-                  <span>{COPY.approvalCaveat}</span>
-                </p>
-              </Tooltip>
+              {!lid && (
+                <Tooltip content={COPY.approvalCaveatTip}>
+                  <p className="cloud-handoff-caveat" tabIndex={0}>
+                    <Icon icon={ShieldAlert} size={14} />
+                    <span>{COPY.approvalCaveat}</span>
+                  </p>
+                </Tooltip>
+              )}
             </>
           )}
 

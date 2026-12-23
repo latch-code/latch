@@ -241,6 +241,7 @@ import {
   type AppDataEvent,
   type AppUpdatedEvent,
   type AppSnapshot,
+  type HostReachability,
   type CommandDetection,
   type Approval,
   type ApprovalReceipt,
@@ -2781,6 +2782,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
     const enrollments = new EnrollmentService({ hostId, devices, presence, audit, directory: authDir, now })
     const relayProfiles = await RelayProfiles.open(dataDir)
+    /**
+     * What still reaches the person once every computer is closed. Phones are counted from the device registry and the
+     * push subscriptions, never from who is connected now: a phone in a pocket is not connected and still answers.
+     */
+    const hostReachability = (): HostReachability => {
+      const relayConfigured = bookRelays(relayProfiles.snapshot()).length > 0
+      const phones = devices.approverPhones()
+      return {
+        relayConfigured,
+        relayConnected: relayConfigured && nativeRoutes.relayConnectedCount() > 0,
+        pushConfigured: Boolean(pushChannels && pushChannels.enabledCount() > 0),
+        phonePaired: phones.length > 0,
+        phoneAlerts: Boolean(nativePush && phones.some(id => nativePush!.subscribed(id))),
+      }
+    }
     await excludeFromBackup([join(dataDir, 'native')], { log })
     const relayDirectory = await HostRelayDirectory.open({
       dataDir,
@@ -24796,9 +24812,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 return { id: agent.id, name: agent.name, available }
               })
           : []
-        const relayConfigured = bookRelays(relayProfiles.snapshot()).length > 0
-        const relayConnected = relayConfigured && nativeRoutes.relayConnectedCount() > 0
-        const pushConfigured = Boolean(pushChannels && pushChannels.enabledCount() > 0)
         recheck(caller, 'run')
         json(res, {
           hostId,
@@ -24808,7 +24821,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           workspaces,
           agents,
           canDeliverAgent: allowAgents && agents.length > 0 && catalogFeatures(caller)?.agentDelivery === true,
-          reachability: { relayConfigured, relayConnected, pushConfigured },
+          reachability: hostReachability(),
         })
         return
       }
@@ -24899,11 +24912,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           uiMode,
           ...(options.codeBuild ? { hostBuild: options.codeBuild } : {}),
           ...(uiBuild ? { build: uiBuild } : {}),
-          reachability: {
-            relayConfigured: bookRelays(relayProfiles.snapshot()).length > 0,
-            relayConnected: bookRelays(relayProfiles.snapshot()).length > 0 && nativeRoutes.relayConnectedCount() > 0,
-            pushConfigured: Boolean(pushChannels && pushChannels.enabledCount() > 0),
-          },
+          reachability: hostReachability(),
           timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
           hostTime: hostTime(),
         }

@@ -1172,6 +1172,26 @@ describe('native Host entry with existing authorization', () => {
     expect(sequenceOf(checkpoint.frames[0]!.id)).toBeGreaterThanOrEqual(beforeBurst + 8)
   })
 
+  it('reports whether a phone that can approve is paired, from the registry and not from who is connected', async () => {
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+    cleanup.push(() => host.close())
+    const owner = await host.enroll({ listener: 'unix' })
+    type Reach = { reachability: { relayConfigured: boolean; phonePaired?: boolean; phoneAlerts?: boolean } }
+    // Another desktop is not a phone.
+    expect((await owner.json<Reach>('handoff-target')).reachability).toMatchObject({ phonePaired: false, phoneAlerts: false })
+    const phone = await pair(host, owner)
+    phone.client.close()
+    // The phone is in a pocket, not connected: it still counts. No push subscription, so no alerts.
+    expect((await owner.json<Reach>('handoff-target')).reachability).toMatchObject({
+      relayConfigured: false,
+      phonePaired: true,
+      phoneAlerts: false,
+    })
+    expect((await owner.json<Reach>('snapshot')).reachability).toMatchObject({ phonePaired: true, phoneAlerts: false })
+    await host.host.security.devices.revoke(phone.deviceId, 'manual', { listener: 'host' })
+    expect((await owner.json<Reach>('handoff-target')).reachability).toMatchObject({ phonePaired: false, phoneAlerts: false })
+  })
+
   it('grants the fixed phone scopes and all data through exactly one confirmation', async () => {
     const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
     cleanup.push(() => host.close())
