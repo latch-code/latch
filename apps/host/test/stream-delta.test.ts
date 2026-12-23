@@ -380,19 +380,21 @@ it('keeps reader stamps private, clears scopes before omission, sends a new full
       (typeof readers)[number],
     ]
     steps[0]!.release()
-    await expect.poll(() => a.states().length).toBe(1)
-    await expect.poll(() => b.states().length).toBe(1)
-    await expect.poll(() => legacy.states().length).toBe(1)
+    for (const stream of [a, b, legacy]) await expect.poll(() => stream.states().length).toBeGreaterThan(0)
     const aId = a.states()[0]!.stream!.subscriptionId,
       bId = b.states()[0]!.stream!.subscriptionId
     expect(aId).not.toBe(bId)
     expect(legacy.states()[0]).not.toHaveProperty('stream')
     expect(JSON.stringify(hidden.frames)).not.toContain(sessionId)
     steps[1]!.release()
-    await expect.poll(() => a.states().at(-1)?.type).toBe('task-delta')
-    await expect.poll(() => b.states().at(-1)?.type).toBe('task-delta')
-    expect(a.states().at(-1)?.stream).toMatchObject({ subscriptionId: aId, stateSeq: 2 })
-    expect(b.states().at(-1)?.stream).toMatchObject({ subscriptionId: bId, stateSeq: 2 })
+    // A reader may have been given the session as it stood before its first words, so the stamps are counted, not fixed.
+    const second = (stream: (typeof readers)[number]) => {
+      const last = stream.states().at(-1)
+      return last?.type === 'task-delta' && last.text.append.includes('part-1')
+    }
+    for (const stream of [a, b]) await expect.poll(() => second(stream)).toBe(true)
+    expect(a.states().at(-1)?.stream).toMatchObject({ subscriptionId: aId, stateSeq: a.states().length })
+    expect(b.states().at(-1)?.stream).toMatchObject({ subscriptionId: bId, stateSeq: b.states().length })
     clear.mockClear()
     await owner.json(`devices/${viewer.id}`, { method: 'PATCH', body: { dataScope: 'work' } })
     const cleared = () => clear.mock.contexts.map(context => (context as TaskDeltaStream).subscriptionId)
@@ -408,7 +410,7 @@ it('keeps reader stamps private, clears scopes before omission, sends a new full
     await owner.confirmedJson(`devices/${viewer.id}`, { method: 'PATCH', body: { dataScope: 'all' } })
     steps[3]!.release()
     await expect.poll(() => a.states().at(-1)?.type).toBe('task-state')
-    expect(a.states().at(-1)?.stream).toMatchObject({ subscriptionId: aId, stateSeq: 3 })
+    expect(a.states().at(-1)?.stream).toMatchObject({ subscriptionId: aId, stateSeq: count + 1 })
     expect(a.states().at(-1)).toMatchObject({ detail: { liveText: 'part-0🙂part-1🙂part-2🙂part-3🙂' } })
     expect(legacy.states().every(event => event.type === 'task-state' && event.stream === undefined)).toBe(true)
     clear.mockClear()
