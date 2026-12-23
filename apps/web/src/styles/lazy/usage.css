@@ -230,6 +230,10 @@
   .usage-body > .usage-views {
     justify-self: stretch;
   }
+  .usage-surface-fallback > .ui-loading {
+    min-height: 176px;
+    justify-content: center;
+  }
   .usage-scope {
     display: flex;
     align-items: center;

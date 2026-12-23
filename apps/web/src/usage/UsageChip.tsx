@@ -23,6 +23,7 @@ import {
   type MarkPart,
 } from './limits.ts'
 import { armQuotaReset, forgetQuotaResets, openUsage, refreshLimits, useQuotaResetState, type UsageRequest } from './surface.ts'
+import { preloadUsageSurface } from './UsageSurface.tsx'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 
 /** Matches the Host's freshness window so a visible chip asks again once its reading ages out or a window resets. */
@@ -161,6 +162,8 @@ function LimitChip({
           data-state={state}
           aria-label={COPY.chipLabel(label, ariaText ?? parts.map(partReads).join(' · '))}
           aria-haspopup="dialog"
+          onPointerEnter={preloadUsageSurface}
+          onFocus={preloadUsageSurface}
           onClick={() => {
             openUsage(api, request)
           }}>
@@ -287,6 +290,8 @@ export const ComposerQuotaResetNotice = memo(function ComposerQuotaResetNotice({
           <Button
             size="xs"
             variant="outline"
+            onPointerEnter={preloadUsageSurface}
+            onFocus={preloadUsageSurface}
             onClick={() => {
               openUsage(api, { view: 'limits', harnessId: harness.id })
             }}>
@@ -309,6 +314,8 @@ export const ComposerQuotaResetNotice = memo(function ComposerQuotaResetNotice({
           size="xs"
           variant="outline"
           disabled={offline}
+          onPointerEnter={preloadUsageSurface}
+          onFocus={preloadUsageSurface}
           onClick={() => {
             armQuotaReset(api, harness.id)
             openUsage(api, { view: 'limits', harnessId: harness.id, armReset: true })

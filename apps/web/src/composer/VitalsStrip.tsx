@@ -4,6 +4,7 @@ import { ICON_STROKE, Popover, Tooltip } from '@latch-code/ui'
 import type { HarnessInfo, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { exactTokens, formatTokens } from '../format.ts'
 import { openUsage } from '../usage/surface.ts'
+import { preloadUsageSurface } from '../usage/UsageSurface.tsx'
 import { useApi } from '../core/hostScope.tsx'
 import { hasVitals, sessionVitals, type SessionVitals } from './vitals.ts'
 import { harnessName } from '../core/harnessName.ts'
@@ -147,6 +148,8 @@ function VitalsStrip({
         className="vitals-item"
         data-item="tokens"
         aria-haspopup="dialog"
+        onPointerEnter={preloadUsageSurface}
+        onFocus={preloadUsageSurface}
         // What was used, never the plan's limits: those are the quota mark's own.
         onClick={() => {
           openUsage(api, { view: 'usage' })

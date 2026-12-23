@@ -1,6 +1,6 @@
-import { useEffect } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import type { AppSnapshot, HarnessInfo } from '@latch-code/protocol'
-import { Button, Modal, Spinner } from '@latch-code/ui'
+import { Button, Modal, ModalHeader, Spinner } from '@latch-code/ui'
 import { harnessName } from '../composerChoice.ts'
 import { deferredComponent } from '../components/DeferredContent.tsx'
 import { formatTokens } from '../format.ts'
@@ -48,9 +48,21 @@ const COPY = defineCopy(
   },
 )
 
+function UsageSurfaceFallback({ children }: { children: ReactNode }) {
+  useLocale()
+  const api = useApi()
+  return (
+    <>
+      <ModalHeader title={COPY.title} onClose={() => closeUsage(api)} />
+      <div className="ui-modal-body usage-body usage-surface-fallback">{children}</div>
+    </>
+  )
+}
+
 const UsageSurfaceBody = deferredComponent<Parameters<typeof UsageBodyView>[0]>(
   () => import('./UsageSurfaceBody.tsx').then(module => ({ default: module.UsageBody })),
   () => COPY.title,
+  (_props, body) => <UsageSurfaceFallback>{body}</UsageSurfaceFallback>,
 )
 
 export function preloadUsageSurface(): void {
