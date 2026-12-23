@@ -2209,6 +2209,7 @@
     display: grid;
     gap: var(--sp-16);
     min-width: 0;
+    overflow-anchor: none;
   }
   .plugin-detail-view[data-surface='workspace'] {
     gap: var(--sp-20);
@@ -2659,8 +2660,9 @@
   .plugin-settings-page > .ui-loading {
     position: absolute;
     inset: 0;
-    display: grid;
-    place-content: center;
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
   .plugin-settings-page:not([data-phase='ready']) .app-frame {
     opacity: 0;

@@ -153,8 +153,9 @@
 .plugin-panel-page-body > .ui-loading {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-content: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .plugin-panel-page-body > .ui-empty,
 .plugin-panel-page-body > .ui-error-state {

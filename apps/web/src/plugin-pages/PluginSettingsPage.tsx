@@ -57,6 +57,8 @@ export const PluginSettingsPage = memo(function PluginSettingsPage({
   const failures = useRef(0)
   const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [phase, setPhase] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const phaseRef = useRef(phase)
+  phaseRef.current = phase
   const [reported, setReported] = useState<number | undefined>(undefined)
   const ref = useApi().scope + appRef(page)
   const version = `${page.revision}:${page.bundleHash ?? ''}:${page.status}`
@@ -67,9 +69,13 @@ export const PluginSettingsPage = memo(function PluginSettingsPage({
   }, [])
   const handleHeight = useCallback(
     (px: number) => {
-      setReported(px)
       const bounded = settingsFrameHeight(px)
-      if (bounded !== undefined) rememberedHeights.set(ref, bounded)
+      if (bounded !== undefined) {
+        rememberedHeights.set(ref, bounded)
+        // Apply immediately when visible so frame resize lands without waiting an extra React commit frame.
+        if (phaseRef.current === 'ready' && surface.current) surface.current.style.height = `${bounded}px`
+      }
+      setReported(px)
     },
     [ref],
   )
@@ -139,9 +145,9 @@ export const PluginSettingsPage = memo(function PluginSettingsPage({
         />
       </>
     )
-  // Sized to the page once drawn; while reopening a previously measured page, hold its last height to avoid layout jump.
+  // Sized to the page once drawn; hold any previously measured height until the new height arrives to avoid layout jump.
   const measuredHeight = phase === 'ready' ? settingsFrameHeight(reported) : undefined
-  const height = measuredHeight ?? (phase === 'loading' ? rememberedHeights.get(ref) : undefined)
+  const height = measuredHeight ?? (phase !== 'failed' ? rememberedHeights.get(ref) : undefined)
   return (
     <div
       ref={surface}
