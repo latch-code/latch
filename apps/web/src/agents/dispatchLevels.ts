@@ -18,8 +18,8 @@ export const LEVEL_COPY = defineCopy(
       },
       smart: {
         title: '熟活直接做',
-        description: '同一个项目、同一套配置，你确认过一次之后，同样的活直接派出。换项目、换配置时还是先给你看。',
-        more: '只记最近确认的那一次；换一台设备或 Latch 重启后会再问。同项目、同配置的多项独立工作树任务算同样的活。追问已派出的会话不再问，除非那个会话执行操作时可能不先询问。同时咨询其他 Agent 时仍先给你看。',
+        description: '你确认过一次之后，在同一个项目、用同一套配置再派活时直接派出，任务内容不同也一样。换项目、换配置时还是先给你看。',
+        more: '只记最近确认的那一次；换一台设备或 Latch 重启后会再问。同项目、同配置的多项独立工作树任务也直接派出。追问已派出的会话不再问，除非那个会话执行操作时可能不先询问。同时咨询其他 Agent 时仍先给你看。',
       },
       defaults: {
         title: '放手做',
@@ -30,8 +30,8 @@ export const LEVEL_COPY = defineCopy(
     details: '这一档的细则',
     actions: {
       read: '读代码、PR 和评论',
-      repeat: '派出你确认过的同样的活',
-      fresh: '派出新的活（默认配置）',
+      repeat: '在你确认过的项目里，用同一套配置再派活',
+      fresh: '第一次在一个项目里派活（默认配置）',
       wider: '团队分工、换配置、放宽编辑权限',
       deliver: '提交、推送、开 PR',
       merge: '合并 PR',
@@ -41,7 +41,7 @@ export const LEVEL_COPY = defineCopy(
     verified: '不管哪一档，交回的活都先经 Latch 核对。',
     marks: { smart: '熟活直接派', defaults: '派活不先问你' },
     markLines: {
-      smart: ['你确认过的活，在同一个项目、用同一套配置再派时不先问你。', '新的活、换项目或换配置时还是先问你。'],
+      smart: ['你确认过一次之后，在同一个项目、用同一套配置再派活时不先问你，任务内容不同也一样。', '换项目或换配置时还是先问你。'],
       defaults: ['按默认配置派出代码会话，不先出任务卡。', '团队分工、换配置、放宽编辑权限时还是先问你。'],
     },
     press: '提交、推送、开 PR 要你按一下，合并 PR 永远要你来。',
@@ -58,8 +58,8 @@ export const LEVEL_COPY = defineCopy(
       smart: {
         title: 'Repeat work directly',
         description:
-          'After you confirm once, the same work in the same project with the same settings starts directly. Another project or other settings still come to you first.',
-        more: 'Only the latest confirmation counts, and it asks again from another device or after Latch restarts. Several tasks with the same project and settings in separate worktrees count as the same work. Follow-ups to a dispatched session start directly, unless that session may act without asking. Plans that also consult other Agents still come to you first.',
+          'After you confirm once, later work in the same project with the same settings starts directly, whatever the task. Another project or other settings still come to you first.',
+        more: 'Only the latest confirmation counts, and it asks again from another device or after Latch restarts. Several tasks with the same project and settings in separate worktrees also start directly. Follow-ups to a dispatched session start directly, unless that session may act without asking. Plans that also consult other Agents still come to you first.',
       },
       defaults: {
         title: 'Hands-off',
@@ -71,8 +71,8 @@ export const LEVEL_COPY = defineCopy(
     details: 'Details of this level',
     actions: {
       read: 'Read code, PRs and comments',
-      repeat: 'Dispatch the same work you confirmed',
-      fresh: 'Dispatch new work (default settings)',
+      repeat: 'Dispatch again in a project you confirmed, with the same settings',
+      fresh: 'Dispatch in a project for the first time (default settings)',
       wider: 'Teams, other settings, broader edit permissions',
       deliver: 'Commit, push, open a PR',
       merge: 'Merge a PR',
@@ -89,8 +89,8 @@ export const LEVEL_COPY = defineCopy(
     marks: { smart: 'Repeat work unasked', defaults: 'Dispatches unasked' },
     markLines: {
       smart: [
-        'Work you confirmed starts without asking when it is dispatched again in the same project with the same settings.',
-        'New work, another project or other settings still ask you first.',
+        'After you confirm once, later work in the same project with the same settings starts without asking, whatever the task.',
+        'Another project or other settings still ask you first.',
       ],
       defaults: [
         'Code sessions start with the default settings, with no task card.',

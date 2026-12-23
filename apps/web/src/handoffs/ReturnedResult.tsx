@@ -1,6 +1,6 @@
 import { TextQuote } from 'lucide-react'
 import type { Handoff } from '@latch-code/protocol'
-import { Button, ICON_STROKE, EnterGlyph, FileGlyph, LockGlyph, MessageGlyph } from '@latch-code/ui'
+import { Button, ICON_STROKE, EnterGlyph, FileGlyph, LockGlyph, MessageGlyph, StatusWord } from '@latch-code/ui'
 import { MessageContent } from '../MessageContent.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { evidenceRow } from './model.ts'
@@ -32,7 +32,8 @@ const COPY = defineCopy(
  * 交回的结果 in the source's timeline, built from the handoff record, never a message: the summary, each piece of evidence
  * as a link (or 无权查看 when this reader may not read it), and 带入输入框, which only puts the summary in the draft. A
  * person's handoff stops here; the result of a Code session an Agent dispatched also reaches that Agent from the Host,
- * as a turn in this chat or with the person's next message here, so nobody needs to carry it over.
+ * as a turn in this chat or with the person's next message here, so nobody needs to carry it over. `agentDelivery` says
+ * on the card which of those happened, in the words the Agent's home uses, with the reason when the result still waits.
  */
 export function ReturnedResult({
   handoff,
@@ -42,6 +43,7 @@ export function ReturnedResult({
   onOpenMessage,
   onQuote,
   delivery,
+  agentDelivery,
 }: {
   handoff: Handoff
   targetTitle?: string | undefined
@@ -52,6 +54,8 @@ export function ReturnedResult({
   onQuote?: ((summary: string) => void) | undefined
   /** Absent when this device may not run the target session's delivery: the Agent's draft is then only shown. */
   delivery?: DeliveryAccess | undefined
+  /** Whether the Agent that dispatched the session has this result (`agentDeliveryWords`); absent for a person's handoff. */
+  agentDelivery?: { word: string; tone: 'running' | 'warn' | 'done' | 'failed'; reason?: string } | undefined
 }) {
   const result = handoff.result
   const draft = !handoff.contentRemoved && handoff.targetSessionId ? handoff.deliveryDraft : undefined
@@ -80,7 +84,13 @@ export function ReturnedResult({
             <VisibleText text={targetTitle} />
           </span>
         )}
+        {agentDelivery && (
+          <StatusWord className="handoff-result-delivery" tone={agentDelivery.tone} title={agentDelivery.reason}>
+            {agentDelivery.word}
+          </StatusWord>
+        )}
       </header>
+      {agentDelivery?.reason && <p className="handoff-result-reason">{agentDelivery.reason}</p>}
       <div className="handoff-result-body">
         {handoff.contentRemoved ? (
           <p className="handoff-muted">{COPY.removed}</p>
