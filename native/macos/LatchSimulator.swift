@@ -49,11 +49,12 @@
 //   0x85 gone          {"reason": "shutdown"|"not-found"}; the helper exits next.
 // Control payloads are at most 65 536 bytes. Diagnostics go to stderr as short lines, never picture content.
 //
-// Pacing and back-pressure: a timer at maxFps encodes only when the screen changed (frame callback or IOSurface seed),
-// plus one settling frame half a second after the last change, so an idle screen sends nothing. One encoded frame waits
-// for stdout at most: while it waits, ticks are skipped before encoding (the H.264 reference chain stays whole), and a
-// frame that cannot be queued is dropped and the next one forced to be a keyframe. Results never wait behind more than
-// the one frame being written.
+// Pacing and back-pressure: the screen's frame callback encodes at once when nearly an interval of maxFps has passed
+// since the last encode. A timer at maxFps covers the rest: a frame that came sooner, a screen whose callback stays
+// silent (IOSurface seed), a requested keyframe, and one settling frame half a second after the last change. An idle
+// screen sends nothing. One encoded frame waits for stdout at most: while it waits, ticks are skipped before encoding
+// (the H.264 reference chain stays whole), and a frame that cannot be queued is dropped and the next one forced to be a
+// keyframe. Results never wait behind more than the one frame being written.
 import CoreMedia
 import CoreVideo
 import Darwin
@@ -62,7 +63,7 @@ import IOSurface
 import ObjectiveC
 import VideoToolbox
 
-private let helperVersion = "1.0.0"
+private let helperVersion = "1.1.0"
 private let protocolVersion = 1
 private let requestLimit = 65_536
 private let frameLimit = 8 * 1_048_576
@@ -71,7 +72,7 @@ private let requestsInFlight = 64
 private let reasonLimit = 128
 private let bootedState: UInt64 = 3
 private let mainScreenType: UInt64 = 0
-private let keyframeIntervalSeconds = 5
+private let keyframeIntervalSeconds = 30
 private let settleNanoseconds: UInt64 = 500_000_000
 private let fpsRange = 1...60
 private let dimensionRange = 160...4096
@@ -317,6 +318,24 @@ private func codecAvailable(_ codec: CMVideoCodecType) -> Bool {
   return true
 }
 
+/** Both encoder probes on another thread: each creates a compression session, and attaching need not wait for that. */
+private final class CodecProbe: @unchecked Sendable {
+  private let group = DispatchGroup()
+  // Written once by the probe, read only after the group is done.
+  private var found = (h264: false, jpeg: false)
+
+  init() {
+    DispatchQueue.global(qos: .userInitiated).async(group: group) { [self] in
+      found = (h264: codecAvailable(kCMVideoCodecType_H264), jpeg: codecAvailable(kCMVideoCodecType_JPEG))
+    }
+  }
+
+  func wait() -> (h264: Bool, jpeg: Bool) {
+    group.wait()
+    return found
+  }
+}
+
 private func capabilities(frames: Result<Void, Unsupported>, h264: Bool, jpeg: Bool) -> [String: Any] {
   var framesEntry: [String: Any] = ["available": false]
   switch frames {
@@ -531,7 +550,8 @@ private final class Encoder {
       set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, NSNumber(value: keyframeIntervalSeconds))
       set(kVTCompressionPropertyKey_MaxKeyFrameInterval, NSNumber(value: keyframeIntervalSeconds * fps))
       set(kVTCompressionPropertyKey_ExpectedFrameRate, NSNumber(value: fps))
-      set(kVTCompressionPropertyKey_AverageBitRate, NSNumber(value: min(8_000_000, max(500_000, width * height * 4))))
+      let bitRate: Int = width * height * fps * 2 / 15
+      set(kVTCompressionPropertyKey_AverageBitRate, NSNumber(value: min(16_000_000, max(1_000_000, bitRate))))
     } else {
       set(kVTCompressionPropertyKey_Quality, NSNumber(value: 0.7))
     }
@@ -701,6 +721,8 @@ private final class Stream: RequestHandler, @unchecked Sendable {
   private var codec: Codec = .h264
   private var startedAt: UInt64 = 0
   private var pacing = FramePacing()
+  /** Uptime nanoseconds of the last tick that went on to encode, not of one with nothing due or stdout busy. */
+  private var lastAttemptAt: UInt64 = 0
   private var encodingFailures = 0
   private var described: [String: Any]?
   private var watcher: DispatchSourceTimer?
@@ -768,7 +790,7 @@ private final class Stream: RequestHandler, @unchecked Sendable {
     screen = device.state(nil)
     try device.register(
       registration, queue: queue,
-      frame: { [weak self] in self?.pacing.dirty = true },
+      frame: { [weak self] in self?.frameArrived() },
       surfaces: { [weak self] framebuffer, _ in self?.use(framebuffer) },
       properties: { [weak self] properties in self?.changed(properties) })
     registered = true
@@ -792,6 +814,7 @@ private final class Stream: RequestHandler, @unchecked Sendable {
     source = nil
     described = nil
     pacing = FramePacing()
+    lastAttemptAt = 0
     encodingFailures = 0
   }
 
@@ -816,13 +839,23 @@ private final class Stream: RequestHandler, @unchecked Sendable {
     pacing = FramePacing()
   }
 
+  private func frameArrived() {
+    pacing.dirty = true
+    tick()
+  }
+
   private func tick() {
     guard let settings, let surface, let source else { return }
     let now = DispatchTime.now().uptimeNanoseconds
+    // The frame callback and the timer both come here. Three quarters of an interval since the last encode absorbs
+    // their jitter and keeps maxFps a cap: a 60 Hz screen is encoded at 60 fps when maxFps is 60, every other frame
+    // when it is 30. What comes sooner stays dirty for the next callback or timer tick.
+    guard now &- lastAttemptAt >= UInt64(1_000_000_000 / settings.maxFps) * 3 / 4 else { return }
     let seed = IOSurfaceGetSeed(unsafeBitCast(surface, to: IOSurfaceRef.self))
     guard pacing.due(now, seed: seed) else { return }
     // Skipped before encoding while the last frame is still being written: nothing is lost from the reference chain.
     guard !output.busy else { return }
+    lastAttemptAt = now
     let width = CVPixelBufferGetWidth(source), height = CVPixelBufferGetHeight(source)
     let factor = min(1.0, Double(settings.maxDimension) / Double(max(width, height)))
     let outputWidth = max(16, Int(Double(width) * factor) & ~1), outputHeight = max(16, Int(Double(height) * factor) & ~1)
@@ -991,7 +1024,7 @@ private func isUDID(_ value: String) -> Bool {
     let slot = HandlerSlot()
     // SIGTERM keeps its default action (exit) until the stream can stop cleanly.
     startReader(slot, output)
-    let codecs = (h264: codecAvailable(kCMVideoCodecType_H264), jpeg: codecAvailable(kCMVideoCodecType_JPEG))
+    let probe = CodecProbe()
     let device: Device
     do {
       let developer = try developerDirectory()
@@ -1000,6 +1033,7 @@ private func isUDID(_ value: String) -> Bool {
       device = try Device.attach(udid: arguments[1], developer: developer)
     } catch {
       let failure = error as? Unsupported ?? Unsupported(reason: "failed")
+      let codecs = probe.wait()
       output.send(.capabilities, capabilities(frames: .failure(failure), h264: codecs.h264, jpeg: codecs.jpeg))
       if failure.reason == "device-not-found" || failure.reason == "device-not-booted" {
         output.send(.gone, ["reason": failure.reason == "device-not-found" ? "not-found" : "shutdown"])
@@ -1007,6 +1041,7 @@ private func isUDID(_ value: String) -> Bool {
       diagnose("frames unavailable: \(failure.reason)")
       output.finish(0)
     }
+    let codecs = probe.wait()
     let stream = Stream(output: output, device: device, codecs: codecs)
     output.send(.capabilities, capabilities(frames: .success(()), h264: codecs.h264, jpeg: codecs.jpeg))
     diagnose("attached")
