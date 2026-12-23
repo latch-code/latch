@@ -23,19 +23,21 @@ function snapshot(): LoadedFileTypeIcons | null {
   return loaded
 }
 
-/** Loads the material file-type lookup table and sprite once and caches them in memory. */
+/** Loads the material file-type lookup table and warms the SVG sprite once before swapping icons. */
 export function preloadFileTypeIcons(): Promise<void> {
   if (loaded) return Promise.resolve()
   if (!pending) {
-    pending = import('./fileTypeIcons.ts').then(
-      module => {
+    pending = import('./fileTypeIcons.ts')
+      .then(async module => {
+        if (typeof fetch === 'function' && module.materialSprite && !module.materialSprite.startsWith('data:')) {
+          await fetch(module.materialSprite, { credentials: 'same-origin' }).catch(() => undefined)
+        }
         loaded = { sprite: module.materialSprite, lookup: module.lookupMaterialIcon }
         for (const listener of listeners) listener()
-      },
-      () => {
+      })
+      .catch(() => {
         pending = null
-      },
-    )
+      })
   }
   return pending
 }

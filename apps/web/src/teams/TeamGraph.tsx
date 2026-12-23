@@ -1,15 +1,5 @@
-import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import {
-  TEAM_LIMITS,
-  type Approval,
-  type HarnessInfo,
-  type HostCatalog,
-  type TeamMember,
-  type TeamMemberDiff,
-  type TeamNote,
-  type TeamState,
-  type TeamSummary,
-} from '@latch-code/protocol'
+import { useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { TEAM_LIMITS, type HarnessInfo, type TeamMember, type TeamNote, type TeamState, type TeamSummary } from '@latch-code/protocol'
 import {
   Button,
   ChevronRightGlyph,
@@ -25,15 +15,12 @@ import {
 import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
 import { ConfirmDialog } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { ApprovalDrawer, type ApprovalDrawerProps, type ApprovalStatus } from '../composer/ApprovalDrawer.tsx'
-import { runClock } from '../conversation.ts'
-import type { UncertainChoice } from '../core/approvalDecision.ts'
+import { ApprovalDrawer } from '../composer/ApprovalDrawer.tsx'
 import { harnessName } from '../core/harnessName.ts'
-import { parseTime, useHostNow, useTicker } from '../core/hostClock.ts'
-import { formatNumber, useLocale } from '../core/i18n.ts'
-import type { ApprovalGate, DeviceAccess } from '../core/permissions.ts'
+import { useLocale } from '../core/i18n.ts'
 import { TEAM_COPY, endWords, keptWords, memberWords } from './copy.ts'
-import { MEMBER_TONE, endMark, memberAtWork, memberEnded, teamOpen } from './model.ts'
+import { endMark, memberAtWork, memberEnded, teamOpen } from './model.ts'
+import { MemberDiffBadge, MemberState, MemberTile, TeamPageContext, type TeamPage } from './teamPrimitives.tsx'
 import { teamSummaryToPresetInput } from './presets.ts'
 import { useTeamDelete } from './start.ts'
 import { SaveTeamPresetDialog } from './TeamPresetBar.tsx'
@@ -54,67 +41,11 @@ import {
   useTeamMemberOp,
 } from './RoundControls.tsx'
 
-/** What the team's parts in a conversation need from the page around them. */
-export interface TeamPage {
-  harnesses: readonly HarnessInfo[]
-  openSession: (sessionId: string) => void
-  reveal: (messageId: string) => void
-  refresh: () => Promise<void>
-  canStop: boolean
-  onError: (error: string) => void
-  catalog?: HostCatalog | undefined
-  deviceId?: string | undefined
-  access?: Pick<DeviceAccess, 'legacy' | 'local' | 'admin' | 'scopes'> | undefined
-  dataScope?: 'work' | 'files' | 'all' | undefined
-  manageProviders?: ((providerId?: string) => void) | undefined
-  computer?: string | undefined
-  leadWorkspaceId?: string | undefined
-  leadHarnessId?: string | undefined
-  approvals?: readonly Approval[] | undefined
-  gateFor?: ((approval: Approval) => ApprovalGate) | undefined
-  approvalBusy?: ReadonlyMap<string, string> | undefined
-  statuses?: ReadonlyMap<string, ApprovalStatus> | undefined
-  onDecide?: ApprovalDrawerProps['onDecide'] | undefined
-  canRetryApproval?: ((choice: UncertainChoice) => boolean) | undefined
-  checkApproval?: (() => Promise<unknown>) | undefined
-}
-
-export const TeamPageContext = createContext<TeamPage | undefined>(undefined)
-
-export function MemberTile({
-  harnessId,
-  harnesses,
-  size = 16,
-}: {
-  harnessId: string
-  harnesses: readonly HarnessInfo[]
-  size?: 14 | 16 | 20
-}) {
-  const harness = harnesses.find(item => item.id === harnessId)
-  return harness ? <HarnessTile harness={harness} size={size} /> : <MarkTile mark={undefined} size={size} />
-}
+export { MemberDiffBadge, MemberState, MemberTile, TeamPageContext, type TeamPage }
 
 const memberHarnessName = (harnessId: string, harnesses: readonly HarnessInfo[]): string => {
   const harness = harnesses.find(item => item.id === harnessId)
   return harness ? harnessName(harness) : harnessId
-}
-
-/** Host-verified Git diff summary badge (`+added −removed`). */
-export function MemberDiffBadge({ diff }: { diff: TeamMemberDiff | undefined }): ReactNode {
-  if (!diff || diff.files === 0) return null
-  return (
-    <span className="team-diff-stat" title={TEAM_COPY.diffFiles(diff.files)}>
-      <span className="stat-add">+{formatNumber(diff.added)}</span>
-      {diff.removed > 0 && <span className="stat-del"> −{formatNumber(diff.removed)}</span>}
-    </span>
-  )
-}
-
-function Elapsed({ since }: { since: string }) {
-  useTicker('second')
-  const now = useHostNow()
-  const started = parseTime(since)
-  return started === undefined ? null : <span className="team-clock">{runClock(now - started)}</span>
 }
 
 /** Its changed files inside another member's scope: a small amber count, the paths on hover. */
@@ -338,15 +269,6 @@ function BlockerMark({ note }: { note: TeamNote | undefined }): ReactNode {
     <span className="team-blocker" title={note.text}>
       {TEAM_COPY.needsDecision}
     </span>
-  )
-}
-
-export function MemberState({ member }: { member: TeamMember }) {
-  return (
-    <StatusWord tone={member.held ? 'waiting' : MEMBER_TONE[member.state]} className="team-member-state">
-      {memberWords(member.state, member.held, member.stopAfterTurn)}
-      {member.state === 'running' && !member.held && member.startedAt && <Elapsed since={member.startedAt} />}
-    </StatusWord>
   )
 }
 

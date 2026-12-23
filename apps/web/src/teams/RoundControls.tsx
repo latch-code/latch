@@ -1,10 +1,9 @@
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   TEAM_LIMITS,
   type HostCatalog,
   type PromptQueueItem,
   type TaskDetail,
-  type TaskSummary,
   type TeamMember,
   type TeamMemberDelivery,
   type TeamSummary,
@@ -31,16 +30,10 @@ import {
   useTeamRound,
 } from './rounds.ts'
 import { useTeamStop } from './start.ts'
-import type { TeamPage } from './TeamGraph.tsx'
 import { makeTeamRow, TeamMemberList } from './TeamMemberList.tsx'
+import { RoundPageContext, type RoundPage, type TeamPage } from './teamPrimitives.tsx'
 
-/** What the round and mid-flight parts read of the page beyond `TeamPage`: the sessions and the teams. */
-export interface RoundPage {
-  tasks: readonly Pick<TaskSummary, 'id' | 'status' | 'archived'>[]
-  teams: readonly TeamSummary[] | undefined
-}
-
-export const RoundPageContext = createContext<RoundPage | undefined>(undefined)
+export { RoundPageContext, type RoundPage }
 
 /** The newest team of its session, on a device that may run: the one more work goes to. Older cards offer none. */
 export function takesWork(team: TeamSummary, page: TeamPage, rounds: RoundPage | undefined): rounds is RoundPage {

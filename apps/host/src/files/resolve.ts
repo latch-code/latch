@@ -64,7 +64,9 @@ export type ActionVerdict = { ok: true } | { ok: false; code: ActionRefusal }
 
 export interface ResolveOptions {
   roots: readonly FileRoot[]
-  protectedPaths: ProtectedPaths
+  /** Already-canonicalized existing directory roots (`realpath` + `isDirectory` verified by caller). */
+  canonicalRoots?: readonly FileRoot[]
+  protectedPaths: Pick<ProtectedPaths, 'contains'>
   home: string
   /** Test seam only; the Host never sets it. Runs after the path was resolved and checked, before the file is opened. */
   hooks?: { afterResolve?(realPath: string): Promise<void> }
@@ -269,7 +271,7 @@ export async function resolveReference(input: string, options: ResolveOptions): 
     ...(reference.line === undefined ? {} : { line: reference.line }),
     ...(reference.column === undefined ? {} : { column: reference.column }),
   }
-  const roots = await realRoots(options.roots)
+  const roots = options.canonicalRoots ?? (await realRoots(options.roots))
   const primary = roots[0]
   if (!primary) return { status: 'missing', ...position }
   const candidate = isAbsolute(reference.path) ? resolve(reference.path) : resolve(primary.path, reference.path)
@@ -279,7 +281,7 @@ export async function resolveReference(input: string, options: ResolveOptions): 
 
 /** Resolves a file again by the folder and relative path recorded for it (a handle). */
 export async function resolveRecorded(rootId: string, relativePath: string, options: ResolveOptions): Promise<Resolution> {
-  const roots = await realRoots(options.roots)
+  const roots = options.canonicalRoots ?? (await realRoots(options.roots))
   const root = roots.find(item => item.id === rootId)
   if (!root || relativePath.split('/').some(part => part === '..' || part === '')) return { status: 'missing' }
   return resolveCandidate(resolve(root.path, ...relativePath.split('/')), [root], options)

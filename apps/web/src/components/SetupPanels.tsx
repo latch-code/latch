@@ -112,6 +112,7 @@ function SetupPanel({
   const head = useRef<HTMLElement>(null)
   // The panel replaces what had focus: the first control in it takes it.
   useEffect(() => {
+    ProviderAddForm.preload()
     head.current?.parentElement?.querySelector<HTMLElement>('input, button:not([aria-disabled="true"])')?.focus({ preventScroll: true })
   }, [panelId])
   return (

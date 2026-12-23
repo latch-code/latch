@@ -806,7 +806,7 @@ class HarnessRuntime implements Bridge {
   private readonly live = new Map<string, LiveStep>()
   private readonly notifications = new SessionNotifications()
   /** Frozen message snapshots per session so Host `observeHistory` and entity caches hit O(1) reference equality. */
-  private readonly detailMessagesCache = new Map<string, { revision: number; messages: Message[] }>()
+  private readonly detailMessagesCache = new Map<string, { revision: number; source: readonly Message[]; messages: Message[] }>()
   /** Per-session commit queues so concurrent sessions serialize independently without blocking each other. */
   private readonly sessionQueues = new Map<string, Promise<void>>()
   /** Serializes index-level mutations (`createTask`, `remove`) and custom-store commits. */
@@ -1419,7 +1419,7 @@ class HarnessRuntime implements Bridge {
     return structuredClone(
       Object.values(this.state.tasks)
         .map(task => this.projected(task))
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+        .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0)),
     )
   }
 
@@ -1454,8 +1454,8 @@ class HarnessRuntime implements Bridge {
     if (
       cached
       && cached.revision === task.revision
-      && cached.messages.length === task.messages.length
-      && cached.messages.every((row, index) => row === task.messages[index])
+      && (cached.source === task.messages
+        || (cached.messages.length === task.messages.length && cached.messages.every((row, index) => row === task.messages[index])))
     ) {
       this.detailMessagesCache.delete(sessionId)
       this.detailMessagesCache.set(sessionId, cached)
@@ -1464,7 +1464,7 @@ class HarnessRuntime implements Bridge {
     const messages = task.messages.map(deepFreezeMessage)
     Object.freeze(messages)
     this.detailMessagesCache.delete(sessionId)
-    this.detailMessagesCache.set(sessionId, { revision: task.revision, messages })
+    this.detailMessagesCache.set(sessionId, { revision: task.revision, source: task.messages, messages })
     while (this.detailMessagesCache.size > 128) this.detailMessagesCache.delete(this.detailMessagesCache.keys().next().value!)
     return messages
   }

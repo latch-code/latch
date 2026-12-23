@@ -4,6 +4,7 @@ import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import { defineCopy } from '../core/i18n.ts'
+import { preloadPanel } from '../panel/lazyPanels.tsx'
 import { preloadTerminalPanel } from './TerminalDock.tsx'
 
 const COPY = defineCopy(
@@ -55,6 +56,12 @@ export function WorkbenchPanes({ shell }: { shell: ShellState }) {
           icon={PanelRightGlyph}
           shortcut={shortcutKeys('side-panel', desktop) ?? undefined}
           pressed={panelOpen}
+          onPointerEnter={() => {
+            if (shell.panelSelected) preloadPanel(shell.panelSelected)
+          }}
+          onFocus={() => {
+            if (shell.panelSelected) preloadPanel(shell.panelSelected)
+          }}
           onClick={event => shell.togglePanel(event.detail === 0)}
         />
       )}

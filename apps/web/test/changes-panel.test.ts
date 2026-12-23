@@ -243,6 +243,20 @@ describe('the scope menu', () => {
     ])
     expect(droppedTurns(numbers, [{ turnId: 'b' }, { turnId: 'c' }])).toBe(1)
   })
+  it('offsets turn numbers and aged-out counts from earlier paged history without loading older pages', () => {
+    const paged = [
+      { role: 'user' as const, turnId: 't41' },
+      { role: 'user' as const, steered: true as const, turnId: 't41' },
+      { role: 'assistant' as const },
+      { role: 'user' as const, turnId: 't42' },
+    ]
+    const numbers = turnNumbers(paged, 40)
+    expect([...numbers]).toEqual([
+      ['t41', 41],
+      ['t42', 42],
+    ])
+    expect(droppedTurns(numbers, [{ turnId: 't42' }], 40)).toBe(41)
+  })
   it('does not call a turn aged out because its start is not on record yet', () => {
     const numbers = turnNumbers(messages)
     expect(droppedTurns(numbers, [{ turnId: 'a' }, { turnId: 'b' }])).toBe(0)

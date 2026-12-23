@@ -1,3 +1,4 @@
+import { PluginMarketplace, preloadSettings } from './lazyRoutes.tsx'
 import { SHELL_COPY } from './copy.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { ArrowLeft, CloudUpload, Store } from 'lucide-react'
@@ -30,7 +31,7 @@ import { ShellUpdateCheck } from './UpdateCheck.tsx'
 import { WorkbenchPanes } from './WorkbenchPanes.tsx'
 import { HeadComputer, WorkbenchComputer } from './WorkbenchNav.tsx'
 import { ViewSwitch } from './ViewSwitch.tsx'
-import { canOfferCloudHandoff } from '../handoffs/CloudHandoffDialog.tsx'
+import { canOfferCloudHandoff } from '../handoffs/canOfferCloudHandoff.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import { defineCopy, plural } from '../core/i18n.ts'
 
@@ -244,13 +245,23 @@ export function TitleBar({
           </div>
           <div className="titlebar-views">
             <NotificationCenter shell={shell} />
-            {shell.canBrowseMarketplace && <IconButton label={SHELL_COPY.marketplace} icon={Store} onClick={shell.openMarketplace} />}
+            {shell.canBrowseMarketplace && (
+              <IconButton
+                label={SHELL_COPY.marketplace}
+                icon={Store}
+                onPointerEnter={() => PluginMarketplace.preload()}
+                onFocus={() => PluginMarketplace.preload()}
+                onClick={shell.openMarketplace}
+              />
+            )}
             {shell.entries.includes('settings') && (
               <IconButton
                 label={SHELL_COPY.settings}
                 data-testid="open-settings"
                 icon={SettingsGlyph}
                 shortcut={shortcutKeys('settings', desktop !== null) ?? undefined}
+                onPointerEnter={() => preloadSettings()}
+                onFocus={() => preloadSettings()}
                 onClick={() => shell.goEntry('settings')}
               />
             )}
@@ -295,6 +306,8 @@ export function TitleBar({
                   icon={Store}
                   aria-current={shell.marketplace ? 'page' : undefined}
                   data-marketplace-nav=""
+                  onPointerEnter={() => PluginMarketplace.preload()}
+                  onFocus={() => PluginMarketplace.preload()}
                   onClick={shell.openMarketplace}
                 />
               )}
@@ -304,6 +317,8 @@ export function TitleBar({
                   data-testid={embedded ? 'open-computer-settings' : 'open-settings'}
                   icon={SettingsGlyph}
                   shortcut={embedded ? undefined : (shortcutKeys('settings', desktop !== null) ?? undefined)}
+                  onPointerEnter={() => preloadSettings()}
+                  onFocus={() => preloadSettings()}
                   onClick={() => shell.goEntry('settings')}
                 />
               )}

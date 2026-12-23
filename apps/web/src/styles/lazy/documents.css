@@ -776,10 +776,8 @@
   .syn-punctuation {
     color: var(--syn-punctuation);
   }
-  .syn-keyword {
-    font-weight: 600;
-  }
   /* Colour alone: a heavier keyword could re-wrap lines already laid out, and move the conversation when tokens land. */
+  .syn-keyword,
   .tool-output .syn-keyword {
     font-weight: 400;
   }

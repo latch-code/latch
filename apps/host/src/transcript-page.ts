@@ -637,7 +637,7 @@ function appendSyncWithEtag(
 export function taskDetailEntity(
   shown: TaskDetail,
   sync: { instanceId: string; revision: number; hostTime?: string },
-  variant?: 'tail',
+  variant?: string,
 ): { body: string; etag: string } {
   const { sync: _ignoredSync, ...withoutSync } = shown
   return appendSyncWithEtag(withoutSync, sync, variant)

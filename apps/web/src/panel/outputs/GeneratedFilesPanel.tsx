@@ -352,7 +352,10 @@ export function GeneratedFilesPanel({
   const openOutput = (file: SessionOutputFile) => (event: MouseEvent<HTMLButtonElement>) =>
     preview(event.currentTarget, file, () => onOpenFile({ root: file.root, path: file.path }))
 
-  const outputStamp = useMemo(() => messages.map(message => `${message.id}:${message.outputs?.length ?? 0}`).join(','), [messages])
+  const outputStamp = useMemo(() => {
+    const tail = messages.length > 32 ? messages.slice(-32) : messages
+    return `${messages.length}:${tail.map(message => `${message.id}:${message.outputs?.length ?? 0}`).join(',')}`
+  }, [messages])
   const fetchKey = `${sessionId}|${revision}|${outputStamp}|${reloadNonce}`
 
   useEffect(() => {

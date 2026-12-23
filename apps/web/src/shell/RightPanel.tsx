@@ -2,7 +2,7 @@ import { useCallback } from 'react'
 import { MOTION, usePresence } from '@latch-code/ui'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { fileContextKey } from '../preview/fileContext.ts'
-import { readsProjectFiles } from '@latch-code/protocol'
+import { earlierFacts, holdsOlder, readsProjectFiles } from '@latch-code/protocol'
 import { ProfileSlot } from '../agents/ProfileSlot.tsx'
 import { SessionPanels } from '../components/SessionPanels.tsx'
 import { harnessName } from '../composerChoice.ts'
@@ -33,7 +33,7 @@ import { currentShell } from '../core/shell.ts'
 import { sessionReadOnly } from '../core/permissions.ts'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
 import { returnFocus } from '../core/returnFocus.ts'
-import { useWholeHistory } from '../core/sessionHistory.ts'
+import { loadOlderHistory } from '../core/sessionHistory.ts'
 
 const COPY = defineCopy(
   {
@@ -159,9 +159,7 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
     phone,
     topHarness,
   } = shell
-  // Changes and outputs list the whole session's turns and files: shown, they read older turns not yet read.
   const panelVisible = shell.workspacePanelOpen && !shell.inspectedSubagentId
-  useWholeHistory(current, panelVisible && (panelSelected === 'changes' || panelSelected === 'outputs'))
   const offline = connection === 'reconnecting' || connection === 'offline'
   const onPanelEscape = useCallback(() => {
     if (pageMode && !document.querySelector('dialog[open], :popover-open')) shell.closeInfoPage()
@@ -227,6 +225,11 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
               <ChangesPanel
                 summary={summary}
                 messages={current?.messages ?? []}
+                earlierTurns={earlierFacts(current).turns}
+                hasOlderTurns={holdsOlder(current)}
+                onNeedOlderTurns={() => {
+                  void loadOlderHistory(summary.id)
+                }}
                 engine={topHarness ? harnessName(topHarness) : 'Harness'}
                 local={access.local}
                 canRun={access.scopes.has('run')}

@@ -37,7 +37,8 @@ import { PhoneTabBar } from './PhoneTabBar.tsx'
 import { NotificationCenter } from './NotificationCenter.tsx'
 import { TitleBar } from './TitleBar.tsx'
 import { RIGHT_PANEL_MIN } from './panelLayout.ts'
-import { preloadWhenIdle } from '../components/DeferredContent.tsx'
+import { deferredComponent, preloadWhenIdle } from '../components/DeferredContent.tsx'
+import { preloadFileTypeIcons } from '../components/FileTypeIcon.tsx'
 import {
   AgentsPage,
   AgentsSpaceList,
@@ -51,9 +52,10 @@ import {
 import { listedAgents } from '../agents/model.ts'
 import { ShellNewAgent, shellSidebarLinks, shellSpaces } from './SpaceNav.tsx'
 import { ConversationView } from './ConversationView.tsx'
-import { Overlays } from './Overlays.tsx'
+import { Overlays, preloadShellPalette } from './Overlays.tsx'
 import { OnboardingLayer } from '../onboarding/OnboardingLayer.tsx'
-import { canOfferCloudHandoff, CloudHandoffDialog } from '../handoffs/CloudHandoffDialog.tsx'
+import { canOfferCloudHandoff } from '../handoffs/canOfferCloudHandoff.ts'
+import type { CloudHandoffDialog as CloudHandoffDialogView } from '../handoffs/CloudHandoffDialog.tsx'
 import { EditLeaveGuard } from '../preview/EditLeaveGuard.tsx'
 import { EditorChooser } from '../components/OpenInEditor.tsx'
 import { RightPanel, SessionDraftEntry } from './RightPanel.tsx'
@@ -84,6 +86,12 @@ import { canEditPluginPackages } from '../settings/pluginAssets.ts'
 import { shellComputers, type ComputersView } from '../core/shell.ts'
 
 type Harness = ReturnType<typeof useHarness>
+
+const LazyCloudHandoffDialog = deferredComponent<Parameters<typeof CloudHandoffDialogView>[0]>(
+  () => import('../handoffs/CloudHandoffDialog.tsx').then(module => ({ default: module.CloudHandoffDialog })),
+  () => SHELL_COPY.settings,
+  () => null,
+)
 
 /**
  * The signed-in shell of one computer. Mounted once per device identity, so per-device state starts fresh, and bound to
@@ -221,12 +229,14 @@ export function AppShell({
   const counts = useMemo(() => boardCounts(listed.tasks, listed.items), [listed.tasks, listed.items])
   const agentsPending = shell.space === 'agents' || shell.waits.agents
   const boardPending = shell.preferences.workView === 'board' || counts.attention > 0
-  // Warm file previews and only the alternate surfaces warranted by the current space/attention once idle and connected.
+  // Warm file previews, file-type icons, palette, and warranted alternate surfaces once idle and connected.
   useEffect(() => {
     if (connection !== 'connected') return undefined
     return preloadWhenIdle(
       FilePreview,
       DocumentPreview,
+      { preload: () => void preloadFileTypeIcons() },
+      { preload: preloadShellPalette },
       ...(agentsPending ? [AgentsPage, AgentsSpaceList] : []),
       ...(boardPending ? [BoardSurface] : []),
     )
@@ -1134,7 +1144,7 @@ export function AppShell({
                 {phone && <DraftFilePanel shell={shell} />}
               </OnStage>
               <Overlays shell={shell} />
-              {cloudHandoffOpen && canOfferCloudHandoff(shell) && <CloudHandoffDialog shell={shell} onClose={closeCloudHandoff} />}
+              {cloudHandoffOpen && canOfferCloudHandoff(shell) && <LazyCloudHandoffDialog shell={shell} onClose={closeCloudHandoff} />}
               {ssh.dialogs}
               {/* The window's own, asked for from any computer's workbench: drawn once, by this Mac's shell. */}
               {!layer && <OnboardingLayer shell={shell} />}

@@ -8,7 +8,7 @@ import { KindGlyph } from '../conversation/KindGlyph.tsx'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { memberWords } from '../teams/copy.ts'
 import { MEMBER_TONE } from '../teams/model.ts'
-import { MemberTile } from '../teams/TeamGraph.tsx'
+import { MemberTile } from '../teams/teamPrimitives.tsx'
 import { agentState, type OverviewAgent } from './overviewAgents.ts'
 
 const COPY = defineCopy(

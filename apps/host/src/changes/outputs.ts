@@ -246,12 +246,27 @@ export async function listSessionOutputs(input: {
 }): Promise<SessionOutputsList> {
   const { guard, roots } = await openGuard(input.sessionId, input.folders, input.protectedPaths, input.managedHome)
   const creations = await collectCreations(input.messages, roots, input.git)
+  const items = [...creations.values()]
+  const inspected = new Array<{ item: (typeof items)[number]; disk?: Awaited<ReturnType<typeof inspectOnDisk>> }>(items.length)
+  let nextIndex = 0
+  const workers = Array.from({ length: Math.min(8, Math.max(1, items.length)) }, async () => {
+    while (true) {
+      const index = nextIndex++
+      if (index >= items.length) return
+      const item = items[index]!
+      const root = roots.find(entry => entry.id === item.root)
+      if (!root) {
+        inspected[index] = { item }
+        continue
+      }
+      inspected[index] = { item, disk: await inspectOnDisk(root, item.path, guard, item) }
+    }
+  })
+  await Promise.all(workers)
   const files: SessionOutputFile[] = []
-  for (const item of creations.values()) {
-    const root = roots.find(entry => entry.id === item.root)
-    if (!root) continue
-    const disk = await inspectOnDisk(root, item.path, guard, item)
-    if (disk.status === 'secret') continue
+  for (const entry of inspected) {
+    const { item, disk } = entry
+    if (!disk || disk.status === 'secret') continue
     const exists = disk.status === 'ok' || disk.status === 'too-large'
     const size = disk.status === 'ok' || disk.status === 'too-large' ? disk.size : item.size
     const matches = disk.status === 'ok' && item.sha256 !== undefined && disk.hash === item.sha256

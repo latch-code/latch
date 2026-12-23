@@ -98,11 +98,19 @@ function DiagramPreview({ source, renderFrame, kind, fallback }: DiagramProps & 
   const seen = useSeen(box)
   const [expanded, setExpanded] = useState(false)
   const cached = peekDiagramCache(kind, theme, source)
-  const [rendered, setRendered] = useState<{ theme: typeof theme; svg: string; label?: string } | undefined>(() =>
-    cached ? { theme, svg: cached.svg, ...(cached.label ? { label: cached.label } : {}) } : undefined,
+  const [rendered, setRendered] = useState<
+    { theme: typeof theme; svg: string; label?: string; size?: { width: number; height: number } } | undefined
+  >(() =>
+    cached
+      ? { theme, svg: cached.svg, ...(cached.label ? { label: cached.label } : {}), ...(cached.size ? { size: cached.size } : {}) }
+      : undefined,
   )
   const activeRendered =
-    rendered?.theme === theme ? rendered : cached ? { theme, svg: cached.svg, ...(cached.label ? { label: cached.label } : {}) } : undefined
+    rendered?.theme === theme
+      ? rendered
+      : cached
+        ? { theme, svg: cached.svg, ...(cached.label ? { label: cached.label } : {}), ...(cached.size ? { size: cached.size } : {}) }
+        : undefined
   const [url, setUrl] = useState('')
   const [failedTheme, setFailedTheme] = useState<typeof theme>()
   // The frame or the parent refused it, as opposed to running out of time: retrying cannot change that.
@@ -110,7 +118,10 @@ function DiagramPreview({ source, renderFrame, kind, fallback }: DiagramProps & 
   const { state: copyState, copy } = useCopy()
   const data = useMemo(() => new TextEncoder().encode(source).buffer, [source])
   const options = useMemo(() => ({ theme }), [theme])
-  const hint = useMemo(() => cached?.size ?? (kind === 'svg' ? drawingSizeHint(source) : undefined), [cached?.size, kind, source])
+  const hint = useMemo(
+    () => activeRendered?.size ?? cached?.size ?? (kind === 'svg' ? drawingSizeHint(source) : undefined),
+    [activeRendered?.size, cached?.size, kind, source],
+  )
   const failed = failedTheme === theme
   const rendering = show && !failed && !activeRendered && (kind !== 'svg' || seen)
   const visible = show && !failed && !!url
@@ -143,7 +154,12 @@ function DiagramPreview({ source, renderFrame, kind, fallback }: DiagramProps & 
     if (!isFrameEvent(value)) return
     if (value.type === 'diagram') {
       if (kind === 'svg' ? isSafeDrawingSvg(value.svg) : isSafeDiagramSvg(value.svg)) {
-        const entry = { svg: value.svg, ...(kind === 'svg' && value.label ? { label: value.label } : {}) }
+        const size = drawingSizeHint(value.svg)
+        const entry = {
+          svg: value.svg,
+          ...(kind === 'svg' && value.label ? { label: value.label } : {}),
+          ...(size ? { size } : {}),
+        }
         storeDiagramCache(kind, theme, source, entry)
         setRendered({ theme, ...entry })
       } else refuse()

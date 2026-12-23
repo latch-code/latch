@@ -1,3 +1,4 @@
+import '../styles/lazy/documents.css'
 import csvWorkerUrl from './csv.worker.ts?worker&url'
 import { trustedScriptUrl } from './runtime.ts'
 import { useCallback, useEffect, useRef, useState } from 'react'

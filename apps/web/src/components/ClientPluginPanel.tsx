@@ -16,6 +16,7 @@ import {
 } from '@latch-code/ui'
 import type { ContextPanelProps, SessionPanelProps, TaskDetail, TaskSummary, UiPanelInfo } from '@latch-code/protocol'
 import { MessageError, type HostApi } from '../core/api.ts'
+import { registerAuthorityCleanup } from '../core/authorityRegistry.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { useLasting } from '../hooks/useMounted.ts'
@@ -50,6 +51,10 @@ type ContextProps = ContextPanelProps
 type Panel = (props: SessionPanelProps | ContextProps) => ReactNode
 // Browsers retain failed ESM entries too. Keep the retry generation across component unmounts.
 const failedModules = new Map<string, number>()
+const loadedModules = new Map<string, Panel>()
+registerAuthorityCleanup(() => {
+  loadedModules.clear()
+})
 
 const MODULE_HASH = /^[a-f0-9]{64}$/u
 
@@ -123,7 +128,12 @@ export function ClientPluginPanel({
   const api = useApi()
   const [retry, setRetry] = useState(0)
   const key = JSON.stringify([panel.id, panel.moduleHash, retry])
-  const [loaded, setLoaded] = useState<{ key: string; component?: Panel; failed?: boolean } | null>(null)
+  const baseUrl = panelModuleUrl(api, panel)
+  const initialUrl = baseUrl ? `${baseUrl}${(failedModules.get(baseUrl) ?? 0) ? `?reload=${failedModules.get(baseUrl)}` : ''}` : undefined
+  const cachedPanel = initialUrl ? loadedModules.get(initialUrl) : undefined
+  const [loaded, setLoaded] = useState<{ key: string; component?: Panel; failed?: boolean } | null>(() =>
+    cachedPanel ? { key, component: cachedPanel } : null,
+  )
   const mounted = useRef(false)
   const lifetime = useRef<AbortController | null>(null)
   useLasting(() => {
@@ -143,10 +153,21 @@ export function ClientPluginPanel({
     }
     const attempt = failedModules.get(base) ?? 0
     const url = `${base}${attempt ? `?reload=${attempt}` : ''}`
+    const hit = loadedModules.get(url)
+    if (hit) {
+      setLoaded(prev => (prev?.key === key && prev.component === hit ? prev : { key, component: hit }))
+      return undefined
+    }
     void import(/* @vite-ignore */ url)
       .then((module: { default?: unknown }) => {
         if (typeof module.default !== 'function') throw new Error('Missing component')
-        if (current) setLoaded({ key, component: module.default as Panel })
+        const component = module.default as Panel
+        if (loadedModules.size >= 32) {
+          const oldest = loadedModules.keys().next().value
+          if (oldest !== undefined) loadedModules.delete(oldest)
+        }
+        loadedModules.set(url, component)
+        if (current) setLoaded({ key, component })
       })
       .catch(() => {
         if ((failedModules.get(base) ?? 0) === attempt) failedModules.set(base, attempt + 1)
@@ -157,7 +178,7 @@ export function ClientPluginPanel({
     }
   }, [key, panel.id, panel.moduleHash, api])
   const reload = () => setRetry(value => value + 1)
-  const current = loaded?.key === key ? loaded : null
+  const current = loaded?.key === key ? loaded : cachedPanel ? { key, component: cachedPanel } : null
   if (!api.own) return <InlineNotice>{COPY.otherComputer}</InlineNotice>
   if (current?.failed)
     return (

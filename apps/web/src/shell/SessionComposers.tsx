@@ -73,7 +73,7 @@ import { canHostAutoTeam, canStartTeam, supportsAutoTeam, supportsAutoTeamEdits,
 import { isPersonalChat, topicOwner } from '../agents/chat.ts'
 import { agentDefaultChoice, delegationMode, findAgent } from '../agents/model.ts'
 import { draftRound, leadTeamOf, memberChoices, useTeamRound } from '../teams/rounds.ts'
-import { MemberTile } from '../teams/TeamGraph.tsx'
+import { MemberTile } from '../teams/teamPrimitives.tsx'
 import { TEAM_COPY, memberWords } from '../teams/copy.ts'
 import { ComposerQuotaResetNotice, HarnessLimitChip, ServiceBudgetChip } from '../usage/UsageChip.tsx'
 import { ComposerControl, openControlWhenShown } from '../composer/ComposerControl.tsx'

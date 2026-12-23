@@ -10,6 +10,7 @@ import type { FileQuote } from '../preview/quote.ts'
 import type { FileTreeView } from '../preview/treeFiles.ts'
 import { memo, useEffect, useId, useMemo, useState, type ReactNode, type RefObject } from 'react'
 import {
+  earlierFacts,
   escapeSecurityText,
   isUiPanelDocument,
   type AppSummary,
@@ -300,8 +301,14 @@ export const SessionPanels = memo(function SessionPanels({
   const deviceStarted = useStarted(showing('device'))
   const terminalStarted = useStarted(showing('terminal'))
   const treeStarted = useStarted(showing('files'))
-  // A file's history is the whole session's edits: with its preview open, older turns not yet read are read.
-  useWholeHistory(detail, activeFile !== undefined)
+  // A file's history is the whole session's edits: with its preview open, older turns are read only if any ran tools or produced outputs.
+  useWholeHistory(
+    detail,
+    activeFile !== undefined
+      && 'sessionId' in activeFile.target
+      && activeFile.target.sessionId === detail?.summary.id
+      && (earlierFacts(detail).steps > 0 || earlierFacts(detail).outputs === true),
+  )
   // Only parse tool call histories when a file preview tab is actually open, memoized per detail reference.
   const histories = useMemo(() => (activeFile && detail ? fileHistories(detail) : []), [activeFile !== undefined, detail])
   const observedFiles = useMemo(() => {

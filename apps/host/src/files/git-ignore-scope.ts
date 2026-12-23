@@ -3,7 +3,7 @@
 import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { readGitLayout } from '../branch-reader.ts'
-import type { GitReader } from '../changes/git.ts'
+import type { GitReader, TrackedListing } from '../changes/git.ts'
 import { ignoreVerdict, matchBudget, readIgnoreRules, type IgnoreRules } from './gitignore.ts'
 import { beginLoopWork, yieldTurn } from './loop-turn.ts'
 import type { FileRoot } from './resolve.ts'
@@ -35,6 +35,32 @@ function addAncestors(trackedDirs: Set<string>, relativePath: string): void {
   }
 }
 
+interface TrackedSets {
+  readonly tracked: ReadonlySet<string>
+  readonly trackedDirs: ReadonlySet<string>
+}
+
+const EMPTY_SETS: TrackedSets = { tracked: new Set(), trackedDirs: new Set() }
+const TRACKED_SETS = new WeakMap<TrackedListing, TrackedSets>()
+
+function trackedSetsOf(listing: TrackedListing): TrackedSets {
+  const cached = TRACKED_SETS.get(listing)
+  if (cached) return cached
+  const tracked = new Set<string>()
+  const trackedDirs = new Set<string>()
+  for (const path of listing.tracked) {
+    tracked.add(path)
+    addAncestors(trackedDirs, path)
+  }
+  for (const path of listing.skipped) {
+    tracked.add(path)
+    addAncestors(trackedDirs, path)
+  }
+  const built: TrackedSets = { tracked, trackedDirs }
+  TRACKED_SETS.set(listing, built)
+  return built
+}
+
 export async function openRootGitIgnore(
   root: FileRoot,
   options?: { git?: GitReader; entryLimit?: number; deadlineMs?: number },
@@ -45,23 +71,14 @@ export async function openRootGitIgnore(
   )
   if (!hasGit) return NONE
 
-  const tracked = new Set<string>()
-  const trackedDirs = new Set<string>()
+  let sets = EMPTY_SETS
   if (options?.git) {
     const layout = await readGitLayout(root.path).catch(() => undefined)
     // Only index membership (tracked + skip-worktree) is needed; avoid walking untracked worktree directories.
     const listing = layout ? await options.git.tracked(layout, options.entryLimit ?? 100_000).catch(() => undefined) : undefined
-    if (listing) {
-      for (const path of listing.tracked) {
-        tracked.add(path)
-        addAncestors(trackedDirs, path)
-      }
-      for (const path of listing.skipped) {
-        tracked.add(path)
-        addAncestors(trackedDirs, path)
-      }
-    }
+    if (listing) sets = trackedSetsOf(listing)
   }
+  const { tracked, trackedDirs } = sets
 
   const budget = matchBudget(options?.deadlineMs !== undefined ? performance.now() + Math.max(50, options.deadlineMs) : undefined)
   const rulesByDir = new Map<string, Promise<IgnoreRules | undefined>>()

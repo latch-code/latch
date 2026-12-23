@@ -345,7 +345,8 @@ export function createSessionReviewRoutes(
         limits.files.take(caller.device.id)
         await assertReadable(caller, sessionId)
         await settleSourceReviews(sessionId)
-        const rootsRaw = await sessionRoots(sessionId).catch(() => undefined)
+        const hasReviews = store.listStored(sessionId).reviews.length > 0
+        const rootsRaw = hasReviews ? await sessionRoots(sessionId).catch(() => undefined) : undefined
         const roots = Array.isArray(rootsRaw) ? rootsRaw : undefined
         const list = await renderSessionReviewList(store, sessionId, devices.get(caller.device.id)?.dataScope, roots)
         await assertReadable(caller, sessionId)

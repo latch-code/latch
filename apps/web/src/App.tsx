@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useReducer, useState, type FunctionComponent } from 'react'
 import { followSystemTheme } from '@latch-code/ui'
 import { applyAppearance, applyTheme, usePreferences } from './preferences.ts'
 import { customization } from './core/customBoot.ts'
@@ -12,11 +12,55 @@ import { shortcutBindings, useShortcutBindings } from './core/shortcutBindings.t
 import { snapshotAuthority, useHarness } from './core/useHarness.ts'
 import { bindAllAuthorities } from './core/authorityRegistry.ts'
 import { ConnectScreen, CrashScreen, EnrollmentPage } from './components/EnrollmentPage.tsx'
+import { pendingInvitation } from './core/enrollment.ts'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import { SafeModeBanner } from './components/SafeModeBanner.tsx'
 import { aboutAppearance } from './hooks/aboutAppearance.ts'
+import type { AuthenticatedShell as AuthenticatedShellView } from './shell/AuthenticatedShell.tsx'
 
-const AuthenticatedShell = lazy(() => import('./shell/AuthenticatedShell.tsx').then(module => ({ default: module.AuthenticatedShell })))
+type ShellComponent = FunctionComponent<Parameters<typeof AuthenticatedShellView>[0]>
+let loadedShell: ShellComponent | undefined
+let loadingShell: Promise<{ default: ShellComponent }> | undefined
+
+function fetchAuthenticatedShell(): Promise<{ default: ShellComponent }> {
+  loadingShell ??= import('./shell/AuthenticatedShell.tsx').then(
+    module => {
+      loadedShell = module.AuthenticatedShell
+      return { default: module.AuthenticatedShell }
+    },
+    (cause: unknown) => {
+      loadingShell = undefined
+      throw cause
+    },
+  )
+  return loadingShell
+}
+
+const LazyAuthenticatedShell = lazy(fetchAuthenticatedShell)
+
+function BootAuthenticatedShell(props: Parameters<typeof AuthenticatedShellView>[0]) {
+  const [, redraw] = useReducer((count: number) => count + 1, 0)
+  useLayoutEffect(() => {
+    if (loadedShell || !loadingShell) return undefined
+    let active = true
+    const done = () => {
+      if (active) redraw()
+    }
+    loadingShell.then(done, done)
+    return () => {
+      active = false
+    }
+  }, [])
+  if (loadedShell) {
+    const Ready = loadedShell
+    return <Ready {...props} />
+  }
+  return (
+    <Suspense fallback={<ConnectScreen error="" onRetry={noop} />}>
+      <LazyAuthenticatedShell {...props} />
+    </Suspense>
+  )
+}
 
 const noop = () => {}
 
@@ -80,6 +124,7 @@ export function App({ startAtHome = false }: { startAtHome?: boolean } = {}) {
   }, [snapshot])
   useEffect(() => {
     customization().markRendered()
+    if (!pendingInvitation()) void fetchAuthenticatedShell().catch(() => undefined)
   }, [])
   // This device's key bindings, read again from each Host and device it connects as.
   const hostId = snapshot?.host.hostId
@@ -144,9 +189,7 @@ export function App({ startAtHome = false }: { startAtHome?: boolean } = {}) {
             }}
           />
         )}>
-        <Suspense fallback={<ConnectScreen error="" onRetry={noop} />}>
-          <AuthenticatedShell harness={harness} snapshot={harness.snapshot} />
-        </Suspense>
+        <BootAuthenticatedShell harness={harness} snapshot={harness.snapshot} />
       </ErrorBoundary>
     ) : harness.auth !== null ? (
       <EnrollmentPage key={harness.auth.reason} auth={harness.auth} onEnrolled={harness.confirmEnrollment} />

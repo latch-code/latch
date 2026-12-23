@@ -658,8 +658,12 @@ export class Handoffs {
           item => (item.sourceSessionId === session || item.targetSessionId === session) && (!requests || requests.has(item.requestId)),
         ),
       )
-    if (requests && !matching().length) return []
-    for (const item of matching()) if (this.unresolved(item)) await this.lookup(item.id)
+    const initial = matching()
+    if (!initial.length) {
+      this.options.recheck(caller, 'view')
+      return []
+    }
+    for (const item of initial) if (this.unresolved(item)) await this.lookup(item.id)
     const live = await this.live()
     this.options.recheck(caller, 'view')
     return matching().flatMap(item => this.view(caller, item, live) ?? [])

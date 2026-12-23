@@ -20,6 +20,9 @@ export function PanelAddMenu({
   trigger?: RefObject<HTMLButtonElement | null>
   shortcut?: string | null
 }) {
+  const preloadChoices = () => {
+    for (const choice of choices) preloadPanel(choice.key)
+  }
   return (
     <Menu
       label={COPY.open}
@@ -46,6 +49,8 @@ export function PanelAddMenu({
           size="xs"
           icon={PlusGlyph}
           label={COPY.open}
+          onPointerEnter={preloadChoices}
+          onFocus={preloadChoices}
           {...(shortcut ? { shortcut } : {})}
         />
       )}

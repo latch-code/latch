@@ -19,6 +19,7 @@ import { SettingsNavigationProvider, type SettingsNavigation } from './navigatio
 import { OpenExtensions } from './extensionsLinkContext.ts'
 import { searchSettings, SETTINGS_REVEAL_EVENT, type SettingsAnchor } from './search.ts'
 import { deferredComponent } from '../components/DeferredContent.tsx'
+import { registerAuthorityCleanup } from '../core/authorityRegistry.ts'
 import { ProvidersSection } from './ProvidersSection.tsx'
 import { ModelSettingsReads, settingsReadAudience } from './modelSettingsReads.ts'
 import { SectionMemory } from './sectionMemory.ts'
@@ -194,6 +195,44 @@ const SECTION_CODE: Partial<Record<SettingsSection, { preload: () => void }>> = 
 /** The section 设置 opens on, fetched as soon as the page's own code is in, so the two are drawn together. */
 export const preloadFirstSection = (): void => GeneralSettings.preload()
 
+export function preloadSection(section?: SettingsSection): void {
+  const target = section ?? 'general'
+  SECTION_CODE[target]?.preload()
+}
+
+const readsByAudience = new Map<string, ModelSettingsReads>()
+const memoryByAudience = new Map<string, SectionMemory>()
+registerAuthorityCleanup(() => {
+  readsByAudience.clear()
+  memoryByAudience.clear()
+})
+
+function sharedModelReads(audience: string): ModelSettingsReads {
+  let entry = readsByAudience.get(audience)
+  if (!entry) {
+    if (readsByAudience.size >= 8) {
+      const oldest = readsByAudience.keys().next().value
+      if (oldest !== undefined) readsByAudience.delete(oldest)
+    }
+    entry = new ModelSettingsReads(audience)
+    readsByAudience.set(audience, entry)
+  }
+  return entry
+}
+
+function sharedSectionMemory(audience: string): SectionMemory {
+  let entry = memoryByAudience.get(audience)
+  if (!entry) {
+    if (memoryByAudience.size >= 8) {
+      const oldest = memoryByAudience.keys().next().value
+      if (oldest !== undefined) memoryByAudience.delete(oldest)
+    }
+    entry = new SectionMemory(audience)
+    memoryByAudience.set(audience, entry)
+  }
+  return entry
+}
+
 /** The sections a search names: by their label, a group of theirs or the other words on their rows, case aside. */
 export function searchSections<T extends { id: SettingsSection; label: string }>(list: readonly T[], query: string): T[] {
   return searchSettings(list, query).map(hit => hit.section)
@@ -312,10 +351,10 @@ export function SettingsPage({
   const access = given ?? deviceAccess(snapshot, currentShell(), pageApi)
   const remoteControl = !access.admin ? shellRemoteControl(pageApi) : null
   const audience = settingsReadAudience(snapshot, access)
-  const [reads, setReads] = useState(() => new ModelSettingsReads(audience))
-  if (reads.audience !== audience) setReads(new ModelSettingsReads(audience))
-  const [memory, setMemory] = useState(() => new SectionMemory(audience))
-  if (memory.audience !== audience) setMemory(new SectionMemory(audience))
+  const [reads, setReads] = useState(() => sharedModelReads(audience))
+  if (reads.audience !== audience) setReads(sharedModelReads(audience))
+  const [memory, setMemory] = useState(() => sharedSectionMemory(audience))
+  if (memory.audience !== audience) setMemory(sharedSectionMemory(audience))
   const allowed = settingsSections(snapshot, access, remoteControl !== null)
   const ids = settingsSectionsAt(phone).filter(id => allowed.includes(id))
   const available = ids.flatMap(id =>
@@ -609,6 +648,9 @@ export function SettingsPage({
                       // The tab keeps the section's name; where the words were found is its description.
                       aria-label={group ? section.label : undefined}
                       aria-describedby={group ? `settings-tab-${section.id}-where` : undefined}
+                      onPointerEnter={() => preloadSection(section.id)}
+                      onPointerDown={() => preloadSection(section.id)}
+                      onFocus={() => preloadSection(section.id)}
                       onClick={() => {
                         open(section.id, group?.anchor)
                       }}>

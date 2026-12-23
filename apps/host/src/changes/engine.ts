@@ -237,6 +237,24 @@ function checkScope(scope: string): asserts scope is ChangeScope {
 const sameFolders = (a: readonly FileRoot[], b: readonly FileRoot[]) =>
   a.length === b.length && a.every((folder, index) => folder.id === b[index]!.id && folder.path === b[index]!.path)
 
+const SETTLED_TURN_FILES = new WeakMap<TurnRecord, Map<string, ChangedFile[]>>()
+
+function settledPairsKey(pairs: readonly Pair[], readBytes: number): string {
+  const parts = [String(readBytes)]
+  for (const pair of pairs) {
+    const b =
+      pair.before?.from === 'record'
+        ? `${pair.before.state.kept}:${pair.before.state.hash ?? ''}:${pair.before.state.size}:${pair.before.state.mode}`
+        : '?'
+    const a =
+      pair.after?.from === 'record'
+        ? `${pair.after.state.kept}:${pair.after.state.hash ?? ''}:${pair.after.state.size}:${pair.after.state.mode}`
+        : '?'
+    parts.push(`${pair.root}\0${pair.path}\0${pair.oldPath ?? ''}\0${b}\0${a}\0${pair.byCommand ? 1 : 0}`)
+  }
+  return parts.join('\n')
+}
+
 const notesOf = (state: Pick<SessionState, 'turns' | 'note'>): TurnNote[] => [
   ...state.turns.flatMap(turn => (turn.note ? [turn.note] : [])),
   ...(state.note ? [state.note] : []),
@@ -315,6 +333,7 @@ export class ChangesEngine {
   private readonly blobIds = new BlobIdCache()
   private readonly gitIndexes = new GitIndexCache()
   private readonly projects = new Map<string, Promise<ProjectState>>()
+  private readonly snapshotScopeInflight = new Map<string, Promise<(change: Change) => boolean>>()
   private readonly busy = new Set<Promise<unknown>>()
   private closed = false
 
@@ -566,27 +585,38 @@ export class ChangesEngine {
     const guard = await this.protectedIndex(sessionId, configured)
     const roots = await realRoots(configured, guard)
     if (!roots.length) return inSnapshotScope
-    const scopes = new Map(
-      await Promise.all(
-        roots.map(
-          async root =>
-            [
-              root.id,
-              await openRootGitIgnore(root, {
-                ...(this.git ? { git: this.git } : {}),
-                entryLimit: this.limits.gitEntries,
-                deadlineMs: this.limits.captureMs,
-              }),
-            ] as const,
+    const scopeKey = `${sessionId}\0${roots.map(r => `${r.id}:${r.path}`).join('\0')}\0${[...candidates.keys()].join('\0')}`
+    const inflight = this.snapshotScopeInflight.get(scopeKey)
+    if (inflight) return inflight
+    const compute = (async (): Promise<(change: Change) => boolean> => {
+      const scopes = new Map(
+        await Promise.all(
+          roots.map(
+            async root =>
+              [
+                root.id,
+                await openRootGitIgnore(root, {
+                  ...(this.git ? { git: this.git } : {}),
+                  entryLimit: this.limits.gitEntries,
+                  deadlineMs: this.limits.captureMs,
+                }),
+              ] as const,
+          ),
         ),
-      ),
-    )
-    const gitIgnored = new Set<string>()
-    for (const [key, { root, path }] of candidates) {
-      if (await scopes.get(root)?.isIgnored(path)) gitIgnored.add(key)
+      )
+      const gitIgnored = new Set<string>()
+      for (const [key, { root, path }] of candidates) {
+        if (await scopes.get(root)?.isIgnored(path)) gitIgnored.add(key)
+      }
+      if (!gitIgnored.size) return inSnapshotScope
+      return change => !isIgnoredPath(change.path) && !gitIgnored.has(fileKey(change.root, change.path))
+    })()
+    this.snapshotScopeInflight.set(scopeKey, compute)
+    try {
+      return await compute
+    } finally {
+      if (this.snapshotScopeInflight.get(scopeKey) === compute) this.snapshotScopeInflight.delete(scopeKey)
     }
-    if (!gitIgnored.size) return inSnapshotScope
-    return change => !isIgnoredPath(change.path) && !gitIgnored.has(fileKey(change.root, change.path))
   }
 
   /**
@@ -1027,10 +1057,24 @@ export class ChangesEngine {
     checkScope(input.scope)
     return this.track(async () => {
       const scoped = await this.scoped(input.session, input.scope, input.turnId)
-      const files: ChangedFile[] = []
-      const contents = await this.contentsFor(scoped, scoped.pairs, this.limits.readBytes)
-      for (const pair of scoped.pairs) files.push(describe(pair, await compareSides(pair, contents, 'counts')))
-      files.sort((a, b) => a.root.localeCompare(b.root) || a.path.localeCompare(b.path))
+      const settledTurn = input.scope === 'turn' && scoped.turn?.state === 'settled' ? scoped.turn : undefined
+      const cacheKey = settledTurn ? settledPairsKey(scoped.pairs, this.limits.readBytes) : undefined
+      const cachedFiles = settledTurn && cacheKey ? SETTLED_TURN_FILES.get(settledTurn)?.get(cacheKey) : undefined
+      let files: ChangedFile[]
+      if (cachedFiles) {
+        files = cachedFiles
+      } else {
+        files = []
+        const contents = await this.contentsFor(scoped, scoped.pairs, this.limits.readBytes)
+        for (const pair of scoped.pairs) files.push(describe(pair, await compareSides(pair, contents, 'counts')))
+        files.sort((a, b) => a.root.localeCompare(b.root) || a.path.localeCompare(b.path))
+        if (settledTurn && cacheKey) {
+          let perTurn = SETTLED_TURN_FILES.get(settledTurn)
+          if (!perTurn) SETTLED_TURN_FILES.set(settledTurn, (perTurn = new Map()))
+          if (perTurn.size >= 4) perTurn.delete(perTurn.keys().next().value!)
+          perTurn.set(cacheKey, files)
+        }
+      }
       const totals = { files: files.length, add: 0, del: 0 }
       for (const file of files) {
         totals.add += file.add ?? 0
@@ -1223,7 +1267,7 @@ export class ChangesEngine {
   }
 
   /** The file at a path now: null when absent, undefined when not a regular file; its hash up to the clone limit. */
-  private async current(root: FileRoot, path: string): Promise<Current> {
+  private async current(root: FileRoot, path: string, trustSigs?: readonly (string | undefined)[]): Promise<Current> {
     let handle: FileHandle
     try {
       handle = await open(join(root.path, ...path.split('/')), constants.O_RDONLY | NOFOLLOW | constants.O_NONBLOCK)
@@ -1234,15 +1278,17 @@ export class ChangesEngine {
       const info = await handle.stat({ bigint: true })
       if (!info.isFile()) return undefined
       const now = { mode: Number(info.mode & 0o777n), sig: signature(info) }
+      if (trustSigs?.some(sig => sig !== undefined && sig === now.sig)) return now
       return info.size > BigInt(this.limits.cloneLimit) ? now : { ...now, hash: await hashHandle(handle) }
     } finally {
       await handle.close()
     }
   }
 
-  private matches(current: Current, state: FileState | undefined): boolean {
+  private matches(current: Current, state: FileState | undefined, trustSig = false): boolean {
     if (!state) return current === null
     if (!current || current.mode !== state.mode) return false
+    if (trustSig && state.sig !== undefined && current.sig === state.sig) return true
     return state.hash && current.hash ? state.hash === current.hash : state.sig !== undefined && state.sig === current.sig
   }
 
@@ -1257,6 +1303,7 @@ export class ChangesEngine {
     session: ChangesSession,
     direction: 'undo' | 'redo',
     only?: ReadonlySet<string>,
+    readOnlyCheck = false,
   ): Promise<Plan | { block: UndoBlock }> {
     const { project, state } = scoped
     if (state.running) return { block: 'running' }
@@ -1267,10 +1314,28 @@ export class ChangesEngine {
     const changes = turn.changes.filter(change => keep(change) && (!only || only.has(fileKey(change.root, change.path))))
     if (!changes.length) return { block: 'no-changes' }
     const roots = await this.writableRoots(state, session, await this.protectedIndex(session.id, session.folders))
+    const currents = new Array<Current>(changes.length)
+    if (readOnlyCheck && changes.length > 1) {
+      let index = 0
+      const workers = Array.from({ length: Math.min(8, changes.length) }, async () => {
+        while (true) {
+          const at = index++
+          if (at >= changes.length) return
+          const change = changes[at]!
+          const from = direction === 'undo' ? change.after : change.before
+          const to = direction === 'undo' ? change.before : change.after
+          if ([to, from].some(side => side && (side.kept !== 'stored' || !side.hash))) continue
+          const root = roots.find(item => item.id === change.root)
+          if (root) currents[at] = await this.current(root, change.path, [from?.sig, to?.sig])
+        }
+      })
+      await Promise.all(workers)
+    }
     const steps: Step[] = [],
       notRestored: NotRestoredFile[] = []
     let skipped = 0
-    for (const change of changes) {
+    for (let at = 0; at < changes.length; at++) {
+      const change = changes[at]!
       const from = direction === 'undo' ? change.after : change.before,
         to = direction === 'undo' ? change.before : change.after
       const lost = [to, from].find(side => side && (side.kept !== 'stored' || !side.hash))
@@ -1281,9 +1346,12 @@ export class ChangesEngine {
       }
       const root = roots.find(item => item.id === change.root)
       if (!root) return { block: 'changed-since' }
-      const current = await this.current(root, change.path)
-      if (this.matches(current, to)) continue
-      if (!this.matches(current, from)) return { block: 'changed-since' }
+      const current =
+        readOnlyCheck && changes.length > 1
+          ? currents[at]
+          : await this.current(root, change.path, readOnlyCheck ? [from?.sig, to?.sig] : undefined)
+      if (this.matches(current, to, readOnlyCheck)) continue
+      if (!this.matches(current, from, readOnlyCheck)) return { block: 'changed-since' }
       if (to) {
         const hash = to.hash!
         steps.push({
@@ -1313,7 +1381,9 @@ export class ChangesEngine {
   }
 
   private async availability(scoped: Scoped, session: ChangesSession, direction: 'undo' | 'redo'): Promise<Availability> {
-    const plan = await this.plan(scoped, scoped.turn!, session, direction).catch((): { block: UndoBlock } => ({ block: 'changed-since' }))
+    const plan = await this.plan(scoped, scoped.turn!, session, direction, undefined, true).catch((): { block: UndoBlock } => ({
+      block: 'changed-since',
+    }))
     return 'block' in plan ? { available: false, reason: plan.block } : { available: true }
   }
 

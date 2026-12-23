@@ -401,14 +401,31 @@ export function allApproval(approval: Approval): Approval {
   return tool === approval.tool ? approval : { ...approval, tool }
 }
 
-function projectedDetail(detail: TaskDetail, message: (value: Message) => Message, approval: (value: Approval) => Approval): TaskDetail {
-  const messages = projectedItems(detail.messages, row => message(row)),
-    approvals = projectedItems(detail.approvals, row => approval(row))
+const ALL_ARRAY_CACHE = new WeakMap<readonly Message[], Message[]>()
+const WORK_ARRAY_CACHE = new WeakMap<readonly Message[], Message[]>()
+const FILES_ARRAY_CACHE = new WeakMap<readonly Message[], { scope: string; messages: Message[] }>()
+
+function projectedDetail(
+  detail: TaskDetail,
+  message: (value: Message) => Message,
+  approval: (value: Approval) => Approval,
+  arrayCache?: WeakMap<readonly Message[], Message[]>,
+): TaskDetail {
+  const frozenArray = arrayCache !== undefined && isDeepFrozen(detail.messages)
+  let messages = frozenArray ? arrayCache.get(detail.messages) : undefined
+  if (!messages) {
+    messages = projectedItems(detail.messages, row => message(row))
+    if (frozenArray) {
+      if (messages !== detail.messages) deepFreezePlain(messages)
+      arrayCache.set(detail.messages, messages)
+    }
+  }
+  const approvals = projectedItems(detail.approvals, row => approval(row))
   return messages === detail.messages && approvals === detail.approvals ? detail : { ...detail, messages, approvals }
 }
 
 export function allTaskContent(detail: TaskDetail): TaskDetail {
-  return projectedDetail(detail, allMessage, allApproval)
+  return projectedDetail(detail, allMessage, allApproval, ALL_ARRAY_CACHE)
 }
 
 /** Only for re-projecting an immutable replay record. Keep bounded file provenance off every wire object. */
@@ -451,7 +468,7 @@ export function workApproval(approval: Approval): Approval {
 
 /** The source remains the Host/driver's unmodified history; scope does not change an approval's real arguments. */
 export function workTaskContent(detail: TaskDetail): TaskDetail {
-  return projectedDetail(detail, shownMessage, workApproval)
+  return projectedDetail(detail, shownMessage, workApproval, WORK_ARRAY_CACHE)
 }
 
 /** The keys whose string values name a file, read from a tool's or an approval's arguments. */
@@ -555,6 +572,20 @@ export function filesTaskContent(detail: TaskDetail, inside: (path: string) => b
       return stored
     }
     return next
+  }
+  if (cacheScope !== undefined && isDeepFrozen(detail.messages)) {
+    const cachedArray = FILES_ARRAY_CACHE.get(detail.messages)
+    if (cachedArray && cachedArray.scope === cacheScope) {
+      const approvals = projectedItems(detail.approvals, approval => filesApproval(approval, inside))
+      return cachedArray.messages === detail.messages && approvals === detail.approvals
+        ? detail
+        : { ...detail, messages: cachedArray.messages, approvals }
+    }
+    const messages = projectedItems(detail.messages, row => message(row))
+    if (messages !== detail.messages) deepFreezePlain(messages)
+    FILES_ARRAY_CACHE.set(detail.messages, { scope: cacheScope, messages })
+    const approvals = projectedItems(detail.approvals, approval => filesApproval(approval, inside))
+    return messages === detail.messages && approvals === detail.approvals ? detail : { ...detail, messages, approvals }
   }
   return projectedDetail(detail, message, approval => filesApproval(approval, inside))
 }

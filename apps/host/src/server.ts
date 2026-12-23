@@ -656,6 +656,7 @@ import {
   allTaskContent,
   filesApproval,
   filesTaskContent,
+  frozenJson,
   referenceOutputRows,
   replayProjectionSource,
   safeViewUri,
@@ -2135,6 +2136,9 @@ function definitionHash(agent: Pick<AgentRecord, 'command' | 'args' | 'env' | 'p
   )
 }
 
+const SESSION_STORE_PLACE_CACHE = new Map<string, { value: string; at: number }>()
+const SESSION_STORE_PLACE_TTL_MS = 15_000
+
 /**
  * The canonical home where a definition of a preset that switches accounts in a session keeps its sessions: the shared
  * home it links to, its own directory, or the CLI's default as this Host's environment finds it. Undefined for others.
@@ -2149,11 +2153,23 @@ function sessionStorePlace(agent: AgentRecord): string | undefined {
         : undefined
   const place = agent.sharedSessions?.home ?? agent.accountDirectory ?? fallback
   if (!place) return undefined
+  const at = Date.now()
+  const hit = SESSION_STORE_PLACE_CACHE.get(place)
+  if (hit && at - hit.at < SESSION_STORE_PLACE_TTL_MS) return hit.value
+  let value: string
   try {
-    return realpathSync(place)
+    value = realpathSync(place)
   } catch {
-    return resolve(place)
+    value = resolve(place)
   }
+  SESSION_STORE_PLACE_CACHE.delete(place)
+  SESSION_STORE_PLACE_CACHE.set(place, { value, at })
+  while (SESSION_STORE_PLACE_CACHE.size > 64) {
+    const oldest = SESSION_STORE_PLACE_CACHE.keys().next().value
+    if (oldest === undefined) break
+    SESSION_STORE_PLACE_CACHE.delete(oldest)
+  }
+  return value
 }
 
 function parseArguments(text: string | undefined): Record<string, unknown> | undefined {
@@ -4248,10 +4264,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const attachmentStore = await AttachmentStore.open(dataDir, { now, deferPrune: true })
     const attachmentUploads = await AttachmentUploads.open(dataDir, attachmentStore, { now })
     const fileReferences = await FileReferenceStore.open(dataDir)
+    async function isUsablePrimaryRoot(path: string): Promise<boolean> {
+      const root = await canonicalPath(path).catch(() => undefined)
+      if (root === undefined) return false
+      const primaries = usablePrimaries()
+      if (primaries.includes(path)) return true
+      if (primaries.includes(root) && (await canonicalPath(root).catch(() => undefined)) === root) return true
+      return (await canonicalSet(primaries)).has(root)
+    }
     const fileTracking = createFileTrackingService({
       protectedPaths: guardedPaths,
       ...(managedHome ? { managedHome } : {}),
-      allowedRoot: async root => (await canonicalSet(usablePrimaries())).has(await canonicalPath(root.path)),
+      allowedRoot: root => isUsablePrimaryRoot(root.path),
     })
     startupCleanup.push(() => fileTracking.close())
     const directoryReader = await FileDirectoryReader.open()
@@ -4260,7 +4284,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const task = await harnessHub.listedTask(sessionId)
       if (!task) return undefined
       try {
-        await assertSessionWorkspace(sessionId)
+        await assertSessionWorkspace(sessionId, { task })
       } catch (error) {
         if (
           error instanceof AppError
@@ -4277,7 +4301,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           return 'removed'
         throw error
       }
-      const available = await canonicalSet(usablePrimaries())
       const removedFolderIds = new Set(
         harnessHub
           .worktreesOf(sessionId)
@@ -4287,8 +4310,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const folders = scopeFolders(task, workspaceRoot).filter(folder => !removedFolderIds.has(folder.id))
       if (!folders.length) return 'removed'
       for (const folder of folders) {
-        const root = await canonicalPath(folder.path).catch(() => undefined)
-        if (root === undefined || !available.has(root)) return 'removed'
+        if (!(await isUsablePrimaryRoot(folder.path))) return 'removed'
       }
       return folders
     }
@@ -15403,11 +15425,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       let entry = sseRootsCache.get(rootsKey)
       if (!entry || entry.stats !== currentStats || currentAt - entry.at >= SSE_ROOTS_TTL_MS) {
         const checker = createInsideRootsChecker(roots)
+        const preservedScope = entry?.checker.fingerprint === checker.fingerprint ? entry.cacheScope : undefined
         entry = {
           checker,
           stats: currentStats,
           at: currentAt,
-          cacheScope: `${checker.fingerprint}#${++sseRootsEpoch}`,
+          cacheScope: preservedScope ?? `${checker.fingerprint}#${++sseRootsEpoch}`,
         }
         sseRootsCache.delete(rootsKey)
         sseRootsCache.set(rootsKey, entry)
@@ -21681,8 +21704,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         } else {
           // A reader that opts in gets the newest whole turns and reads older ones by cursor; any other gets everything.
           const tail = query.get(TASK_HISTORY_QUERY) === TASK_HISTORY_TAIL
+          const callerScope = caller.device ? devices.get(caller.device.id)?.dataScope : undefined
           const shown = tail ? historyTail(detail, source => shownDetail(caller, source), { revision }) : shownDetail(caller, detail)
-          const { body, etag } = taskDetailEntity(shown, { instanceId, revision: detailRevision }, tail ? 'tail' : undefined)
+          const { body, etag } = taskDetailEntity(
+            shown,
+            { instanceId, revision: detailRevision },
+            tail ? `tail:${callerScope ?? ''}` : (callerScope ?? ''),
+          )
           recheck(caller, 'view')
           if (req.headers['if-none-match'] === etag) {
             res.writeHead(304, {
@@ -21723,9 +21751,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           { revision },
         )
         recheck(caller, 'view')
+        const pageMessagesJson = page.messages.map(msg => frozenJson(msg) ?? JSON.stringify(msg) ?? 'null').join(',')
+        const pageBody = `{"sessionId":${JSON.stringify(page.sessionId)},"messages":[${pageMessagesJson}],"history":${JSON.stringify(page.history)},"sync":${JSON.stringify(page.sync)}}`
         traffic.response(
           'detail',
-          await jsonTextAsync(res, JSON.stringify(page), 200, {
+          await jsonTextAsync(res, pageBody, 200, {
             skipCompression: isLocalListener(caller.connection.listener) || caller.connection.listener === 'loopback-tcp',
           }),
           id,

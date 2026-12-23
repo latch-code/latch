@@ -263,9 +263,29 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
                 priority: 50,
               },
               {
+                name: 'codemirror',
+                test: /[\\/]node_modules[\\/](?:@codemirror|@lezer|@marijn|style-mod|w3c-keyname|crelt)[\\/]/,
+                priority: 40,
+              },
+              {
                 name: 'xterm',
                 test: /[\\/]node_modules[\\/]@xterm[\\/]/,
                 priority: 30,
+              },
+              {
+                name: 'icons-vendor',
+                test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
+                priority: 25,
+              },
+              {
+                name: 'ui-primitives',
+                test: /[\\/]packages[\\/]ui[\\/]/,
+                priority: 22,
+              },
+              {
+                name: 'protocol',
+                test: /[\\/]packages[\\/]protocol[\\/]src[\\/](?!generative-ui)/,
+                priority: 20,
               },
             ],
           },

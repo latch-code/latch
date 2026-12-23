@@ -155,6 +155,11 @@ const ProviderAddContent = deferredComponent(
   () => SERVICE_FORM.title,
 )
 
+function preloadProviderForms(): void {
+  ProviderPage.preload()
+  ProviderAddContent.preload()
+}
+
 type Selection = { kind: 'provider'; id: string; check?: boolean; fetch?: boolean } | null
 const EMPTY_PROVIDERS: ProviderSettings[] = []
 const EMPTY_PRESETS: ProviderPreset[] = []
@@ -561,7 +566,7 @@ export function ProvidersSection({
       <SettingsGroup
         title={COPY.title}
         meta={
-          <Button variant="outline" icon={PlusGlyph} onClick={addService} disabled={!data}>
+          <Button variant="outline" icon={PlusGlyph} onPointerDown={preloadProviderForms} onClick={addService} disabled={!data}>
             {SERVICE_FORM.title}
           </Button>
         }>

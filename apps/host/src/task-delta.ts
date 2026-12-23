@@ -238,11 +238,20 @@ function capture(event: TaskStateEvent, rows?: RowTable): Projection | undefined
 }
 
 const FIELD_PRINT_CHARS = 1024
+const FROZEN_FIELD_PRINTS = new WeakMap<object, string>()
+
 /** A field's JSON itself when short, its SHA-256 otherwise: equal prints mean equal JSON. */
 function fieldPrint(value: unknown): string | undefined {
+  const cacheable = value !== null && typeof value === 'object' && isDeepFrozen(value)
+  if (cacheable) {
+    const hit = FROZEN_FIELD_PRINTS.get(value)
+    if (hit !== undefined) return hit
+  }
   const json = JSON.stringify(value) as string | undefined
   if (json === undefined) return
-  return json.length <= FIELD_PRINT_CHARS ? json : `#${createHash('sha256').update(json).digest('hex')}`
+  const print = json.length <= FIELD_PRINT_CHARS ? json : `#${createHash('sha256').update(json).digest('hex')}`
+  if (cacheable) FROZEN_FIELD_PRINTS.set(value, print)
+  return print
 }
 
 /**
@@ -250,6 +259,7 @@ function fieldPrint(value: unknown): string | undefined {
  * weakly, so a baseline remembers a row it sent without keeping the row alive.
  */
 const frozenRowTokens = new WeakMap<Message, number>()
+const frozenArrayTables = new WeakMap<readonly Message[], RowTable>()
 let nextRowToken = 1
 
 function rowTable(rows: readonly Message[]): RowTable {
@@ -270,11 +280,28 @@ function rowTable(rows: readonly Message[]): RowTable {
 }
 
 function body(detail: TaskDetail, previous: RowTable | undefined): BodyCapture {
+  const arrayFrozen = isDeepFrozen(detail.messages)
+  if (arrayFrozen) {
+    const cachedTable = frozenArrayTables.get(detail.messages)
+    if (cachedTable) {
+      const fields = new Map<string, string>()
+      let bytes = BODY_OVERHEAD_BYTES + cachedTable.bytes
+      for (const [key, value] of Object.entries(detail)) {
+        if (key === 'messages' || key === 'sync') continue
+        const print = fieldPrint(value)
+        if (print === undefined) continue
+        fields.set(key, print)
+        bytes += 2 * (key.length + print.length) + 32
+      }
+      return { rows: detail.messages, body: { rows: cachedTable, fields, bytes } }
+    }
+  }
   // Readers sharing a broadcast must see the same row order even if a driver reuses its own array.
-  const rows = detail.messages.slice()
+  const rows = arrayFrozen ? detail.messages : detail.messages.slice()
   const unchanged =
     previous?.ids.length === rows.length && rows.every((message, index) => previous.tokens[index] === frozenRowTokens.get(message))
   const table = unchanged ? previous : rowTable(rows)
+  if (arrayFrozen) frozenArrayTables.set(detail.messages, table)
   const fields = new Map<string, string>()
   let bytes = BODY_OVERHEAD_BYTES + table.bytes
   for (const [key, value] of Object.entries(detail)) {

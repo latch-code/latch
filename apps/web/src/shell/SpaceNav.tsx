@@ -37,7 +37,7 @@ import { useCutText } from '../components/MiddleEllipsis.tsx'
 import { SidebarMore, type SidebarMoreHandle } from './SidebarMore.tsx'
 import { resolveSidebarNav, type SidebarNavItem } from './sidebarNav.ts'
 import { ShellUpdateCheck } from './UpdateCheck.tsx'
-import { AgentsPage, AgentsSpaceList, AppsPage, PluginMarketplace, SettingsPage } from './lazyRoutes.tsx'
+import { AgentsPage, AgentsSpaceList, AppsPage, PluginMarketplace, preloadSettings } from './lazyRoutes.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 
 /** The switch's state: the place shown (none on pages both places share), the way to a place, and where something waits. */
@@ -311,7 +311,7 @@ export function NavTop({
             item.id === 'marketplace'
               ? () => PluginMarketplace.preload()
               : item.id === 'teams'
-                ? () => SettingsPage.preload()
+                ? () => preloadSettings('teams')
                 : item.id === 'schedules' || item.id === 'topics'
                   ? () => AgentsPage.preload()
                   : undefined
@@ -320,7 +320,7 @@ export function NavTop({
             item.id === 'marketplace'
               ? () => PluginMarketplace.preload()
               : item.id === 'teams'
-                ? () => SettingsPage.preload()
+                ? () => preloadSettings('teams')
                 : item.id === 'schedules' || item.id === 'topics'
                   ? () => AgentsPage.preload()
                   : undefined
@@ -385,8 +385,8 @@ export function NavFoot({
           data-testid="open-settings"
           icon={SettingsGlyph}
           shortcut={keys}
-          onPointerEnter={() => SettingsPage.preload()}
-          onFocus={() => SettingsPage.preload()}
+          onPointerEnter={() => preloadSettings()}
+          onFocus={() => preloadSettings()}
           onClick={settings}
           {...(trouble
             ? { tooltip: `${SHELL_COPY.settings} · ${trouble.text}`, badge: <span className="icon-dot" data-tone={trouble.tone} /> }

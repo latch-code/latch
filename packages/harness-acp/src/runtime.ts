@@ -1661,7 +1661,7 @@ export class AgentRuntime implements Bridge {
     return structuredClone(
       (this.unpublishedImports.size ? tasks.filter(task => !this.unpublishedImports.has(task.summary.id)) : tasks)
         .map(task => this.projected(task))
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+        .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0)),
     )
   }
 
@@ -1710,21 +1710,34 @@ export class AgentRuntime implements Bridge {
       // same object, whose digest and projection the Host already holds, instead of all of them anew per revision. A
       // copy marked stoppable never equals its row; under the same `stopsKey` an equal row would be marked the same.
       // Clean prefixes tracked via `dirtyFrom`/`dirtyIndices` skip unchanged frozen historical rows in O(1).
-      const prior = cached && cached.stopsKey === stopsKey ? cached : undefined
+      const stopsChanged = Boolean(cached && cached.stopsKey !== stopsKey)
+      const prior = cached
       const earlier = prior?.messages
       const total = task.messages.length
-      if (prior && earlier && prior.dirtyFrom >= total && earlier.length === total && prior.dirtyIndices.size === 0) {
+      const dirtyIndices =
+        prior && stopsChanged
+          ? (() => {
+              const next = new Set(prior.dirtyIndices)
+              const maxLen = Math.max(earlier?.length ?? 0, total)
+              for (let i = 0; i < maxLen; i++) {
+                if (earlier?.[i]?.subagent !== undefined || task.messages[i]?.subagent !== undefined) next.add(i)
+              }
+              return next
+            })()
+          : prior?.dirtyIndices
+      if (prior && earlier && prior.dirtyFrom >= total && earlier.length === total && (!dirtyIndices || dirtyIndices.size === 0)) {
         prior.messagesRevision = msgRev
+        prior.stopsKey = stopsKey
         prior.dirtyFrom = Infinity
         cached = prior
-      } else if (prior && earlier && prior.dirtyFrom >= total && earlier.length === total && prior.dirtyIndices.size > 0) {
+      } else if (prior && earlier && prior.dirtyFrom >= total && earlier.length === total && dirtyIndices && dirtyIndices.size > 0) {
         const messages = earlier.slice()
         const fresh: number[] = []
-        for (const index of prior.dirtyIndices) {
+        for (const index of dirtyIndices) {
           if (index < 0 || index >= total) continue
           const message = task.messages[index]!
           const kept = earlier[index]
-          if (kept && kept.id === message.id && isDeepStrictEqual(message, kept)) continue
+          if (!stopsChanged && kept && kept.id === message.id && isDeepStrictEqual(message, kept)) continue
           fresh.push(index)
           messages[index] = structuredClone(message)
         }
@@ -1743,12 +1756,12 @@ export class AgentRuntime implements Bridge {
         const fresh: number[] = []
         const messages = new Array<Message>(total)
         for (let i = 0; i < cleanPrefix; i++) messages[i] = earlier![i]!
-        if (prior && earlier && prior.dirtyIndices.size > 0) {
-          for (const index of prior.dirtyIndices) {
+        if (prior && earlier && dirtyIndices && dirtyIndices.size > 0) {
+          for (const index of dirtyIndices) {
             if (index < 0 || index >= cleanPrefix) continue
             const message = task.messages[index]!
             const kept = earlier[index]
-            if (kept && kept.id === message.id && isDeepStrictEqual(message, kept)) continue
+            if (!stopsChanged && kept && kept.id === message.id && isDeepStrictEqual(message, kept)) continue
             fresh.push(index)
             messages[index] = structuredClone(message)
           }
@@ -1761,7 +1774,11 @@ export class AgentRuntime implements Bridge {
             byId ??= new Map(earlier.map(row => [row.id, row]))
             kept = byId.get(message.id)
           } else if (!kept && byId) kept = byId.get(message.id)
-          if (kept && isDeepStrictEqual(message, kept)) {
+          if (
+            kept
+            && !(stopsChanged && (kept.subagent !== undefined || message.subagent !== undefined))
+            && isDeepStrictEqual(message, kept)
+          ) {
             messages[index] = kept
             continue
           }

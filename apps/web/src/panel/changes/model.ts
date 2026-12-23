@@ -150,11 +150,11 @@ export const KEPT_TURNS = 20
  * Each turn's number in the conversation, counting every turn it opened. Messages from before `Message.turnId` still
  * count, so a number means the same whether or not an old turn is on record.
  */
-export function turnNumbers(messages: readonly Pick<Message, 'role' | 'turnId'>[]): Map<string, number> {
+export function turnNumbers(messages: readonly Pick<Message, 'role' | 'steered' | 'turnId'>[], earlierTurns = 0): Map<string, number> {
   const numbers = new Map<string, number>()
-  let count = 0
+  let count = earlierTurns
   for (const message of messages) {
-    if (message.role !== 'user') continue
+    if (message.role !== 'user' || message.steered) continue
     if (message.turnId !== undefined && numbers.has(message.turnId)) continue
     count++
     if (message.turnId !== undefined) numbers.set(message.turnId, count)
@@ -169,10 +169,14 @@ const oldestKept = (numbers: ReadonlyMap<string, number>, turns: readonly Pick<T
  * Turns aged out of the record, for 「还有 9 轮 · 只保留最近 20 轮」: those before the oldest kept. A later turn missing
  * from the record has not aged: its start is still being recorded, or it never was.
  */
-export function droppedTurns(numbers: ReadonlyMap<string, number>, turns: readonly Pick<TurnChanges, 'turnId'>[]): number {
+export function droppedTurns(
+  numbers: ReadonlyMap<string, number>,
+  turns: readonly Pick<TurnChanges, 'turnId'>[],
+  earlierTurns = 0,
+): number {
   const oldest = oldestKept(numbers, turns)
   if (oldest === Infinity) return 0
-  let dropped = 0
+  let dropped = Math.min(earlierTurns, Math.max(0, oldest - 1))
   for (const number of numbers.values()) if (number < oldest) dropped++
   return dropped
 }

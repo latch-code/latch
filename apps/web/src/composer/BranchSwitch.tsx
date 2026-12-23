@@ -83,11 +83,16 @@ export function canSwitchBranch(snapshot: AppSnapshot, access: DeviceAccess, con
 
 type ListState = { state: 'reading' } | { state: 'ready'; listing: BranchListing } | { state: 'failed'; message: string }
 
+import { registerAuthorityCleanup } from '../core/authorityRegistry.ts'
+
 /**
  * Each project's last listing in this page, so the list opens again at its own size at once while it is read anew;
  * without it the layer would show a short 「读取中」 and then jump to the list's height. By `api.scope` + project.
  */
 const lastListings = new Map<string, { listing: BranchListing | undefined; readVersion: number }>()
+registerAuthorityCleanup(() => {
+  lastListings.clear()
+})
 
 /** A refusal's words: the Host's, with the kind of setting named for a configuration that keeps the switch from running. */
 function refusalText(error: unknown): string {

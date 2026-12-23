@@ -9,7 +9,7 @@ import { useLocale } from '../core/i18n.ts'
 import { MessageContent } from '../MessageContent.tsx'
 import { TEAM_COPY } from './copy.ts'
 import { replyOf, roundOfReturn } from './rounds.ts'
-import { MemberDiffBadge, MemberState, MemberTile, TeamPageContext, type TeamPage } from './TeamGraph.tsx'
+import { MemberDiffBadge, MemberState, MemberTile, TeamPageContext, type TeamPage } from './teamPrimitives.tsx'
 
 /** A member's reply to the round, whole, read from its own session when its row is opened. */
 function MemberReply({ sessionId, requestId }: { sessionId: string; requestId?: string | undefined }) {

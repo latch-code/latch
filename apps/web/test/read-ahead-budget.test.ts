@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createBudget } from '../src/core/readAheadBudget.ts'
+import { forgetSessionChangesCache } from '../src/core/sessionCache.ts'
 import { bindTurnChangesAuthority, prewarmTurnChanges } from '../src/conversation/useTurnChanges.ts'
 import { fakeHostApi } from './host-api.ts'
 
 afterEach(() => {
   vi.restoreAllMocks()
   bindTurnChangesAuthority(null)
+  forgetSessionChangesCache('hovered-then-opened')
 })
 
 describe('the budget for reading ahead', () => {
@@ -40,5 +42,36 @@ describe('the budget for reading ahead', () => {
     prewarmTurnChanges(api, 'opened')
     expect(asked.slice(5)).toEqual(['tasks/opened/changes/turns'])
     await Promise.resolve()
+  })
+
+  it('upgrades a hover-prewarmed session from 1 card list to all 3 trailing card lists when pressed or opened', async () => {
+    vi.useFakeTimers()
+    vi.advanceTimersByTime(2_000)
+    const asked: string[] = []
+    const api = fakeHostApi()
+    api.mockImplementation(async path => {
+      asked.push(String(path))
+      if (String(path).endsWith('/changes/turns')) {
+        return {
+          turns: [
+            { turnId: 't1', startedAt: '2026-01-01T00:00:00Z', state: 'settled', files: 2 },
+            { turnId: 't2', startedAt: '2026-01-01T00:01:00Z', state: 'settled', files: 1 },
+            { turnId: 't3', startedAt: '2026-01-01T00:02:00Z', state: 'settled', files: 3 },
+          ],
+        } as never
+      }
+      return { scope: 'turn', files: [], totals: { files: 0, add: 0, del: 0 } } as never
+    })
+    bindTurnChangesAuthority('host')
+    prewarmTurnChanges(api, 'hovered-then-opened', true)
+    await vi.waitFor(() => {
+      expect(asked).toEqual(['tasks/hovered-then-opened/changes/turns', 'tasks/hovered-then-opened/changes?scope=turn&turn=t3'])
+    })
+    prewarmTurnChanges(api, 'hovered-then-opened', false)
+    await vi.waitFor(() => {
+      expect(asked).toContain('tasks/hovered-then-opened/changes?scope=turn&turn=t1')
+      expect(asked).toContain('tasks/hovered-then-opened/changes?scope=turn&turn=t2')
+    })
+    vi.useRealTimers()
   })
 })

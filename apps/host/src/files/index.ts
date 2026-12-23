@@ -423,6 +423,7 @@ export function createFileRoutes(options: FileRoutesOptions) {
     }
     return resolveRecorded(entry.rootId, entry.relativePath, {
       roots,
+      canonicalRoots: roots,
       protectedPaths: guard,
       home: options.home,
       ...(options.hooks ? { hooks: options.hooks } : {}),
@@ -567,60 +568,91 @@ export function createFileRoutes(options: FileRoutesOptions) {
         ? await referencesOf(context.sessionId, roots, input.paths)
         : undefined
     access.check()
+    const scopedRoots = input.rootId ? roots.filter(root => root.id === input.rootId) : roots
     const resolveOptions: ResolveOptions = {
-      roots: input.rootId ? roots.filter(root => root.id === input.rootId) : roots,
-      protectedPaths: access.guard,
+      roots: scopedRoots,
+      canonicalRoots: scopedRoots,
+      protectedPaths: options.hooks ? access.guard : access.guard.walk(),
       home: options.home,
       ...(options.hooks ? { hooks: options.hooks } : {}),
     }
     // Outside files exist only in a session's own words; every data scope needs the messages to name them.
-    let named = references
+    let namedPromise: Promise<ReadonlySet<string>> | undefined = references ? Promise.resolve(references) : undefined
     const outsideNamed = async (path: string) => {
       if (context.kind !== 'session' || !outsideGuard || !options.sessionDetail) return undefined
       const parsed = parseReference(path, options.home)
       if (!parsed || !isAbsolute(parsed.path)) return undefined
-      named ??= await referencesOf(context.sessionId, roots, input.paths)
+      namedPromise ??= referencesOf(context.sessionId, roots, input.paths)
+      const named = await namedPromise
       access.check()
       return outsideReference(path, named, options.home)
     }
+    const uniquePaths = [...new Set(input.paths)]
+    interface RawResolved {
+      path: string
+      notReferenced?: true
+      result?: Awaited<ReturnType<typeof resolveReference>>
+      outside?: OutsideBinding
+      position: { line?: number; column?: number }
+    }
+    const rawResults = new Array<RawResolved>(uniquePaths.length)
+    const concurrency = options.hooks ? 1 : Math.min(16, Math.max(1, uniquePaths.length))
+    let nextIndex = 0
+    const resolveWorker = async (): Promise<void> => {
+      while (true) {
+        const index = nextIndex++
+        if (index >= uniquePaths.length) return
+        const path = uniquePaths[index]!
+        let result: Awaited<ReturnType<typeof resolveReference>>
+        let outside: OutsideBinding | undefined
+        if (references && !isReferenceListed(path, references, resolveOptions.roots, options.home)) {
+          const target = await outsideNamed(path)
+          if (!target) {
+            rawResults[index] = { path, notReferenced: true, position: {} }
+            continue
+          }
+          result = { status: 'outside' }
+        } else {
+          access.check()
+          result = await resolveReference(path, resolveOptions)
+          access.check()
+        }
+        const position = {
+          ...(result.line === undefined ? {} : { line: result.line }),
+          ...(result.column === undefined ? {} : { column: result.column }),
+        }
+        // A folder filter (`rootId`) that leaves no folder answers `missing` for the same path.
+        if (result.status === 'outside' || result.status === 'missing') {
+          const target = await outsideNamed(path)
+          if (target) {
+            const found = await resolveOutside(target, outsideGuard!, options.hooks ? { hooks: options.hooks } : {})
+            access.check()
+            const parsed = parseReference(path, options.home)
+            if (parsed?.line !== undefined) position.line = parsed.line
+            if (parsed?.column !== undefined) position.column = parsed.column
+            if (found.status === 'ok') {
+              result = { status: 'ok', file: found.file }
+              outside = found.binding
+            } else result = found
+          }
+        }
+        rawResults[index] = { path, result, ...(outside ? { outside } : {}), position }
+      }
+    }
+    await Promise.all(Array.from({ length: concurrency }, () => resolveWorker()))
+
     const files = []
     // Appended while the rest resolve, so a reply naming many files waits for one sync and not one each. The answer,
     // which carries the handles, is written only once every record is.
     const audits: Array<Promise<void>> = []
-    for (const path of [...new Set(input.paths)]) {
-      let result: Awaited<ReturnType<typeof resolveReference>>
-      let outside: OutsideBinding | undefined
-      if (references && !isReferenceListed(path, references, resolveOptions.roots, options.home)) {
-        const target = await outsideNamed(path)
-        if (!target) {
-          files.push({ input: path, status: 'not-referenced', code: 'file-not-referenced' })
-          continue
-        }
-        result = { status: 'outside' }
-      } else {
-        access.check()
-        result = await resolveReference(path, resolveOptions)
-        access.check()
+    const local = isLocalListener(caller.connection.listener)
+    for (const item of rawResults) {
+      const { path, position, outside } = item
+      if (item.notReferenced || !item.result) {
+        files.push({ input: path, status: 'not-referenced', code: 'file-not-referenced' })
+        continue
       }
-      const position = {
-        ...(result.line === undefined ? {} : { line: result.line }),
-        ...(result.column === undefined ? {} : { column: result.column }),
-      }
-      // A folder filter (`rootId`) that leaves no folder answers `missing` for the same path.
-      if (result.status === 'outside' || result.status === 'missing') {
-        const target = await outsideNamed(path)
-        if (target) {
-          const found = await resolveOutside(target, outsideGuard!, options.hooks ? { hooks: options.hooks } : {})
-          access.check()
-          const parsed = parseReference(path, options.home)
-          if (parsed?.line !== undefined) position.line = parsed.line
-          if (parsed?.column !== undefined) position.column = parsed.column
-          if (found.status === 'ok') {
-            result = { status: 'ok', file: found.file }
-            outside = found.binding
-          } else result = found
-        }
-      }
+      const { result } = item
       if (result.status !== 'ok') {
         const directory = result.status === 'folder' && readsProjectFiles(caller.device.dataScope) ? result.directory : undefined
         files.push({
@@ -638,7 +670,6 @@ export function createFileRoutes(options: FileRoutesOptions) {
         continue
       }
       const verdicts = fileVerdicts(file)
-      const local = isLocalListener(caller.connection.listener)
       const format = fileFormat(file)
       const limit = contentLimit(format.kind, local)
       // A secret outside the folders is never resolved at all; the local override is for a folder's own files.

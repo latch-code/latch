@@ -66,10 +66,24 @@ function writeCachedTurnChanges(api: HostApi, sessionId: string, revision: strin
  * opened session reads again against its own. `ahead`: the session is only rested on or pressed, not opened, so these
  * requests come out of the budget for reading ahead.
  */
+function prewarmTurnLists(api: HostApi, sessionId: string, turns: readonly TurnChanges[], count: number): void {
+  const listed = turns.filter(turn => turn.state === 'settled' && (turn.files ?? 0) > 0 && !turn.undone).slice(-count)
+  for (const turn of listed) {
+    const search = turnListSearch(turn.turnId)
+    if (!changeListCache.get(`${sessionId}\0${search}`)) void fetchChangeListShared(api, sessionId, search).catch(() => undefined)
+  }
+}
+
 export function prewarmTurnChanges(api: HostApi, sessionId: string, ahead = false): void {
   const authority = turnChangesAuthority
   const key = api.scope + sessionId
-  if (authority === null || turnChangesCache.has(key) || prewarming.has(key)) return
+  if (authority === null) return
+  const existing = turnChangesCache.get(key)
+  if (existing) {
+    if (!ahead) prewarmTurnLists(api, sessionId, existing.turns, PREWARM_LISTS)
+    return
+  }
+  if (prewarming.has(key)) return
   if (ahead && !takeReadAhead(1 + PREWARM_LISTS)) return
   prewarming.add(key)
   void fetchTurnChangesShared(api, sessionId)
@@ -77,12 +91,7 @@ export function prewarmTurnChanges(api: HostApi, sessionId: string, ahead = fals
     .then(turns => {
       if (turnChangesAuthority !== authority || turnChangesCache.has(key)) return
       writeCachedTurnChanges(api, sessionId, '', turns)
-      const count = ahead ? PREWARM_AHEAD_LISTS : PREWARM_LISTS
-      const listed = turns.filter(turn => turn.state === 'settled' && (turn.files ?? 0) > 0 && !turn.undone).slice(-count)
-      for (const turn of listed) {
-        const search = turnListSearch(turn.turnId)
-        if (!changeListCache.get(`${sessionId}\0${search}`)) void fetchChangeListShared(api, sessionId, search).catch(() => undefined)
-      }
+      prewarmTurnLists(api, sessionId, turns, ahead ? PREWARM_AHEAD_LISTS : PREWARM_LISTS)
     })
     .catch(() => undefined)
 }

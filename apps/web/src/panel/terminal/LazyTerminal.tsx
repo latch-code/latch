@@ -14,6 +14,11 @@ export const LazyTerminalScreen = deferredComponent<Parameters<typeof TerminalSc
   () => COPY.terminal,
 )
 
+let xtermPreload: Promise<unknown> | undefined
+
 export function preloadTerminal(): void {
   LazyTerminalPanel.preload()
+  xtermPreload ??= Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit'), import('@xterm/xterm/css/xterm.css')]).catch(() => {
+    xtermPreload = undefined
+  })
 }

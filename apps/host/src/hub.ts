@@ -15,6 +15,7 @@ import type {
   HarnessCommandCatalogue,
   HarnessQuota,
   KeepWaitingResult,
+  Message,
   MessageOrigin,
   ModelCapabilities,
   ProviderKind,
@@ -53,6 +54,7 @@ import {
 } from '@latch-code/sdk'
 import { notSentConfig } from './config-requests.ts'
 import { harnessFacts, trustOf, type HarnessKind, type HarnessTrust } from './harness-trust.ts'
+import { deepFreezePlain, isDeepFrozen } from './task-content.ts'
 import {
   RUN_ID,
   SessionMetaStore,
@@ -296,6 +298,38 @@ function listed(task: TaskSummary): TaskSummary {
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
+
+const DECORATED_HUB_MESSAGES = new WeakMap<Message, Map<string, Message>>()
+
+function decorateHubMessage(
+  message: Message,
+  stripContextWindow: boolean,
+  extra?: { fork: NonNullable<StoredMeta['forkOf']> } | { rebuilt: { from: string; prefixLength: number; truncated?: true } },
+): Message {
+  const window = stripContextWindow ? message.turn?.contextWindow : undefined
+  if (!window && !extra) return message
+  const cacheable = isDeepFrozen(message)
+  const key = cacheable ? `${stripContextWindow ? 1 : 0}\0${extra ? JSON.stringify(extra) : ''}` : undefined
+  if (cacheable && key !== undefined) {
+    const hit = DECORATED_HUB_MESSAGES.get(message)?.get(key)
+    if (hit) return hit
+  }
+  const shown = window
+    ? { ...message, turn: { ...message.turn, contextWindow: { at: window.at, used: window.used, size: window.size } } }
+    : message
+  const next: Message = extra ? { ...shown, ...('fork' in extra ? { forkContext: extra.fork } : { importContext: extra.rebuilt }) } : shown
+  if (cacheable && key !== undefined) {
+    deepFreezePlain(next)
+    let perMessage = DECORATED_HUB_MESSAGES.get(message)
+    if (!perMessage) DECORATED_HUB_MESSAGES.set(message, (perMessage = new Map()))
+    if (perMessage.size >= 4) perMessage.delete(perMessage.keys().next().value!)
+    perMessage.set(key, next)
+  }
+  return next
+}
+
+const compareIsoDesc = (a: { updatedAt: string }, b: { updatedAt: string }): number =>
+  a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0
 /**
  * One Bridge over every mounted HarnessDriver. Session and approval IDs pass through verbatim; the
  * routes are derived from createTask results, notifications and listings, never persisted, so they
@@ -771,7 +805,7 @@ export class HarnessHub implements Bridge {
     for (const [member, tasks] of await this.discover(members)) {
       for (const task of tasks) if (this.routes.get(task.id) === member.driver.id) merged.push(listed(this.present(member.driver.id, task)))
     }
-    return merged.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    return merged.sort(compareIsoDesc)
   }
 
   /** Lightweight running/waiting counts for `host-info`, skipping presentation, branch reads and sorting. */
@@ -984,19 +1018,27 @@ export class HarnessHub implements Bridge {
       startChoices: reportedChoices,
       ...rest
     } = detail
-    const messages =
-      fork || rebuilt || member.trust.kind === 'plugin'
-        ? detail.messages.map((message, index) => {
-            const window = message.turn?.contextWindow
-            const shown =
-              !acp && window
-                ? { ...message, turn: { ...message.turn, contextWindow: { at: window.at, used: window.used, size: window.size } } }
-                : message
-            return (fork || rebuilt) && index === firstUser
-              ? { ...shown, ...(fork ? { forkContext: fork } : { importContext: rebuilt! }) }
-              : shown
-          })
-        : detail.messages
+    let messages = detail.messages
+    if (member.trust.kind === 'plugin') {
+      messages = detail.messages.map((message, index) => {
+        const decorated = decorateHubMessage(
+          message,
+          !acp,
+          index === firstUser ? (fork ? { fork } : rebuilt ? { rebuilt } : undefined) : undefined,
+        )
+        return decorated
+      })
+      if (isDeepFrozen(detail.messages)) Object.freeze(messages)
+    } else if ((fork || rebuilt) && firstUser >= 0) {
+      const target = detail.messages[firstUser]!
+      const decorated = decorateHubMessage(target, !acp, fork ? { fork } : { rebuilt: rebuilt! })
+      if (decorated !== target) {
+        const copy = detail.messages.slice()
+        copy[firstUser] = decorated
+        if (isDeepFrozen(detail.messages)) Object.freeze(copy)
+        messages = copy
+      }
+    }
     const usage =
       usageReport
       && (acp

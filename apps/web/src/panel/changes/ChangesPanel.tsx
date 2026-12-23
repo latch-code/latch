@@ -285,6 +285,12 @@ export interface ChangesTarget {
 export interface ChangesPanelProps {
   summary: TaskSummary
   messages: readonly Message[]
+  /** Count of user turns before `messages[0]` when only the session's newest pages are loaded (`earlierFacts`). */
+  earlierTurns?: number
+  /** Whether older paged turns remain unread on the Host (`holdsOlder`). */
+  hasOlderTurns?: boolean
+  /** Requests one older page when kept turns span slightly past the initial 10-turn tail. */
+  onNeedOlderTurns?: () => void
   /** The engine's name, for 「下一条消息会告诉 Codex」. */
   engine: string
   local: boolean
@@ -852,6 +858,9 @@ export function ChangesPanel(props: ChangesPanelProps) {
 function ReadableChanges({
   summary,
   messages,
+  earlierTurns = 0,
+  hasOlderTurns = false,
+  onNeedOlderTurns,
   engine,
   local,
   canRun,
@@ -927,7 +936,11 @@ function ReadableChanges({
     setGit(undefined)
     setChoice(next)
   }
-  const numbers = useMemo(() => turnNumbers(messages), [messages])
+  const numbers = useMemo(() => turnNumbers(messages, earlierTurns), [messages, earlierTurns])
+  useEffect(() => {
+    if (!hasOlderTurns || !onNeedOlderTurns || !turns.length) return
+    if (turns.some(item => !numbers.has(item.turnId))) onNeedOlderTurns()
+  }, [hasOlderTurns, onNeedOlderTurns, turns, numbers])
   const panel = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(660)
   useLayoutEffect(() => {
@@ -1141,7 +1154,7 @@ function ReadableChanges({
   }
   const readOnly = sessionReadOnly(summary) !== undefined
   const stagingWhy = offline ? COPY.offline : !canRun || readOnly ? COPY.readOnly : running ? COPY.agentBusy : undefined
-  const dropped = droppedTurns(numbers, turns)
+  const dropped = droppedTurns(numbers, turns, earlierTurns)
   const kept = review.notes ?? []
   const writing: NoteWriting | undefined =
     reviewNotes && canRun && !offline && summary.personal === undefined ? { actions: review.actions, busy: review.busy } : undefined

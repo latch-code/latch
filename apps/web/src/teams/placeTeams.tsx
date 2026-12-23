@@ -1,7 +1,16 @@
 import type { ReactNode } from 'react'
 import type { HarnessInfo, TaskDetail, TeamSummary } from '@latch-code/protocol'
-import { TeamGraph } from './TeamGraph.tsx'
+import { deferredComponent } from '../components/DeferredContent.tsx'
+import { defineCopy } from '../core/i18n.ts'
+import type { TeamGraph as TeamGraphView } from './TeamGraph.tsx'
 import { placeTeamTurnKey, teamDefaultOpen } from './model.ts'
+
+const COPY = defineCopy({ team: '团队协作' }, { team: 'Team' })
+
+const LazyTeamGraph = deferredComponent<Parameters<typeof TeamGraphView>[0]>(
+  () => import('./TeamGraph.tsx').then(module => ({ default: module.TeamGraph })),
+  () => COPY.team,
+)
 
 /**
  * A session's teams in its conversation: each card after the turn its latest round came from. Settled historical
@@ -27,7 +36,7 @@ export function placeTeams(
         key,
         <div key={`teams:${key}`} className="team-cards">
           {rows.map(({ team, defaultOpen }) => (
-            <TeamGraph key={team.id} team={team} lead={lead} defaultOpen={defaultOpen} />
+            <LazyTeamGraph key={team.id} team={team} lead={lead} defaultOpen={defaultOpen} />
           ))}
         </div>,
       ]),

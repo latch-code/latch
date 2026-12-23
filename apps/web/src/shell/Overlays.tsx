@@ -6,21 +6,22 @@ import { CheckCircle2, CircleAlert, Hand } from 'lucide-react'
 import { readsProjectFiles } from '@latch-code/protocol'
 import { errorMessage, MessageError } from '../core/api.ts'
 import { notificationActionLabel, notificationDescription } from '../core/notificationCenter.ts'
-import { ShellPalette } from '../palette/ShellPalette.tsx'
+import { deferredComponent } from '../components/DeferredContent.tsx'
+import type { ShellPalette as ShellPaletteView } from '../palette/ShellPalette.tsx'
 import { ConfirmDialog, PromptDialog } from '../components/overlays.tsx'
-import { RemoteFolderDialog } from '../components/RemoteFolderDialog.tsx'
-import { DeleteSessionDialog } from '../components/DeleteSessionDialog.tsx'
+import type { RemoteFolderDialog as RemoteFolderDialogView } from '../components/RemoteFolderDialog.tsx'
+import type { DeleteSessionDialog as DeleteSessionDialogView } from '../components/DeleteSessionDialog.tsx'
 import { ProjectWork } from '../agents/ProjectWork.tsx'
 import { PROJECT_WORK_COPY } from '../agents/projectWork.ts'
 import { Button, CloseGlyph, Dialog, Icon, IconButton, MOTION, Toast, usePresence } from '@latch-code/ui'
 import { settingsSections } from '../settings/sections.ts'
-import { ShortcutsOverlay } from './ShortcutsOverlay.tsx'
+import type { ShortcutsOverlay as ShortcutsOverlayView } from './ShortcutsOverlay.tsx'
 import { UsageSurface } from '../usage/UsageSurface.tsx'
 import { LoginTerminalDialog } from '../panel/terminal/LoginTerminalDialog.tsx'
 import { FillTerminalDialog } from '../panel/terminal/FillTerminalDialog.tsx'
 import { RunOutputDialog } from '../panel/terminal/RunOutputDialog.tsx'
 import { detachedWorkspace } from './detached.ts'
-import { EditProjectDialog } from '../components/EditProjectDialog.tsx'
+import type { EditProjectDialog as EditProjectDialogView } from '../components/EditProjectDialog.tsx'
 import { RemoveWorktreeDialog, batchRemovalWords, removalWords } from '../components/RemoveWorktreeDialog.tsx'
 import { knownTags, SessionTagsDialog } from '../components/SessionTagsDialog.tsx'
 import { ItemJoinDialog } from '../board/ItemPageJoin.tsx'
@@ -29,6 +30,36 @@ import type { ShellState } from './useShellLayout.tsx'
 import { spaceOf } from '../sessions.ts'
 import { canDelegate, listedAgentMap } from '../agents/model.ts'
 import { defineCopy } from '../core/i18n.ts'
+
+const ShellPalette = deferredComponent<Parameters<typeof ShellPaletteView>[0]>(
+  () => import('../palette/ShellPalette.tsx').then(module => ({ default: module.ShellPalette })),
+  () => SHELL_COPY.search,
+  () => null,
+)
+const ShortcutsOverlay = deferredComponent<Parameters<typeof ShortcutsOverlayView>[0]>(
+  () => import('./ShortcutsOverlay.tsx').then(module => ({ default: module.ShortcutsOverlay })),
+  () => SHELL_COPY.settings,
+  () => null,
+)
+const EditProjectDialog = deferredComponent<Parameters<typeof EditProjectDialogView>[0]>(
+  () => import('../components/EditProjectDialog.tsx').then(module => ({ default: module.EditProjectDialog })),
+  () => SHELL_COPY.settings,
+  () => null,
+)
+const RemoteFolderDialog = deferredComponent<Parameters<typeof RemoteFolderDialogView>[0]>(
+  () => import('../components/RemoteFolderDialog.tsx').then(module => ({ default: module.RemoteFolderDialog })),
+  () => SHELL_COPY.settings,
+  () => null,
+)
+const DeleteSessionDialog = deferredComponent<Parameters<typeof DeleteSessionDialogView>[0]>(
+  () => import('../components/DeleteSessionDialog.tsx').then(module => ({ default: module.DeleteSessionDialog })),
+  () => SHELL_COPY.settings,
+  () => null,
+)
+
+export function preloadShellPalette(): void {
+  ShellPalette.preload()
+}
 
 const TOAST_COPY = defineCopy(
   {

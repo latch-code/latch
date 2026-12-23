@@ -2750,13 +2750,13 @@ export function useSessionController({
     const ahead = mayReadAhead(task, reader) ? task.id : null
     // Let the session's transcript finish before firing speculative git/diff reads so sweeping across rows never
     // starves the critical-path detail fetch.
-    if (ahead !== null && pressed && readsTurnChanges && harness.hasWarmDetail(ahead)) prewarmTurnChanges(api, ahead, true)
+    if (ahead !== null && pressed && readsTurnChanges && harness.hasWarmDetail(ahead)) prewarmTurnChanges(api, ahead, false)
     harness.prefetch(
       ahead,
       readsFiles || readsTurnChanges
         ? detail => {
             if (readsFiles) prewarmSessionMedia(api, detail)
-            if (readsTurnChanges) prewarmTurnChanges(api, detail.summary.id, true)
+            if (readsTurnChanges) prewarmTurnChanges(api, detail.summary.id, !pressed)
           }
         : undefined,
     )

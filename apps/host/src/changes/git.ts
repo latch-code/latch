@@ -241,6 +241,16 @@ interface RunOptions {
   signal?: AbortSignal
 }
 
+function isHookNeutralEnv(env: Readonly<Record<string, string>> | undefined): boolean {
+  if (!env) return true
+  for (const [key, value] of Object.entries(env)) {
+    if (key === 'GIT_LITERAL_PATHSPECS' || key === 'GIT_CONFIG_COUNT' || /^GIT_CONFIG_VALUE_\d+$/u.test(key)) continue
+    if (/^GIT_CONFIG_KEY_\d+$/u.test(key) && value.toLowerCase().startsWith('filter.')) continue
+    return false
+  }
+  return true
+}
+
 /** Runs fixed Git commands in a work tree whose metadata `readGitLayout` checked, with a scrubbed environment. */
 export class GitReader {
   private readonly timeoutMs: number
@@ -249,6 +259,7 @@ export class GitReader {
   private readonly indexCache = new Map<string, IndexCacheEntry>()
   private readonly indexInflight = new Map<string, Promise<IndexListing | undefined>>()
   private readonly hookCache = new Map<string, HookCacheEntry>()
+  private readonly hookInflight = new Map<string, Promise<readonly string[]>>()
   constructor(private readonly options: GitReaderOptions) {
     this.timeoutMs = options.timeoutMs ?? 10_000
   }
@@ -259,7 +270,7 @@ export class GitReader {
    */
   async run(layout: GitLayout, args: readonly string[], options: RunOptions): Promise<Buffer> {
     if (options.signal?.aborted) throw new GitError('aborted')
-    const reusable = !options.env && !options.authorize && NO_HOOK_COMMANDS.has(subcommandOf(args) ?? '')
+    const reusable = isHookNeutralEnv(options.env) && !options.authorize && NO_HOOK_COMMANDS.has(subcommandOf(args) ?? '')
     const disabled = await this.configHooks(layout, options.env, options.signal, reusable)
     if (options.signal?.aborted) throw new GitError('aborted')
     if (options.authorize) await options.authorize()
@@ -285,6 +296,32 @@ export class GitReader {
     if (sig !== undefined) {
       const cached = this.hookCache.get(key)
       if (cached && cached.sig === sig && at - cached.at < HOOK_CACHE_MAX_AGE_MS) return cached.args
+      if (!signal) {
+        const inflightKey = `${key}\0${sig}`
+        const inflight = this.hookInflight.get(inflightKey)
+        if (inflight) return inflight
+        const promise = this.spawn(layout, ['config', '--null', '--name-only', '--list'], {
+          maxBytes: 4 * 1024 * 1024,
+          ...(env ? { env } : {}),
+          timeoutMs: this.timeoutMs,
+        })
+          .then(listing => {
+            const args = configHookArgs(listing.toString('utf8'))
+            this.hookCache.delete(key)
+            this.hookCache.set(key, { sig, at: Date.now(), args })
+            while (this.hookCache.size > HOOK_CACHE_LIMIT) {
+              const oldest = this.hookCache.keys().next().value
+              if (oldest === undefined) break
+              this.hookCache.delete(oldest)
+            }
+            return args
+          })
+          .finally(() => {
+            if (this.hookInflight.get(inflightKey) === promise) this.hookInflight.delete(inflightKey)
+          })
+        this.hookInflight.set(inflightKey, promise)
+        return promise
+      }
     }
     const listing = await this.spawn(layout, ['config', '--null', '--name-only', '--list'], {
       maxBytes: 4 * 1024 * 1024,
