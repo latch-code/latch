@@ -635,16 +635,10 @@ private struct AppPageView: View {
                     .padding(.top, 2)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text("在电脑或浏览器中打开页面")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(PhoneTheme.ink)
-                        Text("原生页面框尚未实现")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(PhoneTheme.muted)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .overlay(Capsule().stroke(PhoneTheme.lineStrong, lineWidth: 0.75))
+                    // Side by side where both fit; on a narrow phone the mark goes under the title rather than breaking it.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) { openElsewhereTitle; nativeFrameMark }
+                        VStack(alignment: .leading, spacing: 4) { openElsewhereTitle; nativeFrameMark }
                     }
                     Text("iOS 原生端不执行插件页面脚本；可在 \(model.currentComputerName) 的 Latch 桌面端或已连接浏览器打开此应用，发起的会话、数据版本与运行诊断会同步到下方。")
                         .font(PhoneTheme.caption)
@@ -871,6 +865,21 @@ private struct AppPageView: View {
         default:
             storageFallbackRow(text: "数据格式 v\(page.dataVersion) · 暂未读到实时统计")
         }
+    }
+
+    private var openElsewhereTitle: some View {
+        Text("在电脑或浏览器中打开页面")
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(PhoneTheme.ink)
+    }
+
+    private var nativeFrameMark: some View {
+        Text("原生页面框尚未实现")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(PhoneTheme.muted)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .overlay(Capsule().stroke(PhoneTheme.lineStrong, lineWidth: 0.75))
     }
 
     /** The same block while its read runs, with the values drawn as placeholders, so the sections below keep their place. */
