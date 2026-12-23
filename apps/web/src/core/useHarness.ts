@@ -287,7 +287,12 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
   const listedTaskIds = useRef<ReadonlySet<string> | null>(null)
   const latestDetail = useRef(EMPTY_DETAIL)
   /** The one read of older history under way, for the session it was asked for. */
-  const olderRead = useRef<{ ticket: ProjectionTicket; controller: AbortController; promise: Promise<boolean> } | null>(null)
+  const olderRead = useRef<{
+    ticket: ProjectionTicket
+    publish: boolean
+    controller: AbortController
+    promise: Promise<boolean>
+  } | null>(null)
   const cancelOlderRead = useCallback((sessionId: string | null) => {
     const pending = olderRead.current
     pending?.controller.abort()
@@ -980,32 +985,57 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
    */
   const loadOlder = useCallback(
     (sessionId: string, attempt = 0, publish = true): Promise<boolean> => {
+      const running = olderRead.current
+      if (running) {
+        if (running.ticket.sessionId === sessionId && guard.current.current(running.ticket)) {
+          if (publish) running.publish = true
+          return running.promise
+        }
+        if (!guard.current.current(running.ticket)) {
+          running.controller.abort()
+          olderRead.current = null
+          if (running.ticket.sessionId && running.ticket.sessionId !== sessionId)
+            setHistoryLoad({ sessionId: running.ticket.sessionId, loading: false, failed: false })
+        }
+      }
       const ticket = guard.current.capture()
       const history = guard.current.shown(ticket)?.history
-      if (ticket.sessionId !== sessionId || !history?.hasOlder || history.cursor === undefined) return Promise.resolve(false)
-      const running = olderRead.current
-      if (running && guard.current.current(running.ticket)) return running.promise
+      if (ticket.sessionId !== sessionId || !history?.hasOlder || history.cursor === undefined) {
+        if (ticket.sessionId === sessionId && olderRead.current === null) setHistoryLoad({ sessionId, loading: false, failed: false })
+        return Promise.resolve(false)
+      }
+      if (olderRead.current && guard.current.current(olderRead.current.ticket)) {
+        if (publish) olderRead.current.publish = true
+        return olderRead.current.promise
+      }
       const controller = new AbortController()
       const cursor = history.cursor
       setHistoryLoad({ sessionId, loading: true, failed: false })
-      const promise = api<TaskHistoryPage>(`tasks/${encodeURIComponent(sessionId)}/history?before=${encodeURIComponent(cursor)}`, {
+      const entry = { ticket, publish, controller, promise: Promise.resolve(false) }
+      entry.promise = api<TaskHistoryPage>(`tasks/${encodeURIComponent(sessionId)}/history?before=${encodeURIComponent(cursor)}`, {
         signal: controller.signal,
       })
         .then(page => {
           if (!alive.current || !guard.current.current(ticket)) return false
+          const shouldPublish = entry.publish
           const shown = guard.current.prepend(ticket, page)
           if (shown === 'stale' && attempt < 2) {
             olderRead.current = null
-            return loadOlder(sessionId, attempt + 1, publish)
+            return loadOlder(sessionId, attempt + 1, shouldPublish)
           }
           if (shown && shown !== 'stale') {
-            // A reader of every page shows them once, when the last is in (`loadUntil`).
-            if (publish) publishDetail(shown, latestDetail.current.cached)
+            // A reader of every page shows them once, unless an interactive reader asked to draw now.
+            if (shouldPublish) publishDetail(shown, latestDetail.current.cached)
             setHistoryLoad({ sessionId, loading: false, failed: false })
             return true
           }
-          // What is shown moved on while the page was read (it now starts elsewhere): asking again reads the right one.
-          const moved = guard.current.shown(ticket)?.history?.cursor !== cursor
+          // What is shown moved on while the page was read (it now starts elsewhere): read the replacement page at once.
+          const nextHistory = guard.current.shown(ticket)?.history
+          const moved = nextHistory?.cursor !== cursor
+          if (moved && nextHistory?.hasOlder && nextHistory.cursor !== undefined && attempt < 2) {
+            olderRead.current = null
+            return loadOlder(sessionId, attempt + 1, shouldPublish)
+          }
           setHistoryLoad({ sessionId, loading: false, failed: !moved })
           return moved
         })
@@ -1030,25 +1060,27 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
           if (alive.current && !guard.current.current(ticket) && guard.current.sessionId === sessionId)
             setHistoryLoad({ sessionId, loading: false, failed: false })
         })
-      olderRead.current = { ticket, controller, promise }
-      return promise
+      olderRead.current = entry
+      return entry.promise
     },
     [publishDetail, synchronize],
   )
   /**
-   * Older pages until `until` (a message ID) is held, or all of them for `'all'`. The pages go in one after another and
-   * the page shows them once, when the reading stops: a find or a print over a long session lays the transcript out
-   * once rather than once per page.
+   * Older pages until `until` (a message ID) is held, or all of them for `'all'`. Fast local reads batch into a single
+   * layout when the reading stops, while slower multi-page `'all'` reads publish progressively so an open transcript
+   * never stalls behind a background full-history scan.
    */
   const loadUntil = useCallback(
     async (sessionId: string, until: string): Promise<boolean> => {
       const ticket = guard.current.capture()
       let read = false
+      let lastPublishedAt = performance.now()
       const show = () => {
         if (!read || !alive.current || !guard.current.current(ticket)) return
         const shown = guard.current.shown(ticket)
         if (!shown || shown.summary.id !== sessionId || shown === latestDetail.current.detail) return
         publishDetail(shown, latestDetail.current.cached)
+        lastPublishedAt = performance.now()
       }
       try {
         for (;;) {
@@ -1058,6 +1090,7 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
           if (!shown.history?.hasOlder) return until === 'all'
           if (!(await loadOlder(sessionId, 0, false))) return false
           read = true
+          if (until === 'all' && performance.now() - lastPublishedAt >= 80) show()
         }
       } finally {
         show()

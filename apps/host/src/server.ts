@@ -15449,13 +15449,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const roots = scopeFolders(summary, workspaceRoot).map(folder => folder.path)
       return createInsideRootsChecker(roots).check
     }
-    const scopedDetail = (scope: DataScope | undefined, detail: TaskDetail): TaskDetail => {
-      if (scope === 'all') return allTaskContent(detail)
-      return scope === 'files' ? filesTaskContent(detail, insideSession(detail.summary)) : workTaskContent(detail)
+    const scopedProjector = (scope: DataScope | undefined, summary: SessionScope): ((detail: TaskDetail) => TaskDetail) => {
+      if (scope === 'all') return allTaskContent
+      if (scope !== 'files') return workTaskContent
+      const check = insideSession(summary)
+      return detail => filesTaskContent(detail, check)
     }
+    const scopedDetail = (scope: DataScope | undefined, detail: TaskDetail): TaskDetail => scopedProjector(scope, detail.summary)(detail)
+    /** A session's detail projector for one HTTP read, resolving workspace roots at most once across turns. */
+    const callerProjector = (caller: Caller, summary: SessionScope): ((detail: TaskDetail) => TaskDetail) =>
+      scopedProjector(caller.device ? devices.get(caller.device.id)?.dataScope : undefined, summary)
     /** A session's detail as this caller's data scope shows it. */
-    const shownDetail = (caller: Caller, detail: TaskDetail): TaskDetail =>
-      scopedDetail(caller.device ? devices.get(caller.device.id)?.dataScope : undefined, detail)
+    const shownDetail = (caller: Caller, detail: TaskDetail): TaskDetail => callerProjector(caller, detail.summary)(detail)
     const replayDetail = (scope: DataScope | undefined, event: TaskStateEvent) =>
       scope === 'all' ? event.detail : scopedDetail(scope, replaySources.get(event) ?? event.detail)
 
@@ -19291,7 +19296,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         recheck(caller, 'view')
         privateAccess(caller, detail.summary)
         checkPrivateSession(caller, id)
-        const shown = tail ? historyTail(detail, source => shownDetail(caller, source), { revision }) : shownDetail(caller, detail)
+        const project = callerProjector(caller, detail.summary)
+        const shown = tail ? historyTail(detail, project, { revision }) : project(detail)
         return { ...shown, sync: { instanceId, revision: detailRevision } }
       } catch {
         return undefined
@@ -21720,7 +21726,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           // A reader that opts in gets the newest whole turns and reads older ones by cursor; any other gets everything.
           const tail = query.get(TASK_HISTORY_QUERY) === TASK_HISTORY_TAIL
           const callerScope = caller.device ? devices.get(caller.device.id)?.dataScope : undefined
-          const shown = tail ? historyTail(detail, source => shownDetail(caller, source), { revision }) : shownDetail(caller, detail)
+          const project = scopedProjector(callerScope, detail.summary)
+          const shown = tail ? historyTail(detail, project, { revision }) : project(detail)
           const { body, etag } = taskDetailEntity(
             shown,
             { instanceId, revision: detailRevision },
@@ -21760,7 +21767,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         checkPrivateSession(caller, id)
         const page = historyPage(
           detail,
-          source => shownDetail(caller, source),
+          callerProjector(caller, detail.summary),
           query.get('before'),
           { instanceId, revision: detailRevision },
           { revision },

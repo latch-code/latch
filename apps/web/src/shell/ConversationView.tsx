@@ -1068,7 +1068,12 @@ export function ConversationView({
                                 <TeamPageContext.Provider value={teamPage}>
                                   <RoundPageContext.Provider value={roundPage}>
                                     <TurnReviewContext.Provider value={turnReviewControl}>
-                                      {olderHeld && <OlderHistoryRow detail={current} />}
+                                      {olderHeld && (
+                                        <OlderHistoryRow
+                                          detail={{ summary: current.summary, ...(displayedHistory ? { history: displayedHistory } : {}) }}
+                                          reserved={alignLatest && !starting}
+                                        />
+                                      )}
                                       {mentions && <EarlierMentions mentions={mentions} />}
                                       {!olderHeld && current.summary.worktree?.unfiltered !== undefined && (
                                         <div className="session-start-note" role="note">

@@ -283,6 +283,30 @@ describe('paged history', () => {
     expect(JSON.stringify(pages)).not.toMatch(/private-file-bytes/u)
     expect(JSON.stringify(chain(detail).pages)).toMatch(/private-file-bytes/u)
   })
+
+  it('stops projecting older turns once a page reaches its byte budget', () => {
+    const detail = detailOf(session(50, 900_000))
+    const seenTail: string[] = []
+    const tail = historyTail(detail, input => {
+      for (const message of input.messages) if (opensTurn(message)) seenTail.push(message.id)
+      return workTaskContent(input)
+    })
+    expect(tail.messages.filter(opensTurn)).toHaveLength(1)
+    expect(seenTail).toEqual(['u49', 'u48'])
+
+    const seenPage: string[] = []
+    const page = historyPage(
+      detail,
+      input => {
+        for (const message of input.messages) if (opensTurn(message)) seenPage.push(message.id)
+        return workTaskContent(input)
+      },
+      tail.history!.cursor!,
+      sync,
+    )
+    expect(page.messages.filter(opensTurn)).toHaveLength(2)
+    expect(seenPage).toEqual(['u48', 'u47', 'u46'])
+  })
 })
 
 function gate() {

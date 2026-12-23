@@ -201,8 +201,8 @@ export interface HistoryWatch {
 }
 
 /**
- * The shown messages `[from, end)` of whole turns, dropping the oldest turns while the page is over `limit` and more
- * than one turn is left. `starts` are the turn starts, newest first, the last being `from`.
+ * The shown messages `[from, end)` of whole turns, walking backwards from the newest turn and stopping as soon as
+ * adding an older turn would exceed `limit`. The newest turn is always kept whole.
  */
 function fitted(
   shown: readonly Message[],
@@ -210,16 +210,54 @@ function fitted(
   starts: readonly number[],
   limit: number,
 ): { start: number; messages: readonly Message[] } {
+  if (starts.length === 0) return { start: from, messages: shown }
+  const end = from + shown.length
   let size = 0
-  for (const message of shown) size += messageBytes(message)
-  let turn = starts.length - 1
-  while (size > limit && turn > 0) {
-    const next = starts[turn - 1]!
-    for (let index = starts[turn]; index < next; index++) size -= messageBytes(shown[index - from])
-    turn--
+  let start = starts[0]!
+  for (let turn = 0; turn < starts.length; turn++) {
+    const turnStart = starts[turn]!
+    const turnEnd = turn === 0 ? end : starts[turn - 1]!
+    let turnSize = 0
+    for (let index = turnStart; index < turnEnd; index++) turnSize += messageBytes(shown[index - from]!)
+    if (turn > 0 && size + turnSize > limit) break
+    size += turnSize
+    start = turnStart
   }
-  const start = starts[turn] ?? from
   return { start, messages: start === from ? shown : shown.slice(start - from) }
+}
+
+/**
+ * Projects and sizes whole turns backwards from `end` (`starts` newest first), stopping as soon as the next older turn
+ * would push the page over `limit` so heavy turns outside `limit` are neither projected nor serialized.
+ */
+function fittedTurns(
+  all: readonly Message[],
+  end: number,
+  starts: readonly number[],
+  limit: number,
+  projectMessages: (slice: Message[]) => readonly Message[],
+): { start: number; messages: Message[] } {
+  if (starts.length === 0) return { start: end, messages: [] }
+  const segments: Array<readonly Message[]> = []
+  let size = 0
+  let start = starts[0]!
+  for (let turn = 0; turn < starts.length; turn++) {
+    const turnStart = starts[turn]!
+    const turnEnd = turn === 0 ? end : starts[turn - 1]!
+    const projected = projectMessages(all.slice(turnStart, turnEnd))
+    let turnSize = 0
+    for (const message of projected) turnSize += messageBytes(message)
+    if (turn > 0 && size + turnSize > limit) break
+    size += turnSize
+    start = turnStart
+    segments.push(projected)
+  }
+  if (segments.length === 1) return { start, messages: segments[0]! as Message[] }
+  const messages: Message[] = []
+  for (let index = segments.length - 1; index >= 0; index--) {
+    for (const message of segments[index]!) messages.push(message)
+  }
+  return { start, messages }
 }
 
 /**
@@ -231,10 +269,22 @@ export function historyTail(detail: TaskDetail, project: (detail: TaskDetail) =>
   const seen = watch && observeHistory(detail.summary.id, watch.messages ?? all, watch.revision)
   const starts = turnStarts(all, all.length, HISTORY_TAIL_TURNS)
   const from = starts.at(-1) ?? 0
-  const shown = project(from === 0 ? detail : { ...detail, messages: all.slice(from) })
-  const { start, messages } = fitted(shown.messages, from, starts, HISTORY_TAIL_BYTES)
-  const { sync: _sync, ...rest } = shown
-  return { ...rest, messages: messages as Message[], history: describe(all, start, seen) }
+  if (from === 0 && isDeepFrozen(all)) {
+    const shown = project(detail)
+    const { start, messages } = fitted(shown.messages, 0, starts, HISTORY_TAIL_BYTES)
+    const { sync: _sync, ...rest } = shown
+    return { ...rest, messages: messages as Message[], history: describe(all, start, seen) }
+  }
+  const base = project(all.length === 0 ? detail : { ...detail, messages: [] })
+  const { start, messages } = fittedTurns(
+    all,
+    all.length,
+    starts,
+    HISTORY_TAIL_BYTES,
+    slice => project({ ...detail, messages: slice, approvals: [] }).messages,
+  )
+  const { sync: _sync, ...rest } = base
+  return { ...rest, messages, history: describe(all, start, seen) }
 }
 
 /** The whole turns ending right before `cursor`'s message, as `project` shows them. */
@@ -249,9 +299,13 @@ export function historyPage(
   const seen = watch && observeHistory(detail.summary.id, watch.messages ?? all, watch.revision)
   const end = historyCursorIndex(all, cursor)
   const starts = turnStarts(all, end, HISTORY_PAGE_TURNS)
-  const from = starts.at(-1) ?? 0
-  // Only the rows this page carries are projected; the rest of the detail is the newest page's concern.
-  const shown = project({ summary: detail.summary, messages: all.slice(from, end), approvals: [], liveText: '', cursor: detail.cursor })
-  const { start, messages } = fitted(shown.messages, from, starts, HISTORY_PAGE_BYTES)
-  return { sessionId: detail.summary.id, messages: messages as Message[], history: describe(all, start, seen), sync }
+  // Only the rows that fit this page are projected; the rest of the detail is the newest page's concern.
+  const { start, messages } = fittedTurns(
+    all,
+    end,
+    starts,
+    HISTORY_PAGE_BYTES,
+    slice => project({ summary: detail.summary, messages: slice, approvals: [], liveText: '', cursor: detail.cursor }).messages,
+  )
+  return { sessionId: detail.summary.id, messages, history: describe(all, start, seen), sync }
 }

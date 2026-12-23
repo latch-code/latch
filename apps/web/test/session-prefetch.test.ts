@@ -5,11 +5,11 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { AppSnapshot, CustomAgent, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { emptyHistoryFacts } from '@latch-code/protocol'
 import { ApiError, pageApi } from '../src/core/api.ts'
-import { loadOlderHistory, useHistoryLoad } from '../src/core/sessionHistory.ts'
+import { loadAllHistory, loadOlderHistory, useHistoryLoad } from '../src/core/sessionHistory.ts'
 import { connectEventStream, type EventStreamHandlers } from '../src/core/eventStream.ts'
 import { useHarness } from '../src/core/useHarness.ts'
 import { ROW_REST_MS, useRowPrefetch } from '../src/hooks/useRowPrefetch.ts'
-import { useOlderHistory } from '../src/shell/OlderHistory.tsx'
+import { OlderHistoryRow, useOlderHistory } from '../src/shell/OlderHistory.tsx'
 
 vi.mock('../src/core/api.ts', async original => ({
   ...(await original<typeof import('../src/core/api.ts')>()),
@@ -599,6 +599,193 @@ it.each(['unchanged', 'updated', 'switched'] as const)('holds a stale history cu
     expect(harness.selectedId).toBe(outcome === 'switched' ? 'next' : 'open')
   } finally {
     finishListing(snapshot())
+    await act(async () => root.unmount())
+  }
+})
+
+it('publishes the in-flight first page at once when an interactive older read joins a full-history scan', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  let releaseFirst!: () => void
+  let releaseSecond!: () => void
+  const firstGate = new Promise<void>(resolve => (releaseFirst = resolve))
+  const secondGate = new Promise<void>(resolve => (releaseSecond = resolve))
+  const m0 = { id: 'm0', role: 'user' as const, text: 'turn 0' }
+  const m1 = { id: 'm1', role: 'user' as const, text: 'turn 1' }
+  const m2 = { id: 'm2', role: 'user' as const, text: 'turn 2' }
+  api.mockImplementation(async path => {
+    if (path === 'snapshot') return snapshot()
+    if (path === 'tasks/open?history=tail') {
+      return {
+        ...detail('open'),
+        messages: [m2],
+        history: {
+          start: 2,
+          total: 3,
+          hasOlder: true,
+          cursor: 'c2',
+          previousId: 'm1',
+          earlier: emptyHistoryFacts(),
+          earlierSince: 1,
+        },
+      }
+    }
+    if (path === 'tasks/open/history?before=c2') {
+      await firstGate
+      return {
+        sessionId: 'open',
+        messages: [m1],
+        sync: { instanceId: 'host', revision: 1 },
+        history: {
+          start: 1,
+          total: 3,
+          hasOlder: true,
+          cursor: 'c1',
+          previousId: 'm0',
+          earlier: emptyHistoryFacts(),
+          earlierSince: 1,
+        },
+      }
+    }
+    if (path === 'tasks/open/history?before=c1') {
+      await secondGate
+      return {
+        sessionId: 'open',
+        messages: [m0],
+        sync: { instanceId: 'host', revision: 1 },
+        history: {
+          start: 0,
+          total: 3,
+          hasOlder: false,
+          earlier: emptyHistoryFacts(),
+          earlierSince: 1,
+        },
+      }
+    }
+    return detail('next')
+  })
+  vi.mocked(connectEventStream).mockImplementation(() => ({
+    open: true,
+    close() {},
+    reconnect() {},
+    repair: () => false,
+    suspend() {},
+    deferReconnect() {},
+  }))
+  let harness!: ReturnType<typeof useHarness>
+  function App() {
+    harness = useHarness(true)
+    return harness.detail ? createElement(OlderHistoryRow, { detail: harness.detail, reserved: true }) : null
+  }
+  try {
+    await act(async () => root.render(createElement(App)))
+    await act(async () => harness.select('open'))
+    let allPromise!: Promise<boolean>
+    let pagePromise!: Promise<boolean>
+    await act(async () => {
+      allPromise = loadAllHistory('open')
+      pagePromise = loadOlderHistory('open')
+    })
+    expect(container.querySelector('.older-history-fill')).not.toBeNull()
+    expect(container.querySelector('.older-history-status .ui-spinner')).not.toBeNull()
+    await act(async () => {
+      releaseFirst()
+      await pagePromise
+    })
+    // Page 1 is published immediately even though Page 2 of `loadAllHistory` is still waiting.
+    expect(harness.detail?.messages.map(row => row.id)).toEqual(['m1', 'm2'])
+    await act(async () => {
+      releaseSecond()
+      expect(await allPromise).toBe(true)
+    })
+    expect(harness.detail?.messages.map(row => row.id)).toEqual(['m0', 'm1', 'm2'])
+    expect(container.querySelector('.older-history-fill')).toBeNull()
+    expect(container.querySelector('.older-history')).toBeNull()
+  } finally {
+    releaseFirst()
+    releaseSecond()
+    await act(async () => root.unmount())
+    container.remove()
+  }
+})
+
+it('clears the loading state when a stale older page finds the full history already admitted', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const root = createRoot(document.createElement('div'))
+  let releasePage!: () => void
+  const pageGate = new Promise<void>(resolve => (releasePage = resolve))
+  const m0 = { id: 'm0', role: 'user' as const, text: 'turn 0' }
+  const m1 = { id: 'm1', role: 'user' as const, text: 'turn 1' }
+  api.mockImplementation(async path => {
+    if (path === 'snapshot') return snapshot()
+    if (path === 'tasks/open?history=tail') {
+      return {
+        ...detail('open'),
+        messages: [m1],
+        history: {
+          start: 1,
+          total: 2,
+          hasOlder: true,
+          cursor: 'c1',
+          previousId: 'm0',
+          earlier: emptyHistoryFacts(),
+          earlierSince: 1,
+        },
+      }
+    }
+    if (path === 'tasks/open/history?before=c1') {
+      await pageGate
+      return {
+        sessionId: 'open',
+        messages: [m0],
+        sync: { instanceId: 'host', revision: 1 },
+        history: { start: 0, total: 2, hasOlder: false, earlier: emptyHistoryFacts(), earlierSince: 1 },
+      }
+    }
+    return detail('next')
+  })
+  vi.mocked(connectEventStream).mockImplementation(() => ({
+    open: true,
+    close() {},
+    reconnect() {},
+    repair: () => false,
+    suspend() {},
+    deferReconnect() {},
+  }))
+  let harness!: ReturnType<typeof useHarness>
+  let state!: ReturnType<typeof useHistoryLoad>
+  function App() {
+    harness = useHarness(true)
+    state = useHistoryLoad(harness.selectedId)
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(App)))
+    await act(async () => harness.select('open'))
+    let pending!: Promise<boolean>
+    await act(async () => {
+      pending = loadOlderHistory('open')
+    })
+    expect(state.loading).toBe(true)
+    // While the page read at revision 1 was in flight, revision 2 rewrote row 0 and supplied the complete history.
+    await act(async () => {
+      harness.adoptDetail({
+        ...detail('open'),
+        messages: [{ ...m0, text: 'rewritten' }, m1],
+        sync: { instanceId: 'host', revision: 2 },
+        history: { start: 0, total: 2, hasOlder: false, earlier: emptyHistoryFacts(), earlierSince: 2 },
+      })
+    })
+    await act(async () => {
+      releasePage()
+      await pending
+    })
+    expect(state.loading).toBe(false)
+    expect(state.failed).toBe(false)
+  } finally {
+    releasePage()
     await act(async () => root.unmount())
   }
 })

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { holdsOlder, type TaskDetail } from '@latch-code/protocol'
+import { Skeleton, Spinner } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { joinHistoryRows } from '../core/projection.ts'
 import {
@@ -40,6 +41,8 @@ export const OLDER_NEAR = 1.25
 export const OLDER_CHAIN = 3
 /** Give a nearby Host a chance to fill a short first frame. Never make reading the tail depend on a slow older page. */
 const FIRST_FILL_MS = 120
+/** Safety bound on consecutive fill reads before the viewport has grown past one screen. */
+const MAX_FILL_PAGES = 32
 
 type Held = Pick<TaskDetail, 'summary' | 'history'>
 type Rows = Pick<TaskDetail, 'messages' | 'history'>
@@ -57,7 +60,9 @@ function useDisplayedRows(detail: TaskDetail | null, authority: string, failed: 
     followingTop.current = null
     if (!id) return
     return onOlderRows((sessionId, trimming) => {
-      if (sessionId === id) followingTop.current = holdAnchor(trimming)
+      if (sessionId !== id) return
+      const held = holdAnchor(trimming)
+      if (trimming || followingTop.current === null) followingTop.current = held
     })
   }, [id, authority, holdAnchor])
   const history = detail?.history
@@ -74,6 +79,7 @@ function useDisplayedRows(detail: TaskDetail | null, authority: string, failed: 
     if (joined) return { messages: joined, history: last.rows.history, anchor }
   }, [id, authority, failed, messages, history, start, getReadingMessageId])
   useLayoutEffect(() => {
+    if (!refresh) followingTop.current = null
     committed.current = id && detail ? { id, authority, rows: refresh ?? detail, start } : null
   }, [id, authority, refresh, detail, start])
   return refresh
@@ -115,6 +121,7 @@ export function useOlderHistory(detail: TaskDetail | null, reading: Reading, vis
   const refreshing = refresh !== undefined
   const anchor = refresh?.anchor
   const chain = useRef(0)
+  const fillReads = useRef(0)
   /** The session whose rows have filled the pane once, or are all there: it does not go back to waiting. */
   const presented = useRef<string | null>(null)
   /** The session whose rows do not fill the pane yet. The ref is what the state was last set to. */
@@ -127,6 +134,7 @@ export function useOlderHistory(detail: TaskDetail | null, reading: Reading, vis
 
   useLayoutEffect(() => {
     chain.current = 0
+    fillReads.current = 0
     presented.current = null
   }, [sessionId])
 
@@ -171,8 +179,9 @@ export function useOlderHistory(detail: TaskDetail | null, reading: Reading, vis
       if (!height) return
       if (load.loading || (load.failed && !retry) || element.scrollTop >= height * OLDER_NEAR) return
       // The scroll-ahead cap applies once the viewport is full. A tall window can need several pages just to fill it.
-      if (full && chain.current >= OLDER_CHAIN) return
-      chain.current++
+      if (full ? chain.current >= OLDER_CHAIN : fillReads.current >= MAX_FILL_PAGES) return
+      if (full) chain.current++
+      else fillReads.current++
       void loadOlderHistory(sessionId)
     }
     const schedule = () => {
@@ -184,6 +193,7 @@ export function useOlderHistory(detail: TaskDetail | null, reading: Reading, vis
     }
     const moved = () => {
       chain.current = 0
+      fillReads.current = 0
       if (load.failed) check(true)
       else schedule()
     }
@@ -267,28 +277,57 @@ export function usePrintWholeHistory(detail: Held | null, onFailed: (text: strin
 }
 
 /** The top of a transcript that holds only its newest pages: the same height whether it waits, reads or failed. */
-export function OlderHistoryRow({ detail }: { detail: Held }) {
+const OLDER_SKELETON_TURNS: ReadonlyArray<{ bubble: string; lines: readonly string[] }> = [
+  { bubble: '44%', lines: ['78%', '54%'] },
+  { bubble: '30%', lines: ['86%', '68%', '42%'] },
+  { bubble: '36%', lines: ['84%', '62%'] },
+  { bubble: '52%', lines: ['90%', '74%', '48%'] },
+]
+
+export function OlderHistoryRow({ detail, reserved = false }: { detail: Held; reserved?: boolean }) {
   const load = useHistoryLoad(detail.summary.id)
   if (!holdsOlder(detail)) return null
   const id = detail.summary.id
   return (
-    <div className="older-history" data-older-history="" role="status" aria-live="polite">
-      <span className="older-history-print">{COPY.printPart(detail.history?.earlier.turns ?? 0)}</span>
-      {load.loading ? (
-        <span className="older-history-text">{COPY.loading}</span>
-      ) : load.failed ? (
-        <>
-          <span className="older-history-text">{COPY.failed}</span>
-          <button type="button" className="older-history-action" onClick={() => void loadOlderHistory(id)}>
-            {COPY.retry}
-          </button>
-        </>
-      ) : (
-        <button type="button" className="older-history-action" onClick={() => void loadOlderHistory(id)}>
-          {COPY.more}
-        </button>
+    <>
+      {reserved && load.loading && (
+        <div className="older-history-fill" aria-hidden="true">
+          {OLDER_SKELETON_TURNS.map((turn, index) => (
+            <div key={index} className="older-history-turn">
+              <div className="older-history-bubble">
+                <Skeleton width={turn.bubble} height={36} />
+              </div>
+              <div className="older-history-lines">
+                <Skeleton width={88} height={16} />
+                {turn.lines.map((width, line) => (
+                  <Skeleton key={line} width={width} height={18} />
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
       )}
-    </div>
+      <div className="older-history" data-older-history="" role="status" aria-live="polite">
+        <span className="older-history-print">{COPY.printPart(detail.history?.earlier.turns ?? 0)}</span>
+        {load.loading ? (
+          <span className="older-history-status">
+            <Spinner size={12} />
+            <span className="older-history-text">{COPY.loading}</span>
+          </span>
+        ) : load.failed ? (
+          <>
+            <span className="older-history-text">{COPY.failed}</span>
+            <button type="button" className="older-history-action" onClick={() => void loadOlderHistory(id)}>
+              {COPY.retry}
+            </button>
+          </>
+        ) : (
+          <button type="button" className="older-history-action" onClick={() => void loadOlderHistory(id)}>
+            {COPY.more}
+          </button>
+        )}
+      </div>
+    </>
   )
 }
 
