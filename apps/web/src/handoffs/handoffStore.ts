@@ -33,6 +33,8 @@ function applyMainPending(sourceKey: string, next: PendingCloudHandoff | null): 
     return
   }
   pendingBySource.set(sourceKey, next)
+  // The desktop app pushes `done` before it answers the request, so the source's trail is set from whichever arrives.
+  noteHandedOff(next)
   emit()
 }
 
@@ -75,6 +77,31 @@ function setTrail(sourceKey: string, trail: CloudHandoffTrail | null): void {
   emit()
 }
 
+/** Mirrors what the desktop app writes when a destination confirms: nothing for a delivery its Agent failed or dropped. */
+function noteHandedOff(record: PendingCloudHandoff): void {
+  if (record.state !== 'done') return
+  if (record.status === 'failed' || record.status === 'cancelled' || record.status === 'interrupted') return
+  if (record.mode === 'agent' && !record.agentId) return
+  const known = trailBySource.get(record.sourceKey)
+  // The same handoff seen again (a reload, a late push) keeps its first time.
+  if (
+    known
+    && known.hostId === record.hostId
+    && known.sessionId === record.sessionId
+    && known.agentId === (record.mode === 'agent' ? record.agentId : undefined)
+  )
+    return
+  setTrail(record.sourceKey, {
+    sourceKey: record.sourceKey,
+    hostId: record.hostId,
+    hostName: record.hostName,
+    mode: record.mode,
+    ...(record.mode === 'code' && record.sessionId ? { sessionId: record.sessionId } : {}),
+    ...(record.mode === 'agent' && record.agentId ? { agentId: record.agentId } : {}),
+    at: new Date().toISOString(),
+  })
+}
+
 function readTrail(sourceKey: string): void {
   if (trailBySource.has(sourceKey) || trailReads.has(sourceKey)) return
   const read = shellComputers()?.cloudHandoffTrail?.(sourceKey)
@@ -105,12 +132,21 @@ export function useCloudHandoffTrail(sourceKey: string | undefined): CloudHandof
   )
 }
 
-/** Forgets the record here and in the desktop app. The work on the other computer is untouched. */
+/**
+ * Forgets the record here and in the desktop app. The work on the other computer is untouched. A refusal puts the
+ * record back: hidden here and still on disk, it would return after a restart without a word.
+ */
 export function forgetCloudHandoffTrail(sourceKey: string): void {
+  const previous = trailBySource.get(sourceKey) ?? null
   setTrail(sourceKey, null)
-  void shellComputers()
-    ?.forgetCloudHandoffTrail?.(sourceKey)
-    ?.catch(() => {})
+  const forget = shellComputers()?.forgetCloudHandoffTrail?.(sourceKey)
+  if (!forget) return
+  const restore = () => {
+    if (previous && trailBySource.get(sourceKey) === null) setTrail(sourceKey, previous)
+  }
+  forget.then(result => {
+    if (!result?.ok) restore()
+  }, restore)
 }
 
 /** Tests start from an empty page. */
@@ -285,7 +321,7 @@ export async function submitCloudHandoff(input: {
       })
       return
     }
-    setPendingCloudHandoff({
+    const finished: PendingCloudHandoff = {
       ...inFlight,
       state: 'done',
       error: '',
@@ -293,20 +329,9 @@ export async function submitCloudHandoff(input: {
       ...(res.agentId ? { agentId: res.agentId } : {}),
       ...(res.status ? { status: res.status } : {}),
       ...(res.failure ? { failure: res.failure } : {}),
-    })
-    // Mirrors what the desktop app just wrote, so the source shows it without another read.
-    const agentId = res.agentId ?? input.agentId
-    if (res.status !== 'failed' && res.status !== 'cancelled' && res.status !== 'interrupted' && (input.mode === 'code' || agentId)) {
-      setTrail(input.sourceKey, {
-        sourceKey: input.sourceKey,
-        hostId: input.hostId,
-        hostName: input.hostName,
-        mode: input.mode,
-        ...(input.mode === 'code' && res.sessionId ? { sessionId: res.sessionId } : {}),
-        ...(input.mode === 'agent' && agentId ? { agentId } : {}),
-        at: new Date().toISOString(),
-      })
     }
+    noteHandedOff(finished)
+    setPendingCloudHandoff(finished)
     return
   } catch {
     if (!stillMine()) return

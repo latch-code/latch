@@ -1412,6 +1412,7 @@ const CODE_FILE_LIMIT = 4096
  * a code file. The handlers are registered at once; `load` reads the saved list and starts looking at each computer.
  */
 function startComputers({ localHostId, localState, localSnapshot, localRequest, onSnapshot, onChange, onForget }) {
+  const handoffTrail = createHandoffTrail({ directory: app.getPath('userData') })
   const userData = app.getPath('userData')
   const localUi = createLocalUi({ uiDir: resolve(__dirname, '../../../dist/web') })
   const managedSsh = { directory: join(userData, 'latch-ssh'), safeStorage }
@@ -1622,6 +1623,8 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
       }, 2_000).unref()
       remoteDeliveryFeatures.delete(hostId)
       onForget(hostId)
+      // Where sessions were handed to it names the computer and its sessions: that goes with the computer.
+      void handoffTrail.removeHost(hostId).catch(() => {})
     },
     onChange: kind => {
       try {
@@ -1818,7 +1821,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     return result
   })
   const cloudHandoffs = createSessionHandoffHandler({
-    trail: createHandoffTrail({ directory: app.getPath('userData') }),
+    trail: handoffTrail,
     senderOf: event => (!event.sender.isDestroyed() && isDisplayedPage(event.sender) ? senderCheck(event) : undefined),
     gestureOf,
     localRequest,

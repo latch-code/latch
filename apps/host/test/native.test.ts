@@ -1187,7 +1187,12 @@ describe('native Host entry with existing authorization', () => {
       phonePaired: true,
       phoneAlerts: false,
     })
-    expect((await owner.json<Reach>('snapshot')).reachability).toMatchObject({ phonePaired: true, phoneAlerts: false })
+    // The snapshot every viewing device reads says nothing about phones.
+    expect((await owner.json<Reach>('snapshot')).reachability).toEqual({
+      relayConfigured: false,
+      relayConnected: false,
+      pushConfigured: false,
+    })
     await host.host.security.devices.revoke(phone.deviceId, 'manual', { listener: 'host' })
     expect((await owner.json<Reach>('handoff-target')).reachability).toMatchObject({ phonePaired: false, phoneAlerts: false })
   })

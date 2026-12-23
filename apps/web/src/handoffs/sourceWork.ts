@@ -9,7 +9,7 @@ export interface SourceWork {
   uncommitted: number
   /** Commits the branch's remote counterpart lacks; undefined when the branch was never pushed. */
   unpushed: number | undefined
-  /** No upstream and no remote branch of this name: every local commit on the branch may be unpushed. */
+  /** A remote exists, the branch has commits of its own, and it has no upstream or remote branch of its name. */
   neverPushed: boolean
   /** HEAD's full commit, to compare with the destination's baseline. */
   head?: string
@@ -22,7 +22,14 @@ export function sourceWork(state: GitDeliveryState): SourceWork {
   for (const path of state.untracked) files.add(path)
   for (const path of state.conflicted) files.add(path)
   const upstream = state.upstream !== undefined
-  const neverPushed = !upstream && state.remoteBranch === undefined && state.branch !== undefined && state.head !== undefined
+  // A fresh worktree branch with nothing on it yet, or a repository without a remote, has nothing a push would carry.
+  const neverPushed =
+    !upstream
+    && state.remoteBranch === undefined
+    && state.branch !== undefined
+    && state.head !== undefined
+    && state.remote !== undefined
+    && (state.base === undefined || state.base.ahead > 0)
   const unpushed = upstream ? state.ahead : state.remoteBranch?.ahead
   return {
     // Entries past the Host's list cap are files too.

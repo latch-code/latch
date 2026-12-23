@@ -2786,15 +2786,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * What still reaches the person once every computer is closed. Phones are counted from the device registry and the
      * push subscriptions, never from who is connected now: a phone in a pocket is not connected and still answers.
      */
-    const hostReachability = (): HostReachability => {
+    const hostReachability = (phones = false): HostReachability => {
       const relayConfigured = bookRelays(relayProfiles.snapshot()).length > 0
-      const phones = devices.approverPhones()
-      return {
+      const reach: HostReachability = {
         relayConfigured,
         relayConnected: relayConfigured && nativeRoutes.relayConnectedCount() > 0,
         pushConfigured: Boolean(pushChannels && pushChannels.enabledCount() > 0),
-        phonePaired: phones.length > 0,
-        phoneAlerts: Boolean(nativePush && phones.some(id => nativePush!.subscribed(id))),
+      }
+      // Who is paired is the device list's business (admin). Only a caller about to leave work here learns this much.
+      if (!phones) return reach
+      const approvers = devices.approverPhones()
+      return {
+        ...reach,
+        phonePaired: approvers.length > 0,
+        phoneAlerts: Boolean(nativePush && approvers.some(id => nativePush!.subscribed(id))),
       }
     }
     await excludeFromBackup([join(dataDir, 'native')], { log })
@@ -24821,7 +24826,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           workspaces,
           agents,
           canDeliverAgent: allowAgents && agents.length > 0 && catalogFeatures(caller)?.agentDelivery === true,
-          reachability: hostReachability(),
+          reachability: hostReachability(true),
         })
         return
       }

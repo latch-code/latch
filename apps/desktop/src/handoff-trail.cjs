@@ -44,15 +44,20 @@ function cleanEntry(value) {
   }
 }
 
+/**
+ * `writable: false` when the file may hold something this process must not replace: a newer version's records, or
+ * a file that exists but could not be read just now. The trail then lives in memory until the next start.
+ */
 async function readTrail(directory) {
   let fd
+  const none = { entries: [], writable: true }
   try {
     const path = join(directory, FILE),
       before = await lstat(path)
-    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size > MAX_BYTES) return []
+    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size > MAX_BYTES) return none
     fd = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
     const info = await fd.stat()
-    if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino || info.size !== before.size) return []
+    if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino || info.size !== before.size) return none
     const bytes = Buffer.alloc(info.size + 1)
     let offset = 0
     while (offset < bytes.length) {
@@ -60,9 +65,10 @@ async function readTrail(directory) {
       if (!part.bytesRead) break
       offset += part.bytesRead
     }
-    if (offset > info.size) return []
+    if (offset > info.size) return none
     const parsed = JSON.parse(bytes.subarray(0, offset).toString('utf8'))
-    if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.entries)) return []
+    if (parsed && Number.isSafeInteger(parsed.version) && parsed.version > 1) return { entries: [], writable: false }
+    if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.entries)) return none
     const seen = new Set()
     const entries = []
     for (const raw of parsed.entries.slice(-MAX_ENTRIES)) {
@@ -71,9 +77,11 @@ async function readTrail(directory) {
       seen.add(entry.sourceKey)
       entries.push(entry)
     }
-    return entries
-  } catch {
-    return []
+    return { entries, writable: true }
+  } catch (error) {
+    // No file yet and a file that is not JSON are both an empty trail; an I/O or permission error is not.
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+    return error instanceof SyntaxError || code === 'ENOENT' ? none : { entries: [], writable: false }
   } finally {
     await fd?.close()
   }
@@ -104,15 +112,18 @@ async function writeTrail(directory, entries) {
 function createHandoffTrail({ directory, now = () => new Date() }) {
   /** Oldest first, so the cap drops what was handed off longest ago. */
   let entries
+  let writable = true
   let loading
   let writes = Promise.resolve()
   const load = () => {
     loading ??= readTrail(directory).then(read => {
-      entries = read
+      entries = read.entries
+      writable = read.writable
     })
     return loading
   }
   const persist = () => {
+    if (!writable) return writes
     const snapshot = entries.slice()
     writes = writes.then(
       () => writeTrail(directory, snapshot),
@@ -152,6 +163,17 @@ function createHandoffTrail({ directory, now = () => new Date() }) {
       entries = next
       void persist()
       return true
+    },
+    /** A computer this Mac forgot: its ID, name and session IDs go with it. */
+    async removeHost(hostId) {
+      if (!matches(HOST_ID, hostId)) return 0
+      await load()
+      const next = entries.filter(item => item.hostId !== hostId)
+      const removed = entries.length - next.length
+      if (removed === 0) return 0
+      entries = next
+      void persist()
+      return removed
     },
     /** Tests wait for the file; nothing else needs to. */
     settled: () => writes.catch(() => {}),
