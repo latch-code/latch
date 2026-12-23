@@ -1354,6 +1354,8 @@ struct PhoneWindowKey: Equatable {
     private let hold = NativeBackgroundHold()
     var isHolding: Bool { hold.holding }
     private var holdTask = UIBackgroundTaskIdentifier.invalid
+    /** Drafts still being written after leaving without a hold; each ends once, by its write or by iOS. */
+    private var draftWriteTasks: [UUID: UIBackgroundTaskIdentifier] = [:]
     private var transportWatch: Task<Void, Never>?
     private(set) var generation = UUID() {
         didSet {
@@ -1507,7 +1509,7 @@ struct PhoneWindowKey: Equatable {
         let wasTransportReady = transportReady
         guard workspace != nil, store != nil, pairing == nil, draft == nil, !protectedDataLocked,
               UIApplication.shared.isProtectedDataAvailable,
-              wasTransportReady || !PhoneFaceID.isOn else { lock(); return }
+              wasTransportReady || !PhoneFaceID.isOn else { lock(); finishDraftWrite(); return }
         if let bodyLease, PhoneReturnRetention.onBackground(protectedData: true, windowValid: bodyLease.valid) == .withdraw {
             closeBodyWindow(bodyLease, current: generation)
         }
@@ -1520,6 +1522,7 @@ struct PhoneWindowKey: Equatable {
         guard wasTransportReady else {
             // Already reconnecting or offline with Face ID off: park cleanly without losing vault, draft, or navigation.
             hold.expired()
+            finishDraftWrite()
             return
         }
         holdTask = UIApplication.shared.beginBackgroundTask(withName: "latch-hold") { [weak self] in
@@ -1530,6 +1533,28 @@ struct PhoneWindowKey: Equatable {
             }
         }
         if holdTask == .invalid { hold.expired() }
+    }
+    /**
+     * Leaving without a connection to hold: iOS may suspend the process, and later end it, before the drafts just archived
+     * reach the vault. Covers that local write only; the connection, the window and the lock's teardown never wait for it.
+     */
+    private func finishDraftWrite() {
+        guard let saving = draftArchiveTail else { return }
+        let id = UUID()
+        let task = UIApplication.shared.beginBackgroundTask(withName: "latch-drafts") { [weak self] in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.endDraftWrite(id) }
+            } else {
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.endDraftWrite(id) } }
+            }
+        }
+        guard task != .invalid else { return }
+        draftWriteTasks[id] = task
+        Task { await saving.value; endDraftWrite(id) }
+    }
+    private func endDraftWrite(_ id: UUID) {
+        guard let task = draftWriteTasks.removeValue(forKey: id) else { return }
+        UIApplication.shared.endBackgroundTask(task)
     }
     private func prepareForHold() {
         // The process may not come back from the background: unsent text goes to the vault while the window is open.
