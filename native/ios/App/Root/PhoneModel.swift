@@ -535,9 +535,13 @@ struct PhoneWindowKey: Equatable {
             detailDerivedCache = nil
             teamGraphsCache = nil
             if detail != .null && startingSessionPreview != nil { startingSessionPreview = nil }
-            subagentStops.observe(detail)
+            // Writing the property publishes, even when `observe` has nothing to do.
+            if !subagentStops.requested.isEmpty { subagentStops.observe(detail) }
             if let earlier, !earlier.joins(detail) { history.earlier = nil; clearPrefetchedEarlier() }
-            history.transcript.update(detail, earlier: earlier?.messages ?? [])
+            var transcript = history.transcript
+            if let adoptedTranscript { transcript.adopt(adoptedTranscript) }
+            transcript.update(detail, earlier: earlier?.messages ?? [])
+            history.transcript = transcript
             liveStream.sync(session: detail["summary"]["id"].string, detail: detail)
             if detail == .null {
                 historySourcesCache = nil
@@ -598,6 +602,8 @@ struct PhoneWindowKey: Equatable {
         let instance: String
         let dataScope: String
         let detail: NativeJSON
+        /** `detail`'s turns when they are already built, so opening it does not build them in the tap. */
+        var transcript: PhoneTranscriptTurns?
     }
     private var sessionBodyCache: [String: SessionBodyCacheEntry] = [:]
     private var sessionBodyOrder: [String] = []
@@ -645,7 +651,9 @@ struct PhoneWindowKey: Equatable {
         installSessionMemoryObserverIfNeeded()
         let instance = snapshot["instanceId"].string ?? ""
         let dataScope = snapshot["device"]["dataScope"].string ?? ""
-        sessionBodyCache[session] = SessionBodyCacheEntry(lease: lease, instance: instance, dataScope: dataScope, detail: detail)
+        let messages = detail["messages"].array
+        let transcript = [history.transcript, sessionBodyCache[session]?.transcript].lazy.compactMap { $0 }.first { $0.holds(messages) }
+        sessionBodyCache[session] = SessionBodyCacheEntry(lease: lease, instance: instance, dataScope: dataScope, detail: detail, transcript: transcript)
         sessionBodyOrder.removeAll { $0 == session }
         sessionBodyOrder.append(session)
         while sessionBodyOrder.count > Self.maxSessionBodies {
@@ -653,14 +661,20 @@ struct PhoneWindowKey: Equatable {
             if victim != session { sessionBodyCache.removeValue(forKey: victim) }
         }
     }
-    func cachedSessionBody(_ session: String) -> NativeJSON? {
+    /** Turns built off the main actor, kept only beside the very messages they were built from. */
+    func keepTranscript(_ transcript: PhoneTranscriptTurns, of session: String) {
+        guard let entry = sessionBodyCache[session], entry.transcript == nil, transcript.holds(entry.detail["messages"].array) else { return }
+        sessionBodyCache[session]?.transcript = transcript
+    }
+    func cachedSessionBody(_ session: String) -> NativeJSON? { cachedSessionEntry(session)?.detail }
+    private func cachedSessionEntry(_ session: String) -> SessionBodyCacheEntry? {
         guard hasContentWindow, let lease = bodyLease, lease.valid, let entry = sessionBodyCache[session],
               PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: session), entry.lease.sameWindow(as: lease), entry.lease.valid,
               entry.instance == (snapshot["instanceId"].string ?? ""),
               entry.dataScope == (snapshot["device"]["dataScope"].string ?? "") else { return nil }
         sessionBodyOrder.removeAll { $0 == session }
         sessionBodyOrder.append(session)
-        return entry.detail
+        return entry
     }
     func cancelInboxPrefetch(except keepSessionId: String? = nil) {
         if let keepSessionId, inboxPrefetchCurrentId == keepSessionId {
@@ -816,9 +830,15 @@ struct PhoneWindowKey: Equatable {
         timeline.recordOnce(.bodyVisible)
         preservingCachedFlag = true
         if !detailCached { detailCached = true }
+        if let prepared = cached["summary"]["id"].string.flatMap({ cachedSessionEntry($0)?.transcript }), prepared.holds(cached["messages"].array) {
+            adoptedTranscript = prepared
+        }
         detail = cached
+        adoptedTranscript = nil
         preservingCachedFlag = false
     }
+    /** Set only while `applyCachedDetail` assigns `detail`. */
+    private var adoptedTranscript: PhoneTranscriptTurns?
     private var projectSourceCache = PhoneProjectActivity.SourceCache()
     /** The conversation's turns, kept with `detail`: a streaming delta changes only the live reply, not the settled turns. */
     let history = PhoneConversationHistory()
@@ -864,6 +884,12 @@ struct PhoneWindowKey: Equatable {
                 if let focus = decisionFocus, focus.target.session != sessionId { decisionFocus = nil }
             }
         }
+    }
+    /** Selects without publishing a session that is selected already, which still ends what waited for a selection. */
+    func select(_ id: String) {
+        guard sessionId == id else { sessionId = id; return }
+        if resumeAfterListing?.requiresRetainedLease == false { resumeAfterListing = nil }
+        if newSessionDraft != nil { newSessionDraft = nil }
     }
     @Published var pending: [NativePendingWrite] = []
     @Published var controlPending = NativeJSON.null
@@ -1896,7 +1922,8 @@ struct PhoneWindowKey: Equatable {
         case .close: closeSession()
         case .read:
             guard !intent.requiresRetainedLease || bodyLease?.valid == true else { return }
-            await openSession(intent.session, resuming: intent.requiresRetainedLease ? bodyLease : nil, fromInbox: !intent.requiresRetainedLease)
+            await openSession(intent.session, resuming: intent.requiresRetainedLease ? bodyLease : nil, fromInbox: !intent.requiresRetainedLease,
+                              continuing: intent.requiresRetainedLease ? nil : contentGeneration)
         }
     }
     private func withdrawCachedSelection() {
@@ -1904,6 +1931,11 @@ struct PhoneWindowKey: Equatable {
             resumeAfterListing = nil
             if intent.session == sessionId { sessionId = nil }
         }
+    }
+    /** The selection `reading` began is still the one on screen and nothing has been read for it, so it can go on as it is. */
+    func continues(_ reading: UUID?, session: String) -> Bool {
+        reading == contentGeneration && sessionId == session && openingSessionId == nil
+            && bodyRead == nil && bodyOpening == nil && streamSessionId == nil
     }
     func lock() {
         // Before the connection and its window close: what is unsent goes to this computer's vault.
@@ -2540,7 +2572,8 @@ struct PhoneWindowKey: Equatable {
     func clearBodyReading() {
         earlierRequest = UUID()
         if earlier != nil { replaceEarlier(nil) }
-        history.state = .idle; fullText = nil
+        if history.state != .idle { history.state = .idle }
+        if fullText != nil { fullText = nil }
         clearPrefetchedEarlier()
         conversationPrefetcher.cancelAll()
         let previous = bodyRead, opening = bodyOpening

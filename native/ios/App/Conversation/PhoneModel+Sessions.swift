@@ -77,23 +77,27 @@ extension PhoneModel {
     /**
      * Content opens without asking. With Face ID turned on in 设置, its sheet appears by itself the first time content is
      * opened; declining it is not an error: the conversation offers the one way back, and nothing else nags.
+     * `continuing`: the content generation of a tap that already selected this session, reused so one tap resets it once.
      */
-    func openSession(_ id: String, resuming retained: BodyLease? = nil, fromInbox: Bool = false) async {
+    func openSession(_ id: String, resuming retained: BodyLease? = nil, fromInbox: Bool = false, continuing tapped: UUID? = nil) async {
         if let row = snapshot["tasks"].array.first(where: { $0["id"].string == id }), openRoomMember(row) { return }
         cancelInboxPrefetch(except: id)
         guard let workspace else { sessionId = id; detail = .null; return }
         let current = generation
-        let reading = UUID(), selectedTab = tab, selectedPath = agentPath
+        let goesOn = continues(tapped, session: id)
+        let reading = goesOn ? contentGeneration : UUID(), selectedTab = tab, selectedPath = agentPath
         let reusingSame = sessionId == id && detail["summary"]["id"].string == id
-        sessionId = id
+        select(id)
         if !reusingSame {
             if transportReady, projectListConfirmed, hasContentWindow, let hit = cachedSessionBody(id) {
                 applyCachedDetail(hit)
-            } else {
+            } else if detail != .null {
                 detail = .null
             }
         }
-        detailFailed = nil; contentGeneration = reading; openingSessionId = id; PreviewFiles.clear()
+        if detailFailed != nil { detailFailed = nil }
+        if !goesOn { contentGeneration = reading; PreviewFiles.clear() }
+        openingSessionId = id
         defer {
             if openingSessionId == id && contentGeneration == reading {
                 openingSessionId = nil

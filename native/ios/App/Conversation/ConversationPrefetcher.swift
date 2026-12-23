@@ -192,14 +192,15 @@ import UIKit
         let lease = model.bodyLease
         let workspace = model.workspace
         let task = Task { [weak model] in
-            let prepared = await Task.detached(priority: .utility) { () -> LocalBatch in
-                let allTurns = PhoneConversation.turns(messages)
-                let slice: [PhoneTurn] = tailLimit.map { Array(allTurns.suffix($0)) } ?? allTurns
-                return Self.prepareLocal(turns: slice, bodyFontSize: bodyFontSize, codeFontSize: codeFontSize,
-                                         dark: dark, displayScale: scale)
+            let (prepared, transcript) = await Task.detached(priority: .utility) { () -> (LocalBatch, PhoneTranscriptTurns) in
+                let transcript = PhoneTranscriptTurns(preparing: messages)
+                let slice: [PhoneTurn] = tailLimit.map { Array(transcript.turns.suffix($0)) } ?? transcript.turns
+                return (Self.prepareLocal(turns: slice, bodyFontSize: bodyFontSize, codeFontSize: codeFontSize,
+                                          dark: dark, displayScale: scale), transcript)
             }.value
             guard let model, !Task.isCancelled, model.hasContentWindow,
                   model.privateSnapshot.accepts(epoch) else { return }
+            model.keepTranscript(transcript, of: session)
             Self.installLocal(prepared)
             if let lease, lease.valid, let workspace {
                 for (id, sha256) in prepared.attachments.prefix(8) {

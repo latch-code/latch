@@ -265,6 +265,21 @@ public struct PhoneTranscriptTurns: Sendable {
     /** Start index in `earlier + messages` of the last turn in `settled`. */
     private var lastTurnMessageStart = 0
     public init() {}
+    /** The turns of a body nobody has opened yet, built away from the main actor for `adopt`. */
+    public init(preparing messages: [NativeJSON]) {
+        update(.object(["messages": .array(messages)]))
+    }
+    /** These turns were built from this very array, with no earlier page above it. */
+    public func holds(_ messages: [NativeJSON]) -> Bool {
+        earlier.isEmpty && !messages.isEmpty && Self.shared(messages, self.messages)
+    }
+    /** Takes over turns prepared elsewhere. An `update` with the detail being shown must follow: it adds the live reply. */
+    public mutating func adopt(_ prepared: Self) {
+        // Caches key on the generation, so it moves on from this value's and never back to the prepared one's.
+        let generation = settledGeneration
+        self = prepared
+        settledGeneration = generation + 1
+    }
     /** `earlier`: messages loaded above a windowed detail (`PhoneEarlierMessages`), which join its first message. */
     public mutating func update(_ detail: NativeJSON, earlier held: [NativeJSON] = []) {
         let next = detail["messages"].array
@@ -306,6 +321,9 @@ public struct PhoneTranscriptTurns: Sendable {
                 settledGeneration += 1
                 rebuildSwitches()
             }
+        } else if !Self.shared(next, messages) {
+            // The same messages decoded again: `holds` goes by the array the body keeps.
+            messages = next
         }
         renderLive(detail)
     }
