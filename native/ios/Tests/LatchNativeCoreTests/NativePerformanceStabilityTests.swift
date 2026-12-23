@@ -835,4 +835,140 @@ final class NativePerformanceStabilityTests: XCTestCase {
             .silentBanner
         )
     }
+
+    func testDualStackSamePrimaryRouteAndNotificationRelayDelay() {
+        let v4First = NativeNetworkSignature(usable: true, interfaces: ["wifi/en0"], gateways: ["192.168.1.1:0", "fe80::1%en0:0"])
+        let v6First = NativeNetworkSignature(usable: true, interfaces: ["wifi/en0"], gateways: ["fe80::1%en0:0", "192.168.1.1:0"])
+        let v4Only = NativeNetworkSignature(usable: true, interfaces: ["wifi/en0"], gateways: ["192.168.1.1:0"])
+        let v6Only = NativeNetworkSignature(usable: true, interfaces: ["wifi/en0"], gateways: ["fe80::1%en0:0"])
+        let otherRouterSameLinkLocal = NativeNetworkSignature(usable: true, interfaces: ["wifi/en0"], gateways: ["fe80::1%en0:0", "10.20.0.1:0"])
+        let otherV6Only = NativeNetworkSignature(usable: true, interfaces: ["wifi/en0"], gateways: ["fe80::2%en0:0"])
+        let cellular = NativeNetworkSignature(usable: true, interfaces: ["cellular/pdp_ip0"], gateways: ["fe80::1%pdp_ip0:0"])
+
+        // Dual-stack IPv4/IPv6 reordering or IPv6 RA churn on the same router must not tear down holds or dials.
+        XCTAssertTrue(v4First.samePrimaryRoute(as: v6First))
+        XCTAssertTrue(v6First.samePrimaryRoute(as: v4First))
+        XCTAssertTrue(v4Only.samePrimaryRoute(as: v6First))
+        XCTAssertTrue(v6Only.samePrimaryRoute(as: v4First))
+
+        // Genuine router switches (different IPv4 even with common fe80::1, different IPv6-only router, or interface handoff) still trigger.
+        XCTAssertFalse(v4First.samePrimaryRoute(as: otherRouterSameLinkLocal))
+        XCTAssertFalse(v6Only.samePrimaryRoute(as: otherV6Only))
+        XCTAssertFalse(v4First.samePrimaryRoute(as: cellular))
+
+        // Pending notification taps start Relay at 0 ms even when a previous direct path won on local Wi-Fi.
+        XCTAssertEqual(
+            NativeReconnectPolicy.effectiveRelayDelay(
+                mode: .auto,
+                recovering: false,
+                manualRetry: false,
+                onLocalNetwork: true,
+                directKnown: true,
+                lastWinner: .direct,
+                notificationPending: true
+            ),
+            .zero
+        )
+        XCTAssertEqual(
+            NativeReconnectPolicy.effectiveRelayDelay(
+                mode: .auto,
+                recovering: false,
+                manualRetry: false,
+                onLocalNetwork: true,
+                directKnown: true,
+                lastWinner: .direct,
+                notificationPending: false
+            ),
+            .milliseconds(600)
+        )
+    }
+
+    func testLivenessViabilityRecoveryReprobesAndSurvives() throws {
+        func readPings(_ channel: EmbeddedChannel) throws -> [HTTP2PingData] {
+            var result: [HTTP2PingData] = []
+            while let frame = try channel.readOutbound(as: HTTP2Frame.self) {
+                if case let .ping(data, ack: false) = frame.payload { result.append(data) }
+            }
+            return result
+        }
+
+        // Direct LAN: brief ViabilityUpdate(false) followed by ViabilityUpdate(true) re-probes and stays open past the original deadline.
+        let direct = EmbeddedChannel(handler: NativeLivenessHandler(fast: true))
+        try direct.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
+        defer { _ = try? direct.finish(acceptAlreadyClosed: true) }
+        guard let initial = try readPings(direct).first else { return XCTFail("Missing initial ping") }
+        try direct.writeInbound(HTTP2Frame(streamID: .rootStream, payload: .ping(initial, ack: true)))
+        _ = try direct.readInbound(as: HTTP2Frame.self)
+
+        direct.pipeline.fireUserInboundEventTriggered(NIOTSNetworkEvents.ViabilityUpdate(isViable: false))
+        let droppedProbe = try readPings(direct)
+        XCTAssertEqual(droppedProbe.count, 1)
+
+        // Advance 1.5 s (inside 2 s deadline), then path recovers.
+        direct.embeddedEventLoop.advanceTime(by: .milliseconds(1500))
+        XCTAssertTrue(direct.isActive)
+        direct.pipeline.fireUserInboundEventTriggered(NIOTSNetworkEvents.ViabilityUpdate(isViable: true))
+        let freshProbe = try readPings(direct)
+        XCTAssertEqual(freshProbe.count, 1)
+        XCTAssertNotEqual(freshProbe[0], droppedProbe[0])
+
+        // Advance 1 s past the original 2 s deadline: socket must remain alive because the fresh probe reset the deadline.
+        direct.embeddedEventLoop.advanceTime(by: .seconds(1))
+        XCTAssertTrue(direct.isActive)
+        try direct.writeInbound(HTTP2Frame(streamID: .rootStream, payload: .ping(freshProbe[0], ack: true)))
+        _ = try direct.readInbound(as: HTTP2Frame.self)
+        direct.embeddedEventLoop.advanceTime(by: .seconds(1))
+        XCTAssertTrue(direct.isActive)
+
+        // If the recovered path still never answers the fresh probe, dead-peer detection closes it at the fresh deadline.
+        let deadAfterRecover = EmbeddedChannel(handler: NativeLivenessHandler(fast: true))
+        try deadAfterRecover.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
+        defer { _ = try? deadAfterRecover.finish(acceptAlreadyClosed: true) }
+        if let first = try readPings(deadAfterRecover).first {
+            try deadAfterRecover.writeInbound(HTTP2Frame(streamID: .rootStream, payload: .ping(first, ack: true)))
+            _ = try deadAfterRecover.readInbound(as: HTTP2Frame.self)
+        }
+        deadAfterRecover.pipeline.fireUserInboundEventTriggered(NIOTSNetworkEvents.ViabilityUpdate(isViable: false))
+        _ = try readPings(deadAfterRecover)
+        deadAfterRecover.embeddedEventLoop.advanceTime(by: .seconds(1))
+        deadAfterRecover.pipeline.fireUserInboundEventTriggered(NIOTSNetworkEvents.ViabilityUpdate(isViable: true))
+        _ = try readPings(deadAfterRecover)
+        deadAfterRecover.embeddedEventLoop.advanceTime(by: .milliseconds(1999))
+        XCTAssertTrue(deadAfterRecover.isActive)
+        deadAfterRecover.embeddedEventLoop.advanceTime(by: .milliseconds(1))
+        XCTAssertFalse(deadAfterRecover.isActive)
+    }
+
+    func testPaddingStandbyWakeUsesFastActiveSlot() throws {
+        let handler = NativePaddingHandler(mode: .adaptive)
+        let channel = EmbeddedChannel(handler: handler)
+        try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
+        defer { _ = try? channel.finish(acceptAlreadyClosed: true) }
+
+        // Enter standby and advance past the initial grid timer so the pacer is parked in standby.
+        channel.pipeline.context(handlerType: NativePaddingHandler.self).whenSuccess { ctx in
+            (ctx.handler as? NativePaddingHandler)?.setStandby(true)
+        }
+        channel.embeddedEventLoop.run()
+        Thread.sleep(forTimeInterval: 0.05)
+        channel.embeddedEventLoop.advanceTime(by: .seconds(15))
+        while try channel.readOutbound(as: ByteBuffer.self) != nil {}
+
+        // Queue a recheck payload and wake from standby; dispatch must happen within the 40 ms active slot (< 60 ms),
+        // not wait up to 250 ms for the idle grid.
+        var payload = channel.allocator.buffer(capacity: 16)
+        payload.writeString("recheck-probe")
+        channel.writeAndFlush(payload, promise: nil)
+        channel.pipeline.context(handlerType: NativePaddingHandler.self).whenSuccess { ctx in
+            (ctx.handler as? NativePaddingHandler)?.setStandby(false)
+        }
+        channel.embeddedEventLoop.run()
+        Thread.sleep(forTimeInterval: 0.05)
+        channel.embeddedEventLoop.advanceTime(by: .milliseconds(50))
+        let cell = try XCTUnwrap(try channel.readOutbound(as: ByteBuffer.self))
+        XCTAssertEqual(cell.readableBytes, NativePaddingPacer.small)
+        var decoder = NativePaddingWire.Decoder()
+        let decoded = try decoder.feed(cell.withUnsafeReadableBytes { Data($0) })
+        XCTAssertEqual(decoded.first, Data("recheck-probe".utf8))
+    }
 }

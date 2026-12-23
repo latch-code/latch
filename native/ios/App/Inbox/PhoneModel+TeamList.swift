@@ -12,7 +12,7 @@ extension PhoneModel {
     }
     /** The list can read its private projection silently if the window is already open or no owner prompt is required. */
     func teamListReadKey(faceID: Bool) -> NativeTransportEpoch? {
-        guard !busy, !verifying, sessionId == nil || hasContentWindow,
+        guard !busy, !verifying, !PhonePush.shared.isOpeningOrPending, sessionId == nil || hasContentWindow,
               let transport = teamListTransport, teamListRead !== transport, teamListRetry !== transport,
               teamListReadMode(faceID: faceID) == .automatic else { return nil }
         return transport

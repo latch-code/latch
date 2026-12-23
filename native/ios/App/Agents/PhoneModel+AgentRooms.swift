@@ -120,8 +120,16 @@ extension PhoneModel {
     /** Consume every backing-session link, including stale ones, before a generic transcript can mount. */
     func openRoomMember(_ task: NativeJSON, focus: (PhonePushTarget, PhonePushHint.Intent)? = nil) -> Bool {
         guard task["roomOf"] != .null else { return false }
-        guard let roomId = task["roomOf"]["roomId"].string, agentRoomSummary(roomId) != nil,
-              hasContentWindow, !task["archived"].bool else {
+        let roomId = task["roomOf"]["roomId"].string
+        let roomAvailable: Bool = {
+            guard let roomId else { return false }
+            if agentRoomSummary(roomId) != nil { return true }
+            // During notification navigation right after unlock/reconnect, `agentAccess` may still be transitioning
+            // (`openingAgentsFor` / `reopeningContent`) even though the confirmed private snapshot already lists the room.
+            guard hasContentWindow, privateSnapshot.confirmed, PhoneAgentRooms.supported(snapshot) else { return false }
+            return PhoneAgentRooms.summaries(from: snapshot).contains { $0.id == roomId }
+        }()
+        guard let roomId, roomAvailable, hasContentWindow, !task["archived"].bool else {
             notify("聊天室已不可用，请在「我的 Agent」查看。")
             return true
         }

@@ -51,6 +51,7 @@ public actor NativeListWatcher {
         var lastSeen: Date?
         var instance: String?
         var revision: UInt64 = 0
+        var etag: String?
         var revocation: VerifiedNativeRevocation?
         /** The watch token the removal was last handed over under: once per watch. */
         var reported: UUID?
@@ -209,9 +210,47 @@ public actor NativeListWatcher {
         if known[target.id] == nil { known[target.id] = Known(state: .connecting); emit(target.id, value) }
         do {
             let connection = try await connection(target, value)
-            let response = try await get(connection, "/link/api/snapshot", target.id, value)
+            let existing = known[target.id]
+            let candidateTag: String? = {
+                guard let existing, existing.instance != nil, existing.list != .null,
+                      let tag = existing.etag, LinkBytes.matches(tag, "\"snap-[a-f0-9]{32}\"") else { return nil }
+                return tag
+            }()
+            var response = try await get(connection, "/link/api/snapshot", target.id, value,
+                headers: candidateTag.map { ["if-none-match": $0] } ?? [:])
             // Removed while connected: the same connection still reads the removal, so it is known without dialling again.
             if [401, 403].contains(response.status) { try await readRevocation(connection, target, value) }
+            if response.status == 304 {
+                if let candidateTag, let existing, let cachedInstance = existing.instance,
+                   response.headers["etag"] == candidateTag,
+                   response.headers["x-latch-instance"] == cachedInstance,
+                   response.headers["x-latch-window"] == "0",
+                   let revText = response.headers["x-latch-revision"],
+                   let rev = UInt64(revText), rev <= LinkBytes.maximumInteger,
+                   rev >= existing.revision,
+                   current(target.id, value), connections[target.id] === connection {
+                    var entry = existing
+                    entry.failures = 0
+                    entry.due = connection.usesRelay && paddingMode == .adaptive
+                        ? ContinuousClock.now.advanced(by: relayInterval)
+                        : .now
+                    entry.state = .online
+                    entry.lastSeen = Date()
+                    entry.revision = rev
+                    var listObject = entry.list.object
+                    listObject["revision"] = .number(Double(rev))
+                    if let hostTime = response.headers["x-latch-host-time"], !hostTime.isEmpty, hostTime.utf8.count <= 64 {
+                        listObject["hostTime"] = .string(hostTime)
+                    }
+                    entry.list = .object(listObject)
+                    known[target.id] = entry; emit(target.id, value)
+                    return
+                }
+                // Any header drift falls back to an unconditional snapshot read without reusing the stale tag.
+                known[target.id]?.etag = nil
+                response = try await get(connection, "/link/api/snapshot", target.id, value)
+                if [401, 403].contains(response.status) { try await readRevocation(connection, target, value) }
+            }
             guard response.status == 200 else { throw NativeFailure.unavailable }
             let snapshot = try NativeJSON.decode(response.body)
             guard current(target.id, value), connections[target.id] === connection else { return }
@@ -226,17 +265,18 @@ public actor NativeListWatcher {
                 ? ContinuousClock.now.advanced(by: relayInterval)
                 : .now
             if entry.instance == instance, revision < entry.revision { known[target.id] = entry; return }
-            entry.state = .online; entry.list = Self.rows(snapshot); entry.lastSeen = Date(); entry.instance = instance; entry.revision = revision
+            let tag = response.headers["etag"].flatMap { LinkBytes.matches($0, "\"snap-[a-f0-9]{32}\"") ? $0 : nil }
+            entry.state = .online; entry.list = Self.rows(snapshot); entry.lastSeen = Date(); entry.instance = instance; entry.revision = revision; entry.etag = tag
             known[target.id] = entry; emit(target.id, value)
         } catch {
             guard current(target.id, value) else { return }
             if let connection = connections.removeValue(forKey: target.id) { Task { await connection.close() } }
             var entry = known[target.id] ?? Known(state: .offline)
             if let proof = (error as? Revoked)?.proof {
-                entry.state = .revoked; entry.list = .null; entry.revocation = proof; entry.reported = value
+                entry.state = .revoked; entry.list = .null; entry.etag = nil; entry.revocation = proof; entry.reported = value
             } else if error is NotThatComputer {
                 // Nothing it said is shown as that computer's; it is looked at again after the back-off.
-                entry.state = .wrongHost; entry.list = .null
+                entry.state = .wrongHost; entry.list = .null; entry.etag = nil
             } else { entry.state = .offline }
             entry.failures += 1
             // As the desktop's: the interval, doubling on each failure up to the cap.
@@ -245,10 +285,10 @@ public actor NativeListWatcher {
         }
     }
     private struct Revoked: Error { let proof: VerifiedNativeRevocation }
-    private func get(_ connection: NativeHTTPConnection, _ path: String, _ id: String, _ value: UUID) async throws -> NativeHTTPResponse {
+    private func get(_ connection: NativeHTTPConnection, _ path: String, _ id: String, _ value: UUID, headers: [String: String] = [:]) async throws -> NativeHTTPResponse {
         guard Self.paths.contains(path) else { throw NativeFailure.invalidRecord }
         sent.append("GET " + path); if sent.count > 64 { sent.removeFirst(sent.count - 64) }
-        let response = try await connection.request(.get, path: path, timeoutSeconds: requestTimeout)
+        let response = try await connection.request(.get, path: path, headers: headers, timeoutSeconds: requestTimeout)
         guard current(id, value) else { throw CancellationError() }
         return response
     }

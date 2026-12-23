@@ -230,8 +230,9 @@ export async function startNativeHost(options: NativeHostOptions) {
               .filter(([, item]) => {
                 if (item.id !== id || item.bulk) return false
                 const staleIp = !item.relayId && bind !== undefined && item.localAddress !== bind.host
-                // Adaptive relay connections ping every 35-55 s; allow 75 s before treating an active relay as half-open.
-                const silentHalfOpen = now - item.lastActive >= (item.relayId ? 75_000 : 25_000)
+                // Adaptive relay connections ping every 35-70 s (95 s threshold avoids evicting healthy idle relays);
+                // direct LAN connections ping every 2 s (10 s threshold reclaims dead half-open LAN sockets promptly).
+                const silentHalfOpen = now - item.lastActive >= (item.relayId ? 95_000 : 10_000)
                 return staleIp || silentHalfOpen
               })
               .sort((a, b) => {
@@ -241,7 +242,9 @@ export async function startNativeHost(options: NativeHostOptions) {
                 return staleA - staleB || a[1].lastActive - b[1].lastActive
               })
             while (pending.length >= 2 || total >= 4) {
-              const victim = pending.shift() ?? staleEstablished.shift()
+              // When the pool is full but pending handshakes are within limit, reclaim dead stale sockets first so an
+              // in-flight racing handshake is never killed ahead of a silent/stale-IP ghost.
+              const victim = pending.length >= 2 ? pending.shift() : (staleEstablished.shift() ?? pending.shift())
               if (!victim) {
                 ending(state, 'device-limit')
                 throw new Error('Native device connection limit')

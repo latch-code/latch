@@ -3623,4 +3623,69 @@ describe('native Host entry with existing authorization', () => {
     expect(Buffer.byteLength(JSON.stringify(firstRoom.body))).toBeLessThanOrEqual(380 * 1024)
     expect((firstRoom.body as { room: { id: string } }).room.id).toBe(roomId)
   })
+
+  it('supports ETag 304 on GET /link/api/snapshot across window, content, scope and revocation changes', async () => {
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, demo: true })
+    cleanup.push(() => host.close())
+    const owner = await desktopOf(host)
+    const registered = await pair(host, owner)
+
+    // 1. Unverified snapshot returns a valid snap-* ETag; matching If-None-Match answers 304 with window=0 headers.
+    const first = await registered.client.request('GET', '/link/api/snapshot')
+    expect(first.status).toBe(200)
+    const lockedEtag = first.headers.etag
+    expect(lockedEtag).toMatch(/^"snap-[a-f0-9]{32}"$/u)
+    const firstSnap = first.body as AppSnapshot
+
+    const cachedLocked = await registered.client.request('GET', '/link/api/snapshot', undefined, {
+      'if-none-match': lockedEtag!,
+    })
+    expect(cachedLocked.status).toBe(304)
+    expect(cachedLocked.headers.etag).toBe(lockedEtag)
+    expect(cachedLocked.headers['x-latch-instance']).toBe(firstSnap.instanceId)
+    expect(cachedLocked.headers['x-latch-window']).toBe('0')
+    expect(Number(cachedLocked.headers['x-latch-revision'])).toBeGreaterThanOrEqual(firstSnap.revision!)
+    expect(cachedLocked.headers['x-latch-host-time']).toBeTruthy()
+
+    // 2. Opening the body window changes the projected ETag, so the old locked ETag misses with 200 OK.
+    await verifyDevice(host, registered.client, registered.deviceId, registered.verification.privateKey)
+    const unlocked = await registered.client.request('GET', '/link/api/snapshot', undefined, {
+      'if-none-match': lockedEtag!,
+    })
+    expect(unlocked.status).toBe(200)
+    const unlockedEtag = unlocked.headers.etag
+    expect(unlockedEtag).toMatch(/^"snap-[a-f0-9]{32}"$/u)
+    expect(unlockedEtag).not.toBe(lockedEtag)
+
+    const cachedUnlocked = await registered.client.request('GET', '/link/api/snapshot', undefined, {
+      'if-none-match': unlockedEtag!,
+    })
+    expect(cachedUnlocked.status).toBe(304)
+    expect(cachedUnlocked.headers.etag).toBe(unlockedEtag)
+    expect(cachedUnlocked.headers['x-latch-window']).toBe('1')
+
+    // 3. Adding a task invalidates the snapshot ETag and yields a fresh 200 response.
+    await host.host.bridge.createTask({ prompt: 'ETag invalidation task', requestId: randomUUID(), mode: 'chat' })
+    const afterTask = await registered.client.request('GET', '/link/api/snapshot', undefined, {
+      'if-none-match': unlockedEtag!,
+    })
+    expect(afterTask.status).toBe(200)
+    expect(afterTask.headers.etag).not.toBe(unlockedEtag)
+    const afterTaskEtag = afterTask.headers.etag!
+
+    // 4. Tightening device dataScope changes the projected ETag immediately.
+    expect((await owner.confirmed(`devices/${registered.deviceId}`, { method: 'PATCH', body: { dataScope: 'work' } })).status).toBe(200)
+    const afterScope = await registered.client.request('GET', '/link/api/snapshot', undefined, {
+      'if-none-match': afterTaskEtag,
+    })
+    expect(afterScope.status).toBe(200)
+    expect(afterScope.headers.etag).not.toBe(afterTaskEtag)
+    const scopedEtag = afterScope.headers.etag!
+
+    // 5. Revoking the device fails `beforeSend` even when If-None-Match matches (never answers 304 to a revoked device).
+    expect((await owner.request(`devices/${registered.deviceId}`, { method: 'DELETE' })).status).toBe(200)
+    await expect(
+      registered.client.request('GET', '/link/api/snapshot', undefined, { 'if-none-match': scopedEtag }).then(r => r.status),
+    ).rejects.toThrow()
+  })
 })

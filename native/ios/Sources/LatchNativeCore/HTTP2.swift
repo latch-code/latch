@@ -421,7 +421,7 @@ private final class HTTPResponseCollector: ChannelInboundHandler, @unchecked Sen
             if head.status.code < 200 { return }
             guard status == 0, head.headers.count <= 64 else { fail(context); return }
             status = Int(head.status.code)
-            for name in ["content-type", "content-length", "content-range", "content-encoding", "etag", "x-latch-audit", "x-latch-instance", "x-latch-revision", "retry-after"] {
+            for name in ["content-type", "content-length", "content-range", "content-encoding", "etag", "x-latch-audit", "x-latch-instance", "x-latch-revision", "x-latch-host-time", "x-latch-tasks-as-of", "x-latch-window", "retry-after"] {
                 let values = head.headers[name]
                 if name == "content-encoding", values.count > 1 { fail(context); return }
                 if let value = values.first, value.utf8.count <= 4096 { headers[name] = value }
@@ -518,6 +518,7 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
     }
     func setStandby(_ value: Bool) {
         standby = value
+        if !value { missed = 0 }
     }
     public func handlerAdded(context: ChannelHandlerContext) {
         self.context = context
@@ -531,8 +532,20 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
     public func handlerRemoved(context: ChannelHandlerContext) { stop(); self.context = nil }
     public func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         let isPathChanged = event is NIOTSNetworkEvents.PathChanged
-        let isNotViable = (event as? NIOTSNetworkEvents.ViabilityUpdate)?.isViable == false
-        if pathProbeEnabled, context.channel.isActive, pathProbe == nil, (isNotViable || isPathChanged) {
+        let viability = event as? NIOTSNetworkEvents.ViabilityUpdate
+        let isNotViable = viability?.isViable == false
+        let isViableNow = viability?.isViable == true
+        if pathProbeEnabled, context.channel.isActive, isViableNow, let active = pathProbe {
+            // Viability returned while an earlier probe (likely dropped while unviable) is still pending: re-probe now
+            // on the recovered path with a fresh deadline instead of letting the stale timer kill a healthy socket.
+            active.deadline.cancel()
+            ping(context)
+            let deadline = context.eventLoop.scheduleTask(in: probeDeadline) { [weak self, weak channel = context.channel] in
+                guard let self, let channel else { return }
+                self.stop(); channel.close(promise: nil)
+            }
+            pathProbe = (sequence, deadline, acceptDataLiveness: active.acceptDataLiveness)
+        } else if pathProbeEnabled, context.channel.isActive, pathProbe == nil, (isNotViable || isPathChanged) {
             // Skip probing on benign PathChanged when inbound peer traffic arrived moments ago.
             let recentlyActive = isPathChanged && !isNotViable
                 && (lastInboundWallTime.map { (NIODeadline.now() - $0) < .seconds(2) } ?? false)

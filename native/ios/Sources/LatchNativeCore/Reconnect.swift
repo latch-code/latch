@@ -155,8 +155,9 @@ public enum NativeReconnectPolicy {
         return directKnown ? .milliseconds(250) : .zero
     }
     /**
-     * Effective relay start delay taking the user's connection mode, manual retry, recovery state and active network
-     * interface into account. Cellular (no Wi-Fi/Ethernet), manual retry, recovery and relay-first modes start at 0 ms.
+     * Effective relay start delay taking the user's connection mode, manual retry, recovery state, pending notification
+     * tap and active network interface into account. Cellular (no Wi-Fi/Ethernet), manual retry, recovery, notification
+     * tap and relay-first modes start at 0 ms so navigation never waits behind stale LAN attempts.
      */
     public static func effectiveRelayDelay(
         mode: NativeConnectionMode,
@@ -164,9 +165,10 @@ public enum NativeReconnectPolicy {
         manualRetry: Bool,
         onLocalNetwork: Bool,
         directKnown: Bool,
-        lastWinner: NativePathCandidate.Kind?
+        lastWinner: NativePathCandidate.Kind?,
+        notificationPending: Bool = false
     ) -> Duration {
-        if mode != .auto || recovering || manualRetry || !onLocalNetwork { return .zero }
+        if mode != .auto || recovering || manualRetry || notificationPending || !onLocalNetwork { return .zero }
         return relayDelay(directKnown: directKnown, lastWinner: lastWinner)
     }
     /** Delay before direct LAN candidates start when the user prefers Relay so a healthy Relay wins without LAN churn. */
@@ -495,11 +497,35 @@ public struct NativeNetworkSignature: Sendable, Equatable {
         self.init(usable: path.status == .satisfied, interfaces: used, gateways: routers)
     }
     /**
-     * True when usability, primary active interface and primary gateway match. Secondary gateway or auxiliary utun churn
-     * (e.g. IPv6 RA / VPN sidecar updates) must not abort an in-flight dial or drop healthy background watcher sockets.
+     * True when usability, primary active interface and primary gateway match. Secondary gateway churn, auxiliary utun
+     * updates, and dual-stack IPv4/IPv6 gateway reordering on the same router (e.g. IPv6 RA refresh) must not abort an
+     * in-flight dial or drop healthy background watcher sockets, while real IPv4 or IPv6-only router changes still do.
      */
     public func samePrimaryRoute(as other: Self) -> Bool {
-        usable == other.usable && interfaces.first == other.interfaces.first && gateways.first == other.gateways.first
+        guard usable == other.usable && interfaces.first == other.interfaces.first else { return false }
+        if gateways.first == other.gateways.first { return true }
+        guard !gateways.isEmpty, !other.gateways.isEmpty else { return false }
+        let v4Self = gateways.filter { !Self.isIPv6Gateway($0) }
+        let v4Other = other.gateways.filter { !Self.isIPv6Gateway($0) }
+        if !v4Self.isEmpty && !v4Other.isEmpty {
+            // Both paths have IPv4 gateways: if both lead with IPv4, require the same primary IPv4 router; if an IPv6
+            // gateway jumped to the front on dual-stack, check that the IPv4 router set still overlaps.
+            if let firstSelf = gateways.first, let firstOther = other.gateways.first,
+               !Self.isIPv6Gateway(firstSelf), !Self.isIPv6Gateway(firstOther) {
+                return firstSelf == firstOther
+            }
+            return !Set(v4Self).isDisjoint(with: v4Other)
+        }
+        return !Set(gateways).isDisjoint(with: other.gateways)
+    }
+    private static func isIPv6Gateway(_ value: String) -> Bool {
+        if value.contains("[") { return true }
+        var colons = 0
+        for char in value where char == ":" {
+            colons += 1
+            if colons >= 2 { return true }
+        }
+        return false
     }
 }
 

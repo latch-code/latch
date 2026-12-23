@@ -372,3 +372,49 @@ it('persists relay resume tokens (0600) across Host restarts so routes reclaim i
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+it('caches relay egress DNS leases briefly across DATA-leg dials and invalidates on policy revocation or wake()', async () => {
+  const profile = relayProfile()
+  const origin = new URL('https://localhost:18445/v1/d')
+  let permitted = true
+  let resolveCalls = 0
+  let resolveAddress!: (url: URL) => Promise<string | RelayDialLease>
+  const ready = new Promise<void>(done => {
+    vi.spyOn(RelayControl, 'connect').mockImplementation(async options => {
+      resolveAddress = options.resolveAddress!
+      done()
+      await new Promise(resolve => options.signal!.addEventListener('abort', resolve, { once: true }))
+      throw new Error('fixture ended')
+    })
+  })
+  controller = new HostRelayController({
+    profiles: { snapshot: () => ({ profiles: [profile] }) },
+    devices: { nativeReachable: () => true },
+    resolve: async () => {
+      resolveCalls++
+      if (!permitted) throw new Error('egress denied')
+      return { address: '127.0.0.1', permitted: () => permitted }
+    },
+  } as unknown as RelayControllerOptions)
+  await ready
+
+  // Consecutive DATA-leg resolutions for the same origin reuse the short-TTL lease without extra DNS lookups.
+  const first = (await resolveAddress(origin)) as RelayDialLease
+  const second = (await resolveAddress(origin)) as RelayDialLease
+  expect(first.address).toBe('127.0.0.1')
+  expect(second.address).toBe('127.0.0.1')
+  expect(resolveCalls).toBe(1)
+
+  // wake() clears the cached lease so the next dial resolves fresh DNS on the new network.
+  controller.wake()
+  const third = (await resolveAddress(origin)) as RelayDialLease
+  expect(third.address).toBe('127.0.0.1')
+  expect(resolveCalls).toBe(2)
+
+  // Policy tightening invalidates the cached lease immediately and refuses the next dial.
+  permitted = false
+  controller.reconcile()
+  expect(third.revoked.aborted).toBe(true)
+  await expect(resolveAddress(origin)).rejects.toThrow('egress denied')
+  expect(resolveCalls).toBe(3)
+})

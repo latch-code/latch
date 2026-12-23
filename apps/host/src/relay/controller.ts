@@ -105,6 +105,8 @@ export class HostRelayController {
   private readonly probeTokens = new Map<string, { fingerprint: string; day: number; token: Uint8Array }>()
   /** Bounded cache of derived holder pass tags keyed by relayId/day/seed/deviceId so accepts resolve in O(1) without HKDF loops. */
   private readonly holderTags = new Map<string, string>()
+  /** Short-TTL DNS/egress cache for relay DATA/CONTROL legs; always rechecks `permitted()` and clears on wake or dial failure. */
+  private readonly resolvedCache = new Map<string, { lease: Lease; expiresAt: number }>()
   private stopped = false
   private region?: string
   constructor(options: RelayControllerOptions) {
@@ -205,6 +207,10 @@ export class HostRelayController {
   reconcile(): void {
     if (this.stopped) return
     for (const [lease, abort] of this.dialLeases) if (!lease.permitted()) abort.abort()
+    const now = Date.now()
+    for (const [origin, cached] of this.resolvedCache) {
+      if (cached.expiresAt <= now || !cached.lease.permitted()) this.resolvedCache.delete(origin)
+    }
     // The built-in relays run while a phone can use them, and only a phone paired on the LAN can get here; never while
     // the person has turned the official relay off.
     const reachable = this.options.devices.nativeReachable()
@@ -265,6 +271,7 @@ export class HostRelayController {
   /** Interrupts long retry backoffs and probes open control connections after Mac wake or a network change. */
   wake(): void {
     if (this.stopped) return
+    this.resolvedCache.clear()
     for (const state of this.nodes.values()) {
       if (state.retryWake) {
         state.woken = true
@@ -283,23 +290,37 @@ export class HostRelayController {
   ): Promise<RelayDialLease> {
     signal.throwIfAborted()
     if (this.stopped || this.dialLeases.size >= MAX_DIAL_LEASES) throw new Error('Relay egress unavailable')
-    const operation = fixed
-      ? (this.options
-          .resolvePublic?.(url, fixed.address)
-          .then(lease => ({ address: lease.address, permitted: () => fixed.permitted() && lease.permitted() }))
-        ?? Promise.reject(new Error('Directory transport unavailable')))
-      : this.options.resolve(url)
-    const timeout = new AbortController()
-    let lease: Lease
-    try {
-      lease = await Promise.race([
-        operation,
-        delay(5000, undefined, { signal: AbortSignal.any([signal, timeout.signal]), ref: false }).then(() => {
-          throw new Error('Relay address deadline')
-        }),
-      ])
-    } finally {
-      timeout.abort()
+    const now = Date.now()
+    let lease: Lease | undefined
+    if (!fixed) {
+      const cached = this.resolvedCache.get(url.origin)
+      if (cached) {
+        if (cached.expiresAt > now && cached.lease.permitted()) lease = cached.lease
+        else this.resolvedCache.delete(url.origin)
+      }
+    }
+    if (!lease) {
+      const operation = fixed
+        ? (this.options
+            .resolvePublic?.(url, fixed.address)
+            .then(resolved => ({ address: resolved.address, permitted: () => fixed.permitted() && resolved.permitted() }))
+          ?? Promise.reject(new Error('Directory transport unavailable')))
+        : this.options.resolve(url)
+      const timeout = new AbortController()
+      try {
+        lease = await Promise.race([
+          operation,
+          delay(5000, undefined, { signal: AbortSignal.any([signal, timeout.signal]), ref: false }).then(() => {
+            throw new Error('Relay address deadline')
+          }),
+        ])
+      } finally {
+        timeout.abort()
+      }
+      if (!fixed && !signal.aborted && !this.stopped && lease.permitted()) {
+        if (this.resolvedCache.size >= 32) this.resolvedCache.delete(this.resolvedCache.keys().next().value!)
+        this.resolvedCache.set(url.origin, { lease, expiresAt: Date.now() + 20_000 })
+      }
     }
     if (signal.aborted || this.stopped || !lease.permitted() || this.dialLeases.size >= MAX_DIAL_LEASES)
       throw new Error('Relay egress unavailable')
@@ -468,6 +489,7 @@ export class HostRelayController {
     try {
       return await create(profile.url)
     } catch (original) {
+      this.resolvedCache.clear()
       // The address directory pins self-hosted nodes by TLS key and IP; an edge node is reached only by its origins.
       if (state.abort.signal.aborted || !this.options.directory || profile.kind === 'edge' || !profile.spkiHash) throw original
       await this.options.directory.refresh()
@@ -565,6 +587,7 @@ export class HostRelayController {
       try {
         setup = await control.accept()
       } catch {
+        this.resolvedCache.clear()
         if (state.abort.signal.aborted || control.isClosed()) return
         // A single phone DATA-leg failure (e.g. direct LAN won the race and closed the tunnel) must not drop CONTROL.
         continue
@@ -736,5 +759,6 @@ export class HostRelayController {
     ])
     this.nodes.clear()
     this.resumeTokens.clear()
+    this.resolvedCache.clear()
   }
 }

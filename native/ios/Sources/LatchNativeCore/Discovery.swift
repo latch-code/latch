@@ -305,10 +305,18 @@ public enum NativeDiscoveryWire {
 
 /** Bonjour supplies a current address hint. A routed answer must also occur in the paired Mac's live, signed book. */
 @MainActor public final class NativeDiscovery {
+    private struct ResolvedEndpoint {
+        let address: String
+        let port: UInt16
+        let resolvedAt: ContinuousClock.Instant
+        let routed: Bool
+    }
+    private static let resolutionCacheTTL: Duration = .seconds(120)
     private var browser: NWBrowser?
     private var generation = UUID()
     private var key: Data?
     private var found: [(label: String, interface: NWInterface)] = []
+    private var resolvedCache: [String: ResolvedEndpoint] = [:]
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     /** Called on the main actor whenever this browser's results change. */
     public var onChange: (@MainActor () -> Void)?
@@ -342,6 +350,8 @@ public enum NativeDiscoveryWire {
             let updated = found.map { ($0.0, $0.1.index) }
             let changed = previous.count != updated.count || !zip(previous, updated).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 }
             self.found = found
+            let liveKeys = Set(found.map { "\($0.0)#\($0.1.name)" })
+            self.resolvedCache = self.resolvedCache.filter { liveKeys.contains($0.key) }
             if !found.isEmpty { self.wake() }
             if changed { self.onChange?() }
         } }
@@ -355,7 +365,7 @@ public enum NativeDiscoveryWire {
         }
         next.start(queue: DispatchQueue(label: "app.latch.bonjour"))
     }
-    public func stop() { generation = UUID(); browser?.cancel(); browser = nil; key = nil; found = []; wake() }
+    public func stop() { generation = UUID(); browser?.cancel(); browser = nil; key = nil; found = []; resolvedCache.removeAll(); wake() }
     /** Returns once browsing has a result for this key, or after `limit`, or at once when not browsing. */
     public func waitForResults(within limit: Duration) async {
         guard browser != nil, found.isEmpty, waiters.count < 8 else { return }
@@ -394,18 +404,54 @@ public enum NativeDiscoveryWire {
         for item in found.filter({ names.contains($0.label) }).prefix(2) {
             let id = "lan-" + item.label + "-\(item.interface.index)"
             result.append(try NativePathCandidate(id: id, kind: .direct) { [weak self] in
+                let cacheKey = "\(item.label)#\(item.interface.name)"
                 let book = device.currentAddressBook()
                 let routed = Set(NativeDirectEndpoint.signed(book))
+                let bookLive = Double(book?.expiresAt ?? 0) > Date().timeIntervalSince1970 * 1_000
+                // Reuse a recently resolved Bonjour address on the same browser generation after re-verifying peer rules
+                // and signed book membership, skipping the 100-500 ms NetService.resolve stall on direct reconnects.
+                if let self, let cached = await self.cachedResolution(for: cacheKey, label: item.label, interface: item.interface.name,
+                    generation: current, routed: routed, bookLive: bookLive) {
+                    do {
+                        return try await NativeHTTPConnection.open(host: cached.address, port: cached.port, rootSpki: device.rootSpki,
+                            knockKey: device.knockKey, identity: keys.identity(), interface: item.interface)
+                    } catch {
+                        await self.invalidateCachedResolution(for: cacheKey)
+                        if Task.isCancelled { throw error }
+                    }
+                }
                 let resolution = await ServiceResolution(label: item.label, interface: item.interface.name, routed: routed)
                 let (address, port) = try await resolution.resolve()
-                let allowRouted = Double(book?.expiresAt ?? 0) > Date().timeIntervalSince1970 * 1_000
-                    && routed.contains(NativeDirectEndpoint(host: address, port: port))
+                let allowRouted = bookLive && routed.contains(NativeDirectEndpoint(host: address, port: port))
                 guard let self, await self.permits(address, label: item.label, interface: item.interface.name, generation: current, allowRouted: allowRouted) else { throw NativeFailure.unavailable }
+                await self.storeCachedResolution(address: address, port: port, routed: allowRouted, for: cacheKey, generation: current)
                 return try await NativeHTTPConnection.open(host: address, port: port, rootSpki: device.rootSpki,
                     knockKey: device.knockKey, identity: keys.identity(), interface: item.interface)
             })
         }
         return result
+    }
+    private func cachedResolution(for cacheKey: String, label: String, interface: String, generation current: UUID,
+        routed: Set<NativeDirectEndpoint>, bookLive: Bool) -> (address: String, port: UInt16)? {
+        guard current == generation, let entry = resolvedCache[cacheKey] else { return nil }
+        guard entry.resolvedAt.duration(to: .now) < Self.resolutionCacheTTL else {
+            resolvedCache.removeValue(forKey: cacheKey)
+            return nil
+        }
+        let allowRouted = entry.routed && bookLive && routed.contains(NativeDirectEndpoint(host: entry.address, port: entry.port))
+        guard permits(entry.address, label: label, interface: interface, generation: current, allowRouted: allowRouted) else {
+            resolvedCache.removeValue(forKey: cacheKey)
+            return nil
+        }
+        return (entry.address, entry.port)
+    }
+    private func storeCachedResolution(address: String, port: UInt16, routed: Bool, for cacheKey: String, generation current: UUID) {
+        guard current == generation else { return }
+        if resolvedCache.count >= 16 { resolvedCache.removeAll() }
+        resolvedCache[cacheKey] = ResolvedEndpoint(address: address, port: port, resolvedAt: .now, routed: routed)
+    }
+    private func invalidateCachedResolution(for cacheKey: String) {
+        resolvedCache.removeValue(forKey: cacheKey)
     }
     private func permits(_ address: String, label: String, interface: String, generation current: UUID, allowRouted: Bool) -> Bool {
         let now = Date().timeIntervalSince1970 * 1000

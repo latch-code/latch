@@ -24723,11 +24723,50 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 : {}),
             })
           : undefined
+        const responsePayload = attentionOnly ? attentionSnapshot(snapshot, shortCatalog, directory) : snapshot
+        // Hash the projected payload excluding per-request volatile clock/revision fields (`revision`, `hostTime`,
+        // `tasksAsOf`, `device.renewAfter`, `device.lastSeenAt`) so unchanged snapshots answer 304 Not Modified while
+        // any change to content, scope, completeness or body-window visibility changes the tag.
+        const {
+          revision: _snapshotRev,
+          hostTime: _snapshotHostTime,
+          tasksAsOf: payloadTasksAsOf,
+          device: payloadDevice,
+          ...stableRest
+        } = responsePayload as Record<string, unknown> & { device: CurrentDevice }
+        const { renewAfter: _renewAfter, lastSeenAt: _lastSeenAt, ...stableDevice } = payloadDevice
+        const stableRestText = JSON.stringify(stableRest)
+        const snapshotEtag = `"snap-${sha256Hex(
+          `${attentionOnly ? (wantsDirectory ? 'dir' : 'att') : 'full'}\0${hasBodyWindow() ? '1' : '0'}\0${JSON.stringify(stableDevice)}\0${stableRestText}`,
+        ).slice(0, 32)}"`
+        if (req.headers['if-none-match'] === snapshotEtag) {
+          beforeSend()
+          res.writeHead(304, {
+            etag: snapshotEtag,
+            'cache-control': 'no-store',
+            'x-latch-instance': instanceId,
+            'x-latch-revision': String(snapshotRevision),
+            'x-latch-host-time': snapshot.hostTime,
+            'x-latch-window': hasBodyWindow() ? '1' : '0',
+            ...(typeof payloadTasksAsOf === 'string' ? { 'x-latch-tasks-as-of': payloadTasksAsOf } : {}),
+          })
+          res.end()
+          traffic.response('snapshot', 0)
+          return
+        }
+        const volatilePrefix = stableRestText.length > 2 ? ',' : ''
+        const volatileTail =
+          `${volatilePrefix}"device":${JSON.stringify(payloadDevice)},"revision":${JSON.stringify(snapshotRevision)},"hostTime":${JSON.stringify(snapshot.hostTime)}`
+          + (typeof payloadTasksAsOf === 'string' ? `,"tasksAsOf":${JSON.stringify(payloadTasksAsOf)}` : '')
+        const responseBody = `${stableRestText.slice(0, -1)}${volatileTail}}`
         traffic.response(
           'snapshot',
-          await jsonTextAsync(res, JSON.stringify(attentionOnly ? attentionSnapshot(snapshot, shortCatalog, directory) : snapshot), 200, {
+          await jsonTextAsync(res, responseBody, 200, {
             skipCompression: isLocalListener(listener.listener) || listener.listener === 'loopback-tcp',
-            beforeSend,
+            beforeSend: () => {
+              beforeSend()
+              res.setHeader('etag', snapshotEtag)
+            },
           }),
         )
         return

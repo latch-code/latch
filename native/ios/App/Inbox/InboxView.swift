@@ -154,7 +154,7 @@ struct InboxView: View {
         }
         .onChange(of: computer) { _, _ in query = ""; sideQuestionRecipient = nil; selectedShelf = nil; selectionCoordinator.reset() }
         .onChange(of: computer, initial: true) { _, hostId in hydratePinnedDisclosure(for: hostId) }
-        .onChange(of: model.sessionId) { _, next in
+        .onChange(of: model.sessionId, initial: true) { _, next in
             if next == nil {
                 if selectedShelf != nil { selectedShelf = nil }
                 selectionCoordinator.reset()

@@ -94,6 +94,8 @@ public struct NativeWorkspaceEvents: Sendable {
 struct QualifiedNativePath: Sendable {
     let connection: NativeHTTPConnection
     let snapshot: NativeJSON
+    let snapshotEtag: String?
+    let snapshotWindowOpen: Bool
     let snapshotRead: UInt64
     let window: PreparedWindowRestore
     let ticket: UUID
@@ -188,9 +190,16 @@ public actor NativeWorkspace {
     private var installedTransport: NativeTransportEpoch?
     private var closingOpening: Task<Bool, Never>?
     private var attempt = UUID()
+    private struct SnapshotEtagState: Sendable {
+        let etag: String
+        let instance: String
+        let dataScope: String
+        let windowOpen: Bool
+    }
     private var instance: String?
     private var revision: UInt64 = 0
     private var metadata = NativeJSON.null
+    private var metadataEtag: SnapshotEtagState?
     private var accessEpoch = UUID()
     private var snapshotRead: UInt64 = 0
     private var acceptedRead: UInt64 = 0
@@ -331,28 +340,38 @@ public actor NativeWorkspace {
         do {
             let restoring = await verification.restoresWindow()
             let window: PreparedWindowRestore, response: NativeHTTPResponse, read: UInt64
+            let expectedWindowOpen: Bool, candidateEtag: String?
             async let notice = next.request(.get, path: "/link/api/native/revocation")
             if restoring {
                 async let restored = verification.prepareRestore(on: next)
                 try await decideRevocation(try await notice, on: next, ticket: id)
                 window = try await restored
+                expectedWindowOpen = window.opensWindow
+                candidateEtag = candidateSnapshotEtag(windowOpen: expectedWindowOpen)
                 read = beginSnapshotRead()
-                response = try await next.request(.get, path: "/link/api/snapshot")
+                response = try await next.request(.get, path: "/link/api/snapshot", headers: candidateEtag.map { ["if-none-match": $0] } ?? [:])
             } else {
+                expectedWindowOpen = false
+                candidateEtag = candidateSnapshotEtag(windowOpen: false)
                 read = beginSnapshotRead()
-                async let snapshot = next.request(.get, path: "/link/api/snapshot")
+                async let snapshot = next.request(.get, path: "/link/api/snapshot", headers: candidateEtag.map { ["if-none-match": $0] } ?? [:])
                 try await decideRevocation(try await notice, on: next, ticket: id)
                 window = try await verification.prepareRestore(on: next)
                 response = try await snapshot
             }
+            let resolved = try await resolveSnapshotResponse(response, expectedEtag: candidateEtag, expectedWindowOpen: expectedWindowOpen, on: next)
             guard attempt == id, !Task.isCancelled else { throw NativeFailure.unavailable }
-            var path = QualifiedNativePath(connection: next, snapshot: try parseCheckpoint(response), snapshotRead: read, window: window, ticket: id, reopen: reopen)
+            var path = QualifiedNativePath(connection: next, snapshot: resolved.snapshot, snapshotEtag: resolved.etag,
+                snapshotWindowOpen: expectedWindowOpen, snapshotRead: read, window: window, ticket: id, reopen: reopen)
             path.kind = kind; path.candidateId = candidateId; path.upgrade = upgrade
             return path
         } catch { await next.close(); throw error }
     }
     private func decideRevocation(_ notice: NativeHTTPResponse, on next: NativeHTTPConnection, ticket id: UUID) async throws {
         guard attempt == id, !Task.isCancelled else { throw NativeFailure.unavailable }
+        try await handleRevocationResponse(notice, on: next)
+    }
+    private func handleRevocationResponse(_ notice: NativeHTTPResponse, on next: NativeHTTPConnection) async throws {
         if notice.status == 200 {
             let value = try NativeJSON.decode(notice.body)
             guard Set(value.object.keys) == Set(["revocation"]) else { throw NativeFailure.invalidRecord }
@@ -382,7 +401,8 @@ public actor NativeWorkspace {
             guard path.ticket == attempt, !Task.isCancelled else { throw NativeFailure.unavailable }
             // Checked again in the same actor turn as the swap: a read that began meanwhile keeps its relay.
             if path.upgrade { guard idle() else { throw NativeFailure.unavailable } }
-            let write = try acceptSnapshot(path.snapshot, read: path.snapshotRead, installing: true)
+            let cachedTag = (lease != nil) == path.snapshotWindowOpen ? path.snapshotEtag : nil
+            let write = try acceptSnapshot(path.snapshot, read: path.snapshotRead, installing: true, etag: cachedTag, windowOpen: lease != nil)
             let old = connection, transport = NativeTransportEpoch()
             installedTransport?.withdraw()
             installedTransport = transport
@@ -392,7 +412,7 @@ public actor NativeWorkspace {
             bodyState?.authority.replaceConnection(); bodyState?.resetStream(); bodyState?.offers.removeAll()
             if let old { Task { await old.close() } }
             if lease == nil, prefetchChallenge(), metadata["device"]["scopes"].array.contains(.string("view")) {
-                Task { [verification, connection = path.connection] in await verification.prefetchChallenge(on: connection) }
+                Task(priority: .userInitiated) { [verification, connection = path.connection] in await verification.prefetchChallenge(on: connection) }
             }
             let installed = try await persistCurrentSnapshot(write, epoch: transport.id)
             if let onTransportInstalled {
@@ -459,6 +479,14 @@ public actor NativeWorkspace {
         let (connection, current) = try transport()
         // Fail fast (6 s vs 15 s) if carrier NAT silently dropped the held socket while backgrounded.
         let prepared = try await verification.prepareRestore(on: connection, timeoutSeconds: 6)
+        if !prepared.probedNetwork {
+            // Without a held window or recovery proof, `prepareRestore` returns locally with zero network I/O.
+            // Probe the kept socket with `/link/api/native/revocation` so `NativeReturnRace` verifies real transport
+            // liveness (and catches revocation immediately) instead of letting `/snapshot` hang 15 s on a dead socket.
+            let notice = try await connection.request(.get, path: "/link/api/native/revocation", timeoutSeconds: 6)
+            guard epoch == current, !Task.isCancelled else { throw NativeFailure.unavailable }
+            try await handleRevocationResponse(notice, on: connection)
+        }
         // A replacement that won the return race owns the window now: a late answer here must not bind it back.
         guard epoch == current else { throw NativeFailure.unavailable }
         let kept = try await verification.installPrepared(prepare: prepared, on: connection) != nil
@@ -646,14 +674,20 @@ public actor NativeWorkspace {
     public func snapshot() async throws -> NativeJSON { try await listCheckpoint().value }
     public func listCheckpoint() async throws -> NativeListCheckpoint {
         let (connection, current) = try transport()
+        let expectedWindowOpen = await verification.currentLease()?.valid == true
+        let candidateEtag = candidateSnapshotEtag(windowOpen: expectedWindowOpen)
         let read = beginSnapshotRead()
-        let response = try await connection.request(.get, path: "/link/api/snapshot")
+        let response = try await connection.request(.get, path: "/link/api/snapshot", headers: candidateEtag.map { ["if-none-match": $0] } ?? [:])
         guard epoch == current, revocation == nil else { throw NativeFailure.unavailable }
         try Task.checkCancellation()
-        let value = try parseCheckpoint(response)
+        let resolved = try await resolveSnapshotResponse(response, expectedEtag: candidateEtag, expectedWindowOpen: expectedWindowOpen, on: connection)
+        guard epoch == current, revocation == nil else { throw NativeFailure.unavailable }
+        try Task.checkCancellation()
         // A Host instance changes only when a newly qualified transport is installed.
-        guard value["instanceId"].string == instance else { throw NativeFailure.invalidRecord }
-        let write = try acceptSnapshot(value, read: read)
+        guard resolved.snapshot["instanceId"].string == instance else { throw NativeFailure.invalidRecord }
+        let finalWindowOpen = await verification.currentLease()?.valid == true
+        let cachedTag = finalWindowOpen == expectedWindowOpen ? resolved.etag : nil
+        let write = try acceptSnapshot(resolved.snapshot, read: read, etag: cachedTag, windowOpen: finalWindowOpen)
         return try await persistCurrentSnapshot(write, epoch: current)
     }
     /** Conditional GET for reader-v1 detail: sends If-None-Match when a same-instance, same-scope ETag is in memory, handling 304 with zero JSON body. */
@@ -2726,7 +2760,7 @@ public actor NativeWorkspace {
         installedTransport?.withdraw(); installedTransport = nil
         attempt = UUID(); epoch = UUID(); instance = nil; revision = 0
         bodyAttempt = UUID(); bodyState?.withdraw(); bodyState = nil
-        metadata = .null
+        metadata = .null; metadataEtag = nil
         for (_, item) in inflightPrefetches { item.task.cancel() }
         inflightPrefetches.removeAll()
         detailRevisions = [:]; detailOrder = []; appliedRevisions = [:]
@@ -2803,8 +2837,65 @@ public actor NativeWorkspace {
         snapshotRead += 1
         return snapshotRead
     }
+    private static func validSnapshotEtag(_ value: String?) -> String? {
+        guard let value, LinkBytes.matches(value, "\"snap-[a-f0-9]{32}\"") else { return nil }
+        return value
+    }
+    private func candidateSnapshotEtag(windowOpen: Bool) -> String? {
+        guard let state = metadataEtag, metadata != .null,
+              state.instance == instance, state.dataScope == currentDataScope,
+              state.windowOpen == windowOpen else { return nil }
+        return state.etag
+    }
+    private func resolveSnapshotResponse(
+        _ response: NativeHTTPResponse,
+        expectedEtag: String?,
+        expectedWindowOpen: Bool,
+        on connection: NativeHTTPConnection
+    ) async throws -> (snapshot: NativeJSON, etag: String?, from304: Bool) {
+        if response.status == 304 {
+            if let expectedEtag,
+               let state = metadataEtag,
+               state.etag == expectedEtag,
+               let currentInstance = instance,
+               state.instance == currentInstance,
+               state.dataScope == currentDataScope,
+               state.windowOpen == expectedWindowOpen,
+               response.headers["etag"] == expectedEtag,
+               response.headers["x-latch-instance"] == currentInstance,
+               response.headers["x-latch-window"] == (expectedWindowOpen ? "1" : "0"),
+               let revText = response.headers["x-latch-revision"],
+               let rev = UInt64(revText), rev <= LinkBytes.maximumInteger, rev >= revision,
+               metadata != .null,
+               metadata["device"]["id"].string == device.deviceId,
+               metadata["device"]["dataScope"].string == currentDataScope {
+                var object = metadata.object
+                object["revision"] = .number(Double(rev))
+                if let hostTime = response.headers["x-latch-host-time"], !hostTime.isEmpty, hostTime.utf8.count <= 64 {
+                    object["hostTime"] = .string(hostTime)
+                }
+                if metadata["tasksComplete"].bool,
+                   let tasksAsOf = response.headers["x-latch-tasks-as-of"], !tasksAsOf.isEmpty, tasksAsOf.utf8.count <= 64 {
+                    object["tasksAsOf"] = .string(tasksAsOf)
+                }
+                return (.object(object), expectedEtag, true)
+            }
+            metadataEtag = nil
+            let full = try await connection.request(.get, path: "/link/api/snapshot")
+            let value = try parseCheckpoint(full)
+            return (value, Self.validSnapshotEtag(full.headers["etag"]), false)
+        }
+        let value = try parseCheckpoint(response)
+        return (value, Self.validSnapshotEtag(response.headers["etag"]), false)
+    }
     /** A later read can finish listing the Harnesses without a revision bump. A late equal-revision reply must not undo it. */
-    private func acceptSnapshot(_ value: NativeJSON, read: UInt64, installing: Bool = false) throws -> NativeSnapshotWrite {
+    private func acceptSnapshot(
+        _ value: NativeJSON,
+        read: UInt64,
+        installing: Bool = false,
+        etag: String? = nil,
+        windowOpen: Bool = false
+    ) throws -> NativeSnapshotWrite {
         guard let instance = value["instanceId"].string, let revision = value["revision"].integer else { throw NativeFailure.invalidRecord }
         if let acceptedSnapshot, self.instance == instance,
            (revision <= self.revision && read < acceptedRead) || (installing && revision < self.revision) {
@@ -2814,6 +2905,13 @@ public actor NativeWorkspace {
         try adoptCheckpoint(value)
         acceptedRead = read
         snapshotOrder += 1
+        // Never cache an ETag for an incomplete initial Harness listing (`tasksComplete != true`), so startup recovery
+        // polls always read unconditionally until the Host reports a complete listing.
+        metadataEtag = value["tasksComplete"].bool
+            ? etag.map {
+                SnapshotEtagState(etag: $0, instance: instance, dataScope: value["device"]["dataScope"].string ?? "", windowOpen: windowOpen)
+            }
+            : nil
         var content = projection.object; content.removeValue(forKey: "hostTime")
         let write = NativeSnapshotWrite(order: snapshotOrder, instance: instance, revision: revision, projection: projection, content: .object(content))
         acceptedSnapshot = write
@@ -2846,6 +2944,7 @@ public actor NativeWorkspace {
         let changedAccess = metadata != .null && ["status", "scopes", "dataScope"].contains { metadata["device"][$0] != value["device"][$0] }
         if instance != id || changedAccess {
             accessEpoch = UUID()
+            metadataEtag = nil
             for (_, item) in inflightPrefetches { item.task.cancel() }
             inflightPrefetches.removeAll()
             memoryBodies.removeAll(); memoryBodyOrder.removeAll(); lastBodyDiskWrite.removeAll()

@@ -40,10 +40,11 @@ struct PhoneRootView: View {
             case .ready:
                 if hasComputers {
                     RootTabs(addComputer: { scan = true }).modifier(PhoneQuestionReminders())
-                        .overlay(alignment: .top) { if push.hint != nil && model.pairing == nil { PushOpeningBanner(push: push) } }
-                        // Going to another tab is the answer to a notification still waiting: it does not pull the person back.
-                        // Sessions are left alone, since reconnecting reopens one by itself.
-                        .onChange(of: model.tab) { _, _ in if push.hint != nil && !push.opening { push.hint = nil } }
+                        .overlay(alignment: .top) {
+                            if (push.hint != nil || push.pendingLocalTarget != nil) && model.pairing == nil {
+                                PushOpeningBanner(push: push)
+                            }
+                        }
                 }
                 else {
                     PairingWelcome { scan = true }
@@ -124,6 +125,8 @@ struct PhoneRootView: View {
         let returningFromPark: Bool
         let awaitingReturnSnapshot: Bool
         let hasLiveSnapshot: Bool
+        let tasksComplete: Bool
+        let reopeningContent: Bool
         let hasPendingLocal: Bool
         let hostId: String?
         let offered: [Bool]
@@ -144,6 +147,8 @@ struct PhoneRootView: View {
             returningFromPark: model.returningFromPark,
             awaitingReturnSnapshot: model.awaitingReturnSnapshot,
             hasLiveSnapshot: model.hasLiveSnapshot,
+            tasksComplete: model.snapshot["tasksComplete"].bool,
+            reopeningContent: model.reopeningContent,
             hasPendingLocal: push.pendingLocalTarget != nil,
             hostId: model.selectedHost?.id,
             offered: PhonePush.offered(model.snapshot),
@@ -176,8 +181,13 @@ private struct PushOpeningBanner: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var computer: String {
-        let host = push.hint.flatMap { hint in model.hosts.first { push.route($0) == hint.route } }
+        let host = push.targetHost(in: model.hosts)
         return host.map(model.computerName) ?? model.currentComputerName
+    }
+    private var bannerTaskKey: String {
+        if let hint = push.hint { return "remote:\(hint.route):\(hint.ticket)" }
+        if let local = push.pendingLocalTarget { return "local:\(local.computer):\(local.session)" }
+        return ""
     }
     var body: some View {
         HStack(spacing: 10) {
@@ -186,7 +196,7 @@ private struct PushOpeningBanner: View {
             Text(waitedLong ? "提醒会在 \(computer) 连上后打开" : "正在打开提醒 · 连接 \(computer) 中")
                 .font(.subheadline).foregroundStyle(PhoneTheme.ink).lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button { push.hint = nil } label: {
+            Button { push.cancelPendingByUser(force: true) } label: {
                 Text("取消").font(.subheadline.weight(.semibold)).padding(.horizontal, 6)
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).foregroundStyle(PhoneTheme.accentText).accessibilityHint("不再打开这条提醒")
@@ -205,7 +215,7 @@ private struct PushOpeningBanner: View {
         .opacity(waitedLong ? 0.92 : 1)
         .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
         .accessibilityElement(children: .contain)
-        .task(id: push.hint) {
+        .task(id: bannerTaskKey) {
             waitedLong = false
             try? await Task.sleep(for: .seconds(15))
             if !Task.isCancelled { waitedLong = true }
@@ -269,6 +279,9 @@ private struct RootTabs: View {
         let shown = entries.contains { $0.id == model.tab } ? model.tab : .code
         let dot = PhoneTabs.codeDot(model.snapshot, current: shown), agentsDot = PhoneTabs.agentsDot(model.snapshot, current: shown)
         TabView(selection: Binding(get: { shown }, set: { next in
+            // Only an explicit user tap on another tab cancels a waiting notification; programmatic tab restoration
+            // during connect/reconnect must never wipe the user's tapped notification target.
+            if next != model.tab { PhonePush.shared.cancelPendingByUser() }
             // Code shows Code's sessions: a topic of 我的 Agent left open there is closed on the way back, as the web's switch does.
             if next != .code, model.workItemsShown, model.workPath.contains(where: { $0.openedSession != nil }) {
                 model.setWorkPath(model.workPath.filter { $0.openedSession == nil })

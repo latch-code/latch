@@ -85,6 +85,13 @@ struct PreparedWindowRestore: Sendable {
     let opening: String
     let version: UUID
     let state: State
+    let probedNetwork: Bool
+    var opensWindow: Bool {
+        switch state {
+        case .existing, .recovered: true
+        case .none: false
+        }
+    }
 }
 
 /** App-open receipts and recovery proofs live only in memory and never refresh their original expiry on migration. */
@@ -218,24 +225,24 @@ public actor NativeVerification {
             guard current == opening, expected == version else { throw NativeFailure.expired }
             if response.status == 403 {
                 discardRejectedWindow(matching: active.token)
-                return PreparedWindowRestore(opening: current, version: version, state: .none)
+                return PreparedWindowRestore(opening: current, version: version, state: .none, probedNetwork: true)
             }
             guard response.status == 200 else { throw NativeFailure.unavailable }
             let restored = try resumedUntil(response)
             let effective = try acceptedResumedDeadline(restored, savedUntil: active.until, token: active.token)
-            return PreparedWindowRestore(opening: current, version: expected, state: .existing(active.token, effective))
+            return PreparedWindowRestore(opening: current, version: expected, state: .existing(active.token, effective), probedNetwork: true)
         }
         if let proof {
             let response = try await connection.request(.post, path: "/link/api/native/verification/recover", body: json(["appOpenId": current, "proofReceipt": proof]), timeoutSeconds: timeoutSeconds)
             guard current == opening, expected == version else { throw NativeFailure.expired }
             if response.status == 403 {
                 discardRejectedRecovery()
-                return PreparedWindowRestore(opening: current, version: version, state: .none)
+                return PreparedWindowRestore(opening: current, version: version, state: .none, probedNetwork: true)
             }
             let value = try receipt(response)
-            return PreparedWindowRestore(opening: current, version: expected, state: .recovered(value.token, value.until, proof))
+            return PreparedWindowRestore(opening: current, version: expected, state: .recovered(value.token, value.until, proof), probedNetwork: true)
         }
-        return PreparedWindowRestore(opening: current, version: expected, state: .none)
+        return PreparedWindowRestore(opening: current, version: expected, state: .none, probedNetwork: false)
     }
     /** The installed connection after a recheck lost to a replacement: the held window belongs to it. */
     func rebind(to connection: NativeHTTPConnection) {

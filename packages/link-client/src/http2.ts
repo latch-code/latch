@@ -60,14 +60,29 @@ export class NativeHttpClient {
     method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     path: string,
     body?: unknown,
+    extraHeaders?: Record<string, string>,
   ): Promise<{ status: number; body: unknown; headers: Record<string, string> }> {
     if (!path.startsWith('/link/api/') || path.length > 4096) throw new RangeError('Invalid native request path')
     if (method === 'POST' && /\/(?:cancel|approve|deny|reject|decision)$|\/approvals\//u.test(path) && this.stream instanceof PaddedStream)
       this.stream.protect()
     const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body))
     if (payload && payload.length > 1_048_576) throw new RangeError('Native request too large')
+    const safeExtra: Record<string, string> = {}
+    if (extraHeaders) {
+      for (const [key, value] of Object.entries(extraHeaders)) {
+        const lower = key.toLowerCase()
+        if (lower === 'if-none-match' || lower === 'if-match' || (lower.startsWith('x-latch-') && lower.length <= 64)) {
+          if (value.length <= 4096) safeExtra[lower] = value
+        }
+      }
+    }
     return new Promise((resolve, reject) => {
-      const request = this.session.request({ ':method': method, ':path': path, ...(payload ? { 'content-type': 'application/json' } : {}) })
+      const request = this.session.request({
+        ':method': method,
+        ':path': path,
+        ...(payload ? { 'content-type': 'application/json' } : {}),
+        ...safeExtra,
+      })
       const chunks: Buffer[] = []
       const responseHeaders: Record<string, string> = {}
       let bytes = 0,
@@ -79,7 +94,17 @@ export class NativeHttpClient {
       timer.unref()
       request.once('response', headers => {
         status = Number(headers[':status'])
-        for (const name of ['x-latch-audit', 'retry-after']) if (typeof headers[name] === 'string') responseHeaders[name] = headers[name]
+        for (const name of [
+          'etag',
+          'x-latch-audit',
+          'x-latch-instance',
+          'x-latch-revision',
+          'x-latch-host-time',
+          'x-latch-tasks-as-of',
+          'x-latch-window',
+          'retry-after',
+        ])
+          if (typeof headers[name] === 'string') responseHeaders[name] = headers[name]
       })
       request.on('data', (chunk: Buffer) => {
         bytes += chunk.length
@@ -95,6 +120,10 @@ export class NativeHttpClient {
       })
       request.once('end', () => {
         clearTimeout(timer)
+        if (status === 304 || (status === 204 && chunks.length === 0)) {
+          resolve({ status, body: undefined, headers: responseHeaders })
+          return
+        }
         try {
           resolve({ status, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown, headers: responseHeaders })
         } catch {

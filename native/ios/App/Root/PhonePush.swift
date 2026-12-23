@@ -735,6 +735,19 @@ import UserNotifications
         pendingLocalTarget = LocalTarget(computer: computer, session: session)
         changed()
     }
+    /** Whether a remote APNs hint or local notification tap is currently queued or being opened. */
+    var isOpeningOrPending: Bool { opening || hint != nil || pendingLocalTarget != nil }
+    /** Whether a pending notification targets this computer (or any computer when `hostId` is nil). */
+    func hasPendingTarget(for hostId: String? = nil, in hosts: [RegisteredHost]) -> Bool {
+        guard let target = targetHost(in: hosts) else { return false }
+        return hostId == nil || target.id == hostId
+    }
+    /** Cancels a queued notification when the person explicitly cancels the banner or taps another tab. */
+    func cancelPendingByUser(force: Bool = false) {
+        guard force || !opening else { return }
+        if hint != nil { hint = nil }
+        if pendingLocalTarget != nil { pendingLocalTarget = nil }
+    }
     /** Picks the computer targeted by a pending notification tap so cold launch connects to it directly. */
     func targetHost(in hosts: [RegisteredHost]) -> RegisteredHost? {
         if let hint, let matched = hosts.first(where: { route($0) == hint.route }) {
@@ -758,21 +771,43 @@ import UserNotifications
         }
     }
     private func openLocalTarget(_ local: LocalTarget, on model: PhoneModel) async {
-        guard !model.busy else { return }
-        guard model.hosts.contains(where: { $0.id == local.computer }) else {
+        guard let host = model.hosts.first(where: { $0.id == local.computer }) else {
             if pendingLocalTarget == local { pendingLocalTarget = nil }
+            return
+        }
+        if model.selectedHost?.id != local.computer {
+            guard !model.busy else { return }
+        } else if !model.transportReady || model.restoringTransport || !model.hasLiveSnapshot {
             return
         }
         opening = true
-        defer { opening = false; if pendingLocalTarget != nil { changed() } }
+        defer {
+            opening = false
+            if pendingLocalTarget != nil, pendingLocalTarget != local { changed() }
+        }
         if model.selectedHost?.id != local.computer {
+            await model.switchComputer(host)
+        }
+        guard pendingLocalTarget == local, model.selectedHost?.id == local.computer,
+              model.transportReady, !model.restoringTransport, model.hasLiveSnapshot,
+              !model.isHolding, !model.resumingHold, !model.returningFromPark, !model.awaitingReturnSnapshot else { return }
+        let row = model.snapshot["tasks"].array.first { $0["id"].string == local.session && !$0["archived"].bool }
+        if row == nil {
+            // Wait for an incomplete initial Harness listing before concluding the session is gone.
+            if !model.snapshot["tasksComplete"].bool { return }
             if pendingLocalTarget == local { pendingLocalTarget = nil }
-            await model.openOther(computer: local.computer, session: local.session)
+            model.tab = .code
             return
         }
-        guard model.transportReady, !model.restoringTransport, model.hasLiveSnapshot else { return }
-        if pendingLocalTarget == local { pendingLocalTarget = nil }
         await model.openNotifiedSession(computer: local.computer, session: local.session)
+        let transientDrop = !model.transportReady
+            || model.restoringTransport
+            || model.isHolding
+            || model.resumingHold
+            || model.returningFromPark
+        // Preserve the target if transport dropped mid-open so reconnect resumes it automatically.
+        if transientDrop { return }
+        if pendingLocalTarget == local { pendingLocalTarget = nil }
     }
     private func openRemoteHint(_ hint: PhonePushHint, on model: PhoneModel) async {
         guard let host = model.hosts.first(where: { route($0) == hint.route }) else { self.hint = nil; return }
@@ -791,24 +826,64 @@ import UserNotifications
             try await model.ensureVerified(whileCurrent: {
                 self.hint == hint && model.workspace === workspace && model.transportReady && !model.isHolding
             })
-            guard self.hint == hint, model.workspace === workspace, model.transportReady else { return }
-            _ = await model.refresh(includeSelectedBody: false)
-            guard self.hint == hint, model.workspace === workspace, model.transportReady else { return }
-            let target = try await workspace.attentionTarget(hint)
-            guard self.hint == hint, route(host) == hint.route, model.workspace === workspace, model.hasContentWindow else { return }
-            self.hint = nil
-            guard let target, let row = model.snapshot["tasks"].array.first(where: { $0["id"].string == target.session }) else {
-                message = "这条提醒对应的会话已处理或这台设备无法查看。"; return
+            guard self.hint == hint, model.workspace === workspace, model.transportReady, !model.restoringTransport else { return }
+            // Fast path: when a live private snapshot is already hydrated, skip the serial refresh RTT and resolve the
+            // ticket directly; otherwise parallelize the snapshot refresh and ticket resolution in a single RTT.
+            let target: PhonePushTarget?
+            let refreshedUpfront: Bool
+            if model.privateSnapshot.confirmed && model.hasLiveSnapshot {
+                refreshedUpfront = false
+                target = try await workspace.attentionTarget(hint)
+            } else {
+                refreshedUpfront = true
+                async let refreshed = model.refresh(includeSelectedBody: false)
+                async let resolved = workspace.attentionTarget(hint)
+                _ = await refreshed
+                target = try await resolved
+            }
+            guard self.hint == hint, route(host) == hint.route, model.workspace === workspace,
+                  model.hasContentWindow, model.transportReady, !model.restoringTransport else { return }
+            guard let target else {
+                self.hint = nil
+                message = "这条提醒对应的会话已处理或这台设备无法查看。"
+                return
+            }
+            var row = model.snapshot["tasks"].array.first { $0["id"].string == target.session }
+            if row == nil && !refreshedUpfront {
+                _ = await model.refresh(includeSelectedBody: false)
+                guard self.hint == hint, route(host) == hint.route, model.workspace === workspace,
+                      model.hasContentWindow, model.transportReady, !model.restoringTransport else { return }
+                row = model.snapshot["tasks"].array.first { $0["id"].string == target.session }
+            }
+            guard let row else {
+                // Keep the hint alive while the Host is still finishing its initial Harness listing.
+                if !model.snapshot["tasksComplete"].bool { return }
+                self.hint = nil
+                message = "这条提醒对应的会话已处理或这台设备无法查看。"
+                return
             }
             model.showWorkItems(false); model.reviewTarget = nil
-            if model.openRoomMember(row, focus: (target, hint.intent)) { return }
+            if model.openRoomMember(row, focus: (target, hint.intent)) {
+                if self.hint == hint { self.hint = nil }
+                return
+            }
             if PhoneSpaces.split(model.snapshot), let owner = PhoneAgentChat.owner(row) {
                 model.selectAgent(owner, topic: target.session)
             } else {
                 model.tab = .code
             }
             await model.openSession(target.session)
-            guard self.hint == nil, model.workspace === workspace, model.sessionId == target.session, model.hasContentWindow, !model.detailCached,
+            let transientDrop = !model.transportReady
+                || model.restoringTransport
+                || model.isHolding
+                || model.resumingHold
+                || model.returningFromPark
+            // If the socket dropped while opening the target session, keep `hint` so reconnect finishes navigation
+            // instead of popping a false "状态已变化" alert.
+            if transientDrop { return }
+            guard self.hint == hint else { return }
+            self.hint = nil
+            guard model.workspace === workspace, model.sessionId == target.session, model.hasContentWindow, !model.detailCached,
                   target.record(in: model.detail) != nil else {
                 if !target.isSettlement {
                     message = "这条审批或提问的状态已变化，请查看电脑的最新状态。"

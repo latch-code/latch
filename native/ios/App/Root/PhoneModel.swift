@@ -420,8 +420,16 @@ struct PhoneWindowKey: Equatable {
     /** The approval or question a notification or a delegated task opened; `intent` is what was chosen there, if anything. */
     @Published var decisionFocus: (target: PhonePushTarget, intent: PhonePushHint.Intent)?
     @Published var agentTopicToOpen: String?
-    private enum PendingLinkTarget { case any, running, list, settled, session(String) }
+    enum PendingLinkTarget { case any, running, list, settled, session(String) }
     private var pendingQuestionLink: (computer: String?, target: PendingLinkTarget, expires: Date)?
+    func queuePendingQuestionLink(computer: String?, target: PendingLinkTarget) {
+        pendingQuestionLink = (computer, target, Date().addingTimeInterval(60))
+    }
+    /** True when the primary transport is live, foreground return settled, and a live snapshot is hydrated. */
+    private var readyForNotificationNavigation: Bool {
+        transportReady && hasLiveSnapshot && storageAvailable && !hold.holding
+            && !restoringTransport && !resumingHold && !returningFromPark && !awaitingReturnSnapshot
+    }
     /** In-memory reference to the most recently settled running session for opaque Live Activity taps. */
     private var lastSettledSession: (computer: String, session: String)?
     private var preservingCachedFlag = false
@@ -850,6 +858,8 @@ struct PhoneWindowKey: Equatable {
     @Published private(set) var awaitingReturnSnapshot = false
     /** True across automatic content-window reopen (Face ID off), spanning verify + refresh/openSession. */
     @Published private(set) var reopeningContent = false
+    /** Tracks the active reopen task separately from the visual flag so `prepareForeground` can never wedge reopen. */
+    private var reopenContentTask: Task<Void, Never>?
     /** True while `recoverInitialList()` is polling for a complete task list. */
     @Published private(set) var recoveringInitialList = false
     /** True while `openWorkWindow()` is verifying and refreshing private work items. */
@@ -1631,8 +1641,17 @@ struct PhoneWindowKey: Equatable {
         timeline.begin()
         noteReturnVisible()
         guard let workspace, let host = selectedHost, storageAvailable else { lock(); await open(); return }
-        await workspace.setPaddingStandby(false)
         let current = generation
+        // If the user tapped a notification for another computer while backgrounded, skip probing/reconnecting the old
+        // computer and switch straight to the notification's target computer.
+        if let pushTarget = PhonePush.shared.targetHost(in: hosts), pushTarget.id != host.id {
+            reopenContentTask?.cancel(); reopenContentTask = nil; reopeningContent = false
+            returningFromPark = false; awaitingReturnSnapshot = false
+            settleReturnPresentation()
+            await connect(pushTarget, resumePreviousSession: false)
+            return
+        }
+        await workspace.setPaddingStandby(false)
         returningFromPark = (resumed == .parked)
         beginReturnPresentation(current)
         // Ready attachments come back with the window they were bound to; a refused window takes them down with it.
@@ -1641,9 +1660,9 @@ struct PhoneWindowKey: Equatable {
         }
         heldReadyAttachments = nil
         noteInterruptedUploads()
-        watchOthers()
         guard resumed == .kept, let transport = installedTransport, transportReady else {
-            // The connection went at 30 s: dial at once; adoptTransport binds the resumed window and reopens the streams.
+            // The connection went at 30 s: dial at once; adoptTransport binds the resumed window, reopens streams, and
+            // schedules secondary computer watchers once the primary transport settles.
             if let transport = installedTransport, transportReady {
                 recoverTransport(on: transport)
             } else {
@@ -1652,9 +1671,8 @@ struct PhoneWindowKey: Equatable {
             }
             return
         }
-        // The kept reader's stream (resumed from its applied cursor) and the list go out beside the recheck; a failure on
-        // the kept connection waits for the race instead of dialling a second time.
-        let reading = sessionId != nil && hasContentWindow && bodyLease?.valid == true
+        // Probe the kept socket uncontested first (no concurrent `/snapshot` or body SSE crowding the padded Relay
+        // pipe), so healthy connections answer well inside `probeWindow` without spawning duplicate replacement dials.
         resumingHold = true
         returnRacing = true
         defer {
@@ -1663,8 +1681,6 @@ struct PhoneWindowKey: Equatable {
                 returnRacing = false
             }
         }
-        if reading { startEvents() }
-        let listing = Task { @MainActor [weak self] in await self?.refresh(includeSelectedBody: false) ?? false }
         let probeWindow = NativeReturnRace.probeDuration(for: activePathKind)
         let outcome = await NativeReturnRace.run(
             recheck: { try await workspace.recheckWindow() },
@@ -1676,24 +1692,23 @@ struct PhoneWindowKey: Equatable {
             probe: probeWindow)
         returnRacing = false
         resumingHold = false
-        guard generation == current, storageAvailable else { listing.cancel(); return }
+        guard generation == current, storageAvailable else { return }
         switch outcome {
         case .replaced:
             // adoptTransport took over: it bound the resumed window, adopted the checkpoint and reopened the streams.
-            listing.cancel()
             settleReturnPresentation()
+            scheduleWatchOthersAfterConnect(current: current)
             await bookRefresher?.connectionChanged()
             guard generation == current else { return }
             await refreshControlPending()
             return
         case .failed:
-            listing.cancel()
             if let proof = await workspace.verifiedRevocation() { await retire(host, proof: proof); return }
             if installedTransport === transport { recoverTransport(on: transport) }
             return
         case let .kept(kept):
             timeline.record(.recheck)
-            guard installedTransport === transport, transport.valid else { listing.cancel(); return }
+            guard installedTransport === transport, transport.valid else { return }
             let lease = kept ? await workspace.lease() : nil
             guard generation == current, installedTransport === transport, transport.valid, storageAvailable, !hold.holding else { return }
             if let lease, (try? bindBodyLease(lease, current: current)) != nil {
@@ -1703,23 +1718,25 @@ struct PhoneWindowKey: Equatable {
                 closeBodyWindow(bodyLease, current: current)
             }
             settleReturnPresentation()
-            // With no body open the list went first, so the list stream's opening `refresh` is acknowledged in place.
-            let listed = await listing.value
+            let listed = await refresh(includeSelectedBody: false)
             guard generation == current, storageAvailable, !hold.holding, connected else { return }
             if !listed {
-                // Something on the kept connection failed while the race decided: read again, and reopen the streams.
                 guard await refresh(includeSelectedBody: false) else { return }
                 startEvents(forceRestart: true)
-            } else if !reading || bodyLease == nil {
+            } else {
                 startEvents()
             }
-            if bodyLease == nil, PhoneReturnRetention.reopensAfterExpiry(faceID: PhoneFaceID.isOn, foreground: true),
-               (sessionId != nil || tab == .agents || workItemsShown), !reopeningContent {
-                reopeningContent = true
-                await reopenContent(current)
+            let notificationPending = PhonePush.shared.hasPendingTarget(for: host.id, in: hosts)
+            if bodyLease == nil, !notificationPending,
+               PhoneReturnRetention.reopensAfterExpiry(faceID: PhoneFaceID.isOn, foreground: true),
+               (sessionId != nil || tab == .agents || workItemsShown) {
+                startReopenContent(current)
+            } else if reopenContentTask == nil, reopeningContent {
+                reopeningContent = false
             }
             recoverInitialList()
-            tryUpgrade()
+            scheduleWatchOthersAfterConnect(current: current)
+            if !notificationPending { tryUpgrade() }
         }
     }
     /** A body still on screen at the return is visible at once; the round's later phases measure from here. */
@@ -1807,12 +1824,15 @@ struct PhoneWindowKey: Equatable {
         usageWarmupLease = nil
         deferredPostOpenWork = false
         withdrawCachedSelection()
-        questionAttention = nil; agentTopicToOpen = nil; pendingQuestionLink = nil
+        questionAttention = nil; agentTopicToOpen = nil
+        // Preserve an unexpired Live Activity / notification deep-link across Lock Screen unlock, matching PhonePush.hint.
+        if let link = pendingQuestionLink, link.expires <= Date() { pendingQuestionLink = nil }
         hold.release(); transportWatch?.cancel(); transportWatch = nil; cancelUpgrade()
         if let sessionId, !workPath.contains(where: { $0.openedSession == sessionId }) { resumeSession = sessionId }
         if !agentPath.isEmpty { resumeAgentPath = agentPath }
         if let selectedRoomId { resumeRoomId = selectedRoomId }
         if let selectedHost { lastHostId = selectedHost.id }
+        reopenContentTask?.cancel(); reopenContentTask = nil; reopeningContent = false
         manualRelayOverrideHostId = nil; pendingAttendTargets.removeAll(); returningFromPark = false; resumingHold = false; awaitingReturnSnapshot = false
         generation = UUID(); eventTask?.cancel(); eventTask = nil; streamTransport = nil; streamHasLease = false; inflightListRefresh = nil; refreshTask?.cancel(); expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; initialListTask?.cancel(); cancelReconnect(); pairingTask?.cancel(); pairingTask = nil
         monitorGeneration = UUID(); monitor?.cancel(); monitor = nil
@@ -1877,6 +1897,7 @@ struct PhoneWindowKey: Equatable {
         }
         storageOpening.close { await savingDrafts?.value; await self.closeConnection(previous, hostId: previousHost) }
         workspace = nil; installedTransport = nil; lastLiveTransportId = nil; activePathKind = nil; installedCandidateId = nil; installedPathAt = nil; upgradeStabilizeUntil = nil; pendingLoadedLease = nil; usageWarmupLease = nil; deferredPostOpenWork = false
+        reopenContentTask?.cancel(); reopenContentTask = nil; reopeningContent = false
         clearPrivateContent(); resetWorkItems(); resetSessionActions(); resetReview(); sessionId = nil; newSessionDraft = nil; agentPath = []; selectedRoomId = nil; appPath = []; controlPending = .null; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; verifiedUntil = nil; connected = false; offline = false; retryingFromOffline = false; awaitingReturnSnapshot = false
         // Preserve already-hydrated cached list for the same host (cold start / reconnect) unless offline cache is blocked.
         if !sameHost || offlineCacheBlocked.contains(host.id) {
@@ -1948,7 +1969,8 @@ struct PhoneWindowKey: Equatable {
             initialDial = nil
             scheduleWatchOthersAfterConnect(current: current)
             await refreshControlPending()
-            if generation == current, storageAvailable, contentGeneration == initialSelection, sessionId == nil, selectedRoomId == nil {
+            if generation == current, storageAvailable, contentGeneration == initialSelection, sessionId == nil, selectedRoomId == nil,
+               !PhonePush.shared.hasPendingTarget(for: host.id, in: hosts) {
                 if let savedRoomId, offersAgentRooms {
                     tab = .agents
                     selectedRoomId = savedRoomId
@@ -1999,6 +2021,7 @@ struct PhoneWindowKey: Equatable {
         _ = path.epoch.whileCurrent {
             _ = withdrawWorkSessionBody()
             let wasRestoring = restoringTransport
+            let wasReturningFromPark = returningFromPark
             let restored = path.lease.map { (try? bindBodyLease($0, current: current)) != nil } ?? false
             if !restored {
                 if verifiedUntil != nil { clearPrivateContent() }
@@ -2009,7 +2032,7 @@ struct PhoneWindowKey: Equatable {
             installedTransport = path.epoch
             let now = ContinuousClock.now
             installedPathAt = now
-            upgradeStabilizeUntil = now.advanced(by: wasRestoring ? .seconds(10) : .seconds(3))
+            upgradeStabilizeUntil = now.advanced(by: wasRestoring ? .seconds(15) : .seconds(5))
             if let kind = path.kind, activePathKind != kind { activePathKind = kind }
             if let candidateId = path.candidateId { installedCandidateId = candidateId }
             if returningFromPark { returningFromPark = false }
@@ -2030,11 +2053,15 @@ struct PhoneWindowKey: Equatable {
             watchTransport(workspace, transport: path.epoch, current: current)
             startEvents()
             recoverInitialList()
-            // A cached tap has its own list gate. Let it open exactly once when this connection confirms the row.
-            if !restored, !waitingForSessionList, PhoneUnlock.reopensAtExpiry(faceID: PhoneFaceID.isOn),
-               (sessionId != nil || tab == .agents || workItemsShown), !reopeningContent {
-                reopeningContent = true
-                Task { await self.reopenContent(current) }
+            if wasReturningFromPark { scheduleWatchOthersAfterConnect(current: current) }
+            let notificationPending = PhonePush.shared.hasPendingTarget(for: selectedHost?.id, in: hosts)
+            // A cached tap or pending notification has its own navigation path. Let it take over without first reopening
+            // an unrelated prior session. Guard on `reopenContentTask == nil` so `prepareForeground` cannot wedge reopen.
+            if !restored, !waitingForSessionList, !notificationPending, PhoneUnlock.reopensAtExpiry(faceID: PhoneFaceID.isOn),
+               (sessionId != nil || tab == .agents || workItemsShown) {
+                startReopenContent(current)
+            } else if reopenContentTask == nil, reopeningContent {
+                reopeningContent = false
             }
         }
     }
@@ -2368,22 +2395,35 @@ struct PhoneWindowKey: Equatable {
         // In the background nothing signs: the return reopens it (Face ID off) or offers 查看 (Face ID on).
         let foreground = !hold.holding && UIApplication.shared.applicationState != .background
         let willReopen = PhoneReturnRetention.reopensAfterExpiry(faceID: PhoneFaceID.isOn, foreground: foreground)
+            && !PhonePush.shared.hasPendingTarget(for: selectedHost?.id, in: hosts)
             && (lastReopen.map { $0.duration(to: .now) >= .seconds(60) } ?? true)
             && (sessionId != nil || tab == .agents || workItemsShown)
-        if willReopen { reopeningContent = true }
         bodyLease = nil; pendingLoadedLease = nil; expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; clearPrivateContent(); if verifiedUntil != nil { verifiedUntil = nil }
         eventTask?.cancel(); eventTask = nil; streamSessionId = nil; streamTransport = nil; streamHasLease = false
         if willReopen {
-            Task { await reopenContent(current) }
+            startReopenContent(current)
         } else {
             // Nothing reopens it now: the expired token and the bodies read under it leave memory too.
             if let workspace { Task { await workspace.invalidateContentWindow(lease) } }
             startEvents()
         }
     }
+    /** Starts automatic content reopen once per transition; resets `reopeningContent` cleanly even when skipped or cancelled. */
+    private func startReopenContent(_ current: UUID) {
+        guard reopenContentTask == nil else { return }
+        reopeningContent = true
+        reopenContentTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.generation == current {
+                    self.reopenContentTask = nil
+                    self.reopeningContent = false
+                }
+            }
+            await self?.reopenContent(current)
+        }
+    }
     /** What was on screen when its window ran out comes back without a tap; nothing asks the person. */
     private func reopenContent(_ current: UUID) async {
-        defer { if generation == current { reopeningContent = false } }
         guard current == generation, transportReady, verifiedUntil == nil, !verifying else { return }
         if let lastReopen, lastReopen.duration(to: .now) < .seconds(60) { return }
         lastReopen = .now
@@ -3260,10 +3300,10 @@ struct PhoneWindowKey: Equatable {
         eventTask?.cancel(); eventTask = nil; streamSessionId = nil; streamTransport = nil; streamHasLease = false; inflightListRefresh = nil; refreshTask?.cancel(); initialListTask?.cancel()
         bodyRead?.cancelPending(); cancelUpgrade()
         let current = generation
-        // If a newly installed path died within 15 s, cool it down BEFORE the next dial round starts so recovery
-        // never flaps back onto a broken LAN IP or unstable PoP.
+        // If a newly installed path died within 15 s (and was not intentionally parked after 30 s background hold),
+        // cool it down BEFORE the next dial round starts so recovery never flaps back onto a broken LAN IP or PoP.
         var premature: (id: String, kind: NativePathCandidate.Kind)?
-        if let installedAt = installedPathAt, installedAt.duration(to: .now) < .seconds(15),
+        if !returningFromPark, let installedAt = installedPathAt, installedAt.duration(to: .now) < .seconds(15),
            let candidateId = installedCandidateId, let kind = activePathKind {
             if kind == .direct { winners.record(.relay, gateway: currentGateway()) }
             premature = (candidateId, kind)
@@ -3296,6 +3336,7 @@ struct PhoneWindowKey: Equatable {
         guard !offline else { return }
         if returningFromPark { returningFromPark = false }
         if awaitingReturnSnapshot { awaitingReturnSnapshot = false }
+        if reopenContentTask == nil, reopeningContent { reopeningContent = false }
         settleReturnPresentation()
         offlineTask?.cancel(); offlineTask = nil
         if reconnectingNoticeVisible { reconnectingNoticeVisible = false }
@@ -3614,9 +3655,9 @@ struct PhoneWindowKey: Equatable {
         }
         do {
             if oldKey != newBook.discoveryKey { discovery.stop(); try startDiscovery(saved) }
-            // Avoid tearing down an in-flight first-open read when an address book refresh lands mid-open.
+            // Avoid tearing down an in-flight first-open read or notification navigation when an address book refresh lands.
             var waited = 0
-            while openingSessionId != nil && waited < 20 && !Task.isCancelled && generation == current {
+            while (openingSessionId != nil || PhonePush.shared.isOpeningOrPending) && waited < 24 && !Task.isCancelled && generation == current {
                 try? await Task.sleep(for: .milliseconds(250))
                 waited += 1
             }
@@ -3683,7 +3724,8 @@ struct PhoneWindowKey: Equatable {
             manualRetry: manualRetry,
             onLocalNetwork: isOnLocalNetwork(),
             directKnown: known,
-            lastWinner: winners.winner(gateway: gateway)
+            lastWinner: winners.winner(gateway: gateway),
+            notificationPending: PhonePush.shared.hasPendingTarget(for: latest.id, in: hosts)
         )
         let directDelay = requested != nil ? .zero : NativeReconnectPolicy.directDelay(mode: mode, hasRelay: hasRelay)
         let replacing = recovering && restoringTransport
@@ -3699,7 +3741,7 @@ struct PhoneWindowKey: Equatable {
         // Wait calmly before attempting a background Relay -> LAN upgrade so a freshly recovered Relay stabilizes first.
         // Never silently bounce a user back to LAN after they explicitly asked to use Relay.
         if kind == .relay, modeOverride != .relayOnly, manualRelayOverrideHostId != latest.id {
-            let stabilize: Duration = recovering ? .seconds(10) : .seconds(3)
+            let stabilize: Duration = recovering ? .seconds(15) : .seconds(5)
             upgradeStabilizeUntil = ContinuousClock.now.advanced(by: stabilize)
             tryUpgrade(after: stabilize)
         }
@@ -3755,14 +3797,15 @@ struct PhoneWindowKey: Equatable {
                     continue
                 }
                 do { try await workspace.waitUntilQuiet(on: transport) } catch { return }
-                // Wait for an active `openSession` to finish its vault/body-open gaps before swapping transports.
+                // Wait for an active `openSession` or notification navigation to finish before swapping transports.
                 var openWait = 0
-                while self.openingSessionId != nil && openWait < 24 && !Task.isCancelled && self.generation == current && self.installedTransport === transport {
+                while (self.openingSessionId != nil || PhonePush.shared.isOpeningOrPending) && openWait < 24 && !Task.isCancelled && self.generation == current && self.installedTransport === transport {
                     do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
                     openWait += 1
                 }
                 guard !Task.isCancelled, self.generation == current, self.transportReady, !self.hold.holding, self.storageAvailable,
-                      self.workspace === workspace, self.installedTransport === transport, self.openingSessionId == nil else { return }
+                      self.workspace === workspace, self.installedTransport === transport, self.openingSessionId == nil,
+                      !PhonePush.shared.isOpeningOrPending else { return }
                 attempts += 1
                 if await self.paths.upgrade(directs, preferredRelay: preferredRelay, workspace: workspace) {
                     guard self.generation == current, self.workspace === workspace else { return }
@@ -4009,8 +4052,10 @@ struct PhoneWindowKey: Equatable {
         directHints.removeValue(forKey: host.id)
         if manualRelayOverrideHostId == host.id { manualRelayOverrideHostId = nil }
         if pendingOther?.computer == host.id { pendingOther = nil }
+        if pendingQuestionLink?.computer == host.id { pendingQuestionLink = nil }
         if isCurrent {
             resumeAgentPath = []; resumeRoomId = nil; pendingAttendTargets.removeAll()
+            reopenContentTask?.cancel(); reopenContentTask = nil; reopeningContent = false
             generation = UUID(); cancelReconnect(); initialListTask?.cancel(); eventTask?.cancel(); expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; refreshTask?.cancel()
             resetBookRefresh(); proximityTask?.cancel(); proximityTask = nil
             hold.release(); transportWatch?.cancel(); transportWatch = nil; cancelUpgrade()
@@ -4323,6 +4368,7 @@ struct PhoneWindowKey: Equatable {
         if next != questionAttention { questionAttention = next }
         if let link = pendingQuestionLink {
             guard link.expires > Date() else { pendingQuestionLink = nil; return }
+            guard readyForNotificationNavigation else { return }
             let hostId = computer ?? selectedHost?.id
             guard let hostId, link.computer == nil || link.computer == hostId else { return }
             switch link.target {
@@ -4364,7 +4410,7 @@ struct PhoneWindowKey: Equatable {
     /** Opens the Code session list (e.g. from a multi-session Live Activity tap) without exposing session identifiers. */
     func openPendingList() {
         guard storageAvailable, !hold.holding else {
-            pendingQuestionLink = (selectedHost?.id, .list, Date().addingTimeInterval(30))
+            queuePendingQuestionLink(computer: selectedHost?.id, target: .list)
             return
         }
         PhoneKeyboard.dismiss()
@@ -4382,8 +4428,8 @@ struct PhoneWindowKey: Equatable {
 
     /** Opens the recently completed/failed session from a Live Activity finish card, falling back to the list. */
     func openPendingSettled() async {
-        guard connected, storageAvailable, !hold.holding else {
-            pendingQuestionLink = (selectedHost?.id, .settled, Date().addingTimeInterval(30))
+        guard readyForNotificationNavigation else {
+            queuePendingQuestionLink(computer: selectedHost?.id, target: .settled)
             return
         }
         if let settled = lastSettledSession, settled.computer == selectedHost?.id,
@@ -4396,8 +4442,8 @@ struct PhoneWindowKey: Equatable {
 
     /** Opens the active running session through the live authenticated list (falls back to list when none runs). */
     func openPendingRunning() async {
-        guard let attention = questionAttention, connected, storageAvailable, !hold.holding else {
-            pendingQuestionLink = (selectedHost?.id, .running, Date().addingTimeInterval(30))
+        guard let attention = questionAttention, readyForNotificationNavigation else {
+            queuePendingQuestionLink(computer: selectedHost?.id, target: .running)
             return
         }
         if let target = attention.runningSessions.first {
@@ -4419,11 +4465,11 @@ struct PhoneWindowKey: Equatable {
 
     /** Opens a notified session on the selected computer through its live, authorized list. */
     func openNotifiedSession(computer: String? = nil, session: String? = nil) async {
-        guard connected, storageAvailable, !hold.holding, hasScope("view") else {
+        guard readyForNotificationNavigation, hasScope("view") else {
             if let session {
-                pendingQuestionLink = (computer ?? selectedHost?.id, .session(session), Date().addingTimeInterval(30))
+                queuePendingQuestionLink(computer: computer ?? selectedHost?.id, target: .session(session))
             } else if computer == nil {
-                pendingQuestionLink = (selectedHost?.id, .any, Date().addingTimeInterval(30))
+                queuePendingQuestionLink(computer: selectedHost?.id, target: .any)
             }
             return
         }
@@ -4435,12 +4481,12 @@ struct PhoneWindowKey: Equatable {
                   let defaultTarget = attention.sessions.first ?? attention.approvalSessions.first ?? attention.runningSessions.first {
             target = defaultTarget
         } else {
-            if computer == nil { pendingQuestionLink = (selectedHost?.id, .any, Date().addingTimeInterval(30)) }
+            if computer == nil { queuePendingQuestionLink(computer: selectedHost?.id, target: .any) }
             return
         }
         guard let row = snapshot["tasks"].array.first(where: { $0["id"].string == target && !$0["archived"].bool }) else {
             if !snapshot["tasksComplete"].bool {
-                pendingQuestionLink = (computer ?? selectedHost?.id, .session(target), Date().addingTimeInterval(30))
+                queuePendingQuestionLink(computer: computer ?? selectedHost?.id, target: .session(target))
             }
             return
         }
@@ -4459,9 +4505,9 @@ struct PhoneWindowKey: Equatable {
 
     /** Taps navigate only through a live, authorized list. The widget URL never carries an identifier. */
     func requestPendingQuestion(computer: String? = nil, session: String? = nil) async {
-        guard let attention = questionAttention, connected, storageAvailable, !hold.holding else {
+        guard let attention = questionAttention, readyForNotificationNavigation else {
             if computer == nil && session == nil {
-                pendingQuestionLink = (selectedHost?.id, .any, Date().addingTimeInterval(30))
+                queuePendingQuestionLink(computer: selectedHost?.id, target: .any)
             }
             return
         }

@@ -163,11 +163,16 @@ extension PhoneModel {
         guard let host = hosts.first(where: { $0.id == id }) else { return }
         let opening = UUID(); otherOpening = opening
         tab = .code
-        if selectedHost?.id != id { await connect(host) }
-        guard otherOpening == opening, selectedHost?.id == id, connected, let session,
-              snapshot["tasks"].array.contains(where: { $0["id"].string == session }) else { return }
+        if selectedHost?.id != id { await connect(host, resumePreviousSession: session == nil) }
+        guard otherOpening == opening, selectedHost?.id == id, transportReady, hasLiveSnapshot, let session else { return }
+        guard snapshot["tasks"].array.contains(where: { $0["id"].string == session && !$0["archived"].bool }) else {
+            if !snapshot["tasksComplete"].bool {
+                queuePendingQuestionLink(computer: id, target: .session(session))
+            }
+            return
+        }
         otherOpening = nil
-        await openSession(session)
+        await openNotifiedSession(computer: id, session: session)
     }
 }
 

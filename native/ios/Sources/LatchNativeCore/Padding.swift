@@ -196,7 +196,8 @@ final class NativePaddingHandler: ChannelDuplexHandler, @unchecked Sendable {
     func setStandby(_ standby: Bool) {
         guard pacer.standby != standby else { return }
         pacer.setStandby(standby)
-        if !standby, let context { rearmGrid(context) }
+        // Wake onto the 40 ms active slot on foreground return instead of waiting up to 250 ms for the idle grid.
+        if !standby, let context { rearm(context) }
     }
     func protect() { pacer.protect(nowMs: milliseconds()); if let context { rearm(context) } }
     /** Activated by the Host's answer; before every unclocked cell `permitted` is checked, and a refusal drops the queue. */
