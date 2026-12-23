@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test'
-import { describe, expect, it } from 'vitest'
-import type { TaskDetail } from '@latch-code/protocol'
+import { describe, expect, it, vi } from 'vitest'
+import { HISTORY_TAIL_TURNS, type Message, type TaskDetail } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
@@ -111,6 +111,56 @@ async function instrument(page: Page, damage: boolean) {
 }
 
 describe('negotiated text stream', () => {
+  it('keeps the earlier subagent steps on screen without transmitting them on every update', async () => {
+    const host = await startTestHost()
+    let browser: Browser | undefined
+    try {
+      const bridge = host.host.bridge
+      const { sessionId } = await bridge.createTask({ prompt: 'Inspect', mode: 'chat', requestId: randomUUID() })
+      await expect.poll(async () => (await bridge.summary(sessionId)).status).toBe('idle')
+      const detail = bridge.detail.bind(bridge)
+      const steps: Message[] = [
+        { id: 'a', role: 'assistant', text: 'Started checking' },
+        { id: 'log', role: 'tool', toolName: 'read', text: 'x'.repeat(60_000), state: 'completed' },
+      ]
+      const child: Message = {
+        id: 'worker',
+        role: 'tool',
+        toolName: 'invoke_subagent',
+        state: 'running',
+        text: '',
+        subagent: { title: 'Test runner', status: 'running', steps },
+      }
+      vi.spyOn(bridge, 'detail').mockImplementation(async id => {
+        const current = await detail(id)
+        return { ...current, messages: [...current.messages, structuredClone(child)] }
+      })
+      browser = await chromium.launch(browserLaunchOptions())
+      const page = await browser.newPage({ viewport: { width: 1440, height: 950 }, reducedMotion: 'reduce' })
+      await instrument(page, false)
+      await enrollBrowser(page, host)
+      await openSession(page, sessionId)
+      await page.waitForFunction(id => window.deltaProbe.requests.some(item => item.sessionId === id), sessionId)
+      await bridge.updateMeta(sessionId, { title: 'Baseline' })
+      await page.waitForFunction(() => window.deltaProbe.frames.some(frame => frame.type === 'task-state'))
+      await page.locator('.subagent-toggle').first().click()
+      const view = page.getByRole('region', { name: '子 Agent 对话', exact: true })
+      await view.getByText('Started checking', { exact: true }).waitFor()
+      steps.push({ id: 'b', role: 'assistant', text: 'Finished checking' })
+      await bridge.updateMeta(sessionId, { title: 'Updated' })
+      await view.getByText('Finished checking', { exact: true }).waitFor()
+      expect(await view.getByText('Started checking', { exact: true }).count()).toBe(1)
+      const { frames, requests } = await page.evaluate(() => window.deltaProbe)
+      expect(requests.filter(request => request.sessionId === sessionId)).toHaveLength(1)
+      expect(frames[0]!.bytes).toBeGreaterThan(60_000)
+      expect(frames.at(-1)).toMatchObject({ type: 'task-messages', subscription: frames[0]!.subscription })
+      expect(frames.at(-1)!.bytes).toBeLessThan(4096)
+    } finally {
+      await browser?.close()
+      await host.close()
+    }
+  })
+
   it('shows an ACP question with a long tool ID on the same subscription', async () => {
     const host = await startTestHost()
     let browser: Browser | undefined
@@ -293,6 +343,17 @@ describe('negotiated text stream', () => {
         await expect.poll(() => reply.getAttribute('aria-busy')).toBe(null)
         expect(await reply.textContent()).toBe(chunks.join(''))
         expect(await promptValue(input)).toBe('下一轮草稿')
+        if (narrow) {
+          // A scope change must discard the old projection. Only the latest page is authorized again on open.
+          expect(await page.locator('.turn-reply .message-content').count()).toBe(HISTORY_TAIL_TURNS)
+          const older = page.waitForResponse(
+            response => new URL(response.url()).pathname === `/link/api/tasks/${sessionId}/history` && response.ok(),
+          )
+          await transcript.hover()
+          await page.mouse.wheel(0, -100_000)
+          await older
+          await transcript.getByText('历史-0', { exact: true }).waitFor({ state: 'attached' })
+        }
         expect(await page.locator('.turn-reply .message-content').count()).toBe(11)
         if (!narrow)
           expect(await live!.evaluate(element => element === document.querySelectorAll('.turn-reply .message-content')[10])).toBe(true)

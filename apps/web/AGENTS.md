@@ -21,7 +21,7 @@
 - 插件面板随会话清理，可信代码无隔离，`compose` 只追加草稿。创造草稿独立于目录，重试保留模式。
 - 市场随插件启停，iOS 不挂；查源暂存限本机完整管理设备；安装审阅绑两版，成功留原窗，未知写绑 Host、设备。
 - `securityCopy.ts` 按码报错，拒收才报未发。
-- `permissions.ts` 仅展示，Host 核权。`eventStream.ts` 换流静默，分报断流与同步失败。
+- `permissions.ts` 仅展示，Host 核权。静默换流。区分断流和同步失败，重连核对。
 - 本机只按 `isLocalListener`，[回环浏览器算远程](../../docs/ARCHITECTURE.md#安全模型概览)。缺邀请或已用完须重邀。
 - 回复只链 http(s)、mailto，路径标记无 href。
 - `withConfirmation` 在[原处](../../docs/DESIGN.md#设备与权限)反馈。未知留原请求，确认后解锁设置；[换权限](../../docs/STREAMING.md#会话设置的写入)成功再发。

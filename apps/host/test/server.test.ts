@@ -1221,6 +1221,7 @@ describe('scopes', () => {
     await new Promise(done => setTimeout(done, 50))
     await admin.json(`devices/${phone.id}`, { method: 'DELETE' })
     await vi.waitFor(async () => expect((await reader.read()).done).toBe(true))
+    expect((await admin.json<TrafficSummary>('traffic')).connections[0]?.closeReason).toBe('authorization-lost')
     revokePhone.finish()
     expect(await revokePhone.response).toBe(401)
     pending.finish()

@@ -2,7 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import type { TestDevice } from '@latch-code/testkit'
-import { taskMessages, type Message, type TaskDetail, type TaskStateEvent, type TaskDeltaEvent } from '@latch-code/protocol'
+import {
+  HISTORY_TAIL_TURNS,
+  taskMessages,
+  type Message,
+  type TaskDetail,
+  type TaskStateEvent,
+  type TaskDeltaEvent,
+} from '@latch-code/protocol'
 import { startTestHost } from './helpers/host.ts'
 import { TaskDeltaStream } from '../src/task-delta.ts'
 import { NativeReplay } from '../src/native-replay.ts'
@@ -15,9 +22,11 @@ function gate() {
   return { waiting, release }
 }
 
-async function reader(device: TestDevice, sessionId?: string, header?: string) {
+async function reader(device: TestDevice, sessionId?: string, header?: string, options?: Record<string, string>) {
   const controller = new AbortController()
-  const response = await device.request(`events${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`, {
+  const query = new URLSearchParams(options)
+  if (sessionId) query.set('sessionId', sessionId)
+  const response = await device.request(`events${query.size ? `?${query}` : ''}`, {
     signal: controller.signal,
     ...(header ? { headers: { 'x-latch-state': header } } : {}),
   })
@@ -421,6 +430,75 @@ it('keeps reader stamps private, clears scopes before omission, sends a new full
     await host.close()
     clear.mockRestore()
     published.mockRestore()
+  }
+})
+
+it('reuses subagent steps only on the subscribed page of a reader that requested them, after scope projection', async () => {
+  const host = await startTestHost()
+  const readers: Array<Awaited<ReturnType<typeof reader>>> = []
+  const bridge = host.host.bridge
+  const detail = bridge.detail.bind(bridge)
+  const spy = vi.spyOn(bridge, 'detail')
+  try {
+    const device = await host.enroll({ listener: 'unix' })
+    const work = await host.enroll({ dataScope: 'work' })
+    const { sessionId } = await bridge.createTask({ prompt: 'hello', mode: 'chat', requestId: randomUUID() })
+    await expect.poll(async () => (await bridge.summary(sessionId)).status).toBe('idle')
+
+    let changed = false
+    const child = (id: string): Message => {
+      const steps: Message[] = [{ id: `${id}-first`, role: 'assistant', text: 'ready' }]
+      if (changed)
+        steps.push({
+          id: `${id}-edit`,
+          role: 'tool',
+          toolName: 'write_file',
+          text: 'saved',
+          tool: { kind: 'edit', title: 'Edit', input: '{"path":"a","content":"private-file-bytes"}' },
+        })
+      return { id, role: 'tool', text: '', subagent: { title: id, steps } }
+    }
+    const page = Array.from({ length: HISTORY_TAIL_TURNS }, (_, i): Message => ({ id: `turn-${i}`, role: 'user', text: 'next' }))
+    spy.mockImplementation(async id => ({
+      ...(await detail(id)),
+      messages: [{ id: 'old', role: 'user', text: 'old' }, child('earlier'), ...page, child('current')],
+    }))
+    const subscribe = async (who: TestDevice, steps: boolean) => {
+      const stream = await reader(who, sessionId, 'delta-v2', { history: 'tail', ...(steps ? { steps: '1' } : {}) })
+      readers.push(stream)
+      return stream
+    }
+    await subscribe(device, true)
+    const legacy = await subscribe(device, false)
+    const limited = await subscribe(work, true)
+    await bridge.updateMeta(sessionId, { title: 'Baseline' })
+    for (const stream of readers)
+      await expect.poll(() => stream.states()[0]).toMatchObject({ type: 'task-state', detail: { history: { start: 2 } } })
+
+    changed = true
+    await bridge.updateMeta(sessionId, { title: 'Updated' })
+    for (const stream of readers) {
+      const changes = () => stream.frames.map(taskMessages).find(event => event?.messages.update.length === 2)
+      await expect.poll(changes).toBeDefined()
+      const [earlier, current] = changes()!.messages.update
+      expect(earlier!.index).toBe(1)
+      expect(earlier).not.toHaveProperty('steps')
+      expect(earlier!.message.subagent!.steps.map(step => step.id)).toEqual(['earlier-first', 'earlier-edit'])
+      expect(current!.index).toBe(page.length + 2)
+      const ids = current!.message.subagent!.steps.map(step => step.id)
+      if (stream === legacy) {
+        expect(current).not.toHaveProperty('steps')
+        expect(ids).toEqual(['current-first', 'current-edit'])
+      } else {
+        expect(current!.steps).toEqual({ from: 1, keep: 1, lastId: 'current-first' })
+        expect(ids).toEqual(['current-edit'])
+      }
+      expect(stream.raw.some(frame => frame.includes('private-file-bytes'))).toBe(stream !== limited)
+    }
+  } finally {
+    spy.mockRestore()
+    for (const stream of readers) await stream.close()
+    await host.close()
   }
 })
 

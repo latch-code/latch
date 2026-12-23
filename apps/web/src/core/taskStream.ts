@@ -220,19 +220,30 @@ function applyMessages(
   start: number,
 ): { messages: Message[]; outside: OutsideUpdate[] } | undefined {
   if (changes.from !== start + base.length) return
+  // Rows outside this subscription's tail can only be replaced whole, even if HTTP has since read them.
+  if (changes.update.some(change => change.steps && change.index < start)) return
   const outside: OutsideUpdate[] = []
   if (changes.keep === changes.from && changes.append.length === 0) {
     if (changes.update.length === 0) return { messages: base as Message[], outside }
     if (changes.update.every(update => update.index < start)) return { messages: base as Message[], outside: changes.update.slice() }
   }
   const next = base.slice(0, changes.keep - start)
-  for (const { index, message } of changes.update) {
+  for (const { index, message, steps } of changes.update) {
     if (index < start) {
       outside.push({ index, message })
       continue
     }
-    if (next[index - start]?.id !== message.id) return
-    next[index - start] = message
+    const current = next[index - start]
+    if (current?.id !== message.id) return
+    if (!steps) {
+      next[index - start] = message
+      continue
+    }
+    const before = current.subagent?.steps
+    const child = message.subagent
+    if (!child || !Array.isArray(before) || before.length !== steps.from || before[steps.keep - 1]?.id !== steps.lastId) return
+    const updated = steps.keep === before.length && child.steps.length === 0 ? before : before.slice(0, steps.keep).concat(child.steps)
+    next[index - start] = { ...message, subagent: { ...child, steps: updated } }
   }
   for (const message of changes.append) next.push(message)
   return { messages: next, outside }

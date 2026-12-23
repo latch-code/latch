@@ -19,6 +19,7 @@ import {
 } from '@latch-code/ui'
 import { currentShell, shellRemoteControl, type UpdateView } from '../core/shell.ts'
 import { useApi } from '../core/hostScope.tsx'
+import { reconnectLines } from '../core/reconnectTimings.ts'
 import { DEVELOPMENT_PROFILE, LATCH_COMMAND } from '../core/commands.ts'
 import { ConfirmDialog } from '../components/overlays.tsx'
 import { defineCopy, listText, useLocale } from '../core/i18n.ts'
@@ -53,6 +54,9 @@ const COPY = defineCopy(
     exportScope: '不含对话、文件内容与密钥',
     exportDetail: '只有版本、Harness 与插件状态、连接计数与近期事件（类别与错误代码，不含日志原文）；设备名与项目名隐去，主目录写作 ~。',
     diagnostics: '诊断',
+    reconnects: '实时连接',
+    reconnectDetail: '最近 10 次重连的原因、状态码和耗时',
+    copyReconnects: '复制重连诊断',
     exported: '已导出',
     notExported: '没有导出',
     exporting: '正在导出',
@@ -94,6 +98,9 @@ const COPY = defineCopy(
     exportDetail:
       'Includes versions, Harness and plugin status, connection counts and recent event categories and error codes. It excludes raw logs and hides device and project names. The home directory is shown as ~.',
     diagnostics: 'Diagnostics',
+    reconnects: 'Live connection',
+    reconnectDetail: 'Copies only the cause, status code and timing of the last 10 reconnects on this page.',
+    copyReconnects: 'Copy reconnect diagnostics',
     exported: 'Exported',
     notExported: 'Couldn’t export',
     exporting: 'Exporting',
@@ -409,6 +416,7 @@ export function AboutSettings({
   const updates = useShellUpdates()
   const remoteControl = shellRemoteControl(api)
   const diagnostics = currentShell()?.remote ? undefined : currentShell()?.diagnostics
+  const reconnects = reconnectLines(api)
   const runRemoteRestart = async (force = false) => {
     if (!remoteControl || remoteRestarting) return
     setRemoteRestarting(true)
@@ -524,6 +532,15 @@ export function AboutSettings({
             setAutoDownload: enabled => void updates.setAutoDownload(enabled),
           }}
         />
+      )}
+      {reconnects.length > 0 && (
+        <SettingsGroup>
+          <SettingsRow
+            title={COPY.reconnects}
+            description={COPY.reconnectDetail}
+            trailing={<CopyButton label={COPY.copyReconnects} text={reconnects.join('\n')} />}
+          />
+        </SettingsGroup>
       )}
       {access.local && diagnostics && <DiagnosticsRow export={diagnostics.export} />}
       {remoteControl && (

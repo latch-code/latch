@@ -26,4 +26,4 @@ isomorphic：用 ECMAScript 标准库，禁用 `node:*`、DOM 与 Node 全局变
 - 项目会话按 ID 归属，旧记录缺省为默认目录；`project-sessions.ts` 仅普通 Code 摘要。分工显式选收件人。
 - 插件页面 DTO 无凭据（[APP-PAGES](../../docs/APP-PAGES.md)）；`terminal.ts` 区分会话和项目，仅 `host.sock`。
 
-按 `pnpm check -- --plan`。详见 [docs/STREAMING.md](../../docs/STREAMING.md)，代码地图见 [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md)。
+步骤增量须协商。按 `pnpm check -- --plan`。见 [STREAMING](../../docs/STREAMING.md) 和 [ARCHITECTURE](../../docs/ARCHITECTURE.md)。

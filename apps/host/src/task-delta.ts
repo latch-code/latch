@@ -20,6 +20,7 @@ import { isDeepFrozen } from './task-content.ts'
 
 const frozenMessageDigest = new WeakMap<Message, string>()
 const frozenArrayHistory = new WeakMap<readonly Message[], { ids: ReadonlySet<string>; signature: string }>()
+const STEP_TABLE_BYTES = 512 * 1024
 
 /**
  * Hashes one message's full JSON shape, caching only deep-frozen immutable messages so streaming chunks do not
@@ -29,7 +30,15 @@ function messageDigest(message: Message): string {
   if (isDeepFrozen(message)) {
     const cached = frozenMessageDigest.get(message)
     if (cached !== undefined) return cached
-    const digest = createHash('sha256').update(JSON.stringify(message)).digest('hex')
+    // A driver may clone an entire child when one step changes. Hash the immutable steps once, so the row and
+    // its optional prefix index can share the work without serializing all tool output a second time.
+    const child = message.subagent
+    const hash = createHash('sha256')
+    if (child?.steps.length && child.steps.length * ROW_OVERHEAD_BYTES <= STEP_TABLE_BYTES) {
+      hash.update('subagent\0')
+      hash.update(JSON.stringify({ ...message, subagent: { ...child, steps: child.steps.map(messageDigest) } }))
+    } else hash.update(JSON.stringify(message))
+    const digest = hash.digest('hex')
     frozenMessageDigest.set(message, digest)
     return digest
   }
@@ -114,12 +123,18 @@ interface BodyCapture {
 interface Capture {
   text?: Projection | undefined
   body?: BodyCapture
+  steps?: StepTable
+}
+interface StepTable {
+  digests: ReadonlyMap<number, readonly string[]>
+  bytes: number
 }
 interface Baseline {
   stateSeq: number
   revision: number
   text: Projection | undefined
   body: Body | undefined
+  steps?: StepTable
   bytes: number
 }
 /** Local to one synchronous broadcast, keyed by the already-authorized projection. */
@@ -155,6 +170,11 @@ export class TaskDeltaCache {
     this.clear(id)
     if (!value || this.size >= this.limits.maxEntries) return
     const limit = Math.min(this.limits.perEntryBytes, this.limits.maxBytes - this.bytes)
+    // An optional step index must never evict a message or text baseline that would otherwise fit.
+    if (value.bytes > limit && value.steps) {
+      const { steps, ...base } = value
+      value = { ...base, bytes: base.bytes - steps.bytes }
+    }
     if (value.bytes > limit) {
       // The text baseline can still fit when the row table cannot. A later row change gets a full state.
       if (!value.text || value.text.bytes > limit) return
@@ -295,14 +315,59 @@ function messageChanges(previous: RowTable, next: RowTable, rows: readonly Messa
   return { from: previous.ids.length, keep, update, append }
 }
 
+/** Bound the extra work and retained hashes per reader. Prefer the newest subagents; no step bodies are retained. */
+function stepTable(capture: BodyCapture, previous: Baseline | undefined): StepTable {
+  const rows = capture.body.rows
+  if (previous?.steps && previous.body?.rows === rows) return previous.steps
+  const digests = new Map<number, readonly string[]>()
+  let bytes = 128
+  for (let i = capture.rows.length - 1; i >= 0; i--) {
+    const steps = capture.rows[i]!.subagent?.steps
+    if (!steps?.length) continue
+    const cost = 128 + steps.length * ROW_OVERHEAD_BYTES
+    if (bytes + cost > STEP_TABLE_BYTES) continue
+    const cached = previous?.body?.rows.digests[i] === rows.digests[i] ? previous?.steps?.digests.get(i) : undefined
+    digests.set(i, cached ?? steps.map(messageDigest))
+    bytes += cost
+  }
+  return { digests, bytes }
+}
+
+/** The row's metadata always replaces the previous metadata. Only an identical prefix of steps can be reused. */
+function omitUnchangedSteps(changes: TaskMessageChanges, before: StepTable, after: StepTable, start: number): void {
+  for (const change of changes.update) {
+    const { message, index } = change
+    const child = message.subagent
+    if (!child || message.role !== 'tool' || index < start) continue
+    const previous = before.digests.get(index)
+    const current = after.digests.get(index)
+    if (!previous || !current) continue
+    let keep = 0
+    while (keep < previous.length && previous[keep] === current[keep]) keep++
+    if (keep === 0) continue
+    const lastId = child.steps[keep - 1]!.id
+    if (!lastId || lastId.length > 256) continue
+    const suffix = child.steps.slice(keep)
+    if (suffix.some(step => !step.id || step.id.length > 256)) continue
+    change.steps = { from: previous.length, keep, lastId }
+    change.message = { ...message, subagent: { ...child, steps: suffix } }
+  }
+}
+
 /** Called only after the current device projection is authorized. No shared event is stamped or mutated. */
 export class TaskDeltaStream {
   private stateSeq = 0
+  private historyStart = 0
   constructor(
     readonly subscriptionId: string,
     private readonly cache: TaskDeltaCache,
     readonly protocol: TaskStreamProtocol = TASK_DELTA_PROTOCOL,
+    private readonly stepChanges = false,
   ) {}
+  /** A paged full frame establishes which rows this connection actually holds, independently of HTTP history. */
+  setHistoryStart(start: number): void {
+    this.historyStart = start
+  }
   clear(): void {
     this.cache.clear(this.subscriptionId)
   }
@@ -370,12 +435,13 @@ export class TaskDeltaStream {
             : null,
         })
     }
-    if (!incremental && nextBody && previous?.body && event.hostTime !== undefined && event.revision >= previous.revision)
-      incremental = messagesFrame(event, stream, previous.stateSeq, previous.body, nextCapture!)
-    const bytes = (next?.bytes ?? 0) + (nextBody?.bytes ?? 0)
+    const steps = this.stepChanges && nextCapture ? (captured.steps ??= stepTable(nextCapture, previous)) : undefined
+    if (!incremental && nextCapture && previous?.body && event.hostTime !== undefined && event.revision >= previous.revision)
+      incremental = messagesFrame(event, stream, previous, nextCapture, steps, this.historyStart)
+    const bytes = (next?.bytes ?? 0) + (nextBody?.bytes ?? 0) + (steps?.bytes ?? 0)
     this.cache.put(
       this.subscriptionId,
-      next || nextBody ? { stateSeq: nextSeq, revision: event.revision, text: next, body: nextBody, bytes } : undefined,
+      next || nextBody ? { stateSeq: nextSeq, revision: event.revision, text: next, body: nextBody, steps, bytes } : undefined,
     )
     return incremental ?? { ...event, stream }
   }
@@ -385,13 +451,16 @@ export class TaskDeltaStream {
 function messagesFrame(
   event: TaskStateEvent,
   stream: TaskStreamStamp,
-  baseSeq: number,
-  previous: Body,
+  baseline: Baseline,
   captured: BodyCapture,
+  steps: StepTable | undefined,
+  historyStart: number,
 ): TaskMessagesEvent | undefined {
+  const previous = baseline.body!
   const next = captured.body
   const changes = messageChanges(previous.rows, next.rows, captured.rows)
   if (!changes) return
+  if (steps && baseline.steps) omitUnchangedSteps(changes, baseline.steps, steps, historyStart)
   const detail = event.detail as unknown as Record<string, unknown>
   const set: Record<string, unknown> = {}
   for (const [key, print] of next.fields) if (previous.fields.get(key) !== print) set[key] = detail[key]
@@ -404,7 +473,7 @@ function messagesFrame(
     revision: event.revision,
     hostTime: event.hostTime!,
     stream,
-    baseSeq,
+    baseSeq: baseline.stateSeq,
     set,
     unset,
     messages: changes,

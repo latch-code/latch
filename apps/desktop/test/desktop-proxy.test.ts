@@ -5,7 +5,9 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { TaskMessagesEvent, TaskStateEvent } from '@latch-code/protocol'
 import {
   BASE32_VECTORS,
   CANONICAL_JSON_CASES,
@@ -2526,29 +2528,97 @@ async function renewalRelay(target: string) {
   return { socketPath, control }
 }
 
+async function enrolledShell(tls = false) {
+  const testHost = await startTestHost({ tls })
+  cleanups.push(() => testHost.close())
+  const { host } = testHost
+  const store = await credentials.openCredentialStore({
+    directory: join(await directory(), 'latch-devices'),
+    hostId: host.hostId,
+    safeStorage: fakeSafeStorage(),
+  })
+  const handler = proxy.createShellProxy({ hostId: host.hostId, store, log: () => {}, resolveSocket: async () => host.socketPath })
+  const request = (path: string, init: RequestInit = {}) => handler.handle(new Request(`latch://app${path}`, init))
+  const created = await request('/link/api/enrollments', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: '桌面端' }),
+  })
+  const { enrollment } = (await created.json()) as { enrollment: { id: string } }
+  await vi.waitFor(async () => {
+    const status = await request(`/link/api/enrollments/${enrollment.id}`)
+    expect(((await status.json()) as { enrollment: { status: string } }).enrollment.status).toBe('approved')
+  })
+  expect((await request(`/link/api/enrollments/${enrollment.id}/complete`, { method: 'POST', body: '{}' })).status).toBe(200)
+  return { testHost, host, store, handler, request }
+}
+
 describe('desktop shell against the Host', () => {
+  it('keeps the negotiated stream through a slow desktop read of a large baseline and the next update', async () => {
+    const { host, request } = await enrolledShell()
+    // Install before creation: its final broadcast can still be in flight when the first reader subscribes.
+    const text = 'x'.repeat(4 * 1024 * 1024)
+    const detail = host.bridge.detail.bind(host.bridge)
+    const large = vi.spyOn(host.bridge, 'detail').mockImplementation(async id => ({
+      ...(await detail(id)),
+      messages: [{ id: 'large', role: 'assistant', text }],
+    }))
+    cleanups.push(async () => large.mockRestore())
+    const { sessionId } = await host.bridge.createTask({ prompt: 'hello', mode: 'chat', requestId: randomUUID() })
+    await expect.poll(async () => (await host.bridge.summary(sessionId)).status).toBe('idle')
+    const response = await request(`/link/api/events?sessionId=${sessionId}&activity=1&history=tail&steps=1`, {
+      headers: { accept: 'text/event-stream', 'x-latch-state': 'delta-v2' },
+    })
+    expect(response.status).toBe(200)
+    const reader = response.body!.getReader()
+    try {
+      const decoder = new TextDecoder()
+      let pending = ''
+      let paced = 0
+      let bytes = 0
+      const readTask = async () => {
+        for (;;) {
+          const end = pending.indexOf('\n\n')
+          if (end >= 0) {
+            const frame = pending.slice(0, end)
+            pending = pending.slice(end + 2)
+            if (!frame.includes('event: task-')) continue
+            return JSON.parse(frame.split('\ndata: ')[1]!) as TaskStateEvent | TaskMessagesEvent
+          }
+          const chunk = await reader.read()
+          if (chunk.done) throw new Error('Desktop stream ended early')
+          pending += decoder.decode(chunk.value, { stream: true })
+          // Fill the proxy's 512 KiB queue, then drain it slowly enough to backpressure host.sock.
+          bytes += chunk.value.byteLength
+          if (bytes >= 64 * 1024 && paced < 5) {
+            bytes = 0
+            paced++
+            await delay(160)
+          }
+        }
+      }
+      await host.bridge.updateMeta(sessionId, { title: 'Baseline' })
+      const baseline = await readTask()
+      if (baseline.type !== 'task-state' || baseline.stream?.protocol !== 'delta-v2') throw new Error('Missing desktop stream baseline')
+      expect(baseline.detail.messages[0]?.text === text).toBe(true)
+      expect(paced).toBe(5)
+      await host.bridge.updateMeta(sessionId, { title: 'After drain' })
+      let previous = baseline.stream
+      for (;;) {
+        const next = await readTask()
+        if (next.type !== 'task-messages') throw new Error('Lost desktop stream baseline')
+        expect(next.stream.subscriptionId).toBe(previous.subscriptionId)
+        expect(next.baseSeq).toBe(previous.stateSeq)
+        if (next.set.summary?.title === 'After drain') break
+        previous = next.stream
+      }
+    } finally {
+      await reader.cancel().catch(() => {})
+    }
+  })
+
   it('gets a one-time loopback invitation over host.sock that enrolls only a browser on loopback', async () => {
-    const testHost = await startTestHost()
-    cleanups.push(() => testHost.close())
-    const { host } = testHost
-    const store = await credentials.openCredentialStore({
-      directory: join(await directory(), 'latch-devices'),
-      hostId: host.hostId,
-      safeStorage: fakeSafeStorage(),
-    })
-    const handler = proxy.createShellProxy({ hostId: host.hostId, store, log: () => {}, resolveSocket: async () => host.socketPath })
-    const request = (path: string, init: RequestInit = {}) => handler.handle(new Request(`latch://app${path}`, init))
-    const created = await request('/link/api/enrollments', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: '桌面端' }),
-    })
-    const { enrollment } = (await created.json()) as { enrollment: { id: string } }
-    await vi.waitFor(async () => {
-      const status = await request(`/link/api/enrollments/${enrollment.id}`)
-      expect(((await status.json()) as { enrollment: { status: string } }).enrollment.status).toBe('approved')
-    })
-    expect((await request(`/link/api/enrollments/${enrollment.id}/complete`, { method: 'POST', body: '{}' })).status).toBe(200)
+    const { testHost, host, store, handler } = await enrolledShell()
     const desktop = store.current()!
 
     const result = await handler.browserInvitation()
@@ -2568,31 +2638,6 @@ describe('desktop shell against the Host', () => {
 })
 
 describe("desktop shell's link for another computer against the Host", () => {
-  async function enrolledShell(tls: boolean) {
-    const testHost = await startTestHost({ tls })
-    cleanups.push(() => testHost.close())
-    const { host } = testHost
-    const store = await credentials.openCredentialStore({
-      directory: join(await directory(), 'latch-devices'),
-      hostId: host.hostId,
-      safeStorage: fakeSafeStorage(),
-    })
-    const handler = proxy.createShellProxy({ hostId: host.hostId, store, log: () => {}, resolveSocket: async () => host.socketPath })
-    const request = (path: string, init: RequestInit = {}) => handler.handle(new Request(`latch://app${path}`, init))
-    const created = await request('/link/api/enrollments', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: '桌面端' }),
-    })
-    const { enrollment } = (await created.json()) as { enrollment: { id: string } }
-    await vi.waitFor(async () => {
-      const status = await request(`/link/api/enrollments/${enrollment.id}`)
-      expect(((await status.json()) as { enrollment: { status: string } }).enrollment.status).toBe('approved')
-    })
-    expect((await request(`/link/api/enrollments/${enrollment.id}/complete`, { method: 'POST', body: '{}' })).status).toBe(200)
-    return { testHost, host, store, handler, request }
-  }
-
   it('gets a one-time link on the HTTPS entry over host.sock that enrolls a browser on that entry', async () => {
     const { testHost, host, store, handler, request } = await enrolledShell(true)
     const result = await handler.computerInvitation()

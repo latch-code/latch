@@ -144,7 +144,7 @@ describe('fetch-based event stream connection', () => {
       expect(events).not.toContain('obsolete-buffer')
       expect(onError).not.toHaveBeenCalled()
       nextBody!.error(new TypeError('connection reset'))
-      await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(undefined, 'read-error'))
     } finally {
       connection.close()
     }
@@ -226,6 +226,7 @@ describe('fetch-based event stream connection', () => {
 
   it('drops the connection on suspend, ignores frames that arrive after it, and connects again only on reconnect', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const onError = vi.fn()
     let push!: (text: string) => void
     const live = () =>
       new ReadableStream<Uint8Array>({
@@ -254,7 +255,7 @@ describe('fetch-based event stream connection', () => {
         onEvent: event => {
           events.push(event)
         },
-        onError: () => {},
+        onError,
         onUnauthorized: () => 'retry',
       },
       { fetch: fetchMock as unknown as typeof fetch, initialDelayMs: 1 },
@@ -272,6 +273,7 @@ describe('fetch-based event stream connection', () => {
     await vi.advanceTimersByTimeAsync(60_000)
     expect(events).toHaveLength(1)
     expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(onError).not.toHaveBeenCalled()
     connection.reconnect()
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(2)
@@ -304,6 +306,88 @@ describe('fetch-based event stream connection', () => {
     connection.close()
   })
 
+  it('replaces a pending request silently on wake and reports a failure of its replacement', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const onError = vi.fn()
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(
+        (_url, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+          }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    const connection = connectEventStream(
+      '/link/api/events',
+      { onOpen: () => {}, onEvent: () => {}, onError, onUnauthorized: () => 'retry' },
+      { fetch: fetchMock },
+    )
+    try {
+      connection.reconnect({ force: true })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(onError).toHaveBeenCalledExactlyOnceWith(503, 'http')
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('keeps increasing the backoff when each response delivers only its opening refresh and ends', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const fetchMock = vi.fn(async () => new Response(body('event: refresh\ndata: {}\n\n')))
+    const onError = vi.fn()
+    const connection = connectEventStream(
+      '/link/api/events',
+      { onOpen: () => {}, onEvent: () => {}, onError, onUnauthorized: () => 'retry' },
+      { fetch: fetchMock },
+    )
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(onError).toHaveBeenCalledExactlyOnceWith(undefined, 'eof')
+      for (const delay of [50, 1_000, 2_000, 4_000, 8_000, 15_000, 15_000]) {
+        const count = fetchMock.mock.calls.length
+        await vi.advanceTimersByTimeAsync(delay - 1)
+        expect(fetchMock).toHaveBeenCalledTimes(count)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(fetchMock).toHaveBeenCalledTimes(count + 1)
+      }
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('distinguishes a failed fetch from a failed event handler without forwarding exception text', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError('request details'))
+      .mockResolvedValueOnce(new Response(body('event: refresh\ndata: {}\n\n')))
+    const onError = vi.fn()
+    const connection = connectEventStream(
+      '/link/api/events',
+      {
+        onOpen: () => {},
+        onEvent: () => {
+          throw new Error('event details')
+        },
+        onError,
+        onUnauthorized: () => 'retry',
+      },
+      { fetch: fetchMock },
+    )
+    try {
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(onError.mock.calls).toEqual([
+        [undefined, 'connect-error'],
+        [undefined, 'handler-error'],
+      ])
+    } finally {
+      connection.close()
+    }
+  })
+
   it('aborts hung connects on connectTimeoutMs and silently reopens on reconnect({ force: true })', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     let calls = 0
@@ -331,7 +415,7 @@ describe('fetch-based event stream connection', () => {
     )
     // First connect hangs: connectTimeoutMs aborts it quickly (at 500 ms, well before stallMs) and retries.
     await vi.advanceTimersByTimeAsync(500)
-    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledExactlyOnceWith(undefined, 'connect-timeout')
     await vi.advanceTimersByTimeAsync(50)
     await vi.waitFor(() => expect(onOpen).toHaveBeenCalledTimes(1))
     expect(connection.open).toBe(true)
@@ -517,7 +601,7 @@ describe('fetch-based event stream connection', () => {
       await vi.advanceTimersByTimeAsync(34_999)
       expect(onError).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(1)
-      await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(undefined, 'stall'))
     } finally {
       connection.close()
     }

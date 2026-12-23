@@ -646,7 +646,7 @@ import { AgentProbes } from './agent-probes.ts'
 import type { HostInfo } from './host-state.ts'
 import { HostLifecycle, hostStateInputSchema, launchIgnoredSchema } from './lifecycle.ts'
 import { HostComputer, KEEP_AWAKE_HOLD_MS, desktopReportSchema } from './computer.ts'
-import { TrafficMeter, type FrameKind, type StreamMeter } from './traffic.ts'
+import { TrafficMeter, type FrameKind, type StreamCloseReason, type StreamMeter } from './traffic.ts'
 import { type TaskDeltaBatch, TaskDeltaCache, TaskDeltaStream } from './task-delta.ts'
 import { forgetObservedHistory, historyPage, historyTail, type HistoryWatch } from './task-history.ts'
 import { queuePreviewDetail, shapeNativeTaskDetail, taskDetailEntity, transcriptResponseEntity, transcriptRow } from './transcript-page.ts'
@@ -1675,8 +1675,10 @@ interface EventStream {
   drainListener?: () => void
   /** Bounded timer checking whether an above-limit stream is draining or stalled unread. */
   stallTimer?: ReturnType<typeof setTimeout>
-  /** Large SSE frame currently being written in `writableLimit`-sized slices paced by `'drain'`. */
+  /** Large SSE frame currently being written in slices paced by `'drain'`. */
   writingFrame?: WritingStreamFrame
+  /** Shutdown can send its final notice only between complete frames. */
+  finishAfterFrame?: () => void
   /** Coalesced catch-up events deferred while the socket is backpressured or mid-frame. */
   deferred?: DeferredStreamEvents
   /** Bounded small non-revision frames (host-state, app.data, app.updated) queued while a large frame is mid-write. */
@@ -5371,7 +5373,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           for (const [stream, info] of streams)
             if (!streamAllowed(info)) {
               stream.end()
-              forgetStream(stream)
+              forgetStream(stream, 'authorization-lost')
             }
           terminalRoutes.endDisallowedStreams()
           endDisallowedSimulatorRuns()
@@ -17337,6 +17339,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const scope = JSON.stringify([device?.dataScope, device?.scopes.toSorted()])
       if (stream.scope !== scope) {
         stream.delta?.clear()
+        // A partially sent frame or queued raw payload cannot be projected again under the new scope.
+        if (stream.writingFrame || stream.deferredRaw?.length) return false
         stream.scope = scope
       }
       const allowed =
@@ -17349,18 +17353,26 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     function streamBackpressureLimits(stream: EventStream) {
       const isRelayStream = stream.nativeOpening?.listener.listener === 'native-relay'
+      const writableLimit = isRelayStream ? 1_048_576 : stream.nativeOpening ? 524_288 : 262_144
       return {
         // Relay connections pace through 25–400 KiB/s padding grids, so grant wider thresholds and drain grace.
-        writableLimit: isRelayStream ? 1_048_576 : stream.nativeOpening ? 524_288 : 262_144,
+        writableLimit,
+        // Node can report an entire write as pending until its last byte drains.
+        sliceBytes: stream.nativeOpening ? writableLimit : 64 * 1024,
         maxDrainingBytes: 4 * 1024 * 1024,
-        largeUnreadBytes: 2 * 1024 * 1024,
-        drainGraceMs: isRelayStream ? 10_000 : 2_000,
-        unreadLargeMs: isRelayStream ? 10_000 : 400,
       }
     }
 
     function pendingStreamBytes(res: ServerResponse, stream: EventStream): number {
       return res.writableLength + (stream.writingFrame ? stream.writingFrame.buf.length - stream.writingFrame.offset : 0)
+    }
+
+    function streamDrainGraceMs(res: ServerResponse, stream: EventStream): number {
+      if (stream.nativeOpening?.listener.listener === 'native-relay') return 10_000
+      // A browser's unsent frame tail has not reached the socket. Only an actual queue warrants the shorter grace.
+      // Native readers retain their existing budget over the whole pending frame.
+      const queued = stream.nativeOpening ? pendingStreamBytes(res, stream) : res.writableLength
+      return queued >= 2 * 1024 * 1024 ? 400 : 2_000
     }
 
     function clearStreamBackpressure(res: ServerResponse, stream: EventStream): void {
@@ -17377,7 +17389,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     function recordDrainProgress(res: ServerResponse, stream: EventStream): 'clear' | 'draining' | 'stalled' {
-      const { writableLimit, largeUnreadBytes, drainGraceMs, unreadLargeMs } = streamBackpressureLimits(stream)
+      const { writableLimit } = streamBackpressureLimits(stream)
       const buffered = pendingStreamBytes(res, stream)
       if (!stream.writingFrame && buffered <= writableLimit) {
         clearStreamBackpressure(res, stream)
@@ -17389,8 +17401,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         stream.drainingBytes = buffered
         return 'draining'
       }
-      const graceMs = buffered >= largeUnreadBytes ? unreadLargeMs : drainGraceMs
-      return at - stream.drainingSince >= graceMs ? 'stalled' : 'draining'
+      return at - stream.drainingSince >= streamDrainGraceMs(res, stream) ? 'stalled' : 'draining'
     }
 
     function flushDeferredRaw(res: ServerResponse, stream: EventStream): void {
@@ -17404,20 +17415,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     function pumpWritingFrame(res: ServerResponse, stream: EventStream): boolean {
-      const { writableLimit } = streamBackpressureLimits(stream)
+      const { writableLimit, sliceBytes } = streamBackpressureLimits(stream)
       while (stream.writingFrame) {
         if (res.destroyed || res.writableEnded || streams.get(res) !== stream) {
-          forgetStream(res)
+          forgetStream(res, 'peer-closed')
           return false
         }
         const { buf, offset } = stream.writingFrame
-        const end = Math.min(buf.length, offset + writableLimit)
+        const end = Math.min(buf.length, offset + sliceBytes)
         const chunk = buf.subarray(offset, end)
         let ok: boolean
         try {
           ok = res.write(chunk)
         } catch {
-          forgetStream(res)
+          forgetStream(res, 'write-error')
           if (!res.destroyed) res.destroy()
           return false
         }
@@ -17425,6 +17436,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         stream.lastWrittenAt = now()
         if (end >= buf.length) {
           delete stream.writingFrame
+          if (stream.finishAfterFrame) {
+            stream.finishAfterFrame()
+            return true
+          }
           break
         }
         if (!ok) {
@@ -17504,6 +17519,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (stream.drainListener !== onDrain) return
           delete stream.drainListener
           if (streams.get(res) !== stream) return
+          if (!streamAllowed(stream)) {
+            forgetStream(res, 'authorization-lost')
+            res.end()
+            return
+          }
           if (stream.stallTimer !== undefined) {
             clearTimeout(stream.stallTimer)
             delete stream.stallTimer
@@ -17517,11 +17537,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           flushDeferredStream(res, stream)
         }
         stream.drainListener = onDrain
+        traffic.waitForDrain(stream.meter)
         res.once('drain', onDrain)
       }
       if (stream.stallTimer === undefined) {
-        const { largeUnreadBytes, drainGraceMs, unreadLargeMs } = streamBackpressureLimits(stream)
-        const graceMs = pendingStreamBytes(res, stream) >= largeUnreadBytes ? unreadLargeMs : drainGraceMs
+        const graceMs = streamDrainGraceMs(res, stream)
         const elapsed = stream.drainingSince !== undefined ? now() - stream.drainingSince : 0
         const waitMs = Math.max(10, graceMs - elapsed + 10)
         stream.stallTimer = setTimeout(() => {
@@ -17529,7 +17549,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (streams.get(res) !== stream) return
           const state = recordDrainProgress(res, stream)
           if (state === 'stalled') {
-            forgetStream(res)
+            forgetStream(res, 'backpressure')
             if (!res.destroyed) res.destroy()
             return
           }
@@ -17544,16 +17564,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
     }
 
-    function forgetStream(res: ServerResponse): void {
+    function forgetStream(res: ServerResponse, reason: StreamCloseReason): void {
       const stream = streams.get(res)
       if (!stream) return
+      const stalledMs = stream.drainingSince === undefined ? 0 : Math.max(0, now() - stream.drainingSince)
+      traffic.close(stream.meter, reason, pendingStreamBytes(res, stream), stalledMs)
       clearStreamBackpressure(res, stream)
       delete stream.writingFrame
       delete stream.deferred
       delete stream.deferredRaw
       stream.delta?.clear()
       streams.delete(res)
-      traffic.close(stream.meter)
       const body = stream.nativeOpening && stream.sessionId ? nativeBodies.get(stream.sessionId) : undefined
       if (body && body.open > 0 && --body.open === 0) body.closedAt = now()
     }
@@ -17562,7 +17583,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const stream = streams.get(res)
       if (!stream || !streamAllowed(stream)) {
         res.end()
-        forgetStream(res)
+        forgetStream(res, 'authorization-lost')
         return
       }
       const scope = devices.get(stream.deviceId)?.dataScope
@@ -17601,8 +17622,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         progress = recordDrainProgress(res, stream)
       }
       if (progress === 'stalled') {
+        forgetStream(res, 'backpressure')
         res.destroy()
-        forgetStream(res)
         return
       }
       if (
@@ -17653,6 +17674,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         if (stream.historyTail && projected.type === 'task-state') {
           source = tailEventOf(event, batch)
+          stream.delta.setHistoryStart(source.detail.history?.start ?? 0)
           projected = { ...source, ...(projected.stream ? { stream: projected.stream } : {}) }
         }
         // The stamp belongs only to this reader; neither the shared WeakMap nor native replay may retain it.
@@ -17686,14 +17708,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const { writableLimit, maxDrainingBytes } = streamBackpressureLimits(stream)
       const bytes = Buffer.byteLength(frame)
       if (res.destroyed || res.writableEnded) {
-        forgetStream(res)
+        forgetStream(res, 'peer-closed')
         if (!res.destroyed) res.destroy()
         return false
       }
       if (stream.writingFrame) {
         const progress = recordDrainProgress(res, stream)
         if (progress === 'stalled') {
-          forgetStream(res)
+          forgetStream(res, 'backpressure')
           if (!res.destroyed) res.destroy()
           return false
         }
@@ -17709,13 +17731,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const withinNotice = behind && bytes <= noticeBytesLeft
       const draining = behind && !withinNotice && progress === 'draining' && res.writableLength + bytes <= maxDrainingBytes
       if (behind && !withinNotice && !draining) {
-        forgetStream(res)
+        forgetStream(res, 'backpressure')
         if (!res.destroyed) res.destroy()
         return false
       }
       if (!behind && bytes > writableLimit) {
-        // Stream large frames in `writableLimit`-sized slices paced by `'drain'` so libuv does not hold one multi-MB
-        // uv_write opaque to progress checks and peak socket buffer stays bounded to one slice.
         const buf = Buffer.from(frame)
         stream.writingFrame = { buf, offset: 0 }
         traffic.frame(stream.meter, kind, bytes, sessionId)
@@ -17724,7 +17744,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       try {
         res.write(frame)
       } catch {
-        forgetStream(res)
+        forgetStream(res, 'write-error')
         if (!res.destroyed) res.destroy()
         return false
       }
@@ -17754,7 +17774,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const stream = streams.get(res)
       if (!stream || !streamAllowed(stream)) {
         if (!res.writableEnded) res.end()
-        forgetStream(res)
+        forgetStream(res, 'authorization-lost')
         return
       }
       write(res, stream, 'host-state', `event: host-state\ndata: ${JSON.stringify(event)}\n\n`)
@@ -17809,21 +17829,28 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     /** Announces the stop on every stream and ends them all, giving the last frames a moment to leave. */
     async function endStreams(event: HostStateEvent): Promise<void> {
-      const open = [...streams.keys()]
-      for (const res of open) sendHostState(res, event)
-      for (const res of open) forgetStream(res)
       await Promise.all(
-        open.map(
-          res =>
+        [...streams].map(
+          ([res, stream]) =>
             new Promise<void>(done => {
-              const timer = setTimeout(done, 500)
+              const timer = setTimeout(() => {
+                forgetStream(res, 'host-stopping')
+                if (!res.writableFinished) res.destroy()
+                done()
+              }, 500)
               const finish = () => {
                 clearTimeout(timer)
                 done()
               }
               res.once('close', finish)
-              if (res.writableEnded) finish()
-              else res.end(finish)
+              const announce = () => {
+                sendHostState(res, event)
+                forgetStream(res, 'host-stopping')
+                if (res.writableEnded) finish()
+                else res.end(finish)
+              }
+              if (stream.writingFrame) stream.finishAfterFrame = announce
+              else announce()
             }),
         ),
       )
@@ -18569,7 +18596,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       for (const [res, stream] of [...streams]) {
         if (!streamAllowed(stream)) {
           if (!res.writableEnded && !res.destroyed) res.end()
-          forgetStream(res)
+          forgetStream(res, 'authorization-lost')
           continue
         }
         // On adaptive relay streams, avoid waking the 40 ms active padding grid every 15 s; space idle heartbeats to ~30 s
@@ -18581,7 +18608,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (stream.writingFrame !== undefined || res.writableLength > streamBackpressureLimits(stream).writableLimit) {
           const progress = recordDrainProgress(res, stream)
           if (progress === 'stalled') {
-            forgetStream(res)
+            forgetStream(res, 'backpressure')
             if (!res.destroyed) res.destroy()
           } else if (progress === 'draining') {
             armStreamDrain(res, stream)
@@ -24644,7 +24671,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         while (deviceStreams.length >= 32) {
           const oldest = deviceStreams.shift()!
-          forgetStream(oldest)
+          forgetStream(oldest, 'evicted')
           if (!oldest.destroyed) oldest.destroy()
         }
         streams.set(res, {
@@ -24664,15 +24691,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(sessionId && req.headers[TASK_DELTA_HEADER] === TASK_DELTA_PROTOCOL
             ? { delta: new TaskDeltaStream(randomUUID(), deltaCache) }
             : sessionId && req.headers[TASK_DELTA_HEADER] === TASK_MESSAGES_PROTOCOL
-              ? { delta: new TaskDeltaStream(randomUUID(), deltaCache, TASK_MESSAGES_PROTOCOL) }
+              ? {
+                  delta: new TaskDeltaStream(
+                    randomUUID(),
+                    deltaCache,
+                    TASK_MESSAGES_PROTOCOL,
+                    !nativeOpening && !isNativeListener(listener.listener) && query.get('steps') === '1',
+                  ),
+                }
               : {}),
         })
         const cleanupStream = () => {
-          forgetStream(res)
+          forgetStream(res, 'peer-closed')
         }
         req.once('close', cleanupStream)
         res.once('close', cleanupStream)
-        res.once('error', cleanupStream)
+        res.once('error', () => forgetStream(res, 'write-error'))
         const sendCheckpoint = () =>
           send(res, {
             type: 'refresh',

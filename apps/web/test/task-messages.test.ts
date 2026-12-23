@@ -58,6 +58,28 @@ function detail(value: ReturnType<TaskStreamProjection['receive']>): TaskDetail 
 }
 
 describe('message-level changes on the stream shadow', () => {
+  it('checks the step prefix before replacing the suffix and keeps the old shadow intact on repair', () => {
+    const stream = shadow()
+    const [first, second, third] = turnRows(1)
+    const child = (steps: Message[]): Message => ({ id: 'child', role: 'tool', text: '', subagent: { title: 'worker', steps } })
+    const initial = detail(stream.receive(message(full([child([first!, second!])]))))
+    const prefix = { from: 2, keep: 1, lastId: first!.id }
+    const update = (steps: typeof prefix) =>
+      message(
+        change(1, {
+          from: 1,
+          keep: 1,
+          update: [{ index: 0, message: child([third!]), steps }],
+        }),
+      )
+    for (const invalid of [{ from: 1 }, { keep: 0 }, { keep: 3 }, { keep: 1.5 }, { lastId: 'other' }, { unknown: true }])
+      expect(stream.receive(update({ ...prefix, ...invalid }))).toEqual({ kind: 'repair' })
+    const result = detail(stream.receive(update(prefix)))
+    expect(result.messages).toEqual([child([first!, third!])])
+    expect(result.messages[0]!.subagent!.steps[0]).toBe(initial.messages[0]!.subagent!.steps[0])
+    expect(initial.messages).toEqual([child([first!, second!])])
+  })
+
   it('appends and updates in place, keeping every unchanged message, field and earlier turn as the same object', () => {
     const stream = shadow()
     const initial = detail(stream.receive(message(full(turnRows(40)))))

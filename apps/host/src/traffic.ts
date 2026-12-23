@@ -40,16 +40,26 @@ export interface SessionTraffic {
   detailBytes: number
 }
 
-/** One event stream. `frames` and `bytes` include its heartbeats. */
+/** What the Host observed. A peer close does not distinguish navigation from a broken transport. */
+export type StreamCloseReason = 'backpressure' | 'evicted' | 'authorization-lost' | 'host-stopping' | 'peer-closed' | 'write-error'
+
+/** One event stream. Frame bytes include heartbeats and count a sliced frame once, when queued. */
 export interface ConnectionTraffic {
   /** Counts up from 1 within one Host run. */
   id: number
   listener: ListenerClass
   openedAt: string
   closedAt?: string
+  closeReason?: StreamCloseReason
+  /** Writable queue plus the unwritten tail of the current frame, sampled before cleanup. */
+  pendingBytesAtClose?: number
+  /** Time without observed drain progress when closed, zero outside a drain wait. */
+  stallMsAtClose?: number
   frames: number
   bytes: number
   heartbeats: number
+  maxFrameBytes: number
+  drainWaits: number
 }
 
 /**
@@ -117,6 +127,8 @@ export class TrafficMeter {
       frames: 0,
       bytes: 0,
       heartbeats: 0,
+      maxFrameBytes: 0,
+      drainWaits: 0,
     }
     this.open.set(connection.id, connection)
     return { id: connection.id }
@@ -129,6 +141,7 @@ export class TrafficMeter {
     if (connection) {
       connection.frames++
       connection.bytes += bytes
+      connection.maxFrameBytes = Math.max(connection.maxFrameBytes, bytes)
       if (kind === 'heartbeat') connection.heartbeats++
     }
     if (sessionId !== undefined) {
@@ -136,6 +149,11 @@ export class TrafficMeter {
       session.frames++
       session.frameBytes += bytes
     }
+  }
+
+  waitForDrain(stream: StreamMeter): void {
+    const connection = this.open.get(stream.id)
+    if (connection) connection.drainWaits++
   }
 
   /** One response body: the snapshot, or a session's detail. */
@@ -149,11 +167,14 @@ export class TrafficMeter {
   }
 
   /** The stream ended; idempotent. */
-  close(stream: StreamMeter): void {
+  close(stream: StreamMeter, reason: StreamCloseReason, pendingBytes = 0, stallMs = 0): void {
     const connection = this.open.get(stream.id)
     if (!connection) return
     this.open.delete(stream.id)
     connection.closedAt = new Date(this.now()).toISOString()
+    connection.closeReason = reason
+    connection.pendingBytesAtClose = pendingBytes
+    connection.stallMsAtClose = stallMs
     this.closed.unshift(connection)
     if (this.closed.length > MAX_CLOSED) this.closed.length = MAX_CLOSED
   }

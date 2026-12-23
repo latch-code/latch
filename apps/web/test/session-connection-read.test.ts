@@ -19,6 +19,7 @@ vi.mock('../src/core/eventStream.ts', async original => ({
 
 it('reuses reads for a connection opening during recovery and probes again if a protocol repair fails', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
@@ -87,10 +88,33 @@ it('reuses reads for a connection opening during recovery and probes again if a 
     harness = useHarness(true)
     return null
   }
+  const openingRefresh = () =>
+    handlers.onEvent({ event: 'refresh', data: JSON.stringify({ type: 'refresh', instanceId: 'host', revision }) })
   try {
     await act(async () => root.render(createElement(App)))
+    // With no session selected, the opening listing alone can cover the first refresh.
+    api.mockClear()
     open = true
-    await act(async () => handlers.onOpen())
+    revision++
+    await act(async () => {
+      handlers.onOpen()
+      openingRefresh()
+    })
+    expect(api.mock.calls.map(([path]) => path)).toEqual(['snapshot'])
+    expect(harness.connection).toBe('connected')
+
+    // A refresh newer than the snapshot already on its way still needs a second listing.
+    api.mockClear()
+    open = false
+    await act(async () => handlers.onError())
+    open = true
+    await act(async () => {
+      handlers.onOpen()
+      revision++
+      openingRefresh()
+    })
+    expect(api.mock.calls.map(([path]) => path)).toEqual(['snapshot', 'snapshot'])
+    expect(harness.snapshot?.revision).toBe(revision)
     await act(async () => harness.select('session'))
     await act(async () => handlers.onOpen())
     expect(harness.detail?.messages).toHaveLength(100)
@@ -128,21 +152,112 @@ it('reuses reads for a connection opening during recovery and probes again if a 
       'tasks/session?history=tail',
     ])
 
-    // A probe that began on the closed stream cannot make a later opening ready before its own sync finishes.
+    // A fast retry needs just its own read, even when a second failure arrives before it opens.
+    api.mockClear()
     open = false
-    blocked = new Promise<void>(resolve => {
-      release = resolve
+    await act(async () => {
+      handlers.onError()
+      await vi.advanceTimersByTimeAsync(50)
+      handlers.onError()
+      await vi.advanceTimersByTimeAsync(90)
     })
-    await act(async () => handlers.onError())
+    expect(harness.connection).toBe('reconnecting')
+    expect(api).not.toHaveBeenCalled()
     open = true
-    await act(async () => handlers.onOpen())
+    revision++
+    await act(async () => {
+      handlers.onOpen()
+      openingRefresh()
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(150))
+    expect(api.mock.calls.map(([path]) => path)).toEqual(['snapshot', 'tasks/session?history=tail'])
+    expect(harness.connection).toBe('connected')
+    expect(harness.detail?.sync?.revision).toBe(revision)
+
+    // A manual refresh queued with the opening hint still gets its own full pass.
+    api.mockClear()
+    open = false
+    await act(async () => handlers.onError())
+    revision++
+    open = true
+    await act(async () => {
+      handlers.onOpen()
+      openingRefresh()
+      await harness.refresh()
+    })
+    expect(api.mock.calls.map(([path]) => path)).toEqual([
+      'snapshot',
+      'tasks/session?history=tail',
+      'snapshot',
+      'tasks/session?history=tail',
+    ])
+
+    // The probe's detail is still waiting. Reopening aborts it and immediately starts the new authority check.
+    api.mockClear()
+    open = false
+    api
+      .mockImplementationOnce(async () => snapshot())
+      .mockImplementationOnce(
+        (_path, options) =>
+          new Promise((_resolve, reject) => {
+            options?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+          }),
+      )
+    await act(async () => {
+      handlers.onError()
+      await vi.advanceTimersByTimeAsync(150)
+    })
+    expect(api.mock.calls.map(([path]) => path)).toEqual(['snapshot', 'tasks/session?history=tail'])
+    const probe = api.mock.calls[1]![1]?.signal
+    expect(probe?.aborted).toBe(false)
     let finishNewRead!: () => void
     blocked = new Promise<void>(resolve => {
       finishNewRead = resolve
     })
-    await act(async () => release())
+    open = true
+    await act(async () => handlers.onOpen())
+    expect(probe?.aborted).toBe(true)
+    expect(api.mock.calls.slice(2).map(([path]) => path)).toEqual(['snapshot', 'tasks/session?history=tail'])
     expect(harness.connection).toBe('reconnecting')
     await act(async () => finishNewRead())
+    expect(harness.connection).toBe('connected')
+
+    // A brief 200 doesn't re-arm probes for the same drop. An HTTP status change still probes right away.
+    open = false
+    api.mockClear()
+    await act(async () => {
+      handlers.onError()
+      await vi.advanceTimersByTimeAsync(150)
+    })
+    expect(api).not.toHaveBeenCalled()
+    await act(async () => handlers.onError(401))
+    expect(api.mock.calls.map(([path]) => path)).toEqual(['snapshot', 'tasks/session?history=tail'])
+    expect(harness.connection).toBe('reconnecting')
+    open = true
+    await act(async () => handlers.onOpen())
+
+    // A probe queued behind a real refresh does not own that read. The opening takes over the queued work.
+    api.mockClear()
+    blocked = new Promise<void>(resolve => {
+      release = resolve
+    })
+    await act(async () => {
+      void harness.refresh()
+    })
+    const refresh = api.mock.calls[1]![1]?.signal
+    open = false
+    await act(async () => handlers.onError(502))
+    open = true
+    await act(async () => handlers.onOpen())
+    expect(refresh?.aborted).toBe(false)
+    expect(harness.connection).toBe('reconnecting')
+    await act(async () => release())
+    expect(api.mock.calls.map(([path]) => path)).toEqual([
+      'snapshot',
+      'tasks/session?history=tail',
+      'snapshot',
+      'tasks/session?history=tail',
+    ])
     expect(harness.connection).toBe('connected')
 
     // A planned protocol repair keeps the current view. A real failure getting its replacement still probes the Host.
@@ -163,6 +278,7 @@ it('reuses reads for a connection opening during recovery and probes again if a 
   } finally {
     act(() => root.unmount())
     container.remove()
+    vi.useRealTimers()
     vi.resetAllMocks()
     vi.unstubAllGlobals()
   }
@@ -170,7 +286,7 @@ it('reuses reads for a connection opening during recovery and probes again if a 
 
 it('auto-retries after initial load failure, recovers transient sync errors while SSE stays open, and reconnects on shell resume', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
@@ -301,15 +417,18 @@ it('auto-retries after initial load failure, recovers transient sync errors whil
     await act(async () => handlers.onError())
     expect(harness.connection).toBe('reconnecting')
     expect(harness.failure).toBeNull()
+    await act(async () => vi.advanceTimersByTimeAsync(150))
     await act(async () => answer())
     expect(harness.connection).toBe('reconnecting')
     expect(harness.failure).toBeNull()
     open = true
     await act(async () => handlers.onOpen())
     expect(harness.connection).toBe('connected')
+    await act(async () => vi.advanceTimersByTimeAsync(10_000))
     open = false
     failNext = true
     await act(async () => handlers.onError())
+    await act(async () => vi.advanceTimersByTimeAsync(150))
     expect(harness.failure).toEqual({ kind: 'unreachable' })
     open = true
     await act(async () => handlers.onOpen())
@@ -785,6 +904,7 @@ it('applies repeated background phase changes from the same run and reads the li
 
     await act(async () => harness.select('b'))
     await act(async () => handlers.onOpen())
+    expect(vi.mocked(connectEventStream).mock.calls.at(-1)?.[0]).toBe('/link/api/events?activity=1&sessionId=b&history=tail&steps=1')
     expect(harness.detail?.summary.id).toBe('b')
     const revokedReader = handlers
     api.mockClear()

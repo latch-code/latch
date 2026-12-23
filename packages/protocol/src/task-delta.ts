@@ -162,7 +162,12 @@ export function taskDelta(value: unknown): TaskDeltaEvent | undefined {
 export interface TaskMessageChanges {
   from: number
   keep: number
-  update: Array<{ index: number; message: Message }>
+  update: Array<{
+    index: number
+    message: Message
+    /** With steps=1 only, message.subagent.steps replaces the suffix after this verified prefix. */
+    steps?: { from: number; keep: number; lastId: string }
+  }>
   append: Message[]
 }
 
@@ -230,9 +235,25 @@ export function taskMessages(value: unknown): TaskMessagesEvent | undefined {
     return
   let last = -1
   for (const entry of changes.update) {
-    if (!record(entry) || !keys(entry, ['index', 'message']) || !integer(entry.index) || entry.index <= last || entry.index >= changes.keep)
-      return
-    if (!message(entry.message)) return
+    if (!record(entry) || !integer(entry.index) || entry.index <= last || entry.index >= changes.keep || !message(entry.message)) return
+    if (Object.hasOwn(entry, 'steps')) {
+      const prefix = entry.steps
+      const suffix = entry.message.subagent?.steps
+      if (
+        !keys(entry, ['index', 'message', 'steps'])
+        || !record(prefix)
+        || !keys(prefix, ['from', 'keep', 'lastId'])
+        || !integer(prefix.from, MESSAGE_CHANGE_LIMIT)
+        || !integer(prefix.keep, prefix.from)
+        || prefix.keep === 0
+        || !id(prefix.lastId)
+        || entry.message.role !== 'tool'
+        || !Array.isArray(suffix)
+        || suffix.length + prefix.keep > MESSAGE_CHANGE_LIMIT
+        || !suffix.every(message)
+      )
+        return
+    } else if (!keys(entry, ['index', 'message'])) return
     last = entry.index
   }
   return value as unknown as TaskMessagesEvent

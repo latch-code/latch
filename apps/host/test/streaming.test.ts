@@ -229,8 +229,9 @@ describe('streamed task state', () => {
     expect(received.map(event => event.type)).toEqual(['refresh', 'refresh'])
   })
 
-  it('disconnects an unread session stream when a later update arrives behind an undrained large frame', async () => {
+  it.each(['backpressure', 'authorization-lost', 'host-stopping'] as const)('closes an undrained large frame on %s', async reason => {
     const { t, device } = await testHost({ dataDir: await directory() })
+    const viewer = await t.enroll({ listener: 'unix' })
     const bridge = t.host.bridge
     const { sessionId } = await bridge.createTask({ prompt: 'hello', mode: 'chat', requestId: randomUUID() })
     await expect.poll(async () => (await bridge.summary(sessionId)).status).toBe('idle')
@@ -243,28 +244,54 @@ describe('streamed task state', () => {
     }))
     const controller = new AbortController()
     try {
-      const response = await device.request(`events?sessionId=${sessionId}`, { signal: controller.signal })
+      const response = await viewer.request(`events?sessionId=${sessionId}`, { signal: controller.signal })
       expect(response.status).toBe(200)
       // Leave the response body unread. Observe writes from a separate request so the stalled peer never drains.
       const traffic = async () => (await device.json<TrafficSummary>('traffic')).connections[0]
       await bridge.updateMeta(sessionId, { title: 'First state' })
       await expect.poll(async () => (await traffic())?.bytes ?? 0).toBeGreaterThan(text.length)
+      if (reason === 'host-stopping') {
+        // The final notice must follow the intact current frame, even if shutdown starts mid-write.
+        const [, body] = await Promise.all([t.host.close(), response.text()])
+        const frames = body
+          .trimEnd()
+          .split('\n\n')
+          .map(block => JSON.parse(block.split('\ndata: ')[1]!))
+        expect(frames.at(-2)).toMatchObject({ type: 'task-state', detail: { messages: [{ id: 'large' }] } })
+        expect(frames.at(-1)).toMatchObject({ type: 'host-state', state: 'stopping' })
+        return
+      }
       await bridge.updateMeta(sessionId, { title: 'Next state' })
-      await expect.poll(async () => (await traffic())?.closedAt).toBeDefined()
+      if (reason === 'authorization-lost') {
+        await device.json(`devices/${viewer.id}`, { method: 'PATCH', body: { dataScope: 'work' } })
+        // Permission to view remains, but no more of the old projection may be pumped on drain.
+        const body = await response.text()
+        expect(body.length).toBeLessThan(text.length)
+      }
+      await expect.poll(async () => (await traffic())?.closeReason, { timeout: 5_000 }).toBe(reason)
+      const closed = await traffic()
+      expect(closed?.closedAt).toBeDefined()
+      expect(closed?.maxFrameBytes).toBeGreaterThan(text.length)
+      expect(closed?.drainWaits).toBeGreaterThan(0)
+      expect(closed?.pendingBytesAtClose).toBeGreaterThan(0)
+      if (reason === 'backpressure') expect(closed?.stallMsAtClose).toBeGreaterThanOrEqual(2_000)
     } finally {
       controller.abort()
       large.mockRestore()
     }
   })
 
-  it('keeps an actively draining session stream connected when follow-up updates arrive while a large frame is still draining', async () => {
+  it.each([
+    { sizeKiB: 600, slowReads: 0 },
+    { sizeKiB: 4096, slowReads: 4 },
+  ])('keeps a draining $sizeKiB KiB session stream connected through a follow-up update', async ({ sizeKiB, slowReads }) => {
     const { t, device } = await testHost({ dataDir: await directory() })
     const bridge = t.host.bridge
     const { sessionId } = await bridge.createTask({ prompt: 'hello', mode: 'chat', requestId: randomUUID() })
     await expect.poll(async () => (await bridge.summary(sessionId)).status).toBe('idle')
 
     const detail = bridge.detail.bind(bridge)
-    const largeText = 'x'.repeat(600 * 1024)
+    const largeText = 'x'.repeat(sizeKiB * 1024)
     let mode: 'large' | 'follow' = 'large'
     const spy = vi.spyOn(bridge, 'detail').mockImplementation(async id => ({
       ...(await detail(id)),
@@ -278,7 +305,7 @@ describe('streamed task state', () => {
     }))
     const controller = new AbortController()
     try {
-      const response = await device.request(`events?sessionId=${sessionId}`, {
+      const response = await device.request(`events?sessionId=${sessionId}&activity=1&history=tail`, {
         signal: controller.signal,
         headers: { 'x-latch-state': 'delta-v2' },
       })
@@ -288,30 +315,38 @@ describe('streamed task state', () => {
       const firstChunk = await reader.read()
       expect(firstChunk.done).toBe(false)
 
-      // Queue a ~600 KiB baseline frame (> 256 KiB writableLimit over unix socket).
+      // Even a paged stream retains the full current turn.
       await bridge.updateMeta(sessionId, { title: 'Large baseline' })
       const traffic = async () => (await device.json<TrafficSummary>('traffic')).connections[0]
-      await expect.poll(async () => (await traffic())?.bytes ?? 0).toBeGreaterThan(600 * 1024)
+      await expect.poll(async () => (await traffic())?.bytes ?? 0).toBeGreaterThan(largeText.length)
 
-      // Read a partial slice so `writableLength` strictly decreases while still staying above 256 KiB,
-      // then trigger a follow-up update before draining the rest.
-      let drained = 0
-      while (drained < 64 * 1024) {
-        const step = await reader.read()
-        expect(step.done).toBe(false)
-        drained += step.value!.byteLength
-      }
-      mode = 'follow'
-      await bridge.updateMeta(sessionId, { title: 'Follow-up while draining' })
-
+      // A slow consumer reads regularly but can take >400 ms per 256 KiB. The unqueued frame tail must
+      // not shorten the socket drain deadline while a second update waits behind the first.
       const decoder = new TextDecoder()
       let transcript = decoder.decode(firstChunk.value, { stream: true })
-      while (!transcript.includes('Follow-up while draining')) {
-        const next = await reader.read()
-        expect(next.done).toBe(false)
-        transcript += decoder.decode(next.value, { stream: true })
+      const readAtLeast = async (minimum: number) => {
+        let read = 0
+        while (read < minimum) {
+          const step = await reader.read()
+          if (step.done) throw new Error('session stream closed during an update')
+          read += step.value.byteLength
+          transcript += decoder.decode(step.value, { stream: true })
+        }
       }
-      expect((await traffic())?.closedAt).toBeUndefined()
+      await readAtLeast(64 * 1024)
+      mode = 'follow'
+      await bridge.updateMeta(sessionId, { title: 'Follow-up while draining' })
+      for (let index = 0; index < slowReads; index++) {
+        await delay(270)
+        await readAtLeast(16 * 1024)
+      }
+      while (!transcript.includes('-done')) await readAtLeast(1)
+      expect(transcript).toContain('Follow-up while draining')
+      const connection = await traffic()
+      expect(connection?.closedAt).toBeUndefined()
+      if (slowReads) expect(connection?.drainWaits).toBeGreaterThan(0)
+      await reader.cancel()
+      await expect.poll(async () => (await traffic())?.closeReason).toBe('peer-closed')
     } finally {
       controller.abort()
       spy.mockRestore()

@@ -11,7 +11,7 @@
 
 不变量：
 - [账号目录](../../docs/HARNESSES.md#同一个-harness-的多个账号)仅 Host 可见，本机确认，解绑仍私有。
-- 来源只信 `ListenerContext`。调序核全表。
+- 来源只信 `ListenerContext`。调序核全表。续写前核权。
 - 接入按存储和 ID 串行，重建后原会话只读。
 - 授权与执行先审计，失败即拒；撤销、拒绝、取消、删除与收紧照常（删 Agent 家除外），带 `x-latch-audit: failed`。detail 只含 ID、哈希、枚举、布尔、计数。
 - 拒绝附言审计前后复核 `run` 与私有权。

@@ -6,8 +6,21 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, openSettings, showTooltip } from './helpers/layout.ts'
+import { noHorizontalOverflow, openSection, openSettings, reachable, showTooltip } from './helpers/layout.ts'
+import { recordClipboardWrites } from './helpers/clipboard.ts'
 import { promptValue } from './helpers/prompt.ts'
+import { homeInput } from './helpers/workbench.ts'
+
+declare global {
+  interface Window {
+    quickReconnect: {
+      cut: () => Promise<void>
+      reading: () => boolean
+      snapshots: number
+      release?: () => void
+    }
+  }
+}
 
 /** The widths the banner is checked at besides the desktop one; each is a separately enrolled browser. */
 const NARROW = [
@@ -129,6 +142,91 @@ describe('the Host announcing it stops answering', () => {
 })
 
 describe('the connection line without an announcement', () => {
+  it('reads one snapshot after a fast reopen and stays reconnecting until it arrives without losing the draft', async () => {
+    const testHost = await startTestHost({ demo: true })
+    const browser = await chromium.launch(browserLaunchOptions())
+    try {
+      const { page } = await openPage(browser, { width: 1440, height: 900 }, false)
+      await page.addInitScript(() => {
+        const fetch = window.fetch.bind(window)
+        const cut = new AbortController()
+        let retry: Response | undefined
+        window.fetch = async (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : String(input), location.href)
+          if (url.pathname === '/link/api/events') {
+            if (cut.signal.aborted) {
+              const response = retry
+              retry = undefined
+              return response ?? fetch(input, init)
+            }
+            window.quickReconnect = {
+              snapshots: 0,
+              reading: () => false,
+              async cut() {
+                // Give the first retry an already authorized response, independent of loopback latency.
+                const response = await fetch(input, { ...init, signal: null })
+                if (!response.ok || !response.body) throw new Error('Could not open a replacement stream')
+                retry = response
+                this.reading = () => response.body?.locked === true
+                cut.abort()
+              },
+            }
+            return fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, cut.signal]) : cut.signal })
+          }
+          if (cut.signal.aborted && url.pathname === '/link/api/snapshot') {
+            const probe = window.quickReconnect
+            const first = ++probe.snapshots === 1
+            const response = await fetch(input, init)
+            if (first && response.ok) {
+              await new Promise<void>(resolve => {
+                probe.release = resolve
+              })
+            }
+            return response
+          }
+          return fetch(input, init)
+        }
+      })
+      await enrollBrowser(page, testHost)
+      const input = homeInput(page)
+      const send = page.locator('.workbench-home').getByRole('button', { name: '发送', exact: true })
+      await input.fill('等同步完成后发送')
+      await expect.poll(() => send.isEnabled()).toBe(true)
+      try {
+        await page.evaluate(() => window.quickReconnect.cut())
+        await page.waitForFunction(() => window.quickReconnect.reading() && !!window.quickReconnect.release)
+        await page.locator('.app-shell[data-connection="reconnecting"]').waitFor()
+        expect(await input.isEditable()).toBe(true)
+        expect(await promptValue(input)).toBe('等同步完成后发送')
+        expect(await page.evaluate(() => window.quickReconnect.snapshots)).toBe(1)
+      } finally {
+        await page.evaluate(() => window.quickReconnect.release?.())
+      }
+      await connected(page)
+      expect(await page.evaluate(() => window.quickReconnect.snapshots)).toBe(1)
+      expect(await promptValue(input)).toBe('等同步完成后发送')
+      expect(await send.isEnabled()).toBe(true)
+      const settings = await openSettings(page)
+      await openSection(settings, '关于')
+      const copy = settings.getByRole('button', { name: '复制重连诊断', exact: true })
+      const copied = await recordClipboardWrites(page)
+      await copy.click()
+      await expect.poll(copied).toEqual([expect.stringMatching(/^reconnect ms: open \d+, synced \d+, live -, reason read-error$/u)])
+      for (const { label, viewport } of [{ label: 'desktop', viewport: { width: 1440, height: 900 } }, ...NARROW]) {
+        await page.setViewportSize(viewport)
+        for (const colorScheme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme })
+          await reachable(copy)
+          await noHorizontalOverflow(page, settings)
+          await page.screenshot({ path: `test-results/reconnect-diagnostics-${label}-${colorScheme}.png`, animations: 'disabled' })
+        }
+      }
+    } finally {
+      await browser.close()
+      await testHost.close()
+    }
+  })
+
   it('distinguishes an interrupted stream from a failed snapshot and recovers each without a manual retry', async () => {
     const testHost = await startTestHost({ demo: true, hostName: 'studio-mini' })
     const browser = await chromium.launch(browserLaunchOptions())
@@ -364,9 +462,20 @@ describe('a Host older than the page', () => {
         await enrollBrowser(target, testHost, { name: text, scopes: ['admin'] })
         await draft(target).fill(text)
       }
-      // The settings shell is now lazy too. Hover loads the shell while its sections still await the first click.
+      // Hover also preloads General Settings. Hold the request until publication, so it cannot win the race
+      // with removal of the previous assets or return its 404 before the listener is installed.
+      const retired = /\/assets\/previous\/(?:[^/]+~)?GeneralSettings-[^/]+\.js$/u
+      let publish!: () => void
+      const published = new Promise<void>(resolve => {
+        publish = resolve
+      })
+      await stale.route(retired, async route => {
+        await published
+        await route.continue()
+      })
       const [shell] = await Promise.all([
         stale.waitForResponse(response => /\/assets\/previous\/SettingsPage-[^/]+\.js$/u.test(new URL(response.url()).pathname)),
+        stale.waitForRequest(retired),
         stale.getByRole('button', { name: '设置', exact: true }).filter({ visible: true }).first().hover(),
       ])
       expect(shell.status()).toBe(200)
@@ -380,13 +489,9 @@ describe('a Host older than the page', () => {
       await check.getByText('有新版页面', { exact: true }).waitFor()
       await reopen(checker, check.getByRole('button', { name: '重新载入', exact: true }), '更新前的草稿')
 
-      // Vite can share GeneralSettings with onboarding. The retired import must still fail with a real 404.
-      const [missing, settings] = await Promise.all([
-        stale.waitForResponse(response =>
-          /\/assets\/previous\/(?:[^/]+~)?GeneralSettings-[^/]+\.js$/u.test(new URL(response.url()).pathname),
-        ),
-        openSettings(stale),
-      ])
+      const retiredResponse = stale.waitForResponse(retired)
+      publish()
+      const [missing, settings] = await Promise.all([retiredResponse, openSettings(stale)])
       expect(missing.status()).toBe(404)
       await settings.getByText('页面版本已更新，请重新载入后打开通用设置。', { exact: true }).waitFor()
       await reopen(stale, settings.getByRole('button', { name: '重新载入', exact: true }), '设置出错前的草稿')

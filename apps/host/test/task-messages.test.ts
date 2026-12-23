@@ -68,6 +68,69 @@ function apply(base: TaskDetail, frame: TaskMessagesEvent): TaskDetail {
 const wire = (value: unknown) => JSON.parse(JSON.stringify(value)) as unknown
 
 describe('message-level changes negotiated with delta-v2', () => {
+  it('sends only a changed subagent suffix on opted-in streams, checking actual contents and respecting each baseline', () => {
+    const cache = new TaskDeltaCache()
+    const steps = new TaskDeltaStream('subscription-steps', cache, 'delta-v2', true)
+    const legacy = v2(cache)
+    const first = row('step-1', 'x'.repeat(48_000))
+    const mutable: Message = { id: 'step-2', role: 'assistant', text: 'working' }
+    const child = (items: Message[]): Message => ({
+      id: 'child',
+      role: 'tool',
+      text: '',
+      subagent: { title: 'worker', steps: items },
+    })
+    const baseline = state([child([first, mutable])], 1)
+    const batch: TaskDeltaBatch = new Map()
+    legacy.encode(baseline, batch)
+    steps.encode(baseline, batch)
+    mutable.text = 'done'
+    const added = row('step-3')
+    const after = state([child([first, mutable, added])], 2)
+    const delta = steps.encode(after, batch) as TaskMessagesEvent
+    expect(taskMessages(wire(delta))?.messages.update).toEqual([
+      {
+        index: 0,
+        message: child([mutable, added]),
+        steps: { from: 2, keep: 1, lastId: first.id },
+      },
+    ])
+    expect(Buffer.byteLength(JSON.stringify(delta))).toBeLessThan(1024)
+    expect(legacy.encode(after, batch)).toMatchObject({ messages: { update: [{ message: child([first, mutable, added]) }] } })
+    expect(cache.bytes).toBeLessThan(8192)
+    const shortened = steps.encode(state([child([first, mutable])], 3)) as TaskMessagesEvent
+    expect(shortened.messages.update).toEqual([
+      {
+        index: 0,
+        message: child([]),
+        steps: { from: 3, keep: 2, lastId: mutable.id },
+      },
+    ])
+    steps.clear()
+    expect(steps.encode(after).type).toBe('task-state')
+    steps.setHistoryStart(1)
+    expect((steps.encode(state([child([first])], 4)) as TaskMessagesEvent).messages.update).toEqual([{ index: 0, message: child([first]) }])
+  })
+
+  it('keeps whole-row changes when an optional step baseline cannot fit or step IDs are too long', () => {
+    const small = new TaskDeltaCache({ maxEntries: 1, maxBytes: 2048, perEntryBytes: 2048 })
+    const rows = (items: Message[]): Message[] => [
+      freeze({ id: 'worker', role: 'tool', text: '', subagent: { title: 'worker', steps: items } }),
+    ]
+    const steps = history(20)
+    for (const [cache, extra] of [
+      [small, row('new')],
+      [new TaskDeltaCache(), row('x'.repeat(257))],
+    ] as const) {
+      const encoder = new TaskDeltaStream('subscription-steps', cache, 'delta-v2', true)
+      encoder.encode(state(rows(steps), 1))
+      const next = state(rows([...structuredClone(steps), extra]), 2)
+      const change = encoder.encode(next) as TaskMessagesEvent
+      expect(change.type).toBe('task-messages')
+      expect(change.messages.update).toEqual([{ index: 0, message: next.detail.messages[0] }])
+    }
+  })
+
   it('starts with a stamped complete state, then sends an appended message alone', () => {
     const encoder = v2()
     const rows = history(400)

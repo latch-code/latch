@@ -19,6 +19,7 @@ vi.mock('../src/core/eventStream.ts', async original => ({
 }))
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   api.mockReset()
   vi.mocked(connectEventStream).mockReset()
@@ -70,6 +71,7 @@ function snapshotOf(instanceId: string, scopes: DeviceScope[] = ['view'], listed
 /** A page on `session`, connected to instance `a`; `host` decides what the next reads answer. */
 async function opened() {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const host = {
     snapshot: snapshotOf('a'),
     detail: detailOf('a', ['m1', 'm2', 'm3']) as TaskDetail | null,
@@ -123,7 +125,10 @@ async function opened() {
     /** The stream drops and the reconnect's reads begin. */
     async drop() {
       open = false
-      await act(async () => handlers.onError())
+      await act(async () => {
+        handlers.onError()
+        await vi.advanceTimersByTimeAsync(150)
+      })
     },
     /** A whole-state frame of the open session from instance `a`. */
     async frame(revision: number, liveText: string) {

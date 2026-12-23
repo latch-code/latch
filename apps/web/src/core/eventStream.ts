@@ -79,12 +79,15 @@ export class EventStreamParser {
   }
 }
 
+/** Only these categories and the response status reach diagnostics. Fetch errors can contain the request URL. */
+export type StreamFailureReason = 'connect-error' | 'connect-timeout' | 'http' | 'read-error' | 'stall' | 'eof' | 'handler-error'
+
 export interface EventStreamHandlers {
   /** The response arrived with a 2xx status and a body; frames follow. */
   onOpen: () => void
   onEvent: (event: StreamEvent) => void
   /** A connection attempt failed or an open stream ended; another attempt follows after a backoff. */
-  onError: (status?: number) => void
+  onError: (status?: number, reason?: StreamFailureReason) => void
   /**
    * HTTP 401 with the Host's error code. 'renewed' (a renewal just succeeded) reconnects at once, 'retry' after the
    * usual backoff, and 'stop' ends the stream.
@@ -177,7 +180,6 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
   let repaired = false
   let renegotiations = 0
   let restartRequested = false
-  let silentRestart = false
   let lastStatus: number | undefined
   let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null
 
@@ -194,17 +196,34 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
       }
     })
 
-  async function connectOnce(): Promise<'retry-now' | 'backoff' | 'stop'> {
+  async function connectOnce(): Promise<'retry-now' | 'cancelled' | 'stop' | StreamFailureReason> {
     lastStatus = undefined
     const controller = new AbortController()
     request = controller
     let stall: ReturnType<typeof setTimeout> | undefined
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    let phase: StreamFailureReason = 'connect-error'
+    let timeout: 'connect-timeout' | 'stall' | undefined
+    let openedAt = 0
     let receivedBytes = false
+    const restoreRetries = () => {
+      if (!receivedBytes) return
+      // Every new subscription gets a refresh. Seeing it alone cannot reset a run of short-lived connections.
+      const stable = Date.now() - openedAt >= STABLE_STREAM_MS
+      if (stable) attempt = 0
+      if (!initialLiveArmed || stable) {
+        initialLiveArmed = true
+        silentRecoveryArmed = true
+        fastRetryArmed = true
+      }
+    }
     const armTimer = (ms: number) => {
       clearTimeout(stall)
       const armedAt = Date.now()
       stall = setTimeout(() => {
+        if (controller.signal.aborted) return
+        timeout = open ? 'stall' : 'connect-timeout'
+        restoreRetries()
         // Background tab throttling or an OS sleep/wake clock jump can delay heartbeat delivery past `stallMs` while the
         // Host is healthy: rotate silently (a hidden page every time, a late timer once); if the immediate replacement
         // fails, normal error reporting takes over. A visible page whose timer fired on time has really lost the stream.
@@ -220,7 +239,6 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
         ) {
           silentRecoveryArmed = false
           restartRequested = true
-          silentRestart = true
         }
         controller.abort()
         void reader?.cancel().catch(() => {})
@@ -234,6 +252,10 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
         headers: { Accept: 'text/event-stream', ...(delta ? { [TASK_DELTA_HEADER]: TASK_MESSAGES_PROTOCOL } : {}) },
         signal: controller.signal,
       })
+      if (controller.signal.aborted) {
+        void response.body?.cancel().catch(() => {})
+        return timeout ?? 'cancelled'
+      }
       if (response.status === 401) {
         lastStatus = 401
         // Keep the connect timeout armed while reading the 401 body so a stalled error payload cannot hang the loop.
@@ -245,52 +267,51 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
         } finally {
           clearTimeout(stall)
         }
-        if (closed) return 'stop'
+        if (controller.signal.aborted && !timeout) return 'cancelled'
+        phase = 'handler-error'
         const decision = await handlers.onUnauthorized(code)
         if (decision === 'stop') return 'stop'
         if (decision === 'renewed' && code === 'renewal-required' && !immediateUsed) {
           immediateUsed = true
           return 'retry-now'
         }
-        return 'backoff'
+        return 'http'
       }
       if (!response.ok || response.body === null) {
         lastStatus = response.status
         void response.body?.cancel().catch(() => {})
-        return 'backoff'
-      }
-      if (closed || suspended || controller.signal.aborted) {
-        void response.body.cancel().catch(() => {})
-        return closed ? 'stop' : 'backoff'
+        return 'http'
       }
       open = true
-      const openedAt = Date.now()
+      openedAt = Date.now()
       lastActivityAt = openedAt
       immediateUsed = false
       floorMs = 0
+      phase = 'handler-error'
       handlers.onOpen()
+      phase = 'read-error'
       reader = response.body.getReader()
       activeReader = reader
       const decoder = new TextDecoder()
       const parser = new EventStreamParser()
       armTimer(stallMs)
-      let cleanEof = false
       while (!closed && !suspended && !controller.signal.aborted) {
+        phase = 'read-error'
         const { value, done } = await reader.read()
+        if (controller.signal.aborted) break
         if (done) {
-          cleanEof = true
-          break
+          restoreRetries()
+          // The Host may end a live stream cleanly after credential rotation. Replace it quietly once.
+          if (receivedBytes && silentRecoveryArmed) {
+            silentRecoveryArmed = false
+            return 'retry-now'
+          }
+          return 'eof'
         }
         receivedBytes = true
         lastActivityAt = Date.now()
-        // Only reset backoff once bytes actually arrive (or the stream stayed open >= 5 s) to stop flapping 200-EOF loops.
-        attempt = 0
-        if (!initialLiveArmed || Date.now() - openedAt >= STABLE_STREAM_MS) {
-          initialLiveArmed = true
-          silentRecoveryArmed = true
-          fastRetryArmed = true
-        }
         armTimer(stallMs)
+        phase = 'handler-error'
         for (const event of parser.feed(decoder.decode(value, { stream: true }))) {
           if (closed || suspended || controller.signal.aborted) break
           handlers.onEvent(event)
@@ -308,28 +329,14 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
         ) {
           renegotiations++
           delta = true
-          restartRequested = true
-          silentRestart = true
-          break
+          return 'retry-now'
         }
       }
-      if (Date.now() - openedAt >= STABLE_STREAM_MS) {
-        attempt = 0
-        if (receivedBytes) {
-          silentRecoveryArmed = true
-          fastRetryArmed = true
-        }
-      }
-      // When the Host cleanly ends an active stream (e.g. after background credential rotation's 60 s grace window),
-      // rotate immediately without flashing the interruption banner; if the reopen fails, the next pass reports it.
-      if (cleanEof && receivedBytes && silentRecoveryArmed && !closed && !suspended && !controller.signal.aborted && floorMs === 0) {
-        silentRecoveryArmed = false
-        restartRequested = true
-        silentRestart = true
-      }
-      return 'backoff'
+      return timeout ?? 'cancelled'
     } catch {
-      return 'backoff'
+      if (controller.signal.aborted) return timeout ?? 'cancelled'
+      restoreRetries()
+      return phase
     } finally {
       clearTimeout(stall)
       controller.abort()
@@ -357,14 +364,12 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
       const result = await connectOnce()
       if (closed || result === 'stop') break
       const restart = restartRequested
-      const silent = silentRestart
       restartRequested = false
-      silentRestart = false
       open = false
-      if (!silent && result !== 'retry-now') handlers.onError(lastStatus)
+      if (suspended || restart || result === 'retry-now') continue
+      if (result !== 'cancelled') handlers.onError(lastStatus, result)
       if (closed) break
       if (suspended) continue
-      if (restart || result === 'retry-now') continue
       let delay: number
       if (fastRetryArmed && floorMs === 0) {
         fastRetryArmed = false
@@ -395,19 +400,12 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
         wake()
         return
       }
-      if (request !== null) {
-        // Abort hung connect attempts immediately; for an open stream, silently reopen on forced wake or stale heartbeat.
-        if (!open) {
-          restartRequested = true
-          request.abort()
-          void activeReader?.cancel().catch(() => {})
-        } else if (reconnectOptions?.force || (lastActivityAt > 0 && Date.now() - lastActivityAt > STREAM_STALE_MS)) {
-          restartRequested = true
-          silentRestart = true
-          open = false
-          request.abort()
-          void activeReader?.cancel().catch(() => {})
-        }
+      // A wake can replace a request still waiting for headers. It is just as intentional as replacing an open reader.
+      if (request && (!open || reconnectOptions?.force || (lastActivityAt > 0 && Date.now() - lastActivityAt > STREAM_STALE_MS))) {
+        restartRequested = true
+        open = false
+        request.abort()
+        void activeReader?.cancel().catch(() => {})
       }
     },
     repair: () => {
@@ -418,7 +416,6 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
       attempt = 0
       floorMs = 0
       restartRequested = request !== null
-      silentRestart = restartRequested
       request?.abort()
       void activeReader?.cancel().catch(() => {})
       wake?.()

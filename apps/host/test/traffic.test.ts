@@ -31,11 +31,14 @@ describe('traffic meter', () => {
     meter.frame(desktop, 'tasks-invalidated', 80, 'task-b')
     meter.frame(phone, 'refresh', 60)
     meter.frame(phone, 'heartbeat', 13)
+    meter.waitForDrain(phone)
+    meter.waitForDrain(phone)
     meter.response('detail', 5000, 'task-a')
     meter.response('snapshot', 9000)
     time.state.now += 60_000
-    meter.close(phone)
-    meter.close(phone)
+    meter.close(phone, 'backpressure', 500, 2_010)
+    meter.close(phone, 'peer-closed')
+    meter.waitForDrain(phone)
     const summary = meter.summary()
     expect(summary.since).toBe('2026-10-25T08:00:00.000Z')
     expect(summary.at).toBe('2026-10-25T08:01:00.000Z')
@@ -44,15 +47,29 @@ describe('traffic meter', () => {
       { sessionId: 'task-b', frames: 1, frameBytes: 80, details: 0, detailBytes: 0 },
     ])
     expect(summary.connections).toEqual([
-      { id: 2, listener: 'unix', openedAt: '2026-10-25T08:00:00.000Z', frames: 2, bytes: 1080, heartbeats: 0 },
+      {
+        id: 2,
+        listener: 'unix',
+        openedAt: '2026-10-25T08:00:00.000Z',
+        frames: 2,
+        bytes: 1080,
+        heartbeats: 0,
+        maxFrameBytes: 1000,
+        drainWaits: 0,
+      },
       {
         id: 1,
         listener: 'tailnet-tls',
         openedAt: '2026-10-25T08:00:00.000Z',
         closedAt: '2026-10-25T08:01:00.000Z',
+        closeReason: 'backpressure',
+        pendingBytesAtClose: 500,
+        stallMsAtClose: 2_010,
         frames: 3,
         bytes: 1073,
         heartbeats: 1,
+        maxFrameBytes: 1000,
+        drainWaits: 2,
       },
     ])
     expect(summary.kinds.snapshot).toMatchObject({ count: 1, bytes: 9000 })
@@ -68,7 +85,7 @@ describe('traffic meter', () => {
     expect(ids).toHaveLength(1000)
     expect(ids).toContain('task-0')
     expect(ids).not.toContain('task-1')
-    for (let index = 0; index < 120; index++) meter.close(meter.stream('loopback-tcp'))
+    for (let index = 0; index < 120; index++) meter.close(meter.stream('loopback-tcp'), 'peer-closed')
     const connections = meter.summary().connections
     expect(connections).toHaveLength(101)
     expect(connections[0]).toMatchObject({ id: 1, listener: 'unix' })
