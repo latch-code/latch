@@ -405,6 +405,26 @@ function streamResult(stream: PerfStream, times: Awaited<ReturnType<typeof runTu
   }
 }
 
+/** What the Host says held its event loop, and how long its responses took; sessions without their IDs. */
+const held = ({ gc, blockers, stalls, stalled, kinds, largest }: HostTraffic) => {
+  const times = ({ count, ms, maxMs, finished, finishedMs, finishedMaxMs }: HostTraffic['kinds']['detail']) => ({
+    count,
+    ms,
+    maxMs,
+    finished,
+    finishedMs,
+    finishedMaxMs,
+  })
+  return {
+    gc,
+    blockers,
+    stalls,
+    stalled,
+    responses: { snapshot: times(kinds.snapshot), detail: times(kinds.detail) },
+    largest: largest.map(({ sessionId: _id, ...size }) => size),
+  }
+}
+
 // ---- The run -------------------------------------------------------------------------------------------------
 
 function choice<T extends string>(value: string | undefined, options: readonly [T, ...T[]], name: string): T {
@@ -560,7 +580,8 @@ async function main(): Promise<void> {
   const first = await startHost('open')
   note('opening sessions')
   const opens = await measureOpens(first.client, first.askHost, store)
-  const { loop: loopSinceStart } = await first.askHost<HostTraffic>({ type: 'traffic' })
+  const afterOpens = await first.askHost<HostTraffic>({ type: 'traffic' })
+  const loopSinceStart = afterOpens.loop
   first.client.close()
   await first.host.stop()
 
@@ -595,6 +616,7 @@ async function main(): Promise<void> {
   const idleHost = await askHost<WindowResult>({ type: 'close-window' })
   const idleFrames = byKind(stream.frames.slice(idleFrom))
 
+  const afterServing = await askHost<HostTraffic>({ type: 'traffic' })
   await cleanUp()
   const report = {
     meta: { ...meta, counts: store.counts, client: { process: 'separate from the Host', ...device } },
@@ -605,10 +627,12 @@ async function main(): Promise<void> {
       store: onDisk,
       hugeSession: { fileBytes: store.hugeFileBytes, messages: store.hugeMessages, newestTurnBytes: store.hugeNewestTurnBytes },
     },
-    opens: { start: first.started, ...opens, loopSinceStart },
+    opens: { start: first.started, ...opens, loopSinceStart, held: held(afterOpens) },
     reads: { ...reads, host: readsHost },
     stream: { ...streaming, host: streamHost },
     idle: { frames: idleFrames, rssDriftBytes: idleHost.memoryAtEnd.rss - idleHost.memoryAtStart.rss, host: idleHost },
+    /** Of the Host that read, streamed and idled, from its start. */
+    held: held(afterServing),
   }
   const text = `${JSON.stringify(report, null, 2)}\n`
   if (values.out) await writeFile(values.out, text)

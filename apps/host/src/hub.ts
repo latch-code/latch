@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
+import { blockingSection, isSizedBridge, type SessionSize } from '@latch-code/core/node-kit'
 import { withHarnessPromptSource } from '@latch-code/harness-acp'
 import { githubWakeUrl, pairRoute, PROVIDER_WIRES, readSessionSkills } from '@latch-code/protocol'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -855,6 +856,7 @@ export class HarnessHub implements Bridge {
       member => !scope || scope.projectId !== undefined || this.ownerOf(scope.sourceSessionId) === member.driver.id,
     )
     const discovered = await this.discover(members)
+    const done = blockingSection('hub.list')
     const tasks: TaskSummary[] = []
     for (const [member, list] of discovered) {
       if (scope && this.member(member.driver.id) !== member) continue
@@ -888,6 +890,7 @@ export class HarnessHub implements Bridge {
           && members.every(member => this.member(member.driver.id) === member)
           && !this.meta.hasUnlistedCodeSession(scope.projectId, new Set(tasks.map(task => task.id)), id => this.agentPrivate(id))))
     const complete = whole && held.size === 0
+    done(tasks.length)
     return { tasks, complete, listed: new Set(discovered.map(([member]) => member.driver.id)), held, onlyHeld: whole && !complete }
   }
 
@@ -990,9 +993,18 @@ export class HarnessHub implements Bridge {
     return { summary: detail.summary, count, message: detail.messages[index === 'latest' ? count - 1 : index] }
   }
 
+  /** The `limit` largest stored sessions of the drivers that ship with Latch, as opaque IDs and counts. */
+  largestSessions(limit: number): SessionSize[] {
+    return this.members()
+      .flatMap(({ bridge, trust }) => (trust.kind !== 'plugin' && isSizedBridge(bridge) ? bridge.largestSessions(limit) : []))
+      .toSorted((a, b) => b.bytes - a.bytes)
+      .slice(0, limit)
+  }
+
   async detail(sessionId: string): Promise<TaskDetail> {
     const member = await this.route(sessionId)
     const detail = await this.driverDetail(member, sessionId)
+    const done = blockingSection('hub.detail')
     const meta = this.meta.get(sessionId)
     const fork = meta?.forkOf
     const firstUser = detail.messages.findIndex(message => message.role === 'user')
@@ -1052,7 +1064,7 @@ export class HarnessHub implements Bridge {
           })
     const skills = readSessionSkills(reportedSkills)
     const startChoices = acp && reportedChoices !== undefined ? startChoicesSchema.safeParse(reportedChoices).data : undefined
-    return {
+    const shown: TaskDetail = {
       ...rest,
       ...(detail.steer && steerAttachments && member.bridge.steerWithAttachments ? { steerAttachments: true as const } : {}),
       ...(standard && requestContext ? { requestContext } : {}),
@@ -1065,6 +1077,8 @@ export class HarnessHub implements Bridge {
       summary: this.present(member.driver.id, detail.summary),
       permission: this.permission(member, detail.permission),
     }
+    done(messages.length)
+    return shown
   }
 
   private pendingPluginStarts = 0

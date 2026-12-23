@@ -238,7 +238,9 @@ Host 从启动起在内存里计数自己发出的字节（[traffic.ts](../apps/
 - **计什么。** 事件流每帧按排入发送的完整大小计一次，含心跳。中途断开时这可能大于对端实际收到的字节数。另计快照（`GET /snapshot`）与会话详情（`GET /tasks/:id`）的响应体。HTTP 头、分块编码与 TLS 记录不计入。
 - **怎么分。** 每一类有次数、字节数与 9 档大小分布（≤256 B、1、4、16、64、256 KiB、1、4 MiB 与更大）；每个会话有点名它的帧与它的详情响应；每条事件流有入口类别、开关时间、帧数、字节数与心跳数。会话至多保留 1000 个，已关闭的事件流保留最近 100 条。
 - **断流诊断。** 每条连接记录最大帧 `maxFrameBytes` 和等待排空次数 `drainWaits`。关闭时记录含剩余帧尾的待写字节 `pendingBytesAtClose`、未观察到排空进展的毫秒数 `stallMsAtClose`、其中 Host 事件循环没有在转的毫秒数 `loopLateMsAtClose` 和 `closeReason`。原因分为背压 `backpressure`、超过连接数上限 `evicted`、权限或凭据变化 `authorization-lost`、Host 停机 `host-stopping`、写入失败 `write-error` 和对端关闭 `peer-closed`。对端关闭无法区分页面切换和传输中断。计数不含正文、标题、设备 ID、设备名、地址或错误原文。
-- **Host 是否卡顿。** `loop` 是启动以来事件循环的延迟：p50、p99、最长，以及 50 毫秒定时器迟到达到 250 毫秒和 1 秒的次数，电脑睡眠也可能计入。`memory` 是读取时的进程内存。`slowReads` 是推送没有等到的会话读取次数。
+- **Host 是否卡顿。** `loop` 是启动以来事件循环的延迟：p50、p99、最长，以及 50 毫秒定时器迟到达到 250 毫秒和 1 秒的次数，电脑睡眠也可能计入；`loop.startup` 与 `loop.serving` 以开始监听为界分开计。`gc` 是新生代与其他垃圾回收的次数和用时。`memory` 是读取时的进程内存。`slowReads` 是推送没有等到的会话读取次数。
+- **被什么卡住。** 可能很长的同步工作用固定标签报告自己的用时与规模（[blocking.ts](../packages/core/src/node-kit/blocking.ts)，5 毫秒以下不报，嵌套的只算自己那段）。`blockers` 按标签累计；`stalls` 是最近 64 次达到 250 毫秒的停顿，各有迟到时间、垃圾回收、用时最多的 4 个标签与未归因的时间 `unattributedMs`，以及自上一次定时器起整个进程的 CPU 时间 `cpuMs`、其中内核为它工作的部分 `systemCpuMs`、主次缺页与被抢占次数。`cpuMs` 远小于迟到时间，说明进程没有在 CPU 上运行（等待换入内存、调度或磁盘，或电脑睡眠），此时标签只说明停在哪里；`systemCpuMs` 占了 `cpuMs` 的大半，说明时间花在系统换入内存或读写磁盘上，同样不是 Latch 的代码在算；`cpuMs` 相当而 `unattributedMs` 大，说明占用者还没有标签。`stalled` 是全部停顿的合计，`machine` 是读取时的系统负载与逻辑 CPU 数。达到 1 秒的停顿写一行日志，10 秒内至多一行。
+- **响应用时与会话大小。** 快照与会话详情从收到请求头计到响应体交给套接字（`ms`、`maxMs`），以及套接字全部取走（`finishedMs`、`finishedMaxMs`）。`largest` 是存储字节最多的 10 个会话的字节数与消息行数，只读长度，不遍历会话。
 - **谁能看。** `GET /link/api/traffic` 需要 `admin`，或 `host.sock` 上的匿名命令行；`pnpm latch traffic` 打印摘要，`--json` 打印原样。
 
 ## 客户端：事件流、凭据与版本门禁

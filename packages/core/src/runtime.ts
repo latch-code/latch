@@ -107,6 +107,8 @@ import {
   type HarnessHostOptions,
 } from '@latch-code/sdk'
 import { errorCodeOf, HOST_STOPPED, interruptedNote, runEndRecord } from './run-end.ts'
+import { blockingSection, timedSync } from './node-kit/blocking.ts'
+import { largestSessions, type SessionSize, type SizedBridge } from './node-kit/session-sizes.ts'
 import { isoTime, ReasoningTimer, RunClock } from './node-kit/timing.ts'
 import { SessionNotifications } from './node-kit/notifications.ts'
 import { redactKnownSecrets } from './node-kit/redact.ts'
@@ -792,7 +794,7 @@ function editableCopy(task: StoredTask): StoredTask {
   }
 }
 
-class HarnessRuntime implements Bridge {
+class HarnessRuntime implements Bridge, SizedBridge {
   private readonly fileTracking: RunFileTracking
   private readonly options: RuntimeOptions
   private readonly clock: () => number
@@ -887,6 +889,10 @@ class HarnessRuntime implements Bridge {
     return this.store.held?.() ?? []
   }
 
+  largestSessions(limit: number): SessionSize[] {
+    return largestSessions(this.store.sizes?.() ?? new Map(), this.state.tasks, limit)
+  }
+
   activityCounts(): { running: number; waiting: number } {
     let running = 0
     let waiting = 0
@@ -906,6 +912,7 @@ class HarnessRuntime implements Bridge {
     if (this.closed) return Promise.reject(new AppError(503, 'runtime-closed', 'Latch 服务已关闭'))
     return (this.starting ??= (async () => {
       this.state = await this.store.load()
+      const scanned = blockingSection('recovery.scan')
       // Only the sessions recovery changes are copied: what was loaded stays as it was until the commit lands.
       const recovered: RuntimeState = { ...this.state, tasks: { ...this.state.tasks } }
       let changed = false
@@ -952,6 +959,7 @@ class HarnessRuntime implements Bridge {
         task.messages.push(interruptedNote(at))
         changed = true
       }
+      scanned(() => Object.values(this.state.tasks).reduce((rows, task) => rows + task.messages.length, 0))
       if (changed) {
         // Recovery copied each session it changed, so the others are written as they are: not at all.
         await this.store.commit(recovered, { immutableTasks: true })
@@ -1416,10 +1424,15 @@ class HarnessRuntime implements Bridge {
 
   async listTasks(): Promise<DriverTaskSummary[]> {
     await this.ready()
-    return structuredClone(
-      Object.values(this.state.tasks)
-        .map(task => this.projected(task))
-        .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0)),
+    return timedSync(
+      'driver.list',
+      () =>
+        structuredClone(
+          Object.values(this.state.tasks)
+            .map(task => this.projected(task))
+            .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0)),
+        ),
+      tasks => tasks.length,
     )
   }
 
@@ -1471,6 +1484,7 @@ class HarnessRuntime implements Bridge {
 
   async detail(sessionId: string): Promise<DriverTaskDetail> {
     await this.ready()
+    const done = blockingSection('driver.detail')
     const task = this.task(this.state, sessionId)
     const active = task.summary.status === 'running' || task.summary.status === 'waiting-approval'
     const live = this.live.get(sessionId)
@@ -1482,7 +1496,7 @@ class HarnessRuntime implements Bridge {
     // A row in the state never changes (`editableMessage`), so it is shown as it is: the same object until it is edited.
     const messages = this.frozenDetailMessages(sessionId, task)
     const plan = currentTurnPlan(task.messages, task.plan)
-    return {
+    const detail: DriverTaskDetail = {
       ...structuredClone({
         ...(requestContext ? { requestContext } : {}),
         ...(contextSteps ? { contextSteps } : {}),
@@ -1503,6 +1517,8 @@ class HarnessRuntime implements Bridge {
       }),
       messages,
     }
+    done(messages.length)
+    return detail
   }
 
   /**

@@ -26,6 +26,7 @@ import {
 } from '@latch-code/protocol'
 import { AppError, type ModelMessage, type TeamPlanningRequest, type ToolCall } from '@latch-code/sdk'
 import type { AtomicWriteFs } from './node-kit/atomic.ts'
+import { blockingSection, timedSync } from './node-kit/blocking.ts'
 import { sha256Hex } from './node-kit/digest.ts'
 import { SessionFilesError, sessionFiles } from './node-kit/session-files.ts'
 import { ERROR_CODE, runEndSchema } from './run-end.ts'
@@ -92,6 +93,8 @@ export interface RuntimeStore {
   commit(state: RuntimeState, options?: { immutableTasks?: boolean }): Promise<void>
   /** Sessions on record whose stored state did not read back at load: not in the state, and not deleted. */
   held?(): readonly string[]
+  /** Bytes of each session's file, as last read or written. */
+  sizes?(): ReadonlyMap<string, number>
   close(): Promise<void>
 }
 
@@ -426,11 +429,20 @@ function createKeyOf(task: StoredTask): string | undefined {
 }
 
 function headerText(receipts: RuntimeState['receipts'], tombstones: RuntimeState['tombstones']): string {
-  return JSON.stringify({ receipts, ...(tombstones ? { tombstones } : {}) })
+  return timedSync(
+    'store.write.index',
+    () => JSON.stringify({ receipts, ...(tombstones ? { tombstones } : {}) }),
+    text => text.length,
+  )
 }
 
 function sessionStateText(task: StoredTask, receipts: string | undefined): string {
-  return `{"task":${JSON.stringify(task)}${receipts === undefined ? '' : `,"receipts":${receipts}`}}`
+  const json = timedSync(
+    'store.write.stringify',
+    () => JSON.stringify(task),
+    text => text.length,
+  )
+  return `{"task":${json}${receipts === undefined ? '' : `,"receipts":${receipts}`}}`
 }
 
 /** The receipts of `taskId` in `groups`, made on first use: filled one key at a time, never copied. */
@@ -567,6 +579,7 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
   async function commit(state: RuntimeState, commitOptions?: { immutableTasks?: boolean }): Promise<void> {
     return serializedIndex(async () => {
       if (!owned || !loaded || closed) throw new Error('Runtime store is not open')
+      const done = blockingSection('store.write.prepare')
       const immutable = commitOptions?.immutableTasks === true
       const ids = Object.keys(state.tasks)
       const previousIds = Object.keys(lastTasks)
@@ -635,6 +648,7 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
       lastReceipts = { ...state.receipts }
       lastReceiptsRef = state.receipts
       lastTombstones = state.tombstones ? { ...state.tombstones } : undefined
+      done(sessions.length)
       await files.commit({ sessions, order: ids, ...(header === undefined ? {} : { header }) })
       if (header !== undefined) durableIndex = new Set(Object.keys(index))
     })
@@ -808,6 +822,7 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
     held() {
       return heldIds
     },
+    sizes: () => files.sizes(),
     async close() {
       if (closed) return
       closed = true

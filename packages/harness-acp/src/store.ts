@@ -38,7 +38,7 @@ import type {
   UsageReport,
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { SessionFilesError, sessionFiles, type AtomicWriteFs } from '@latch-code/core/node-kit'
+import { blockingSection, SessionFilesError, sessionFiles, timedSync, type AtomicWriteFs } from '@latch-code/core/node-kit'
 import { ERROR_CODE, runEndSchema } from '@latch-code/core/run-end'
 import type { ConfigSource } from './mapping.ts'
 import { harnessQuota } from './quota.ts'
@@ -794,6 +794,8 @@ export interface AcpStore {
    * list of sessions is not whole while any is held.
    */
   held(): readonly string[]
+  /** Bytes of each session's file, as last read or written. */
+  sizes(): ReadonlyMap<string, number>
   close(): Promise<void>
 }
 
@@ -823,11 +825,20 @@ function inIndex(receipt: AcpReceipt, tasks: AcpState['tasks']): boolean {
 
 function headerText(state: AcpState, receipts: Record<string, AcpReceipt>): string {
   // `JSON.stringify` leaves the undefined members out.
-  return JSON.stringify({ ...state, version: undefined, tasks: undefined, receipts })
+  return timedSync(
+    'store.write.index',
+    () => JSON.stringify({ ...state, version: undefined, tasks: undefined, receipts }),
+    text => text.length,
+  )
 }
 
 function sessionStateText(task: AcpTask, receipts: string | undefined): string {
-  return `{"task":${JSON.stringify(task)}${receipts === undefined ? '' : `,"receipts":${receipts}`}}`
+  const json = timedSync(
+    'store.write.stringify',
+    () => JSON.stringify(task),
+    text => text.length,
+  )
+  return `{"task":${json}${receipts === undefined ? '' : `,"receipts":${receipts}`}}`
 }
 
 /** Each session's own receipts and those the index keeps (`inIndex`). */
@@ -1011,6 +1022,7 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
     },
     async write(state, changes) {
       if (!owned || !loaded || closed) throw new Error('ACP store is not open')
+      const done = blockingSection('store.write.prepare')
       const ids = Object.keys(state.tasks)
       const reordered = ids.length !== order.length || ids.some((id, i) => order[i] !== id)
       const candidates = new Set(changes.sessions === 'all' ? ids : changes.sessions)
@@ -1065,6 +1077,7 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
       }
       order = ids
       uncommittedSessions = candidates
+      done(sessions.length)
       await files.commit({ sessions, order: ids, ...(header === undefined ? {} : { header }) })
       uncommittedSessions = undefined
       headerNeededForHeld = false
@@ -1072,6 +1085,7 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
     held() {
       return heldIds
     },
+    sizes: () => files.sizes(),
     async close() {
       if (closed) return
       closed = true

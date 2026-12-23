@@ -10,6 +10,7 @@ import {
   opensTurn,
 } from '@latch-code/protocol'
 import type { Message, TaskDetail, TaskHistory, TaskHistoryFacts, TaskHistoryPage } from '@latch-code/protocol'
+import { timedSync } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
 import { frozenJson, isDeepFrozen } from './task-content.ts'
 
@@ -266,7 +267,8 @@ function fittedTurns(
  */
 export function historyTail(detail: TaskDetail, project: (detail: TaskDetail) => TaskDetail, watch?: HistoryWatch): TaskDetail {
   const all = detail.messages
-  const seen = watch && observeHistory(detail.summary.id, watch.messages ?? all, watch.revision)
+  const seen =
+    watch && timedSync('history.rewrites', () => observeHistory(detail.summary.id, watch.messages ?? all, watch.revision), all.length)
   const starts = turnStarts(all, all.length, HISTORY_TAIL_TURNS)
   const from = starts.at(-1) ?? 0
   if (from === 0 && isDeepFrozen(all)) {
@@ -296,7 +298,8 @@ export function historyPage(
   watch?: HistoryWatch,
 ): TaskHistoryPage {
   const all = detail.messages
-  const seen = watch && observeHistory(detail.summary.id, watch.messages ?? all, watch.revision)
+  const seen =
+    watch && timedSync('history.rewrites', () => observeHistory(detail.summary.id, watch.messages ?? all, watch.revision), all.length)
   const end = historyCursorIndex(all, cursor)
   const starts = turnStarts(all, end, HISTORY_PAGE_TURNS)
   // Only the rows that fit this page are projected; the rest of the detail is the newest page's concern.

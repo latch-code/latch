@@ -19,7 +19,9 @@ import { acquireDataDirLock, bootTime, readDataDirLock, writeHostState } from '.
 import { defaultPolicy } from '../src/policy.ts'
 import { CliPresenceBackend } from '../src/presence.ts'
 import { startServer } from '../src/server.ts'
-import { runLatch, type CliIO } from '../scripts/latch.ts'
+import { runLatch, trafficReport, type CliIO } from '../scripts/latch.ts'
+import { LoopHealth } from '../src/loop-health.ts'
+import { TrafficMeter } from '../src/traffic.ts'
 import { runRelayCommand } from '../scripts/latch-relay.ts'
 import { pnpmFromEnvironment } from '../../../scripts/supply-canaries.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -398,6 +400,9 @@ describe('latch CLI', () => {
     expect(output.stdout).toMatch(/快照响应\s+1\s+[\d.]+ (?:B|KiB)/u)
     expect(output.stdout).toMatch(/事件循环延迟：p50 [\d.]+ ms，p99 [\d.]+ ms，最长 [\d.]+ ms；达到 250 ms \d+ 次，达到 1 秒 \d+ 次/u)
     expect(output.stdout).toMatch(/内存：RSS [\d.]+ MiB/u)
+    expect(output.stdout).toMatch(/启动期间：p50 [\d.]+ ms.+\n {2}开始监听后：p50 [\d.]+ ms/u)
+    expect(output.stdout).toMatch(/快照响应用时：平均 \d+ ms，最长 [\d.]+ ms/u)
+    for (const section of ['垃圾回收：', '占用事件循环的同步工作', '最近的停顿', '最大的会话']) expect(output.stdout).toContain(section)
     expect(output.stdout).not.toContain('测试浏览器')
     const json = cli()
     expect(await json.latch('traffic', '--json', '--data-dir', t.dataDir)).toBe(0)
@@ -405,6 +410,71 @@ describe('latch CLI', () => {
     const missing = cli()
     expect(await missing.latch('traffic', '--data-dir', await temporaryDirectory())).toBe(1)
     expect(missing.output.stderr).toContain('没有可确认的运行中 Host')
+  })
+
+  it('prints what blocked the event loop, and still prints a summary that does not tell', () => {
+    const health = new LoopHealth()
+    const { loop, memory, ...unknown } = health.summary()
+    health.close()
+    const traffic = new TrafficMeter().summary()
+    const count = { count: 2, totalMs: 640, maxMs: 600, maxUnits: 3 * 1024 * 1024 }
+    const totals = {
+      count: 1,
+      lateMs: 900,
+      cpuMs: 150,
+      systemCpuMs: 20,
+      gcMs: 120,
+      labelledMs: 700,
+      majorFaults: 7_000,
+      minorFaults: 9_000,
+      involuntarySwitches: 3,
+    }
+    const report: Parameters<typeof trafficReport>[0] = {
+      ...traffic,
+      ...unknown,
+      loop,
+      memory,
+      blockers: [{ label: 'store.load.schema', ...count, startup: count, serving: { count: 0, totalMs: 0, maxMs: 0 } }],
+      stalls: [
+        {
+          at: '2026-11-01T08:00:00.000Z',
+          phase: 'startup',
+          lateMs: 900,
+          cpuMs: 150,
+          systemCpuMs: 20,
+          gcMs: 120,
+          majorFaults: 7_000,
+          minorFaults: 9_000,
+          involuntarySwitches: 3,
+          during: [{ label: 'driver.detail', ms: 700, units: 42 }],
+          unattributedMs: 80,
+        },
+      ],
+      stalled: { ...totals, startup: totals, serving: totals },
+      machine: { loadAverage: [40.5, 30, 20], cpus: 10 },
+      largest: [{ sessionId: 'task-a', bytes: 2048, messages: 12 }],
+    }
+    const text = trafficReport(report)
+    expect(text).toMatch(/store\.load\.schema\s+2\s+640 ms\s+600 ms\s+640 ms\s+0 ms\s+3145728 字符/u)
+    expect(text).toMatch(/2026-11-01 08:00:00\s+启动\s+900 ms\s+150 ms\s+20 ms\s+7000\s+120 ms\s+80 ms\s+driver\.detail 700 ms（42 行）/u)
+    expect(text).toContain('系统负载：40.5、30、20（1、5、15 分钟），10 个逻辑 CPU。')
+    expect(text).toMatch(/大部分时间 Host 没有在 CPU 上运行.+主缺页 7000 次、次缺页 9000 次/u)
+    const computing = trafficReport({ ...report, stalls: report.stalls!.map(stall => ({ ...stall, cpuMs: 800 })) })
+    expect(computing).not.toContain('没有在 CPU 上运行')
+    expect(computing).not.toContain('内核占')
+    // The time is there, but the system spent it: memory coming back in can be charged this way.
+    const paging = trafficReport({ ...report, stalls: report.stalls!.map(stall => ({ ...stall, cpuMs: 800, systemCpuMs: 700 })) })
+    expect(paging).toMatch(/CPU 800 ms 中内核占 700 ms：大半时间是系统在为 Host 工作/u)
+    expect(text).toMatch(/task-a\s+2\.0 KiB\s+12\n/u)
+
+    const { startup: _startup, serving: _serving, ...delays } = loop
+    const { ms: _ms, maxMs: _maxMs, finished: _f, finishedMs: _fm, finishedMaxMs: _fx, ...snapshot } = traffic.kinds.snapshot
+    const older = trafficReport({ ...traffic, kinds: { ...traffic.kinds, snapshot: { ...snapshot, count: 1 } }, loop: delays, memory })
+    expect(older).toContain('事件循环延迟：')
+    expect(older).toContain('快照响应')
+    for (const section of ['启动期间', '垃圾回收', '用时', '同步工作', '停顿（', '系统负载', '最近的停顿', '最大的会话'])
+      expect(older).not.toContain(section)
+    expect(trafficReport(traffic)).not.toContain('事件循环延迟')
   })
 
   it('exports diagnostics to a new 0600 file and never overwrites one', async () => {

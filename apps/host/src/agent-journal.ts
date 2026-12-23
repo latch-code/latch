@@ -3,7 +3,7 @@ import { lstat, mkdir, open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
-import { writeFileAtomic, type AtomicWriteFs } from '@latch-code/core/node-kit'
+import { timedSync, writeFileAtomic, type AtomicWriteFs } from '@latch-code/core/node-kit'
 
 interface JournalOptions {
   /** Below the data directory, created private; absent: the data directory itself. */
@@ -30,7 +30,12 @@ export interface JournalChange<Value> {
 }
 
 const DEFAULT_MAXIMUM_BYTES = 16 * 1024 * 1024
-const journalText = (state: unknown): string => JSON.stringify(state) + '\n'
+const journalText = (state: unknown): string =>
+  timedSync(
+    'journal.write',
+    () => JSON.stringify(state) + '\n',
+    text => text.length,
+  )
 
 /** Private domain state only. A recovered write publishes the same intent; it never calls an execution callback. */
 export class AgentJournal<State> {
@@ -105,7 +110,7 @@ export class AgentJournal<State> {
   read<T>(select: (state: Readonly<State>) => T): T
   read<T>(select?: (state: Readonly<State>) => T): T | State {
     if (this.pending) throw new AppError(503, 'agent-write-unknown', '修改结果尚未确认，请稍后同步。')
-    return structuredClone(select ? select(this.state) : this.state)
+    return timedSync('journal.clone', () => structuredClone(select ? select(this.state) : this.state))
   }
   hasPending(): boolean {
     return this.pending !== undefined
@@ -128,11 +133,11 @@ export class AgentJournal<State> {
           authorize()
           return structuredClone(value)
         }
-        const draft = structuredClone(this.state),
+        const draft = timedSync('journal.clone', () => structuredClone(this.state)),
           result = await apply(draft)
         authorize()
         if (result.changed !== false) {
-          if (!this.schema.safeParse(draft).success)
+          if (!timedSync('journal.write', () => this.schema.safeParse(draft).success))
             throw new AppError(409, 'agent-storage-limit', 'Agent 记录已达到容量上限，请先整理记录。')
           if (Buffer.byteLength(journalText(draft)) > (this.options.maximumBytes ?? DEFAULT_MAXIMUM_BYTES))
             throw new AppError(409, 'agent-storage-limit', 'Agent 记录已达到存储上限。')

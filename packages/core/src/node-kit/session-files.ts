@@ -2,6 +2,7 @@ import { webcrypto } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, unlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { syncDirectory, writeFileAtomic, type AtomicWriteFs } from './atomic.ts'
+import { blockingSection, timedSync } from './blocking.ts'
 import { sha256Hex } from './digest.ts'
 
 /**
@@ -121,6 +122,8 @@ export interface SessionFiles {
   commit(commit: SessionFilesCommit): Promise<void>
   /** Writes a single already-listed session file atomically without serializing behind unrelated sessions or `index.json`. */
   commitSession(id: string, state: string): Promise<void>
+  /** Bytes of each readable session's file, as last read or written. */
+  sizes(): ReadonlyMap<string, number>
 }
 
 /**
@@ -215,6 +218,7 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
   let unlinked = new Set<string>()
   /** SHA-256 of each listed session's file text, and of the index, as on disk. */
   const digests = new Map<string, string>()
+  const sizes = new Map<string, number>()
   let indexDigest: string | undefined
   let headerState: string | undefined
   // Keep a failed header write pending if the next commit only supplies session files.
@@ -255,6 +259,26 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
     sessionsDirReady = true
   }
 
+  /** SHA-256 of a session's file text, whose size is noted on the way. */
+  function digestOf(id: string, text: string, label: 'store.load.hash' | 'store.write.hash'): string {
+    const done = blockingSection(label)
+    const bytes = Buffer.from(text, 'utf8')
+    const digest = sha256Hex(bytes)
+    sizes.set(id, bytes.length)
+    done(bytes.length)
+    return digest
+  }
+
+  function encoded(id: string, text: string): Buffer<ArrayBuffer> {
+    const bytes = timedSync(
+      'store.write.encode',
+      () => Buffer.from(text, 'utf8'),
+      result => result.length,
+    )
+    sizes.set(id, bytes.length)
+    return bytes
+  }
+
   function replaceSession(id: string, data: string | Uint8Array): Promise<void> {
     // A later file or the directory sync can fail after this rename. A retry must recheck the attempted file.
     digests.delete(id)
@@ -272,7 +296,7 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
       } else if (text.length >= LARGE_SESSION_LENGTH) {
         large.push(entry)
       } else {
-        const digest = sha256Hex(text)
+        const digest = digestOf(id, text, 'store.write.hash')
         if (digests.get(id) === digest) continue
         small.push(entry)
         written.set(id, digest)
@@ -284,7 +308,7 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
     }
     // Encode each large session once. Hash and write it before allocating bytes for the next one.
     for (const [id, text] of large) {
-      const bytes = Buffer.from(text, 'utf8')
+      const bytes = encoded(id, text)
       const digest = Buffer.from(await webcrypto.subtle.digest('SHA-256', bytes)).toString('hex')
       if (digests.get(id) === digest) continue
       await ensureSessionsDir()
@@ -381,7 +405,7 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
       )
     let parts: ReturnType<SessionFilesParsers<H, S>['legacy']>
     try {
-      parts = parsers.legacy(legacy)
+      parts = timedSync('store.migrate', () => parsers.legacy(legacy), legacy.length)
     } catch (error) {
       throw new SessionFilesError('corrupt', messageOf(error))
     }
@@ -421,10 +445,11 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
           throw new SessionFilesError('corrupt', `${INDEX} is missing beside session files; restore it or move ${SESSIONS}/ aside`)
         return { sessions: [], held: [], unlisted: [] }
       }
-      const parsed = parseIndex(index)
+      const text = index
+      const parsed = timedSync('store.load.index', () => parseIndex(text), text.length)
       let header: H
       try {
-        header = parsers.header(parsed.state)
+        header = timedSync('store.load.index', () => parsers.header(parsed.state), text.length)
       } catch (error) {
         throw new SessionFilesError('corrupt', `${INDEX}: ${messageOf(error)}`)
       }
@@ -439,7 +464,7 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
         }
         let value: unknown
         try {
-          value = JSON.parse(text)
+          value = timedSync('store.load.parse', () => JSON.parse(text) as unknown, text.length)
         } catch {
           heldBack.push({ id, reason: 'unreadable' })
           return
@@ -447,12 +472,16 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
         try {
           if (typeof value !== 'object' || value === null || !('id' in value) || value.id !== id || !('state' in value))
             throw new Error('Session envelope mismatch')
-          read.set(id, parsers.session(id, value.state))
+          const { state } = value
+          read.set(
+            id,
+            timedSync('store.load.schema', () => parsers.session(id, state), text.length),
+          )
         } catch {
           heldBack.push({ id, reason: 'invalid' })
           return
         }
-        fileDigests.set(id, sha256Hex(text))
+        fileDigests.set(id, digestOf(id, text, 'store.load.hash'))
       })
       const loaded = {
         header,
@@ -462,7 +491,7 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
       // Everything is checked before any file changes: a store refused here is left exactly as it was.
       let removed: Iterable<string>
       try {
-        removed = parsers.verify(loaded).removed
+        removed = timedSync('store.load.assemble', () => parsers.verify(loaded).removed, loaded.sessions.length)
       } catch (error) {
         throw new SessionFilesError('corrupt', messageOf(error))
       }
@@ -499,11 +528,13 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
       let nextIndex: string | undefined
       let nextRemoved = removedOnDisk
       if (headerState !== undefined && (headerPending || reordered)) {
+        const done = blockingSection('store.write.index')
         const unchanged = indexText(order, headerState, removedOnDisk)
         if (removed.length || sha256Hex(unchanged) !== indexDigest) {
           nextRemoved = [...new Set([...removedOnDisk.filter(id => !unlinked.has(id) && !members.has(id)), ...removed])]
           nextIndex = indexText(order, headerState, nextRemoved)
         }
+        done(unchanged.length)
       }
       if (indexDigest === undefined && sessions.length) {
         // The first session of a new store: an index comes first, so that no session file is ever without one.
@@ -524,6 +555,7 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
       // Past the index the removal is on record: a file left by a failed unlink is removed by the next open.
       for (const id of removed) {
         digests.delete(id)
+        sizes.delete(id)
         if (
           await unlink(pathOf(id)).then(
             () => true,
@@ -540,7 +572,7 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
       if (!listed.includes(id)) throw new Error('A written session must be listed')
       const text = sessionText(id, state)
       if (text.length >= LARGE_SESSION_LENGTH) {
-        const bytes = Buffer.from(text, 'utf8')
+        const bytes = encoded(id, text)
         const digest = Buffer.from(await webcrypto.subtle.digest('SHA-256', bytes)).toString('hex')
         if (digests.get(id) === digest) return
         await ensureSessionsDir()
@@ -549,12 +581,14 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
         digests.set(id, digest)
         return
       }
-      const digest = sha256Hex(text)
+      const digest = digestOf(id, text, 'store.write.hash')
       if (digests.get(id) === digest) return
       await ensureSessionsDir()
       await replaceSession(id, text)
       await syncSessionsDir()
       digests.set(id, digest)
     },
+
+    sizes: () => sizes,
   }
 }

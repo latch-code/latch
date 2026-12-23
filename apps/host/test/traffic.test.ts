@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest'
-import { TRAFFIC_BUCKETS, TrafficMeter } from '../src/traffic.ts'
+import { randomUUID } from 'node:crypto'
+import type { TaskDetail } from '@latch-code/protocol'
+import { describe, expect, it, vi } from 'vitest'
+import { TRAFFIC_BUCKETS, TrafficMeter, type TrafficSummary } from '../src/traffic.ts'
+import { startTestHost } from './helpers/host.ts'
 
 function clock(start = Date.parse('2026-10-25T08:00:00.000Z')) {
   const state = { now: start }
@@ -33,8 +36,10 @@ describe('traffic meter', () => {
     meter.frame(phone, 'heartbeat', 13)
     meter.waitForDrain(phone)
     meter.waitForDrain(phone)
-    meter.response('detail', 5000, 'task-a')
-    meter.response('snapshot', 9000)
+    meter.response('detail', 5000, 30.04, 'task-a')
+    meter.response('detail', 0, 10, 'task-a')
+    meter.responseFinished('detail', 45)
+    meter.response('snapshot', 9000, 12)
     meter.slowRead()
     time.state.now += 60_000
     meter.close(phone, 'backpressure', 500, 2_010, 1_900)
@@ -44,8 +49,8 @@ describe('traffic meter', () => {
     expect(summary.since).toBe('2026-10-25T08:00:00.000Z')
     expect(summary.at).toBe('2026-10-25T08:01:00.000Z')
     expect(summary.sessions).toEqual([
-      { sessionId: 'task-a', frames: 2, frameBytes: 2000, details: 1, detailBytes: 5000 },
-      { sessionId: 'task-b', frames: 1, frameBytes: 80, details: 0, detailBytes: 0 },
+      { sessionId: 'task-a', frames: 2, frameBytes: 2000, details: 2, detailBytes: 5000, detailMs: 40, detailMaxMs: 30 },
+      { sessionId: 'task-b', frames: 1, frameBytes: 80, details: 0, detailBytes: 0, detailMs: 0, detailMaxMs: 0 },
     ])
     expect(summary.connections).toEqual([
       {
@@ -75,7 +80,8 @@ describe('traffic meter', () => {
       },
     ])
     expect(summary.slowReads).toBe(1)
-    expect(summary.kinds.snapshot).toMatchObject({ count: 1, bytes: 9000 })
+    expect(summary.kinds.snapshot).toMatchObject({ count: 1, bytes: 9000, ms: 12, maxMs: 12, finished: 0 })
+    expect(summary.kinds.detail).toMatchObject({ count: 2, ms: 40, maxMs: 30, finished: 1, finishedMs: 45, finishedMaxMs: 45 })
     expect(summary.kinds.heartbeat).toMatchObject({ count: 1, bytes: 13 })
   })
 
@@ -99,7 +105,7 @@ describe('traffic meter', () => {
 
   it('returns a copy, so a caller cannot change the counters', () => {
     const meter = new TrafficMeter()
-    meter.response('snapshot', 10)
+    meter.response('snapshot', 10, 1)
     const first = meter.summary()
     first.kinds.snapshot.count = 99
     first.kinds.snapshot.histogram[0] = 99
@@ -117,4 +123,37 @@ describe('traffic meter', () => {
     expect(summary.sessions[0]).toMatchObject({ sessionId: 'session-a', frames: 2, frameBytes: 100_900 })
     expect(summary.connections[0]).toMatchObject({ frames: 2, bytes: 100_900 })
   })
+})
+
+it('serves how long responses took and how large the sessions are, as opaque IDs and counts only', async () => {
+  const t = await startTestHost()
+  try {
+    const admin = await t.enroll({ scopes: ['view', 'run', 'approve:standard', 'admin'] })
+    const { sessionId: id } = await admin.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { prompt: 'unspoken words', requestId: randomUUID(), mode: 'chat' },
+    })
+    await vi.waitFor(async () => expect((await t.host.bridge.detail(id)).summary.status).toBe('idle'), 10_000)
+    await admin.json('snapshot')
+    const { messages } = await admin.json<TaskDetail>(`tasks/${id}`)
+    const body = await (await admin.request('traffic')).text()
+    expect(body).not.toContain('unspoken words')
+    expect(body).not.toContain(t.dataDir)
+    const { largest, kinds, sessions, stalled, machine } = JSON.parse(body) as TrafficSummary
+    const totals = ['count', 'cpuMs', 'gcMs', 'involuntarySwitches', 'labelledMs', 'lateMs', 'majorFaults', 'minorFaults', 'systemCpuMs']
+    expect(Object.keys(stalled).sort()).toEqual([...totals, 'serving', 'startup'].sort())
+    expect(Object.keys(stalled.serving).sort()).toEqual(totals)
+    expect(Object.keys(machine).sort()).toEqual(['cpus', 'loadAverage'])
+    expect(largest).toHaveLength(1)
+    expect(Object.keys(largest[0]!).sort()).toEqual(['bytes', 'messages', 'sessionId'])
+    expect(largest[0]).toMatchObject({ sessionId: id, messages: messages.length })
+    expect(largest[0]!.bytes).toBeGreaterThan(0)
+    for (const kind of [kinds.snapshot, kinds.detail]) {
+      expect(kind.maxMs).toBeGreaterThan(0)
+      expect(kind.ms).toBeGreaterThanOrEqual(kind.maxMs)
+    }
+    expect(sessions.find(session => session.sessionId === id)?.detailMaxMs).toBeGreaterThan(0)
+  } finally {
+    await t.close()
+  }
 })

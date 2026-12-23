@@ -31,7 +31,7 @@ import {
   type WorkspaceInfo,
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { canonicalJson, sha256Hex, redactKnownSecrets, redactSecrets } from '@latch-code/core/node-kit'
+import { BLOCKING_UNITS, canonicalJson, sha256Hex, redactKnownSecrets, redactSecrets } from '@latch-code/core/node-kit'
 import { AuditLog, readLatestAuditRecord, verifyAuditFile, type AuditActor } from '../src/audit.ts'
 import { RELAY_USAGE, RelayCliError, runRelayCommand } from './latch-relay.ts'
 import { createOfflineTicket } from '../src/auth.ts'
@@ -80,8 +80,8 @@ import {
   type PresencePolicy,
 } from '../src/presence.ts'
 import { isLatchTerminal } from '../src/terminal/environment.ts'
-import type { HostHealth } from '../src/loop-health.ts'
-import { TRAFFIC_KINDS, type TrafficKind, type TrafficSummary } from '../src/traffic.ts'
+import type { Blocker, HostHealth, LoopDelay, LoopStall, StallTotals } from '../src/loop-health.ts'
+import { TRAFFIC_KINDS, type ResponseTimes, type TrafficCount, type TrafficKind, type TrafficSummary } from '../src/traffic.ts'
 import { CLI_PROGRAM, PACKAGED, cliStopCommand, developmentProfile } from '../src/distribution.ts'
 import { readCodeBuild } from '../src/ui-build.ts'
 import { runStop } from './stop-core.ts'
@@ -681,6 +681,8 @@ const TRAFFIC_LABELS: Record<TrafficKind, string> = {
   detail: '会话详情响应',
 }
 const SHOWN_SESSIONS = 10
+const SHOWN_BLOCKERS = 10
+const SHOWN_STALLS = 10
 
 function bytesText(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -705,13 +707,136 @@ function timeText(iso: string): string {
   return iso.replace('T', ' ').slice(0, 19)
 }
 
-/** What a Host reports; one started from an older build has no health to report. */
-type TrafficReport = Omit<TrafficSummary, keyof HostHealth | 'slowReads'> & Partial<Pick<TrafficSummary, keyof HostHealth | 'slowReads'>>
+/** What a Host reports; one started from an older build has no health to report, or less of it. */
+type TrafficReport = Omit<TrafficSummary, keyof HostHealth | 'kinds' | 'largest' | 'slowReads'>
+  & Partial<Pick<TrafficSummary, Exclude<keyof HostHealth, 'loop'> | 'largest' | 'slowReads'>> & {
+    kinds: Record<TrafficKind, TrafficCount & Partial<ResponseTimes>>
+    loop?: LoopDelay & Partial<HostHealth['loop']>
+  }
 
-function healthText({ loop, memory, slowReads }: TrafficReport): string[] {
+function delayText(loop: LoopDelay): string {
+  return `p50 ${loop.p50Ms} ms，p99 ${loop.p99Ms} ms，最长 ${loop.maxMs} ms；达到 250 ms ${loop.delaysOver250Ms} 次，达到 1 秒 ${loop.delaysOver1000Ms} 次。`
+}
+
+const UNIT_LABELS = { chars: '字符', rows: '行', sessions: '个会话', schedules: '个定时任务' }
+
+function unitsText(label: Blocker['label'], units: number | undefined): string {
+  if (units === undefined) return '—'
+  // A newer Host may know labels this command does not.
+  const unit = (BLOCKING_UNITS as Partial<typeof BLOCKING_UNITS>)[label]
+  return unit === 'bytes' ? bytesText(units) : unit ? `${units} ${UNIT_LABELS[unit]}` : String(units)
+}
+
+function responseText(name: string, { count, ms, maxMs, finished, finishedMs, finishedMaxMs }: TrafficReport['kinds']['detail']): string[] {
+  if (ms === undefined || maxMs === undefined || !count) return []
+  const sent = finished && finishedMs !== undefined ? `；发完平均 ${Math.round(finishedMs / finished)} ms，最长 ${finishedMaxMs} ms` : ''
+  return [`${name}用时：平均 ${Math.round(ms / count)} ms，最长 ${maxMs} ms${sent}。`]
+}
+
+function stalledText(name: string, { count, lateMs, cpuMs, systemCpuMs, gcMs, labelledMs, ...uses }: StallTotals): string {
+  return `${name} ${count} 次共 ${lateMs} ms，其间 CPU ${cpuMs} ms（内核 ${systemCpuMs} ms），GC ${gcMs} ms，有标签的工作 ${labelledMs} ms；主缺页 ${uses.majorFaults} 次，次缺页 ${uses.minorFaults} 次，被抢占 ${uses.involuntarySwitches} 次。`
+}
+
+/** Whether the Host was running at all in the stalls shown; nothing when it was, most of the time. */
+function offCpuText(stalls: LoopStall[]): string[] {
+  const sum = (key: 'lateMs' | 'cpuMs' | 'systemCpuMs' | 'majorFaults' | 'minorFaults' | 'involuntarySwitches') =>
+    stalls.reduce((total, stall) => total + stall[key], 0)
+  const lateMs = sum('lateMs')
+  const cpuMs = sum('cpuMs')
+  const systemCpuMs = sum('systemCpuMs')
+  // Memory brought back in may be charged to the process as system time: then the CPU time is there, but not Latch's.
+  if (cpuMs * 3 >= lateMs)
+    return systemCpuMs * 2 >= cpuMs && lateMs > 0
+      ? [
+          `所列停顿共 ${Math.round(lateMs)} ms，CPU ${Math.round(cpuMs)} ms 中内核占 ${Math.round(systemCpuMs)} ms：大半时间是系统在为 Host 工作（缺页、换入内存或磁盘），不是 Latch 的代码在算，其间主缺页 ${sum('majorFaults')} 次、次缺页 ${sum('minorFaults')} 次。\n`,
+        ]
+      : []
+  return [
+    `所列停顿共 ${Math.round(lateMs)} ms，CPU 只用了 ${Math.round(cpuMs)} ms：大部分时间 Host 没有在 CPU 上运行（缺页、调度、等待磁盘或电脑睡眠），其间主缺页 ${sum('majorFaults')} 次、次缺页 ${sum('minorFaults')} 次、被抢占 ${sum('involuntarySwitches')} 次。\n`,
+  ]
+}
+
+/** What held the event loop, and the sessions whose size may explain it. */
+function blockingText({ blockers, stalls, stalled, largest, kinds }: TrafficReport): string[] {
+  const lines = [...responseText('快照响应', kinds.snapshot), ...responseText('会话详情响应', kinds.detail)]
+  if (lines.length) lines.push('')
+  if (blockers)
+    lines.push(
+      `占用事件循环的同步工作（单次 5 ms 以上，按总时间，最多 ${SHOWN_BLOCKERS} 项）`,
+      blockers.length
+        ? table([
+            ['标签', '次数', '总计', '最长', '启动', '运行', '单次最大'],
+            ...blockers
+              .slice(0, SHOWN_BLOCKERS)
+              .map(({ label, count, totalMs, maxMs, maxUnits, startup, serving }) => [
+                label,
+                String(count),
+                `${totalMs} ms`,
+                `${maxMs} ms`,
+                `${startup.totalMs} ms`,
+                `${serving.totalMs} ms`,
+                unitsText(label, maxUnits),
+              ]),
+          ])
+        : '（没有）\n',
+    )
+  if (stalls)
+    lines.push(
+      ...(stalled
+        ? [
+            stalledText('停顿（250 ms 以上）', stalled),
+            stalledText('  启动期间', stalled.startup),
+            stalledText('  开始监听后', stalled.serving),
+          ]
+        : []),
+      `最近的停顿（250 ms 以上，最多 ${SHOWN_STALLS} 次）`,
+      stalls.length
+        ? table([
+            ['结束时间', '阶段', '迟到', 'CPU', '内核', '主缺页', 'GC', '未归因', '期间'],
+            ...stalls
+              .slice(-SHOWN_STALLS)
+              .map(({ at, phase, lateMs, cpuMs, systemCpuMs, majorFaults, gcMs, during, unattributedMs }) => [
+                timeText(at),
+                phase === 'startup' ? '启动' : '运行',
+                `${lateMs} ms`,
+                `${cpuMs} ms`,
+                `${systemCpuMs} ms`,
+                String(majorFaults),
+                `${gcMs} ms`,
+                `${unattributedMs} ms`,
+                during
+                  .map(({ label, ms, units }) => `${label} ${ms} ms${units === undefined ? '' : `（${unitsText(label, units)}）`}`)
+                  .join('、') || '—',
+              ]),
+          ])
+        : '（没有）\n',
+      ...offCpuText(stalls.slice(-SHOWN_STALLS)),
+    )
+  if (largest)
+    lines.push(
+      '最大的会话（按存储字节）',
+      largest.length
+        ? table([
+            ['会话 ID', '字节', '消息行'],
+            ...largest.map(session => [session.sessionId, bytesText(session.bytes), String(session.messages)]),
+          ])
+        : '（没有）\n',
+    )
+  return lines
+}
+
+function healthText({ loop, gc, machine, memory, slowReads }: TrafficReport): string[] {
   if (!loop || !memory) return []
   return [
-    `事件循环延迟：p50 ${loop.p50Ms} ms，p99 ${loop.p99Ms} ms，最长 ${loop.maxMs} ms；达到 250 ms ${loop.delaysOver250Ms} 次，达到 1 秒 ${loop.delaysOver1000Ms} 次。`,
+    `事件循环延迟：${delayText(loop)}`,
+    ...(loop.startup ? [`  启动期间：${delayText(loop.startup)}`] : []),
+    ...(loop.serving ? [`  开始监听后：${delayText(loop.serving)}`] : []),
+    ...(gc
+      ? [
+          `垃圾回收：新生代 ${gc.minor.count} 次共 ${gc.minor.totalMs} ms，最长 ${gc.minor.maxMs} ms；其他 ${gc.major.count} 次共 ${gc.major.totalMs} ms，最长 ${gc.major.maxMs} ms。`,
+        ]
+      : []),
+    ...(machine ? [`系统负载：${machine.loadAverage.join('、')}（1、5、15 分钟），${machine.cpus} 个逻辑 CPU。`] : []),
     `内存：RSS ${bytesText(memory.rss)}，堆 ${bytesText(memory.heapUsed)} / ${bytesText(memory.heapTotal)}，外部 ${bytesText(memory.external)}（ArrayBuffer ${bytesText(memory.arrayBuffers)}）。`,
     `推送未等到的会话读取：${slowReads ?? 0} 次。`,
     '',
@@ -719,7 +844,7 @@ function healthText({ loop, memory, slowReads }: TrafficReport): string[] {
 }
 
 /** Numbers only: the summary holds counts, enums and opaque session IDs, never content or names. */
-function trafficReport(summary: TrafficReport): string {
+export function trafficReport(summary: TrafficReport): string {
   const bounds = summary.buckets.map(bound => `≤${boundText(bound)}`)
   const kinds = table([
     ['类别', '次数', '字节', '平均', ...bounds, '更大'],
@@ -770,6 +895,7 @@ function trafficReport(summary: TrafficReport): string {
     '计入事件流每帧的文本与快照、会话详情的响应体；不含 HTTP 头、分块编码与 TLS。',
     '',
     ...healthText(summary),
+    ...blockingText(summary),
     kinds,
     `会话（按字节，最多 ${SHOWN_SESSIONS} 个）`,
     sessionTable + more,

@@ -1,5 +1,5 @@
 import { types } from 'node:util'
-import { redactKnownSecrets } from '@latch-code/core/node-kit'
+import { redactKnownSecrets, timedSync } from '@latch-code/core/node-kit'
 import { looksSecret, isSafeMcpUiUri, simulatorInputDetail, simulatorInputOptions, simulatorInputTool } from '@latch-code/protocol'
 import type { Approval, DataScope, Message, TaskDetail, ToolDetail } from '@latch-code/protocol'
 import type { ConversationText } from '@latch-code/sdk'
@@ -319,7 +319,11 @@ export function frozenJson(value: object): string | undefined {
   const cached = FROZEN_JSON.get(value)
   if (cached !== undefined) return cached
   if (!isDeepFrozen(value)) return undefined
-  const json = JSON.stringify(value) ?? 'null'
+  const json = timedSync(
+    'response.row',
+    () => JSON.stringify(value) ?? 'null',
+    text => text.length,
+  )
   FROZEN_JSON.set(value, json)
   return json
 }

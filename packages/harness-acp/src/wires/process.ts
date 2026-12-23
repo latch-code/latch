@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { Readable, Writable } from 'node:stream'
+import { timedSync } from '@latch-code/core/node-kit'
 
 export interface ExitInfo {
   code: number | null
@@ -169,7 +170,8 @@ export class AgentProcess {
     this.exited = new Promise(resolve => {
       this.resolveExited = resolve
     })
-    if (events.record || events.text) child.stdout.on('data', (chunk: Buffer) => this.onData(chunk))
+    if (events.record || events.text)
+      child.stdout.on('data', (chunk: Buffer) => timedSync('agent.output', () => this.onData(chunk), chunk.length))
     child.stderr.on('data', (chunk: Buffer) => this.onStderr(chunk))
     child.stdin.on('drain', () => this.onDrain())
     // EPIPE after the agent exits is expected; the exit path reports it.
@@ -355,7 +357,7 @@ export class AgentProcess {
     if (!text.trim()) return
     let message: unknown
     try {
-      message = JSON.parse(text)
+      message = timedSync('agent.line', () => JSON.parse(text) as unknown, raw.length)
     } catch {
       message = undefined
     }

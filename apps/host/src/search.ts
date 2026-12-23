@@ -1,3 +1,4 @@
+import { blockingSection } from '@latch-code/core/node-kit'
 import type { Message, SearchResults, TaskDetail, TaskSummary } from '@latch-code/protocol'
 
 interface SearchSource {
@@ -62,6 +63,7 @@ export class SessionSearch {
             truncated = true
             break
           }
+          const scanned = blockingSection('search.scan')
           cached = {
             updatedAt: summary.updatedAt,
             messages: detail.messages
@@ -77,6 +79,7 @@ export class SessionSearch {
             total -= characters(this.cache.get(oldest)!)
             this.cache.delete(oldest)
           }
+          scanned(detail.messages.length)
         } catch {
           // A removed or unavailable session must not prevent searches in the rest.
           continue
@@ -85,6 +88,7 @@ export class SessionSearch {
         }
       }
       if (visible && !visible(summary)) continue
+      const scanned = blockingSection('search.scan')
       for (const message of cached.messages) {
         if (this.now() - started >= this.budget) {
           truncated = true
@@ -108,6 +112,7 @@ export class SessionSearch {
           archived: summary.archived === true,
         })
       }
+      scanned(cached.messages.length)
       if (truncated) break
     }
     return { hits, truncated }

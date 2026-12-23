@@ -462,7 +462,7 @@ Android 的 `question` 场景检查非阻塞的纯选项题，`question-form` �
 | `stream` | 按网页的请求打开事件流，假 Agent 在最大会话上输出 500 段文字与 4 次工具调用：各类帧的数量与字节、最大帧、关闭原因 |
 | `idle` | 同一事件流保持连接、没有任务时 30 秒内的帧与内存变化 |
 
-各块的 `host` 是该时段 Host 进程内的事件循环延迟（含 10 ms 采样间隔）、CPU、GC 与内存，`loopSinceStart` 是 Host 自己从启动起的计数（不含读入会话）。客户端在另一个进程，它的解析不计入。
+各块的 `host` 是该时段 Host 进程内的事件循环延迟（含 10 ms 采样间隔）、CPU、GC 与内存，`loopSinceStart` 是 Host 自己从启动起的计数（含读入会话）。`opens.held` 与末尾的 `held` 是两个 Host 各自报告的[停顿归因](STREAMING.md#流量计数)：占用事件循环的标签、每次停顿、响应用时与最大的会话。客户端在另一个进程，它的解析不计入。
 
 `host.profile` 是同一时段的 CPU profile 汇总：按自身时间（`topSelf`）、按本仓库函数及其调用的外部代码（`topOwn`）、按包含时间（`topTotal`），空闲与 GC 单列，`busyRuns` 是最长的连续忙碌段。行号已按源码映射换算。`--profile-dir <目录>` 另存 `.cpuprofile`；采样会抬高 `loopUtilization`，只比较 `meta.profiled` 相同的两次，或用 `--no-profile`。前后对比看 `meta.shape` 与 `meta.sizes` 相同、`meta.loadAverage` 相近的两次；macOS 会压缩闲置内存，`rss` 起伏很大，留存内存看 `memoryAfterGc.heapUsed`。
 

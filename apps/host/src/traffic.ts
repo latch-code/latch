@@ -1,3 +1,4 @@
+import type { SessionSize } from '@latch-code/core/node-kit'
 import type { ListenerClass } from '@latch-code/protocol'
 import type { HostHealth } from './loop-health.ts'
 
@@ -19,7 +20,8 @@ export const TRAFFIC_KINDS = [
   'detail',
 ] as const
 export type TrafficKind = (typeof TRAFFIC_KINDS)[number]
-export type FrameKind = Exclude<TrafficKind, 'snapshot' | 'detail'>
+export type ResponseKind = 'snapshot' | 'detail'
+export type FrameKind = Exclude<TrafficKind, ResponseKind>
 
 const MAX_SESSIONS = 1000
 const MAX_CLOSED = 100
@@ -31,6 +33,17 @@ export interface TrafficCount {
   histogram: number[]
 }
 
+/** How long the Host took, from having the request's headers. */
+export interface ResponseTimes {
+  /** Until the body was handed to the socket (a 304: its headers), summed over `count` responses. */
+  ms: number
+  maxMs: number
+  /** Until the socket had taken the whole body, over the `finished` responses that got there. */
+  finished: number
+  finishedMs: number
+  finishedMaxMs: number
+}
+
 export interface SessionTraffic {
   sessionId: string
   /** Event-stream frames naming this session (`task-state`, `task-delta`, `task-messages`, `tasks-invalidated`), over all connections. */
@@ -39,6 +52,9 @@ export interface SessionTraffic {
   /** Responses to `GET /tasks/:id`. */
   details: number
   detailBytes: number
+  /** `ResponseTimes.ms` and `maxMs` over those responses. */
+  detailMs: number
+  detailMaxMs: number
 }
 
 /** What the Host observed. A peer close does not distinguish navigation from a broken transport. */
@@ -73,13 +89,15 @@ export interface TrafficSummary extends HostHealth {
   since: string
   at: string
   buckets: number[]
-  kinds: Record<TrafficKind, TrafficCount>
+  kinds: Record<FrameKind, TrafficCount> & Record<ResponseKind, TrafficCount & ResponseTimes>
   /** At most 1000 sessions, most bytes first. */
   sessions: SessionTraffic[]
   /** Open streams, then up to 100 recently closed ones, newest first. */
   connections: ConnectionTraffic[]
   /** Session reads that took too long for the broadcast that wanted them, which went on without them. */
   slowReads: number
+  /** The 10 largest sessions by stored bytes. */
+  largest: SessionSize[]
 }
 
 /** The meter's handle for one event stream. */
@@ -91,6 +109,17 @@ function emptyCount(): TrafficCount {
   return { count: 0, bytes: 0, histogram: Array.from({ length: TRAFFIC_BUCKETS.length + 1 }, () => 0) }
 }
 
+function emptyResponses(): TrafficCount & ResponseTimes {
+  return { ...emptyCount(), ms: 0, maxMs: 0, finished: 0, finishedMs: 0, finishedMaxMs: 0 }
+}
+
+const round = (ms: number) => Math.round(ms * 10) / 10
+
+function roundedTimes(count: TrafficCount & ResponseTimes): TrafficCount & ResponseTimes {
+  const { ms, maxMs, finishedMs, finishedMaxMs } = count
+  return { ...count, ms: round(ms), maxMs: round(maxMs), finishedMs: round(finishedMs), finishedMaxMs: round(finishedMaxMs) }
+}
+
 function bucketOf(bytes: number): number {
   const index = TRAFFIC_BUCKETS.findIndex(bound => bytes <= bound)
   return index < 0 ? TRAFFIC_BUCKETS.length : index
@@ -99,7 +128,7 @@ function bucketOf(bytes: number): number {
 /** In-memory counters, reset when the Host restarts; the baseline for measuring later changes to synchronisation. */
 export class TrafficMeter {
   private readonly since: number
-  private readonly kinds: Record<TrafficKind, TrafficCount> = {
+  private readonly kinds: TrafficSummary['kinds'] = {
     'task-state': emptyCount(),
     'task-delta': emptyCount(),
     'task-messages': emptyCount(),
@@ -110,8 +139,8 @@ export class TrafficMeter {
     'app.updated': emptyCount(),
     'agent-room.live': emptyCount(),
     heartbeat: emptyCount(),
-    snapshot: emptyCount(),
-    detail: emptyCount(),
+    snapshot: emptyResponses(),
+    detail: emptyResponses(),
   }
   /** Least recently counted first. */
   private readonly sessions = new Map<string, SessionTraffic>()
@@ -162,14 +191,27 @@ export class TrafficMeter {
     if (connection) connection.drainWaits++
   }
 
-  /** One response body: the snapshot, or a session's detail. */
-  response(kind: 'snapshot' | 'detail', bytes: number, sessionId?: string): void {
+  /** One response body, `ms` after its request: the snapshot, or a session's detail. */
+  response(kind: ResponseKind, bytes: number, ms: number, sessionId?: string): void {
     this.add(kind, bytes)
+    const times = this.kinds[kind]
+    times.ms += ms
+    times.maxMs = Math.max(times.maxMs, ms)
     if (kind === 'detail' && sessionId !== undefined) {
       const session = this.session(sessionId)
       session.details++
       session.detailBytes += bytes
+      session.detailMs += ms
+      session.detailMaxMs = Math.max(session.detailMaxMs, ms)
     }
+  }
+
+  /** The socket took the whole of such a response, `ms` after its request. */
+  responseFinished(kind: ResponseKind, ms: number): void {
+    const times = this.kinds[kind]
+    times.finished++
+    times.finishedMs += ms
+    times.finishedMaxMs = Math.max(times.finishedMaxMs, ms)
   }
 
   slowRead(): void {
@@ -190,13 +232,15 @@ export class TrafficMeter {
     if (this.closed.length > MAX_CLOSED) this.closed.length = MAX_CLOSED
   }
 
-  summary(): Omit<TrafficSummary, keyof HostHealth> {
+  summary(): Omit<TrafficSummary, keyof HostHealth | 'largest'> {
     return structuredClone({
       since: new Date(this.since).toISOString(),
       at: new Date(this.now()).toISOString(),
       buckets: [...TRAFFIC_BUCKETS],
-      kinds: this.kinds,
-      sessions: [...this.sessions.values()].toSorted((a, b) => b.frameBytes + b.detailBytes - (a.frameBytes + a.detailBytes)),
+      kinds: { ...this.kinds, snapshot: roundedTimes(this.kinds.snapshot), detail: roundedTimes(this.kinds.detail) },
+      sessions: [...this.sessions.values()]
+        .toSorted((a, b) => b.frameBytes + b.detailBytes - (a.frameBytes + a.detailBytes))
+        .map(session => ({ ...session, detailMs: round(session.detailMs), detailMaxMs: round(session.detailMaxMs) })),
       connections: [...[...this.open.values()].toReversed(), ...this.closed],
       slowReads: this.slowReads,
     })
@@ -213,7 +257,7 @@ export class TrafficMeter {
   private session(sessionId: string): SessionTraffic {
     let session = this.sessions.get(sessionId)
     if (session) this.sessions.delete(sessionId)
-    else session = { sessionId, frames: 0, frameBytes: 0, details: 0, detailBytes: 0 }
+    else session = { sessionId, frames: 0, frameBytes: 0, details: 0, detailBytes: 0, detailMs: 0, detailMaxMs: 0 }
     this.sessions.set(sessionId, session)
     if (this.sessions.size > MAX_SESSIONS) this.sessions.delete(this.sessions.keys().next().value!)
     return session

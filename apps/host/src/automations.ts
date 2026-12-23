@@ -23,7 +23,7 @@ import type {
 } from '@latch-code/protocol'
 import { GENERAL_AGENT_ID, MODEL_EFFORT } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { canonicalJson, sha256Hex, type AtomicWriteFs } from '@latch-code/core/node-kit'
+import { canonicalJson, sha256Hex, timedSync, type AtomicWriteFs } from '@latch-code/core/node-kit'
 import { AgentJournal } from './agent-journal.ts'
 import type { AuditActor, AuditLog } from './audit.ts'
 import { CUSTOM_AGENT_ID, type AgentActor } from './custom-agents.ts'
@@ -893,8 +893,10 @@ export class Automations {
       await this.eachRow(this.journal.read().rows, async item => {
         if (item.attempt?.sessionId) await this.settle(item)
       })
-      const earliest = [...this.journal.read().rows].sort((a, b) =>
-        (a.automation.nextRunAt ?? '').localeCompare(b.automation.nextRunAt ?? ''),
+      const earliest = timedSync(
+        'automations.tick',
+        () => [...this.journal.read().rows].sort((a, b) => (a.automation.nextRunAt ?? '').localeCompare(b.automation.nextRunAt ?? '')),
+        rows => rows.length,
       )
       await this.eachRow(earliest, item => this.check(item))
     } finally {

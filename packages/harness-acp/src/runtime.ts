@@ -135,8 +135,10 @@ import {
   type SteerOutcome,
 } from '@latch-code/sdk'
 import {
+  blockingSection,
   canonicalJson,
   isoTime,
+  largestSessions,
   maskKnownSecrets,
   maskKnownSecretsIn,
   ReasoningTimer,
@@ -144,7 +146,10 @@ import {
   redactKnownSecrets,
   RunClock,
   sha256Hex,
+  timedSync,
   writeFileAtomic,
+  type SessionSize,
+  type SizedBridge,
 } from '@latch-code/core/node-kit'
 import { errorCodeOf, interruptedNote, runEndRecord } from '@latch-code/core/run-end'
 import {
@@ -1217,7 +1222,7 @@ function hasUnsettledChildren(live: Live | undefined, taskId: string): boolean {
   return false
 }
 
-export class AgentRuntime implements Bridge {
+export class AgentRuntime implements Bridge, SizedBridge {
   /** Sessions whose options on a service model were kept already (`noteServiceOptions`). */
   private readonly servicesNoted = new WeakSet<AcpTask>()
   private state: AcpState = emptyAcpState()
@@ -1533,6 +1538,10 @@ export class AgentRuntime implements Bridge {
     return this.store.held()
   }
 
+  largestSessions(limit: number): SessionSize[] {
+    return largestSessions(this.store.sizes(), this.state.tasks, limit)
+  }
+
   activityCounts(): { running: number; waiting: number } {
     let running = 0
     let waiting = 0
@@ -1553,6 +1562,7 @@ export class AgentRuntime implements Bridge {
       }
       await Promise.all([this.commandCache.load(), this.extensionReports.load()])
       this.loaded = true
+      const scanned = blockingSection('recovery.scan')
       const changed = new Set<string>()
       for (const task of Object.values(this.state.tasks)) {
         // A restart can interrupt a flag change after ACP reported but before the chosen launch was committed.
@@ -1605,6 +1615,7 @@ export class AgentRuntime implements Bridge {
         this.touch(task)
         changed.add(task.summary.id)
       }
+      scanned(() => Object.values(this.state.tasks).reduce((rows, task) => rows + task.messages.length, 0))
       if (changed.size) {
         // Only the sessions recovery changed are written again.
         for (const id of changed) this.invalidateCaches(id)
@@ -1658,10 +1669,15 @@ export class AgentRuntime implements Bridge {
   async listTasks(): Promise<DriverTaskSummary[]> {
     await this.ready()
     const tasks = Object.values(this.state.tasks)
-    return structuredClone(
-      (this.unpublishedImports.size ? tasks.filter(task => !this.unpublishedImports.has(task.summary.id)) : tasks)
-        .map(task => this.projected(task))
-        .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0)),
+    return timedSync(
+      'driver.list',
+      () =>
+        structuredClone(
+          (this.unpublishedImports.size ? tasks.filter(task => !this.unpublishedImports.has(task.summary.id)) : tasks)
+            .map(task => this.projected(task))
+            .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0)),
+        ),
+      tasks.length,
     )
   }
 
@@ -1695,6 +1711,7 @@ export class AgentRuntime implements Bridge {
 
   async detail(sessionId: string): Promise<DriverTaskDetail> {
     await this.ready()
+    const done = blockingSection('driver.detail')
     const task = this.task(sessionId)
     const run = this.runs.get(sessionId)
     const active = isActive(task.summary) || (run !== undefined && this.preparing(task, run))
@@ -1849,6 +1866,7 @@ export class AgentRuntime implements Bridge {
       // Frozen array shared with Host readers so `observeHistory` and entity caches hit O(1) reference equality.
       messages: cached.messages,
     }
+    done(cached.messages.length)
     return detail
   }
 

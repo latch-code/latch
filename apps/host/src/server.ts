@@ -324,7 +324,7 @@ import {
   type SessionFolder,
 } from '@latch-code/sdk'
 import { MODE_CONFIG_ID, PluginRegistry, modeChange, type RegisteredHarnessOffer } from '@latch-code/core'
-import { canonicalJson, sha256Hex, redactKnownSecrets, syncDirectory } from '@latch-code/core/node-kit'
+import { blockingSection, canonicalJson, sha256Hex, redactKnownSecrets, syncDirectory, timedSync } from '@latch-code/core/node-kit'
 import {
   assertCommandVersion,
   cachedResolveCommand,
@@ -649,7 +649,7 @@ import type { HostInfo } from './host-state.ts'
 import { HostLifecycle, hostStateInputSchema, launchIgnoredSchema } from './lifecycle.ts'
 import { HostComputer, KEEP_AWAKE_HOLD_MS, desktopReportSchema } from './computer.ts'
 import { LoopHealth } from './loop-health.ts'
-import { TrafficMeter, type FrameKind, type StreamCloseReason, type StreamMeter } from './traffic.ts'
+import { TrafficMeter, type FrameKind, type ResponseKind, type StreamCloseReason, type StreamMeter } from './traffic.ts'
 import { type TaskDeltaBatch, TaskDeltaCache, TaskDeltaStream } from './task-delta.ts'
 import { forgetObservedHistory, historyPage, historyTail, type HistoryWatch } from './task-history.ts'
 import { queuePreviewDetail, shapeNativeTaskDetail, taskDetailEntity, transcriptResponseEntity, transcriptRow } from './transcript-page.ts'
@@ -2321,8 +2321,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0
   const authDir = join(dataDir, 'auth')
 
-  const audit = await AuditLog.open(join(dataDir, 'audit'), { now })
-  const startupCleanup: Array<() => void | Promise<void>> = [() => audit.close()]
+  // Before anything is read back: the stores loaded from here on are the longest work a startup has.
+  const loopHealth = new LoopHealth(undefined, log)
+  const audit = await AuditLog.open(join(dataDir, 'audit'), { now }).catch(error => {
+    loopHealth.close()
+    throw error
+  })
+  const startupCleanup: Array<() => void | Promise<void>> = [() => audit.close(), () => loopHealth.close()]
   try {
     const identity = await loadOrCreateHostIdentity(dataDir)
     const { hostId, hostId8 } = identity
@@ -4975,8 +4980,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     // One answer per cancel request at a time, so a copy sent while the first is settling gets the same receipt.
     const cancelFlights = new Map<string, Promise<CancelReceipt>>()
     const traffic = new TrafficMeter(now)
-    const loopHealth = new LoopHealth()
-    startupCleanup.push(() => loopHealth.close())
+    const requestedAt = new WeakMap<IncomingMessage, number>()
+    /** Counts a snapshot or detail response whose body, or 304, was just handed to the socket. */
+    const responded = (req: IncomingMessage, res: ServerResponse, kind: ResponseKind, bytes: number, sessionId?: string): void => {
+      const from = requestedAt.get(req) ?? performance.now()
+      traffic.response(kind, bytes, performance.now() - from, sessionId)
+      const finished = () => traffic.responseFinished(kind, performance.now() - from)
+      if (res.writableFinished) finished()
+      else res.once('finish', finished)
+    }
     const responsiveNow = options.responsiveNow ?? (() => loopHealth.responsiveNow())
     // Frames are shared only within one content projection; restricted events have a separate identity.
     const frames = new WeakMap<ChangeEvent | TaskStateEvent, string>()
@@ -4984,7 +4996,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const eventJson = new WeakMap<ChangeEvent | TaskStateEvent, string>()
     const jsonOf = (event: ChangeEvent | TaskStateEvent): string => {
       let text = eventJson.get(event)
-      if (text === undefined) eventJson.set(event, (text = JSON.stringify(event)))
+      if (text === undefined) {
+        text = timedSync(
+          'events.json',
+          () => JSON.stringify(event),
+          json => json.length,
+        )
+        eventJson.set(event, text)
+      }
       return text
     }
     /**
@@ -5019,7 +5038,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const tailEventOf = (event: TaskStateEvent, batch?: TaskBroadcast): TaskStateEvent => {
       let tailed = tailEvents.get(event)
       if (!tailed) {
-        const tail = historyTail(event.detail, detail => detail, batch?.history)
+        const tail = timedSync(
+          'history.tail',
+          () => historyTail(event.detail, detail => detail, batch?.history),
+          event.detail.messages.length,
+        )
         tailed = { ...event, detail: event.detail.sync ? { ...tail, sync: event.detail.sync } : tail }
         tailEvents.set(event, tailed)
       }
@@ -5271,7 +5294,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // list is absent, so its reserved drafts are kept.
       const listed = new Map<string, ReadonlySet<string>>()
       for (const task of await hub!.listTasks()) {
-        const refs = (await hub!.detail(task.id)).messages.flatMap(message => message.attachments ?? [])
+        const { messages } = await hub!.detail(task.id)
+        const refs = timedSync('attachments.sweep', () => messages.flatMap(message => message.attachments ?? []), messages.length)
         if (refs.length) await attachmentStore.recoverSession(task.id, refs)
         listed.set(task.id, new Set([...refs.map(ref => ref.id), ...promptQueues.heldAttachmentIds(task.id)]))
       }
@@ -18074,8 +18098,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const detail = queuePreviewDetail(event.detail)
           if (detail !== event.detail) event = { ...event, detail }
         }
-        let projected = stream.delta.encode(event, batch?.delta)
         let source = event
+        const { delta } = stream
+        let projected = timedSync('events.delta', () => delta.encode(source, batch?.delta), source.detail.messages.length)
         if (stream.nativeOpening && projected.type === 'task-messages') {
           const payload = projectedJson(source, projected)
           if (Buffer.byteLength(payload) + nativeJsonGrowth(projected) > NATIVE_JSON.body - 16_384 || !nativeJsonFits(projected)) {
@@ -18088,7 +18113,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           projected = { ...source, ...(projected.stream ? { stream: projected.stream } : {}) }
         }
         // The stamp belongs only to this reader; neither the shared WeakMap nor native replay may retain it.
-        const frame = `id: ${nativeCursor ?? event.revision}\nevent: ${projected.type}\ndata: ${projectedJson(source, projected)}\n\n`
+        const json = timedSync(
+          'events.json',
+          () => projectedJson(source, projected),
+          text => text.length,
+        )
+        const frame = `id: ${nativeCursor ?? event.revision}\nevent: ${projected.type}\ndata: ${json}\n\n`
         write(res, stream, projected.type, frame, event.sessionId)
         stream.lastSentRevision = event.revision
         return
@@ -18146,7 +18176,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return false
       }
       if (!behind && bytes > writableLimit) {
-        const buf = Buffer.from(frame)
+        const buf = timedSync('events.write', () => Buffer.from(frame), bytes)
         stream.writingFrame = { buf, offset: 0 }
         traffic.frame(stream.meter, kind, bytes, sessionId)
         return pumpWritingFrame(res, stream)
@@ -18449,6 +18479,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             }),
           )
         ).filter(item => item !== undefined)
+        const flushed = blockingSection('events.flush')
         for (const { sessionId, item, dirty, detailsRead: readBefore } of late) {
           // Published at this broadcast's revision, it would replace a newer detail a reader got at an earlier one. A
           // change alone is no reason to drop it: a session that is always late and keeps changing would never be shown.
@@ -18552,7 +18583,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             } else {
               scoped = workEvents.get(event)?.detail ?? workTaskContent(source)
             }
-            const shaped = shapeNativeTaskDetail(preview ? queuePreviewDetail(scoped) : scoped, source.sync, cacheKey)
+            const shaped = timedSync(
+              'response.window',
+              () => shapeNativeTaskDetail(preview ? queuePreviewDetail(scoped) : scoped, source.sync, cacheKey),
+              scoped.messages.length,
+            )
             const wrapped: TaskStateEvent | null = shaped ? { ...full, detail: shaped } : null
             windowedByScope.set(key, wrapped)
             return wrapped ?? undefined
@@ -18618,6 +18653,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           })
           for (const res of streams.keys()) send(res, event)
         }
+        flushed(results.length)
       } catch (error) {
         log(`事件流刷新失败：${errorText(error)}`)
       } finally {
@@ -18791,7 +18827,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             }),
           )
         }
-        return notifications.reconcile({
+        const reconciled = blockingSection('notifications.reconcile')
+        const changed = notifications.reconcile({
           tasks: listedTasks,
           approvals,
           questions: id => questions.waiting(id),
@@ -18821,6 +18858,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           settledApproval: id => harnessHub.receipts.approval(id) !== undefined,
           nowIso: hostTime,
         })
+        reconciled(listedTasks.length)
+        return changed
       } catch {
         return false
       }
@@ -18844,6 +18883,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         listed.push(...detail.approvals.filter(approval => approval.sessionId === task.id))
       }
       const approvals = await decorateAll(listed, tasks)
+      const listing = blockingSection('push.list')
       const agentWaitingMuted = new Map<string, boolean>()
       if (!customAgents.hasPending()) {
         for (const custom of [...(customAgents.general() ? [customAgents.general()!] : []), ...customAgents.list()]) {
@@ -18912,6 +18952,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           })
         }
       }
+      listing(tasks.length)
       if (complete) return items
       return { partial: true as const, items, present: new Set(tasks.map(task => task.id)), ...(onlyHeld ? { held } : {}) }
     }
@@ -19482,7 +19523,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         privateAccess(caller, detail.summary)
         checkPrivateSession(caller, id)
         const project = callerProjector(caller, detail.summary)
-        const shown = tail ? historyTail(detail, project, { revision }) : project(detail)
+        const shown = tail
+          ? timedSync('history.tail', () => historyTail(detail, project, { revision }), detail.messages.length)
+          : timedSync('response.project', () => project(detail), detail.messages.length)
         return { ...shown, sync: { instanceId, revision: detailRevision } }
       } catch {
         return undefined
@@ -21876,6 +21919,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const selected =
             record && record.count > 0 ? { count: record.count, index: row === 'latest' ? record.count - 1 : row! } : undefined
           const preview = req.headers['x-latch-queue'] === 'preview-v1' && !query.has('row') && !query.has('before')
+          const built = blockingSection('response.transcript')
           const { body, etag } = transcriptResponseEntity(
             detail,
             source => {
@@ -21888,6 +21932,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             req.headers['if-match'],
             selected,
           )
+          built(body.length)
           recheck(caller, 'view')
           if (etag && req.headers['if-none-match'] === etag) {
             res.writeHead(304, {
@@ -21897,12 +21942,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               'cache-control': 'no-store',
             })
             res.end()
-            traffic.response('detail', 0, id)
+            responded(req, res, 'detail', 0, id)
             return true
           }
           if (etag) res.setHeader('etag', etag)
           noteDetailRead(id)
-          traffic.response(
+          responded(
+            req,
+            res,
             'detail',
             await jsonTextAsync(res, body, 200, {
               skipCompression: isLocalListener(caller.connection.listener) || caller.connection.listener === 'loopback-tcp',
@@ -21914,11 +21961,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const tail = query.get(TASK_HISTORY_QUERY) === TASK_HISTORY_TAIL
           const callerScope = caller.device ? devices.get(caller.device.id)?.dataScope : undefined
           const project = scopedProjector(callerScope, detail.summary)
-          const shown = tail ? historyTail(detail, project, { revision }) : project(detail)
-          const { body, etag } = taskDetailEntity(
-            shown,
-            { instanceId, revision: detailRevision },
-            tail ? `tail:${callerScope ?? ''}` : (callerScope ?? ''),
+          const shown = tail
+            ? timedSync('history.tail', () => historyTail(detail, project, { revision }), detail.messages.length)
+            : timedSync('response.project', () => project(detail), detail.messages.length)
+          const { body, etag } = timedSync(
+            'response.detail',
+            () =>
+              taskDetailEntity(shown, { instanceId, revision: detailRevision }, tail ? `tail:${callerScope ?? ''}` : (callerScope ?? '')),
+            entity => entity.body.length,
           )
           recheck(caller, 'view')
           if (req.headers['if-none-match'] === etag) {
@@ -21929,12 +21979,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               'cache-control': 'no-store',
             })
             res.end()
-            traffic.response('detail', 0, id)
+            responded(req, res, 'detail', 0, id)
             return true
           }
           res.setHeader('etag', etag)
           noteDetailRead(id)
-          traffic.response(
+          responded(
+            req,
+            res,
             'detail',
             await jsonTextAsync(res, body, 200, {
               skipCompression: isLocalListener(caller.connection.listener) || caller.connection.listener === 'loopback-tcp',
@@ -21953,6 +22005,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         recheck(caller, 'view')
         privateAccess(caller, detail.summary)
         checkPrivateSession(caller, id)
+        const paged = blockingSection('history.page')
         const page = historyPage(
           detail,
           callerProjector(caller, detail.summary),
@@ -21960,10 +22013,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           { instanceId, revision: detailRevision },
           { revision },
         )
+        paged(detail.messages.length)
         recheck(caller, 'view')
+        const built = blockingSection('response.detail')
         const pageMessagesJson = page.messages.map(msg => frozenJson(msg) ?? JSON.stringify(msg) ?? 'null').join(',')
         const pageBody = `{"sessionId":${JSON.stringify(page.sessionId)},"messages":[${pageMessagesJson}],"history":${JSON.stringify(page.history)},"sync":${JSON.stringify(page.sync)}}`
-        traffic.response(
+        built(pageBody.length)
+        responded(
+          req,
+          res,
           'detail',
           await jsonTextAsync(res, pageBody, 200, {
             skipCompression: isLocalListener(caller.connection.listener) || caller.connection.listener === 'loopback-tcp',
@@ -24879,11 +24937,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         ])
         if (canReadAgents() && !customAgents.hasPending())
           await migrateAgentChats(caller, listing).catch(error => log(`Agent 聊天未能核对：${errorText(error)}`))
+        const filtered = blockingSection('snapshot.build')
         const itemRecords = attentionOnly
           ? []
           : workItems.list().filter(record => canReadAgents() || !itemIsPrivate(record, id => hub!.agentPrivate(id)))
         const tasks = listing.tasks.filter(task => privateVisible(caller, task)).map(questionSummary)
         const visibleTaskIds = new Set(tasks.map(task => task.id))
+        filtered(listing.tasks.length)
         const [postAttention, approvals] = await Promise.all([
           hasBodyWindow() && !attentionOnly ? workThreadRoutes.attention(caller, itemRecords, listing.tasks) : Promise.resolve(undefined),
           nativeOpening
@@ -24893,6 +24953,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 tasks,
               ),
         ])
+        const assembled = blockingSection('snapshot.build')
         const whole = wholeListing(listing)
         const snapshot: AppSnapshot = {
           instanceId,
@@ -24939,6 +25000,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         recheck(caller, 'view')
         if (snapshot.device.dataScope !== currentDevice(caller).dataScope)
           throw new AppError(403, 'device-scope-changed', '设备的数据范围已变化，请重新读取。')
+        assembled(listing.tasks.length)
         if (!attentionOnly && canReadAgents() && !customAgents.hasPending()) {
           const chats = customAgents.chats()
           if (hasBodyWindow()) {
@@ -24990,6 +25052,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
           snapshot.agentChats = chats
         }
+        const summarized = blockingSection('snapshot.build')
         snapshot.tasks = snapshot.tasks.filter(task => privateVisible(caller, task))
         const taskById = new Map(snapshot.tasks.map(task => [task.id, task]))
         snapshot.approvals = snapshot.approvals.filter(approval => taskById.has(approval.sessionId))
@@ -25056,6 +25119,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             .filter(task => task.reviewOf === undefined && task.roomOf === undefined)
             .map(({ teamOf: _team, ...task }) => task)
         }
+        summarized(listing.tasks.length)
         if (snapshotReconcileOverdue) scheduleNotificationReconcile()
         else {
           let settled = false
@@ -25084,6 +25148,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             throw new AppError(403, 'device-scope-changed', '设备权限已变化，请重新读取。')
           if (windowHash && !hasBodyWindow()) throw new AppError(403, 'native-verification-required', '请先在手机上完成身份验证')
         }
+        const finished = blockingSection('snapshot.build')
         snapshot.notifications = notifications.viewFor({
           dataScope: scope,
           nativeWithoutWindow: !hasBodyWindow(),
@@ -25105,6 +25170,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             })
           : undefined
         const responsePayload = attentionOnly ? attentionSnapshot(snapshot, shortCatalog, directory) : snapshot
+        finished(listing.tasks.length)
         // Hash the projected payload excluding per-request volatile clock/revision fields (`revision`, `hostTime`,
         // `tasksAsOf`, `device.renewAfter`, `device.lastSeenAt`) so unchanged snapshots answer 304 Not Modified while
         // any change to content, scope, completeness or body-window visibility changes the tag.
@@ -25116,10 +25182,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...stableRest
         } = responsePayload as Record<string, unknown> & { device: CurrentDevice }
         const { renewAfter: _renewAfter, lastSeenAt: _lastSeenAt, ...stableDevice } = payloadDevice
+        const hashed = blockingSection('snapshot.etag')
         const stableRestText = JSON.stringify(stableRest)
         const snapshotEtag = `"snap-${sha256Hex(
           `${attentionOnly ? (wantsDirectory ? 'dir' : 'att') : 'full'}\0${hasBodyWindow() ? '1' : '0'}\0${JSON.stringify(stableDevice)}\0${stableRestText}`,
         ).slice(0, 32)}"`
+        hashed(stableRestText.length)
         if (req.headers['if-none-match'] === snapshotEtag) {
           beforeSend()
           res.writeHead(304, {
@@ -25133,7 +25201,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ...(typeof payloadTasksAsOf === 'string' ? { 'x-latch-tasks-as-of': payloadTasksAsOf } : {}),
           })
           res.end()
-          traffic.response('snapshot', 0)
+          responded(req, res, 'snapshot', 0)
           return
         }
         const volatilePrefix = stableRestText.length > 2 ? ',' : ''
@@ -25141,7 +25209,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           `${volatilePrefix}"device":${JSON.stringify(payloadDevice)},"revision":${JSON.stringify(snapshotRevision)},"hostTime":${JSON.stringify(snapshot.hostTime)}`
           + (typeof payloadTasksAsOf === 'string' ? `,"tasksAsOf":${JSON.stringify(payloadTasksAsOf)}` : '')
         const responseBody = `${stableRestText.slice(0, -1)}${volatileTail}}`
-        traffic.response(
+        responded(
+          req,
+          res,
           'snapshot',
           await jsonTextAsync(res, responseBody, 200, {
             skipCompression: isLocalListener(listener.listener) || listener.listener === 'loopback-tcp',
@@ -25302,9 +25372,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 && (deviceScope === 'all' || (!privateSession(event.detail.summary) && !hub!.agentPrivate(event.sessionId)))
               ) {
                 const scoped = replayDetail(deviceScope, event)
-                const shaped = shapeNativeTaskDetail(
-                  stream.queuePreview ? queuePreviewDetail(scoped) : scoped,
-                  event.detail.sync ?? { instanceId: event.instanceId, revision: event.revision, hostTime: event.hostTime ?? hostTime() },
+                const sync = event.detail.sync ?? {
+                  instanceId: event.instanceId,
+                  revision: event.revision,
+                  hostTime: event.hostTime ?? hostTime(),
+                }
+                const shaped = timedSync(
+                  'response.window',
+                  () => shapeNativeTaskDetail(stream.queuePreview ? queuePreviewDetail(scoped) : scoped, sync),
+                  scoped.messages.length,
                 )
                 if (shaped) {
                   const wrapped: TaskStateEvent = { ...event, detail: shaped }
@@ -25324,7 +25400,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (path === '/link/api/traffic' && method === 'GET') {
         // Counts and opaque session IDs only, for the owner: an admin device or the command line on host.sock.
         if (caller.device) requireScope(caller, 'admin')
-        json(res, { ...traffic.summary(), ...loopHealth.summary() })
+        json(res, { ...traffic.summary(), ...loopHealth.summary(), largest: harnessHub.largestSessions(10) })
         return
       }
       if (path === '/link/api/diagnostics' && method === 'POST') {
@@ -26096,6 +26172,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     async function handle(req: IncomingMessage, res: ServerResponse, listener: ListenerContext): Promise<void> {
+      requestedAt.set(req, performance.now())
       if (closing) throw new AppError(503, 'host-closing', 'Latch 服务正在关闭')
       const method = req.method ?? 'GET'
       const path = new URL(req.url ?? '/', 'http://latch.invalid').pathname
@@ -26205,6 +26282,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         void handle(req, res, listener).catch(error => fail(res, error, listener))
       },
     })
+    loopHealth.serving()
     // Once every plugin is mounted: a saved service of an offer is usable from the start rather than after the first tick.
     await offerStates.refresh()
     offersPublished = true

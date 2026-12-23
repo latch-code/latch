@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { sep } from 'node:path'
 import { brotliCompress, brotliCompressSync, constants as zlibConstants, gzip, gzipSync } from 'node:zlib'
 import { promisify } from 'node:util'
+import { timedSync } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
 
 const brotliCompressAsync = promisify(brotliCompress)
@@ -120,7 +121,15 @@ export async function optionalJsonBody(req: IncomingMessage, limit = 32 * KIB): 
 
 /** Returns the body's size in bytes. */
 export function json(res: ServerResponse, value: unknown, status = 200): number {
-  return jsonText(res, JSON.stringify(value), status)
+  return jsonText(
+    res,
+    timedSync(
+      'response.json',
+      () => JSON.stringify(value),
+      text => text.length,
+    ),
+    status,
+  )
 }
 
 /** Writes an already serialized JSON response without a second pass over its contents, compressing eligible payloads when requested. */
@@ -197,7 +206,8 @@ export async function jsonTextAsync(
   ) {
     const encoding = chooseEncoding(req)
     if (encoding) {
-      const compressed = await compressBufferAsync(Buffer.from(body, 'utf8'), encoding)
+      const raw = timedSync('response.send', () => Buffer.from(body, 'utf8'), bytes)
+      const compressed = await compressBufferAsync(raw, encoding)
       if (res.destroyed || res.writableEnded) return 0
       if (compressed.length + 32 < bytes) {
         options.beforeSend?.()
@@ -216,7 +226,7 @@ export async function jsonTextAsync(
   if (res.destroyed || res.writableEnded) return 0
   options.beforeSend?.()
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-  res.end(body)
+  timedSync('response.send', () => res.end(body), bytes)
   return bytes
 }
 
