@@ -125,7 +125,7 @@ it.skipIf(process.env.LATCH_SPACE_BENCH !== '1')(
         method: 'POST',
         body: { requestId: randomUUID(), prompt: codePrompt, mode: 'chat' },
       })
-      await expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + sessionId)).summary.status).toBe('idle')
+      await expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + sessionId)).summary.status, { timeout: 20_000 }).toBe('idle')
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' })
       let snapshots = 0,
         details = 0

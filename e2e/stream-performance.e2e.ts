@@ -255,6 +255,26 @@ function scriptFrames(trace: TraceEvent[], probe: Probe) {
   return values.map((ms, i) => ({ at: frames[i]!, until: frames[i + 1]!, ms }))
 }
 
+/** Each long task with what it spent recalculating style, on layout and collecting garbage, from the same trace. */
+function longTaskParts(trace: TraceEvent[], probe: Probe) {
+  const mark = trace.find(event => event.name === 'latch-stream-start')
+  if (!mark) return probe.longTasks
+  const offset = mark.ts / 1000 - probe.start
+  const kinds: Record<string, 'style' | 'layout' | 'gc'> = { UpdateLayoutTree: 'style', Layout: 'layout', MinorGC: 'gc', MajorGC: 'gc' }
+  const events = trace.filter(
+    event => event.pid === mark.pid && event.tid === mark.tid && event.ph === 'X' && event.dur && kinds[event.name],
+  )
+  return probe.longTasks.map(task => {
+    const parts = { style: 0, layout: 0, gc: 0 }
+    for (const event of events) {
+      const from = event.ts / 1000 - offset
+      const overlap = Math.min(task.at + task.ms, from + event.dur! / 1000) - Math.max(task.at, from)
+      if (overlap > 0) parts[kinds[event.name]!] += overlap
+    }
+    return { ...task, style: Math.round(parts.style), layout: Math.round(parts.layout), gc: Math.round(parts.gc) }
+  })
+}
+
 /** Exact SSE frame bytes from the browser's own connection, decoded in the test process, never in the timed page. */
 async function wireMeter(cdp: CDPSession) {
   let active = false,
@@ -445,8 +465,11 @@ describe.runIf(enabled)('stream performance baseline', () => {
             timeout: 90_000,
           })
           .toBe(rounds + 1)
-        const content = page.locator('.turn-reply .message-content').last()
-        await expect.poll(() => page.locator('.turn-reply .message-content').count(), { timeout: 90_000 }).toBe(rounds + 1)
+        // A long history is read from its end, so how many turns the page holds changes as the reply grows: the reply
+        // is found by its ID.
+        const reply = (await bridge.detail(sessionId)).messages.findLast(message => message.role === 'assistant')!.id
+        const content = page.locator(`.turn-reply [data-message-id="${reply}"] .message-content`)
+        await content.waitFor({ state: 'attached', timeout: 90_000 })
         await expect.poll(() => content.getAttribute('aria-busy'), { timeout: 90_000 }).toBe(null)
         await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
         const probe = await page.evaluate(() => {
@@ -601,7 +624,7 @@ describe.runIf(enabled)('stream performance baseline', () => {
           },
           scriptFrameSamples: scripts,
           animationFrameMs: distribution(probe.frames.slice(1).map((at, i) => at - probe.frames[i]!)),
-          longTasks: probe.longTasks,
+          longTasks: longTaskParts(trace, probe),
           react: probe.react
             ? {
                 commits: probe.react.commits,
