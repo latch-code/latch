@@ -420,7 +420,7 @@ Android 工程（`native/android/`）共享同一套协议向量、Host 互操�
 
 模拟器验收只使用 `screens` 变体（`codes.latch.android.screens`）和本次新建、结束后删除的 AVD，配合 `startTestHost`（临时目录与端口 0）实走会话、看板、审批、提问、个人 Agent、浅深色与手机/平板双栏布局；配对凭据不进命令行、日志或截图。
 
-Android 的 `question` 场景检查非阻塞的纯选项题，`question-form` 检查整数范围与单选补充。iOS 的 `work-question` 场景检查可跳过的非阻塞表单。`questions-harnesses.e2e.ts` 核对多设备竞争、正文草稿、规划切换和异步建议填入。
+Android 的 `question` 场景检查非阻塞的纯选项题，`question-form` 在窄屏打开键盘，检查越界提示、第二题滚动与提交、跳过操作；`agent-chat` 预留另一个代码会话，核对平板显示个人 Agent 自己的聊天。须在本次新建的模拟器中实际打开对话，APK 产物检查无法发现运行时字节码校验失败。iOS 的 `work-question` 场景检查可跳过的非阻塞表单，`history-lost` 和 `history-recovery` 分别检查接入记录丢失与原账号带文字记录重新开始。`native-android.test.ts` 还核对切换会话后旧响应失效、相同长度的投递状态变化与当前会话提问。`questions-harnesses.e2e.ts` 核对多设备竞争、正文草稿、规划切换和异步建议填入。
 
 ### 性能测量
 

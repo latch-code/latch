@@ -630,7 +630,7 @@ Cursor 预设的定义在这台 Mac 上带了 `CURSOR_API_KEY`，且 Host 找得
 
 **翻译。** `session/new` 是 `Agent.create`，`session/resume` 是 `Agent.resume`（SDK 找不到时是「该 Harness 已找不到这个会话」；遇到 `AgentBusyError` 或残留运行状态时以 `local: { force: true }` 恢复并清理原句柄）。模型菜单来自 `Cursor.models.list`，每个变体一个选项（值写作 `id?参数=值`，思考在模型里选）；没有指定时用标了默认的那个。一轮用 `agent.send`：`onDelta` 的 `text-delta`、`thinking-delta` 是回复与思考，`run.stream()` 的 `tool_call` 是工具行（`running` 开始，`completed`、`error` 结束，展开真实 SDK 的 `mcp` 工具名与参数并保留 `task` 子 Agent 委派调用），正文、思考和各工具调用分别去重，缺少对应增量时仍接收完整消息和工具终态。shell 行保留标准输出、错误输出与 SDK 报告的退出码；非 shell 工具的 `status: 'error'` 与 MCP 结果 `isError: true` 同样标为失败，所有工具与错误输出均脱敏。退出码非零或 SDK 报错时显示失败。运行中追加用 `run.steer`。停止发 `run.cancel()`，等 `run.wait()` 报告 `cancelled` 才算停下。运行器退出时这一轮按进程退出处理。
 
-**带文字记录重新开始。** SDK 找不到原生会话时，网页和桌面端提供这个操作。需要 `run` 权限和可用的当前模型。Host 沿用分叉的文字筛选和长度限制，清空上下文之前的记录不带过去。下次手动发送时才把这段文字交给当前账号的新原生会话。不会重发刚被拒绝的消息，也无法还原原生工具状态。操作不提供跨账号切换，权限档位仍须按原规则核实。
+**带文字记录重新开始。** SDK 找不到原生会话时，网页、桌面端和 iPhone/iPad 提供这个操作。Android 原生端尚未实现这个配置入口，可在网页上操作。需要 `run` 权限和可用的当前模型。Host 沿用分叉的文字筛选和长度限制，清空上下文之前的记录不带过去。下次手动发送时才把这段文字交给当前账号的新原生会话。不会重发刚被拒绝的消息，也无法还原原生工具状态。操作不提供跨账号切换，权限档位仍须按原规则核实。
 
 **实时进度与压缩。** 同时只有一个可归属的 shell 调用时展示完整输出行，最多 64 Ki 个 UTF-16 码元，后续按 80 ms 合并。并行调用无法区分时等各自的最终结果。`edit` 的 `diffString` 映射为文件差异，`task` 的嵌套更新按父调用进入子 Agent。SDK 实际提供 `agent.summarize` 才列出 `/summarize`，限空闲时单独发送。自动和手动压缩都显示进行中、完成或失败，回退到精简历史时说明原因。清空上下文会更换专用运行器。
 
@@ -1187,7 +1187,7 @@ profile 可以读某个 Agent 在 ACP 之外发来的请求（`extensions`）。
 
 - **ACP 标准提问 `elicitation/create`。** 只声明表单模式。`enum`、`oneOf`、`anyOf` 和布尔值提供选项，枚举数组可多选。字符串可直接填写，整数与数字按上下界校验。只有显式列出 `required` 时，未列入的字段才标为选填，空白选填字段不传给 Agent。没有字段的表单问「同意 / 不同意」。
 - **超限。** 超过 10 个字段、超出提问卡的长度（说明 2000、题目 1000、选项 500 字符）、URL 模式或读不懂的字段答复 `-32602`，会话里写一行；URL 模式的请求内容不写进会话。
-- **答复。** 有效回答返回 `{ action: 'accept', content }`，整组不回答返回 `{ action: 'decline' }`，停止或撤回时返回 `{ action: 'cancel' }`。明确标记敏感、密码或只写的表单会跳过，提示不带原始问题。
+- **答复。** 有效回答返回 `{ action: 'accept', content }`，整组不回答返回 `{ action: 'decline' }`，停止或撤回时返回 `{ action: 'cancel' }`。在转换表单前检查敏感、密码或只写标记，包括字段、数组项和选项。遇到这些标记时整组跳过，提示不含原始问题。
 - **`cursor/ask_question`。** 最多 10 题，每题 20 个选项。问题 ID 和每题的选项 ID 都必须可区分。Cursor 只能按 ID 接收选择。混有自由文字时，回复 `skipped`，在 `reason` 中写出所选 ID、标签与补充文字。用户主动跳过时只说明跳过。
 - **行与状态。** 每个提问有独立的 `ask_user` 行，回答按 `optionIds` 的位置映射回 Agent 的取值。等待回答时会话为 `waiting-approval`。Codex 直连显式给出 `isBlocking: false` 的提问不改变执行状态和计时，仍可由用户回答或由 Agent 撤回。
 - **回执。** 回答写进这一行的结果并落盘后，才由 `questionSettled` 给回答的设备回执；落盘失败时回执是结果尚未确认。没人回答的提问记为已结束，Host 停止时这一行带 `interrupted`。
