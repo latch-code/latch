@@ -186,6 +186,8 @@ export class SimulatorHelper {
   private nextId = 1
   private streaming = false
   private consuming = false
+  /** The reader of `frames()` is to return at its next turn. */
+  private leaving = false
   /** Frames are being dropped until the helper sends a keyframe. */
   private skipping = false
   private failure: AppError | undefined
@@ -257,6 +259,11 @@ export class SimulatorHelper {
     }
   }
 
+  /** Whether it can still stream: it has not failed, exited, been closed or lost its device. */
+  get alive(): boolean {
+    return this.failure === undefined && !this.exited
+  }
+
   /** Short diagnostics the helper wrote to stderr; never picture content. */
   get diagnostics(): string {
     return this.stderr
@@ -267,6 +274,7 @@ export class SimulatorHelper {
     if (this.consuming) throw new AppError(409, 'SIMULATOR_STREAM_BUSY', '这台设备的画面已在读取')
     if (this.capabilities?.frames.available !== true) throw new AppError(409, 'SIMULATOR_FRAMES_UNAVAILABLE', '这台设备没有实时画面')
     this.consuming = true
+    this.leaving = false
     try {
       this.clearQueue()
       this.description = undefined
@@ -275,7 +283,7 @@ export class SimulatorHelper {
       // A helper can accept start before the simulator supplies its first surface.
       this.waitForKeyframe(false)
       await this.request(TO_SIMULATOR.start, { codec: settings.codec, maxFps: settings.maxFps, maxDimension: settings.maxDimension })
-      while (true) {
+      while (!this.leaving) {
         const queued = this.queue.shift()
         if (queued) {
           this.queuedBytes -= queued.bytes
@@ -299,7 +307,20 @@ export class SimulatorHelper {
         await this.request(TO_SIMULATOR.stop, {}).catch(() => {})
       }
       this.streaming = false
+      // A helper kept without a reader holds no pictures.
+      this.clearQueue()
     }
+  }
+
+  /**
+   * Ends the running `frames()`: it stops the stream and returns, also while it waits on a screen that is still. The
+   * helper stays attached and `frames()` can be called again once that has returned.
+   */
+  endFrames(): void {
+    this.leaving = true
+    const waiter = this.waiter
+    this.waiter = undefined
+    waiter?.()
   }
 
   keyframe(): Promise<void> {

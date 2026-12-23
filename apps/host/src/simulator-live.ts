@@ -1,7 +1,10 @@
-// The 设备 panel's live picture: one latch-simulator helper per device, shared by the panels watching it and ended
-// when the last one leaves, the device shuts down or the Host stops. Each watcher has its own small queue drained as
-// its socket takes bytes; one that falls behind loses frames (and, for H.264, waits for the next keyframe), never
-// memory. Frames go only to the watching panel's response: never to a log, the audit, the Host's SSE or disk.
+// The 设备 panel's live picture: one latch-simulator helper per device, shared by the panels watching it. When the last
+// one leaves, capture stops at once and the helper stays attached for `lingerMs`, so a panel opened again soon does not
+// wait for a new one; it ends after that, or when the device shuts down or the Host stops. Each watcher has its own
+// small queue drained as its socket takes bytes; one that falls behind loses frames (and, for H.264, waits for the next
+// keyframe), never memory. The H.264 configuration sent to the page declares that no picture is reordered
+// (simulator-h264.ts). Frames go only to the watching panel's response: never to a log, the audit, the Host's SSE or
+// disk.
 import {
   SIMULATOR_INPUT_OWNERS,
   SIMULATOR_STREAM,
@@ -10,12 +13,20 @@ import {
   type SimulatorLiveEnd,
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
+import { lowDelayAvcConfig } from './simulator-h264.ts'
 import { SimulatorHelper, type SimulatorStreamEvent, type StreamSettings } from './simulator-helper.ts'
 
 /** What the live picture needs of a helper: the real wrapper in production, a stand-in in tests. */
 export interface LiveSource {
   readonly capabilities: { frames: { available: true } | { available: false; reason: string } } | undefined
+  /** False once it can no longer stream; left out, it is taken to be able to. */
+  readonly alive?: boolean
   frames(settings: StreamSettings): AsyncGenerator<SimulatorStreamEvent, void, undefined>
+  /**
+   * Ends the running `frames()` even while it waits for a picture (a still screen sends none), which `return()` alone
+   * cannot. Left out, the stream ends only by closing the source, so the source is never kept without a panel.
+   */
+  endFrames?(): void
   keyframe(): Promise<void>
   close(): Promise<void>
 }
@@ -30,6 +41,9 @@ const FEEDS_MAX = 4
 /** What one watcher may hold unread: frames and bytes. */
 const WATCHER_FRAMES = 4
 const WATCHER_BYTES = 8 * 1024 * 1024
+/** Sources kept attached with no panel, and how long one may take to stop its stream before it is closed instead. */
+const PARKED_MAX = 4
+const STREAM_STOP_MS = 2_000
 
 export function liveMessage(type: number, timestamp: number, payload: Buffer): Buffer {
   const message = Buffer.allocUnsafe(SIMULATOR_STREAM.headerBytes + payload.length)
@@ -40,13 +54,20 @@ export function liveMessage(type: number, timestamp: number, payload: Buffer): B
   return message
 }
 
+/** A decoder reads the SPS only from this configuration: here it learns that it need not hold pictures back. */
+function lowDelayConfig(config: string): string {
+  const record = Buffer.from(config, 'base64')
+  const rewritten = lowDelayAvcConfig(record)
+  return rewritten === record ? config : rewritten.toString('base64')
+}
+
 /** The helper's description as the page reads it. */
 export function liveDescription(event: Extract<SimulatorStreamEvent, { type: 'description' }>['description']): SimulatorLiveDescription {
   const orientation = event.orientation >= 1 && event.orientation <= 4 ? (event.orientation as 1 | 2 | 3 | 4) : 1
   return {
     codec: event.codec,
     ...(event.codecString ? { codecString: event.codecString } : {}),
-    ...(event.config ? { config: event.config } : {}),
+    ...(event.config ? { config: event.codec === 'h264' ? lowDelayConfig(event.config) : event.config } : {}),
     width: event.width,
     height: event.height,
     points: { width: Math.round(event.sourceWidth / event.scale), height: Math.round(event.sourceHeight / event.scale) },
@@ -93,6 +114,20 @@ class Feed {
   }
 }
 
+/** A source with no panel, attached and not capturing, until its timer closes it or a panel comes back. */
+interface Parked {
+  source: LiveSource
+  timer: NodeJS.Timeout
+}
+
+/** A source whose stream is still being stopped. */
+interface Parking {
+  /** Settles once the source is parked or closed. */
+  done: Promise<void>
+  /** Close it at once instead of parking it. */
+  discard(): void
+}
+
 export interface LiveWatch {
   /** The next message to write, or undefined once the stream has ended. */
   next(): Promise<Buffer | undefined>
@@ -102,14 +137,22 @@ export interface LiveWatch {
 
 export class SimulatorLive {
   private readonly attach: LiveAttach | undefined
+  private readonly lingerMs: number
   private readonly feeds = new Map<string, Feed>()
+  /** By UDID, oldest first; neither these nor `parking` count as devices with a picture. */
+  private readonly parked = new Map<string, Parked>()
+  private readonly parking = new Map<string, Parking>()
   private stopped = false
 
   private readonly displayChanged: ((udid: string) => void) | undefined
 
-  /** `displayChanged`: told when a device's picture changes form (it turned), for input to follow. */
-  constructor(options: { attach?: LiveAttach; displayChanged?: (udid: string) => void } = {}) {
+  /**
+   * `displayChanged`: told when a device's picture changes form (it turned), for input to follow. `lingerMs`: how long a
+   * helper stays attached after its last panel left; 0 closes it at once.
+   */
+  constructor(options: { attach?: LiveAttach; displayChanged?: (udid: string) => void; lingerMs?: number } = {}) {
     this.attach = options.attach
+    this.lingerMs = options.lingerMs ?? 0
     this.displayChanged = options.displayChanged
   }
 
@@ -183,21 +226,36 @@ export class SimulatorLive {
     return true
   }
 
-  /** The device shut down: its feed ends. */
+  /** The device shut down: its feed ends, and so does a helper kept for it. */
   deviceEnded(udid: string): void {
     const feed = this.feeds.get(udid)
     if (feed) void this.end(feed, 'device')
+    this.parking.get(udid)?.discard()
+    void this.closeParked(udid)
   }
 
   async stop(): Promise<void> {
     this.stopped = true
-    await Promise.allSettled([...this.feeds.values()].map(feed => this.end(feed, 'host')))
+    const parking = [...this.parking.values()]
+    for (const { discard } of parking) discard()
+    await Promise.allSettled([
+      ...[...this.feeds.values()].map(feed => this.end(feed, 'host')),
+      ...parking.map(({ done }) => done),
+      ...[...this.parked.keys()].map(udid => this.closeParked(udid)),
+    ])
   }
 
   private async start(feed: Feed): Promise<void> {
+    const parking = this.parking.get(feed.udid)
+    if (parking) {
+      // The last panel has just left: its helper takes one stream at a time, so wait for that one to stop.
+      await parking.done
+      // Ended meanwhile (`end` took it out of the feeds): a helper parked just now stays for the next panel.
+      if (feed.ending) throw new AppError(503, 'simulator-live-unavailable', '实时画面已关闭')
+    }
     let source: LiveSource
     try {
-      source = await this.attach!(feed.udid)
+      source = this.takeParked(feed.udid) ?? (await this.attach!(feed.udid))
     } catch {
       if (this.feeds.get(feed.udid) === feed) this.feeds.delete(feed.udid)
       throw new AppError(503, 'simulator-live-unavailable', '实时画面组件没有启动')
@@ -338,7 +396,64 @@ export class SimulatorLive {
     watcher.endSent = true
     watcher.wake()
     feed.watchers.delete(watcher)
-    if (feed.watchers.size === 0) void this.end(feed, 'closed')
+    if (feed.watchers.size > 0) return
+    if (this.lingerMs > 0 && !this.stopped && !feed.ending && feed.source?.endFrames) this.park(feed, feed.source)
+    else void this.end(feed, 'closed')
+  }
+
+  /** The last panel left: the stream stops now, and the source waits for the next panel. */
+  private park(feed: Feed, source: LiveSource): void {
+    const { udid } = feed
+    feed.ending = true
+    if (this.feeds.get(udid) === feed) this.feeds.delete(udid)
+    let discarded = false
+    let discard!: () => void
+    const discarding = new Promise<void>(resolve => {
+      discard = () => {
+        discarded = true
+        resolve()
+      }
+    })
+    const deadline = setTimeout(discard, STREAM_STOP_MS)
+    source.endFrames?.()
+    const returned = feed.iterator!.return(undefined).then(
+      () => undefined,
+      () => undefined,
+    )
+    const settle = async () => {
+      await Promise.race([returned, discarding])
+      clearTimeout(deadline)
+      if (discarded || source.alive === false) {
+        await source.close().catch(() => undefined)
+        await returned
+      } else this.keep(udid, source)
+      this.parking.delete(udid)
+    }
+    this.parking.set(udid, { done: settle(), discard })
+  }
+
+  private keep(udid: string, source: LiveSource): void {
+    if (this.parked.size >= PARKED_MAX) void this.closeParked([...this.parked.keys()][0]!)
+    const timer = setTimeout(() => void this.closeParked(udid), this.lingerMs)
+    timer.unref()
+    this.parked.set(udid, { source, timer })
+  }
+
+  /** The kept source of a device, no longer kept; one that has failed since is closed and not returned. */
+  private takeParked(udid: string): LiveSource | undefined {
+    const parked = this.parked.get(udid)
+    if (!parked) return undefined
+    clearTimeout(parked.timer)
+    this.parked.delete(udid)
+    if (parked.source.alive !== false) return parked.source
+    void parked.source.close().catch(() => undefined)
+    return undefined
+  }
+
+  private async closeParked(udid: string): Promise<void> {
+    await this.takeParked(udid)
+      ?.close()
+      .catch(() => undefined)
   }
 
   /** The generator is returned and the helper closed, so it never streams to nobody. */

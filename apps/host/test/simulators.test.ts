@@ -284,6 +284,92 @@ describe('simctl module', () => {
   })
 })
 
+describe('a lookup that does not wait for simctl', () => {
+  function clocked() {
+    const sim = fakeSimctl()
+    let clock = 1_000_000
+    let hold: Promise<void> | undefined
+    const simulators = new Simulators({
+      idleMs: 0,
+      now: () => clock,
+      run: async (args, options) => {
+        const result = await sim.run(args, options)
+        if (args[0] === 'list') await hold
+        return result
+      },
+    })
+    cleanups.push(() => simulators.stop())
+    return {
+      sim,
+      simulators,
+      lists: () => sim.calls.filter(args => args[0] === 'list').length,
+      pass: (ms: number) => void (clock += ms),
+      /** Lists asked for from now on answer only once this is resolved. */
+      holdLists: () => {
+        const gate = deferred()
+        hold = gate.promise
+        return gate
+      },
+    }
+  }
+
+  it('answers from an older list at once and lists again behind it, one list at a time', async () => {
+    const { sim, simulators, lists, pass, holdLists } = clocked()
+    await simulators.list()
+    pass(7_000)
+    expect((await simulators.device(THEIRS, { stale: true })).state).toBe('booted')
+    expect(lists()).toBe(1)
+    pass(2_000)
+    sim.states.set(THEIRS, 'Shutdown')
+    const gate = holdLists()
+    // Both are answered while the new list is held.
+    for (const _ of [1, 2]) expect((await simulators.device(THEIRS, { stale: true })).state).toBe('booted')
+    expect(lists()).toBe(2)
+    const refreshed = simulators.list()
+    gate.resolve()
+    await refreshed
+    expect((await simulators.device(THEIRS, { stale: true })).state).toBe('shutdown')
+    expect(lists()).toBe(2)
+  })
+
+  it('waits for a list for a device the last one did not have, and refuses one simctl does not list', async () => {
+    const { sim, simulators, lists, pass } = clocked()
+    const added = '33333333-3333-4333-8333-333333333333'
+    await simulators.list()
+    pass(9_000)
+    sim.states.set(added, 'Booted')
+    expect((await simulators.device(added, { stale: true })).state).toBe('booted')
+    expect(lists()).toBe(2)
+    pass(9_000)
+    await expect(simulators.device('44444444-4444-4444-8444-444444444444', { stale: true })).rejects.toMatchObject({
+      code: 'simulator-not-found',
+    })
+    expect(lists()).toBe(3)
+    await expect(simulators.device('booted', { stale: true })).rejects.toMatchObject({ code: 'invalid-input' })
+  })
+
+  it('waits for a list when there is none, or only one ten minutes old', async () => {
+    const { sim, simulators, lists, pass } = clocked()
+    expect((await simulators.device(THEIRS, { stale: true })).state).toBe('booted')
+    expect(lists()).toBe(1)
+    sim.states.set(THEIRS, 'Shutdown')
+    pass(10 * 60_000)
+    expect((await simulators.device(THEIRS, { stale: true })).state).toBe('shutdown')
+    expect(lists()).toBe(2)
+  })
+
+  it('never answers from before a change this Host made', async () => {
+    const { simulators, lists } = clocked()
+    await simulators.list()
+    await simulators.boot(OURS)
+    expect((await simulators.device(OURS, { stale: true })).state).toBe('booted')
+    await simulators.shutdown(OURS)
+    const before = lists()
+    expect((await simulators.device(OURS, { stale: true })).state).toBe('shutdown')
+    expect(lists()).toBe(before + 1)
+  })
+})
+
 describe('an agent using a device through Xcode', () => {
   it('holds it from a session start to its end, or until its turn, session or bridge ends', () => {
     const simulators = new Simulators({ run: fakeSimctl().run })

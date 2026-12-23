@@ -2,10 +2,12 @@
 // helper, the new routes' guards and records, and the agent input tools' gates. Stand-ins only (the test kit's helper
 // and idb_companion); the real check on a `latch-` simulator is manual.
 import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { get, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   SIMULATOR_INPUT_OWNERS,
@@ -22,8 +24,9 @@ import {
 import type { HarnessPlugin, ModelMessage, ToolDefinition } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, fakeIdbCompanion, fakeSimulatorLive, type TestDevice } from '@latch-code/testkit'
 import { initialSelection } from '../src/agent-dispatch.ts'
-import type { SimulatorStreamEvent, StreamSettings } from '../src/simulator-helper.ts'
-import { SimulatorLive, liveMessage, type LiveSource } from '../src/simulator-live.ts'
+import { encodeSimulatorFrame } from '../src/simulator-frames.ts'
+import { FROM_SIMULATOR, SimulatorHelper, TO_SIMULATOR, type SimulatorStreamEvent, type StreamSettings } from '../src/simulator-helper.ts'
+import { SimulatorLive, liveDescription, liveMessage, type LiveSource } from '../src/simulator-live.ts'
 import type { SimctlResult, SimctlRunner } from '../src/simulators.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { storedAcpTasks } from './helpers/stored-sessions.ts'
@@ -54,13 +57,15 @@ const tick = (ms = 10) => new Promise(resolve => setTimeout(resolve, ms))
 function manualSource(frames: { available: true } | { available: false; reason: string } = { available: true }) {
   const queue: SimulatorStreamEvent[] = []
   let wake: (() => void) | undefined
-  const state = { closed: false, returned: false, keyframes: 0, starts: 0 }
+  const state = { closed: false, leaving: false, returned: false, keyframes: 0, starts: 0 }
   const source: LiveSource = {
     capabilities: { frames },
     async *frames() {
       state.starts++
+      state.leaving = false
+      state.returned = false
       try {
-        while (!state.closed) {
+        while (!state.closed && !state.leaving) {
           const next = queue.shift()
           if (next) yield next
           else await new Promise<void>(resolve => (wake = resolve))
@@ -89,9 +94,52 @@ function manualSource(frames: { available: true } | { available: false; reason: 
     state,
     push,
     frame,
+    wake: () => wake?.(),
     pending: () => queue.length,
     describe: () => push({ type: 'description', description: DESCRIPTION }),
   }
+}
+
+/** One that can stop its stream and stay attached, as the real helper can; `slow` holds the answer to the stop. */
+function lingeringSource(options: { slow?: boolean } = {}) {
+  const fake = manualSource()
+  const state = Object.assign(fake.state, { alive: true, streams: 0 })
+  const stopped = deferred()
+  if (!options.slow) stopped.resolve()
+  const { source } = fake
+  const kept: LiveSource = {
+    capabilities: source.capabilities,
+    get alive() {
+      return state.alive
+    },
+    async *frames(settings) {
+      // The real wrapper refuses a second reader.
+      if (state.streams > 0) throw new Error('busy')
+      state.streams++
+      try {
+        yield* source.frames(settings)
+      } finally {
+        await stopped.promise
+        state.streams--
+      }
+    },
+    endFrames() {
+      state.leaving = true
+      fake.wake()
+    },
+    keyframe: () => source.keyframe(),
+    async close() {
+      stopped.resolve()
+      await source.close()
+    },
+  }
+  return { ...fake, state, source: kept, stopped: stopped.resolve }
+}
+
+function deferred() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => (resolve = done))
+  return { promise, resolve }
 }
 
 const typeOf = (message: Buffer | undefined) => message?.readUInt8(0)
@@ -122,6 +170,20 @@ describe('the live stream', () => {
     expect(typeOf(await watch.next())).toBe(SIMULATOR_STREAM.delta)
     watch.close()
     await expect.poll(() => fake.state.returned && fake.state.closed).toBe(true)
+  })
+
+  it('tells the decoder that no picture is reordered, and leaves the rest of the description alone', async () => {
+    const recorded = await fakeSimulatorLive().attach(UDID)
+    const first = await recorded.frames(H264).next()
+    if (first.done || first.value.type !== 'description') throw new Error('the recorded stream starts with its description')
+    const { description } = first.value
+    const { config, ...rest } = liveDescription(description)
+    // simulator-h264.test.ts checks these bytes.
+    expect(config).toBe('AU0AFf/hAA4nTQAVq0HB73wDaCIRqAEABCjuPIA=')
+    const { config: _original, ...untouched } = liveDescription({ ...description, config: undefined })
+    expect(rest).toEqual(untouched)
+    expect(rest.codecString).toBe(description.codecString)
+    expect(liveDescription(DESCRIPTION).config).toBe(DESCRIPTION.config)
   })
 
   it('holds at most a few frames for a reader that stops, skips to the next keyframe and asks for it once', async () => {
@@ -295,6 +357,197 @@ describe('the live stream', () => {
   })
 })
 
+describe('a helper kept after its last panel left', () => {
+  const lingerMs = 60_000
+  /** One source per attach, in order. */
+  function keeping(sources: Array<{ source: LiveSource }>, options: { lingerMs?: number } = { lingerMs }) {
+    let next = 0
+    const attach = vi.fn(async (_udid: string) => sources[next++]!.source)
+    const live = new SimulatorLive({ attach, ...options })
+    cleanups.push(() => live.stop())
+    return { live, attach }
+  }
+
+  it('streams to the next panel, whatever its settings, without a second start', async () => {
+    const fake = lingeringSource()
+    const { live, attach } = keeping([fake])
+    const first = await live.watch(UDID, H264)
+    fake.describe()
+    expect(typeOf(await first.next())).toBe(SIMULATOR_STREAM.description)
+    // The screen is still: nothing but the panel leaving ends the stream.
+    first.close()
+    first.close()
+    await expect.poll(() => fake.state.returned).toBe(true)
+    expect(live.watched()).toEqual([])
+    expect(live.keyframe(UDID)).toBe(false)
+    const again = await live.watch(UDID, { codec: 'jpeg', maxFps: 10, maxDimension: 640 })
+    expect(live.watched()).toEqual([UDID])
+    fake.describe()
+    fake.frame(true, 7)
+    expect(typeOf(await again.next())).toBe(SIMULATOR_STREAM.description)
+    expect(Number((await again.next())!.readBigUInt64BE(1))).toBe(7)
+    expect(attach).toHaveBeenCalledTimes(1)
+    expect([fake.state.starts, fake.state.closed]).toEqual([2, false])
+  })
+
+  it('is closed once no panel has come for a while', async () => {
+    const fake = lingeringSource()
+    const fresh = lingeringSource()
+    const { live, attach } = keeping([fake, fresh])
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const first = await live.watch(UDID, H264)
+      first.close()
+      await vi.advanceTimersByTimeAsync(lingerMs - 1)
+      // Reopened just in time: the wait starts again when that panel leaves.
+      const second = await live.watch(UDID, H264)
+      await vi.advanceTimersByTimeAsync(lingerMs)
+      expect(fake.state.closed).toBe(false)
+      second.close()
+      await vi.advanceTimersByTimeAsync(lingerMs - 1)
+      expect(fake.state.closed).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(fake.state.closed).toBe(true)
+      await live.watch(UDID, H264)
+      expect(attach).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['device', 'host'])('ends with the %s, also while its stream is still stopping', async cause => {
+    for (const slow of [false, true]) {
+      const fake = lingeringSource({ slow })
+      const { live } = keeping([fake, lingeringSource()])
+      const watch = await live.watch(UDID, H264)
+      watch.close()
+      if (!slow) await expect.poll(() => fake.state.streams).toBe(0)
+      await tick()
+      expect(fake.state.closed).toBe(false)
+      if (cause === 'host') {
+        await live.stop()
+        expect(fake.state.closed).toBe(true)
+        continue
+      }
+      live.deviceEnded(UDID)
+      await expect.poll(() => fake.state.closed).toBe(true)
+      await live.watch(UDID, H264)
+      expect(live.watched()).toEqual([UDID])
+    }
+  })
+
+  it('makes a panel that comes while its stream is still stopping wait for it', async () => {
+    const fake = lingeringSource({ slow: true })
+    const { live, attach } = keeping([fake])
+    const first = await live.watch(UDID, H264)
+    first.close()
+    const again = live.watch(UDID, H264)
+    await tick()
+    expect([attach.mock.calls.length, fake.state.starts]).toEqual([1, 1])
+    fake.stopped()
+    const watch = await again
+    fake.describe()
+    expect(typeOf(await watch.next())).toBe(SIMULATOR_STREAM.description)
+    expect([attach.mock.calls.length, fake.state.starts, fake.state.closed]).toEqual([1, 2, false])
+  })
+
+  it('is replaced when its stream does not stop, or when it has failed since', async () => {
+    const stuck = lingeringSource({ slow: true })
+    const failed = lingeringSource()
+    const fresh = lingeringSource()
+    const { live, attach } = keeping([stuck, failed, fresh])
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const first = await live.watch(UDID, H264)
+      first.close()
+      const waiting = live.watch(UDID, H264)
+      await vi.advanceTimersByTimeAsync(2_000)
+      const second = await waiting
+      expect([stuck.state.closed, attach.mock.calls.length]).toEqual([true, 2])
+      second.close()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(failed.state.closed).toBe(false)
+      failed.state.alive = false
+      await live.watch(UDID, H264)
+      expect([failed.state.closed, attach.mock.calls.length]).toEqual([true, 3])
+      expect(fresh.state.starts).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('takes no place among the devices with a picture, and only four are kept', async () => {
+    const devices = Array.from({ length: 6 }, (_, index) => `${index}${UDID.slice(1)}`)
+    const fakes = devices.map(() => lingeringSource())
+    const { live } = keeping(fakes)
+    const open = async (udid: string) => (await live.watch(udid, H264)).close
+    for (const udid of devices.slice(0, 4)) {
+      const close = await open(udid)
+      close()
+      await tick(1)
+    }
+    expect(live.watched()).toEqual([])
+    const fifth = await open(devices[4]!)
+    expect(live.watched()).toEqual([devices[4]])
+    expect(fakes.map(fake => fake.state.closed)).toEqual([false, false, false, false, false, false])
+    fifth()
+    await expect.poll(() => fakes.map(fake => fake.state.closed)).toEqual([true, false, false, false, false, false])
+  })
+
+  it('is not kept without a time to keep it, nor when only closing it ends its stream', async () => {
+    const plain = lingeringSource()
+    const now = keeping([plain], {})
+    const first = await now.live.watch(UDID, H264)
+    first.close()
+    await expect.poll(() => plain.state.closed).toBe(true)
+    const bare = manualSource()
+    const later = keeping([bare])
+    const second = await later.live.watch(UDID, H264)
+    second.close()
+    await expect.poll(() => bare.state.closed && bare.state.returned).toBe(true)
+  })
+
+  it('is the real wrapper stopped on a still screen and started again, until its process ends', async () => {
+    const requests: number[] = []
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: null,
+      kill: () => child.emit('close', null, 'SIGTERM'),
+    })
+    const send = (type: number, value: unknown) => child.stdout.write(encodeSimulatorFrame(type, Buffer.from(JSON.stringify(value))))
+    child.stdin.on('data', (request: Buffer) => {
+      requests.push(request.readUInt8(0))
+      send(FROM_SIMULATOR.result, { id: (JSON.parse(request.subarray(5).toString()) as { id: number }).id, ok: true })
+    })
+    child.stdin.on('end', () => child.emit('close', 0, null))
+    const attaching = SimulatorHelper.attach(UDID, { spawn: () => child })
+    const input = { available: false, reason: 'not-built' }
+    send(FROM_SIMULATOR.capabilities, {
+      protocol: 1,
+      version: '1.0.0',
+      frames: { available: true },
+      codecs: { h264: true, jpeg: true },
+      input: { touch: input, keyboard: input, buttons: input, orientation: input },
+    })
+    const helper = await attaching
+    const { live, attach } = keeping([{ source: helper }])
+    const first = await live.watch(UDID, H264)
+    await expect.poll(() => requests).toEqual([TO_SIMULATOR.start])
+    first.close()
+    await expect.poll(() => requests).toEqual([TO_SIMULATOR.start, TO_SIMULATOR.stop])
+    const again = await live.watch(UDID, H264)
+    await expect.poll(() => requests).toEqual([TO_SIMULATOR.start, TO_SIMULATOR.stop, TO_SIMULATOR.start])
+    send(FROM_SIMULATOR.description, DESCRIPTION)
+    expect(typeOf(await again.next())).toBe(SIMULATOR_STREAM.description)
+    expect([attach.mock.calls.length, helper.alive]).toEqual([1, true])
+    again.close()
+    await expect.poll(() => requests.length).toBe(4)
+    child.emit('close', 1, null)
+    expect(helper.alive).toBe(false)
+  })
+})
+
 const ok = (stdout = ''): SimctlResult => ({ code: 0, stdout: Buffer.from(stdout), stderr: '' })
 const run: SimctlRunner = async args => {
   if (args[0] === 'list')
@@ -411,6 +664,66 @@ describe('the live and input routes', () => {
     const other = await unsupported.t.enroll({ listener: 'unix', name: 'Desktop' })
     const refused = await other.request(`simulators/${UDID}/stream?codec=jpeg&fps=20&size=960`)
     expect([refused.status, ((await refused.json()) as { error: string }).error]).toEqual([409, 'simulator-live-unsupported'])
+  })
+
+  it('stops the picture as the panel leaves and keeps the helper for the next one until the Host stops', async () => {
+    const fake = lingeringSource()
+    let attached = 0
+    const t = await startTestHost({
+      simulators: {
+        run,
+        idleMs: 0,
+        live: async () => {
+          attached++
+          return fake.source
+        },
+      },
+    })
+    cleanups.push(() => t.close())
+    const desktop = await t.enroll({ listener: 'unix' })
+    for (const starts of [1, 2]) {
+      const stop = new AbortController()
+      const response = await desktop.request(`simulators/${UDID}/stream?codec=h264&fps=30&size=1280`, { signal: stop.signal })
+      expect(response.status).toBe(200)
+      expect([attached, fake.state.starts]).toEqual([1, starts])
+      stop.abort()
+      await expect.poll(() => fake.state.returned).toBe(true)
+    }
+    expect(fake.state.closed).toBe(false)
+    await t.close()
+    expect(fake.state.closed).toBe(true)
+  })
+
+  it('opens a device the last list had shut down, once a new list shows it running', async () => {
+    let state = 'Shutdown'
+    let lists = 0
+    const t = await startTestHost({
+      simulators: {
+        run: async args => {
+          if (args[0] !== 'list') return ok()
+          lists++
+          return ok(JSON.stringify({ devices: { [RUNTIME]: [{ udid: OFF, name: 'latch-off', state, isAvailable: true }] } }))
+        },
+        idleMs: 0,
+        live: fakeSimulatorLive().attach,
+      },
+    })
+    cleanups.push(() => t.close())
+    const desktop = await t.enroll({ listener: 'unix' })
+    const watch = async () => {
+      const stop = new AbortController()
+      cleanups.push(() => stop.abort())
+      return (await desktop.request(`simulators/${OFF}/stream?codec=h264&fps=30&size=1280`, { signal: stop.signal })).status
+    }
+    await desktop.json('simulators')
+    expect(await watch()).toBe(409)
+    // Booted outside Latch: nothing told this Host that its list is out of date.
+    state = 'Booted'
+    const before = lists
+    expect(await watch()).toBe(200)
+    expect(lists).toBe(before + 1)
+    expect(await watch()).toBe(200)
+    expect(lists).toBe(before + 1)
   })
 
   it('updates a still panel with ownership for each viewer and releases a narrowed lease', async () => {
