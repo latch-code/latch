@@ -244,6 +244,7 @@ export function createFileRoutes(options: FileRoutesOptions) {
   /** Answers to edits by device, session and request ID, so a retry gets the same answer instead of a conflict. */
   const editReceipts = new Map<string, { fingerprint: string; until: number; answer: Promise<FileEditResult> }>()
   const pendingListAudits = new Map<string, Promise<void>>()
+  const pendingReadAudits = new Map<string, Promise<void>>()
   let activeEnumerations = 0
   const enumeratingDevices = new Map<string, number>()
 
@@ -454,23 +455,33 @@ export function createFileRoutes(options: FileRoutesOptions) {
     const now = options.now()
     for (const [id, until] of audited) if (until <= now) audited.delete(id)
     if (audited.has(key)) return
+    const pending = pendingReadAudits.get(key)
+    if (pending) return pending
     options.recheck(caller, 'view')
-    await options.audit.append({
-      action: 'file.view',
-      actor: options.actorOf(caller),
-      target: contextKey(context),
-      detail: {
-        ...(context.kind === 'session'
-          ? { sessionId: context.sessionId }
-          : { workspaceId: context.workspaceId, harnessId: context.harnessId }),
-        pathHash: sha256Hex(file.realPath),
-        type: auditType(file.ext),
-        bytes: Math.min(file.size, limit),
-        ...(grep ? { via: 'grep' as const, lines: grep.lines } : {}),
-      },
-    })
-    if (audited.size >= 4096) audited.delete(audited.keys().next().value!)
-    audited.set(key, now + 15 * 60 * 1000)
+    const operation = (async () => {
+      await options.audit.append({
+        action: 'file.view',
+        actor: options.actorOf(caller),
+        target: contextKey(context),
+        detail: {
+          ...(context.kind === 'session'
+            ? { sessionId: context.sessionId }
+            : { workspaceId: context.workspaceId, harnessId: context.harnessId }),
+          pathHash: sha256Hex(file.realPath),
+          type: auditType(file.ext),
+          bytes: Math.min(file.size, limit),
+          ...(grep ? { via: 'grep' as const, lines: grep.lines } : {}),
+        },
+      })
+      if (audited.size >= 4096) audited.delete(audited.keys().next().value!)
+      audited.set(key, now + 15 * 60 * 1000)
+    })()
+    pendingReadAudits.set(key, operation)
+    try {
+      await operation
+    } finally {
+      if (pendingReadAudits.get(key) === operation) pendingReadAudits.delete(key)
+    }
   }
 
   async function auditList(
@@ -573,6 +584,9 @@ export function createFileRoutes(options: FileRoutesOptions) {
       return outsideReference(path, named, options.home)
     }
     const files = []
+    // Appended while the rest resolve, so a reply naming many files waits for one sync and not one each. The answer,
+    // which carries the handles, is written only once every record is.
+    const audits: Array<Promise<void>> = []
     for (const path of [...new Set(input.paths)]) {
       let result: Awaited<ReturnType<typeof resolveReference>>
       let outside: OutsideBinding | undefined
@@ -656,7 +670,12 @@ export function createFileRoutes(options: FileRoutesOptions) {
       const editRefusal: EditRefusal | undefined =
         gate && 'refusal' in gate ? gate.refusal : offered && mixedLineEndings(file.head) ? 'file-mixed-eol' : undefined
       const editable = offered && !!gate && !editRefusal
-      if (options.sessionDetail && canRead) await auditRead(caller, context, file, limit)
+      if (options.sessionDetail && canRead) {
+        const audit = auditRead(caller, context, file, limit)
+        // Its failure is thrown below; a path that throws first must not leave it unhandled.
+        audit.catch(() => {})
+        audits.push(audit)
+      }
       const refused: Record<string, string> = Object.fromEntries(
         Object.entries(verdicts).flatMap(([action, verdict]) => (verdict.ok ? [] : [[action, verdict.code]])),
       )
@@ -712,6 +731,7 @@ export function createFileRoutes(options: FileRoutesOptions) {
         },
       })
     }
+    await Promise.all(audits)
     await access.recheck()
     json(res, { files })
   }

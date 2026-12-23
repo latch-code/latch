@@ -472,6 +472,42 @@ describe('adjudicated file content', () => {
     expect(f.audit.lastOf('file.view')?.detail).toMatchObject({ sessionId: 'session', type: 'md', bytes: 19 })
   })
 
+  it('records every file of one request together, each once, and answers only when all of them are written', async () => {
+    const f = await fixture()
+    for (const name of ['one.md', 'two.md', 'three.md']) await writeFile(join(f.workspace, name), name)
+    const append = f.audit.append.bind(f.audit)
+    const waiting: Array<() => void> = []
+    const views = vi.spyOn(f.audit, 'append').mockImplementation(async event => {
+      await new Promise<void>(done => waiting.push(done))
+      return append(event)
+    })
+    let answered = false
+    // The same file named twice is one view of it.
+    const answer = f.resolve('all', ['one.md', 'two.md', './one.md', 'three.md']).finally(() => (answered = true))
+    await vi.waitFor(() => expect(waiting).toHaveLength(3))
+    waiting[0]!()
+    waiting[1]!()
+    await new Promise(done => setTimeout(done, 50))
+    expect(answered).toBe(false)
+    waiting[2]!()
+    expect((await answer).files.map(file => file.status)).toEqual(['ok', 'ok', 'ok', 'ok'])
+    expect(views).toHaveBeenCalledTimes(3)
+
+    // One record that cannot be written refuses the whole answer, and that file is recorded the next time.
+    await writeFile(join(f.workspace, 'four.md'), 'four')
+    await writeFile(join(f.workspace, 'five.md'), 'five')
+    let calls = 0
+    views.mockImplementation(async event => {
+      if (++calls === 1) throw new AppError(503, 'audit-unavailable', '无法记录')
+      return append(event)
+    })
+    const refused = await f.request('all', 'tasks/session/files/resolve', { paths: ['four.md', 'five.md'] })
+    expect(refused.status).toBe(503)
+    expect(await refused.json()).not.toHaveProperty('files')
+    expect((await f.resolve('all', ['four.md', 'five.md'])).files.map(file => file.status)).toEqual(['ok', 'ok'])
+    expect(calls).toBe(3)
+  })
+
   it('requires an explicit desktop reveal of secret content and rechecks after the file changes', async () => {
     const f = await fixture()
     const first = (await f.resolve('desktop', ['.env'])).files[0]!.file!
