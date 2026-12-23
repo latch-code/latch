@@ -78,7 +78,7 @@ import {
 import { useSessionReviews } from '../conversation/useSessionReviews.ts'
 import { CodeSideQuestionHistory } from '../conversation/CodeSideQuestions.tsx'
 import { useTopicResults } from '../agents/TopicResults.tsx'
-import { findAgent, speakerOf } from '../agents/model.ts'
+import { agentDeliveryWords, findAgent, speakerOf } from '../agents/model.ts'
 import { loginSurface } from '../panel/terminal/loginRuns.ts'
 import { useOpenedMark } from '../core/attend.ts'
 import { snapshotScope } from '../core/useHarness.ts'
@@ -717,10 +717,13 @@ export function ConversationView({
   const renderResult = (item: (typeof returned)[number]) => {
     const target = snapshot.tasks.find(task => task.id === item.targetSessionId)
     const targetId = item.targetSessionId
+    const summaryRow = snapshot.handoffs?.find(row => row.id === item.id)
+    const agentDelivery = summaryRow ? agentDeliveryWords(summaryRow) : undefined
     return (
       <ReturnedResult
         key={item.id}
         handoff={item}
+        agentDelivery={agentDelivery}
         targetTitle={target ? target.title || SHELL_COPY.untitled : undefined}
         {...(target ? { onOpenTarget: () => choose(target.id) } : {})}
         {...(targetId && catalog?.features?.filePreview

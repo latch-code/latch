@@ -30,6 +30,19 @@ describe('creating from a role template', () => {
       canUseGitHub: true,
     })
     expect(templateFill(template('research'))).not.toHaveProperty('dispatchMode')
+    // An ability a template does not name stays off: the Agent gets what the preview listed and no more.
+    for (const item of agentTemplates()) {
+      const filled = templateFill(item)
+      expect({ code: filled.canDispatchCode, web: filled.canSearchWeb, github: filled.canUseGitHub }).toEqual({
+        code: item.capabilities.canDispatchCode === true,
+        web: item.capabilities.canSearchWeb === true,
+        github: item.capabilities.canUseGitHub === true,
+      })
+    }
+    const research = helperRequest(standard, draftOf(template('research')))
+    expect(research).toMatchObject({ canSearchWeb: true })
+    expect(research).not.toHaveProperty('canDispatchCode')
+    expect(research).not.toHaveProperty('canUseGitHub')
     // Code dispatch switched off after applying: the mode goes with it.
     expect(helperRequest(standard, { ...draftOf(chief), canDispatchCode: false })).not.toHaveProperty('dispatchPreferences')
     // A Harness that cannot dispatch, and an Agent on a work computer, carry no local grant and no mode.

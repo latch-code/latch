@@ -541,7 +541,7 @@ const DELIVERY_COPY = defineCopy(
       refused: '对话没有接下这一轮',
       gone: 'Agent 或它的对话已不在',
     },
-    handNow: '现在交给 Agent',
+    handNow: '去对话里交给 Agent',
     handNowDraft: '看看刚交回的代码会话结果。',
   },
   {
@@ -556,7 +556,7 @@ const DELIVERY_COPY = defineCopy(
       refused: 'The chat did not take the turn',
       gone: 'The Agent or its chat is gone',
     },
-    handNow: 'Give to the Agent now',
+    handNow: 'Hand over in the chat',
     handNowDraft: 'Take a look at the code task result that just came back.',
   },
 )

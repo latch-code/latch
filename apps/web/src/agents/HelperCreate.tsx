@@ -671,16 +671,20 @@ function makeInitialDraft(
   }
 }
 
-/** What a template fills in besides the name and duty. Its dispatch mode is there only when the template names one. */
+/**
+ * What a template fills in besides the name and duty. Its dispatch mode is there only when the template names one. An
+ * ability the template does not name stays off, so the Agent is created with what the preview's 「能做」 said and no
+ * more; the form still lets the person switch any of them on.
+ */
 export function templateFill(template: AgentTemplate) {
   const avatar: AvatarValue = templateAvatar(template)
   return {
     avatar,
     instructions: template.instructions,
     canConsultLocal: true,
-    canDispatchCode: template.capabilities.canDispatchCode ?? true,
-    canSearchWeb: template.capabilities.canSearchWeb ?? true,
-    canUseGitHub: template.capabilities.canUseGitHub ?? true,
+    canDispatchCode: template.capabilities.canDispatchCode === true,
+    canSearchWeb: template.capabilities.canSearchWeb === true,
+    canUseGitHub: template.capabilities.canUseGitHub === true,
     ...(template.dispatchMode ? { dispatchMode: template.dispatchMode } : {}),
   }
 }

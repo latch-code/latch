@@ -28,8 +28,8 @@ it('moves only the two dispatch rows with the level and never lets delivery or m
   expect(outcomes(undefined)).toEqual(outcomes({ mode: 'smart' }))
   expect(dispatchActions({ mode: 'defaults' }).map(row => [row.action, row.words])).toEqual([
     ['读代码、PR 和评论', '按它自己的权限'],
-    ['派出你确认过的同样的活', '直接做'],
-    ['派出新的活（默认配置）', '直接做'],
+    ['在你确认过的项目里，用同一套配置再派活', '直接做'],
+    ['第一次在一个项目里派活（默认配置）', '直接做'],
     ['团队分工、换配置、放宽编辑权限', '先问你'],
     ['提交、推送、开 PR', '要你按一下'],
     ['合并 PR', '永远要你来'],
