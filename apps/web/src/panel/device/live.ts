@@ -255,9 +255,9 @@ export function chooseCodec(environment: { VideoDecoder?: unknown }): 'h264' | '
   return typeof environment.VideoDecoder === 'function' ? 'h264' : 'jpeg'
 }
 
-/** What the stream asks for: a sharp enough picture for a panel, light on the Host. */
+/** What the stream asks for: a sharp enough picture for a panel, as smooth as H.264 allows; whole JPEG frames come less often. */
 export function streamQuery(codec: 'h264' | 'jpeg'): string {
-  return codec === 'h264' ? 'codec=h264&fps=30&size=1280' : 'codec=jpeg&fps=20&size=960'
+  return codec === 'h264' ? 'codec=h264&fps=60&size=1280' : 'codec=jpeg&fps=20&size=960'
 }
 
 /**

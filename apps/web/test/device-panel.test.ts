@@ -28,8 +28,10 @@ import {
   type Pen,
   type Shape,
 } from '../src/panel/device/annotate.ts'
+import { rememberDevice, rememberedDevice, rememberedList, rememberList } from '../src/panel/device/listCache.ts'
 import { deviceLayout, fitScale, parseZoom, screenSize, zoomIn, zoomLabel, zoomOut } from '../src/panel/device/zoom.ts'
 import { panelChoices } from '../src/panel/panelTabs.ts'
+import { fakeHostApi } from './host-api.ts'
 
 const A = '11111111-1111-4111-8111-111111111111'
 const B = '22222222-2222-4222-8222-222222222222'
@@ -84,6 +86,29 @@ describe('设备 panel', () => {
     expect(sortDevices(list).map(device => device.name)).toEqual(['a', 'b'])
     expect(deviceLabel({ name: 'iPhone 18', os: 'iOS 27.2' })).toBe('iPhone 18 · iOS 27.2')
     expect(shotName({ name: 'iPhone/18' }, new Date(2026, 10, 16, 9, 5, 7))).toBe('iPhone18-20261116-090507.png')
+  })
+
+  it('remembers each Host’s last list and device apart, and keeps the device while none is chosen', () => {
+    const here = fakeHostApi()
+    const there = fakeHostApi('host_other')
+    expect(rememberedList(here)).toBeUndefined()
+    expect(rememberedDevice(here)).toBeUndefined()
+    const list = parseSimulators({ xcode: true, devices: [{ udid: A, name: 'a', os: 'iOS 27.2', state: 'booted' }] })
+    rememberDevice(here, A)
+    rememberList(here, list)
+    rememberDevice(here, undefined)
+    expect(rememberedList(here)).toBe(list)
+    expect(rememberedDevice(here)).toBe(A)
+    expect(rememberedList(there)).toBeUndefined()
+    expect(rememberedDevice(there)).toBeUndefined()
+    rememberDevice(there, B)
+    rememberDevice(here, undefined)
+    expect([rememberedDevice(here), rememberedDevice(there)]).toEqual([A, B])
+    // A later answer replaces the list and leaves the device.
+    const later = parseSimulators({ xcode: true, devices: [] })
+    rememberList(here, later)
+    expect(rememberedList(here)).toBe(later)
+    expect(rememberedDevice(here)).toBe(A)
   })
 
   it('is offered after 浏览器 with the letter V, only when the Host offers it', () => {

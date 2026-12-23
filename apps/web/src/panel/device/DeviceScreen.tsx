@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
 import type { SimulatorGestureHint, SimulatorInputEvent, SimulatorInputOwner, SimulatorLiveDescription } from '@latch-code/protocol'
 import { containedBox, deviceToPointer, pointerToDevice, uprightSize, uprightTransform } from './live.ts'
-import { watchLiveScreen } from './liveStream.ts'
+import { watchLiveScreen, type LiveStats } from './liveStream.ts'
 import { useApi } from '../../core/hostScope.tsx'
 import { defineCopy } from '../../core/i18n.ts'
 
@@ -51,6 +51,11 @@ const contentBox = (element: HTMLCanvasElement) => {
     width: element.clientWidth,
     height: element.clientHeight,
   }
+}
+/** Read from the canvas when measuring on a real device; written without a render. */
+const writeStat = (element: HTMLCanvasElement, name: keyof LiveStats, value: number) => {
+  const text = String(value)
+  if (element.dataset[name] !== text) element.dataset[name] = text
 }
 const clamp = (value: number, max: number) => Math.min(max, Math.max(0, value))
 
@@ -232,7 +237,10 @@ export function DeviceScreen({ udid, name, size, onState, onOwner, onInput, agen
         currentShape.current = undefined
         setDescription(undefined)
         frames.length = 0
-        if (canvas.current) delete canvas.current.dataset.fps
+        if (canvas.current) {
+          delete canvas.current.dataset.fps
+          delete canvas.current.dataset.firstFrameMs
+        }
         reportState('connecting')
       },
       owner: owner => reportOwner(owner),
@@ -265,6 +273,13 @@ export function DeviceScreen({ udid, name, size, onState, onOwner, onInput, agen
         const fps = String(Math.round(frames.length / 2))
         if (element.dataset.fps !== fps) element.dataset.fps = fps
         return true
+      },
+      stats({ firstFrameMs, flushes, keyframes }) {
+        const element = canvas.current
+        if (!element) return
+        if (firstFrameMs !== undefined) writeStat(element, 'firstFrameMs', firstFrameMs)
+        writeStat(element, 'flushes', flushes)
+        writeStat(element, 'keyframes', keyframes)
       },
     })
     return () => {

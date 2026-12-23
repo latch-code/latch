@@ -47,6 +47,7 @@ import { DeviceLogs } from './DeviceLogs.tsx'
 import { DeviceFrame } from './DeviceFrame.tsx'
 import { DeviceScreen, type LiveState } from './DeviceScreen.tsx'
 import { InputSender, deviceInput, inputReason, parseControl, queueInput, writtenTouch } from './live.ts'
+import { rememberDevice, rememberedDevice, rememberedList, rememberList } from './listCache.ts'
 import { NewDeviceDialog } from './NewDeviceDialog.tsx'
 import {
   activeSimulators,
@@ -258,6 +259,9 @@ export interface DevicePanelProps {
 
 type Pending = 'boot' | 'shutdown' | 'appearance' | 'shot' | 'url' | 'hub' | 'rotate' | 'record' | 'annotate'
 
+/** The longest a device's other reads wait for its first picture. Each is an xcrun process beside the capture's start. */
+const SETTLE_MS = 1_500
+
 const INPUT_OWNER = {
   none: {
     icon: Circle,
@@ -319,8 +323,8 @@ function deliver(file: File, onAttach: DevicePanelProps['onAttach']): void {
 export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 0 }: DevicePanelProps) {
   const api = useApi()
   useLocale()
-  const [list, setList] = useState<SimulatorList | null>(null)
-  const [chosen, setChosen] = useState<string>()
+  const [list, setList] = useState<SimulatorList | null>(() => rememberedList(api) ?? null)
+  const [chosen, setChosen] = useState(() => rememberedDevice(api))
   const [pending, setPending] = useState<Pending>()
   const [failure, setFailure] = useState<{ udid: string } & ({ text: string } | { kind: 'boot' })>()
   const [frame, setFrame] = useState<{ udid: string; url: string; width: number; height: number }>()
@@ -349,6 +353,8 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
     orientation?: SimulatorLiveDescription['orientation']
     size?: { width: number; height: number }
   }>()
+  /** The device whose first picture came, or was waited for long enough; its other reads start then. */
+  const [settledUdid, setSettledUdid] = useState<string>()
   const [liveOwner, setLiveOwner] = useState<{ udid: string; value: SimulatorInputOwner }>()
   /** What input can do on the device, once the person took control of it. */
   const [control, setControl] = useState<{ udid: string; view: SimulatorControlView }>()
@@ -364,6 +370,8 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
   const desktop = currentShell() !== null
   const pixelRatio = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1
 
+  useEffect(() => rememberDevice(api, chosen), [api, chosen])
+
   const [revision, setRevision] = useState(0)
   const refresh = () => setRevision(value => value + 1)
   useEffect(() => {
@@ -375,7 +383,9 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
       try {
         const answer = await api<unknown>('simulators', { timeoutMs: 30_000, signal })
         if (signal.aborted) return
-        setList(parseSimulators(answer))
+        const fresh = parseSimulators(answer)
+        rememberList(api, fresh)
+        setList(fresh)
         setFailure(previous => (previous?.udid === '' ? undefined : previous))
       } catch (error) {
         if (signal.aborted) return
@@ -417,7 +427,9 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
     return () => observer.disconnect()
   }, [list !== null && list.xcode])
 
-  const liveOff = live !== undefined && live.udid === udid && live.state === 'unavailable'
+  const liveHere = live?.udid === udid ? live : undefined
+  const liveOff = liveHere?.state === 'unavailable'
+  const liveOn = running && liveHere?.state === 'live'
   // Screenshots only while shown, the device runs and there is no live picture: the next once the last arrived.
   useEffect(() => {
     if (!shown || !udid || !running || !liveOff || annotating) return
@@ -445,6 +457,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
         if (last) URL.revokeObjectURL(last)
         last = url
         setFrame({ udid, url, width, height })
+        setSettledUdid(udid)
         times.push(performance.now() - started)
         if (times.length > 10) times.shift()
         setFrameMs(Math.round(times.reduce((sum, value) => sum + value, 0) / times.length))
@@ -597,9 +610,20 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
     return () => window.removeEventListener('keydown', onKey, true)
   }, [keysOn, running, udid, shown, annotating, sendInput])
 
+  // The first picture goes first: the reads below wait for it (set where it arrives), or this long.
+  const settled = udid !== undefined && settledUdid === udid
+  useEffect(() => {
+    if (!shown || !udid || !running) return
+    const timer = setTimeout(() => setSettledUdid(udid), SETTLE_MS)
+    return () => {
+      clearTimeout(timer)
+      setSettledUdid(undefined)
+    }
+  }, [shown, udid, running])
+
   useEffect(() => {
     setAppearance(undefined)
-    if (!shown || !udid || !running) return
+    if (!shown || !udid || !running || !settled) return
     const controller = new AbortController()
     void api<{ appearance: 'light' | 'dark' | null }>(`simulators/${udid}/appearance`, { signal: controller.signal })
       .then(answer => {
@@ -607,12 +631,12 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
       })
       .catch(() => {})
     return () => controller.abort()
-  }, [api, shown, udid, running])
+  }, [api, shown, udid, running, settled])
 
   // Whether devicectl can turn this device: asked again a few times, since right after a boot it may not say yet.
   useEffect(() => {
     setRotatable(false)
-    if (!shown || !udid || !running || !abilities.rotate) return
+    if (!shown || !udid || !running || !settled || !abilities.rotate) return
     const controller = new AbortController()
     let tries = 0
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -631,7 +655,7 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
       controller.abort()
       if (timer) clearTimeout(timer)
     }
-  }, [api, shown, udid, running, abilities.rotate])
+  }, [api, shown, udid, running, settled, abilities.rotate])
 
   const fail = (text: string) => udid && setFailure({ udid, text })
 
@@ -915,8 +939,6 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
 
   const failureHere = failure?.udid === '' || failure?.udid === udid ? failure : undefined
   const failed = failureHere ? ('text' in failureHere ? failureHere.text : COPY.bootFailed) : running ? frameFailure : undefined
-  const liveHere = live?.udid === udid ? live : undefined
-  const liveOn = running && liveHere?.state === 'live'
   // Running, but no picture yet: still starting as far as anyone can see.
   const pictured = liveOn || (running && frame !== undefined && frame.udid === udid)
   const owner = (liveOff ? device?.inputOwner : liveOwner?.udid === udid ? liveOwner?.value : undefined) ?? 'none'
@@ -1170,6 +1192,9 @@ export function DevicePanel({ shown, onAttach, agentActivity, devicesRevision = 
                       takingRef.current.waiting = takingRef.current.waiting.filter(event => event.type !== 'touch')
                     }
                     setLive({ udid, state: nextState, ...detail })
+                    if (nextState === 'live') setSettledUdid(udid)
+                    // The picture ended (the device stopped elsewhere, perhaps): the list says so now, not at its next read.
+                    if (nextState === 'unavailable') refresh()
                   }}
                   onOwner={value => setLiveOwner(value ? { udid, value } : undefined)}
                   onInput={desktop ? sendInput : undefined}
