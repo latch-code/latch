@@ -448,6 +448,19 @@ Android 的 `question` 场景检查非阻塞的纯选项题，`question-form` �
 
 大文档预览的首屏预算在 `e2e/document-performance.e2e.ts`（先 `pnpm build`）：输入由 `performanceDocumentFixtures`（`packages/testkit/src/documents.ts`）在内存里生成，不提交第三方文档；预算固定，超出即失败，不按机器或当次结果放宽。没有所有者参照（`LATCH_DOCUMENT_REFERENCE_DIR`，原应用导出的逐页 PNG）时报告标为 `unverified-original-application-fidelity`：自己的截图不是保真验收。
 
+#### Host 性能基线
+
+`pnpm --silent perf:host` 测 Host 本身，不开浏览器、不需要构建：在临时目录里用 ACP 存储自己的写入代码生成约 200 个合成会话（最大一个约 50 MB），冷启动一个测试 Host，把一份 JSON 写到标准输出，进度与 Host 日志走标准错误，结束后删除全部临时文件。只在测量本身失败时以非零退出，不对速度下结论。`--quick` 用约 40 个会话、10 MB 的最大会话，供改动时反复运行；`--out <文件>` 写入文件，`--help` 列出各项大小。
+
+| 块 | 内容 |
+| --- | --- |
+| `start` | 从调用 `startServer` 到开始监听的时间（含读入并校验全部会话），以及启动前后与强制 GC 后的内存 |
+| `reads` | 快照与小、大、最大会话末页的首次读取和带 `If-None-Match` 的重复读取，一页更早的历史，一次完整读取 |
+| `stream` | 按网页的请求打开事件流，假 Agent 在最大会话上输出 500 段文字与 4 次工具调用：各类帧的数量与字节、最大帧、关闭原因 |
+| `idle` | 同一事件流保持连接、没有任务时 30 秒内的帧与内存变化 |
+
+后三块的 `host` 是该时段 Host 进程内的事件循环延迟（含 10 ms 采样间隔）、CPU 与内存。客户端在另一个进程，它的解析不计入。前后对比看 `meta.sizes` 相同、`meta.loadAverage` 相近的两次；macOS 会压缩闲置内存，`rss` 起伏很大，留存内存看 `memoryAfterGc.heapUsed`。
+
 ## 测试辅助
 
 测试辅助在 `packages/testkit`（`@latch-code/testkit`，只供测试，见[构建产物检查](#构建产物检查)）。它不导入 Host：Host 夹具经参数拿到启动函数。夹具默认把 `examples/` 生成的官方仓库归档放进数据目录（`keepOfficialCatalog`），测试 Host 因此像读过一次官方仓库，市场与 `catalog/*` 不需要用例提供 GitHub；`officialCatalog: false` 得到从未读过目录的 Host。
