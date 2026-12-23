@@ -323,6 +323,54 @@ async function reader(device: TestDevice, query: string, header?: string) {
 }
 
 describe('paged history over HTTP and the event stream', () => {
+  it('tells a page that no earlier turn of a built-in session changed when a message is sent', async () => {
+    const provider: HarnessPlugin = {
+      id: 'history-send-fixture',
+      name: 'History send fixture',
+      version: '1',
+      description: '',
+      activate(context) {
+        context.registerProvider({
+          id: 'history-send-fixture',
+          name: 'History send fixture',
+          model: 'fixture',
+          async *stream() {
+            yield { type: 'text', text: '回答' }
+            yield { type: 'finish', reason: 'stop' }
+          },
+        })
+      },
+    }
+    const host = await startTestHost({ plugins: [provider] })
+    try {
+      const device = await host.enroll({ listener: 'unix' })
+      const model = { providerId: 'history-send-fixture', model: 'fixture' }
+      const { sessionId } = await device.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { requestId: randomUUID(), prompt: '问题 0', harnessId: 'standard', mode: 'chat', model },
+      })
+      const path = `tasks/${encodeURIComponent(sessionId)}`
+      const settledTail = async () => {
+        await expect.poll(async () => (await device.json<TaskDetail>(path)).summary.status, { interval: 10 }).toBe('idle')
+        return device.json<TaskDetail>(`${path}?history=tail`)
+      }
+      const send = async (prompt: string) => {
+        const answer = await device.request(`${path}/prompt`, { method: 'POST', body: { requestId: randomUUID(), prompt } })
+        expect(answer.ok).toBe(true)
+        return settledTail()
+      }
+      let held = await settledTail()
+      for (let index = 1; index <= HISTORY_TAIL_TURNS + 1; index++) held = await send(`问题 ${index}`)
+      expect(held.history).toMatchObject({ hasOlder: true })
+      const next = await send('再问一句')
+      expect(next.history!.start).toBeGreaterThan(held.history!.start)
+      // At most the revision it holds: the page keeps the older turns it has read (apps/web/src/core/projection.ts).
+      expect(next.history!.earlierSince).toBeLessThanOrEqual(held.sync!.revision)
+    } finally {
+      await host.close()
+    }
+  })
+
   it('serves the newest page and older pages under the same checks, and everyone else the complete detail', async () => {
     const steps = [gate(), gate(), gate()]
     const provider: HarnessPlugin = {

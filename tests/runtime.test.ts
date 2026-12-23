@@ -22,6 +22,7 @@ import {
   createRuntime,
   createSnapshotStore,
   SNAPSHOT_STORE_DIRECTORY,
+  type RuntimeOptions,
   type RuntimeState,
 } from '@latch-code/core'
 import { standardHarnessDriver } from '@latch-code/host/plugins/standard'
@@ -427,44 +428,48 @@ describe('independent harness runtime', () => {
     const disk = createSnapshotStore(dataDir)
     const saved: RuntimeState[] = []
     const provider = toolProvider('write_note')
-    const bridge = own(
-      createRuntime({
-        dataDir,
-        workspaceRoot: dataDir,
-        registry: registry(provider, [tool(async () => ({ text: 'saved' }), false)]),
-        providerId: provider.id,
-        store: {
-          ...disk,
-          async commit(state, options) {
-            saved.push(state)
-            await disk.commit(state, options)
-          },
-        },
-      }),
-    )
+    const open = (store?: RuntimeOptions['store']) =>
+      own(
+        createRuntime({
+          dataDir,
+          workspaceRoot: dataDir,
+          registry: registry(provider, [tool(async () => ({ text: 'saved' }), false)]),
+          providerId: provider.id,
+          ...(store ? { store } : {}),
+        }),
+      )
+    const bridge = open({
+      ...disk,
+      async commit(state, options) {
+        saved.push(state)
+        await disk.commit(state, options)
+      },
+    })
     const { sessionId } = await bridge.createTask({ prompt: 'first', requestId: 'first-turn' })
     await waitStatus(bridge, sessionId, 'idle')
     const before = await bridge.detail(sessionId)
     await bridge.prompt(sessionId, 'second', 'second-turn')
     await waitStatus(bridge, sessionId, 'idle')
     const after = await bridge.detail(sessionId)
-    const earlier = before.messages.length
-    // The first turn's rows: one copy after the second turn's start, then the same objects in every snapshot.
-    const second = saved.slice(saved.findIndex(state => state.tasks[sessionId]!.messages.some(message => message.text === 'second')) + 1)
+    // The first turn's rows, as its detail showed them, are the same objects in every snapshot of the second.
+    const second = saved.slice(saved.findIndex(state => state.tasks[sessionId]!.messages.some(message => message.text === 'second')))
     expect(second.length).toBeGreaterThan(2)
-    for (const state of second.slice(1))
-      for (let index = 0; index < earlier; index++)
-        expect(state.tasks[sessionId]!.messages[index]).toBe(second[0]!.tasks[sessionId]!.messages[index])
-    for (const message of second.at(-1)!.tasks[sessionId]!.messages.slice(0, earlier)) expect(Object.isFrozen(message)).toBe(true)
-    expect(after.messages.slice(0, earlier)).toEqual(before.messages)
+    for (const { messages } of [...second.map(state => state.tasks[sessionId]!), after])
+      for (const [index, message] of before.messages.entries()) expect(messages[index]).toBe(message)
     const again = await bridge.detail(sessionId)
-    for (let index = 0; index < after.messages.length; index++) expect(again.messages[index]).toBe(after.messages[index])
+    for (const [index, message] of after.messages.entries()) expect(again.messages[index]).toBe(message)
     for (const message of after.messages) expect(Object.isFrozen(message)).toBe(true)
     // What reached the disk is the whole state, the earlier rows included.
     await bridge.close()
-    const reader = createSnapshotStore(dataDir)
-    expect((await reader.load()).tasks[sessionId]!.messages).toEqual(after.messages)
-    await reader.close()
+    const restarted = open()
+    const loaded = await restarted.detail(sessionId)
+    expect(loaded.messages).toEqual(after.messages)
+    // Rows read back from disk are shared the same way by the first turn after a restart.
+    await restarted.prompt(sessionId, 'third', 'third-turn')
+    await waitStatus(restarted, sessionId, 'idle')
+    const third = await restarted.detail(sessionId)
+    expect(third.messages.length).toBeGreaterThan(loaded.messages.length)
+    for (const [index, message] of loaded.messages.entries()) expect(third.messages[index]).toBe(message)
   })
 
   it('writes an answered approval with the call’s start, never alone, and keeps every record across a restart', async () => {
@@ -3321,7 +3326,7 @@ describe('Standard file observation', () => {
     expect(old.outputsPending).toBe(true)
     await bridge.prompt(sessionId, 'second', 'files-2')
     await waitStatus(bridge, sessionId, 'idle')
-    const latest = (await bridge.detail(sessionId)).summary
+    const { summary: latest, messages: shown } = await bridge.detail(sessionId)
     inputs[0]!.onChange({ files: [{ root: 'default', path: 'wrong.txt', change: 'modified' }] })
     finishes[0]!.resolve({ files: [{ root: 'default', path: 'first.txt', change: 'modified', fresh: true, creationVerified: true }] })
     await vi.waitFor(async () =>
@@ -3329,6 +3334,8 @@ describe('Standard file observation', () => {
     )
     const settled = await bridge.detail(sessionId)
     expect(settled.summary).toEqual(latest)
+    // Only the reply the files belong to is a changed row; a client keeps the others it holds.
+    expect(settled.messages.filter((message, index) => message !== shown[index]).map(message => message.id)).toEqual([old.id])
     expect(settled.fileChanges?.runId).toBe(inputs[1]!.runId)
     expect(settled.messages.find(message => message.id === old.id)?.outputs).toMatchObject([{ path: 'first.txt' }])
     finishes[1]!.resolve({ files: [{ root: 'default', path: 'second.txt', change: 'modified' }], truncated: true, reason: 'path-limit' })

@@ -769,8 +769,17 @@ function preserveLegacyPlan(task: StoredTask): void {
 }
 
 /**
+ * For a new turn, which edits history entries in place (`dropTurnSignatures`): all copied but the rows. Those stay the
+ * same objects, or the Host tells every client that its earlier turns changed (`observeHistory`).
+ */
+function turnCopy(task: StoredTask): StoredTask {
+  const { messages, ...rest } = task
+  return { ...structuredClone(rest), messages: messages.map(deepFreezeMessage) }
+}
+
+/**
  * A tool transition usually edits one row. Share the others, even during a long turn, and the immutable calls and
- * history entries. A new turn rewrites the history on a whole copy (`commit`).
+ * history entries.
  */
 function editableCopy(task: StoredTask): StoredTask {
   const { messages, history, batch, ...rest } = task
@@ -784,8 +793,6 @@ function editableCopy(task: StoredTask): StoredTask {
 
 class HarnessRuntime implements Bridge {
   private readonly fileTracking: RunFileTracking
-  /** A frozen copy of each row a session's detail has shown that is not frozen itself (`editableCopy`). */
-  private readonly detailMessagesCache = new WeakMap<Message, Message>()
   private readonly options: RuntimeOptions
   private readonly clock: () => number
   private state = emptyRuntimeState()
@@ -1026,7 +1033,7 @@ class HarnessRuntime implements Bridge {
           const baseReceipts = this.state.receipts
           const tasks: Record<string, StoredTask> = { ...this.state.tasks }
           const hadTask = Object.hasOwn(tasks, sessionId)
-          const cloned = hadTask ? structuredClone(tasks[sessionId]!) : undefined
+          const cloned = hadTask ? turnCopy(tasks[sessionId]!) : undefined
           if (cloned) tasks[sessionId] = cloned
           const draft: RuntimeState = {
             version: this.state.version,
@@ -1449,17 +1456,8 @@ class HarnessRuntime implements Bridge {
     const requestContext = run?.contextStep ? latestRequest(run.contextStep) : task.requestContext
     const contextSteps = run?.contextStep ? withContextStep(task.contextSteps, run.contextStep) : task.contextSteps
     const fileChanges = this.fileTracking.projection(sessionId, task.summary.runId)
-    // A frozen row is shared with earlier snapshots and never changes (`editableCopy`): it is shown as it is. Any other
-    // row is copied once and frozen, so a row the next change copies again is the only one copied again.
-    const messages = task.messages.map(message => {
-      if (Object.isFrozen(message)) return message
-      let shown = this.detailMessagesCache.get(message)
-      if (!shown) {
-        shown = deepFreezeMessage(structuredClone(message))
-        this.detailMessagesCache.set(message, shown)
-      }
-      return shown
-    })
+    // A row in the state never changes (`editableMessage`), so it is shown as it is: the same object until it is edited.
+    const messages = task.messages.map(deepFreezeMessage)
     const plan = currentTurnPlan(task.messages, task.plan)
     return {
       ...structuredClone({
@@ -3244,9 +3242,9 @@ class HarnessRuntime implements Bridge {
         this.fileTracking.finish(run.id, async result => {
           await this.commit(next => {
             const task = next.tasks[run.sessionId]
-            const message = task?.messages.find(item => item.id === outputMessageId)
-            if (message && task) {
-              recordFileOutputs(message, result)
+            const index = task?.messages.findIndex(item => item.id === outputMessageId) ?? -1
+            if (task && index >= 0) {
+              recordFileOutputs(editableMessage(task, index), result)
               task.revision++
             }
           }, run.sessionId).catch(() => {})
