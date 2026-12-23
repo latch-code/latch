@@ -33,12 +33,17 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = notices
         PhonePush.shared.launch()
+        // An app with scenes, as every SwiftUI app is, is never sent `applicationWillResignActive` or
+        // `applicationDidBecomeActive`. The notifications are posted either way, before the system takes its snapshot.
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(cover), name: UIApplication.willResignActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(uncover), name: UIApplication.didBecomeActiveNotification, object: nil)
         return true
     }
-    func applicationWillResignActive(_ application: UIApplication) {
+    @objc private func cover() {
         for window in privacy { window.isHidden = true }
         privacy.removeAll()
-        privacy = application.connectedScenes.compactMap { scene in
+        privacy = UIApplication.shared.connectedScenes.compactMap { scene in
             guard let scene = scene as? UIWindowScene, scene.activationState != .background else { return nil }
             let window = UIWindow(windowScene: scene), controller = UIViewController()
             controller.view.backgroundColor = PhoneTheme.uiCanvas
@@ -49,7 +54,7 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
     }
     /** Runs before the cover lifts: a lock or an expiry while suspended takes the body down before it is seen. */
     var beforeUncover: (@MainActor () -> Void)?
-    func applicationDidBecomeActive(_ application: UIApplication) {
+    @objc private func uncover() {
         PhonePush.shared.invalidateBadgeMemo()
         PhonePush.shared.refreshAuthorizationStatus()
         beforeUncover?()
