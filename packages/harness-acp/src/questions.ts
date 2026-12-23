@@ -4,7 +4,8 @@
  * here is untrusted and parsed tolerantly; a shape Latch cannot show is not asked.
  */
 import { z } from 'zod'
-import type { AgentQuestion, QuestionResult } from '@latch-code/protocol'
+import { questionNumber, type AgentQuestion, type QuestionResult } from '@latch-code/protocol'
+import { isRecord } from './wires/process.ts'
 
 export const ELICITATION_METHOD = 'elicitation/create'
 export const CURSOR_QUESTION_METHOD = 'cursor/ask_question'
@@ -16,6 +17,41 @@ const text = z.string().max(4000)
 const PROMPT_LIMIT = 2000
 const LABEL_LIMIT = 1000
 const OPTION_LIMIT = 500
+
+const markedPrivate = (item: unknown) =>
+  isRecord(item)
+  && (item.isSecret === true
+    || item.secret === true
+    || item.sensitive === true
+    || item.writeOnly === true
+    || item.type === 'password'
+    || item.format === 'password')
+
+/** Check explicit privacy markers before a tolerant parser discards unrecognized fields or a fallback quotes the request. */
+export function privateQuestion(params: unknown): boolean {
+  if (!isRecord(params)) return false
+  if (markedPrivate(params) || (Array.isArray(params.questions) && params.questions.some(markedPrivate))) return true
+  const schema = params.requestedSchema
+  return (
+    isRecord(schema) && (markedPrivate(schema) || (isRecord(schema.properties) && Object.values(schema.properties).some(markedPrivate)))
+  )
+}
+
+/** Async items offer editable replies. They have no question IDs and no response channel. */
+export const suggestedQuestions = z
+  .array(
+    z.object({
+      title: z.string().trim().min(1).max(LABEL_LIMIT),
+      options: z
+        .array(z.string().trim().min(1).max(OPTION_LIMIT))
+        .max(OPTIONS)
+        .nullish()
+        .transform(options => options ?? []),
+    }),
+  )
+  .min(1)
+  .max(QUESTIONS)
+  .refine(items => JSON.stringify(items).length <= 32000)
 
 /** Whether the card fits the Host's limits as the agent wrote it. */
 function fits(prompt: string, questions: AgentQuestion['questions']): boolean {
@@ -44,6 +80,7 @@ function chosenIndexes(answer: QuestionResult['answers'][number] | undefined, op
 export interface AgentAsk {
   /** The agent's own call ID, when it named one. */
   toolCallId?: string
+  nonBlocking?: true
   prompt: string
   questions: AgentQuestion['questions']
   reply(result: QuestionResult | undefined): unknown
@@ -77,7 +114,14 @@ export function cursorAsk(params: unknown): { parsed: z.infer<typeof cursorQuest
   if (!parsed.success) return undefined
   const data = parsed.data
   // Cursor answers by ID: without one for every question and option, its answer cannot be written.
-  const answerable = data.questions.every(item => item.id && (item.options ?? []).every(option => option.id))
+  const answerable =
+    new Set(data.questions.map(item => item.id)).size === data.questions.length
+    && data.questions.every(
+      item =>
+        item.id
+        && (item.options ?? []).every(option => option.id)
+        && new Set(item.options?.map(option => option.id)).size === (item.options?.length ?? 0),
+    )
   if (!answerable) return { parsed: data }
   const questions = data.questions.map((item, index) => ({
     id: `q${index}`,
@@ -95,18 +139,26 @@ export function cursorAsk(params: unknown): { parsed: z.infer<typeof cursorQuest
       questions,
       reply(result) {
         if (!result) return { outcome: { outcome: 'cancelled' } }
+        if (result.declined) return { outcome: { outcome: 'skipped', reason: 'The user declined to answer.' } }
         const answers = data.questions.map((item, index) => {
           const answer = result.answers.find(entry => entry.questionId === `q${index}`)
           const chosen = chosenIndexes(answer, questions[index]!.options).map(at => item.options![at]!.id!)
           return { questionId: item.id!, selectedOptionIds: chosen, ...(answer?.other ? { other: answer.other } : {}) }
         })
-        // Cursor takes option IDs only: words of the person's own go back as the reason it skipped, so they are not lost.
-        const own = answers.filter(answer => 'other' in answer)
-        if (own.length)
+        // Cursor can only take IDs in an answered result. Keep every pick alongside free text in its skip reason.
+        if (answers.some(answer => answer.other))
           return {
             outcome: {
               outcome: 'skipped',
-              reason: `The user answered in their own words: ${own.map(answer => `${answer.questionId}: ${(answer as { other: string }).other}`).join('; ')}`,
+              reason: `The user answered in their own words: ${answers
+                .map((answer, index) => {
+                  const selected = answer.selectedOptionIds.map(id => {
+                    const label = data.questions[index].options?.find(option => option.id === id)?.label
+                    return label ? `${label} (${id})` : id
+                  })
+                  return `${answer.questionId}: ${[...selected, ...(answer.other ? [answer.other] : [])].join(', ')}`
+                })
+                .join('; ')}`,
             },
           }
         return { outcome: { outcome: 'answered', answers } }
@@ -134,6 +186,10 @@ export const CURSOR_DECLINE_REPLY = {
 const titled = z.object({ const: z.union([z.string(), z.number()]), title: text.optional(), description: text.optional() })
 const property = z.object({
   type: z.string().max(32).optional(),
+  minimum: z.number().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER).optional(),
+  maximum: z.number().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER).optional(),
+  isOther: z.boolean().optional(),
+  initialText: z.string().max(2000).optional(),
   title: text.optional(),
   description: text.optional(),
   enum: z
@@ -243,20 +299,38 @@ export function elicitationAsk(params: unknown): AgentAsk | undefined {
   const required = new Set(parsed.data.requestedSchema?.required ?? [])
   const folded = companions(all, required)
   const entries = all.filter(([key]) => !folded.has(key))
-  if (entries.length > QUESTIONS) return undefined
+  if (entries.length > QUESTIONS || [...required].some(key => !all.some(([name]) => name === key))) return undefined
   const fields: Field[] = []
   for (const [key, raw] of entries) {
     const read = field(key, raw)
     if (!read) return undefined
+    if (raw.minimum !== undefined && raw.maximum !== undefined && raw.minimum > raw.maximum) return undefined
     const other = [...folded.keys()].find(companion => folded.get(companion) === key)
     fields.push(other ? { ...read, other } : read)
   }
   const labels = new Map(entries)
-  const questions = fields.map((item, index) => {
+  const questions: AgentQuestion['questions'] = fields.map((item, index) => {
     const raw = labels.get(item.key)!
+    const title = raw.title?.trim()
+    const description = raw.description?.trim()
+    const label = title && description && title !== description ? `${title}：${description}` : description || title || item.key
+    const numeric = item.kind === 'integer' || item.kind === 'number'
+    const input =
+      item.kind === 'integer' || item.kind === 'number'
+        ? item.kind
+        : item.other && item.kind === 'one' && /^question_\d+_custom$/u.test(item.other)
+          ? ('note' as const)
+          : item.choices.length && !item.other && raw.isOther !== true
+            ? ('options' as const)
+            : undefined
     return {
       id: `q${index}`,
-      label: (raw.title ?? raw.description ?? item.key).trim() || item.key,
+      label,
+      ...(input ? { input } : {}),
+      ...(numeric && raw.minimum !== undefined ? { minimum: raw.minimum } : {}),
+      ...(numeric && raw.maximum !== undefined ? { maximum: raw.maximum } : {}),
+      ...(item.kind === 'text' && raw.initialText ? { initialText: raw.initialText } : {}),
+      ...(parsed.data.requestedSchema?.required && !required.has(item.key) ? { optional: true as const } : {}),
       multiple: item.kind === 'many',
       options: item.choices.map((choice, at) => ({
         id: `o${at}`,
@@ -278,6 +352,7 @@ export function elicitationAsk(params: unknown): AgentAsk | undefined {
             id: 'q0',
             label: parsed.data.message,
             multiple: false,
+            input: 'options',
             options: [
               { id: 'o0', label: '同意' },
               { id: 'o1', label: '不同意' },
@@ -287,30 +362,32 @@ export function elicitationAsk(params: unknown): AgentAsk | undefined {
       : questions,
     reply(result) {
       if (!result) return { action: 'cancel' }
+      if (result.declined) return { action: 'decline' }
       if (consent) {
         const [first] = chosenIndexes(result.answers[0], [{ label: '同意' }, { label: '不同意' }])
         return first === 0 ? { action: 'accept' } : { action: 'decline' }
       }
-      const content: Record<string, unknown> = {}
-      fields.forEach((item, index) => {
+      const content: Record<string, unknown> = Object.create(null)
+      for (const [index, item] of fields.entries()) {
         const answer = result.answers.find(entry => entry.questionId === `q${index}`)
-        if (!answer) return
+        if (!answer) continue
         const chosen = chosenIndexes(answer, questions[index]!.options).map(at => item.choices[at]!.value)
+        if (!chosen.length && !answer.other?.trim() && questions[index].optional) continue
         // The agent's own field for words of the person's: they go there, and the choices stay choices.
         if (item.other) {
           if (item.kind === 'many') content[item.key] = chosen
           else if (chosen.length) content[item.key] = chosen[0]
           if (answer.other !== undefined) content[item.other] = answer.other
-          return
+          continue
         }
         if (item.kind === 'many') content[item.key] = answer.other ? [...chosen, answer.other] : chosen
         else if (item.kind === 'number' || item.kind === 'integer') {
-          const value = Number(answer.other)
-          if (answer.other !== undefined && Number.isFinite(value) && (item.kind === 'number' || Number.isInteger(value)))
-            content[item.key] = value
+          const value = questionNumber(questions[index], answer.other)
+          if (value === undefined) return { action: 'cancel' }
+          content[item.key] = value
         } else if (chosen.length) content[item.key] = chosen[0]
         else if (answer.other !== undefined) content[item.key] = answer.other
-      })
+      }
       return { action: 'accept', content }
     },
   }

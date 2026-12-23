@@ -50,7 +50,7 @@ import {
   type Update,
 } from './opencode-events.ts'
 import { AgentProcess, ConnectionClosed, ConnectionStopping, isRecord, RequestTimeout, type ExitInfo, type SpawnSpec } from './process.ts'
-import type { AgentWire, WireHandlers } from './types.ts'
+import type { AgentWire, PromptContext, WireHandlers } from './types.ts'
 
 /**
  * Appended to the definition's arguments: the server, on loopback, on a port it picks itself, in its `--stdio` mode
@@ -317,8 +317,18 @@ interface Tool {
   name: string
   input: Json
   metadata: unknown
-  /** Its running update went out with this input: progress, which changes only the metadata, adds nothing to it. */
   running?: true
+  output?: string
+  childId?: string
+  progressTimer?: ReturnType<typeof setTimeout>
+}
+
+/** A terminal event without text must not erase the complete, redacted lines already shown for this shell. */
+function settledContent(tool: Tool, content: unknown): unknown {
+  if (!tool.output) return content
+  const parts = Array.isArray(content) ? content : []
+  if (parts.some(part => rec(part).type === 'text' && str(rec(part).text))) return parts
+  return [{ type: 'text', text: tool.output }, ...parts]
 }
 
 type Terminal = 'succeeded' | 'failed' | 'interrupted'
@@ -329,11 +339,25 @@ interface SteerItem {
   id: string
   type: 'user' | 'synthetic'
   delivered: boolean
+  onDelivered?: () => void
 }
 
-interface Turn {
+interface InjectedSteer {
+  items: SteerItem[]
+  report?: PromptContext['steerDelivery']
+}
+
+interface SessionEvents {
   sessionId: string
   cwd: string
+  tools: Map<string, Tool>
+  compactions: Map<string, Compaction>
+  retries: Map<string, Json>
+}
+
+interface Turn extends SessionEvents {
+  /** A child may finish while a later turn is active. Only its original owner can count its steps. */
+  scope: symbol
   /** The inbox item that starts the run: Latch's own ID, or for a command the one the server queued for it. */
   startId?: string
   /** For a slash command, true once `awaitCommand` finished waiting for a queued inbox item. */
@@ -341,7 +365,7 @@ interface Turn {
   /** Track delivery events even when they arrive before the HTTP reply. */
   steerItems?: Map<string, SteerItem>
   /** Each accepted addition includes its synthetic context. In-flight writes settle their own receipt. */
-  injectedSteers?: SteerItem[][]
+  injectedSteers?: InjectedSteer[]
   sendingSteers?: Set<Promise<unknown>>
   ending?: boolean
   withdrawal?: Promise<void>
@@ -350,15 +374,24 @@ interface Turn {
   interrupted: boolean
   /** Settles once the requests that hand the prompt to the server have been answered. */
   submitted: Promise<void>
-  tools: Map<string, Tool>
-  compactions: Map<string, Compaction>
-  retries: Map<string, Json>
   finish?: string
   usage?: { turn: Tokens; last?: Tokens }
   stepError?: Json
   executionError?: Json
   resolve(result: unknown): void
   reject(error: Error): void
+}
+
+function clearProgress(state: SessionEvents | undefined): void {
+  if (!state) return
+  for (const tool of state.tools.values()) clearTimeout(tool.progressTimer)
+  state.tools.clear()
+}
+
+function reportDelivery(steer: InjectedSteer, result: Withdrawal): void {
+  for (const item of steer.items) delete item.onDelivered
+  steer.report?.(result === 'delivered' ? 'consumed' : result === 'withdrawn' ? 'not-delivered' : 'unknown')
+  delete steer.report
 }
 
 interface Ask {
@@ -569,7 +602,7 @@ class ServerAnswer extends RpcError {
 export class OpencodeWire implements AgentWire {
   readonly exited: Promise<ExitInfo>
   readonly idleCommands = new Set<string>(BUILTIN_COMMANDS.keys())
-  readonly commandsWithoutContext = new Set<string>(BUILTIN_COMMANDS.keys())
+  readonly commandsWithoutContext = this.idleCommands
   private readonly process: AgentProcess
   private readonly password = randomBytes(32).toString('base64url')
   private readonly authorization: string
@@ -602,6 +635,7 @@ export class OpencodeWire implements AgentWire {
   private readonly sessions = new Map<string, Attached>()
   private readonly unprompted = new Set<string>()
   private readonly children = new Map<string, Child>()
+  private readonly childEvents = new Map<string, SessionEvents & { scope?: symbol }>()
   private readonly pendingChildEvents = new Map<string, Json[]>()
   private readonly foreignSessions = new Set<string>()
   private readonly turns = new Map<string, Turn>()
@@ -679,6 +713,7 @@ export class OpencodeWire implements AgentWire {
     timeoutMs?: number,
     signal?: AbortSignal,
     onResult?: (result: unknown) => void,
+    context?: PromptContext,
   ): Promise<unknown> {
     const exit = this.exitInfo ?? this.process.exit
     if (exit) return Promise.reject(new ConnectionClosed(exit))
@@ -719,7 +754,7 @@ export class OpencodeWire implements AgentWire {
         case 'session/prompt':
           return this.prompt(p)
         case STEER_METHOD:
-          return this.steer(p, guardedOnResult, requestSignal, timeoutMs !== undefined)
+          return this.steer(p, guardedOnResult, requestSignal, timeoutMs !== undefined, context?.steerDelivery)
         default:
           throw new RpcError(RPC.methodNotFound, `Method not found: ${clip(method, 200)}`)
       }
@@ -1481,6 +1516,8 @@ export class OpencodeWire implements AgentWire {
       if (child.root !== rootSessionId) continue
       owned.push(id)
       this.children.delete(id)
+      clearProgress(this.childEvents.get(id))
+      this.childEvents.delete(id)
       this.pendingChildEvents.delete(id)
       this.noteForeignSession(id)
     }
@@ -1529,6 +1566,8 @@ export class OpencodeWire implements AgentWire {
     if (blocks.some(block => block.type === 'image' && !block.data && !block.uri))
       throw new RpcError(RPC.invalidParams, 'image content has no data or uri')
     const prepared = preparePrompt(blocks)
+    if (prepared.slash?.name === 'compact' && (prepared.slash.args || prepared.files.length || prepared.synthetic.length))
+      throw new RpcError(RPC.invalidParams, 'OpenCode 的 /compact 不支持参数或附件，请单独发送 /compact。')
     const catalog = await this.catalog(attached.cwd)
     this.unprompted.delete(attached.id)
     attached.shownOptions ??= JSON.stringify(configOptions(catalog, attached.selection))
@@ -1542,6 +1581,7 @@ export class OpencodeWire implements AgentWire {
     })
     const done = new Promise<unknown>((resolvePromise, rejectPromise) => {
       turn = {
+        scope: Symbol(),
         submitted: handed,
         sessionId: attached.id,
         cwd: attached.cwd,
@@ -1591,7 +1631,13 @@ export class OpencodeWire implements AgentWire {
    * Adds input to a running turn (`delivery: 'steer', resume: false`), as `opencode acp` does: when the server reports no
    * active run, or every submitted item was confirmed withdrawn, the caller can queue the input (`promptRequired`).
    */
-  private async steer(params: Json, onResult?: (result: unknown) => void, signal?: AbortSignal, hasTimeout = false): Promise<unknown> {
+  private async steer(
+    params: Json,
+    onResult?: (result: unknown) => void,
+    signal?: AbortSignal,
+    hasTimeout = false,
+    report?: PromptContext['steerDelivery'],
+  ): Promise<unknown> {
     const attached = this.require(params.sessionId)
     const idleBehavior = rec(rec(params._meta).steering).idleBehavior
     if (idleBehavior !== undefined && idleBehavior !== 'promptRequired')
@@ -1615,7 +1661,7 @@ export class OpencodeWire implements AgentWire {
     if (this.turns.get(attached.id) !== turn || turn.cancelled || turn.ending || !Object.hasOwn(active, attached.id))
       return { outcome: 'promptRequired' }
     const sending = (turn.sendingSteers ??= new Set())
-    const operation = this.submitSteer(turn, prepared, steerSignal, onResult)
+    const operation = this.submitSteer(turn, prepared, steerSignal, onResult, report)
     sending.add(operation)
     try {
       return await operation
@@ -1629,6 +1675,7 @@ export class OpencodeWire implements AgentWire {
     prepared: ReturnType<typeof preparePrompt>,
     signal: AbortSignal,
     onResult?: (result: unknown) => void,
+    report?: PromptContext['steerDelivery'],
   ): Promise<unknown> {
     const path = `/api/session/${encodeURIComponent(turn.sessionId)}`
     const ended = () => turn.ending || turn.cancelled || this.turns.get(turn.sessionId) !== turn
@@ -1663,8 +1710,18 @@ export class OpencodeWire implements AgentWire {
     if (ended()) {
       const outcome = await this.withdrawSteer(path, items)
       if (outcome !== 'delivered') return { outcome: outcome === 'withdrawn' ? 'promptRequired' : 'unknown' }
+      if (!signal.aborted) report?.('consumed')
     } else {
-      ;(turn.injectedSteers ??= []).push(items)
+      const steer: InjectedSteer = { items, report: signal.aborted ? undefined : report }
+      ;(turn.injectedSteers ??= []).push(steer)
+      if (items.every(item => item.delivered)) reportDelivery(steer, 'delivered')
+      else if (steer.report) {
+        steer.report('pending')
+        const check = () => {
+          if (items.every(item => item.delivered)) reportDelivery(steer, 'delivered')
+        }
+        for (const item of items) if (!item.delivered) item.onDelivered = check
+      }
     }
     if (signal.aborted) return { outcome: 'unknown' }
     const answer = { outcome: 'injected' as const }
@@ -1776,7 +1833,13 @@ export class OpencodeWire implements AgentWire {
 
   private async withdrawInjectedSteers(turn: Turn): Promise<void> {
     const path = `/api/session/${encodeURIComponent(turn.sessionId)}`
-    const results = await Promise.all((turn.injectedSteers ?? []).map(items => this.withdrawSteer(path, items)))
+    const results = await Promise.all(
+      (turn.injectedSteers ?? []).map(async steer => {
+        const result = await this.withdrawSteer(path, steer.items)
+        reportDelivery(steer, result)
+        return result
+      }),
+    )
     const unknown = results.includes('unknown')
     if (unknown || (!turn.cancelled && results.includes('withdrawn')))
       this.send(turn.sessionId, {
@@ -1796,6 +1859,12 @@ export class OpencodeWire implements AgentWire {
   /** Keep the session occupied until its pending writes have answered or timed out and their cleanup has settled. */
   private async finishSteers(turn: Turn): Promise<void> {
     turn.ending = true
+    clearProgress(turn)
+    for (const [id, state] of this.childEvents) {
+      if (state.scope !== turn.scope || this.running.has(id)) continue
+      clearProgress(state)
+      this.childEvents.delete(id)
+    }
     await Promise.allSettled(turn.sendingSteers ?? [])
     await this.withdrawSteers(turn)
     if (this.turns.get(turn.sessionId) === turn) this.turns.delete(turn.sessionId)
@@ -1979,53 +2048,41 @@ export class OpencodeWire implements AgentWire {
       if (!replayed && sessionID) this.queueUnknownChild(sessionID, event)
       return
     }
-    if (owner.child && type.startsWith('session.execution.')) {
-      if (type === 'session.execution.succeeded' || type === 'session.execution.failed' || type === 'session.execution.interrupted') {
-        this.emitChildEnded(owner.root, owner.child, type, data)
-      }
+    const turn = this.turns.get(owner.root)
+    if (owner.child) {
+      this.childEvent(owner.child, turn, type, event, data)
       return
     }
-    const turn = this.turns.get(owner.root)
     if (!turn) return
-    if (!owner.child && type === 'session.inbox.delivered' && typeof data.inboxID === 'string') {
+    if (type === 'session.inbox.delivered' && typeof data.inboxID === 'string') {
       const item = turn.steerItems?.get(data.inboxID)
       if (item) {
         item.delivered = true
+        item.onDelivered?.()
         return
       }
     }
     if (turn.ending) return
-    if (!owner.child && type === 'session.inbox.enqueued' && turn.startId === undefined && rec(data.item).type === 'user') {
+    if (type === 'session.inbox.enqueued' && turn.startId === undefined && rec(data.item).type === 'user') {
       turn.startId = str(data.inboxID)
       if (turn.cancelled && turn.startId) void this.cancelLateEnqueued(turn)
       return
     }
-    if (!owner.child && type === 'session.inbox.delivered' && turn.startId !== undefined && data.inboxID === turn.startId) {
+    if (type === 'session.inbox.delivered' && turn.startId !== undefined && data.inboxID === turn.startId) {
       turn.started = true
       // A stop asked before the run began reaches it now.
       if (turn.cancelled) void this.interrupt(turn)
       return
     }
     if (!turn.started) {
-      if (!owner.child) {
-        if (type === 'session.execution.started' && turn.cancelled) {
-          void this.interrupt(turn)
-        } else if (type === 'session.execution.failed') {
-          turn.executionError = rec(data.error)
-          void this.settle(turn, 'failed')
-        } else if (type === 'session.execution.interrupted' || (type === 'session.execution.succeeded' && turn.cancelled)) {
-          void this.settle(turn, 'interrupted')
-        }
+      if (type === 'session.execution.started' && turn.cancelled) {
+        void this.interrupt(turn)
+      } else if (type === 'session.execution.failed') {
+        turn.executionError = rec(data.error)
+        void this.settle(turn, 'failed')
+      } else if (type === 'session.execution.interrupted' || (type === 'session.execution.succeeded' && turn.cancelled)) {
+        void this.settle(turn, 'interrupted')
       }
-      return
-    }
-    if (owner.child) {
-      if (type === 'session.step.ended' || type === 'session.step.failed') {
-        const tokens = readTokens(data.tokens)
-        if (tokens) turn.usage = { turn: addTokens(turn.usage?.turn, tokens), ...(turn.usage?.last ? { last: turn.usage.last } : {}) }
-        return
-      }
-      if (!type.startsWith('session.execution.')) this.sessionEvent(turn, type, event, data, owner.child)
       return
     }
     switch (type) {
@@ -2060,7 +2117,40 @@ export class OpencodeWire implements AgentWire {
     }
   }
 
-  private sessionEvent(turn: Turn, type: string, event: Json, data: Json, child: Child | undefined): void {
+  private childEvent(child: Child, turn: Turn | undefined, type: string, event: Json, data: Json): void {
+    let state = this.childEvents.get(child.id)
+    if (type === 'session.execution.succeeded' || type === 'session.execution.failed' || type === 'session.execution.interrupted') {
+      clearProgress(state)
+      this.childEvents.delete(child.id)
+      this.emitChildEnded(child.root, child, type, data)
+      return
+    }
+    const active = turn?.started && !turn.ending ? turn : undefined
+    if (!state) {
+      const attached = this.sessions.get(child.root)
+      if (!attached || (!active && !this.running.has(child.id) && type !== 'session.execution.started')) return
+      // Keep only event state, never the parent's pending requests or closures, while the child continues.
+      state = {
+        sessionId: child.root,
+        cwd: attached.cwd,
+        scope: active?.scope,
+        tools: new Map(),
+        compactions: new Map(),
+        retries: new Map(),
+      }
+      this.childEvents.set(child.id, state)
+    }
+    if (type === 'session.step.ended' || type === 'session.step.failed') {
+      if (active && state.scope === active.scope) {
+        const tokens = readTokens(data.tokens)
+        if (tokens) active.usage = { turn: addTokens(active.usage?.turn, tokens), last: active.usage?.last }
+      }
+      return
+    }
+    if (!type.startsWith('session.execution.')) this.sessionEvent(state, type, event, data, child)
+  }
+
+  private sessionEvent(turn: SessionEvents, type: string, event: Json, data: Json, child: Child | undefined): void {
     const sessionID = child?.id ?? turn.sessionId
     const send = (update: Update) => this.send(turn.sessionId, projectChild(update, child))
     const key = `${sessionID}:${str(data.id) ?? ''}`
@@ -2156,13 +2246,16 @@ export class OpencodeWire implements AgentWire {
         return
       }
       case 'session.tool.input.started': {
+        clearTimeout(turn.tools.get(key)?.progressTimer)
         const started = { sessionID, id: str(data.id) ?? '', name: str(data.name) ?? 'tool', input: {}, metadata: {} }
         turn.tools.set(key, started)
         send({ sessionUpdate: 'tool_call', ...pendingToolCall(started.id, started.name, {}, turn.cwd) })
         return
       }
       case 'session.tool.called': {
-        const called: Tool = { ...tool(), input: rec(data.input), running: true }
+        const called = tool(str(data.name))
+        called.input = rec(data.input)
+        called.running = true
         turn.tools.set(key, called)
         send({ sessionUpdate: 'tool_call_update', ...runningToolUpdate(called.id, called.name, called.input, turn.cwd) })
         return
@@ -2171,24 +2264,59 @@ export class OpencodeWire implements AgentWire {
         const current = turn.tools.get(key)
         if (!current) return
         current.metadata = data.metadata
-        if (current.running) send({ sessionUpdate: 'tool_call_update', toolCallId: current.id, status: 'in_progress' })
-        else {
+        if (!current.running) {
           current.running = true
           send({ sessionUpdate: 'tool_call_update', ...runningToolUpdate(current.id, current.name, current.input, turn.cwd) })
         }
+        const kind = canonicalName(current.name)
+        if (kind === 'subagent') {
+          const id = str(rec(data.metadata).sessionID)
+          const owned = id ? this.children.get(id) : undefined
+          if (owned?.parentID === sessionID && owned.root === turn.sessionId && current.childId !== id) {
+            current.childId = id
+            send({
+              sessionUpdate: 'tool_call_update',
+              toolCallId: current.id,
+              status: 'in_progress',
+              rawOutput: { metadata: { sessionID: id } },
+            })
+          }
+        }
+        if (kind !== 'shell' || current.progressTimer || typeof rec(data.metadata).output !== 'string') return
+        const publish = () => {
+          delete current.progressTimer
+          if (turn.tools.get(key) !== current) return
+          // These are snapshots, not deltas. Keep incomplete lines private until they can be redacted in full.
+          const raw = str(rec(current.metadata).output)?.slice(0, 65536) ?? ''
+          const lines = raw.slice(0, raw.lastIndexOf('\n') + 1)
+          if (!lines) return
+          const text = this.redact(redactKnownSecrets(lines))
+          if (text === current.output) return
+          current.output = text
+          send({
+            sessionUpdate: 'tool_call_update',
+            toolCallId: current.id,
+            status: 'in_progress',
+            content: [{ type: 'content', content: { type: 'text', text } }],
+          })
+        }
+        if (current.output === undefined) publish()
+        else current.progressTimer = setTimeout(publish, 80).unref()
         return
       }
       case 'session.tool.success': {
         const ended = tool()
+        clearTimeout(ended.progressTimer)
         turn.tools.delete(key)
         send({
           sessionUpdate: 'tool_call_update',
-          ...completedToolUpdate(ended.id, ended.name, ended.input, data.content, data.metadata, turn.cwd),
+          ...completedToolUpdate(ended.id, ended.name, ended.input, settledContent(ended, data.content), data.metadata, turn.cwd),
         })
         return
       }
       case 'session.tool.failed': {
         const ended = tool()
+        clearTimeout(ended.progressTimer)
         turn.tools.delete(key)
         send({
           sessionUpdate: 'tool_call_update',
@@ -2196,7 +2324,7 @@ export class OpencodeWire implements AgentWire {
             ended.id,
             ended.name,
             ended.input,
-            data.content ?? [],
+            settledContent(ended, data.content),
             data.metadata ?? ended.metadata,
             clip(this.redact(str(rec(data.error).message) ?? 'Tool failed'), 4000),
             turn.cwd,
@@ -2343,7 +2471,8 @@ export class OpencodeWire implements AgentWire {
     const attached = this.sessions.get(owner.root)
     const cwd = turn?.cwd ?? attached?.cwd ?? ''
     const source = rec(data.source)
-    const tool = typeof source.id === 'string' ? turn?.tools.get(`${sessionID}:${source.id}`) : undefined
+    const events = owner.child ? this.childEvents.get(sessionID) : turn
+    const tool = typeof source.id === 'string' ? events?.tools.get(`${sessionID}:${source.id}`) : undefined
     const action = str(data.action) ?? 'permission'
     const toolName = tool?.name ?? action
     const toolInput = tool?.input ?? rec(data.metadata)
@@ -2401,7 +2530,14 @@ export class OpencodeWire implements AgentWire {
     const schema = this.formElicitation ? formSchema(form) : undefined
     const turn = this.turns.get(owner.root)
     if (!schema || turn?.cancelled) {
-      void this.cancelForm(sessionID, id, rec(form.metadata).kind === 'question' && !turn?.cancelled ? UNSHOWN_QUESTION : undefined)
+      const skipped = rec(form.metadata).kind === 'question' && !turn?.cancelled
+      if (skipped)
+        this.send(owner.root, {
+          sessionUpdate: 'notice',
+          severity: 'warning',
+          title: '已跳过一组可能含敏感信息或格式不支持的 OpenCode 提问。可在下一条消息中补充非敏感信息。',
+        })
+      void this.cancelForm(sessionID, id, skipped ? UNSHOWN_QUESTION : undefined)
       return
     }
     const ask: Ask = { root: owner.root, sessionID, kind: 'form', settled: false }
@@ -2486,7 +2622,13 @@ export class OpencodeWire implements AgentWire {
     for (const ask of this.asks.values()) ask.settled = true
     this.asks.clear()
     const closed = new ConnectionClosed(info)
-    for (const turn of this.turns.values()) turn.reject(closed)
+    for (const state of this.childEvents.values()) clearProgress(state)
+    this.childEvents.clear()
+    for (const turn of this.turns.values()) {
+      clearProgress(turn)
+      for (const steer of turn.injectedSteers ?? []) reportDelivery(steer, 'unknown')
+      turn.reject(closed)
+    }
     this.turns.clear()
     try {
       this.handlers.exit(info)

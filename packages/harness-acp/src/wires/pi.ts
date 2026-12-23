@@ -25,9 +25,10 @@ import {
 import { AgentProcess, ConnectionClosed, ConnectionStopping, isRecord, RequestTimeout, type ExitInfo, type SpawnSpec } from './process.ts'
 import { GATE_COMMAND, GATE_LEVELS, GATE_MARK, writeGate } from './pi-gate.ts'
 import { piPlugins } from './pi-plugins.ts'
+import { privateQuestion } from '../questions.ts'
 import { deletePiForkFile, deletePiSessionFile, readPiHeader } from '../pi-store.ts'
 import { PI_GATEWAY_PROVIDER } from '../profiles/pi-gateway.ts'
-import { ForkRefused, type AgentWire, type WireHandlers } from './types.ts'
+import { ForkRefused, type AgentWire, type PromptContext, type WireHandlers } from './types.ts'
 
 /** The oldest pi this wire works with: its turns end on `agent_settled`, `message_update` carries deltas and a stop clears the queue. */
 const PI_MINIMUM = '0.84.4'
@@ -234,11 +235,26 @@ interface Turn {
   compacted?: boolean
   /** Whether the turn's initial user message has already appeared; later user messages are delivered steers. */
   seenUser: boolean
-  deliveredSteers: string[]
-  withdrawnSteering: string[]
+  steers: PiSteer[]
   /** How pi ended the last reply of the turn, and what it said when that was an error. */
   stopReason?: string
   errorMessage?: string
+  retryFailure?: string
+}
+
+interface PiSteer {
+  message: string
+  result?: 'consumed' | 'not-delivered'
+  report?: PromptContext['steerDelivery']
+}
+
+/** pi returns text, not IDs. Match only the first outstanding copy of those exact words in this turn. */
+function noteSteer(turn: Turn, words: string, result: NonNullable<PiSteer['result']>): void {
+  const steer = turn.steers.find(item => !item.result && item.message === words)
+  if (!steer) return
+  steer.result = result
+  steer.report?.(result)
+  delete steer.report
 }
 
 /** The reply pi is writing, and whether its text and thinking arrived in pieces or only at its end. */
@@ -387,6 +403,7 @@ export class PiWire implements AgentWire {
   private gateCommand?: string
   /** The level the gate last reported. */
   private level?: string
+  private gateReport?: { resolve(): void; reject(error: Error): void }
   /**
    * Level changes this wire asked for, or a session it is opening (pi starts its extensions again on another session):
    * the report that follows is not taken as the agent's own.
@@ -433,7 +450,14 @@ export class PiWire implements AgentWire {
     return this.process.stopping
   }
 
-  request(method: string, params: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<unknown> {
+  request(
+    method: string,
+    params: unknown,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+    _onResult?: (result: unknown) => void,
+    context?: PromptContext,
+  ): Promise<unknown> {
     const exit = this.process.exit
     if (exit) return Promise.reject(new ConnectionClosed(exit))
     if (this.stopping) return Promise.reject(new ConnectionStopping())
@@ -452,7 +476,7 @@ export class PiWire implements AgentWire {
       case 'session/set_config_option':
         return this.setOption(params, timeoutMs, signal)
       case STEER_METHOD:
-        return this.steer(params, timeoutMs, signal)
+        return this.steer(params, timeoutMs, signal, context?.steerDelivery)
       case 'session/delete':
         if (!this.cliStore) break
         return this.deleteSession(params, timeoutMs, signal)
@@ -500,7 +524,7 @@ export class PiWire implements AgentWire {
         const steering =
           isRecord(cleared) && Array.isArray(cleared.steering) ? cleared.steering.filter(item => typeof item === 'string') : []
         if (steering.length) {
-          turn?.withdrawnSteering.push(...steering)
+          if (turn) for (const words of steering) noteSteer(turn, words, 'not-delivered')
           this.noteWithdrawnSteering(steering)
         }
       },
@@ -518,12 +542,12 @@ export class PiWire implements AgentWire {
     })
   }
 
-  private async clearStaleQueue(timeoutMs?: number, notifyWithdrawn = false): Promise<void> {
+  private async clearStaleQueue(timeoutMs?: number, turn?: Turn): Promise<void> {
     const cleared = await this.send({ type: 'clear_queue' }, timeoutMs)
     this.staleQueue = false
     this.queuedSteering = 0
-    if (!notifyWithdrawn) return
     const steering = isRecord(cleared) && Array.isArray(cleared.steering) ? cleared.steering.filter(item => typeof item === 'string') : []
+    if (turn) for (const words of steering) noteSteer(turn, words, 'not-delivered')
     if (steering.length) this.noteWithdrawnSteering(steering)
   }
 
@@ -537,6 +561,7 @@ export class PiWire implements AgentWire {
 
   /** One pi command and its response's data. pi cannot withdraw a command, so a timeout only stops waiting. */
   private send(command: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<unknown> {
+    if (signal?.aborted) return Promise.reject(new RpcError(RPC.cancelled, 'Request cancelled'))
     const exit = this.process.exit
     if (exit) return Promise.reject(new ConnectionClosed(exit))
     const id = `latch-${this.nextId++}`
@@ -748,16 +773,26 @@ export class PiWire implements AgentWire {
   /** The gate's command, with a level or none to have it report the one it holds; the report is read before returning. */
   private async runGate(level: string, timeoutMs?: number, signal?: AbortSignal): Promise<void> {
     if (!this.gateCommand) throw new RpcError(RPC.internal, 'The Latch extension is not loaded in pi')
+    if (this.gateReport) throw new RpcError(RPC.internal, 'pi is already checking its permission level')
+    const report = new Promise<void>((accept, reject) => {
+      this.gateReport = { resolve: accept, reject }
+    })
+    const abort = () => this.gateReport?.reject(new RpcError(RPC.cancelled, 'Request cancelled'))
+    signal?.addEventListener('abort', abort, { once: true })
+    const timer = setTimeout(() => this.gateReport?.reject(new RequestTimeout('latch-permission')), timeoutMs || 10_000).unref()
     this.asking++
     try {
-      const answer = disposition.parse(
-        await this.send({ type: 'prompt', message: `/${this.gateCommand}${level ? ` ${level}` : ''}` }, timeoutMs, signal),
+      // The command and its status may arrive in either order, including on separate reads of stdout.
+      const handled = this.send({ type: 'prompt', message: `/${this.gateCommand}${level ? ` ${level}` : ''}` }, timeoutMs, signal).then(
+        result => {
+          if (disposition.parse(result)?.disposition !== 'handled') throw new RpcError(RPC.internal, 'pi did not run the Latch extension')
+        },
       )
-      if (answer?.disposition !== 'handled') throw new RpcError(RPC.internal, 'pi did not run the Latch extension')
-      // What pi wrote after its answer is read after it.
-      await new Promise(resolve => setImmediate(resolve))
-      await new Promise(resolve => setImmediate(resolve))
+      await Promise.all([handled, report])
     } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+      this.gateReport = undefined
       this.asking--
     }
   }
@@ -940,7 +975,7 @@ export class PiWire implements AgentWire {
         ...(this.pluginReport ? { plugins: this.pluginReport } : {}),
       })
     }
-    if (this.staleQueue || this.queuedSteering > 0) await this.clearStaleQueue(undefined, true)
+    if (this.staleQueue || this.queuedSteering > 0) await this.clearStaleQueue(STATS_TIMEOUT_MS)
     const compact = input.images ? undefined : compactCommand(input.message)
     let resolve!: (result: unknown) => void
     let reject!: (error: Error) => void
@@ -953,8 +988,7 @@ export class PiWire implements AgentWire {
       reject,
       cancelled: false,
       seenUser: false,
-      deliveredSteers: [],
-      withdrawnSteering: [],
+      steers: [],
       ...(compact ? { compaction: { reported: false } } : {}),
     }
     this.turn = turn
@@ -1013,7 +1047,12 @@ export class PiWire implements AgentWire {
     void this.settle(false)
   }
 
-  private async steer(params: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<unknown> {
+  private async steer(
+    params: unknown,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+    report?: PromptContext['steerDelivery'],
+  ): Promise<unknown> {
     const parsed = promptParams.safeParse(params)
     if (!parsed.success) throw new RpcError(RPC.invalidParams, 'Invalid params')
     this.assertSession(parsed.data.sessionId)
@@ -1025,11 +1064,14 @@ export class PiWire implements AgentWire {
     const turn = this.turn
     if (!turn || turn.cancelled || !this.running) return { outcome: 'promptRequired' }
     // pi queues it into the running turn, after the calls in flight and before the model's next request.
+    const steer: PiSteer = { message: input.message }
+    turn.steers.push(steer)
     this.pendingSteers++
     try {
       await this.send({ type: 'steer', ...input }, timeoutMs, signal)
     } catch (error) {
       if (error instanceof RequestTimeout || (error instanceof RpcError && error.code === RPC.cancelled)) this.staleQueue = true
+      else turn.steers.splice(turn.steers.indexOf(steer), 1)
       throw error
     } finally {
       this.pendingSteers--
@@ -1046,24 +1088,15 @@ export class PiWire implements AgentWire {
       }
       this.staleQueue = false
       this.queuedSteering = 0
-      const at = steering.lastIndexOf(input.message)
-      if (at >= 0) {
-        const others = steering.filter((_, index) => index !== at)
-        if (others.length) this.noteWithdrawnSteering(others)
-        return { outcome: 'promptRequired' }
-      }
-      const withdrawnAt = turn.withdrawnSteering.lastIndexOf(input.message)
-      if (withdrawnAt >= 0) {
-        turn.withdrawnSteering.splice(withdrawnAt, 1)
-        return { outcome: 'promptRequired' }
-      }
-      const deliveredAt = turn.deliveredSteers.indexOf(input.message)
-      if (deliveredAt >= 0) {
-        turn.deliveredSteers.splice(deliveredAt, 1)
-        return { outcome: 'injected' }
-      }
-      return { outcome: 'unknown' }
+      for (const words of steering) noteSteer(turn, words, 'not-delivered')
+      const at = steer.result === 'not-delivered' ? steering.lastIndexOf(input.message) : -1
+      const others = steering.filter((_, index) => index !== at)
+      if (others.length) this.noteWithdrawnSteering(others)
+      if (!steer.result) return { outcome: 'unknown' }
     }
+    if (steer.result === 'not-delivered') return { outcome: 'promptRequired' }
+    if (!steer.result) steer.report = report
+    report?.(steer.result ?? 'pending')
     return { outcome: 'injected' }
   }
 
@@ -1078,7 +1111,7 @@ export class PiWire implements AgentWire {
     this.startedTools.clear()
     if (this.pendingSteers > 0) this.staleQueue = true
     if (this.queuedSteering > 0 || (this.staleQueue && this.pendingSteers === 0))
-      await this.clearStaleQueue(STATS_TIMEOUT_MS, true).catch(() => {})
+      await this.clearStaleQueue(STATS_TIMEOUT_MS, turn).catch(() => {})
     let usage: TurnTokens | undefined
     try {
       const read = readAs(stats, await this.send({ type: 'get_session_stats' }, STATS_TIMEOUT_MS), 'get_session_stats')
@@ -1107,16 +1140,23 @@ export class PiWire implements AgentWire {
     } catch {
       // The turn is over either way; its usage stays unknown.
     }
-    if (turn.cancelled || aborted || turn.stopReason === 'aborted')
+    for (const steer of turn.steers) {
+      if (steer.report) {
+        steer.report('unknown')
+        delete steer.report
+        this.staleQueue = true
+      }
+    }
+    if (turn.cancelled || (!turn.retryFailure && (aborted || turn.stopReason === 'aborted')))
       return turn.resolve({ stopReason: 'cancelled', ...(usage ? { usage } : {}) })
-    if (turn.stopReason === 'error') {
+    if (turn.stopReason === 'error' || turn.retryFailure) {
       const counted =
         usage
         && (usage.inputTokens > 0 || usage.outputTokens > 0 || (usage.cachedReadTokens ?? 0) > 0 || (usage.cachedWriteTokens ?? 0) > 0)
       return turn.reject(
         new RpcError(
           RPC.internal,
-          clip(redactKnownSecrets(turn.errorMessage || 'pi stopped with an error'), 4000),
+          clip(redactKnownSecrets(turn.retryFailure || turn.errorMessage || 'pi stopped with an error'), 4000),
           counted ? { usage } : undefined,
         ),
       )
@@ -1165,7 +1205,7 @@ export class PiWire implements AgentWire {
         const said = isRecord(event.message) ? event.message : {}
         if (said.role === 'assistant') this.reply = { id: `reply-${++this.replies}`, text: false, thinking: false }
         else if (said.role === 'user' && this.turn) {
-          if (this.turn.seenUser) this.turn.deliveredSteers.push(userMessageText(said.content))
+          if (this.turn.seenUser) noteSteer(this.turn, userMessageText(said.content), 'consumed')
           else this.turn.seenUser = true
         }
         return
@@ -1246,7 +1286,14 @@ export class PiWire implements AgentWire {
       }
       case 'auto_retry_start':
         const stopped = stopsRetry(this.routed, event.errorMessage)
-        if (stopped) void this.send({ type: 'abort_retry' }).catch(() => {})
+        if (stopped) {
+          if (this.turn)
+            this.turn.retryFailure =
+              (typeof event.errorMessage === 'string' && event.errorMessage)
+              || this.turn.errorMessage
+              || 'pi 的模型请求失败，已停止自动重试。'
+          void this.send({ type: 'abort_retry' }).catch(() => {})
+        }
         if (typeof event.errorMessage !== 'string' || !event.errorMessage) return
         this.reply = undefined
         this.update({
@@ -1311,6 +1358,7 @@ export class PiWire implements AgentWire {
     if (!isRecord(said) || said.role !== 'assistant') return
     if (this.turn) {
       this.turn.stopReason = typeof said.stopReason === 'string' ? said.stopReason : undefined
+      if (said.stopReason === 'stop' || said.stopReason === 'length') delete this.turn.retryFailure
       this.turn.errorMessage = typeof said.errorMessage === 'string' ? said.errorMessage : undefined
     }
     if (reply && !reply.thinking) {
@@ -1336,6 +1384,7 @@ export class PiWire implements AgentWire {
     if (method === 'setStatus') {
       if (event.statusKey !== GATE_COMMAND || !this.gateCommand) return
       const level = typeof event.statusText === 'string' ? event.statusText : undefined
+      this.gateReport?.resolve()
       if (level === this.level) return
       this.level = level !== undefined && (GATE_LEVELS as readonly string[]).includes(level) ? level : undefined
       // A change Latch did not ask for is reported like any mode the agent changed itself; the runtime judges it.
@@ -1428,6 +1477,16 @@ export class PiWire implements AgentWire {
       return
     }
     if (!DIALOGS.has(method)) return
+    const prefill = method === 'editor' && typeof event.prefill === 'string' ? event.prefill : undefined
+    if (privateQuestion(event) || (prefill && (prefill.length > 2000 || redactKnownSecrets(prefill) !== prefill))) {
+      this.update({
+        sessionUpdate: 'notice',
+        severity: 'warning',
+        title: 'pi 请求填写敏感字段或预填内容过长，已跳过本次提问。',
+      })
+      answer({ cancelled: true })
+      return
+    }
     // A choice or words of the person's: the same question card as any agent's question (ACP's form elicitation).
     // Within the question card's limits for a prompt (2000), a label (1000), options count (20) and option label (500).
     const trimmedTitle = typeof event.title === 'string' ? event.title.trim() : ''
@@ -1456,7 +1515,11 @@ export class PiWire implements AgentWire {
               value:
                 method === 'select'
                   ? { type: 'string', title, enum: options, ...(boundedOptionNames ? { enumNames: boundedOptionNames } : {}) }
-                  : { type: 'string', title },
+                  : {
+                      type: 'string',
+                      title,
+                      ...(prefill ? { initialText: prefill } : {}),
+                    },
             },
             required: ['value'],
           },
@@ -1490,6 +1553,7 @@ export class PiWire implements AgentWire {
     // Everything pi wrote before it exited is read before the exit is.
     while (this.held) this.release()
     const closed = new ConnectionClosed(info)
+    this.gateReport?.reject(closed)
     for (const entry of this.pending.values()) {
       entry.cleanup()
       entry.reject(closed)
@@ -1497,6 +1561,7 @@ export class PiWire implements AgentWire {
     this.pending.clear()
     const turn = this.turn
     this.turn = undefined
+    for (const steer of turn?.steers ?? []) steer.report?.('unknown')
     turn?.reject(closed)
     this.handlers.exit(info)
   }

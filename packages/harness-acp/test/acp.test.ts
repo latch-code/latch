@@ -5049,6 +5049,27 @@ describe('ACP session configuration', () => {
     }
   })
 
+  it('keeps a separately reported legacy mode through a modern model switch and checks its readback', async () => {
+    const fixture = await setup({ FAKE_ACP_CONFIG: 'mixed', FAKE_ACP_CAPS: 'resume' })
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'echo', requestId: rid() })
+    const before = await settled(bridge, sessionId)
+    expect(before.config?.map(option => option.id)).toEqual(['model', 'effort', 'mode'])
+    await bridge.setConfig!(sessionId, 'model', 'large')
+    await bridge.setConfig!(sessionId, 'mode', 'plan')
+    const changed = await bridge.detail(sessionId)
+    expect(changed.config?.filter(option => option.id !== 'effort').map(option => option.currentValue)).toEqual(['large', 'plan'])
+    expect(changed.permission).toMatchObject({ expectedMode: 'plan', readback: 'mode' })
+    const log = await fixture.log()
+    expect(received(log, 'session/set_model')).toHaveLength(0)
+    expect(received(log, 'session/set_config_option')[0].params).toMatchObject({ configId: 'model', value: 'large' })
+    expect(received(log, 'session/set_mode')[0].params).toMatchObject({ modeId: 'plan' })
+    await bridge.close()
+    const restored = await fixture.open()
+    await restored.prompt(sessionId, 'after restart', rid())
+    expect((await settled(restored, sessionId)).permission).toMatchObject({ expectedMode: 'plan', readback: 'mode' })
+  })
+
   it('folds legacy models and modes into config and routes changes to set_model and set_mode', async () => {
     const fixture = await setup({ FAKE_ACP_CONFIG: 'legacy' })
     const bridge = await fixture.open()
@@ -5622,6 +5643,9 @@ describe('command cache from real sessions', () => {
       file,
       JSON.stringify([
         { name: 'release-notes', description: longDescription, input: { hint: longHint } },
+        { name: 'no spaces allowed' },
+        { name: 'release-notes', description: 'duplicate' },
+        null,
         { name: 'plain', description: null, input: { hint: '' } },
       ]),
     )

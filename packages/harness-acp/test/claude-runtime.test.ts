@@ -18,6 +18,7 @@ import {
   type AgentRecord,
 } from '../src/index.ts'
 import { claudeStoreAvailable } from '../src/claude-store.ts'
+import { createAcpStore } from '../src/store.ts'
 import { setClaudeQuery, type ClaudeQuery } from '../src/wires/claude.ts'
 import { answer, claudeFixture, line, prompt, uuidOf, type ClaudeFixture } from './helpers/claude-store.ts'
 
@@ -201,7 +202,7 @@ async function computer(
     await bridge.start()
     return bridge
   }
-  return { main, open, queries, driver }
+  return { main, open, queries, driver, dataDir: join(root, 'data') }
 }
 
 async function until(bridge: Bridge, id: string, predicate: (detail: DriverTaskDetail) => boolean): Promise<DriverTaskDetail> {
@@ -216,7 +217,114 @@ const said = (detail: DriverTaskDetail) =>
     .map(message => message.text)
     .join('\n')
 
+async function steering() {
+  const t = await computer(async () => {})
+  const bridge = await t.open()
+  const { launchHash } = await bridge.launchPreview!({ cwd: t.main })
+  const { sessionId } = await bridge.createTask({ prompt: 'first', requestId: rid(), cwd: t.main, expectedLaunchHash: launchHash })
+  await vi.waitFor(() => expect(t.queries[0]?.prompts.length).toEqual(1))
+  const query = t.queries[0]
+  const add = async (text: string) => {
+    const requestId = rid()
+    const count = query.prompts.length
+    const send = () => bridge.steer!(sessionId, text, requestId)
+    expect(await send()).toBe('injected')
+    await vi.waitFor(() => expect(query.prompts.length).toEqual(count + 1))
+    const row = (host = bridge) => host.detail(sessionId).then(detail => detail.messages.find(message => message.requestId === requestId))
+    expect(await row()).toMatchObject({ steered: true, steerDelivery: 'pending' })
+    return { send, row, id: query.prompts[count].uuid }
+  }
+  return { t, bridge, query, sessionId, add }
+}
+
 describe('the Claude Agent SDK wire under the runtime', () => {
+  it('tracks each addition by its own UUID, persisting native refusal and ignoring unrelated output', async () => {
+    const { t, bridge, query, sessionId, add } = await steering()
+    const first = await add('first addition')
+    const second = await add('second addition')
+    query.send({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { id: 'old-step', content: [{ type: 'text', text: 'previous step' }] },
+    })
+    await until(bridge, sessionId, detail => detail.liveText === 'previous step')
+    expect((await first.row())?.steerDelivery).toBe('pending')
+    query.send({ type: 'command_lifecycle', uuid: first.id, phase: 'refused' })
+    query.send({ type: 'result', subtype: 'success', user_message_uuids: [query.prompts[0].uuid, second.id] })
+    expect((await settled(bridge, sessionId)).summary.status).toBe('idle')
+    expect((await first.row())?.steerDelivery).toBe('not-delivered')
+    expect((await second.row())?.steerDelivery).toBe('consumed')
+    await expect(first.send()).rejects.toMatchObject({ code: 'steer-failed' })
+    expect(await second.send()).toBe('injected')
+    expect(query.prompts).toHaveLength(3)
+    await bridge.close()
+    const reopened = await t.open()
+    expect((await first.row(reopened))?.steerDelivery).toBe('not-delivered')
+    expect((await second.row(reopened))?.steerDelivery).toBe('consumed')
+  })
+
+  it('does not settle an unstamped cycle which reports a queue, even if idle precedes the next cycle', async () => {
+    const { bridge, query, sessionId, add } = await steering()
+    const extra = await add('also this')
+    query.send({ type: 'result', subtype: 'success', queued_turn_count: 1 })
+    query.send({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+    query.send({ type: 'stream_event', event: { type: 'message_start', message: { id: 'next' } }, user_message_uuids: [extra.id] })
+    await vi.waitFor(async () => expect((await extra.row())?.steerDelivery).toBe('consumed'))
+    expect((await bridge.detail(sessionId)).summary.status).toBe('running')
+    query.reply(query.prompts[1], 'answered the addition')
+    expect(said(await settled(bridge, sessionId))).toContain('answered the addition')
+  })
+
+  it('records an unconfirmed addition on idle without a matching UUID and never resends it', async () => {
+    const { bridge, query, sessionId, add } = await steering()
+    const extra = await add('maybe')
+    query.send({ type: 'result', subtype: 'success' })
+    query.send({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+    await settled(bridge, sessionId)
+    expect((await extra.row())?.steerDelivery).toBe('unknown')
+    await expect(extra.send()).rejects.toMatchObject({ code: 'steer-unknown' })
+    expect(query.prompts).toHaveLength(2)
+  })
+
+  it.each(['running', 'idle'] as const)('recovers a pending addition without treating it as read (stored status %s)', async status => {
+    const { t, bridge, query, sessionId, add } = await steering()
+    const extra = await add('check this too')
+    query.reply(query.prompts[1], 'a reply')
+    await settled(bridge, sessionId)
+    await bridge.close()
+    // Simulate losing the final delivery update at shutdown, independently of the last saved session status.
+    const store = createAcpStore(t.dataDir)
+    try {
+      const state = await store.load()
+      const task = state.tasks[sessionId]
+      task.messages.find(row => row.steered)!.steerDelivery = 'pending'
+      task.summary.status = status
+      await store.write(state, { sessions: 'all', header: true })
+    } finally {
+      await store.close()
+    }
+    const restored = await t.open()
+    const row = await extra.row(restored)
+    expect(row?.steerDelivery).toBe('unknown')
+    await expect(restored.steer!(sessionId, row!.text, row!.requestId!)).rejects.toMatchObject({ code: 'steer-unknown' })
+    expect(t.queries).toHaveLength(1)
+  })
+
+  it.each([true, false])('cancels the native queue and fences survivors before settling (withdrawn %s)', async withdrawn => {
+    const { bridge, query, sessionId, add } = await steering()
+    const extra = await add('pending')
+    const interrupt = vi
+      .spyOn(query, 'interrupt')
+      .mockResolvedValue(withdrawn ? { cancelled: [extra.id], still_queued: [] } : { still_queued: [extra.id] })
+    const stop = bridge.cancel(sessionId)
+    await vi.waitFor(() => expect(interrupt).toHaveBeenCalledWith({ cancelQueued: true }))
+    if (withdrawn) query.send({ type: 'result', subtype: 'success', user_message_uuid: query.prompts[0].uuid })
+    await stop
+    const detail = await settled(bridge, sessionId)
+    expect((await extra.row())?.steerDelivery).toBe(withdrawn ? 'not-delivered' : 'unknown')
+    expect(detail.summary.status).toBe(withdrawn ? 'cancelled' : 'interrupted')
+    if (!withdrawn) expect(detail.summary.runEnd?.reason).toBe('forced-stop')
+  })
   it('retains only structured window measurements and explicit compaction boundaries across restart and clear', async () => {
     const hidden = '/private/report.md sk-proj-DO-NOT-FORWARD private transcript'
     let turn = 0
@@ -375,6 +483,35 @@ describe('the Claude Agent SDK wire under the runtime', () => {
     await bridge.decide(approval!.id, 'allow')
     expect((await settled(bridge, sessionId)).summary.status).toBe('idle')
     expect(decided).toMatchObject({ behavior: 'allow', updatedInput: { command: 'npm test' }, decisionClassification: 'user_temporary' })
+  })
+
+  it('carries a validated refusal note in the SDK denial alone and never changes the permission rule', async () => {
+    let decided: unknown
+    const t = await computer(async (query, sent) => {
+      const ask = query.options.canUseTool
+      if (typeof ask !== 'function') throw new Error('missing permission callback')
+      decided = await ask('Bash', { command: 'npm test' }, { signal: new AbortController().signal, toolUseID: 'toolu_note' })
+      query.reply(sent, 'done')
+    })
+    expect(t.driver.capabilities?.permission?.rejectionNote).toBe(true)
+    const bridge = await t.open()
+    const { launchHash } = await bridge.launchPreview!({ cwd: t.main })
+    const { sessionId } = await bridge.createTask({ prompt: 'try tests', requestId: rid(), cwd: t.main, expectedLaunchHash: launchHash })
+    await until(bridge, sessionId, detail => detail.summary.status === 'waiting-approval')
+    const [approval] = bridge.approvals()
+    if (!approval) throw new Error('missing approval')
+    await expect(bridge.decide(approval.id, 'allow', { note: 'ignored?' })).rejects.toMatchObject({ code: 'invalid-note' })
+    await expect(bridge.decide(approval.id, 'reject', { note: 'a\u202eb' })).rejects.toMatchObject({ code: 'invalid-note' })
+    expect(await bridge.decide(approval.id, 'reject', { note: '  Only lint the docs.  ' })).toBe(true)
+    expect(await bridge.decide(approval.id, 'allow')).toBe(false)
+    const detail = await settled(bridge, sessionId)
+    expect(decided).toMatchObject({
+      behavior: 'deny',
+      message: 'User refused permission to run tool\nOnly lint the docs.',
+      decisionClassification: 'user_reject',
+    })
+    expect(decided).not.toHaveProperty('updatedPermissions')
+    expect(JSON.stringify(detail)).not.toContain('Only lint the docs.')
   })
 
   it('asks the person Claude’s own question on the question card and gives Claude the answer', async () => {

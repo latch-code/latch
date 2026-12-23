@@ -37,7 +37,7 @@ import {
   addTurnTokens,
   type TurnTokens,
 } from '../protocol.ts'
-import { ELICITATION_METHOD } from '../questions.ts'
+import { ELICITATION_METHOD, privateQuestion } from '../questions.ts'
 import { decide, normalizeChangeSet, OPTION, permissionOptions, type AskContext } from './claude-permissions.ts'
 import {
   answeredInput,
@@ -60,7 +60,8 @@ import { ForkRefused, type AgentWire, type PromptContext, type WireHandlers, typ
 
 /** The parts of the SDK this wire uses, so tests can drive it without the CLI. */
 export interface ClaudeQuery extends AsyncIterable<unknown> {
-  interrupt(): Promise<unknown>
+  /** SDK 0.3.322 maps cancelQueued to the CLI's cancel_queued. Older versions may ignore the option. */
+  interrupt(options?: { cancelQueued: true }): Promise<unknown>
   setPermissionMode(mode: string): Promise<void>
   setModel(model?: string): Promise<void>
   applyFlagSettings(settings: Record<string, unknown>): Promise<void>
@@ -126,6 +127,7 @@ const MAX_STREAMED_MESSAGES = 16
 const IDLE_WITHOUT_RESULT_MS = 2_000
 /** Longer grace while a steered message is still queued, so brief `idle` between cycles does not settle early. */
 const IDLE_WITH_PENDING_STEER_MS = 5_000
+const IDLE_WITH_REPORTED_QUEUE_MS = 30_000
 /** `command_lifecycle` terminal states indicating a queued steer will never execute. */
 const TERMINAL_STEER_FAILURES = new Set(['cancelled', 'canceled', 'discarded', 'refused', 'dropped'])
 /** Content block types that start a tool call (client tools, server tools, and MCP connector tools). */
@@ -330,13 +332,25 @@ class Inbox implements AsyncIterable<unknown> {
   private waiting?: (result: IteratorResult<unknown>) => void
   private ended = false
 
-  push(item: unknown): void {
-    if (this.ended) return
+  push(item: unknown): boolean {
+    if (this.ended) return false
     if (this.waiting) {
       const resolve = this.waiting
       this.waiting = undefined
       resolve({ value: item, done: false })
     } else this.items.push(item)
+    return true
+  }
+
+  /** Only messages that have not yet crossed the SDK iterator can be withdrawn here. */
+  withdraw(ids: ReadonlySet<string>): string[] {
+    const dropped: string[] = []
+    this.items = this.items.filter(item => {
+      if (!isRecord(item) || typeof item.uuid !== 'string' || !ids.has(item.uuid)) return true
+      dropped.push(item.uuid)
+      return false
+    })
+    return dropped
   }
 
   end(): void {
@@ -369,7 +383,7 @@ const LIVE_CONTEXT_SAMPLE_MS = 15_000
 interface Turn {
   uuid: string
   uuids: Set<string>
-  pendingSteers?: Set<string>
+  pendingSteers?: Map<string, PromptContext['steerDelivery']>
   usage?: TurnTokens
   /** Per-assistant-message usage observed mid-turn, deduplicated by message ID so multi-block frames never double-count. */
   stepUsages?: Map<string, TurnTokens>
@@ -383,6 +397,8 @@ interface Turn {
   cancelled: boolean
   /** The interrupt was acknowledged, or failed: either way nothing more waits on it. */
   interrupted?: boolean
+  /** Even a result followed by idle cannot settle before the CLI has accounted for the queued sends. */
+  cancellingQueue?: boolean
   /** The turn's result, held until an interrupt sent for it was acknowledged, or until a steered turn settles. */
   ended?: Record<string, unknown>
   /** True when `ended` came from a result that stamped an earlier UUID while `pendingSteers` was still non-empty. */
@@ -401,6 +417,19 @@ interface Turn {
   cancelledIdleSeen?: boolean
   /** Bounded recovery timer armed when Claude goes `idle` without emitting a `result`. */
   idleTimer?: NodeJS.Timeout
+}
+
+function queuedAfterResult(turn: Turn): boolean {
+  const queued = turn.ended?.queued_turn_count
+  return typeof queued === 'number' && Number.isSafeInteger(queued) && queued > 0
+}
+
+function consumedIds(message: Record<string, unknown>): string[] {
+  const ids = Array.isArray(message.user_message_uuids)
+    ? message.user_message_uuids.filter((id): id is string => typeof id === 'string')
+    : []
+  if (typeof message.user_message_uuid === 'string' && !ids.includes(message.user_message_uuid)) ids.push(message.user_message_uuid)
+  return ids
 }
 
 /** Accumulated streamed text/thinking for one assistant message ID, consumed as complete `assistant` blocks arrive. */
@@ -693,7 +722,7 @@ export class ClaudeWire implements AgentWire {
       case 'session/prompt':
         return this.prompt(params, context)
       case STEER_METHOD:
-        return this.bounded(this.steer(params, onResult), method, timeoutMs, signal)
+        return this.bounded(this.steer(params, onResult, context), method, timeoutMs, signal)
       case 'session/set_config_option':
         return this.bounded(this.setOption(params), method, timeoutMs, signal)
       default:
@@ -714,10 +743,16 @@ export class ClaudeWire implements AgentWire {
     const turn = this.turn
     if (!turn || turn.cancelled) return
     turn.cancelled = true
+    this.clearIdleTimer(turn)
+    if (turn.pendingSteers?.size) {
+      for (const uuid of session.inbox.withdraw(new Set(turn.pendingSteers.keys()))) this.steerSettled(turn, uuid, 'not-delivered')
+    }
     // Settled only once `claude` has acknowledged the interrupt and ended the turn: until then it may still be working.
-    session.query.interrupt().then(
-      () => this.interrupted(turn),
-      () => this.interrupted(turn),
+    turn.cancellingQueue = !!turn.pendingSteers?.size
+    const interrupt = turn.cancellingQueue ? session.query.interrupt({ cancelQueued: true }) : session.query.interrupt()
+    interrupt.then(
+      receipt => this.interrupted(turn, receipt),
+      () => this.interrupted(turn, undefined),
     )
   }
 
@@ -779,6 +814,7 @@ export class ClaudeWire implements AgentWire {
     const closed = new ConnectionClosed(info)
     const turn = this.turn
     this.clearIdleTimer(turn)
+    if (turn) this.unconfirmedSteers(turn)
     this.turn = undefined
     turn?.reject(closed)
     this.resolveExited(info)
@@ -800,12 +836,22 @@ export class ClaudeWire implements AgentWire {
       turn.active = true
       session.owedIdles = 0
     }
+    // A later cycle is running. Its own result, never a previously held one, must settle an interrupt.
+    if (turn.ended && !turn.cancelled) {
+      turn.ended = undefined
+      turn.endedStamped = undefined
+      turn.endedErrorKind = undefined
+    }
     this.clearIdleTimer(turn)
   }
 
   private armIdleTimer(session: Session, turn: Turn): void {
     if (this.hasActiveSubagent() || session.openAsks > 0 || turn.idleTimer) return
-    const graceMs = turn.pendingSteers?.size ? IDLE_WITH_PENDING_STEER_MS : IDLE_WITHOUT_RESULT_MS
+    const graceMs = turn.pendingSteers?.size
+      ? queuedAfterResult(turn)
+        ? IDLE_WITH_REPORTED_QUEUE_MS
+        : IDLE_WITH_PENDING_STEER_MS
+      : IDLE_WITHOUT_RESULT_MS
     const timer = setTimeout(() => {
       turn.idleTimer = undefined
       this.onIdleWithoutResult(session, turn)
@@ -1251,14 +1297,19 @@ export class ClaudeWire implements AgentWire {
       this.turn = { uuid, uuids: new Set([uuid]), messageId: mine, resolve, reject, cancelled: false }
     })
     done.catch(() => {})
-    session.inbox.push({
-      type: 'user',
-      message: { role: 'user', content },
-      parent_tool_use_id: null,
-      session_id: session.id,
-      uuid,
-      origin: { kind: 'human' },
-    })
+    if (
+      !session.inbox.push({
+        type: 'user',
+        message: { role: 'user', content },
+        parent_tool_use_id: null,
+        session_id: session.id,
+        uuid,
+        origin: { kind: 'human' },
+      })
+    ) {
+      this.turn = undefined
+      throw new ConnectionStopping()
+    }
     return done
   }
 
@@ -1267,7 +1318,7 @@ export class ClaudeWire implements AgentWire {
    * with explicit mid-turn instruction framing without aborting streaming thinking, foreground subagents, or open
    * `canUseTool` callbacks. When no turn is running, returns `promptRequired` without pushing input.
    */
-  private steer(params: unknown, onResult?: (result: unknown) => void): Promise<unknown> {
+  private steer(params: unknown, onResult?: (result: unknown) => void, context?: PromptContext): Promise<unknown> {
     const parsed = steerParams.safeParse(params)
     if (!parsed.success) throw new RpcError(RPC.invalidParams, 'Invalid params')
     const session = this.assertSession(parsed.data.sessionId)
@@ -1275,30 +1326,57 @@ export class ClaudeWire implements AgentWire {
     const turn = this.turn
     if (!turn || turn.cancelled || turn.stopped) return Promise.resolve({ outcome: 'promptRequired' })
     const uuid = randomUUID()
+    if (
+      !session.inbox.push({
+        type: 'user',
+        message: { role: 'user', content },
+        parent_tool_use_id: null,
+        session_id: session.id,
+        uuid,
+        priority: 'next',
+        origin: { kind: 'human' },
+      })
+    )
+      return Promise.resolve({ outcome: 'failed' })
     remember(session.sent, uuid, true)
     turn.uuids.add(uuid)
-    ;(turn.pendingSteers ??= new Set()).add(uuid)
-    turn.ended = undefined
-    turn.endedStamped = undefined
-    turn.endedErrorKind = undefined
-    this.clearIdleTimer(turn)
+    ;(turn.pendingSteers ??= new Map()).set(uuid, context?.steerDelivery)
+    // Another steer may arrive in the quiet interval between cycles. Retain the last result and its recovery timer.
+    context?.steerDelivery?.('pending')
     const answer = { outcome: 'injected' as const }
     onResult?.(answer)
-    session.inbox.push({
-      type: 'user',
-      message: { role: 'user', content },
-      parent_tool_use_id: null,
-      session_id: session.id,
-      uuid,
-      priority: 'next',
-      origin: { kind: 'human' },
-    })
     return Promise.resolve(answer)
   }
 
-  private interrupted(turn: Turn): void {
-    turn.interrupted = true
+  private steerSettled(turn: Turn, id: string, status: 'consumed' | 'not-delivered' | 'unknown'): boolean {
+    const report = turn.pendingSteers?.get(id)
+    if (!turn.pendingSteers?.delete(id)) return false
+    report?.(status)
+    return true
+  }
+
+  private unconfirmedSteers(turn: Turn): void {
+    for (const id of turn.pendingSteers?.keys() ?? []) this.steerSettled(turn, id, 'unknown')
+  }
+
+  private interrupted(turn: Turn, receipt: unknown): void {
     if (this.turn !== turn) return
+    if (turn.pendingSteers?.size) {
+      const result = isRecord(receipt) ? receipt : {}
+      if (Array.isArray(result.cancelled)) {
+        for (const id of result.cancelled) if (typeof id === 'string') this.steerSettled(turn, id, 'not-delivered')
+      }
+      // A surviving send can start on its own before another interrupt reaches the CLI. Drop this session's
+      // process and let the runtime report an interrupted turn instead of confirming a clean cancellation.
+      if (
+        turn.pendingSteers.size
+        && (!Array.isArray(result.still_queued) || result.still_queued.some(id => typeof id === 'string' && turn.pendingSteers?.has(id)))
+      ) {
+        void this.stop('kill', 0)
+        return
+      }
+    }
+    turn.interrupted = true
     if (turn.ended) {
       void this.settle(turn, turn.ended)
       return
@@ -1414,6 +1492,17 @@ export class ClaudeWire implements AgentWire {
     // A subagent's words reach its own session whole, from its complete messages.
     if (message.parent_tool_use_id != null || !isRecord(message.event)) return
     this.noteTurnActivity(session, this.turn)
+    // Native stream stamps can prove consumption before the result. Keep waiting for that cycle's terminal frame.
+    const pending = this.turn?.pendingSteers
+    if (pending?.size) {
+      for (const id of consumedIds(message)) {
+        const report = pending.get(id)
+        if (report) {
+          pending.set(id, undefined)
+          report('consumed')
+        }
+      }
+    }
     const event = message.event
     if (event.type === 'message_start' && isRecord(event.message) && typeof event.message.id === 'string') {
       // Kept in a bounded LRU map rather than cleared, so out-of-order frames for an earlier message ID stay deduplicated.
@@ -2040,9 +2129,9 @@ export class ClaudeWire implements AgentWire {
     ].filter((id): id is string => typeof id === 'string')
     let removed = false
     for (const id of candidates) {
-      if (turn.pendingSteers.delete(id)) removed = true
+      if (this.steerSettled(turn, id, 'not-delivered')) removed = true
     }
-    if (removed && turn.pendingSteers.size === 0 && turn.ended) {
+    if (removed && turn.pendingSteers.size === 0 && turn.ended && (!turn.cancelled || turn.interrupted)) {
       if (turn.errorKind !== 'authentication_failed' && !turn.cancelled) turn.errorKind = turn.endedErrorKind
       void this.settle(turn, turn.ended, Boolean(turn.idleTimer))
     }
@@ -2050,8 +2139,8 @@ export class ClaudeWire implements AgentWire {
 
   /**
    * Claude's own word on whether it is working (`session_state_changed`), its authoritative signal that a turn is over:
-   * `idle` comes after the turn's result. A cancelled turn or an unstamped steered turn whose result already came settles
-   * immediately at `idle`. Trailing `idle` events owed to an earlier settled result are discarded via `owedIdles`, and a
+   * `idle` comes after the turn's result. A result reporting a nonempty queue is only a cycle boundary.
+   * Trailing `idle` events owed to an earlier settled result are discarded via `owedIdles`, and a
    * turn that has not yet emitted activity or a cancelled turn whose `interrupt()` has not been acknowledged never arms
    * the `idle`-without-`result` recovery timer prematurely.
    */
@@ -2066,7 +2155,11 @@ export class ClaudeWire implements AgentWire {
       this.noteTurnActivity(session, turn)
       return
     }
-    if (turn.ended && (turn.cancelled || !turn.pendingSteers?.size || !turn.endedStamped)) {
+    if (turn.cancelled && !turn.interrupted && (!turn.ended || turn.cancellingQueue)) {
+      if (turn.active) turn.cancelledIdleSeen = true
+      return
+    }
+    if (turn.ended && (turn.cancelled || !turn.pendingSteers?.size || (!turn.endedStamped && !queuedAfterResult(turn)))) {
       this.clearIdleTimer(turn)
       if (turn.errorKind !== 'authentication_failed' && !turn.cancelled) turn.errorKind = turn.endedErrorKind
       turn.interrupted = true
@@ -2078,10 +2171,6 @@ export class ClaudeWire implements AgentWire {
       return
     }
     if (!turn.active) return
-    if (turn.cancelled && !turn.interrupted) {
-      turn.cancelledIdleSeen = true
-      return
-    }
     this.armIdleTimer(session, turn)
   }
 
@@ -2089,13 +2178,18 @@ export class ClaudeWire implements AgentWire {
     if (this.turn !== turn || this.session !== session || this.closed) return
     if (this.hasActiveSubagent() || session.openAsks > 0) return
     if (turn.ended) {
-      turn.pendingSteers?.clear()
+      if (!turn.cancelled && turn.pendingSteers?.size && queuedAfterResult(turn)) {
+        // A reported queue that never resumed must not silently execute after the Host released the turn.
+        void this.stop('kill', 0)
+        return
+      }
       if (turn.errorKind !== 'authentication_failed' && !turn.cancelled) turn.errorKind = turn.endedErrorKind
       turn.interrupted = true
       void this.settle(turn, turn.ended, true)
       return
     }
     if (turn.cancelled && !turn.interrupted) return
+    this.unconfirmedSteers(turn)
     this.turn = undefined
     let usage = turn.usage
     if (!usage && turn.stepUsages?.size) {
@@ -2125,11 +2219,7 @@ export class ClaudeWire implements AgentWire {
 
   private onResult(session: Session, message: Record<string, unknown>): void {
     const turn = this.turn
-    const consumed = Array.isArray(message.user_message_uuids)
-      ? message.user_message_uuids.filter((id): id is string => typeof id === 'string')
-      : typeof message.user_message_uuid === 'string'
-        ? [message.user_message_uuid]
-        : []
+    const consumed = consumedIds(message)
     const owner = consumed.length > 0
     const ours = turn !== undefined && (!owner || consumed.some(id => turn.uuids.has(id)))
     if (!ours || !turn) {
@@ -2140,6 +2230,7 @@ export class ClaudeWire implements AgentWire {
     }
     this.noteTurnActivity(session, turn)
     turn.usage = addTurnTokens(turn.usage, readTurnTokens(message.usage))
+    for (const id of consumed) this.steerSettled(turn, id, 'consumed')
     if (turn.cancelled && !turn.interrupted) {
       turn.ended = message
       turn.endedStamped = undefined
@@ -2155,21 +2246,12 @@ export class ClaudeWire implements AgentWire {
         if (turn.errorKind !== 'authentication_failed') turn.errorKind = undefined
         return
       }
-      let answeredSteer = false
-      for (const id of consumed) {
-        if (turn.pendingSteers.delete(id)) answeredSteer = true
-      }
-      if (turn.pendingSteers.size > 0 || !answeredSteer) {
-        // A cycle before the latest addition: hold `ended` in case `command_lifecycle` later withdraws every pending steer.
-        turn.ended = message
-        turn.endedStamped = true
-        turn.endedErrorKind = turn.errorKind
-        if (turn.errorKind !== 'authentication_failed') turn.errorKind = undefined
-        return
-      }
-      turn.ended = undefined
-      turn.endedStamped = undefined
-      turn.endedErrorKind = undefined
+      // A cycle before the latest addition: hold its result in case Claude withdraws the last pending steer.
+      turn.ended = message
+      turn.endedStamped = true
+      turn.endedErrorKind = turn.errorKind
+      if (turn.errorKind !== 'authentication_failed') turn.errorKind = undefined
+      return
     }
     void this.settle(turn, message)
   }
@@ -2208,6 +2290,7 @@ export class ClaudeWire implements AgentWire {
   private async settle(turn: Turn, message: Record<string, unknown>, fromIdle = false): Promise<void> {
     if (this.turn !== turn) return
     this.clearIdleTimer(turn)
+    this.unconfirmedSteers(turn)
     this.turn = undefined
     const session = this.session
     if (!fromIdle && session && this.session === session) session.owedIdles++
@@ -2484,8 +2567,11 @@ export class ClaudeWire implements AgentWire {
 
   /** Claude's own question (AskUserQuestion), as the adapter asks it: a form, answered into the tool's input. */
   private async askQuestion(session: Session, owner: string, input: Record<string, unknown>, toolCallId: string, signal: AbortSignal) {
+    if (privateQuestion(input)) return { behavior: 'deny', message: 'This client does not collect secrets.' }
     const questions = askedQuestions(input)
     if (!questions) return { behavior: 'deny', message: 'AskUserQuestion called with no valid questions.' }
+    if (new Set(questions.map(question => question.question)).size !== questions.length)
+      return { behavior: 'deny', message: 'Each question must have distinct text.' }
     let answer: unknown
     try {
       answer = await this.askWithAbort(session, ELICITATION_METHOD, questionForm(questions, owner, toolCallId), `ask-${toolCallId}`, signal)
@@ -2581,6 +2667,8 @@ export class ClaudeWire implements AgentWire {
     if (outcome.outcome !== 'selected' || typeof outcome.optionId !== 'string') return refused()
     const decision = decide(ask, options, outcome.optionId)
     if (!decision) return refused()
+    if (outcome.optionId === OPTION.reject && decision.result.behavior === 'deny' && typeof outcome.note === 'string')
+      decision.result.message = `${String(decision.result.message)}\n${outcome.note}`
     if (decision.interrupts && this.turn && owner === session.id) this.turn.stopped = true
     // An accepted plan moves Claude to the mode it names; the runtime reads it back as Claude's own change.
     const update = (decision.result.updatedPermissions as Array<Record<string, unknown>> | undefined)?.find(

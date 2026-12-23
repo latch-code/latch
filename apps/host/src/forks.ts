@@ -156,6 +156,8 @@ export function forkSeed(
     const message = detail.messages[index]!
     if (message.role === 'user' && !message.steered) turn++
     if (index < start) continue
+    // A text continuation must not deliver an instruction the original agent withdrew or may never have read.
+    if (message.role === 'user' && message.steered && message.steerDelivery && message.steerDelivery !== 'consumed') continue
     // A note was written by an agent that read all of this: what reached it reaches the note.
     if (
       message.role === 'tool'

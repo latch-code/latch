@@ -1,6 +1,7 @@
 import type { Bridge, ModelRoute, ProjectFolder } from './bridge.ts'
 import type { AttachmentContent, RuntimeRegistry, ToolDefinition } from './plugins.ts'
 import type {
+  AgentQuestion,
   ApprovalRiskReason,
   AttachmentRef,
   FileChange,
@@ -506,7 +507,9 @@ export interface AskUserInput {
   sessionId: string
   callId: string
   prompt: string
-  questions: Array<{ id: string; label: string; multiple: boolean; options: Array<{ id: string; label: string; description?: string }> }>
+  questions: AgentQuestion['questions']
+  canDecline?: true
+  nonBlocking?: true
   signal: AbortSignal
 }
 

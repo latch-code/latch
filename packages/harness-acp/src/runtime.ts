@@ -19,6 +19,7 @@ import {
   type ModelChoice,
   readHarnessPluginReport,
   readSessionSkills,
+  rejectionNote,
   boundSessionSkills,
   type FileMention,
   QUOTA_RESET_OUTCOMES,
@@ -51,6 +52,8 @@ import {
   cursorAsk,
   cursorDeclineNote,
   elicitationAsk,
+  privateQuestion,
+  suggestedQuestions,
   type AgentAsk,
 } from './questions.ts'
 import { createHash, randomUUID } from 'node:crypto'
@@ -137,6 +140,7 @@ import {
   maskKnownSecrets,
   maskKnownSecretsIn,
   ReasoningTimer,
+  SessionNotifications,
   redactKnownSecrets,
   RunClock,
   sha256Hex,
@@ -161,6 +165,7 @@ import {
 import { authFacts, CURSOR_SDK_SIGN_IN, reportedLogin, terminalLogins, type AuthFacts } from './auth.ts'
 import { QUOTA_UPDATE, QuotaFacts, quotaReport, type QuotaReport } from './quota.ts'
 import {
+  CODEX_COLLABORATION_ID,
   CODEX_EFFORT_ID,
   CODEX_TIER_ID,
   codexOptions,
@@ -188,6 +193,7 @@ import {
   clip,
   configFromOptions,
   foldConfig,
+  mergeSelectors,
   truncateUnits,
   mergeTool,
   reportedToolFields,
@@ -541,13 +547,15 @@ interface Run {
   /** Why the turn ended, when its process did. */
   end?: RunEnd['reason']
   /** Questions this turn has put to the person and still waits on: a stop, cancel_request, or the turn's end withdraws them. */
-  asking?: Set<{ controller: AbortController; rpcId?: RpcId }>
+  asking?: Set<{ controller: AbortController; rpcId?: RpcId; nonBlocking?: boolean }>
   /** The note that says why the turn failed, and the error's code, so a client offers the next step that fits. */
   failure?: { note: string; code: string }
   unrecognized?: UnrecognizedRequests
   /** Methods already recorded in the transcript for this turn. */
   unrecognizedMethods?: Set<string>
   segment?: Segment
+  /** A tool or another item can settle the visible row before Codex finishes that item. Scoped to this turn. */
+  openCodexRows?: Map<string, { index: number; row: Message }>
   graceTimer?: NodeJS.Timeout
   /** System notes appended once the turn settles, after its last reply. */
   notes: string[]
@@ -1171,8 +1179,8 @@ function describeExit(info: ExitInfo): string {
 const PREVIEWS = 64
 const DEFINITION_LOOKUP_MS = 5_000
 
-function selected(optionId: string): unknown {
-  return { outcome: { outcome: 'selected', optionId } }
+function selected(optionId: string, note?: string): unknown {
+  return { outcome: { outcome: 'selected', optionId, ...(note ? { note } : {}) } }
 }
 
 /** The option a permission answer selected; undefined when it was cancelled. */
@@ -1254,7 +1262,7 @@ export class AgentRuntime implements Bridge {
   private readonly forgetting = new Map<string, Promise<void>>()
   private readonly inflight = new Map<string, { payloadHash: string; promise: Promise<void> }>()
   private readonly steering = new Map<string, { payloadHash: string; promise: Promise<SteerOutcome> }>()
-  private readonly listeners = new Set<(sessionId?: string) => void>()
+  private readonly notifications = new SessionNotifications()
   private readonly lifetime = new AbortController()
   private readonly lives = new Map<string, Live>()
   /** Detached processes stopping in the background (separate-store account moves); awaited on `close()`. */
@@ -1560,14 +1568,20 @@ export class AgentRuntime implements Bridge {
           this.unfinishedMove(task)
           changed.add(task.summary.id)
         }
-        for (const message of task.messages)
-          if (message.outputsPending) {
-            delete message.outputsPending
-            message.outputsTruncated = true
-            message.outputsReason ??= 'interrupted'
+        for (const row of task.messages) {
+          if (row.steerDelivery === 'pending') {
+            row.steerDelivery = 'unknown'
             task.revision++
             changed.add(task.summary.id)
           }
+          if (row.outputsPending) {
+            delete row.outputsPending
+            row.outputsTruncated = true
+            row.outputsReason ??= 'interrupted'
+            task.revision++
+            changed.add(task.summary.id)
+          }
+        }
         for (const event of task.contextEvents ?? []) {
           if (event.status !== 'in_progress') continue
           event.status = 'unknown'
@@ -1635,7 +1649,7 @@ export class AgentRuntime implements Bridge {
         await this.store.close()
       } finally {
         this.auth.forgetReports()
-        this.listeners.clear()
+        this.notifications.clear()
         this.onClosed?.()
       }
     })())
@@ -3310,7 +3324,7 @@ export class AgentRuntime implements Bridge {
           ...listed,
           definitionHash,
           at,
-          ...(this.selection.profile?.wire === 'codex' ? { replaces: [CODEX_TIER_ID] } : {}),
+          ...(this.selection.profile?.wire === 'codex' ? { replaces: [CODEX_TIER_ID, CODEX_COLLABORATION_ID] } : {}),
         })
         this.state.ownCommands = {
           definitionHash,
@@ -3469,7 +3483,10 @@ export class AgentRuntime implements Bridge {
   ): Promise<SessionConfigOption[] | undefined> {
     const parsed = sessionState.safeParse(created)
     const folded = parsed.success ? foldConfig(parsed.data, this.latchMarks(), this.hiddenConfig()) : undefined
-    const option = folded?.source === 'legacy' ? undefined : folded?.options.find(item => item.category === 'model')
+    const option =
+      folded?.source === 'legacy' || folded?.legacySelectors?.includes('model')
+        ? undefined
+        : folded?.options.find(item => item.category === 'model')
     if (!sessionId || !option) throw new AppError(502, 'catalogue-empty', `${this.agent.name} 不能在开始前换模型。`)
     if (option.currentValue === model) return folded!.options
     const answer = await live.wire.request(
@@ -3507,7 +3524,12 @@ export class AgentRuntime implements Bridge {
     this.assertOpen()
     const listed = await readCodexModels(
       { command, args: [...this.agent.args, ...args], cwd, env, redact: this.redact },
-      { timeoutMs: this.readTimeout(), signal: this.lifetime.signal, own: this.reportsOwnMcp() },
+      {
+        timeoutMs: this.readTimeout(),
+        signal: this.lifetime.signal,
+        own: this.reportsOwnMcp(),
+        collaboration: this.selection.profile?.wire === 'codex',
+      },
     ).catch((error: unknown) => {
       throw this.publicError(error, undefined)
     })
@@ -4187,9 +4209,10 @@ export class AgentRuntime implements Bridge {
             await binding.promise.catch(() => {})
           const current = this.task(sessionId)
           this.clearContext(current)
-          // Codex's app-server wire binds one thread per process; stop the prior thread's process before attaching a fresh one.
+          // Both runners bind one native session per process. A fresh context needs a fresh process.
           const oldLive = this.lives.get(sessionId)
-          if (oldLive && this.selection.profile?.wire === 'codex') await oldLive.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
+          const wire = this.selection.profile?.wire
+          if (oldLive && (wire === 'codex' || wire === 'cursor')) await oldLive.wire.stop('stop', this.limits.stopGraceMs)
           const agent = options.agentContext?.agent
           if (agent && agent.customAgentId === current.summary.agent?.customAgentId && options.agentContext?.brief)
             current.acp.brief = options.agentContext.brief
@@ -4422,6 +4445,12 @@ export class AgentRuntime implements Bridge {
       if (pending) return pending.promise
       if (receipt!.steer === 'injected' || receipt!.steer === 'prompt-required') {
         await this.flush(sessionId)
+        if (receipt.steer === 'injected') {
+          const row = this.task(sessionId).messages.findLast(item => item.steered && item.requestId === requestId)
+          if (row?.steerDelivery === 'not-delivered')
+            throw new AppError(409, 'steer-failed', '这条追加已被撤回或拒绝。若仍需要，请重新发送。')
+          if (row?.steerDelivery === 'unknown') throw steerUnknown()
+        }
         return receipt!.steer
       }
       throw steerUnknown()
@@ -4452,8 +4481,13 @@ export class AgentRuntime implements Bridge {
     return promise
   }
 
+  private waitingForAnswer(run: Run): boolean {
+    for (const ask of run.asking ?? []) if (!ask.nonBlocking) return true
+    return false
+  }
+
   private hasOpenInteraction(run: Run): boolean {
-    if (run.asking?.size) return true
+    if (this.waitingForAnswer(run)) return true
     for (const permission of this.permissions.values()) {
       if (permission.taskId === run.taskId && !permission.claimed) return true
     }
@@ -4531,6 +4565,23 @@ export class AgentRuntime implements Bridge {
     const steersSinceOutput = (run.steersSinceOutput ??= new Set())
     steersSinceOutput.add(requestId)
     const finishAuthority = options?.beforeSteer?.(run.id)
+    const messageId = randomUUID()
+    let rowIndex = -1
+    let delivery: Message['steerDelivery']
+    const steerDelivery = (status: NonNullable<Message['steerDelivery']>) => {
+      if (delivery !== undefined && delivery !== 'pending') return
+      delivery = status
+      // For wires reporting a native receipt, later output from a different step is not evidence of consumption.
+      steersSinceOutput.delete(requestId)
+      if (!added || this.runs.get(run.taskId) !== run) return
+      const task = this.state.tasks[run.taskId]
+      if (!task) return
+      if (task.messages[rowIndex]?.id !== messageId) return
+      task.messages[rowIndex] = { ...task.messages[rowIndex], steerDelivery: status }
+      this.touch(task, 'soon', { messages: { index: rowIndex }, staticUnchanged: true })
+      this.mark(task.summary.id, { keepCaches: true })
+      this.notify(task.summary.id)
+    }
     // The agent may stream its reply to the text right behind its answer, in the same read: the turn splits before it.
     const add = (result: unknown): void => {
       if (added || steerResult.safeParse(result).data?.outcome !== 'injected') return
@@ -4538,20 +4589,24 @@ export class AgentRuntime implements Bridge {
       finishAuthority?.(true)
       const task = this.state.tasks[run.taskId]
       if (!task) return
-      if (this.runs.get(run.taskId) === run && run.segment) this.settleSegment(run, task, 'completed')
+      const active = this.runs.get(run.taskId) === run
+      if (active && run.segment) this.settleSegment(run, task, 'completed')
+      if (!active && delivery === 'pending') delivery = 'unknown'
+      rowIndex = task.messages.length
       task.messages.push({
-        id: randomUUID(),
+        id: messageId,
         role: 'user',
         text: prompt,
         requestId,
         steered: true,
+        ...(delivery ? { steerDelivery: delivery } : {}),
         ...(attachments.length ? { attachments } : {}),
         createdAt: this.now(),
         ...(queued ? { queuedAt: queued.queuedAt } : {}),
       })
       this.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'injected' })
-      this.touch(task)
-      this.mark(task.summary.id)
+      this.touch(task, 'soon', { messages: { from: rowIndex }, staticUnchanged: true })
+      this.mark(task.summary.id, { keepCaches: true })
     }
     // A refusal known only after the answer timed out: nothing reached the turn, so the same request may send it again.
     const refused = (): void => {
@@ -4579,7 +4634,7 @@ export class AgentRuntime implements Bridge {
             timeoutMs,
             undefined,
             add,
-            userText === undefined ? undefined : { userText },
+            { userText, steerDelivery },
           )
       const answer = steerResult.safeParse(result)
       outcome = answer.success ? answer.data.outcome : 'unknown'
@@ -4620,11 +4675,17 @@ export class AgentRuntime implements Bridge {
     const permission = this.permissions.get(approvalId)
     if (!permission || permission.claimed || this.closed) return false
     const option = this.chooseOption(permission, decision, options.optionId)
+    let note: string | undefined
+    if (options.note !== undefined && this.selection.profile?.wire === 'claude') {
+      if (decision !== 'reject') throw new AppError(400, 'invalid-note', '只有拒绝时可以附上说明')
+      const checked = rejectionNote(options.note)
+      if (checked === null) throw new AppError(400, 'invalid-note', '说明最多 500 个字，不能包含控制字符、不可见字符或改变文字方向的字符')
+      note = checked
+    }
     const via = options.via === 'this-mac' || options.via === 'other-device' ? options.via : undefined
     if (option && decision === 'allow' && !permission.child) this.answerMovesMode(permission, option.optionId)
-    // Claimed synchronously, before any concurrent decision can compete. A note has nowhere to go: a permission answer
-    // carries no text, so the page sends it as the next message instead.
-    this.closePermission(permission, option ? selected(option.optionId) : CANCELLED_OUTCOME, {
+    // Claim synchronously. Only the direct SDK's denial can carry text, never an ACP reply or a stored decision.
+    this.closePermission(permission, option ? selected(option.optionId, note) : CANCELLED_OUTCOME, {
       outcome: decision === 'allow' ? 'allowed' : 'rejected',
       at: this.now(),
       ...(via ? { via } : {}),
@@ -4659,10 +4720,7 @@ export class AgentRuntime implements Bridge {
   }
 
   subscribe(listener: (sessionId?: string) => void): () => void {
-    this.listeners.add(listener)
-    return () => {
-      this.listeners.delete(listener)
-    }
+    return this.notifications.subscribe(listener)
   }
 
   /**
@@ -4911,7 +4969,7 @@ export class AgentRuntime implements Bridge {
       await this.dropStartChoice(sessionId, configId, mode)
       options.authorize?.()
       const binding = await this.attach(sessionId)
-      const legacy = task.acp.configSource === 'legacy'
+      const legacy = this.legacySelector(task, option)
       const { method, params } =
         legacy && option.category !== 'model'
           ? { method: 'session/set_mode', params: { sessionId: binding.acpSessionId, modeId: value } }
@@ -5495,7 +5553,17 @@ export class AgentRuntime implements Bridge {
     const id = task.summary.id
     const name = this.accountName()
     const move = options.account!
-    if (!this.selection.profile?.accountSwitch)
+    // The SDK has only an ephemeral store. Starting anew on this identity grants no account or model change.
+    const recoverHere =
+      this.selection.profile?.wire === 'cursor'
+      && move.reseed === true
+      && !move.sameStore
+      && move.id === this.agent.id
+      && !task.acp.account
+      && !task.acp.route
+      && option.currentValue === value
+      && !!move.seed
+    if (!this.selection.profile?.accountSwitch && !recoverHere)
       throw new AppError(409, 'account-switch-unsupported', `${name} 的会话不能换账号，新开一个会话。`)
     if (option.category !== 'model') throw new AppError(400, 'config-value-invalid', '设置值不在可选范围内')
     const fromAccount = task.acp.account
@@ -6531,13 +6599,7 @@ export class AgentRuntime implements Bridge {
   }
 
   private notify(sessionId?: string): void {
-    for (const listener of this.listeners) {
-      try {
-        listener(sessionId)
-      } catch {
-        /* One subscriber cannot block execution or other subscribers. */
-      }
-    }
+    this.notifications.notify(sessionId)
   }
 
   private securityEvent(event: HarnessSecurityEvent): void {
@@ -7440,7 +7502,7 @@ export class AgentRuntime implements Bridge {
     value: string,
     signal: AbortSignal,
   ): Promise<void> {
-    const legacy = this.task(taskId).acp.configSource === 'legacy'
+    const legacy = this.legacySelector(this.task(taskId), option)
     const agentValue = this.selection.profile?.processMode?.agentMode?.(value) ?? value
     await this.changeMode(taskId, [value, option.currentValue], async () => {
       const result = await binding.live.wire.request(
@@ -7482,8 +7544,11 @@ export class AgentRuntime implements Bridge {
   private reportConfig(task: AcpTask, items: unknown[]): void {
     this.configReported(task.summary.id)
     const prior = this.modeOption(task)
-    task.config = this.offered(task, configFromOptions(items, this.latchMarks(), this.hiddenConfig()))
+    const legacy = task.config?.filter(item => task.acp.legacySelectors?.includes(item.id)) ?? []
+    const folded = mergeSelectors(items, legacy, this.latchMarks(), this.hiddenConfig())
+    task.config = this.offered(task, folded.options)
     task.acp.configSource = 'options'
+    task.acp.legacySelectors = folded.legacySelectors
     this.noteModelOptions(task, task.config)
     // An agent that opened on another model reports the route's once the start switches to it.
     if (task.acp.route && task.acp.startConfig) this.noteServiceOptions(task, task.config, this.lives.get(task.summary.id)?.gateway)
@@ -9199,7 +9264,11 @@ export class AgentRuntime implements Bridge {
         for (const state of child.tools.values())
           if (!kept.some(permission => permission.tool === state) && settleTool(state, at)) upsertStep(row, toolMessage(state))
       }
-      for (const item of task.messages) if (!stillWorking.has(item.id)) settleSubagent(item, at)
+      for (const item of task.messages) {
+        // No receipt for this turn can arrive after it has been detached from its wire.
+        if (item.steerDelivery === 'pending') item.steerDelivery = 'unknown'
+        if (!stillWorking.has(item.id)) settleSubagent(item, at)
+      }
       // Completed children need no more polling unless the agent resumes them.
       for (const child of new Set(run.live?.children.values() ?? [])) {
         if (child.taskId !== run.taskId) continue
@@ -9211,7 +9280,7 @@ export class AgentRuntime implements Bridge {
         if (childStatus === 'done' || childStatus === 'failed' || childStatus === 'cancelled') child.ended = true
         else if (childStatus === 'unknown') child.status = 'unknown'
       }
-      // Output after the latest addition is the only sign the agent went on with it; without one, the person is told.
+      // Only wires without native receipts use later output as a hint that the agent went on.
       if (status !== 'idle' && run.steersSinceOutput?.size)
         notes.push(`本轮在结束前收到了追加的内容；${this.runAccountName(run)} 可能没有读到，需要的话请重新发送。`)
       task.summary.status = status
@@ -10184,7 +10253,17 @@ export class AgentRuntime implements Bridge {
     } else if (live.capabilities.resume) {
       // A session Latch started may hold OpenCode's claim of a run Latch cut off; one brought in may be running elsewhere.
       const own = this.selection.profile?.wire === 'opencode' && !task.acp.imported ? { [RELEASE_CLAIM]: true } : {}
-      result = await setup('session/resume', { sessionId: current, cwd, mcpServers, ...directories, ...own })
+      // Codex does not persist the client's collaboration choice on the thread. Restore it independently of permissions.
+      const collaboration =
+        this.selection.profile?.wire === 'codex' ? task.config?.find(item => item.id === CODEX_COLLABORATION_ID)?.currentValue : undefined
+      result = await setup('session/resume', {
+        sessionId: current,
+        cwd,
+        mcpServers,
+        ...directories,
+        ...own,
+        ...(collaboration ? { collaboration } : {}),
+      })
       acpSessionId = current
     } else if (live.capabilities.load) {
       await this.assertLoadSafe(current)
@@ -10270,6 +10349,7 @@ export class AgentRuntime implements Bridge {
       target.config = this.offered(target, folded?.options ?? [], live.gateway)
       if (earlier) this.carryChoices(target, earlier)
       target.acp.configSource = folded?.source ?? 'options'
+      target.acp.legacySelectors = folded?.legacySelectors
       this.applyModel(target)
       // What a session on a route offers is what the gateway's service has, not the harness's own list.
       // Another account's list is that account's, not this definition's draft list.
@@ -10606,13 +10686,17 @@ export class AgentRuntime implements Bridge {
     value: string,
   ): { method: string; params: Record<string, unknown> } {
     const meta = option.category === 'model' ? this.selection.profile?.modelSetMeta : undefined
-    if (task.acp.configSource !== 'legacy')
+    if (!this.legacySelector(task, option))
       return {
         method: 'session/set_config_option',
         params: { sessionId: acpSessionId, configId: option.id, value, ...(meta ? { _meta: { ...meta } } : {}) },
       }
     if (meta) throw new AppError(501, 'not-supported', `${this.agent.name} 的旧版会话接口可能改写原来的模型默认值，不能在 Latch 中切换。`)
     return { method: 'session/set_model', params: { sessionId: acpSessionId, modelId: value } }
+  }
+
+  private legacySelector(task: AcpTask, option: SessionConfigOption): boolean {
+    return task.acp.configSource === 'legacy' || task.acp.legacySelectors?.includes(option.id) === true
   }
 
   /** One choice of a start, written the way the session's configuration style takes it, and its answer recorded. */
@@ -10623,7 +10707,7 @@ export class AgentRuntime implements Bridge {
     value: string,
     signal: AbortSignal,
   ): Promise<void> {
-    const legacy = this.task(taskId).acp.configSource === 'legacy'
+    const legacy = this.legacySelector(this.task(taskId), option)
     // A legacy agent has a method for its model and its mode only.
     if (legacy && option.category !== 'model') return
     const write = this.configWrite(this.task(taskId), binding.acpSessionId, option, value)
@@ -11118,9 +11202,23 @@ export class AgentRuntime implements Bridge {
       return Promise.reject(new RpcError(RPC.invalidParams, 'This consultation accepts a text reply only.'))
     }
     if (method === 'session/request_permission') return this.onPermission(live, params, id)
+    if ((method === ELICITATION_METHOD || method === CURSOR_QUESTION_METHOD) && privateQuestion(params)) {
+      this.noteUnrecognized(live, method, undefined, '提问标有敏感字段，Latch 不代收这类回答')
+      return Promise.resolve(method === CURSOR_QUESTION_METHOD ? CURSOR_DECLINE_REPLY : { action: 'decline' })
+    }
     if (method === ELICITATION_METHOD && this.options.askUser) {
       const ask = elicitationAsk(params)
-      if (ask) return this.askPerson(live, ask, id)
+      if (ask) {
+        if (
+          this.selection.profile?.wire === 'codex'
+          && params
+          && typeof params === 'object'
+          && 'nonBlocking' in params
+          && params.nonBlocking === true
+        )
+          ask.nonBlocking = true
+        return this.askPerson(live, ask, id)
+      }
       // URL mode, or a field or length Latch cannot ask: invalid params, as ACP answers a mode the client did not offer.
       // A URL-mode request's link is never written into the session.
       const url = isObject(params) && ((params as { mode?: unknown }).mode !== 'form' || 'url' in (params as object))
@@ -11216,15 +11314,20 @@ export class AgentRuntime implements Bridge {
     const run = this.runs.get(taskId)
     const askUser = this.options.askUser
     if (!task || !run || !askUser || run.live !== live || !run.sent || run.cancelRequested || this.closed) return ask.reply(undefined)
-    if (run.segment) this.settleSegment(run, task, 'completed')
+    if (!ask.nonBlocking && run.segment) this.settleSegment(run, task, 'completed')
     // A row of its own, never the agent's call of the same ID: that call may still be running, and two asks may share it.
     const callId = `ask-${randomUUID()}`
     const state = this.toolState(task, callId)
     const prompt = clip(this.redact(ask.prompt), 2000) || `${this.accountName(live.account)} 的提问`
-    const questions = ask.questions.map(item => ({
+    const questions = ask.questions.map(({ initialText, ...item }) => ({
       ...item,
       label: clip(this.redact(item.label), 1000),
-      options: item.options.map(option => ({ ...option, label: clip(this.redact(option.label), 500) })),
+      ...(initialText && this.selection.profile?.wire === 'pi' ? { initialText: this.redact(initialText) } : {}),
+      options: item.options.map(option => ({
+        ...option,
+        label: clip(this.redact(option.label), 500),
+        ...(option.description ? { description: this.redact(option.description) } : {}),
+      })),
     }))
     mergeTool(
       state,
@@ -11241,11 +11344,13 @@ export class AgentRuntime implements Bridge {
     )
     this.upsert(task, toolMessage(state))
     const controller = new AbortController()
-    const entry = { controller, ...(rpcId !== undefined ? { rpcId } : {}) }
+    const entry = { controller, nonBlocking: ask.nonBlocking, ...(rpcId !== undefined ? { rpcId } : {}) }
     ;(run.asking ??= new Set()).add(entry)
-    task.summary.status = 'waiting-approval'
-    run.clock.openWait(state.id)
-    this.phase(run, 'approval', 'ask_user', run.clock.live().runWaitingSince)
+    if (!ask.nonBlocking) {
+      task.summary.status = 'waiting-approval'
+      run.clock.openWait(state.id)
+      this.phase(run, 'approval', 'ask_user', run.clock.live().runWaitingSince)
+    }
     this.touch(task)
     this.mark(task.summary.id)
     this.notify(taskId)
@@ -11253,7 +11358,17 @@ export class AgentRuntime implements Bridge {
     const questionId = state.id.slice('tool:'.length)
     let answer: string | undefined
     try {
-      answer = (await askUser({ sessionId, callId: questionId, prompt, questions, signal: controller.signal })).text
+      answer = (
+        await askUser({
+          sessionId,
+          callId: questionId,
+          prompt,
+          questions,
+          canDecline: true,
+          ...(ask.nonBlocking ? { nonBlocking: true } : {}),
+          signal: controller.signal,
+        })
+      ).text
     } catch {
       answer = undefined
     } finally {
@@ -11284,9 +11399,9 @@ export class AgentRuntime implements Bridge {
         state.completedAt ??= this.now()
       }
       this.upsert(current, this.closed && !result ? { ...toolMessage(state), interrupted: true } : toolMessage(state))
-      if (this.runs.get(taskId) === run) {
+      if (!ask.nonBlocking && this.runs.get(taskId) === run) {
         run.clock.closeWait(state.id)
-        if (!this.openApprovals(taskId).length && !run.asking.size) {
+        if (!this.openApprovals(taskId).length && !this.waitingForAnswer(run)) {
           if (current.summary.status === 'waiting-approval') current.summary.status = 'running'
           this.working(run)
         }
@@ -11605,6 +11720,16 @@ export class AgentRuntime implements Bridge {
         else if (run?.reactivePhase) this.reactiveOutput(run, wakeupKind)
         else if (run) this.noteParentPromptOutput(run, wakeupKind)
         const acpMessageId = parsed.data.messageId && parsed.data.messageId.length <= 200 ? parsed.data.messageId : undefined
+        if (run && acpMessageId && update.latchPlanDelta === true && kind === 'text') {
+          const prior = run.openCodexRows?.get(acpMessageId)
+          if (prior && task.messages[prior.index] === prior.row) {
+            prior.row.text = append(prior.row.text, piece)
+            this.recordOutput(run)
+            this.touch(task, 'progress', { messages: { index: prior.index }, staticUnchanged: true })
+            this.notifications.stream(taskId)
+            return
+          }
+        }
         if (run) this.appendLive(run, task, kind, piece, acpMessageId)
         else this.appendStray(task, kind, piece, acpMessageId)
         return
@@ -11791,15 +11916,50 @@ export class AgentRuntime implements Bridge {
         break
       }
       case 'latch/codex-message-completed': {
-        const segment = run?.segment
-        if (this.selection.profile?.wire !== 'codex' || !segment?.acpMessageId || segment.acpMessageId !== update.messageId) return
-        const phase = update.phase
-        if (
-          segment.text === update.text
-          && (phase === 'final_answer' || phase === 'partial_answer' || phase === 'commentary' || phase === 'unknown')
-        )
-          segment.codexPhase = phase
-        return
+        if (this.selection.profile?.wire !== 'codex' || !run || typeof update.messageId !== 'string') return
+        const segment = run.segment?.acpMessageId === update.messageId ? run.segment : undefined
+        const prior = run.openCodexRows?.get(update.messageId)
+        run.openCodexRows?.delete(update.messageId)
+        if (!segment && (!prior || task.messages[prior.index] !== prior.row)) return
+        const proposal =
+          update.proposedPlan === true && typeof update.text === 'string' && update.text.trim()
+            ? append('', this.redact(update.text))
+            : undefined
+        const suggestions = suggestedQuestions.safeParse(update.questions).data
+        if (!proposal && !suggestions) {
+          const phase = update.phase
+          if (
+            segment
+            && segment.text === update.text
+            && (phase === 'final_answer' || phase === 'partial_answer' || phase === 'commentary' || phase === 'unknown')
+          )
+            segment.codexPhase = phase
+          return
+        }
+        // A completion can follow a tool, a retry, or the next answer. It owns only the row of this item.
+        const index = segment ? task.messages.length : prior!.index
+        if (segment) {
+          segment.codexPhase = 'commentary'
+          this.settleSegment(run, task, 'completed')
+        }
+        const row = task.messages[index]
+        if (!row || row.role !== 'assistant' || (segment && row.id !== segment.id)) return
+        row.codexPhase = 'commentary'
+        if (proposal) {
+          row.text = proposal
+          row.proposedPlan = true
+        }
+        if (suggestions) {
+          row.suggestedQuestions = suggestedQuestions.safeParse(
+            suggestions.map(question => ({
+              title: this.redact(question.title),
+              options: question.options.map(option => this.redact(option)),
+            })),
+          ).data
+        }
+        dirtyMessages = { index }
+        staticUnchanged = true
+        break
       }
       case 'latch/codex-team-root-completed':
         if (this.selection.profile?.wire !== 'codex' || !run?.segment) return
@@ -12033,8 +12193,15 @@ export class AgentRuntime implements Bridge {
       segment.reasoningTimer.reasoning()
     }
     this.recordOutput(run)
-    if (!run.cancelRequested && run.activity.phase !== 'approval') this.working(run)
-    this.notify(task.summary.id)
+    // Tool transitions already update the activity. Consecutive model chunks need no scan of previous calls.
+    if (
+      !run.cancelRequested
+      && run.activity.phase !== 'approval'
+      && run.activity.phase !== 'model'
+      && !(run.activity.phase === 'tool' && run.runningTool && streaming(run.runningTool))
+    )
+      this.working(run)
+    this.notifications.stream(task.summary.id)
   }
 
   private settleSegment(run: Run, task: AcpTask, state: NonNullable<Message['state']>): void {
@@ -12058,6 +12225,10 @@ export class AgentRuntime implements Bridge {
         ...(model ? { model: clip(model, 200) } : {}),
         ...(thinking ? { thinking: clip(thinking, 200) } : {}),
       })
+      if (segment.acpMessageId && segment.codexPhase === 'unconfirmed' && state === 'completed') {
+        run.openCodexRows ??= new Map()
+        run.openCodexRows.set(segment.acpMessageId, { index: from, row: task.messages[from] })
+      }
     } else if (!run.retry?.pending) return
     if (run.retry?.pending) {
       run.retry.pending = false
@@ -12364,7 +12535,9 @@ export class AgentRuntime implements Bridge {
     if (action.kind === 'spawn') {
       const ownerSessionId = parent ? parent.acpSessionId : task.acp.acpSessionId
       const expectedSessionId =
-        action.childSessionId ?? (action.childSessionSuffix && ownerSessionId ? `${ownerSessionId}${action.childSessionSuffix}` : undefined)
+        action.childSessionId
+        ?? (action.childSessionSuffix && ownerSessionId ? `${ownerSessionId}${action.childSessionSuffix}` : undefined)
+        ?? (ownerSessionId && live.wire.childStreamId?.(ownerSessionId, fields.toolCallId))
       const existing =
         childrenOfParent().find(item => item.parentCallId === fields.toolCallId)
         ?? (expectedSessionId ? live.children.get(expectedSessionId) : undefined)
@@ -13149,7 +13322,7 @@ export class AgentRuntime implements Bridge {
       if (row) upsertStep(row, toolMessage(permission.tool))
       else if (!permission.child) this.upsert(task, toolMessage(permission.tool))
       const run = this.runs.get(permission.taskId)
-      if (!this.openApprovals(permission.taskId).length && !run?.asking?.size) {
+      if (!this.openApprovals(permission.taskId).length && !(run && this.waitingForAnswer(run))) {
         if (task.summary.status === 'waiting-approval') task.summary.status = run ? 'running' : (permission.statusAfter ?? 'idle')
         if (run && !run.cancelRequested) this.working(run)
         if (!run) this.scheduleIdle(permission.taskId)
@@ -13172,11 +13345,13 @@ export class AgentRuntime implements Bridge {
     if (this.closed || this.lives.get(live.key) !== live || live.wire.stopping || !Array.isArray(reported)) return undefined
     const modeCommands = this.selection.profile?.modeCommands ?? []
     const commands: SessionCommand[] = []
+    const seen = new Set<string>()
     // Allow room for hidden commands while bounding the work an oversized ACP report can cause.
     for (const candidate of reported.slice(0, SESSION_COMMAND_LIMIT * 2)) {
       const parsed = availableCommand.safeParse(candidate)
-      if (!parsed.success) return undefined
+      if (!parsed.success || seen.has(parsed.data.name)) continue
       const command = parsed.data
+      seen.add(command.name)
       if (modeCommands.includes(command.name) || this.redact(command.name) !== command.name) continue
       const description = command.description ? truncateUnits(this.redact(command.description), 1000) : ''
       const inputHint = command.input?.hint ? truncateUnits(this.redact(command.input.hint), 500) : ''
@@ -13188,7 +13363,8 @@ export class AgentRuntime implements Bridge {
       })
       if (commands.length === SESSION_COMMAND_LIMIT) break
     }
-    return commands
+    // A wholly malformed report says nothing. An actual empty list withdraws old commands.
+    return reported.length > 0 && !seen.size ? undefined : commands
   }
 
   private readSkillsUpdate(

@@ -335,6 +335,44 @@ async function allowed(method, params) {
 
 async function play(text) {
   const word = text.trim().split(/\s+/u)[0]
+  if (word === 'async-choices' || word === 'interleaved-choices') {
+    const message = {
+      type: 'agentMessage',
+      id: randomUUID(),
+      text: 'Work continues',
+      phase: 'commentary',
+      delivery: 'async',
+      questions: [
+        { title: 'Which branch?', options: ['feature', 'main'] },
+        { title: 'Any constraints?', options: null },
+      ],
+    }
+    const done = item({ ...message, text: '' }, () => message)
+    if (word === 'interleaved-choices') {
+      notify('item/agentMessage/delta', { threadId: thread.id, turnId: turn.id, itemId: message.id, delta: message.text })
+      await reply('Next step', 'final_answer')
+    }
+    done()
+    done()
+    turn.items.push(message)
+    if (word === 'async-choices') await reply('Next step', 'final_answer')
+    return
+  }
+  if (word === 'native-plan' || word === 'interleaved-plan') {
+    const plan = { type: 'plan', id: randomUUID(), text: '## Proposed steps\n\n1. Read\n2. Verify' }
+    const done = item({ ...plan, text: '' }, () => plan)
+    notify('item/plan/delta', { threadId: thread.id, turnId: turn.id, itemId: plan.id, delta: 'Temporary plan' })
+    if (word === 'interleaved-plan') {
+      const call = { type: 'commandExecution', id: randomUUID(), command: 'pwd', cwd: thread.cwd }
+      item({ ...call, status: 'inProgress' }, () => ({ ...call, status: 'completed', exitCode: 0, aggregatedOutput: 'ok' }))()
+      notify('item/plan/delta', { threadId: thread.id, turnId: turn.id, itemId: plan.id, delta: ' more draft' })
+    }
+    done()
+    done()
+    notify('item/plan/delta', { threadId: thread.id, turnId: turn.id, itemId: plan.id, delta: ' late draft' })
+    turn.items.push(plan)
+    return
+  }
   if (word === 'auto-compact-complete' || word === 'auto-compact-unsettled') {
     const item = { type: 'contextCompaction', id: `auto-compact-${randomUUID()}` }
     notify('item/started', { threadId: thread.id, turnId: turn.id, item })
@@ -442,14 +480,14 @@ async function play(text) {
       threadId: thread.id,
       turnId: turn.id,
       itemId: `ask-${randomUUID()}`,
-      isBlocking: true,
+      isBlocking: !text.includes('nonblocking'),
       autoResolutionMs: null,
       questions: [
         {
           id: 'colour',
           header: 'Colour',
           question: 'Which colour?',
-          isOther: true,
+          isOther: !text.includes('choices-only'),
           isSecret: false,
           options: [
             { label: 'Red', description: 'Warm' },
@@ -1606,6 +1644,16 @@ async function handle(method, params) {
       if (!selected) throw Object.assign(new Error('turn not found'), { code: -32600 })
       return { data: selected.items.toReversed().slice(0, params.limit ?? 24), nextCursor: null, backwardsCursor: null }
     }
+    case 'collaborationMode/list':
+      if (env.FAKE_CODEX_COLLABORATION === '1')
+        return {
+          data: [
+            { mode: 'default', name: 'Default' },
+            { mode: 'plan', name: 'Plan' },
+          ],
+        }
+      if (env.FAKE_CODEX_COLLABORATION === 'partial') return { data: [{ mode: 'plan', name: 'Plan' }] }
+      throw Object.assign(new Error('method not found'), { code: -32601 })
     case 'experimentalFeature/list':
       return { data: [{ name: 'multi_agent', enabled: env.FAKE_CODEX_TEAM !== 'off' }], nextCursor: null }
     // As Codex: only the process's provider's threads, unless `modelProviders` names others (`[]`: every provider's).

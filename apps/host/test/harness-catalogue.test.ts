@@ -68,7 +68,7 @@ async function audit(t: TestHost): Promise<Array<{ action: string; detail: Recor
 
 describe("reading Codex's own model list before a session", () => {
   it('reads it by selection once per definition, with model/list and no thread, and keeps it', async () => {
-    const { t, starts, lines, harness, read } = await codexHost()
+    const { t, starts, lines, harness, read } = await codexHost({ FAKE_CODEX_COLLABORATION: '1' })
     expect((await harness()).catalogueRead).toEqual({ when: 'select', modes: false })
     expect(await starts()).toBe(0)
 
@@ -78,6 +78,10 @@ describe("reading Codex's own model list before a session", () => {
     expect(known.catalogue).toMatchObject({ source: 'check' })
     // The default is the one Codex marks so, and each model carries its own thinking levels.
     expect(known.catalogue!.options.find(option => option.category === 'model')?.currentValue).toBe('gpt-fake')
+    expect(known.catalogue!.options.find(option => option.category === 'collaboration')).toMatchObject({
+      currentValue: 'default',
+      options: [{ value: 'default' }, { value: 'plan' }],
+    })
     expect(known.catalogue!.perModel.map(entry => [entry.model, entry.options[0]!.options.map(item => item.value)])).toEqual([
       ['gpt-fake', ['low', 'medium', 'high']],
       ['gpt-fake-mini', ['low', 'medium']],
@@ -87,6 +91,7 @@ describe("reading Codex's own model list before a session", () => {
       'initialize',
       'config/read',
       'hooks/list',
+      'collaborationMode/list',
       'model/list',
     ])
     expect(known.ownMcp?.last).toMatchObject({ via: 'read', namesOnly: true, servers: [], hooks: [] })

@@ -331,6 +331,7 @@ it('keeps an answer that was handed to the Agent even when its durable result is
 
 it.each([
   ['a dispatch review', question({ dispatch: {} as NonNullable<AgentQuestion['dispatch']> })],
+  ['a question the agent is not waiting on', question({ nonBlocking: true })],
   ['several questions', question({ questions: [inner(), inner({ id: 'second' })] })],
   ['several choices', question({ questions: [inner({ multiple: true })] })],
   ['a single option', question({ questions: [inner({ options: [{ id: 'only', label: '好' }] })] })],

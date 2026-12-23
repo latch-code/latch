@@ -11,7 +11,7 @@ afterEach(async () => {
   for (const host of hosts.splice(0).toReversed()) await host.close()
 })
 
-test("pi's /compact runs between turns, and is refused queued or added to a running turn", async () => {
+async function piSession() {
   const host = await startTestHost()
   hosts.push(host)
   const owner = await host.enroll({ listener: 'unix' })
@@ -39,6 +39,32 @@ test("pi's /compact runs between turns, and is refused queued or added to a runn
   const prompt = (body: Record<string, unknown>) =>
     owner.request(`${path}/prompt`, { method: 'POST', body: { requestId: randomUUID(), ...body } })
   await expect.poll(async () => (await detail()).summary.status).toBe('idle')
+  return { owner, path, detail, prompt }
+}
+
+test('reconciles a pi steer retry with the native queue after cancellation', async () => {
+  const { owner, path, detail, prompt } = await piSession()
+  expect((await prompt({ prompt: 'sleep' })).status).toBe(200)
+  await expect.poll(async () => (await detail()).approvals.length).toBe(1)
+  const [approval] = (await detail()).approvals
+  await owner.json(`approvals/${approval.id}`, { method: 'POST', body: { decision: 'allow', requestId: randomUUID() } })
+  await expect.poll(async () => (await detail()).steer).toBe(true)
+  const body = { prompt: 'extra step', steer: true, requestId: randomUUID() }
+  const rows = async () => (await detail()).messages.filter(message => message.requestId === body.requestId)
+  expect(await (await prompt(body)).json()).toMatchObject({ steered: true })
+  expect(await rows()).toMatchObject([{ steered: true, steerDelivery: 'pending' }])
+  await owner.json(`${path}/cancel`, { method: 'POST', body: { requestId: randomUUID() } })
+  await expect.poll(rows).toMatchObject([{ steered: true, steerDelivery: 'not-delivered' }])
+  const retry = await prompt(body)
+  expect(retry.status).toBe(409)
+  expect(await retry.json()).toMatchObject({ error: 'steer-failed' })
+  expect(await (await prompt({ ...body, prompt: 'different' })).json()).toMatchObject({ error: 'request-conflict' })
+  expect(await rows()).toHaveLength(1)
+  expect((await detail()).queue ?? []).toEqual([])
+})
+
+test("pi's /compact runs between turns, and is refused queued or added to a running turn", async () => {
+  const { owner, path, detail, prompt } = await piSession()
   expect((await detail()).commands).toEqual([expect.objectContaining({ name: 'compact', idleOnly: true })])
 
   expect((await prompt({ prompt: 'build it slowly' })).status).toBe(200)

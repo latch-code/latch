@@ -870,6 +870,14 @@ const queuedPromptSchema = promptSchema.extend({
   /** This turn starts a new context: the agent sees none of the earlier messages, which stay in the history. */
   freshContext: z.literal(true).optional(),
 })
+
+/** A cached enqueue receipt can predate a native refusal. Only a matching delivery can resolve an unknown send. */
+const checkSteerReceipt = (row: Message | undefined, uncertain = false) => {
+  if (row?.steerDelivery === 'not-delivered') throw new AppError(409, 'steer-failed', '这条追加已被撤回或拒绝。若仍需要，请重新发送。')
+  if (row?.steerDelivery === 'unknown' || (uncertain && row?.steerDelivery !== 'consumed'))
+    throw new AppError(409, 'steer-unknown', '追加结果未确认，请核对会话记录。')
+}
+
 const removeWorktreeSchema = z.strictObject({
   requestId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u),
   /** How many uncommitted files the person agreed to discard; required, and equal to the count now, when there are any. */
@@ -3680,7 +3688,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
     function questionSummary(task: TaskSummary): TaskSummary {
       const { pendingQuestions: _untrustedCount, ...summary } = task
-      return { ...summary, pendingQuestions: questions.view(task.id).length }
+      return { ...summary, pendingQuestions: questions.count(task.id, 'blocking') }
     }
     const workspaceFiles = createWorkspacePlugin({ protectedPaths: () => guardedPaths, ...(managedHome ? { managedHome } : {}) })
     /** Latch's own optional plugins, as 设置 › 扩展 tells them from ones a developer added. */
@@ -4126,7 +4134,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const owner = taskOwner(summary)
         return boardPlace(summary, {
           agentDeleted: !!owner && customAgents.isDeleted(owner),
-          questions: questions.view(summary.id).length,
+          questions: questions.count(summary.id, 'blocking'),
           approval: approvalSessions().has(summary.id),
           ...(record.attended ? { attended: record.attended } : {}),
           ...(record.pr ? { pr: { ...(boardDelivery.prState(summary.id) ? { state: boardDelivery.prState(summary.id)! } : {}) } } : {}),
@@ -5958,7 +5966,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ...(paths.length ? { paths } : {}),
           }
         },
-        questionsOf: id => questions.view(id),
+        questionCount: id => questions.count(id, 'blocking'),
         notifyChanged: () => refreshPrivate(),
         notifyRoomLive: (roomId, liveRevision) => notifyRoomLive(roomId, liveRevision),
         emitRoomLive: update => sendRoomLive(update),
@@ -6090,7 +6098,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           )
         },
         queued: id => promptQueues.count(id) + (promptQueues.pendingIn(id) ? 1 : 0),
-        questions: id => questions.view(id).length,
+        questions: id => questions.count(id, 'blocking'),
         async cancel(caller, sessionId, runId, res) {
           await cancelTask(caller, sessionId, runId ? { runId } : {}, res)
         },
@@ -8227,7 +8235,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const task = await hub!.summary(id)
         if (
           task.status !== 'idle'
-          || questions.view(id).length
+          || questions.count(id)
           || promptQueues.count(id)
           || promptQueues.pendingIn(id)
           || turnRequests.someInFlight(key => key.startsWith(`${id}:`))
@@ -8246,7 +8254,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const latest = await prContinuationPlan(id, deviceId)
           if (!(await matchesHead())) throw new AppError(409, 'pr-follow-changed', '工作树已不在该 PR 的提交上。')
           await assertChatMovable(id)
-          if ((await hub!.summary(id)).status !== 'idle' || questions.view(id).length)
+          if ((await hub!.summary(id)).status !== 'idle' || questions.count(id))
             throw new AppError(409, 'task-running', '请先处理当前会话。')
           return () => {
             recheck(caller, 'run')
@@ -8613,7 +8621,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       openTurns: id => pluginReplies.openTurns(id),
       replyState: (sessionId, eventId) => pluginReplies.replyState(sessionId, eventId),
       detail: id => hub!.detail(id),
-      hasPendingQuestion: id => questions.view(id).some(item => item.state === 'pending'),
+      hasPendingQuestion: id => questions.hasBlockingPending(id),
       isNativeCodex: harnessId => {
         const record = config.settings().agents.find(agent => agent.id === harnessId)
         return record !== undefined && selectProfile(record).profile?.wire === 'codex'
@@ -8719,7 +8727,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // Only a turn under way is waited for: it ends by itself, its approval by its expiry. A question or a queued
         // input on an idle session can stay for good, so that session takes no event, as before.
         if (ACTIVE_STATUSES.has(summary.status) || unattendedRuns.has(sessionId)) return 'busy'
-        return questions.view(sessionId).length > 0 || promptQueues.count(sessionId) > 0 ? 'gone' : 'idle'
+        return questions.count(sessionId) > 0 || promptQueues.count(sessionId) > 0 ? 'gone' : 'idle'
       },
       startSession: async ({ requestId, agentId, title, prompt, projectId, authorize, sourceReplyPlugin }) => {
         authorize()
@@ -9407,7 +9415,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         && !ACTIVE_STATUSES.has(summary.status)
         && !updateWindow.isOpen()
         && !unattendedRuns.has(id)
-        && questions.view(id).length === 0
+        && questions.count(id) === 0
         && promptQueues.count(id) === 0
         && !promptQueues.pendingIn(id)
         && !turnRequests.someInFlight(key => key.startsWith(`${id}:`))
@@ -14356,8 +14364,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ...(driver.id === STANDARD
               ? {}
               : {
-                  askUser: ({ sessionId, callId, prompt, questions: asked, signal }: AskUserInput) =>
-                    questions.ask({ prompt, questions: asked }, { sessionId, callId, signal }),
+                  askUser: ({ sessionId, callId, signal, ...form }: AskUserInput) =>
+                    questions.askHarness(form, { sessionId, callId, signal }),
                   questionSettled: ({ state, ...context }: Parameters<NonNullable<HarnessHostOptions['questionSettled']>>[0]) =>
                     state === 'unknown' ? questions.resultUnknown(context) : questions.resultCommitted({ ...context, state }),
                 }),
@@ -17244,8 +17252,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (option && option.kind.startsWith('allow') !== (input.decision === 'allow'))
         throw new AppError(400, 'invalid-option', '所选选项与决定不一致')
       const optionKind = option?.kind ?? (input.decision === 'allow' ? 'allow_once' : 'reject_once')
-      // 「告诉 Agent 改做什么」 goes only with a rejection, and only to a harness that hands it on: an agent's permission answer
-      // carries no text. It is checked before anything is recorded.
+      // A rejection note goes only to a driver that can deliver text with the decision. Check before recording anything.
       let note: string | undefined
       if (input.note !== undefined) {
         if (input.decision !== 'reject') throw new AppError(400, 'invalid-note', '只有拒绝时可以附上说明')
@@ -18421,7 +18428,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const rawApprovals = [...harnessHub.approvals()]
         const reported = new Set(rawApprovals.map(approval => approval.sessionId))
         for (const task of listedTasks) {
-          if (task.archived || task.status !== 'waiting-approval' || reported.has(task.id) || questions.view(task.id).length) continue
+          if (task.archived || task.status !== 'waiting-approval' || reported.has(task.id) || questions.count(task.id, 'blocking')) continue
           try {
             const detail = await harnessHub.detail(task.id)
             rawApprovals.push(...detail.approvals.filter(approval => approval.sessionId === task.id))
@@ -18455,7 +18462,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return notifications.reconcile({
           tasks: listedTasks,
           approvals,
-          questions: id => questions.view(id),
+          questions: id => questions.waiting(id),
           hasQueuedNext,
           workProposals: workProposalRoutes.summaries('all'),
           isProposalPrivate: id => {
@@ -18500,7 +18507,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const reported = new Set(listed.map(approval => approval.sessionId))
       // Some drivers publish their pending decision only in detail(), never in the global approvals list.
       for (const task of tasks) {
-        if (task.archived || task.status !== 'waiting-approval' || reported.has(task.id) || questions.view(task.id).length) continue
+        if (task.archived || task.status !== 'waiting-approval' || reported.has(task.id) || questions.count(task.id, 'blocking')) continue
         const detail = await harnessHub.detail(task.id)
         listed.push(...detail.approvals.filter(approval => approval.sessionId === task.id))
       }
@@ -18558,21 +18565,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 : {}),
           })
         }
-        for (const q of questions.view(task.id))
-          if (q.state === 'pending') {
-            const safePreset = !owner.private && preset ? approvalAgent.safeParse(preset).data : undefined
-            const rawPrompt = !owner.private ? q.prompt?.trim() || q.questions?.find(entry => entry.label?.trim())?.label : undefined
-            items.push({
-              ...owner,
-              id: q.id,
-              kind: 'question',
-              scope: 'run',
-              ...(safePreset ? { agent: safePreset } : {}),
-              ...(projectName ? { projectName } : {}),
-              ...(rawPrompt ? { excerpt: rawPrompt } : {}),
-              ...(!owner.private && task.title ? { sessionPreview: { title: task.title } } : {}),
-            })
-          }
+        for (const q of questions.waiting(task.id)) {
+          const safePreset = !owner.private && preset ? approvalAgent.safeParse(preset).data : undefined
+          const rawPrompt = !owner.private ? q.prompt : undefined
+          items.push({
+            ...owner,
+            id: q.id,
+            kind: 'question',
+            scope: 'run',
+            ...(safePreset ? { agent: safePreset } : {}),
+            ...(projectName ? { projectName } : {}),
+            ...(rawPrompt ? { excerpt: rawPrompt } : {}),
+            ...(!owner.private && task.title ? { sessionPreview: { title: task.title } } : {}),
+          })
+        }
       }
       if (complete) return items
       return { partial: true as const, items, present: new Set(tasks.map(task => task.id)), ...(onlyHeld ? { held } : {}) }
@@ -20621,6 +20627,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     type PromptOutcome = 'steered' | 'accepted' | 'replayed' | 'replayed-steered' | { queued: Awaited<ReturnType<PromptQueues['submit']>> }
 
+    const steerRecord = async (id: string, requestId: string) =>
+      (await hub.detail(id)).messages.findLast(item => item.role === 'user' && item.steered && item.requestId === requestId)
+
     /**
      * Every new input to a session, from `POST /tasks/:id/prompt` and from a handoff: access, workspace, private-context,
      * file-reference and attachment checks are the same, and the driver's receipt answers a retry of the same `requestId`.
@@ -20722,7 +20731,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         taken = turnReceipts.get(turnKey)
       if (taken !== undefined) {
         if (taken.hash !== turnBodyHash(input)) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同输入')
-        if (taken.unknown) throw new AppError(409, 'steer-unknown', '追加结果未确认，请核对会话记录。')
+        if (input.steer || taken.unknown) checkSteerReceipt(await steerRecord(id, input.requestId), taken.unknown)
         if (input.attachmentIds?.length) await bindPromptAttachments(caller.device.id, input.attachmentIds, id)
         return input.steer ? 'steered' : 'accepted'
       }
@@ -20739,6 +20748,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (receipt) {
             if (receipt.deviceId !== caller.device.id || receipt.payloadHash !== turnBodyHash(input))
               throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同输入。')
+            if (receipt.outcome === 'steered') checkSteerReceipt(await steerRecord(id, input.requestId))
             if (input.attachmentIds?.length) await attachmentStore.bind(caller.device.id, input.attachmentIds, id)
             agentAccess(caller, true)
             return receipt.outcome === 'steered' ? 'replayed-steered' : 'replayed'
@@ -20765,6 +20775,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         )
           throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同输入。')
         if (elsewhere) throw new AppError(503, 'agent-prompt-unconfirmed', '发送结果尚未确认，请核对原会话记录。')
+        if (prior.steered) checkSteerReceipt(prior)
         if (input.attachmentIds?.length) await attachmentStore.bind(caller.device.id, input.attachmentIds, id)
         agentAccess(caller, true)
         return 'replayed'
@@ -22078,7 +22089,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const ownerId = detail.summary.harnessId
           const agents = config.settings().agents
           const ownerRecord = agents.find(agent => agent.id === ownerId)
-          if (!hub!.info(ownerId)?.capabilities.models.accountSwitch || !ownerRecord?.presetId)
+          const models = hub!.info(ownerId)?.capabilities.models
+          const recoverHere =
+            models?.textRecovery === true
+            && input.reseed === true
+            && !detail.summary.modelRoute
+            && (input.account ?? ownerId) === ownerId
+            && !detail.summary.account
+            && input.value === option.currentValue
+          if ((!models?.accountSwitch && !recoverHere) || !ownerRecord?.presetId)
             throw new AppError(409, 'account-switch-unsupported', '这个会话不能换账号，新开一个会话。')
           if (parseModelChoice(input.value)?.kind === 'service')
             throw new AppError(400, 'config-value-invalid', '换账号时只能选这个账号自己的模型。')
@@ -22112,6 +22131,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             sameStore || !last
               ? undefined
               : forkSeed(detail, last.id, (_title, turn) => `以下是这个会话在 ${fromName} 上到第 ${turn} 轮为止的记录`)
+          if (recoverHere && !seed?.text) throw new AppError(409, 'task-empty', '会话没有可用于恢复的文字记录。')
           const seq = await audited({
             action: 'session.account.changed',
             actor: actorOf(caller),
@@ -22154,7 +22174,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             const current = await hub!.detail(id),
               selectedOption = current.config?.find(row => row.id === input.configId)
             if (!selectedOption) throw new AppError(404, 'config-not-found', '该会话没有这个设置项。')
-            if (!selectedOption.options.some(row => row.value === input.value))
+            if (
+              !selectedOption.options.some(row => row.value === input.value)
+              && !(
+                selectedOption.category === 'model'
+                && !current.summary.modelRoute
+                && hub!.info(current.summary.account ?? current.summary.harnessId)?.customModels?.includes(input.value)
+              )
+            )
               throw new AppError(400, 'config-value-invalid', '设置值不在可选范围内。')
             prior = selectedOption.currentValue
           }

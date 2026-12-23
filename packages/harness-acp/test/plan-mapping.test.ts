@@ -82,6 +82,31 @@ describe('checklist plan mapping', () => {
     expect(toolPlanEntries('read_file', { steps: [{ title: 'x', status: 'pending' }] })).toBeUndefined()
   })
 
+  it('preserves the current choice beyond the menu cap and never shadows a modern, hidden or malformed selector', () => {
+    const models = {
+      currentModelId: 'm501',
+      availableModels: Array.from({ length: 502 }, (_, index) => ({ modelId: 'm' + index, name: 'M' + index })),
+    }
+    const effort = { type: 'select', id: 'effort', name: 'Effort', currentValue: 'low', options: [{ value: 'low', name: 'Low' }] }
+    const mixed = foldConfig({ models, configOptions: [effort] })
+    expect(mixed?.options.map(option => option.id)).toEqual(['effort', 'model'])
+    expect(mixed?.options[1]?.options).toHaveLength(500)
+    expect(mixed?.options[1]?.options.at(-1)?.value).toBe('m501')
+    expect(foldConfig({ models, configOptions: [effort] }, false, ['model'])?.options).toHaveLength(1)
+    expect(foldConfig({ models, configOptions: [effort, { category: 'model', type: 'broken' }] })?.options).toHaveLength(1)
+    const modern = {
+      ...effort,
+      category: 'model',
+      id: 'modern',
+      currentValue: 'm501',
+      options: [{ group: 'all', name: 'All', options: models.availableModels.map(({ modelId, name }) => ({ value: modelId, name })) }],
+    }
+    const choices = foldConfig({ models, configOptions: [modern] })?.options
+    expect(choices?.map(option => option.id)).toEqual(['modern'])
+    expect(choices?.[0]?.options).toHaveLength(500)
+    expect(choices?.[0]?.options.at(-1)?.name).toBe('M501')
+  })
+
   it('applies hiddenConfig filtering on the legacy modes/models branch of foldConfig', () => {
     const folded = foldConfig(
       {

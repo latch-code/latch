@@ -43,6 +43,7 @@ import { ERROR_CODE, runEndSchema } from '@latch-code/core/run-end'
 import type { ConfigSource } from './mapping.ts'
 import { harnessQuota } from './quota.ts'
 import { contextBreakdown, contextCompaction, contextEpoch, contextSource } from './context-telemetry.ts'
+import { suggestedQuestions } from './questions.ts'
 
 export interface AcpRecord {
   /** Absent until session/new succeeds. */
@@ -63,6 +64,7 @@ export interface AcpRecord {
   noteSent?: string
   /** Whether `config` came from `configOptions` or the legacy `models`/`modes` fields. */
   configSource?: ConfigSource
+  legacySelectors?: string[]
   /** The agent offered session/delete when this session was last bound, so removal may start it to ask. */
   deletable?: boolean
   /**
@@ -436,11 +438,14 @@ const message = z.object({
   queuedAt: z.string().optional(),
   teamRequest: z.literal(true).optional(),
   steered: z.literal(true).optional(),
+  steerDelivery: z.enum(['pending', 'consumed', 'not-delivered', 'unknown']).optional(),
   freshContext: z.literal(true).optional(),
   nativeFork: z.literal(true).optional(),
   imported: z.literal(true).optional(),
   toolName: z.string().optional(),
   codexPhase: z.enum(['commentary', 'partial_answer', 'final_answer', 'unknown', 'unconfirmed']).optional(),
+  suggestedQuestions: suggestedQuestions.optional().catch(undefined),
+  proposedPlan: z.literal(true).optional(),
   state: z.enum(['queued', 'awaiting-approval', 'running', 'completed', 'failed', 'cancelled']).optional(),
   interrupted: z.literal(true).optional(),
   errorCode: z.string().regex(ERROR_CODE).optional(),
@@ -633,6 +638,10 @@ const taskSchema = z.object({
       .regex(/^[0-9a-f]{64}$/u)
       .optional(),
     configSource: z.enum(['options', 'legacy']).optional(),
+    legacySelectors: z
+      .array(z.enum(['mode', 'model']))
+      .max(2)
+      .optional(),
     deletable: z.boolean().optional(),
     permissionFacts: z.array(z.string().max(300)).max(24).optional(),
     launchHash: z

@@ -56,6 +56,16 @@ describe('what a driver can say about itself', () => {
     ).not.toHaveProperty('ownOnly')
   })
 
+  it('limits text recovery to Host-managed drivers without granting an account move', () => {
+    const recovery: Parameters<typeof harnessFacts>[0] = {
+      models: { owner: 'harness', catalogue: 'session-check', wires: [], textRecovery: true },
+    }
+    expect(facts('plugin', recovery).models).not.toHaveProperty('textRecovery')
+    const { models } = facts('acp', recovery)
+    expect(models.textRecovery).toBe(true)
+    expect(models).not.toHaveProperty('accountSwitch')
+  })
+
   it('cannot read as safer than Latch can vouch for: only the built-in driver can say it runs no commands', () => {
     expect(strongest('builtin').tools.shell).toBe(false)
     expect(strongest('acp').tools.shell).toBe(true)

@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppError } from '@latch-code/sdk'
 import { PERMISSION_FACTS, RELEASE_CLAIM, RPC, RpcError } from '../src/protocol.ts'
 import { opencodeProfile } from '../src/profiles/opencode.ts'
+import { elicitationAsk } from '../src/questions.ts'
+import { formSchema, formAnswer } from '../src/wires/opencode-events.ts'
 import { openWire } from '../src/wires/index.ts'
 import { latchConfig, messageId, opencodeArgs } from '../src/wires/opencode.ts'
 import { ConnectionClosed, ConnectionStopping, RequestTimeout, type ExitInfo } from '../src/wires/process.ts'
@@ -426,6 +428,7 @@ describe('OpenCode server wire', () => {
     })
     expect(updates.find(item => item.update.status === 'completed')?.update).toMatchObject({
       content: [{ type: 'content', content: { type: 'text', text: 'hi\n' } }],
+      exitCode: 0,
       rawOutput: { metadata: { exit: 0 } },
     })
     expect(updates.at(-1)?.update).toEqual({
@@ -477,7 +480,7 @@ describe('OpenCode server wire', () => {
     await answer
   })
 
-  it('sends a running tool’s input once, then progress only as the tool still running', async () => {
+  it.each(['abc', ''])('coalesces complete lines and honors final shell output %j without losing the exit status', async final => {
     const { fake, wire, created, updates, cwd } = await started()
     const sessionID = created.sessionId
     const answer = wire.request('session/prompt', { sessionId: sessionID, prompt: [{ type: 'text', text: 'Build it' }] })
@@ -488,8 +491,15 @@ describe('OpenCode server wire', () => {
     fake.emit('session.tool.input.started', { sessionID, id: 'call_1', name: 'shell' })
     fake.emit('session.tool.progress', { sessionID, id: 'call_1', metadata: {} })
     fake.emit('session.tool.called', { sessionID, id: 'call_1', input: { command: 'make', description: 'x' } })
-    for (const output of ['a', 'ab', 'abc']) fake.emit('session.tool.progress', { sessionID, id: 'call_1', metadata: { output } })
-    fake.emit('session.tool.success', { sessionID, id: 'call_1', content: [{ type: 'text', text: 'abc' }], metadata: { exit: 0 } })
+    for (const output of ['a', 'ab', 'abc\nunfinished', ...Array<string>(90).fill('abc\ndef\nunfinished')])
+      fake.emit('session.tool.progress', { sessionID, id: 'call_1', metadata: { output } })
+    await vi.waitFor(() => expect(updates.some(item => JSON.stringify(item.update.content)?.includes('def'))).toBe(true))
+    fake.emit('session.tool.success', {
+      sessionID,
+      id: 'call_1',
+      content: final ? [{ type: 'text', text: final }] : [],
+      metadata: { exit: 2 },
+    })
     fake.emit('session.step.ended', {
       sessionID,
       finish: 'stop',
@@ -499,12 +509,22 @@ describe('OpenCode server wire', () => {
     fake.emit('session.execution.succeeded', { sessionID })
     await answer
     const running = updates.filter(item => item.update.status === 'in_progress').map(item => item.update)
-    expect(running).toHaveLength(5)
+    expect(running).toHaveLength(4)
     // Progress before the call's input is known goes out whole, as does the call; later progress adds nothing to them.
     expect(running[0]).toMatchObject({ toolCallId: 'call_1', kind: 'execute' })
     expect(running[1]).toMatchObject({ toolCallId: 'call_1', title: 'make', rawInput: { command: 'make', cwd } })
-    for (const update of running.slice(2))
-      expect(update).toEqual({ sessionUpdate: 'tool_call_update', toolCallId: 'call_1', status: 'in_progress' })
+    expect(running.slice(2)).toEqual(
+      ['abc\n', 'abc\ndef\n'].map(text => ({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call_1',
+        status: 'in_progress',
+        content: [{ type: 'content', content: { type: 'text', text } }],
+      })),
+    )
+    expect(updates.find(item => item.update.status === 'completed')?.update).toMatchObject({
+      exitCode: 2,
+      content: [{ type: 'content', content: { type: 'text', text: final || 'abc\ndef\n' } }],
+    })
   })
 
   it('keeps explicit zero cache counts, sums subagent steps into the turn, and attaches consumed tokens when a later step fails', async () => {
@@ -1069,8 +1089,13 @@ describe('OpenCode server wire', () => {
     const sessionID = created.sessionId
     const path = `/api/session/${sessionID}`
     const begin = (text: string) => beginSteerableTurn(fake, wire, sessionID, text)
+    const delivery: string[] = []
     const steer = async (prompt: unknown[]) => {
-      expect(await wire.request('_session/steering', { sessionId: sessionID, prompt }, 5_000)).toEqual({ outcome: 'injected' })
+      expect(
+        await wire.request('_session/steering', { sessionId: sessionID, prompt }, 5_000, undefined, undefined, {
+          steerDelivery: value => delivery.push(value),
+        }),
+      ).toEqual({ outcome: 'injected' })
       return (promptOf(fake).body as { id: string }).id
     }
     const withdrawn = (id: string) => fake.seen.some(item => item.method === 'DELETE' && item.path === `${path}/inbox/${id}`)
@@ -1082,15 +1107,18 @@ describe('OpenCode server wire', () => {
     fake.emit('session.execution.succeeded', { sessionID })
     await expect(first).resolves.toMatchObject({ stopReason: 'end_turn' })
     expect(withdrawn(late)).toBe(true)
+    expect(delivery.splice(0)).toEqual(['pending', 'not-delivered'])
     expect(notices()).toEqual(['本轮结束前 OpenCode 没有读到最后追加的内容，已撤回；需要的话请重新发送'])
 
     // One it took stays.
     const { turn: second } = await begin('second')
     const taken = await steer([{ type: 'text', text: 'taken' }])
     fake.emit('session.inbox.delivered', { sessionID, inboxID: taken })
+    await vi.waitFor(() => expect(delivery).toEqual(['pending', 'consumed']))
     fake.emit('session.execution.succeeded', { sessionID })
     await second
     expect(withdrawn(taken)).toBe(false)
+    expect(delivery.splice(0)).toEqual(['pending', 'consumed'])
     expect(notices()).toHaveLength(1)
 
     // DELETE also succeeds for an input already in history, even if its delivery event was missed.
@@ -1100,6 +1128,7 @@ describe('OpenCode server wire', () => {
     fake.emit('session.execution.succeeded', { sessionID })
     await missed
     expect(withdrawn(inHistory)).toBe(true)
+    expect(delivery.splice(0)).toEqual(['pending', 'consumed'])
     expect(fake.seen.some(item => item.path === `${path}/message/${inHistory}`)).toBe(true)
     expect(notices()).toHaveLength(1)
 
@@ -1118,6 +1147,7 @@ describe('OpenCode server wire', () => {
     expect(order.indexOf(`DELETE ${path}/inbox/${stopped}`)).toBeLessThan(order.indexOf(`POST ${path}/interrupt`))
     fake.emit('session.execution.interrupted', { sessionID, reason: 'user' })
     await expect(third).resolves.toMatchObject({ stopReason: 'cancelled' })
+    expect(delivery).toEqual(['pending', 'not-delivered'])
     expect(notices()).toHaveLength(1)
   })
 
@@ -1389,6 +1419,8 @@ describe('OpenCode server wire', () => {
     fake.emit('session.execution.started', { sessionID: 'ses_child_ok' })
     fake.emit('session.execution.started', { sessionID: 'ses_child_fail' })
     fake.emit('session.execution.started', { sessionID: 'ses_grandchild' })
+    fake.emit('session.tool.input.started', { sessionID: 'ses_child_ok', id: 'explore', name: 'shell' })
+    fake.emit('session.tool.called', { sessionID: 'ses_child_ok', id: 'explore', input: { command: 'ls' } })
     fake.emit('session.execution.succeeded', { sessionID })
     await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
 
@@ -1396,11 +1428,28 @@ describe('OpenCode server wire', () => {
     expect(wire.hasActiveSubagent?.('ses_child_ok')).toBe(true)
     expect(wire.hasActiveSubagent?.('ses_unknown')).toBe(false)
 
+    fake.emit('session.text.delta', { sessionID: 'ses_grandchild', assistantMessageID: 'm1', delta: 'background' })
+    fake.emit('session.tool.success', { sessionID: 'ses_child_ok', id: 'explore', content: [{ type: 'text', text: 'found' }] })
     // Background child completion after parent turn settled must emit subagent_update idle.
     fake.emit('session.execution.succeeded', { sessionID: 'ses_grandchild' })
     fake.emit('session.execution.succeeded', { sessionID: 'ses_child_ok' })
     fake.emit('session.execution.failed', { sessionID: 'ses_child_fail', error: { type: 'provider.error', message: 'boom' } })
     await vi.waitFor(() => expect(wire.hasActiveSubagent?.()).toBe(false))
+    expect(updates.map(item => item.update)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'background' },
+          _meta: { 'opencode/child-session': { id: 'ses_grandchild', parentID: 'ses_child_ok', depth: 2, title: 'Nested' } },
+        }),
+        expect.objectContaining({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'ses_child_ok:explore',
+          status: 'completed',
+          content: [{ type: 'content', content: { type: 'text', text: 'found' } }],
+        }),
+      ]),
+    )
 
     const subagentUpdates = updates.filter(item => item.update.sessionUpdate === 'subagent_update').map(item => item.update)
     expect(subagentUpdates).toContainEqual({
@@ -1449,6 +1498,71 @@ describe('OpenCode server wire', () => {
     await wire.request('session/delete', { sessionId: second.sessionId }, 5_000)
     expect(wire.hasActiveSubagent?.('ses_child_del')).toBe(false)
     expect(fake.seen.some(item => item.path === '/api/session/ses_child_del/interrupt')).toBe(true)
+  })
+
+  it('keeps a background child visible without charging its steps to the next parent turn', async () => {
+    const { fake, wire, created, updates } = await started()
+    const sessionID = created.sessionId
+    const child = 'ses_later'
+    const first = await beginSteerableTurn(fake, wire, sessionID, 'delegate')
+    fake.emit('session.created', { sessionID: child, parentID: sessionID })
+    fake.emit('session.execution.started', { sessionID: child })
+    fake.emit('session.tool.input.started', { sessionID, id: 'spawn', name: 'task' })
+    fake.emit('session.tool.progress', { sessionID, id: 'spawn', metadata: { sessionID: 'ses_foreign' } })
+    fake.emit('session.tool.progress', { sessionID, id: 'spawn', metadata: { sessionID: child, extra: 'private' } })
+    fake.emit('session.execution.succeeded', { sessionID })
+    await first.turn
+    expect(updates.filter(({ update }) => update.rawOutput).map(({ update }) => update.rawOutput)).toEqual([
+      { metadata: { sessionID: child } },
+    ])
+    const next = await beginSteerableTurn(fake, wire, sessionID, 'another')
+    fake.emit('session.text.delta', { sessionID: child, assistantMessageID: 'c', delta: 'later' })
+    fake.emit('session.step.ended', { sessionID: child, tokens: { input: 100, output: 200 } })
+    fake.emit('session.execution.succeeded', { sessionID: child })
+    fake.emit('session.step.ended', { sessionID, tokens: { input: 3, output: 4 } })
+    fake.emit('session.execution.succeeded', { sessionID })
+    await expect(next.turn).resolves.toMatchObject({ usage: { inputTokens: 3, outputTokens: 4 } })
+    expect(updates.find(item => item.update.messageId === 'c')?.update.content).toEqual({ type: 'text', text: 'later' })
+  })
+
+  it('lets a person answer required custom choices and numeric token budgets while refusing credential or malformed forms', () => {
+    const fields = [
+      { key: 'flavour', title: 'Pick one', type: 'string', required: true, custom: true, options: [{ value: 'a', label: 'Apple' }] },
+      { key: 'budget', title: 'How many tokens remain?', type: 'integer', minimum: 0, maximum: 2000 },
+    ]
+    const form = { metadata: { kind: 'question' }, fields }
+    const schema = formSchema(form)
+    expect(schema).toBeDefined()
+    const ask = elicitationAsk({ mode: 'form', message: 'Settings', requestedSchema: schema })
+    expect(ask?.questions).toHaveLength(2)
+    expect(ask?.questions[1]).toMatchObject({ optional: true, input: 'integer', minimum: 0, maximum: 2000 })
+    expect(
+      formAnswer(
+        form,
+        ask?.reply({
+          kind: 'latch.question-result',
+          requestId: 'r',
+          answers: [
+            { questionId: 'q0', label: 'Pick one', choices: [], other: 'pear' },
+            { questionId: 'q1', label: 'How many?', choices: [], other: '128' },
+          ],
+        }),
+      ),
+    ).toEqual({ flavour: 'pear', budget: 128 })
+    for (const field of [
+      { title: 'Your access token' },
+      { key: 'token' },
+      { title: 'Enter tokens', type: 'string' },
+      { secret: true },
+      { format: 'password' },
+      { title: '请输入密钥' },
+      { type: 'unsupported' },
+      { key: 'flavour' },
+      { key: 'flavour_custom' },
+      { options: [{ value: 'a', label: 'Apple', description: 'provide API key' }] },
+    ])
+      expect(formSchema({ ...form, fields: [fields[0], { ...fields[1], ...field }] })).toBeUndefined()
+    expect(formSchema({ ...form, title: 'Private key' })).toBeUndefined()
   })
 
   it('recovers continued child permissions and forms on a resumed process via bounded parent lookup', async () => {
@@ -1577,13 +1691,25 @@ describe('OpenCode server wire', () => {
     ])
   })
 
-  it('exposes idleCommands and commandsWithoutContext and rejects /compact during steer', async () => {
+  it('keeps catalog commands idle-only and refuses unsupported compact arguments and attachments before submission', async () => {
     const { fake, wire, created } = await started()
     const sessionID = created.sessionId
 
     expect(wire.idleCommands?.has('compact')).toBe(true)
     expect(wire.commandsWithoutContext?.has('compact')).toBe(true)
     expect(wire.commandsWithoutContext?.has('review')).toBe(true)
+    expect(wire.idleCommands?.has('review')).toBe(true)
+    for (const prompt of [
+      [{ type: 'text', text: '/compact focus' }],
+      [
+        { type: 'text', text: '/compact' },
+        { type: 'image', data: 'YQ==', mimeType: 'image/png' },
+      ],
+    ])
+      await expect(wire.request('session/prompt', { sessionId: sessionID, prompt }, 1000)).rejects.toMatchObject({
+        code: RPC.invalidParams,
+      })
+    expect(fake.seen.some(item => item.path.endsWith('/compact'))).toBe(false)
 
     const { turn } = await beginSteerableTurn(fake, wire, sessionID, 'busy')
     const promptCountBefore = fake.seen.filter(item => item.path === `/api/session/${sessionID}/prompt`).length
@@ -1592,6 +1718,9 @@ describe('OpenCode server wire', () => {
     ).rejects.toMatchObject({ code: RPC.invalidParams })
     await expect(
       wire.request('_session/steering', { sessionId: sessionID, prompt: [{ type: 'text', text: '/compact focus' }] }, 5_000),
+    ).rejects.toMatchObject({ code: RPC.invalidParams })
+    await expect(
+      wire.request('_session/steering', { sessionId: sessionID, prompt: [{ type: 'text', text: '/review changes' }] }, 5_000),
     ).rejects.toMatchObject({ code: RPC.invalidParams })
     expect(fake.seen.filter(item => item.path === `/api/session/${sessionID}/prompt`)).toHaveLength(promptCountBefore)
 

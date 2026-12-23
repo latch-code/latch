@@ -118,6 +118,21 @@ test('distinguishes invalid local values from unknown dispatch and keeps legacy 
   expect(await f.calls()).toBe(1)
 })
 
+test('accepts a saved custom model with a receipt only on the model setting and replays it once', async () => {
+  const f = await fixture()
+  const value = 'vendor/custom'
+  await f.owner.json('agents/config-fixture/models', { method: 'PUT', body: { models: [value] } })
+  const write = (body: ReturnType<typeof input>) => f.owner.request(`${f.path}/config`, { method: 'POST', body })
+  expect((await write({ ...input(), value, configId: 'mode' })).status).toBe(400)
+  expect(await f.calls()).toBe(0)
+  const request = { ...input(), value }
+  expect((await write(request)).status).toBe(200)
+  expect((await f.detail()).config?.find(row => row.id === 'model')?.currentValue).toBe(value)
+  expect(await f.owner.json(`${f.path}/config-requests/${request.requestId}`)).toEqual({ state: 'applied' })
+  expect((await write(request)).status).toBe(200)
+  expect(await f.calls()).toBe(1)
+})
+
 test('widens a mode at once, and the receipt replays it without another change', async () => {
   const f = await fixture(),
     request = { requestId: randomUUID(), configId: 'mode', value: 'workspace-write' }

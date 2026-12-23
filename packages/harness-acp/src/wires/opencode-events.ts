@@ -6,6 +6,7 @@
  */
 import { isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { patchDiff } from '../mapping.ts'
 import { isRecord } from './process.ts'
 
 export type Json = Record<string, unknown>
@@ -141,6 +142,12 @@ export function runningToolUpdate(toolCallId: string, toolName: string, input: J
   }
 }
 
+/** Only the shell tool's own result supplies a command exit status, including zero. */
+function shellResult(toolName: string, metadata: unknown): Json {
+  const exit = rec(metadata).exit
+  return isShell(toolName) && typeof exit === 'number' && Number.isSafeInteger(exit) ? { exitCode: exit } : {}
+}
+
 export function completedToolUpdate(
   toolCallId: string,
   toolName: string,
@@ -154,6 +161,7 @@ export function completedToolUpdate(
   return {
     toolCallId,
     status: 'completed',
+    ...shellResult(toolName, metadata),
     locations: toolLocations(toolName, input, cwd),
     content: [...normalized.filter(part => !images.includes(part)), ...images, ...fileDiffs(metadata, cwd)],
     rawOutput: metadata === undefined ? {} : { metadata },
@@ -172,6 +180,7 @@ export function errorToolUpdate(
   return {
     toolCallId,
     status: 'failed',
+    ...shellResult(toolName, metadata),
     kind: toolKind(toolName),
     title: toolTitle(toolName, input),
     locations: toolLocations(toolName, input, cwd),
@@ -192,30 +201,7 @@ export function fileDiffs(metadata: unknown, cwd: string): Json[] {
   return files.flatMap((file): Json[] => {
     if (!isRecord(file) || typeof file.file !== 'string' || typeof file.patch !== 'string') return []
     const path = absolutePath(file.file, cwd)
-    const before: string[] = []
-    const after: string[] = []
-    let inHunk = false
-    for (const line of file.patch.split('\n')) {
-      if (line.startsWith('@@')) {
-        if (before.length || after.length) {
-          before.push('…')
-          after.push('…')
-        }
-        inHunk = true
-        continue
-      }
-      if (!inHunk || line.startsWith('\\')) continue
-      if (line.startsWith('+')) after.push(line.slice(1))
-      else if (line.startsWith('-')) before.push(line.slice(1))
-      else if (line.startsWith(' ')) {
-        before.push(line.slice(1))
-        after.push(line.slice(1))
-      }
-    }
-    if (!before.length && !after.length) return []
-    const added = file.status === 'added'
-    const deleted = file.status === 'deleted'
-    return [{ type: 'diff', path, oldText: added ? null : before.join('\n'), newText: deleted ? '' : after.join('\n') }]
+    return patchDiff(path, file.patch, file.status)
   })
 }
 
@@ -565,7 +551,29 @@ export function replayUpdates(message: Json, cwd: string): Update[] {
 
 /** Forms OpenCode asks through its question tool and web-search setup, which hold no secrets; others are not shown. */
 const ELICITED_KINDS = new Set(['question', 'websearch.provider'])
-const CREDENTIAL = /password|passphrase|secret|token|api[_ -]?key|credential|private[_ -]?key/iu
+const CREDENTIAL = /password|passphrase|secret|token|api[_ -]?key|credential|private[_ -]?key|密码|口令|密钥|私钥|令牌|凭据/iu
+const asksForCredential = (text: unknown): boolean => typeof text === 'string' && CREDENTIAL.test(text)
+const TOKEN_COUNT = /\b(?:how many tokens|(?:input|output|context|total) tokens?|token (?:count|limit|budget|usage))\b/giu
+
+function credentialLike(field: Json): boolean {
+  if (
+    field.secret === true
+    || field.sensitive === true
+    || field.password === true
+    || asksForCredential(field.key)
+    || asksForCredential(field.format)
+  )
+    return true
+  const numeric = field.type === 'integer' || field.type === 'number'
+  // Only number fields can ask for a token count. Never make the exception for names, options or free input.
+  if (
+    [field.title, field.description].some(text =>
+      asksForCredential(numeric && typeof text === 'string' ? text.replace(TOKEN_COUNT, '') : text),
+    )
+  )
+    return true
+  return optionsOf(field).some(option => [option.const, option.title, option.description].some(asksForCredential))
+}
 export const UNSHOWN_QUESTION =
   "The question couldn't be shown to the user in this client. Continue without an answer: make reasonable assumptions and state them, or ask the user in your reply if you can't proceed."
 
@@ -592,13 +600,22 @@ function stringConstraints(field: Json): Json {
 }
 
 function representable(field: Json, keys: ReadonlySet<string>): boolean {
-  if (field.type !== 'string' && field.type !== 'multiselect') return true
+  if (field.type !== 'string' && field.type !== 'multiselect')
+    return field.type === 'number' || field.type === 'integer' || field.type === 'boolean'
   if (!hasOptions(field)) return true
-  const values = new Set(optionsOf(field).map(option => option.const))
+  const options = optionsOf(field)
+  const values = new Set(options.map(option => option.const))
+  if (
+    !Array.isArray(field.options)
+    || !values.size
+    || values.size !== field.options.length
+    || options.some(option => typeof option.const !== 'string' && typeof option.const !== 'number')
+  )
+    return false
   const defaults = field.default === undefined ? [] : Array.isArray(field.default) ? field.default : [field.default]
   if (defaults.some(value => !values.has(value))) return false
   if (!field.custom) return true
-  if (field.required === true || keys.has(customKey(field))) return false
+  if (keys.has(customKey(field))) return false
   return field.type === 'string' || (field.minItems === undefined && field.maxItems === undefined)
 }
 
@@ -663,14 +680,11 @@ export function formSchema(form: Json): Json | undefined {
   if (typeof kind !== 'string' || !ELICITED_KINDS.has(kind)) return undefined
   const fields = (Array.isArray(form.fields) ? form.fields : []).filter(isRecord)
   if (!fields.length || fields.length !== (form.fields as unknown[]).length) return undefined
-  const credentialLike = (field: Json) =>
-    [field.key, field.title, field.description, ...optionsOf(field).map(option => option.title)].some(
-      text => typeof text === 'string' && CREDENTIAL.test(text),
-    )
-  if (fields.some(credentialLike)) return undefined
+  if (asksForCredential(form.title) || fields.some(credentialLike)) return undefined
   if (fields.some(field => field.type === 'external' || (Array.isArray(field.when) && field.when.length))) return undefined
   if (fields.some(field => field.hidden === true && field.required === true && field.default === undefined)) return undefined
   const keys = new Set(fields.map(field => String(field.key)))
+  if (keys.size !== fields.length || fields.some(field => typeof field.key !== 'string' || !field.key.trim())) return undefined
   const visible = fields.filter(field => field.hidden !== true)
   if (!visible.every(field => representable(field, keys))) return undefined
   return {

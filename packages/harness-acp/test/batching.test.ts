@@ -377,6 +377,33 @@ it('batches two running calls printing in turn, and keeps showing the call the t
   expect(batched.messages.filter(message => message.role === 'tool').map(message => message.tool?.output)).toEqual(['one 9', 'two 9'])
 })
 
+it('coalesces a synchronous burst of text and reasoning, and lets an immediate tool transition supersede the trailing notice', async () => {
+  const { bridge, id } = await running()
+  const send = agentOf(bridge, id)
+  let notices = 0
+  cleanups.push(
+    bridge.subscribe(sessionId => {
+      if (sessionId === id) notices++
+    }),
+  )
+  const chunk = { sessionUpdate: 'agent_message_chunk', messageId: 'burst', content: { type: 'text', text: 'a' } }
+  send({ ...chunk, sessionUpdate: 'agent_thought_chunk' })
+  expect(notices).toBe(1)
+  for (let i = 0; i < 1000; i++) send(chunk)
+  await new Promise<void>(done => setImmediate(done))
+  expect(notices).toBe(2)
+  const live = await bridge.detail(id)
+  expect(live).toMatchObject({ liveText: 'a'.repeat(1000), liveReasoning: 'a', liveMessageId: 'msg:burst' })
+  send(chunk)
+  send(chunk)
+  send({ sessionUpdate: 'tool_call', toolCallId: 'new-tool', title: 'Second', status: 'in_progress' })
+  expect(notices).toBe(4)
+  await new Promise<void>(done => setImmediate(done))
+  expect(notices).toBe(4)
+  const after = await bridge.detail(id)
+  expect(after.messages.find(row => row.id === live.liveMessageId)).toMatchObject({ text: 'a'.repeat(1002), state: 'completed' })
+})
+
 it('reports a running call alive without a new revision when its updates change nothing', async () => {
   const { bridge, id } = await running()
   const send = agentOf(bridge, id)

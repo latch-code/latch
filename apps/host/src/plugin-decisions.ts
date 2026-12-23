@@ -125,7 +125,15 @@ const plain = (text: string) => text.length > 0 && !/[\p{Surrogate}\p{Cc}\p{Cf}]
  */
 function presentable(question: AgentQuestion): { innerId: string; lines: string[]; options: PluginDecisionOption[] } | undefined {
   const [only] = question.questions
-  if (question.dispatch || question.state !== 'pending' || question.questions.length !== 1 || !only || only.multiple) return undefined
+  if (
+    question.nonBlocking
+    || question.dispatch
+    || question.state !== 'pending'
+    || question.questions.length !== 1
+    || !only
+    || only.multiple
+  )
+    return undefined
   if (only.options.length < 2 || only.options.length > MAX_OPTIONS) return undefined
   const words = [question.prompt, only.label, ...only.options.flatMap(option => [option.label, option.description ?? ''])]
   if (!words.every(safe)) return undefined

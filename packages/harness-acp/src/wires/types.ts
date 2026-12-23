@@ -1,6 +1,7 @@
 import type { RpcId } from '../protocol.ts'
 import type { ExitInfo } from './process.ts'
 import type { ModelGatewayLease } from '@latch-code/sdk'
+import type { Message } from '@latch-code/protocol'
 
 export type WireModelRoute = Pick<ModelGatewayLease, 'models' | 'modelCapabilities' | 'setThinking'> & {
   model: string
@@ -25,6 +26,8 @@ export interface WireHandlers {
 export interface PromptContext {
   userText?: string
   messageId?: string
+  /** Local to one steer, never encoded on the wire. Terminal reports can arrive after the enqueue receipt. */
+  steerDelivery?: (state: NonNullable<Message['steerDelivery']>) => void
 }
 
 export interface AgentWire {
@@ -36,6 +39,8 @@ export interface AgentWire {
   readonly hasRunningExecution?: boolean
   /** The wire received session MCP servers, but its current mode withholds them from the model. */
   readonly mcpDisabled?: boolean
+  /** Wire-local session ID for nested events that carry a parent tool call ID instead of a child session ID. */
+  childStreamId?(parentSessionId: string, toolCallId: string): string | undefined
   /**
    * A timeout or an aborted `signal` withdraws the request; a late reply is dropped. A wire that calls `onResult` does
    * so before it handles anything the agent wrote after the result, which awaiting the promise does not ensure; one that

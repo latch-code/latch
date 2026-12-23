@@ -5,13 +5,14 @@
  * updates. The runner holds the key from its environment only; nothing here sees or sends it.
  */
 import { createRequire } from 'node:module'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
-import { clip, TOOL_TEXT_LIMIT, truncateUnits } from '../mapping.ts'
+import { clip, patchDiff, TOOL_TEXT_LIMIT, truncateUnits } from '../mapping.ts'
 import { RPC, RpcError, STEER_METHOD, type TurnTokens } from '../protocol.ts'
 import { AgentProcess, ConnectionClosed, ConnectionStopping, isRecord, RequestTimeout, type ExitInfo, type SpawnSpec } from './process.ts'
 import type { AgentWire, WireHandlers } from './types.ts'
@@ -21,6 +22,7 @@ export const CURSOR_SDK_MODES = ['read-only', 'sandbox', 'full'] as const
 const MODE_NAMES: Readonly<Record<string, string>> = { 'read-only': '只读', sandbox: '沙箱', full: '完全访问' }
 const MODEL = 'model'
 const MODE = 'mode'
+const SUMMARIZE = { name: 'summarize', description: '把之前的对话总结成摘要，腾出上下文' }
 
 /** Where the runner is: next to this file in the package's sources, or `dist/harness/` beside a Host bundle. */
 function locateRunner(): string {
@@ -70,6 +72,7 @@ const opened = z.object({
   mode: text.max(64),
   model: text.max(2048),
   models: z.array(choice).max(500),
+  summarize: z.boolean().optional(),
 })
 const count = z.number().nonnegative().finite()
 const tokens = z.object({
@@ -82,7 +85,6 @@ const tokens = z.object({
 const ended = z.object({
   status: z.enum(['finished', 'error', 'cancelled']),
   usage: tokens.optional().catch(undefined),
-  costCents: count.optional().catch(undefined),
   error: text.optional(),
 })
 const shellResult = z.discriminatedUnion('status', [
@@ -213,7 +215,17 @@ function completedTool(event: Record<string, unknown>): { output: string; failed
   return { failed: false, output: redactKnownSecrets(outputText(event.result)) }
 }
 
+interface CursorTurn {
+  cancelled: boolean
+  summarize: boolean
+  tools: Set<string>
+  tasks: Set<string>
+  summaryId?: string
+  summaryFailed?: boolean
+}
+
 export class CursorWire implements AgentWire {
+  readonly idleCommands = new Set([SUMMARIZE.name])
   readonly exited: Promise<ExitInfo>
   private readonly process: AgentProcess
   private readonly store: string
@@ -221,7 +233,7 @@ export class CursorWire implements AgentWire {
   private readonly pending = new Map<string, Pending>()
   private sessionId?: string
   private state?: z.infer<typeof opened>
-  private turn?: { cancelled: boolean; tools: Set<string> }
+  private turn?: CursorTurn
   private reply = 0
   private replyOpen = false
 
@@ -381,6 +393,7 @@ export class CursorWire implements AgentWire {
     if (resume && read.data.agentId !== resume) throw new RpcError(RPC.notFound, 'Session not found')
     this.state = read.data
     this.sessionId = read.data.agentId
+    if (this.state.summarize) this.update({ sessionUpdate: 'available_commands_update', availableCommands: [SUMMARIZE] })
     return { sessionId: this.sessionId, configOptions: this.options() }
   }
 
@@ -441,14 +454,18 @@ export class CursorWire implements AgentWire {
       else if (block.type === 'image' && block.data && block.mimeType) images.push({ data: block.data, mimeType: block.mimeType })
       else throw new RpcError(RPC.invalidParams, `Cursor's SDK takes no ${clip(block.type, 64)} content`)
     }
-    const turn = { cancelled: false, tools: new Set<string>() }
+    const summarize = this.state?.summarize === true && texts.length === 1 && /^\/summarize(?:\s|$)/u.test(texts[0])
+    if (summarize && (texts[0].trim() !== '/summarize' || images.length))
+      throw new RpcError(RPC.invalidParams, 'Cursor 的 /summarize 不接受参数或附件。')
+    const turn: CursorTurn = { cancelled: false, summarize, tools: new Set(), tasks: new Set() }
     this.turn = turn
     this.replyOpen = false
     try {
-      const answer = ended.safeParse(await this.send({ type: 'prompt', text: texts.join('\n\n'), images }))
+      const answer = ended.safeParse(
+        await this.send(summarize ? { type: 'prompt', summarize: true } : { type: 'prompt', text: texts.join('\n\n'), images }),
+      )
       if (!answer.success) throw new RpcError(RPC.internal, 'The Cursor SDK runner answered in a shape Latch does not read')
-      const { status, usage, costCents, error } = answer.data
-      if (costCents !== undefined) this.update({ sessionUpdate: 'usage_update', cost: { amount: costCents / 100, currency: 'USD' } })
+      const { status, usage, error } = answer.data
       const counted: TurnTokens | undefined = usage && {
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
@@ -456,10 +473,13 @@ export class CursorWire implements AgentWire {
         ...(usage.cacheWriteTokens !== undefined ? { cachedWriteTokens: usage.cacheWriteTokens } : {}),
         ...(usage.reasoningTokens !== undefined ? { thoughtTokens: usage.reasoningTokens } : {}),
       }
+      if (turn.summaryId) this.summary(turn, status === 'cancelled' ? 'cancelled' : status === 'error' ? 'failed' : 'unknown')
       if (status === 'cancelled') return { stopReason: 'cancelled', ...(counted ? { usage: counted } : {}) }
       if (status === 'error') throw new RpcError(RPC.internal, clip(error || 'Cursor 的 SDK 报告这一轮失败', 4000))
+      if (summarize && turn.summaryFailed) throw new RpcError(RPC.internal, 'Cursor 压缩上下文失败。')
       return { stopReason: 'end_turn', ...(counted ? { usage: counted } : {}) }
     } finally {
+      if (turn.summaryId) this.summary(turn, 'unknown')
       if (this.turn === turn) this.turn = undefined
     }
   }
@@ -468,7 +488,13 @@ export class CursorWire implements AgentWire {
     const parsed = promptParams.safeParse(params)
     if (!parsed.success) throw new RpcError(RPC.invalidParams, 'Invalid params')
     this.assertSession(parsed.data.sessionId)
-    if (!this.turn || this.turn.cancelled) {
+    if (
+      !this.turn
+      || this.turn.cancelled
+      || this.turn.summarize
+      || (this.state?.summarize
+        && parsed.data.prompt.some(block => block.type === 'text' && /^\/summarize(?:\s|$)/u.test(block.text ?? '')))
+    ) {
       const result = { outcome: 'promptRequired' }
       onResult?.(result)
       return result
@@ -482,10 +508,29 @@ export class CursorWire implements AgentWire {
     return steerOutcome(answer)
   }
 
-  private update(update: Record<string, unknown> & { sessionUpdate: string }): void {
+  private summary(turn: CursorTurn, status: string, fallback = false): void {
+    const compactionId = turn.summaryId ?? randomUUID()
+    turn.summaryId = status === 'in_progress' ? compactionId : undefined
+    if (status === 'failed' || status === 'unknown') turn.summaryFailed = true
+    this.update({
+      sessionUpdate: 'compaction_update',
+      compactionId,
+      status,
+      ...(fallback ? { summary: [{ type: 'text', text: 'Cursor 未能生成摘要，已改用精简后的对话记录。' }] } : {}),
+    })
+  }
+
+  childStreamId(parentSessionId: string, toolCallId: string): string | undefined {
+    if (parentSessionId !== this.sessionId || !this.turn?.tasks.has(toolCallId)) return undefined
+    return `${parentSessionId}/subagent/${toolCallId}`
+  }
+
+  private update(update: Record<string, unknown> & { sessionUpdate: string }, parent?: string): void {
     if (!this.sessionId) return
     try {
-      this.handlers.notification('session/update', { sessionId: this.sessionId, update })
+      const sessionId = parent === undefined ? this.sessionId : this.childStreamId(this.sessionId, parent)
+      if (!sessionId) return
+      this.handlers.notification('session/update', { sessionId, update })
     } catch {
       this.process.noise++
     }
@@ -500,6 +545,11 @@ export class CursorWire implements AgentWire {
   }
 
   private onRecord(record: Record<string, unknown>): void {
+    if (record.event === 'cost' && record.agentId === this.sessionId && !this.stopping) {
+      const cents = count.safeParse(record.costCents)
+      if (cents.success) this.update({ sessionUpdate: 'usage_update', cost: { amount: cents.data / 100, currency: 'USD' } })
+      return
+    }
     if (typeof record.id === 'string' && ('result' in record || 'error' in record)) {
       const entry = this.pending.get(record.id)
       if (!entry) return
@@ -520,48 +570,88 @@ export class CursorWire implements AgentWire {
   }
 
   private onEvent(event: Record<string, unknown>): void {
+    const turn = this.turn
+    if (!turn) return
+    const parent = typeof event.parent === 'string' ? event.parent : undefined
+    if (parent !== undefined && !turn.tasks.has(parent)) return
     switch (event.event) {
+      case 'summary':
+        if (event.status === 'running') this.summary(turn, 'in_progress')
+        else if (event.status === 'completed' || event.status === 'error')
+          this.summary(turn, event.status === 'completed' ? 'completed' : 'failed', event.fallback === true)
+        return
+      case 'output':
+        if (typeof event.callId === 'string' && turn.tools.has(event.callId) && typeof event.text === 'string') {
+          this.update({
+            sessionUpdate: 'tool_call_update',
+            toolCallId: event.callId,
+            status: 'in_progress',
+            content: [{ type: 'content', content: { type: 'text', text: clip(redactKnownSecrets(event.text), TOOL_TEXT_LIMIT) } }],
+          })
+        }
+        return
       case 'text':
       case 'thinking':
-        if (typeof event.text === 'string' && event.text)
-          this.chunk(event.event === 'text' ? 'agent_message_chunk' : 'agent_thought_chunk', event.text)
+        if (typeof event.text !== 'string' || !event.text) return
+        if (parent) this.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: event.text } }, parent)
+        else this.chunk(event.event === 'text' ? 'agent_message_chunk' : 'agent_thought_chunk', event.text)
         return
       case 'tool': {
         if (typeof event.callId !== 'string' || !event.callId || typeof event.name !== 'string') return
-        this.replyOpen = false
+        if (!parent) this.replyOpen = false
         const toolCallId = clip(event.callId, 256)
+        const key = parent ? JSON.stringify([parent, toolCallId]) : toolCallId
         if (event.status === 'running') {
           const described = describeTool(event.name, event.args)
-          const seen = this.turn?.tools.has(toolCallId) ?? false
-          this.turn?.tools.add(toolCallId)
-          this.update({
-            sessionUpdate: seen ? 'tool_call_update' : 'tool_call',
-            toolCallId,
-            name: described.name,
-            title: described.title,
-            kind: described.kind,
-            status: 'in_progress',
-            ...(described.rawInput !== undefined ? { rawInput: described.rawInput } : {}),
-          })
+          const seen = turn.tools.has(key)
+          turn.tools.add(key)
+          if (!parent && event.name === 'task') turn.tasks.add(toolCallId)
+          this.update(
+            {
+              sessionUpdate: seen ? 'tool_call_update' : 'tool_call',
+              toolCallId,
+              name: described.name,
+              title: described.title,
+              kind: described.kind,
+              status: 'in_progress',
+              ...(described.rawInput !== undefined ? { rawInput: described.rawInput } : {}),
+            },
+            parent,
+          )
           return
         }
+        if (!parent) turn.tasks.delete(toolCallId)
+        turn.tools.delete(key)
         const described = event.args !== undefined ? describeTool(event.name, event.args) : undefined
         const result = completedTool(event)
         const output = clip(result.output, TOOL_TEXT_LIMIT)
-        this.update({
-          sessionUpdate: 'tool_call_update',
-          toolCallId,
-          ...(described
-            ? {
-                name: described.name,
-                title: described.title,
-                ...(described.rawInput !== undefined ? { rawInput: described.rawInput } : {}),
-              }
-            : {}),
-          status: result.failed ? 'failed' : 'completed',
-          ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}),
-          ...(output ? { content: [{ type: 'content', content: { type: 'text', text: output } }] } : {}),
-        })
+        const edited =
+          event.name === 'edit' && !result.failed && isRecord(event.result) && isRecord(event.result.value) ? event.result.value : undefined
+        const diff =
+          edited && typeof edited.diffString === 'string' && isRecord(event.args) && typeof event.args.path === 'string'
+            ? patchDiff(event.args.path, redactKnownSecrets(edited.diffString))
+            : []
+        this.update(
+          {
+            sessionUpdate: 'tool_call_update',
+            toolCallId,
+            ...(described
+              ? {
+                  name: described.name,
+                  title: described.title,
+                  ...(described.rawInput !== undefined ? { rawInput: described.rawInput } : {}),
+                }
+              : {}),
+            status: result.failed ? 'failed' : 'completed',
+            ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}),
+            ...(diff.length
+              ? { content: diff }
+              : output
+                ? { content: [{ type: 'content', content: { type: 'text', text: output } }] }
+                : {}),
+          },
+          parent,
+        )
         return
       }
       case 'notice':

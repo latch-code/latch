@@ -781,8 +781,9 @@ function ownLevels(session) {
 }
 
 function configState(session) {
-  if (env.FAKE_ACP_CONFIG === 'legacy') {
+  if (env.FAKE_ACP_CONFIG === 'legacy' || env.FAKE_ACP_CONFIG === 'mixed') {
     return {
+      ...(env.FAKE_ACP_CONFIG === 'mixed' ? { configOptions: configOptions(session) } : {}),
       models: {
         currentModelId: session.model,
         availableModels: [

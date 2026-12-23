@@ -117,6 +117,35 @@ let opening = false
 /** A prompt is being sent and has no run yet; a cancel meanwhile is kept for the run it starts. */
 let sending = false
 let cancelSoon = false
+let billing: { again: boolean } | undefined
+
+/** Billing covers the entire agent. Never hold settlement on it or let an older read replace a newer total. */
+function refreshCost(agent: SDKAgent): void {
+  if (billing) {
+    billing.again = true
+    return
+  }
+  const reading = { again: false }
+  billing = reading
+  const finish = (cost?: number) => {
+    if (billing !== reading) return
+    clearTimeout(timer)
+    billing = undefined
+    if (!session) return
+    if (reading.again) return refreshCost(session.agent)
+    if (session.agent === agent && !run && !sending && cost !== undefined && Number.isFinite(cost) && cost >= 0)
+      write({ event: 'cost', agentId: agent.agentId, costCents: cost })
+  }
+  const timer = setTimeout(finish, 3000).unref()
+  try {
+    void agent.getUsage().then(
+      billed => finish(billed?.cost?.chargedCents),
+      () => finish(),
+    )
+  } catch {
+    finish()
+  }
+}
 
 /** A model and its parameters as one option value: `id`, or `id?name=value&…`. */
 function valueOf(selection: ModelSelection): string {
@@ -155,6 +184,7 @@ function state(): Record<string, unknown> {
   if (!session) throw new Refused('no-session', 'No session is open')
   return {
     agentId: session.agent.agentId,
+    ...(typeof session.agent.summarize === 'function' ? { summarize: true } : {}),
     mode: session.mode,
     model: valueOf(session.model),
     models: choices().map(({ isDefault: _, ...rest }) => rest),
@@ -258,6 +288,10 @@ function toolEvent(message: Extract<SDKMessage, { type: 'tool_call' }>): Record<
   }
 }
 
+function isToolUpdate(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) && 'type' in value
+}
+
 function deltaToolEvent(update: Record<string, unknown>): Record<string, unknown> | undefined {
   const kind = update.type
   if (kind !== 'tool-call-started' && kind !== 'partial-tool-call' && kind !== 'tool-call-completed') return undefined
@@ -285,6 +319,50 @@ function deltaToolEvent(update: Record<string, unknown>): Record<string, unknown
   }
 }
 
+/** The SDK's shell deltas have no call ID. Never guess between concurrent shells. */
+class ShellProgress {
+  private readonly active = new Set<string>()
+  private current?: { id: string; text: string; emitted: number }
+  private timer?: NodeJS.Timeout
+
+  tool(tool: Record<string, unknown>): void {
+    if (tool.name !== 'shell' || typeof tool.callId !== 'string') return
+    if (tool.status !== 'running') {
+      if (this.current?.id === tool.callId) this.clear()
+      this.active.delete(tool.callId)
+    } else if (!this.active.has(tool.callId)) {
+      this.clear()
+      if (!this.active.size) this.current = { id: tool.callId, text: '', emitted: 0 }
+      this.active.add(tool.callId)
+    }
+  }
+
+  output(event: unknown): void {
+    const shell = this.current
+    if (!shell || !event || typeof event !== 'object' || shell.text.length >= 65536) return
+    const { case: stream, value } = event as { case?: unknown; value?: { data?: unknown } }
+    if ((stream !== 'stdout' && stream !== 'stderr') || typeof value?.data !== 'string') return
+    // Wait for whole lines so a key split across consecutive deltas is masked before it reaches stdout.
+    shell.text += value.data.slice(0, 65536 - shell.text.length)
+    if (this.timer || !value.data.includes('\n')) return
+    const send = () => {
+      this.timer = undefined
+      const end = shell.text.lastIndexOf('\n') + 1
+      if (end <= shell.emitted) return
+      shell.emitted = end
+      write({ event: 'output', callId: shell.id, text: shell.text.slice(0, end) })
+    }
+    if (!shell.emitted) send()
+    else this.timer = setTimeout(send, 80).unref()
+  }
+
+  clear(): void {
+    clearTimeout(this.timer)
+    this.timer = undefined
+    this.current = undefined
+  }
+}
+
 async function prompt(request: Record<string, unknown>): Promise<unknown> {
   if (!session) throw new Refused('no-session', 'No session is open')
   if (run || sending) throw new Refused('busy', 'A turn is running')
@@ -294,14 +372,17 @@ async function prompt(request: Record<string, unknown>): Promise<unknown> {
       ? [{ data: image.data, mimeType: image.mimeType }]
       : [],
   )
-  let streamed = false
-  let deltaTools = false
+  let streamedText = false
+  let streamedThought = false
+  const startedTools = new Set<string>()
+  const completedTools = new Set<string>()
+  const shells = new ShellProgress()
+  let streamedSummary = false
   const agent = session.agent
   const model = session.model
   const payload = images.length ? { text, images } : text
   const start = (force: boolean): Promise<Run> => {
-    streamed = false
-    deltaTools = false
+    if (request.summarize === true) return agent.summarize()
     return agent.send(payload, {
       model,
       ...(force ? { local: { force: true } } : {}),
@@ -309,18 +390,40 @@ async function prompt(request: Record<string, unknown>): Promise<unknown> {
         if (!update || typeof update !== 'object') return
         const record = update as Record<string, unknown>
         const kind = record.type
+        if (kind === 'shell-output-delta') return shells.output(record.event)
+        if (kind === 'summary-started' || kind === 'summary-completed') {
+          streamedSummary = true
+          write({
+            event: 'summary',
+            status: kind === 'summary-started' ? 'running' : record.failed ? 'error' : 'completed',
+            fallback: record.fallback === true,
+          })
+          return
+        }
+        if (kind === 'tool-call-delta') {
+          const nested = record.taskUpdate
+          if (!isToolUpdate(nested) || typeof record.callId !== 'string' || !record.callId) return
+          const item =
+            nested.type === 'text-delta' && typeof nested.text === 'string' ? { event: 'text', text: nested.text } : deltaToolEvent(nested)
+          if (item) write({ ...item, parent: clip(record.callId, 256) })
+          return
+        }
         if (kind === 'text-delta' || kind === 'thinking-delta') {
           const piece = record.text
           if (typeof piece !== 'string' || !piece) return
-          streamed = true
+          if (kind === 'text-delta') streamedText = true
+          else streamedThought = true
           write({ event: kind === 'text-delta' ? 'text' : 'thinking', text: piece })
           return
         }
         // Real `@cursor/sdk` delivers text, thinking and tool-call updates sequentially through `onDelta` before
         // pushing them to `current.stream()`; emitting tool calls here preserves exact causal order with text deltas.
         const tool = deltaToolEvent(record)
-        if (tool) {
-          deltaTools = true
+        if (tool && typeof tool.callId === 'string') {
+          if (completedTools.has(tool.callId)) return
+          if (tool.status === 'running') startedTools.add(tool.callId)
+          else completedTools.add(tool.callId)
+          shells.tool(tool)
           write(tool)
         }
       },
@@ -335,7 +438,17 @@ async function prompt(request: Record<string, unknown>): Promise<unknown> {
     } catch (error) {
       // A previous runner crash, cancel-timeout SIGKILL, or Host restart mid-turn can leave an active run persisted in
       // this session's private store. No in-process run is active here, so recover once by expiring the stale run.
-      if (!isBusyError(error) || !session) throw error
+      shells.clear()
+      if (
+        !isBusyError(error)
+        || !session
+        || request.summarize === true
+        || streamedText
+        || streamedThought
+        || startedTools.size
+        || completedTools.size
+      )
+        throw error
       if (cancelSoon) return { status: 'cancelled' }
       current = await start(true)
     }
@@ -349,38 +462,37 @@ async function prompt(request: Record<string, unknown>): Promise<unknown> {
     try {
       for await (const message of current.stream()) {
         if (message.type === 'tool_call') {
-          if (!deltaTools) write(toolEvent(message))
+          const id = clip(message.call_id, 256)
+          if (completedTools.has(id) || (message.status === 'running' && startedTools.has(id))) continue
+          const tool = toolEvent(message)
+          if (message.status !== 'running') completedTools.add(id)
+          shells.tool(tool)
+          write(tool)
+        } else if (message.type === 'summary') {
+          if (!streamedSummary) write({ event: 'summary', status: message.status, fallback: message.fallback === true })
         } else if (message.type === 'usage') write({ event: 'usage', usage: message.usage })
-        // Whole messages stand in only when the SDK sent no deltas for this run.
-        else if (!streamed && message.type === 'assistant') {
+        // Deltas for one channel do not imply every other channel streamed too.
+        else if (!streamedText && message.type === 'assistant') {
           const said = message.message.content.flatMap(block => (block.type === 'text' ? [block.text] : [])).join('')
           if (said) write({ event: 'text', text: said })
-        } else if (!streamed && message.type === 'thinking' && message.text) write({ event: 'thinking', text: message.text })
+        } else if (!streamedThought && message.type === 'thinking' && message.text) write({ event: 'thinking', text: message.text })
       }
     } catch (error) {
       // The run's own result says how it ended; a broken stream only ends the events.
       write({ event: 'notice', message: errorOf(error).message })
     }
     const result = await current.wait()
+    shells.clear()
+    run = undefined
     const usage = result.usage ?? current.usage
-    let cost: number | undefined
-    try {
-      // Billed cost of the whole agent. Local accounts without the feature answer 403, which leaves it unknown.
-      const billed = await Promise.race([
-        agent.getUsage(),
-        new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), 3_000).unref()),
-      ])
-      if (billed?.cost && Number.isFinite(billed.cost.chargedCents)) cost = billed.cost.chargedCents
-    } catch {
-      cost = undefined
-    }
+    refreshCost(agent)
     return {
       status: result.status,
       ...(usage ? { usage } : {}),
-      ...(cost !== undefined ? { costCents: cost } : {}),
       ...(result.error ? { error: errorOf(new Error(result.error.message)).message } : {}),
     }
   } finally {
+    shells.clear()
     run = undefined
     cancelSoon = false
   }

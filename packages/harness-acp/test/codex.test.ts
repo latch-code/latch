@@ -183,6 +183,91 @@ const said = (detail: DriverTaskDetail, role: string) =>
 const sent = (log: LogEntry[], method: string) => log.filter(entry => entry.event === 'recv' && entry.method === method)
 
 describe('Codex over its app-server', () => {
+  it('keeps async questions as draft suggestions without blocking subsequent work or replying to a nonexistent request', async () => {
+    const t = await computer()
+    const bridge = await t.open()
+    const id = await start(bridge, t.main, 'async-choices')
+    const detail = await settled(bridge, id)
+    expect(detail.summary.status).toBe('idle')
+    expect(detail.messages.filter(message => message.role === 'assistant')).toMatchObject([
+      {
+        text: 'Work continues',
+        codexPhase: 'commentary',
+        suggestedQuestions: [
+          { title: 'Which branch?', options: ['feature', 'main'] },
+          { title: 'Any constraints?', options: [] },
+        ],
+      },
+      { text: 'Next step', codexPhase: 'final_answer' },
+    ])
+    expect(detail.messages.some(message => message.toolName === 'ask_user')).toBe(false)
+    expect(sent(await t.log(), 'turn/steer')).toHaveLength(0)
+    await bridge.close()
+    const restored = await t.open()
+    expect((await restored.detail(id)).messages.find(row => row.suggestedQuestions)?.suggestedQuestions).toEqual(
+      detail.messages.find(row => row.suggestedQuestions)?.suggestedQuestions,
+    )
+  })
+
+  it('keeps the original row when a tool or another answer arrives before the final plan or suggestions', async () => {
+    const t = await computer()
+    const bridge = await t.open()
+    const id = await start(bridge, t.main, 'interleaved-plan')
+    const planned = await settled(bridge, id)
+    expect(planned.messages.filter(row => row.role === 'tool')).toHaveLength(1)
+    expect(planned.messages.filter(row => row.role === 'assistant')).toMatchObject([
+      { text: '## Proposed steps\n\n1. Read\n2. Verify', proposedPlan: true, codexPhase: 'commentary' },
+    ])
+    await bridge.prompt(id, 'interleaved-choices', rid())
+    const after = await settled(bridge, id)
+    const replies = after.messages.filter(row => row.role === 'assistant')
+    expect(replies).toHaveLength(3)
+    expect(replies[1]).toMatchObject({ text: 'Work continues', codexPhase: 'commentary' })
+    expect(replies[1]?.suggestedQuestions?.[0]?.title).toBe('Which branch?')
+    expect(replies[2]).toMatchObject({ text: 'Next step', codexPhase: 'final_answer' })
+    expect(replies[2]).not.toHaveProperty('suggestedQuestions')
+  })
+
+  it('plans without changing permissions, keeps the final plan once and restores the selection after a restart', async () => {
+    const t = await computer({ FAKE_CODEX_COLLABORATION: '1' })
+    const bridge = await t.open()
+    const id = await start(bridge, t.main, 'echo ready')
+    const first = await settled(bridge, id)
+    expect(first.config?.find(row => row.id === 'collaborationMode')).toMatchObject({ currentValue: 'default', category: 'collaboration' })
+    await bridge.setConfig!(id, 'collaborationMode', 'plan')
+    await bridge.prompt(id, 'native-plan', rid())
+    const planned = await settled(bridge, id)
+    expect(planned.messages.filter(row => row.proposedPlan)).toMatchObject([
+      { text: '## Proposed steps\n\n1. Read\n2. Verify', codexPhase: 'commentary' },
+    ])
+    expect(said(planned, 'assistant')).not.toContain('Temporary plan')
+    expect(planned.permission?.expectedMode).toBe(first.permission?.expectedMode)
+    await bridge.close()
+    const again = await t.open()
+    await again.prompt(id, 'echo keep planning', rid())
+    expect((await settled(again, id)).messages.filter(row => row.proposedPlan)).toHaveLength(1)
+    await again.setConfig!(id, 'collaborationMode', 'default')
+    await again.prompt(id, 'echo execute', rid())
+    expect((await settled(again, id)).summary.status).toBe('idle')
+    const turns = sent(await t.log(), 'turn/start')
+    expect(turns[0].params).not.toHaveProperty('collaborationMode')
+    for (const [index, mode] of ['plan', 'plan', 'default'].entries()) {
+      expect(turns[index + 1].params).toMatchObject({
+        collaborationMode: { mode, settings: { model: 'gpt-fake', reasoning_effort: 'medium', developer_instructions: null } },
+        sandboxPolicy: { type: 'readOnly' },
+        approvalPolicy: 'untrusted',
+      })
+    }
+  })
+
+  it('does not offer an incomplete experimental preset list or send unrequested collaboration settings', async () => {
+    const t = await computer({ FAKE_CODEX_COLLABORATION: 'partial' })
+    const bridge = await t.open()
+    const id = await start(bridge, t.main, 'echo hi')
+    expect((await settled(bridge, id)).config?.some(row => row.id === 'collaborationMode')).toBe(false)
+    await expect(bridge.setConfig!(id, 'collaborationMode', 'plan')).rejects.toMatchObject({ code: 'config-not-found' })
+    expect(sent(await t.log(), 'turn/start')[0].params).not.toHaveProperty('collaborationMode')
+  })
   it('keeps streamed progress, unclassified text and the terminal answer distinct', async () => {
     const t = await computer()
     const bridge = await t.open()

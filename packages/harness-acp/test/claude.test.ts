@@ -854,6 +854,11 @@ describe('what the adapter shows, on the direct wire', () => {
         },
       },
     })
+    h.answer = () => ({ action: 'decline' })
+    await expect(q.canUseTool('AskUserQuestion', input, 'toolu_skip')).resolves.toMatchObject({
+      behavior: 'allow',
+      updatedInput: { answers: {} },
+    })
     h.answer = () => ({ action: 'cancel' })
     await expect(q.canUseTool('AskUserQuestion', input, 'toolu_r')).rejects.toThrow('Tool use aborted')
   })

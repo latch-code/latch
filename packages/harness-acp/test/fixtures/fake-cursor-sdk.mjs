@@ -1,7 +1,7 @@
 // A stand-in for `@cursor/sdk` that the Cursor SDK runner loads in tests (`--sdk`): the same exports and shapes the
 // runner uses, no network and no Cursor account. Each call is appended to the JSON-lines file FAKE_CURSOR_LOG names,
 // read from the environment before the runner removes anything from it. What a prompt does depends on its text.
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, existsSync } from 'node:fs'
 
 const LOG = process.env.FAKE_CURSOR_LOG
 const log = entry => {
@@ -15,6 +15,14 @@ export class JsonlLocalAgentStore {
     this.root = root
   }
 }
+
+const finishedShell = call_id => ({
+  type: 'tool_call',
+  name: 'shell',
+  status: 'completed',
+  call_id,
+  result: { status: 'success', value: { stdout: 'finished', stderr: '', exitCode: 0 } },
+})
 
 class FakeRun {
   constructor(agent, text, onDelta, apiKey) {
@@ -53,6 +61,34 @@ class FakeRun {
         run_id: this.id,
         message: { role: 'assistant', content: [{ type: 'text', text: 'Whole reply' }] },
       }
+      return
+    }
+    if (this.text === 'summarizing') {
+      yield { type: 'summary', status: 'running', run_id: this.id, agent_id: this.agentId }
+      yield { type: 'summary', status: 'completed', fallback: true, run_id: this.id, agent_id: this.agentId }
+      return
+    }
+    if (this.text === 'mixed-streams') {
+      const update = data => this.onDelta?.({ update: data })
+      const running = callId => update({ type: 'tool-call-started', callId, toolCall: { type: 'shell', args: { command: 'ls' } } })
+      const output = data => update({ type: 'shell-output-delta', event: { case: 'stdout', value: { data } } })
+      update({ type: 'thinking-delta', text: 'Checking' })
+      running('one')
+      output(this.apiKey.slice(0, 19))
+      output(this.apiKey.slice(19) + '\n')
+      running('two')
+      output('ambiguous\n')
+      yield finishedShell('two')
+      yield finishedShell('one')
+      yield {
+        type: 'tool_call',
+        name: 'edit',
+        status: 'completed',
+        call_id: 'edit-1',
+        args: { path: 'x.txt' },
+        result: { status: 'success', value: { diffString: '@@ -1 +1 @@\n-first\n+last\n' } },
+      }
+      yield { type: 'assistant', message: { content: [{ type: 'text', text: 'Done' }] } }
       return
     }
     if (this.text === 'shell-output') {
@@ -147,9 +183,11 @@ class FakeAgent {
     this.agentId = agentId
     this.options = options
     this.runs = 0
+    if (process.env.FAKE_CURSOR_SUMMARY) this.summarize = async () => new FakeRun(this, 'summarizing', undefined, options.apiKey)
   }
 
   async send(message, options) {
+    this.releaseCost?.()
     const text = typeof message === 'string' ? message : message.text
     log({
       call: 'send',
@@ -164,6 +202,12 @@ class FakeAgent {
   }
 
   async getUsage() {
+    if (process.env.FAKE_CURSOR_USAGE_HOLD && this.runs === 1) {
+      await new Promise(resolve => {
+        this.releaseCost = resolve
+      })
+      return { usage: USAGE, cost: { chargedCents: 1 }, runs: [] }
+    }
     return { usage: USAGE, cost: { rawCostCents: 3, chargedCents: 2.5 }, runs: [] }
   }
 
@@ -200,7 +244,7 @@ export const Agent = {
       error.name = 'ConfigurationError'
       throw error
     }
-    if (agentId === 'gone') {
+    if (agentId === 'gone' || (process.env.FAKE_CURSOR_GONE_FILE && existsSync(process.env.FAKE_CURSOR_GONE_FILE))) {
       const error = new Error('No such agent')
       error.name = 'AgentNotFoundError'
       throw error

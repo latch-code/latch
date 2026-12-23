@@ -97,6 +97,39 @@ test("puts Codex's request_user_input on the question card, answered from a phon
   expect(await reply()).toBe(`answers: ${JSON.stringify({ colour: { answers: ['Blue'] }, name: { answers: ['Bob'] } })}`)
 })
 
+test('Codex nonblocking input keeps the run active, enforces options and can be declined independently', async () => {
+  const { phone, sessionId, detail, reply } = await codexAsked('ask-user nonblocking choices-only')
+  await expect.poll(async () => (await detail()).questions?.length, SLOW).toBe(1)
+  const current = await detail()
+  const question = current.questions![0]
+  expect(question).toMatchObject({ nonBlocking: true, canDecline: true })
+  expect(question.questions[0]).toMatchObject({ input: 'options' })
+  expect(current.summary.status).toBe('running')
+  expect(current.summary.pendingQuestions).toBe(0)
+  expect(current.summary.board?.reason).not.toBe('question')
+  const path = `tasks/${sessionId}/questions/${question.id}/answer`
+  const invalid = await phone.request(path, {
+    method: 'POST',
+    body: {
+      requestId: randomUUID(),
+      answers: [
+        { questionId: 'q0', optionIds: [], other: 'Orange' },
+        { questionId: 'q1', optionIds: [], other: 'Test' },
+      ],
+    },
+  })
+  expect(invalid.status).toBe(400)
+  const body = { requestId: randomUUID(), answers: [], decline: true }
+  const receipt = await phone.json(path, { method: 'POST', body })
+  expect(receipt).toMatchObject({ answered: true })
+  expect(await reply()).toBe('answers: {}')
+  expect(await phone.json(path, { method: 'POST', body })).toEqual(receipt)
+  expect(JSON.parse((await detail()).messages.find(row => row.toolName === 'ask_user')!.tool!.output!)).toMatchObject({
+    declined: true,
+    answers: [],
+  })
+})
+
 test('never asks a Codex question marked secret through Latch: Codex gets no answers and the session says why', async () => {
   const { detail, reply } = await codexAsked('ask-user secret')
   expect(await reply()).toBe('answers: {}')

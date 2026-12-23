@@ -63,6 +63,38 @@ export function append(current: string, piece: string, limit = TEXT_LIMIT): stri
   return next.length > limit ? `${next.slice(0, limit)}${TRUNCATED}` : next
 }
 
+/** Only changed hunks and their reported context. Never read a project file to reconstruct the rest. */
+export function patchDiff(
+  path: string,
+  patch: string,
+  status?: unknown,
+): Array<{ type: 'diff'; path: string; oldText: string | null; newText: string }> {
+  const before: string[] = []
+  const after: string[] = []
+  let inHunk = false
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('@@')) {
+      if (before.length || after.length) {
+        before.push('…')
+        after.push('…')
+      }
+      inHunk = true
+      continue
+    }
+    if (!inHunk || line.startsWith('\\')) continue
+    if (line.startsWith('+')) after.push(line.slice(1))
+    else if (line.startsWith('-')) before.push(line.slice(1))
+    else if (line.startsWith(' ')) {
+      before.push(line.slice(1))
+      after.push(line.slice(1))
+    }
+  }
+  if (!before.length && !after.length) return []
+  const added = status === 'added'
+  const deleted = status === 'deleted'
+  return [{ type: 'diff', path, oldText: added ? null : before.join('\n'), newText: deleted ? '' : after.join('\n') }]
+}
+
 export function pretty(value: unknown): string {
   if (typeof value === 'string') return value
   try {
@@ -141,7 +173,7 @@ export interface ToolState {
 export function reportedToolFields(fields: ToolFields, wire?: WireKind): ToolFields {
   if (wire === 'codex' || (fields.actions == null && fields.exitCode === undefined)) return fields
   const { actions: _actions, exitCode, ...rest } = fields
-  return wire === 'cursor' && exitCode !== undefined ? { ...rest, exitCode } : rest
+  return (wire === 'cursor' || wire === 'opencode') && exitCode !== undefined ? { ...rest, exitCode } : rest
 }
 
 /** Merges an update into the call; `at` stamps when it was first seen, began to run and settled. */
@@ -507,6 +539,25 @@ export type ConfigSource = 'options' | 'legacy'
 export interface FoldedConfig {
   source: ConfigSource
   options: SessionConfigOption[]
+  /** Legacy selectors alongside modern options, keyed by their reserved IDs. */
+  legacySelectors?: string[]
+}
+
+/** Keep the active entry visible even when it falls outside a large menu's first page. */
+function menu<T>(entries: Iterable<T>, limit: number, selected: (entry: T) => boolean): T[] {
+  const page: T[] = []
+  let included = false
+  for (const entry of entries) {
+    if (page.length < limit) {
+      page.push(entry)
+      included ||= selected(entry)
+    } else if (included) break
+    else if (selected(entry)) {
+      page[limit - 1] = entry
+      break
+    }
+  }
+  return page
 }
 
 function selectConfig(item: unknown, latchMarks: boolean): SessionConfigOption[] {
@@ -515,7 +566,13 @@ function selectConfig(item: unknown, latchMarks: boolean): SessionConfigOption[]
   const option = parsed.data
   // Boolean options are only sent to clients that advertise them; Latch does not.
   if (option.type !== 'select' || typeof option.currentValue !== 'string' || !option.options) return []
-  const values = option.options.flatMap(entry => ('group' in entry ? entry.options : [entry])).slice(0, 500)
+  function* choices() {
+    for (const entry of option.options ?? []) {
+      if ('group' in entry) yield* entry.options
+      else yield entry
+    }
+  }
+  const values = menu(choices(), 500, entry => entry.value === option.currentValue)
   return [
     {
       id: option.id,
@@ -549,9 +606,33 @@ export function configFromOptions(items: unknown[], latchMarks = false, hidden: 
     .filter(option => !hidden.includes(option.id))
 }
 
-/** Agents that send `configOptions` use them exclusively; older agents report `models` and `modes`. */
+/** A modern report takes precedence for its own selectors, even when a selector is hidden or unreadable. */
+export function mergeSelectors(
+  items: unknown[],
+  legacy: SessionConfigOption[],
+  latchMarks: boolean,
+  hidden: readonly string[],
+): FoldedConfig {
+  const options = configFromOptions(items, latchMarks, hidden)
+  const keep =
+    items.length > 32
+      ? []
+      : legacy.filter(
+          option =>
+            !hidden.includes(option.id)
+            && !items.some(
+              item =>
+                item
+                && typeof item === 'object'
+                && (('id' in item && item.id === option.id) || ('category' in item && item.category === option.id)),
+            ),
+        )
+  if (!keep.length) return { source: 'options', options }
+  return { source: 'options', options: [...options, ...keep], legacySelectors: keep.map(option => option.id) }
+}
+
+/** ACP agents may migrate one selector at a time. Keep the method that supplied each active selector. */
 export function foldConfig(state: SessionState, latchMarks = false, hidden: readonly string[] = []): FoldedConfig | undefined {
-  if (state.configOptions?.length) return { source: 'options', options: configFromOptions(state.configOptions, latchMarks, hidden) }
   const options: SessionConfigOption[] = []
   if (state.models) {
     options.push({
@@ -559,7 +640,7 @@ export function foldConfig(state: SessionState, latchMarks = false, hidden: read
       name: '模型',
       category: 'model',
       currentValue: state.models.currentModelId,
-      options: state.models.availableModels.slice(0, 500).map(model => ({
+      options: menu(state.models.availableModels, 500, entry => entry.modelId === state.models?.currentModelId).map(model => ({
         value: model.modelId,
         name: clip(model.name, 200),
         ...(model.description ? { description: clip(model.description, 1000) } : {}),
@@ -572,13 +653,14 @@ export function foldConfig(state: SessionState, latchMarks = false, hidden: read
       name: '模式',
       category: 'mode',
       currentValue: state.modes.currentModeId,
-      options: state.modes.availableModes.slice(0, 100).map(mode => ({
+      options: menu(state.modes.availableModes, 100, entry => entry.id === state.modes?.currentModeId).map(mode => ({
         value: mode.id,
         name: clip(mode.name, 200),
         ...(mode.description ? { description: clip(mode.description, 1000) } : {}),
       })),
     })
   }
+  if (state.configOptions?.length) return mergeSelectors(state.configOptions, options, latchMarks, hidden)
   const visible = hidden.length ? options.filter(option => !hidden.includes(option.id)) : options
   return visible.length ? { source: 'legacy', options: visible } : undefined
 }

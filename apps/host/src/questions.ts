@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import {
   TEAM_LIMITS,
+  looksSecret,
+  questionNumber,
   type AgentQuestion,
   type DispatchReview,
   type DispatchSelection,
@@ -12,7 +14,7 @@ import {
   type TaskDetail,
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { canonicalJson, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
+import { canonicalJson, maskKnownSecrets, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import type { DeviceCaller } from './routes/registry.ts'
 import { dispatchProfileSchema } from './custom-agents.ts'
 
@@ -27,6 +29,25 @@ const questionSchema = z.strictObject({
   options: z.array(optionSchema).max(20),
 })
 const inputSchema = z.strictObject({ prompt: z.string().trim().min(1).max(2000), questions: z.array(questionSchema).min(1).max(10) })
+// The driver can withdraw a form at any time. Its extra constraints only live with the pending request;
+// recovery never reopens one, and older Hosts can still verify the committed result in the same record.
+const formSchema = inputSchema.extend({
+  canDecline: z.literal(true).optional(),
+  nonBlocking: z.literal(true).optional(),
+  questions: z
+    .array(
+      questionSchema.extend({
+        optional: z.literal(true).optional(),
+        input: z.enum(['options', 'note', 'integer', 'number']).optional(),
+        minimum: z.number().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER).optional(),
+        maximum: z.number().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER).optional(),
+        initialText: z.string().max(2000).optional(),
+      }),
+    )
+    .min(1)
+    .max(10),
+})
+type Form = z.infer<typeof formSchema>
 const selection = z.strictObject({
   tasks: z.array(
     z.strictObject({
@@ -50,14 +71,16 @@ const selection = z.strictObject({
   allowAdditions: z.literal(true).optional(),
   remember: z.boolean().optional(),
 })
-export const questionSubmissionSchema = z.strictObject({
-  dispatch: selection.optional(),
-  requestId: z.string().uuid(),
-  answers: z
-    .array(z.strictObject({ questionId: key, optionIds: z.array(key).max(20), other: z.string().trim().min(1).max(2000).optional() }))
-    .min(1)
-    .max(10),
-})
+export const questionSubmissionSchema = z
+  .strictObject({
+    dispatch: selection.optional(),
+    decline: z.literal(true).optional(),
+    requestId: z.string().uuid(),
+    answers: z
+      .array(z.strictObject({ questionId: key, optionIds: z.array(key).max(20), other: z.string().trim().min(1).max(2000).optional() }))
+      .max(10),
+  })
+  .refine(value => (value.decline ? !value.answers.length && !value.dispatch : value.answers.length > 0))
 const recordSchema = z.strictObject({
   id,
   sessionId: id,
@@ -85,6 +108,7 @@ interface Review {
   validate(choice: DispatchSelection, caller: DeviceCaller): void
 }
 interface Flight {
+  form?: Form
   review?: Review & { accepted?: Accepted }
   signal: AbortSignal
   resolve(value: { text: string }): void
@@ -106,7 +130,7 @@ export interface QuestionsOptions {
 
 /** Tool answers wait for a committed result. A dispatch review records the decision before handing off to the launcher. */
 export class Questions {
-  private active: Record[]
+  private readonly active = new Map<string, Record[]>()
   private serial: Promise<void> = Promise.resolve()
   private readonly flights = new Map<string, Flight>()
   private readonly receipts = new Map<string, ReceiptFlight>()
@@ -115,7 +139,18 @@ export class Questions {
     private readonly options: QuestionsOptions,
     private items: Map<string, Record>,
   ) {
-    this.active = [...items.values()].filter(item => item.state === 'pending' || item.state === 'answering')
+    this.indexActive()
+  }
+
+  /** Keep reads proportional to this session's live questions, independent of other sessions and retained receipts. */
+  private indexActive(): void {
+    this.active.clear()
+    for (const item of this.items.values()) {
+      if (!item.input || (item.state !== 'pending' && item.state !== 'answering')) continue
+      const group = this.active.get(item.sessionId)
+      if (group) group.push(item)
+      else this.active.set(item.sessionId, [item])
+    }
   }
 
   static async open(options: QuestionsOptions): Promise<Questions> {
@@ -161,15 +196,45 @@ export class Questions {
   }
 
   view(sessionId: string): AgentQuestion[] {
-    return this.active
-      .filter(item => item.sessionId === sessionId && item.input && (item.state === 'pending' || item.state === 'answering'))
-      .map(item => ({
+    const blocking: AgentQuestion[] = [],
+      background: AgentQuestion[] = []
+    for (const item of this.active.get(sessionId) ?? []) {
+      const flight = this.flights.get(item.id)
+      if (!item.input || (item.state !== 'pending' && item.state !== 'answering')) continue
+      const list = flight?.form?.nonBlocking ? background : blocking
+      list.push({
         id: item.id,
         toolCallId: item.toolCallId,
-        state: item.state as AgentQuestion['state'],
-        ...structuredClone(item.input!),
-        ...(this.flights.get(item.id)?.review ? { dispatch: this.flights.get(item.id)!.review!.plan } : {}),
-      }))
+        state: item.state,
+        ...structuredClone(flight?.form ?? item.input),
+        ...(flight?.review ? { dispatch: flight.review.plan } : {}),
+      })
+    }
+    return background.length ? blocking.concat(background) : blocking
+  }
+
+  /** List and board reads need the wait count, never a deep copy of the private question contents. */
+  count(sessionId: string, scope: 'all' | 'blocking' = 'all'): number {
+    const group = this.active.get(sessionId)
+    if (!group) return 0
+    if (scope === 'all') return group.length
+    let count = 0
+    for (const item of group) if (!this.flights.get(item.id)?.form?.nonBlocking) count++
+    return count
+  }
+
+  hasBlockingPending(sessionId: string): boolean {
+    return this.active.get(sessionId)?.some(item => item.state === 'pending' && !this.flights.get(item.id)?.form?.nonBlocking) ?? false
+  }
+
+  /** Only a blocking question needs an attention notice. Never copy the form or its answer into a notice. */
+  waiting(sessionId: string): Pick<AgentQuestion, 'id' | 'state' | 'prompt'>[] {
+    const pending: Pick<AgentQuestion, 'id' | 'state' | 'prompt'>[] = []
+    for (const item of this.active.get(sessionId) ?? []) {
+      if (item.state !== 'pending' || !item.input || this.flights.get(item.id)?.form?.nonBlocking) continue
+      pending.push({ id: item.id, state: item.state, prompt: item.input.prompt })
+    }
+    return pending
   }
 
   /** Where one question stands, also after it left `view`; undefined once its session was forgotten. */
@@ -179,6 +244,18 @@ export class Questions {
 
   async ask(args: unknown, context: { sessionId: string; callId: string; signal: AbortSignal }): Promise<{ text: string }> {
     return this.publish(args, context)
+  }
+
+  async askHarness(args: unknown, context: { sessionId: string; callId: string; signal: AbortSignal }): Promise<{ text: string }> {
+    const form = formSchema.parse(args)
+    if (
+      form.questions.some(
+        item => item.initialText && (looksSecret(item.initialText) || maskKnownSecrets(item.initialText) !== item.initialText),
+      )
+    )
+      throw new AppError(400, 'question-invalid', '预填回答可能含有密钥或凭据，已跳过')
+    const questions = form.questions.map(({ id: fieldId, label, multiple, options }) => ({ id: fieldId, label, multiple, options }))
+    return this.publish({ prompt: form.prompt, questions }, context, undefined, form)
   }
 
   /** Only this Host path can issue a dispatch review. The model never sees the submitted configuration as a prompt. */
@@ -209,13 +286,14 @@ export class Questions {
     args: unknown,
     context: { sessionId: string; callId: string; signal: AbortSignal },
     review?: Review,
+    form?: Form,
   ): Promise<{ text: string }> {
     const input = inputSchema.parse(args)
     // What the record keeps must read back: a call ID it could not store would make the file unreadable.
     if (!id.safeParse(context.callId).success || !id.safeParse(context.sessionId).success)
       throw new AppError(400, 'question-invalid', '提问的调用标识过长')
     if (
-      JSON.stringify(input).length > 32_000
+      JSON.stringify(form ?? input).length > 32_000
       || new Set(input.questions.map(question => question.id)).size !== input.questions.length
       || input.questions.some(question => new Set(question.options.map(option => option.id)).size !== question.options.length)
     )
@@ -234,6 +312,7 @@ export class Questions {
     }
     const flight: Flight = {
       ...(review ? { review } : {}),
+      ...(form ? { form } : {}),
       signal: context.signal,
       resolve,
       reject,
@@ -274,7 +353,9 @@ export class Questions {
     respondent?: DeviceCaller,
   ): Promise<QuestionReceipt> {
     const input = questionSubmissionSchema.parse(raw)
-    const hash = sha256Hex(canonicalJson(input.dispatch ? [input.answers, input.dispatch] : input.answers))
+    const hash = sha256Hex(
+      canonicalJson(input.decline ? { decline: true } : input.dispatch ? [input.answers, input.dispatch] : input.answers),
+    )
     const prepared = await this.lock(async (): Promise<{ wait: Promise<QuestionReceipt> }> => {
       await authorize()
       const item = this.items.get(questionId)
@@ -301,21 +382,34 @@ export class Questions {
       if (this.stopped || item.state !== 'pending' || !item.input || !producer || producer.signal.aborted)
         throw new AppError(409, 'question-closed', '本次提问已结束')
       const answers = new Map(input.answers.map(answer => [answer.questionId, answer]))
-      if (answers.size !== item.input.questions.length || answers.size !== input.answers.length)
+      if (input.decline && !producer.form?.canDecline) throw new AppError(400, 'question-invalid', '这个问题不能跳过')
+      const fields: AgentQuestion['questions'] = input.decline ? [] : (producer.form ?? item.input).questions
+      if (
+        answers.size !== input.answers.length
+        || input.answers.some(answer => !fields.some(field => field.id === answer.questionId))
+        || fields.some(field => !field.optional && !answers.has(field.id))
+      )
         throw new AppError(400, 'question-invalid', '请回答每一道问题')
       const value: QuestionResult = {
         kind: 'latch.question-result',
         requestId: input.requestId,
-        answers: item.input.questions.map(question => {
+        ...(input.decline ? { declined: true as const } : {}),
+        answers: fields.flatMap(question => {
           const answer = answers.get(question.id)
+          if (question.optional && (!answer || (!answer.optionIds.length && !answer.other))) return []
           if (
             !answer
             || new Set(answer.optionIds).size !== answer.optionIds.length
-            || (!question.multiple && answer.optionIds.length + (answer.other ? 1 : 0) > 1)
+            || (!question.multiple && answer.optionIds.length + (answer.other && question.input !== 'note' ? 1 : 0) > 1)
+            || (question.input === 'options' && answer.other !== undefined)
             || answer.optionIds.length + (answer.other ? 1 : 0) === 0
             || answer.optionIds.some(id => !question.options.some(option => option.id === id))
           )
             throw new AppError(400, 'question-invalid', '请选择有效选项；选择其他时请填写内容')
+          if ((question.input === 'integer' || question.input === 'number') && questionNumber(question, answer.other) === undefined)
+            throw new AppError(400, 'question-invalid', question.input === 'integer' ? '请填写范围内的整数' : '请填写范围内的数字')
+          if (answer.other && (looksSecret(answer.other) || maskKnownSecrets(answer.other) !== answer.other))
+            throw new AppError(400, 'question-invalid', '回答可能含有密钥或凭据，请移除后再提交')
           return {
             questionId: question.id,
             label: question.label,
@@ -381,12 +475,7 @@ export class Questions {
 
   async resultCommitted(context: { sessionId: string; callId: string; state: 'completed' | 'failed' | 'cancelled' }): Promise<void> {
     await this.lock(async () => {
-      const item = [...this.items.values()].find(
-        item =>
-          item.sessionId === context.sessionId
-          && item.toolCallId === context.callId
-          && (item.state === 'answering' || item.state === 'pending'),
-      )
+      const item = this.active.get(context.sessionId)?.find(candidate => candidate.toolCallId === context.callId)
       if (!item) return
       const next = new Map(this.items)
       const finished: Record = {
@@ -418,9 +507,9 @@ export class Questions {
    */
   async resultUnknown(context: { sessionId: string; callId: string }): Promise<void> {
     await this.lock(async () => {
-      const item = [...this.items.values()].find(
-        item => item.sessionId === context.sessionId && item.toolCallId === context.callId && item.state === 'answering',
-      )
+      const item = this.active
+        .get(context.sessionId)
+        ?.find(candidate => candidate.toolCallId === context.callId && candidate.state === 'answering')
       if (!item) return
       this.receipts.get(item.id)?.reject(new AppError(503, 'question-result-unknown', '回答结果尚未确认，请重试这次提交'))
       this.receipts.delete(item.id)
@@ -469,7 +558,7 @@ export class Questions {
   private async commit(items: Map<string, Record>): Promise<void> {
     await writeFileAtomic(join(this.options.dataDir, 'questions.json'), JSON.stringify({ version: 1, items: [...items.values()] }))
     this.items = items
-    this.active = [...items.values()].filter(item => item.state === 'pending' || item.state === 'answering')
+    this.indexActive()
   }
   private lock<T>(operation: () => Promise<T>): Promise<T> {
     const flight = this.serial.then(operation)

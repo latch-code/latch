@@ -316,12 +316,16 @@ function agentFacts(
       // A session moves by restarting the idle agent on the new route and resuming it; see `routeSwitch`.
       ...(gateway ? { routeSwitch: gateway.sessionBoundToRoute ? ('services' as const) : ('any' as const) } : {}),
       ...(profile?.accountSwitch ? { accountSwitch: true as const } : {}),
+      ...(profile?.wire === 'cursor' ? { textRecovery: true as const } : {}),
       // Codex's app-server reports its limits on its own wire; another profile through its own quota source, or the Host
       // reads them for it (`readQuota`).
       ...(profile?.quota || profile?.wire === 'codex' || hostQuota ? { quota: true as const } : {}),
       ...(profile?.wire === 'codex' ? { quotaReset: true as const } : {}),
     },
-    permission: { enforcement: profile?.permission.approvals === 'prompts' ? 'harness' : 'none', rejectionNote: false },
+    permission: {
+      enforcement: profile?.permission.approvals === 'prompts' ? 'harness' : 'none',
+      rejectionNote: profile?.wire === 'claude',
+    },
     tools: { shell: true, fileMentions: true },
     display: { label: name, ...(isHarnessMark(presetId) ? { mark: presetId } : {}) },
     // Its wire forks pi's own session files, Codex's threads, or Claude's transcripts where the Host lets it.
@@ -438,7 +442,7 @@ export function createAcpAgentPlugin(agent: AgentRecord, options: AcpAgentOption
         agentContext: 'first-turn',
         pluginCreation: true,
         ...skillsOf(record.presetId),
-        // The Cursor SDK runner has no command catalogue. cursor-agent's ACP route can advertise one.
+        // Only cursor-agent's ACP route reports extensions. The SDK runner's own /summarize is a built-in action.
         extensionSupport: { reports: wire === 'cursor' ? [] : reports, ...(plugins ? { plugins } : {}) },
         ...folderDeclaration(selectProfile(record).profile),
         ...permissionDeclaration(selectProfile(record).profile),

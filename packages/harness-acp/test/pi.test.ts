@@ -580,7 +580,10 @@ describe('pi over its own RPC', () => {
     const { detail, status } = await replayTranscript(path, cleanups)
     expect(status?.failure).toBeUndefined()
     expect(detail.summary.status).toBe('cancelled')
-    expect(detail.messages.find(message => message.role === 'user' && message.steered)?.text).toBe('Also lint')
+    expect(detail.messages.find(message => message.role === 'user' && message.steered)).toMatchObject({
+      text: 'Also lint',
+      steerDelivery: 'not-delivered',
+    })
     const notes = detail.messages.filter(message => message.role === 'system').map(message => message.text)
     expect(notes).toContain('pi 提示：停止前追加的内容还没送到 pi，已撤回\nAlso lint')
   })
@@ -615,7 +618,7 @@ describe('pi over its own RPC', () => {
     expect((await bridge.detail(sessionId)).steerAttachments).toBe(true)
     expect(await bridge.steerWithAttachments!(sessionId, 'See screenshot', 'added', [image])).toBe('injected')
     expect((await settledDetail(sessionId)).messages.filter(message => message.steered)).toMatchObject([
-      { text: 'See screenshot', attachments: [image] },
+      { text: 'See screenshot', attachments: [image], steerDelivery: 'unknown' },
     ])
     expect(readReplayStatus(status)).toMatchObject({ cursor: entries.length, total: entries.length })
   })
@@ -1100,6 +1103,10 @@ describe('pi over its own RPC', () => {
   })
 })
 
+const permissionLevel = (currentValue: string) => ({
+  configOptions: expect.arrayContaining([expect.objectContaining({ id: 'mode', currentValue })]),
+})
+
 describe('pi RPC edge cases and hardening', () => {
   /** Spawns `PiWire` against an inline mock pi RPC script in an isolated temporary workspace. */
   async function mockPiWire(
@@ -1185,6 +1192,61 @@ process.stdin.on('data', chunk => {
   }
 });
 `
+
+  it('requires a fresh gate report even if it comes after the handled command, and never reuses an old level', async () => {
+    const { wire } = await mockPiWire(
+      mockHarness(`
+function handle({ type, id, message }) {
+  if (type !== 'prompt' || !message.startsWith('/latch-permission')) return false;
+  ok(type, id, { disposition: 'handled' });
+  if (message.endsWith('rule')) return true;
+  setTimeout(() => send({ type: 'extension_ui_request', id: 'st-' + id, method: 'setStatus', statusKey: 'latch-permission',
+    statusText: message.split(' ')[1] || 'ask' }), 40);
+  return true;
+}
+`),
+    )
+    await wire.request('initialize', { protocolVersion: 1 }, 5000)
+    const session = await wire.request('session/new', { cwd: '.', mcpServers: [] }, 5000)
+    if (!session || typeof session !== 'object' || !('sessionId' in session)) throw new Error('missing session')
+    expect(session).toMatchObject(permissionLevel('ask'))
+    const set = (value: string, ms = 1000) =>
+      wire.request('session/set_config_option', { sessionId: session.sessionId, configId: 'mode', value }, ms)
+    await expect(set('ask')).resolves.toMatchObject(permissionLevel('ask'))
+    await expect(set('plan')).resolves.toMatchObject(permissionLevel('plan'))
+    await expect(set('rule', 100)).rejects.toBeInstanceOf(RequestTimeout)
+  })
+
+  it('keeps a gateway failure when abort_retry makes pi settle as aborted', async () => {
+    const { wire } = await mockPiWire(
+      mockHarness(`
+function handle({ type, id, message }) {
+  if (type === 'prompt' && !message.startsWith('/latch-permission')) {
+    ok(type, id, { disposition: 'started' });
+    send({ type: 'agent_start' });
+    send({ type: 'auto_retry_start', errorMessage: 'Gateway rejected the model' });
+    return true;
+  }
+  if (type === 'abort_retry') {
+    ok(type, id);
+    send({ type: 'agent_end', messages: [], willRetry: false });
+    send({ type: 'agent_settled', aborted: true });
+    return true;
+  }
+  return false;
+}
+`).replace("provider: 'anthropic'", "provider: 'latch-gateway'"),
+      { routed: true },
+    )
+    await wire.request('initialize', { protocolVersion: 1 }, 5000)
+    const session = await wire.request('session/new', { cwd: '.', mcpServers: [] }, 5000)
+    if (!session || typeof session !== 'object' || !('sessionId' in session)) throw new Error('missing session')
+    const sessionId = session.sessionId
+    await expect(wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'first' }] })).rejects.toMatchObject({
+      message: 'Gateway rejected the model',
+      data: { usage: { inputTokens: 10, outputTokens: 5 } },
+    })
+  })
 
   it('clears stranded steering text on mid-turn steer race and returns promptRequired or unknown honestly', async () => {
     const { wire } = await mockPiWire(

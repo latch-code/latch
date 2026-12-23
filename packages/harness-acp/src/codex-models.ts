@@ -10,6 +10,13 @@ import { clip } from './mapping.ts'
 import { RPC, RpcError } from './protocol.ts'
 
 export const CODEX_MODEL_ID = 'model'
+export const CODEX_COLLABORATION_ID = 'collaborationMode'
+
+/** A planning workflow is independent of approval and sandbox settings. Require a way back to ordinary turns. */
+export function codexCollaboration(value: unknown): boolean {
+  const list = z.object({ data: z.array(z.object({ mode: z.string().nullish() })).max(16) }).safeParse(value)
+  return list.success && ['plan', 'default'].every(mode => list.data.data.some(item => item.mode === mode))
+}
 export const CODEX_EFFORT_ID = 'reasoning_effort'
 /** Codex's speed: `serviceTier` on a turn, from the tiers `model/list` names for each model. */
 export const CODEX_TIER_ID = 'service_tier'
@@ -71,6 +78,7 @@ function origin(value: string | null | undefined): string | undefined {
 
 export interface CodexModels {
   models: CodexModel[]
+  collaboration?: 'default' | 'plan'
   /** What the person's own configuration starts a thread on, when it says. */
   model?: string
   effort?: string
@@ -187,6 +195,21 @@ export function codexOptions(
     options: [
       { id: CODEX_MODEL_ID, name: 'Model', category: 'model', currentValue: current, options: choices },
       ...(now ? follows(now) : []),
+      ...(listed.collaboration
+        ? [
+            {
+              id: CODEX_COLLABORATION_ID,
+              name: '协作模式',
+              category: 'collaboration',
+              currentValue: listed.collaboration,
+              description: '从下一轮生效，文件和命令权限保持不变。',
+              options: [
+                { value: 'default', name: '默认', description: '按当前权限处理任务' },
+                { value: 'plan', name: '规划', description: '先澄清需求并提出方案。切回默认后再执行。' },
+              ],
+            },
+          ]
+        : []),
     ],
     perModel: models.flatMap(entry => {
       const options = follows(entry)
@@ -202,7 +225,7 @@ export function codexOptions(
  */
 export async function readCodexModels(
   spec: { command: string; args: readonly string[]; cwd: string; env: Record<string, string>; redact: (text: string) => string },
-  options: { timeoutMs: number; signal?: AbortSignal; own?: boolean },
+  options: { timeoutMs: number; signal?: AbortSignal; own?: boolean; collaboration?: boolean },
 ): Promise<CodexModels> {
   const connection = AcpWire.spawn(
     { command: spec.command, args: [...spec.args], cwd: spec.cwd, env: spec.env, maxLineBytes: 4 * 1024 * 1024, redact: spec.redact },
@@ -222,6 +245,11 @@ export async function readCodexModels(
     })
     const readConfig = request('config/read', { cwd: spec.cwd }).catch(() => undefined)
     const readHooks = options.own ? request('hooks/list', {}).catch(() => undefined) : Promise.resolve(undefined)
+    const modes = options.collaboration
+      ? connection
+          .request('collaborationMode/list', {}, Math.min(1500, options.timeoutMs), options.signal)
+          .then(codexCollaboration, () => false)
+      : false
     const readModels = async (): Promise<CodexModel[]> => {
       const models: CodexModel[] = []
       let cursor: string | null | undefined = null
@@ -237,7 +265,7 @@ export async function readCodexModels(
       }
       return models
     }
-    const [configRaw, hooksRaw, models] = await Promise.all([readConfig, readHooks, readModels()])
+    const [configRaw, hooksRaw, models, collaboration] = await Promise.all([readConfig, readHooks, readModels(), modes])
     let model: string | undefined
     let effort: string | undefined
     let tier: string | undefined
@@ -265,7 +293,14 @@ export async function readCodexModels(
         }
       }
     }
-    return { models, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(tier ? { tier } : {}), ...(own ? { own } : {}) }
+    return {
+      models,
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+      ...(tier ? { tier } : {}),
+      ...(own ? { own } : {}),
+      ...(collaboration ? { collaboration: 'default' as const } : {}),
+    }
   } finally {
     await connection.stop('kill', 0)
   }

@@ -633,6 +633,10 @@ export interface Message {
   text: string
   /** Codex assistant item provenance. An unconfirmed stream has no matching completed item; older records omit this. */
   codexPhase?: 'commentary' | 'partial_answer' | 'final_answer' | 'unknown' | 'unconfirmed'
+  /** Native async questions are suggestions for a follow-up draft, never a pending RPC or approval. */
+  suggestedQuestions?: Array<{ title: string; options: string[] }>
+  /** A completed native plan, independent of the turn's execution checklist. */
+  proposedPlan?: true
   /** User input request identity, kept across retries and restarts. */
   requestId?: string
   /** Host-recorded source of a personal chat turn. Older rows may have no evidence of the source. */
@@ -654,6 +658,8 @@ export interface Message {
    * ended is not known. It opens no turn of its own.
    */
   steered?: true
+  /** Per-message evidence from a wire that can distinguish queueing from consumption. Never inferred from unrelated output. */
+  steerDelivery?: 'pending' | 'consumed' | 'not-delivered' | 'unknown'
   /** User: this turn began a new context. The agent saw none of the messages before it; they stay in the history. */
   freshContext?: true
   /**

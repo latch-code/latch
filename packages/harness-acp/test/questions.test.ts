@@ -1,8 +1,29 @@
 import { expect, it } from 'vitest'
 import type { QuestionResult } from '@latch-code/protocol'
-import { cursorAsk, elicitationAsk } from '../src/questions.ts'
+import { cursorAsk, elicitationAsk, privateQuestion } from '../src/questions.ts'
 
 const result = (answers: QuestionResult['answers']): QuestionResult => ({ kind: 'latch.question-result', requestId: 'r', answers })
+
+it('checks privacy flags before parsing forms and refuses fields that cannot be mapped unambiguously', () => {
+  expect(privateQuestion({ questions: [{ isSecret: true, prompt: null }] })).toBe(true)
+  for (const field of [{ format: 'password' }, { sensitive: true }, { writeOnly: true }, { secret: true }]) {
+    expect(privateQuestion({ requestedSchema: { properties: { field } } })).toBe(true)
+  }
+  expect(privateQuestion({ requestedSchema: { properties: { tokens: { type: 'integer' } } } })).toBe(false)
+  const repeated = { id: 'id', prompt: 'Which?', options: [{ id: 'x', label: 'X' }] }
+  expect(cursorAsk({ toolCallId: 'a', questions: [repeated, repeated] })?.ask).toBeUndefined()
+  expect(
+    cursorAsk({ toolCallId: 'b', questions: [{ ...repeated, options: [...repeated.options, ...repeated.options] }] })?.ask,
+  ).toBeUndefined()
+  expect(elicitationAsk({ mode: 'form', message: 'Missing', requestedSchema: { properties: {}, required: ['unknown'] } })).toBeUndefined()
+  expect(
+    elicitationAsk({
+      mode: 'form',
+      message: 'Choose',
+      requestedSchema: { properties: { x: { type: 'integer', minimum: 5, maximum: 2 } } },
+    }),
+  ).toBeUndefined()
+})
 
 it('maps an answer back by option position, so equal labels cannot misroute it', () => {
   const ask = elicitationAsk({
@@ -78,7 +99,8 @@ it("folds Claude's per-question 「Other」 box into the card's 其他, and answ
       },
     },
   })!
-  expect(ask.questions.map(question => question.label)).toEqual(['Store', 'Checks'])
+  expect(ask.questions.map(question => question.label)).toEqual(['Store：Which store?', 'Checks'])
+  expect(ask.questions[0]?.input).toBe('note')
   expect(ask.questions[0]!.options).toEqual([
     { id: 'o0', label: 'Redis', description: 'In memory' },
     { id: 'o1', label: 'SQLite' },
@@ -146,4 +168,34 @@ it("folds Antigravity's `q<n>_other` companion field into the choice question so
     action: 'accept',
     content: { q0_other: '底部抽屉' },
   })
+})
+
+it('carries all Cursor picks into a mixed free text reply and declines without pretending to answer', () => {
+  const ask = cursorAsk({
+    toolCallId: 'tool',
+    questions: [
+      { id: 'target', prompt: 'Where?', options: [{ id: 'blue', label: 'Blue' }] },
+      { id: 'when', prompt: 'When?' },
+    ],
+  })!.ask!
+  const reply = ask.reply(
+    result([
+      { questionId: 'q0', label: 'Where?', optionIds: ['o0'], choices: [] },
+      { questionId: 'q1', label: 'When?', optionIds: [], choices: [], other: 'Tomorrow' },
+    ]),
+  )
+  expect(reply).toMatchObject({ outcome: { outcome: 'skipped', reason: expect.stringMatching(/target: Blue \(blue\).*when: Tomorrow/u) } })
+  expect(ask.reply({ ...result([]), declined: true })).toMatchObject({ outcome: { outcome: 'skipped' } })
+})
+
+it('rejects invalid and ambiguous numbers even from a driver host that skipped validation', () => {
+  const ask = elicitationAsk({
+    mode: 'form',
+    message: 'Number?',
+    requestedSchema: { properties: { count: { type: 'integer', minimum: -1, maximum: 5 } }, required: ['count'] },
+  })!
+  const reply = (other: string) => ask.reply(result([{ questionId: 'q0', label: 'count', choices: [], other }]))
+  for (const raw of ['', '  ', 'abc', '1.5', 'Infinity', '6', '-2', '0x01']) expect(reply(raw)).toEqual({ action: 'cancel' })
+  expect(reply('0')).toEqual({ action: 'accept', content: { count: 0 } })
+  expect(ask.reply({ ...result([]), declined: true })).toEqual({ action: 'decline' })
 })

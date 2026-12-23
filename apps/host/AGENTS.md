@@ -3,25 +3,25 @@
 | 路径 | 用途 |
 | --- | --- |
 | `src/{server,task-*,computer-directory}.ts`、`routes/` | HTTP/SSE、认证、按设备投影、限速 |
-| `src/native*.ts`、`relay/` | 连接/发现/目录/撤销（RELAY.md） |
+| `src/native*.ts`、`relay/` | 连接/发现/目录/撤销 (RELAY) |
 | `src/{auth,presence*,agent-probes,audit,policy,egress,model-*,risk,paths}.ts`、`model-gateway/` | 登记、确认、审计、策略、网关、风险、路径 |
 | `src/{host-state,crypto,identity,hub,session-*,history-import,prompt-queues,questions,config,providers,agent-*}.ts` | 状态/锁/回执/审查 |
 | `src/plugins/` | `providers/`、`tools/`、`standard`、`workspace/marketplace` |
-| `scripts/` | 启停、CLI、桌面及 Linux npm 包 |
+| `scripts/` | 启停/CLI/桌面/Linux npm 包 |
 
 不变量：
 - [账号目录](../../docs/HARNESSES.md#同一个-harness-的多个账号)仅 Host 可见，本机确认，解绑仍私有。
 - 来源只信 `ListenerContext`。调序核全表。续写前核权。
-- 接入按存储和 ID 串行，重建后原会话只读。
-- 授权与执行先审计，失败即拒；撤销、拒绝、取消、删除与收紧照常（删 Agent 家除外），带 `x-latch-audit: failed`。detail 只含 ID、哈希、枚举、布尔、计数。
-- 拒绝附言审计前后复核 `run` 与私有权。
+- 接入按存储/ID 串行，重建后原会话只读。
+- 授权和执行先审计，失败拒绝；撤销、拒绝、取消、删除与收紧照常（删 Agent 家除外），带 `x-latch-audit: failed`。detail 只含 ID、哈希、枚举、布尔、计数。
+- 拒绝附言审计前后复核 `run` 与私有权。只计阻塞提问。
 - 出站经注入 `fetch`，限预置、已确认或固定地址（插件 SSH 除外）。密钥绑源及路径，更新前、锁内复核；搜页/重定向拒含凭据。撤权换机弃在途结果。
 - Standard 经 `classifyStandardCall` 分级；`requiresApproval` 不降级，未列工具默认 R2，插件工具仅经 `pluginToolTrust` 放宽并标外部（`test/risk.test.ts`）。
 - 插件只用 `@latch-code/sdk`、`@latch-code/protocol`、本目录与同类共用文件，禁 Host 及他插件；仅 `standard` 用 `@latch-code/core`。
 - 引用绑 ID/内容，首轮前绑定。输出勾选，旧端 128。逐批核权，目录合并同步。
 - 数据面板前后核读权。
 - `latchCodeRoot()` 固定；启动目录自动避开它，显式可选，写入仍 R2。
-- 变更分域串行；项目用读写锁，撤权并行。会话冻结目录，摘要复核成员与权限。
+- 变更分域串行，项目读写锁，撤权并行。会话冻结目录，摘要复核成员与权限。
 - 确认限 `PresenceService`，禁设备代批；复用须[三方一致](../../docs/ARCHITECTURE.md#应用包与命令行)。
 - 终端、工作电脑限 `host.sock`、`run`、`all`。终端核目录身份，用 `terminalEnvironment`。跨机回执绑设备。
 - 我的 Agent：@ 投固定聊，搜核设备与本人已结算轮。派发/互询/查项目核本人轮或聊天室 view/run/all，外源开关降级摘要；分工绑原轮，查普通 Code。家验身份可重建，`latch-home` 删。Standard 用默认 startConfig，写档/输入核 scope；定时核等级，仅等权迁移。组队绑人、轮、项目。

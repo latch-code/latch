@@ -20,10 +20,12 @@ import {
 import { isAbsolute } from 'node:path'
 import { redactKnownSecrets, redactKnownSecretsAppended, type AppendedRedaction } from '@latch-code/core/node-kit'
 import {
+  CODEX_COLLABORATION_ID,
   CODEX_EFFORT_ID,
   CODEX_MODEL_ID,
   CODEX_TIER_ID,
   codexModel,
+  codexCollaboration,
   codexOptions,
   fastTierOf,
   speedOption,
@@ -33,6 +35,7 @@ import {
   type CodexModels,
 } from '../codex-models.ts'
 import { clip, TOOL_TEXT_LIMIT, truncateUnits } from '../mapping.ts'
+import { suggestedQuestions } from '../questions.ts'
 import { generatedImage, generatedImageNote, savedImagePath } from './codex-images.ts'
 import { codexHooks, hooksReport, type CodexHooks } from './codex-hooks.ts'
 import { CODEX_GATEWAY_PROVIDER, CODEX_MODES, type CodexMode } from '../profiles/codex.ts'
@@ -110,7 +113,7 @@ const CHILD_READ_CONCURRENCY = 8
 const UNVERIFIED_PROGRESS = 12
 export const COMPACT = { name: 'compact', description: '把之前的对话总结成摘要，腾出上下文' }
 /** Items that are what a model call wrote, rather than a tool it called. */
-const TEXT_ITEMS = new Set(['agentMessage', 'reasoning', 'userMessage', 'contextCompaction'])
+const TEXT_ITEMS = new Set(['agentMessage', 'plan', 'reasoning', 'userMessage', 'contextCompaction'])
 /** Context blocks are not command invocations, even when their instructions begin with a slash. */
 function nativeCommand(blocks: z.infer<typeof promptParams>['prompt']): string | undefined {
   const texts = blocks.filter(block => block.type === 'text')
@@ -133,6 +136,7 @@ const SYSTEM_ERROR_RECOVERY = new Set([
   'turn/started',
   'item/started',
   'item/agentMessage/delta',
+  'item/plan/delta',
   'item/reasoning/summaryTextDelta',
   'item/reasoning/textDelta',
   'item/reasoning/summaryPartAdded',
@@ -168,6 +172,7 @@ function atLeast(version: string, floor: readonly number[]): boolean {
 }
 /** Codex's `item/tool/requestUserInput` (0.169, experimental): questions with labelled options, or free text. */
 const userInputParams = z.object({
+  isBlocking: z.boolean().optional(),
   questions: z
     .array(
       z.object({
@@ -230,6 +235,7 @@ const forkParams = z.object({
 })
 const sessionParams = z.object({
   sessionId: text.optional(),
+  collaboration: z.enum(['plan', 'default']).optional(),
   cwd: text.optional(),
   mcpServers: z.array(z.unknown()).optional(),
   additionalDirectories: z.array(text.max(4096)).max(64).optional(),
@@ -612,6 +618,8 @@ export class CodexWire implements AgentWire {
   readonly forks = true
   /** This Codex keeps `clientUserMessageId` on a turn's user message (checked on 0.169); older ones are not sent it. */
   private marksTurns = false
+  private collaboration?: 'plan' | 'default'
+  private collaborationPicked = false
   /** Codex's home as its `initialize` reported it: where its image tool saves pictures, which a deletion removes. */
   private codexHome?: string
   /** This computer's Codex policy, read before the thread opens (`configRequirements/read`); undefined: none. */
@@ -671,6 +679,8 @@ export class CodexWire implements AgentWire {
   private readonly progressItems = new Map<string, 'commentary' | 'partial_answer'>()
   /** The summary part a reasoning item last streamed: a new part is a new section of the thought. */
   private readonly summaryPart = new Map<string, number>()
+  /** A repeated completion or a trailing delta must never open another reply for the same item. */
+  private readonly completedMessages = new Set<string>()
   /** Command output so far, per item. */
   private readonly output = new Map<
     string,
@@ -984,6 +994,8 @@ export class CodexWire implements AgentWire {
     this.servers = servers.flatMap(server => (server.success ? [server.data] : []))
     this.cwd = parsed.data.cwd
     this.folders = parsed.data.additionalDirectories ?? []
+    // Probe alongside the startup reads. The methods are experimental and not all app-servers expose them.
+    const modes = this.send('collaborationMode/list', {}, Math.min(timeoutMs ?? 1500, 1500), signal).then(codexCollaboration, () => false)
     // A session on a route runs on Latch's provider with the gateway's token: Codex's own account is not what answers,
     // so its absence refuses nothing.
     if (this.route) {
@@ -1003,6 +1015,11 @@ export class CodexWire implements AgentWire {
       if (policy.status === 'rejected') throw policy.reason
       this.policy = policy.value
     }
+    const supportsCollaboration = await modes
+    if (!supportsCollaboration && parsed.data.collaboration === 'plan')
+      throw new RpcError(RPC.invalidParams, 'Codex 没有报告规划模式，未发送本轮输入。请核对 Codex 版本。')
+    this.collaboration = supportsCollaboration ? (parsed.data.collaboration ?? 'default') : undefined
+    this.collaborationPicked = parsed.data.collaboration !== undefined
     const settings = threadSettings(this.mode, this.cwd, this.servers, this.policy)
     if (this.route) {
       // Refused here, with why, rather than by Codex when the thread opens or its first turn starts.
@@ -1771,6 +1788,7 @@ export class CodexWire implements AgentWire {
     const listed = codexOptions(
       {
         models: this.models.models,
+        ...(this.collaboration && this.model ? { collaboration: this.collaboration } : {}),
         ...(this.model ? { model: this.model } : {}),
         ...(this.effort ? { effort: this.effort } : {}),
         ...(this.tier ? { tier: this.tier } : {}),
@@ -1809,6 +1827,11 @@ export class CodexWire implements AgentWire {
       const refused = this.refused(value)
       if (refused) throw new RpcError(RPC.invalidParams, `${refused}。`)
       this.mode = value
+    } else if (configId === CODEX_COLLABORATION_ID) {
+      if (!this.collaboration || !this.model || (value !== 'default' && value !== 'plan'))
+        throw new RpcError(RPC.invalidParams, 'Codex 没有报告该协作模式。')
+      this.collaboration = value
+      this.collaborationPicked = true
     } else if (configId === CODEX_MODEL_ID) {
       if (!this.models.models.some(entry => entry.id === value) && value !== this.model)
         throw new RpcError(RPC.invalidParams, 'Codex does not offer this model')
@@ -1941,6 +1964,14 @@ export class CodexWire implements AgentWire {
           // Codex keeps it on the turn's user message: a later fork finds the turn by Latch's message.
           ...(context?.messageId && this.marksTurns ? { clientUserMessageId: context.messageId } : {}),
           ...turnSettings(this.mode, this.cwd, this.folders),
+          ...(this.collaborationPicked && this.collaboration && this.model
+            ? {
+                collaborationMode: {
+                  mode: this.collaboration,
+                  settings: { model: this.model, reasoning_effort: this.effort ?? null, developer_instructions: null },
+                },
+              }
+            : {}),
           ...(this.model ? { model: this.model } : {}),
           ...(this.effort ? { effort: this.effort } : {}),
           ...this.tierSetting(),
@@ -2091,6 +2122,7 @@ export class CodexWire implements AgentWire {
     this.startedItems.clear()
     this.progressItems.clear()
     this.summaryPart.clear()
+    this.completedMessages.clear()
     this.output.clear()
     this.answered.clear()
     this.allowed.clear()
@@ -2306,8 +2338,22 @@ export class CodexWire implements AgentWire {
         if (done && !this.turn.compact) this.turn.compactions.delete(compactionId)
         return
       }
+      case 'plan': {
+        if (!done || child || typeof item.text !== 'string' || !item.text.trim() || id.length > 200) return
+        if (!this.turn?.id || nativeTurn !== this.turn.id || this.completedMessages.has(id)) return
+        this.completedMessages.add(id)
+        if (!this.streamed.has(id))
+          emit({ sessionUpdate: 'agent_message_chunk', messageId: id, content: { type: 'text', text: item.text } })
+        // Codex explicitly permits the final Markdown to differ from concatenated deltas.
+        emit({ sessionUpdate: 'latch/codex-message-completed', messageId: id, phase: 'commentary', text: item.text, proposedPlan: true })
+        return
+      }
       case 'agentMessage':
       case 'reasoning': {
+        if (!child && item.type === 'agentMessage' && this.turn?.id && nativeTurn === this.turn.id) {
+          if (this.completedMessages.has(id)) return
+          if (done) this.completedMessages.add(id)
+        }
         // Codex's own times for the item: how long its output streamed, for the turn's speed.
         if (done && !child && this.turn && typeof item.startedAtMs === 'number' && typeof item.completedAtMs === 'number') {
           const ms = item.completedAtMs - item.startedAtMs
@@ -2319,11 +2365,15 @@ export class CodexWire implements AgentWire {
           if (item.type === 'agentMessage' && progress && this.turn && nativeTurn === this.turn.id) this.progressItems.set(id, progress)
           return
         }
+        const questions =
+          item.type === 'agentMessage' && this.turn?.id && nativeTurn === this.turn.id
+            ? suggestedQuestions.safeParse(item.questions).data
+            : undefined
         const text =
           item.type === 'agentMessage'
-            ? typeof item.text === 'string'
+            ? typeof item.text === 'string' && item.text.trim()
               ? item.text
-              : ''
+              : (questions?.map(question => question.title).join('\n') ?? '')
             : // Each part of a summary is a section of its own: a title line and what was thought under it.
               (Array.isArray(item.summary) ? item.summary : []).filter(part => typeof part === 'string').join('\n\n')
         if (text && !this.streamed.has(id))
@@ -2335,7 +2385,13 @@ export class CodexWire implements AgentWire {
         if (item.type === 'agentMessage' && this.turn?.id && nativeTurn === this.turn.id) {
           const reported = progress ?? this.progressItems.get(id) ?? (item.phase === 'final_answer' ? 'final_answer' : 'unknown')
           this.progressItems.delete(id)
-          emit({ sessionUpdate: 'latch/codex-message-completed', messageId: id, phase: reported, text })
+          emit({
+            sessionUpdate: 'latch/codex-message-completed',
+            messageId: id,
+            phase: questions || item.delivery === 'async' ? 'commentary' : reported,
+            text,
+            ...(questions ? { questions } : {}),
+          })
         }
         return
       }
@@ -2954,10 +3010,14 @@ export class CodexWire implements AgentWire {
         }
         return
       }
+      case 'item/plan/delta':
       case 'item/agentMessage/delta':
       case 'item/reasoning/summaryTextDelta':
       case 'item/reasoning/textDelta': {
         if (typeof params.delta !== 'string' || !params.delta || typeof params.itemId !== 'string') return
+        const planDelta = method === 'item/plan/delta'
+        if (planDelta && (!turn?.id || params.turnId !== turn.id || !params.itemId || params.itemId.length > 200)) return
+        if ((planDelta || method === 'item/agentMessage/delta') && this.completedMessages.has(params.itemId)) return
         this.streamed.add(params.itemId)
         let text = params.delta
         if (method === 'item/reasoning/summaryTextDelta' && typeof params.summaryIndex === 'number') {
@@ -2967,7 +3027,8 @@ export class CodexWire implements AgentWire {
           this.summaryPart.set(params.itemId, params.summaryIndex)
         }
         this.update({
-          sessionUpdate: method === 'item/agentMessage/delta' ? 'agent_message_chunk' : 'agent_thought_chunk',
+          sessionUpdate: method === 'item/agentMessage/delta' || planDelta ? 'agent_message_chunk' : 'agent_thought_chunk',
+          ...(planDelta ? { latchPlanDelta: true } : {}),
           messageId: clip(params.itemId, 512),
           content: { type: 'text', text },
         })
@@ -3140,6 +3201,10 @@ export class CodexWire implements AgentWire {
       return NO_ANSWERS
     }
     const { questions } = parsed.data
+    if (new Set(questions.map(item => item.id)).size !== questions.length) {
+      this.update({ sessionUpdate: 'notice', severity: 'warning', title: 'Codex 的提问标识重复，无法对应回答，已跳过。' })
+      return NO_ANSWERS
+    }
     const title = (item: (typeof questions)[number]) => (item.header?.trim() ? `${item.header.trim()}：${item.question}` : item.question)
     const properties = Object.fromEntries(
       questions.map((item, index) => [
@@ -3147,6 +3212,7 @@ export class CodexWire implements AgentWire {
         {
           type: 'string',
           title: title(item),
+          ...(item.isOther !== false && item.options?.length ? { isOther: true } : {}),
           ...(item.options?.length
             ? {
                 oneOf: item.options.map(option => ({
@@ -3164,6 +3230,8 @@ export class CodexWire implements AgentWire {
         'elicitation/create',
         {
           ...(this.threadId ? { sessionId: this.threadId } : {}),
+          ...(typeof params.itemId === 'string' && params.itemId ? { toolCallId: truncateUnits(params.itemId, 256) } : {}),
+          ...(parsed.data.isBlocking === false ? { nonBlocking: true } : {}),
           mode: 'form',
           message: questions.length === 1 ? title(questions[0]!) : 'Codex 有几个问题',
           requestedSchema: { type: 'object', properties, required: Object.keys(properties) },

@@ -23,6 +23,27 @@ const detail = (): TaskDetail => ({
   ],
 })
 describe('Host-generated forks', () => {
+  it('leaves withdrawn and unconfirmed native steering out of a text continuation', () => {
+    const source = detail()
+    source.messages.splice(
+      1,
+      0,
+      { id: 'old', role: 'user', steered: true, text: 'legacy request' },
+      ...(['pending', 'consumed', 'not-delivered', 'unknown'] as const).map(steerDelivery => ({
+        id: steerDelivery,
+        role: 'user' as const,
+        steered: true as const,
+        steerDelivery,
+        text: `instruction ${steerDelivery}`,
+      })),
+    )
+    const seed = forkSeed(source, 'a')
+    expect(seed.text).toContain('legacy request')
+    expect(seed.text).toContain('instruction consumed')
+    expect(seed.text).not.toMatch(/instruction (?:pending|not-delivered|unknown)/u)
+    expect(seed.text).toContain('Answer')
+  })
+
   it('carries only the reply the Harness being left wrote as a note, and refuses anything that is not a reply', () => {
     const source = detail()
     const seed = forkSeed(source, 'a', undefined, true)

@@ -140,6 +140,8 @@ export interface HarnessCapabilities {
      * new one there that receives the Host's text record. Absent: a session stays on the account it started on.
      */
     accountSwitch?: true
+    /** Can explicitly replace a lost native session with a text seed on the same account and model. */
+    textRecovery?: true
     /**
      * Its own program reports its subscription's limits (`HarnessInfo.quota`): asked when someone looks, or as its turns
      * run (`HarnessInfo.quotaRead`). Absent: it never does, and a client says so rather than waiting for them.

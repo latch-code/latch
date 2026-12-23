@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setKnownSecrets } from '@latch-code/core/node-kit'
 import { GENERATIVE_UI_FENCE_HINT } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
@@ -119,6 +119,31 @@ describe('Cursor through its official SDK', () => {
     })
   })
 
+  it('allows the next turn while billing is unavailable and discards stale costs from the previous turn', async () => {
+    const opened = await openWire(KEY, { FAKE_CURSOR_USAGE_HOLD: '1' })
+    const sessionId = await session(opened)
+    const prompt = () => opened.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'whole' }] })
+    const first = vi.fn()
+    void prompt().then(first, first)
+    await vi.waitFor(
+      () =>
+        expect(first).toHaveBeenCalledWith(
+          expect.objectContaining({
+            stopReason: 'end_turn',
+            usage: expect.objectContaining({ inputTokens: 10 }),
+          }),
+        ),
+      { timeout: 1500 },
+    )
+    expect(opened.updates.some(update => update.cost)).toBe(false)
+    await prompt()
+    await vi.waitFor(() =>
+      expect(opened.updates.filter(update => update.cost)).toEqual([
+        { sessionUpdate: 'usage_update', cost: { amount: 0.025, currency: 'USD' } },
+      ]),
+    )
+  })
+
   it('streams text, thinking and tool calls, and ends the turn with its tokens and the billed cost', async () => {
     const opened = await openWire()
     const sessionId = await session(opened)
@@ -185,6 +210,36 @@ describe('Cursor through its official SDK', () => {
       content: [{ content: { text: 'Failed to spawn command [redacted]' } }],
     })
     expect(opened.updates[2]).not.toHaveProperty('exitCode')
+  })
+
+  it('keeps final messages and tool results when other channels use deltas and never attributes ambiguous output', async () => {
+    const opened = await openWire()
+    const sessionId = await session(opened)
+    await opened.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'mixed-streams' }] })
+    expect(JSON.stringify(opened.updates)).not.toContain(KEY)
+    expect(JSON.stringify(opened.updates)).not.toContain('ambiguous')
+    expect(opened.updates.filter(row => row.toolCallId === 'one')).toMatchObject([
+      { status: 'in_progress' },
+      { status: 'in_progress', content: [{ content: { text: '[redacted]\n' } }] },
+      { status: 'completed', exitCode: 0 },
+    ])
+    expect(opened.updates.find(row => row.toolCallId === 'edit-1')?.content).toEqual([
+      { type: 'diff', path: 'x.txt', oldText: 'first', newText: 'last' },
+    ])
+    expect(opened.updates.filter(row => row.sessionUpdate === 'agent_message_chunk')).toMatchObject([{ content: { text: 'Done' } }])
+  })
+
+  it('advertises native summarization only when provided, and pairs its progress and fallback', async () => {
+    const opened = await openWire(KEY, { FAKE_CURSOR_SUMMARY: '1' })
+    const sessionId = await session(opened)
+    expect(opened.updates[0]).toMatchObject({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'summarize' }] })
+    const send = (text: string) => opened.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] })
+    await expect(send('/summarize now')).rejects.toThrow('不接受参数')
+    await expect(send('/summarize')).resolves.toMatchObject({ stopReason: 'end_turn' })
+    const rows = opened.updates.filter(row => row.sessionUpdate === 'compaction_update')
+    expect(rows).toMatchObject([{ status: 'in_progress' }, { status: 'completed', summary: [{ text: expect.stringContaining('精简') }] }])
+    expect(rows[0].compactionId).toEqual(rows[1].compactionId)
+    expect((await calls(opened.log)).some(call => call.call === 'send')).toBe(false)
   })
 
   it('takes whole messages only when the SDK streamed no deltas', async () => {
@@ -894,6 +949,55 @@ describe('choosing the Cursor route', () => {
     expect(env.CURSOR_API_KEY).toBe(KEY)
   })
 
+  it('can explicitly rebuild a missing Cursor SDK session from text on the same account without submitting the refused input', async () => {
+    const root = await scratch()
+    const bin = join(root, 'bin'),
+      marks = join(root, 'marks'),
+      workspace = join(root, 'workspace')
+    for (const dir of [marks, workspace, join(root, 'tmp')]) await mkdir(dir, { mode: 0o700 })
+    await fakePrograms(bin, marks)
+    setCommandSearch(() => [bin])
+    const gone = join(root, 'missing')
+    const log = join(root, 'calls.jsonl')
+    const record = definition({ CURSOR_API_KEY: KEY, FAKE_CURSOR_LOG: log, FAKE_CURSOR_GONE_FILE: gone })
+    const driver = await activate(
+      createAcpAgentPlugin(record, { stopGraceMs: 300, requestTimeoutMs: 5000, restartDelayMs: 0, log: () => {} }),
+      cleanups,
+    )
+    const open = () => openBridge(driver, { dataDir: join(root, 'data'), workspace, tmpRoot: join(root, 'tmp') }, cleanups)
+    const bridge = await open()
+    const preview = await bridge.launchPreview!({ cwd: workspace })
+    const { sessionId } = await bridge.createTask({
+      cwd: workspace,
+      prompt: 'hi',
+      requestId: 'first',
+      expectedLaunchHash: preview.launchHash,
+    })
+    await expect.poll(async () => (await bridge.detail(sessionId)).summary.status, { timeout: 10000 }).toBe('idle')
+    await bridge.close()
+    await writeFile(gone, 'gone')
+    const again = await open()
+    await expect(again.prompt(sessionId, 'refused', 'second')).rejects.toMatchObject({ code: 'harness-session-lost' })
+    expect(driver.capabilities?.models?.accountSwitch).not.toBe(true)
+    expect(driver.capabilities?.models?.textRecovery).toBe(true)
+    const model = (await again.detail(sessionId)).config?.find(item => item.category === 'model')
+    if (!model) throw new Error('missing model')
+    const account = { id: record.id, sameStore: false, reseed: true as const, seed: 'Original answer as text' }
+    await expect(again.setConfig!(sessionId, model.id, model.currentValue, { account: { ...account, id: 'other' } })).rejects.toMatchObject(
+      { code: 'account-switch-unsupported' },
+    )
+    await again.setConfig!(sessionId, model.id, model.currentValue, { account })
+    expect((await calls(log)).filter(item => item.call === 'send')).toHaveLength(1)
+    await again.prompt(sessionId, 'continue', 'third')
+    await expect.poll(async () => (await again.detail(sessionId)).summary.status, { timeout: 10000 }).toBe('idle')
+    const sent = (await calls(log)).filter(item => item.call === 'send')
+    expect(sent).toHaveLength(2)
+    expect(sent[1]?.text).toContain(account.seed)
+    expect(sent[1]?.text).toContain('continue')
+    expect(sent[1]?.text).not.toContain('refused')
+    expect((await again.detail(sessionId)).permission?.expectedMode).toBe('read-only')
+  })
+
   it('runs a session on the runner, never cursor-agent, and refuses a mode that would have to ask', async () => {
     const root = await scratch()
     const bin = join(root, 'bin')
@@ -966,6 +1070,15 @@ describe('choosing the Cursor route', () => {
     const afterFull = await calls(log)
     expect(afterFull.filter(call => call.call === 'resume').at(-1)).toMatchObject({ sandbox: false })
     expect(afterFull.filter(call => call.call === 'send').at(-1)?.text).toBe('whole')
+
+    // A live runner owns just one session. Starting over cannot reuse that agent or resend a turn.
+    await again.prompt(sessionId, 'fresh', 'fourth', { freshContext: true })
+    await expect.poll(async () => (await again.detail(sessionId)).summary.status, { timeout: 10_000 }).toBe('idle')
+    await again.prompt(sessionId, 'fresh', 'fourth', { freshContext: true })
+    const restarted = await calls(log)
+    expect(restarted.filter(call => call.call === 'create')).toHaveLength(2)
+    expect(restarted.filter(call => call.call === 'send' && call.text === 'fresh')).toHaveLength(1)
+    expect((await again.detail(sessionId)).messages.filter(row => row.freshContext).map(row => row.text)).toEqual(['fresh'])
   })
 
   it('extracts render_ui documents, coalesces task subagents, and splits steered bubbles end-to-end through the runtime', async () => {
@@ -998,6 +1111,9 @@ class E2eRun {
       this.onDelta?.({ update: { type: 'tool-call-started', callId: 'c-ui', modelCallId: 'm1', toolCall: { type: 'mcp', args: { providerIdentifier: 'latch-skills', toolName: 'render_ui', args: UI_DOC } } } })
       this.onDelta?.({ update: { type: 'tool-call-completed', callId: 'c-ui', modelCallId: 'm1', toolCall: { type: 'mcp', args: { providerIdentifier: 'latch-skills', toolName: 'render_ui', args: UI_DOC }, result: { status: 'success', value: { isError: false, content: [{ text: { text: 'ok' } }] } } } } })
       this.onDelta?.({ update: { type: 'tool-call-started', callId: 'c-task', modelCallId: 'm1', toolCall: { type: 'task', args: { description: 'Review diff', prompt: 'Check P1 fixes', subagentType: { kind: 'review', name: 'Reviewer' } } } } })
+      this.onDelta?.({ update: { type: 'tool-call-delta', callId: 'c-task', modelCallId: 'm1', taskUpdate:{type:'text-delta',text:'Checking the diff'} } })
+      this.onDelta?.({ update: { type: 'tool-call-delta', callId: 'c-task', modelCallId: 'm1', taskUpdate:{type:'tool-call-completed',callId:'n1',toolCall:{type:'read',args:{path:'review.txt'},result:'ok'}} } })
+      this.onDelta?.({ update: { type: 'tool-call-delta', callId: 'other', modelCallId: 'm1', taskUpdate:{type:'text-delta',text:'unrelated'} } })
       this.onDelta?.({ update: { type: 'tool-call-completed', callId: 'c-task', modelCallId: 'm1', toolCall: { type: 'task', args: { description: 'Review diff', prompt: 'Check P1 fixes', subagentType: { kind: 'review', name: 'Reviewer' } }, result: { status: 'success', value: { isBackground: false, backgroundReason: 'unspecified' } } } } })
       return
     }
@@ -1061,7 +1177,11 @@ export const Cursor = { models: { async list() { return [{ id: 'gpt-5', displayN
       description: 'Review diff',
       prompt: 'Check P1 fixes',
       status: 'done',
+      observability: 'streamed',
     })
+    expect(JSON.stringify(subagentMessage?.subagent?.steps)).toContain('Checking the diff')
+    expect(JSON.stringify(subagentMessage?.subagent?.steps)).toContain('review.txt')
+    expect(JSON.stringify(detail)).not.toContain('unrelated')
 
     // Mid-turn steer places the steered user bubble strictly between pre-steer and post-steer assistant messages.
     await bridge.prompt(sessionId, 'steer-me', 'req-steer-turn')

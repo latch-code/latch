@@ -4,7 +4,6 @@ import { AppError } from '@latch-code/sdk'
 import {
   AGENT_ROOM_LIMITS,
   GENERAL_AGENT_ID,
-  type AgentQuestion,
   type AgentRoomActiveSpeaker,
   type AgentRoomAttention,
   type AgentRoomDeliverySummary,
@@ -166,7 +165,7 @@ export interface AgentRoomRouteDeps {
   cancelSession: (caller: DeviceCaller, sessionId: string, res: ServerResponse) => Promise<void>
   sessionBrief: (caller: DeviceCaller, sessionId: string) => Promise<RoomSessionRefBrief | undefined>
   sessionDeliverySummary?: (sessionId: string) => Promise<AgentRoomDeliverySummary | undefined>
-  questionsOf: (sessionId: string) => readonly AgentQuestion[]
+  questionCount: (sessionId: string) => number
   notifyChanged: () => void
   /** Lightweight streaming-only signal (`tasks-invalidated` with `roomLive`) for native streams without busting snapshots. */
   notifyRoomLive?: (roomId: string, liveRevision: number) => void
@@ -846,9 +845,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     }
     if (!attention && memberSessions.size) {
       for (const sid of memberSessions) {
-        const qs = deps.questionsOf(sid)
-        if (qs.length) {
-          attention = { kind: 'question', count: qs.length, sessionId: sid }
+        const count = deps.questionCount(sid)
+        if (count) {
+          attention = { kind: 'question', count, sessionId: sid }
           break
         }
       }

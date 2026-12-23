@@ -68,6 +68,126 @@ async function pending(service: Questions, value: unknown = args) {
 const authorize = async () => undefined
 const audit = async () => undefined
 
+test('rejects credential-shaped text before publishing or recording a question answer', async () => {
+  const { service, dataDir } = await fixture()
+  const secret = 'sk-proj-' + 'k'.repeat(26)
+  const ctx = { sessionId: 'session', callId: 'hidden', signal: new AbortController().signal }
+  await expect(
+    service.askHarness({ prompt: 'Editor', questions: [{ id: 'x', label: 'Edit', options: [], initialText: secret }] }, ctx),
+  ).rejects.toMatchObject({ code: 'question-invalid' })
+  const { question, controller, result } = await pending(service)
+  const record = vi.fn(audit)
+  await expect(
+    service.answer(
+      'session',
+      question.id,
+      'device',
+      {
+        ...input(),
+        answers: [
+          { questionId: 'language', optionIds: [], other: secret },
+          { questionId: 'checks', optionIds: ['unit'] },
+        ],
+      },
+      authorize,
+      record,
+    ),
+  ).rejects.toMatchObject({ code: 'question-invalid' })
+  expect(record).not.toHaveBeenCalled()
+  expect(service.stateOf(question.id)).toBe('pending')
+  expect((await readFile(join(dataDir, 'questions.json'), 'utf8')).includes(secret)).toBe(false)
+  controller.abort()
+  await expect(result).rejects.toMatchObject({ code: 'question-closed' })
+})
+
+test('keeps blocking questions first and counts only this session without copying private form contents', async () => {
+  const { service } = await fixture()
+  const controller = new AbortController()
+  const context = (sessionId: string, callId: string) => ({ sessionId, callId, signal: controller.signal })
+  const results = Promise.allSettled([
+    service.askHarness({ ...args, nonBlocking: true }, context('session', 'background')),
+    service.ask(args, context('another', 'foreground')),
+    service.ask(args, context('session', 'foreground')),
+  ])
+  await vi.waitFor(() => expect(service.count('session')).toBe(2))
+  expect(service.view('session').map(item => item.toolCallId)).toEqual(['foreground', 'background'])
+  expect(service.hasBlockingPending('session')).toBe(true)
+  expect(service.count('session', 'blocking')).toBe(1)
+  expect(service.count('missing')).toBe(0)
+  const first = service.view('session')[0]
+  expect(service.waiting('session')).toEqual([{ id: first.id, state: 'pending', prompt: args.prompt }])
+  const receipt = service.answer('session', first.id, 'device', input(), authorize, audit)
+  await vi.waitFor(() => expect(service.stateOf(first.id)).toBe('answering'))
+  await service.resultCommitted({ sessionId: 'session', callId: 'foreground', state: 'completed' })
+  await receipt
+  expect(service.count('another', 'blocking')).toBe(1)
+  expect(service.count('session', 'blocking')).toBe(0)
+  expect(service.count('session')).toBe(1)
+  expect(service.waiting('session')).toEqual([])
+  expect(service.hasBlockingPending('session')).toBe(false)
+  controller.abort()
+  await results
+  expect(service.hasBlockingPending('session')).toBe(false)
+  expect(service.count('another')).toBe(0)
+})
+
+test('only the live Harness form controls optional answers, extra notes and numeric validation', async () => {
+  const { service, dataDir } = await fixture()
+  const result = service.askHarness(
+    {
+      prompt: 'Plan',
+      canDecline: true,
+      questions: [
+        { ...args.questions[0], input: 'note' },
+        { id: 'count', label: 'Count', options: [], input: 'integer', minimum: 0, maximum: 10 },
+        { id: 'opt', label: 'Extra', options: [], optional: true },
+      ],
+    },
+    { sessionId: 'session', callId: 'call', signal: new AbortController().signal },
+  )
+  await vi.waitFor(() => expect(service.view('session')).toHaveLength(1))
+  const question = service.view('session')[0]
+  expect(question.questions[1]).toMatchObject({ input: 'integer', minimum: 0, maximum: 10 })
+  const respond = (other: string) =>
+    service.answer(
+      'session',
+      question.id,
+      'device',
+      {
+        requestId: randomUUID(),
+        answers: [
+          { questionId: 'language', optionIds: ['ts'], other: 'only strict' },
+          { questionId: 'count', optionIds: [], other },
+          { questionId: 'opt', optionIds: [] },
+        ],
+      },
+      authorize,
+      audit,
+    )
+  for (const invalid of ['abc', '1.5', '11', '-1', '0x10', '1e512']) {
+    await expect(respond(invalid)).rejects.toMatchObject({ code: 'question-invalid' })
+  }
+  const completion = respond('0')
+  const output = await result
+  expect(JSON.parse(output.text)).toMatchObject({
+    answers: [
+      { choices: ['TypeScript'], other: 'only strict' },
+      { choices: [], other: '0' },
+    ],
+  })
+  expect(await readFile(join(dataDir, 'questions.json'), 'utf8')).not.toContain('minimum')
+  await service.resultCommitted({ sessionId: 'session', callId: 'call', state: 'completed' })
+  await expect(completion).resolves.toMatchObject({ answered: true })
+})
+
+test('an ordinary tool cannot be declined by forging a Harness response', async () => {
+  const { service } = await fixture()
+  const { question } = await pending(service)
+  await expect(
+    service.answer('session', question.id, 'device', { requestId: randomUUID(), answers: [], decline: true }, authorize, audit),
+  ).rejects.toMatchObject({ code: 'question-invalid' })
+})
+
 test('commits an answer as tool output before acknowledging it, deduplicates the first device and hides receipts', async () => {
   const { service, dataDir } = await fixture()
   const { result, question } = await pending(service)
