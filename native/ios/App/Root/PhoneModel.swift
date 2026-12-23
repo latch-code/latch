@@ -336,6 +336,9 @@ struct PhoneWindowKey: Equatable {
     private(set) var snapshotVersion: UInt64 = 0
     @Published var snapshot = NativeJSON.null {
         didSet {
+            #if LATCH_SCREENS
+            RenderProbe.note("publish.snapshot")
+            #endif
             currentSummaryCache = nil
             snapshotVersion &+= 1
             deferredSummarySession = nil
@@ -526,6 +529,9 @@ struct PhoneWindowKey: Equatable {
      */
     @Published var detail = NativeJSON.null {
         didSet {
+            #if LATCH_SCREENS
+            RenderProbe.note("publish.detail")
+            #endif
             // Newer than what a flush would show, or content being taken down: either way nothing is left to flush.
             runningOutputFlush?.cancel(); runningOutputFlush = nil
             lastDetailPublishedAt = .now

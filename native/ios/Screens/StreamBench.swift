@@ -6,7 +6,8 @@ import LatchNativeCore
  * Host body publication is (`PhoneModel.stagePublishedDetail`). `stream-bench` starts the reply, so settled turns stay on
  * screen beside it (`stream-bench-side` with side questions on, as a Code session has them); `stream-bench-long` grows a reply already six kilobytes long, for parsing. With `-LatchRenderProbe`,
  * `RenderProbe` counts body evaluations over eight seconds of streaming, then while the run ends and the reply settles,
- * and writes them to the app's tmp directory.
+ * and writes them to the app's tmp directory. `stream-bench-tools` runs one command a second instead of streaming prose:
+ * its row appears, prints twenty times a second and ends, and the phase goes back to the model.
  */
 @MainActor enum StreamBench {
     static let session = "ses_review"
@@ -74,6 +75,42 @@ import LatchNativeCore
             }
             RenderProbe.settled()
             reply = []
+        }
+    }
+
+    static func stageTools(_ model: PhoneModel) {
+        displayedBytes = 0
+        model.tab = .code
+        model.sessionId = session
+        var detail = transcript(start: 0)
+        model.stagePublishedDetail(detail, session: session)
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            let perStep = 20, warm = 20, counted = 160
+            var tick = 0, printed = 0
+            @MainActor func advance() {
+                let step = tick / perStep, phase = tick % perStep
+                var output = ""
+                for line in 0..<min(phase, perStep - 2) { output += "[\(step)] 第 \(line + 1) 项检查通过\n" }
+                printed = output.utf8.count
+                // The last tick of a step changes only the phase: the command has ended and the model goes on.
+                detail = toolStep(detail, id: "bench-tool-\(step)", output: output, running: phase < perStep - 2,
+                                  activity: phase < perStep - 1 ? "command" : "model", revision: 100 + tick)
+                model.stagePublishedDetail(detail, session: session)
+                tick += 1
+            }
+            for _ in 0..<warm { advance(); try? await Task.sleep(for: .milliseconds(50)) }
+            RenderProbe.start()
+            let started = ContinuousClock.now
+            for _ in 0..<counted { advance(); try? await Task.sleep(for: .milliseconds(50)) }
+            let elapsed = ContinuousClock.now - started
+            let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+            RenderProbe.finish(seconds: seconds, ticks: counted, settledTurns: settledTurns, replyBytes: printed)
+            var ended = detail.object
+            ended["liveText"] = .string(closingWords)
+            model.stagePublishedDetail(committed(.object(ended), addingSuffix: false), session: session)
+            try? await Task.sleep(for: .milliseconds(1500))
+            RenderProbe.settled()
         }
     }
 
@@ -161,6 +198,25 @@ import LatchNativeCore
         var sync = old["sync"].object
         sync["revision"] = .number(Double(revision)); sync["hostTime"] = .string(now)
         detail["sync"] = .object(sync)
+        return .object(detail)
+    }
+
+    /** What one publication of a running command changes: its row, the phase, and what `delta` moves. */
+    private static func toolStep(_ old: NativeJSON, id: String, output: String, running: Bool, activity: String, revision: Int) -> NativeJSON {
+        var detail = delta(old, text: "", revision: revision).object
+        var summary = detail["summary"]!.object, live = summary["live"]!.object
+        live["activity"] = .string(activity)
+        summary["live"] = .object(live)
+        detail["summary"] = .object(summary)
+        var messages = old["messages"].array
+        let held = messages.last.flatMap { $0["id"].string == id ? $0 : nil }
+        var tool: [String: NativeJSON] = ["kind": .string("execute"), "output": .string(output)]
+        if !running { tool["exitCode"] = .number(0) }
+        let row = NativeJSON.object(["id": .string(id), "role": .string("tool"), "toolName": .string("shell"), "text": .string(output),
+                                     "state": .string(running ? "running" : "completed"), "createdAt": held?["createdAt"] ?? detail["lastOutputAt"]!,
+                                     "tool": .object(tool)])
+        if held != nil { messages[messages.count - 1] = row } else { messages.append(row) }
+        detail["messages"] = .array(messages)
         return .object(detail)
     }
 

@@ -414,7 +414,7 @@ const STATE_WORDS: Record<string, string[]> = {
 }
 
 /** Performance measurements are opt-in via `LATCH_IOS_SCENES`. */
-const BENCH_SCENES = ['stream-bench', 'stream-bench-side', 'stream-bench-long', 'scroll-bench', 'review-large']
+const BENCH_SCENES = ['stream-bench', 'stream-bench-side', 'stream-bench-long', 'stream-bench-tools', 'scroll-bench', 'review-large']
 /** A narrow and a wide iPhone, and an iPad; the first device type of each list that this Xcode has. */
 const DEVICES = [
   { name: 'iphone-narrow', types: ['iPhone-16e', 'iPhone-17e', 'iPhone-16'] },

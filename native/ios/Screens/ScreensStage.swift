@@ -738,6 +738,8 @@ import UIKit
                 }
             }
             StreamBench.stage(model, long: name == "stream-bench-long")
+        case "stream-bench-tools":
+            StreamBench.stageTools(model)
         case "conversation-reopen", "conversation-reopen-history", "conversation-reopen-updates":
             ScrollBench.reopen(model, history: name != "conversation-reopen", updates: name == "conversation-reopen-updates")
         case "scroll-bench":

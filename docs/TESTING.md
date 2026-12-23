@@ -442,6 +442,7 @@ Android 的 `question` 场景检查非阻塞的纯选项题，`question-form` �
 | `LATCH_BACKDROP_BENCH=1` | `e2e/backdrop-performance.e2e.ts` | 起始页背景在 1440×900 与 2560×1440（2 倍像素）下的帧间隔、绘制节拍、每帧脚本、长任务、渲染与 GPU 主线程每秒耗时、每帧画布调用，以及打字时按键到下一帧；`LATCH_BACKDROP_LABEL`、`LATCH_BACKDROP_SECONDS`、`LATCH_BACKDROP_THROTTLE=4`（CPU 降速）、`LATCH_BACKDROP_ONLY`；`LATCH_E2E_UI_DIR` 可对照旧构建。`LATCH_BACKDROP_SHOTS=<仓库外目录>` 改为截两种样式在三宽、深浅下的起始页，桌面另截会话与外观设置 |
 | `LATCH_NATIVE_CADENCE=1` | `apps/host/test/native-{swift,android}.test.ts -t "large-history publication cadence"` | 不含 UI 渲染，测长历史流式发布的节流比例与延迟 |
 | `LATCH_IOS_SCREENS=1 LATCH_IOS_SCENES=stream-bench` | `e2e/ios-screens.e2e.ts` | SwiftUI 渲染：48 轮已结束的对话下，最后一轮以每秒 10 次增量流式回复（`native/ios/Screens/StreamBench.swift`），8 秒内逐视图计数 `body` 求值、记录 Markdown 解析的字节与耗时，再计数回复结束时的重绘；`-side` 开旁问，`-long` 从 1.5 KB 长回复开始。`reveal` 记录文字露出的均匀程度（每秒更新次数、每次字数的均值、标准差与最大值、更新间隔），`LATCH_IOS_REVEAL_OFF=1` 用同一构建关掉匀速露出作对照。读数写在截图旁的 `*-renders.json`。这些场景只在 `LATCH_IOS_SCENES` 点名时运行 |
+| `LATCH_IOS_SCREENS=1 LATCH_IOS_SCENES=stream-bench-tools` | `e2e/ios-screens.e2e.ts` | 同一读数，最后一轮改为每秒运行一条命令、每秒 20 次增长输出并切换阶段；`publish.detail` 与 `publish.snapshot` 是整个模型发布正文与列表的次数，`stream-bench` 各场景都记录 |
 | Android `--es latch_bench stream-bench` | `codes.latch.android.screens`（`ScreensEdition.kt`） | Jetpack Compose 渲染探针：48 轮已结算历史下流式追加第 49 轮（`-long` 从 1.5 KB 起），计数流式期间已结算轮次的重组次数（目标为 0）、Markdown 解析 p50/p95 耗时与 `PacedTextReveal` 帧间隔，结果写入应用缓存 `cache/render-<nonce>.json`，配合 `dumpsys gfxinfo` 与 `meminfo` 采样 |
 
 流式性能报告在浏览器自然 GC 下采样堆内存。判断泄漏还需核对对象保留路径。
