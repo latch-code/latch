@@ -766,12 +766,11 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
                   && early.detail.summary.id === detailTicket.sessionId
                   && early.detail.sync?.instanceId === next.instanceId
                 if (earlyUsable && !detailOwnsSummary(next, early.detail)) {
-                  if (early.etag) guard.current.rememberEtag(detailTicket.sessionId, early.etag)
                   // Show the authorized parallel read immediately as warm state while revalidating via 304/200: when
                   // nothing of this session is drawn yet, and over a held detail it is newer than (the revision gate
                   // decides), so a session that moved on is not left as it was for a second round trip.
                   if (latestDetail.current.detail?.summary.id !== detailTicket.sessionId || latestDetail.current.cached) {
-                    const shown = guard.current.admit(detailTicket, early.detail)
+                    const shown = guard.current.admitRead(detailTicket, early)
                     if (shown) publishDetail(shown, true)
                   }
                 }
@@ -804,10 +803,9 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
                   && nextDetail?.summary.id === detailTicket.sessionId
                   && detailOwnsSummary(next, nextDetail)
                 let shownRead: TaskDetail | undefined
-                if (nextRead?.etag) guard.current.rememberEtag(detailTicket.sessionId, nextRead.etag)
                 // Missing while a Harness is off, starting or failed to list is not a deletion: only a whole listing
                 // proves the session is gone. Until then it stays selected with what was last read.
-                if (nextDetail === null) {
+                if (nextRead === null || nextDetail === null) {
                   // Nothing of the new instance's stands behind what the previous one showed.
                   if (latestDetail.current.retained) publishDetail(null)
                   if (holdForDetail) publishSnapshot(mergeTaskSnapshot(next, acceptedOf(latestDetail.current)), currentResync, pass)
@@ -816,7 +814,7 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
                     guard.current.select(null)
                     publishRemoval(detailTicket.sessionId, true)
                   }
-                } else if ((shownRead = guard.current.admit(detailTicket, nextDetail))) {
+                } else if ((shownRead = guard.current.admitRead(detailTicket, nextRead))) {
                   publishDetail(shownRead)
                   setConfirmedDetailRead({ sessionId: detailTicket.sessionId, pass })
                   publishSnapshot(
@@ -1237,7 +1235,7 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
   const adoptDetail = useCallback(
     (next: TaskDetail): boolean => {
       if (guard.current.sessionId !== next.summary.id) return false
-      const shown = guard.current.admit(guard.current.capture(), next, 'http')
+      const shown = guard.current.admitRead(guard.current.capture(), { detail: next })
       if (!shown) return false
       seededDetail.current = next.sync
         ? { sessionId: next.summary.id, instanceId: next.sync.instanceId, revision: next.sync.revision }
@@ -1276,7 +1274,7 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
           initialDetail !== undefined
           && id !== null
           && initialDetail.summary.id === id
-          && guard.current.accept(ticket, initialDetail, 'http')
+          && guard.current.admitRead(ticket, { detail: initialDetail }) !== undefined
         if (seeded) {
           reusableAhead?.controller.abort()
           seededDetail.current = initialDetail.sync

@@ -201,8 +201,8 @@ export class ProjectionGuard {
    */
   private fresher: { id: string; detail: TaskDetail; cost: number; heldEtag: string | undefined } | null = null
   /**
-   * The content ETag of the newest detail held of a session, for conditional `GET /tasks/:id` (`304`). One is stored iff
-   * the body it names is held. The open session's stream carries no tag: a body it moves on keeps the last HTTP one.
+   * The content ETag of the newest detail held of a session, for conditional `GET /tasks/:id` (`304`). One is stored only
+   * while the body it names is the one held: a body from the stream or a write's answer carries no tag and ends the last.
    */
   private readonly etags = new Map<string, string>()
   private authority = 0
@@ -269,7 +269,8 @@ export class ProjectionGuard {
         this.trimRecent(RECENT_DETAILS)
       } else this.releaseEtag(previous.detail.summary.id)
     }
-    if (!saved || !this.accept(this.capture(), saved.detail, saved.source)) {
+    // Held already, so it changes no tag: the one stored may name `fresher`, over a body the stream left.
+    if (!saved || !this.replace(this.capture(), saved.detail, saved.source)) {
       if (sessionId !== null) this.releaseEtag(sessionId)
       return null
     }
@@ -431,6 +432,17 @@ export class ProjectionGuard {
     return this.admit(ticket, detail, source) !== undefined
   }
   /**
+   * `admit` for a body answered over HTTP, together with the ETag that names it. Accepted, it takes over the session's
+   * tag, or ends it when it came without one (a write's answer); refused, it changes none.
+   */
+  admitRead(ticket: ProjectionTicket, { detail, etag }: { detail: TaskDetail; etag?: string }): TaskDetail | undefined {
+    const shown = this.admit(ticket, detail)
+    if (!shown) return
+    if (etag) this.rememberEtag(detail.summary.id, etag)
+    else this.etags.delete(detail.summary.id)
+    return shown
+  }
+  /**
    * `accept`, returning what is now shown: a newer page of history joined after the older rows already held
    * (docs/STREAMING.md#分段读取历史), or `detail` itself.
    */
@@ -438,6 +450,17 @@ export class ProjectionGuard {
     ticket: ProjectionTicket,
     detail: TaskDetail,
     source: DetailSource = 'http',
+    outside: readonly OutsideUpdate[] = [],
+    continuous = false,
+  ): TaskDetail | undefined {
+    const shown = this.replace(ticket, detail, source, outside, continuous)
+    if (shown && source === 'stream') this.etags.delete(detail.summary.id)
+    return shown
+  }
+  private replace(
+    ticket: ProjectionTicket,
+    detail: TaskDetail,
+    source: DetailSource,
     outside: readonly OutsideUpdate[] = [],
     continuous = false,
   ): TaskDetail | undefined {
@@ -625,12 +648,17 @@ export function placeTask(tasks: readonly TaskSummary[], summary: TaskSummary, i
   return placed
 }
 
-/** A summary or approval equal to the one already listed stays that object, and an unchanged list stays that list. */
+/**
+ * A summary or approval equal to the one already listed stays that object, and an unchanged list stays that list. A
+ * detail the Host read late can carry a newer revision and an older summary: the row listed as updated since stays, with
+ * its approvals.
+ */
 export function mergeTaskSnapshot(snapshot: AppSnapshot, detail: TaskDetail | null): AppSnapshot {
   if (!detail || !detailOwnsSummary(snapshot, detail)) return snapshot
   const id = detail.summary.id
   const index = snapshot.tasks.findIndex(task => task.id === id)
   const listed = index < 0 ? undefined : snapshot.tasks[index]
+  if (listed && collator.compare(listed.updatedAt, detail.summary.updatedAt) > 0) return snapshot
   const placed = placeTask(snapshot.tasks, listed === undefined ? detail.summary : structuralShare(listed, detail.summary), index)
   const tasks = sameItems(snapshot.tasks, placed) ? snapshot.tasks : placed
   return {

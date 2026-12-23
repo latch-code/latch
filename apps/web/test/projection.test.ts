@@ -387,6 +387,71 @@ describe('authoritative stream projection', () => {
         expect(guard.conditionalOf(id)).toBeUndefined()
       }
     })
+
+    it('drops it when the stream replaces the body, so a content that came back is not confirmed over the one shown', () => {
+      const guard = new ProjectionGuard()
+      guard.bind('host')
+      guard.select('a')
+      const ticket = guard.capture()
+      expect(guard.admitRead(ticket, { detail: detail('a', 1), etag: 'a-1' })).toBeDefined()
+      // A refused frame replaces nothing.
+      expect(guard.admit(ticket, detail('a', 0), 'stream')).toBeUndefined()
+      expect(guard.conditionalOf('a')?.etag).toBe('a-1')
+      const streamed = detail('a', 2)
+      expect(guard.admit(ticket, streamed, 'stream')).toBe(streamed)
+      expect(guard.conditionalOf('a')).toBeUndefined()
+      // Nor does it come back with the body kept as recent and opened again.
+      guard.select('b')
+      expect(guard.conditionalOf('a')).toBeUndefined()
+      expect(guard.select('a', true)).toBe(streamed)
+      expect(guard.conditionalOf('a')).toBeUndefined()
+    })
+
+    it('leaves none of a refused read, and none of a body that came without one', () => {
+      const guard = new ProjectionGuard()
+      guard.bind('host')
+      guard.select('a')
+      const ticket = guard.capture()
+      const streamed = detail('a', 5)
+      expect(guard.admit(ticket, streamed, 'stream')).toBe(streamed)
+      for (const revision of [4, 5]) {
+        expect(guard.admitRead(ticket, { detail: detail('a', revision), etag: `a-${revision}` })).toBeUndefined()
+        expect(guard.conditionalOf('a')).toBeUndefined()
+      }
+      const read = detail('a', 6)
+      expect(guard.admitRead(ticket, { detail: read, etag: 'a-6' })).toBe(read)
+      expect(guard.admitRead(ticket, { detail: detail('a', 5), etag: 'a-5' })).toBeUndefined()
+      expect(guard.conditionalOf('a')).toEqual({ detail: read, etag: 'a-6' })
+      // The body a write answered with has no tag.
+      expect(guard.admitRead(ticket, { detail: detail('a', 7) })).toBeDefined()
+      expect(guard.conditionalOf('a')).toBeUndefined()
+    })
+
+    it('keeps it through a 304, which stands the same body at the newer revision', () => {
+      const guard = new ProjectionGuard()
+      guard.bind('host')
+      guard.select('a')
+      const ticket = guard.capture()
+      const read = detail('a', 1)
+      expect(guard.admitRead(ticket, { detail: read, etag: 'a-1' })).toBe(read)
+      const confirmed = unchanged(guard, 'a', 3)
+      expect(guard.admitRead(ticket, { detail: confirmed, etag: 'a-1' })).toBe(confirmed)
+      expect(guard.conditionalOf('a')).toEqual({ detail: confirmed, etag: 'a-1' })
+      expect(guard.conditionalOf('a')!.detail.messages).toBe(read.messages)
+    })
+
+    it('keeps the one of a newer read opened over a body the stream left', () => {
+      const guard = new ProjectionGuard()
+      guard.bind('host')
+      guard.select('a')
+      expect(guard.accept(guard.capture(), detail('a', 1), 'stream')).toBe(true)
+      guard.select('b')
+      const newer = detail('a', 5)
+      expect(guard.keepAhead(guard.aheadTicket(), newer)).toBe(true)
+      guard.rememberEtag('a', 'a-5')
+      expect(guard.select('a', true)).toBe(newer)
+      expect(guard.conditionalOf('a')).toEqual({ detail: newer, etag: 'a-5' })
+    })
   })
 
   it('joins a newer read of a held session after its older rows only when the Host says they stand', () => {
@@ -510,13 +575,40 @@ describe('authoritative stream projection', () => {
     expect(merged.approvals[0]).toBe(other)
     expect(merged.approvals[1]).toBe(approval)
     const moved = detail('A', 11)
-    moved.summary.status = 'idle'
+    moved.summary = { ...moved.summary, status: 'idle', updatedAt: '2026-01-02' }
     const next = mergeTaskSnapshot(snapshot, moved)
     expect(next.tasks).not.toBe(snapshot.tasks)
     expect(next.tasks.find(task => task.id === 'A')?.status).toBe('idle')
     expect(next.tasks.find(task => task.id === 'B')).toBe(snapshot.tasks[1])
     expect(next.approvals).toEqual([other])
     expect(next.approvals[0]).toBe(other)
+  })
+
+  it('keeps the listed row and approvals over a detail published later whose summary is older', () => {
+    const approval = { id: 'approval', sessionId: 'A', toolName: 'write', reason: 'write', requestedAt: 'today' }
+    const listed = { ...detail('A', 10).summary, status: 'waiting-approval' as const, updatedAt: '2026-01-02' }
+    const snapshot: AppSnapshot = {
+      instanceId: 'host',
+      revision: 10,
+      device,
+      host,
+      tasks: [listed, detail('B', 10).summary],
+      approvals: [approval],
+      demo: false,
+      hostName: 'node',
+    }
+    const at = (updatedAt: string): TaskDetail => {
+      const read = detail('A', 11)
+      return { ...read, summary: { ...read.summary, status: 'idle', updatedAt } }
+    }
+    const late = mergeTaskSnapshot(snapshot, at('2026-01-01'))
+    expect(late.tasks).toEqual(snapshot.tasks)
+    expect(late.approvals).toEqual([approval])
+    for (const updatedAt of ['2026-01-02', '2026-01-03']) {
+      const next = mergeTaskSnapshot(snapshot, at(updatedAt))
+      expect(next.tasks.find(task => task.id === 'A')).toMatchObject({ status: 'idle', updatedAt })
+      expect(next.approvals).toEqual([])
+    }
   })
 
   it('places a merged summary where a full newest-first sort would, ties after the tasks already there', () => {
@@ -534,7 +626,7 @@ describe('authoritative stream projection', () => {
     const ids = (next: AppSnapshot) => next.tasks.map(task => task.id).join('')
     const withSummary = (id: string, updatedAt: string) => ({ ...detail(id, 11), summary: at(id, updatedAt) })
     expect(ids(mergeTaskSnapshot(snapshot, withSummary('C', '2026-01-05')))).toBe('CABD')
-    expect(ids(mergeTaskSnapshot(snapshot, withSummary('A', '2026-01-03')))).toBe('BACD')
+    expect(ids(mergeTaskSnapshot(snapshot, withSummary('D', '2026-01-03')))).toBe('ABDC')
     expect(ids(mergeTaskSnapshot(snapshot, withSummary('E', '2026-01-02')))).toBe('ABCED')
     // A delta that leaves the summary as listed leaves the list itself.
     expect(mergeTaskSnapshot(snapshot, withSummary('B', '2026-01-03')).tasks).toBe(snapshot.tasks)

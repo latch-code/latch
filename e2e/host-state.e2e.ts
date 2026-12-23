@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { latchEnv } from '@latch-code/host/env'
+import { documentFixtures } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, openSection, openSettings, reachable, showTooltip } from './helpers/layout.ts'
@@ -177,7 +178,7 @@ describe('the connection line without an announcement', () => {
             const probe = window.quickReconnect
             const first = ++probe.snapshots === 1
             const response = await fetch(input, init)
-            if (first && response.ok) {
+            if (first && (response.ok || response.status === 304)) {
               await new Promise<void>(resolve => {
                 probe.release = resolve
               })
@@ -261,7 +262,9 @@ describe('the connection line without an announcement', () => {
       const streamTitle = '实时更新已中断，正在重连…'
       const syncTitle = '会话状态同步失败，正在重试…'
       await page.route(events, route => route.abort('connectionreset'))
-      const freshSnapshot = page.waitForResponse(response => response.url().endsWith('/link/api/snapshot') && response.ok())
+      const freshSnapshot = page.waitForResponse(
+        response => response.url().endsWith('/link/api/snapshot') && (response.ok() || response.status() === 304),
+      )
       // The retry starts after the first one-second backoff. Observe its new request separately from the cut reader.
       const retriedStream = page.waitForRequest(request => new URL(request.url()).pathname === '/link/api/events', { timeout: 5_000 })
       await Promise.all([freshSnapshot, retriedStream, page.evaluate(() => window.dispatchEvent(new Event('fixture-cut-stream')))])
@@ -411,7 +414,7 @@ describe('a Host older than the page', () => {
     }
   }, 90_000)
 
-  it('loads the current page and keeps drafts from both the update checker and a retired General Settings module', async () => {
+  it('loads the current page and keeps drafts from both the update checker and a retired PDF module', async () => {
     // Two versions of the real page. A separate URL space for the first graph gives each old import its own module URL.
     const htmlPath = join(ui, 'index.html')
     const html = await readFile(htmlPath, 'utf8')
@@ -454,32 +457,28 @@ describe('a Host older than the page', () => {
       const settings = await openSettings(target)
       await settings.getByText('界面语言', { exact: true }).first().waitFor()
     }
+    const warmed = stale.waitForResponse(
+      response => /\/assets\/previous\/DocumentPreview-[^/]+\.js$/u.test(new URL(response.url()).pathname) && response.ok(),
+    )
     try {
       for (const [target, text] of [
         [checker, '更新前的草稿'],
-        [stale, '设置出错前的草稿'],
+        [stale, '预览出错前的草稿'],
       ] as const) {
         await enrollBrowser(target, testHost, { name: text, scopes: ['admin'] })
         await draft(target).fill(text)
       }
-      // Hover also preloads General Settings. Hold the request until publication, so it cannot win the race
-      // with removal of the previous assets or return its 404 before the listener is installed.
-      const retired = /\/assets\/previous\/(?:[^/]+~)?GeneralSettings-[^/]+\.js$/u
-      let publish!: () => void
-      const published = new Promise<void>(resolve => {
-        publish = resolve
+      // A PDF opens in two optional chunks. The outer one is warmed while the page is idle, before publication; the PDF
+      // reader is first asked for when a PDF is opened, and by then the Host no longer has it.
+      expect((await (await warmed).finished()) ?? 'loaded').toBe('loaded')
+      const attachment = 'report.pdf'
+      await stale.getByLabel('选择附件', { exact: true }).setInputFiles({
+        name: attachment,
+        mimeType: 'application/pdf',
+        buffer: Buffer.from(documentFixtures(() => []).pdf()),
       })
-      await stale.route(retired, async route => {
-        await published
-        await route.continue()
-      })
-      const [shell] = await Promise.all([
-        stale.waitForResponse(response => /\/assets\/previous\/SettingsPage-[^/]+\.js$/u.test(new URL(response.url()).pathname)),
-        stale.waitForRequest(retired),
-        stale.getByRole('button', { name: '设置', exact: true }).filter({ visible: true }).first().hover(),
-      ])
-      expect(shell.status()).toBe(200)
-      await shell.finished()
+      const tile = stale.getByLabel('消息附件', { exact: true }).getByRole('button', { name: attachment, exact: true })
+      await stale.locator('.attachment-draft[data-state="ready"]').waitFor()
       // The Host stays up across publication. Its new index and assets are complete, and old optional imports now return 404.
       await writeFile(htmlPath, html)
       await writeFile(join(ui, 'build.json'), JSON.stringify({ build: currentBuild }))
@@ -489,12 +488,15 @@ describe('a Host older than the page', () => {
       await check.getByText('有新版页面', { exact: true }).waitFor()
       await reopen(checker, check.getByRole('button', { name: '重新载入', exact: true }), '更新前的草稿')
 
-      const retiredResponse = stale.waitForResponse(retired)
-      publish()
-      const [missing, settings] = await Promise.all([retiredResponse, openSettings(stale)])
+      const [missing] = await Promise.all([
+        stale.waitForResponse(response => /\/assets\/previous\/PdfPreview-[^/]+\.js$/u.test(new URL(response.url()).pathname)),
+        tile.click(),
+      ])
       expect(missing.status()).toBe(404)
-      await settings.getByText('页面版本已更新，请重新载入后打开通用设置。', { exact: true }).waitFor()
-      await reopen(stale, settings.getByRole('button', { name: '重新载入', exact: true }), '设置出错前的草稿')
+      const viewer = stale.getByRole('dialog', { name: attachment, exact: true })
+      await viewer.getByText('页面版本已更新，请重新载入后打开PDF。', { exact: true }).waitFor()
+      await stale.screenshot({ path: 'test-results/retired-module.png', animations: 'disabled' })
+      await reopen(stale, viewer.getByRole('button', { name: '重新载入', exact: true }), '预览出错前的草稿')
     } finally {
       await Promise.all([first.context.close(), second.context.close()])
     }
