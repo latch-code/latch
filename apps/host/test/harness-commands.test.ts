@@ -344,6 +344,54 @@ it.each([
   }
 })
 
+it('answers a session’s commands and the Harness’s own while its quota is still being read, and neither while the Harness itself is replaced', async () => {
+  const f = await fixture()
+  await f.owner().confirmedJson('agents/fake', {
+    method: 'PUT',
+    body: {
+      env: {
+        FAKE_ACP_LOG: join(f.root, 'agent.jsonl'),
+        FAKE_ACP_CONFIG: 'options',
+        FAKE_ACP_SETUP_COMMANDS: 'delayed',
+        FAKE_ACP_COMMANDS_FILE: join(f.root, 'commands.json'),
+        FAKE_ACP_COMMANDS_CWD: f.paths[0]!,
+        FAKE_ACP_COMMANDS: JSON.stringify([{ name: 'init', description: 'Own command' }]),
+      },
+    },
+  })
+  await f.work().json('agents/fake/catalogue', { method: 'POST', body: { auto: false } })
+  await f.create()
+  await vi.waitFor(async () => expect((await f.read()).catalogue?.source).toBe('previous-session'))
+  const info = HarnessHub.prototype.info
+  let reads = 0
+  // As just after a start: every look at the Harness finds the quota read one step on.
+  const spy = vi.spyOn(HarnessHub.prototype, 'info').mockImplementation(function (this: HarnessHub, id) {
+    const shown = info.call(this, id)
+    return shown && { ...shown, quotaRead: { failed: { at: new Date(++reads).toISOString(), reason: 'failed' } } }
+  })
+  try {
+    expect((await f.read()).catalogue).toMatchObject({ source: 'previous-session', commands: [{ name: 'public-plan' }] })
+    expect((await f.read(f.projects[1]!)).catalogue).toMatchObject({ source: 'harness', commands: [{ name: 'init' }] })
+    expect(reads).toBeGreaterThan(2)
+  } finally {
+    spy.mockRestore()
+  }
+  // Every look finds another driver in its place: an answer read for the earlier one is not given.
+  const replaced = vi.spyOn(HarnessHub.prototype, 'info').mockImplementation(function (this: HarnessHub, id) {
+    const shown = info.call(this, id)
+    return shown?.commandCatalogue
+      ? { ...shown, commandCatalogue: { ...shown.commandCatalogue, generation: `replaced-${++reads}` } }
+      : shown
+  })
+  try {
+    expect(await f.read()).toEqual({ catalogue: null })
+    expect(await f.read(f.projects[1]!)).toEqual({ catalogue: null })
+  } finally {
+    replaced.mockRestore()
+  }
+  expect((await f.read()).catalogue).toMatchObject({ source: 'previous-session' })
+})
+
 it('serves definition-level Harness commands before any session, across projects and worktrees, and when a project session becomes private', async () => {
   const f = await fixture()
   const ownCommands = [

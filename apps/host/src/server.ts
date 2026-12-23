@@ -23101,6 +23101,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         authorize()
         const id = safeDecode(commandsMatch[1]!)
         const workspaceId = input.workspaceId ?? 'default'
+        // What a draft's commands depend on: a quota or a model list read meanwhile must not take a good answer away.
+        const commandFacts = () => {
+          const harness = hub!.info(id)
+          return harness && [harness.status, harness.modes, harness.level, harness.capabilities, harness.commandCatalogue]
+        }
         const harnessAllowed = () => {
           const harness = hub!.info(id)
           if (!harness || !hub!.has(id) || harness.status !== 'ready' || input.customAgentId) return undefined
@@ -23111,14 +23116,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const ownFallback = async () => {
           const allowed = harnessAllowed()
           if (!allowed || allowed.harness.commandCatalogue?.reportedAt === undefined) return null
-          const revision = JSON.stringify(allowed.harness)
+          const revision = JSON.stringify(commandFacts())
           const own = await hub!.commandCatalogueOf(id, { ownOnly: true }).catch(() => undefined)
           authorize()
           const current =
             own?.current()
             && own.sourceSessionId === undefined
             && own.catalogue.source === 'harness'
-            && JSON.stringify(hub!.info(id)) === revision
+            && JSON.stringify(commandFacts()) === revision
           const parsed = publicCommandCatalogue.safeParse(current && own ? own.catalogue : undefined)
           return parsed.success ? parsed.data : null
         }
@@ -23144,14 +23149,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const modelRoute = input.model && harness.capabilities.models.owner !== 'latch' ? modelRouteFor(harness, input.model) : undefined
           const current = workspaceId === 'default' ? undefined : savedProject(workspaceId)
           if (JSON.stringify(current) !== JSON.stringify(chosen)) return undefined
-          const revision = JSON.stringify([current, modelRoute, hub!.info(id)])
+          const revision = JSON.stringify([current, modelRoute, commandFacts()])
           const stillConfigured = () => {
             try {
               const harnessNow = hub!.info(id)
               if (!harnessNow) return false
               const routeNow =
                 input.model && harnessNow.capabilities.models.owner !== 'latch' ? modelRouteFor(harnessNow, input.model) : undefined
-              return JSON.stringify([workspaceId === 'default' ? undefined : savedProject(workspaceId), routeNow, harnessNow]) === revision
+              return (
+                JSON.stringify([workspaceId === 'default' ? undefined : savedProject(workspaceId), routeNow, commandFacts()]) === revision
+              )
             } catch {
               return false
             }
@@ -23162,7 +23169,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             folders,
             modelRoute,
             stillConfigured,
-            key: JSON.stringify([identities, current, modelRoute, hub!.info(id)]),
+            key: JSON.stringify([identities, current, modelRoute, commandFacts()]),
           }
         }
         const before = await context()
