@@ -163,12 +163,12 @@ struct InboxView: View {
             if let selection = model.agentProjectSelection { AgentProjectActivityView(selection: selection) }
         }
         .sheet(isPresented: Binding(get: { creatingWorkItem != nil }, set: { if !$0 { creatingWorkItem = nil } })) {
-            if let stamp = creatingWorkItem, stamp == model.workCreationStamp {
-                WorkItemCreationForm(stamp: stamp).presentationDetents([.medium, .large])
+            if let opened = creatingWorkItem, model.keepsWorkCreation(opened) {
+                WorkItemCreationForm(opened: opened).presentationDetents([.medium, .large])
             }
         }
-        .onChange(of: model.workCreationStamp) { _, updated in
-            if creatingWorkItem != updated { creatingWorkItem = nil }
+        .onChange(of: creatingWorkItem.map(model.keepsWorkCreation)) { _, kept in
+            if kept == false { creatingWorkItem = nil }
         }
         .onChange(of: computer) { _, _ in query = ""; sideQuestionRecipient = nil; selectedShelf = nil; selectionCoordinator.reset() }
         .onChange(of: computer, initial: true) { _, hostId in hydratePinnedDisclosure(for: hostId) }

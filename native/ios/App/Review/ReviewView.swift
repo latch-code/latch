@@ -38,6 +38,7 @@ private struct ReviewDiff: Sendable {
     @Published private(set) var current: ReviewFileKey?
     @Published private var displayed: ReviewDiff? { didSet { placeNotes() } }
     private(set) var placed = PhoneReview.place([], old: [], new: [])
+    private var sectioned: (selection: PhoneLineSelection?, sections: [PhoneDiffSection])?
     @Published var fileFailure: String?
     @Published var notes: [PhoneReviewNote]?
     @Published var noteList = NativeJSON.null
@@ -65,7 +66,19 @@ private struct ReviewDiff: Sendable {
         (notes ?? []).filter { listing?.positions[ReviewFileKey(root: $0.root, path: $0.path)] == nil }
     }
 
+    /** The displayed diff's sections, cut again only when the diff, its notes or the picked lines change. */
+    func sections(selection: PhoneLineSelection?) -> [PhoneDiffSection] {
+        if let sectioned, sectioned.selection == selection { return sectioned.sections }
+        guard let lines else { return [] }
+        let placed = placed, notes = fileNotes
+        let sections = PhoneReview.sections(lines) { line in placed.noted(line, notes: notes) || selection?.contains(line) == true }
+        sectioned = (selection, sections)
+        return sections
+    }
+
     private func placeNotes() {
+        // Dropped here, not on the next read: the sections hold the diff's lines and go with it.
+        sectioned = nil
         let notes = fileNotes
         if !notes.isEmpty, let lines {
             placed = PhoneReview.place(notes, old: PhoneReview.textLines(lines, side: .old), new: PhoneReview.textLines(lines, side: .new))
@@ -265,22 +278,25 @@ struct ReviewView: View {
     @State var target: PhoneReviewTarget
     var returnLabel: String?
     var leaveReview: (() -> Void)?
+    /** A task review's reading as it is now. `target` holds the one last read on, and follows this one. */
+    var liveWork: PhoneWorkReadStamp?
     @State private var selection: PhoneLineSelection?
     @State private var writing = false
     @State private var noteText = ""
     @State private var delivering = false
-    @State private var expanded: Set<Int> = []
+    @State private var expanded: Set<Range<Int>> = []
     @State private var askClear = false
     @State private var showFiles = false
     @State private var hideFiles = false
     @State private var wideToolbar = false
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var summary: NativeJSON { model.summary(of: target.sessionId) }
     private var filesPermitted: Bool { model.hasScope("view") && PhoneWorkItems.canReadFiles(model.snapshot) }
     private var canRead: Bool {
         guard filesPermitted else { return false }
         guard target.taskReview else { return true }
-        guard let itemId = model.workItemId, let work = target.work, model.workStamp(itemId) == work else { return false }
+        guard let itemId = model.workItemId, let work = liveWork ?? target.work, model.workStamp(itemId) == work else { return false }
         return model.workDestinationAllowed(.review(session: target.sessionId, turn: target.turnId), itemId: itemId)
     }
     private var running: Bool { ["running", "waiting-approval"].contains(summary["status"].string ?? "") }
@@ -382,6 +398,17 @@ struct ReviewView: View {
                     await store.load(model, target: target, force: true)
                     await store.loadNotes(model, sessionId: target.sessionId, work: target.work)
                 }
+            }
+        }
+        .onChange(of: liveWork) { _, work in
+            // The same window on another connection: the page keeps its file and place, and reads again on that one.
+            guard target.taskReview, let work, target.work != work else { return }
+            var next = target
+            next.work = work
+            target = next
+            Task {
+                await store.load(model, target: next, force: true)
+                await store.loadNotes(model, sessionId: next.sessionId, work: work)
             }
         }
         .onChange(of: store.current) { _, _ in selection = nil; expanded = [] }
@@ -548,8 +575,8 @@ struct ReviewView: View {
                     } else if let failure = store.fileFailure, store.lines == nil {
                         PhoneStateView(title: failure, symbol: "exclamationmark.triangle",
                             action: ("重试", { store.retryFile(model, target: target) }), fill: false, tone: .failure)
-                    } else if let lines = store.lines {
-                        diff(lines)
+                    } else if store.lines != nil {
+                        diff
                     } else { PhoneStateView.loading("正在读取差异", fill: false) }
                     sideQuestionCards(file)
                 }
@@ -598,17 +625,16 @@ struct ReviewView: View {
     }
 
     /** The diff in runs: lines in view (each run a TextKit 2 view), folded unchanged lines, and the cards under their last line. */
-    private func diff(_ lines: [PhoneReviewLine]) -> some View {
+    private var diff: some View {
         let placed = store.placed, fileNotes = store.fileNotes
-        let segments = PhoneReview.segments(lines) { line in placed.noted(line, notes: fileNotes) || selection?.contains(line) == true }
         return LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(placed.stale) { NoteCard(note: $0, where: nil, quote: true, stale: true, sessionId: target.sessionId, canWrite: canWrite, write: write) }
-            ForEach(Array(segments.enumerated()), id: \.offset) { offset, segment in
-                switch segment {
+            ForEach(store.sections(selection: selection)) { section in
+                switch section.segment {
                 case let .gap(folded):
-                    if expanded.contains(offset) { runs(folded, placed: placed, fileNotes: fileNotes) }
+                    if section.opened(expanded) { runs(folded, placed: placed, fileNotes: fileNotes) }
                     else {
-                        Button { expanded.insert(offset) } label: {
+                        Button { expanded.insert(section.range) } label: {
                             Text("\(folded.count) 行未改动").font(.caption).foregroundStyle(PhoneTheme.muted)
                                 .frame(maxWidth: .infinity, minHeight: 44).background(PhoneTheme.sunken).contentShape(Rectangle())
                         }.buttonStyle(.plain)
@@ -704,6 +730,13 @@ struct ReviewView: View {
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 10).background(.bar)
+        // A withdrawn review takes its rows down at once.
+        .animation(store.list == nil ? nil : PhoneMotion.moving(.panel, reduce: reduceMotion), value: footRows)
+    }
+    /** The rows that come and go over the bar's one action, in order. */
+    private var footRows: [Bool] {
+        let asking = canSelectForQuestion && selection != nil
+        return [asking, asking && !canWrite, !model.connected || store.error != nil, reviewPending != nil]
     }
     @ViewBuilder private func statusText(_ text: String?, _ busy: Bool) -> some View {
         if let text {

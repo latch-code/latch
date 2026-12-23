@@ -10,7 +10,8 @@ private func workPriority(_ priority: String) -> some View {
 struct WorkItemCreationForm: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.dismiss) private var dismiss
-    let stamp: PhoneWorkReadStamp
+    /** Where the form was opened. The save takes its own stamp, since the connection may have changed under the typing. */
+    let opened: PhoneWorkReadStamp
     @State private var title = ""
     @State private var prompt = ""
     @State private var projectId: String?
@@ -21,6 +22,8 @@ struct WorkItemCreationForm: View {
     @State private var composingPrompt = false
     @State private var saving = false
     @State private var error: String?
+    /** What was last sent, and as which request. */
+    @State private var sent: (change: PhoneWorkChange, requestId: String)?
 
     var body: some View {
         let projects = PhoneStart.projects(model.snapshot["catalog"]).filter { $0.id != "default" }
@@ -65,29 +68,32 @@ struct WorkItemCreationForm: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存待办") { Task { await save() } }
                         .disabled(saving || model.busy || !model.pending.isEmpty || cleanTitle.isEmpty || invalidTitle || longPrompt
-                            || projectMissing || composingTitle || composingPrompt || model.workCreationStamp != stamp)
+                            || projectMissing || composingTitle || composingPrompt
+                            || model.workCreationStamp == nil || !model.keepsWorkCreation(opened))
                 }
             }
         }.interactiveDismissDisabled(saving)
     }
 
     private func save() async {
-        guard !saving else { return }
+        guard !saving, model.keepsWorkCreation(opened), let stamp = model.workCreationStamp else { return }
         saving = true; defer { saving = false }
         var finalTags = tags
         let pendingTag = tagDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         if !pendingTag.isEmpty, let merged = PhoneWorkItems.normalizeTags(finalTags + [pendingTag]) {
             finalTags = merged
         }
-        let outcome = await model.saveWorkItem(
-            title: title, prompt: prompt, project: projectId,
-            priority: priority == .mid ? nil : priority,
-            tags: finalTags.isEmpty ? nil : finalTags,
-            stamp: stamp
-        )
-        guard model.workCreationStamp == stamp else { return }
+        let change = PhoneWorkChange.creation(title: title, prompt: prompt, project: projectId,
+            priority: priority == .mid ? nil : priority, tags: finalTags.isEmpty ? nil : finalTags)
+        // A connection replaced as the Host answers reads as a failure of an item it saved. The same content goes out under
+        // the same request ID, which the Host answers with that item instead of making a second one.
+        let requestId = sent.flatMap { $0.change == change ? $0.requestId : nil } ?? UUID().uuidString.lowercased()
+        sent = (change, requestId)
+        let outcome = await model.saveWorkItem(change, requestId: requestId, stamp: stamp)
+        guard model.keepsWorkCreation(opened) else { return }
         switch outcome {
         case .done, .unknown: dismiss()
+        case let .failed(failure) where failure is CancellationError: error = "连接已变化，请再次保存"
         default: error = workChangeFailure(outcome)
         }
     }
@@ -195,13 +201,13 @@ private struct WorkItemRoot: View {
                     // Key view identity on host/window/selection (never transport/network) so silent Relay->Direct upgrades keep scroll & content intact.
                     WorkItemContents(itemId: itemId, stamp: stamp, anchor: $anchor)
                         .id("\(itemId)|\(stamp.host.uuidString)|\(stamp.window.uuidString)|\(stamp.selection.uuidString)")
-                } else if model.verifying || model.openingWorkWindow || model.reopeningContent || model.resumingHold {
-                    PhoneStateView.loading("正在读取待办")
+                } else if model.workReadPending {
+                    WorkWaiting()
                 } else { locked(item) }
             } else if !model.connected {
                 WorkConnectionLine()
-            } else if model.verifying || model.openingWorkWindow || model.reopeningContent || model.resumingHold {
-                PhoneStateView.loading("正在读取待办")
+            } else if model.workReadPending {
+                WorkWaiting()
             } else if !model.hasContentWindow {
                 WorkUnlock(label: "查看待办")
             } else {
@@ -245,8 +251,8 @@ private struct WorkItemDestination: View {
                 PhoneStateView(title: model.workSourceVisibility(destination.sourceSession).notice ?? "会话不可用", symbol: "bubble.left")
                     .syncTabBar(hidden: width == .compact)
             }
-        } else if model.verifying || model.openingWorkWindow || model.reopeningContent || model.resumingHold {
-            PhoneStateView.loading("正在读取待办").syncTabBar(hidden: width == .compact)
+        } else if model.workReadPending {
+            WorkWaiting().syncTabBar(hidden: width == .compact)
         } else { WorkUnlock(label: "查看待办").syncTabBar(hidden: width == .compact) }
     }
 
@@ -260,7 +266,9 @@ private struct WorkItemDestination: View {
             WorkReplyView(itemId: itemId, stamp: stamp, postId: post, messageId: message, source: source)
         case let .review(session, turn):
             if PhoneSessions.mayReadBody(snapshot: model.snapshot, sessionId: session) {
-                ReviewView(target: PhoneReviewTarget(sessionId: session, turnId: turn, work: stamp))
+                // One page per window, as the item's own page: on another connection of that window it reads again in place.
+                ReviewView(target: PhoneReviewTarget(sessionId: session, turnId: turn, work: stamp), liveWork: stamp)
+                    .id("\(stamp.host.uuidString)|\(stamp.window.uuidString)|\(stamp.selection.uuidString)|\(stamp.instance)")
             } else { PhoneStateView(title: "会话不可用", symbol: "bubble.left").syncTabBar(hidden: width == .compact) }
         case let .evidence(session):
             WorkEvidenceView(itemId: itemId, sessionId: session, stamp: stamp)
@@ -872,8 +880,9 @@ private struct WorkLinkedSession: View {
                     } label: {
                         Image(systemName: "ellipsis")
                             .font(.caption).foregroundStyle(PhoneTheme.muted)
-                            .frame(width: 34, height: 34).contentShape(Rectangle())
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
                     }
+                    .padding(.horizontal, -5)
                     .buttonStyle(.plain)
                     .disabled(model.busy || !model.pending.isEmpty)
                     .accessibilityLabel("关联会话操作")
@@ -983,6 +992,16 @@ struct WorkUnlock: View {
                 Task { await model.openWorkWindow() }
             }.buttonStyle(PhoneActionStyle(.secondary)).disabled(model.verifying)
         }
+    }
+}
+
+/** In place of a page whose read is on its way. A reconnect past its quiet two seconds says so and offers the retry. */
+private struct WorkWaiting: View {
+    @EnvironmentObject private var model: PhoneModel
+    var body: some View {
+        if model.showsReconnectingBanner {
+            WorkConnectionLine().padding(20).frame(maxWidth: 720, maxHeight: .infinity, alignment: .topLeading)
+        } else { PhoneStateView.loading("正在读取待办") }
     }
 }
 

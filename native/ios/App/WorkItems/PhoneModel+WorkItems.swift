@@ -72,6 +72,10 @@ extension PhoneModel {
     var workWindowOpen: Bool {
         connected && workTransportReady && hasContentWindow && privateSnapshot.confirmed
     }
+    /** Nothing to unlock yet: the window is opening, or its connection is coming back. Offline keeps the interruption, not the wait. */
+    var workReadPending: Bool {
+        verifying || openingWorkWindow || reopeningContent || resumingHold || (connected && restoringTransport)
+    }
     private var workTransportReady: Bool {
         #if LATCH_SCREENS
         if staged { return true }
@@ -395,6 +399,16 @@ extension PhoneModel {
 
     var workCreationStamp: PhoneWorkReadStamp? { offersWorkCreation ? workListStamp : nil }
 
+    /**
+     * The creation form holds only what the person typed, so it stays through a network or connection change and closes
+     * with the computer, the content window or the selection. Sheets with text read from the Host need the exact stamp.
+     */
+    func keepsWorkCreation(_ opened: PhoneWorkReadStamp) -> Bool {
+        tab == .code && workItemsShown && offersWorkItems && hasScope("run") && PhoneWorkItems.supportsCreation(snapshot)
+            && opened.host == generation && opened.instance == snapshot["instanceId"].string
+            && hasContentWindow && opened.window == privateSnapshot.epoch && opened.selection == workSelection
+    }
+
     func prepareWorkCreation() async -> PhoneWorkReadStamp? {
         guard offersWorkCreation, !busy, !verifying, pending.isEmpty else { return nil }
         if let stamp = workCreationStamp { return stamp }
@@ -561,18 +575,12 @@ extension PhoneModel {
         } catch { return .failed(error) }
     }
 
-    func saveWorkItem(
-        title: String,
-        prompt: String,
-        project: String?,
-        priority: PhoneWorkPriority? = nil,
-        tags: [String]? = nil,
-        stamp: PhoneWorkReadStamp
-    ) async -> PhoneWriteOutcome {
+    func saveWorkItem(_ change: PhoneWorkChange, requestId: String, stamp: PhoneWorkReadStamp) async -> PhoneWriteOutcome {
+        guard case let .creation(_, _, project, _, _) = change else { return .failed(NativeFailure.invalidRecord) }
         guard workCreationStamp == stamp, let transport = stamp.transport, !busy, pending.isEmpty else { return .failed(NativeFailure.forbidden) }
         if let project, !PhoneStart.projects(snapshot["catalog"]).contains(where: { $0.id == project }) { return .failed(NativeFailure.changedElsewhere) }
         do {
-            let request = try PhoneWorkChange.creation(title: title, prompt: prompt, project: project, priority: priority, tags: tags).request()
+            let request = try change.request(requestId: requestId)
             let result = await write(request, refresh: false, on: transport) {
                 self.workCreationStamp == stamp && (project == nil || PhoneStart.projects(self.snapshot["catalog"]).contains { $0.id == project })
             }

@@ -180,6 +180,16 @@ public enum PhoneDiffSegment: Equatable, Sendable {
     case gap([PhoneReviewLine])
 }
 
+/** A segment at its place among the file's lines. Picking lines splits a fold; the places of the others stay. */
+public struct PhoneDiffSection: Equatable, Sendable, Identifiable {
+    /** Positions in the file's diff lines. */
+    public let range: Range<Int>
+    public let segment: PhoneDiffSegment
+    public var id: Int { range.lowerBound }
+    /** A piece of an opened fold is open too: its first line is not the one the fold was opened by. */
+    public func opened(_ folds: Set<Range<Int>>) -> Bool { folds.contains { $0.contains(range.lowerBound) } }
+}
+
 public enum PhoneReviewScope: String, Sendable, CaseIterable {
     case turn, session, uncommitted
     public var label: String { switch self { case .turn: "本轮"; case .session: "这个会话"; case .uncommitted: "未提交" } }
@@ -324,6 +334,14 @@ public enum PhoneReview {
             result.append(shown ? .lines(part) : .gap(part))
         }
         return result
+    }
+    public static func sections(_ lines: [PhoneReviewLine], keep: (PhoneReviewLine) -> Bool = { _ in false }) -> [PhoneDiffSection] {
+        var start = 0
+        return segments(lines, keep: keep).map { segment in
+            let count = switch segment { case let .lines(part), let .gap(part): part.count }
+            defer { start += count }
+            return PhoneDiffSection(range: start..<(start + count), segment: segment)
+        }
     }
     public static func lines(_ detail: NativeJSON) -> [PhoneReviewLine] {
         detail["hunks"].array.prefix(10_000).flatMap { $0["lines"].array.compactMap(PhoneReviewLine.init) }

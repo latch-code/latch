@@ -531,6 +531,7 @@ private struct AppOverviewRowView: View, @MainActor Equatable {
 private struct AppPageView: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let row: PhoneAppOverviewRow
     let sessions: [PhoneAppOriginSession]
     let openDiagnosticsInitially: Bool
@@ -780,8 +781,12 @@ private struct AppPageView: View {
                 )
 
                 if sessions.count > 5 {
-                    Button(allSessionsExpanded ? "收起" : "展开其余 \(sessions.count - 5) 个会话") {
-                        allSessionsExpanded.toggle()
+                    Button {
+                        withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { allSessionsExpanded.toggle() }
+                    } label: {
+                        Text(allSessionsExpanded ? "收起" : "展开其余 \(sessions.count - 5) 个会话")
+                            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(PhoneTheme.ink2)
@@ -850,38 +855,45 @@ private struct AppPageView: View {
         switch dataRead {
         case let .ready(value):
             if let status = PhoneAppsDashboard.parseDataStatus(value) {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Label("结构化数据存储", systemImage: "externaldrive")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(PhoneTheme.ink)
-                        Spacer()
-                        Text("格式 v\(status.codeVersion)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(PhoneTheme.muted)
-                    }
-                    HStack(spacing: 12) {
-                        statPill(label: "数据代数", value: status.generation > 0 ? "第 \(status.generation) 代" : "尚未写入")
-                        statPill(label: "文档数量", value: "\(status.documents) 份")
-                        statPill(label: "占用空间", value: status.byteWords)
-                    }
-                }
-                .padding(14)
+                storageStats(
+                    version: "\(status.codeVersion)",
+                    generation: status.generation > 0 ? "第 \(status.generation) 代" : "尚未写入",
+                    documents: "\(status.documents) 份",
+                    bytes: status.byteWords
+                )
             } else {
                 storageFallbackRow(text: "数据格式 v\(page.dataVersion)")
             }
         case .loading:
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("正在读取存储统计…")
-                    .font(PhoneTheme.caption)
-                    .foregroundStyle(PhoneTheme.muted)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            storageStats(version: "\(page.dataVersion)", generation: "尚未写入", documents: "0 份", bytes: "0 KB", loading: true)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("正在读取存储统计")
         default:
             storageFallbackRow(text: "数据格式 v\(page.dataVersion) · 暂未读到实时统计")
         }
+    }
+
+    /** The same block while its read runs, with the values drawn as placeholders, so the sections below keep their place. */
+    private func storageStats(version: String, generation: String, documents: String, bytes: String, loading: Bool = false) -> some View {
+        let values: RedactionReasons = loading ? .placeholder : []
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("结构化数据存储", systemImage: "externaldrive")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(PhoneTheme.ink)
+                Spacer()
+                Text("格式 v\(version)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(PhoneTheme.muted)
+                    .redacted(reason: values)
+            }
+            HStack(spacing: 12) {
+                statPill(label: "数据代数", value: generation, redacted: values)
+                statPill(label: "文档数量", value: documents, redacted: values)
+                statPill(label: "占用空间", value: bytes, redacted: values)
+            }
+        }
+        .padding(14)
     }
 
     private func storageFallbackRow(text: String) -> some View {
@@ -897,7 +909,7 @@ private struct AppPageView: View {
         .padding(14)
     }
 
-    private func statPill(label: String, value: String) -> some View {
+    private func statPill(label: String, value: String, redacted: RedactionReasons) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
                 .font(.caption2)
@@ -906,6 +918,7 @@ private struct AppPageView: View {
                 .font(.footnote.weight(.semibold).monospacedDigit())
                 .foregroundStyle(PhoneTheme.ink)
                 .lineLimit(1)
+                .redacted(reason: redacted)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
@@ -946,7 +959,11 @@ private struct AppPageView: View {
                             )
                         }
                     } else if diagnosticsRead == .loading {
-                        ProgressView().controlSize(.mini)
+                        Text("没有异常")
+                            .font(PhoneTheme.caption)
+                            .foregroundStyle(PhoneTheme.muted)
+                            .redacted(reason: .placeholder)
+                            .accessibilityLabel("正在读取")
                     } else {
                         Text("查看")
                             .font(PhoneTheme.caption)
@@ -1137,17 +1154,25 @@ private struct AppPageView: View {
             }
         }
 
-        if let statusPath = PhoneAppsDashboard.dataStatusPath(for: page) {
-            let nextData = await model.readAgentPart(statusPath)
-            if nextData != .loading, !Task.isCancelled {
-                dataRead = nextData
-            }
+        async let storage: Void = readStorage()
+        async let diagnostics: Void = readDiagnostics()
+        _ = await (storage, diagnostics)
+    }
+
+    private func readStorage() async {
+        guard let path = PhoneAppsDashboard.dataStatusPath(for: page) else { return }
+        let next = await model.readAgentPart(path)
+        if next != .loading, next != dataRead, !Task.isCancelled {
+            withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { dataRead = next }
         }
-        if let diagPath = PhoneAppsDashboard.diagnosticsPath(for: page) {
-            let nextDiag = await model.readAgentPart(diagPath)
-            if nextDiag != .loading, !Task.isCancelled {
-                diagnosticsRead = nextDiag
-            }
+    }
+
+    /** Records add a line under the row. How many there are is only known now, so the line moves in. */
+    private func readDiagnostics() async {
+        guard let path = PhoneAppsDashboard.diagnosticsPath(for: page) else { return }
+        let next = await model.readAgentPart(path)
+        if next != .loading, next != diagnosticsRead, !Task.isCancelled {
+            withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { diagnosticsRead = next }
         }
     }
 }

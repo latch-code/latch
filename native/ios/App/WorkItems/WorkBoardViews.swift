@@ -68,6 +68,10 @@ private struct WorkBoardSurface: View {
     @State private var editingSession: PhoneBoardSessionCard?
     @State private var actionError: String?
     @State private var swiped = 0
+    @State private var showsFilterChips = false
+    @State private var showsUnlockRow = false
+    /** Turns when an option leaves the filter menu with the connection it was read on. */
+    @State private var withdrawnOptions = 0
 
     private var mode: BoardDisplayMode {
         if forceColumns { return .columns }
@@ -95,12 +99,17 @@ private struct WorkBoardSurface: View {
                     Image(systemName: "exclamationmark.circle").foregroundStyle(PhoneTheme.amber)
                     Text(actionError).font(.caption).foregroundStyle(PhoneTheme.ink).lineLimit(2)
                     Spacer(minLength: 4)
-                    Button { self.actionError = nil } label: {
+                    Button { showActionError(nil) } label: {
+                        let reach = EdgeInsets(top: 18, leading: 21, bottom: 18, trailing: 14)
                         Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
+                            .padding(reach).contentShape(Rectangle())
+                            .padding(EdgeInsets(top: -reach.top, leading: -reach.leading, bottom: -reach.bottom, trailing: -reach.trailing))
                     }.buttonStyle(.plain)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 8)
                 .background(PhoneTheme.sunken)
+                // The close button reaches past the row, over the list drawn after it.
+                .zIndex(1)
             }
             if mode == .columns {
                 columnsView(filtered: filtered, now: now)
@@ -110,8 +119,16 @@ private struct WorkBoardSurface: View {
         }
         .background(PhoneTheme.canvas)
         .sensoryFeedback(.selection, trigger: swiped)
-        .onChange(of: board.projects) { _, available in model.workBoardFilter.projects.formIntersection(available) }
-        .onChange(of: board.tags) { _, available in model.workBoardFilter.tags.formIntersection(available) }
+        .onChange(of: board.projects) { before, available in
+            model.workBoardFilter.projects.formIntersection(available)
+            closeFilterMenu(ifWithdrawn: before, from: available)
+        }
+        .onChange(of: board.tags) { before, available in
+            model.workBoardFilter.tags.formIntersection(available)
+            closeFilterMenu(ifWithdrawn: before, from: available)
+        }
+        .onChange(of: filter.activeFacetCount > 0, initial: true) { before, now in follow($showsFilterChips, from: before, to: now) }
+        .onChange(of: unlockRowNeeded, initial: true) { before, now in follow($showsUnlockRow, from: before, to: now) }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in
             model.workBoardFilter.clearAll(); model.workBoardFocusedGroup = nil; model.workBoardFocusInitialized = false
             startingItem = nil; editingItem = nil; joiningItem = nil; deletingItem = nil
@@ -188,6 +205,25 @@ private struct WorkBoardSurface: View {
         }
     }
 
+    /**
+     * These flags can turn in the same update that withdraws Host content. Following them in the next one animates the row
+     * alone: the content is already gone, and neither it nor the cards take part in the motion.
+     */
+    private func follow(_ row: Binding<Bool>, from before: Bool, to now: Bool) {
+        if before == now { row.wrappedValue = now }
+        else { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { row.wrappedValue = now } }
+    }
+
+    private func showActionError(_ words: String?) {
+        guard actionError != words else { return }
+        withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { actionError = words }
+    }
+
+    /** An open menu may keep drawing names it no longer has, so losing any to a dropped connection closes it. */
+    private func closeFilterMenu<Option: Hashable>(ifWithdrawn before: [Option], from available: [Option]) {
+        if !model.mayReadPrivateWork, !Set(before).isSubset(of: available) { withdrawnOptions += 1 }
+    }
+
     // MARK: - Top Controls (Search, Multi-Facet Filter, Layout Switcher & Status Pills)
 
     private func boardControls(counts: [PhoneWorkGroup: Int], filtered: PhoneBoardFiltered) -> some View {
@@ -228,7 +264,7 @@ private struct WorkBoardSurface: View {
                 statusPillBar(counts: counts, totalAll: filtered.totalAll)
             }
 
-            if filter.activeFacetCount > 0 {
+            if showsFilterChips {
                 activeFilterChips
             }
         }
@@ -305,7 +341,7 @@ private struct WorkBoardSurface: View {
         }
         .buttonStyle(PhonePressStyle())
         .menuActionDismissBehavior(.disabled)
-        .id(model.mayReadPrivateWork)
+        .id("\(model.privateSnapshot.epoch)|\(withdrawnOptions)")
         .accessibilityLabel("筛选看板")
         .accessibilityIdentifier("work.projects")
     }
@@ -348,7 +384,7 @@ private struct WorkBoardSurface: View {
                         .foregroundStyle(selected ? PhoneTheme.canvas : (isAttentionHot ? PhoneTheme.amber : PhoneTheme.ink))
                         .padding(.horizontal, 11).frame(minHeight: 34)
                         .background(selected ? PhoneTheme.ink : PhoneTheme.bubble, in: Capsule())
-                        .frame(minHeight: 40)
+                        .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PhonePressStyle())
@@ -357,6 +393,8 @@ private struct WorkBoardSurface: View {
             }
             .padding(.horizontal, 16)
         }
+        // The scroll view clips touches to itself: it is as tall as the targets and takes the extra out of the spacing.
+        .padding(.vertical, -2)
     }
 
     private var activeFilterChips: some View {
@@ -378,13 +416,14 @@ private struct WorkBoardSurface: View {
                     Text("清除")
                         .font(.caption.weight(.medium)).foregroundStyle(PhoneTheme.muted)
                         .padding(.horizontal, 8)
-                        .frame(minWidth: 44, minHeight: 36)
+                        .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PhonePressStyle())
             }
             .padding(.horizontal, 16)
         }
+        .padding(.vertical, -4)
     }
 
     private func removableChip(_ label: String, remove: @escaping () -> Void) -> some View {
@@ -396,7 +435,7 @@ private struct WorkBoardSurface: View {
             .font(.caption).foregroundStyle(PhoneTheme.ink2)
             .padding(.horizontal, 9).padding(.vertical, 5)
             .background(PhoneTheme.sunken, in: Capsule())
-            .frame(minHeight: 36)
+            .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(PhonePressStyle())
@@ -442,7 +481,7 @@ private struct WorkBoardSurface: View {
                 }
             }
 
-            if unlockRowNeeded {
+            if showsUnlockRow {
                 unlockBanner
                     .listRowSeparator(.hidden).listRowBackground(PhoneTheme.canvas)
             }
@@ -554,7 +593,7 @@ private struct WorkBoardSurface: View {
             let isFiltering = filter.hasSearchOrFacet
 
             VStack(spacing: 0) {
-                if unlockRowNeeded {
+                if showsUnlockRow {
                     unlockBanner.padding(.horizontal, 16).padding(.bottom, 6)
                 }
                 ScrollView(.horizontal, showsIndicators: isRegular) {
@@ -1269,7 +1308,7 @@ private struct WorkBoardSurface: View {
                 immediate: model.retryInitiated
             )
         } else if model.connected {
-            if model.openingWorkWindow || model.reopeningContent || model.resumingHold {
+            if model.openingWorkWindow || model.reopeningContent || model.resumingHold || model.restoringTransport {
                 PhoneWaitingState(title: "正在读取看板", fill: false)
             } else {
                 PhoneStateView(title: model.hasContentWindow ? "看板还没有内容" : "没有可显示的看板内容", symbol: "rectangle.split.3x1", fill: false)
@@ -1280,7 +1319,7 @@ private struct WorkBoardSurface: View {
 
     private var unlockRowNeeded: Bool {
         model.connected && !model.workWindowOpen
-            && !model.openingWorkWindow && !model.reopeningContent && !model.resumingHold
+            && !model.openingWorkWindow && !model.reopeningContent && !model.resumingHold && !model.restoringTransport
             && (model.snapshot["device"]["dataScope"].string == "all" || model.offersWorkProposals)
     }
 
@@ -1367,10 +1406,10 @@ private struct WorkBoardSurface: View {
     }
 
     private func performBoardWrite(_ change: PhoneWorkChange, stamp: PhoneWorkReadStamp) async {
-        actionError = nil
+        showActionError(nil)
         let outcome = await model.boardWorkChange(change, stamp: stamp)
-        if case .unknown = outcome { actionError = nil }
-        else if let msg = workChangeFailure(outcome) { actionError = msg }
+        if case .unknown = outcome { showActionError(nil) }
+        else if let msg = workChangeFailure(outcome) { showActionError(msg) }
     }
 
     private func prefetchKey(_ filtered: PhoneBoardFiltered) -> String {

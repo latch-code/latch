@@ -215,10 +215,10 @@ public struct PhoneQuestionAttention: Equatable, Sendable {
         now: Date = Date()
     ) -> PhoneTerminalOutcome? {
         guard !previousRunning.isEmpty, case let .array(tasks) = snapshot["tasks"] else { return nil }
-        let byId = Dictionary(uniqueKeysWithValues: tasks.compactMap { task -> (String, NativeJSON)? in
+        let byId = Dictionary(tasks.compactMap { task -> (String, NativeJSON)? in
             guard let id = task["id"].string else { return nil }
             return (id, task)
-        })
+        }, uniquingKeysWith: { _, last in last })
         func elapsed(_ prev: PhoneRunningSession) -> Int? {
             guard let startedAt = prev.startedAt else { return nil }
             let raw = Int(now.timeIntervalSince(startedAt).rounded())
@@ -913,10 +913,10 @@ public enum PhoneNotificationInbox {
             if let id = task["id"].string { tasksById[id] = task }
         }
 
-        let workspaceNames = Dictionary(uniqueKeysWithValues: snapshot["catalog"]["workspaces"].array.compactMap { ws -> (String, String)? in
+        let workspaceNames = Dictionary(snapshot["catalog"]["workspaces"].array.compactMap { ws -> (String, String)? in
             guard let id = ws["id"].string, id != "default", let name = ws["name"].string, !name.isEmpty else { return nil }
             return (id, PhoneConversation.visible(name))
-        })
+        }, uniquingKeysWith: { _, last in last })
 
         let activeTeamLeads = Set(snapshot["teams"].array.compactMap { team -> String? in
             let state = team["state"].string

@@ -30,11 +30,20 @@ import SwiftUI
     // Memoized inbox summary so rapid streaming frames never rebuild the notification list.
     private var cachedKey: String?
     private var cachedSummary: PhoneNotificationSummary = .empty
+    private struct Reading: Equatable {
+        let computer: String
+        let snapshotVersion: UInt64
+        let privateConfirmed: Bool
+        let revision: Int
+    }
+    /** The reading `cachedSummary` was last found right for; the signature over every task is not taken again for it. */
+    private var cachedReading: Reading?
 
     func load(computer id: String?, publish: Bool = false) {
         guard computerId != id else { return }
         computerId = id
         cachedKey = nil
+        cachedReading = nil
         guard let id else {
             readIds = []; dismissedIds = []; readSet = []; dismissedSet = []
             cachedSummary = .empty
@@ -49,12 +58,18 @@ import SwiftUI
         if publish { revision += 1 }
     }
 
-    func summary(computer id: String?, snapshot: NativeJSON, privateConfirmed: Bool = false) -> PhoneNotificationSummary {
+    /** `snapshotVersion` names the model's own snapshot. Views pass it, since they ask again on every publish. */
+    func summary(computer id: String?, snapshot: NativeJSON, snapshotVersion: UInt64? = nil, privateConfirmed: Bool = false) -> PhoneNotificationSummary {
         load(computer: id)
         guard let id else { return .empty }
+        let reading = snapshotVersion.map { Reading(computer: id, snapshotVersion: $0, privateConfirmed: privateConfirmed, revision: revision) }
+        if let reading, reading == cachedReading { return cachedSummary }
         let sig = PhoneNotificationInbox.cacheSignature(snapshot: snapshot)
         let key = "\(id):\(sig):\(privateConfirmed ? 1 : 0):\(revision)"
-        if cachedKey == key { return cachedSummary }
+        if cachedKey == key {
+            if let reading { cachedReading = reading }
+            return cachedSummary
+        }
         let next = PhoneNotificationInbox.build(
             snapshot: snapshot,
             readIds: readSet,
@@ -63,6 +78,7 @@ import SwiftUI
         )
         cachedKey = key
         cachedSummary = next
+        cachedReading = reading
         return next
     }
 
@@ -185,7 +201,7 @@ struct PhoneNotificationBellButton: View {
     var presents = true
 
     var body: some View {
-        let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
+        let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, snapshotVersion: model.snapshotVersion, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
         let count = summary.badgeCount
         let hasProblem = summary.problemCount > 0
         let hasDecision = summary.decisionCount > 0
@@ -266,8 +282,8 @@ struct PhoneNotificationCenterSheet: View {
     @State private var actionHaptic = 0
     @State private var checkingUnknown: PhoneNotificationEntry?
 
-    private var summary: PhoneNotificationSummary {
-        ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
+    private var currentSummary: PhoneNotificationSummary {
+        ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, snapshotVersion: model.snapshotVersion, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
     }
 
     private var otherComputers: [PhoneComputerGroup] {
@@ -278,12 +294,9 @@ struct PhoneNotificationCenterSheet: View {
         otherComputers.reduce(0) { $0 + $1.items.count }
     }
 
-    private var actionRequiredRemainingCount: Int {
-        summary.entries.filter(\.isActionRequired).count
-    }
-
-    private var remainingBadgeExplanation: String? {
+    private func remainingBadgeExplanation(_ summary: PhoneNotificationSummary) -> String? {
         guard summary.unreadCount == 0 else { return nil }
+        let actionRequiredRemainingCount = summary.entries.filter(\.isActionRequired).count
         var parts: [String] = []
         if actionRequiredRemainingCount > 0 {
             parts.append("本机还有 \(actionRequiredRemainingCount) 项待处理或待核对")
@@ -305,7 +318,7 @@ struct PhoneNotificationCenterSheet: View {
         model.reconcileIconBadgeAfterUserRead()
     }
 
-    private var filtered: [PhoneNotificationEntry] {
+    private func filtered(_ summary: PhoneNotificationSummary) -> [PhoneNotificationEntry] {
         switch filter {
         case .all: summary.entries
         case .decision: summary.entries.filter { $0.category == .decision }
@@ -314,16 +327,18 @@ struct PhoneNotificationCenterSheet: View {
         }
     }
 
-    private var hasClearableRead: Bool {
+    private func hasClearableRead(_ summary: PhoneNotificationSummary) -> Bool {
         summary.entries.contains { !$0.isActionRequired && !$0.unread }
     }
 
     var body: some View {
+        let summary = currentSummary
+        let filtered = self.filtered(summary)
         NavigationStack {
             VStack(spacing: 0) {
                 Picker("通知筛选", selection: $filter) {
                     ForEach(PhoneNotificationFilter.allCases) { tab in
-                        Text(tabTitle(tab)).tag(tab)
+                        Text(tabTitle(tab, summary)).tag(tab)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -331,7 +346,7 @@ struct PhoneNotificationCenterSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
 
-                if let explanation = remainingBadgeExplanation {
+                if let explanation = remainingBadgeExplanation(summary) {
                     HStack(spacing: 6) {
                         Image(systemName: "info.circle")
                             .font(.caption.weight(.semibold))
@@ -466,7 +481,7 @@ struct PhoneNotificationCenterSheet: View {
                             actionHaptic &+= 1
                         }
                     }
-                } else if hasClearableRead {
+                } else if hasClearableRead(summary) {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("清空已读") {
                             let cleared = ledger.dismissAllRead(in: summary)
@@ -524,7 +539,7 @@ struct PhoneNotificationCenterSheet: View {
         .textCase(nil)
     }
 
-    private func tabTitle(_ tab: PhoneNotificationFilter) -> String {
+    private func tabTitle(_ tab: PhoneNotificationFilter, _ summary: PhoneNotificationSummary) -> String {
         switch tab {
         case .all: return tab.label
         case .decision: return summary.decisionCount > 0 ? "\(tab.label) \(summary.decisionCount)" : tab.label
