@@ -69,6 +69,7 @@ const {
 } = require('./folders.cjs')
 const {
   activeReadyIds,
+  createAttentionReader,
   createNotifications,
   createUnreadReady,
   watchNotificationEvents,
@@ -789,18 +790,18 @@ app.on('web-contents-created', (_event, contents) => {
 const ATTENTION_SNAPSHOT = '/link/api/snapshot?part=attention'
 
 /** A Host API call of main's own, through the proxy with the shell's credential (never one the page made). */
-async function hostRequest(proxy, method, path, body, { timeoutMs = 30_000 } = {}) {
+async function hostRequest(proxy, method, path, body, { timeoutMs = 30_000, headers = {} } = {}) {
   const response = await proxy.handle(
     new Request(`latch://app${path}`, {
       method,
-      headers: body === undefined ? { accept: 'application/json' } : { accept: 'application/json', 'content-type': 'application/json' },
+      headers: { accept: 'application/json', ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       ...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     }),
     { shell: true },
   )
   const json = await response.json().catch(() => undefined)
-  return { status: response.status, json }
+  return { status: response.status, headers: response.headers, json }
 }
 
 /**
@@ -2559,10 +2560,7 @@ async function start() {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('latch:notifications:state', value)
     },
     // The part of the snapshot notifications, the tray and the computer list read; an older Host answers in full.
-    snapshot: async () => {
-      const response = await hostRequest(proxy, 'GET', ATTENTION_SNAPSHOT)
-      return response.status === 200 ? response.json : undefined
-    },
+    snapshot: createAttentionReader(headers => hostRequest(proxy, 'GET', ATTENTION_SNAPSHOT, undefined, { headers })),
     onSnapshot: (source, snapshot) => {
       tray.observe(source, snapshot)
       if (source.key !== 'local') return

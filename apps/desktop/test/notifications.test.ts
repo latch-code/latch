@@ -11,6 +11,7 @@ import { startTestHost } from './helpers/host.ts'
 const require = createRequire(import.meta.url)
 const {
   activeReadyIds,
+  createAttentionReader,
   createNotifications,
   createUnreadReady,
   watchNotificationEvents,
@@ -23,6 +24,7 @@ const {
   dockBadgeCount,
   waitingCount,
 } = require('../src/notifications.cjs')
+const { createLocale } = require('../src/locale.cjs')
 const { summarizeForTray } = require('../src/tray.cjs')
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -1582,6 +1584,118 @@ describe('what waits, from Host snapshots', () => {
     controller.clearLocal()
     expect(badge).toHaveBeenLastCalledWith(0)
     expect(onLocalOffline).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads a Host conditionally on its last answer, and never answers with it after a failure or for another instance', async () => {
+    type Answer = { status: number; etag?: string; instance?: string; json?: unknown }
+    const body = (instanceId: string) => ({ instanceId, tasks: [], approvals: [] })
+    const host = (answers: Array<Answer | Error>) => {
+      const asked: Array<string | undefined> = []
+      const read = createAttentionReader(async (headers: Record<string, string>) => {
+        asked.push(headers['if-none-match'])
+        const answer = answers.shift()!
+        if (answer instanceof Error) throw answer
+        return {
+          status: answer.status,
+          headers: new Headers({
+            ...(answer.etag ? { etag: answer.etag } : {}),
+            ...(answer.instance ? { 'x-latch-instance': answer.instance } : {}),
+          }),
+          json: answer.json,
+        }
+      })
+      return { asked, read }
+    }
+    const full = (etag: string, instanceId = 'one'): Answer => ({ status: 200, etag, json: body(instanceId) })
+    const same = (instance = 'one'): Answer => ({ status: 304, instance })
+
+    const steady = host([full('"a"'), same(), same(), full('"b"'), same()])
+    const first = await steady.read()
+    expect(first).toEqual(body('one'))
+    expect(await steady.read()).toBe(first)
+    expect(await steady.read()).toBe(first)
+    const second = await steady.read()
+    expect(second).not.toBe(first)
+    expect(await steady.read()).toBe(second)
+    expect(steady.asked).toEqual([undefined, '"a"', '"a"', '"a"', '"b"'])
+
+    // After a refusal or a read that broke off, the next one asks for everything.
+    for (const failure of [{ status: 502, json: { error: 'host-unavailable' } }, new Error('timeout')]) {
+      const failing = host([full('"a"'), failure, full('"a"')])
+      await failing.read()
+      if (failure instanceof Error) await expect(failing.read()).rejects.toThrow('timeout')
+      else expect(await failing.read()).toBeUndefined()
+      expect(await failing.read()).toEqual(body('one'))
+      expect(failing.asked).toEqual([undefined, '"a"', undefined])
+    }
+    // A 304 of another Host instance says nothing of the body held, and one that was not asked for has no body.
+    const restarted = host([full('"a"'), same('two'), full('"c"', 'two'), same('two')])
+    await restarted.read()
+    const fresh = await restarted.read()
+    expect(fresh).toEqual(body('two'))
+    expect(await restarted.read()).toBe(fresh)
+    expect(restarted.asked).toEqual([undefined, '"a"', undefined, '"c"'])
+    expect(await host([same()]).read()).toBeUndefined()
+    // An older Host without the tag is read in full every time.
+    const older = host([
+      { status: 200, json: body('one') },
+      { status: 200, json: body('one') },
+    ])
+    await older.read()
+    await older.read()
+    expect(older.asked).toEqual([undefined, undefined])
+  })
+
+  it('does nothing for the snapshot it already applied, and applies it again once its marks were cleared or worded anew', async () => {
+    let reachable = true
+    const badge = vi.fn()
+    const onSnapshot = vi.fn()
+    const controller = createNotifications({
+      snapshot: createAttentionReader(async (headers: Record<string, string>) => {
+        if (!reachable) return { status: 502, headers: new Headers(), json: {} }
+        if (headers['if-none-match'] === '"a"') return { status: 304, headers: new Headers({ 'x-latch-instance': 'one' }) }
+        const json = { instanceId: 'one', tasks: [{ id: 'a', title: 'A', status: 'waiting-approval' }], approvals: [] }
+        return { status: 200, headers: new Headers({ etag: '"a"' }), json }
+      }),
+      focused: () => true,
+      supported: () => true,
+      show: vi.fn(),
+      open: vi.fn(),
+      badge,
+      onSnapshot,
+    })
+    cleanup.push(() => controller.close())
+    await controller.poll()
+    await controller.poll()
+    expect(onSnapshot).toHaveBeenCalledTimes(1)
+    expect(badge.mock.calls).toEqual([[1]])
+
+    // The Host stopped and is back unchanged: the tray and the Dock are filled again.
+    controller.clearLocal()
+    expect(badge).toHaveBeenLastCalledWith(0)
+    await controller.poll()
+    expect(badge).toHaveBeenLastCalledWith(1)
+    expect(onSnapshot).toHaveBeenCalledTimes(2)
+    reachable = false
+    await controller.poll()
+    await controller.poll()
+    expect(badge).toHaveBeenLastCalledWith(0)
+    reachable = true
+    await controller.poll()
+    expect(badge).toHaveBeenLastCalledWith(1)
+    expect(onSnapshot).toHaveBeenCalledTimes(3)
+
+    // The tray words its rows when it is given a snapshot.
+    let languages = ['en']
+    // Following the system writes no preference.
+    const locale = createLocale('', () => languages)
+    cleanup.push(async () => {
+      languages = ['zh-CN']
+      locale.set('system', 'zh-CN')
+    })
+    locale.set('system', 'en')
+    await controller.poll()
+    expect(onSnapshot).toHaveBeenCalledTimes(4)
   })
 
   it('shows session name, status + project/agent subtitle, and latest reply excerpt when titles are on, withholds excerpts when off, and honors cross-device opened and instanceId restart', async () => {

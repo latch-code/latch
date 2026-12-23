@@ -286,13 +286,13 @@ describe('authoritative stream projection', () => {
     expect(guard.conditionalOf('left')).toEqual({ detail: newer, etag: 'left-5' })
     expect(guard.accept(guard.capture(), detail('left', 4))).toBe(false)
 
-    // Not opened: another selection ends it together with its ETag, and the session opens as it was held.
+    // Not opened: another selection ends it together with its ETag, and the session opens as it was held, under its own.
     guard.select('open', true)
     const later = detail('left', 9)
     expect(guard.keepAhead(guard.aheadTicket(), later)).toBe(true)
     guard.rememberEtag('left', 'left-9')
     guard.select('other')
-    expect(guard.conditionalOf('left')).toBeUndefined()
+    expect(guard.conditionalOf('left')).toEqual({ detail: newer, etag: 'left-5' })
     expect(guard.select('left', true)).toBe(newer)
 
     // An unlisted opening draws nothing and ends it; a whole listing without the session and a new authority drop it.
@@ -310,6 +310,83 @@ describe('authoritative stream projection', () => {
     const before = guard.aheadTicket()
     guard.invalidate()
     expect(guard.keepAhead(before, later)).toBe(false)
+  })
+
+  describe('an ETag is stored exactly while the body it names is held', () => {
+    /** What `readTaskDetail` answers on 304: the held body itself under the Host's newer revision. */
+    const unchanged = (guard: ProjectionGuard, id: string, revision: number): TaskDetail => {
+      const held = guard.conditionalOf(id)!.detail
+      return { ...held, sync: { ...held.sync!, revision } }
+    }
+    const large = (id: string, revision: number, chars: number): TaskDetail => ({
+      ...detail(id, revision),
+      messages: [{ id: 'reply', role: 'assistant', text: 'x'.repeat(chars) }],
+    })
+    const open = (guard: ProjectionGuard, value: TaskDetail) => {
+      guard.select(value.summary.id, true)
+      guard.rememberEtag(value.summary.id, `${value.summary.id}-${value.sync!.revision}`)
+      expect(guard.accept(guard.capture(), value)).toBe(true)
+    }
+    const holding = () => {
+      const guard = new ProjectionGuard()
+      guard.bind('host')
+      for (const value of [detail('a', 1), detail('b', 2), detail('c', 3)]) open(guard, value)
+      return guard
+    }
+
+    it('keeps it for unchanged sessions read ahead one after another and not opened', () => {
+      const guard = holding()
+      expect(guard.keepAhead(guard.aheadTicket(), unchanged(guard, 'a', 10))).toBe(true)
+      guard.rememberEtag('a', 'a-1')
+      expect(guard.keepAhead(guard.aheadTicket(), unchanged(guard, 'b', 11))).toBe(true)
+      guard.rememberEtag('b', 'b-2')
+      expect(guard.conditionalOf('a')).toMatchObject({ etag: 'a-1', detail: { sync: { revision: 10 } } })
+      guard.select('other')
+      expect(guard.conditionalOf('a')?.etag).toBe('a-1')
+      expect(guard.conditionalOf('b')).toMatchObject({ etag: 'b-2', detail: { sync: { revision: 11 } } })
+      // Opened at the confirmed revision: an older reply is refused, and a streamed state at that revision is not.
+      expect(guard.select('a', true)?.sync?.revision).toBe(10)
+      expect(guard.accept(guard.capture(), detail('a', 9))).toBe(false)
+      expect(guard.accept(guard.capture(), detail('a', 10), 'stream')).toBe(true)
+    })
+
+    it('gives the held body its own back when a newer one read ahead is refused or goes', () => {
+      const guard = holding()
+      const confirmed = unchanged(guard, 'a', 14)
+      expect(guard.keepAhead(guard.aheadTicket(), detail('a', 10))).toBe(true)
+      // The newer body is what a read would be conditional on, and nothing has named it yet.
+      expect(guard.conditionalOf('a')).toBeUndefined()
+      guard.rememberEtag('a', 'a-10')
+      expect(guard.keepAhead(guard.aheadTicket(), unchanged(guard, 'a', 12))).toBe(true)
+      guard.rememberEtag('a', 'a-10')
+      expect(guard.conditionalOf('a')).toMatchObject({ etag: 'a-10', detail: { sync: { revision: 12 } } })
+      expect(guard.keepAhead(guard.aheadTicket(), large('a', 13, MAX_SINGLE_DETAIL_COST))).toBe(false)
+      expect(guard.conditionalOf('a')).toEqual({ detail: detail('a', 1), etag: 'a-1' })
+      // Nor does a newer body outlast the Host's word that the held one is the current one.
+      expect(guard.keepAhead(guard.aheadTicket(), detail('a', 13))).toBe(true)
+      guard.rememberEtag('a', 'a-13')
+      expect(guard.keepAhead(guard.aheadTicket(), confirmed)).toBe(true)
+      guard.rememberEtag('a', 'a-1')
+      expect(guard.conditionalOf('a')).toEqual({ detail: confirmed, etag: 'a-1' })
+    })
+
+    it('drops it with a body pushed out of memory or too large to keep', () => {
+      const guard = holding()
+      for (const id of ['ahead', ...Array.from({ length: AHEAD_LIMIT }, (_, index) => `extra-${index}`)]) {
+        expect(guard.keepAhead(guard.aheadTicket(), detail(id, 4))).toBe(true)
+        guard.rememberEtag(id, `${id}-4`)
+      }
+      for (const id of ['x', 'y', 'z']) open(guard, large(id, 20, Math.floor(RECENT_DETAIL_BUDGET / 5)))
+      open(guard, large('huge', 30, MAX_SINGLE_DETAIL_COST))
+      guard.select('other')
+      for (const id of ['a', 'ahead', 'huge']) {
+        expect(guard.held(id)).toBeUndefined()
+        guard.select(id)
+        // A streamed body comes without a tag: the one of the body that went must not name it.
+        expect(guard.accept(guard.capture(), detail(id, 40), 'stream')).toBe(true)
+        expect(guard.conditionalOf(id)).toBeUndefined()
+      }
+    })
   })
 
   it('joins a newer read of a held session after its older rows only when the Host says they stand', () => {

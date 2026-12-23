@@ -367,12 +367,33 @@ export function SideQuestionPanel({
     const target = minimized ? resume : back
     target.current?.focus({ preventScroll: true })
   }, [phone, visible, requestId, minimized])
-  // The fork's detail follows its summary, and is read again every second while it runs.
+  const held = useRef<{ forkId: string; detail: TaskDetail; etag: string }>(undefined)
+  // The fork's detail follows its summary, and is read again every second while it runs. Its first message can carry the
+  // source's record (up to 200,000 characters), so an unchanged fork answers without a body.
   useEffect(() => {
     if (!forkId) return undefined
     let stopped = false
+    const request = async (): Promise<TaskDetail> => {
+      const last = held.current?.forkId === forkId ? held.current : undefined
+      let meta: { status: number; headers: Headers } | undefined
+      const next = await api<TaskDetail | undefined>(`tasks/${encodeURIComponent(forkId)}`, {
+        ...(last ? { ifNoneMatch: last.etag, allowNotModified: true } : {}),
+        onMeta: value => {
+          meta = value
+        },
+      })
+      if (last && meta?.status === 304) {
+        if (meta.headers.get('x-latch-instance') === last.detail.sync?.instanceId) return last.detail
+        // A 304 from another Host instance says nothing of what is held.
+        held.current = undefined
+        return request()
+      }
+      const etag = meta?.headers.get('etag')
+      held.current = next && etag ? { forkId, detail: next, etag } : undefined
+      return next as TaskDetail
+    }
     const read = () =>
-      api<TaskDetail>(`tasks/${encodeURIComponent(forkId)}`)
+      request()
         .then(next => {
           if (!stopped) {
             setDetail(next)

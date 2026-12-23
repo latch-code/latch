@@ -20,6 +20,7 @@ import {
 import { startTestHost } from './helpers/host.ts'
 
 const require = createRequire(import.meta.url)
+const { createAttentionReader } = require('../src/notifications.cjs')
 
 interface DeviceKey {
   publicKey: string
@@ -2597,6 +2598,28 @@ async function enrolledShell(tls = false) {
 }
 
 describe('desktop shell against the Host', () => {
+  it('answers the attention snapshot of an unchanged Host without a body, and in full once a session changes', async () => {
+    const { host, handler } = await enrolledShell()
+    const answers: Array<{ status: number; bytes: number }> = []
+    const read = createAttentionReader(async (headers: Record<string, string>) => {
+      const response = await handler.handle(new Request('latch://app/link/api/snapshot?part=attention', { headers }), { shell: true })
+      const text = await response.text()
+      answers.push({ status: response.status, bytes: text.length })
+      return { status: response.status, headers: response.headers, json: text ? JSON.parse(text) : undefined }
+    })
+    const first = await read()
+    expect(first.instanceId).toBe(host.instanceId)
+    expect(await read()).toBe(first)
+    expect(answers).toEqual([
+      { status: 200, bytes: answers[0]!.bytes },
+      { status: 304, bytes: 0 },
+    ])
+    const { sessionId } = await host.bridge.createTask({ prompt: 'hello', mode: 'chat', requestId: randomUUID() })
+    const changed = await read()
+    expect(answers.at(-1)!.status).toBe(200)
+    expect(changed.tasks.map((task: { id: string }) => task.id)).toContain(sessionId)
+  })
+
   it('keeps the negotiated stream through a slow desktop read of a large baseline and the next update', async () => {
     const { host, request } = await enrolledShell()
     // Install before creation: its final broadcast can still be in flight when the first reader subscribes.

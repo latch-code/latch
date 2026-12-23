@@ -197,9 +197,13 @@ export class ProjectionGuard {
    * A newer read of one session held in `recent`, made as its row is pressed or rested on: opening the session admits
    * it over the held detail in the same step, so a session that moved on while the page looked elsewhere is first drawn
    * as it is now. It counts against the same budget, belongs to one session at a time, and goes with its ETag.
+   * `heldEtag` is the one of the detail still held, back in `etags` when this read goes unopened.
    */
-  private fresher: { id: string; detail: TaskDetail; cost: number } | null = null
-  /** Last HTTP content ETag per session under the current authority, for conditional `GET /tasks/:id` (`304`). */
+  private fresher: { id: string; detail: TaskDetail; cost: number; heldEtag: string | undefined } | null = null
+  /**
+   * The content ETag of the newest detail held of a session, for conditional `GET /tasks/:id` (`304`). One is stored iff
+   * the body it names is held. The open session's stream carries no tag: a body it moves on keeps the last HTTP one.
+   */
   private readonly etags = new Map<string, string>()
   private authority = 0
   instanceId: string | null = null
@@ -249,7 +253,7 @@ export class ProjectionGuard {
     const held = warm && sessionId !== null ? this.recent.get(sessionId) : undefined
     const saved = held ?? (warm ? (aheadOf ?? undefined) : undefined)
     // Only over the detail it was read to follow; any other selection ends it.
-    const fresher = held && this.fresher?.id === sessionId ? this.fresher.detail : undefined
+    const fresher = held && this.fresher?.id === sessionId ? this.fresher : undefined
     if (!fresher) this.dropFresher()
     this.fresher = null
     if (saved) this.dropRecent(saved.detail.summary.id)
@@ -263,20 +267,33 @@ export class ProjectionGuard {
         this.recent.set(previous.detail.summary.id, { ...cached, source: previous.source })
         this.recentCost += cached.cost
         this.trimRecent(RECENT_DETAILS)
-      }
+      } else this.releaseEtag(previous.detail.summary.id)
     }
-    if (!saved || !this.accept(this.capture(), saved.detail, saved.source)) return null
+    if (!saved || !this.accept(this.capture(), saved.detail, saved.source)) {
+      if (sessionId !== null) this.releaseEtag(sessionId)
+      return null
+    }
     if (!fresher) return saved.detail
     // Joined after the older rows the held detail carries, exactly as the read this selection starts would be.
-    const joined = this.admit(this.capture(), fresher)
-    if (!joined && sessionId !== null) this.etags.delete(sessionId)
+    const joined = this.admit(this.capture(), fresher.detail)
+    if (!joined) this.returnEtag(fresher)
     return joined ?? saved.detail
   }
-  /** Ends a newer read that was not opened. Its ETag names that read, not the detail still held, so it goes too. */
+  /** Ends a newer read that was not opened, together with its ETag: the detail still held has its own. */
   private dropFresher(): void {
     if (!this.fresher) return
-    this.etags.delete(this.fresher.id)
+    const ended = this.fresher
     this.fresher = null
+    this.returnEtag(ended)
+  }
+  private returnEtag({ id, heldEtag }: { id: string; heldEtag: string | undefined }): void {
+    if (heldEtag === undefined) this.etags.delete(id)
+    else this.etags.set(id, heldEtag)
+    this.releaseEtag(id)
+  }
+  /** Called where a body may have left memory, never where it only moves to be displayed or kept as recent. */
+  private releaseEtag(id: string): void {
+    if (!this.held(id)) this.etags.delete(id)
   }
   private dropRecent(sessionId: string): void {
     const entry = this.recent.get(sessionId)
@@ -289,11 +306,18 @@ export class ProjectionGuard {
     this.ahead.delete(sessionId)
   }
   private trimAhead(): void {
-    while (this.ahead.size > AHEAD_LIMIT || (this.ahead.size > 0 && this.recentCost + this.aheadCost > RECENT_DETAIL_BUDGET))
-      this.dropAhead(this.ahead.keys().next().value!)
+    while (this.ahead.size > AHEAD_LIMIT || (this.ahead.size > 0 && this.recentCost + this.aheadCost > RECENT_DETAIL_BUDGET)) {
+      const oldest = this.ahead.keys().next().value!
+      this.dropAhead(oldest)
+      this.releaseEtag(oldest)
+    }
   }
   private trimRecent(count: number): void {
-    while (this.recent.size > count || this.recentCost > RECENT_DETAIL_BUDGET) this.dropRecent(this.recent.keys().next().value!)
+    while (this.recent.size > count || this.recentCost > RECENT_DETAIL_BUDGET) {
+      const oldest = this.recent.keys().next().value!
+      this.dropRecent(oldest)
+      this.releaseEtag(oldest)
+    }
     for (const id of [...this.ahead.keys()]) {
       if (this.recent.has(id)) this.dropAhead(id)
     }
@@ -315,7 +339,7 @@ export class ProjectionGuard {
   /**
    * Keeps a detail read ahead of its selection, in bounded LRU order. Refused when this page's authority or Host
    * changed since the read began, when the session was opened meanwhile, or when it does not fit beside the recent
-   * details.
+   * details. A body kept has no ETag until the caller names it (`rememberEtag`); a refused one changes no other's.
    */
   keepAhead(ticket: AheadTicket, detail: TaskDetail): boolean {
     const id = detail.summary.id
@@ -325,15 +349,23 @@ export class ProjectionGuard {
     if (held) {
       // The same or an older revision adds nothing to what is held, and must not take over its ETag.
       if ((held.detail.sync?.revision ?? -1) >= (detail.sync?.revision ?? -1)) return false
+      // A 304 answers with the held body itself: it stands at the newer revision, under the ETag it has.
+      if (held.detail.messages === detail.messages && held.detail.history === detail.history) {
+        if (this.fresher?.id === id) this.dropFresher()
+        this.recent.set(id, { ...held, detail, source: 'http' })
+        return true
+      }
       const cost = detailCost(detail)
       this.dropFresher()
       if (cost > MAX_SINGLE_DETAIL_COST || this.recentCost + this.aheadCost + cost > RECENT_DETAIL_BUDGET) return false
-      this.fresher = { id, detail, cost }
+      this.fresher = { id, detail, cost, heldEtag: this.etags.get(id) }
+      this.etags.delete(id)
       return true
     }
     const cost = detailCost(detail)
     if (cost > MAX_SINGLE_DETAIL_COST || this.recentCost + cost > RECENT_DETAIL_BUDGET) return false
     this.dropAhead(id)
+    this.etags.delete(id)
     this.ahead.set(id, { detail, source: 'http', cost })
     this.aheadCost += cost
     this.trimAhead()

@@ -3,7 +3,7 @@ const { constants } = require('node:fs')
 const { lstat, mkdir, open, rename, rm } = require('node:fs/promises')
 const { randomUUID } = require('node:crypto')
 const { join } = require('node:path')
-const { defineCopy } = require('./locale.cjs')
+const { currentLocale, defineCopy } = require('./locale.cjs')
 const COPY = defineCopy(
   {
     approval: '有一个请求等你处理。',
@@ -624,6 +624,8 @@ function createNotifications(options) {
     closed = false,
     state = fresh(),
     writes = Promise.resolve()
+  /** The local snapshot the badge, tray and notifications stand at, until something clears them. */
+  let applied
   /** The previous snapshot of each legacy source: `local`, or a remote computer's hostId. */
   const previous = new Map()
   /** Per-source `HostNotificationsView` sequence watermark and Host `instanceId` when the Host supplies `snapshot.notifications`. */
@@ -1071,6 +1073,7 @@ function createNotifications(options) {
     },
     clearLocal() {
       pollFailures = 0
+      applied = undefined
       if (closed) return
       options.badge?.(0)
       options.onLocalOffline?.()
@@ -1087,6 +1090,12 @@ function createNotifications(options) {
           pollAgain = false
           const snapshot = await options.snapshot()
           if (closed) break
+          // The tray words its rows as it is given them, so another language applies the same snapshot again.
+          if (applied && snapshot === applied.snapshot && unchanged.has(snapshot) && applied.locale === currentLocale()) {
+            pollFailures = 0
+            continue
+          }
+          applied = undefined
           if (!valid(snapshot)) {
             pollFailures += 1
             if (pollFailures >= 2) {
@@ -1101,12 +1110,15 @@ function createNotifications(options) {
             open: (id, targetId) => (targetId ? options.open(id, targetId) : options.open(id)),
             ...(options.openItem ? { openItem: (itemId, eventId) => options.openItem(itemId, eventId) } : {}),
           }
+          // Set before anything waits, so a `clearLocal` meanwhile is not undone.
+          applied = { snapshot, locale: currentLocale() }
           options.badge?.(dockBadgeCount(snapshot))
           options.onSnapshot?.(localSource, snapshot)
           await observe(localSource, snapshot)
         } while (pollAgain && !closed)
       } catch {
         /* A disconnected Host or failed preference write cannot authorize a new notification. */
+        applied = undefined
         pollFailures += 1
         if (!closed && pollFailures >= 2) {
           options.badge?.(0)
@@ -1169,6 +1181,34 @@ function createNotifications(options) {
       instanceIds.clear()
       await writes
     },
+  }
+}
+
+/** Snapshots a Host confirmed with a 304: `poll` need not derive anything from one it already applied. */
+const unchanged = new WeakSet()
+
+/**
+ * One Host's attention snapshot, read conditionally on the last full answer: a 304 answers with that same object, added
+ * to `unchanged`. Any other outcome, or a 304 of another Host instance, forgets the answer first.
+ * `request` takes the headers to add; every Host needs a reader of its own.
+ */
+function createAttentionReader(request) {
+  /** @type {{ etag: string, snapshot: any } | undefined} */
+  let held
+  return async function read() {
+    const asked = held
+    held = undefined
+    const { status, headers, json } = await request(asked ? { 'if-none-match': asked.etag } : {})
+    if (status === 304 && asked) {
+      if (headers.get('x-latch-instance') !== asked.snapshot.instanceId) return read()
+      held = asked
+      unchanged.add(asked.snapshot)
+      return asked.snapshot
+    }
+    if (status !== 200) return undefined
+    const etag = headers.get('etag')
+    if (etag && json) held = { etag, snapshot: json }
+    return json
   }
 }
 
@@ -1444,6 +1484,7 @@ function handleNotificationRequests({
 }
 module.exports = {
   createNotifications,
+  createAttentionReader,
   watchNotificationEvents,
   readPreferences,
   writePreferences,

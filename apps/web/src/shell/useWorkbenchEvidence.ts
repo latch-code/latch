@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   readsProjectFiles,
+  TASK_HISTORY_QUERY,
+  TASK_HISTORY_TAIL,
   type AppSnapshot,
   type TaskDetail,
   type TaskSummary,
   type WorkbenchDelivery,
   type WorkbenchDeliveryEntry,
 } from '@latch-code/protocol'
-import { ApiError, errorMessage } from '../core/api.ts'
+import { ApiError, errorMessage, type HostApi } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { describeFailure } from '../core/securityCopy.ts'
-import { workbenchDeliveryCache } from '../core/sessionCache.ts'
+import { SessionLru, workbenchDeliveryCache } from '../core/sessionCache.ts'
 import { sameJson } from '../core/structuralShare.ts'
 import { spaceOf } from '../sessions.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
@@ -257,6 +259,82 @@ export function useWorkbenchDelivery(
   }
 }
 
+/**
+ * The newest page each card's session was last read at, for `If-None-Match` only: nothing of it is shown before the Host
+ * confirms it. Keyed by computer, device scope and session.
+ */
+const sessionPages = new SessionLru<{ detail: TaskDetail; etag: string }>(12, { sessionKey: key => key.slice(key.lastIndexOf('\0') + 1) })
+const sessionReads = new Map<string, { promise: Promise<TaskDetail>; controller: AbortController; readers: number }>()
+
+/**
+ * The newest whole turns hold what a card shows: the running turn's request and its tool row, the questions, and the
+ * last turn's prompt and failure.
+ */
+async function readSessionPage(api: HostApi, key: string, id: string, signal: AbortSignal): Promise<TaskDetail> {
+  const held = sessionPages.get(key)
+  let meta: { status: number; headers: Headers } | undefined
+  try {
+    const detail = await api<TaskDetail | undefined>(`tasks/${encodeURIComponent(id)}?${TASK_HISTORY_QUERY}=${TASK_HISTORY_TAIL}`, {
+      signal,
+      ...(held ? { ifNoneMatch: held.etag, allowNotModified: true } : {}),
+      onMeta: value => {
+        meta = value
+      },
+    })
+    if (!held || meta?.status !== 304) {
+      const etag = meta?.headers.get('etag')
+      if (detail && etag) sessionPages.set(key, { detail, etag })
+      return detail as TaskDetail
+    }
+    if (meta.headers.get('x-latch-instance') === held.detail.sync?.instanceId) return held.detail
+  } catch (cause) {
+    if (cause instanceof ApiError) sessionPages.delete(key)
+    throw cause
+  }
+  // A 304 from another Host instance says nothing of what is held.
+  sessionPages.delete(key)
+  return readSessionPage(api, key, id, signal)
+}
+
+/** Cards of one session at one `version` share a read, which stops with the last of them; `fresh` starts another. */
+function shareSessionPage(
+  api: HostApi,
+  scope: string,
+  id: string,
+  version: string,
+  fresh: boolean,
+  signal: AbortSignal,
+): Promise<TaskDetail> {
+  const page = `${api.scope}${scope}\0${id}`
+  const key = `${page}\0${version}`
+  let read = fresh ? undefined : sessionReads.get(key)
+  if (!read) {
+    const controller = new AbortController()
+    const started = {
+      controller,
+      readers: 0,
+      promise: readSessionPage(api, page, id, controller.signal).finally(() => {
+        if (sessionReads.get(key) === started) sessionReads.delete(key)
+      }),
+    }
+    sessionReads.set(key, started)
+    read = started
+  }
+  const joined = read
+  joined.readers++
+  signal.addEventListener(
+    'abort',
+    () => {
+      if (--joined.readers > 0) return
+      // An effect's next run asks again in the same commit: it must not join the read ending here.
+      if (sessionReads.get(key) === joined) sessionReads.delete(key)
+      joined.controller.abort()
+    },
+    { once: true },
+  )
+  return joined.promise
+}
+
 /** Detail stays behind the same endpoint as a conversation, and is read only once its card is visible. */
 export function useWorkbenchSession<Element extends HTMLElement = HTMLElement>(
   task: TaskSummary,
@@ -271,6 +349,7 @@ export function useWorkbenchSession<Element extends HTMLElement = HTMLElement>(
   const [read, setRead] = useState<{ key: string; detail?: TaskDetail; error?: string }>()
   const [revision, setRevision] = useState(0)
   const key = `${scope}:${task.id}:${refreshMs && !settling ? task.runId : task.updatedAt}:${task.status}`
+  const readRevision = useRef(revision)
   const [loadingKey, setLoadingKey] = useState<string>()
   useEffect(() => {
     if (!enabled || !visible || read?.key === key) return
@@ -291,12 +370,17 @@ export function useWorkbenchSession<Element extends HTMLElement = HTMLElement>(
     const controller = new AbortController()
     let busy = false
     let timer: ReturnType<typeof setTimeout> | undefined
+    // Asked again (an answer just given): a read that began before may not have it.
+    let fresh = readRevision.current !== revision
+    readRevision.current = revision
     const load = () => {
       clearTimeout(timer)
       if (document.visibilityState === 'hidden' || busy) return
       busy = true
       let repeat = !settling
-      void api<TaskDetail>(`tasks/${encodeURIComponent(task.id)}`, { signal: controller.signal })
+      const reading = shareSessionPage(api, scope, task.id, key, fresh, controller.signal)
+      fresh = false
+      void reading
         .then(detail => {
           if (controller.signal.aborted || detail.summary.id !== task.id) return
           setRead({ key, detail })
