@@ -74,6 +74,7 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 - `-t` 匹配以 ` > ` 连接的完整用例名。
 - `pnpm test --project @latch-code/web` 在 Node 中运行，直接执行即可。组件项目 `@latch-code/ui`、`@latch-code/ui-touch` 和 Chromium e2e 默认使用 Playwright 的 Chromium。出现找不到浏览器的启动错误时，可安装对应版本，或用 `test -x "$chrome"` 核实已有 Chrome 的可执行文件后，只给该次浏览器命令加 `LATCH_BROWSER_PATH="$chrome"`。`tsx` 若在临时目录的 `.pipe` 上报 `listen EINVAL`，可用 `mktemp -d /tmp/latch-XXXXXX` 建短的私有目录，仅给该命令设置 `TMPDIR`。
 - e2e 的环境变量包括 `LATCH_BROWSER_PATH`（已安装的 Chrome）、`LATCH_E2E_UI_DIR`（页面目录，默认 `dist/web`）、`LATCH_ELECTRON_E2E=1`（Electron 用例）。`desktop-device.e2e.ts` 的真实模拟器用例须明确指定本次新建的唯一 `latch-` 设备。公开命令用 `LATCH_E2E_SIMULATOR=<已关机的设备名>`，实时画面与输入用 `LATCH_E2E_LIVE_DEVICE=<运行中的设备名>` 和 `LATCH_E2E_LIVE_UDID=<本次新建的 UDID>`。实时用例用 402 × 874 点的 iPhone 或 iPad (A16)，检查横竖屏点按与外壳，截图写到 `test-results/desktop-device/`。测试完成后由创建者清理该设备。
+- e2e 等页面静止用 `motionEnded`（`e2e/helpers/layout.ts`），它按播放状态判断。不要在整页上等 `Animation.finished`：收起的侧栏、看板盖住的对话不绘制，其中的动画到重新显示前都不兑现它。
 - 构建与原生链路的用例需要 Go 1.26.x ≥ 1.26.10 或 1.27.x ≥ 1.27.3，其他版本编出的 TLS 组件被拒收。`LATCH_RELAY_GO=/absolute/path/to/go` 只选择编译器，构建不下载 Go 模块。Linux CLI 交叉编译和 `go version <文件>` 校验都保留 `HOME`，让 `goenv` 在两步中都能找到 `.go-version` 指定的工具链。
 
 ### 保留测试输出

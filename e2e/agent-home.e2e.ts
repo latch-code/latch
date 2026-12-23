@@ -9,7 +9,7 @@ import type { AppSnapshot, TaskDetail, TerminalSummary } from '@latch-code/proto
 import { seedLegacyAgents } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { noHorizontalOverflow } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow } from './helpers/layout.ts'
 import { stillMotion } from './helpers/visual.ts'
 
 const OUT = process.env.LATCH_AGENT_HOME_SHOTS ?? 'test-results/agent-home'
@@ -247,14 +247,7 @@ it('moves 通用’s chat to the home under a new start directory, and the page 
 })
 
 async function shot(page: Page, name: string) {
-  await page.evaluate(() =>
-    Promise.all(
-      document
-        .getAnimations()
-        .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
-        .map(animation => animation.finished.catch(() => undefined)),
-    ),
-  )
+  await motionEnded(page)
   await page.evaluate(() => document.fonts.ready)
   await noHorizontalOverflow(page)
   await page.screenshot({ path: `${OUT}/${name}.png`, animations: 'disabled' })

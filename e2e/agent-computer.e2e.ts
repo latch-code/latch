@@ -6,7 +6,7 @@ import type { AgentComputer, AppSnapshot, Automation, AutomationDetail, CustomAg
 import type { TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, reachable } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, reachable } from './helpers/layout.ts'
 import { stillMotion } from './helpers/visual.ts'
 
 const OUT = 'test-results/agent-computer'
@@ -23,15 +23,6 @@ async function fullScopeBrowser(page: Page, host: TestHost, owner: TestDevice, n
   await page.reload()
   await connected(page)
 }
-const still = (page: Page) =>
-  page.evaluate(() =>
-    Promise.all(
-      document
-        .getAnimations()
-        .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
-        .map(animation => animation.finished.catch(() => undefined)),
-    ),
-  )
 
 /** The conversation with 晨报助手 at any width, then its profile. */
 async function openProfile(page: Page, width: number) {
@@ -173,7 +164,7 @@ it('unified 设置 contains the computer and per-Agent switches, reads back chan
     await missed.getByText(/Mac 在睡眠/u).waitFor()
     const runNow = missed.getByRole('button', { name: '立即运行', exact: true })
     await runNow.waitFor()
-    await still(page)
+    await motionEnded(page)
     await noHorizontalOverflow(page)
     await page.screenshot({ path: `${OUT}/missed-1440.png` })
 
@@ -211,7 +202,7 @@ it('unified 设置 contains the computer and per-Agent switches, reads back chan
         await openRuntimeSettings(panel)
         const group = panel.getByRole('group', { name: '电脑' })
         await group.getByText('错过 1 次').waitFor()
-        await still(view)
+        await motionEnded(view)
         await noHorizontalOverflow(view)
         await view.mouse.move(0, 0)
         await view.screenshot({ path: `${OUT}/run-settings-${width}-${scheme}.png`, animations: 'disabled', caret: 'hide' })
@@ -250,7 +241,7 @@ it('unified 设置 contains the computer and per-Agent switches, reads back chan
     await form.getByRole('textbox', { name: '名字', exact: true }).fill('会议纪要')
     await form.getByRole('textbox', { name: '职责', exact: true }).fill('把会后的决定整理成一页记录')
     await form.getByRole('textbox', { name: '指令', exact: true }).fill('列出每项决定的负责人。')
-    await still(page)
+    await motionEnded(page)
     await page.screenshot({ path: `${OUT}/creation-fields-1440.png` })
     expect((await owner.json<AppSnapshot>('snapshot')).customAgents).toHaveLength(1)
     await context.close()

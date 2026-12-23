@@ -7,7 +7,7 @@ import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, openSession, phoneStartScreen, reachable, tooltipText } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, openSession, phoneStartScreen, reachable, tooltipText } from './helpers/layout.ts'
 
 const OUTPUT = 'test-results/harness-quota'
 const HOUR = 3_600_000
@@ -652,11 +652,10 @@ describe('额度与用量: a Harness’s limits on its composer and in the one s
         )
         .toMatchObject({ state: 'limited', resetCredits: { availableCount: 2 } })
 
-      const settlePaint = (page: Page) =>
-        page.evaluate(async () => {
-          await Promise.allSettled(document.getAnimations().map(animation => animation.finished))
-          await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
-        })
+      const settlePaint = async (page: Page) => {
+        await motionEnded(page)
+        await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+      }
 
       // A view-only browser sees the available pass count read-only, never the redeem triggers.
       const viewContext = await browser.newContext({

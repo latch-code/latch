@@ -8,7 +8,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow } from './helpers/layout.ts'
 
 const OUTPUT = 'test-results/notification-ux'
 
@@ -115,18 +115,11 @@ describe('Notification Center and floating session reminders', () => {
     doneGate.resolve()
     await expect.poll(async () => (await enrolled.json<TaskDetail>(`tasks/${doneTask.sessionId}`)).summary.status).toBe('idle')
 
-    const settleAnimations = () =>
-      page.evaluate(async () => {
-        const finite = document.getAnimations().filter(item => item.effect?.getComputedTiming().iterations !== Infinity)
-        await Promise.allSettled(finite.map(item => item.finished))
-        await new Promise(requestAnimationFrame)
-      })
-
     const doneToast = page.locator('.toast').filter({ hasText: '另一个会话已完成' })
     await doneToast.waitFor()
     await expect.poll(() => doneToast.textContent()).toContain('修复接口超时')
     await expect.poll(() => doneToast.textContent()).toContain('任务已完成，所有检查通过。')
-    await settleAnimations()
+    await motionEnded(page)
     await page.screenshot({ path: `${OUTPUT}/desktop-light-done-toast.png` })
 
     // 2. Background session fails -> floating problem toast shows with failure tone and session title.
@@ -166,7 +159,7 @@ describe('Notification Center and floating session reminders', () => {
     const aprToast = page.locator('.toast').filter({ hasText: '另一个会话等你处理' })
     await aprToast.waitFor()
     await expect.poll(() => aprToast.textContent()).toContain('执行迁移脚本')
-    await settleAnimations()
+    await motionEnded(page)
     await page.screenshot({ path: `${OUTPUT}/desktop-light-toast.png` })
 
     // 4. Open Notification Center via the bell button in TitleBar.
@@ -180,7 +173,7 @@ describe('Notification Center and floating session reminders', () => {
     await expect.poll(() => center.textContent()).toContain('构建发布包')
     await expect.poll(() => center.textContent()).toContain('修复接口超时')
     await noHorizontalOverflow(page)
-    await settleAnimations()
+    await motionEnded(page)
     await page.screenshot({ path: `${OUTPUT}/desktop-light-center.png` })
 
     // Verify category filters inside Notification Center.
@@ -199,7 +192,7 @@ describe('Notification Center and floating session reminders', () => {
     await page.evaluate(() => {
       document.documentElement.dataset.theme = 'dark'
     })
-    await settleAnimations()
+    await motionEnded(page)
     await page.screenshot({ path: `${OUTPUT}/desktop-dark-center.png` })
 
     // Click the failed session row -> navigates straight to that session, clears its unread badge, and closes popover.
@@ -249,7 +242,7 @@ describe('Notification Center and floating session reminders', () => {
     await testButton.click()
     const statusWord = tools.locator('.ui-status-word')
     await statusWord.waitFor({ state: 'visible' })
-    await settleAnimations()
+    await motionEnded(page)
     const layout = await tools.evaluate(element => {
       const style = getComputedStyle(element)
       const card = element.closest('.settings-card')!.getBoundingClientRect()
@@ -285,7 +278,7 @@ describe('Notification Center and floating session reminders', () => {
     await phoneBell.click()
     await center.waitFor()
     await noHorizontalOverflow(page)
-    await settleAnimations()
+    await motionEnded(page)
     await page.screenshot({ path: `${OUTPUT}/phone-light-center.png` })
 
     await testHost.host.bridge.cancel(aprTask.sessionId)

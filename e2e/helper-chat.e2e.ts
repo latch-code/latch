@@ -391,6 +391,8 @@ it('keeps personal and Agent requests separate in the collaboration view and ret
     const open = exchange.locator('[data-open-agent-mention]')
     const notice = page.locator('.ui-toast-close').filter({ visible: true }).first()
     if (await notice.isVisible()) await notice.click()
+    // The Host records the exchange a moment before the page hears that the Agent is free again.
+    await expect.poll(() => contact.isEnabled()).toBe(true)
     await mkdir(OUT, { recursive: true })
     for (const [width, height] of [
       [320, 740],

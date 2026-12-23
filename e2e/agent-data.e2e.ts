@@ -8,7 +8,7 @@ import type { AgentFile, AutomationList, CustomAgent, CustomAgentDetail, CustomA
 import type { TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow } from './helpers/layout.ts'
 import { stillMotion } from './helpers/visual.ts'
 
 const OUT = 'test-results/agent-data'
@@ -27,17 +27,8 @@ async function fullScopeBrowser(page: Page, host: TestHost, owner: TestDevice, n
   await connected(page)
 }
 const place = (page: Page, name: 'Code' | '我的 Agent') => page.getByRole('radio', { name, exact: true }).first()
-const still = (page: Page) =>
-  page.evaluate(() =>
-    Promise.all(
-      document
-        .getAnimations()
-        .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
-        .map(animation => animation.finished.catch(() => undefined)),
-    ),
-  )
 const shot = async (page: Page, name: string) => {
-  await still(page)
+  await motionEnded(page)
   await page.screenshot({ path: join(OUT, `${name}.png`) })
 }
 

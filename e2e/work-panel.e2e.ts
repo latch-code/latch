@@ -252,6 +252,7 @@ describe('the v8 work canvas', () => {
           expect(await title.locator('.topbar-changes-stat').count()).toBe(0)
           await changes.click()
           await page.locator('.app-shell[data-inspector]').waitFor()
+          await page.locator('.inspector-column .changes-file').first().waitFor()
           await settleShell(page)
           // Shut before it has read them, the panel leaves the button without totals.
           await page.locator('.inspector-column-inner .changes-stat-total', { hasText: '+3' }).waitFor()

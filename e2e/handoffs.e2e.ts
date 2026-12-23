@@ -10,7 +10,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, installFakeGh, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, openSession, settleShell } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, openSession, settleShell } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 
 const OUT = process.env.LATCH_HANDOFF_SHOTS ?? 'test-results/handoffs'
@@ -43,9 +43,8 @@ async function shoot(page: Page, name: string, sizes: ReadonlyArray<readonly [nu
     // The page settles into the new layout: a session pushed over the phone list slides in first.
     await page.evaluate(async () => {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-      const finite = document.getAnimations().filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
-      await Promise.all(finite.map(animation => animation.finished.catch(() => undefined)))
     })
+    await motionEnded(page)
     await noHorizontalOverflow(page)
     await page.screenshot({ path: `${OUT}/${name}-${scheme}-${width}.png` })
   }
@@ -576,9 +575,8 @@ async function shootCard(page: Page, card: Locator, name: string) {
       await page.emulateMedia({ colorScheme: scheme })
       await page.evaluate(async () => {
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-        const finite = document.getAnimations().filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
-        await Promise.all(finite.map(animation => animation.finished.catch(() => undefined)))
       })
+      await motionEnded(page)
       // The card's foot, where the press and its lines are, clear of the transcript's bottom controls.
       await card.evaluate(element => {
         element.scrollIntoView({ block: 'end' })

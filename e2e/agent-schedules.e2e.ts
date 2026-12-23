@@ -8,7 +8,7 @@ import type { TestDevice } from '@latch-code/testkit'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, tooltipText } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, tooltipText } from './helpers/layout.ts'
 
 const OUT = 'test-results/agent-schedules'
 
@@ -228,14 +228,7 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
     await agentBrowser(narrow, host, owner, '定时 390')
     await openSchedules(narrow)
     await narrow.getByRole('listitem', { name: '汇率周报' }).getByText('错过 1 次').waitFor()
-    await narrow.evaluate(() =>
-      Promise.all(
-        document
-          .getAnimations()
-          .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
-          .map(animation => animation.finished.catch(() => undefined)),
-      ),
-    )
+    await motionEnded(narrow)
     await noHorizontalOverflow(narrow)
     await narrow.screenshot({ path: `${OUT}/schedules-390-dark.png`, fullPage: true })
     await narrow.getByRole('button', { name: '新建定时', exact: true }).click()
@@ -263,14 +256,7 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
       if (width >= 768 && width < 1024) await view.getByRole('button', { name: '打开会话列表', exact: true }).click()
       await openSchedules(view)
       await view.getByRole('listitem', { name: '汇率周报' }).getByText('错过 1 次').waitFor()
-      await view.evaluate(() =>
-        Promise.all(
-          document
-            .getAnimations()
-            .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
-            .map(animation => animation.finished.catch(() => undefined)),
-        ),
-      )
+      await motionEnded(view)
       await noHorizontalOverflow(view)
       await view.screenshot({ path: `${OUT}/schedules-${width}-${scheme}.png`, fullPage: true })
       if (width < 768) await view.locator('.agent-profile-sheet .ui-sheet-close').click()

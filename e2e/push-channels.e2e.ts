@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, connected } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, openSection, openSettings } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, openSection, openSettings } from './helpers/layout.ts'
 
 const OUTPUT = 'test-results/push-channels-ui'
 
@@ -69,14 +69,6 @@ async function openLocalPage(
   await page.goto(`${origin}/link/`)
   await connected(page)
   return { context, page }
-}
-
-async function settleAnimations(page: Page) {
-  await page.evaluate(async () => {
-    const finite = document.getAnimations().filter(item => item.effect?.getComputedTiming().iterations !== Infinity)
-    await Promise.allSettled(finite.map(item => item.finished))
-    await new Promise(requestAnimationFrame)
-  })
 }
 
 describe('low-power push channels settings and dialog UI', () => {
@@ -143,7 +135,7 @@ describe('low-power push channels settings and dialog UI', () => {
         expect(Math.abs(rowAlignment[0]!.left - rowAlignment[1]!.left)).toBeLessThanOrEqual(1)
 
         await noHorizontalOverflow(page, settings)
-        await settleAnimations(page)
+        await motionEnded(page)
         await page.screenshot({ path: `${OUTPUT}/desktop-${colorScheme}-section-empty.png` })
 
         // Open the Add Push Channel dialog and verify headings sit outside cards and switch rows have full horizontal inset.
@@ -196,7 +188,7 @@ describe('low-power push channels settings and dialog UI', () => {
         }
 
         await noHorizontalOverflow(page, dialog)
-        await settleAnimations(page)
+        await motionEnded(page)
         if (colorScheme === 'light') {
           await page.screenshot({ path: `${OUTPUT}/desktop-light-dialog-top.png` })
         }
@@ -205,7 +197,7 @@ describe('low-power push channels settings and dialog UI', () => {
         await dialog.locator('.ui-dialog-body').evaluate(body => {
           body.scrollTop = body.scrollHeight
         })
-        await settleAnimations(page)
+        await motionEnded(page)
         await page.screenshot({ path: `${OUTPUT}/desktop-${colorScheme}-dialog-switches.png` })
 
         if (colorScheme === 'light') {
@@ -219,7 +211,7 @@ describe('low-power push channels settings and dialog UI', () => {
           await dialog.waitFor({ state: 'hidden' })
           await section.getByTestId('push-channel-row').waitFor({ state: 'visible' })
           await noHorizontalOverflow(page, settings)
-          await settleAnimations(page)
+          await motionEnded(page)
           await page.screenshot({ path: `${OUTPUT}/desktop-light-section-populated.png` })
         } else {
           await dialog.getByRole('button', { name: '取消', exact: true }).click()
@@ -273,7 +265,7 @@ describe('low-power push channels settings and dialog UI', () => {
           await section.scrollIntoViewIfNeeded()
           await section.getByTestId('push-channel-row').waitFor({ state: 'visible' })
           await noHorizontalOverflow(page, settings)
-          await settleAnimations(page)
+          await motionEnded(page)
           await page.screenshot({ path: `${OUTPUT}/${viewport.name}-light-section-populated.png` })
 
           await section.getByRole('button', { name: '添加推送通道', exact: true }).click()
@@ -283,7 +275,7 @@ describe('low-power push channels settings and dialog UI', () => {
             body.scrollTop = body.scrollHeight
           })
           await noHorizontalOverflow(page, dialog)
-          await settleAnimations(page)
+          await motionEnded(page)
           await page.screenshot({ path: `${OUTPUT}/${viewport.name}-light-dialog-switches.png` })
         } finally {
           await context.close()

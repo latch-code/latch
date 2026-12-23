@@ -19,6 +19,7 @@ import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import {
+  motionEnded,
   closeSettings,
   noHorizontalOverflow,
   openAppearanceFold,
@@ -155,15 +156,6 @@ const shownAccent = (page: Page) =>
     sample.remove()
     return accent
   })
-const settledColours = (page: Page) =>
-  page.evaluate(() =>
-    Promise.all(
-      document
-        .getAnimations()
-        .filter(animation => animation instanceof CSSTransition)
-        .map(animation => animation.finished.catch(() => undefined)),
-    ),
-  )
 
 describe('customisation: 外观 as data, and the way back to the default', () => {
   let host: TestHost
@@ -232,7 +224,7 @@ describe('customisation: 外观 as data, and the way back to the default', () =>
       await openSession(page, waiting)
       await page.locator('[data-approval-id]').waitFor()
       await page.mouse.move(0, 0)
-      await settledColours(page)
+      await motionEnded(page)
       const before = await pinnedLook(page)
       expect(before.length).toBeGreaterThan(10)
       const settings = await openSettings(page)
@@ -273,7 +265,7 @@ describe('customisation: 外观 as data, and the way back to the default', () =>
       await settings.getByRole('radiogroup', { name: '密度' }).getByRole('radio', { name: '紧凑' }).click()
       await closeSettings(settings)
       await page.mouse.move(0, 0)
-      await settledColours(page)
+      await motionEnded(page)
       const after = await pinnedLook(page)
       const changed = after.flatMap((computed, index) => (computed === before[index] ? [] : [index]))
       const elements = await page
@@ -715,7 +707,7 @@ describe('customisation: 外观 as data, and the way back to the default', () =>
           const allow = page.locator('[data-approval-id]').getByRole('button', { name: '允许', exact: true })
           await expect.poll(() => allow.isEnabled()).toBe(true)
           await page.mouse.move(0, 0)
-          await settledColours(page)
+          await motionEnded(page)
           const approval = await pinnedLook(page)
           expect(approval.length).toBeGreaterThan(10)
           const freeBefore = await rootToken(page, '--r-8')
@@ -723,7 +715,7 @@ describe('customisation: 外观 as data, and the way back to the default', () =>
           await expect.poll(() => rootToken(page, '--r-8')).toBe('12px')
           expect(freeBefore).toBe('8px')
           await expect.poll(() => allow.isEnabled()).toBe(true)
-          await settledColours(page)
+          await motionEnded(page)
           expect(await pinnedLook(page)).toEqual(approval)
           await page.screenshot({ path: `${OUTPUT}/approval-customised-${width}-${theme}.png`, animations: 'disabled' })
           await reachable(allow)
@@ -734,11 +726,11 @@ describe('customisation: 外观 as data, and the way back to the default', () =>
           // The lock wrapper mounts before the device list arrives.
           await settings.getByText('本机桌面端', { exact: true }).waitFor()
           await page.mouse.move(0, 0)
-          await settledColours(page)
+          await motionEnded(page)
           const devices = await pinnedLook(page)
           await apply(EXTREME)
           await expect.poll(() => rootToken(page, '--r-8')).toBe('12px')
-          await settledColours(page)
+          await motionEnded(page)
           expect(await pinnedLook(page)).toEqual(devices)
           await page.screenshot({ path: `${OUTPUT}/devices-customised-${width}-${theme}.png`, animations: 'disabled' })
 
@@ -755,7 +747,7 @@ describe('customisation: 外观 as data, and the way back to the default', () =>
             [...CUSTOM_TOKENS],
           )
           expect(await rootToken(page, '--accent')).toBe('transparent')
-          await settledColours(page)
+          await motionEnded(page)
           expect(await pinnedLook(page)).toEqual(devices)
           await page.evaluate(() => document.getElementById('hostile-custom')?.remove())
         } finally {

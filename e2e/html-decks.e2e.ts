@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
-import { openSession, settleShell } from './helpers/layout.ts'
+import { motionEnded, openSession, settleShell } from './helpers/layout.ts'
 
 const slides = (active = ' active') =>
   Array.from({ length: 4 }, (_, index) => `<section class="slide${index === 0 ? active : ''}"><h1>Slide ${index + 1}</h1></section>`).join(
@@ -367,14 +367,7 @@ describe('HTML presentations', () => {
           await page.frameLocator('iframe[title="文档预览"]').getByText('Slide 1', { exact: true }).waitFor()
           await settleShell(page)
           // Transitions that end: the connected dot's pulse (54c94894) loops for as long as the page is connected.
-          await page.evaluate(() =>
-            Promise.allSettled(
-              document
-                .getAnimations()
-                .filter(animation => animation.effect?.getTiming().iterations !== Infinity)
-                .map(animation => animation.finished),
-            ),
-          )
+          await motionEnded(page)
           const frame = page.frames().find(item => item.url().includes('/preview-frame/html.html'))!
           await expect.poll(() => frame.evaluate(() => [innerWidth, innerHeight])).toEqual([1280, 720])
           await expect.poll(() => stageBox(frame)).toEqual({ left: 0, top: 0, right: 1280, bottom: 720 })

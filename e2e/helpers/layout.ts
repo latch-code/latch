@@ -12,6 +12,17 @@ export async function settleShell(page: Page): Promise<void> {
   })
 }
 
+/**
+ * Waits for what is moving on the page now, except endless motion (a spinner). By state and not by `finished`: in a part
+ * the page skips (a shut sidebar's list, what 看板 covers) that promise stays open until the part is shown again.
+ */
+export async function motionEnded(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const moving = document.getAnimations().filter(item => item.effect?.getComputedTiming().endTime !== Infinity)
+    while (moving.some(item => item.playState === 'running')) await new Promise(requestAnimationFrame)
+  })
+}
+
 /** Checks the actual visible hit target inside the viewport, allowing normal vertical scrolling. */
 export async function reachable(locator: Locator, options: { allowDisabled?: boolean } = {}): Promise<void> {
   await locator.waitFor({ state: 'visible' })

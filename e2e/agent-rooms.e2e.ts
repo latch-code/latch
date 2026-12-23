@@ -8,7 +8,7 @@ import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { stillMotion, VISUAL_VIEWPORTS } from './helpers/visual.ts'
-import { noHorizontalOverflow, reachable } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, reachable } from './helpers/layout.ts'
 
 const OUT = 'test-results/agent-rooms'
 const SLOW = { timeout: 30_000 }
@@ -245,21 +245,15 @@ it(
         .toContain('Harness 切换为 Room Reviewer')
 
       // Wait for popover close animation before taking settled screenshots.
-      await page.evaluate(async () => {
-        const finite = document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity)
-        await Promise.all(finite.map(a => a.finished.catch(() => undefined)))
-      })
+      await motionEnded(page)
 
       // Desktop light screenshot with contextual activity drawer open.
       await noHorizontalOverflow(page)
       await page.screenshot({ path: join(OUT, 'desktop-light.png') })
 
       // Desktop dark screenshot with drawer open.
-      await page.evaluate(async () => {
-        document.documentElement.setAttribute('data-theme', 'dark')
-        const finite = document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity)
-        await Promise.all(finite.map(a => a.finished.catch(() => undefined)))
-      })
+      await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
+      await motionEnded(page)
       await noHorizontalOverflow(page)
       await page.screenshot({ path: join(OUT, 'desktop-dark.png') })
 
@@ -462,17 +456,11 @@ it(
       expect(dmMetrics!.richWidth).toBeGreaterThanOrEqual(dmMetrics!.colWidth - 4)
       await noHorizontalOverflow(page)
       await page.screenshot({ path: join(OUT, 'desktop-dark-dm-bubble.png') })
-      await page.evaluate(async () => {
-        document.documentElement.setAttribute('data-theme', 'light')
-        const finite = document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity)
-        await Promise.all(finite.map(a => a.finished.catch(() => undefined)))
-      })
+      await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'))
+      await motionEnded(page)
       await page.screenshot({ path: join(OUT, 'desktop-light-dm-bubble.png') })
-      await page.evaluate(async () => {
-        document.documentElement.setAttribute('data-theme', 'dark')
-        const finite = document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity)
-        await Promise.all(finite.map(a => a.finished.catch(() => undefined)))
-      })
+      await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
+      await motionEnded(page)
       const agentHeaderMetrics = await page.evaluate(() => {
         const bar = document.querySelector<HTMLElement>('.topbar-frame')!
         const avatar = bar.querySelector<HTMLElement>('.agent-frame-who .agent-avatar')!

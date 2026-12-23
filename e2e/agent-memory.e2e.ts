@@ -7,7 +7,7 @@ import type { AppSnapshot, CustomAgent, CustomAgentDetail, MemoryProposalList } 
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, reachable } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, reachable } from './helpers/layout.ts'
 import { stillMotion } from './helpers/visual.ts'
 
 const OUT = 'test-results/agent-memory'
@@ -22,16 +22,6 @@ async function fullScopeBrowser(page: Page, host: TestHost, owner: TestDevice, n
 }
 
 const place = (page: Page, name: 'Code' | '我的 Agent') => page.getByRole('radio', { name, exact: true }).first()
-/** Every animation on the page has finished, so a screenshot shows where things end up. */
-const still = (page: Page) =>
-  page.evaluate(() =>
-    Promise.all(
-      document
-        .getAnimations()
-        .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
-        .map(animation => animation.finished.catch(() => undefined)),
-    ),
-  )
 const proposalRow = (page: Page, text: string) => page.getByRole('group', { name: '记忆提议' }).filter({ hasText: text })
 const latestTurn = (page: Page) => page.locator('.transcript .turn').last()
 const opacity = (row: Locator) => row.evaluate(element => getComputedStyle(element).opacity)
@@ -178,7 +168,7 @@ it('an Agent proposes, the person decides in the conversation, and 记忆 shows 
     const topic = (await owner.json<AppSnapshot>('snapshot')).tasks.find(task => task.agent?.customAgentId === agent.id)!
     await memories.getByRole('button', { name: topic.title }).waitFor()
     await expect.poll(() => panel.getByRole('tab', { name: '记忆', exact: true }).getAttribute('aria-selected')).toBe('true')
-    await still(page)
+    await motionEnded(page)
     await page.screenshot({ path: `${OUT}/memory-source-1440.png` })
 
     // Edit it, then 撤销修改 puts the proposal's text back, through the Host.
@@ -230,7 +220,7 @@ it('an Agent proposes, the person decides in the conversation, and 记忆 shows 
         } else await openTopic(view, '资料助手')
         const latestProposal = proposalRow(view, '页面说每天汇报')
         await latestProposal.scrollIntoViewIfNeeded()
-        await still(view)
+        await motionEnded(view)
         const turn = latestTurn(view)
         const actions = turn.locator('.turn-footer')
         await expectFooterBefore(actions, latestProposal)
@@ -260,7 +250,7 @@ it('an Agent proposes, the person decides in the conversation, and 记忆 shows 
         await profile.getByRole('tab', { name: '记忆', exact: true }).click()
         await profile.getByRole('region', { name: '提议' }).waitFor()
         await expect.poll(() => profile.getByRole('tab', { name: '记忆', exact: true }).getAttribute('aria-selected')).toBe('true')
-        await still(view)
+        await motionEnded(view)
         await noHorizontalOverflow(view)
         await view.screenshot({ path: `${OUT}/memory-${width}-${scheme}.png` })
         await sized.close()

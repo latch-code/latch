@@ -1,5 +1,6 @@
 import { expect } from 'vitest'
 import type { Page } from '@playwright/test'
+import { motionEnded } from './layout.ts'
 
 /**
  * Styles a page could pick up after its own: overrides of the shared tokens (on the root, on every element and on the
@@ -82,14 +83,7 @@ export async function expectUnmovedByInjectedStyles(page: Page, selectors: reado
   await page.mouse.move(0, 0)
   // Colours fade between states (a theme switch, a hover) and cards fade in: compare the settled values, not a frame of
   // a transition or an entrance. Endless animations (a spinner) never settle and are left running.
-  await page.evaluate(() =>
-    Promise.all(
-      document
-        .getAnimations()
-        .filter(animation => animation.effect?.getComputedTiming().endTime !== Infinity)
-        .map(animation => animation.finished.catch(() => undefined)),
-    ),
-  )
+  await motionEnded(page)
   const before = new Map<string, Array<Record<string, string>>>()
   for (const selector of selectors) {
     const found = await look(page, selector)

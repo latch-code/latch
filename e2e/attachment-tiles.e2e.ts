@@ -131,7 +131,9 @@ describe('attachment tiles', () => {
         })
         .toBe(4)
       // The media itself: the picture, and the video's first frame with its play mark and length.
-      await expect.poll(() => drafts.locator('img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true)
+      await expect
+        .poll(() => drafts.locator('[data-type="image"] img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
+        .toBe(true)
       await expect.poll(() => drafts.locator('video').evaluate((video: HTMLVideoElement) => video.readyState >= 2)).toBe(true)
       await drafts.locator('[data-type="video"] .attachment-tile-duration').waitFor()
       await drafts.locator('[data-type="video"] .attachment-tile-play').waitFor()
@@ -252,7 +254,11 @@ describe('attachment tiles', () => {
       expect(user.content).toContain(`- ${PDF_NAME}（application/pdf，`)
       const message = page.locator('.message-user')
       await expect
-        .poll(() => message.locator('.message-attachments img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
+        .poll(() =>
+          message
+            .locator('.message-attachments [data-type="image"] img')
+            .evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0),
+        )
         .toBe(true)
       await expect
         .poll(() => message.locator('.message-attachments video').evaluate((video: HTMLVideoElement) => video.readyState >= 2))
@@ -276,7 +282,9 @@ describe('attachment tiles', () => {
       await page.reload()
       await expect
         .poll(() =>
-          page.locator('.message-user .message-attachments img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0),
+          page
+            .locator('.message-user .message-attachments [data-type="image"] img')
+            .evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0),
         )
         .toBe(true)
       // A sent picture is looked at large over the page, not in the file pane.

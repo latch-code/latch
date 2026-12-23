@@ -11,7 +11,7 @@ import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { recordClipboardWrites } from './helpers/clipboard.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, openSection, openSession, openSettings } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow, openSection, openSession, openSettings } from './helpers/layout.ts'
 
 const OUTPUT = 'test-results/policy-limits'
 const INCOMPLETE_REQUEST = '请求未完成。请刷新页面，核对当前状态后重试。'
@@ -69,14 +69,6 @@ async function asThisComputer(context: BrowserContext): Promise<void> {
     await route.fulfill({ response, json: { ...snapshot, device: { ...snapshot.device, listener: 'unix' } } })
   })
 }
-
-/** A capture of a state must not be of the motion into it. A spinner never finishes, so it is not waited for. */
-const motionDone = (page: Page) =>
-  page.evaluate(async () => {
-    const finite = document.getAnimations().filter(item => item.effect?.getComputedTiming().iterations !== Infinity)
-    await Promise.allSettled(finite.map(item => item.finished))
-    await new Promise(requestAnimationFrame)
-  })
 
 describe('what this computer can take back', () => {
   let host: TestHost
@@ -157,7 +149,7 @@ describe('what this computer can take back', () => {
         await confirmService()
         const { page, context } = await open(viewport, colorScheme)
         const shot = async (name: string) => {
-          await motionDone(page)
+          await motionEnded(page)
           await page.screenshot({ path: `${OUTPUT}/${name}--${viewport.name}--${colorScheme}.png` })
         }
         const settings = await openSettings(page)
@@ -241,7 +233,7 @@ describe('what this computer can take back', () => {
     await row.waitFor({ state: 'detached' })
     await page.locator('.confirm-dialog').waitFor({ state: 'detached' })
     await settings.getByText('改动已生效，但没有写入记录', { exact: true }).waitFor()
-    await motionDone(page)
+    await motionEnded(page)
     await page.screenshot({ path: `${OUTPUT}/removed-unrecorded--desktop--light.png` })
     await context.close()
   })
@@ -379,7 +371,7 @@ describe('what this computer can take back', () => {
             return toastBox && composerBox ? composerBox.y - (toastBox.y + toastBox.height) : Number.NEGATIVE_INFINITY
           })
           .toBeGreaterThanOrEqual(0)
-        await motionDone(page)
+        await motionEnded(page)
         await page.screenshot({ path: `${OUTPUT}/${name}--${viewport.name}.png` })
       }
       await clearOfComposer('toast')

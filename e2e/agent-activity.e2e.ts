@@ -16,7 +16,7 @@ import type {
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow } from './helpers/layout.ts'
+import { motionEnded, noHorizontalOverflow } from './helpers/layout.ts'
 import { stillMotion } from './helpers/visual.ts'
 
 const OUT = 'test-results/agent-activity'
@@ -29,15 +29,6 @@ async function fullScopeBrowser(page: Page, host: TestHost, owner: TestDevice, n
   await page.reload()
   await connected(page)
 }
-const still = (page: Page) =>
-  page.evaluate(() =>
-    Promise.all(
-      document
-        .getAnimations()
-        .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
-        .map(animation => animation.finished.catch(() => undefined)),
-    ),
-  )
 const resultCard = (page: Page) => page.getByRole('group', { name: '定时结果：早间精选' })
 const proposalRow = (page: Page) => page.getByRole('group', { name: '定时提议' })
 const profileOf = (page: Page) => page.getByRole('region', { name: '资讯 的资料', exact: true }).last()
@@ -155,7 +146,7 @@ it('a run comes back to the conversation as a card, the Agent proposes a schedul
     // The card is no message: the topic's own history is the two turns of the conversation.
     expect(detail.messages.filter(message => message.role === 'user')).toHaveLength(1)
     await card.scrollIntoViewIfNeeded()
-    await still(page)
+    await motionEnded(page)
     await page.screenshot({ path: `${OUT}/card-1440-light.png` })
 
     // 打开运行 opens the run's session.
@@ -177,7 +168,7 @@ it('a run comes back to the conversation as a card, the Agent proposes a schedul
     await form.getByRole('button', { name: /^项目.*家/u }).waitFor()
     await form.getByRole('button', { name: /^项目/u }).click()
     await page.getByRole('menuitemradio', { name: 'news', exact: true }).click()
-    await still(page)
+    await motionEnded(page)
     await page.screenshot({ path: `${OUT}/editor-prefilled-1440-light.png` })
     // Under the default unattended ceiling (L3) the added Harness may run schedules, so saving creates it switched on.
     await form.getByRole('button', { name: '创建', exact: true }).click()
@@ -209,13 +200,13 @@ it('a run comes back to the conversation as a card, the Agent proposes a schedul
     await profile.getByText(/定时结果 · 早间精选/u).waitFor()
     await profile.getByText('提议定时').waitFor()
     await profile.getByText(/开始聊天 ·/u).waitFor()
-    await still(page)
+    await motionEnded(page)
     await page.screenshot({ path: `${OUT}/activity-1440-light.png` })
     // The topic changed nothing itself: what the run wrote into the shared folder is the run's, not the topic's.
     const topicTitle = (await owner.json<TaskDetail>(`tasks/${topic.id}`)).summary.title
     expect(await profile.locator('.agent-library-group').count()).toBe(1)
     expect(await profile.getByRole('region', { name: topicTitle }).count()).toBe(0)
-    await still(page)
+    await motionEnded(page)
     await page.screenshot({ path: `${OUT}/library-1440-light.png` })
     await group.getByRole('button', { name: 'agent-edit.txt' }).click()
     await page.locator('.transcript-shell').getByText(runPrompt, { exact: true }).waitFor()
@@ -279,19 +270,19 @@ it('a run comes back to the conversation as a card, the Agent proposes a schedul
               ),
           )
           .toBe(true)
-        await still(view)
+        await motionEnded(view)
         await noHorizontalOverflow(view)
         await view.screenshot({ path: `${OUT}/card-${width}-${scheme}.png` })
         await view.locator('.topbar').getByRole('button', { name: '资讯 的资料', exact: true }).first().click()
         const panel = profileOf(view)
         await panel.getByRole('tab', { name: '资料库', exact: true }).click()
         await panel.getByRole('region', { name: '早间精选' }).waitFor()
-        await still(view)
+        await motionEnded(view)
         await noHorizontalOverflow(view)
         await view.screenshot({ path: `${OUT}/library-${width}-${scheme}.png` })
         await panel.getByRole('button', { name: '最近记录', exact: true }).click()
         await panel.getByText(/定时结果 · 早间精选/u).waitFor()
-        await still(view)
+        await motionEnded(view)
         await noHorizontalOverflow(view)
         await view.screenshot({ path: `${OUT}/activity-${width}-${scheme}.png` })
         await sized.close()
@@ -306,7 +297,7 @@ it('a run comes back to the conversation as a card, the Agent proposes a schedul
         await failed.getByText('已中断').waitFor()
         await failed.getByText(/进程意外退出/u).waitFor()
         await failed.getByRole('button', { name: '立即运行', exact: true }).waitFor()
-        await still(other)
+        await motionEnded(other)
         await noHorizontalOverflow(other)
         await other.screenshot({ path: `${OUT}/waiting-failed-${width}-${scheme}.png` })
         await fresh.close()
