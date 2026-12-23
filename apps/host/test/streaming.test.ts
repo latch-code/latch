@@ -697,8 +697,8 @@ describe('streamed task state', () => {
         await delay(270)
         await readAtLeast(16 * 1024)
       }
-      while (!transcript.includes('-done')) await readAtLeast(1)
-      expect(transcript).toContain('Follow-up while draining')
+      // A broadcast of the first update that reads the session late already carries the new text, before the new title.
+      while (!transcript.includes('-done') || !transcript.includes('Follow-up while draining')) await readAtLeast(1)
       const connection = await traffic()
       expect(connection?.closedAt).toBeUndefined()
       if (slowReads) expect(connection?.drainWaits).toBeGreaterThan(0)
