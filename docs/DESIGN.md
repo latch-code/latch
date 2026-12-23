@@ -95,7 +95,7 @@ Latch 是跨设备的 Agent 工作台：任务在 Host 上运行，人从桌面�
 - `custom` 只收外观文档编译出的允许令牌（[CUSTOMIZATION.md](CUSTOMIZATION.md)）。
 - [base.css](../packages/ui/src/base.css)（元素默认样式、焦点环、减少动效）在 base；每个原语的样式表（`packages/ui/src/styles/`）在 ui。
 - 页面的样式表每个都在一个层里：共用部件 `ui.css` 在 ui，布局与界面在 app（子层顺序见 [app-layers.css](../apps/web/src/styles/app-layers.css)，与加载先后无关；后面的子层也总是胜过前面的，所以让部件适应某一处的规则写在画出它最终样子的子层，`apps/web/test/styles.test.ts`），`auth.css`、`confirm.css` 与 `security*.css` 在 security。
-- 样式随代码到：登录页和框架的在 [index.css](../apps/web/src/styles/index.css)；`styles/lazy/` 里主界面自己会画到的（对话里的提议、团队卡、图片与文件、面板外框）由 [AuthenticatedShell.tsx](../apps/web/src/shell/AuthenticatedShell.tsx) 一并引入，其余由各自按需加载的入口引入。同一条规则只写一处；画了却没带样式表的由 `apps/web/test/styles.test.ts` 报出。
+- 样式随代码到：登录页和框架的在 [index.css](../apps/web/src/styles/index.css)；`styles/lazy/` 里工作台各界面（对话、设置、看板、我的 Agent、插件市场与右侧栏面板）的样式表由 [AuthenticatedShell.tsx](../apps/web/src/shell/AuthenticatedShell.tsx) 一并引入，一次性引导等按需加载入口的样式表由其自身引入。同一条规则只写一处；画了却没带样式表的由 `apps/web/test/styles.test.ts` 报出。
 - 页面可以在 app 层按位置调整原语。新增的安全界面放进 security 层。
 
 **一处变化只重算它自己。** 页面常有上百行会话与很长的对话，规则写得太宽，来一条消息、滚动一下或按一个键就要重算整页的样式。前三条由 `apps/web/test/styles.test.ts` 检查。

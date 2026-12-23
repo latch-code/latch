@@ -874,7 +874,20 @@ describe('streamed task state', () => {
       listings.mockRestore()
     })
     const fgEvents = await events(device, `?sessionId=${fg.summary.id}&activity=1`)
-    await vi.waitFor(() => expect(fgEvents.length).toBeGreaterThanOrEqual(1))
+    const dirEvents = await events(device, '?directory=1')
+    await vi.waitFor(() => {
+      expect(fgEvents.length).toBeGreaterThanOrEqual(1)
+      expect(dirEvents.length).toBeGreaterThanOrEqual(1)
+    })
+    const snapshotResponse = await device.request('snapshot')
+    expect(snapshotResponse.status).toBe(200)
+    const renewHeader = snapshotResponse.headers.get('x-latch-renew-after')
+    expect(renewHeader).toBeTruthy()
+    const snapshotEtag = snapshotResponse.headers.get('etag')
+    expect(snapshotEtag).toBeTruthy()
+    const notModifiedSnapshot = await device.request('snapshot', { headers: { 'if-none-match': snapshotEtag! } })
+    expect(notModifiedSnapshot.status).toBe(304)
+    expect(notModifiedSnapshot.headers.get('x-latch-renew-after')).toBe(renewHeader)
     detailCalls.length = 0
 
     // First background update establishes its summary signature and invalidates once.
@@ -979,14 +992,19 @@ describe('streamed task state', () => {
     notify(bg.summary.id)
     await vi.waitFor(() => expect(backgroundEvents(fgEvents)).toHaveLength(countBefore + 7))
     bg.summary = { ...bg.summary, live: { ...bg.summary.live!, activity: 'tool', since: ts(18_000), lastEventAt: ts(18_000) } }
+    const dirCountBeforePrivatePhase = backgroundEvents(dirEvents).length
     notify(bg.summary.id)
     await vi.waitFor(() => expect(backgroundEvents(fgEvents)).toHaveLength(countBefore + 8))
     expect(backgroundEvents(fgEvents).at(-1)?.activityUpdate).toBeUndefined()
     fg.summary = { ...fg.summary, title: 'Public update after the private changes' }
     notify(fg.summary.id)
-    await vi.waitFor(() =>
-      expect(narrowEvents.some(event => event.type === 'tasks-invalidated' && event.sessionId === fg.summary.id)).toBe(true),
-    )
+    await vi.waitFor(() => {
+      expect(narrowEvents.some(event => event.type === 'tasks-invalidated' && event.sessionId === fg.summary.id)).toBe(true)
+      expect(dirEvents.some(event => event.type === 'tasks-invalidated' && event.sessionId === fg.summary.id)).toBe(true)
+    })
     expect(backgroundEvents(narrowEvents)).toHaveLength(countBefore + 6)
+    // Directory stream received the real start/approval/completion/private-start invalidations (4 total), skipping all phase-only ticks.
+    expect(backgroundEvents(dirEvents)).toHaveLength(dirCountBeforePrivatePhase)
+    expect(backgroundEvents(dirEvents)).toHaveLength(4)
   })
 })

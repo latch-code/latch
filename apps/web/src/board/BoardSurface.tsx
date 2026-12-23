@@ -1,4 +1,3 @@
-import '../styles/lazy/item-thread.css'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import {
   CARD_NOTE_CHARS,

@@ -1621,6 +1621,12 @@ function createShellProxy(options) {
       return upstream(request.method, target.path, headers, body, undefined, request.signal)
     }
     let result = await send()
+    const status = result.response.statusCode ?? 0
+    if (renewAfter === 0 && used !== undefined && status >= 200 && status < 400) {
+      const reported = result.response.headers['x-latch-renew-after']
+      const parsed = typeof reported === 'string' ? Date.parse(reported) : NaN
+      if (Number.isFinite(parsed) && parsed > 0) renewAfter = parsed
+    }
     if (result.response.statusCode === 401) {
       let failure = await bufferUpstream(result)
       let action = authFailureAction(401, failure.json)
@@ -1907,6 +1913,7 @@ function createShellProxy(options) {
     previewFrame,
     shellRequest,
     renew,
+    renewIfDue: () => (renewDue() ? renew() : Promise.resolve(false)),
     resetRenewalBackoff,
     browserInvitation,
     computerInvitation,

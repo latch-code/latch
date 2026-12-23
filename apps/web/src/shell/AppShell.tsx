@@ -37,7 +37,7 @@ import { PhoneTabBar } from './PhoneTabBar.tsx'
 import { NotificationCenter } from './NotificationCenter.tsx'
 import { TitleBar } from './TitleBar.tsx'
 import { RIGHT_PANEL_MIN } from './panelLayout.ts'
-import { deferredComponent, preloadWhenIdle } from '../components/DeferredContent.tsx'
+import { preloadWhenIdle } from '../components/DeferredContent.tsx'
 import { preloadFileTypeIcons } from '../components/FileTypeIcon.tsx'
 import {
   AgentsPage,
@@ -52,14 +52,15 @@ import {
 import { listedAgents } from '../agents/model.ts'
 import { ShellNewAgent, shellSidebarLinks, shellSpaces } from './SpaceNav.tsx'
 import { ConversationView } from './ConversationView.tsx'
-import { Overlays, preloadShellPalette } from './Overlays.tsx'
+import { Overlays } from './Overlays.tsx'
 import { OnboardingLayer } from '../onboarding/OnboardingLayer.tsx'
 import { canOfferCloudHandoff } from '../handoffs/canOfferCloudHandoff.ts'
-import type { CloudHandoffDialog as CloudHandoffDialogView } from '../handoffs/CloudHandoffDialog.tsx'
+import { CloudHandoffDialog } from '../handoffs/CloudHandoffDialog.tsx'
 import { EditLeaveGuard } from '../preview/EditLeaveGuard.tsx'
 import { EditorChooser } from '../components/OpenInEditor.tsx'
 import { RightPanel, SessionDraftEntry } from './RightPanel.tsx'
 import { TerminalDock } from './TerminalDock.tsx'
+import { LazyTerminalPanel } from '../panel/terminal/LazyTerminal.tsx'
 import { workbenchPanes } from './WorkbenchPanes.tsx'
 import { useStagingWrites } from '../panel/changes/useStaging.ts'
 import { DraftFilePanel } from './DraftFilePanel.tsx'
@@ -86,12 +87,6 @@ import { canEditPluginPackages } from '../settings/pluginAssets.ts'
 import { shellComputers, type ComputersView } from '../core/shell.ts'
 
 type Harness = ReturnType<typeof useHarness>
-
-const LazyCloudHandoffDialog = deferredComponent<Parameters<typeof CloudHandoffDialogView>[0]>(
-  () => import('../handoffs/CloudHandoffDialog.tsx').then(module => ({ default: module.CloudHandoffDialog })),
-  () => SHELL_COPY.settings,
-  () => null,
-)
 
 /**
  * The signed-in shell of one computer. Mounted once per device identity, so per-device state starts fresh, and bound to
@@ -227,20 +222,11 @@ export function AppShell({
   const homeShell = { ...shell, ...shell.homeComposerState }
   const panes = workbenchPanes(shell)
   const counts = useMemo(() => boardCounts(listed.tasks, listed.items), [listed.tasks, listed.items])
-  const agentsPending = shell.space === 'agents' || shell.waits.agents
-  const boardPending = shell.preferences.workView === 'board' || counts.attention > 0
-  // Warm file previews, file-type icons, palette, and warranted alternate surfaces once idle and connected.
+  // Warm heavy optional preview, terminal, and file-icon sprite assets once idle and connected.
   useEffect(() => {
     if (connection !== 'connected') return undefined
-    return preloadWhenIdle(
-      FilePreview,
-      DocumentPreview,
-      { preload: () => void preloadFileTypeIcons() },
-      { preload: preloadShellPalette },
-      ...(agentsPending ? [AgentsPage, AgentsSpaceList] : []),
-      ...(boardPending ? [BoardSurface] : []),
-    )
-  }, [connection, agentsPending, boardPending])
+    return preloadWhenIdle(FilePreview, DocumentPreview, LazyTerminalPanel, { preload: () => void preloadFileTypeIcons() })
+  }, [connection])
   const [profileVisited, setProfileVisited] = useState(false)
   if (shell.profileShown && !profileVisited) setProfileVisited(true)
   const hasSettings = entries.includes('settings')
@@ -1144,7 +1130,7 @@ export function AppShell({
                 {phone && <DraftFilePanel shell={shell} />}
               </OnStage>
               <Overlays shell={shell} />
-              {cloudHandoffOpen && canOfferCloudHandoff(shell) && <LazyCloudHandoffDialog shell={shell} onClose={closeCloudHandoff} />}
+              {cloudHandoffOpen && canOfferCloudHandoff(shell) && <CloudHandoffDialog shell={shell} onClose={closeCloudHandoff} />}
               {ssh.dialogs}
               {/* The window's own, asked for from any computer's workbench: drawn once, by this Mac's shell. */}
               {!layer && <OnboardingLayer shell={shell} />}

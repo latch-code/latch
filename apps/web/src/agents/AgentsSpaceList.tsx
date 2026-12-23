@@ -1,4 +1,3 @@
-import '../styles/lazy/agent-rooms.css'
 import { buildRemoteFeedItems, buildRemotePinnedItems, RemoteComputersFooter, RemoteUnifiedRow } from './ComputerAgents.tsx'
 import { currentShell } from '../core/shell.ts'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'

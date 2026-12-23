@@ -18,7 +18,7 @@ interface Chunk {
 }
 
 describe('production entry loading graph', () => {
-  it('keeps optional settings, QR encoders, document engines, file previews, 看板 and 我的 Agent out of the initial static JavaScript graph', async () => {
+  it('bundles the core workbench and settings eagerly without chunk waterfalls while keeping heavy engines lazy', async () => {
     const chunks: Chunk[] = []
     vi.stubEnv('NODE_ENV', 'production')
     // Mirror production chunk selection without running the disk-writing frame and compression plugin.
@@ -78,13 +78,10 @@ describe('production entry loading graph', () => {
     }
     // A cross-chunk cycle can read another entry's uninitialized exports even when the source graph worked.
     closureOf(chunks)
+    expect(chunks.length, 'production build must not fragment into micro-chunk waterfalls').toBeLessThanOrEqual(45)
     const loaded = closureOf(chunks.filter(chunk => chunk.entry))
     const initial = new Set(loaded.map(chunk => chunk.file))
     const modules = loaded.flatMap(chunk => chunk.modules)
-    const authRoot = chunks.find(chunk => chunk.modules.some(module => module.id.includes('shell/AuthenticatedShell.tsx')))
-    expect(authRoot, 'AuthenticatedShell must be emitted as a lazy chunk').toBeDefined()
-    const authLoaded = closureOf(authRoot ? [authRoot] : [])
-    const authModules = authLoaded.flatMap(chunk => chunk.modules)
     const report = {
       scope:
         'Production JS static-import graph. Dynamic import edges are reported separately; this does not measure network latency, parse time or first paint.',
@@ -93,26 +90,17 @@ describe('production entry loading graph', () => {
       initialBytes: loaded.reduce((sum, item) => sum + item.bytes, 0),
       initialGzipBytes: loaded.reduce((sum, item) => sum + item.gzipBytes, 0),
       initialModules: modules,
-      authenticatedBytes: authLoaded.reduce((sum, item) => sum + item.bytes, 0),
-      authenticatedGzipBytes: authLoaded.reduce((sum, item) => sum + item.gzipBytes, 0),
       chunks,
     }
     await mkdir(resolve('test-results/bundle-loading'), { recursive: true })
     await writeFile(resolve('test-results/bundle-loading/report.json'), `${JSON.stringify(report, null, 2)}\n`)
     const ids = modules.map(module => module.id)
-    const authIds = authModules.map(module => module.id)
-    // Unauthenticated cold boot loads EnrollmentPage and keeps the authenticated workbench out of the initial static graph.
-    expect(ids.some(id => id.includes('components/EnrollmentPage.tsx'))).toBe(true)
-    expect(ids.filter(id => id.includes('shell/AuthenticatedShell.tsx'))).toEqual([])
-    expect(ids.filter(id => id.includes('shell/AppShell.tsx'))).toEqual([])
-    expect(ids.filter(id => id.includes('src/MessageContent.tsx'))).toEqual([])
-    expect(ids.filter(id => id.includes('preview/mediaCache.ts'))).toEqual([])
-    const onboarding = closureOf(chunks.filter(chunk => chunk.modules.some(module => module.id.includes('onboarding/OnboardingFlow.tsx'))))
-    expect(onboarding.length).toBeGreaterThan(0)
-    expect(onboarding.flatMap(chunk => chunk.modules).filter(module => module.id.includes('settings/GeneralSettings.tsx'))).toEqual([])
-    // The authenticated workbench loads MessageContent and keeps optional routes/panels out of its static graph.
-    expect(authIds.some(id => id.includes('src/MessageContent.tsx'))).toBe(true)
-    const optionalModules = [
+    // Core enrollment, workbench, settings sections, right-panel tabs, and usage surface are ready in 0 additional chunk round-trips.
+    const eagerModules = [
+      'components/EnrollmentPage.tsx',
+      'shell/AuthenticatedShell.tsx',
+      'shell/AppShell.tsx',
+      'src/MessageContent.tsx',
       'settings/SettingsPage.tsx',
       'settings/GeneralSettings.tsx',
       'settings/McpSettings.tsx',
@@ -121,16 +109,6 @@ describe('production entry loading graph', () => {
       'settings/devices/PhoneDevicesPage.tsx',
       'settings/AgentsSettings.tsx',
       'settings/ProvidersSettings.tsx',
-      '/qrcode/',
-      '/pdfjs-dist/',
-      '/katex/',
-      '/mermaid/',
-      '/@xterm/',
-      'preview/FilePreview.tsx',
-      'preview/FileEditor.tsx',
-      'preview/DocumentPreview.tsx',
-      'preview/SheetGrid.tsx',
-      '/@tanstack/react-virtual/',
       'agents/AgentsPage.tsx',
       'board/BoardSurface.tsx',
       'panel/changes/ChangesPanel.tsx',
@@ -140,14 +118,34 @@ describe('production entry loading graph', () => {
       'usage/UsageSurfaceBody.tsx',
       'components/fileTypeIcons.ts',
     ]
+    for (const eager of eagerModules) {
+      expect(
+        ids.some(id => id.includes(eager)),
+        `${eager} must be bundled in the initial workbench graph`,
+      ).toBe(true)
+    }
+    const onboarding = chunks.filter(chunk => chunk.modules.some(module => module.id.includes('onboarding/OnboardingFlow.tsx')))
+    expect(onboarding.length).toBeGreaterThan(0)
+    // Heavy optional rendering/document/terminal engines and one-time setup flows remain lazy.
+    const optionalModules = [
+      '/qrcode/',
+      '/pdfjs-dist/',
+      '/katex/',
+      '/mermaid/',
+      '/@xterm/',
+      '/@tanstack/react-virtual/',
+      'preview/FilePreview.tsx',
+      'preview/FileEditor.tsx',
+      'preview/DocumentPreview.tsx',
+      'preview/SheetGrid.tsx',
+      'panel/terminal/TerminalPanel.tsx',
+      'onboarding/OnboardingFlow.tsx',
+      'shell/SshToolsDialog.tsx',
+    ]
     for (const optional of optionalModules) {
       expect(
         ids.filter(id => id.includes(optional)),
         `${optional} must not load in the initial static graph`,
-      ).toEqual([])
-      expect(
-        authIds.filter(id => id.includes(optional)),
-        `${optional} must load only on demand after authentication`,
       ).toEqual([])
     }
   }, 15_000)

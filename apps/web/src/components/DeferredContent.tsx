@@ -58,6 +58,13 @@ function DeferredFailure({ label, importFailed, retry }: { label: string; import
 /** A deferred body that can be fetched before it is shown: `preload` starts the download and never throws. */
 export type DeferredComponent<P extends object> = FunctionComponent<P> & { preload: () => void }
 
+/** Wraps an already-bundled synchronous component in the `DeferredComponent` interface with zero Suspense overhead. */
+export function eagerComponent<P extends object>(Component: FunctionComponent<P>): DeferredComponent<P> {
+  return Object.assign((props: P) => <Component {...props} />, {
+    preload: () => {},
+  })
+}
+
 /**
  * Fetches deferred bodies once the page is idle, so the first time one is opened it draws at once. Returns the cleanup for
  * an effect.

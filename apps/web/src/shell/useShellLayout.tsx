@@ -136,7 +136,7 @@ import {
   type SessionFilter,
 } from '../sessions.ts'
 import { connectionWords, hostNoticeCopy } from '../core/hostState.ts'
-import { useGrace, useLatched } from '../core/grace.ts'
+import { GRACE_DELAY_MS, useGrace, useLatched } from '../core/grace.ts'
 import { hostNow } from '../core/hostClock.ts'
 import { computerLabel } from '../core/securityCopy.ts'
 import { deviceAccess, hostView, isHeadlessHost } from '../core/permissions.ts'
@@ -3898,6 +3898,8 @@ export function useShellLayout({
   // A reconnect that ends within a second is never shown, and a notice once shown stays long enough to read. What will not
   // pass by itself (no network, the Host's own word, main's view of it, the Host answering with an error) shows at once.
   const failureKind = harness.failure?.kind
+  // While `/snapshot` answers without error (`failure === null`), allow a slightly wider 2.5 s window for an SSE rotation
+  // and its authority check to settle silently before showing 「实时更新已中断，正在重连…」; real failures keep 0 ms / 1 s.
   const connectionProblem = useGrace(
     connectionTrouble,
     connection === 'offline'
@@ -3905,6 +3907,7 @@ export function useShellLayout({
       || hostProblem !== null
       || failureKind === 'host-error'
       || failureKind === 'refused',
+    harness.failure === null ? 2_500 : GRACE_DELAY_MS,
   )
   /** The connection as indicators draw it: healthy until the problem shows, and the problem's own state while it stays. */
   const troubleShown = useLatched<ConnectionStatus>(connection === 'offline' ? 'offline' : 'reconnecting', connectionTrouble)

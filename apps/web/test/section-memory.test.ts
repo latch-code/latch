@@ -5,6 +5,8 @@ import { afterEach, expect, it } from 'vitest'
 import type { McpServersResponse } from '@latch-code/protocol'
 import { SettingsNavigationProvider } from '../src/settings/navigation.tsx'
 import { SectionMemory, useSectionRead } from '../src/settings/sectionMemory.ts'
+import { sharedModelReads, sharedSectionMemory } from '../src/settings/SettingsPage.tsx'
+import { bindAllAuthorities } from '../src/core/authorityRegistry.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -81,4 +83,21 @@ it('takes a kept list away when the section clears it, as a denied read does', (
   section.set(null)
   expect(section.text()).toBe('nothing yet')
   expect(memory.get('mcp')).toBeUndefined()
+})
+
+it('reuses authority-scoped settings caches across reopenings and purges them synchronously when authority changes', () => {
+  bindAllAuthorities('auth-1')
+  const memory = sharedSectionMemory('aud-1')
+  const modelReads = sharedModelReads('aud-1')
+  memory.keep('mcp', read(7))
+  expect(sharedSectionMemory('aud-1')).toBe(memory)
+  expect(sharedSectionMemory('aud-1').get('mcp')?.revision).toBe(7)
+  expect(sharedModelReads('aud-1')).toBe(modelReads)
+
+  // Authority change or sign-out clears every retained settings cache immediately.
+  bindAllAuthorities('auth-2')
+  expect(sharedSectionMemory('aud-1')).not.toBe(memory)
+  expect(sharedSectionMemory('aud-1').get('mcp')).toBeUndefined()
+  expect(sharedModelReads('aud-1')).not.toBe(modelReads)
+  bindAllAuthorities(null)
 })

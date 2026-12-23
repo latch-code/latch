@@ -74,6 +74,7 @@ export class SessionObservations {
   ): {
     summaryChanged: boolean
     attentionChanged: boolean
+    phaseOnly: boolean
     activityUpdate: ChangeEvent['activityUpdate']
   } {
     const { id, live } = summary
@@ -138,7 +139,7 @@ export class SessionObservations {
         baseRevision: activityUpdate?.baseRevision ?? revision,
       })
     }
-    return { summaryChanged, attentionChanged, activityUpdate }
+    return { summaryChanged, attentionChanged, phaseOnly: Boolean(phaseOnly), activityUpdate }
   }
 
   forget(sessionId: string): void {

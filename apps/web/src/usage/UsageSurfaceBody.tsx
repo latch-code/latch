@@ -3,7 +3,8 @@ import type { AppSnapshot, HarnessInfo, UsageSummary } from '@latch-code/protoco
 import { Button, ModalHeader, SegmentedControl, Spinner } from '@latch-code/ui'
 import { HarnessTile } from '../components/BrandTile.tsx'
 import { harnessName } from '../composerChoice.ts'
-import { dateTime } from '../format.ts'
+import { dateTime, formatTokens } from '../format.ts'
+import { costsText } from '../settings/modelSpend.ts'
 import { hostNow, useTicker } from '../core/hostClock.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { LimitWindow } from './LimitWindow.tsx'
@@ -12,8 +13,107 @@ import { harnessLimits, LIMIT_WORDS, type LimitView } from './limits.ts'
 import { usageTotals, type UsageTotals } from './usage.ts'
 import { closeUsage, openUsage, readUsage, refreshLimits, type UsageRequest, type UsageView as View } from './surface.ts'
 import { UsageView } from './UsageView.tsx'
-import { NoLimits, RecentUse } from './UsageSurface.tsx'
 import { defineCopy, formatNumber, listText, plural } from '../core/i18n.ts'
+
+const ROW_COPY = defineCopy(
+  {
+    reading: '正在读取额度',
+    signedOut: '未登录',
+    missingKey: '无 API 密钥',
+    readFailed: '读取失败',
+    retry: '重试',
+    afterTurn: '只在对话中报告',
+    notAdded: '未添加',
+    noReport: '尚未报告额度',
+    recent: '近 7 天',
+    turns: (value1: string | number) => `${value1} 轮`,
+    tokens: (value1: string | number) => `${value1} tokens`,
+    recentTip: (name: string) => `${name} 经 Latch 的用量`,
+  },
+  {
+    reading: 'Reading limits',
+    signedOut: 'Signed out',
+    missingKey: 'No API key',
+    readFailed: "Couldn't read limits",
+    retry: 'Retry',
+    afterTurn: 'Reported during conversations',
+    notAdded: 'Not added',
+    noReport: 'No limits reported yet',
+    recent: 'Last 7 days',
+    turns: (value1: string | number) => `${value1} turns`,
+    tokens: (value1: string | number) => `${value1} tokens`,
+    recentTip: (name: string) => `${name} usage through Latch`,
+  },
+)
+
+/**
+ * What a Harness's row says while it has no figure: reading, why there is none, or that it reports only in a turn.
+ * `reading`: this view asked the Host to read it and has not heard the end of that yet.
+ */
+export function NoLimits({ harness, asks, reading }: { harness: HarnessInfo; asks: boolean; reading: boolean }) {
+  const api = useApi()
+  const read = harness.quotaRead
+  if (read?.running)
+    return (
+      <p className="usage-muted usage-reading">
+        <Spinner size={12} label={ROW_COPY.reading} />
+      </p>
+    )
+  if (read?.failed?.reason === 'login') return <p className="usage-muted">{ROW_COPY.signedOut}</p>
+  if (read?.failed?.reason === 'no-key') return <p className="usage-muted">{ROW_COPY.missingKey}</p>
+  if (read?.failed)
+    return (
+      <p className="usage-muted usage-retry">
+        <span>{ROW_COPY.readFailed}</span>
+        {asks && (
+          <>
+            <span aria-hidden="true">·</span>
+            <Button
+              size="xs"
+              variant="link"
+              onClick={() => {
+                void refreshLimits(api, [harness.id], true)
+              }}>
+              {ROW_COPY.retry}
+            </Button>
+          </>
+        )}
+      </p>
+    )
+  if (read?.afterTurn) return <p className="usage-muted">{ROW_COPY.afterTurn}</p>
+  if (reading)
+    return (
+      <p className="usage-muted usage-reading">
+        <Spinner size={12} label={ROW_COPY.reading} />
+      </p>
+    )
+  // A preset not added yet is never read.
+  if (harness.offer) return <p className="usage-muted">{ROW_COPY.notAdded}</p>
+  return <p className="usage-muted">{ROW_COPY.noReport}</p>
+}
+
+/** A Harness with no figure of its plan: what it used through Latch lately, opening its usage. */
+export function RecentUse({ harness, totals }: { harness: HarnessInfo; totals: UsageTotals }) {
+  const api = useApi()
+  const parts = [
+    ROW_COPY.recent,
+    totals.turns > 0 ? ROW_COPY.turns(formatNumber(totals.turns)) : undefined,
+    totals.tokens !== undefined ? ROW_COPY.tokens(formatTokens(totals.tokens)) : undefined,
+    costsText(totals.cost),
+  ].filter((part): part is string => part !== undefined)
+  return (
+    <Button
+      size="xs"
+      variant="link"
+      className="usage-recent"
+      title={ROW_COPY.recentTip(harnessName(harness))}
+      onClick={() => {
+        openUsage(api, { view: 'usage', harnessId: harness.id })
+      }}>
+      {parts.join(' · ')}
+    </Button>
+  )
+}
 
 const COPY = defineCopy(
   {

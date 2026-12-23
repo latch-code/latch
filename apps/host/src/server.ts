@@ -4900,6 +4900,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const pendingRoomLive = new Map<string, number>()
     const sessionObservations = new SessionObservations()
     const webInvalidations = new WeakMap<ChangeEvent, ChangeEvent>()
+    const phaseInvalidations = new WeakSet<ChangeEvent>()
     // One decision per approval at a time, so a retried request sees the first one's outcome.
     const decisionLocks = new Map<string, Promise<void>>()
     // One answer per cancel request at a time, so a copy sent while the first is settling gets the same receipt.
@@ -17867,8 +17868,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // A connection can join while an older batch awaits an external Bridge.
       // Equal revisions are valid for different events in the same batch.
       if (event.revision < stream.lastSentRevision) return
-      // Tool/model phase changes and live room text do not change the desktop directory.
-      if (stream.directoryOnly && event.type === 'tasks-invalidated' && (webInvalidations.has(event) || event.roomLive)) return
+      // Tool/model phase changes and live room text do not change the desktop directory or attention notifications.
+      if (
+        stream.directoryOnly
+        && event.type === 'tasks-invalidated'
+        && (phaseInvalidations.has(event) || webInvalidations.has(event) || event.roomLive)
+      )
+        return
       // Backpressure-aware coalescing: never stack another large frame onto an actively draining socket. Defer to the
       // latest state until `'drain'`, while still disconnecting truly stalled/unread peers once their grace window lapses.
       let progress = recordDrainProgress(res, stream)
@@ -18158,9 +18164,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return { ...result, isPrivate }
     }
 
-    function publishInvalidation(sessionId: string, revision: number, isPrivate: boolean, activityUpdate: ChangeEvent['activityUpdate']) {
+    function publishInvalidation(
+      sessionId: string,
+      revision: number,
+      isPrivate: boolean,
+      activityUpdate: ChangeEvent['activityUpdate'],
+      phaseOnly = false,
+    ) {
       const event = nativeReplay.publish({ type: 'tasks-invalidated', instanceId, revision, sessionId })
       if (isPrivate) privateHints.add(event)
+      if (phaseOnly && event.type === 'tasks-invalidated') phaseInvalidations.add(event)
       if (activityUpdate && event.type === 'tasks-invalidated') webInvalidations.set(event, { ...event, activityUpdate })
       return event
     }
@@ -18274,20 +18287,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               if (nativeBodyHeld(sessionId)) queueChange(sessionId)
               else nativeBodyLeftOut(sessionId, globalRevision, privateSession(item.summary) || hub!.agentPrivate(sessionId))
             }
-            const { summaryChanged, attentionChanged, isPrivate, activityUpdate } = observeSummary(
+            const { summaryChanged, attentionChanged, phaseOnly, isPrivate, activityUpdate } = observeSummary(
               item.summary,
               item.approvals,
               globalRevision,
             )
             anyAttentionChanged ||= attentionChanged
             if (summaryChanged) {
-              const invalidated = publishInvalidation(sessionId, globalRevision, isPrivate, activityUpdate)
+              const invalidated = publishInvalidation(sessionId, globalRevision, isPrivate, activityUpdate, phaseOnly)
               for (const [res, stream] of streams) if (stream.sessionId !== sessionId) send(res, invalidated)
             }
             continue
           }
           const { detail } = item
-          const { summaryChanged, attentionChanged, isPrivate, activityUpdate } = observeSummary(
+          const { summaryChanged, attentionChanged, phaseOnly, isPrivate, activityUpdate } = observeSummary(
             detail.summary,
             detail.approvals,
             globalRevision,
@@ -18327,7 +18340,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             const filesEvent = project(filesTaskContent(source, inside, cacheScope))
             filesEvents.set(event, filesEvent)
           }
-          const invalidated = summaryChanged ? publishInvalidation(sessionId, globalRevision, isPrivate, activityUpdate) : undefined
+          const invalidated = summaryChanged
+            ? publishInvalidation(sessionId, globalRevision, isPrivate, activityUpdate, phaseOnly)
+            : undefined
           // Recorded with the event, so a replay after the session is gone still hides it.
           if (retained.type === 'refresh' && isPrivate) privateHints.add(retained)
           const retainedFrameBytes = retained.type === 'task-state' ? (nativeReplay.frameBytes(retained) ?? Infinity) : Infinity
@@ -22616,7 +22631,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (path === '/link/api/providers' && method === 'GET') {
         requireScope(caller, 'admin')
         // Services the person runs say 未运行 when they do not answer, rather than failing a model list.
-        await readOwnedHealth()
+        // `?probe=0` serves the immediate first paint from cached health while the background pass probes live services.
+        const probe = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('probe') !== '0'
+        if (probe) await readOwnedHealth()
         recheck(caller, 'admin')
         json(res, {
           providers: effectiveProviders().map(providerView),
@@ -23086,7 +23103,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
           for (const agent of config.settings().agents) if (recheck || agent.enabled) add(agent)
           if (recheck) for (const preset of AGENT_PRESETS) add(presetRoute(preset.id))
-          await harnessUpdates.settle(sources, UPDATE_WAIT_MS)
+          if (recheck) await harnessUpdates.settle(sources, UPDATE_WAIT_MS)
+          else void harnessUpdates.settle(sources, 0)
         }
         // The account's directory goes only to this Mac's own page, where the person signs in with the CLI itself. The
         // default login's folder goes there too, as the Host's environment (or the definition's own) sets it.
@@ -24909,6 +24927,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             'x-latch-revision': String(snapshotRevision),
             'x-latch-host-time': snapshot.hostTime,
             'x-latch-window': hasBodyWindow() ? '1' : '0',
+            ...(snapshotDevice.renewAfter ? { 'x-latch-renew-after': snapshotDevice.renewAfter } : {}),
             ...(typeof payloadTasksAsOf === 'string' ? { 'x-latch-tasks-as-of': payloadTasksAsOf } : {}),
           })
           res.end()
@@ -24927,6 +24946,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             beforeSend: () => {
               beforeSend()
               res.setHeader('etag', snapshotEtag)
+              if (snapshotDevice.renewAfter) res.setHeader('x-latch-renew-after', snapshotDevice.renewAfter)
             },
           }),
         )

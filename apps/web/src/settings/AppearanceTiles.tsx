@@ -1,4 +1,3 @@
-import '../styles/lazy/appearance-choice.css'
 import { resolveAppearance } from '@latch-code/protocol'
 import {
   Backdrop,

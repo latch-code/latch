@@ -54,10 +54,10 @@ async function loadUsageSurface() {
   return { HostScope, openUsage, UsageSurface }
 }
 
-it('frames the desktop loading state with a modal header, close button, and padded body', async () => {
-  vi.doMock('../src/usage/UsageSurfaceBody.tsx', () => new Promise<never>(() => {}))
+it('renders the desktop modal immediately without an intermediate chunk-load spinner and closes cleanly', async () => {
   const { HostScope, openUsage, UsageSurface } = await loadUsageSurface()
   const api = fakeHostApi()
+  api.mockResolvedValue({ rows: [] } as never)
   act(() => openUsage(api, { view: 'limits' }))
   await act(async () => {
     root.render(
@@ -71,9 +71,8 @@ it('frames the desktop loading state with a modal header, close button, and padd
   const dialog = container.querySelector<HTMLDialogElement>('dialog.usage-surface.ui-modal-dialog')
   expect(dialog).not.toBeNull()
   expect(dialog?.querySelector('.ui-modal-header h2')?.textContent).toBe('额度与用量')
-  const fallback = dialog?.querySelector('.ui-modal-body.usage-surface-fallback')
-  expect(fallback).not.toBeNull()
-  expect(fallback?.querySelector('.ui-loading')?.textContent).toContain('正在加载额度与用量')
+  expect(dialog?.querySelector('.usage-surface-fallback')).toBeNull()
+  expect(dialog?.querySelector('.ui-modal-body.usage-body')).not.toBeNull()
 
   const close = dialog?.querySelector<HTMLButtonElement>('.ui-modal-header button[data-layer-close]')
   expect(close).not.toBeNull()
@@ -83,10 +82,10 @@ it('frames the desktop loading state with a modal header, close button, and padd
   expect(container.querySelector('dialog.usage-surface')).toBeNull()
 })
 
-it('frames the phone loading state inside a bottom sheet header and body', async () => {
-  vi.doMock('../src/usage/UsageSurfaceBody.tsx', () => new Promise<never>(() => {}))
+it('renders the phone bottom sheet immediately without an intermediate chunk-load spinner', async () => {
   const { HostScope, openUsage, UsageSurface } = await loadUsageSurface()
   const api = fakeHostApi()
+  api.mockResolvedValue({ rows: [] } as never)
   act(() => openUsage(api, { view: 'limits' }))
   await act(async () => {
     root.render(
@@ -102,17 +101,14 @@ it('frames the phone loading state inside a bottom sheet header and body', async
   expect(sheet?.querySelector('.ui-sheet-grabber')).not.toBeNull()
   expect(sheet?.querySelector('.ui-sheet-title')?.textContent).toBe('额度与用量')
   expect(sheet?.querySelector('.ui-sheet-close')).not.toBeNull()
-  expect(sheet?.querySelector('.ui-modal-body.usage-surface-fallback > .ui-loading')?.textContent).toContain('正在加载额度与用量')
+  expect(sheet?.querySelector('.usage-surface-fallback')).toBeNull()
+  expect(sheet?.querySelector('.ui-modal-body.usage-body')).not.toBeNull()
 })
 
-it('frames module load failure with the modal header and retry notice inside the body', async () => {
-  vi.doMock('../src/usage/UsageSurfaceBody.tsx', async () => {
-    throw new Error('offline')
-  })
+it('closes the open usage surface immediately when view permission is revoked', async () => {
   const { HostScope, openUsage, UsageSurface } = await loadUsageSurface()
   const api = fakeHostApi()
-  await act(async () => root.unmount())
-  root = createRoot(container, { onCaughtError: () => {} })
+  api.mockResolvedValue({ rows: [] } as never)
   act(() => openUsage(api, { view: 'limits' }))
   await act(async () => {
     root.render(
@@ -121,12 +117,16 @@ it('frames module load failure with the modal header and retry notice inside the
         children: createElement(UsageSurface, { snapshot, access, offline: false, phone: false }),
       }),
     )
-    await new Promise<void>(done => setImmediate(done))
   })
-
-  const dialog = container.querySelector<HTMLDialogElement>('dialog.usage-surface.ui-modal-dialog')
-  expect(dialog?.querySelector('.ui-modal-header h2')?.textContent).toBe('额度与用量')
-  const fallback = dialog?.querySelector('.ui-modal-body.usage-surface-fallback')
-  expect(fallback?.querySelector('.ui-notice[role="alert"]')).not.toBeNull()
-  expect(fallback?.querySelector('button')?.textContent).toBe('重试加载')
+  expect(container.querySelector('dialog.usage-surface')).not.toBeNull()
+  const revoked: DeviceAccess = { ...access, scopes: new Set() }
+  await act(async () => {
+    root.render(
+      createElement(HostScope, {
+        api,
+        children: createElement(UsageSurface, { snapshot, access: revoked, offline: false, phone: false }),
+      }),
+    )
+  })
+  expect(container.querySelector('dialog.usage-surface')).toBeNull()
 })

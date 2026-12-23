@@ -1,4 +1,3 @@
-import '../styles/lazy/customization.css'
 import { useEffect, useMemo, useState } from 'react'
 import {
   DEFAULT_CUSTOMIZATION,

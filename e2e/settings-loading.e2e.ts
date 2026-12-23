@@ -11,7 +11,7 @@ import { closeSettings, noHorizontalOverflow, openEntry, openSection, openSettin
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { promptValue } from './helpers/prompt.ts'
 
-describe('optional settings chunk lifecycle', () => {
+describe('eager settings availability and permission revocation', () => {
   let host: TestHost
   let browser: Browser
   beforeAll(async () => {
@@ -23,116 +23,46 @@ describe('optional settings chunk lifecycle', () => {
     await host?.close()
   })
 
-  it('keeps settings available when an optional module fails and can be retried', async () => {
+  it('opens settings and switches sections immediately with zero lazy settings chunk requests while retaining drafts', async () => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
     const page = await context.newPage()
     page.setDefaultTimeout(10_000)
+    const lazySettingsAssetRequests: string[] = []
     try {
-      await enrollBrowser(page, host, { name: '设置模块失败', scopes: ['view', 'run', 'admin'] })
+      await enrollBrowser(page, host, { name: '设置同步加载', scopes: ['view', 'run', 'admin'] })
       const draft = page.getByRole('textbox', { name: '新会话消息', exact: true })
-      await draft.fill('Keep the draft through a settings module failure')
-      let unavailable = true
-      let moduleRequests = 0
-      await page.route('**/assets/GeneralSettings-*.js', route => {
-        moduleRequests++
-        return unavailable ? route.abort('failed') : route.continue()
+      await draft.fill('Keep the draft while switching settings sections')
+      page.on('request', request => {
+        const pathname = new URL(request.url()).pathname
+        if (/^\/link\/assets\/.*Settings-[^/]+\.js$/u.test(pathname)) lazySettingsAssetRequests.push(pathname)
       })
       const settings = await openSettings(page)
-      const retry = settings.getByRole('button', { name: '重试加载', exact: true })
-      await retry.waitFor()
-      expect(await settings.getByRole('button', { name: '重新载入', exact: true }).count()).toBe(0)
-      await retry.click()
-      await settings.getByText('无法加载通用设置，当前会话和草稿仍保留。', { exact: true }).waitFor()
-      unavailable = false
-      const failedRequests = moduleRequests
-      await retry.click()
-      await expect.poll(() => moduleRequests, { timeout: 3000 }).toBeGreaterThan(failedRequests)
       await settings.getByText('界面语言', { exact: true }).first().waitFor()
-      await closeSettings(settings)
-      expect(await promptValue(draft)).toBe('Keep the draft through a settings module failure')
-    } finally {
-      await context.close()
-    }
-  })
-
-  it('recovers an optional module after its first render fails and reuses it on return', async () => {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
-    const page = await context.newPage()
-    page.setDefaultTimeout(10_000)
-    let moduleRequests = 0
-    try {
-      await page.route('**/link/build.json', route => route.fulfill({ json: { build: '29990101T000000Z-abcdef' } }))
-      await enrollBrowser(page, host, { name: '设置模块重试', scopes: ['view', 'run', 'admin'] })
-      const checkUpdates = page.getByRole('button', { name: '检查更新', exact: true }).filter({ visible: true }).first()
-      await checkUpdates.click()
-      const check = page.getByRole('dialog', { name: '检查更新', exact: true })
-      await check.getByText('有新版页面', { exact: true }).waitFor()
-      await checkUpdates.click()
-      await check.waitFor({ state: 'hidden' })
-      await page.route('**/assets/PluginsSettings-*.js', route => {
-        moduleRequests++
-        return route.fulfill({
-          contentType: 'text/javascript',
-          body: `
-            let canRender = false;
-            document.addEventListener('latch-fixture-plugin-ready', () => { canRender = true; });
-            export function PluginsSettings() {
-              if (!canRender) {
-                document.documentElement.dataset.fixtureSettingsRender = 'failed';
-                throw new Error('Fixture settings render failure');
-              }
-              document.documentElement.dataset.fixtureSettingsRender = 'recovered';
-              return '插件正文已恢复';
-            }
-          `,
-        })
-      })
-      await openEntry(page, '插件')
-      const settings = page.locator('.settings-page')
-      const retry = settings.getByRole('button', { name: '重试加载', exact: true })
-      await retry.waitFor()
-      expect(await settings.getByRole('button', { name: '重新载入', exact: true }).count()).toBe(0)
-      const phase = () => page.locator('html').getAttribute('data-fixture-settings-render')
-      expect(await phase()).toBe('failed')
-      await page.evaluate(() => document.dispatchEvent(new Event('latch-fixture-plugin-ready')))
-      expect(await phase()).toBe('failed')
-      await retry.click()
-      const content = settings.locator('.settings-content')
-      const recovered = content.filter({ hasText: '插件正文已恢复' })
-      await recovered.waitFor()
-      const diagnostics = await content.evaluate(element => ({
-        heading: element.querySelector('h1')?.textContent,
-        directText: [...element.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent),
-        renderPhase: document.documentElement.dataset.fixtureSettingsRender,
-      }))
-      expect(diagnostics.renderPhase).toBe('recovered')
-      expect(await retry.count()).toBe(0)
-      await mkdir(resolve('test-results/client-loading'), { recursive: true })
-      await writeFile(resolve('test-results/client-loading/retry-dom.json'), JSON.stringify(diagnostics, null, 2))
-      await openSection(settings, '通用')
       await openSection(settings, '插件')
-      await recovered.waitFor()
-      expect(moduleRequests).toBe(1)
+      await settings.getByRole('heading', { name: '插件', exact: true }).waitFor()
+      await openSection(settings, 'MCP')
+      await settings.getByRole('heading', { name: 'MCP', exact: true }).waitFor()
+      await openSection(settings, '快捷键')
+      await settings.getByRole('heading', { name: '快捷键', exact: true }).waitFor()
+      expect(lazySettingsAssetRequests).toEqual([])
+      await closeSettings(settings)
+      expect(await promptValue(draft)).toBe('Keep the draft while switching settings sections')
     } finally {
       await context.close()
     }
   })
 
-  it.each([390, 820, 1440])('does not mount a late private section after permission revocation at width %i', async width => {
+  it.each([390, 820, 1440])('unmounts an open private section immediately after permission revocation at width %i', async width => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce', locale: 'zh-CN' })
     const page = await context.newPage()
     const owner = await host.enroll({ listener: 'unix' })
-    let release!: () => void
-    const waiting = new Promise<void>(resolve => {
-      release = resolve
-    })
-    let requested = false
-    let privateReads = 0
+    let postRevokePrivateReads = 0
+    let revoked = false
     try {
       await enrollBrowser(page, host, { name: `加载设置 ${width}`, scopes: ['view', 'run', 'admin'] })
       const device = host.host.security.devices.list().find(item => item.name === `加载设置 ${width}`)!
       const draft = page.getByRole('textbox', { name: '新会话消息', exact: true })
-      await draft.fill('Retain this unsent draft while settings loads')
+      await draft.fill('Retain this unsent draft while settings permissions change')
       const resources = () =>
         page.evaluate(() =>
           performance
@@ -151,44 +81,37 @@ describe('optional settings chunk lifecycle', () => {
         )
       const initial = await resources()
       expect(initial.some(entry => /\/assets\/PluginsSettings-[^/]+\.js/u.test(entry.path))).toBe(false)
-      await page.route('**/assets/PluginsSettings-*.js', async route => {
-        requested = true
-        await waiting
-        await route.continue().catch(() => {})
-      })
       page.on('request', request => {
-        if (new URL(request.url()).pathname === '/link/api/plugins') privateReads++
+        if (revoked && new URL(request.url()).pathname === '/link/api/plugins') postRevokePrivateReads++
       })
       await page.setViewportSize({ width, height: 1000 })
       const settings = page.locator('.settings-page')
       await openEntry(page, '插件')
-      await expect.poll(() => requested).toBe(true)
-      expect(privateReads).toBe(0)
+      await settings.getByRole('heading', { name: '插件', exact: true }).waitFor()
+      revoked = true
       await owner.json(`devices/${device.id}`, { method: 'PATCH', body: { scopes: ['view', 'run'] } })
       await expect.poll(() => settings.getByRole('tab', { name: '插件', exact: true }).count()).toBe(0)
-      const received = page.waitForResponse(response => /\/assets\/PluginsSettings-[^/]+\.js/u.test(new URL(response.url()).pathname))
-      release()
-      await (await received).finished()
+      await expect
+        .poll(() =>
+          settings
+            .locator('.settings-content')
+            .filter({ has: page.getByRole('heading', { name: '插件', exact: true }) })
+            .count(),
+        )
+        .toBe(0)
       await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
-      expect(privateReads).toBe(0)
-      expect(
-        await settings
-          .locator('.settings-content')
-          .filter({ has: page.getByRole('heading', { name: '插件', exact: true }) })
-          .count(),
-      ).toBe(0)
+      expect(postRevokePrivateReads).toBe(0)
       await mkdir(resolve('test-results/client-loading'), { recursive: true })
       await writeFile(
         resolve(`test-results/client-loading/network-${width}.json`),
         JSON.stringify(
           {
-            scope:
-              'Only /link/assets resource timing entries before opening settings and two frames after releasing the withheld plugin chunk.',
+            scope: 'Only /link/assets resource timing entries before opening settings and two frames after revoking admin scope.',
             width,
             browser: browser.version(),
             initial,
             afterRevocation: await resources(),
-            privateReads,
+            postRevokePrivateReads,
           },
           null,
           2,
@@ -196,9 +119,8 @@ describe('optional settings chunk lifecycle', () => {
       )
       await closeSettings(settings)
       await page.setViewportSize({ width: 1440, height: 1000 })
-      expect(await promptValue(draft)).toBe('Retain this unsent draft while settings loads')
+      expect(await promptValue(draft)).toBe('Retain this unsent draft while settings permissions change')
     } finally {
-      release()
       await context.close()
     }
   })

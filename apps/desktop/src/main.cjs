@@ -2676,7 +2676,7 @@ async function start() {
   const notificationEvents = watchNotificationEvents({
     openStream: signal =>
       proxy.handle(
-        new Request('latch://app/link/api/events', {
+        new Request('latch://app/link/api/events?directory=1', {
           method: 'GET',
           headers: { accept: 'text/event-stream' },
           signal,
@@ -2733,9 +2733,14 @@ async function start() {
   // says whether this Mac is online.
   try {
     // Kick off post-window async I/O before synchronous Dock/Tray AppKit setup so they overlap.
-    pollNotifications()
+    // Let the initial attention snapshot populate `x-latch-renew-after` first so a fresh credential is not needlessly
+    // rotated while `/link/api/events` is already open (which would close the initial stream 60 s later after grace).
+    lastNotificationPollAt = Date.now()
+    const initialPoll = Promise.resolve(notifications.poll()).catch(() => {})
     const postWindow = Promise.all([
-      (store.current() ? proxy.renew() : Promise.resolve(false)).then(() => proxy.startRenewalTimer()),
+      initialPoll
+        .then(() => (store.current() ? (proxy.renewIfDue ? proxy.renewIfDue() : proxy.renew()) : Promise.resolve(false)))
+        .then(() => proxy.startRenewalTimer()),
       lifecycle.watch({ initial: { state, info: checked.info } }).then(() => reach?.load()),
     ])
     showDockIcon()

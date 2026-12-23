@@ -18,8 +18,20 @@ import { useBackLayer } from '../hooks/backStack.ts'
 import { SettingsNavigationProvider, type SettingsNavigation } from './navigation.tsx'
 import { OpenExtensions } from './extensionsLinkContext.ts'
 import { searchSettings, SETTINGS_REVEAL_EVENT, type SettingsAnchor } from './search.ts'
-import { deferredComponent } from '../components/DeferredContent.tsx'
 import { registerAuthorityCleanup } from '../core/authorityRegistry.ts'
+import { AboutSettings } from './AboutSettings.tsx'
+import { AgentsSettings } from './AgentsSettings.tsx'
+import { TeamPresetsSettings } from './TeamPresetsSettings.tsx'
+import { PhoneDevicesPage } from './devices/PhoneDevicesPage.tsx'
+import { ComputersSettings } from './ComputersSettings.tsx'
+import { AppearanceSettings, GeneralSettings } from './GeneralSettings.tsx'
+import { PluginsSettings } from './PluginsSettings.tsx'
+import { ExtensionsSettings } from './ExtensionsSettings.tsx'
+import { McpSettings } from './McpSettings.tsx'
+import { RelaySettings } from './RelaySettings.tsx'
+import { DataSettings } from './DataSettings.tsx'
+import { ShortcutsSettings } from './ShortcutsSettings.tsx'
+import { WorkspacesSettings } from './WorkspacesSettings.tsx'
 import { ProvidersSection } from './ProvidersSection.tsx'
 import { ModelSettingsReads, settingsReadAudience } from './modelSettingsReads.ts'
 import { SectionMemory } from './sectionMemory.ts'
@@ -117,89 +129,7 @@ const GROUP_LABELS = defineCopy(
 
 const NO_MATCH = defineCopy({ text: (query: string) => `没有找到「${query}」` }, { text: (query: string) => `No results for “${query}”` })
 
-const AboutSettings = deferredComponent(
-  async () => ({ default: (await import('./AboutSettings.tsx')).AboutSettings }),
-  () => SECTION_LABELS.about,
-)
-const AgentsSettings = deferredComponent(
-  async () => ({ default: (await import('./AgentsSettings.tsx')).AgentsSettings }),
-  () => COPY.settings,
-)
-const TeamPresetsSettings = deferredComponent(
-  async () => ({ default: (await import('./TeamPresetsSettings.tsx')).TeamPresetsSettings }),
-  () => SECTION_LABELS.teams,
-)
-const PhoneDevicesPage = deferredComponent(
-  async () => ({ default: (await import('./devices/PhoneDevicesPage.tsx')).PhoneDevicesPage }),
-  () => SECTION_LABELS.devices,
-)
-const ComputersSettings = deferredComponent(
-  async () => ({ default: (await import('./ComputersSettings.tsx')).ComputersSettings }),
-  () => SECTION_LABELS.computers,
-)
-const GeneralSettings = deferredComponent(
-  async () => ({ default: (await import('./GeneralSettings.tsx')).GeneralSettings }),
-  () => COPY.generalLoading,
-)
-const AppearanceSettings = deferredComponent(
-  async () => ({ default: (await import('./GeneralSettings.tsx')).AppearanceSettings }),
-  () => SECTION_LABELS.appearance,
-)
-const PluginsSettings = deferredComponent(
-  async () => ({ default: (await import('./PluginsSettings.tsx')).PluginsSettings }),
-  () => COPY.pluginsLoading,
-)
-const ExtensionsSettings = deferredComponent(
-  async () => ({ default: (await import('./ExtensionsSettings.tsx')).ExtensionsSettings }),
-  () => SECTION_LABELS.extensions,
-)
-const McpSettings = deferredComponent(
-  async () => ({ default: (await import('./McpSettings.tsx')).McpSettings }),
-  () => SECTION_LABELS.mcp,
-)
-const RelaySettings = deferredComponent(
-  async () => ({ default: (await import('./RelaySettings.tsx')).RelaySettings }),
-  () => SECTION_LABELS.relays,
-)
-const DataSettings = deferredComponent(
-  async () => ({ default: (await import('./DataSettings.tsx')).DataSettings }),
-  () => SECTION_LABELS.data,
-)
-const ShortcutsSettings = deferredComponent(
-  async () => ({ default: (await import('./ShortcutsSettings.tsx')).ShortcutsSettings }),
-  () => SECTION_LABELS.shortcuts,
-)
-const WorkspacesSettings = deferredComponent(
-  async () => ({ default: (await import('./WorkspacesSettings.tsx')).WorkspacesSettings }),
-  () => COPY.projectsLoading,
-)
-
-/** Each section's own code: fetched once 设置 has painted, so opening a section never waits on a download. */
-const SECTION_CODE: Partial<Record<SettingsSection, { preload: () => void }>> = {
-  about: AboutSettings,
-  engines: AgentsSettings,
-  teams: TeamPresetsSettings,
-  devices: PhoneDevicesPage,
-  computers: ComputersSettings,
-  general: GeneralSettings,
-  appearance: AppearanceSettings,
-  plugins: PluginsSettings,
-  extensions: ExtensionsSettings,
-  mcp: McpSettings,
-  relays: RelaySettings,
-  data: DataSettings,
-  shortcuts: ShortcutsSettings,
-  workspaces: WorkspacesSettings,
-}
-
-/** The section 设置 opens on, fetched as soon as the page's own code is in, so the two are drawn together. */
-export const preloadFirstSection = (): void => GeneralSettings.preload()
-
-export function preloadSection(section?: SettingsSection): void {
-  const target = section ?? 'general'
-  SECTION_CODE[target]?.preload()
-}
-
+const SETTINGS_CACHE_LIMIT = 8
 const readsByAudience = new Map<string, ModelSettingsReads>()
 const memoryByAudience = new Map<string, SectionMemory>()
 registerAuthorityCleanup(() => {
@@ -207,27 +137,33 @@ registerAuthorityCleanup(() => {
   memoryByAudience.clear()
 })
 
-function sharedModelReads(audience: string): ModelSettingsReads {
+export function sharedModelReads(audience: string): ModelSettingsReads {
   let entry = readsByAudience.get(audience)
   if (!entry) {
-    if (readsByAudience.size >= 8) {
+    if (readsByAudience.size >= SETTINGS_CACHE_LIMIT) {
       const oldest = readsByAudience.keys().next().value
       if (oldest !== undefined) readsByAudience.delete(oldest)
     }
     entry = new ModelSettingsReads(audience)
     readsByAudience.set(audience, entry)
+  } else {
+    readsByAudience.delete(audience)
+    readsByAudience.set(audience, entry)
   }
   return entry
 }
 
-function sharedSectionMemory(audience: string): SectionMemory {
+export function sharedSectionMemory(audience: string): SectionMemory {
   let entry = memoryByAudience.get(audience)
   if (!entry) {
-    if (memoryByAudience.size >= 8) {
+    if (memoryByAudience.size >= SETTINGS_CACHE_LIMIT) {
       const oldest = memoryByAudience.keys().next().value
       if (oldest !== undefined) memoryByAudience.delete(oldest)
     }
     entry = new SectionMemory(audience)
+    memoryByAudience.set(audience, entry)
+  } else {
+    memoryByAudience.delete(audience)
     memoryByAudience.set(audience, entry)
   }
   return entry
@@ -351,10 +287,8 @@ export function SettingsPage({
   const access = given ?? deviceAccess(snapshot, currentShell(), pageApi)
   const remoteControl = !access.admin ? shellRemoteControl(pageApi) : null
   const audience = settingsReadAudience(snapshot, access)
-  const [reads, setReads] = useState(() => sharedModelReads(audience))
-  if (reads.audience !== audience) setReads(sharedModelReads(audience))
-  const [memory, setMemory] = useState(() => sharedSectionMemory(audience))
-  if (memory.audience !== audience) setMemory(sharedSectionMemory(audience))
+  const reads = sharedModelReads(audience)
+  const memory = sharedSectionMemory(audience)
   const allowed = settingsSections(snapshot, access, remoteControl !== null)
   const ids = settingsSectionsAt(phone).filter(id => allowed.includes(id))
   const available = ids.flatMap(id =>
@@ -373,18 +307,6 @@ export function SettingsPage({
     [onSection],
   )
   const found = searchSettings(available, query)
-  const listed = ids.join(' ')
-  useEffect(() => {
-    const warm = () => {
-      for (const id of listed.split(' ')) SECTION_CODE[id as SettingsSection]?.preload()
-    }
-    if (typeof window.requestIdleCallback !== 'function') {
-      const timer = window.setTimeout(warm, 200)
-      return () => window.clearTimeout(timer)
-    }
-    const handle = window.requestIdleCallback(warm, { timeout: 1000 })
-    return () => window.cancelIdleCallback(handle)
-  }, [listed])
   // A group of one section keeps only the space before it: a heading over a single row says nothing the row does not.
   const groupStarts = new Map<SettingsSection, string | null>()
   if (!query.trim() && available.length > 6) {
@@ -427,8 +349,7 @@ export function SettingsPage({
   // Never local: what only the computer's own desktop may do is not offered for another computer from here.
   const targetAccess = isRemoteTarget ? (targetSnapshot ? deviceAccess(targetSnapshot, null, targetApi) : null) : access
   const targetAudience = isRemoteTarget && targetSnapshot && targetAccess ? settingsReadAudience(targetSnapshot, targetAccess) : audience
-  const [remoteReads, setRemoteReads] = useState(() => new ModelSettingsReads(targetAudience))
-  if (remoteReads.audience !== targetAudience) setRemoteReads(new ModelSettingsReads(targetAudience))
+  const remoteReads = sharedModelReads(targetAudience)
   const activeReads = isRemoteTarget ? remoteReads : reads
   const refreshTarget = useCallback(async () => {
     if (isRemoteTarget) {
@@ -648,9 +569,6 @@ export function SettingsPage({
                       // The tab keeps the section's name; where the words were found is its description.
                       aria-label={group ? section.label : undefined}
                       aria-describedby={group ? `settings-tab-${section.id}-where` : undefined}
-                      onPointerEnter={() => preloadSection(section.id)}
-                      onPointerDown={() => preloadSection(section.id)}
-                      onFocus={() => preloadSection(section.id)}
                       onClick={() => {
                         open(section.id, group?.anchor)
                       }}>

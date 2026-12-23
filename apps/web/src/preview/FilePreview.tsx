@@ -26,7 +26,7 @@ import { editorLabel, openInEditor, useEditors } from '../components/OpenInEdito
 import { describeFailure, fileRefusalText } from '../core/securityCopy.ts'
 import { basename } from '../format.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { DocumentPreview } from './DocumentPreview.tsx'
+import { DocumentPreview } from '../composer/AttachmentDrafts.tsx'
 import { FileSandbox } from './FileSandbox.tsx'
 import { TextPreview } from './TextPreview.tsx'
 import { MarkdownPreview } from './MarkdownPreview.tsx'

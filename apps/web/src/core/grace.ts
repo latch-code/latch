@@ -20,8 +20,9 @@ interface GraceOptions {
 export class Grace {
   private shown: boolean
   private shownAt = 0
+  private activeSince: number | null = null
   private timer: unknown
-  private readonly delayMs: number
+  private delayMs: number
   private readonly minMs: number
   private readonly now: () => number
   private readonly setTimer: (run: () => void, ms: number) => unknown
@@ -38,21 +39,29 @@ export class Grace {
     this.setTimer = options.setTimer ?? ((run, ms) => setTimeout(run, ms))
     this.clearTimer = options.clearTimer ?? (timer => clearTimeout(timer as ReturnType<typeof setTimeout>))
     this.shown = initial
-    if (initial) this.shownAt = this.now()
+    if (initial) {
+      const time = this.now()
+      this.shownAt = time
+      this.activeSince = time
+    }
   }
 
   get value(): boolean {
     return this.shown
   }
 
-  set(active: boolean, urgent = false): void {
+  set(active: boolean, urgent = false, delayMs?: number): void {
+    if (delayMs !== undefined) this.delayMs = delayMs
     this.stop()
     if (active) {
+      this.activeSince ??= this.now()
       if (this.shown) return
-      if (urgent || this.delayMs <= 0) this.show(true)
-      else this.timer = this.setTimer(() => this.show(true), this.delayMs)
+      const remaining = this.activeSince + this.delayMs - this.now()
+      if (urgent || remaining <= 0) this.show(true)
+      else this.timer = this.setTimer(() => this.show(true), remaining)
       return
     }
+    this.activeSince = null
     if (!this.shown) return
     const left = this.shownAt + this.minMs - this.now()
     if (left <= 0) this.show(false)
@@ -82,13 +91,13 @@ export class Grace {
  * `active`, as the page shows it (`Grace`): a short-lived condition is never drawn, and one that is drawn does not
  * flicker away. `urgent` shows it at once, for what the page knows will not pass by itself in a moment.
  */
-export function useGrace(active: boolean, urgent = false): boolean {
+export function useGrace(active: boolean, urgent = false, delayMs = GRACE_DELAY_MS): boolean {
   const [shown, setShown] = useState(active && urgent)
   const grace = useRef<Grace | null>(null)
-  grace.current ??= new Grace(setShown, active && urgent)
+  grace.current ??= new Grace(setShown, active && urgent, { delayMs })
   useEffect(() => {
-    grace.current?.set(active, urgent)
-  }, [active, urgent])
+    grace.current?.set(active, urgent, delayMs)
+  }, [active, urgent, delayMs])
   useEffect(() => () => grace.current?.dispose(), [])
   return shown
 }

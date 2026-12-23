@@ -10,10 +10,10 @@ import { hasSecretContent, isSecretPath } from '../files/secrets.ts'
 import { SNIFF_BYTES } from '../files/sniff.ts'
 import type { ObjectStore } from './objects.ts'
 import { CHANGE_LIMIT, type Change, type Entry, type FileState, type Manifest } from './records.ts'
-import { signature, splitKey, type Walk, type WalkedFile } from './walk.ts'
+import { signature, snapshotFsThrottle, splitKey, type Walk, type WalkedFile } from './walk.ts'
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0
-const PARALLEL = 16
+const PARALLEL = 8
 /** Entries a later capture may reuse while the file is unchanged; the others are tried again. */
 const SETTLED: ReadonlySet<FileState['kept']> = new Set(['stored', 'secret', 'large'])
 
@@ -113,11 +113,8 @@ export async function capture(
     Array.from({ length: Math.min(PARALLEL, pending.length) }, async () => {
       while (next < pending.length) {
         const [key, file] = pending[next++]!
-        files[key] = await captureFile(
-          roots.find(root => root.id === file.root)!,
-          file,
-          context,
-        )
+        const root = roots.find(item => item.id === file.root)!
+        files[key] = await snapshotFsThrottle.run(() => captureFile(root, file, context))
       }
     }),
   )

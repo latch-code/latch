@@ -57,6 +57,7 @@ interface ShellProxy {
   handle(request: Request, options?: { shell?: boolean }): Promise<Response>
   shellRequest(method: string, path: string, body?: unknown, options?: { timeoutMs?: number }): Promise<{ status: number; json: unknown }>
   renew(): Promise<boolean>
+  renewIfDue(): Promise<boolean>
   browserInvitation(): Promise<InvitationResult>
   computerInvitation(): Promise<InvitationResult>
   startRenewalTimer(timers?: { setTimer?(callback: () => void, ms: number): unknown; clearTimer?(timer: unknown): void }): () => void
@@ -293,6 +294,7 @@ async function fakeHost(now: () => number = Date.now) {
     /** Runs after the Host has issued a renewed credential and before it answers. */
     onRenew: undefined as (() => void) | undefined,
     streamClosed: false,
+    renewAfterHeader: undefined as string | undefined,
     invitationUrl: `http://h-${HOST_ID}.localhost:4317/link/#pair=lpi1-${'A'.repeat(26)}`,
     /** The HTTPS entry host-info reports, and the link a `tls` invitation answers with. */
     tlsOrigin: null as string | null,
@@ -471,7 +473,9 @@ async function fakeHost(now: () => number = Date.now) {
           sendJson(res, 401, { error: 'renewal-required', message: '设备凭据需要续期' })
           return
         }
-        sendJson(res, 200, { ok: true, method: req.method, body }, { 'set-cookie': 'latch_x=leak; Path=/' })
+        const headers: Record<string, string> = { 'set-cookie': 'latch_x=leak; Path=/' }
+        if (state.renewAfterHeader !== undefined) headers['x-latch-renew-after'] = state.renewAfterHeader
+        sendJson(res, 200, { ok: true, method: req.method, body }, headers)
         return
       }
       sendJson(res, 404, { error: 'not-found', message: '页面不存在' })
@@ -1950,6 +1954,45 @@ describe('desktop shell proxy', () => {
     )
     expect(context.host.seen.at(-1)!.headers.authorization).toBe(`Latch-Device ${after.credential}`)
     expect(context.handler.state().renewAfter).toBeGreaterThan(Date.now() + 86_000_000)
+  })
+
+  it('adopts x-latch-renew-after on cold start and skips redundant startup credential rotation until due', async () => {
+    let time = Date.now()
+    const host = await fakeHost(() => time)
+    const devices = join(await directory(), 'latch-devices')
+    const storage = fakeSafeStorage()
+    const seeded = await credentials.openCredentialStore({ directory: devices, hostId: HOST_ID, safeStorage: storage })
+    const key = credentials.generateDeviceKey()
+    const deviceId = id('dev')
+    const credential = newCredential(deviceId)
+    await seeded.commit({ key, deviceId, credential })
+    host.state.devices.set(deviceId, { publicKey: key.publicKey, credential, previous: [] })
+
+    // Reopen as a cold-started Desktop shell (`renewAfter === 0`).
+    const store = await credentials.openCredentialStore({ directory: devices, hostId: HOST_ID, safeStorage: storage })
+    const handler = proxy.createShellProxy({
+      hostId: HOST_ID,
+      store,
+      now: () => time,
+      resolveSocket: async () => host.socketPath,
+    })
+    expect(handler.state().renewAfter).toBe(0)
+
+    const futureDue = time + 20 * HOUR
+    host.state.renewAfterHeader = new Date(futureDue).toISOString()
+    const poll = await handler.shellRequest('GET', '/link/api/snapshot?part=attention')
+    expect(poll.status).toBe(200)
+    expect(handler.state().renewAfter).toBe(futureDue)
+
+    // `renewIfDue()` sees the credential is still fresh, so it does not rotate or interrupt open SSE streams.
+    expect(await handler.renewIfDue()).toBe(false)
+    expect(host.seen.filter(item => item.url.startsWith('/link/api/credentials/'))).toEqual([])
+    expect(store.current()?.credential).toBe(credential)
+
+    // Once `renewAfter` arrives, `renewIfDue()` rotates cleanly.
+    time = futureDue
+    expect(await handler.renewIfDue()).toBe(true)
+    expect(store.current()?.credential).not.toBe(credential)
   })
 
   it('buffers multi-chunk event-stream bursts up to STREAM_HIGH_WATER_BYTES without per-chunk socket pauses, and pauses past the budget', async () => {

@@ -613,8 +613,7 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
             }
             const currentAuthority = latestSnapshot.current !== null ? snapshotAuthority(latestSnapshot.current) : null
             const conditionalSnapshot =
-              !currentResync
-              && lastSyncFailure.current === null
+              lastSyncFailure.current === null
               && snapshotEtag.current !== null
               && currentAuthority !== null
               && snapshotEtag.current.authority === currentAuthority

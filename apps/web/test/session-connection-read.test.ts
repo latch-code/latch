@@ -579,6 +579,9 @@ it('shows a refusal of one session’s read at that session and keeps the connec
       get open() {
         return open
       },
+      get lastActivityAt() {
+        return Date.now()
+      },
       close() {},
       reconnect() {},
       repair: () => false,
@@ -996,6 +999,127 @@ it('applies repeated background phase changes from the same run and reads the li
     act(() => root.unmount())
     container.remove()
     vi.useRealTimers()
+    vi.resetAllMocks()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('sends conditional If-None-Match on healthy same-authority stream reopen resyncs and omits it after a sync failure', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  let revision = 1
+  const makeSnapshot = (): AppSnapshot => ({
+    instanceId: 'host',
+    host: { hostId: 'host', devMode: false, presence: { status: 'unavailable' }, tls: null },
+    demo: true,
+    hostName: 'test',
+    revision,
+    tasks: [],
+    tasksComplete: true,
+    approvals: [],
+    device: {
+      id: 'reader',
+      name: 'Reader',
+      current: true,
+      listener: 'unix',
+      scopes: ['view'],
+      status: 'active',
+      dataScope: 'all',
+      renewAfter: '',
+      createdAt: '',
+      lastSeenAt: '',
+      credentialExpiresAt: '',
+      fingerprint: '',
+      pairedBy: { method: 'invitation' },
+    },
+  })
+  const seenIfNoneMatch: Array<string | undefined> = []
+  let failNext = false
+  api.mockImplementation(async (path, options) => {
+    expect(path).toBe('snapshot')
+    const opts = options as
+      | {
+          ifNoneMatch?: string
+          allowNotModified?: boolean
+          onMeta?: (meta: { status: number; headers: Headers }) => void
+        }
+      | undefined
+    seenIfNoneMatch.push(opts?.ifNoneMatch)
+    if (failNext) {
+      failNext = false
+      throw new TypeError('Failed to fetch')
+    }
+    const tag = `"snap-${revision}"`
+    if (opts?.allowNotModified && opts.ifNoneMatch === tag) {
+      opts.onMeta?.({
+        status: 304,
+        headers: new Headers({
+          etag: tag,
+          'x-latch-instance': 'host',
+          'x-latch-revision': String(revision),
+        }),
+      })
+      return undefined as never
+    }
+    opts?.onMeta?.({
+      status: 200,
+      headers: new Headers({ etag: tag }),
+    })
+    return makeSnapshot()
+  })
+  let handlers!: EventStreamHandlers
+  let open = false
+  vi.mocked(connectEventStream).mockImplementation((_url, next) => {
+    handlers = next
+    return {
+      get open() {
+        return open
+      },
+      get lastActivityAt() {
+        return Date.now()
+      },
+      close() {},
+      reconnect() {},
+      repair: () => false,
+      suspend() {},
+      deferReconnect() {},
+    }
+  })
+  let harness!: ReturnType<typeof useHarness>
+  function App() {
+    harness = useHarness(true)
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(App)))
+    expect(seenIfNoneMatch).toEqual([undefined])
+
+    // Stream opens on the same authority while healthy: reuses If-None-Match and accepts 304 Not Modified.
+    open = true
+    await act(async () => {
+      handlers.onOpen()
+      handlers.onEvent({ event: 'refresh', data: JSON.stringify({ type: 'refresh', instanceId: 'host', revision }) })
+    })
+    expect(seenIfNoneMatch).toEqual([undefined, '"snap-1"'])
+    expect(harness.connection).toBe('connected')
+    expect(harness.snapshot?.revision).toBe(1)
+
+    // After a sync failure, recovery performs an unconditional snapshot read without If-None-Match.
+    failNext = true
+    await act(async () => {
+      await harness.refresh()
+    })
+    expect(harness.failure).toEqual({ kind: 'sync-failed' })
+    await act(async () => {
+      await harness.resync()
+    })
+    expect(seenIfNoneMatch.at(-1)).toBeUndefined()
+    expect(harness.connection).toBe('connected')
+  } finally {
+    act(() => root.unmount())
+    container.remove()
     vi.resetAllMocks()
     vi.unstubAllGlobals()
   }

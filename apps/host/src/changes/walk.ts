@@ -105,10 +105,15 @@ export async function realRoots(folders: readonly FileRoot[], guard: ProtectedIn
 /** Directories read ahead of the one being walked. Their results are taken in walk order, so the walk is the same. */
 const READ_AHEAD = 8
 /**
- * File-system calls one walk has in flight at most. Without a bound, a directory of thousands of entries queues an
- * `lstat` for each on libuv's few threads at once, and every other file read the Host makes waits behind them.
+ * Process-wide budget for background turn-snapshot file-system operations across all concurrent sessions.
+ * Reserves at least 2 libuv worker threads (default UV_THREADPOOL_SIZE is 4) so live HTTP `/snapshot`, `/tasks/:id`,
+ * auth persistence, and static asset reads never queue behind hundreds of concurrent `lstat`/`readdir`/`read` calls.
  */
-const FS_IN_FLIGHT = 32
+function snapshotFsConcurrency(): number {
+  const configured = Number.parseInt(process.env.UV_THREADPOOL_SIZE ?? '', 10)
+  const pool = Number.isInteger(configured) && configured > 0 ? configured : 4
+  return Math.max(2, Math.min(12, pool - 2))
+}
 
 /** Runs at most `limit` tasks at a time, in the order they were asked for; a finished task hands its place on. */
 export class FsThrottle {
@@ -128,6 +133,8 @@ export class FsThrottle {
     }
   }
 }
+
+export const snapshotFsThrottle = new FsThrottle(snapshotFsConcurrency())
 
 /** One directory read: its entry count and the children kept, each with its `lstat`. */
 type Scan =
@@ -192,8 +199,8 @@ export async function walkFolders(
   const files = new Map<string, WalkedFile>(),
     complete = new Set<string>(),
     gitScopes = new Map<string, RootGitIgnore>(),
-    // Shared by every directory read ahead, in every folder, since they run at once.
-    throttle = new FsThrottle(FS_IN_FLIGHT)
+    // Shared across all concurrent session walks so multi-session turns never saturate libuv's threadpool.
+    throttle = snapshotFsThrottle
   let entries = 0
   for (const root of roots) {
     const gitIgnore = gitOptions?.honourGitignore

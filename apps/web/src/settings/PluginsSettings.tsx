@@ -1,4 +1,3 @@
-import '../styles/lazy/plugin-marketplace.css'
 import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { Upload } from 'lucide-react'
 import {

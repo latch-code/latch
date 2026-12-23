@@ -1,4 +1,3 @@
-import '../styles/lazy/plugin-marketplace.css'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { OFFICIAL_PLUGIN_CATALOG_REPOSITORY } from '@latch-code/protocol'
 import type {

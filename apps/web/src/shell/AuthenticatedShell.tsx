@@ -10,23 +10,30 @@ import { HistoryWritesProvider } from '../history/useImport.tsx'
 import { ModelSpendWritesProvider } from '../settings/modelSpendWrites.tsx'
 import { AppShell } from './AppShell.tsx'
 
-// The shell draws parts of these surfaces itself: a conversation shows an Agent's proposals, a team's round, the board's
-// cards, pictures and files, and a panel its frame. Their sheets come with it, so nothing is drawn before its style.
+// Load all workbench stylesheets upfront inside their declared `@layer app.*` sub-layers so opening Settings, panels,
+// My Agents, Board, Marketplace, or dialogs never triggers late stylesheet fetches, FOUC, or layout shifts.
 import '../styles/lazy/changes.css'
 import '../styles/lazy/outputs.css'
 import '../styles/lazy/delivery.css'
 import '../styles/lazy/teams.css'
 import '../styles/lazy/team-rounds.css'
 import '../styles/lazy/settings.css'
+import '../styles/lazy/appearance-choice.css'
+import '../styles/lazy/customization.css'
+import '../styles/lazy/plugin-marketplace.css'
 import '../styles/lazy/agents.css'
+import '../styles/lazy/agent-rooms.css'
 import '../styles/lazy/external-messages.css'
 import '../styles/lazy/apps.css'
 import '../styles/lazy/documents.css'
 import '../styles/lazy/terminal.css'
 import '../styles/lazy/browser.css'
+import '../styles/lazy/device.css'
 import '../styles/lazy/usage.css'
 import '../styles/lazy/work-board.css'
 import '../styles/lazy/item-page.css'
+import '../styles/lazy/item-thread.css'
+import '../styles/lazy/phone-review.css'
 
 /**
  * Shell-wide in-place remote folder picker portal. Allows adding or cloning a project on any SSH-managed

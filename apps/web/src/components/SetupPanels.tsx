@@ -16,7 +16,7 @@ import { withConfirmation } from '../core/confirmations.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { hostOf } from '../format.ts'
 import { providerAbilities } from '../core/providerAbilities.ts'
-import { deferredComponent } from './DeferredContent.tsx'
+import { ProviderAddForm } from '../settings/ProvidersSettings.tsx'
 import { destinationOf, SERVICE_FORM, servicesToPick, type ProvidersResponse } from '../core/providerSetup.ts'
 import { providerAddition } from '../core/providerAddition.ts'
 import { hostView } from '../core/permissions.ts'
@@ -79,11 +79,6 @@ const COPY = defineCopy(
   },
 )
 
-const ProviderAddForm = deferredComponent(
-  async () => ({ default: (await import('../settings/ProvidersSettings.tsx')).ProviderAddForm }),
-  () => COPY.providerForm,
-)
-
 /*
  * Adding a harness or a model service where it is chosen: the picker's own layer turns into a small panel (the tile,
  * the name, what is needed, one primary action). Settings stays the full place to manage them; these panels only add.
@@ -112,7 +107,6 @@ function SetupPanel({
   const head = useRef<HTMLElement>(null)
   // The panel replaces what had focus: the first control in it takes it.
   useEffect(() => {
-    ProviderAddForm.preload()
     head.current?.parentElement?.querySelector<HTMLElement>('input, button:not([aria-disabled="true"])')?.focus({ preventScroll: true })
   }, [panelId])
   return (

@@ -1,4 +1,3 @@
-import '../../styles/lazy/device.css'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import {
   AppWindow,

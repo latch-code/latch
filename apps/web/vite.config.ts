@@ -253,9 +253,7 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
         },
         output: {
           codeSplitting: {
-            // Keep application modules in their actual entry graphs. Merging across lazy boundaries can
-            // run cache subscriptions before the authority registry has initialized.
-            includeDependenciesRecursively: false,
+            minSize: 20_000,
             groups: [
               {
                 name: 'react-vendor',
@@ -266,6 +264,11 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
                 name: 'codemirror',
                 test: /[\\/]node_modules[\\/](?:@codemirror|@lezer|@marijn|style-mod|w3c-keyname|crelt)[\\/]/,
                 priority: 40,
+              },
+              {
+                name: 'markdown',
+                test: /[\\/]node_modules[\\/](?:react-markdown|remark-|rehype-|unified|micromark|mdast-|hast-|unist-|vfile|property-information|space-separated-tokens|comma-separated-tokens|estree-util-|zwitch|ccount|devlop|character-entities|decode-named-character-reference|longest-streak|markdown-table|trim-lines|bail|is-plain-obj|trough|html-url-attributes|parse-entities)/,
+                priority: 35,
               },
               {
                 name: 'xterm',

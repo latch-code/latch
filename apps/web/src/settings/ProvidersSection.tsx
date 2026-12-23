@@ -8,7 +8,6 @@ import {
   type ProviderSettings,
 } from '@latch-code/protocol'
 import { Button, DemoMark, Dialog, InlineNotice, Menu, EditGlyph, PlusGlyph, Tooltip, TrashGlyph } from '@latch-code/ui'
-import { deferredComponent } from '../components/DeferredContent.tsx'
 import { ProviderTile } from '../components/BrandTile.tsx'
 import { ConfirmDialog } from '../components/overlays.tsx'
 import { HealthLine } from '../components/ServiceHealth.tsx'
@@ -40,6 +39,7 @@ import { ModelVisibilitySettings } from './ModelVisibilitySettings.tsx'
 import { SettingsPages, type SettingsLevel } from './navigation.tsx'
 import { peekProviderDraft } from './providerDraft.ts'
 import { isSupported, providerKindLabels, type SupportedProvider } from './providerKind.ts'
+import { ProviderAddContent, ProviderPage } from './ProvidersSettings.tsx'
 import { readDenied, type ModelSettingsReads } from './modelSettingsReads.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
@@ -145,20 +145,6 @@ const COPY = defineCopy(
     addOffer: (name: string) => `Add ${name}`,
   },
 )
-
-const ProviderPage = deferredComponent(
-  async () => ({ default: (await import('./ProvidersSettings.tsx')).ProviderPage }),
-  () => COPY.details,
-)
-const ProviderAddContent = deferredComponent(
-  async () => ({ default: (await import('./ProvidersSettings.tsx')).ProviderAddContent }),
-  () => SERVICE_FORM.title,
-)
-
-function preloadProviderForms(): void {
-  ProviderPage.preload()
-  ProviderAddContent.preload()
-}
 
 type Selection = { kind: 'provider'; id: string; check?: boolean; fetch?: boolean } | null
 const EMPTY_PROVIDERS: ProviderSettings[] = []
@@ -566,7 +552,7 @@ export function ProvidersSection({
       <SettingsGroup
         title={COPY.title}
         meta={
-          <Button variant="outline" icon={PlusGlyph} onPointerDown={preloadProviderForms} onClick={addService} disabled={!data}>
+          <Button variant="outline" icon={PlusGlyph} onClick={addService} disabled={!data}>
             {SERVICE_FORM.title}
           </Button>
         }>

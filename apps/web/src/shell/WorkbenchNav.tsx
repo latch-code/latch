@@ -36,7 +36,6 @@ import { ShellUpdateCheck } from './UpdateCheck.tsx'
 import { ViewSwitch } from './ViewSwitch.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { defineCopy } from '../core/i18n.ts'
-import { AgentsPage, PluginMarketplace, preloadSettings } from './lazyRoutes.tsx'
 import { SHELL_COPY } from './copy.ts'
 
 const COPY = defineCopy(
@@ -101,8 +100,6 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
           label={COPY.scheduled}
           icon={ScheduleGlyph}
           pressed={shell.route.entry === 'agents' && shell.route.schedules === true}
-          onPointerEnter={() => AgentsPage.preload()}
-          onFocus={() => AgentsPage.preload()}
           onClick={shell.openAgentSchedules}
         />
       )}
@@ -112,8 +109,6 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
           icon={Store}
           aria-current={shell.marketplace ? 'page' : undefined}
           data-marketplace-nav=""
-          onPointerEnter={() => PluginMarketplace.preload()}
-          onFocus={() => PluginMarketplace.preload()}
           onClick={shell.openMarketplace}
         />
       )}
@@ -128,14 +123,7 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
       <span className="workbench-rail-spacer" />
       {shell.access.scopes.has('view') && <UsageEntry />}
       {shell.entries.includes('settings') && (
-        <IconButton
-          label={COPY.settings}
-          data-testid="open-settings"
-          icon={SettingsGlyph}
-          onPointerEnter={() => preloadSettings()}
-          onFocus={() => preloadSettings()}
-          onClick={() => shell.goEntry('settings')}
-        />
+        <IconButton label={COPY.settings} data-testid="open-settings" icon={SettingsGlyph} onClick={() => shell.goEntry('settings')} />
       )}
       <ShellUpdateCheck shell={shell} />
     </nav>

@@ -71,3 +71,22 @@ it('stops its timer when disposed', () => {
   vi.advanceTimersByTime(GRACE_DELAY_MS * 3)
   expect(seen).toEqual([])
 })
+
+it('honors a longer stream-only delayMs and anchors delay changes to when the problem started', () => {
+  const { gate, seen } = grace()
+  // Stream drops while Host HTTP is still healthy: waits 2.5 s rather than flashing at 1 s.
+  gate.set(true, false, 2_500)
+  vi.advanceTimersByTime(2_499)
+  expect(seen).toEqual([])
+  gate.set(false, false, 2_500)
+  expect(seen).toEqual([])
+
+  // If Host HTTP fails 400 ms after a stream drop, delayMs shortens to 1 s anchored at t = 0 (600 ms left).
+  gate.set(true, false, 2_500)
+  vi.advanceTimersByTime(400)
+  gate.set(true, false, 1_000)
+  vi.advanceTimersByTime(599)
+  expect(seen).toEqual([])
+  vi.advanceTimersByTime(1)
+  expect(seen).toEqual([true])
+})
