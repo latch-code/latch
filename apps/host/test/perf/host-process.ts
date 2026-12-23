@@ -3,12 +3,22 @@
  * client. It answers one command at a time over IPC and closes its Host when the other side goes away.
  */
 import { randomUUID } from 'node:crypto'
-import { monitorEventLoopDelay, performance, type EventLoopUtilization, type IntervalHistogram } from 'node:perf_hooks'
+import { loadavg } from 'node:os'
+import {
+  constants,
+  monitorEventLoopDelay,
+  performance,
+  PerformanceObserver,
+  type EventLoopUtilization,
+  type IntervalHistogram,
+} from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { TaskDetail } from '@latch-code/protocol'
+import type { AttachmentRef, DataScope, TaskDetail } from '@latch-code/protocol'
 import type { TestDevice } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from '../helpers/host.ts'
+import type { HostHealth } from '../../src/loop-health.ts'
 import type { TrafficSummary } from '../../src/traffic.ts'
+import { startProfile, stopProfile, type ProfileSummary } from './profile.ts'
 
 export interface HostDirectories {
   dataDir: string
@@ -26,12 +36,22 @@ export interface PerfAgent {
 
 export type HostCommand =
   /** Before the measured run: registers the agent, has it create one session, and closes the Host. */
-  | { type: 'prepare'; directories: HostDirectories; agent: PerfAgent }
-  | { type: 'start'; directories: HostDirectories }
-  | { type: 'open-window' }
+  | { type: 'prepare'; directories: HostDirectories; agent: PerfAgent; draft: boolean }
+  | { type: 'start'; directories: HostDirectories; dataScope: DataScope; profile: ProfileOptions }
+  /** A window opened while another is open is one step of it, measured alone; only the outer one has a profile. */
+  | { type: 'open-window'; name?: string }
   | { type: 'close-window' }
   | { type: 'traffic' }
   | { type: 'close' }
+
+export interface ProfileOptions {
+  enabled: boolean
+  /** Where the raw profiles go, when they are kept. */
+  directory?: string
+}
+
+/** What `GET /link/api/traffic` answers: the frames sent, and the Host's own count of its loop's delays since it started. */
+export type HostTraffic = TrafficSummary & HostHealth
 
 export interface Memory {
   rss: number
@@ -54,6 +74,14 @@ export interface StartResult {
   memoryAfterStart: Memory
   /** Absent without `--expose-gc`. */
   memoryAfterGc?: Memory
+  /** From calling `startServer` to the listening Host. */
+  host: WindowResult
+}
+
+interface Collections {
+  count: number
+  totalMs: number
+  maxMs: number
 }
 
 /** What the Host's process did between `open-window` and `close-window`. */
@@ -73,12 +101,18 @@ export interface WindowResult {
     /** The ten longest, longest first: unlike the percentiles, they do not fall when the window only gets longer. */
     longestMs: number[]
   }
-  /** Share of the window in which the loop was running code rather than waiting. */
+  /** Share of the time the loop was not waiting. The profiler's samples wake it: read `profile.idleMs` instead when there is one. */
   loopUtilization: number
+  /** When a busy window used far less than its duration, the machine had no core to spare and the delays are partly its own. */
   cpuMs: { user: number; system: number }
+  /** Over the last minute, as the window ended. */
+  loadAverage: number
+  /** The collections V8 chose to make; those this process forced are left out. */
+  gc: { minor: Collections; major: Collections }
+  profile?: ProfileSummary
   memoryAtStart: Memory
   memoryAtEnd: Memory
-  /** After a collection forced once the window is over, so what it retained and the next one's start do not depend on when V8 collects. */
+  /** Of an outer window only: after a collection forced once the window is over, so what it retained and the next one's start do not depend on when V8 collects. */
   memoryAfterGc?: Memory
 }
 
@@ -87,15 +121,34 @@ const STALL_MS = 250
 
 let testHost: TestHost | undefined
 let owner: TestDevice | undefined
-let window:
-  | {
-      histogram: IntervalHistogram
-      memoryAtStart: Memory
-      startedAt: number
-      utilization: EventLoopUtilization
-      cpu: NodeJS.CpuUsage
-    }
-  | undefined
+let profiling: ProfileOptions = { enabled: false }
+
+interface Window {
+  name: string
+  histogram: IntervalHistogram
+  memoryAtStart: Memory
+  startedAt: number
+  utilization: EventLoopUtilization
+  cpu: NodeJS.CpuUsage
+}
+/** Innermost last. */
+const windows: Window[] = []
+
+const collections: Array<{ at: number; ms: number; major: boolean }> = []
+new PerformanceObserver(list => {
+  for (const entry of list.getEntries()) {
+    const { startTime, duration, detail } = entry as PerformanceEntry & { detail: { kind: number; flags: number } }
+    if (detail.flags & constants.NODE_PERFORMANCE_GC_FLAGS_FORCED) continue
+    // The steps of an incremental marking and the callbacks after a collection belong to a major one.
+    const major = detail.kind !== constants.NODE_PERFORMANCE_GC_MINOR
+    collections.push({ at: startTime, ms: duration, major })
+  }
+}).observe({ entryTypes: ['gc'] })
+
+function collected(major: boolean, from: number, to: number): Collections {
+  const times = collections.filter(entry => entry.major === major && entry.at >= from && entry.at < to).map(entry => entry.ms)
+  return { count: times.length, totalMs: round(times.reduce((sum, ms) => sum + ms, 0)), maxMs: round(Math.max(0, ...times)) }
+}
 
 function memory(): Memory {
   const { rss, heapUsed, external, arrayBuffers } = process.memoryUsage()
@@ -111,7 +164,23 @@ function memoryAfterGc(): Memory | undefined {
 
 const round = (value: number) => Math.round(value * 100) / 100
 
-async function prepare(directories: HostDirectories, agent: PerfAgent): Promise<{ sessionId: string }> {
+/** A file added to a message that was never sent. */
+async function leaveDraft(device: TestDevice, harnessId: string): Promise<void> {
+  const bytes = Buffer.from('a note that was never sent\n')
+  const input = { requestId: randomUUID(), name: 'note.txt', size: bytes.length, selection: { harnessId } }
+  const response = await device.request('attachments', {
+    method: 'POST',
+    rawBody: bytes,
+    headers: {
+      'content-type': 'application/octet-stream',
+      'x-latch-attachment': Buffer.from(JSON.stringify(input)).toString('base64url'),
+    },
+  })
+  const answered = (await response.json()) as { attachment?: AttachmentRef }
+  if (!answered.attachment) throw new Error(`the draft was not kept: ${response.status} ${JSON.stringify(answered)}`)
+}
+
+async function prepare(directories: HostDirectories, agent: PerfAgent, draft: boolean): Promise<{ sessionId: string }> {
   testHost = await startTestHost({ ...directories, uiDir: undefined })
   const device = await testHost.enroll({ listener: 'unix' })
   await device.confirmedJson('agents', { body: agent })
@@ -121,13 +190,17 @@ async function prepare(directories: HostDirectories, agent: PerfAgent): Promise<
   const deadline = performance.now() + 30_000
   for (;;) {
     const { summary } = await device.json<TaskDetail>(`tasks/${sessionId}`)
-    if (summary.runOutcome === 'completed') return { sessionId }
+    if (summary.runOutcome === 'completed') {
+      if (draft) await leaveDraft(device, agent.id)
+      return { sessionId }
+    }
     if (summary.runOutcome || performance.now() > deadline) throw new Error(`the first turn did not complete: ${summary.status}`)
     await delay(50)
   }
 }
 
-async function start(directories: HostDirectories): Promise<StartResult> {
+async function start(directories: HostDirectories, dataScope: DataScope, profile: ProfileOptions): Promise<StartResult> {
+  profiling = profile
   const memoryBeforeStart = memory()
   let startedAt = 0
   testHost = await startTestHost({
@@ -136,13 +209,16 @@ async function start(directories: HostDirectories): Promise<StartResult> {
     uiDir: undefined,
     officialCatalog: false,
     // The fixture calls this last before it starts the Host.
-    seed: async () => void (startedAt = performance.now()),
+    seed: async () => {
+      await openWindow('start')
+      startedAt = performance.now()
+    },
   })
   const startMs = performance.now() - startedAt
   const memoryAfterStart = memory()
-  const collected = memoryAfterGc()
+  const { memoryAfterGc: settled, ...started } = await closeWindow()
   owner = await testHost.enroll({ listener: 'unix', name: 'Perf owner' })
-  const page = await testHost.enroll({ listener: 'loopback-tcp', name: 'Perf page' })
+  const page = await testHost.enroll({ listener: 'loopback-tcp', name: 'Perf page', dataScope })
   const origin = new URL(testHost.host.loopbackOrigin)
   return {
     root: testHost.root,
@@ -154,7 +230,8 @@ async function start(directories: HostDirectories): Promise<StartResult> {
     uiMode: testHost.host.uiMode,
     memoryBeforeStart,
     memoryAfterStart,
-    ...(collected ? { memoryAfterGc: collected } : {}),
+    ...(settled ? { memoryAfterGc: settled } : {}),
+    host: started,
   }
 }
 
@@ -174,34 +251,43 @@ function stalls(histogram: IntervalHistogram): { count: number; totalMs: number 
   return { count, totalMs: round(totalMs) }
 }
 
-async function openWindow(): Promise<void> {
-  if (window) throw new Error('a window is already open')
+async function openWindow(name = 'window'): Promise<void> {
+  if (windows.length === 0) {
+    collections.length = 0
+    if (profiling.enabled) await startProfile()
+  }
   const histogram = monitorEventLoopDelay({ resolution: RESOLUTION_MS })
   histogram.enable()
   // The first tick only sets the time the next one is measured from. `reset()` would unset it and lose a stall that
   // begins with the window, so the wait is short instead: these idle ticks count too.
   await delay(2 * RESOLUTION_MS)
-  window = {
+  windows.push({
+    name,
     histogram,
     memoryAtStart: memory(),
     startedAt: performance.now(),
     utilization: performance.eventLoopUtilization(),
     cpu: process.cpuUsage(),
-  }
+  })
 }
 
 async function closeWindow(): Promise<WindowResult> {
+  const window = windows.pop()
   if (!window) throw new Error('no window is open')
-  const { histogram, memoryAtStart, startedAt, utilization, cpu } = window
-  window = undefined
+  const { name, histogram, memoryAtStart, startedAt, utilization, cpu } = window
   const memoryAtEnd = memory()
   const used = process.cpuUsage(cpu)
   const loopUtilization = performance.eventLoopUtilization(utilization).utilization
-  const durationMs = performance.now() - startedAt
-  // A stall that ends with the window is only counted by the tick after it.
+  const endedAt = performance.now()
+  const durationMs = endedAt - startedAt
+  // A stall that ends with the window is only counted by the tick after it, and so is a collection.
   await delay(2 * RESOLUTION_MS)
   histogram.disable()
-  const collected = memoryAfterGc()
+  const gc = { minor: collected(false, startedAt, endedAt), major: collected(true, startedAt, endedAt) }
+  // A step of an outer window forces no collection: that would hide the one it causes.
+  const outer = windows.length === 0
+  const profile = outer && profiling.enabled ? await stopProfile(name, profiling.directory) : undefined
+  const settled = outer ? memoryAfterGc() : undefined
   return {
     durationMs: round(durationMs),
     loopDelay: {
@@ -215,9 +301,12 @@ async function closeWindow(): Promise<WindowResult> {
     },
     loopUtilization: Math.round(loopUtilization * 10_000) / 10_000,
     cpuMs: { user: round(used.user / 1000), system: round(used.system / 1000) },
+    loadAverage: round(loadavg()[0]!),
+    gc,
     memoryAtStart,
     memoryAtEnd,
-    ...(collected ? { memoryAfterGc: collected } : {}),
+    ...(settled ? { memoryAfterGc: settled } : {}),
+    ...(profile ? { profile } : {}),
   }
 }
 
@@ -231,18 +320,18 @@ async function run(command: HostCommand): Promise<unknown> {
   switch (command.type) {
     case 'prepare':
       try {
-        return await prepare(command.directories, command.agent)
+        return await prepare(command.directories, command.agent, command.draft)
       } finally {
         await close()
       }
     case 'start':
-      return start(command.directories)
+      return start(command.directories, command.dataScope, command.profile)
     case 'open-window':
-      return openWindow()
+      return openWindow(command.name)
     case 'close-window':
       return closeWindow()
     case 'traffic':
-      return owner!.json<TrafficSummary>('traffic')
+      return owner!.json<HostTraffic>('traffic')
     case 'close':
       return close()
   }

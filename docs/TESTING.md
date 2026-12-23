@@ -450,16 +450,21 @@ Android 的 `question` 场景检查非阻塞的纯选项题，`question-form` �
 
 #### Host 性能基线
 
-`pnpm --silent perf:host` 测 Host 本身，不开浏览器、不需要构建：在临时目录里用 ACP 存储自己的写入代码生成约 200 个合成会话（最大一个约 50 MB），冷启动一个测试 Host，把一份 JSON 写到标准输出，进度与 Host 日志走标准错误，结束后删除全部临时文件。只在测量本身失败时以非零退出，不对速度下结论。`--quick` 用约 40 个会话、10 MB 的最大会话，供改动时反复运行；`--out <文件>` 写入文件，`--help` 列出各项大小。
+`pnpm --silent perf:host` 测 Host 本身，不开浏览器、不需要构建：在临时目录里用 ACP 存储自己的写入代码生成约 200 个合成会话（最大一个约 50 MB），先后冷启动两个测试 Host（会话只有首次打开是冷的，第一个只用来打开会话），把一份 JSON 写到标准输出，进度与 Host 日志走标准错误，结束后删除全部临时文件。只在测量本身失败时以非零退出，不对速度下结论。`--quick` 用约 40 个会话、10 MB 的最大会话，供改动时反复运行；`--out <文件>` 写入文件，`--help` 列出各项大小。
+
+`--shape` 选会话形状：默认 `plain` 行少而长；`dense` 按编码会话的样子存大量工具调用、改动、子 Agent 步骤与计划，最新一轮单独约 5 MB，会话共约 650 MB，`--density <倍数>` 让同样的字节装下更多行，行数与 JSON 节点数见 `meta.counts`。`--data-scope all` 用桌面端的数据范围读取（默认 `files`，同浏览器）；`--draft` 在启动前留一个没有发出的附件，Host 启动时会因此读一遍全部会话。
 
 | 块 | 内容 |
 | --- | --- |
-| `start` | 从调用 `startServer` 到开始监听的时间（含读入并校验全部会话），以及启动前后与强制 GC 后的内存 |
+| `opens` | 第一个 Host：依次冷打开最大的五个会话（末页，再带 `If-None-Match` 重复），按网页的请求逐个点开另外六个，读一页更早的历史并同时读快照；每次读取各有事件循环停顿 `loop` |
+| `start` | 第二个 Host：从调用 `startServer` 到开始监听的时间（含读入并校验全部会话），以及启动前后与强制 GC 后的内存 |
 | `reads` | 快照与小、大、最大会话末页的首次读取和带 `If-None-Match` 的重复读取，一页更早的历史，一次完整读取 |
 | `stream` | 按网页的请求打开事件流，假 Agent 在最大会话上输出 500 段文字与 4 次工具调用：各类帧的数量与字节、最大帧、关闭原因 |
 | `idle` | 同一事件流保持连接、没有任务时 30 秒内的帧与内存变化 |
 
-后三块的 `host` 是该时段 Host 进程内的事件循环延迟（含 10 ms 采样间隔）、CPU 与内存。客户端在另一个进程，它的解析不计入。前后对比看 `meta.sizes` 相同、`meta.loadAverage` 相近的两次；macOS 会压缩闲置内存，`rss` 起伏很大，留存内存看 `memoryAfterGc.heapUsed`。
+各块的 `host` 是该时段 Host 进程内的事件循环延迟（含 10 ms 采样间隔）、CPU、GC 与内存，`loopSinceStart` 是 Host 自己从启动起的计数（不含读入会话）。客户端在另一个进程，它的解析不计入。
+
+`host.profile` 是同一时段的 CPU profile 汇总：按自身时间（`topSelf`）、按本仓库函数及其调用的外部代码（`topOwn`）、按包含时间（`topTotal`），空闲与 GC 单列，`busyRuns` 是最长的连续忙碌段。行号已按源码映射换算。`--profile-dir <目录>` 另存 `.cpuprofile`；采样会抬高 `loopUtilization`，只比较 `meta.profiled` 相同的两次，或用 `--no-profile`。前后对比看 `meta.shape` 与 `meta.sizes` 相同、`meta.loadAverage` 相近的两次；macOS 会压缩闲置内存，`rss` 起伏很大，留存内存看 `memoryAfterGc.heapUsed`。
 
 ## 测试辅助
 

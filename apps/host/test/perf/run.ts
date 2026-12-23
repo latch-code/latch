@@ -2,29 +2,34 @@
  * `pnpm perf:host`: measures one Host over a store of synthetic sessions and prints one JSON document. It asserts nothing
  * about speed; it fails only when the measurement itself did not work. See docs/TESTING.md「Host 性能基线」.
  *
- * Three processes take turns, so that no one's work is counted as another's: one prepares the data directory and exits
- * (host-process.ts, then packages/harness-acp/test/perf/generate-store.ts), one runs the measured Host and samples its own
- * event loop and memory (host-process.ts again, started cold), and this one is the client.
+ * Processes take turns, so that no one's work is counted as another's: one prepares the data directory and exits
+ * (host-process.ts, then packages/harness-acp/test/perf/generate-store.ts), one runs a measured Host and samples its own
+ * event loop, memory and CPU (host-process.ts again, started cold), and this one is the client. Two Hosts are measured one
+ * after the other, since only the first read of a session in a Host's life is a cold one: the first is asked to open
+ * sessions as a person does and changes nothing, the second serves the reads, the turn and the idle time.
  */
 import { execFileSync, fork, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, open, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { arch, cpus, loadavg, platform, release, tmpdir, totalmem } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import type { TaskDetail } from '@latch-code/protocol'
+import type { DataScope, TaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
-import type { TrafficSummary } from '../../src/traffic.ts'
 import { connect, type Frame, type PerfClient, type PerfStream } from './client.ts'
-import type { HostCommand, HostDirectories, StartResult, WindowResult } from './host-process.ts'
+import type { HostCommand, HostDirectories, HostTraffic, ProfileOptions, StartResult, WindowResult } from './host-process.ts'
 
 const USAGE = `用法：pnpm --silent perf:host [--quick] [--out <文件>] [--small <个数>] [--medium <个数>] [--large <个数>] [--huge-mb <MB>] [--idle-seconds <秒>]
+      [--shape plain|dense] [--density <倍数>] [--data-scope files|all] [--draft] [--profile-dir <目录> | --no-profile]
 
 在临时目录里生成合成会话，启动一个测试 Host，测量启动、读取、流式输出与空闲，把一份 JSON 写到标准输出（或 --out 的文件）。
---quick 用较小的数据，供改动时反复运行；基线用默认的完整数据。`
+--quick 用较小的数据，供改动时反复运行；基线用默认的完整数据。
+--shape dense 生成对象密集的会话（大量工具调用、改动片段与子 Agent 步骤），--density 再把每段文字缩短这么多倍、行数增加这么多倍。
+--data-scope 是读取设备的数据范围：files 同浏览器，all 同桌面端。--draft 在启动前留一个没有发出的附件。
+每段都采 CPU profile 并汇总；--profile-dir 另存原始 .cpuprofile，--no-profile 不采样。`
 
 const KB = 1024
 const MB = 1024 * KB
@@ -51,6 +56,33 @@ const QUICK: typeof FULL = {
   huge: { ...FULL.huge, bytes: 10 * MB },
 }
 
+/** Object-dense sessions, whose newest turn alone is larger than a page of history (generate-store.ts). */
+const DENSE_FULL = {
+  small: { count: 120, bytes: 250 * KB },
+  medium: { count: 24, bytes: 4 * MB },
+  large: { count: 6, bytes: 30 * MB, maxBytes: 80 * MB },
+  huge: { bytes: 200 * MB, newestTurnBytes: 5 * MB },
+}
+const DENSE_QUICK: typeof DENSE_FULL = {
+  small: { count: 20, bytes: 250 * KB },
+  medium: { count: 6, bytes: 3 * MB },
+  large: { count: 4, bytes: 6 * MB, maxBytes: 15 * MB },
+  huge: { bytes: 40 * MB, newestTurnBytes: 5 * MB },
+}
+/** How many of the largest sessions are opened cold, and how many of the next ones are clicked through. */
+const COLD_OPENS = 5
+const CLICKS = 6
+const BETWEEN_CLICKS_MS = 500
+
+interface StoreCounts {
+  messages: number
+  toolCalls: number
+  subagentSteps: number
+  diffs: number
+  objects: number
+  nodes: number
+}
+
 /** What generate-store.ts answers. */
 interface GeneratedStore {
   sessions: number
@@ -61,6 +93,8 @@ interface GeneratedStore {
   hugeFileBytes: number
   hugeMessages: number
   hugeNewestTurnBytes: number
+  largest: Array<{ id: string; bytes: number } & StoreCounts>
+  counts: StoreCounts
 }
 
 const round = (value: number) => Math.round(value * 100) / 100
@@ -173,6 +207,101 @@ async function measureReads(client: PerfClient, store: GeneratedStore) {
   }
 }
 
+// ---- Opening sessions ----------------------------------------------------------------------------------------
+
+type AskHost = <T>(command: HostCommand) => Promise<T>
+
+/** One step inside an outer window, with how long the Host's loop stood still during it. */
+async function step<T>(askHost: AskHost, work: () => Promise<T>): Promise<{ result: T; loop: { longestMs: number[]; gcMs: number } }> {
+  await askHost({ type: 'open-window' })
+  const result = await work()
+  const { loopDelay, gc } = await askHost<WindowResult>({ type: 'close-window' })
+  return { result, loop: { longestMs: loopDelay.longestMs.slice(0, 3), gcMs: round(gc.major.totalMs + gc.minor.totalMs) } }
+}
+
+/** What a session is, without its ID. */
+const sized = ({ id: _id, ...counts }: GeneratedStore['largest'][number]) => counts
+
+/** Each session's first read in this Host's life as the page makes it, then the conditional one of a return to it. */
+async function openCold(client: PerfClient, askHost: AskHost, sessions: GeneratedStore['largest']) {
+  const opened = []
+  for (const session of sessions) {
+    const path = tailPath(session.id)
+    const first = await step(askHost, () => read(client, path))
+    const repeat = await step(askHost, () => read(client, path, first.result.etag))
+    opened.push({
+      session: sized(session),
+      first: { ...first.result.read, loop: first.loop },
+      repeat: { ...repeat.result.read, loop: repeat.loop },
+    })
+  }
+  return opened
+}
+
+/**
+ * Someone clicking down the sidebar: each click reads the session's newest page and, at the same time, the listing it
+ * already has, and replaces the event stream with one of that session (`select` and `synchronize` in
+ * apps/web/src/core/useHarness.ts).
+ */
+async function clickThrough(client: PerfClient, askHost: AskHost, sessions: GeneratedStore['largest']) {
+  const listing = await read(client, 'snapshot')
+  const clicks = []
+  let stream: PerfStream | undefined
+  try {
+    for (const session of sessions) {
+      const { result, loop } = await step(askHost, async () => {
+        const reads = Promise.all([read(client, tailPath(session.id)), read(client, 'snapshot', listing.etag)])
+        stream?.close()
+        const opened = client.stream(session.id)
+        stream = opened
+        const [tail, snapshot] = await reads
+        await until('the event stream', 60_000, () => opened.frames.length > 0)
+        return {
+          tail: tail.read,
+          snapshot: snapshot.read,
+          streamFirstFrameMs: round(opened.frames[0]!.at - opened.connections[0]!.requestedAt),
+        }
+      })
+      clicks.push({ session: sized(session), ...result, loop })
+      await delay(BETWEEN_CLICKS_MS)
+    }
+  } finally {
+    stream?.close()
+  }
+  return clicks
+}
+
+/** The first page of older turns, as scrolling up asks for it, while another reader takes the whole listing. */
+async function readOlder(client: PerfClient, askHost: AskHost, id: string) {
+  const cursor = (JSON.parse((await client.send(tailPath(id))).body.toString()) as TaskDetail).history?.cursor
+  if (!cursor) throw new Error('the densest session has no older page')
+  const { result, loop } = await step(askHost, () =>
+    Promise.all([read(client, `tasks/${encodeURIComponent(id)}/history?before=${encodeURIComponent(cursor)}`), read(client, 'snapshot')]),
+  )
+  const [page, snapshot] = result
+  return {
+    page: { ...page.read, messages: (JSON.parse(page.body.toString()) as { messages: unknown[] }).messages.length },
+    snapshot: snapshot.read,
+    loop,
+  }
+}
+
+async function measureOpens(client: PerfClient, askHost: AskHost, store: GeneratedStore) {
+  const windowed = async <T>(name: string, work: () => Promise<T>) => {
+    await askHost({ type: 'open-window', name })
+    const result = await work()
+    return { result, host: await askHost<WindowResult>({ type: 'close-window' }) }
+  }
+  const cold = await windowed('open-cold', () => openCold(client, askHost, store.largest.slice(0, COLD_OPENS)))
+  const clicks = await windowed('click-through', () => clickThrough(client, askHost, store.largest.slice(COLD_OPENS, COLD_OPENS + CLICKS)))
+  const older = await windowed('older-page', () => readOlder(client, askHost, store.huge))
+  return {
+    cold: { sessions: cold.result, host: cold.host },
+    clicks: { sessions: clicks.result, host: clicks.host },
+    olderPage: { ...older.result, host: older.host },
+  }
+}
+
 // ---- Stream --------------------------------------------------------------------------------------------------
 
 const SESSION_FRAMES = ['task-state', 'task-delta', 'task-messages'] as const
@@ -224,8 +353,8 @@ async function runTurn(client: PerfClient, stream: PerfStream, store: GeneratedS
 }
 
 /** The Host's own count, once this side has read every session frame in it; a stream the Host closed may lack its last. */
-async function hostTraffic(stream: PerfStream, ask: () => Promise<TrafficSummary>): Promise<TrafficSummary> {
-  let traffic!: TrafficSummary
+async function hostTraffic(stream: PerfStream, ask: () => Promise<HostTraffic>): Promise<HostTraffic> {
+  let traffic!: HostTraffic
   await until('the frames the Host counted', 10_000, async () => {
     traffic = await ask()
     if (stream.connections.length > 1) return true
@@ -237,7 +366,7 @@ async function hostTraffic(stream: PerfStream, ask: () => Promise<TrafficSummary
   return traffic
 }
 
-function streamResult(stream: PerfStream, times: Awaited<ReturnType<typeof runTurn>>, traffic: TrafficSummary) {
+function streamResult(stream: PerfStream, times: Awaited<ReturnType<typeof runTurn>>, traffic: HostTraffic) {
   const frames = [...stream.frames]
   const first = stream.connections[0]!
   const sessionFrames = frames.filter(frame => SESSION_FRAMES.some(kind => kind === frame.kind))
@@ -278,6 +407,12 @@ function streamResult(stream: PerfStream, times: Awaited<ReturnType<typeof runTu
 
 // ---- The run -------------------------------------------------------------------------------------------------
 
+function choice<T extends string>(value: string | undefined, options: readonly [T, ...T[]], name: string): T {
+  const chosen = value === undefined ? options[0] : options.find(option => option === value)
+  if (chosen === undefined) throw new Error(`--${name} 应为 ${options.join(' 或 ')}`)
+  return chosen
+}
+
 const number = (value: string | undefined, fallback: number, name: string, min = 1): number => {
   const parsed = value === undefined ? fallback : Number(value)
   if (!Number.isFinite(parsed) || parsed < min) throw new Error(`--${name} 应为不小于 ${min} 的数`)
@@ -306,6 +441,12 @@ async function main(): Promise<void> {
       large: { type: 'string' },
       'huge-mb': { type: 'string' },
       'idle-seconds': { type: 'string' },
+      shape: { type: 'string' },
+      density: { type: 'string' },
+      'data-scope': { type: 'string' },
+      draft: { type: 'boolean' },
+      'profile-dir': { type: 'string' },
+      'no-profile': { type: 'boolean' },
       help: { type: 'boolean' },
     },
   })
@@ -313,13 +454,23 @@ async function main(): Promise<void> {
     console.log(USAGE)
     return
   }
-  const base = values.quick ? QUICK : FULL
-  const sizes = {
+  const shape = choice(values.shape, ['plain', 'dense'], 'shape')
+  const dataScope: DataScope = choice(values['data-scope'], ['files', 'all'], 'data-scope')
+  if (values.density !== undefined && shape !== 'dense') throw new Error('--density 只用于 --shape dense')
+  const profile: ProfileOptions = {
+    enabled: !values['no-profile'],
+    ...(values['profile-dir'] ? { directory: resolve(values['profile-dir']) } : {}),
+  }
+  const sizesOf = <T extends typeof FULL | typeof DENSE_FULL>(base: T, leastHugeMb: number) => ({
     small: { ...base.small, count: number(values.small, base.small.count, 'small') },
     medium: { ...base.medium, count: number(values.medium, base.medium.count, 'medium', 0) },
-    large: { ...base.large, count: number(values.large, base.large.count, 'large') },
-    huge: { ...base.huge, bytes: number(values['huge-mb'], base.huge.bytes / MB, 'huge-mb', 6) * MB },
-  }
+    large: { ...(base.large as T['large']), count: number(values.large, base.large.count, 'large') },
+    huge: { ...(base.huge as T['huge']), bytes: number(values['huge-mb'], base.huge.bytes / MB, 'huge-mb', leastHugeMb) * MB },
+  })
+  const sizes =
+    shape === 'dense'
+      ? { ...sizesOf(values.quick ? DENSE_QUICK : DENSE_FULL, 12), density: number(values.density, 1, 'density') }
+      : sizesOf(values.quick ? QUICK : FULL, 6)
   const idleSeconds = number(values['idle-seconds'], values.quick ? 10 : 30, 'idle-seconds')
   const note = (text: string) => console.error(`[perf] ${text}`)
   const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8' }).trim()
@@ -335,7 +486,12 @@ async function main(): Promise<void> {
     memoryBytes: totalmem(),
     /** Over the last minute, before this run began: compare runs only when the machine was as quiet. */
     loadAverage: round(loadavg()[0]!),
+    shape,
     sizes,
+    dataScope,
+    draft: values.draft === true,
+    /** Sampling costs the Host some time of its own: compare only runs that agree on it. */
+    profiled: profile.enabled,
     idleSeconds,
   }
 
@@ -356,43 +512,71 @@ async function main(): Promise<void> {
   await preparing.ask({
     type: 'prepare',
     directories,
+    draft: meta.draft,
     agent: {
       id: HARNESS_ID,
       name: 'Perf fixture',
       command: process.execPath,
       args: [fileURLToPath(new URL('./stream-agent.mjs', import.meta.url)), FAKE_ACP_AGENT],
-      env: { FAKE_ACP_CAPS: 'load', FAKE_ACP_STATE: join(root, 'fake-agent.json') },
+      env: { FAKE_ACP_CAPS: values.draft ? 'load,embedded' : 'load', FAKE_ACP_STATE: join(root, 'fake-agent.json') },
     },
   } satisfies HostCommand)
   await preparing.stop()
   const harnessDirectory = join(directories.dataDir, 'harnesses', HARNESS_ID)
   const generating = childFor(fileURLToPath(new URL('../../../../packages/harness-acp/test/perf/generate-store.ts', import.meta.url)))
-  const store = await generating.ask<GeneratedStore>({ directory: harnessDirectory, sizes })
+  const store = await generating.ask<GeneratedStore>({ directory: harnessDirectory, store: { shape, sizes } })
   await generating.stop()
   const onDisk = await treeSize(join(harnessDirectory, 'acp-store'))
 
-  note(`starting a Host on ${store.sessions} sessions, ${Math.round(onDisk.bytes / MB)} MB`)
-  const host = childFor(hostScript)
-  const askHost = <T>(command: HostCommand) => host.ask<T>(command)
-  const { root: fixtureRoot, port, authority, cookie, device, ...started } = await askHost<StartResult>({ type: 'start', directories })
-  // The Host's fixture removes it when it closes; this is for a Host that did not get to.
-  cleanups.splice(-1, 0, () => rm(fixtureRoot, { recursive: true, force: true }))
-  const client = connect({ port, authority, cookie })
-  cleanups.push(async () => client.close())
-  await delay(AFTER_START_MS)
+  /** A Host started cold on the store, once what it does by itself after its start is over. */
+  const startHost = async (name: string) => {
+    note(`starting a Host on ${store.sessions} sessions, ${Math.round(onDisk.bytes / MB)} MB, to ${name}`)
+    const host = childFor(hostScript)
+    const askHost: AskHost = command => host.ask(command)
+    const {
+      root: fixtureRoot,
+      port,
+      authority,
+      cookie,
+      device,
+      ...started
+    } = await askHost<StartResult>({
+      type: 'start',
+      directories,
+      dataScope,
+      profile: { ...profile, ...(profile.directory ? { directory: join(profile.directory, name) } : {}) },
+    })
+    // The Host's fixture removes it when it closes; this is for a Host that did not get to.
+    cleanups.splice(-1, 0, () => rm(fixtureRoot, { recursive: true, force: true }))
+    const client = connect({ port, authority, cookie })
+    cleanups.push(async () => client.close())
+    await askHost({ type: 'open-window', name: 'after-start' })
+    await delay(AFTER_START_MS)
+    const afterStart = await askHost<WindowResult>({ type: 'close-window' })
+    const { loop } = await askHost<HostTraffic>({ type: 'traffic' })
+    return { host, askHost, client, device, started: { ...started, afterStart, loopSinceStart: loop } }
+  }
 
+  const first = await startHost('open')
+  note('opening sessions')
+  const opens = await measureOpens(first.client, first.askHost, store)
+  const { loop: loopSinceStart } = await first.askHost<HostTraffic>({ type: 'traffic' })
+  first.client.close()
+  await first.host.stop()
+
+  const { askHost, client, device, started } = await startHost('serve')
   note('reading')
-  await askHost({ type: 'open-window' })
+  await askHost({ type: 'open-window', name: 'reads' })
   const reads = await measureReads(client, store)
   const readsHost = await askHost<WindowResult>({ type: 'close-window' })
 
   note('streaming a turn')
-  await askHost({ type: 'open-window' })
+  await askHost({ type: 'open-window', name: 'stream' })
   const stream = client.stream(store.huge)
   cleanups.push(async () => stream.close())
   const times = await runTurn(client, stream, store)
   const streamHost = await askHost<WindowResult>({ type: 'close-window' })
-  const traffic = await hostTraffic(stream, () => askHost<TrafficSummary>({ type: 'traffic' }))
+  const traffic = await hostTraffic(stream, () => askHost<HostTraffic>({ type: 'traffic' }))
   const streaming = streamResult(stream, times, traffic)
   const after = JSON.parse((await client.send(tailPath(store.huge))).body.toString()) as TaskDetail
   const turn = after.messages.slice(after.messages.findLastIndex(message => message.role === 'user'))
@@ -406,14 +590,14 @@ async function main(): Promise<void> {
   note(`watching the idle Host for ${idleSeconds} s`)
   await delay(BEFORE_IDLE_MS)
   const idleFrom = stream.frames.length
-  await askHost({ type: 'open-window' })
+  await askHost({ type: 'open-window', name: 'idle' })
   await delay(idleSeconds * 1000)
   const idleHost = await askHost<WindowResult>({ type: 'close-window' })
   const idleFrames = byKind(stream.frames.slice(idleFrom))
 
   await cleanUp()
   const report = {
-    meta: { ...meta, client: { process: 'separate from the Host', ...device } },
+    meta: { ...meta, counts: store.counts, client: { process: 'separate from the Host', ...device } },
     start: {
       ...started,
       gcExposed: started.memoryAfterGc !== undefined,
@@ -421,6 +605,7 @@ async function main(): Promise<void> {
       store: onDisk,
       hugeSession: { fileBytes: store.hugeFileBytes, messages: store.hugeMessages, newestTurnBytes: store.hugeNewestTurnBytes },
     },
+    opens: { start: first.started, ...opens, loopSinceStart },
     reads: { ...reads, host: readsHost },
     stream: { ...streaming, host: streamHost },
     idle: { frames: idleFrames, rssDriftBytes: idleHost.memoryAtEnd.rss - idleHost.memoryAtStart.rss, host: idleHost },
