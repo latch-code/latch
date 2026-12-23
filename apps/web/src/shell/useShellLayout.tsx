@@ -2560,6 +2560,8 @@ export function useShellLayout({
             if (live !== null && sidebarDragCollapsedRef.current === false && appShell.current) {
               appShell.current.style.setProperty('--sidebar-width', `${live}px`)
               appShell.current.style.setProperty('--sidebar-open-width', `${live}px`)
+              // The stage of another computer starts at the sidebar's edge: it follows in the same frame, without a render.
+              appShell.current.closest<HTMLElement>('.shell-stack')?.style.setProperty('--stage-left', `${live}px`)
             }
           })
         }

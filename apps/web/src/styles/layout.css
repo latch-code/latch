@@ -50,6 +50,11 @@ body {
   --workbench-pane-space: initial;
   --session-head: initial;
   --panel-top: initial;
+  /* The window's stack follows the sidebar too (`.shell-stack`); only the frame of a computer on stage reads these. */
+  --stage-left: initial;
+  --stage-dock: initial;
+  --frame-lead: initial;
+  --frame-lead-inset: initial;
 }
 /* The window controls' width is kept clear by the heads (the session's, an Agent's, the right panel's strip), not below them. */
 .sidebar-body > *,

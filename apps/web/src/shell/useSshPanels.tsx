@@ -94,6 +94,8 @@ export function useSshPanels(view: ComputersView | undefined, dockAnchor?: { lef
         }
       : undefined
   return {
+    /** Whether a panel stands on the dock's anchor: only then does the shell follow where it is. */
+    docks: visible.length > 0,
     dockReservedBottom: hasOpenPanel && dockPlacement ? clampedHeight : 0,
     dialogs:
       tools

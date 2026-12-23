@@ -387,8 +387,13 @@
  * the disc from the brand's artwork.
  */
 @media (hover: hover) {
-  .sidebar .session-item:hover:not(:where(.session-list[data-scrolling] *)) {
+  .sidebar .session-item:hover {
     --row-tint: var(--hover);
+  }
+  /* A row that slides under a still pointer takes no tint (`useScrollHover`). The rule names the rows, so the list's
+   * state restyles them and not everything in the list. */
+  .sidebar .session-list[data-scrolling] .session-item:hover:not(.is-selected, :has(.session-item-more[aria-expanded='true'])) {
+    --row-tint: initial;
   }
 }
 .sidebar .session-item:not(.is-selected):has(.session-item-more[aria-expanded='true']) {

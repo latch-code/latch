@@ -768,33 +768,48 @@ describe('what one change on the page restyles', () => {
     )
   })
 
+  // Switches of the whole page, on the root; states that only one small element takes, or that change with a drag; and
+  // what a modal's picture carries before it is on the page.
+  const rare = new Set([
+    ...['data-motion', 'data-palette', 'data-theme', 'data-theme-switching', 'data-safe-mode', 'data-capture', 'data-pin-dragging'],
+    ...['data-columns', 'data-drop', 'data-dragging', 'data-drag-source', 'data-off', 'data-usage', 'data-bare', 'data-personal'],
+    ...[
+      'data-moving',
+      'data-secure',
+      'data-lock',
+      'data-presentation',
+      'data-file-review',
+      'data-undone',
+      'data-file-undone',
+      'data-modal-picture',
+    ],
+  ])
+  const always = new Set(['is', 'where', 'not', 'has', 'root', 'scope'])
+  const state = (part: Part) =>
+    (part.type === 'attribute' && !rare.has(part.name!))
+    || (part.type === 'pseudo-class' && !always.has(part.kind!))
+    || (part.type === 'class' && /^(?:is|has)-/u.test(part.name!))
+
   it('names what a state styles: with an open subject, that state restyles everything below any element that takes it', () => {
-    // Switches of the whole page, on the root; states that only one small element takes, or that change with a drag; and
-    // what a modal's picture carries before it is on the page.
-    const rare = new Set([
-      ...['data-motion', 'data-palette', 'data-theme', 'data-theme-switching', 'data-safe-mode', 'data-capture', 'data-pin-dragging'],
-      ...['data-columns', 'data-drop', 'data-dragging', 'data-drag-source', 'data-off', 'data-usage', 'data-bare', 'data-personal'],
-      ...[
-        'data-moving',
-        'data-secure',
-        'data-lock',
-        'data-presentation',
-        'data-file-review',
-        'data-undone',
-        'data-file-undone',
-        'data-modal-picture',
-      ],
-    ])
-    const always = new Set(['is', 'where', 'not', 'has', 'root', 'scope'])
-    const state = (part: Part) =>
-      (part.type === 'attribute' && !rare.has(part.name!))
-      || (part.type === 'pseudo-class' && !always.has(part.kind!))
-      || (part.type === 'class' && /^(?:is|has)-/u.test(part.name!))
     expect(
       broken(
         (of, subject) => !names(subject, [...NAMED, 'type']) && of.slice(0, -1).some(({ parts }) => parts.flatMap(inside).some(state)),
       ),
     ).toEqual([])
+  })
+
+  it('names what a state styles inside :is(), :where() and :not() as well: there the browser reads the inner subject', () => {
+    // `.row:hover:not(:where(.list[data-scrolling] *))` restyles everything in the list as it starts and stops scrolling.
+    const nested = (part: Part): Part[][] =>
+      (part.selectors ?? []).flatMap(selector => [...(part.kind === 'has' ? [] : [selector]), ...selector.flatMap(nested)])
+    // What an element is drawn with and keeps: no change of it comes later.
+    const drawn = new Set(['popover', 'data-kind'])
+    const changes = (part: Part) => state(part) && !(part.type === 'attribute' && drawn.has(part.name!))
+    const open = (selector: Part[]) => {
+      const of = compounds(selector)
+      return of.length > 1 && !names(of.at(-1)!.parts, [...NAMED, 'type']) && of.slice(0, -1).some(({ parts }) => parts.some(changes))
+    }
+    expect(broken(of => of.some(({ parts }) => parts.flatMap(nested).some(open)))).toEqual([])
   })
 
   it('names by class what a state of the shell styles: a tag alone would be every such element of the page', () => {

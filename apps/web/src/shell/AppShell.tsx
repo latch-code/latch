@@ -367,6 +367,7 @@ export function AppShell({
   // SSH tools are the window's: one set, kept by this Mac's shell.
   const ssh = useSshPanels(layer ? undefined : shell.desktopComputers, sshAnchor)
   const sshDockBottom = ssh.dockReservedBottom
+  const sshDocks = ssh.docks
   useLayoutEffect(() => {
     if (!stageDocked) {
       setBaseStageAnchor(null)
@@ -389,6 +390,9 @@ export function AppShell({
       })
     }
     read()
+    // Only an SSH panel stands on the anchor. Without one it is read as the sidebar settles, not at every frame of a
+    // drag, which would draw the whole shell again each time.
+    if (!sshDocks) return undefined
     const observer = new ResizeObserver(scheduleRead)
     if (navigation.current) observer.observe(navigation.current)
     if (appShell.current) observer.observe(appShell.current)
@@ -396,7 +400,7 @@ export function AppShell({
       cancelAnimationFrame(frame)
       observer.disconnect()
     }
-  }, [stageDocked, sidebarWidth, hasConnectionStrip, navigation, appShell])
+  }, [stageDocked, sshDocks, sidebarWidth, hasConnectionStrip, navigation, appShell])
   // The frame's lead (window lights, 对话 | 看板, the sidebar's toggle) stays this Mac's when the sidebar is shut: the
   // workbench of another computer starts its own title row after it.
   const [frameLead, setFrameLead] = useState(0)

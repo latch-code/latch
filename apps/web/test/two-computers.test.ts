@@ -442,6 +442,24 @@ it('remembers what the sidebar folds as this Mac’s, whichever computer is in f
   expect(Object.keys({ ...localStorage }).filter(key => key.includes(B) && /collaps|fold|group/iu.test(key))).toEqual([])
 })
 
+it('moves the stage of the computer in front with the sidebar’s edge as it is dragged, in the frame of the drag', async () => {
+  await goToB()
+  const stack = container.querySelector<HTMLElement>('.shell-stack')!
+  const handle = mac().querySelector<HTMLElement>('.sidebar-resize')!
+  const from = Number.parseFloat(stack.style.getPropertyValue('--stage-left'))
+  const pointer = (type: string, clientX: number) =>
+    handle.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, isPrimary: true, button: 0, clientX, clientY: 300 }))
+  await act(async () => void pointer('pointerdown', from))
+  // No render moves it: the drag writes the edge itself, once per frame.
+  pointer('pointermove', from + 24)
+  await new Promise(resolve => requestAnimationFrame(resolve))
+  expect(stack.style.getPropertyValue('--stage-left')).toBe(`${from + 24}px`)
+  expect(mac().style.getPropertyValue('--sidebar-width')).toBe(`${from + 24}px`)
+  await act(async () => void pointer('pointerup', from + 24))
+  await settle()
+  expect(stack.style.getPropertyValue('--stage-left')).toBe(`${from + 24}px`)
+})
+
 it('takes nothing from a computer that answers in this Mac’s name', async () => {
   const honest = hosts[B]!.snapshot
   // What the page keeps of a Host, such as the last audit record it saw there, goes by the ID the snapshot states.
