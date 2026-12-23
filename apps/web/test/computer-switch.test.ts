@@ -2291,6 +2291,7 @@ it('shows unbound devbox/SSH agents in @ autocomplete, binds and invites them on
           roomWorkspaceId: undefined,
           members: [{ agentId: localAgentId, addedAt: '2026-12-23T00:00:00.000Z' }],
           activeSpeakerCount: 0,
+          speakingLocalIds: '',
           allRoomAgents: [localAgent],
           directRemotes,
           agentSnapshot: { customAgents: [localAgent] },

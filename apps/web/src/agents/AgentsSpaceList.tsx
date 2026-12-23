@@ -32,6 +32,7 @@ import { errorMessage } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
 import { discardAttachmentTray } from '../hooks/useAttachments.ts'
+import { forgetRoomDraft } from '../core/roomDrafts.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentExternalRows } from './AgentExternalRows.tsx'
@@ -1101,6 +1102,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
     const target = deletingRoom
     try {
       discardAttachmentTray(api, `room:${target.id}`)
+      forgetRoomDraft(api.scope, target.id)
       await deleteAgentRoom(api, target.id)
       setDeletingRoom(null)
       shell.setToast({ text: ROOM_COPY.roomDeleted, tone: 'ok' })

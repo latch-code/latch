@@ -32,6 +32,7 @@ import {
   ChevronLeftGlyph,
   ChevronRightGlyph,
   CloseGlyph,
+  ConfirmDialog,
   CopyButton,
   EditGlyph,
   EmptyState,
@@ -69,6 +70,7 @@ import { FileOpenContext, FolderOpenContext } from '../../preview/fileContext.ts
 import { FilePreview } from '../../components/SessionPanels.tsx'
 import { useHeightTransition } from '../../hooks/useHeightTransition.ts'
 import { discardAttachmentTray } from '../../hooks/useAttachments.ts'
+import { forgetRoomDraft } from '../../core/roomDrafts.ts'
 import { useStableCallback } from '../../hooks/useStableCallback.ts'
 import { useDelayedFlag, useSteady } from '../../hooks/useSteady.ts'
 import { useLasting } from '../../hooks/useMounted.ts'
@@ -588,6 +590,8 @@ interface MessageRowProps {
   active: boolean
   message: AgentRoomMessage
   authorName: string
+  /** The member whose @ woke this turn, and that member's message: why this member is answering. */
+  relayedFrom?: { name: string; messageId: string } | undefined
   avatar: CustomAgentSummary['avatar'] | 'unknown'
   agents: readonly CustomAgentSummary[]
   replyPreview: QuotedPreview | undefined
@@ -772,6 +776,8 @@ function areAgentRoomMessageRowPropsEqual(a: MessageRowProps, b: MessageRowProps
     && a.active === b.active
     && sameRoomMessage(a.message, b.message)
     && a.authorName === b.authorName
+    && a.relayedFrom?.name === b.relayedFrom?.name
+    && a.relayedFrom?.messageId === b.relayedFrom?.messageId
     && sameAvatar(a.avatar, b.avatar)
     && a.agents === b.agents
     && sameQuotedPreview(a.replyPreview, b.replyPreview)
@@ -1061,6 +1067,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   active,
   message,
   authorName,
+  relayedFrom,
   avatar,
   agents,
   replyPreview,
@@ -1278,6 +1285,18 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
             <VisibleText text={authorName} />
           </strong>
           {running && message.text.trim().length > 0 && <span className="agent-room-head-pulse" aria-hidden="true" />}
+          {relayedFrom && (
+            <button
+              type="button"
+              className="agent-room-relay-from"
+              title={ROOM_COPY.jumpToRelaySource}
+              onClick={event => {
+                event.stopPropagation()
+                onJumpToMessage(relayedFrom.messageId)
+              }}>
+              <VisibleText text={ROOM_COPY.relayedFrom(relayedFrom.name)} />
+            </button>
+          )}
           {remoteBadge && <RoomRemoteBadge badge={remoteBadge} />}
           {engineOverriddenLabel && <span className="agent-room-engine-subtle">{engineOverriddenLabel}</span>}
           <time className="agent-room-time" dateTime={message.at}>
@@ -1963,6 +1982,7 @@ export function AgentRoomView({
       return undefined
     }
     const replyPreviewByMsgId = new Map<string, QuotedPreview>()
+    const relayedFromByMsgId = new Map<string, { name: string; messageId: string }>()
     const remoteBadgeByMsgId = new Map<string, RoomComputerBadge>()
     const referencedSessionsByMsgId = new Map<string, Array<{ task: TaskSummary; projectName?: string }>>()
     const surfaceKindByMsgId = new Map<string, RoomAgentSurfaceKind>()
@@ -2003,6 +2023,12 @@ export function AgentRoomView({
       if (msg.author.kind === 'agent') {
         surfaceKindByMsgId.set(msg.id, cachedRoomSurfaceKind(msg))
         const info = agentById.get(msg.author.agentId) ?? findAgent(agentSlice, msg.author.agentId)
+        // A turn another member's @ started says so: the person sees why this member is answering.
+        const source = (msg.relayDepth ?? 0) > 0 && msg.triggerMessageId ? messageById.get(msg.triggerMessageId) : undefined
+        if (source?.author.kind === 'agent' && source.author.agentId !== msg.author.agentId) {
+          const sourceInfo = agentById.get(source.author.agentId) ?? findAgent(agentSlice, source.author.agentId)
+          relayedFromByMsgId.set(msg.id, { name: sourceInfo?.name ?? source.author.agentName ?? 'Agent', messageId: source.id })
+        }
         const hostId = msg.remote?.hostId ?? info?.workComputer?.hostId
         if (hostId) {
           const badge = computerBadgeOf(hostId, computersView?.computers)
@@ -2026,6 +2052,7 @@ export function AgentRoomView({
       timelineBlocks,
       latestAgentIdx,
       replyPreviewByMsgId,
+      relayedFromByMsgId,
       remoteBadgeByMsgId,
       referencedSessionsByMsgId,
       surfaceKindByMsgId,
@@ -2112,6 +2139,13 @@ export function AgentRoomView({
   }
 
   const [previewAttachment, setPreviewAttachment] = useState<{ target: FileOpenTarget; hostId?: string } | null>(null)
+  /** A room change that stops members or drops their sessions, held until the person confirms it. */
+  const [pendingChange, setPendingChange] = useState<
+    | { kind: 'project'; workspaceId: string | null }
+    | { kind: 'worktree'; next: boolean }
+    | { kind: 'remove'; agentId: string; name: string }
+    | null
+  >(null)
   const handleOpenAttachment = useStableCallback((target: ContextFileOpenTarget, hostId?: string) => {
     if ('sessionId' in target) setPreviewAttachment({ target, ...(hostId ? { hostId } : {}) })
   })
@@ -2160,6 +2194,20 @@ export function AgentRoomView({
     } catch (cause) {
       shell.setToast({ text: errorMessage(cause), tone: 'error' })
     }
+  }
+
+  // Switching the project or the worktree mode stops every member that is answering and starts each one in a new
+  // session, so it is confirmed whenever there is a session or a running turn to lose.
+  const roomHasSessions = Boolean(detail?.members.some(member => member.sessionId) || activeSpeakersOf(detail?.room).length > 0)
+  const requestSwitchProject = (workspaceId: string | null) => {
+    if (!detail || !canWrite || (workspaceId ?? undefined) === detail.room.workspaceId) return
+    if (roomHasSessions) setPendingChange({ kind: 'project', workspaceId })
+    else void switchProject(workspaceId)
+  }
+  const requestToggleWorktree = (next: boolean) => {
+    if (!detail || !canWrite || next === detail.room.worktree) return
+    if (roomHasSessions) setPendingChange({ kind: 'worktree', next })
+    else void toggleWorktree(next)
   }
 
   const switchProject = async (workspaceId: string | null) => {
@@ -2287,6 +2335,18 @@ export function AgentRoomView({
       })
   })
 
+  // Removing a member stops its turn and clears its room session. Adding one changes nothing for the others.
+  const requestToggleMember = (agentId: string, inRoom: boolean) => {
+    if (!detail || !canWrite) return
+    const member = detail.members.find(item => item.agentId === agentId)
+    const busy = activeSpeakersOf(detail.room).some(speaker => speaker.agentId === agentId)
+    if (inRoom && (member?.sessionId || busy)) {
+      setPendingChange({ kind: 'remove', agentId, name: allRoomAgents.find(agent => agent.id === agentId)?.name ?? agentId })
+      return
+    }
+    void toggleMember(agentId, inRoom)
+  }
+
   const toggleMember = async (agentId: string, inRoom: boolean) => {
     if (!detail || !canWrite) return
     try {
@@ -2350,7 +2410,8 @@ export function AgentRoomView({
   })
 
   const handleSynthesize = useStableCallback((names: string[]) => {
-    composerRef.current?.setDraftText(ROOM_COPY.dispatchSynthesizeDraft(names.join('、')))
+    // Appended, so text the person was already writing is never replaced.
+    composerRef.current?.setDraftText(ROOM_COPY.dispatchSynthesizeDraft(names.join('、')), true)
   })
 
   const handleOpenRemoteAgent = useStableCallback((hostId: string, remoteAgentId: string, ownerId: string) => {
@@ -2580,6 +2641,7 @@ export function AgentRoomView({
     timelineBlocks,
     latestAgentIdx,
     replyPreviewByMsgId,
+    relayedFromByMsgId,
     remoteBadgeByMsgId,
     referencedSessionsByMsgId,
     surfaceKindByMsgId,
@@ -2589,6 +2651,12 @@ export function AgentRoomView({
   const settledCutoff = Math.max(0, messages.length - 4)
   const activeSpeakers = activeSpeakersOf(currentRoom)
   const speakingIds = new Set(activeSpeakers.map(s => s.agentId))
+  // Only local members are interrupted by a new message; a string keeps the memoised composer still while text streams.
+  const speakingLocalIds = activeSpeakers
+    .filter(s => !s.remoteHostId)
+    .map(s => s.agentId)
+    .toSorted()
+    .join(',')
   const drawerOpen = active && drawerTab !== undefined
   const panel = drawerOpen && (
     <AgentRoomDrawer
@@ -2726,7 +2794,7 @@ export function AgentRoomView({
             scopes={shell.access.scopes}
             canWrite={canWrite}
             canProxyRemote={canProxyRemote}
-            onToggle={(id, inRoom) => void toggleMember(id, inRoom)}
+            onToggle={requestToggleMember}
             onHandoff={(agentId, harnessId) => void handleHandoff(agentId, harnessId)}
             onSetMode={(agentId, harnessId, mode) => void handleSetMode(agentId, harnessId, mode)}
             onInspectSide={handleInspectSide}
@@ -2751,8 +2819,8 @@ export function AgentRoomView({
               setTitleDraft(currentRoom.title)
               setEditingTitle(true)
             }}
-            onSwitchProject={id => void switchProject(id)}
-            onToggleWorktree={next => void toggleWorktree(next)}
+            onSwitchProject={requestSwitchProject}
+            onToggleWorktree={requestToggleWorktree}
             onToggleSyncRemoteReplies={next => void toggleSyncRemoteReplies(next)}
             onChangeLimit={limit => void updateRelayLimit(limit)}
             onTogglePause={() => void runControl(currentRoom.autoRelay ? 'pause' : 'resume')}
@@ -2830,6 +2898,9 @@ export function AgentRoomView({
                             {loadingOlder ? ROOM_COPY.loadingOlder : ROOM_COPY.loadOlder}
                           </Button>
                         </div>
+                      )}
+                      {!detail.hasOlder && detail.room.messageCount >= AGENT_ROOM_LIMITS.messages && (
+                        <p className="agent-room-trimmed-note">{ROOM_COPY.trimmedHistory(AGENT_ROOM_LIMITS.messages)}</p>
                       )}
 
                       {messages.length === 0 ? (
@@ -2955,6 +3026,7 @@ export function AgentRoomView({
                               active={active}
                               message={msg}
                               authorName={authorName}
+                              relayedFrom={relayedFromByMsgId.get(msg.id)}
                               avatar={agentInfo?.avatar ?? 'unknown'}
                               agents={allRoomAgents}
                               replyPreview={quoted}
@@ -3067,6 +3139,7 @@ export function AgentRoomView({
                 roomWorkspaceId={currentRoom.workspaceId}
                 members={detail.members}
                 activeSpeakerCount={activeSpeakers.length}
+                speakingLocalIds={speakingLocalIds}
                 allRoomAgents={allRoomAgents}
                 directRemotes={directRemotes}
                 agentSnapshot={agentSnapshot}
@@ -3141,6 +3214,29 @@ export function AgentRoomView({
             </Modal>
           )}
 
+          {pendingChange && (
+            <ConfirmDialog
+              danger={pendingChange.kind === 'remove'}
+              title={
+                pendingChange.kind === 'remove'
+                  ? ROOM_COPY.confirmRemoveTitle(pendingChange.name)
+                  : pendingChange.kind === 'project'
+                    ? ROOM_COPY.confirmProjectTitle
+                    : pendingChange.next
+                      ? ROOM_COPY.confirmWorktreeOnTitle
+                      : ROOM_COPY.confirmWorktreeOffTitle
+              }
+              message={pendingChange.kind === 'remove' ? ROOM_COPY.confirmRemoveMessage : ROOM_COPY.confirmResetMessage}
+              confirmLabel={pendingChange.kind === 'remove' ? ROOM_COPY.confirmRemoveAction : ROOM_COPY.confirmResetAction}
+              onClose={() => setPendingChange(null)}
+              onConfirm={async () => {
+                if (pendingChange.kind === 'remove') await toggleMember(pendingChange.agentId, true)
+                else if (pendingChange.kind === 'project') await switchProject(pendingChange.workspaceId)
+                else await toggleWorktree(pendingChange.next)
+              }}
+            />
+          )}
+
           {confirmDelete && (
             <AgentRoomDeleteDialog
               roomId={currentRoom.id}
@@ -3149,6 +3245,7 @@ export function AgentRoomView({
               defaultClean={catalog?.worktreeCleanup?.autoCleanPristineOnDelete !== false}
               onDeleted={async summaryText => {
                 discardAttachmentTray(api, `room:${currentRoom.id}`)
+                forgetRoomDraft(api.scope, currentRoom.id)
                 await shell.refresh()
                 shell.setToast({ text: summaryText ?? ROOM_COPY.roomDeleted, tone: 'ok' })
                 onBack()

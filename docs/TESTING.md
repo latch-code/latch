@@ -159,7 +159,7 @@ exit "$check_rc"
 
 交互视图用 `tests/generative-ui*.test.ts` 验证示例、协议、部分 JSON 和表达式。样例来自固定夹具，不能用于估算模型触发率。Host 的 `generative-ui`、`agent-rooms`、`mcp-remote` 覆盖提示、房间投影与来源核对。外部 Harness 用 `generative-ui`、`codex`、`pi`、`cursor-sdk` 的假进程检查审批、旧会话和无工具提示。构建后用 `ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/generative-ui.e2e.ts` 验证浏览器和隔离桌面的实际交互。
 
-群文件、原地预览和审批回群用 `e2e/agent-rooms.e2e.ts`。检查打开群文件不预读成员记录，切换生成文件后才读取来源。飞书对话用 `e2e/plugin-topics.e2e.ts` 检查收件箱请求数、同群多话题、待审和发送回执，`e2e/source-replies.e2e.ts` 检查送达未知时只查询原发送。
+成员还在回应时收到的交接、人选择的暂停和「没有补充」标记，用 Host 的 `agent-rooms.test.ts` 以假 Agent 的排队回复检查。群文件、原地预览和审批回群用 `e2e/agent-rooms.e2e.ts`。检查打开群文件不预读成员记录，切换生成文件后才读取来源。飞书对话用 `e2e/plugin-topics.e2e.ts` 检查收件箱请求数、同群多话题、待审和发送回执，`e2e/source-replies.e2e.ts` 检查送达未知时只查询原发送。
 
 附件上传与交付用 `apps/host/test/attachment-uploads.test.ts` 检查分片、重启续传、磁盘余量和校验，用 `e2e/attachments.e2e.ts` 检查大录屏丢回执后只补传缺片、原样交付动图和消息不预取，用 `e2e/desktop-attachments.e2e.ts` 比对原件、Agent 副本与下载文件的摘要。手机端在 `native-swift.test.ts`、`native-android.test.ts` 核对大附件占位。
 
@@ -732,7 +732,7 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 - `desktop-onboarding.e2e.ts` 走完首次引导的四步：Esc 不关闭、⌘↵ 前进、外观即时生效、测试通知与系统设置链接要一次真实点击、「继续」保存通知开关、末步写入记录后打开项目面板；已有会话的 Host 只写记录不显示。
 - `linux-host.e2e.ts` 用临时目录和假 SSH 检查键盘连接、安装前取消、传输校验失败、原地重试及三宽浅深色。`multi-host-list.e2e.ts` 用两台临时 Host 和一个主窗口核对：点哪台的会话就在哪台继续、各自的阅读位置与草稿、设置停在舞台上的电脑、跨电脑搜索、在另一台电脑上新建会话与 Agent、数据范围收窄后私有内容立即撤下、离线时不回落到本机，并给三宽浅深色截图。`multi-host-return.e2e.ts` 核对离开再回来：画布、图与插件页接着运行且每一帧都在原位，应用页与其他电脑的待办页仍打开，丢了回执的消息只发到那台电脑一次。三者均需 `pnpm build` 及 `LATCH_ELECTRON_E2E=1`。
 - `apps/host/test/linux-cli.test.ts` 验证独立 npm 包、两种架构的 TLS 组件和 Linux 临时目录启动。`apps/desktop/test/ssh-computers.test.ts` 区分主连接确认转发后正常退出和隧道断开。`apps/web/test/computer-switch.test.ts` 验证目录断线恢复不重复写入，权限收窄后收起的 SSH 终端不再恢复。`apps/desktop/test/{linux-host,computer-navigation,ssh-tools}.test.ts` 检查安装与原端口、导航权限、后台回收、终端和转发的撤销。发布前还需另验实际 Linux 登录环境、目标 CPU 架构及组织的多因素认证。
-- `session-handoff.test.ts` 覆盖超时、无效回执和核对被拒时不重放写请求。`handoff-trail.test.ts` 覆盖交接去向文件的权限、容量、损坏与链接文件，只有目标确认开始才记录，不覆盖更新版本的文件，以及移除电脑时清掉指向它的记录。`phone-reach.test.ts` 覆盖发不出锁屏提醒时不算有提醒。`cloud-handoff-lid-check.test.ts` 覆盖合盖检查的结论与旧 Host 的「无法确认」、检查回答前不下结论、多仓库会话的合计、移除电脑后去向消失、带不走的改动提示、沿用上次目标、主进程先推送完成再返回时仍留下去向，和停止本机这一轮没等到回答时的写法。`computer-switch.test.ts` 覆盖窗口隐藏后重开、分支变更和同一标签页刷新恢复建群。`agent-rooms.test.ts` 检查迟到的接力正文、成员撤销及驱动不能恢复时的手动重试。`linux-cli.test.ts` 检查设备间的请求隔离、旧索引恢复和日志中断。
+- `session-handoff.test.ts` 覆盖超时、无效回执和核对被拒时不重放写请求。`handoff-trail.test.ts` 覆盖交接去向文件的权限、容量、损坏与链接文件，只有目标确认开始才记录，不覆盖更新版本的文件，以及移除电脑时清掉指向它的记录。`phone-reach.test.ts` 覆盖发不出锁屏提醒时不算有提醒。`cloud-handoff-lid-check.test.ts` 覆盖合盖检查的结论与旧 Host 的「无法确认」、检查回答前不下结论、多仓库会话的合计、移除电脑后去向消失、带不走的改动提示、沿用上次目标、主进程先推送完成再返回时仍留下去向，和停止本机这一轮没等到回答时的写法。`computer-switch.test.ts` 覆盖窗口隐藏后重开、分支变更和同一标签页刷新恢复建群。`agent-rooms.test.ts` 检查迟到的接力正文、成员撤销及驱动不能恢复时的手动重试。`agent-room-composer.test.ts` 检查发送前的回应人提示、打断提示和聊天室草稿的保留与清除。`linux-cli.test.ts` 检查设备间的请求隔离、旧索引恢复和日志中断。
 - 在一次性 Linux 环境验收时，分别检查系统 Node、版本管理器和私有运行时。在另一账号或目录启动独立测试实例，确认更新时只重启已核对的服务，退出 SSH 和重启系统后核对原身份。端口、目录和登录凭据只在隔离环境中使用。
 - 自动化用例经 SSH 添加电脑从不运行真实 ssh（含 `ssh -G`）或读本机 `~/.ssh`：`apps/desktop/test/ssh-computers.test.ts` 用临时 home 与假 ssh 脚本（`readSshHosts` 一律传 `sshPath`），并在 `/bin/sh` 下用假 `latch` 运行远端脚本；`multi-host.e2e.ts` 的引导经 `ssh-computers.cjs` 的 `settings` 换上假 ssh 与临时 home。
 - `desktop-first-use.e2e.ts` 用临时的假 DeepSeek Harness 验证首次打开模型面板会添加已安装的预设，读到模型与思考档位，重开复用同一份结果。

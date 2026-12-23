@@ -264,6 +264,18 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
         },
       }
     })
+  // This computer's chat rooms sit beside its Agents, so a room is found by its title like any other chat.
+  const myRooms: PaletteEntry[] = spaces
+    ? (localSnapshot.agentRooms ?? [])
+        .filter(room => !room.archived)
+        .map(room => ({
+          id: `my-room:${room.id}`,
+          label: room.title,
+          sub: COPY.room,
+          icon: glyph(MessagesSquare),
+          run: () => shell.openAgentRoom(room.id),
+        }))
+    : []
   // These are already authorized, projected rows. Typing here never sends a query to other computers.
   const remote = useMemo(() => {
     const rows: PaletteEntry[] = []
@@ -701,7 +713,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
       recent={recent}
       sessions={sessions}
       agents={agents}
-      myAgents={myAgents}
+      myAgents={[...myAgents, ...myRooms]}
       remote={remote}
       settings={settings}
       commands={commands}
