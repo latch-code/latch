@@ -423,7 +423,13 @@ private struct TabBarVisibilityBridge: UIViewControllerRepresentable {
             super.viewWillAppear(animated)
             visible = true
             let prior = tabBarController?.isTabBarHidden
-            apply(animated: animated)
+            // A pushed page joins the window only after this call. Hiding here lets the bar leave with the push and
+            // gives the page its final bottom inset on its first layout, instead of dropping the dock once it lands.
+            // A page that is there when the app opens has no push to leave with, and its first layout is already
+            // under way: a bar hidden in the middle of it can leave a lazy transcript measured at almost nothing,
+            // stuck at its top. That page waits for its own window, as it did. The transition tells the two apart:
+            // `animated` is false at the first appearance and also for a push the app starts itself.
+            apply(animated: animated, requiresOwnWindow: transitionCoordinator == nil)
             if let prior, prior != wantedHidden, let coordinator = transitionCoordinator, coordinator.isInteractive {
                 coordinator.notifyWhenInteractionChanges { [weak self] context in
                     guard let self, context.isCancelled else { return }
@@ -459,8 +465,8 @@ private struct TabBarVisibilityBridge: UIViewControllerRepresentable {
             }
         }
 
-        func apply(animated: Bool) {
-            guard let bar = tabBarController, bar.view.window != nil, view.window != nil,
+        func apply(animated: Bool, requiresOwnWindow: Bool = true) {
+            guard let bar = tabBarController, bar.view.window != nil, !requiresOwnWindow || view.window != nil,
                   bar.isTabBarHidden != wantedHidden else { return }
             bar.setTabBarHidden(wantedHidden, animated: animated)
         }
