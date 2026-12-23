@@ -16,7 +16,9 @@ function emit(): void {
 
 function applyMainPending(sourceKey: string, next: PendingCloudHandoff | null): void {
   if (!next) {
-    if (pendingBySource.delete(sourceKey)) emit()
+    const had = pendingBySource.delete(sourceKey)
+    // The request is gone from the desktop app, which took its mark off before saying so.
+    if (dropMark(sourceKey) || had) emit()
     return
   }
   const current = pendingBySource.get(sourceKey)
@@ -69,7 +71,11 @@ const MAX_TRAILS = 256
 
 function setTrail(sourceKey: string, trail: CloudHandoffTrail | null): void {
   const previous = trailBySource.get(sourceKey)
-  if (previous === trail || (previous && trail && previous.at === trail.at && previous.hostId === trail.hostId)) return
+  if (
+    previous === trail
+    || (previous && trail && previous.at === trail.at && previous.hostId === trail.hostId && previous.unconfirmed === trail.unconfirmed)
+  )
+    return
   trailBySource.delete(sourceKey)
   trailBySource.set(sourceKey, trail)
   // Oldest read first: a long-lived window that visits many sessions keeps the recent ones.
@@ -77,8 +83,49 @@ function setTrail(sourceKey: string, trail: CloudHandoffTrail | null): void {
   emit()
 }
 
+/**
+ * A request of this page that got no answer and may have started there, by source. Kept beside the trail and shown in
+ * front of it, as the desktop app keeps its own: the confirmed handoff under it shows again once the request is settled
+ * or let go.
+ */
+const marksBySource = new Map<string, { requestId: string; view: CloudHandoffTrail }>()
+
+/**
+ * Takes this page's mark off a source. What the page read from the desktop app may itself be an older request's mark,
+ * which the app replaced when this request was marked: that is read again rather than kept or guessed at.
+ */
+function dropMark(sourceKey: string): boolean {
+  const had = marksBySource.delete(sourceKey)
+  if (had && trailBySource.get(sourceKey)?.unconfirmed) {
+    trailBySource.delete(sourceKey)
+    readTrail(sourceKey)
+  }
+  return had
+}
+
 /** Mirrors what the desktop app writes when a destination confirms: nothing for a delivery its Agent failed or dropped. */
 function noteHandedOff(record: PendingCloudHandoff): void {
+  // No answer yet: the desktop app marks the source the same way, and that mark is what a restart still shows.
+  if (record.state === 'unknown' || record.state === 'sending') {
+    if (marksBySource.get(record.sourceKey)?.requestId === record.requestId) return
+    marksBySource.set(record.sourceKey, {
+      requestId: record.requestId,
+      view: {
+        sourceKey: record.sourceKey,
+        hostId: record.hostId,
+        hostName: record.hostName,
+        mode: record.mode,
+        ...(record.mode === 'agent' && record.agentId ? { agentId: record.agentId } : {}),
+        unconfirmed: true,
+        at: new Date().toISOString(),
+      },
+    })
+    emit()
+    return
+  }
+  // Settled either way: refused, failed there or handed off, it is no longer "may have started".
+  if (record.state !== 'done' && record.state !== 'rejected') return
+  if (marksBySource.get(record.sourceKey)?.requestId === record.requestId && dropMark(record.sourceKey)) emit()
   if (record.state !== 'done') return
   if (record.status === 'failed' || record.status === 'cancelled' || record.status === 'interrupted') return
   if (record.mode === 'agent' && !record.agentId) return
@@ -86,6 +133,7 @@ function noteHandedOff(record: PendingCloudHandoff): void {
   // The same handoff seen again (a reload, a late push) keeps its first time.
   if (
     known
+    && !known.unconfirmed
     && known.hostId === record.hostId
     && known.sessionId === record.sessionId
     && known.agentId === (record.mode === 'agent' ? record.agentId : undefined)
@@ -129,6 +177,11 @@ function dropTrailsOfUnpaired(paired: ReadonlySet<string>): void {
     trailBySource.set(sourceKey, null)
     changed = true
   }
+  for (const [sourceKey, mark] of marksBySource) {
+    if (paired.has(mark.view.hostId)) continue
+    marksBySource.delete(sourceKey)
+    changed = true
+  }
   if (changed) emit()
 }
 
@@ -148,7 +201,7 @@ export function useCloudHandoffTrail(sourceKey: string | undefined, paired: read
   return (
     useSyncExternalStore(
       subscribeCloudHandoff,
-      () => (sourceKey ? trailBySource.get(sourceKey) : undefined),
+      () => (sourceKey ? (marksBySource.get(sourceKey)?.view ?? trailBySource.get(sourceKey)) : undefined),
       () => undefined,
     ) ?? undefined
   )
@@ -160,11 +213,16 @@ export function useCloudHandoffTrail(sourceKey: string | undefined, paired: read
  */
 export function forgetCloudHandoffTrail(sourceKey: string): void {
   const previous = trailBySource.get(sourceKey) ?? null
+  const mark = marksBySource.get(sourceKey)
+  marksBySource.delete(sourceKey)
+  if (previous === null && mark) emit()
   setTrail(sourceKey, null)
   const forget = shellComputers()?.forgetCloudHandoffTrail?.(sourceKey)
   if (!forget) return
   const restore = () => {
+    if (mark && !marksBySource.has(sourceKey)) marksBySource.set(sourceKey, mark)
     if (previous && trailBySource.get(sourceKey) === null) setTrail(sourceKey, previous)
+    else if (mark) emit()
   }
   forget.then(result => {
     if (!result?.ok) restore()
@@ -175,6 +233,7 @@ export function forgetCloudHandoffTrail(sourceKey: string): void {
 export function resetCloudHandoffTrails(): void {
   trailBySource.clear()
   trailReads.clear()
+  marksBySource.clear()
 }
 
 export function getPendingCloudHandoff(sourceKey: string): PendingCloudHandoff | undefined {
@@ -190,10 +249,17 @@ export function clearPendingCloudHandoff(sourceKey: string): void {
   const entry = pendingBySource.get(sourceKey)
   if (!entry) return
   pendingBySource.delete(sourceKey)
+  const marked = marksBySource.get(sourceKey)?.requestId === entry.requestId
+  if (marked) marksBySource.delete(sourceKey)
   emit()
-  void shellComputers()
-    ?.discardCloudHandoff?.(sourceKey, entry.requestId)
-    ?.catch(() => {})
+  const reread = () => {
+    // The app has taken the mark off by now; what the page read earlier may be an older mark it replaced.
+    if (!marked || !trailBySource.get(sourceKey)?.unconfirmed) return
+    trailBySource.delete(sourceKey)
+    readTrail(sourceKey)
+  }
+  const discard = shellComputers()?.discardCloudHandoff?.(sourceKey, entry.requestId)
+  if (discard) void discard.then(reread, () => {})
 }
 
 /**

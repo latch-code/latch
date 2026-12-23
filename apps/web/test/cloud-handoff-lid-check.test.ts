@@ -8,10 +8,11 @@ import { HostScope } from '../src/core/hostScope.tsx'
 import type { ComputersView } from '../src/core/shell.ts'
 import { canOfferCloudHandoff } from '../src/handoffs/canOfferCloudHandoff.ts'
 import { CloudHandoffDialog } from '../src/handoffs/CloudHandoffDialog.tsx'
-import { clearPendingCloudHandoff, resetCloudHandoffTrails } from '../src/handoffs/handoffStore.ts'
+import { handoffNeedsLook, handoffProgress, handoffProgressText } from '../src/handoffs/handoffProgress.ts'
+import { clearPendingCloudHandoff, resetCloudHandoffTrails, useCloudHandoffTrail } from '../src/handoffs/handoffStore.ts'
 import { lidCheck } from '../src/handoffs/lidCheck.ts'
 import { combineSourceWork, leavesWorkBehind, sameCommit, sourceWork } from '../src/handoffs/sourceWork.ts'
-import { readPreferences, setPreference } from '../src/preferences.ts'
+import { readPreferences, rememberComputerStays, setPreference } from '../src/preferences.ts'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 
 const localId = 'a'.repeat(52)
@@ -134,6 +135,150 @@ describe('sourceWork', () => {
     expect(sameCommit('A1B2C3D', 'a1b2c3d000000000000000000000000000000000')).toBe(true)
     expect(sameCommit('a1b2c3d000000000000000000000000000000000', 'f9e8d7c')).toBe(false)
     expect(sameCommit(undefined, 'a1b2c3d')).toBe(false)
+  })
+})
+
+describe('a handoff that got no answer', () => {
+  it('asks for a look whatever the directory says, and has no progress to report', () => {
+    const trail = {
+      sourceKey: 's',
+      hostId: remoteId,
+      hostName: '云端',
+      mode: 'code' as const,
+      unconfirmed: true as const,
+      at: '2026-12-24T01:00:00Z',
+    }
+    expect(handoffProgress(trail, undefined)).toBe('unconfirmed')
+    expect(handoffNeedsLook('unconfirmed')).toBe(true)
+    expect(handoffProgressText('unconfirmed', 'code')).toBe('')
+  })
+
+  it('shows in front of the confirmed handoff of the same source and gives way to it again when the request is let go', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    resetCloudHandoffTrails()
+    const source = 'sess-mark-1'
+    const confirmed = {
+      sourceKey: source,
+      hostId: otherId,
+      hostName: 'linux-b',
+      mode: 'code',
+      sessionId: 'sess_old',
+      at: '2026-12-23T01:00:00Z',
+    }
+    let push: ((event: { sourceKey: string; pending: Record<string, unknown> | null }) => void) | undefined
+    const cloudHandoffTrail = vi.fn(async () => confirmed)
+    window.latchShell = {
+      kind: 'electron',
+      platform: 'darwin',
+      computers: {
+        list: async () => ({ computers: [] }),
+        subscribe: () => () => {},
+        subscribeCloudHandoffPending: (callback: typeof push) => {
+          push = callback
+          return () => {
+            push = undefined
+          }
+        },
+        cloudHandoffTrail,
+        discardCloudHandoff: vi.fn(async () => ({ ok: true })),
+      },
+    } as unknown as typeof window.latchShell
+    const Probe = () => {
+      const trail = useCloudHandoffTrail(source, [otherId, remoteId])
+      return createElement(
+        'span',
+        { 'data-probe': '' },
+        trail ? (trail.unconfirmed ? `unconfirmed:${trail.hostId}` : `to:${trail.sessionId}`) : 'none',
+      )
+    }
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    const shown = () => container.querySelector('[data-probe]')!.textContent
+    const record = (requestId: string, state: string, extra: Record<string, unknown> = {}) => ({
+      sourceKey: source,
+      pending: {
+        sourceKey: source,
+        requestId,
+        hostId: remoteId,
+        hostName: 'linux-a',
+        mode: 'code',
+        workspaceId: '',
+        harnessId: 'codex',
+        agentId: '',
+        useWorktree: false,
+        brief: '继续',
+        state,
+        error: '',
+        ...extra,
+      },
+    })
+    try {
+      await act(async () => root.render(createElement(Probe)))
+      await act(async () => {})
+      expect(shown()).toBe('to:sess_old')
+
+      // A second handoff of the same session gets no answer: say so, without losing where the first one went.
+      await act(async () => push!(record('r-1', 'unknown')))
+      expect(shown()).toBe(`unconfirmed:${remoteId}`)
+      // A retry under way is still unconfirmed.
+      await act(async () => push!(record('r-1', 'submitting')))
+      expect(shown()).toBe(`unconfirmed:${remoteId}`)
+      // Let go: the first handoff shows again.
+      await act(async () => push!({ sourceKey: source, pending: null }))
+      expect(shown()).toBe('to:sess_old')
+
+      // Unanswered, then the destination says it failed there: no longer "may have started", and not a handoff either.
+      await act(async () => push!(record('r-2', 'sending')))
+      expect(shown()).toBe(`unconfirmed:${remoteId}`)
+      await act(async () => push!(record('r-2', 'done', { status: 'failed' })))
+      expect(shown()).toBe('to:sess_old')
+
+      // Unanswered, then confirmed: that is where it went.
+      await act(async () => push!(record('r-3', 'unknown')))
+      await act(async () => push!(record('r-3', 'done', { sessionId: 'sess_new' })))
+      expect(shown()).toBe('to:sess_new')
+      expect(cloudHandoffTrail).toHaveBeenCalledTimes(1)
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+      resetCloudHandoffTrails()
+    }
+  })
+})
+
+describe('handoffProgress', () => {
+  const at = '2026-12-23T10:00:00.000Z'
+  const code = { sourceKey: SOURCE, hostId: remoteId, hostName: 'linux-a', mode: 'code' as const, sessionId: 'sess_cloud_1', at }
+  const agent = { sourceKey: SOURCE, hostId: remoteId, hostName: 'linux-a', mode: 'agent' as const, agentId: 'agt_1', at }
+  const computer = (extra: Record<string, unknown>) =>
+    ({ hostId: remoteId, name: 'linux-a', local: false, state: 'online', ...extra }) as unknown as ComputersView['computers'][number]
+
+  it('reads where a handed-off session stands from what the directory already keeps', () => {
+    const session = (status: string) => ({ taskId: 'sess_cloud_1', title: '', status, updatedAt: at })
+    expect(handoffProgress(code, computer({ sessions: [session('running')] }))).toBe('running')
+    expect(handoffProgress(code, computer({ sessions: [session('idle')] }))).toBe('stopped')
+    expect(handoffProgress(code, computer({ sessions: [session('failed')] }))).toBe('failed')
+    // What waits on the person wins over the list's own word for it; a chat room's hidden session is not this one.
+    const waiting = { hostId: remoteId, taskId: 'sess_cloud_1', title: '', kind: 'approval', since: at }
+    expect(handoffProgress(code, computer({ sessions: [session('running')], waiting: [waiting] }))).toBe('waiting')
+    expect(handoffProgress(code, computer({ sessions: [session('running')], waiting: [{ ...waiting, room: true }] }))).toBe('running')
+    // Older than the newest sessions the directory lists, a removed computer, an offline one: say nothing made up.
+    expect(handoffProgress(code, computer({ sessions: [] }))).toBe('unknown')
+    expect(handoffProgress(code, undefined)).toBe('unknown')
+    expect(handoffProgress(code, computer({ state: 'offline', sessions: [session('running')] }))).toBe('offline')
+  })
+
+  it('reads an Agent’s own status, and asks for a look only when something waits or failed', () => {
+    const listed = (status: string) => ({ id: 'agt_1', name: '研发助手', status, available: true })
+    expect(handoffProgress(agent, computer({ agents: [listed('waiting')] }))).toBe('waiting')
+    expect(handoffProgress(agent, computer({ agents: [listed('idle')] }))).toBe('stopped')
+    expect(handoffProgress(agent, computer({ agents: [] }))).toBe('unknown')
+    expect(handoffNeedsLook('waiting')).toBe(true)
+    expect(handoffNeedsLook('failed')).toBe(true)
+    expect(handoffNeedsLook('running')).toBe(false)
+    expect(handoffProgressText('waiting', 'code')).toBe('在等你审批或回答')
+    expect(handoffProgressText('unknown', 'agent')).toBe('')
   })
 })
 
@@ -442,6 +587,78 @@ describe('CloudHandoffDialog', () => {
     expect(canOfferCloudHandoff(makeShell(computers))).toBe(true)
     expect(canOfferCloudHandoff(makeShell(computers, { route: { entry: 'agents' } }))).toBe(false)
     expect(canOfferCloudHandoff(makeShell(computers, { route: { entry: 'agents', roomId: 'room-1' } }))).toBe(false)
+  })
+
+  it('keeps the background-service row after a relaunch, and says that a busy Agent will refuse before it does', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    // Seen in an earlier run of the app; the desktop app itself no longer knows it.
+    rememberComputerStays([{ hostId: remoteId, local: false, systemdStatus: 'enabled-no-linger' }])
+    expect(readPreferences().computerStays).toEqual({ [remoteId]: 'enabled-no-linger' })
+    const agentId = 'agt_12345678-1234-1234-1234-123456789abc'
+    const idleId = 'agt_22345678-1234-1234-1234-123456789abc'
+    const listed = computers.map(item =>
+      item.hostId === remoteId
+        ? {
+            ...item,
+            agents: [
+              { id: agentId, name: '研发助手', status: 'running', available: true },
+              { id: idleId, name: '发布助手', status: 'idle', available: true },
+            ],
+          }
+        : item,
+    ) as ComputersView['computers']
+    window.latchShell = {
+      kind: 'electron',
+      platform: 'darwin',
+      devMode: true,
+      computers: {
+        list: async () => ({ computers: listed }),
+        subscribe: () => () => {},
+        open: async () => ({ ok: true }),
+        inspectCloudHandoff: vi.fn(async (hostId: string) => ({
+          ...inspected(hostId, {
+            relayConfigured: true,
+            relayConnected: true,
+            pushConfigured: false,
+            phonePaired: true,
+            phoneAlerts: true,
+          }),
+          agents: [
+            { id: agentId, name: '研发助手' },
+            { id: idleId, name: '发布助手' },
+          ],
+          canDeliverAgent: true,
+        })),
+        cloudHandoff: vi.fn(),
+      },
+    } as unknown as typeof window.latchShell
+    setPreference('handoffTarget', { hostId: remoteId, mode: 'agent', worktree: true })
+    const { container, root } = await mount(makeShell(listed), hostApi(undefined))
+    try {
+      await act(async () => {})
+      // Everything the destination reports is in place, and it still stops running once this Mac disconnects.
+      const lid = container.querySelector('[data-lid-check]')!
+      expect(lid.getAttribute('data-lid-check')).toBe('not-ready')
+      expect(container.querySelector('[data-lid-item="stays"]')?.getAttribute('data-state')).toBe('missing')
+
+      const picker = container.querySelector<HTMLSelectElement>('#cloud-handoff-agent')!
+      expect([...picker.options].map(option => option.textContent)).toEqual(['研发助手（正在执行）', '发布助手'])
+      expect(container.textContent).toContain('研发助手 正在处理另一轮。它一次只接一轮，现在交接会被拒绝。')
+      // It warns and leaves the choice: the directory can be a few seconds behind.
+      expect(button(container, '交给云电脑')?.hasAttribute('disabled')).toBe(false)
+      await act(async () => {
+        picker.value = idleId
+        picker.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      expect(container.textContent).not.toContain('正在处理另一轮')
+    } finally {
+      act(() => root.unmount())
+    }
+    // A computer that is no longer listed is forgotten; one listed without a status keeps what was seen.
+    rememberComputerStays([{ hostId: otherId, local: false, systemdStatus: 'enabled' }])
+    expect(readPreferences().computerStays).toEqual({ [otherId]: 'enabled' })
+    rememberComputerStays([{ hostId: otherId, local: false }])
+    expect(readPreferences().computerStays).toEqual({ [otherId]: 'enabled' })
   })
 
   it('starts from the last destination, records the handoff on the source and offers to stop the local turn', async () => {

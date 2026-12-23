@@ -430,7 +430,7 @@ const COMPUTER_STATES = new Set([
   'cert-changed',
   'outdated',
 ])
-const HOST_STATE_REASONS = new Set(['restart', 'update', 'sleep', 'shutdown'])
+const HOST_STATE_REASONS = new Set(['restart', 'update', 'sleep', 'shutdown', 'credential-missing'])
 const ADD_STAGES = new Set(['ssh', 'checking', 'waiting'])
 const SSH_PROMPT_ID = /^ask_[1-9][0-9]{0,5}$/
 const SSH_KEY_FINGERPRINT = /^(?:[A-Z0-9-]+ )?(?:SHA256:[A-Za-z0-9+/=]{20,64}|(?:MD5:)?[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){15})$/
@@ -1342,6 +1342,7 @@ function computersApi(full) {
         mode: entry.mode,
         ...(entry.mode === 'code' && matches(entry.sessionId, SESSION_ID) ? { sessionId: entry.sessionId } : {}),
         ...(entry.mode === 'agent' && validWorkAgent(entry.agentId) ? { agentId: entry.agentId } : {}),
+        ...(entry.unconfirmed === true ? { unconfirmed: true } : {}),
         at: entry.at,
       }
     }

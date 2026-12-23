@@ -215,6 +215,32 @@ test('a person delivers to an Agent from a device on a Host with no 通用 and r
   expect((await owner.request(lookup)).status).toBe(404)
 })
 
+test('a delivery by reference tells a busy Agent and the sender’s own words apart from every other refusal', async () => {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => {
+    release = resolve
+  })
+  let turns = 0
+  const { owner } = await fixture({}, async () => {
+    turns += 1
+    if (turns === 1) await gate
+  })
+  const target = await owner.json<CustomAgent>('custom-agents', { method: 'POST', body: definition({ name: '架构师' }) })
+  const path = 'agent-deliveries?receipt=reference'
+  const body = (text: string) => ({ requestId: randomUUID(), target: { kind: 'agent', customAgentId: target.id }, text })
+  const first = await owner.json<Record<string, unknown>>(path, { method: 'POST', body: body('First') })
+  // An Agent has one chat and it is running: a paired computer can say so and offer to wait, instead of "failed".
+  const busy = await owner.request(path, { method: 'POST', body: body('Second') })
+  expect(busy.status).toBe(409)
+  expect(await busy.json()).toMatchObject({ error: 'agent-mention-busy' })
+  // The sender's own words: it can be told to take the credential out.
+  const secret = await owner.request(path, { method: 'POST', body: body('token sk-ant-api03-' + 'a'.repeat(95)) })
+  expect(secret.status).toBe(422)
+  expect(await secret.json()).toMatchObject({ error: 'agent-mention-secret' })
+  release()
+  await settled(owner, first.targetSessionId as string)
+})
+
 test('a room delivery runs in a detached roomOf session without touching the target Agent 1:1 chat and reuses it per room', async () => {
   const { owner, seen } = await fixture()
   const snap0 = await owner.json<AppSnapshot>('snapshot')

@@ -467,7 +467,9 @@ export interface CloudHandoffTrail {
   sessionId?: string
   /** The Agent that took it there (`agent`). */
   agentId?: string
-  /** When the destination confirmed it, by this Mac's clock. */
+  /** No answer came for this request: it may have started there. Nothing to open but the computer itself. */
+  unconfirmed?: true
+  /** When the destination confirmed it (or, unconfirmed, when the request left), by this Mac's clock. */
   at: string
 }
 

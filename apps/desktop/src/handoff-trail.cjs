@@ -8,6 +8,10 @@ const { join } = require('node:path')
  * Where each local session or Agent chat was last handed off: one 0600 file in userData, so the source still says
  * "handed to X" after this app restarts. It holds routing facts only (which computer, which session or Agent there,
  * when). The brief never reaches the disk: it may carry what the person pasted, and the destination already has it.
+ * Beside the entries it keeps marks: one per source for a request whose answer never came, which may have started
+ * there. The request itself lives in memory and is gone after a restart, so the mark is what still tells the person to
+ * look there before handing off again. A mark never replaces an entry: it is shown in front of it and, once the request
+ * is settled or let go, the entry shows again.
  * A missing, unreadable or malformed file reads as no trail; it is a convenience, never evidence that work ran.
  */
 const FILE = 'handoff-trail.json'
@@ -52,6 +56,29 @@ function cleanEntry(value) {
     at: value.at,
   }
 }
+const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
+/** One unconfirmed request as stored: where it was sent and which request it was, never what it said. */
+function cleanMark(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  if (!matches(SOURCE_KEY, value.sourceKey) || !matches(HOST_ID, value.hostId) || !matches(ISO_TIME, value.at)) return undefined
+  if (!matches(REQUEST_ID, value.requestId)) return undefined
+  if (value.mode !== 'code' && value.mode !== 'agent') return undefined
+  const hostName = typeof value.hostName === 'string' ? shortName(value.hostName.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, ' ').trim()) : ''
+  const agentId = value.mode === 'agent' && matches(AGENT_ID, value.agentId) ? value.agentId : undefined
+  return {
+    sourceKey: value.sourceKey,
+    hostId: value.hostId,
+    hostName: hostName || value.hostId,
+    mode: value.mode,
+    ...(agentId ? { agentId } : {}),
+    requestId: value.requestId,
+    at: value.at,
+  }
+}
+/** What a page is given for a marked source: the destination, and that nothing confirmed it. */
+function markView({ requestId: _requestId, ...mark }) {
+  return { ...mark, unconfirmed: true }
+}
 
 /**
  * `writable: false` when the file may hold something this process must not replace: a newer version's records, or
@@ -59,7 +86,7 @@ function cleanEntry(value) {
  */
 async function readTrail(directory) {
   let fd
-  const none = { entries: [], writable: true }
+  const none = { entries: [], marks: [], writable: true }
   try {
     const path = join(directory, FILE),
       before = await lstat(path)
@@ -76,7 +103,7 @@ async function readTrail(directory) {
     }
     if (offset > info.size) return none
     const parsed = JSON.parse(bytes.subarray(0, offset).toString('utf8'))
-    if (parsed && Number.isSafeInteger(parsed.version) && parsed.version > 1) return { entries: [], writable: false }
+    if (parsed && Number.isSafeInteger(parsed.version) && parsed.version > 1) return { entries: [], marks: [], writable: false }
     if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.entries)) return none
     const seen = new Set()
     const entries = []
@@ -86,24 +113,32 @@ async function readTrail(directory) {
       seen.add(entry.sourceKey)
       entries.push(entry)
     }
-    return { entries, writable: true }
+    const marked = new Set()
+    const marks = []
+    for (const raw of Array.isArray(parsed.unconfirmed) ? parsed.unconfirmed.slice(-MAX_ENTRIES) : []) {
+      const mark = cleanMark(raw)
+      if (!mark || marked.has(mark.sourceKey)) continue
+      marked.add(mark.sourceKey)
+      marks.push(mark)
+    }
+    return { entries, marks, writable: true }
   } catch (error) {
     // No file yet and a file that is not JSON are both an empty trail; an I/O or permission error is not.
     const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
-    return error instanceof SyntaxError || code === 'ENOENT' ? none : { entries: [], writable: false }
+    return error instanceof SyntaxError || code === 'ENOENT' ? none : { entries: [], marks: [], writable: false }
   } finally {
     await fd?.close()
   }
 }
 
-async function writeTrail(directory, entries) {
+async function writeTrail(directory, entries, marks) {
   await mkdir(directory, { recursive: true, mode: 0o700 })
   const temporary = join(directory, '.handoff-trail-' + randomUUID()),
     path = join(directory, FILE)
   let fd
   try {
     fd = await open(temporary, 'wx', 0o600)
-    await fd.writeFile(JSON.stringify({ version: 1, entries }) + '\n')
+    await fd.writeFile(JSON.stringify({ version: 1, entries, ...(marks.length > 0 ? { unconfirmed: marks } : {}) }) + '\n')
     await fd.sync()
     await fd.close()
     fd = undefined
@@ -121,12 +156,15 @@ async function writeTrail(directory, entries) {
 function createHandoffTrail({ directory, now = () => new Date() }) {
   /** Oldest first, so the cap drops what was handed off longest ago. */
   let entries
+  /** At most one per source: a newer unanswered request replaces the older one's. */
+  let marks
   let writable = true
   let loading
   let writes = Promise.resolve()
   const load = () => {
     loading ??= readTrail(directory).then(read => {
       entries = read.entries
+      marks = read.marks
       writable = read.writable
     })
     return loading
@@ -134,9 +172,10 @@ function createHandoffTrail({ directory, now = () => new Date() }) {
   const persist = () => {
     if (!writable) return writes
     const snapshot = entries.slice()
+    const marked = marks.slice()
     writes = writes.then(
-      () => writeTrail(directory, snapshot),
-      () => writeTrail(directory, snapshot),
+      () => writeTrail(directory, snapshot, marked),
+      () => writeTrail(directory, snapshot, marked),
     )
     // The caller already has its answer; a failed write is not its error.
     writes.catch(() => {})
@@ -146,8 +185,36 @@ function createHandoffTrail({ directory, now = () => new Date() }) {
     async get(sourceKey) {
       if (!matches(SOURCE_KEY, sourceKey)) return undefined
       await load()
+      const mark = marks.find(item => item.sourceKey === sourceKey)
+      if (mark) return markView(mark)
       const found = entries.find(entry => entry.sourceKey === sourceKey)
       return found ? { ...found } : undefined
+    },
+    /** A request that left and got no answer. The entry of an earlier, confirmed handoff of this source is kept. */
+    async mark(input) {
+      const mark = cleanMark({
+        ...input,
+        at: now()
+          .toISOString()
+          .replace(/\.\d+Z$/u, 'Z'),
+      })
+      if (!mark) return undefined
+      await load()
+      marks = marks.filter(item => item.sourceKey !== mark.sourceKey)
+      marks.push(mark)
+      if (marks.length > MAX_ENTRIES) marks = marks.slice(-MAX_ENTRIES)
+      void persist()
+      return markView(mark)
+    },
+    /** That request was settled or let go. Another request's mark on the same source is not this one's to remove. */
+    async unmark(sourceKey, requestId) {
+      if (!matches(SOURCE_KEY, sourceKey)) return false
+      await load()
+      const next = marks.filter(item => item.sourceKey !== sourceKey || item.requestId !== requestId)
+      if (next.length === marks.length) return false
+      marks = next
+      void persist()
+      return true
     },
     async put(input) {
       const entry = cleanEntry({
@@ -159,6 +226,8 @@ function createHandoffTrail({ directory, now = () => new Date() }) {
       if (!entry) return undefined
       await load()
       entries = entries.filter(item => item.sourceKey !== entry.sourceKey)
+      // The source was handed off and confirmed after the unanswered request: this is where it went.
+      marks = marks.filter(item => item.sourceKey !== entry.sourceKey)
       entries.push(entry)
       if (entries.length > MAX_ENTRIES) entries = entries.slice(-MAX_ENTRIES)
       void persist()
@@ -168,8 +237,10 @@ function createHandoffTrail({ directory, now = () => new Date() }) {
       if (!matches(SOURCE_KEY, sourceKey)) return false
       await load()
       const next = entries.filter(item => item.sourceKey !== sourceKey)
-      if (next.length === entries.length) return false
+      const kept = marks.filter(item => item.sourceKey !== sourceKey)
+      if (next.length === entries.length && kept.length === marks.length) return false
       entries = next
+      marks = kept
       void persist()
       return true
     },
@@ -178,9 +249,11 @@ function createHandoffTrail({ directory, now = () => new Date() }) {
       if (!matches(HOST_ID, hostId)) return 0
       await load()
       const next = entries.filter(item => item.hostId !== hostId)
-      const removed = entries.length - next.length
+      const kept = marks.filter(item => item.hostId !== hostId)
+      const removed = entries.length - next.length + (marks.length - kept.length)
       if (removed === 0) return 0
       entries = next
+      marks = kept
       void persist()
       return removed
     },
