@@ -21,6 +21,8 @@ export interface TaskHistoryFacts {
   turns: number
   /** Tool rows of the agent itself (not subagents). */
   steps: number
+  /** Subagents the agent itself started. */
+  subagents: number
   /** Settled turns with a recorded working time, and that time summed. */
   timedTurns: number
   activeMs: number
@@ -76,7 +78,7 @@ export function addHistoryUsage(a: TokenUsage | undefined, b: TokenUsage | undef
   return sum
 }
 
-const NO_FACTS: TaskHistoryFacts = { turns: 0, steps: 0, timedTurns: 0, activeMs: 0 }
+const NO_FACTS: TaskHistoryFacts = { turns: 0, steps: 0, subagents: 0, timedTurns: 0, activeMs: 0 }
 export const emptyHistoryFacts = (): TaskHistoryFacts => ({ ...NO_FACTS })
 
 /** One message's part of the facts, with `first` telling whether it is the session's first user message. */
@@ -89,7 +91,8 @@ export function messageFacts(message: Message, first: boolean): TaskHistoryFacts
       facts.timedTurns = 1
       facts.activeMs = active
     }
-  } else if (message.role === 'tool' && !message.subagent) facts.steps = 1
+  } else if (message.subagent) facts.subagents = 1
+  else if (message.role === 'tool') facts.steps = 1
   if (message.role === 'user')
     for (const model of message.turn?.routed?.models ?? []) facts.routed = addHistoryUsage(facts.routed, model.usage)
   if (first && message.role === 'user' && message.nativeFork) facts.nativeFork = true
@@ -101,6 +104,7 @@ export function addHistoryFacts(a: TaskHistoryFacts, b: TaskHistoryFacts): TaskH
   const sum: TaskHistoryFacts = {
     turns: a.turns + b.turns,
     steps: a.steps + b.steps,
+    subagents: a.subagents + b.subagents,
     timedTurns: a.timedTurns + b.timedTurns,
     activeMs: a.activeMs + b.activeMs,
   }

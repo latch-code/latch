@@ -12,6 +12,7 @@ import {
   useWholeHistory,
 } from '../core/sessionHistory.ts'
 import type { useReadingPosition } from '../core/useReadingPosition.ts'
+import { readAfterCommit } from '../hooks/sharedResize.ts'
 
 const COPY = defineCopy(
   {
@@ -77,9 +78,31 @@ function useDisplayedRows(detail: TaskDetail | null, authority: string, failed: 
 }
 
 /**
+ * Whether the rows held fill the pane, by their real height: a turn out of view stands at a guess. Turns are drawn from
+ * the newest up and only until the pane is full, since drawing every turn held costs more than the rest of opening.
+ */
+function fillsPane(scroller: HTMLElement): boolean {
+  const drawn: Element[] = []
+  const turns = scroller.querySelectorAll('[data-turn]')
+  let room = scroller.clientHeight
+  for (let index = turns.length - 1; index >= 0 && room > 0; index--) {
+    const turn = turns[index]!
+    if (!turn.hasAttribute('data-drawn')) {
+      turn.setAttribute('data-drawn', '')
+      drawn.push(turn)
+    }
+    room -= turn.getBoundingClientRect().height
+  }
+  const full = room <= 0 || scroller.scrollHeight > scroller.clientHeight + 1
+  for (const turn of drawn) turn.removeAttribute('data-drawn')
+  return full
+}
+
+/**
  * Reads older whole turns while the reader is near the top of a session that holds only its newest pages
- * (docs/STREAMING.md#分段读取历史). Prepares the first viewport before showing it. Once it is full,
- * at most three more pages are read before the next gesture. A failed read reveals the rows held and offers a retry.
+ * (docs/STREAMING.md#分段读取历史). A page too short for the pane waits behind the loading surface for the turns above
+ * it. Once the pane is full, at most three more pages are read before the next gesture. A failed read reveals the rows
+ * held and offers a retry.
  */
 export function useOlderHistory(detail: TaskDetail | null, reading: Reading, visible: boolean, authority: string) {
   const sessionId = detail?.summary.id ?? null
@@ -91,12 +114,16 @@ export function useOlderHistory(detail: TaskDetail | null, reading: Reading, vis
   const refreshing = refresh !== undefined
   const anchor = refresh?.anchor
   const chain = useRef(0)
-  const [presented, setPresented] = useState<string | null>(null)
-  const preparing = visible && older && !refreshing && presented !== sessionId && !load.failed
+  /** The session whose rows have filled the pane once, or are all there: it does not go back to waiting. */
+  const presented = useRef<string | null>(null)
+  /** The session whose rows do not fill the pane yet. The ref is what the state was last set to. */
+  const [short, setShort] = useState<string | null>(null)
+  const waits = useRef<string | null>(null)
+  const preparing = visible && older && !refreshing && short === sessionId && !load.failed
 
   useLayoutEffect(() => {
     chain.current = 0
-    setPresented(null)
+    presented.current = null
   }, [sessionId])
 
   useLayoutEffect(() => {
@@ -108,19 +135,27 @@ export function useOlderHistory(detail: TaskDetail | null, reading: Reading, vis
   useLayoutEffect(() => {
     const element = scroller.current
     if (!visible || !element || sessionId === null || refreshing) return
+    const present = (ready: boolean) => {
+      if (ready) presented.current = sessionId
+      const next = presented.current === sessionId ? null : sessionId
+      // Setting what is already set can still draw the conversation once more, on every message.
+      if (waits.current === next) return
+      waits.current = next
+      setShort(next)
+    }
     if (!older) {
-      setPresented(sessionId)
+      present(true)
       return
     }
     let frame: number | null = null
     const check = (retry = false) => {
       const height = element.clientHeight
+      const full = height > 0 && (presented.current === sessionId ? element.scrollHeight > height + 1 : fillsPane(element))
+      present(full || load.failed)
       if (!height) return
-      const fits = element.scrollHeight <= height + 1
-      if (!fits || load.failed) setPresented(sessionId)
       if (load.loading || (load.failed && !retry) || element.scrollTop >= height * OLDER_NEAR) return
       // The scroll-ahead cap applies once the viewport is full. A tall window can need several pages just to fill it.
-      if (!fits && chain.current >= OLDER_CHAIN) return
+      if (full && chain.current >= OLDER_CHAIN) return
       chain.current++
       void loadOlderHistory(sessionId)
     }
@@ -137,15 +172,17 @@ export function useOlderHistory(detail: TaskDetail | null, reading: Reading, vis
       else schedule()
     }
 
-    // Decide before paint whether this page is ready. A cold short page keeps the same loading surface as the detail
-    // request until the actual viewport is full, or until the Host confirms the beginning of the conversation.
-    check()
+    // Decided before paint, once the reading position is set in the same commit: before that, every reader is at the top.
+    // A cold short page takes the loading surface of the detail request until the pane is full, or until the Host
+    // confirms the beginning of the conversation.
+    const cancel = readAfterCommit(check)
     const resize = new ResizeObserver(schedule)
     resize.observe(element)
     if (element.firstElementChild) resize.observe(element.firstElementChild)
     element.addEventListener('scroll', schedule, { passive: true })
     for (const kind of ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const) element.addEventListener(kind, moved, { passive: true })
     return () => {
+      cancel()
       resize.disconnect()
       element.removeEventListener('scroll', schedule)
       for (const kind of ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const) element.removeEventListener(kind, moved)

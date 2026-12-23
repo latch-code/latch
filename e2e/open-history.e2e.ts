@@ -90,7 +90,7 @@ describe('opening a session on a short newest page', () => {
   })
 
   async function setup(height: number, promptId = lastPromptId) {
-    const page = await browser.newPage({ viewport: { width: 1280, height }, locale: 'zh-CN', reducedMotion: 'no-preference' })
+    const page = await browser.newPage({ viewport: { width: 1440, height }, locale: 'zh-CN', reducedMotion: 'no-preference' })
     await page.addInitScript(watchHistoryFrames, promptId)
     await enrollBrowser(page, host, { name: '短页', scopes: ['admin'] })
     const row = page.locator(`#session-navigation [data-task-id="${sessionId}"]`)
@@ -231,20 +231,25 @@ describe('opening a session on a short newest page', () => {
     }
   })
 
-  it('shows a newest page that already fills its pane without waiting for another page', async () => {
+  it('reads no more than a newest page that already fills its pane, with the overview beside it', async () => {
     const { page, open, frames } = await setup(900)
-    let release = () => {}
-    const held = new Promise<void>(done => (release = done))
     try {
-      await page.route('**/history?before=*', async route => {
-        await held
-        await route.fallback()
+      let reads = 0
+      page.on('request', request => {
+        if (request.url().includes('/history?before=')) reads++
       })
       await open()
+      await page.locator('.session-overview').waitFor()
       await expect.poll(async () => (await frames()).length).toBeGreaterThan(3)
+      await page.waitForTimeout(300)
       expect((await frames()).every(frame => frame.turns === 10 && frame.gap < 32)).toBe(true)
+      expect(reads).toBe(0)
+      // It is read once the reader nears the top.
+      const pane = page.locator('main.workspace:not([inert]) .transcript')
+      await pane.hover()
+      await page.mouse.wheel(0, -10_000)
+      await pane.locator(`[data-message-id="${firstPromptId}"]`).waitFor({ state: 'attached' })
     } finally {
-      release()
       await page.close()
     }
   })

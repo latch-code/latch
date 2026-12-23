@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest'
-import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
+import { emptyHistoryFacts, type AppSnapshot, type TaskDetail } from '@latch-code/protocol'
 import {
   ApiError,
   ApiTimeoutError,
@@ -207,7 +207,7 @@ test('the evidence for a pending submission is read from the newest turns, and f
   const paged = (messages: TaskDetail['messages'], hasOlder: boolean): TaskDetail => ({
     ...detail,
     messages,
-    history: { total: 30, start: hasOlder ? 20 : 0, hasOlder, earlier: { turns: 0, steps: 0, timedTurns: 0, activeMs: 0 } },
+    history: { total: 30, start: hasOlder ? 20 : 0, hasOlder, earlier: emptyHistoryFacts() },
   })
   const reads = async (answers: Record<string, TaskDetail | null>) => {
     const asked: string[] = []

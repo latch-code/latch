@@ -155,11 +155,21 @@ describe('paged history', () => {
       hasOlder: true,
       cursor: historyCursor(messages, start),
       previousId: 'b19',
-      earlier: { turns: 20, steps: 20, timedTurns: 20, activeMs: 20_000 },
+      earlier: { turns: 20, steps: 20, subagents: 0, timedTurns: 20, activeMs: 20_000 },
     })
     expect(tail.messages.filter(opensTurn)).toHaveLength(HISTORY_TAIL_TURNS)
     // Everything but the messages is the complete detail's.
     expect(tail.cursor).toBe(7)
+  })
+
+  it('counts the subagents started before the page, so a reader that lists them knows whether to read on', () => {
+    const helper = (id: string): Message =>
+      freeze({ id, role: 'tool', text: '', subagent: { title: 'Helper', steps: [edit(`${id}-step`, 'x')] } })
+    const messages = session(30).toSpliced(5, 0, helper('early')).toSpliced(100, 0, helper('late'))
+    const { history } = historyTail(detailOf(messages), allTaskContent)
+    // The second one is on the page itself. A subagent's own steps are not the agent's.
+    expect(history!.start).toBeLessThan(100)
+    expect(history!.earlier).toMatchObject({ subagents: 1, steps: 20 })
   })
 
   it('keeps a short session whole, leading rows included, and says nothing is older', () => {
@@ -170,7 +180,7 @@ describe('paged history', () => {
       total: messages.length,
       start: 0,
       hasOlder: false,
-      earlier: { turns: 0, steps: 0, timedTurns: 0, activeMs: 0 },
+      earlier: { turns: 0, steps: 0, subagents: 0, timedTurns: 0, activeMs: 0 },
     })
     expect(historyTail(detailOf([]), allTaskContent).history).toMatchObject({ total: 0, start: 0, hasOlder: false })
   })
