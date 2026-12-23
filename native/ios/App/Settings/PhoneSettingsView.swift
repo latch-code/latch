@@ -406,6 +406,23 @@ private struct HarnessAccountRow: View {
     }
 }
 
+/**
+ * What a computer's signed address book offers, for this page's labels and buttons only: dialling verifies the book
+ * itself. Reading it verifies a signature, so one reading serves until the stored book changes, and for a minute at
+ * most, since a book and its relay passes also expire.
+ */
+@MainActor private final class PhoneHostWays {
+    private var read: (host: String, book: String, generation: UInt64, hash: Data, minute: Int, relayCount: Int, lan: Bool)?
+    func of(_ host: RegisteredHost, in model: PhoneModel) -> (relayCount: Int, lan: Bool) {
+        let device = host.device, minute = Int(Date().timeIntervalSince1970 / 60)
+        if let read, read.host == host.id, read.generation == device.bookGeneration, read.hash == device.bookHash,
+           read.book == device.signedAddressBook, read.minute == minute { return (read.relayCount, read.lan) }
+        let relayCount = model.configuredRelayCount(for: host), lan = model.hasConfiguredLAN(for: host)
+        read = (host.id, device.signedAddressBook, device.bookGeneration, device.bookHash, minute, relayCount, lan)
+        return (relayCount, lan)
+    }
+}
+
 private struct PhoneHostDetail: View {
     private enum Removal {
         case disconnect, forget
@@ -432,9 +449,10 @@ private struct PhoneHostDetail: View {
         guard model.selectedHost?.id == host.id else { return nil }
         return model.activePathKind ?? pathKind
     }
-    private var relayCount: Int { model.configuredRelayCount(for: currentHost) }
+    @State private var ways = PhoneHostWays()
+    private var relayCount: Int { ways.of(currentHost, in: model).relayCount }
     private var hasRelay: Bool { relayCount > 0 }
-    private var hasLAN: Bool { model.hasConfiguredLAN(for: currentHost) }
+    private var hasLAN: Bool { ways.of(currentHost, in: model).lan }
     private var connectionMode: NativeConnectionMode { model.connectionMode(for: host.id).effective(hasRelay: hasRelay) }
 
     var body: some View {
