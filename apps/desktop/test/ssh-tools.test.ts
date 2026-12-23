@@ -208,6 +208,20 @@ describe('SSH tools on the trusted local workbench', () => {
     },
   )
 
+  it('says that the table is full instead of blaming the connection when the ninth terminal or port is asked for', async () => {
+    const { invoke, start, forward } = fixture()
+    let next = 15_000
+    forward.mockImplementation(async () => ({ localPort: next++, close: vi.fn() }))
+    for (let index = 0; index < 8; index++) {
+      expect(await invoke({ ...start, id: randomUUID() })).toMatchObject({ ok: true })
+      expect(await invoke({ op: 'forward', hostId, remotePort: 9000 + index })).toMatchObject({ ok: true })
+    }
+    expect(await invoke({ ...start, id: randomUUID() })).toEqual({ ok: false, error: 'ssh-session-limit' })
+    const full = await invoke({ op: 'forward', hostId, remotePort: 9100 })
+    expect(full).toMatchObject({ ok: false, error: 'ssh-port-limit' })
+    expect((full as { ports: unknown[] }).ports).toHaveLength(8)
+  })
+
   it('uses OpenSSH ControlMaster -O forward / -O cancel with -F /dev/null and allows multiple terminal tabs per host', async () => {
     const calls: string[][] = []
     const spawnProcess = vi.fn((_bin: string, args: string[]) => {

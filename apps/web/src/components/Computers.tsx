@@ -79,6 +79,7 @@ const COPY = defineCopy(
     openSeparateWindow: '在单独窗口打开',
     openMainWindow: '在主窗口打开',
     opening: '正在打开…',
+    loadingOlder: '正在读取…',
     devices: '设备',
     deviceCount: (count: number) => `${formatNumber(count)} 台`,
     untitled: '未命名会话',
@@ -134,6 +135,7 @@ const COPY = defineCopy(
     openSeparateWindow: 'Open in separate window',
     openMainWindow: 'Open in main window',
     opening: 'Opening…',
+    loadingOlder: 'Loading…',
     devices: 'Devices',
     deviceCount: (count: number) => `${plural(count, { one: '{n} device', other: '{n} devices' })}`,
     untitled: 'Untitled session',
@@ -1040,7 +1042,7 @@ function RemoteHistory({
       )}
       {(!page || page.hasMore) && (
         <button type="button" className="other-computer-more" data-other-more="" disabled={state === 'busy'} onClick={() => void more()}>
-          {state === 'busy' ? COPY.opening : state === 'failed' ? COPY.loadFailed : COPY.older}
+          {state === 'busy' ? COPY.loadingOlder : state === 'failed' ? COPY.loadFailed : COPY.older}
         </button>
       )}
       {page && (

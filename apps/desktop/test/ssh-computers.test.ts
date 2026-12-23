@@ -802,6 +802,49 @@ describe('fetching an invitation over ssh', () => {
     })
   })
 
+  it('lets one caller give up on a shared tunnel start without failing the others, and stops it once nobody waits', async () => {
+    // A fake `ssh` that binds the forwarded socket after a pause, so callers overlap while it starts.
+    const root = await directory()
+    const fakeTunnelSsh = join(root, 'fake-slow-ssh')
+    const spawnsFile = join(root, 'spawns')
+    const helperJs = join(root, 'bind.cjs')
+    await writeFile(
+      helperJs,
+      [
+        `const fs = require('node:fs')`,
+        `const net = require('node:net')`,
+        `fs.appendFileSync(${JSON.stringify(spawnsFile)}, '1\\n')`,
+        `const sock = process.argv[process.argv.indexOf('-L') + 1].split(':')[0]`,
+        `const server = net.createServer(c => c.end('tunneled'))`,
+        `setTimeout(() => server.listen(sock), 400)`,
+        `process.on('SIGTERM', () => server.close(() => process.exit(0)))`,
+      ].join('\n'),
+    )
+    await writeFile(fakeTunnelSsh, `#!/bin/sh\nexec "${process.execPath}" "${helperJs}" "$@"\n`, { mode: 0o755 })
+    const tunnel = ssh.createSshTunnel({ target: 'ubuntu@10.0.0.12:2222', remotePort: 4317, sshPath: fakeTunnelSsh, readyTimeoutMs: 5_000 })
+    cleanups.push(async () => tunnel.close())
+
+    // The first caller is a request that gets cancelled; the second is a probe that must not go down with it.
+    const impatient = new AbortController()
+    const first = tunnel.connect(impatient.signal)
+    const second = tunnel.connect()
+    impatient.abort()
+    await expect(first).rejects.toMatchObject({ code: 'add-cancelled' })
+    const socket = await second
+    expect((await lstat(socket)).isSocket()).toBe(true)
+    expect((await readFile(spawnsFile, 'utf8')).trim().split('\n')).toHaveLength(1)
+    tunnel.close()
+
+    // Alone, a caller that gives up takes the start with it, and the next caller gets a start of its own.
+    const again = ssh.createSshTunnel({ target: 'ubuntu@10.0.0.12:2222', remotePort: 4317, sshPath: fakeTunnelSsh, readyTimeoutMs: 5_000 })
+    cleanups.push(async () => again.close())
+    const lone = new AbortController()
+    const dropped = again.connect(lone.signal)
+    lone.abort()
+    await expect(dropped).rejects.toMatchObject({ code: 'add-cancelled' })
+    expect((await lstat(await again.connect())).isSocket()).toBe(true)
+  })
+
   it('keeps a multiplexed forward after the short-lived ssh client exits and cancels only its own socket', async () => {
     const dir = await directory()
     const master = join(dir, 'master')

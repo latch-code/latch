@@ -35,6 +35,8 @@ const PROBE_FRONT_MS = 15_000
 const PROBE_BACK_MS = 60_000
 const PROBE_RETRY_MS = 15_000
 const PROBE_MAX_MS = 5 * 60 * 1000
+/** Looks at a computer that has not answered yet after a wake, sooner than the regular retry. */
+const WAKE_RETRY_MS = [3_000, 8_000]
 
 /** Exactly an HTTPS origin (`https://host[:port]`), as `URL.origin` writes it; anything else is undefined. */
 function httpsOrigin(raw) {
@@ -358,6 +360,21 @@ function createStartHandler({ senderOf, gestureOf, has, localHostId, startOn }) 
 
 const CUSTOM_AGENT = /^agt_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
 const unavailableAgent = () => refusal(409, 'work-computer-unavailable', '这台工作电脑上的助手暂不可用。')
+// What this Mac can say without naming anything of the other computer's roster: that it does not answer, what this
+// device may do there by its own grant, and whether that Latch knows work computers at all.
+const offlineWorkComputer = () => refusal(409, 'work-computer-offline', '这台工作电脑现在连不上。')
+const noWorkAccess = () => refusal(403, 'work-computer-access', '这台 Mac 在那台电脑上缺少查看、运行权限或全部数据范围。')
+const outdatedWorkComputer = () => refusal(409, 'work-computer-outdated', '那台电脑上的 Latch 不支持工作电脑。')
+
+/** Why an answering computer offers no assistants to this device; one that is deleted, unavailable or bound stays "unavailable". */
+function workRefusal(snapshot, hostId) {
+  if (snapshot?.host?.hostId !== hostId) return unavailableAgent()
+  const scopes = snapshot.device?.scopes
+  if (snapshot.device?.dataScope !== 'all' || !Array.isArray(scopes) || !['view', 'run'].every(scope => scopes.includes(scope)))
+    return noWorkAccess()
+  if (snapshot.catalog?.features?.agentWorkComputer !== true) return outdatedWorkComputer()
+  return unavailableAgent()
+}
 
 function canRunWorkAgents(snapshot, hostId) {
   return (
@@ -410,24 +427,30 @@ function createWorkComputerHandler({ senderOf, gestureOf, localHostId, proxyFor,
         )
       )
     }
+    /** The assistants this device may give work to there, or the refusal that says why there are none. */
     const agents = async () => {
-      if (!(await allowed())) return undefined
+      if (!(await allowed())) return { refused: unavailableAgent() }
       const result = await proxy.probe()
-      return result?.state === 'online' && proxyFor(hostId) === proxy ? workAgents(result.snapshot, hostId) : undefined
+      if (proxyFor(hostId) !== proxy) return { refused: NOT_FOUND }
+      if (result?.state !== 'online') return { refused: offlineWorkComputer() }
+      const list = workAgents(result.snapshot, hostId)
+      return list ? { list } : { refused: workRefusal(result.snapshot, hostId) }
     }
     try {
-      const list = await agents()
-      if (!list || !(await allowed())) return unavailableAgent()
+      const { list, refused } = await agents()
+      if (!list) return refused
+      if (!(await allowed())) return unavailableAgent()
       if (agentId !== undefined) {
         if (!list.some(item => item.id === agentId)) return unavailableAgent()
         return navigate(hostId, agentId)
       }
       const selected = await choose(hostId, list)
       if (!selected) return refusal(409, 'canceled', '')
-      const current = await agents()
-      if (!current || !(await allowed())) return unavailableAgent()
+      const again = await agents()
+      if (!again.list) return again.refused
+      if (!(await allowed())) return unavailableAgent()
       if (selected === 'new') return navigate(hostId, 'new')
-      if (!current.some(item => item.id === selected)) return unavailableAgent()
+      if (!again.list.some(item => item.id === selected)) return unavailableAgent()
       return { ok: true, hostId, agentId: selected }
     } catch {
       return unavailableAgent()
@@ -780,7 +803,9 @@ function createComputers(options) {
       store,
       proxy,
       status: {
-        state: store.current() ? 'connecting' : 'revoked',
+        // No credential on this Mac (a restore or a migration leaves the list without the excluded credential files)
+        // ends the same way as a removal there, with nothing to connect with; it is not the same news, so it says which.
+        ...(store.current() ? { state: 'connecting' } : { state: 'revoked', reason: 'credential-missing' }),
         ...(record.lastSeenAt ? { lastSeenAt: Date.parse(record.lastSeenAt) } : {}),
       },
       failures: 0,
@@ -1379,11 +1404,28 @@ function createComputers(options) {
     }
   }
 
-  /** A Latch window came to the front: computers that answer are looked at again at the faster rate. */
+  /**
+   * A Latch window came to the front: computers that answer are looked at again at the faster rate. One that did not
+   * answer is asked now instead of at the end of a backoff of up to five minutes: the person is looking at "offline"
+   * and has usually just brought the computer or the network back. At most once per retry interval, so switching
+   * windows back and forth does not turn into a stream of requests; a computer that said when it returns is left to that.
+   */
   function refocus() {
-    for (const entry of entries.values())
-      if ((entry.status.state === 'online' || entry.status.state === 'connecting') && (entry.dueAt ?? Infinity) - now() > PROBE_FRONT_MS)
-        schedule(entry)
+    for (const [hostId, entry] of entries) {
+      const { state, until } = entry.status
+      const wait = (entry.dueAt ?? Infinity) - now()
+      if (state === 'online' || state === 'connecting') {
+        if (wait > PROBE_FRONT_MS) schedule(entry)
+      } else if (
+        state !== 'revoked'
+        && wait > PROBE_RETRY_MS
+        && !((state === 'stopping' || state === 'sleeping') && (until ?? 0) > now())
+      ) {
+        entry.failures = 0
+        entry.dueAt = now() + PROBE_RETRY_MS
+        void probe(hostId, { force: true })
+      }
+    }
   }
 
   /** The Mac woke from sleep: drop offline backoff on every non-revoked computer and probe at once. */
@@ -1399,6 +1441,15 @@ function createComputers(options) {
         entry.timer = undefined
       }
       void probe(hostId, { force: true })
+      // The first look usually runs before the network is back, and the next would be 15 seconds later.
+      for (const delay of WAKE_RETRY_MS) {
+        const timer = setTimer(() => {
+          if (stopped || entries.get(hostId) !== entry || entry.status.state === 'online' || entry.status.state === 'revoked') return
+          entry.failures = 0
+          void probe(hostId, { force: true })
+        }, delay)
+        timer?.unref?.()
+      }
     }
   }
 

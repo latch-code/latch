@@ -711,7 +711,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await localAgent.click()
       await openWorker.click()
       const refused = page.locator('.computer-feedback[data-failed]')
-      await refused.getByText('目标已移除或权限已变更，请刷新列表。', { exact: true }).waitFor({ timeout: 15_000 })
+      await refused.getByText('目标已移除或权限已变更。列表会自行更新，请重新选择。', { exact: true }).waitFor({ timeout: 15_000 })
       expect(await privateWords.count()).toBe(0)
       expect(await binding()).toEqual({ hostId: b.host.hostId, agentId: worker.id })
       await refused.getByRole('button', { name: '关闭提示', exact: true }).click()

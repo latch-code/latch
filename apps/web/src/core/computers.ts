@@ -15,6 +15,7 @@ const COPY = defineCopy(
     stopped: '已停止',
     sleeping: '已休眠',
     removed: '已被移除',
+    credentialMissing: '凭据丢失',
     wrongComputer: '不是这台电脑',
     certificateUntrusted: '证书不受信任',
     certificateChanged: '证书变了',
@@ -40,6 +41,7 @@ const COPY = defineCopy(
     stopped: 'Stopped',
     sleeping: 'Asleep',
     removed: 'Removed',
+    credentialMissing: 'Credential missing',
     wrongComputer: 'Wrong computer',
     certificateUntrusted: 'Certificate not trusted',
     certificateChanged: 'Certificate changed',
@@ -67,6 +69,23 @@ export function clockTime(iso: string | undefined): string {
     : ''
 }
 
+/**
+ * When a computer was last seen: the clock time for today, with the date before it for any other day. "Last seen
+ * 10:42" about a computer that went away last week reads as this morning.
+ */
+export function lastSeenTime(iso: string | undefined, today = new Date()): string {
+  const time = clockTime(iso)
+  if (!time || !iso) return ''
+  const at = new Date(iso)
+  if (at.getFullYear() === today.getFullYear() && at.getMonth() === today.getMonth() && at.getDate() === today.getDate()) return time
+  const date = at.toLocaleDateString(currentLocale(), {
+    month: 'numeric',
+    day: 'numeric',
+    ...(at.getFullYear() === today.getFullYear() ? {} : { year: 'numeric' }),
+  })
+  return `${date} ${time}`
+}
+
 /** A computer's state in words and tone: amber where it waits for the person, red where the connection is not safe. */
 export function computerState(computer: Pick<ComputerSummary, 'state' | 'reason' | 'lastSeenAt'>): { text: string; tone: Tone } {
   switch (computer.state) {
@@ -75,7 +94,7 @@ export function computerState(computer: Pick<ComputerSummary, 'state' | 'reason'
     case 'connecting':
       return { text: COPY.connecting, tone: 'running' }
     case 'offline': {
-      const seen = clockTime(computer.lastSeenAt)
+      const seen = lastSeenTime(computer.lastSeenAt)
       return { text: seen ? COPY.lastSeen(seen) : COPY.offline, tone: 'neutral' }
     }
     case 'stopping':
@@ -86,7 +105,7 @@ export function computerState(computer: Pick<ComputerSummary, 'state' | 'reason'
     case 'sleeping':
       return { text: COPY.sleeping, tone: 'neutral' }
     case 'revoked':
-      return { text: COPY.removed, tone: 'warn' }
+      return { text: computer.reason === 'credential-missing' ? COPY.credentialMissing : COPY.removed, tone: 'warn' }
     case 'wrong-host':
       return { text: COPY.wrongComputer, tone: 'failed' }
     case 'cert-error':
@@ -140,7 +159,7 @@ export function hostOf(origin: string): string {
  * The address reaches only this Mac's own page; a computer that answers now has no 上次在线.
  */
 export function computerDetail(computer: Pick<ComputerSummary, 'origin' | 'version' | 'state' | 'lastSeenAt'>): string {
-  const seen = computer.state === 'online' || computer.state === 'connecting' ? '' : clockTime(computer.lastSeenAt)
+  const seen = computer.state === 'online' || computer.state === 'connecting' ? '' : lastSeenTime(computer.lastSeenAt)
   return [computer.origin ? hostOf(computer.origin) : '', computer.version ?? '', seen ? COPY.seen(seen) : ''].filter(Boolean).join(' · ')
 }
 
@@ -427,7 +446,10 @@ export function otherComputerLists(view: ComputersView | undefined, hostId: stri
     )
     const state = computerState(computer)
     const live = computer.state === 'online'
-    const waitingCount = live ? Math.max(computer.waiting?.length ?? 0, sessionWaiting) : 0
+    // What waits in a chat room there is the Agents space's to count: this list holds Code sessions, and a header
+    // that says 3 over a list of 2 sends the person looking for a session that is not there.
+    const codeWaiting = computer.waiting?.filter(item => !item.room).length ?? 0
+    const waitingCount = live ? Math.max(codeWaiting, sessionWaiting) : 0
     const runningCount = live ? Math.max(computer.running ?? 0, sessionRunning) : 0
     return [
       {

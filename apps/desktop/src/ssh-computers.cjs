@@ -1653,6 +1653,9 @@ function createSshTunnel({
         const info = await lstat(socketPath).catch(() => undefined)
         if (info?.isSocket()) {
           await bridge?.stop()
+          // A start whose last waiter left during these awaits must not publish: a newer start may already own the slot.
+          if (closed) throw fail('ssh-unreachable')
+          if (signal?.aborted) throw new SshError('add-cancelled', '已取消添加', 499)
           activeChild = child
           activeDir = dir
           activeSocket = socketPath
@@ -1684,15 +1687,50 @@ function createSshTunnel({
         const live = !shared || (await lstat(shared.path).catch(() => undefined))?.isSocket()
         if (!closed && live && info?.isSocket() && activeSocket === socket) return socket
       }
+      if (signal?.aborted) throw new SshError('add-cancelled', '已取消添加', 499)
+      // One start serves every caller that arrives while it runs. It belongs to none of them: a caller that gives up
+      // (a page request that was cancelled, a short timeout) leaves alone, and the start is stopped only once nobody
+      // waits for it. Tied to the first caller's signal, one cancelled request failed every other waiter with it.
       if (!connecting) {
-        connecting = (async () => {
-          await cleanupCurrent()
-          return startOnce(signal)
-        })().finally(() => {
-          connecting = undefined
-        })
+        const abort = new AbortController()
+        const start = {
+          waiters: 0,
+          abort,
+          promise: (async () => {
+            await cleanupCurrent()
+            return startOnce(abort.signal)
+          })().finally(() => {
+            if (connecting === start) connecting = undefined
+          }),
+        }
+        // Every waiter may have left by the time it settles.
+        start.promise.catch(() => {})
+        connecting = start
       }
-      return connecting
+      const start = connecting
+      start.waiters += 1
+      let waiting = true
+      const leave = () => {
+        if (!waiting) return
+        waiting = false
+        start.waiters -= 1
+        if (start.waiters > 0 || connecting !== start) return
+        // Whoever asks next gets a start of its own, not this one's cancellation.
+        connecting = undefined
+        start.abort.abort()
+      }
+      if (!signal) return start.promise.finally(() => (waiting = false))
+      return new Promise((resolve, reject) => {
+        const onAbort = () => {
+          leave()
+          reject(new SshError('add-cancelled', '已取消添加', 499))
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+        start.promise.then(resolve, reject).finally(() => {
+          waiting = false
+          signal.removeEventListener('abort', onAbort)
+        })
+      })
     },
     isOpen: () => Boolean((activeChild || activeMaster) && activeSocket && !closed),
     close() {

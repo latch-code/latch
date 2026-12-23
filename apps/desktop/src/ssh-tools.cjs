@@ -267,8 +267,11 @@ function createSshTools({ binding, master, authorize, visit, openPty = openSshPt
       return { ok: true, ports: list(owner, hostId) }
     }
     if (op !== 'start' && op !== 'forward') return denied
-    if (op === 'start' && (typeof id !== 'string' || !/^[a-f0-9-]{36}$/u.test(id) || live || sessions.size >= SESSION_LIMIT)) return denied
-    if (op === 'forward' && (!validPort(remotePort) || ports.size >= PORT_LIMIT || item)) return denied
+    if (op === 'start' && (typeof id !== 'string' || !/^[a-f0-9-]{36}$/u.test(id) || live)) return denied
+    if (op === 'forward' && (!validPort(remotePort) || item)) return denied
+    // A full table is not a broken connection: say so, or the person goes looking for an SSH problem that is not there.
+    if (op === 'start' && sessions.size >= SESSION_LIMIT) return { ok: false, error: 'ssh-session-limit' }
+    if (op === 'forward' && ports.size >= PORT_LIMIT) return { ok: false, error: 'ssh-port-limit', ports: list(owner, hostId) }
     const launchKey = op === 'start' ? `term:${hostId}:${id}` : `port:${hostId}:${remotePort}`
     if (launches.has(launchKey) || (op === 'start' && [...launches.values()].some(p => p.hostId === hostId && p.id === id)))
       return { ok: false, error: 'busy' }

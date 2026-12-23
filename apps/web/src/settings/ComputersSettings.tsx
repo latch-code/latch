@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useId, useState, type ReactNode } from 'react'
+import { rememberComputerStays } from '../preferences.ts'
 import { Activity, FileText, FolderPlus, Plus, RefreshCw, Server, SlidersHorizontal } from 'lucide-react'
 import { needsOwnWindow } from '@latch-code/protocol'
 import {
@@ -39,6 +40,7 @@ import { defineCopy, useLocale } from '../core/i18n.ts'
 const COPY = defineCopy(
   {
     removed: '那台电脑已移除这台设备。移除后可以重新添加。',
+    credentialMissing: '这台 Mac 上找不到它的连接凭据，常见于系统恢复或迁移之后。那台电脑不一定移除了这台设备。在这里移除后重新添加即可。',
     identityChanged: '这个地址上的不是添加时的那台电脑，Latch 不再向它发送这台设备的凭据。',
     invalidCert: '那台电脑的 HTTPS 证书不受这台 Mac 信任，或与地址不符。',
     renewedCert:
@@ -68,6 +70,9 @@ const COPY = defineCopy(
     empty: '还没有添加其他电脑。',
     credentialsUnavailable: '无法打开其他电脑的设备凭据，电脑列表暂时只读。请检查后重新打开 Latch。',
     removeDetails: '这台 Mac 上保存的它的连接与页面数据会被删除。',
+    removeBound: (names: string) =>
+      `这些 Agent 的工作电脑是它：${names}。移除后它们既不能在那台电脑上工作，也不会自动回到这台 Mac，需要先在各自的「资料 › 设置」里把工作电脑改回这台 Mac。`,
+    removeDelegations: '交给那台电脑、还在执行的委托，这台 Mac 之后收不到结果。那边的任务本身不受影响。',
     state: (name: string, status: string) => `${name}：${status}`,
     removeTitle: (name: string) => `移除 ${name}？`,
     removeThere: (name: string) => `在 ${name} 的 设置 › 设备 里移除这台设备。`,
@@ -157,6 +162,8 @@ const COPY = defineCopy(
   },
   {
     removed: 'That computer removed this device. Remove the connection to add it again.',
+    credentialMissing:
+      'This Mac has no saved credential for it, as happens after a restore or a migration. That computer has not necessarily removed this device. Remove it here and add it again.',
     identityChanged: 'The computer at this address has a different identity. Latch has stopped sending this device’s credentials to it.',
     invalidCert: 'This Mac does not trust that computer’s HTTPS certificate, or the certificate does not match its address.',
     renewedCert:
@@ -187,6 +194,9 @@ const COPY = defineCopy(
     credentialsUnavailable:
       'Latch couldn’t open the device credentials for other computers. The list is read-only for now. Check access to the credentials, then reopen Latch.',
     removeDetails: 'Its connection and page data will be removed from this Mac.',
+    removeBound: (names: string) =>
+      `These Agents work on it: ${names}. After removal they can neither work there nor return to this Mac by themselves: set their work computer back to this Mac in each one’s profile settings first.`,
+    removeDelegations: 'Delegations still running on that computer will no longer report back to this Mac. The work there is not affected.',
     state: (name: string, status: string) => `${name} · ${status}`,
     removeTitle: (name: string) => `Remove ${name}?`,
     removeThere: (name: string) => `On ${name}, remove this device in Settings › Devices.`,
@@ -742,6 +752,16 @@ const STATE_DETAIL: Partial<Record<ComputerView['state'], 'removed' | 'identityC
  * link), 选择文件… (a connection file, read by main) and the SSH hosts. Each way shows its progress, the code to compare
  * and how it ended on its own row. Another computer's page lists and opens them only.
  */
+/** What removing a computer takes away, beyond the saved connection: said before the button, not found out after. */
+function removeWarnings(computer: ComputerView, bound: readonly string[]): string[] {
+  const shown = bound.slice(0, 5).join('、') + (bound.length > 5 ? '…' : '')
+  return [
+    bound.length > 0 ? COPY.removeBound(shown) : '',
+    // Work this Mac follows there is only known while that computer runs something.
+    (computer.running ?? 0) > 0 || (computer.waiting?.length ?? 0) > 0 ? COPY.removeDelegations : '',
+  ].filter(Boolean)
+}
+
 export function ComputersSettings({
   onSwitched,
   initialAdd = false,
@@ -749,7 +769,10 @@ export function ComputersSettings({
   onOpenRemoteSection,
   onOpenRemoteAddProject,
   onSwitchHost,
+  boundAgents,
 }: {
+  /** The names of this Mac's Agents whose work computer is `hostId`: removing that computer strands them. */
+  boundAgents?: (hostId: string) => string[]
   onSwitched?: (() => void) | undefined
   initialAdd?: boolean | undefined
   initialComputer?: string | undefined
@@ -776,6 +799,10 @@ export function ComputersSettings({
   const [diagDialog, setDiagDialog] = useState<{ kind: 'doctor' | 'logs'; hostId: string; name: string } | null>(null)
   const panelId = useId()
   const notice = removedComputer ? COPY.removeThere(removedComputer) : ''
+  // Setting up the background service happens on this page: keep its outcome for the lid check after a relaunch.
+  useEffect(() => {
+    if (view) rememberComputerStays(view.computers)
+  }, [view])
   const [removing, setRemoving] = useState<ComputerView | null>(null)
   const targetReady = !!initialComputer && view?.computers.some(item => item.hostId === initialComputer)
   useEffect(() => {
@@ -1207,7 +1234,10 @@ export function ComputersSettings({
           ? [
               <NoteLine
                 key={computer.hostId}
-                brief={{ label: COPY.state(computer.name, computerState(computer).text), detail: COPY[detail] }}
+                brief={{
+                  label: COPY.state(computer.name, computerState(computer).text),
+                  detail: detail === 'removed' && computer.reason === 'credential-missing' ? COPY.credentialMissing : COPY[detail],
+                }}
               />,
             ]
           : []
@@ -1236,6 +1266,11 @@ export function ComputersSettings({
           danger
           confirmLabel={COPY.remove}
           message={COPY.removeDetails}
+          extra={removeWarnings(removing, boundAgents?.(removing.hostId) ?? []).map(text => (
+            <InlineNotice key={text} tone="warn">
+              {text}
+            </InlineNotice>
+          ))}
           onClose={() => {
             setRemoving(null)
           }}

@@ -137,7 +137,12 @@ function exchange(open, { body, bodyStream, bodyLimit, check, signal, timeoutMs 
     }
     let timer
     if (timeoutMs !== undefined) {
-      timer = setTimeout(() => req.destroy(Object.assign(new Error('Latch 服务响应超时'), { code: 'ETIMEDOUT' })), timeoutMs)
+      timer = setTimeout(() => {
+        // `answering`: the whole request went out on a connection that stood (for TLS, one whose handshake was done)
+        // and the answer was late, as opposed to a computer that could not be reached.
+        const answering = req.writableFinished === true
+        req.destroy(Object.assign(new Error('Latch 服务响应超时'), { code: 'ETIMEDOUT', ...(answering ? { answering: true } : {}) }))
+      }, timeoutMs)
     }
     const reader = bodyStream?.getReader()
     let responded = false

@@ -1810,7 +1810,10 @@ const FIXED = defineCopy<Record<string, string>>(
     'offline-code-invalid': '离线连接码无效或已过期',
     'approval-settled': '该审批已结束',
     'fingerprint-mismatch': '这台设备的密钥和 Mac 读到的不一致，已停止连接。',
-    'work-computer-unavailable': '无法打开这个 Agent。请检查工作电脑上的 Latch 版本、该 Agent 是否可用，以及这台设备的查看和运行权限。',
+    'work-computer-unavailable': '工作电脑上的这个 Agent 现在不可用：它可能已被删除、停用，或这里的绑定已经变了。请重新选择。',
+    'work-computer-offline': '工作电脑现在连不上。等它恢复连接后再试，或在「设置 › 电脑」查看它的状态。',
+    'work-computer-access': '这台 Mac 在那台电脑上缺少查看、运行权限，或没有全部数据范围。请在那台电脑的「设置 › 设备」里调整。',
+    'work-computer-outdated': '那台电脑上的 Latch 版本较旧，不支持工作电脑。请先在那台电脑上更新。',
     'remote-receipt-removed': '工作电脑已删除这条委托的回执，请到那台电脑核对原会话。',
     'retry-expired': '已超过七天的重试期限，请到工作电脑核对这条发言。',
     'no-receipt': '工作电脑上还没有可以查看的回合。',
@@ -1890,7 +1893,11 @@ const FIXED = defineCopy<Record<string, string>>(
     'approval-settled': 'This approval has already ended',
     'fingerprint-mismatch': 'This device’s key does not match what the Mac read. Connection stopped.',
     'work-computer-unavailable':
-      'Cannot open this Agent. Check the Latch version, Agent, and this device’s view and run access on the work computer.',
+      'This Agent on the work computer is unavailable now: it may have been deleted or turned off, or the binding here has changed. Pick again.',
+    'work-computer-offline': 'The work computer cannot be reached now. Try again once it reconnects, or check it in Settings › Computers.',
+    'work-computer-access':
+      'This Mac lacks view and run access, or access to all data, on that computer. Change it in Settings › Devices there.',
+    'work-computer-outdated': 'Latch on that computer is too old for work computers. Update it there first.',
     'remote-receipt-removed': 'The work computer removed this delegation’s receipt. Check the original conversation there.',
     'retry-expired': 'The seven-day retry window has passed. Check the original post on the work computer.',
     'no-receipt': 'The work computer has no turn to show for this post yet.',
@@ -2047,7 +2054,7 @@ const EXTRA_FAILURES: Readonly<Record<string, string>> = defineCopy(
     'simulator-control-required': '请先在设备面板里接管这台设备。',
     'ssh-login': '这台 Mac 不能免密码登录那台电脑：密钥没有载入、需要密码，或还没有记下那台电脑的主机密钥。先在终端里用 ssh 连接它一次。',
     'ssh-unreachable': '经 SSH 连不上那台电脑。检查它是否开机、在同一网络，以及 SSH 配置里的地址。',
-    'ssh-timeout': '那台电脑 30 秒内没有回应。',
+    'ssh-timeout': '那台电脑没有及时回应。',
     'ssh-latch-missing':
       '那台电脑经 ssh 运行的 shell 找不到 latch 命令。在它的 Latch 里链接命令行，并确认非交互 shell 的 PATH 含有它（如写在 ~/.zshenv）。',
     'ssh-host-unavailable': '那台电脑的 Latch 没有运行，或没有配置 HTTPS 入口。',
@@ -2198,7 +2205,7 @@ const EXTRA_FAILURES: Readonly<Record<string, string>> = defineCopy(
       'This Mac can’t sign in to that computer without a prompt: the key isn’t loaded, a password is needed, or its host key isn’t known yet. Connect to it once with ssh in Terminal.',
     'ssh-unreachable':
       'Couldn’t reach that computer over SSH. Check that it’s on, on the same network, and the address in your SSH config.',
-    'ssh-timeout': 'That computer didn’t answer within 30 seconds.',
+    'ssh-timeout': 'That computer didn’t answer in time.',
     'ssh-latch-missing':
       'The shell that ssh runs on that computer can’t find the latch command. Link the command line in its Latch, and make sure a non-interactive shell’s PATH includes it (for example in ~/.zshenv).',
     'ssh-host-unavailable': 'Latch isn’t running on that computer, or its HTTPS entry isn’t set up.',
@@ -2752,7 +2759,7 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
       label: 'SSH 地址无效',
       detail: '填写主机别名或 user@host（指定端口时写成 user@host:2222）。',
     },
-    'ssh-timeout': { label: '没有回应', detail: '那台电脑 30 秒内没有回应。' },
+    'ssh-timeout': { label: '没有回应', detail: '那台电脑没有及时回应。' },
     'ssh-latch-missing': {
       label: '找不到 latch',
       detail:
@@ -2886,7 +2893,7 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
       label: 'Invalid SSH address',
       detail: 'Enter a host alias or user@host (or user@host:2222 for a custom port).',
     },
-    'ssh-timeout': { label: 'No response', detail: 'That computer didn’t answer within 30 seconds.' },
+    'ssh-timeout': { label: 'No response', detail: 'That computer didn’t answer in time.' },
     'ssh-latch-missing': {
       label: 'No latch command',
       detail:

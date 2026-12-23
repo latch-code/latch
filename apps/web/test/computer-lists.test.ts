@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ComputerSession, ComputerSummary } from '@latch-code/protocol'
-import { otherComputerLists, startComputers } from '../src/core/computers.ts'
+import { computerState, lastSeenTime, otherComputerLists, startComputers } from '../src/core/computers.ts'
 
 const A = 'a'.repeat(52),
   B = 'b'.repeat(52),
@@ -40,6 +40,32 @@ describe('the unified list across computers', () => {
       ['项目 api', ['new']],
       ['无项目', ['loose']],
     ])
+    // The header counts what the list under it holds: a chat room that waits there is not one of these sessions.
+    const wait = (taskId: string, room?: true) => ({
+      hostId: B,
+      taskId,
+      title: taskId,
+      kind: 'approval' as const,
+      since: new Date(0).toISOString(),
+      ...(room ? { room } : {}),
+    })
+    const waiting = otherComputerLists(
+      {
+        computers: [
+          here,
+          {
+            hostId: B,
+            name: 'b',
+            local: false,
+            state: 'online',
+            sessions: [session('s', 1)],
+            waiting: [wait('s'), wait('hidden-room', true)],
+          },
+        ],
+      },
+      A,
+    )
+    expect(waiting[0]!.waitingCount).toBe(1)
     // Two computers with a project of the same ID stay apart: each is grouped inside its own computer.
     const two = otherComputerLists(
       { computers: [...view.computers, { hostId: C, name: 'other', local: false, state: 'online', sessions: [session('x', 1, 'web')] }] },
@@ -72,7 +98,16 @@ describe('the unified list across computers', () => {
       A,
     )
     expect(lists[0]).toMatchObject({ live: false, count: 1 })
-    expect(lists[0]!.stateText).toMatch(/^离线 · 上次在线 \d{2}:\d{2}$/u)
+    // Last seen on another day says which day: a bare 08:42 would read as this morning.
+    expect(lists[0]!.stateText).toMatch(/^离线 · 上次在线 \d{1,2}\/\d{1,2} \d{2}:\d{2}$/u)
+    const seen = new Date(2026, 10, 17, 8, 42)
+    expect(lastSeenTime(seen.toISOString(), new Date(2026, 10, 17, 20, 0))).toMatch(/^\d{2}:\d{2}$/u)
+    expect(lastSeenTime(seen.toISOString(), new Date(2026, 10, 18, 9, 0))).toMatch(/^\d{1,2}\/\d{1,2} \d{2}:\d{2}$/u)
+    expect(lastSeenTime(seen.toISOString(), new Date(2027, 0, 2, 9, 0))).toMatch(/^2026\/\d{1,2}\/\d{1,2} \d{2}:\d{2}$/u)
+    expect(lastSeenTime(undefined)).toBe('')
+    // A credential this Mac lost is not that computer removing this device.
+    expect(computerState({ state: 'revoked' }).text).toBe('已被移除')
+    expect(computerState({ state: 'revoked', reason: 'credential-missing' }).text).toBe('凭据丢失')
     expect(lists[0]!.stateWord).toBe('离线')
     expect(lists[1]).toMatchObject({ live: false, count: 0, projects: [] })
   })

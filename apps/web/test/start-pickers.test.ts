@@ -102,7 +102,13 @@ describe('computers on the start page and in the computer menu', () => {
     expect(computerDetail(computer({ origin: 'https://build.example:4317', version: '1.4.0', lastSeenAt }))).toBe(
       'build.example:4317 · 1.4.0',
     )
-    expect(computerDetail(computer({ state: 'offline', version: '1.4.0', lastSeenAt }))).toMatch(/^1\.4\.0 · 上次在线 \d{2}:\d{2}$/u)
+    // Seen on another day: the date goes with the time, or "02:42" would read as this morning.
+    expect(computerDetail(computer({ state: 'offline', version: '1.4.0', lastSeenAt }))).toMatch(
+      /^1\.4\.0 · 上次在线 \d{1,2}\/\d{1,2} \d{2}:\d{2}$/u,
+    )
+    expect(computerDetail(computer({ state: 'offline', version: '1.4.0', lastSeenAt: new Date().toISOString() }))).toMatch(
+      /^1\.4\.0 · 上次在线 \d{2}:\d{2}$/u,
+    )
     expect(computerDetail(computer({}))).toBe('')
     const view = { computers: [computer({ hostId: localId, local: true }), computer({ origin: 'https://build.example' })] }
     expect(otherComputerRows(view, localId, undefined)[0]!.detail).toBe('build.example')
