@@ -14,7 +14,7 @@ import {
   type TaskStateEvent,
 } from '@latch-code/protocol'
 import { startTestHost } from './helpers/host.ts'
-import { historyCursor, historyFacts, historyPage, historyTail, observeHistory } from '../src/task-history.ts'
+import { forgetObservedHistory, historyCursor, historyFacts, historyPage, historyTail, observeHistory } from '../src/task-history.ts'
 import { allTaskContent, workTaskContent } from '../src/task-content.ts'
 
 function freeze<T>(value: T): T {
@@ -108,6 +108,15 @@ describe('paged history', () => {
     open[3] = { ...open[3]! }
     read(open, 21)
     expect(read(open, 22).history?.earlierSince).toBe(22)
+  })
+
+  it('counts a session anew for a Host started again in the same process, whose revisions restart', () => {
+    const detail = detailOf(session(40))
+    detail.summary.id = `restarted-history-${randomUUID()}`
+    const read = (revision: number) => historyTail(detail, allTaskContent, { revision }).history!.earlierSince
+    expect(read(139)).toBe(139)
+    forgetObservedHistory()
+    expect(read(0)).toBe(0)
   })
 
   it('preserves the previous row order when a driver replaces a frozen row in its own array', () => {

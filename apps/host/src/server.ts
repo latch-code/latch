@@ -648,7 +648,7 @@ import { HostLifecycle, hostStateInputSchema, launchIgnoredSchema } from './life
 import { HostComputer, KEEP_AWAKE_HOLD_MS, desktopReportSchema } from './computer.ts'
 import { TrafficMeter, type FrameKind, type StreamMeter } from './traffic.ts'
 import { type TaskDeltaBatch, TaskDeltaCache, TaskDeltaStream } from './task-delta.ts'
-import { historyPage, historyTail, type HistoryWatch } from './task-history.ts'
+import { forgetObservedHistory, historyPage, historyTail, type HistoryWatch } from './task-history.ts'
 import { queuePreviewDetail, shapeNativeTaskDetail, taskDetailEntity, transcriptResponseEntity, transcriptRow } from './transcript-page.ts'
 import { NATIVE_JSON, nativeJsonFits, nativeJsonGrowth } from './native-json.ts'
 import {
@@ -2344,6 +2344,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const tls = options.tls ? await loadTls(options.tls) : undefined
 
     const instanceId = randomUUID()
+    forgetObservedHistory()
     const lifecycle = new HostLifecycle(instanceId, now)
     const registry = new PluginRegistry(undefined, (message, error) => log(`${message}: ${errorText(error)}`))
     let larkActiveSince = now()

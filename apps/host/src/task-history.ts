@@ -109,6 +109,11 @@ const REWRITES = new Map<string, Rewrites>()
 const REWRITE_SESSIONS = 256
 const REWRITE_ENTRIES = 64
 
+/** Revisions restart with the Host: what an earlier one in this process saw would call every row of this one's changed. */
+export function forgetObservedHistory(): void {
+  REWRITES.clear()
+}
+
 function snapshotRows(messages: readonly Message[]): readonly Message[] {
   return isDeepFrozen(messages) ? messages : messages.slice()
 }
