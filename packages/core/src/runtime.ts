@@ -108,6 +108,7 @@ import {
 } from '@latch-code/sdk'
 import { errorCodeOf, HOST_STOPPED, interruptedNote, runEndRecord } from './run-end.ts'
 import { blockingSection, timedSync } from './node-kit/blocking.ts'
+import { deepFreeze, freezeLoadedRows, frozenRows, RowSnapshots } from './node-kit/frozen.ts'
 import { largestSessions, type SessionSize, type SizedBridge } from './node-kit/session-sizes.ts'
 import { isoTime, ReasoningTimer, RunClock } from './node-kit/timing.ts'
 import { SessionNotifications } from './node-kit/notifications.ts'
@@ -745,13 +746,6 @@ export function createRuntime(options: RuntimeOptions): Bridge {
   return new HarnessRuntime(options)
 }
 
-function deepFreezeMessage<T>(value: T): T {
-  if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value
-  Object.freeze(value)
-  for (const child of Object.values(value as Record<string, unknown>)) deepFreezeMessage(child)
-  return value
-}
-
 /** The first edit of a row in this transaction detaches it from earlier snapshots. */
 function editableMessage(task: StoredTask, index: number): Message {
   const message = task.messages[index]
@@ -777,7 +771,7 @@ function preserveLegacyPlan(task: StoredTask): void {
  */
 function turnCopy(task: StoredTask): StoredTask {
   const { messages, ...rest } = task
-  return { ...structuredClone(rest), messages: messages.map(deepFreezeMessage) }
+  return { ...structuredClone(rest), messages: messages.map(deepFreeze) }
 }
 
 /**
@@ -788,7 +782,7 @@ function editableCopy(task: StoredTask): StoredTask {
   const { messages, history, batch, ...rest } = task
   return {
     ...structuredClone(rest),
-    messages: messages.map(deepFreezeMessage),
+    messages: messages.map(deepFreeze),
     history: history.slice(),
     ...(batch ? { batch: { calls: batch.calls, started: batch.started.slice(), completed: batch.completed.slice() } } : {}),
   }
@@ -807,8 +801,8 @@ class HarnessRuntime implements Bridge, SizedBridge {
   private readonly pending = new Map<string, PendingApproval>()
   private readonly live = new Map<string, LiveStep>()
   private readonly notifications = new SessionNotifications()
-  /** Frozen message snapshots per session so Host `observeHistory` and entity caches hit O(1) reference equality. */
-  private readonly detailMessagesCache = new Map<string, { revision: number; source: readonly Message[]; messages: Message[] }>()
+  /** Each session's rows as last read, so that an unchanged session is shown as the same array. */
+  private readonly detailMessages = new RowSnapshots<{ rows: readonly Message[] }>()
   /** Per-session commit queues so concurrent sessions serialize independently without blocking each other. */
   private readonly sessionQueues = new Map<string, Promise<void>>()
   /** Serializes index-level mutations (`createTask`, `remove`) and custom-store commits. */
@@ -965,6 +959,7 @@ class HarnessRuntime implements Bridge, SizedBridge {
         await this.store.commit(recovered, { immutableTasks: true })
         this.state = recovered
       }
+      await freezeLoadedRows(Object.values(this.state.tasks))
     })())
   }
 
@@ -1462,24 +1457,11 @@ class HarnessRuntime implements Bridge, SizedBridge {
     return { summary: structuredClone(this.projected(task)), count, ...(message ? { message } : {}) }
   }
 
+  /** The stored rows themselves, in a frozen array that stays the same until one of them changes. */
   private frozenDetailMessages(sessionId: string, task: StoredTask): Message[] {
-    const cached = this.detailMessagesCache.get(sessionId)
-    if (
-      cached
-      && cached.revision === task.revision
-      && (cached.source === task.messages
-        || (cached.messages.length === task.messages.length && cached.messages.every((row, index) => row === task.messages[index])))
-    ) {
-      this.detailMessagesCache.delete(sessionId)
-      this.detailMessagesCache.set(sessionId, cached)
-      return cached.messages
-    }
-    const messages = task.messages.map(deepFreezeMessage)
-    Object.freeze(messages)
-    this.detailMessagesCache.delete(sessionId)
-    this.detailMessagesCache.set(sessionId, { revision: task.revision, source: task.messages, messages })
-    while (this.detailMessagesCache.size > 128) this.detailMessagesCache.delete(this.detailMessagesCache.keys().next().value!)
-    return messages
+    const rows = frozenRows(task.messages, this.detailMessages.get(sessionId)?.rows)
+    this.detailMessages.set(sessionId, { rows })
+    return rows as Message[]
   }
 
   async detail(sessionId: string): Promise<DriverTaskDetail> {
@@ -2132,6 +2114,7 @@ class HarnessRuntime implements Bridge, SizedBridge {
     )
     this.fileTracking.dispose(sessionId)
     this.live.delete(sessionId)
+    this.detailMessages.delete(sessionId)
   }
 
   private allocateRun(

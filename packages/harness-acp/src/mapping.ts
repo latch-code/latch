@@ -18,6 +18,7 @@ import type {
 import { RENDER_UI_TOOL_NAME, isMcpAppMeta, simulatorInputDetail, simulatorInputTool, validateLatchUiDocument } from '@latch-code/protocol'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
+import type { RowDraft, StoredRow } from './rows.ts'
 import type { WireKind } from './wires/index.ts'
 import {
   configOption,
@@ -436,7 +437,7 @@ export function toolMessage(state: ToolState): Message {
 }
 
 /** A stored tool row whose turn ended unsettled and which may have acted: running, or queued once allowed. */
-export function toolRowMayHaveRun(message: Message): boolean {
+export function toolRowMayHaveRun(message: StoredRow): boolean {
   if (message.role !== 'tool' || message.subagent) return false
   return (
     message.state === 'running'
@@ -447,7 +448,7 @@ export function toolRowMayHaveRun(message: Message): boolean {
 }
 
 /** Restart recovery for persisted tool rows whose turn can no longer report a result; a waiting ask was answered by nobody. */
-export function settleToolMessage(message: Message, at: string): boolean {
+export function settleToolMessage(message: RowDraft, at: string): boolean {
   if (message.role !== 'tool') return false
   let note: string
   const asked = message.state === 'awaiting-approval'

@@ -18,6 +18,18 @@ import {
 } from '@latch-code/protocol'
 import { isDeepFrozen } from './task-content.ts'
 
+/**
+ * A session's rows as one reader may see them, projected only where they are looked at. `source` is the driver's own array,
+ * frozen throughout (`isFrozenRows`): a row that is the same object under the same `scope` shows the same, so a frame
+ * costs a pointer per row and the projection of what changed, however long the session is.
+ */
+export interface RowView {
+  readonly source: readonly Message[]
+  /** Views of equal scope project a row alike. */
+  readonly scope: string
+  readonly row: (index: number) => Message
+}
+
 const frozenMessageDigest = new WeakMap<Message, string>()
 const frozenArrayHistory = new WeakMap<readonly Message[], { ids: ReadonlySet<string>; signature: string }>()
 const STEP_TABLE_BYTES = 512 * 1024
@@ -84,7 +96,9 @@ interface Projection {
   revision: number
   runId: string
   liveMessageId: string
+  /** Everything but the text and clocks; of a `view`, everything but its rows as well. */
   signature: string
+  view?: RowView | undefined
   text: string
   reasoning: string | undefined
   textBytes: number
@@ -107,8 +121,13 @@ interface RowTable {
   signature?: string
   bytes: number
 }
+/** The rows of a `RowView`, which are compared with the next ones themselves: they are the driver's, not a copy. */
+interface ViewTable {
+  view: RowView
+  bytes: number
+}
 interface Body {
-  rows: RowTable
+  rows: RowTable | ViewTable
   fields: ReadonlyMap<string, string>
   bytes: number
 }
@@ -117,6 +136,33 @@ interface BodyCapture {
   rows: readonly Message[]
   body: Body
 }
+
+const viewOf = (table: RowTable | ViewTable | undefined): RowView | undefined => (table && 'view' in table ? table.view : undefined)
+const tableOf = (table: RowTable | ViewTable | undefined): RowTable | undefined => (table && 'view' in table ? undefined : table)
+
+/** The rows at their old place that are another object, or may show otherwise, in ascending order. */
+function* movedRows(before: RowView, next: RowView): Generator<number> {
+  if (before.source === next.source && before.scope === next.scope) return
+  const limit = Math.min(before.source.length, next.source.length)
+  for (let index = 0; index < limit; index++) if (before.source[index] !== next.source[index] || before.scope !== next.scope) yield index
+}
+
+const sameRow = (before: RowView, next: RowView, index: number): boolean =>
+  messageDigest(before.row(index)) === messageDigest(next.row(index))
+
+function sameView(before: RowView, next: RowView): boolean {
+  if (before.source.length !== next.source.length) return false
+  for (const index of movedRows(before, next)) if (!sameRow(before, next, index)) return false
+  return true
+}
+
+/** Whether one of these immutable rows has this ID. A stream asks for its live message on every chunk. */
+const knownRowIds = new WeakMap<readonly Message[], { id: string; found: boolean }>()
+function hasRow(rows: readonly Message[], id: string): boolean {
+  let known = knownRowIds.get(rows)
+  if (known?.id !== id) knownRowIds.set(rows, (known = { id, found: rows.some(row => row.id === id) }))
+  return known.found
+}
 /** Both parts of one authorized projection, each computed at most once per broadcast. */
 interface Capture {
   text?: Projection | undefined
@@ -124,7 +170,8 @@ interface Capture {
   steps?: StepTable
 }
 interface StepTable {
-  digests: ReadonlyMap<number, readonly string[]>
+  /** By row. A view's are counted here and hashed only for a row that changed. */
+  digests: ReadonlyMap<number, readonly string[] | undefined>
   bytes: number
 }
 interface Baseline {
@@ -184,7 +231,7 @@ export class TaskDeltaCache {
 }
 
 /** Unknown fields remain in this immutable signature. Only the documented scalar append/clock fields are removed. */
-function capture(event: TaskStateEvent, rows?: RowTable): Projection | undefined {
+function capture(event: TaskStateEvent, rows: RowTable | undefined, view: RowView | undefined): Projection | undefined {
   const { detail, revision, hostTime: _hostTime, stream: _stream, ...envelope } = event
   const { liveText, liveReasoning, cursor: _cursor, lastOutputAt: _output, sync, summary, messages, ...facts } = detail
   const { updatedAt: _updated, live, ...summaryFacts } = summary
@@ -200,7 +247,10 @@ function capture(event: TaskStateEvent, rows?: RowTable): Projection | undefined
     return
   const liveMessageId = detail.liveMessageId
   let history: string | undefined
-  if (rows) {
+  if (view) {
+    // Compared with the rows of the frame before, not by what they hash to; as long as their hash for the size of a baseline.
+    history = hasRow(view.source, liveMessageId) ? undefined : view.source.length === 0 ? '' : '-'.repeat(64)
+  } else if (rows) {
     history = rows.ids.includes(liveMessageId) ? undefined : (rows.signature ??= messagesSignature(rows.digests, digest => digest)!)
   } else {
     const fast = frozenArraySignature(messages, liveMessageId)
@@ -229,6 +279,7 @@ function capture(event: TaskStateEvent, rows?: RowTable): Projection | undefined
     runId: summary.runId,
     liveMessageId: detail.liveMessageId,
     signature,
+    ...(view ? { view } : {}),
     text: liveText,
     reasoning: liveReasoning,
     textBytes,
@@ -279,22 +330,24 @@ function rowTable(rows: readonly Message[]): RowTable {
   return { ids, tokens, digests, bytes }
 }
 
-function body(detail: TaskDetail, previous: RowTable | undefined): BodyCapture {
+/** The size a `RowTable` of these rows has, so that a baseline is bounded alike whichever way its rows are compared. */
+const viewTableBytes = new WeakMap<readonly Message[], number>()
+function viewTable(view: RowView): ViewTable {
+  let bytes = viewTableBytes.get(view.source)
+  if (bytes === undefined) {
+    bytes = 128
+    for (const row of view.source) bytes += ROW_OVERHEAD_BYTES + 2 * row.id.length
+    viewTableBytes.set(view.source, bytes)
+  }
+  return { view, bytes }
+}
+
+function body(detail: TaskDetail, previous: RowTable | undefined, view: RowView | undefined): BodyCapture {
+  if (view) return withFields(detail, view.source, viewTable(view))
   const arrayFrozen = isDeepFrozen(detail.messages)
   if (arrayFrozen) {
     const cachedTable = frozenArrayTables.get(detail.messages)
-    if (cachedTable) {
-      const fields = new Map<string, string>()
-      let bytes = BODY_OVERHEAD_BYTES + cachedTable.bytes
-      for (const [key, value] of Object.entries(detail)) {
-        if (key === 'messages' || key === 'sync') continue
-        const print = fieldPrint(value)
-        if (print === undefined) continue
-        fields.set(key, print)
-        bytes += 2 * (key.length + print.length) + 32
-      }
-      return { rows: detail.messages, body: { rows: cachedTable, fields, bytes } }
-    }
+    if (cachedTable) return withFields(detail, detail.messages, cachedTable)
   }
   // Readers sharing a broadcast must see the same row order even if a driver reuses its own array.
   const rows = arrayFrozen ? detail.messages : detail.messages.slice()
@@ -302,6 +355,10 @@ function body(detail: TaskDetail, previous: RowTable | undefined): BodyCapture {
     previous?.ids.length === rows.length && rows.every((message, index) => previous.tokens[index] === frozenRowTokens.get(message))
   const table = unchanged ? previous : rowTable(rows)
   if (arrayFrozen) frozenArrayTables.set(detail.messages, table)
+  return withFields(detail, rows, table)
+}
+
+function withFields(detail: TaskDetail, rows: readonly Message[], table: RowTable | ViewTable): BodyCapture {
   const fields = new Map<string, string>()
   let bytes = BODY_OVERHEAD_BYTES + table.bytes
   for (const [key, value] of Object.entries(detail)) {
@@ -337,33 +394,62 @@ function messageChanges(previous: RowTable, next: RowTable, rows: readonly Messa
   return { from: previous.ids.length, keep, update, append }
 }
 
+/** As `messageChanges`, looking only at the rows that are other objects than those sent. */
+function viewChanges(before: RowView, next: RowView): TaskMessageChanges | undefined {
+  const total = next.source.length
+  const most = Math.floor((total + 16) / 2)
+  const update: TaskMessageChanges['update'] = []
+  let keep = Math.min(before.source.length, total)
+  for (const index of movedRows(before, next)) {
+    if (before.source[index]!.id !== next.source[index]!.id) {
+      keep = index
+      break
+    }
+    if (sameRow(before, next, index)) continue
+    update.push({ index, message: next.row(index) })
+    if (update.length > most) return
+  }
+  if (update.length + total - keep > most) return
+  const append = next.source.slice(keep).map((_row, offset) => next.row(keep + offset))
+  return { from: before.source.length, keep, update, append }
+}
+
 /** Bound the extra work and retained hashes per reader. Prefer the newest subagents; no step bodies are retained. */
 function stepTable(capture: BodyCapture, previous: Baseline | undefined): StepTable {
-  const rows = capture.body.rows
-  if (previous?.steps && previous.body?.rows === rows) return previous.steps
-  const digests = new Map<number, readonly string[]>()
+  const rows = tableOf(capture.body.rows)
+  const before = tableOf(previous?.body?.rows)
+  if (previous?.steps && previous.body && (rows ? before === rows : viewOf(previous.body.rows)?.source === capture.rows))
+    return previous.steps
+  const digests = new Map<number, readonly string[] | undefined>()
   let bytes = 128
   for (let i = capture.rows.length - 1; i >= 0; i--) {
     const steps = capture.rows[i]!.subagent?.steps
     if (!steps?.length) continue
     const cost = 128 + steps.length * ROW_OVERHEAD_BYTES
     if (bytes + cost > STEP_TABLE_BYTES) continue
-    const cached = previous?.body?.rows.digests[i] === rows.digests[i] ? previous?.steps?.digests.get(i) : undefined
-    digests.set(i, cached ?? steps.map(messageDigest))
+    const cached = rows && before?.digests[i] === rows.digests[i] ? previous?.steps?.digests.get(i) : undefined
+    digests.set(i, rows ? (cached ?? steps.map(messageDigest)) : undefined)
     bytes += cost
   }
   return { digests, bytes }
 }
 
 /** The row's metadata always replaces the previous metadata. Only an identical prefix of steps can be reused. */
-function omitUnchangedSteps(changes: TaskMessageChanges, before: StepTable, after: StepTable, start: number): void {
+function omitUnchangedSteps(
+  changes: TaskMessageChanges,
+  before: StepTable,
+  after: StepTable,
+  start: number,
+  sent: RowView | undefined,
+): void {
   for (const change of changes.update) {
     const { message, index } = change
     const child = message.subagent
     if (!child || message.role !== 'tool' || index < start) continue
-    const previous = before.digests.get(index)
-    const current = after.digests.get(index)
-    if (!previous || !current) continue
+    if (!before.digests.has(index) || !after.digests.has(index)) continue
+    const previous = before.digests.get(index) ?? sent?.row(index).subagent?.steps.map(messageDigest)
+    const current = after.digests.get(index) ?? child.steps.map(messageDigest)
+    if (!previous) continue
     let keep = 0
     while (keep < previous.length && previous[keep] === current[keep]) keep++
     if (keep === 0) continue
@@ -394,7 +480,8 @@ export class TaskDeltaStream {
     this.cache.clear(this.subscriptionId)
   }
 
-  encode(event: TaskStateEvent, batch?: TaskDeltaBatch): TaskStateEvent | TaskDeltaEvent | TaskMessagesEvent {
+  /** With `view`, `event.detail.messages` is not read: the rows are the view's. */
+  encode(event: TaskStateEvent, batch?: TaskDeltaBatch, view?: RowView): TaskStateEvent | TaskDeltaEvent | TaskMessagesEvent {
     // Reaching this bound is not practically possible, but it must never produce an unsafe integer on the wire.
     if (this.stateSeq >= Number.MAX_SAFE_INTEGER) {
       this.clear()
@@ -408,9 +495,9 @@ export class TaskDeltaStream {
       captured = {}
       batch?.set(event, captured)
     }
-    if (messages && !captured.body && this.cache.canFitRows(this.subscriptionId, event.detail.messages.length))
-      captured.body = body(event.detail, previous?.body?.rows)
-    if (!('text' in captured)) captured.text = capture(event, captured.body?.body.rows)
+    if (messages && !captured.body && this.cache.canFitRows(this.subscriptionId, (view?.source ?? event.detail.messages).length))
+      captured.body = body(event.detail, tableOf(previous?.body?.rows), view)
+    if (!('text' in captured)) captured.text = capture(event, tableOf(captured.body?.body.rows), view)
     const next = captured.text,
       nextCapture = messages ? captured.body : undefined,
       nextBody = nextCapture?.body
@@ -422,6 +509,7 @@ export class TaskDeltaStream {
       && next
       && next.revision >= textPrevious.revision
       && next.signature === textPrevious.signature
+      && (next.view === textPrevious.view || (next.view && textPrevious.view && sameView(textPrevious.view, next.view)))
       && next.text.startsWith(textPrevious.text)
       && (next.reasoning === undefined
         ? textPrevious.reasoning === undefined
@@ -480,9 +568,13 @@ function messagesFrame(
 ): TaskMessagesEvent | undefined {
   const previous = baseline.body!
   const next = captured.body
-  const changes = messageChanges(previous.rows, next.rows, captured.rows)
+  const sent = viewOf(previous.rows),
+    view = viewOf(next.rows),
+    before = tableOf(previous.rows),
+    table = tableOf(next.rows)
+  const changes = sent && view ? viewChanges(sent, view) : before && table && messageChanges(before, table, captured.rows)
   if (!changes) return
-  if (steps && baseline.steps) omitUnchangedSteps(changes, baseline.steps, steps, historyStart)
+  if (steps && baseline.steps) omitUnchangedSteps(changes, baseline.steps, steps, historyStart, sent)
   const detail = event.detail as unknown as Record<string, unknown>
   const set: Record<string, unknown> = {}
   for (const [key, print] of next.fields) if (previous.fields.get(key) !== print) set[key] = detail[key]

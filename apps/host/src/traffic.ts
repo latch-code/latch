@@ -44,6 +44,26 @@ export interface ResponseTimes {
   finishedMaxMs: number
 }
 
+/** What one served tail weighs, row by row: UTF-8 bytes of each row's JSON as the reader was sent it. */
+export interface TailWeight {
+  rows: number
+  maxRowBytes: number
+  rowsOver64KiB: number
+  rowsOver1MiB: number
+  bytesByRole: Record<'user' | 'assistant' | 'tool' | 'other', number>
+  /** The newest turn, which a tail never cuts; every row when no user message opens one. */
+  newestTurnRows: number
+  newestTurnBytes: number
+  /** The user message that opens the newest turn. */
+  openerBytes: number
+}
+
+/** Over the `count` tails served: `rows`, the rows over a size and the bytes by role are sums, the rest the largest seen. */
+export interface TailTraffic extends TailWeight {
+  count: number
+  maxRows: number
+}
+
 export interface SessionTraffic {
   sessionId: string
   /** Event-stream frames naming this session (`task-state`, `task-delta`, `task-messages`, `tasks-invalidated`), over all connections. */
@@ -55,6 +75,11 @@ export interface SessionTraffic {
   /** `ResponseTimes.ms` and `maxMs` over those responses. */
   detailMs: number
   detailMaxMs: number
+  /** The last tail (`?history=tail`) served; absent until one was. */
+  tailRows?: number
+  tailMaxRowBytes?: number
+  tailNewestTurnRows?: number
+  tailNewestTurnBytes?: number
 }
 
 /** What the Host observed. A peer close does not distinguish navigation from a broken transport. */
@@ -89,7 +114,11 @@ export interface TrafficSummary extends HostHealth {
   since: string
   at: string
   buckets: number[]
-  kinds: Record<FrameKind, TrafficCount> & Record<ResponseKind, TrafficCount & ResponseTimes>
+  kinds: Record<FrameKind, TrafficCount>
+    & Record<ResponseKind, TrafficCount & ResponseTimes> & {
+      /** Tails sent to web readers; an unchanged one (304) is not among them. */
+      detail: { tails: TailTraffic }
+    }
   /** At most 1000 sessions, most bytes first. */
   sessions: SessionTraffic[]
   /** Open streams, then up to 100 recently closed ones, newest first. */
@@ -113,9 +142,24 @@ function emptyResponses(): TrafficCount & ResponseTimes {
   return { ...emptyCount(), ms: 0, maxMs: 0, finished: 0, finishedMs: 0, finishedMaxMs: 0 }
 }
 
+function emptyTails(): TailTraffic {
+  return {
+    count: 0,
+    rows: 0,
+    maxRows: 0,
+    maxRowBytes: 0,
+    rowsOver64KiB: 0,
+    rowsOver1MiB: 0,
+    bytesByRole: { user: 0, assistant: 0, tool: 0, other: 0 },
+    newestTurnRows: 0,
+    newestTurnBytes: 0,
+    openerBytes: 0,
+  }
+}
+
 const round = (ms: number) => Math.round(ms * 10) / 10
 
-function roundedTimes(count: TrafficCount & ResponseTimes): TrafficCount & ResponseTimes {
+function roundedTimes<T extends ResponseTimes>(count: T): T {
   const { ms, maxMs, finishedMs, finishedMaxMs } = count
   return { ...count, ms: round(ms), maxMs: round(maxMs), finishedMs: round(finishedMs), finishedMaxMs: round(finishedMaxMs) }
 }
@@ -140,7 +184,7 @@ export class TrafficMeter {
     'agent-room.live': emptyCount(),
     heartbeat: emptyCount(),
     snapshot: emptyResponses(),
-    detail: emptyResponses(),
+    detail: { ...emptyResponses(), tails: emptyTails() },
   }
   /** Least recently counted first. */
   private readonly sessions = new Map<string, SessionTraffic>()
@@ -204,6 +248,23 @@ export class TrafficMeter {
       session.detailMs += ms
       session.detailMaxMs = Math.max(session.detailMaxMs, ms)
     }
+  }
+
+  /** One tail sent in a session's detail response. */
+  tail(sessionId: string, weight: TailWeight): void {
+    const tails = this.kinds.detail.tails
+    tails.count++
+    for (const key of ['rows', 'rowsOver64KiB', 'rowsOver1MiB'] as const) tails[key] += weight[key]
+    tails.maxRows = Math.max(tails.maxRows, weight.rows)
+    for (const key of ['maxRowBytes', 'newestTurnRows', 'newestTurnBytes', 'openerBytes'] as const)
+      tails[key] = Math.max(tails[key], weight[key])
+    for (const role of ['user', 'assistant', 'tool', 'other'] as const) tails.bytesByRole[role] += weight.bytesByRole[role]
+    Object.assign(this.session(sessionId), {
+      tailRows: weight.rows,
+      tailMaxRowBytes: weight.maxRowBytes,
+      tailNewestTurnRows: weight.newestTurnRows,
+      tailNewestTurnBytes: weight.newestTurnBytes,
+    } satisfies Partial<SessionTraffic>)
   }
 
   /** The socket took the whole of such a response, `ms` after its request. */

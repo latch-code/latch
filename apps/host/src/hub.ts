@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
-import { blockingSection, isSizedBridge, type SessionSize } from '@latch-code/core/node-kit'
+import { blockingSection, frozenRows, isFrozenRows, isSizedBridge, type SessionSize } from '@latch-code/core/node-kit'
 import { withHarnessPromptSource } from '@latch-code/harness-acp'
 import { githubWakeUrl, pairRoute, PROVIDER_WIRES, readSessionSkills } from '@latch-code/protocol'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -327,6 +327,20 @@ function decorateHubMessage(
     perMessage.set(key, next)
   }
   return next
+}
+
+const DECORATED_ROWS = new WeakMap<readonly Message[], Message[]>()
+
+/** `rows` with the one at `index` decorated: the same array for the same rows, as the driver's own is. */
+function decoratedRows(rows: Message[], index: number, decorated: Message): Message[] {
+  const known = DECORATED_ROWS.get(rows)
+  if (known?.[index] === decorated) return known
+  const copy = rows.slice()
+  copy[index] = decorated
+  if (!isFrozenRows(rows)) return isDeepFrozen(rows) ? (Object.freeze(copy) as Message[]) : copy
+  const shown = frozenRows(copy) as Message[]
+  DECORATED_ROWS.set(rows, shown)
+  return shown
 }
 
 const compareIsoDesc = (a: { updatedAt: string }, b: { updatedAt: string }): number =>
@@ -1044,12 +1058,7 @@ export class HarnessHub implements Bridge {
     } else if ((fork || rebuilt) && firstUser >= 0) {
       const target = detail.messages[firstUser]!
       const decorated = decorateHubMessage(target, !acp, fork ? { fork } : { rebuilt: rebuilt! })
-      if (decorated !== target) {
-        const copy = detail.messages.slice()
-        copy[firstUser] = decorated
-        if (isDeepFrozen(detail.messages)) Object.freeze(copy)
-        messages = copy
-      }
+      if (decorated !== target) messages = decoratedRows(detail.messages, firstUser, decorated)
     }
     const usage =
       usageReport

@@ -890,12 +890,12 @@ export class Automations {
       // Asked again next time when the sessions cannot be read yet.
       await this.reconcile().catch(() => {})
       // Settled first, so a run that finished frees its place for a time due now.
-      await this.eachRow(this.journal.read().rows, async item => {
+      await this.eachRow(this.order(), async item => {
         if (item.attempt?.sessionId) await this.settle(item)
       })
       const earliest = timedSync(
         'automations.tick',
-        () => [...this.journal.read().rows].sort((a, b) => (a.automation.nextRunAt ?? '').localeCompare(b.automation.nextRunAt ?? '')),
+        () => this.order().toSorted((a, b) => a.nextRunAt.localeCompare(b.nextRunAt)),
         rows => rows.length,
       )
       await this.eachRow(earliest, item => this.check(item))
@@ -904,14 +904,19 @@ export class Automations {
     }
   }
 
+  /** A tick runs twice a second: it copies what it orders by and each row it visits, not the whole journal. */
+  private order(): Array<{ id: string; nextRunAt: string }> {
+    return this.journal.read(state => state.rows.map(({ automation }) => ({ id: automation.id, nextRunAt: automation.nextRunAt ?? '' })))
+  }
+
   /**
    * Reads each row again before visiting it, since anything awaited on the way can have changed it. A failure stays with
    * its row: the next check asks again and the rows after it still get their turn.
    */
-  private async eachRow(rows: readonly Row[], visit: (item: Row) => Promise<void>): Promise<void> {
-    for (const { automation } of rows) {
+  private async eachRow(rows: ReadonlyArray<{ id: string }>, visit: (item: Row) => Promise<void>): Promise<void> {
+    for (const { id } of rows) {
       if (this.closed) return
-      const item = this.journal.read().rows.find(candidate => candidate.automation.id === automation.id)
+      const item = this.journal.read(state => state.rows.find(candidate => candidate.automation.id === id))
       if (item) await visit(item).catch(() => {})
     }
   }

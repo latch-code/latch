@@ -1219,6 +1219,7 @@ Latch 只处理 Agent 发来的 `session/request_permission` 与上一节的提�
 
 - 数据在 `<数据目录>/harnesses/<agent-id>/acp-store/`：`index.json` 记会话顺序、目录与额度等缓存和建会话的回执，`sessions/` 下每个会话一个文件；布局、提交顺序、迁移与损坏处理与 Standard 相同（见 `docs/ARCHITECTURE.md` 的数据目录一节），共用 `@latch-code/core/node-kit` 的 `sessionFiles`，锁文件仍是 `acp.lock`。旧版的 `acp.json` 首次启动时迁移，布局读回一致后删除，不留备份。字段由 `packages/harness-acp/src/store.ts` 的 zod schema 按文件校验。用户消息与它的请求回执写在同一个会话文件里，在发送 `session/prompt` 之前落盘；用户消息保留 `requestId`。
 - 普通变化按 150 ms 合并写入。仅运行中的工具输出变化时（含子 Agent 接着写的回复），该会话按 2 秒合并；本会话的紧急写入可提前带上这些输出。其他会话发送普通消息时沿用各自的计时，已在进行的磁盘写入仍按顺序完成。关闭时刷新所有会话。崩溃可能丢失尚未写完的输出，未结算的调用恢复为结果未知。
+- 内存里的消息行与读者共用同一对象，读到即冻结，启动载入后也先冻结一遍。改一行先经 [rows.ts](../packages/harness-acp/src/rows.ts) 的 `editableRow` 换成副本（子 Agent 的行经 `editableChildRow`），所以行对象换了就是这一行变了，读者手里的不变。「可单停」之类只在本进程成立的标记写在给读者的副本上，不进存储。
 - Host 重启后，运行中或待审批的会话转为 `interrupted`，不自动重发输入。
 - **继续进程已退出的会话。** 先核对启动指纹（含项目配置），再依次尝试 `session/resume`、`session/load`（丢弃重放的历史，Latch 已保存），然后读回权限模式；都不支持时 409 `harness-session-lost`。没有启动指纹记录的会话是 409 `l3-confirmation-missing`。
 - **删除会话**删除 Latch 的记录、结束进程并清理临时目录。只有 Agent 声明支持时才调用 `session/delete`，从新到旧：清空过上下文或换过路线的会话，之前的 Agent 会话也一并删除（`earlierSessionIds`），分叉的历史可能引用它分叉自的那一条，先删新的才删得掉。Agent 拒绝删除时只删 Latch 的记录，Host 日志写明它留下了什么与它的原话（脱敏）。

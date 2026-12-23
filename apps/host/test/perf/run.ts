@@ -407,7 +407,7 @@ function streamResult(stream: PerfStream, times: Awaited<ReturnType<typeof runTu
 
 /** What the Host says held its event loop, and how long its responses took; sessions without their IDs. */
 const held = ({ gc, blockers, stalls, stalled, kinds, largest }: HostTraffic) => {
-  const times = ({ count, ms, maxMs, finished, finishedMs, finishedMaxMs }: HostTraffic['kinds']['detail']) => ({
+  const times = ({ count, ms, maxMs, finished, finishedMs, finishedMaxMs }: HostTraffic['kinds']['snapshot']) => ({
     count,
     ms,
     maxMs,
@@ -421,6 +421,7 @@ const held = ({ gc, blockers, stalls, stalled, kinds, largest }: HostTraffic) =>
     stalls,
     stalled,
     responses: { snapshot: times(kinds.snapshot), detail: times(kinds.detail) },
+    tails: kinds.detail.tails,
     largest: largest.map(({ sessionId: _id, ...size }) => size),
   }
 }

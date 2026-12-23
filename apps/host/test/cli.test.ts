@@ -416,7 +416,18 @@ describe('latch CLI', () => {
     const health = new LoopHealth()
     const { loop, memory, ...unknown } = health.summary()
     health.close()
-    const traffic = new TrafficMeter().summary()
+    const meter = new TrafficMeter()
+    meter.tail('task-a', {
+      rows: 40,
+      maxRowBytes: 2 * 1024 * 1024,
+      rowsOver64KiB: 3,
+      rowsOver1MiB: 1,
+      bytesByRole: { user: 1024, assistant: 2048, tool: 3 * 1024 * 1024, other: 0 },
+      newestTurnRows: 30,
+      newestTurnBytes: 3 * 1024 * 1024,
+      openerBytes: 512,
+    })
+    const traffic = meter.summary()
     const count = { count: 2, totalMs: 640, maxMs: 600, maxUnits: 3 * 1024 * 1024 }
     const totals = {
       count: 1,
@@ -466,13 +477,22 @@ describe('latch CLI', () => {
     const paging = trafficReport({ ...report, stalls: report.stalls!.map(stall => ({ ...stall, cpuMs: 800, systemCpuMs: 700 })) })
     expect(paging).toMatch(/CPU 800 ms 中内核占 700 ms：大半时间是系统在为 Host 工作/u)
     expect(text).toMatch(/task-a\s+2\.0 KiB\s+12\n/u)
+    expect(text).toMatch(
+      /会话尾部 1 次：平均 40 行，最多 40 行；最大一行 2\.0 MiB，超过 64 KiB 的 3 行、超过 1 MiB 的 1 行；最新一轮最多 30 行、3\.0 MiB/u,
+    )
 
     const { startup: _startup, serving: _serving, ...delays } = loop
     const { ms: _ms, maxMs: _maxMs, finished: _f, finishedMs: _fm, finishedMaxMs: _fx, ...snapshot } = traffic.kinds.snapshot
-    const older = trafficReport({ ...traffic, kinds: { ...traffic.kinds, snapshot: { ...snapshot, count: 1 } }, loop: delays, memory })
+    const { tails: _tails, ...detail } = traffic.kinds.detail
+    const older = trafficReport({
+      ...traffic,
+      kinds: { ...traffic.kinds, snapshot: { ...snapshot, count: 1 }, detail },
+      loop: delays,
+      memory,
+    })
     expect(older).toContain('事件循环延迟：')
     expect(older).toContain('快照响应')
-    for (const section of ['启动期间', '垃圾回收', '用时', '同步工作', '停顿（', '系统负载', '最近的停顿', '最大的会话'])
+    for (const section of ['启动期间', '垃圾回收', '用时', '同步工作', '停顿（', '系统负载', '最近的停顿', '最大的会话', '会话尾部'])
       expect(older).not.toContain(section)
     expect(trafficReport(traffic)).not.toContain('事件循环延迟')
   })

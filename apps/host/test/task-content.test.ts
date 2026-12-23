@@ -410,6 +410,48 @@ describe('filesTaskContent memoization and insideRoots checker', () => {
     expect(JSON.stringify(afterRootChange)).not.toContain(secret)
   })
 
+  it('follows every link below a root, wherever it leads, as insideRootsSync does', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'latch-roots-links-'))
+    clean.push(() => rm(base, { recursive: true, force: true }))
+    const workspace = join(base, 'workspace')
+    const second = join(base, 'second')
+    const outside = join(base, 'outside')
+    for (const folder of [join(workspace, 'src', 'deep'), second, join(outside, 'deep')]) await mkdir(folder, { recursive: true })
+    for (const folder of [join(workspace, 'src'), second, outside, join(outside, 'deep')]) await writeFile(join(folder, 'a.txt'), '')
+    await symlink(join(outside, 'deep'), join(workspace, 'src', 'out'))
+    await symlink(join(workspace, 'src'), join(outside, 'back'))
+    await symlink(second, join(workspace, 'second'))
+    await symlink('out', join(workspace, 'src', 'chain'))
+    await symlink('loop', join(workspace, 'src', 'loop'))
+    await symlink(join(base, 'gone'), join(workspace, 'src', 'dangling'))
+    const inside = {
+      'src/a.txt': true,
+      'SRC/A.txt': true,
+      'src/out/a.txt': false,
+      'src/chain/a.txt': false,
+      'src/out/../a.txt': false,
+      'src/deep/../a.txt': true,
+      'src/loop/a.txt': true,
+      'src/dangling/a.txt': true,
+      'src/a.txt/below': true,
+      'src/missing/../../../outside/a.txt': false,
+      'second/a.txt': true,
+      [join(outside, 'back', 'a.txt')]: true,
+      [join(outside, 'back', 'out', 'a.txt')]: false,
+      [join(outside, 'a.txt')]: false,
+    }
+    const roots = [workspace, second]
+    const checker = createInsideRootsChecker(roots)
+    for (const [path, expected] of Object.entries(inside)) {
+      expect(insideRootsSync(path, roots), path).toBe(expected)
+      expect(checker.check(path), path).toBe(expected)
+    }
+    // Asked again, a link is where it leads now.
+    await unlink(join(workspace, 'src', 'out'))
+    await symlink(join(workspace, 'src'), join(workspace, 'src', 'out'))
+    expect(checker.freshCheck()('src/out/a.txt')).toBe(true)
+  })
+
   it('matches insideRootsSync semantics in createInsideRootsChecker and changes root stat fingerprint on symlink swap', async () => {
     const base = await mkdtemp(join(tmpdir(), 'latch-roots-check-'))
     clean.push(() => rm(base, { recursive: true, force: true }))

@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import type { Message, MessageClip, Subagent, TaskDetail } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { NATIVE_JSON, nativeJsonFits, nativeJsonGrowth } from './native-json.ts'
-import { deepFreezePlain, frozenJson, isDeepFrozen, messageTextUnits, taskTextExceeds } from './task-content.ts'
+import { deepFreezePlain, frozenJson, isDeepFrozen, messageTextUnits, rowsFrom, taskTextExceeds } from './task-content.ts'
+import type { RowView } from './task-delta.ts'
 
 const PAGE_UNITS = 12_000
 const MAX_PAGE_UNITS = 96_000
@@ -486,14 +487,25 @@ interface TailWindowResult {
   messageWindow: { start: number; total: number; clipped?: string[] }
 }
 
-function buildTailWindow(shown: TaskDetail, sync: { instanceId: string; revision: number; hostTime?: string }): TailWindowResult {
-  const total = shown.messages.length
+/** A session's rows as shown to one reader, projected only where a window looks. */
+interface ShownRows {
+  total: number
+  at: (index: number) => Message
+}
+const heldRows = ({ messages }: TaskDetail): ShownRows => ({ total: messages.length, at: index => messages[index]! })
+
+function buildTailWindow(
+  shown: TaskDetail,
+  sync: { instanceId: string; revision: number; hostTime?: string },
+  rows = heldRows(shown),
+): TailWindowResult {
+  const { total } = rows
   const { state, clipped, used: base, stateBudget, budget } = shapedState(shown, total, sync)
   delete state.sync
   let used = base
   const taken: Message[] = []
   for (let index = total - 1; index >= 0 && taken.length < NATIVE_JSON.items; index--) {
-    const { value, size } = sentMessage(shown.messages[index]!, MESSAGE_BYTES)
+    const { value, size } = sentMessage(rows.at(index), MESSAGE_BYTES)
     if (taken.length && used + size + 1 > budget) break
     taken.push(value)
     used += size + 1
@@ -512,10 +524,6 @@ function buildTailWindow(shown: TaskDetail, sync: { instanceId: string; revision
   }
 }
 
-function tailWindowParts(shown: TaskDetail, sync: { instanceId: string; revision: number; hostTime?: string }): Record<string, unknown> {
-  return buildTailWindow(shown, sync).parts
-}
-
 /**
  * The newest messages that fit beside the rest of the detail, as an ordinary detail. Always at least the newest
  * message, clipped if needed. `messageWindow` marks it partial even when `start` is 0.
@@ -523,8 +531,9 @@ function tailWindowParts(shown: TaskDetail, sync: { instanceId: string; revision
 function tailWindowEntity(
   shown: TaskDetail,
   sync: { instanceId: string; revision: number; hostTime?: string },
+  rows?: ShownRows,
 ): { body: string; etag: string } {
-  return appendSyncWithEtag(tailWindowParts(shown, sync), sync)
+  return appendSyncWithEtag(buildTailWindow(shown, sync, rows).parts, sync)
 }
 
 const ENTITY_CACHE_LIMIT = 96
@@ -659,6 +668,7 @@ const NATIVE_VOLATILE_FIELDS = [
 const NATIVE_VOLATILE_SET: ReadonlySet<string> = new Set([...NATIVE_VOLATILE_FIELDS, 'messages', 'sync'])
 
 interface CachedNativeShape {
+  /** The newest rows, from the one before the window: it depends on these and on how many there are. */
   inputMessages: readonly Message[]
   nonVolatileKeys: readonly string[]
   nonVolatileValues: readonly unknown[]
@@ -700,8 +710,11 @@ function tryFastShapeNative(
   cached: CachedNativeShape,
   shown: TaskDetail,
   sync: { instanceId: string; revision: number; hostTime?: string },
+  source: readonly Message[],
 ): TaskDetail | undefined {
-  if (!sameMessageRefs(cached.inputMessages, shown.messages)) return undefined
+  const { inputMessages } = cached
+  const from = source.length - inputMessages.length
+  if (source.length !== cached.messageWindow.total || inputMessages.some((row, index) => row !== source[from + index])) return undefined
   const record = shown as unknown as Record<string, unknown>
   const keys = Object.keys(record)
   if (keys.length > NATIVE_JSON.keys - 2) return undefined
@@ -795,18 +808,22 @@ function tryFastShapeNative(
  *
  * Caches the shaped window keyed by `(instanceId, sessionId, cacheScope)` so pure live-text/reasoning SSE ticks reuse
  * the frozen message window in O(suffix) time without re-measuring unchanged state or messages.
+ *
+ * With `view`, `shown` comes without its rows, and only those the window reaches are projected.
  */
 export function shapeNativeTaskDetail(
   shown: TaskDetail,
   sync: { instanceId: string; revision: number; hostTime?: string },
   cacheScope = '',
+  view?: RowView,
 ): TaskDetail | undefined {
+  const source = view?.source ?? shown.messages
   const sessionId = shown.summary?.id
   const cacheKey = sessionId !== undefined ? `${sync.instanceId}\0${sessionId}\0${cacheScope}` : undefined
   if (cacheKey !== undefined) {
     const cached = NATIVE_SHAPE_CACHE.get(cacheKey)
     if (cached) {
-      const fast = tryFastShapeNative(cached, shown, sync)
+      const fast = tryFastShapeNative(cached, shown, sync, source)
       if (fast !== undefined) {
         NATIVE_SHAPE_CACHE.delete(cacheKey)
         NATIVE_SHAPE_CACHE.set(cacheKey, cached)
@@ -815,14 +832,15 @@ export function shapeNativeTaskDetail(
     }
   }
   try {
-    const built = buildTailWindow(shown, sync)
+    const built = buildTailWindow(shown, sync, view && { total: source.length, at: view.row })
+    const inputMessages = source.slice(Math.max(0, built.messageWindow.start - 1))
     const canCache =
       cacheKey !== undefined
       && typeof shown.liveText === 'string'
       && !/\p{Surrogate}/u.test(shown.liveText)
       && (shown.liveReasoning === undefined || (typeof shown.liveReasoning === 'string' && !/\p{Surrogate}/u.test(shown.liveReasoning)))
       && built.clipped.every(key => !NATIVE_VOLATILE_SET.has(key))
-      && shown.messages.every(message => isDeepFrozen(message))
+      && inputMessages.every(message => isDeepFrozen(message))
     if (canCache) {
       const record = shown as unknown as Record<string, unknown>
       const nonVolatileKeys: string[] = []
@@ -857,7 +875,7 @@ export function shapeNativeTaskDetail(
         }
         const frozenTaken = Object.freeze(built.taken)
         const entry: CachedNativeShape = {
-          inputMessages: shown.messages.slice(),
+          inputMessages,
           nonVolatileKeys,
           nonVolatileValues,
           nonVolatilePrints,
@@ -999,8 +1017,11 @@ export function transcriptResponseEntity(
   }
   if (row === null) {
     // Size decisions must only depend on content the device is allowed to see.
-    const shown = project(detail)
-    if (tail === null && count <= NATIVE_JSON.items && !taskTextExceeds(shown, NATIVE_JSON.body - SLACK_BYTES)) {
+    const row = { summary: detail.summary, approvals: [], liveText: '', cursor: detail.cursor }
+    const rows: ShownRows = { total: count, at: index => project({ ...row, messages: [detail.messages[index]!] }).messages[0]! }
+    const state = project({ ...detail, messages: [] })
+    if (tail === null && count <= NATIVE_JSON.items && !taskTextExceeds(state, NATIVE_JSON.body - SLACK_BYTES, rowsFrom(count, rows.at))) {
+      const shown = project(detail)
       const { sync: _ignoredSync, ...withoutSync } = shown
       const entity = appendSyncWithEtag(withoutSync, sync)
       let fits = entity.cachedEntry?.nativeWholeFits
@@ -1011,7 +1032,7 @@ export function transcriptResponseEntity(
       }
       if (fits) return { body: entity.body, etag: entity.etag }
     }
-    return tailWindowEntity(shown, sync)
+    return tailWindowEntity(state, sync, rows)
   }
   const index = selected?.index ?? (row === 'state' ? -1 : row === 'latest' ? count - 1 : pageNumber(row))
   if (index >= count) changed()

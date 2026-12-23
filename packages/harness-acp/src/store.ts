@@ -211,9 +211,9 @@ export interface AcpCatalogue extends HarnessCatalogue {
   agentVersion?: string
 }
 
-export interface AcpTask {
+export interface AcpTask<Row = Message> {
   summary: DriverTaskSummary
-  messages: Message[]
+  messages: Row[]
   commands?: SessionCommand[]
   skills?: SessionSkill[]
   skillsTruncated?: true
@@ -280,9 +280,10 @@ export interface AcpServiceOptions {
   reportedAt: string
 }
 
-export interface AcpState {
+/** Its rows are read back as plain data; a runtime that shares them with readers holds them as `StoredRow`. */
+export interface AcpState<Row = Message> {
   version: 1
-  tasks: Record<string, AcpTask>
+  tasks: Record<string, AcpTask<Row>>
   receipts: Record<string, AcpReceipt>
   catalogue?: AcpCatalogue
   /** Newest first, bounded (`MAX_SERVICE_OPTIONS`). */
@@ -788,7 +789,7 @@ export interface AcpStore {
    * Writes the sessions `changes` names, then the index when it changed (commit order in `sessionFiles`). The state is
    * serialized before the first await, so whatever changes while the write runs waits for the next one.
    */
-  write(state: AcpState, changes: AcpChanges): Promise<void>
+  write(state: AcpState<unknown>, changes: AcpChanges): Promise<void>
   /**
    * Sessions the index lists whose file did not read back at load: not in the state, never written or removed, so the
    * list of sessions is not whole while any is held.
@@ -819,11 +820,11 @@ function codeOf(error: unknown): string | undefined {
  * session's own file does not read back; so do the receipts of a removed session. Prompt and steer receipts of a session
  * commit with the session, in its file: the user message and its receipt land together or not at all.
  */
-function inIndex(receipt: AcpReceipt, tasks: AcpState['tasks']): boolean {
+function inIndex(receipt: AcpReceipt, tasks: AcpState<unknown>['tasks']): boolean {
   return receipt.kind === 'create' || !Object.hasOwn(tasks, receipt.taskId)
 }
 
-function headerText(state: AcpState, receipts: Record<string, AcpReceipt>): string {
+function headerText(state: AcpState<unknown>, receipts: Record<string, AcpReceipt>): string {
   // `JSON.stringify` leaves the undefined members out.
   return timedSync(
     'store.write.index',
@@ -832,7 +833,7 @@ function headerText(state: AcpState, receipts: Record<string, AcpReceipt>): stri
   )
 }
 
-function sessionStateText(task: AcpTask, receipts: string | undefined): string {
+function sessionStateText(task: AcpTask<unknown>, receipts: string | undefined): string {
   const json = timedSync(
     'store.write.stringify',
     () => JSON.stringify(task),
@@ -853,7 +854,7 @@ function sessionReceipts(groups: ReceiptGroups, id: string): Record<string, AcpR
   return own
 }
 
-function groupReceipts(state: AcpState): ReceiptGroups {
+function groupReceipts(state: AcpState<unknown>): ReceiptGroups {
   const groups: ReceiptGroups = { index: {}, sessions: new Map() }
   for (const [key, receipt] of Object.entries(state.receipts)) {
     if (inIndex(receipt, state.tasks)) groups.index[key] = receipt

@@ -1,5 +1,5 @@
 import { ResumeLog } from '@latch-code/link-wire'
-import type { ChangeEvent, TaskStateEvent } from '@latch-code/protocol'
+import type { ChangeEvent, Message, TaskDetail, TaskStateEvent } from '@latch-code/protocol'
 import { nativeJsonFits } from './native-json.ts'
 import { isDeepFrozen, taskTextExceeds } from './task-content.ts'
 
@@ -46,10 +46,12 @@ export class NativeReplay {
    * Retains `event` and returns the copy readers get. A state is kept only while a native reader may resume its session
    * (`keep`, see `nativeBodies` in server.ts); otherwise it is returned as is. `json` writes `JSON.stringify(event)`: the
    * server passes its own cached writer, so a held state is written once for the log and its web and desktop readers.
+   * `oversized`: `exceeds` said so, and the state comes without its rows.
    */
-  publish(event: Event, keep = true, json: (event: Event) => string = value => JSON.stringify(value)): Event {
+  publish(event: Event, keep = true, json: (event: Event) => string = value => JSON.stringify(value), oversized = false): Event {
     if (event.type === 'task-state' && !keep) return event
-    const needsWindow = event.type === 'task-state' && (taskTextExceeds(event.detail, MAX_EVENT_BYTES) || !nativeJsonFits(event))
+    const needsWindow =
+      event.type === 'task-state' && (oversized || taskTextExceeds(event.detail, MAX_EVENT_BYTES) || !nativeJsonFits(event))
     let payload = needsWindow ? undefined : json(event)
     let bytes = payload === undefined ? 0 : Buffer.byteLength(payload)
     // A state the phone's decoder cannot hold is read again as a shaped detail instead.
@@ -64,6 +66,10 @@ export class NativeReplay {
     this.append(value, payload, bytes)
     if (event.type === 'task-state' && value.type === 'refresh') this.bodyRefreshes.set(value, event.sessionId)
     return value
+  }
+  /** Whether a state with these rows is too large to keep, by its text alone. Rows are read only until it is. */
+  static exceeds(detail: TaskDetail, rows: Iterable<Message>): boolean {
+    return taskTextExceeds(detail, MAX_EVENT_BYTES, rows)
   }
   /** Marks that a state of `sessionId` is not kept: a reader of that session replays it as a refresh and reads again. */
   bodyRefresh(instanceId: string, revision: number, sessionId: string): Event {

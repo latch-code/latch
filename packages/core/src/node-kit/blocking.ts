@@ -14,6 +14,7 @@ export const BLOCKING_UNITS = {
   'store.load.schema': 'chars',
   'store.load.hash': 'bytes',
   'store.load.assemble': 'sessions',
+  'store.load.freeze': 'rows',
   'store.migrate': 'chars',
   // Writing them.
   'store.write.prepare': 'sessions',

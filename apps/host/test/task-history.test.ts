@@ -119,6 +119,26 @@ describe('paged history', () => {
     expect(read(0)).toBe(0)
   })
 
+  it('lets go of the oldest sessions once the rows a driver copied for it hold too much text, and of a deleted one', () => {
+    const run = randomUUID()
+    const rows = session(40)
+    const seen = (name: string, revision: number, messages: Message[] = rows) => observeHistory(`${name}-${run}`, messages, revision).floor
+    const heavy = [freeze<Message>({ id: 'heavy', role: 'user', text: 'x'.repeat(20 * 1024 * 1024) })]
+    seen('deleted', 1)
+    seen('first', 1)
+    expect(seen('first', 2)).toBe(1)
+    seen('heavy-a', 1, heavy)
+    expect(seen('first', 3)).toBe(1)
+    seen('heavy-b', 1, heavy)
+    // The first of the two heavy ones went, and what was looked at after it stayed.
+    expect(seen('first', 4)).toBe(1)
+    expect(seen('heavy-b', 5, heavy)).toBe(1)
+    expect(seen('heavy-a', 6, heavy)).toBe(6)
+    seen('deleted', 7)
+    forgetObservedHistory(`deleted-${run}`)
+    expect(seen('deleted', 8)).toBe(8)
+  })
+
   it('preserves the previous row order when a driver replaces a frozen row in its own array', () => {
     const messages = session(40)
     const detail = detailOf(messages)

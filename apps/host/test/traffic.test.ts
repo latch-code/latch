@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import type { TaskDetail } from '@latch-code/protocol'
+import type { Message, TaskDetail } from '@latch-code/protocol'
 import { describe, expect, it, vi } from 'vitest'
+import { historyTail, tailWeight } from '../src/task-history.ts'
 import { TRAFFIC_BUCKETS, TrafficMeter, type TrafficSummary } from '../src/traffic.ts'
 import { startTestHost } from './helpers/host.ts'
 
@@ -123,6 +124,133 @@ describe('traffic meter', () => {
     expect(summary.sessions[0]).toMatchObject({ sessionId: 'session-a', frames: 2, frameBytes: 100_900 })
     expect(summary.connections[0]).toMatchObject({ frames: 2, bytes: 100_900 })
   })
+})
+
+describe('what a served tail weighs', () => {
+  const row = (id: string, role: Message['role'], text: string, extra: Partial<Message> = {}): Message => ({ id, role, text, ...extra })
+  const size = (message: Message) => Buffer.byteLength(JSON.stringify(message))
+  const tailOf = (messages: Message[]) =>
+    historyTail(
+      {
+        summary: { id: 'session', harnessId: 'standard', title: '', status: 'idle', updatedAt: '2026-11-01T00:00:00.000Z' },
+        messages,
+        approvals: [],
+        liveText: '',
+        cursor: 1,
+      },
+      detail => detail,
+    )
+
+  it('counts its rows, the largest one, bytes by role and the newest turn, whether or not its rows are frozen', () => {
+    const rows = [
+      row('u1', 'user', '第一问'),
+      row('a1', 'assistant', 'x'.repeat(2_000)),
+      row('t1', 'tool', 'y'.repeat(70 * 1024)),
+      row('u3', 'user', 'more', { steered: true }),
+      row('s1', 'system', 'note'),
+      row('t2', 'tool', 'z'.repeat(1024 * 1024)),
+    ]
+    const sizes = rows.map(size)
+    const expected = {
+      rows: 6,
+      maxRowBytes: sizes[5],
+      rowsOver64KiB: 2,
+      rowsOver1MiB: 1,
+      bytesByRole: { user: sizes[0]! + sizes[3]!, assistant: sizes[1], tool: sizes[2]! + sizes[5]!, other: sizes[4] },
+      newestTurnRows: 6,
+      newestTurnBytes: sizes.reduce((sum, bytes) => sum + bytes, 0),
+      openerBytes: sizes[0],
+    }
+    expect(tailWeight(tailOf(rows))).toEqual(expected)
+    expect(tailWeight(tailOf(Object.freeze(rows.map(message => Object.freeze(message))) as Message[]))).toEqual(expected)
+  })
+
+  it('weighs only the rows the tail kept, and serialises none of them again', () => {
+    // Twenty rows of 100 KB a turn: the tail holds the newest turns only.
+    const rows = Array.from({ length: 30 }, (_, turn) => [
+      row(`u${turn}`, 'user', 'ask'),
+      ...Array.from({ length: 20 }, (_, index) => row(`t${turn}.${index}`, 'tool', 'x'.repeat(100_000))),
+    ]).flat()
+    const tail = tailOf(rows)
+    expect(tail.messages.length).toBeLessThan(rows.length)
+    const stringify = vi.spyOn(JSON, 'stringify')
+    const weight = tailWeight(tail)
+    const calls = stringify.mock.calls.length
+    stringify.mockRestore()
+    expect(calls).toBe(0)
+    expect(weight).toMatchObject({ rows: tail.messages.length, newestTurnRows: 21, openerBytes: size(rows.at(-21)!) })
+    expect(tailWeight({ ...tail, messages: [] })).toBeUndefined()
+  })
+
+  it('sums them over the tails served, keeps the largest, and remembers the last one of each session', () => {
+    const meter = new TrafficMeter()
+    const weight = (scale: number) => ({
+      rows: 10 * scale,
+      maxRowBytes: 100 * scale,
+      rowsOver64KiB: scale,
+      rowsOver1MiB: 0,
+      bytesByRole: { user: scale, assistant: 2 * scale, tool: 3 * scale, other: 0 },
+      newestTurnRows: 4 * scale,
+      newestTurnBytes: 50 * scale,
+      openerBytes: 5 * scale,
+    })
+    meter.tail('task-a', weight(3))
+    meter.tail('task-a', weight(1))
+    const { kinds, sessions } = meter.summary()
+    expect(kinds.detail.tails).toEqual({
+      count: 2,
+      rows: 40,
+      maxRows: 30,
+      maxRowBytes: 300,
+      rowsOver64KiB: 4,
+      rowsOver1MiB: 0,
+      bytesByRole: { user: 4, assistant: 8, tool: 12, other: 0 },
+      newestTurnRows: 12,
+      newestTurnBytes: 150,
+      openerBytes: 15,
+    })
+    expect(sessions[0]).toMatchObject({
+      sessionId: 'task-a',
+      tailRows: 10,
+      tailMaxRowBytes: 100,
+      tailNewestTurnRows: 4,
+      tailNewestTurnBytes: 50,
+    })
+  })
+})
+
+it('weighs each tail a reader was sent, and nothing for an unchanged one, a whole detail or another body', async () => {
+  const t = await startTestHost()
+  try {
+    const admin = await t.enroll({ scopes: ['view', 'run', 'approve:standard', 'admin'] })
+    const { sessionId: id } = await admin.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { prompt: 'unspoken words', requestId: randomUUID(), mode: 'chat' },
+    })
+    await vi.waitFor(async () => expect((await t.host.bridge.detail(id)).summary.status).toBe('idle'), 10_000)
+    const tail = await admin.request(`tasks/${id}?history=tail`)
+    const { messages } = (await tail.json()) as TaskDetail
+    const unchanged = await admin.request(`tasks/${id}?history=tail`, { headers: { 'if-none-match': tail.headers.get('etag')! } })
+    expect(unchanged.status).toBe(304)
+    await admin.json(`tasks/${id}`)
+    await admin.request(`tasks/${id}?history=tail&format=reader-v1`)
+    const body = await (await admin.request('traffic')).text()
+    expect(body).not.toContain('unspoken words')
+    expect(body).not.toContain(t.dataDir)
+    const { kinds, sessions } = JSON.parse(body) as TrafficSummary
+    const sizes = messages.map(message => Buffer.byteLength(JSON.stringify(message)))
+    expect(kinds.detail.count).toBe(4)
+    expect(kinds.detail.tails).toMatchObject({ count: 1, rows: messages.length, maxRowBytes: Math.max(...sizes) })
+    expect(Object.values(kinds.detail.tails.bytesByRole).reduce((sum, bytes) => sum + bytes, 0)).toBe(
+      sizes.reduce((sum, bytes) => sum + bytes, 0),
+    )
+    expect(sessions.find(session => session.sessionId === id)).toMatchObject({
+      tailRows: messages.length,
+      tailNewestTurnRows: messages.length,
+    })
+  } finally {
+    await t.close()
+  }
 })
 
 it('serves how long responses took and how large the sessions are, as opaque IDs and counts only', async () => {

@@ -1,8 +1,9 @@
 import { types } from 'node:util'
-import { redactKnownSecrets, timedSync } from '@latch-code/core/node-kit'
+import { isFrozenRows, redactKnownSecrets, timedSync } from '@latch-code/core/node-kit'
 import { looksSecret, isSafeMcpUiUri, simulatorInputDetail, simulatorInputOptions, simulatorInputTool } from '@latch-code/protocol'
 import type { Approval, DataScope, Message, TaskDetail, ToolDetail } from '@latch-code/protocol'
 import type { ConversationText } from '@latch-code/sdk'
+import { RecentTexts } from './recent-texts.ts'
 
 const frozenMessageBytes = new WeakMap<Message, number>()
 const units = (text?: string) => text?.length ?? 0
@@ -33,7 +34,14 @@ export function messageTextUnits(message: Message, limit: number): number {
   return messageSize(message, limit, units)
 }
 
-function taskTextSize(detail: TaskDetail, limit: number, sizeOf: typeof units): number {
+/** Rows projected as they are read, for a reader that stops before the last. */
+export const rowsFrom = (total: number, at: (index: number) => Message): Iterable<Message> => ({
+  *[Symbol.iterator]() {
+    for (let index = 0; index < total; index++) yield at(index)
+  },
+})
+
+function taskTextSize(detail: TaskDetail, rows: Iterable<Message>, limit: number, sizeOf: typeof units): number {
   let size = sizeOf(detail.liveText) + sizeOf(detail.liveReasoning)
   for (const item of detail.queue ?? []) {
     size += sizeOf(item.text)
@@ -43,7 +51,7 @@ function taskTextSize(detail: TaskDetail, limit: number, sizeOf: typeof units): 
     size += sizeOf(step.content) + sizeOf(step.note)
     if (size > limit) return size
   }
-  for (const message of detail.messages) {
+  for (const message of rows) {
     if (size > limit) break
     size += messageSize(message, limit - size, sizeOf)
   }
@@ -51,10 +59,11 @@ function taskTextSize(detail: TaskDetail, limit: number, sizeOf: typeof units): 
 }
 
 // Raw UTF-8 takes one to three bytes per UTF-16 unit. Scan bytes only when that can prove an overflow.
-// JSON escaping and structure can add bytes, so callers still check the exact encoded size.
-export function taskTextExceeds(detail: TaskDetail, limit: number): boolean {
-  const length = taskTextSize(detail, limit, units)
-  return length > limit || (length * 3 > limit && taskTextSize(detail, limit, utf8) > limit)
+// JSON escaping and structure can add bytes, so callers still check the exact encoded size. `rows` are read only as far
+// as the answer needs.
+export function taskTextExceeds(detail: TaskDetail, limit: number, rows: Iterable<Message> = detail.messages): boolean {
+  const length = taskTextSize(detail, rows, limit, units)
+  return length > limit || (length * 3 > limit && taskTextSize(detail, rows, limit, utf8) > limit)
 }
 
 const PATH_KEYS = new Set([
@@ -289,7 +298,7 @@ function simulatorInputApproval(approval: Approval): Approval | undefined {
 }
 
 const DEEP_FROZEN_MESSAGES = new WeakSet<object>()
-const FROZEN_JSON = new WeakMap<object, string>()
+const FROZEN_JSON = new RecentTexts(64 * 1024 * 1024)
 const ALL_MESSAGE_CACHE = new WeakMap<Message, Message>()
 const SHOWN_MESSAGE_CACHE = new WeakMap<Message, Message>()
 
@@ -301,7 +310,8 @@ function isPlainObject(value: object): boolean {
 /** Frozen plain data all the way down: nothing can change it, so what is derived from it may be kept by identity. */
 export function isDeepFrozen(value: unknown, depth = 0): boolean {
   if (value === null || typeof value !== 'object') return typeof value !== 'function'
-  if (DEEP_FROZEN_MESSAGES.has(value)) return true
+  // A session's rows as its driver keeps them are known by their array: no row is looked at.
+  if (DEEP_FROZEN_MESSAGES.has(value) || isFrozenRows(value)) return true
   if (depth > 32 || types.isProxy(value) || !Object.isFrozen(value)) return false
   if (Array.isArray(value) ? Object.getPrototypeOf(value) !== Array.prototype : !isPlainObject(value)) return false
   // Freezing a getter does not freeze the value it will return the next time.
@@ -313,7 +323,7 @@ export function isDeepFrozen(value: unknown, depth = 0): boolean {
 
 /**
  * Shared JSON text of a deep-frozen value, computed once across history sizing, entity serialization and native
- * sizing. Returns undefined for mutable values so callers serialize them fresh.
+ * sizing while it is in use. Returns undefined for mutable values so callers serialize them fresh.
  */
 export function frozenJson(value: object): string | undefined {
   const cached = FROZEN_JSON.get(value)

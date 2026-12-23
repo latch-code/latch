@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { Message, Subagent } from '@latch-code/protocol'
 import { append, clip, mergeTool, settleToolMessage, TOOL_TEXT_LIMIT, type ToolState } from './mapping.ts'
 import type { ToolFields } from './protocol.ts'
+import { editableRow, editableSubagent, type RowDraft, type StoredRow, type SubagentDraft } from './rows.ts'
 
 /** How deeply to nest rows in the transcript. */
 export const MAX_DEPTH = 4
@@ -155,7 +156,7 @@ export function subagentTitle(title: string | null | undefined, redact: (text: s
   return label(title, redact) ?? '子 Agent'
 }
 
-function applySubagentFields(subagent: Subagent, update: SubagentUpdate, redact: (text: string) => string): void {
+function applySubagentFields(subagent: SubagentDraft, update: SubagentUpdate, redact: (text: string) => string): void {
   if (update.role !== undefined) {
     const role = label(update.role, redact, 80)
     if (role) subagent.role = role
@@ -209,7 +210,7 @@ function applySubagentFields(subagent: Subagent, update: SubagentUpdate, redact:
   }
 }
 
-function syncSubagentStats(subagent: Subagent, at?: string, toolCount?: number): void {
+function syncSubagentStats(subagent: SubagentDraft, at?: string, toolCount?: number): void {
   if (!at && toolCount === undefined && !subagent.stats) return
   const current = subagent.stats ?? { toolCount: 0 }
   const prevCount = current.toolCount ?? 0
@@ -219,10 +220,13 @@ function syncSubagentStats(subagent: Subagent, at?: string, toolCount?: number):
   subagent.stats = {
     toolCount: nextCount,
     ...(startedAt ? { startedAt } : {}),
-    ...(terminal ? { completedAt: current.completedAt ?? at } : current.completedAt ? { completedAt: current.completedAt } : {}),
+    ...(terminal
+      ? { completedAt: current.completedAt ?? at }
+      : current.completedAt && subagent.status !== 'running'
+        ? { completedAt: current.completedAt }
+        : {}),
     ...(current.usage ? { usage: current.usage } : {}),
   }
-  if (!terminal && subagent.status === 'running') delete subagent.stats.completedAt
 }
 
 /** The row for a subagent, newly announced or (`known`) followed so far without one. */
@@ -249,8 +253,8 @@ export function subagentRow(
 }
 
 /** Applies a later `subagent_update` to its row. */
-export function patchSubagent(row: Message, update: SubagentUpdate, redact: (text: string) => string, at?: string): void {
-  const subagent = row.subagent!
+export function patchSubagent(row: RowDraft, update: SubagentUpdate, redact: (text: string) => string, at?: string): void {
+  const subagent = editableSubagent(row)
   if (update.title !== undefined) subagent.title = subagentTitle(update.title, redact)
   if (update.description !== undefined) {
     const description = label(update.description, redact, 500)
@@ -269,30 +273,38 @@ export function patchSubagent(row: Message, update: SubagentUpdate, redact: (tex
   else delete row.state
 }
 
+/** Whether `settleSubagent` or, for a restart, `settleToolMessage` has anything to change in this row. */
+export function unsettled(row: StoredRow, restart = false): boolean {
+  const { subagent, state } = row
+  if (!subagent) return restart && row.role === 'tool' && (state === 'running' || state === 'queued' || state === 'awaiting-approval')
+  return subagent.status === 'running' || subagent.status === 'waiting' || (restart && subagent.steps.some(step => unsettled(step, true)))
+}
+
 /**
  * A row whose turn ended, or whose process is gone, while it still said it was working: nobody can say it is, so it says
  * so. `restart`: its process is gone too, so its unfinished calls are settled as any tool row of a stopped turn is.
  */
-export function settleSubagent(row: Message, at: string, restart = false): boolean {
-  const subagent = row.subagent
-  if (!subagent) return false
+export function settleSubagent(row: RowDraft, at: string, restart = false): boolean {
+  if (!row.subagent || !unsettled(row, restart)) return false
   let changed = false
   if (restart)
-    for (const step of subagent.steps) {
-      if (step.subagent) changed = settleSubagent(step, at, true) || changed
-      else changed = settleToolMessage(step, at) || changed
+    for (const [index, step] of row.subagent.steps.entries()) {
+      if (!unsettled(step, true)) continue
+      const draft = editableRow(editableSteps(row), index)
+      if (draft.subagent) changed = settleSubagent(draft, at, true) || changed
+      else changed = settleToolMessage(draft, at) || changed
     }
-  if (subagent.status !== 'running' && subagent.status !== 'waiting') return changed
-  subagent.status = 'unknown'
+  if (row.subagent.status !== 'running' && row.subagent.status !== 'waiting') return changed
+  editableSubagent(row).status = 'unknown'
   delete row.state
   return true
 }
 
 /** Appends the subagent's reply text, continuing its last text step while nothing came between. */
-export function childText(child: Child, row: Message, piece: string, at: string): void {
-  const steps = row.subagent!.steps
-  const last = steps.at(-1)
-  if (child.textStep && last?.id === child.textStep) {
+export function childText(child: Child, row: RowDraft, piece: string, at: string): void {
+  const steps = editableSteps(row)
+  if (child.textStep && steps.at(-1)?.id === child.textStep) {
+    const last = editableRow(steps, steps.length - 1)
     last.text = append(last.text, piece, TOOL_TEXT_LIMIT)
     return
   }
@@ -302,7 +314,7 @@ export function childText(child: Child, row: Message, piece: string, at: string)
 }
 
 /** The caller writes the step once, after applying the verdict or approval. */
-export function childCall(child: Child, row: Message | undefined, fields: ToolFields, at: string): ToolState {
+export function childCall(child: Child, row: RowDraft | undefined, fields: ToolFields, at: string): ToolState {
   child.textStep = undefined
   const calls = row && !child.loose.has(fields.toolCallId) ? child.tools : child.loose
   let state = calls.get(fields.toolCallId)
@@ -322,16 +334,17 @@ export function childCall(child: Child, row: Message | undefined, fields: ToolFi
   }
   mergeTool(state, fields, at)
   if (row?.subagent && calls === child.tools) {
-    row.subagent.observability = 'streamed'
-    syncSubagentStats(row.subagent, at, child.tools.size)
+    const subagent = editableSubagent(row)
+    subagent.observability = 'streamed'
+    syncSubagentStats(subagent, at, child.tools.size)
   }
   return state
 }
 
 // Steps are appended or replaced in place by ID. Replaying a transcript replaces the array, and with it the index.
-const stepIndexes = new WeakMap<Message[], Map<string, number>>()
+const stepIndexes = new WeakMap<readonly StoredRow[], Map<string, number>>()
 
-function stepIndex(steps: Message[]): Map<string, number> {
+function stepIndex(steps: readonly StoredRow[]): Map<string, number> {
   let index = stepIndexes.get(steps)
   if (!index) {
     index = new Map()
@@ -341,13 +354,28 @@ function stepIndex(steps: Message[]): Map<string, number> {
   return index
 }
 
-export function findStep(row: Message, id: string): Message | undefined {
+export function editableSteps(row: RowDraft): StoredRow[] {
+  const subagent = editableSubagent(row)
+  const { steps } = subagent
+  if (!Object.isFrozen(steps)) return steps as StoredRow[]
+  const copy = steps.slice()
+  // The index goes with the array that is edited from here on, or a long subagent's would be built again for every edit.
+  const index = stepIndexes.get(steps)
+  if (index) {
+    stepIndexes.delete(steps)
+    stepIndexes.set(copy, index)
+  }
+  subagent.steps = copy
+  return copy
+}
+
+export function findStep(row: StoredRow, id: string): StoredRow | undefined {
   const steps = row.subagent!.steps
   const position = stepIndex(steps).get(id)
   return position === undefined ? undefined : steps[position]
 }
 
-export function upsertSubagentStep(steps: Message[], step: Message): void {
+export function upsertSubagentStep(steps: StoredRow[], step: StoredRow): void {
   const index = stepIndex(steps)
   const position = index.get(step.id)
   if (position === undefined) {
@@ -356,8 +384,8 @@ export function upsertSubagentStep(steps: Message[], step: Message): void {
   } else steps[position] = step
 }
 
-export function upsertStep(row: Message, step: Message): void {
-  upsertSubagentStep(row.subagent!.steps, step)
+export function upsertStep(row: RowDraft, step: StoredRow): void {
+  upsertSubagentStep(editableSteps(row), step)
 }
 
 function label(value: string | null | undefined, redact: (text: string) => string, limit = 120): string | undefined {

@@ -81,7 +81,14 @@ import {
 } from '../src/presence.ts'
 import { isLatchTerminal } from '../src/terminal/environment.ts'
 import type { Blocker, HostHealth, LoopDelay, LoopStall, StallTotals } from '../src/loop-health.ts'
-import { TRAFFIC_KINDS, type ResponseTimes, type TrafficCount, type TrafficKind, type TrafficSummary } from '../src/traffic.ts'
+import {
+  TRAFFIC_KINDS,
+  type ResponseTimes,
+  type TailTraffic,
+  type TrafficCount,
+  type TrafficKind,
+  type TrafficSummary,
+} from '../src/traffic.ts'
 import { CLI_PROGRAM, PACKAGED, cliStopCommand, developmentProfile } from '../src/distribution.ts'
 import { readCodeBuild } from '../src/ui-build.ts'
 import { runStop } from './stop-core.ts'
@@ -710,7 +717,7 @@ function timeText(iso: string): string {
 /** What a Host reports; one started from an older build has no health to report, or less of it. */
 type TrafficReport = Omit<TrafficSummary, keyof HostHealth | 'kinds' | 'largest' | 'slowReads'>
   & Partial<Pick<TrafficSummary, Exclude<keyof HostHealth, 'loop'> | 'largest' | 'slowReads'>> & {
-    kinds: Record<TrafficKind, TrafficCount & Partial<ResponseTimes>>
+    kinds: Record<TrafficKind, TrafficCount & Partial<ResponseTimes>> & { detail: { tails?: TailTraffic } }
     loop?: LoopDelay & Partial<HostHealth['loop']>
   }
 
@@ -727,10 +734,21 @@ function unitsText(label: Blocker['label'], units: number | undefined): string {
   return unit === 'bytes' ? bytesText(units) : unit ? `${units} ${UNIT_LABELS[unit]}` : String(units)
 }
 
-function responseText(name: string, { count, ms, maxMs, finished, finishedMs, finishedMaxMs }: TrafficReport['kinds']['detail']): string[] {
+function responseText(
+  name: string,
+  { count, ms, maxMs, finished, finishedMs, finishedMaxMs }: TrafficReport['kinds']['snapshot'],
+): string[] {
   if (ms === undefined || maxMs === undefined || !count) return []
   const sent = finished && finishedMs !== undefined ? `；发完平均 ${Math.round(finishedMs / finished)} ms，最长 ${finishedMaxMs} ms` : ''
   return [`${name}用时：平均 ${Math.round(ms / count)} ms，最长 ${maxMs} ms${sent}。`]
+}
+
+function tailText(tails: TailTraffic | undefined): string[] {
+  if (!tails?.count) return []
+  const { count, rows, bytesByRole: roles } = tails
+  return [
+    `会话尾部 ${count} 次：平均 ${Math.round(rows / count)} 行，最多 ${tails.maxRows} 行；最大一行 ${bytesText(tails.maxRowBytes)}，超过 64 KiB 的 ${tails.rowsOver64KiB} 行、超过 1 MiB 的 ${tails.rowsOver1MiB} 行；最新一轮最多 ${tails.newestTurnRows} 行、${bytesText(tails.newestTurnBytes)}，开头的用户消息最大 ${bytesText(tails.openerBytes)}；用户 ${bytesText(roles.user)}、回复 ${bytesText(roles.assistant)}、工具 ${bytesText(roles.tool)}、其他 ${bytesText(roles.other)}。`,
+  ]
 }
 
 function stalledText(name: string, { count, lateMs, cpuMs, systemCpuMs, gcMs, labelledMs, ...uses }: StallTotals): string {
@@ -758,7 +776,11 @@ function offCpuText(stalls: LoopStall[]): string[] {
 
 /** What held the event loop, and the sessions whose size may explain it. */
 function blockingText({ blockers, stalls, stalled, largest, kinds }: TrafficReport): string[] {
-  const lines = [...responseText('快照响应', kinds.snapshot), ...responseText('会话详情响应', kinds.detail)]
+  const lines = [
+    ...responseText('快照响应', kinds.snapshot),
+    ...responseText('会话详情响应', kinds.detail),
+    ...tailText(kinds.detail.tails),
+  ]
   if (lines.length) lines.push('')
   if (blockers)
     lines.push(

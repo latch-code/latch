@@ -687,3 +687,97 @@ it('reuses frozen historical Message references in O(1) across metadata-only and
   expect(ended.messages.some(m => m.tool?.output === 'tail done')).toBe(true)
   for (const row of ended.messages) expect(Object.isFrozen(row)).toBe(true)
 })
+
+/** Deep-frozen, checked rather than assumed. */
+function frozenThroughout(value: unknown): boolean {
+  return typeof value !== 'object' || value === null || (Object.isFrozen(value) && Object.values(value).every(frozenThroughout))
+}
+
+it('shows the rows it stores: the first read of a loaded session copies none, and none can be changed through it', async () => {
+  const { bridge, workspace, reopen } = await open(true)
+  const id = await start(bridge, workspace, 'tool allow')
+  await until(bridge, id, detail => detail.approvals.length > 0 || detail.summary.status !== 'running')
+  await bridge.cancel(id)
+  const saved = await settled(bridge, id)
+  await bridge.close()
+  const again = await reopen()
+  const stored = (again as unknown as { state: { tasks: Record<string, { messages: Message[] }> } }).state.tasks[id]!.messages
+  const loaded = [...stored]
+  const clone = vi.spyOn(globalThis, 'structuredClone')
+  onTestFinished(() => clone.mockRestore())
+  const detail = await again.detail(id)
+  const copied = clone.mock.calls.filter(([value]) => loaded.includes(value as Message))
+  clone.mockRestore()
+  expect(copied).toHaveLength(0)
+  expect(detail.messages).toEqual(saved.messages)
+  expect(detail.messages.length).toBeGreaterThan(1)
+  detail.messages.forEach((message, index) => {
+    expect(message).toBe(loaded[index])
+    expect(stored[index]).toBe(message)
+    expect(frozenThroughout(message)).toBe(true)
+  })
+  expect(() => (detail.messages[0]!.text = 'changed by a reader')).toThrow(TypeError)
+  expect(() => detail.messages.push(detail.messages[0]!)).toThrow(TypeError)
+  expect(await again.detail(id)).toMatchObject({ messages: saved.messages })
+})
+
+it('copies an edited row and leaves what a reader holds, its other rows and the other steps of a subagent as they are', async () => {
+  const { bridge, id } = await running()
+  const lead = agentOf(bridge, id)
+  const sub = agentOf(bridge, id, ':child')
+  const { runs } = bridge as unknown as { runs: Map<string, { acpSessionId?: string }> }
+  lead({ sessionUpdate: 'subagent_update', sessionId: `${runs.get(id)!.acpSessionId}:child`, title: 'worker', state: { state: 'running' } })
+  for (const call of ['a', 'b'])
+    sub({ sessionUpdate: 'tool_call', toolCallId: call, title: `Step ${call}`, kind: 'read', status: 'in_progress', content: [] })
+  const before = await until(bridge, id, detail => detail.messages.some(message => message.subagent?.steps.length === 2))
+  const held = structuredClone(before.messages)
+  const at = before.messages.findIndex(message => message.subagent)
+  sub({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'b',
+    status: 'completed',
+    content: [{ type: 'content', content: { type: 'text', text: 'done' } }],
+  })
+  const after = await until(bridge, id, detail => detail.messages[at]?.subagent?.steps[1]?.state === 'completed')
+  expect(before.messages).toEqual(held)
+  expect(after.messages[at]).not.toBe(before.messages[at])
+  before.messages.forEach((message, index) => index !== at && expect(after.messages[index]).toBe(message))
+  const steps = (detail: DriverTaskDetail) => detail.messages[at]!.subagent!.steps
+  expect(steps(after)[0]).toBe(steps(before)[0])
+  expect(steps(after)[1]).not.toBe(steps(before)[1])
+  // An edit that ends where it began is no change to a reader.
+  sub({ sessionUpdate: 'tool_call_update', toolCallId: 'b', status: 'completed' })
+  lead({ sessionUpdate: 'session_info_update', title: 'Renamed' })
+  const renamed = await until(bridge, id, detail => detail.summary.title === 'Renamed')
+  renamed.messages.forEach((message, index) => expect(message).toBe(after.messages[index]))
+  for (const message of renamed.messages) expect(frozenThroughout(message)).toBe(true)
+})
+
+it('marks a subagent that can be stopped on a copy: the stored row stays as it was, and so does the mark between reads', async () => {
+  const { bridge, id, stored } = await running()
+  const lead = agentOf(bridge, id)
+  const { runs, state } = bridge as unknown as {
+    runs: Map<string, { acpSessionId?: string }>
+    state: { tasks: Record<string, { messages: Message[] }> }
+  }
+  lead({
+    sessionUpdate: 'subagent_update',
+    sessionId: `${runs.get(id)!.acpSessionId}:child`,
+    title: 'worker',
+    state: { state: 'running' },
+    capabilities: { cancel: {} },
+  })
+  const worker = (messages: readonly Message[]) => messages.find(message => message.subagent)
+  const first = await until(bridge, id, detail => worker(detail.messages)?.subagent?.stoppable === true)
+  expect(worker(state.tasks[id]!.messages)?.subagent).not.toHaveProperty('stoppable')
+  lead({ sessionUpdate: 'usage_update', used: 100, size: 1000 })
+  const second = await until(bridge, id, detail => detail.usageReport?.contextUsed === 100)
+  expect(worker(second.messages)).toBe(worker(first.messages))
+  await bridge.cancelSubagent!(id, worker(first.messages)!.id)
+  const stopping = worker((await bridge.detail(id)).messages)!
+  expect(stopping.subagent).toMatchObject({ stopping: true })
+  expect(stopping.subagent).not.toHaveProperty('stoppable')
+  expect(worker(first.messages)!.subagent).toMatchObject({ stoppable: true })
+  await vi.waitFor(async () => expect(await stored()).toContain('"worker"'))
+  expect(await stored()).not.toMatch(/"stoppable"|"stopping"/u)
+})

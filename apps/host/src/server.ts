@@ -324,7 +324,15 @@ import {
   type SessionFolder,
 } from '@latch-code/sdk'
 import { MODE_CONFIG_ID, PluginRegistry, modeChange, type RegisteredHarnessOffer } from '@latch-code/core'
-import { blockingSection, canonicalJson, sha256Hex, redactKnownSecrets, syncDirectory, timedSync } from '@latch-code/core/node-kit'
+import {
+  blockingSection,
+  canonicalJson,
+  isFrozenRows,
+  sha256Hex,
+  redactKnownSecrets,
+  syncDirectory,
+  timedSync,
+} from '@latch-code/core/node-kit'
 import {
   assertCommandVersion,
   cachedResolveCommand,
@@ -650,8 +658,8 @@ import { HostLifecycle, hostStateInputSchema, launchIgnoredSchema } from './life
 import { HostComputer, KEEP_AWAKE_HOLD_MS, desktopReportSchema } from './computer.ts'
 import { LoopHealth } from './loop-health.ts'
 import { TrafficMeter, type FrameKind, type ResponseKind, type StreamCloseReason, type StreamMeter } from './traffic.ts'
-import { type TaskDeltaBatch, TaskDeltaCache, TaskDeltaStream } from './task-delta.ts'
-import { forgetObservedHistory, historyPage, historyTail, type HistoryWatch } from './task-history.ts'
+import { type RowView, type TaskDeltaBatch, TaskDeltaCache, TaskDeltaStream } from './task-delta.ts'
+import { forgetObservedHistory, historyPage, historyTail, tailWeight, type HistoryWatch } from './task-history.ts'
 import { queuePreviewDetail, shapeNativeTaskDetail, taskDetailEntity, transcriptResponseEntity, transcriptRow } from './transcript-page.ts'
 import { NATIVE_JSON, nativeJsonFits, nativeJsonGrowth } from './native-json.ts'
 import {
@@ -665,6 +673,7 @@ import {
   safeViewUri,
   workApproval,
   workTaskContent,
+  rowsFrom,
 } from './task-content.ts'
 import {
   SESSION_PROMPT_CHARS,
@@ -4892,6 +4901,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const reviewChildren = sessionReviews.childSessionsOf(id)
         await sessionReviews.deleteSession(id).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除会话的审查记录'))
         sessionObservations.forget(id)
+        forgetObservedHistory(id)
         for (const childId of reviewChildren) {
           if (!removingSessions.has(childId)) {
             await removeSessionRecords(childId).catch(() => {})
@@ -5035,13 +5045,35 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     type TaskBroadcast = { delta: TaskDeltaBatch; history: HistoryWatch }
     /** A reader's already-projected complete state cut to its newest page, made once for every paged reader. */
     const tailEvents = new WeakMap<TaskStateEvent, TaskStateEvent>()
-    const tailEventOf = (event: TaskStateEvent, batch?: TaskBroadcast): TaskStateEvent => {
+    /**
+     * A session's state for the readers of one data scope who do not get its whole history: without its rows, with a view
+     * of them for the page, for the phone's window and for `task-delta.ts`. Rows that none of these reach are never
+     * projected, so an update costs what the reader holds of the session and what changed in it.
+     */
+    interface PagedState {
+      state: TaskStateEvent
+      view: RowView
+      project: (detail: TaskDetail) => TaskDetail
+    }
+    /** By the event broadcast, of a session whose driver keeps its rows frozen (`isFrozenRows`). */
+    const pagedStates = new WeakMap<TaskStateEvent, (scope: DataScope | undefined) => PagedState>()
+    const rowView = (source: TaskDetail, scope: string, project: PagedState['project']): RowView => {
+      const { summary, messages, cursor } = source
+      return {
+        source: messages,
+        scope,
+        row: index => project({ summary, messages: [messages[index]!], approvals: [], liveText: '', cursor }).messages[0]!,
+      }
+    }
+    const tailEventOf = (event: TaskStateEvent, batch?: TaskBroadcast, paged?: PagedState): TaskStateEvent => {
       let tailed = tailEvents.get(event)
       if (!tailed) {
+        const detail = paged ? { ...event.detail, messages: paged.view.source as Message[] } : event.detail
         const tail = timedSync(
           'history.tail',
-          () => historyTail(event.detail, detail => detail, batch?.history),
-          event.detail.messages.length,
+          // The rest of a paged state is projected already.
+          () => historyTail(detail, part => (paged && part.messages.length > 0 ? paged.project(part) : part), batch?.history),
+          detail.messages.length,
         )
         tailed = { ...event, detail: event.detail.sync ? { ...tail, sync: event.detail.sync } : tail }
         tailEvents.set(event, tailed)
@@ -18079,7 +18111,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (stream.activityUpdates && event.type === 'tasks-invalidated') event = webInvalidations.get(event) ?? event
       const canonical = event
       const nativeCursor = nativeCursorOverride ?? (stream.nativeOpening ? nativeReplay.cursorOf(canonical) : undefined)
-      if (workOnly && event.type === 'task-state') {
+      const paged = stream.historyTail && event.type === 'task-state' ? pagedStates.get(event)?.(scope) : undefined
+      if (paged) event = paged.state
+      else if (workOnly && event.type === 'task-state') {
         // A `files` reader gets its own view when it was made for this event, and the work view otherwise.
         let projected = (scope === 'files' ? filesEvents.get(event) : undefined) ?? workEvents.get(event)
         if (!projected && stream.nativeOpening && nativeCursorOverride === undefined) {
@@ -18100,7 +18134,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         let source = event
         const { delta } = stream
-        let projected = timedSync('events.delta', () => delta.encode(source, batch?.delta), source.detail.messages.length)
+        let projected = timedSync(
+          'events.delta',
+          () => delta.encode(source, batch?.delta, paged?.view),
+          (paged?.view.source ?? source.detail.messages).length,
+        )
         if (stream.nativeOpening && projected.type === 'task-messages') {
           const payload = projectedJson(source, projected)
           if (Buffer.byteLength(payload) + nativeJsonGrowth(projected) > NATIVE_JSON.body - 16_384 || !nativeJsonFits(projected)) {
@@ -18108,7 +18146,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         if (stream.historyTail && projected.type === 'task-state') {
-          source = tailEventOf(event, batch)
+          source = tailEventOf(event, batch, paged)
           stream.delta.setHistoryStart(source.detail.history?.start ?? 0)
           projected = { ...source, ...(projected.stream ? { stream: projected.stream } : {}) }
         }
@@ -18123,7 +18161,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         stream.lastSentRevision = event.revision
         return
       }
-      if (stream.historyTail && event.type === 'task-state') event = tailEventOf(event, batch)
+      if (stream.historyTail && event.type === 'task-state') event = tailEventOf(event, batch, paged)
       let frame = frames.get(event)
       if (stream.nativeOpening) {
         // An unretained checkpoint cannot become an acknowledged per-reader baseline.
@@ -18529,26 +18567,34 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           anyAttentionChanged ||= attentionChanged
           const sentAt = hostTime()
           const source = { ...detail, sync: { instanceId, revision: globalRevision, hostTime: sentAt } }
+          const held = nativeBodyHeld(sessionId)
+          // The whole history is projected only for a reader that gets it whole and for the phone's replay log, which keeps
+          // no state this large (`windowed`): its readers get a window.
+          const paged = isFrozenRows(source.messages)
+          const windowed =
+            paged && held && NativeReplay.exceeds(source, rowsFrom(source.messages.length, rowView(source, 'all', allTaskContent).row))
+          const readsWhole = (stream: EventStream) =>
+            stream.sessionId === sessionId && !(paged && (stream.historyTail || (windowed && stream.nativeOpening)))
+          const whole = (held && !windowed) || [...streams.values()].some(readsWhole)
           const full: TaskStateEvent = {
             type: 'task-state',
             instanceId,
             revision: globalRevision,
             sessionId,
-            detail: allTaskContent(source),
+            detail: allTaskContent(whole ? source : { ...source, messages: [] }),
             hostTime: sentAt,
           }
-          const held = nativeBodyHeld(sessionId)
           if (!held) nativeBodyLeftOut(sessionId, globalRevision, isPrivate)
           // Wall time, not `now()`: the timer that follows a deferred state runs on it.
           else nativeBodies.get(sessionId)!.keptAt = Date.now()
           // `jsonOf` caches the text, so web and desktop readers of `full` below reuse what the log wrote.
-          const retained = nativeReplay.publish(full, held, jsonOf)
+          const retained = nativeReplay.publish(full, held, jsonOf, windowed)
           if (retained !== full && retained.type === 'task-state' && source !== full.detail)
             replaySources.set(retained, replayProjectionSource(retained.detail, source))
           // Keep `full` (with deep-frozen messages) for web/delta readers so `task-delta.ts`'s WeakMap digest cache hits.
           const event = full
           const needsProjection = (scope: 'work' | 'files') =>
-            [...streams.values()].some(stream => stream.sessionId === sessionId && devices.get(stream.deviceId)?.dataScope === scope)
+            [...streams.values()].some(stream => readsWhole(stream) && devices.get(stream.deviceId)?.dataScope === scope)
           const project = (detail: TaskDetail): TaskStateEvent => (detail === source ? event : { ...event, detail })
           if (needsProjection('work')) {
             const workEvent = project(workTaskContent(source))
@@ -18561,6 +18607,23 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             const filesEvent = project(filesTaskContent(source, inside, cacheScope))
             filesEvents.set(event, filesEvent)
           }
+          const byScope = new Map<DataScope | undefined, PagedState>()
+          const pagedState = (scope: DataScope | undefined): PagedState => {
+            const known = byScope.get(scope)
+            if (known) return known
+            let key: string = scope ?? 'work'
+            let project = scope === 'all' ? allTaskContent : workTaskContent
+            if (scope === 'files') {
+              const { inside, cacheScope } = getStreamFilesRoots()
+              key = `files\0${cacheScope}`
+              project = detail => filesTaskContent(detail, inside, cacheScope)
+            }
+            const state = { ...event, detail: project({ ...source, messages: [] }) }
+            const made = { state, view: rowView(source, key, project), project }
+            byScope.set(scope, made)
+            return made
+          }
+          if (paged) pagedStates.set(event, pagedState)
           const invalidated = summaryChanged
             ? publishInvalidation(sessionId, globalRevision, isPrivate, activityUpdate, phaseOnly)
             : undefined
@@ -18569,12 +18632,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const retainedFrameBytes = retained.type === 'task-state' ? (nativeReplay.frameBytes(retained) ?? Infinity) : Infinity
           const retainedCursor = nativeReplay.cursorOf(retained)
           const windowedByScope = new Map<string, TaskStateEvent | null>()
-          const windowedNativeEvent = (deviceScope: string | undefined, preview: boolean): TaskStateEvent | undefined => {
+          const windowedNativeEvent = (deviceScope: DataScope | undefined, preview: boolean): TaskStateEvent | undefined => {
             const key = (deviceScope ?? 'work') + (preview ? ':preview' : '')
             if (windowedByScope.has(key)) return windowedByScope.get(key) ?? undefined
             let cacheKey = key
             let scoped: TaskDetail
-            if (deviceScope === 'all') {
+            let view: RowView | undefined
+            if (paged) {
+              const shown = pagedState(deviceScope)
+              scoped = shown.state.detail
+              view = shown.view
+              cacheKey = `${view.scope}${preview ? ':preview' : ''}`
+            } else if (deviceScope === 'all') {
               scoped = full.detail
             } else if (deviceScope === 'files') {
               const { inside, cacheScope } = getStreamFilesRoots()
@@ -18585,8 +18654,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             }
             const shaped = timedSync(
               'response.window',
-              () => shapeNativeTaskDetail(preview ? queuePreviewDetail(scoped) : scoped, source.sync, cacheKey),
-              scoped.messages.length,
+              () => shapeNativeTaskDetail(preview ? queuePreviewDetail(scoped) : scoped, source.sync, cacheKey, view),
+              source.messages.length,
             )
             const wrapped: TaskStateEvent | null = shaped ? { ...full, detail: shaped } : null
             windowedByScope.set(key, wrapped)
@@ -21984,6 +22053,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
           res.setHeader('etag', etag)
           noteDetailRead(id)
+          const weight = tail ? tailWeight(shown) : undefined
+          if (weight) traffic.tail(id, weight)
           responded(
             req,
             res,

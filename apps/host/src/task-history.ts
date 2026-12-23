@@ -10,9 +10,10 @@ import {
   opensTurn,
 } from '@latch-code/protocol'
 import type { Message, TaskDetail, TaskHistory, TaskHistoryFacts, TaskHistoryPage } from '@latch-code/protocol'
-import { timedSync } from '@latch-code/core/node-kit'
+import { isFrozenRows, timedSync } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
-import { frozenJson, isDeepFrozen } from './task-content.ts'
+import { frozenJson, isDeepFrozen, messageTextUnits } from './task-content.ts'
+import type { TailWeight } from './traffic.ts'
 
 /**
  * Paged reading of a session's history (docs/STREAMING.md#分段读取历史). Pages are whole turns: a page never starts
@@ -29,6 +30,37 @@ function messageBytes(message: Message): number {
   const size = Buffer.byteLength(frozen ?? JSON.stringify(message) ?? 'null') + 1
   if (frozen !== undefined) SIZES.set(message, size)
   return size
+}
+
+/** Sizes of a tail's rows as `messageBytes` counted them to fit the page, by the array the tail holds. */
+const TAIL_SIZES = new WeakMap<readonly Message[], readonly number[]>()
+
+/** What a tail built by `historyTail` weighs, from the sizes it was fitted by: no row is serialised again. */
+export function tailWeight({ messages }: Pick<TaskDetail, 'messages'>): TailWeight | undefined {
+  const sizes = TAIL_SIZES.get(messages)
+  if (!sizes) return undefined
+  const opener = messages.findLastIndex(opensTurn)
+  const weight: TailWeight = {
+    rows: messages.length,
+    maxRowBytes: 0,
+    rowsOver64KiB: 0,
+    rowsOver1MiB: 0,
+    bytesByRole: { user: 0, assistant: 0, tool: 0, other: 0 },
+    newestTurnRows: messages.length - Math.max(0, opener),
+    newestTurnBytes: 0,
+    openerBytes: 0,
+  }
+  for (const [index, message] of messages.entries()) {
+    // The size counts the comma that follows the row.
+    const bytes = sizes[index]! - 1
+    weight.maxRowBytes = Math.max(weight.maxRowBytes, bytes)
+    if (bytes > 64 * 1024) weight.rowsOver64KiB++
+    if (bytes > 1024 * 1024) weight.rowsOver1MiB++
+    weight.bytesByRole[message.role === 'system' ? 'other' : message.role] += bytes
+    if (index >= opener) weight.newestTurnBytes += bytes
+    if (index === opener) weight.openerBytes = bytes
+  }
+  return weight
 }
 
 const idHash = (id: string) => createHash('sha256').update(id).digest('base64url').slice(0, 16)
@@ -102,6 +134,8 @@ const CHECKPOINT_EVERY = 64
 interface Rewrites {
   /** The previous order, independent of mutable arrays returned by drivers. */
   rows: readonly Message[]
+  /** Text held by `rows` that the driver does not hold itself: none when it keeps its rows frozen and shares them. */
+  held: number
   floor: number
   entries: Array<{ revision: number; index: number }>
   /** `checkpoints[k]` covers rows `[0, (k + 1) * CHECKPOINT_EVERY)` of `messages`, so a page's facts never recount from row 0. */
@@ -110,15 +144,27 @@ interface Rewrites {
 const REWRITES = new Map<string, Rewrites>()
 const REWRITE_SESSIONS = 256
 const REWRITE_ENTRIES = 64
+/** UTF-16 units of rows a driver copied for the Host, over all sessions. */
+const REWRITE_TEXT = 32 * 1024 * 1024
+let heldText = 0
 
-/** Revisions restart with the Host: what an earlier one in this process saw would call every row of this one's changed. */
-export function forgetObservedHistory(): void {
-  REWRITES.clear()
+/**
+ * One deleted session, or all: revisions restart with the Host, and what an earlier one in this process saw would call
+ * every row of this one's changed.
+ */
+export function forgetObservedHistory(sessionId?: string): void {
+  for (const id of sessionId === undefined ? [...REWRITES.keys()] : [sessionId]) {
+    heldText -= REWRITES.get(id)?.held ?? 0
+    REWRITES.delete(id)
+  }
 }
 
 function snapshotRows(messages: readonly Message[]): readonly Message[] {
   return isDeepFrozen(messages) ? messages : messages.slice()
 }
+
+const textOf = (messages: readonly Message[]): number =>
+  isFrozenRows(messages) ? 0 : messages.reduce((sum, message) => sum + messageTextUnits(message, Infinity), 0)
 
 /**
  * Records `messages`, the session's rows as the Host holds them at `revision` (the current one, never older than the
@@ -127,15 +173,16 @@ function snapshotRows(messages: readonly Message[]): readonly Message[] {
  */
 export function observeHistory(sessionId: string, messages: readonly Message[], revision: number): Rewrites {
   let seen = REWRITES.get(sessionId)
-  if (seen) REWRITES.delete(sessionId)
-  if (!seen) seen = { rows: snapshotRows(messages), floor: revision, entries: [], checkpoints: [] }
+  forgetObservedHistory(sessionId)
+  if (!seen) seen = { rows: snapshotRows(messages), held: textOf(messages), floor: revision, entries: [], checkpoints: [] }
   else {
     // Compared row by row even for the same array, unless it and every row in it are frozen: a row that is not may have
-    // changed inside it.
+    // changed inside it. Rows the driver keeps frozen are not looked into: another object is another row.
     const before = seen.rows
     const shared = Math.min(before.length, messages.length)
+    const settled = isFrozenRows(messages)
     let index = before === messages ? shared : 0
-    while (index < shared && before[index] === messages[index] && isDeepFrozen(messages[index])) index++
+    while (index < shared && before[index] === messages[index] && (settled || isDeepFrozen(messages[index]))) index++
     // Only appended rows (or none changed) leave every earlier row as it was.
     // Facts carried over rows that changed are counted again; those over rows still the same are kept.
     seen.checkpoints.length = Math.min(seen.checkpoints.length, Math.floor(index / CHECKPOINT_EVERY))
@@ -150,10 +197,17 @@ export function observeHistory(sessionId: string, messages: readonly Message[], 
         entries.unshift({ revision: second.revision, index: first.index })
       }
     }
-    if (index < before.length || index < messages.length) seen.rows = snapshotRows(messages)
+    if (index < before.length || index < messages.length) {
+      seen.rows = snapshotRows(messages)
+      seen.held = textOf(messages)
+    }
   }
   REWRITES.set(sessionId, seen)
-  while (REWRITES.size > REWRITE_SESSIONS) REWRITES.delete(REWRITES.keys().next().value!)
+  heldText += seen.held
+  for (const oldest of REWRITES.keys()) {
+    if ((REWRITES.size <= REWRITE_SESSIONS && heldText <= REWRITE_TEXT) || oldest === sessionId) break
+    forgetObservedHistory(oldest)
+  }
   return seen
 }
 
@@ -201,35 +255,12 @@ export interface HistoryWatch {
   messages?: readonly Message[]
 }
 
-/**
- * The shown messages `[from, end)` of whole turns, walking backwards from the newest turn and stopping as soon as
- * adding an older turn would exceed `limit`. The newest turn is always kept whole.
- */
-function fitted(
-  shown: readonly Message[],
-  from: number,
-  starts: readonly number[],
-  limit: number,
-): { start: number; messages: readonly Message[] } {
-  if (starts.length === 0) return { start: from, messages: shown }
-  const end = from + shown.length
-  let size = 0
-  let start = starts[0]!
-  for (let turn = 0; turn < starts.length; turn++) {
-    const turnStart = starts[turn]!
-    const turnEnd = turn === 0 ? end : starts[turn - 1]!
-    let turnSize = 0
-    for (let index = turnStart; index < turnEnd; index++) turnSize += messageBytes(shown[index - from]!)
-    if (turn > 0 && size + turnSize > limit) break
-    size += turnSize
-    start = turnStart
-  }
-  return { start, messages: start === from ? shown : shown.slice(start - from) }
-}
+/** Rows projected and sized at a time, so that an older turn that does not fit is not read much further than the page. */
+const PROJECTED_ROWS = 64
 
 /**
  * Projects and sizes whole turns backwards from `end` (`starts` newest first), stopping as soon as the next older turn
- * would push the page over `limit` so heavy turns outside `limit` are neither projected nor serialized.
+ * would push the page over `limit`. The newest turn is always kept whole.
  */
 function fittedTurns(
   all: readonly Message[],
@@ -238,26 +269,33 @@ function fittedTurns(
   limit: number,
   projectMessages: (slice: Message[]) => readonly Message[],
 ): { start: number; messages: Message[] } {
-  if (starts.length === 0) return { start: end, messages: [] }
+  // Newest first, turned around once complete.
   const segments: Array<readonly Message[]> = []
+  const sizes: number[][] = []
   let size = 0
-  let start = starts[0]!
-  for (let turn = 0; turn < starts.length; turn++) {
-    const turnStart = starts[turn]!
-    const turnEnd = turn === 0 ? end : starts[turn - 1]!
-    const projected = projectMessages(all.slice(turnStart, turnEnd))
-    let turnSize = 0
-    for (const message of projected) turnSize += messageBytes(message)
-    if (turn > 0 && size + turnSize > limit) break
-    size += turnSize
+  let start = end
+  for (const [turn, turnStart] of starts.entries()) {
+    const kept = segments.length
+    for (let to = start; to > turnStart; to -= PROJECTED_ROWS) {
+      const projected = projectMessages(all.slice(Math.max(turnStart, to - PROJECTED_ROWS), to))
+      const bytes = projected.map(messageBytes)
+      for (const row of bytes) size += row
+      if (turn > 0 && size > limit) {
+        segments.length = sizes.length = kept
+        return pageOf(start, segments, sizes)
+      }
+      segments.push(projected)
+      sizes.push(bytes)
+    }
     start = turnStart
-    segments.push(projected)
   }
-  if (segments.length === 1) return { start, messages: segments[0]! as Message[] }
-  const messages: Message[] = []
-  for (let index = segments.length - 1; index >= 0; index--) {
-    for (const message of segments[index]!) messages.push(message)
-  }
+  return pageOf(start, segments, sizes)
+}
+
+/** The page these parts make, given newest first. */
+function pageOf(start: number, segments: ReadonlyArray<readonly Message[]>, sizes: ReadonlyArray<readonly number[]>) {
+  const messages = segments.toReversed().flat()
+  TAIL_SIZES.set(messages, sizes.toReversed().flat())
   return { start, messages }
 }
 
@@ -270,13 +308,6 @@ export function historyTail(detail: TaskDetail, project: (detail: TaskDetail) =>
   const seen =
     watch && timedSync('history.rewrites', () => observeHistory(detail.summary.id, watch.messages ?? all, watch.revision), all.length)
   const starts = turnStarts(all, all.length, HISTORY_TAIL_TURNS)
-  const from = starts.at(-1) ?? 0
-  if (from === 0 && isDeepFrozen(all)) {
-    const shown = project(detail)
-    const { start, messages } = fitted(shown.messages, 0, starts, HISTORY_TAIL_BYTES)
-    const { sync: _sync, ...rest } = shown
-    return { ...rest, messages: messages as Message[], history: describe(all, start, seen) }
-  }
   const base = project(all.length === 0 ? detail : { ...detail, messages: [] })
   const { start, messages } = fittedTurns(
     all,
