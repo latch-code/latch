@@ -921,8 +921,16 @@ export class DeviceStore {
 
   /** Paired phone and tablet apps that can still answer an approval here: what is left to a person away from every computer. */
   approverPhones(): string[] {
+    const now = this.now()
     return this.state.devices
-      .filter(device => device.native && device.scopes.some(scope => scope.startsWith('approve:')) && this.standsBehind(device.id))
+      .filter(
+        device =>
+          device.native !== undefined
+          && device.credential !== undefined
+          && (device.status === 'active' || device.status === 'review')
+          && now - device.native.lastVerifiedAt <= CREDENTIAL_LIFETIME
+          && device.scopes.some(scope => scope.startsWith('approve:')),
+      )
       .map(device => device.id)
   }
 

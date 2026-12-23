@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GitDeliveryState } from '@latch-code/protocol'
-import type { HostApi } from '../src/core/api.ts'
+import { ApiTimeoutError, type HostApi } from '../src/core/api.ts'
 import { HostScope } from '../src/core/hostScope.tsx'
 import type { ComputersView } from '../src/core/shell.ts'
 import { CloudHandoffDialog } from '../src/handoffs/CloudHandoffDialog.tsx'
@@ -55,7 +55,7 @@ describe('lidCheck', () => {
     })
     expect(check?.verdict).toBe('not-ready')
     expect(check?.items).toEqual([
-      { id: 'stays', state: 'missing' },
+      { id: 'stays', state: 'missing', service: 'no-linger' },
       { id: 'relay', state: 'missing', configured: true },
       { id: 'phone', state: 'missing' },
       { id: 'alerts', state: 'missing' },
@@ -78,6 +78,11 @@ describe('lidCheck', () => {
       systemdStatus: 'skipped-external',
     })
     expect(channel?.verdict).toBe('ready')
+    // What a channel sends is its own setting: the row says a channel exists, not that approvals reach the phone.
+    expect(channel?.items.find(item => item.id === 'alerts')).toEqual({ id: 'alerts', state: 'ok', channelOnly: true })
+    expect(
+      lidCheck({ reachability: { relayConfigured: true, relayConnected: true, pushConfigured: false }, systemdStatus: 'failed' })?.items[0],
+    ).toEqual({ id: 'stays', state: 'missing', service: 'unavailable' })
     expect(lidCheck({ reachability: undefined })).toBeUndefined()
   })
 })
@@ -101,9 +106,12 @@ describe('sourceWork', () => {
   })
 
   it('tells a branch that was never pushed from a clean pushed one', () => {
-    const fresh = sourceWork(git({ upstream: undefined }))
+    const fresh = sourceWork(git({ upstream: undefined, remote: 'origin', base: { name: 'main', ahead: 2 } }))
     expect(fresh).toMatchObject({ uncommitted: 0, unpushed: undefined, neverPushed: true })
     expect(leavesWorkBehind(fresh)).toBe(true)
+    // A new worktree branch with nothing on it yet, or a repository with no remote, has nothing a push would carry.
+    expect(leavesWorkBehind(sourceWork(git({ upstream: undefined, remote: 'origin', base: { name: 'main', ahead: 0 } })))).toBe(false)
+    expect(leavesWorkBehind(sourceWork(git({ upstream: undefined })))).toBe(false)
     const pushedWithoutUpstream = sourceWork(git({ upstream: undefined, remoteBranch: { name: 'origin/feat/x', ahead: 0 } }))
     expect(leavesWorkBehind(pushedWithoutUpstream)).toBe(false)
     expect(leavesWorkBehind(sourceWork(git()))).toBe(false)
@@ -133,7 +141,8 @@ describe('CloudHandoffDialog', () => {
       desktopComputers: { computers },
       navigateComputer: vi.fn(),
       switchToComputer: vi.fn(),
-      cancelSession: vi.fn(async () => {}),
+      // The answer to the stop never arrives: it may still have landed.
+      cancelSession: vi.fn(async () => Promise.reject(new ApiTimeoutError())),
       ...extra,
     }) as unknown as ShellState
 
@@ -270,9 +279,31 @@ describe('CloudHandoffDialog', () => {
 
   it('starts from the last destination, records the handoff on the source and offers to stop the local turn', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-    setPreference('handoffTarget', { hostId: otherId, mode: 'agent', worktree: false })
+    setPreference('handoffTarget', { hostId: otherId, mode: 'agent', worktree: true })
     const forgetCloudHandoffTrail = vi.fn(async () => ({ ok: true }))
-    const cloudHandoff = vi.fn(async () => ({ ok: true as const, hostId: otherId, mode: 'code' as const, sessionId: 'sess_cloud_1' }))
+    // As in the desktop app: the main process pushes the finished record before it answers the request.
+    let push: ((event: { sourceKey: string; pending: Record<string, unknown> | null }) => void) | undefined
+    const cloudHandoff = vi.fn(async (input: { requestId: string; text: string }) => {
+      push?.({
+        sourceKey: SOURCE,
+        pending: {
+          sourceKey: SOURCE,
+          requestId: input.requestId,
+          hostId: otherId,
+          hostName: 'linux-b',
+          mode: 'code',
+          workspaceId: '',
+          harnessId: 'codex',
+          agentId: '',
+          useWorktree: false,
+          brief: input.text,
+          state: 'done',
+          error: '',
+          sessionId: 'sess_cloud_1',
+        },
+      })
+      return { ok: true as const, hostId: otherId, mode: 'code' as const, sessionId: 'sess_cloud_1' }
+    })
     window.latchShell = {
       kind: 'electron',
       platform: 'darwin',
@@ -285,6 +316,12 @@ describe('CloudHandoffDialog', () => {
           inspected(hostId, { relayConfigured: true, relayConnected: true, pushConfigured: true, phonePaired: true, phoneAlerts: true }),
         ),
         cloudHandoff,
+        subscribeCloudHandoffPending: (callback: typeof push) => {
+          push = callback
+          return () => {
+            push = undefined
+          }
+        },
         cloudHandoffTrail: vi.fn(async () => undefined),
         forgetCloudHandoffTrail,
       },
@@ -303,7 +340,8 @@ describe('CloudHandoffDialog', () => {
       })
       await act(async () => {})
       expect(cloudHandoff).toHaveBeenCalledTimes(1)
-      expect(readPreferences().handoffTarget).toEqual({ hostId: otherId, mode: 'code', worktree: false })
+      // No project was chosen, so this handoff said nothing about worktrees: the earlier choice stays.
+      expect(readPreferences().handoffTarget).toEqual({ hostId: otherId, mode: 'code', worktree: true })
       // The source is still running here: say so, and stop it only on a press.
       expect(container.textContent).toContain('本机的原会话还在运行')
       expect(shell.cancelSession).not.toHaveBeenCalled()

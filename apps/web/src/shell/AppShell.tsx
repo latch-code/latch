@@ -54,7 +54,7 @@ import { ShellNewAgent, shellSidebarLinks, shellSpaces } from './SpaceNav.tsx'
 import { ConversationView } from './ConversationView.tsx'
 import { Overlays } from './Overlays.tsx'
 import { OnboardingLayer } from '../onboarding/OnboardingLayer.tsx'
-import { canOfferCloudHandoff } from '../handoffs/canOfferCloudHandoff.ts'
+import { canOfferCloudHandoff, cloudHandoffSourceKey } from '../handoffs/canOfferCloudHandoff.ts'
 import { CloudHandoffDialog } from '../handoffs/CloudHandoffDialog.tsx'
 import { EditLeaveGuard } from '../preview/EditLeaveGuard.tsx'
 import { EditorChooser } from '../components/OpenInEditor.tsx'
@@ -1130,7 +1130,9 @@ export function AppShell({
                 {phone && <DraftFilePanel shell={shell} />}
               </OnStage>
               <Overlays shell={shell} />
-              {cloudHandoffOpen && canOfferCloudHandoff(shell) && <CloudHandoffDialog shell={shell} onClose={closeCloudHandoff} />}
+              {cloudHandoffOpen && canOfferCloudHandoff(shell) && (
+                <CloudHandoffDialog key={cloudHandoffSourceKey(shell)} shell={shell} onClose={closeCloudHandoff} />
+              )}
               {ssh.dialogs}
               {/* The window's own, asked for from any computer's workbench: drawn once, by this Mac's shell. */}
               {!layer && <OnboardingLayer shell={shell} />}

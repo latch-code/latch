@@ -12,6 +12,10 @@ export interface LidCheckItem {
   state: LidCheckState
   /** Relay only: a profile exists but no control connection is up, which is repaired elsewhere than a missing one. */
   configured?: boolean
+  /** Stays only, when missing: on at login but not lingering, or systemd could not be used or set up there. */
+  service?: 'no-linger' | 'unavailable'
+  /** Alerts only, when ok: nothing but a push channel stands behind it, and what a channel sends is its own setting. */
+  channelOnly?: boolean
 }
 
 export interface LidCheck {
@@ -36,7 +40,11 @@ export function lidCheck(input: {
   if (input.systemdStatus !== undefined) {
     // `skipped-external`: another program's unit keeps Latch running, which is the outcome this row is about.
     const stays = input.systemdStatus === 'enabled' || input.systemdStatus === 'skipped-external'
-    items.push({ id: 'stays', state: stays ? 'ok' : 'missing' })
+    items.push(
+      stays
+        ? { id: 'stays', state: 'ok' }
+        : { id: 'stays', state: 'missing', service: input.systemdStatus === 'enabled-no-linger' ? 'no-linger' : 'unavailable' },
+    )
   }
   items.push({
     id: 'relay',
@@ -47,7 +55,7 @@ export function lidCheck(input: {
   // A push channel (Bark, ntfy, Webhook) reaches a phone without the app, so it stands in for lock-screen alerts.
   const alerts: LidCheckState =
     reach.phoneAlerts === true || reach.pushConfigured ? 'ok' : reach.phoneAlerts === undefined ? 'unknown' : 'missing'
-  items.push({ id: 'alerts', state: alerts })
+  items.push({ id: 'alerts', state: alerts, ...(alerts === 'ok' && reach.phoneAlerts !== true ? { channelOnly: true } : {}) })
   const verdict = items.some(item => item.state === 'missing')
     ? 'not-ready'
     : items.some(item => item.state === 'unknown')

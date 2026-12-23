@@ -18,6 +18,7 @@ interface Trail {
   get(sourceKey: string): Promise<TrailEntry | undefined>
   put(entry: Record<string, unknown>): Promise<TrailEntry | undefined>
   remove(sourceKey: string): Promise<boolean>
+  removeHost(hostId: string): Promise<number>
   settled(): Promise<void>
 }
 const { createHandoffTrail } = require('../src/handoff-trail.cjs') as {
@@ -119,6 +120,30 @@ describe('handoff trail', () => {
     )
     await symlink(elsewhere, join(linked, 'handoff-trail.json'))
     expect(await createHandoffTrail({ directory: linked }).get('sess-1')).toBeUndefined()
+  })
+
+  it('never replaces a newer version’s file, and drops a forgotten computer’s entries', async () => {
+    const dir = await directory()
+    const newer = JSON.stringify({ version: 2, records: { kept: true } })
+    await writeFile(join(dir, 'handoff-trail.json'), newer, { mode: 0o600 })
+    const trail = createHandoffTrail({ directory: dir })
+    // Still answers for this run, from memory.
+    expect(await trail.put({ sourceKey: 'sess-1', hostId: HOST_ID, hostName: 'box', mode: 'code', sessionId: 'sess_a' })).toBeDefined()
+    expect(await trail.get('sess-1')).toBeDefined()
+    await trail.settled()
+    expect(await readFile(join(dir, 'handoff-trail.json'), 'utf8')).toBe(newer)
+
+    const own = await directory()
+    const other = 'c'.repeat(52)
+    const mine = createHandoffTrail({ directory: own })
+    await mine.put({ sourceKey: 'sess-1', hostId: HOST_ID, hostName: 'box', mode: 'code', sessionId: 'sess_a' })
+    await mine.put({ sourceKey: 'sess-2', hostId: other, hostName: 'other', mode: 'code', sessionId: 'sess_b' })
+    expect(await mine.removeHost(HOST_ID)).toBe(1)
+    expect(await mine.removeHost(HOST_ID)).toBe(0)
+    await mine.settled()
+    const text = await readFile(join(own, 'handoff-trail.json'), 'utf8')
+    expect(text).not.toContain(HOST_ID)
+    expect(text).toContain(other)
   })
 })
 

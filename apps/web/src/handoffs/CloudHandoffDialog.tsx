@@ -4,6 +4,7 @@ import { Button, Checkbox, Dialog, Icon, InfoGlyph, InlineNotice, SegmentedContr
 import { AlertCircle, CheckCircle2, CloudUpload, ShieldAlert } from 'lucide-react'
 import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
+import { isUncertain } from '../core/api.ts'
 import { currentShell, shellComputers } from '../core/shell.ts'
 import { dateTime, isActive } from '../format.ts'
 import { readPreferences, setPreference } from '../preferences.ts'
@@ -443,6 +444,9 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
     [selectedComputer?.projects],
   )
   const lastProjectsKeyRef = useRef<string>(directoryProjectsKey)
+  // The directory notices a relay or push change on that computer: ask it again, so the checklist follows the repair.
+  const liveReach = selectedComputer?.reachability
+  const liveReachKey = liveReach ? `${liveReach.relayConfigured}:${liveReach.relayConnected}:${liveReach.pushConfigured}` : ''
 
   useEffect(() => {
     if (!effectiveHostId || !targetOnline) {
@@ -511,7 +515,7 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
     return () => {
       cancelled = true
     }
-  }, [effectiveHostId, targetOnline, localWorkspaceId, directoryProjectsKey, inspectSeq])
+  }, [effectiveHostId, targetOnline, localWorkspaceId, directoryProjectsKey, liveReachKey, inspectSeq])
 
   // Validate existing user selections against BOTH live directory projects AND inspected target data without losing brief.
   const directoryProjectIds = useMemo(
@@ -600,6 +604,7 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
       if (!effectiveHostId || !targetOnline) return
       const hostName = record?.hostName ?? selectedComputer?.name ?? effectiveHostId
       const requestId = retryExisting && record ? record.requestId : crypto.randomUUID()
+      sentRequestId.current = requestId
       const expectedFolder = retryExisting && record ? record.folderId : shownBaseline.folderId
       const expectedCommit = retryExisting && record ? record.expectedCommit : shownBaseline.fullCommit
       setSubmitError('')
@@ -651,11 +656,15 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
     onClose()
   }, [done, sourceKey, onClose])
 
+  // Remember the manner of a handoff this dialog sent, not of a finished one it found on opening.
+  const sentRequestId = useRef<string | undefined>(undefined)
   const doneRequestId = done?.requestId
   const doneFailed = done?.status === 'failed' || done?.status === 'cancelled' || done?.status === 'interrupted'
   useEffect(() => {
-    if (!done || doneFailed) return
-    setPreference('handoffTarget', { hostId: done.hostId, mode: done.mode, worktree: done.useWorktree })
+    if (!done || doneFailed || done.requestId !== sentRequestId.current) return
+    // Only a Code handoff into a project chose the worktree box; anything else keeps the earlier choice.
+    const worktree = done.mode === 'code' && done.workspaceId ? done.useWorktree : (readPreferences().handoffTarget?.worktree ?? true)
+    setPreference('handoffTarget', { hostId: done.hostId, mode: done.mode, worktree })
   }, [doneRequestId])
 
   // What the source repository holds that the handoff leaves here, read once: the dialog is short-lived.
@@ -693,7 +702,8 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
     setStopLocal('asking')
     shell.cancelSession(localSessionId).then(
       () => setStopLocal('asked'),
-      () => setStopLocal('failed'),
+      // A stop whose answer never came may have landed: the session says which, not this dialog.
+      (cause: unknown) => setStopLocal(isUncertain(cause) ? 'asked' : 'failed'),
     )
   }, [localSessionId, stopLocal, shell])
 
@@ -893,7 +903,14 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
             </div>
           </div>
 
-          {lid && targetOnline && <LidCheckPanel key={`${effectiveHostId}:${lid.verdict}`} check={lid} />}
+          {lid && targetOnline && (
+            <LidCheckPanel
+              key={`${effectiveHostId}:${lid.verdict}`}
+              check={lid}
+              busy={inspecting}
+              {...(locked ? {} : { onRecheck: () => setInspectSeq(n => n + 1) })}
+            />
+          )}
 
           {inspecting && (
             <div className="cloud-handoff-loading">
