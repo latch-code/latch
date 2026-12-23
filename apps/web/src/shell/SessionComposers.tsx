@@ -659,7 +659,13 @@ export function SessionComposer({
   }
   const asked = useQuestionDrawer(question, selectedId ?? '', questionActions)
   // A dispatch needs its own explicit decision. The composer still holds the person's next message.
-  const answersQuestion = asked !== undefined && !asked.question.dispatch && !asked.locked && gate.kind === 'open' && !earlierDraft.held
+  const answersQuestion =
+    asked !== undefined
+    && !asked.question.dispatch
+    && !asked.question.canDecline
+    && !asked.locked
+    && gate.kind === 'open'
+    && !earlierDraft.held
   const draftReading = useReading(chosenHarness)
   const startingChoice = selectedId === null ? undefined : shell.startingChoice
   const delegationAccepted = selectedId === null ? undefined : shell.delegation.acceptedForSession(selectedId)
@@ -772,7 +778,10 @@ export function SessionComposer({
     if (!summary) return
     submission.setOverride(summary.id, model && sameModel(model, currentModel) ? undefined : model)
   }
-  const otherOptions = composerOptions(sessionConfig, harnessInfo?.capabilities.models.owner === 'latch')
+  const otherOptions =
+    selectedId === null
+      ? (draftConfig(draftHarness, shownChoice.config)?.config.filter(item => item.category === 'collaboration') ?? [])
+      : composerOptions(sessionConfig, harnessInfo?.capabilities.models.owner === 'latch')
   // A new-context send that did not start has cleared it on the Host already: there is nothing left to keep.
   const hostCleared = current?.contextCleared === true && current.summary.id === selectedId
   const showControls =
@@ -1810,7 +1819,7 @@ export function SessionComposer({
           )
         }
         trailing={
-          showControls && catalog && phone && selectedId !== null && summary ? (
+          showControls && catalog && phone && (selectedId === null || summary) ? (
             <MoreMenu options={otherOptions} disabled={newChoicesLocked} onOption={chooseOption} />
           ) : null
         }

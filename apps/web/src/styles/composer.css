@@ -1914,6 +1914,13 @@ button.prompt-chip {
 .composer-stop > svg {
   flex-shrink: 0;
 }
+.composer-stop[data-recover-text] > span {
+  flex: 1 0 calc(100% - var(--sp-24));
+}
+.composer-stop[data-recover-text] > svg {
+  align-self: flex-start;
+  margin-block-start: var(--sp-4);
+}
 
 /* 其他起点: the folder menu's panel. Rows of 32 with a check slot, the name, and the commit or why it cannot be picked. */
 .worktree-start {

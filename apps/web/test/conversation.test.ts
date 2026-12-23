@@ -956,6 +956,16 @@ describe('the live run', () => {
       phaseText(livePhase({ ...base, ...extra }, { cancelling: false, approvals: 0, hostNow: T0 + 12_000, ...opts }), 'Codex')
     expect(phase({}, { cancelling: true })).toBe('正在停止…')
     expect(phase({}, { approvals: 1 })).toBe('等你处理')
+    const optional = {
+      id: 'q',
+      toolCallId: 't',
+      state: 'pending' as const,
+      prompt: 'Any ideas?',
+      questions: [],
+      nonBlocking: true as const,
+    }
+    expect(phase({ questions: [optional], liveText: '好' })).toBe('正在回复')
+    expect(phase({ questions: [optional] }, { approvals: 1 })).toBe('等你处理')
     expect(
       phase({ messages: [user('u'), tool('t', { state: 'running', tool: { kind: 'execute', input: '{"command":"pnpm test"}' } })] }),
     ).toBe('运行 pnpm test')

@@ -215,6 +215,42 @@
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }
+.message-steered[data-delivery='unknown'] {
+  color: var(--amber);
+}
+.message-steered[data-delivery='not-delivered'] {
+  color: var(--red);
+}
+.message-proposed-plan {
+  align-self: flex-start;
+  width: fit-content;
+}
+.reply-suggestions {
+  display: grid;
+  gap: var(--sp-12);
+  margin-block-start: var(--sp-12);
+  border-inline-start: 2px solid var(--line-strong);
+  padding-inline-start: var(--sp-12);
+  overflow-wrap: anywhere;
+}
+.reply-choice-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-8);
+  margin-block-start: var(--sp-8);
+}
+.reply-choice-row .ui-button {
+  height: auto;
+  max-width: 100%;
+  padding-block: var(--sp-6);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.reply-suggestions-hint {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
 /* How far the prompt has got: quiet and small under the bubble, gone once the agent answers. */
 .message-delivery {
   margin-top: var(--sp-4);

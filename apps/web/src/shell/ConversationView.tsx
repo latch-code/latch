@@ -22,6 +22,7 @@ import { Banner } from '../components/Banner.tsx'
 import { JumpLatest } from '../components/JumpLatest.tsx'
 import { ConversationRail } from '../components/ConversationRail.tsx'
 import { Transcript } from '../components/Transcript.tsx'
+import { ReplyDraftActions } from '../components/MessageRow.tsx'
 import { MoveHistory } from '../conversation/HarnessMove.tsx'
 import { FillPlace } from '../panel/terminal/fills.ts'
 import { isLive, liveMessageId } from '../conversation.ts'
@@ -462,6 +463,29 @@ export function ConversationView({
     && !submission.pending
     && !submission.sending
   const canSendGenUi = canFillGenUi && !active
+  const planning = current?.config?.find(option => option.category === 'collaboration' && option.currentValue === 'plan')
+  const lastMessage = current?.messages.at(-1)
+  const planId = canSendGenUi && planning && current?.summary.status === 'idle' && lastMessage?.proposedPlan ? lastMessage.id : undefined
+  const fillReply = useStableCallback((id: string, text: string) => {
+    if (canFillGenUi && selectedId === id && shell.inputId === id && !frozenAt) fillGenerativeUiPrompt(text)
+  })
+  const leavePlan = useStableCallback(async (id: string, messageId: string, text: string) => {
+    if (selectedId !== id || !planning || planId !== messageId || shell.configBusy.has(id)) return
+    if (await shell.setConfig(planning.id, 'default')) fillReply(id, text)
+  })
+  const replyDraftActions = useMemo(
+    () =>
+      canFillGenUi && selectedId && frozenAt === undefined
+        ? {
+            fill: (text: string) => fillReply(selectedId, text),
+            planId,
+            leavePlan: (text: string) => {
+              if (planId) void leavePlan(selectedId, planId, text)
+            },
+          }
+        : undefined,
+    [canFillGenUi, selectedId, frozenAt, planId, fillReply, leavePlan],
+  )
   const shellPreviews = currentShell()?.previews
   const canRunWidgetScripts = access.local && shellPreviews?.protocolVersion === 1 && shellPreviews?.widgets === true
   const widgetShellNeedsRestart =
@@ -618,6 +642,16 @@ export function ConversationView({
     && current?.summary.imported?.mode === 'native'
     && catalog?.features?.historyImport === 1
     && access.scopes.has('run')
+  const recoverText =
+    stopCode === 'harness-session-lost'
+    && harnessInfo?.capabilities.models.textRecovery === true
+    && access.scopes.has('run')
+    && current
+    && !active
+    && !current.summary.modelRoute
+    && !current.summary.account
+    && current.config?.some(option => option.category === 'model')
+    && !!current.messages.length
   const importedFrom = current?.summary.imported && catalog?.harnesses.find(item => item.id === current.summary.imported!.from)
   const handoffNonce = useRef(0)
   // The text last selected in the conversation and the messages it lies in: a message action takes it along.
@@ -1062,54 +1096,56 @@ export function ConversationView({
                                         />
                                       )}
                                       <ReplyQuoteSource.Provider value={replyQuoteSource!}>
-                                        <SentCatalogue.Provider value={sentCatalogue}>
-                                          <BatchProvider shell={shell} returned={returned} renderResult={renderResult}>
-                                            <Transcript
-                                              detail={current}
-                                              refreshingHistory={historyRefresh !== undefined}
-                                              retained={shell.retainedDetail}
-                                              projectSessionContext={projectContext}
-                                              live={shell.liveDetail}
-                                              observeStream={showTranscript && frozenAt === undefined}
-                                              projection={projection}
-                                              wrapSourceTurn={sourceReplies.wrapTurn}
-                                              replyViewport={reading.containerRef}
-                                              getReadingMessageId={reading.getReadingMessageId}
-                                              onSource={choose}
-                                              failureSteps={failureSteps}
-                                              checkUnknown={access.scopes.has('run')}
-                                              onFailureStep={handleFailureStep}
-                                              onCopyError={handleCopyError}
-                                              {...(canEditFrom ? { onEditFrom: handleEditFrom } : {})}
-                                              onFork={canFork ? handleFork : undefined}
-                                              approvals={approvals}
-                                              harnessName={harnessName}
-                                              startingModel={startingModel}
-                                              {...(speaker ? { speaker } : {})}
-                                              login={transcriptLogin}
-                                              harness={topHarness}
-                                              demo={demo}
-                                              active={active}
-                                              changes={transcriptChanges}
-                                              {...(current.summary.personal ? {} : { onStopSubagent: shell.stopSubagent })}
-                                              onReveal={reading.reveal}
-                                              onInspectSubagent={shell.inspectSubagent}
-                                              contextToolMessageId={shell.contextToolMessageId}
-                                              findOpen={findOpen}
-                                              revealMessageId={shell.revealMessageId}
-                                              newMarkMessageId={current.summary.id === selectedId ? shell.newMark : null}
-                                              {...(handing ? { onHandoff: handOff } : {})}
-                                              {...(stableOwnTeams ? { teams: stableOwnTeams } : {})}
-                                              {...(transcriptPlaced ? { placed: transcriptPlaced } : {})}
-                                              {...(frozenAt !== undefined ? { frozenAt } : {})}
-                                              cancelling={cancelState === 'cancelling'}
-                                              coarse={coarse}
-                                              providerName={providerName}
-                                              {...(fallbackStart !== undefined ? { fallbackStart } : {})}
-                                              {...(retry ? { retry } : {})}
-                                            />
-                                          </BatchProvider>
-                                        </SentCatalogue.Provider>
+                                        <ReplyDraftActions.Provider value={replyDraftActions}>
+                                          <SentCatalogue.Provider value={sentCatalogue}>
+                                            <BatchProvider shell={shell} returned={returned} renderResult={renderResult}>
+                                              <Transcript
+                                                detail={current}
+                                                refreshingHistory={historyRefresh !== undefined}
+                                                retained={shell.retainedDetail}
+                                                projectSessionContext={projectContext}
+                                                live={shell.liveDetail}
+                                                observeStream={showTranscript && frozenAt === undefined}
+                                                projection={projection}
+                                                wrapSourceTurn={sourceReplies.wrapTurn}
+                                                replyViewport={reading.containerRef}
+                                                getReadingMessageId={reading.getReadingMessageId}
+                                                onSource={choose}
+                                                failureSteps={failureSteps}
+                                                checkUnknown={access.scopes.has('run')}
+                                                onFailureStep={handleFailureStep}
+                                                onCopyError={handleCopyError}
+                                                {...(canEditFrom ? { onEditFrom: handleEditFrom } : {})}
+                                                onFork={canFork ? handleFork : undefined}
+                                                approvals={approvals}
+                                                harnessName={harnessName}
+                                                startingModel={startingModel}
+                                                {...(speaker ? { speaker } : {})}
+                                                login={transcriptLogin}
+                                                harness={topHarness}
+                                                demo={demo}
+                                                active={active}
+                                                changes={transcriptChanges}
+                                                {...(current.summary.personal ? {} : { onStopSubagent: shell.stopSubagent })}
+                                                onReveal={reading.reveal}
+                                                onInspectSubagent={shell.inspectSubagent}
+                                                contextToolMessageId={shell.contextToolMessageId}
+                                                findOpen={findOpen}
+                                                revealMessageId={shell.revealMessageId}
+                                                newMarkMessageId={current.summary.id === selectedId ? shell.newMark : null}
+                                                {...(handing ? { onHandoff: handOff } : {})}
+                                                {...(stableOwnTeams ? { teams: stableOwnTeams } : {})}
+                                                {...(transcriptPlaced ? { placed: transcriptPlaced } : {})}
+                                                {...(frozenAt !== undefined ? { frozenAt } : {})}
+                                                cancelling={cancelState === 'cancelling'}
+                                                coarse={coarse}
+                                                providerName={providerName}
+                                                {...(fallbackStart !== undefined ? { fallbackStart } : {})}
+                                                {...(retry ? { retry } : {})}
+                                              />
+                                            </BatchProvider>
+                                          </SentCatalogue.Provider>
+                                        </ReplyDraftActions.Provider>
                                       </ReplyQuoteSource.Provider>
                                       {projectOwner && shell.agentBatches.source === projectOwner && <BatchReadError shell={shell} />}
                                       {mentions?.readError && (
@@ -1161,10 +1197,30 @@ export function ConversationView({
                     <p
                       className="composer-stop"
                       data-secure=""
+                      data-recover-text={recoverText ? '' : undefined}
                       data-tone={stopCode === 'permission-drift' ? 'err' : stopCode === 'permission-unverified' ? 'warn' : undefined}
                       role="status">
                       <ShieldAlertGlyph size={14} aria-hidden="true" />
-                      <span>{stopText}</span>
+                      <span>
+                        {stopText}
+                        {recoverText && (
+                          <>
+                            <br />
+                            {RECOVERY_COPY.recoverHint}
+                          </>
+                        )}
+                      </span>
+                      {recoverText && current && (
+                        <Button
+                          size="xs"
+                          icon={HistoryGlyph}
+                          disabled={
+                            shell.configBusy.has(current.summary.id) || shell.configFeedback.get(current.summary.id)?.kind === 'unknown'
+                          }
+                          onClick={() => void shell.reseedSession()}>
+                          {RECOVERY_COPY.recoverText}
+                        </Button>
+                      )}
                       {stopRetry && (
                         <Button size="xs" onClick={retryStopped}>
                           {APPROVAL_COPY.retry}

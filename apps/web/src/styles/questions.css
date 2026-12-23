@@ -307,8 +307,30 @@
 
 .question-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--sp-8);
+}
+
+.question-decline {
+  margin-inline-end: auto;
+}
+
+.question-input {
+  min-width: 0;
+}
+
+.question-input textarea.ui-input {
+  min-height: 64px;
+  max-height: min(22dvh, 160px);
+}
+
+.question-result.question-declined {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  color: var(--muted);
+  font-size: var(--fs-caption);
 }
 
 /* The same choices fit a conversation, a workbench card and the Agent's settings pane. */

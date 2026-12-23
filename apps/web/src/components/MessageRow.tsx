@@ -289,6 +289,58 @@ export function AuthorLine({
 
 export const TurnEditLocked = createContext(false)
 
+export const ReplyDraftActions = createContext<
+  | {
+      fill(text: string): void
+      planId?: string
+      leavePlan(text: string): void
+    }
+  | undefined
+>(undefined)
+
+function ReplySuggestions({ message }: { message: Message }) {
+  const actions = useContext(ReplyDraftActions)
+  if (message.proposedPlan)
+    return actions?.planId === message.id ? (
+      <div className="reply-choice-row">
+        <Button size="sm" variant="outline" onClick={() => actions.leavePlan(COPY.planInstruction)}>
+          {COPY.planDraft}
+        </Button>
+      </div>
+    ) : null
+  return (
+    <div className="reply-suggestions">
+      {message.suggestedQuestions?.map(({ title, options }, index) => (
+        <div role="group" aria-label={title} key={index}>
+          {title !== message.text.trim() && (
+            <p>
+              <VisibleText text={title} />
+            </p>
+          )}
+          <div className="reply-choice-row">
+            {options.map((option, at) => (
+              <Button
+                key={at}
+                size="sm"
+                variant="outline"
+                disabled={!actions}
+                onClick={() => actions?.fill(COPY.suggestion(title, option))}>
+                <VisibleText text={option} />
+              </Button>
+            ))}
+            {!options.length && actions && (
+              <Button size="sm" variant="outline" onClick={() => actions.fill(COPY.suggestion(title, ''))}>
+                {COPY.replyQuestion}
+              </Button>
+            )}
+          </div>
+        </div>
+      ))}
+      {actions && <p className="reply-suggestions-hint">{COPY.draftSuggestion}</p>}
+    </div>
+  )
+}
+
 function EditTurnButton({ message, onEdit }: { message: Message; onEdit: (message: Message) => void }) {
   const locked = useContext(TurnEditLocked)
   return (
@@ -328,6 +380,17 @@ function UserMessage({
 }) {
   const at = parseTime(message.createdAt)
   const queuedAt = parseTime(message.queuedAt)
+  const steer = message.steerDelivery
+  const steerCopy =
+    steer === 'consumed'
+      ? [COPY.steerConsumed, COPY.steerConsumedTip]
+      : steer === 'not-delivered'
+        ? [COPY.steerRejected, COPY.steerRejectedTip]
+        : steer === 'unknown'
+          ? [COPY.steerUnconfirmed, COPY.steerUnconfirmedTip]
+          : steer === 'pending'
+            ? [COPY.steerPending, COPY.steerPendingTip]
+            : undefined
   const [shown, setShown] = useState(false)
   const bubble = useRef<HTMLDivElement>(null)
   const prompt = useRef<HTMLDivElement>(null)
@@ -367,9 +430,9 @@ function UserMessage({
         </Tooltip>
       )}
       {message.steered && (
-        <Tooltip content={COPY.steeredTip(voice ?? 'Harness')}>
-          <p className="message-change-note message-steered" tabIndex={0}>
-            {COPY.steered}
+        <Tooltip content={steerCopy?.[1] ?? COPY.steeredTip(voice ?? 'Harness')}>
+          <p className="message-change-note message-steered" tabIndex={0} data-delivery={steer}>
+            {steerCopy?.[0] ?? COPY.steered}
           </p>
         </Tooltip>
       )}
@@ -562,6 +625,7 @@ function AssistantMessage({
       data-message-id={message.id}
       aria-label={streaming ? COPY.live : undefined}>
       <MessageAttachments attachments={message.attachments} output inline />
+      {message.proposedPlan && <Badge className="message-proposed-plan">{COPY.proposedPlan}</Badge>}
       {message.text && (
         <div
           ref={stream}
@@ -573,6 +637,7 @@ function AssistantMessage({
         </div>
       )}
       {message.text && <CodeSideTextQuestion kind="message" messageId={message.id} raw={message.text} source={stream} ask={!frozen} />}
+      {!streaming && (message.suggestedQuestions || message.proposedPlan) && <ReplySuggestions message={message} />}
     </article>
   )
 }
@@ -691,5 +756,8 @@ export const MessageRow = memo(
     && a.message.attachments === b.message.attachments
     && a.message.fileRefs === b.message.fileRefs
     && a.message.origin === b.message.origin
-    && a.message.steered === b.message.steered,
+    && a.message.suggestedQuestions === b.message.suggestedQuestions
+    && a.message.proposedPlan === b.message.proposedPlan
+    && a.message.steered === b.message.steered
+    && a.message.steerDelivery === b.message.steerDelivery,
 )

@@ -98,6 +98,7 @@ import { setPreference } from '../preferences.ts'
 import { requestLeave } from '../preview/editDrafts.ts'
 import {
   NOTICE_COPY,
+  RECOVERY_COPY,
   describeFailure,
   isSessionStopCode,
   SESSION_STOP_LABEL,
@@ -489,6 +490,8 @@ export function useSessionController({
       const code = cause.code
       setStopped(previous => new Map(previous).set(sessionId, code))
       setRefused(previous => new Map(previous).set(sessionId, what))
+      // The lost-session notice explains what went wrong and offers recovery in place of a second generic error.
+      if (code === 'harness-session-lost') return true
     }
   }
   const clearHomeRefused = (sessionId: string) =>
@@ -498,20 +501,23 @@ export function useSessionController({
       next.delete(sessionId)
       return next
     })
-  /** A mode that could not be read this once clears when something is tried again; the Host says if it still cannot. */
-  const clearUnverified = (sessionId: string) => {
-    if (stopped.get(sessionId) !== 'permission-unverified') return
+  const clearStop = (sessionId: string, reason: SessionStopCode) => {
+    if (stopped.get(sessionId) !== reason) return
     setStopped(previous => {
+      if (previous.get(sessionId) !== reason) return previous
       const next = new Map(previous)
       next.delete(sessionId)
       return next
     })
     setRefused(previous => {
+      if (previous.get(sessionId) !== refused.get(sessionId)) return previous
       const next = new Map(previous)
       next.delete(sessionId)
       return next
     })
   }
+  /** A mode that could not be read this once clears when something is tried again; the Host says if it still cannot. */
+  const clearUnverified = (sessionId: string) => clearStop(sessionId, 'permission-unverified')
   const creating = inputId === null && creator
   const currentTarget = targetKeyFor(inputId, creating)
   const homeTarget: SubmissionTargetKey = creator ? 'creator' : 'new'
@@ -2032,7 +2038,8 @@ export function useSessionController({
   })
 
   /** The Harness's own name for a value of one of the open session's options. */
-  const valueName = (configId: string, value: string, account?: string) => {
+  const valueName = ({ configId, value, account, reseed }: ConfigRequest) => {
+    if (reseed) return RECOVERY_COPY.recoverText
     const option = current?.config?.find(item => item.id === configId)
     // A move to another account names the model as that account lists it, and the account.
     const target = account === undefined ? undefined : catalog?.harnesses.find(item => item.id === account)
@@ -2058,7 +2065,7 @@ export function useSessionController({
     kind: 'unknown',
     message: COPY.configUnknown,
     configId: request.configId,
-    valueName: valueName(request.configId, request.value, request.account),
+    valueName: valueName(request),
     at,
   })
   // An answer to a change that may take a Harness's process start and its own reply; the Host gives up first.
@@ -2076,8 +2083,8 @@ export function useSessionController({
   }
 
   /**
-   * 带文字记录重新开始: the agent refused its own record of the session after an account move, so the session starts a new
-   * native session on the account it runs as, with the Host's text record, keeping the model it is on.
+   * The Harness lost or refused its own record. Start afresh on this account and model, carrying the Host's text
+   * record with the next message the person chooses to send.
    */
   const reseedSession = async () => {
     const option = current?.summary.id === selectedId ? current?.config?.find(item => item.category === 'model') : undefined
@@ -2111,6 +2118,7 @@ export function useSessionController({
       })
       applied = true
       configRequests.current.settle(id, request)
+      if (request.reseed) clearStop(id, 'harness-session-lost')
       await refresh()
     } catch (cause) {
       configRequests.current.settle(id, request, cause)
@@ -2152,12 +2160,13 @@ export function useSessionController({
 
   const settleShown = (id: string, request: ConfigRequest, state: string | undefined, config: readonly SessionConfigOption[]) => {
     if (!configRequests.current.reconcile(id, request, config, state)) return false
+    if (request.reseed && state === 'applied') clearStop(id, 'harness-session-lost')
     setConfigFeedback(previous => {
       const updated = new Map(previous)
       if (state === 'failed')
         updated.set(id, {
           kind: 'failed',
-          message: COPY.settingNotApplied(valueName(request.configId, request.value, request.account)),
+          message: COPY.settingNotApplied(valueName(request)),
           configId: request.configId,
         })
       else updated.delete(id)
@@ -2700,7 +2709,7 @@ export function useSessionController({
       ? COPY.pending
       : gate.kind === 'stopped'
         ? COPY.noInput
-        : askedQuestion && gate.kind === 'open'
+        : askedQuestion && !askedQuestion.canDecline && gate.kind === 'open'
           ? askedQuestion.dispatch
             ? COPY.dispatchHint
             : COPY.answer

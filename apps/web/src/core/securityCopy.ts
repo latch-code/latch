@@ -1737,10 +1737,15 @@ export const RECOVERY_COPY = defineCopy(
   {
     folderMissing: (project: string) => `项目文件夹「${project}」找不到了`,
     continueInNew: '在新会话中继续',
+    recoverText: '带文字记录重新开始',
+    recoverHint: '保留当前对话。下次发送时会把文字记录带给原账号，不会自动重发。',
   },
   {
     folderMissing: (project: string) => `Project folder “${project}” cannot be found`,
     continueInNew: 'Continue in new session',
+    recoverText: 'Start over with a text record',
+    recoverHint:
+      'Keep this conversation. Your next message will carry the text history to a new session on the same account. Nothing is resent automatically.',
   },
 )
 

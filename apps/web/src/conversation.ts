@@ -1619,7 +1619,7 @@ export interface LivePhaseOptions {
 export function livePhase(detail: TaskDetail, opts: LivePhaseOptions): LivePhase {
   const activity = detail.activity
   if (opts.cancelling || activity?.phase === 'cancelling') return { kind: 'cancelling' }
-  if (detail.questions?.length) return { kind: 'question' }
+  if (detail.questions?.some(question => !question.nonBlocking)) return { kind: 'question' }
   if (opts.approvals > 0 || detail.summary.status === 'waiting-approval' || activity?.phase === 'approval') return { kind: 'approval' }
   const { trailing } = opts.messageFacts ?? runMessageFacts(detail.messages)
   if (trailing) return { kind: 'tool', text: toolText(trailing) }

@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   looksSecret,
+  questionNumber,
   type AgentQuestion,
   type DispatchSelection,
   type QuestionAnswer,
@@ -8,7 +9,19 @@ import {
   type QuestionResult,
   type QuestionSubmission,
 } from '@latch-code/protocol'
-import { Badge, Button, ChevronRightGlyph, Drawer, EditGlyph, Icon, InlineNotice, Kbd, MessageGlyph } from '@latch-code/ui'
+import {
+  Badge,
+  Button,
+  ChevronRightGlyph,
+  Drawer,
+  EditGlyph,
+  Icon,
+  InlineNotice,
+  Kbd,
+  MessageGlyph,
+  TextAreaField,
+  TextField,
+} from '@latch-code/ui'
 import { ApiError, inlineError, MessageError } from '../core/api.ts'
 import { storageScope } from '../core/apiHost.ts'
 import { useApi } from '../core/hostScope.tsx'
@@ -27,6 +40,7 @@ import {
 const COPY = defineCopy(
   {
     cannotSaveDraft: '本设备无法保存回答草稿，请允许站点存储后重试。',
+    sensitiveAnswer: '回答里可能有密钥或凭据，请移除后再提交。当前内容不会保存为草稿。',
     cannotSaveAnswer: '本设备无法保存这次提交，请允许站点存储后重试。',
     badReceipt: '回答回执不匹配，请重试这次提交',
     answeredOtherDevice: '这个问题已在另一台设备回答',
@@ -37,6 +51,20 @@ const COPY = defineCopy(
     multiple: '可多选',
     recommended: '推荐',
     other: '其他…',
+    inlineAnswer: '你的回答',
+    note: '补充说明',
+    optional: '可跳过',
+    nonBlocking: '不影响当前执行',
+    skip: '跳过本题',
+    decline: '不回答',
+    declineAll: '整组不回答',
+    declined: '已跳过提问',
+    retryDecline: '重试跳过',
+    integer: '请填写整数',
+    number: '请填写数字',
+    min: (n: number) => `最小值 ${n}`,
+    max: (n: number) => `最大值 ${n}`,
+    fixAnswer: '这份回答未被接受。请检查题目和选项后重新提交。',
     finishEditing: '先保存或取消排队消息的编辑',
     notAllowed: '此设备没有回答权限。',
     answeredElsewhere: '已在别处回答',
@@ -61,6 +89,7 @@ const COPY = defineCopy(
   },
   {
     cannotSaveDraft: 'This device cannot save the answer draft. Allow site storage and try again.',
+    sensitiveAnswer: 'Remove possible keys or credentials before submitting. This text will not be saved to the draft.',
     cannotSaveAnswer: 'This device cannot save this answer. Allow site storage and try again.',
     badReceipt: 'The answer receipt did not match. Retry this answer.',
     answeredOtherDevice: 'Another device answered this question',
@@ -71,6 +100,20 @@ const COPY = defineCopy(
     multiple: 'Choose any',
     recommended: 'Recommended',
     other: 'Other…',
+    inlineAnswer: 'Your answer',
+    note: 'Add a note',
+    optional: 'Optional',
+    nonBlocking: 'Work continues',
+    skip: 'Skip question',
+    decline: 'Decline',
+    declineAll: 'Decline all',
+    declined: 'Question skipped',
+    retryDecline: 'Retry decline',
+    integer: 'Enter an integer',
+    number: 'Enter a number',
+    min: (n: number) => `Minimum ${n}`,
+    max: (n: number) => `Maximum ${n}`,
+    fixAnswer: 'This answer was not accepted. Check the questions and choices, then submit again.',
     finishEditing: 'Save or cancel your queue edit first',
     notAllowed: 'This device cannot answer questions.',
     answeredElsewhere: 'Answered elsewhere',
@@ -165,15 +208,21 @@ interface Draft {
 
 /** A sensitive edit stays in memory. A confirmed selection already passed validation and must replay byte for byte. */
 export function storedQuestionDraft(value: Draft): string {
-  if (!value.dispatch || value.pending?.dispatch) return JSON.stringify(value)
-  return JSON.stringify(value, (key, item: unknown) => (key === 'goal' && typeof item === 'string' && looksSecret(item) ? '' : item))
+  if (value.pending?.dispatch) return JSON.stringify(value)
+  return JSON.stringify(value, (key, item: unknown) =>
+    (key === 'goal' || key === 'other') && typeof item === 'string' && looksSecret(item) ? '' : item,
+  )
 }
 
 function emptyDraft(question: AgentQuestion): Draft {
   return {
     step: 0,
-    answers: question.questions.map(item => ({ questionId: item.id, optionIds: [] })),
-    other: [],
+    answers: question.questions.map(item => ({
+      questionId: item.id,
+      optionIds: [],
+      ...(item.initialText ? { other: item.initialText } : {}),
+    })),
+    other: question.questions.filter(item => item.initialText).map(item => item.id),
     ...(question.dispatch ? { dispatch: initialDispatchSelection(question.dispatch) } : {}),
   }
 }
@@ -270,6 +319,8 @@ export interface QuestionDrawerState {
   choose: (optionId: string) => void
   /** The composer's text as the answer to the current question. */
   answerOther: (text: string) => void
+  editAnswer: (text: string | undefined) => void
+  decline: () => void
   changeDispatch: (next: DispatchSelection) => void
   decideDispatch: (decision: 'confirm' | 'cancel') => void
   back: () => void
@@ -293,10 +344,12 @@ export function useQuestionDrawer(
   const update = (changes: Partial<SharedAnswer>) => store.update({ ...store.get(), ...changes })
   const answers = (value: Draft, index: number) => {
     const answer = value.answers[index]!
-    return (
-      (answer.optionIds.length > 0 || value.other.includes(answer.questionId))
-      && (!value.other.includes(answer.questionId) || !!answer.other?.trim())
-    )
+    const field = question.questions[index]
+    if (!value.other.includes(answer.questionId)) return answer.optionIds.length > 0 || !!field.optional
+    if (!answer.other?.trim()) return (field.input === 'note' && answer.optionIds.length > 0) || !!field.optional
+    if (looksSecret(answer.other)) return false
+    if (field.input === 'integer' || field.input === 'number') return questionNumber(field, answer.other) !== undefined
+    return field.input !== 'options'
   }
   const locked = busy || !!draft.pending || question.state === 'answering' || !actions.canAnswer
   const save = (value: Draft) => {
@@ -310,20 +363,22 @@ export function useQuestionDrawer(
       update({ error: () => COPY.cannotSaveDraft })
     }
   }
-  const send = async (value: Draft, decision?: 'confirm' | 'cancel') => {
+  const send = async (value: Draft, decision?: 'confirm' | 'cancel', decline = false) => {
     const latest = store.get()
     if (latest.busy || !actions.canAnswer || latest.draft !== draft) return
     const choice = question.dispatch && value.dispatch && decision ? dispatchAnswer(value.dispatch, decision) : undefined
     if (question.dispatch && !latest.draft.pending && !choice) return
-    const submission = latest.draft.pending ?? {
+    const submission: QuestionSubmission = latest.draft.pending ?? {
       requestId: crypto.randomUUID(),
-      answers:
-        choice?.answers
-        ?? value.answers.map(answer => ({
-          questionId: answer.questionId,
-          optionIds: answer.optionIds,
-          ...(value.other.includes(answer.questionId) ? { other: answer.other?.trim() ?? '' } : {}),
-        })),
+      ...(decline ? { decline: true } : {}),
+      answers: decline
+        ? []
+        : (choice?.answers
+          ?? value.answers.map(answer => ({
+            questionId: answer.questionId,
+            optionIds: answer.optionIds,
+            ...(value.other.includes(answer.questionId) && answer.other?.trim() ? { other: answer.other.trim() } : {}),
+          }))),
       ...(choice?.dispatch ? { dispatch: choice.dispatch } : {}),
     }
     const pending = { ...value, pending: submission }
@@ -354,7 +409,13 @@ export function useQuestionDrawer(
         await actions.onChanged().catch(() => {})
         return
       }
-      const refusal = !accepted && question.dispatch && dispatchRefusal(cause, !!latest.draft.pending)
+      const refusal =
+        !accepted
+        && (question.dispatch
+          ? dispatchRefusal(cause, !!latest.draft.pending)
+          : cause instanceof ApiError && cause.status === 400 && cause.code === 'question-invalid'
+            ? () => COPY.fixAnswer
+            : undefined)
       if (refusal) {
         const editable = { ...value }
         delete editable.pending
@@ -373,6 +434,7 @@ export function useQuestionDrawer(
   }
   /** One answer settled: the next question, or, after the last, the whole answer goes. */
   const advance = (value: Draft) => {
+    if (!answers(value, value.step)) return
     if (value.step < question.questions.length - 1) save({ ...value, step: value.step + 1 })
     else if (value.answers.every((_, index) => answers(value, index))) void send(value)
     else save(value)
@@ -401,11 +463,30 @@ export function useQuestionDrawer(
             draft.other.includes(current.id),
           ),
         )
-      } else advance(withAnswer({ optionIds: [optionId], other: undefined }, false))
+      } else {
+        const note = current.input === 'note' && draft.other.includes(current.id)
+        const deselect = (current.input === 'note' || current.optional) && answer.optionIds.includes(optionId)
+        const next = withAnswer({ optionIds: deselect ? [] : [optionId], ...(note ? {} : { other: undefined }) }, note)
+        if (current.input === 'note' || current.optional || (question.canDecline && draft.step === question.questions.length - 1))
+          save(next)
+        else advance(next)
+      }
     },
     answerOther: text => {
       if (locked || question.dispatch) return
+      if (looksSecret(text)) {
+        update({ error: () => COPY.sensitiveAnswer })
+        return
+      }
       advance(withAnswer({ other: text.slice(0, 2000), optionIds: current.multiple ? answer.optionIds : [] }, true))
+    },
+    editAnswer: text => {
+      if (locked || question.dispatch || current.input === 'options') return
+      const keep = current.multiple || current.input === 'note'
+      save(withAnswer({ other: text, optionIds: keep ? answer.optionIds : [] }, text !== undefined))
+    },
+    decline: () => {
+      if (!locked && !question.dispatch && question.canDecline) void send(draft, undefined, true)
     },
     changeDispatch: dispatch => {
       if (!locked && question.dispatch) save({ ...draft, dispatch })
@@ -429,8 +510,8 @@ export function useQuestionDrawer(
 
 /**
  * The agent's question, attached above the composer: who asks, 1/2, and the options as buttons with their number keys.
- * 其他… hands over to the composer, where what is written answers this question. A choice on a single-choice question
- * answers it at once, so options arm as an approval's buttons do; several choices wait for 提交.
+ * Harness forms keep typed answers inside the card. Existing composer-based questions retain their earlier draft.
+ * Arm new options like an approval, even where picking one only advances to the next question.
  */
 export function QuestionDrawer({
   state,
@@ -461,10 +542,10 @@ export function QuestionDrawer({
   const titleId = useId()
   const card = useRef<HTMLElement>(null)
   const pageKeys = presentation !== 'workbench' || firstKeys
-  const [numeric, setNumeric] = useState(false)
+  const [showNumbers, setShowNumbers] = useState(false)
   useEffect(() => {
     if (question.dispatch) return undefined
-    const read = () => setNumeric(numberKeysAt(card.current, document.activeElement, pageKeys))
+    const read = () => setShowNumbers(numberKeysAt(card.current, document.activeElement, pageKeys))
     read()
     const events = ['focusin', 'focusout', 'input', 'toggle'] as const
     for (const name of events) document.addEventListener(name, read, true)
@@ -502,6 +583,37 @@ export function QuestionDrawer({
   const prompt = question.dispatch ? undefined : meaningfulQuestionPrompt(question, current.label)
   const otherSelected = draft.other.includes(current.id)
   const savedOther = otherSelected ? answer.other?.trim() : undefined
+  const inline = question.canDecline === true && !question.dispatch
+  const numeric = current.input === 'integer' || current.input === 'number'
+  const allowsText = current.input !== 'options'
+  const note = current.input === 'note' && answer.optionIds.length > 0
+  const showField = inline && allowsText && (otherSelected || !options.length)
+  const showNext = current.multiple || (inline && (last || showField || current.input === 'note' || !!current.optional))
+  const range = [
+    current.minimum !== undefined ? COPY.min(current.minimum) : '',
+    current.maximum !== undefined ? COPY.max(current.maximum) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  const numberHint = [current.input === 'integer' ? COPY.integer : COPY.number, range].filter(Boolean).join(' · ')
+  const focusAnswer = useRef(false)
+  useEffect(() => {
+    if (showField && focusAnswer.current) card.current?.querySelector<HTMLElement>('.question-input .ui-input')?.focus()
+    focusAnswer.current = false
+  }, [showField])
+  const advanceOnEnter = (event: React.KeyboardEvent) => {
+    if (
+      event.nativeEvent.isComposing
+      || event.key !== 'Enter'
+      || event.repeat
+      || event.shiftKey
+      || (!numeric && !event.metaKey && !event.ctrlKey)
+    )
+      return
+    event.preventDefault()
+    event.stopPropagation()
+    if (armed && !locked && state.complete) state.next()
+  }
   return (
     <Drawer
       ref={card}
@@ -518,6 +630,7 @@ export function QuestionDrawer({
           <Icon icon={MessageGlyph} size={16} />
         </span>
         <div className="question-title-group">
+          {question.nonBlocking && <span className="question-asker">{COPY.nonBlocking}</span>}
           {!presentation && (
             <span className="question-asker">
               {asker}
@@ -528,8 +641,9 @@ export function QuestionDrawer({
             <VisibleText text={question.dispatch ? dispatchTitle : current.label} />
           </p>
         </div>
-        {(current.multiple || question.questions.length > 1) && (
+        {(current.multiple || current.optional || question.questions.length > 1) && (
           <div className="question-badges">
+            {current.optional && <Badge>{COPY.optional}</Badge>}
             {current.multiple && <Badge>{COPY.multiple}</Badge>}
             {question.questions.length > 1 && (
               <span className="question-count">
@@ -558,7 +672,7 @@ export function QuestionDrawer({
           onChange={state.changeDispatch}
         />
       )}
-      {canAnswer && !question.dispatch && (
+      {canAnswer && !question.dispatch && (!inline || options.length > 0) && (
         <div
           className="question-options"
           role="group"
@@ -574,7 +688,7 @@ export function QuestionDrawer({
           {options.map((option, index) => {
             const checked = answer.optionIds.includes(option.id)
             const parsed = parseOptionLabel(option.label)
-            const shortcutActive = index < 9 && armed && !locked && numeric
+            const shortcutActive = index < 9 && armed && !locked && showNumbers
             return (
               <button
                 key={option.id}
@@ -611,33 +725,84 @@ export function QuestionDrawer({
               </button>
             )
           })}
-          <button
-            type="button"
-            className="question-option question-other"
-            disabled={locked || !onOther}
-            aria-label={COPY.other}
-            aria-pressed={otherSelected ? true : undefined}
-            onClick={onOther}>
-            <span className="question-other-icon" data-checked={otherSelected ? '' : undefined} aria-hidden="true">
-              <Icon icon={EditGlyph} size={14} />
-            </span>
-            <span className="question-option-body">
-              <span className="question-option-title">{COPY.other}</span>
-              {!onOther && <span className="question-option-description">{COPY.finishEditing}</span>}
-              {savedOther && (
-                <span className="question-option-description">
-                  <VisibleText text={savedOther} />
-                </span>
-              )}
-            </span>
-          </button>
+          {allowsText && (
+            <button
+              type="button"
+              className="question-option question-other"
+              disabled={locked || (!inline && !onOther)}
+              aria-label={note ? COPY.note : COPY.other}
+              aria-pressed={otherSelected ? true : undefined}
+              aria-expanded={inline ? showField : undefined}
+              onClick={
+                inline
+                  ? () => {
+                      if (showField && answer.other) {
+                        card.current?.querySelector<HTMLElement>('.question-input .ui-input')?.focus()
+                        return
+                      }
+                      focusAnswer.current = !showField
+                      state.editAnswer(showField ? undefined : '')
+                    }
+                  : onOther
+              }>
+              <span className="question-other-icon" data-checked={otherSelected ? '' : undefined} aria-hidden="true">
+                <Icon icon={EditGlyph} size={14} />
+              </span>
+              <span className="question-option-body">
+                <span className="question-option-title">{note ? COPY.note : COPY.other}</span>
+                {!inline && !onOther && <span className="question-option-description">{COPY.finishEditing}</span>}
+                {!inline && savedOther && (
+                  <span className="question-option-description">
+                    <VisibleText text={savedOther} />
+                  </span>
+                )}
+              </span>
+            </button>
+          )}
         </div>
       )}
+      {canAnswer
+        && showField
+        && (numeric ? (
+          <TextField
+            key={current.id}
+            className="question-input"
+            label={COPY.inlineAnswer}
+            value={answer.other ?? ''}
+            disabled={locked}
+            inputMode="decimal"
+            maxLength={2000}
+            autoComplete="off"
+            hint={numberHint}
+            error={savedOther && !state.complete ? numberHint : undefined}
+            onChange={event => state.editAnswer(event.currentTarget.value)}
+            onKeyDown={advanceOnEnter}
+          />
+        ) : (
+          <TextAreaField
+            key={current.id}
+            className="question-input"
+            label={note ? COPY.note : COPY.inlineAnswer}
+            rows={2}
+            value={answer.other ?? ''}
+            disabled={locked}
+            maxLength={2000}
+            autoComplete="off"
+            onChange={event => state.editAnswer(event.currentTarget.value)}
+            onKeyDown={advanceOnEnter}
+          />
+        ))}
+      {canAnswer && showField && savedOther && looksSecret(savedOther) && <InlineNotice tone="error">{COPY.sensitiveAnswer}</InlineNotice>}
       {!canAnswer && <InlineNotice>{disabledReason ?? COPY.notAllowed}</InlineNotice>}
       {question.state === 'answering' && !draft.pending && <InlineNotice>{COPY.answeredElsewhere}</InlineNotice>}
       {state.error && <InlineNotice tone="error">{state.error}</InlineNotice>}
-      {canAnswer && (question.dispatch || current.multiple || draft.step > 0 || draft.pending) && (
+      {canAnswer && (question.dispatch || inline || current.multiple || draft.step > 0 || draft.pending) && (
         <div className="question-actions">
+          {inline && !draft.pending && (
+            <Button className="question-decline" size="sm" variant="ghost" disabled={!armed || locked} onClick={state.decline}>
+              {question.questions.length > 1 ? COPY.declineAll : COPY.decline}
+            </Button>
+          )}
           {draft.step > 0 && !draft.pending && (
             <Button size="sm" variant="outline" disabled={state.busy} onClick={state.back}>
               {COPY.previous}
@@ -645,7 +810,13 @@ export function QuestionDrawer({
           )}
           {draft.pending ? (
             <Button size="sm" variant="primary" loading={state.busy} disabled={!!question.dispatch && !armed} onClick={state.send}>
-              {question.dispatch ? (draft.pending.dispatch ? COPY.retryDispatch : COPY.retryCancel) : COPY.retry}
+              {question.dispatch
+                ? draft.pending.dispatch
+                  ? COPY.retryDispatch
+                  : COPY.retryCancel
+                : draft.pending.decline
+                  ? COPY.retryDecline
+                  : COPY.retry}
             </Button>
           ) : question.dispatch ? (
             <>
@@ -660,9 +831,9 @@ export function QuestionDrawer({
                 {confirmLabel}
               </Button>
             </>
-          ) : current.multiple ? (
-            <Button size="sm" variant="primary" loading={state.busy} disabled={!state.complete || locked} onClick={state.next}>
-              {last ? COPY.submit : COPY.next}
+          ) : showNext ? (
+            <Button size="sm" variant="primary" loading={state.busy} disabled={!armed || !state.complete || locked} onClick={state.next}>
+              {current.optional && !answer.optionIds.length && !savedOther ? COPY.skip : last ? COPY.submit : COPY.next}
             </Button>
           ) : null}
         </div>
@@ -697,6 +868,13 @@ export function QuestionResultCard({ text, messageId }: { text: string; messageI
   } catch {
     return null
   }
+  if (result.declined || result.answers.length === 0)
+    return (
+      <div className="question-result question-declined" data-message-id={messageId}>
+        <Icon icon={MessageGlyph} size={16} />
+        {COPY.declined}
+      </div>
+    )
   return (
     <details className="question-result" data-message-id={messageId}>
       <summary>

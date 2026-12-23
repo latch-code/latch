@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { TaskDetail } from '@latch-code/protocol'
+import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -68,7 +68,7 @@ describe('a config change the Harness never answers', () => {
     await rm(directory, { recursive: true, force: true })
   })
 
-  const open = async (width: number, theme: 'light' | 'dark'): Promise<Page> => {
+  const open = async (width: number, theme: 'light' | 'dark', prepare?: (page: Page) => Promise<void>): Promise<Page> => {
     const context = await browser.newContext({
       viewport: { width, height: 900 },
       colorScheme: theme,
@@ -77,6 +77,7 @@ describe('a config change the Harness never answers', () => {
     })
     const page = await context.newPage()
     page.setDefaultTimeout(15_000)
+    await prepare?.(page)
     await enrollBrowser(page, host, { scopes: ['view', 'run', 'admin'] })
     await connected(page)
     await openSession(page, sessionId)
@@ -100,6 +101,66 @@ describe('a config change the Harness never answers', () => {
       await expect.poll(() => panel.count()).toBe(0)
     }
   }
+
+  it('keeps the refused draft until an explicit same-account recovery, including a late receipt', async () => {
+    // Simulate the public Host responses for a driver that can recover text but cannot switch accounts.
+    const page = await open(1440, 'light', async target => {
+      await target.route('**/link/api/snapshot*', async route => {
+        const response = await route.fetch()
+        const snapshot: AppSnapshot = await response.json()
+        const info = snapshot.catalog?.harnesses.find(item => item.id === 'opencode-shaped')
+        if (info) info.capabilities.models.textRecovery = true
+        await route.fulfill({ response, json: snapshot })
+      })
+    })
+    const before = await model()
+    let prompts = 0
+    const writes: { requestId: string; configId: string; value: string; account: string; reseed: boolean }[] = []
+    await page.route(`**/tasks/${sessionId}/prompt`, async route => {
+      prompts++
+      await route.fulfill({ status: 409, json: { error: 'harness-session-lost' } })
+    })
+    await page.route(`**/tasks/${sessionId}/config`, async route => {
+      writes.push(route.request().postDataJSON())
+      await route.fulfill({ status: 504, json: { error: 'config-unknown' } })
+    })
+    const draft = page.getByRole('textbox', { name: '继续对话', exact: true })
+    await draft.fill('请继续，但先别修改文件')
+    await draft.press('Enter')
+    const recover = page.getByRole('button', { name: '带文字记录重新开始', exact: true })
+    await recover.waitFor()
+    expect(await page.getByText('没有完成，Latch 没有说明原因。').count()).toBe(0)
+    expect(writes).toHaveLength(0)
+    for (const [width, colorScheme] of [
+      [1440, 'light'],
+      [768, 'dark'],
+      [390, 'dark'],
+    ] as const) {
+      await page.setViewportSize({ width, height: 900 })
+      await page.emulateMedia({ colorScheme })
+      await recover.waitFor()
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: `${OUTPUT}/recovery--${colorScheme}--${width}.png`, animations: 'disabled' })
+    }
+    await recover.click()
+    const bar = page.locator('[data-config-unknown]')
+    await bar.waitFor()
+    expect(await bar.innerText()).toContain('带文字记录重新开始')
+    expect(await recover.isDisabled()).toBe(true)
+    expect(writes).toMatchObject([
+      { requestId: expect.any(String), configId: 'model', value: before, account: 'opencode-shaped', reseed: true },
+    ])
+    await page.route(`**/tasks/${sessionId}/config-requests/${writes[0].requestId}/check`, route =>
+      route.fulfill({ json: { state: 'applied' } }),
+    )
+    await bar.getByRole('button', { name: '核对', exact: true }).click()
+    await bar.waitFor({ state: 'detached' })
+    await recover.waitFor({ state: 'detached' })
+    await expect.poll(() => draft.innerText()).toContain('请继续，但先别修改文件')
+    expect(writes).toHaveLength(1)
+    expect(prompts).toBe(1)
+    await page.context().close()
+  })
 
   it('says 结果未知 in place with the time, 核对 settles it from the reading, and a new pick goes through', async () => {
     await writeFile(answer, 'silent')

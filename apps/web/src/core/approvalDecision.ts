@@ -79,8 +79,7 @@ export class DecisionRequests {
 
 /**
  * 「告诉 Agent 改做什么」 after 拒绝 (`useRejectionNote`): the note to send with the rejection, why it cannot go, or
- * neither. Only a harness that says so takes a note (`permission.rejectionNote`); an agent's ask has no room for text, so
- * the composer keeps it for the next message once the turn ends. The Host applies the same rule, and, since a note is
+ * neither. Only a harness that says so takes a note (`permission.rejectionNote`). The Host applies the same rule, and, since a note is
  * input to the model, also requires 「发起和继续会话」, as typing does.
  */
 export function rejectionNoteFor(text: string): { note?: string; problem?: string } {

@@ -8,7 +8,7 @@ import type { TaskDetail } from '@latch-code/protocol'
 import { FAKE_CODEX_APP_SERVER } from '@latch-code/testkit'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { openSession, settleShell } from './helpers/layout.ts'
+import { noHorizontalOverflow, openSession, settleShell } from './helpers/layout.ts'
 
 const OUT = 'test-results/questions-harnesses'
 const SLOW = { timeout: 20_000 }
@@ -41,7 +41,7 @@ test("answers Codex's question after a reload, and the second device's stale ans
         name: 'Codex',
         command: 'codex',
         args: [],
-        env: { FAKE_CODEX_STATE: join(root, 'threads.json') },
+        env: { FAKE_CODEX_STATE: join(root, 'threads.json'), FAKE_CODEX_COLLABORATION: '1' },
       },
     })
     const desk = await browser.newContext({ viewport: { width: 1440, height: 960 }, reducedMotion: 'reduce' })
@@ -80,20 +80,21 @@ test("answers Codex's question after a reload, and the second device's stale ans
       await held
       await route.continue()
     })
-    await card(first).getByRole('button', { name: '其他…', exact: true }).click()
-    const deskInput = first.getByRole('textbox', { name: '继续对话', exact: true })
+    const draft = first.getByRole('textbox', { name: '继续对话', exact: true })
+    await draft.fill('Keep this separate')
+    const deskInput = card(first).getByRole('textbox', { name: '你的回答', exact: true })
     await deskInput.fill('Alice')
-    await first.getByRole('button', { name: '发送', exact: true }).click()
+    await card(first).getByRole('button', { name: '提交', exact: true }).click()
+    expect(await draft.innerText()).toContain('Keep this separate')
     // Another device answers the whole question meanwhile.
     await settleShell(second)
     await openSession(second, sessionId)
     await card(second).waitFor(SLOW)
     await second.screenshot({ path: `${OUT}/question-390.png`, animations: 'disabled' })
     await card(second).getByRole('button', { name: /Red/u }).click()
-    await card(second).getByRole('button', { name: '其他…', exact: true }).click()
-    const phoneInput = second.getByRole('textbox', { name: '继续对话', exact: true })
+    const phoneInput = card(second).getByRole('textbox', { name: '你的回答', exact: true })
     await phoneInput.fill('Bob')
-    await second.getByRole('button', { name: '发送', exact: true }).click()
+    await card(second).getByRole('button', { name: '提交', exact: true }).click()
     await expect
       .poll(async () => (await detail()).messages.filter(message => message.role === 'assistant').at(-1)?.text, SLOW)
       .toBe(`answers: ${JSON.stringify({ colour: { answers: ['Red'] }, name: { answers: ['Bob'] } })}`)
@@ -102,6 +103,60 @@ test("answers Codex's question after a reload, and the second device's stale ans
     await first.getByText('这个问题已在另一台设备回答').waitFor(SLOW)
     await card(first).waitFor({ state: 'detached', ...SLOW })
     expect((await detail()).messages.filter(message => message.role === 'assistant').at(-1)?.text).not.toContain('Alice')
+    expect(await draft.innerText()).toContain('Keep this separate')
+
+    const follow = await owner.request(`tasks/${sessionId}/prompt`, {
+      method: 'POST',
+      body: { prompt: 'ask-user nonblocking choices-only', requestId: randomUUID() },
+    })
+    expect(follow.ok).toBe(true)
+    await card(second).getByText('不影响当前执行').waitFor(SLOW)
+    expect((await detail()).summary.status).toBe('running')
+    expect(await card(second).getByRole('button', { name: '其他…' }).count()).toBe(0)
+    await second.setViewportSize({ width: 768, height: 1024 })
+    await second.emulateMedia({ colorScheme: 'dark' })
+    await card(second).getByText('不影响当前执行').waitFor(SLOW)
+    await second.screenshot({ path: `${OUT}/question-768-dark.png`, animations: 'disabled' })
+    await card(second).getByRole('button', { name: '整组不回答' }).click()
+    await expect.poll(async () => (await detail()).summary.status, SLOW).toBe('idle')
+    await second.getByText('已跳过提问', { exact: true }).waitFor(SLOW)
+    const prompt = async (text: string) => {
+      await owner.json(`tasks/${sessionId}/prompt`, { method: 'POST', body: { prompt: text, requestId: randomUUID() } })
+      await expect.poll(async () => (await detail()).summary.status, SLOW).toBe('idle')
+    }
+    await prompt('async-choices')
+    const draftChoices = first.getByRole('group', { name: 'Which branch?' })
+    await draftChoices.getByRole('button', { name: 'feature', exact: true }).click()
+    await expect.poll(() => draft.innerText()).toContain('feature')
+    expect(await draft.innerText()).toContain('Keep this separate')
+    expect((await detail()).messages.filter(row => row.role === 'user').at(-1)?.text).toBe('async-choices')
+    await first.getByText('这个问题已在另一台设备回答').waitFor({ state: 'hidden', ...SLOW })
+    await first.screenshot({ path: `${OUT}/choices-1440.png`, animations: 'disabled' })
+    for (const width of [768, 390]) {
+      await second.setViewportSize({ width, height: width === 768 ? 1024 : 844 })
+      const choice = second.getByRole('group', { name: 'Which branch?' }).getByRole('button', { name: 'main', exact: true })
+      await choice.scrollIntoViewIfNeeded()
+      await noHorizontalOverflow(second)
+      await second.screenshot({ path: `${OUT}/choices-${width}-dark.png`, animations: 'disabled' })
+    }
+    await first.getByRole('button', { name: /协作模式/u }).click()
+    await first.getByRole('menuitemradio', { name: /规划/u }).click()
+    const mode = async () => (await detail()).config?.find(row => row.id === 'collaborationMode')?.currentValue
+    await expect.poll(mode, SLOW).toBe('plan')
+    await prompt('native-plan')
+    const prepare = first.getByRole('button', { name: '退出规划，起草执行指令' })
+    await prepare.waitFor(SLOW)
+    await first.screenshot({ path: `${OUT}/plan-1440.png`, animations: 'disabled' })
+    for (const width of [390, 768]) {
+      await second.setViewportSize({ width, height: width === 768 ? 1024 : 844 })
+      await second.getByRole('button', { name: '退出规划，起草执行指令' }).scrollIntoViewIfNeeded()
+      await noHorizontalOverflow(second)
+      await second.screenshot({ path: `${OUT}/plan-${width}-dark.png`, animations: 'disabled' })
+    }
+    await prepare.click()
+    await expect.poll(mode, SLOW).toBe('default')
+    await expect.poll(() => draft.innerText()).toContain('请按刚才提出的计划执行。')
+    expect((await detail()).messages.filter(row => row.role === 'user').at(-1)?.text).toBe('native-plan')
     await other.close()
     await desk.close()
   } finally {

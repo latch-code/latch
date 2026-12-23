@@ -1150,6 +1150,8 @@ describe('QuestionDrawer', () => {
     complete: false,
     choose: noop,
     answerOther: noop,
+    editAnswer: noop,
+    decline: noop,
     changeDispatch: noop,
     decideDispatch: noop,
     back: noop,
@@ -1367,6 +1369,13 @@ describe('QuestionDrawer', () => {
     expect(canConfirmDispatch(review, { ...selection, remember: true })).toBe(true)
     expect(canConfirmDispatch(review, { ...selection, allowAdditions: true })).toBe(true)
     expect(dispatchMarkup(review, { dispatch: { ...selection, remember: true } })).toContain('仅本轮追加与记住配置只能选一项')
+  })
+
+  it('keeps potentially sensitive typed answers out of browser storage without erasing the other choices', () => {
+    const other = 'sk-proj-' + 'k'.repeat(26)
+    const draft = { step: 0, answers: [{ questionId: 'q', optionIds: ['selected'], other }], other: ['q'] }
+    expect(JSON.parse(storedQuestionDraft(draft))).toMatchObject({ answers: [{ optionIds: ['selected'], other: '' }] })
+    expect(draft.answers[0]?.other === other).toBe(true)
   })
 
   it('keeps each member’s task with its role and prevents clearing a required assignment or changing a fixed worktree', () => {
