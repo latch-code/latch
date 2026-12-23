@@ -627,7 +627,7 @@
   max-width: 32em;
 }
 /* The same hairline as between the parts of the status line. */
-.home-place > * + *::before {
+.home-place > :where(:not(:first-child))::before {
   content: '';
   flex: none;
   width: 1px;
@@ -1068,7 +1068,7 @@ button.overview-agent-line:hover {
   flex: none;
 }
 /* A login notice may fill this area by itself. Let it scroll past a complete card before scrolling the list inside. */
-.code-home-notices > :not(.harness-found) ~ .harness-found {
+.code-home-notices > .harness-found:not(:first-child) {
   flex: none;
   max-height: 100%;
 }
@@ -1486,9 +1486,9 @@ button.overview-agent-line:hover {
 .agent-chat-composer {
   padding-bottom: var(--sp-24);
 }
-.work-overview-list:has(.work-decision) > li + li {
-  border: 0;
-  margin-top: var(--sp-12);
+.work-overview-list:has(.work-decision) {
+  --row-gap: var(--sp-12);
+  --row-line: 0;
 }
 .work-decision {
   min-width: 0;
@@ -1700,11 +1700,13 @@ button.overview-agent-line:hover {
     > .topbar-frame:not([data-phone]) {
     padding-right: max(var(--sp-16), calc(var(--window-controls) + var(--sp-16)));
   }
-  .app-shell:not([data-sidebar='collapsed'], [data-inspector='open']):has(> .titlebar > .titlebar-views:not(:empty))
-    .workspace
+  .app-shell:not([data-sidebar='collapsed'], [data-inspector='open'])
+    > .titlebar:has(> .titlebar-views:not(:empty))
+    ~ .workspace
     .topbar.topbar-frame:not([data-phone])::after,
-  .app-shell:not([data-sidebar='collapsed']):has(> .titlebar > .titlebar-views:not(:empty))
-    > .agents-page[data-view='chat']
+  .app-shell:not([data-sidebar='collapsed'])
+    > .titlebar:has(> .titlebar-views:not(:empty))
+    ~ .agents-page[data-view='chat']
     .agent-chat:not([data-profile])
     > .agent-chat-main
     > .topbar-frame:not([data-phone])::after {
@@ -1811,9 +1813,10 @@ button.overview-agent-line:hover {
     overflow: hidden;
     border-right-color: transparent;
     background: transparent;
-  }
-  .app-shell:not([data-entry='sessions'], [data-entry='marketplace']) .workbench-tablet-rail > :not(.workbench-rail-brand) {
     visibility: hidden;
+  }
+  .app-shell:not([data-entry='sessions'], [data-entry='marketplace']) .workbench-rail-brand {
+    visibility: visible;
   }
   .app-shell:not([data-inspector='open']) .workspace .topbar {
     padding-right: max(var(--gutter), calc(var(--window-controls) + var(--sp-12)));
@@ -1821,8 +1824,9 @@ button.overview-agent-line:hover {
   .app-shell:not([data-inspector='open']) .workspace .topbar.topbar-frame:not([data-phone]) {
     padding-right: max(var(--sp-16), calc(var(--window-controls) + var(--sp-16)));
   }
-  .app-shell:not([data-inspector='open']):has(> .titlebar > .titlebar-views:not(:empty))
-    .workspace
+  .app-shell:not([data-inspector='open'])
+    > .titlebar:has(> .titlebar-views:not(:empty))
+    ~ .workspace
     .topbar.topbar-frame:not([data-phone])::after {
     content: '';
     position: absolute;

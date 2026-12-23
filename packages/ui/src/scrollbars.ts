@@ -2,7 +2,6 @@ import { captureStill, motionAllowed } from './changes.ts'
 import { EASING, MOTION } from './motion.tsx'
 
 const SCROLLING = 'ui-scrolling'
-const FADING_ATTR = 'data-ui-scroll-fading'
 const ALPHA = '--ui-scroll-alpha'
 const ANIMATION_ID = 'ui-scrollbar'
 const IDLE_MS = 700
@@ -13,7 +12,10 @@ const trackSize = (gutter: number) => (gutter > 0 ? gutter : 10)
 
 let alphaRegistered = false
 
-/** Registers `--ui-scroll-alpha` as an animatable `<number>` so WAAPI can fade `::-webkit-scrollbar-thumb` cleanly. */
+/**
+ * Registers `--ui-scroll-alpha` as an animatable `<number>` so WAAPI can fade `::-webkit-scrollbar-thumb` cleanly. It is
+ * not inherited: a list of a few thousand elements would otherwise be restyled whole each time it starts or stops.
+ */
 function registerAlphaProperty(): boolean {
   if (alphaRegistered) return true
   if (typeof CSS === 'undefined' || typeof CSS.registerProperty !== 'function') return false
@@ -21,7 +23,7 @@ function registerAlphaProperty(): boolean {
     CSS.registerProperty({
       name: ALPHA,
       syntax: '<number>',
-      inherits: true,
+      inherits: false,
       initialValue: '0',
     })
     alphaRegistered = true
@@ -111,14 +113,10 @@ function trackScrollbars(): () => void {
 
   const stopAnimation = (el: Element): number => {
     const running = animations.get(el)
-    if (!running) {
-      el.removeAttribute(FADING_ATTR)
-      return el.classList.contains(SCROLLING) ? 1 : 0
-    }
+    if (!running) return el.classList.contains(SCROLLING) ? 1 : 0
     const current = readAlpha(el)
     animations.delete(el)
     running.animation.cancel()
-    el.removeAttribute(FADING_ATTR)
     return current
   }
 
@@ -127,7 +125,6 @@ function trackScrollbars(): () => void {
     if (!motionAllowed() || captureStill()) return
     const distance = Math.abs(to - from)
     if (distance <= 0.01) return
-    el.setAttribute(FADING_ATTR, '')
     const animation = el.animate([{ [ALPHA]: from }, { [ALPHA]: to }], {
       duration: Math.max(16, Math.round(fullDuration * distance)),
       easing,
@@ -138,10 +135,7 @@ function trackScrollbars(): () => void {
     void animation.finished
       .catch(() => {})
       .then(() => {
-        if (animations.get(el) === entry) {
-          animations.delete(el)
-          el.removeAttribute(FADING_ATTR)
-        }
+        if (animations.get(el) === entry) animations.delete(el)
       })
   }
 

@@ -69,7 +69,7 @@
     visibility: hidden;
   }
   /* The session kept under the home is kept under 设置 and the other root pages too: their tab bar stays in reach. */
-  .app-shell:is([data-start], :not([data-entry='sessions'])):has(> .workspace) .phone-tabs {
+  .app-shell:is([data-start], :not([data-entry='sessions'])) > .workspace ~ .phone-tabs {
     visibility: visible;
   }
 }
@@ -297,6 +297,10 @@
   /* Protected approval descendants set their own visibility; hide the whole retained surface without changing its layout. */
   opacity: 0;
   pointer-events: none;
+}
+/* What is covered is not styled or laid out either, until it comes back: hiding it would restyle every message. */
+.app-shell[data-view='board'] > :is(main, .inspector-column, .terminal-dock, .phone-list) {
+  content-visibility: hidden;
 }
 /* Over 看板 the lead is no sidebar's head: it stands on the canvas, holding the brand and view switch. */
 .app-shell[data-view='board'] > .titlebar[data-board] .titlebar-lead {

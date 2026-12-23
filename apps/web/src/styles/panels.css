@@ -276,7 +276,7 @@
 .session-context > section {
   min-width: 0;
 }
-.session-context > section + section {
+.session-context > section:where(:not(:first-child)) {
   padding-top: var(--sp-16);
   border-top: 1px solid var(--line);
 }

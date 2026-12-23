@@ -533,7 +533,7 @@ span.topbar-handoff:hover {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-4);
   }
-  .handoff-fields > dd + dt {
+  .handoff-fields > dt:where(:not(:first-child)) {
     margin-top: var(--sp-6);
   }
 }

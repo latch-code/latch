@@ -406,7 +406,7 @@ describe('choice controls', () => {
     await expect.element(readOnly).toHaveAttribute('aria-checked', 'false')
     // The reason stays at full strength while the title dims.
     expect(style(readOnly.element().querySelector('.ui-choice-reason')!).opacity).toBe('1')
-    expect(style(readOnly.element().querySelector('.ui-choice-title')!).opacity).toBe('0.45')
+    expect(style(readOnly.element().querySelector('.ui-choice-label')!).opacity).toBe('0.45')
   })
 
   it("keeps each radio on its title's line, beside a description or a reason as on a title alone", async () => {

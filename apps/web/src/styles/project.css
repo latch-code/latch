@@ -67,7 +67,7 @@
   padding: 0;
   list-style: none;
 }
-.project-summary-folders > li + li::before {
+.project-summary-folders > li:where(:not(:first-child))::before {
   content: '';
   display: block;
   margin-inline: var(--sp-32) var(--sp-8);

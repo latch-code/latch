@@ -38,7 +38,7 @@
 .ui-group-card > * {
   padding: var(--sp-12) var(--sp-16);
 }
-.ui-group-card > * + * {
+.ui-group-card > :where(:not(:first-child)) {
   box-shadow: inset 0 1px 0 var(--line);
 }
 .ui-row {

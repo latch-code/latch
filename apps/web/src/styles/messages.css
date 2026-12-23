@@ -267,7 +267,7 @@
   flex-direction: column;
   min-width: 0;
 }
-.turn-reply > * + * {
+.turn-reply > :where(:not(:first-child)) {
   margin-top: var(--sp-12);
 }
 .turn-reply > .ui-collapse {
@@ -393,7 +393,8 @@
   .message-assistant.is-live .message-code.is-open code::after {
     animation: caret 1s steps(2) infinite;
   }
-  .turn-reply > .message-assistant.is-live {
+  /* Only a reply that began while the page was showing this session: one that was already under way is just there. */
+  .turn-reply > .message-assistant.is-live[data-arrived] {
     animation: message-fade var(--m-enter) var(--e-micro);
   }
 }
@@ -1348,6 +1349,10 @@
   gap: var(--sp-8);
   min-width: 0;
 }
+/* A card whose files are still being read keeps the height of its row. */
+.turn-cards[data-awaited] {
+  min-height: 44px;
+}
 .changed-files {
   overflow: hidden;
   border-radius: var(--r-12);
@@ -1641,7 +1646,7 @@ button.summary-file:hover {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.turn-facts > :not(.sr-only) ~ :not(.sr-only, .ui-tooltip)::before {
+.turn-facts > .turn-fact ~ .turn-fact::before {
   content: '·';
   margin-right: var(--sp-6);
   color: var(--muted);

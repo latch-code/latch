@@ -24,7 +24,7 @@
       pointer-events: none;
       animation: page-out calc(var(--m-push) * 0.7) var(--e-exit) forwards;
     }
-    .app-shell:has(> .phone-review) .phone-tabs {
+    .app-shell > .phone-review ~ .phone-tabs {
       visibility: hidden;
     }
   }

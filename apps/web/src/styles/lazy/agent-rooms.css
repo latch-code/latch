@@ -520,7 +520,7 @@
     display: inline-flex;
     align-items: center;
   }
-  .agent-room-avatar-overlap > * + * {
+  .agent-room-avatar-overlap > :where(:not(:first-child)) {
     margin-left: calc(-1 * var(--sp-4));
   }
   .agent-room-avatar-count {
@@ -1151,8 +1151,7 @@
     width: 1.1em;
     height: 1.1em;
   }
-  .agent-room-input-wrap .prompt-chip[data-kind='member'] .prompt-chip-icon:has(.agent-avatar) > *,
-  .agent-room-input-wrap .prompt-chip[data-kind='member'] .prompt-chip-icon:has(.agent-avatar) :is(svg, img) {
+  .agent-room-input-wrap .prompt-chip[data-kind='member'] .prompt-chip-icon > .agent-avatar {
     max-width: none;
     max-height: none;
     width: 100%;

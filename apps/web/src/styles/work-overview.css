@@ -60,13 +60,16 @@
 }
 
 .work-overview-list {
+  --row-gap: 0;
+  --row-line: 1px solid var(--line);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.work-overview-list > li + li {
-  border-top: 1px solid var(--line);
+.work-overview-list > li:where(:not(:first-child)) {
+  margin-top: var(--row-gap);
+  border-top: var(--row-line);
 }
 
 .work-overview-row.ui-button {
@@ -394,7 +397,7 @@
 .app-shell[data-start] .titlebar .titlebar-page {
   pointer-events: none;
 }
-.app-shell[data-start] .titlebar .titlebar-page > * {
+.titlebar-page > * {
   pointer-events: auto;
 }
 

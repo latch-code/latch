@@ -63,11 +63,11 @@
 }
 
 /* A leave-behind ghost is a still frame: only playExit's Web Animations run, never cloned CSS entrances or transitions. */
-:is(.ui-modal, .ui-sheet)[data-leaving],
-:is(.ui-modal, .ui-sheet)[data-leaving]::backdrop,
-:is(.ui-modal, .ui-sheet)[data-leaving] *,
-:is(.ui-modal, .ui-sheet)[data-leaving] *::before,
-:is(.ui-modal, .ui-sheet)[data-leaving] *::after {
+:is(.ui-modal, .ui-sheet)[data-modal-picture],
+:is(.ui-modal, .ui-sheet)[data-modal-picture]::backdrop,
+:is(.ui-modal, .ui-sheet)[data-modal-picture] *,
+:is(.ui-modal, .ui-sheet)[data-modal-picture] *::before,
+:is(.ui-modal, .ui-sheet)[data-modal-picture] *::after {
   animation: none !important;
   transition: none !important;
 }

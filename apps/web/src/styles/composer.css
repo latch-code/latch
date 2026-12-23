@@ -1730,7 +1730,7 @@ button.prompt-chip {
   min-height: 40px;
   padding: var(--sp-6) var(--sp-4);
 }
-.prompt-queue li + li .prompt-queue-row {
+.prompt-queue li:where(:not(:first-child)) .prompt-queue-row {
   border-top: 1px solid var(--line);
 }
 @media (hover: hover) {

@@ -932,7 +932,7 @@
     color: var(--muted);
   }
 
-  .plugin-source-versions > span + span:not(.plugin-market-row-status)::before {
+  .plugin-source-versions > span:not(.plugin-market-row-status):where(:not(:first-of-type))::before {
     content: '·';
     margin-inline-end: var(--sp-4);
     color: var(--faint);

@@ -39,17 +39,15 @@
   opacity: 1;
   transition-delay: 0s;
 }
-/* While a handle is dragged the whole page shows the resize cursor, nothing is selected, and frames cannot steal the pointer. */
-:root[data-resizing] {
-  cursor: col-resize;
-  user-select: none;
-}
-:root[data-resizing] * {
-  cursor: inherit;
+/*
+ * While a handle is dragged it covers the window: the resize cursor shows everywhere, nothing under it is hovered or
+ * selected, and frames cannot steal the pointer. Saying so on the root would restyle the whole page as a drag starts and ends.
+ */
+.ui-resize-handle[data-dragging]::before {
+  content: '';
+  position: fixed;
+  inset: 0;
 }
 :root[data-resizing] iframe {
   pointer-events: none;
-}
-:root[data-resizing='horizontal'] {
-  cursor: row-resize;
 }

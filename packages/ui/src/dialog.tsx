@@ -164,7 +164,7 @@ function modalPicture(dialog: HTMLDialogElement): HTMLElement | null {
   if (typeof picture.showPopover !== 'function') return null
   const box = dialog.getBoundingClientRect()
   picture.className = cx(dialog.className, 'ui-modal-ghost')
-  picture.dataset.leaving = ''
+  picture.dataset.modalPicture = ''
   picture.popover = 'manual'
   picture.inert = true
   picture.setAttribute('aria-hidden', 'true')

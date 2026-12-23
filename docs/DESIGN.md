@@ -98,6 +98,15 @@ Latch 是跨设备的 Agent 工作台：任务在 Host 上运行，人从桌面�
 - 样式随代码到：登录页和框架的在 [index.css](../apps/web/src/styles/index.css)；`styles/lazy/` 里主界面自己会画到的（对话里的提议、团队卡、图片与文件、面板外框）由 [AuthenticatedShell.tsx](../apps/web/src/shell/AuthenticatedShell.tsx) 一并引入，其余由各自按需加载的入口引入。同一条规则只写一处；画了却没带样式表的由 `apps/web/test/styles.test.ts` 报出。
 - 页面可以在 app 层按位置调整原语。新增的安全界面放进 security 层。
 
+**一处变化只重算它自己。** 页面常有上百行会话与很长的对话，规则写得太宽，来一条消息、滚动一下或按一个键就要重算整页的样式。前三条由 `apps/web/test/styles.test.ts` 检查。
+
+- 写明给谁样式：左侧带状态（属性、`:hover` 一类伪类、`:has()`）的规则，主体带类名、ID 或属性，不以 `*`、`:not(…)`、`:first-child` 收尾；`+` 与 `~` 的两侧至少一侧带名字。
+- `:has()` 不写在装着整页的框架上（`body`、`.app-shell`、`.workspace`、`.transcript-shell`、`.sidebar`），改用兄弟、子元素选择器或外壳已有的属性。
+- 外壳的属性变化时，按类名而不是标签选中下面的元素。
+- 外壳每帧改写的尺寸变量在各区域的内容上复位为 `initial`（`layout.css` 开头），新增的外壳变量一并加入。
+- `visibility`、`inert`、`cursor` 会传给每个后代。藏起装着很多行的区域时，先让它的内容 `content-visibility: hidden`（收起的侧栏、看板盖住的对话），后代便不再重算，滚动位置仍在。
+- 视野外的行、卡片与已结算轮次用 `content-visibility: auto` 推迟绘制；长列表里关着的菜单不渲染条目，`Menu` 的 `sections` 传函数。
+
 **安全界面的锁定。** 审批卡、本机确认、登记、配对与安全横幅带 `data-secure`；两种标记的含义见 [CUSTOMIZATION.md](CUSTOMIZATION.md)，名单以源码为准。
 
 - 令牌锁：tokens.css 对 `[data-secure]`、`[data-lock]` 及其中的一切用第一层的 `!important` 钉住主题令牌，后面的层、祖先或元素自己的声明都改不了；自定义外观（只有主色、圆角、字号）进不去。

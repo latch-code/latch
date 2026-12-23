@@ -95,7 +95,7 @@
   border-top: 1px solid var(--line);
   background: var(--canvas);
 }
-.app-shell:has(> .workspace) .phone-tabs {
+.app-shell > .workspace ~ .phone-tabs {
   visibility: hidden;
 }
 .phone-tab {

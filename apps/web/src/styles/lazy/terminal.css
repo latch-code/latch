@@ -301,9 +301,6 @@
   .ssh-tools.ui-sheet .ssh-terminal {
     height: min(36dvh, 300px);
   }
-  .ssh-tools.ui-sheet .ssh-tools-bar:has(select) strong {
-    flex-basis: 100%;
-  }
   .ssh-tools.ui-sheet .ssh-tools-bar select {
     flex: 1;
     min-width: 0;

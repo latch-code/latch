@@ -146,8 +146,8 @@
     height: var(--title-row);
     padding-inline-end: calc(var(--window-controls) + var(--sp-8));
   }
-  .app-shell:not([data-inspector='sheet']) .inspector-column:not([data-leaving]) .session-panel-strip :is(button, [tabindex]),
-  .app-shell:not([data-inspector='sheet']) .inspector-resize {
+  .session-panel-strip :is(button, [tabindex]),
+  .inspector-resize {
     -webkit-app-region: no-drag;
   }
   .app-shell:not([data-inspector='sheet']) .inspector-resize {

@@ -28,6 +28,39 @@ body {
   background: var(--canvas);
   transition: grid-template-columns var(--m-panel) var(--e-panel);
 }
+/*
+ * The shell's measures change on every frame of a drag and as a column opens or shuts. What the regions hold reads none
+ * of them, so it does not inherit them either: such a frame restyles the window's frame, not each row and message in it.
+ */
+.sidebar-body > *,
+.workspace-body,
+.workbench-home,
+.agent-chat-body,
+.board-surface,
+.marketplace-workspace,
+.inspector-column-inner > *,
+.terminal-dock > * {
+  --sidebar-width: initial;
+  --sidebar-open-width: initial;
+  --entry-nav-width: initial;
+  --inspector-width: initial;
+  --inspector-open-width: initial;
+  --dock-height: initial;
+  --workbench-pane-count: initial;
+  --workbench-pane-space: initial;
+  --session-head: initial;
+  --panel-top: initial;
+}
+/* The window controls' width is kept clear by the heads (the session's, an Agent's, the right panel's strip), not below them. */
+.sidebar-body > *,
+.workspace-body,
+.workbench-home,
+.agent-chat-body,
+.board-surface,
+.marketplace-workspace,
+.terminal-dock > * {
+  --window-controls: initial;
+}
 /* A column folding away takes 70% of its opening, on the exit curve. */
 .app-shell[data-folding],
 .app-shell[data-folding] :is(.titlebar-lead, .sidebar-resize) {
@@ -37,11 +70,15 @@ body {
 .app-shell[data-resizing] {
   transition: none;
 }
+/* The right column opened or shut with the page or session that was opened: the destination is laid out once. */
+.app-shell[data-placed] {
+  transition-property: none;
+}
 
 /*
  * The title row. On the desktop app it moves the window, except over its controls; surfaces whose top edge shares row 1
- * with `.titlebar` outside its DOM exclude their controls too. A menu or dialog above it takes the pointer, so the row
- * stops moving the window while one is open.
+ * with `.titlebar` outside its DOM exclude their controls too. A menu, a dialog or the session drawer above it takes the
+ * pointer: its backdrop covers the whole window and, coming later in the tree, takes the row back from the window.
  */
 .titlebar {
   --lead-button-width: 28px;
@@ -58,7 +95,8 @@ body {
   :is(button, a, input, select, textarea, [tabindex]) {
   -webkit-app-region: no-drag;
 }
-body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titlebar,
+:is(dialog, [popover]:not(.ui-tooltip))::backdrop,
+.drawer-backdrop,
 :root:is([data-resizing], [data-pin-dragging]) .titlebar {
   -webkit-app-region: no-drag;
 }
@@ -168,6 +206,15 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
     opacity: 0;
   }
 }
+/*
+ * A sidebar that is not seen keeps its list, and skips it: `visibility` and `inert` are inherited, so each would style
+ * every listed row again, and so would whatever changes over it (a page, 看板, a dialog).
+ */
+.app-shell:is([data-view='board'], :not([data-entry='sessions'], [data-entry='marketplace'], [data-entry='agents']))
+  > .sidebar
+  > .sidebar-body {
+  content-visibility: hidden;
+}
 
 .marketplace-workspace {
   position: relative;
@@ -229,6 +276,10 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
   .app-shell[data-sidebar='collapsed'] .sidebar {
     visibility: hidden;
     transition: visibility 0s linear calc(var(--m-panel) * 0.7);
+  }
+  .app-shell[data-sidebar='collapsed'] .sidebar > .sidebar-body {
+    content-visibility: hidden;
+    transition: content-visibility 0s linear calc(var(--m-panel) * 0.7) allow-discrete;
   }
 }
 
@@ -359,6 +410,10 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
   /* The traffic lights float over the window's corner: on the desktop app the sheet starts under them. */
   .titlebar[data-lights] ~ .sidebar {
     top: calc(52px + var(--sp-8));
+  }
+  .sidebar:not(.is-open) > .sidebar-body {
+    content-visibility: hidden;
+    transition: content-visibility 0s linear calc(var(--m-sheet) * 0.7) allow-discrete;
   }
   /* `none` (not translateX(0)) so fixed popovers inside position against the viewport. */
   .sidebar.is-open {
@@ -753,10 +808,6 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
   overflow: hidden;
   pointer-events: none;
 }
-/* Decide whether the page fills the viewport from the mounted turns, before their offscreen height estimates apply. */
-.transcript-shell[data-preparing] .turn[data-turn][data-settled] {
-  content-visibility: visible;
-}
 .transcript-shell[data-preparing] :is(.transcript-content, .conversation-rail, .jump-latest) {
   visibility: hidden;
 }
@@ -764,7 +815,7 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
   --conversation-rail-width: 28px;
   container-type: inline-size;
 }
-.transcript-shell:has(> .conversation-rail) > .transcript > .transcript-content {
+.transcript-shell > .conversation-rail ~ .transcript > .transcript-content {
   padding-inline-start: max(
     calc(var(--gutter) - var(--ui-scrollbar-gutter)),
     calc(var(--conversation-rail-width) - var(--ui-scrollbar-gutter))
@@ -781,7 +832,7 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
   padding-block: var(--sp-16) var(--sp-40);
   pointer-events: none;
 }
-.transcript-shell:has(> .find-bar) > .conversation-rail {
+.transcript-shell > .find-bar ~ .conversation-rail {
   padding-block-start: calc(36px + var(--sp-16));
 }
 .conversation-rail-track {
@@ -864,7 +915,7 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
   .conversation-rail {
     display: none;
   }
-  .transcript-shell:has(> .conversation-rail) > .transcript > .transcript-content {
+  .transcript-shell > .conversation-rail ~ .transcript > .transcript-content {
     padding-inline-start: var(--gutter);
   }
 }
@@ -919,7 +970,7 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
  * never lies on words or rows. It rises as it fades in (--m-enter) and fades out as the reader arrives. When something
  * waits for the person and no card of it is in view it says so.
  */
-.workspace .transcript-shell:has(> .jump-latest) > .transcript {
+.workspace .transcript-shell > .transcript:has(~ .jump-latest) {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 56px), transparent calc(100% - 20px));
   mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 56px), transparent calc(100% - 20px));
 }
@@ -1419,7 +1470,7 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
 .workspace-view > * {
   transition: translate var(--m-push) var(--e-push);
 }
-.workspace[data-info-page] .workspace-view > * {
+.workspace[data-info-page] .workspace-view > :is(.topbar, .item-conversation-back, .workspace-body) {
   translate: -24% 0;
 }
 .info-page-head {
@@ -1522,7 +1573,7 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
   animation: page-fade-out calc(var(--m-micro) * 0.7) var(--e-exit) forwards;
 }
 :where(:root[data-motion='reduce']) .workspace-view > *,
-:where(:root[data-motion='reduce']) .workspace[data-info-page] .workspace-view > * {
+:where(:root[data-motion='reduce']) .workspace[data-info-page] .workspace-view > :is(.topbar, .item-conversation-back, .workspace-body) {
   translate: none;
   transition: none;
 }
@@ -1543,7 +1594,7 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
     animation: page-fade-out calc(var(--m-micro) * 0.7) var(--e-exit) forwards;
   }
   .workspace-view > *,
-  .workspace[data-info-page] .workspace-view > * {
+  .workspace[data-info-page] .workspace-view > :is(.topbar, .item-conversation-back, .workspace-body) {
     translate: none;
     transition: none;
   }

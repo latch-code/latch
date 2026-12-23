@@ -58,7 +58,7 @@
   line-height: var(--lh-caption);
   white-space: nowrap;
 }
-.topbar-subline > span + span::before {
+.topbar-subline > span:where(:not(:first-child, button.topbar-agent + span, .branch-switch + span))::before {
   content: '·';
   margin-right: var(--sp-4);
   color: var(--muted);

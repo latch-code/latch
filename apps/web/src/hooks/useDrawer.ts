@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 
 /**
  * Below the drawer breakpoint the session list is a modal slide-over: the rest of
@@ -29,6 +29,26 @@ export function useDrawer({
     setOpen(true)
   }, [])
 
+  // `inert` is inherited: put on or taken off while the list is drawn, it styles every listed row again. So it comes off
+  // together with the change that shows the list (a layout effect's cleanup runs with the page's own changes), and a
+  // column sliding shut takes it once the slide has ended and the list is skipped (styles/layout.css).
+  useLayoutEffect(() => {
+    const sidebar = navigation.current
+    if (sidebar === null || (enabled ? open : !shut)) return
+    let current = true
+    const slides = enabled ? [] : (sidebar.getAnimations?.() ?? [])
+    if (slides.length === 0) sidebar.inert = true
+    else
+      void Promise.allSettled(slides.map(slide => slide.finished)).then(() => {
+        if (current) sidebar.inert = true
+      })
+    return () => {
+      current = false
+      sidebar.inert = false
+    }
+    // The refs are stable for the shell's lifetime.
+  }, [open, enabled, shut, inertBase])
+
   useEffect(() => {
     const sidebar = navigation.current
     const others = inertWhenOpen.flatMap(({ ref, base }) => (ref.current ? [{ element: ref.current, base: !!base }] : []))
@@ -36,10 +56,8 @@ export function useDrawer({
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     for (const { element, base } of others) element.inert = modalOpen || base
     if (sidebar === null) return
-    sidebar.inert = enabled ? !open : shut
     if (!modalOpen)
       return () => {
-        sidebar.inert = false
         for (const { element, base } of others) element.inert = base
       }
 
@@ -95,7 +113,6 @@ export function useDrawer({
     return () => {
       cancelAnimationFrame(focusFrame)
       document.removeEventListener('keydown', keydown, true)
-      sidebar.inert = false
       for (const { element, base } of others) element.inert = base
       if (previousFocus?.isConnected && (sidebar.contains(document.activeElement) || document.activeElement === document.body))
         previousFocus.focus()

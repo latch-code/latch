@@ -135,7 +135,7 @@
   appearance: none;
   padding-inline-end: var(--sp-32);
 }
-.field:has(> select) > select {
+.field > select {
   grid-area: 2 / 1;
 }
 .field:has(> select)::after {

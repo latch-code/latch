@@ -517,7 +517,7 @@ describe('page stylesheets', () => {
 
   it('writes every reduced-motion rule a second time for 减弱 on the root', () => {
     const pending = new Set<string>()
-    // A mirror may group its subjects as `:is(…)`; each one in it counts.
+    // Either copy may group its subjects as `:is(…)`; each one in it counts.
     const spread = (selector: string): string[] => {
       const at = selector.indexOf(':is(')
       if (at < 0) return [selector]
@@ -546,7 +546,7 @@ describe('page stylesheets', () => {
           .filter(head => !head.startsWith('@'))
           .flatMap(list)
       for (const media of text.matchAll(/@media[^{]*prefers-reduced-motion: reduce[^{]*\{/gu)) {
-        for (const subject of new Set(subjects(body(text, (media.index ?? 0) + media[0].length - 1)))) {
+        for (const subject of new Set(subjects(body(text, (media.index ?? 0) + media[0].length - 1)).flatMap(spread))) {
           if (!mirrored.has(`:root[data-motion='reduce'] ${subject}`) && !mirrored.has(`:where(:root[data-motion='reduce']) ${subject}`))
             missing.push(`${file} ${subject}`)
         }
@@ -669,5 +669,140 @@ describe('page stylesheets', () => {
       return durations.some(duration => duration !== timing[kind] && duration !== '--m-micro')
     })
     expect(wrong.map(where)).toEqual([])
+  })
+})
+
+/**
+ * What one change on the page restyles. For each class, attribute and state, Blink keeps which elements to match again
+ * when it changes on any element. A rule that does not say what it styles makes that the whole subtree; a rule at the
+ * top of the page makes it every row and message, so that a new message, a scroll or a key costs a page of styles.
+ */
+describe('what one change on the page restyles', () => {
+  interface Part {
+    type: string
+    /** A class, an id, a tag's or an attribute's name. */
+    name?: string
+    /** A combinator. */
+    value?: string
+    /** A pseudo-class, and the selectors it takes. */
+    kind?: string
+    selectors?: Part[][]
+  }
+  /** The parser Vite writes the built sheets with: here too, nested rules are written out before they are read. */
+  const { transform, Features } = createRequire(resolve('vite'))('lightningcss') as {
+    Features: { Nesting: number }
+    transform: (options: { filename: string; code: Uint8Array; include?: number; visitor?: { Selector: (selector: Part[]) => void } }) => {
+      code: Uint8Array
+    }
+  }
+  const selectors: { file: string; selector: Part[] }[] = []
+  for (const [file, text] of sheets) {
+    const { code } = transform({ filename: file, code: Buffer.from(text), include: Features.Nesting })
+    transform({ filename: file, code, visitor: { Selector: selector => void selectors.push({ file, selector }) } })
+  }
+
+  const COMBINATORS: Record<string, string> = { child: ' > ', descendant: ' ', 'next-sibling': ' + ', 'later-sibling': ' ~ ' }
+  /** The compounds of a selector, each with the combinator before it; a pseudo-element belongs to its element. */
+  const compounds = (selector: Part[]) => {
+    const found: { parts: Part[]; by: string }[] = [{ parts: [], by: '' }]
+    for (const part of selector) {
+      if (part.type !== 'combinator') found.at(-1)!.parts.push(part)
+      else if (COMBINATORS[part.value ?? '']) found.push({ parts: [], by: part.value! })
+    }
+    return found
+  }
+  /** Whether a compound says which elements it means, by one of `types`. */
+  const names = (parts: Part[], types: string[]): boolean =>
+    parts.some(
+      part =>
+        types.includes(part.type)
+        || ((part.kind === 'is' || part.kind === 'where') && part.selectors!.every(item => names(compounds(item).at(-1)!.parts, types))),
+    )
+  const NAMED = ['class', 'id', 'attribute']
+  const written = (selector: Part[]): string =>
+    selector
+      .map(part => {
+        if (part.type === 'combinator') return COMBINATORS[part.value ?? ''] ?? ''
+        if (part.type === 'universal') return '*'
+        if (part.type === 'pseudo-element') return '::…'
+        if (part.type === 'pseudo-class') return `:${part.kind}${part.selectors ? `(${part.selectors.map(written).join(', ')})` : ''}`
+        return `${{ class: '.', id: '#', attribute: '[' }[part.type] ?? ''}${part.name}${part.type === 'attribute' ? ']' : ''}`
+      })
+      .join('')
+  const inside = (part: Part): Part[] => [part, ...(part.selectors ?? []).flat().flatMap(inside)]
+  const has = (parts: Part[]) => parts.flatMap(inside).some(part => part.kind === 'has')
+  const broken = (wrong: (of: ReturnType<typeof compounds>, subject: Part[]) => boolean) => [
+    ...new Set(
+      selectors
+        .filter(({ selector }) => {
+          const of = compounds(selector)
+          return wrong(of, of.at(-1)!.parts)
+        })
+        .map(({ file, selector }) => `${file} ${written(selector)}`),
+    ),
+  ]
+
+  it('names either side of a sibling rule: with neither, every insertion anywhere restyles what follows it', () => {
+    expect(
+      broken(
+        (of, subject) =>
+          !names(subject, NAMED) && of.some(({ by }, index) => by.endsWith('-sibling') && !names(of[index - 1].parts, NAMED)),
+      ),
+    ).toEqual([])
+  })
+
+  it('names what a :has() above it styles: these rules share one set, which any of them applies to its whole subtree', () => {
+    expect(broken((of, subject) => !names(subject, NAMED) && of.slice(0, -1).some(({ parts }) => has(parts)))).toEqual([])
+  })
+
+  it('keeps :has() off the frames that hold the page, which would match all their rules at every change below them', () => {
+    const frame = (part: Part) =>
+      part.kind === 'root'
+      || (part.type === 'type' && ['html', 'body'].includes(part.name!))
+      || (part.type === 'class'
+        && ['app-shell', 'workspace', 'workspace-view', 'transcript-shell', 'transcript', 'sidebar'].includes(part.name!))
+    // Its subject is a layer that is open for a moment, and nothing else on the page can say that one is above it.
+    const allowed = /\.reference-dialog\[data-stacked\]::…$/u
+    expect(broken(of => of.slice(0, -1).some(({ parts }) => parts.some(frame) && has(parts))).filter(rule => !allowed.test(rule))).toEqual(
+      [],
+    )
+  })
+
+  it('names what a state styles: with an open subject, that state restyles everything below any element that takes it', () => {
+    // Switches of the whole page, on the root; states that only one small element takes, or that change with a drag; and
+    // what a modal's picture carries before it is on the page.
+    const rare = new Set([
+      ...['data-motion', 'data-palette', 'data-theme', 'data-theme-switching', 'data-safe-mode', 'data-capture', 'data-pin-dragging'],
+      ...['data-columns', 'data-drop', 'data-dragging', 'data-drag-source', 'data-off', 'data-usage', 'data-bare', 'data-personal'],
+      ...[
+        'data-moving',
+        'data-secure',
+        'data-lock',
+        'data-presentation',
+        'data-file-review',
+        'data-undone',
+        'data-file-undone',
+        'data-modal-picture',
+      ],
+    ])
+    const always = new Set(['is', 'where', 'not', 'has', 'root', 'scope'])
+    const state = (part: Part) =>
+      (part.type === 'attribute' && !rare.has(part.name!))
+      || (part.type === 'pseudo-class' && !always.has(part.kind!))
+      || (part.type === 'class' && /^(?:is|has)-/u.test(part.name!))
+    expect(
+      broken(
+        (of, subject) => !names(subject, [...NAMED, 'type']) && of.slice(0, -1).some(({ parts }) => parts.flatMap(inside).some(state)),
+      ),
+    ).toEqual([])
+  })
+
+  it('names by class what a state of the shell styles: a tag alone would be every such element of the page', () => {
+    const shell = (parts: Part[]) =>
+      parts.some(part => part.type === 'class' && part.name === 'app-shell')
+      && parts.flatMap(inside).some(part => part.type === 'attribute')
+    expect(
+      broken((of, subject) => of.at(-1)!.by !== 'child' && !names(subject, NAMED) && of.slice(0, -1).some(({ parts }) => shell(parts))),
+    ).toEqual([])
   })
 })

@@ -6,11 +6,9 @@
 
 /* Keep the drag target wider than the ink. Touch and high-contrast mode use the platform indicator.
    The thumb shows while its element scrolls (`revealScrollbarsWhileScrolling`) or under the pointer for dragging,
-   fading through `--ui-scroll-alpha` (reset on every element so a scrolling parent never lights up a nested scroller). */
+   fading through `--ui-scroll-alpha`. The script registers it as not inherited, so a scrolling parent never lights up a
+   nested scroller and what it holds is not restyled as it starts and stops: only its own thumb asks for its value. */
 @media (hover: hover) and (pointer: fine) and (forced-colors: none) {
-  :is(.ui-scrolling, [data-ui-scroll-fading]) > :not(.ui-scrolling) {
-    --ui-scroll-alpha: 0;
-  }
   .ui-scrolling {
     --ui-scroll-alpha: 1;
   }
@@ -31,6 +29,7 @@
       display: none;
     }
     ::-webkit-scrollbar-thumb {
+      --ui-scroll-alpha: inherit;
       border: 3px solid transparent;
       border-radius: var(--r-full);
       background-color: color-mix(in srgb, var(--scroll-thumb) calc(var(--ui-scroll-alpha) * 100%), transparent);
