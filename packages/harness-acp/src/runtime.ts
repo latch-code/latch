@@ -4241,8 +4241,9 @@ export class AgentRuntime implements Bridge {
         // With the turn's own record: nothing between can clear it, and it marks no other turn.
         if (options.outsideContent) current.acp.outsideRead = true
         // Each turn owns its own checklist: preserve any legacy session-only plan on the prior turn, then clear `task.plan`.
-        this.preserveLegacyPlan(current)
+        const preserved = this.preserveLegacyPlan(current)
         delete current.plan
+        const from = current.messages.length
         current.messages.push({
           id: run.userMessageId,
           role: 'user',
@@ -4259,19 +4260,23 @@ export class AgentRuntime implements Bridge {
           ...(attachments.length ? { attachments } : {}),
         })
         let count = 0
-        const expired = current.messages.findLast(
+        const expired = current.messages.findLastIndex(
           message => message.role === 'user' && !message.steered && ++count > CONTEXT_WINDOW_HISTORY_LIMIT,
         )
-        if (expired?.turn?.contextWindow) delete expired.turn.contextWindow.breakdown
+        const window = current.messages[expired]?.turn?.contextWindow
+        if (window) delete window.breakdown
         current.summary.status = 'running'
         current.summary.runId = run.id
         delete current.summary.runOutcome
         delete current.summary.runEnd
-        this.touch(current)
+        // Only the carried plan and the context breakdown falling out of the window can edit earlier turns here.
+        const indices = preserved === undefined ? [] : [preserved]
+        if (window) indices.push(expired)
+        this.touch(current, 'soon', { messages: { from, indices } })
         this.changeReceipt(key, { taskId: sessionId, payloadHash, kind: 'prompt' })
         this.tools.set(sessionId, { seq: run.seq, calls: new Map() })
         this.stray.delete(sessionId)
-        this.mark(sessionId)
+        this.mark(sessionId, { keepCaches: true })
         this.notify(sessionId)
         await this.flush(sessionId)
       } catch (error) {
@@ -9217,6 +9222,7 @@ export class AgentRuntime implements Bridge {
       if (status === 'idle' && run.live) this.checkRoute(run, run.live, notes)
       const tools = this.tools.get(run.taskId)
       const unknown: UnknownResult[] = []
+      let changedFrom = task.messages.length
       // A call the Host's stop cut off says so, on its own row and in every client.
       const stopped = status === 'interrupted' && run.end === 'host-stopped'
       if (tools?.seq === run.seq) {
@@ -9224,7 +9230,10 @@ export class AgentRuntime implements Bridge {
           if (state.coalescedSubagent) continue
           if (mayHaveRun(state) && !state.final && state.status !== 'completed' && state.status !== 'failed')
             unknown.push({ messageId: state.id, name: clip(this.redact(commandName(state)), COMMAND_NAME_LIMIT) })
-          if (settleTool(state, at)) this.upsert(task, stopped ? { ...toolMessage(state), interrupted: true } : toolMessage(state))
+          if (settleTool(state, at)) {
+            const entry = this.upsertAt(task, stopped ? { ...toolMessage(state), interrupted: true } : toolMessage(state))
+            changedFrom = Math.min(changedFrom, entry.index)
+          }
         }
       }
       const stillWorking = new Set<string>()
@@ -9262,12 +9271,20 @@ export class AgentRuntime implements Bridge {
           continue
         }
         for (const state of child.tools.values())
-          if (!kept.some(permission => permission.tool === state) && settleTool(state, at)) upsertStep(row, toolMessage(state))
+          if (!kept.some(permission => permission.tool === state) && settleTool(state, at)) {
+            upsertStep(row, toolMessage(state))
+            // A nested child can belong to an earlier turn.
+            changedFrom = 0
+          }
       }
-      for (const item of task.messages) {
+      for (let index = 0; index < task.messages.length; index++) {
+        const item = task.messages[index]
         // No receipt for this turn can arrive after it has been detached from its wire.
-        if (item.steerDelivery === 'pending') item.steerDelivery = 'unknown'
-        if (!stillWorking.has(item.id)) settleSubagent(item, at)
+        if (item.steerDelivery === 'pending') {
+          item.steerDelivery = 'unknown'
+          changedFrom = Math.min(changedFrom, index)
+        }
+        if (item.subagent && !stillWorking.has(item.id) && settleSubagent(item, at)) changedFrom = Math.min(changedFrom, index)
       }
       // Completed children need no more polling unless the agent resumes them.
       for (const child of new Set(run.live?.children.values() ?? [])) {
@@ -9297,7 +9314,9 @@ export class AgentRuntime implements Bridge {
               : 'failed'
       if (run.end || unknown.length) task.summary.runEnd = runEndRecord(run.end ?? 'turn-ended', at, unknown)
       if (stopped) task.messages.push(interruptedNote(at))
-      const prompt = run.userMessageId === undefined ? undefined : task.messages.find(item => item.id === run.userMessageId)
+      const promptIndex = run.userMessageId === undefined ? -1 : task.messages.findLastIndex(item => item.id === run.userMessageId)
+      const prompt = task.messages[promptIndex]
+      changedFrom = Math.min(changedFrom, Math.max(0, promptIndex))
       const { failure: serviceSaid, ...routed } = (prompt && this.routedTurn(run, task)) || { failure: undefined }
       // A harness may put its own words on a service's failure (Codex's "high demand" for any 5xx): what the service said,
       // as the gateway kept it, goes with the turn that failed on it.
@@ -9339,31 +9358,27 @@ export class AgentRuntime implements Bridge {
       }
       const result = this.fileTracking.capture(run.id)
       if (result) {
-        const turn = task.messages.slice(
-          Math.max(
-            0,
-            task.messages.findIndex(message => message.id === run.userMessageId),
-          ),
-        )
+        const turn = task.messages.slice(Math.max(0, promptIndex))
         const target = turn.findLast(message => message.role === 'assistant') ?? turn.at(-1)
         if (target) {
           recordFileOutputs(target, result, true)
           outputMessageId = target.id
         }
       }
-      this.touch(task)
-      this.mark(task.summary.id)
+      this.touch(task, 'soon', { messages: { from: changedFrom } })
+      this.mark(task.summary.id, { keepCaches: true })
     }
     if (this.runs.get(run.taskId) === run) this.runs.delete(run.taskId)
     this.notify(run.taskId)
     this.afterRunProcess(run)
     this.fileTracking.finish(run.id, async result => {
       const current = this.state.tasks[run.taskId]
-      const message = current?.messages.find(item => item.id === outputMessageId)
-      if (!current || !message) return
-      recordFileOutputs(message, result)
-      current.revision++
-      this.mark(run.taskId)
+      if (!current) return
+      const index = current.messages.findLastIndex(item => item.id === outputMessageId)
+      if (index < 0) return
+      recordFileOutputs(current.messages[index], result)
+      this.touch(current, 'soon', { preserveUpdatedAt: true, messages: { index }, staticUnchanged: true })
+      this.mark(run.taskId, { keepCaches: true })
       await this.flush(run.taskId)
       this.notify(run.taskId)
     })
@@ -12368,12 +12383,14 @@ export class AgentRuntime implements Bridge {
   }
 
   /** Moves a legacy session-only `task.plan` onto the previous turn before a new turn clears `task.plan`. */
-  private preserveLegacyPlan(task: AcpTask): void {
-    if (!task.plan?.length) return
-    if (task.messages.some(message => message.role === 'user' && !message.steered && message.turn?.plan?.length)) return
-    const previous = task.messages.findLast(message => message.role === 'user' && !message.steered)
-    if (!previous) return
+  private preserveLegacyPlan(task: AcpTask): number | undefined {
+    if (!task.plan?.length) return undefined
+    if (task.messages.some(row => row.role === 'user' && !row.steered && row.turn?.plan?.length)) return undefined
+    const index = task.messages.findLastIndex(row => row.role === 'user' && !row.steered)
+    const previous = task.messages[index]
+    if (!previous) return undefined
     previous.turn = { ...previous.turn, plan: structuredClone(task.plan) }
+    return index
   }
 
   private recordPlan(task: AcpTask, run: Run | undefined, entries: PlanEntry[]): { changed: boolean; dirtyIndex?: number } {

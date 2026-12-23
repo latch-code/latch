@@ -10,9 +10,9 @@ const utf8 = (text?: string) => (text ? Buffer.byteLength(text) : 0)
 
 /** A lower bound only. Stop as soon as this message cannot fit, even when most output is in child tools. */
 function messageSize(message: Message, limit: number, sizeOf: typeof units): number {
-  const reusable = sizeOf === utf8 && isDeepFrozen(message)
-  const known = reusable ? frozenMessageBytes.get(message) : undefined
+  const known = sizeOf === utf8 ? frozenMessageBytes.get(message) : undefined
   if (known !== undefined) return known
+  const reusable = sizeOf === utf8 && isDeepFrozen(message)
   let size = sizeOf(message.text) + sizeOf(message.reasoning) + sizeOf(message.tool?.input) + sizeOf(message.tool?.output)
   const child = message.subagent
   if (child) {
@@ -322,11 +322,12 @@ export function deepFreezePlain<T>(value: T): T {
 }
 
 function shownMessage(message: Message, child: (message: Message) => Message = shownMessage): Message {
-  const useCache = child === shownMessage && isDeepFrozen(message)
-  if (useCache) {
+  // A cache hit already proves the whole row was immutable. Never reuse another scope's child projection.
+  if (child === shownMessage) {
     const cached = SHOWN_MESSAGE_CACHE.get(message)
     if (cached) return cached
   }
+  const useCache = child === shownMessage && isDeepFrozen(message)
   const simulator = simulatorInputMessage(message, child)
   if (simulator) {
     if (useCache) SHOWN_MESSAGE_CACHE.set(message, deepFreezePlain(simulator))
@@ -359,11 +360,11 @@ function allTool(original: ToolDetail): ToolDetail {
 }
 
 function allMessage(message: Message, child: (message: Message) => Message = allMessage): Message {
-  const useCache = child === allMessage && isDeepFrozen(message)
-  if (useCache) {
+  if (child === allMessage) {
     const cached = ALL_MESSAGE_CACHE.get(message)
     if (cached) return cached
   }
+  const useCache = child === allMessage && isDeepFrozen(message)
   const simulator = simulatorInputMessage(message, child)
   if (simulator) {
     if (useCache) ALL_MESSAGE_CACHE.set(message, deepFreezePlain(simulator))
@@ -519,11 +520,11 @@ const FILES_MESSAGE_CACHE = new WeakMap<Message, { scope: string; projected: Mes
  */
 export function filesTaskContent(detail: TaskDetail, inside: (path: string) => boolean, cacheScope?: string): TaskDetail {
   const message = (value: Message): Message => {
-    const frozen = isDeepFrozen(value)
-    if (cacheScope !== undefined && frozen) {
+    if (cacheScope !== undefined) {
       const hit = FILES_MESSAGE_CACHE.get(value)
       if (hit && hit.scope === cacheScope) return hit.projected
     }
+    const frozen = cacheScope !== undefined && isDeepFrozen(value)
     const outside = bytesOutside(value.tool, value.toolName, inside)
     // Without subagent steps the row depends on this decision alone, so the shared rows (the same object each time a
     // frozen message is shown) serve. Steps are decided one by one.
@@ -534,7 +535,7 @@ export function filesTaskContent(detail: TaskDetail, inside: (path: string) => b
       : outside
         ? shownMessage(value, message)
         : allMessage(value, message)
-    if (cacheScope !== undefined && frozen) {
+    if (frozen) {
       const stored = next === value ? value : deepFreezePlain(next)
       FILES_MESSAGE_CACHE.set(value, { scope: cacheScope, projected: stored })
       return stored

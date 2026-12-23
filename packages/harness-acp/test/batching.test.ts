@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
-import type { DriverTaskDetail, Message } from '@latch-code/protocol'
+import { CONTEXT_WINDOW_HISTORY_LIMIT, type DriverTaskDetail, type Message } from '@latch-code/protocol'
 import type { Bridge, HarnessDriver, HarnessPlugin } from '@latch-code/sdk'
 import { setKnownSecrets } from '@latch-code/core/node-kit'
 import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER } from '@latch-code/testkit'
@@ -48,7 +48,7 @@ async function activate(plugin: HarnessPlugin): Promise<HarnessDriver> {
 }
 
 /** A bridge on the fake agent, in fresh directories. */
-async function open(): Promise<{ bridge: Bridge; dataDir: string; workspace: string }> {
+async function open(resumable = false) {
   const root = await mkdtemp(join(tmpdir(), 'latch-batching-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   const workspace = join(root, 'workspace')
@@ -64,26 +64,33 @@ async function open(): Promise<{ bridge: Bridge; dataDir: string; workspace: str
         command: process.execPath,
         args: [FAKE_ACP_AGENT],
         enabled: true,
-        env: { FAKE_ACP_STATE: join(root, 'agent-state.json'), FAKE_ACP_LOG: join(root, 'agent.log') },
+        env: {
+          FAKE_ACP_STATE: join(root, 'agent-state.json'),
+          FAKE_ACP_LOG: join(root, 'agent.log'),
+          ...(resumable ? { FAKE_ACP_CAPS: 'resume' } : {}),
+        },
       },
       FAST,
     ),
   )
-  const bridge = driver.create({
-    dataDir,
-    workspaceRoot: workspace,
-    tmpRoot,
-    providerId: 'unused',
-    registry: {
-      acquire() {
-        throw new Error('ACP sessions do not lease Host providers')
+  const reopen = async (): Promise<Bridge> => {
+    const bridge = driver.create({
+      dataDir,
+      workspaceRoot: workspace,
+      tmpRoot,
+      providerId: 'unused',
+      registry: {
+        acquire() {
+          throw new Error('ACP sessions do not lease Host providers')
+        },
       },
-    },
-    securityEvent: () => {},
-  })
-  cleanups.push(() => bridge.close())
-  await bridge.start()
-  return { bridge, dataDir, workspace }
+      securityEvent: () => {},
+    })
+    cleanups.push(() => bridge.close())
+    await bridge.start()
+    return bridge
+  }
+  return { bridge: await reopen(), dataDir, workspace, reopen }
 }
 
 async function start(bridge: Bridge, workspace: string, prompt: string): Promise<string> {
@@ -113,6 +120,48 @@ it('keeps the cached record of other sessions when one session takes a turn', as
   // The same frozen rows: the other session's detail was not cloned again.
   expect(after.messages.length).toBeGreaterThan(0)
   after.messages.forEach((message, index) => expect(message).toBe(before.messages[index]))
+})
+
+it('refreshes the expired breakdown and carried plan while retaining unchanged earlier rows across a new turn', async () => {
+  const { bridge, workspace, dataDir, reopen } = await open(true)
+  const id = await start(bridge, workspace, 'echo first')
+  await settled(bridge, id)
+  await bridge.close()
+  const plan = [{ content: 'Existing step', status: 'completed' as const, priority: 'medium' as const }]
+  const store = createAcpStore(dataDir)
+  try {
+    const state = await store.load()
+    const task = state.tasks[id]
+    task.plan = plan
+    task.messages.unshift(
+      ...Array.from({ length: CONTEXT_WINDOW_HISTORY_LIMIT - 1 }, (_, index): Message => ({
+        id: `old-${index}`,
+        role: 'user',
+        text: 'Earlier',
+        turn: {
+          contextWindow: {
+            used: 10,
+            at: '2026-01-01T00:00:00.000Z',
+            breakdown: { measurement: 'full', categories: [{ kind: 'used', tokens: 10 }] },
+          },
+        },
+      })),
+    )
+    await store.write(state, { sessions: new Set([id]), header: false })
+  } finally {
+    await store.close()
+  }
+  const again = await reopen()
+  await again.warm?.(id)
+  const before = await again.detail(id)
+  expect(before.messages[0].turn?.contextWindow?.breakdown).toBeDefined()
+  await again.prompt(id, 'echo next', rid())
+  const after = await settled(again, id)
+  expect(after.messages[0].turn?.contextWindow?.breakdown).toBeUndefined()
+  expect(after.messages[1]).toBe(before.messages[1])
+  expect(after.messages[CONTEXT_WINDOW_HISTORY_LIMIT - 1].turn?.plan).toEqual(plan)
+  expect(after.messages.findLast(row => row.role === 'user')?.turn?.endedAt).toBeDefined()
+  expect(before.messages[0].turn?.contextWindow?.breakdown).toBeDefined()
 })
 
 it('keeps the frozen copy of each row a new turn of the same session left as it was', async () => {

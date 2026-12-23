@@ -27,22 +27,20 @@ const STEP_TABLE_BYTES = 512 * 1024
  * re-serialize and re-hash hundreds of settled tool rows while mutable objects are always hashed fresh.
  */
 function messageDigest(message: Message): string {
-  if (isDeepFrozen(message)) {
-    const cached = frozenMessageDigest.get(message)
-    if (cached !== undefined) return cached
-    // A driver may clone an entire child when one step changes. Hash the immutable steps once, so the row and
-    // its optional prefix index can share the work without serializing all tool output a second time.
-    const child = message.subagent
-    const hash = createHash('sha256')
-    if (child?.steps.length && child.steps.length * ROW_OVERHEAD_BYTES <= STEP_TABLE_BYTES) {
-      hash.update('subagent\0')
-      hash.update(JSON.stringify({ ...message, subagent: { ...child, steps: child.steps.map(messageDigest) } }))
-    } else hash.update(JSON.stringify(message))
-    const digest = hash.digest('hex')
-    frozenMessageDigest.set(message, digest)
-    return digest
-  }
-  return createHash('sha256').update(JSON.stringify(message)).digest('hex')
+  const cached = frozenMessageDigest.get(message)
+  if (cached !== undefined) return cached
+  if (!isDeepFrozen(message)) return createHash('sha256').update(JSON.stringify(message)).digest('hex')
+  // A driver may clone an entire child when one step changes. Hash the immutable steps once, so the row and
+  // its optional prefix index can share the work without serializing all tool output a second time.
+  const child = message.subagent
+  const hash = createHash('sha256')
+  if (child?.steps.length && child.steps.length * ROW_OVERHEAD_BYTES <= STEP_TABLE_BYTES) {
+    hash.update('subagent\0')
+    hash.update(JSON.stringify({ ...message, subagent: { ...child, steps: child.steps.map(messageDigest) } }))
+  } else hash.update(JSON.stringify(message))
+  const digest = hash.digest('hex')
+  frozenMessageDigest.set(message, digest)
+  return digest
 }
 
 /**
@@ -261,11 +259,8 @@ function rowTable(rows: readonly Message[]): RowTable {
   // Reserve room for the history signature computed on the first text frame.
   let bytes = 128
   for (const message of rows) {
-    let token = 0
-    if (isDeepFrozen(message)) {
-      token = frozenRowTokens.get(message) ?? 0
-      if (!token) frozenRowTokens.set(message, (token = nextRowToken++))
-    }
+    let token = frozenRowTokens.get(message) ?? 0
+    if (!token && isDeepFrozen(message)) frozenRowTokens.set(message, (token = nextRowToken++))
     ids.push(message.id)
     tokens.push(token)
     digests.push(messageDigest(message))
