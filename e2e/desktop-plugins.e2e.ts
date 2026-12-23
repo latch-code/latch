@@ -200,6 +200,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         const request = await host.presence.waitForRequest(15000)
         expect(request.preview.action).toBe('plugin.package.apply')
         await applyReview.getByText('在系统窗口中确认', { exact: true }).waitFor()
+        expect(await confirmInstall.locator('.ui-button-words').evaluate(words => getComputedStyle(words).opacity)).toBe('0')
         expect(await reviewWindow.evaluate(element => element.matches(':modal'))).toBe(true)
         expect(host.host.registry.uiPanels().some(panel => panel.title === '工作笔记')).toBe(false)
         await page.screenshot({ path: 'test-results/plugin-editor/install-waiting.png', animations: 'disabled' })

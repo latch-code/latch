@@ -868,8 +868,14 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       expect(saved).toMatchObject({ state: 'draft', enabled: false, catalog: { version: CONTEXT_VERSION } })
       const actions = host.presence.requests.length
       host.presence.mode = 'manual'
+      const idleWidth = (await apply.boundingBox())!.width
       await apply.click()
       await expect.poll(() => host.presence.requests.length).toBe(actions + 1)
+      expect(await apply.getAttribute('aria-busy')).toBe('true')
+      expect((await apply.boundingBox())!.width).toBe(idleWidth)
+      expect(await apply.locator('.ui-button-words').evaluate(words => getComputedStyle(words).opacity)).toBe('0')
+      const spinner = apply.locator('.ui-spinner')
+      expect(await spinner.evaluate(node => node.checkVisibility({ opacityProperty: true, visibilityProperty: true }))).toBe(true)
       expect(host.presence.requests.at(-1)?.preview).toMatchObject({
         action: 'plugin.package.apply',
         lines: expect.arrayContaining([

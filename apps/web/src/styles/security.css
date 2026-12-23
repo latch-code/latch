@@ -285,6 +285,10 @@
 [data-secure] .ui-button[aria-disabled='true'] {
   opacity: 0.45 !important;
 }
+/* Keep the button's width and accessible name under the centred spinner. */
+:is(.plugin-market-dialog, .plugin-mutation-dialog)[data-secure] .ui-button[data-pending] > .ui-button-words {
+  opacity: 0 !important;
+}
 [data-secure] .ui-button[data-variant='primary'] {
   background: var(--accent) !important;
   color: var(--on-accent) !important;
