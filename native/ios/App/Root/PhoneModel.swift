@@ -1512,13 +1512,16 @@ struct PhoneWindowKey: Equatable {
         await pairingCleanup?.value
         guard canOpenStore(current) else { return }
         storeState = .opening
-        PreviewFiles.purgeAbandoned()
+        // Off the main actor, beside the store. Every way out of here waits for both: one still running after `.ready`, or
+        // into the next opening, could delete an attachment staged since.
+        async let previews: Void = PreviewFiles.purgeAbandoned()
         // Copies a document picker left when its callback never came.
-        PhoneAttachLoader.purgeInbox(temporary: FileManager.default.temporaryDirectory)
+        async let inbox = PhoneAttachLoader.purgeInbox(temporary: FileManager.default.temporaryDirectory)
         var provisional: PhoneStore?
         do {
             let opened = try await PhoneStore.open()
             provisional = opened
+            _ = await (previews, inbox)
             guard canOpenStore(current) else { await opened.lock(); return }
             let saved = await opened.list(), pending = try await opened.draft()
             guard canOpenStore(current) else { await opened.lock(); return }
@@ -1565,6 +1568,7 @@ struct PhoneWindowKey: Equatable {
             }
         } catch {
             await provisional?.lock()
+            _ = await (previews, inbox)
             if canOpenStore(current) { storeState = .unavailable(NativeStoreFailure(error)); reopening = false }
         }
     }

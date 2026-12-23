@@ -45,7 +45,7 @@ private struct PreviewTransferBox<T>: @unchecked Sendable {
     static func discard(_ item: PreviewItem) {
         _ = item
     }
-    static func purgeAbandoned() {
+    nonisolated static func purgeAbandoned() {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
         guard let entries = FileManager.default.enumerator(at: FileManager.default.temporaryDirectory,
             includingPropertiesForKeys: keys, options: [.skipsSubdirectoryDescendants, .skipsHiddenFiles]) else { return }
