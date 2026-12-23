@@ -134,7 +134,7 @@ pnpm desktop -- --demo
 ## Connect a phone or Linux computer
 
 - **iPhone or iPad app.** Build the app from source and put both devices on the same local network. In Latch on the Mac, open **Settings → Devices → Show QR code**. Scan it in the app and confirm on the Mac. After pairing, the app reaches your Mac from another network through a relay you host (`pnpm latch relay setup linux` on a Linux server — domain or bare IP — or Cloudflare). [iOS source](native/ios) · [Relay setup](docs/RELAY.md)
-- **Linux server over SSH.** Run `pnpm start` on the Linux host, then open **Settings → Computers → Add computer** on your Mac, enter `user@host[:port]` (or pick a host from `~/.ssh/config`), and click **Connect**. Latch pairs in one step and opens a managed SSH tunnel automatically when HTTPS isn’t configured. Local approvals on Linux run in an independent SSH terminal via `pnpm latch confirm`.
+- **Linux server over SSH.** Open **Settings → Computers → Add computer** on your Mac, enter `user@host[:port]` (or pick a host from `~/.ssh/config`), and click **Connect**. If Latch isn’t on the Linux host yet, it shows what it will install and installs it once you confirm: no clone and no manual start. Latch pairs in one step and opens a managed SSH tunnel automatically when HTTPS isn’t configured. Local approvals on Linux run in an independent SSH terminal via `pnpm latch confirm`.
 - **Mobile browser.** Start the Host with your own HTTPS certificate, run `pnpm latch device invite`, scan the QR code with your phone, and confirm on the Mac (Touch ID) or Linux (`pnpm latch confirm`). [HTTPS setup](docs/USAGE.md#手机接入https)
 
 ## Security

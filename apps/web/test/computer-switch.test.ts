@@ -1176,14 +1176,14 @@ it('preserves pending handoff requestId and locked offline target across Esc/unm
     await act(async () => {
       root.render(handoffDialog(makeShell(removedProjectComputers)))
     })
-    expect(container.textContent).toContain('所选项目已从远端电脑移除')
+    expect(container.textContent).toContain('所选项目已从云电脑移除')
     expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('我编辑好的交接正文')
     const submitWhenRemoved = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给云电脑'))!
     expect(submitWhenRemoved.getAttribute('aria-disabled')).toBe('true')
     act(() => submitWhenRemoved.click())
     expect(cloudHandoff).not.toHaveBeenCalled()
     act(() => [...container.querySelectorAll('button')].find(b => b.textContent?.includes('云端 Agent 接手'))!.click())
-    expect(container.textContent).not.toContain('所选项目已从远端电脑移除')
+    expect(container.textContent).not.toContain('所选项目已从云电脑移除')
     expect(submitWhenRemoved.getAttribute('aria-disabled')).not.toBe('true')
     act(() => [...container.querySelectorAll('button')].find(b => b.textContent?.includes('云端 Code 会话'))!.click())
 
