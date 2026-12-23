@@ -9,6 +9,15 @@ struct PhoneRootView: View {
     @Environment(\.scenePhase) private var pushPhase
     /** 额度与用量, asked for by a quota widget. */
     @State private var quota = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private enum Opening { case launching, returning, conversation }
+    /** The waiting screen whose words just appeared: it stays its shortest time, so words arriving late do not blink. */
+    @State private var heldOpening: Opening?
+    private var opening: Opening? {
+        guard model.storeState == .opening else { return heldOpening }
+        guard model.reopening else { return .launching }
+        return model.resumingSessionAfterLock ? .conversation : .returning
+    }
     private var hasComputers: Bool {
         #if LATCH_SCREENS
         if model.staged { return true }
@@ -17,43 +26,21 @@ struct PhoneRootView: View {
     }
     private var removedTitle: LocalizedStringKey { "这台 Mac 已移除这台 \(model.thisDevice)" }
     var body: some View {
-        Group {
-            switch model.storeState {
-            case .opening:
-                if model.reopening && model.resumingSessionAfterLock {
-                    // Debounced conversation outline: quick vault reopen swaps straight to the real session with zero flash.
-                    PhoneLoadingSkeleton(style: .conversation, label: "正在重新连接…", immediate: false)
-                        .background(PhoneTheme.canvas)
-                } else {
-                    PhoneWaitingState(title: model.reopening ? "正在恢复…" : "正在打开 Latch", immediate: false)
-                        .background(PhoneTheme.canvas)
-                }
-            case let .unavailable(failure):
-                #if targetEnvironment(simulator)
-                let advice = "请在 iPhone 或 iPad 真机上打开"
-                #else
-                let advice = failure.advice
-                #endif
-                PhoneStateView(title: "无法打开安全存储", detail: advice, symbol: "lock.circle",
-                    action: ("重试", { Task { await model.open() } }), tone: .failure, hint: failure.code)
-                    .background(PhoneTheme.canvas)
-            case .ready:
-                if hasComputers {
-                    RootTabs(addComputer: { scan = true }).modifier(PhoneQuestionReminders())
-                        .overlay(alignment: .top) {
-                            if (push.hint != nil || push.pendingLocalTarget != nil) && model.pairing == nil {
-                                PushOpeningBanner(push: push)
-                            }
-                        }
-                }
-                else {
-                    PairingWelcome { scan = true }
-                        .padding(32)
-                        .frame(maxWidth: 460)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(PhoneTheme.canvas)
-                }
+        ZStack {
+            // What the fades below cross over, so neither half shows the bare window.
+            PhoneTheme.canvas.ignoresSafeArea()
+            if let opening {
+                waiting(opening).transition(.opacity)
+            } else {
+                opened.transition(.opacity)
             }
+        }
+        // Only arriving fades: a lock takes the content down in the same frame.
+        .animation(opening == nil && !reduceMotion ? PhoneMotion.fading(.enter, reduce: false) : nil, value: opening == nil)
+        .task(id: heldOpening) {
+            guard heldOpening != nil else { return }
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            heldOpening = nil
         }
         #if LATCH_SCREENS
         .overlay {
@@ -112,6 +99,53 @@ struct PhoneRootView: View {
         #if LATCH_SCREENS
         .onChange(of: model.staged) { _, _ in if ScreensStage.scanning { scan = true } }
         #endif
+    }
+    @ViewBuilder private func waiting(_ opening: Opening) -> some View {
+        if opening == .conversation {
+            // Debounced conversation outline: quick vault reopen swaps straight to the real session with zero flash.
+            PhoneLoadingSkeleton(style: .conversation, label: "正在重新连接…", immediate: false, showing: { hold(opening) })
+                .background(PhoneTheme.canvas)
+        } else {
+            PhoneWaitingState(title: opening == .returning ? "正在恢复…" : "正在打开 Latch", immediate: false, showing: { hold(opening) })
+                .background(PhoneTheme.canvas)
+        }
+    }
+    /** The store may have opened while this screen fades out; then its words stay away. */
+    private func hold(_ opening: Opening) -> Bool {
+        guard model.storeState == .opening else { return false }
+        heldOpening = opening
+        return true
+    }
+    @ViewBuilder private var opened: some View {
+        switch model.storeState {
+        case .opening:
+            EmptyView()
+        case let .unavailable(failure):
+            #if targetEnvironment(simulator)
+            let advice = "请在 iPhone 或 iPad 真机上打开"
+            #else
+            let advice = failure.advice
+            #endif
+            PhoneStateView(title: "无法打开安全存储", detail: advice, symbol: "lock.circle",
+                action: ("重试", { Task { await model.open() } }), tone: .failure, hint: failure.code)
+                .background(PhoneTheme.canvas)
+        case .ready:
+            if hasComputers {
+                RootTabs(addComputer: { scan = true }).modifier(PhoneQuestionReminders())
+                    .overlay(alignment: .top) {
+                        if (push.hint != nil || push.pendingLocalTarget != nil) && model.pairing == nil {
+                            PushOpeningBanner(push: push)
+                        }
+                    }
+            }
+            else {
+                PairingWelcome { scan = true }
+                    .padding(32)
+                    .frame(maxWidth: 460)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(PhoneTheme.canvas)
+            }
+        }
     }
     private struct PushWatchKey: Equatable {
         let revision: Int

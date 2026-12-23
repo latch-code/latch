@@ -253,6 +253,8 @@ struct PhoneWaitingState: View {
     var slowAction: (title: String, run: () -> Void)? = nil
     var fill = true
     var immediate = false
+    /** Asked once, as the words are due: false keeps them away, for a wait that is already over. */
+    var showing: (() -> Bool)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var shown = false
@@ -323,9 +325,12 @@ struct PhoneWaitingState: View {
         .padding(.top, fill ? 0 : 48)
         .padding(.bottom, fill ? 40 : 0)
         .task(id: immediate) {
-            if immediate || reduceMotion { shown = true; return }
             guard !shown else { return }
-            do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
+            if !immediate && !reduceMotion {
+                do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
+            }
+            guard showing?() ?? true else { return }
+            if immediate || reduceMotion { shown = true; return }
             withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { shown = true }
         }
         .task(id: slowTimerKey) {
@@ -345,6 +350,8 @@ struct PhoneLoadingSkeleton: View {
     var immediate = false
     var slowHint: String? = nil
     var slowAction: (title: String, run: () -> Void)? = nil
+    /** Asked once, as the outline is due: false keeps it away, for a wait that is already over. */
+    var showing: (() -> Bool)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown = false
     @State private var slowed = false
@@ -443,11 +450,12 @@ struct PhoneLoadingSkeleton: View {
             }
         }
         .task {
-            if immediate || reduceMotion { shown = true }
-            else {
+            if !immediate && !reduceMotion {
                 do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
-                withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { shown = true }
             }
+            guard showing?() ?? true else { return }
+            if immediate || reduceMotion { shown = true }
+            else { withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { shown = true } }
             guard slowHint != nil || slowAction != nil else { return }
             do { try await Task.sleep(for: .seconds(4)) } catch { return }
             withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) { slowed = true }
