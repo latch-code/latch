@@ -76,7 +76,7 @@ const COPY = defineCopy(
     sameNameHint: (name: string) => `发现同名项目「${name}」，但未能通过完整仓库标识唯一确认，请手动选择并核对分支。`,
     targetBaseline: (repo: string | undefined, branch: string | undefined, commit: string | undefined) =>
       [repo, branch ? `分支 ${branch}` : '', commit ? `提交 ${commit}` : ''].filter(Boolean).join(' · '),
-    projectRemoved: '所选项目已从远端电脑移除，请重新选择项目（下方交接说明已保留）。',
+    projectRemoved: '所选项目已从云电脑移除，请重新选择项目（下方交接说明已保留）。',
     removedProjectOption: '已移除的项目（请重选）',
     harness: '远端 Harness',
     unavailableSuffix: '（未就绪）',

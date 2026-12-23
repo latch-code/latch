@@ -134,7 +134,7 @@ pnpm desktop -- --demo
 ## 连接手机与 Linux 电脑
 
 - **iPhone 或 iPad App。** 从源码构建 App，让两台设备连入同一局域网。在 Mac 的 Latch 里打开「设置 → 设备 → 显示二维码」，用 App 扫码，在 Mac 上确认。配对后可通过自建中继从其他网络连回这台 Mac（Linux 服务器运行 `pnpm latch relay setup linux`，支持域名或裸 IP 自动证书，也可部署到 Cloudflare）。[iOS 源码](native/ios) · [中继配置](docs/RELAY.md)
-- **经 SSH 连接 Linux 服务器。** 在 Linux 主机运行 `pnpm start`，然后在 Mac 桌面端打开「设置 → 电脑 → 添加电脑」，输入 `user@host[:port]`（或直接点选 `~/.ssh/config` 主机）即可一步配对；未配置 HTTPS 时自动建立托管 SSH 隧道。Linux 端涉及本机确认的操作可在独立 SSH 终端运行 `pnpm latch confirm` 批准。
+- **经 SSH 连接 Linux 服务器。** 在 Mac 桌面端打开「设置 → 电脑 → 添加电脑」，输入 `user@host[:port]`（或直接点选 `~/.ssh/config` 主机）即可一步配对；Linux 上还没有 Latch 时，先让你核对再安装，不用克隆仓库，也不用先手动启动。未配置 HTTPS 时自动建立托管 SSH 隧道。Linux 端涉及本机确认的操作可在独立 SSH 终端运行 `pnpm latch confirm` 批准。
 - **手机浏览器。** 用自己的 HTTPS 证书启动 Host，运行 `pnpm latch device invite`，用手机扫码，再在 Mac（Touch ID）或 Linux（`pnpm latch confirm`）确认连接。[配置 HTTPS](docs/USAGE.md#手机接入https)
 
 ## 安全
