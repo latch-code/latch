@@ -222,8 +222,8 @@ public enum NativeConnectionMode: String, CaseIterable, Identifiable, Sendable {
 
 /** Keep the current page during brief recovery while blocking requests to the interrupted connection. */
 public struct PhoneReconnectPresentation: Sendable {
-    /** Brief sub-second handoffs stay quiet; longer Relay recoveries surface a calm reconnecting banner. */
-    public static let noticeDelay: Duration = .milliseconds(1200)
+    /** Brief sub-2 s handoffs stay completely quiet; longer Relay recoveries surface a calm reconnecting banner. */
+    public static let noticeDelay: Duration = .milliseconds(2000)
 
     public struct Interruption: Sendable, Equatable {
         private let id = UUID()
@@ -374,17 +374,19 @@ public struct PhoneHomeConnectionSurface: Equatable, Sendable {
         }
         if restoring && hasSelectedHost {
             let showCard = reconnectingVisible || retryInitiated
-            return Self(navActivity: .reconnecting, dockCard: showCard ? .reconnecting : .none, centeredColdConnect: false)
+            // Each state appears once: once the bottom reconnecting card is visible, suppress the duplicate nav spinner.
+            return Self(navActivity: showCard ? .none : .reconnecting, dockCard: showCard ? .reconnecting : .none, centeredColdConnect: false)
         }
         if !connected && hasSelectedHost {
             if retryingFromOffline {
-                return Self(navActivity: .connecting, dockCard: .offline(retrying: true), centeredColdConnect: false)
+                return Self(navActivity: .none, dockCard: .offline(retrying: true), centeredColdConnect: false)
             }
             if !hasVisibleRows {
                 return Self(navActivity: .none, dockCard: .none, centeredColdConnect: true)
             }
-            let nav: NavActivity = (connectingQuietVisible || retryInitiated) ? .connecting : .none
-            let dock: DockCard = (slowConnectingVisible || retryInitiated) ? .slowConnecting : .none
+            let showDock = slowConnectingVisible || retryInitiated
+            let nav: NavActivity = (!showDock && connectingQuietVisible) ? .connecting : .none
+            let dock: DockCard = showDock ? .slowConnecting : .none
             return Self(navActivity: nav, dockCard: dock, centeredColdConnect: false)
         }
         if connected && recoveringInitialList && hasVisibleRows {

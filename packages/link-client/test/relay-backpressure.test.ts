@@ -109,3 +109,33 @@ it('relinquishes relay heartbeats only when a verified splice becomes a tunnel, 
   expect(data.writes).toHaveLength(1)
   tunnel.destroy()
 })
+
+it('reports coverActive only during the 3-second outer cover window so RelayCore awaits steady-state backpressure afterwards', async () => {
+  vi.useFakeTimers()
+  const writes: Array<(error?: Error | null) => void> = []
+  const stream = new Duplex({
+    read() {},
+    write(_bytes, _encoding, callback) {
+      writes.push(callback)
+    },
+  })
+  stream.on('error', () => {})
+  const peer = new RelaySocket(stream, false, undefined, {
+    version: 2,
+    outerPadding: true,
+    sendHighWaterMark: () => 16_384,
+    sendTimeoutMs: 5_000,
+  })
+  close.push(() => {
+    for (const cb of writes.splice(0)) cb()
+    peer.close()
+    stream.destroy()
+  })
+  expect(peer.metrics().coverActive).toBe(true)
+  // Drain the 3 s outer cover window.
+  for (let t = 0; t < 80; t++) {
+    await vi.advanceTimersByTimeAsync(45)
+    while (writes.length) writes.shift()?.()
+  }
+  expect(peer.metrics().coverActive).toBe(false)
+})

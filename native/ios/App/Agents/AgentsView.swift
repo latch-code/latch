@@ -267,20 +267,23 @@ private struct AgentList: View {
         }()
         let prefetchTrigger = "\(model.selectedHost?.id ?? "")|\(model.hasContentWindow)|\(model.projectListConfirmed)|\(model.sessionId == nil)|\(model.snapshot["revision"].integer ?? 0)"
         let hostNow = model.hostNow()
-        let surface = PhoneHomeConnectionSurface.resolve(
-            connected: model.connected,
-            offline: model.offline,
-            restoring: model.restoringTransport,
-            reconnectingVisible: model.reconnectingNoticeVisible,
-            hasHostNotice: model.hostNotice != nil,
-            hasSelectedHost: model.selectedHost != nil,
-            retryInitiated: model.retryInitiated,
-            retryingFromOffline: model.retryingFromOffline,
-            connectingQuietVisible: navConnectingShown,
-            slowConnectingVisible: slowConnectingShown,
-            recoveringInitialList: false,
-            hasVisibleRows: !bare
-        )
+        let detailOwnsConnection = horizontalWidth == .regular && (model.selectedRoomId != nil || !model.agentPath.isEmpty)
+        let surface = detailOwnsConnection
+            ? PhoneHomeConnectionSurface(navActivity: .none, dockCard: .none, centeredColdConnect: false)
+            : PhoneHomeConnectionSurface.resolve(
+                connected: model.connected,
+                offline: model.offline,
+                restoring: model.restoringTransport,
+                reconnectingVisible: model.reconnectingNoticeVisible,
+                hasHostNotice: model.hostNotice != nil,
+                hasSelectedHost: model.selectedHost != nil,
+                retryInitiated: model.retryInitiated,
+                retryingFromOffline: model.retryingFromOffline,
+                connectingQuietVisible: navConnectingShown,
+                slowConnectingVisible: slowConnectingShown,
+                recoveringInitialList: false,
+                hasVisibleRows: !bare
+            )
         // Avoid showing offline twice when `AgentsAway` already fills the centered empty view.
         let dockCard: PhoneHomeConnectionSurface.DockCard = {
             if bare && (access == .closed || access == .hidden), case .offline = surface.dockCard { return .none }

@@ -23,6 +23,8 @@ import type { EdgeWebSocket } from './platform.ts'
  */
 export const EDGE_BUFFER_LIMITS = {
   socketBytes: 512 * 1024,
+  /** Authenticated, spliced data/client pairs absorb a full 512 KiB bulk burst (32 x 16 KiB + framing) without 4302 drops. */
+  joinedSocketBytes: 1024 * 1024,
   socketMessages: 512,
   objectBytes: 8 * 1024 * 1024,
   objectMessages: 8192,
@@ -288,8 +290,9 @@ export class EdgeBuffers {
   private reserve(socket: EdgeWebSocket, bytes: number): Buffered | undefined {
     const state = this.sockets.get(socket)
     if (!state || state.closedAt !== undefined || !Number.isSafeInteger(bytes) || bytes <= 0) return undefined
+    const socketByteLimit = state.authenticated && state.joined ? this.limits.joinedSocketBytes : this.limits.socketBytes
     if (
-      state.inputBytes + state.queuedBytes + bytes > this.limits.socketBytes
+      state.inputBytes + state.queuedBytes + bytes > socketByteLimit
       || state.inputMessages + state.queuedMessages + 1 > this.limits.socketMessages
       || this.totalBytes + bytes > this.limits.objectBytes
       || this.totalMessages + 1 > this.limits.objectMessages

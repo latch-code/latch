@@ -453,6 +453,11 @@ public actor NativeWorkspace {
     public func installedPathKind() -> NativePathCandidate.Kind? { connection == nil ? nil : installedKind }
     /** The candidate ID of the installed path (for example the hex relayId of an installed relay). */
     public func installedPathId() -> String? { connection == nil ? nil : installedCandidateId }
+    /** True while the installed HTTP/2 parent channel remains open on its event loop. */
+    public func hasActiveConnection() async -> Bool {
+        guard let connection else { return false }
+        return !(await connection.isClosed())
+    }
     /** Nothing is in flight on the installed path but its event streams, so moving paths loses no answer. */
     public func quiet() async -> Bool {
         guard idle() else { return false }

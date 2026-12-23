@@ -954,7 +954,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               )
               await copyFile(candidate, shot)
             } else if (scene === 'inbox-reconnecting') {
-              const visible = ['正在重连', '立即重试', '改用中继重连', '正在删除']
+              const visible = ['正在重连', '重试', '正在删除']
               await vi.waitFor(
                 async () => {
                   await simctl('io', udid, 'screenshot', candidate)
@@ -968,7 +968,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               )
               await copyFile(candidate, shot)
             } else if (scene === 'inbox-offline-paths') {
-              const visible = ['不在线', '经中继重连', '局域网重连']
+              const visible = ['不在线', '重试']
               await vi.waitFor(
                 async () => {
                   await simctl('io', udid, 'screenshot', candidate)
@@ -1018,7 +1018,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               )
               await copyFile(candidate, shot)
             } else if (scene === 'recovering-chat') {
-              const visible = ['连接中断', '立即重试', '请再看一下相关测试']
+              const visible = ['连接中断', '重试', '请再看一下相关测试']
               await vi.waitFor(
                 async () => {
                   await simctl('io', udid, 'screenshot', candidate)
@@ -1026,9 +1026,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                     string,
                     number[]
                   >
-                  expect(positions['请再看一下相关测试'], '请再看一下相关测试').toHaveLength(1)
-                  expect(positions['连接中断']?.length ?? 0, '连接中断').toBeGreaterThanOrEqual(1)
-                  expect(positions['立即重试']?.length ?? 0, '立即重试').toBeGreaterThanOrEqual(1)
+                  for (const label of visible) expect(positions[label], label).toHaveLength(1)
                 },
                 { timeout: 30_000, interval: 500 },
               )

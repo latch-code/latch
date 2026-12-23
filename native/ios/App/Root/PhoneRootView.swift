@@ -151,7 +151,7 @@ struct PhoneRootView: View {
             reopeningContent: model.reopeningContent,
             hasPendingLocal: push.pendingLocalTarget != nil,
             hostId: model.selectedHost?.id,
-            offered: PhonePush.offered(model.snapshot),
+            offered: model.cachedPushOffered(),
             hasContentWindow: model.hasContentWindow,
             privateConfirmed: model.privateSnapshot.confirmed,
             phase: pushPhase
@@ -237,6 +237,9 @@ struct ControlPendingBar: View {
 
     private var detail: String {
         if !model.transportReady {
+            if model.hasVisibleReconnectSurface {
+                return "连上后可沿用原请求重试，不会重复执行"
+            }
             return model.restoringTransport
                 ? "正在恢复连接，连上后可沿用原请求重试"
                 : "\(model.currentComputerName) 不在线，连上后可沿用原请求重试"
@@ -275,9 +278,10 @@ private struct RootTabs: View {
     @Environment(\.colorScheme) private var scheme
     let addComputer: () -> Void
     var body: some View {
-        let entries = PhoneTabs.entries(model.snapshot, selected: model.tab)
+        let tabsDerived = model.cachedTabsDerived(selected: model.tab)
+        let entries = tabsDerived.entries
         let shown = entries.contains { $0.id == model.tab } ? model.tab : .code
-        let dot = PhoneTabs.codeDot(model.snapshot, current: shown), agentsDot = PhoneTabs.agentsDot(model.snapshot, current: shown)
+        let dot = tabsDerived.codeDot, agentsDot = tabsDerived.agentsDot
         TabView(selection: Binding(get: { shown }, set: { next in
             // Only an explicit user tap on another tab cancels a waiting notification; programmatic tab restoration
             // during connect/reconnect must never wipe the user's tapped notification target.

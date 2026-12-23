@@ -405,17 +405,21 @@ export class RelaySocket {
     bufferedBytes: number
     pendingWriteBytes: number
     writtenBytes: number
+    coverActive: boolean
     readWireBytes: number
     readPaddingBytes: number
     paddingWrittenBytes: number
     coverBatches: number
   } {
+    if (this.outer && !this.outerDone && this.outer.isDone()) this.outerDone = true
     const outer = this.outer?.statistics()
     const pending = Math.max(this.queuedSendBytes, this.actualWriteBytes)
+    const coverActive = Boolean(this.outer && !this.outerDone)
     return {
       bufferedBytes: this.bytes + pending + (this.outer?.bufferedBytes() ?? 0) + this.stream.writableLength,
       pendingWriteBytes: pending + (this.outer?.bufferedBytes() ?? 0),
       writtenBytes: this.writtenBytes,
+      coverActive,
       readWireBytes: this.readWireBytes,
       readPaddingBytes: this.readPaddingBytes,
       paddingWrittenBytes: outer?.paddingBytes ?? 0,

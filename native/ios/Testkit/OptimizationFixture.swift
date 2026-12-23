@@ -197,16 +197,16 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         && PhonePreviewFailure.missing.userMessage.contains("找不到")
         && PhonePreviewFailure.tooLarge(isImage: true).userMessage.contains("图片")
 
-    // 7. Relay recovery banner timing, unified banner state machine, and per-row session action feedback copy
+    // 7. Relay recovery banner timing, unified banner state machine, single-indicator deduplication, and per-row session action copy
     let t0 = ContinuousClock.now
     var reconnectUI = PhoneReconnectPresentation()
     let lost = reconnectUI.begin(at: t0)
     let noticeAt = lost.flatMap { reconnectUI.reconnectingDeadline(for: $0) }
     let reconnectNoticeTimingOk = lost != nil
         && noticeAt == t0.advanced(by: PhoneReconnectPresentation.noticeDelay)
-        && !reconnectUI.shouldShowReconnecting(at: t0.advanced(by: .milliseconds(1_199)), for: lost!)
-        && reconnectUI.shouldShowReconnecting(at: t0.advanced(by: .milliseconds(1_200)), for: lost!)
-        && !reconnectUI.shouldShowOffline(at: t0.advanced(by: .milliseconds(1_200)), for: lost!)
+        && !reconnectUI.shouldShowReconnecting(at: t0.advanced(by: .milliseconds(1_999)), for: lost!)
+        && reconnectUI.shouldShowReconnecting(at: t0.advanced(by: .milliseconds(2_000)), for: lost!)
+        && !reconnectUI.shouldShowOffline(at: t0.advanced(by: .milliseconds(2_000)), for: lost!)
     let bannerStateOk = PhoneReconnectPresentation.bannerState(
             connected: true, offline: false, restoring: false, reconnectingVisible: false,
             hasHostNotice: false, hasSelectedHost: true, retryInitiated: false, connectingVisible: false
@@ -955,13 +955,13 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
     let homeSurfaceOk = homeSteady == PhoneHomeConnectionSurface(navActivity: .none, dockCard: .none, centeredColdConnect: false)
         && homeCachedFast == PhoneHomeConnectionSurface(navActivity: .none, dockCard: .none, centeredColdConnect: false)
         && homeCachedNav == PhoneHomeConnectionSurface(navActivity: .connecting, dockCard: .none, centeredColdConnect: false)
-        && homeCachedSlow == PhoneHomeConnectionSurface(navActivity: .connecting, dockCard: .slowConnecting, centeredColdConnect: false)
+        && homeCachedSlow == PhoneHomeConnectionSurface(navActivity: .none, dockCard: .slowConnecting, centeredColdConnect: false)
         && homeColdEmpty == PhoneHomeConnectionSurface(navActivity: .none, dockCard: .none, centeredColdConnect: true)
         && homeSyncingPartial == PhoneHomeConnectionSurface(navActivity: .syncingList, dockCard: .none, centeredColdConnect: false)
         && homeBriefDrop == PhoneHomeConnectionSurface(navActivity: .reconnecting, dockCard: .none, centeredColdConnect: false)
-        && homeSustainedDrop == PhoneHomeConnectionSurface(navActivity: .reconnecting, dockCard: .reconnecting, centeredColdConnect: false)
+        && homeSustainedDrop == PhoneHomeConnectionSurface(navActivity: .none, dockCard: .reconnecting, centeredColdConnect: false)
         && homeOffline == PhoneHomeConnectionSurface(navActivity: .none, dockCard: .offline(retrying: false), centeredColdConnect: false)
-        && homeOfflineRetrying == PhoneHomeConnectionSurface(navActivity: .connecting, dockCard: .offline(retrying: true), centeredColdConnect: false)
+        && homeOfflineRetrying == PhoneHomeConnectionSurface(navActivity: .none, dockCard: .offline(retrying: true), centeredColdConnect: false)
         && homeNotice == PhoneHomeConnectionSurface(navActivity: .none, dockCard: .hostNotice, centeredColdConnect: false)
         && PhoneHomeConnectionSurface.navIndicatorDelay == .milliseconds(300)
         && PhoneHomeConnectionSurface.slowConnectingDockDelay == .milliseconds(2500)

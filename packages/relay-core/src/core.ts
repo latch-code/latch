@@ -40,7 +40,7 @@ export interface RelayPeer {
   send(message: RelayMessage): Promise<void>
   close(code: number): void
   markSpliced?(): void
-  metrics?(): { bufferedBytes: number; pendingWriteBytes: number; writtenBytes: number }
+  metrics?(): { bufferedBytes: number; pendingWriteBytes: number; writtenBytes: number; coverActive?: boolean }
 }
 type Role = 'host' | 'data' | 'client'
 type WorkChallenge = {
@@ -352,12 +352,14 @@ export class RelayCore {
         }
         if (this.connections.get(id) !== connection || this.connections.get(partner.peer.id) !== partner) return
         const send = partner.peer.send(message)
-        const pending = partner.peer.metrics?.().pendingWriteBytes
-        if (pending === undefined || pending >= 12_288) {
+        const partnerMetrics = partner.peer.metrics?.()
+        const pending = partnerMetrics?.pendingWriteBytes
+        if (!partnerMetrics?.coverActive || pending === undefined || pending >= 12_288) {
           await send
         } else {
-          // Pipeline below the partner's cover/write watermark so multi-frame TLS flights pack into one 40 ms cover tick
-          // without ever pipelining a second 16 KiB frame into a 16 KiB high-water mark under memory pressure.
+          // During the 3 s outer cover window, pipeline below the cover watermark so multi-frame TLS flights pack into
+          // one 40 ms cover tick. Once outer cover ends, awaiting `send` applies natural TCP backpressure instead of
+          // pushing unawaited frames into a tight sendHighWaterMark and tripping 4302 RELAY_SEND_LIMIT.
           void send.catch(() => {
             if (this.connections.get(id) === connection) this.close(id, 4400)
           })

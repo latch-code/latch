@@ -274,7 +274,7 @@ extension PhoneModel {
            existingFlight.host == current, existingFlight.window == content {
             let joined = await existingFlight.task.value
             if case let .success(hit) = joined {
-                let liveFloor = max(agentRoomSummary(roomId)?.liveRevision ?? 0, roomLiveRevisions[roomId] ?? 0)
+                let liveFloor = max(agentRoomSummary(roomId)?.liveRevision ?? 0, roomLive.revision(for: roomId))
                 if hit.room.liveRevision >= liveFloor,
                    (agentRoomSummary(roomId)?.revision ?? 0) <= hit.room.revision {
                     await prewarmRoomMarkdown(hit, awaitTail: true)
@@ -286,8 +286,8 @@ extension PhoneModel {
         if beforeExisting == nil, incremental, !isPrefetch {
             beforeExisting = await hydrateCachedAgentRoom(roomId)
         }
-        // Zero-RTT warm open: when cached detail already covers both snapshot `syncStamp` and latest SSE `roomLiveRevisions`, skip network I/O.
-        let sseLiveRev = roomLiveRevisions[roomId] ?? 0
+        // Zero-RTT warm open: when cached detail already covers both snapshot `syncStamp` and latest SSE `roomLive`, skip network I/O.
+        let sseLiveRev = roomLive.revision(for: roomId)
         if let beforeExisting, let summary = agentRoomSummary(roomId),
            beforeExisting.room.syncStamp == summary.syncStamp,
            beforeExisting.room.liveRevision >= sseLiveRev {
@@ -629,7 +629,7 @@ extension PhoneModel {
         agentRoomCache.removeValue(forKey: roomId)
         agentRoomCacheOrder.removeAll { $0 == roomId }
         agentRoomEtags.removeValue(forKey: roomId)
-        roomLiveRevisions.removeValue(forKey: roomId)
+        roomLive.remove(roomId)
         if selectedRoomId == roomId { selectedRoomId = nil }
         Task { _ = await self.refresh() }
         return Int(raw["worktrees"]["removedCount"].integer ?? 0)

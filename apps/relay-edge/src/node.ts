@@ -456,8 +456,9 @@ export class EdgeNode {
           this.reconcileTimers()
         },
         metrics: () => {
-          const pendingWriteBytes = socket.outer && !socket.outer.stopped ? socket.outer.bufferedBytes : 0
-          return { bufferedBytes: socket.queuedBytes + pendingWriteBytes, pendingWriteBytes, writtenBytes: 0 }
+          const coverActive = Boolean(socket.outer && !socket.outer.stopped)
+          const pendingWriteBytes = coverActive ? socket.outer!.bufferedBytes : 0
+          return { bufferedBytes: socket.queuedBytes + pendingWriteBytes, pendingWriteBytes, writtenBytes: 0, coverActive }
         },
       },
     }
@@ -673,7 +674,8 @@ export class EdgeNode {
       this.close(socket, 4400)
       return
     }
-    if (socket.queuedBytes + data.byteLength > this.limits.maxQueuedBytes || !this.buffers.receive(socket.ws, data.byteLength)) {
+    const maxSocketQueuedBytes = socket.spliced ? Math.max(this.limits.maxQueuedBytes, 1_048_576) : this.limits.maxQueuedBytes
+    if (socket.queuedBytes + data.byteLength > maxSocketQueuedBytes || !this.buffers.receive(socket.ws, data.byteLength)) {
       this.close(socket, 4302)
       return
     }

@@ -17510,7 +17510,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     function streamDrainGraceMs(res: ServerResponse, stream: EventStream): number {
-      if (stream.nativeOpening?.listener.listener === 'native-relay') return 10_000
+      // During a 15 s control `protect()` hold, relay downlink paces on 1 KiB/40 ms small cells (~25.5 KiB/s),
+      // so a 350-450 KiB task-state SSE frame legitimately takes 14-18 s to drain over cellular RTT.
+      if (stream.nativeOpening?.listener.listener === 'native-relay') return 25_000
       // A browser's unsent frame tail has not reached the socket. Only an actual queue warrants the shorter grace.
       // Native readers retain their existing budget over the whole pending frame.
       const queued = stream.nativeOpening ? pendingStreamBytes(res, stream) : res.writableLength

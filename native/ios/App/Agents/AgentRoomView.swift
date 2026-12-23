@@ -82,7 +82,7 @@ struct AgentRoomView: View {
     private var summary: PhoneRoomSummary? { model.agentRoomSummary(roomId) }
     private var syncKey: String {
         let s = summary?.syncStamp ?? roomId
-        let sseLive = model.roomLiveRevisions[roomId] ?? 0
+        let sseLive = model.roomLive.revision(for: roomId)
         return "\(model.generation.uuidString)|\(model.privateSnapshot.epoch.uuidString)|\(model.transportReady)|\(s)|\(sseLive)"
     }
     private var canWrite: Bool { model.canRun && model.transportReady && model.hasContentWindow }
@@ -469,13 +469,14 @@ struct AgentRoomView: View {
                     }
                 }
             }
-            if !model.connected && model.offline {
+            if !model.connected && model.offline && activeDetail != nil && model.agentAccess == .ready {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { model.retryConnection() } label: {
-                        Label("重试", systemImage: "wifi.slash")
+                        Text("重试")
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(PhoneTheme.amber)
+                            .foregroundStyle(PhoneTheme.ink)
                     }
+                    .disabled(model.busy)
                     .accessibilityLabel("重新连接")
                 }
             }
@@ -1465,7 +1466,12 @@ private struct AgentRoomComposerView: View {
         let expandedComposer = focused || !draft.isEmpty || hasAttachments || !sessionRefs.isEmpty
         let placeholder: String = {
             if !model.transportReady {
-                return model.offline ? "\(model.currentComputerName) 暂时离线，重连后可继续发消息" : "正在恢复连接，稍后可发消息…"
+                if model.offline {
+                    return "\(model.currentComputerName) 暂时离线，重连后可继续发消息"
+                }
+                if !model.showsReconnectingBanner {
+                    return "正在恢复连接，稍后可发消息…"
+                }
             }
             if let responder = resolveDefaultResponderName(), !responder.isEmpty {
                 return "发给 \(PhoneConversation.visible(responder))，@ 成员或 # 会话…"

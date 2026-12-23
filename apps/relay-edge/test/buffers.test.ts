@@ -319,3 +319,21 @@ it('carries a phone control connection on its active 40 ms beat within the budge
   expect(socket.sent / 60).toBeLessThan(EDGE_BUFFER_LIMITS.socketSendRate)
   expect((messages(16_384).reduce((sum, length) => sum + length, 0) * 1000) / 40).toBeLessThan(EDGE_BUFFER_LIMITS.socketSendRate)
 })
+
+it('absorbs a full 32-frame 512 KiB bulk burst on a joined socket while capping unjoined sockets at 512 KiB', () => {
+  const { buffers } = clocked()
+  const spliced = joined(buffers, '192.0.2.0/24')
+  const unjoined = open(buffers, '198.51.100.0/24').socket
+  // 32 x (16,384 B cell + 1 B DATA tag) = 524,320 B (> 512 KiB unjoined socketBytes, <= 1 MiB joinedSocketBytes).
+  for (let i = 0; i < 32; i++) {
+    expect(buffers.receive(spliced, 16_385)).toBe(true)
+  }
+  for (let i = 0; i < 32; i++) {
+    buffers.received(spliced, 16_385)
+  }
+  let unjoinedAccepted = 0
+  for (let i = 0; i < 32; i++) {
+    if (buffers.receive(unjoined, 16_385)) unjoinedAccepted++
+  }
+  expect(unjoinedAccepted).toBe(31)
+})

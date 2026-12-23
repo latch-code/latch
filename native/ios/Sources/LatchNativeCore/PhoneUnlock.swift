@@ -54,21 +54,36 @@ public enum PhoneUnlock {
         default: .reconnect
         }
     }
-    /** A failed HTTP stream is not evidence that its authenticated connection failed. Probe once, never replay a write. */
+    /** A failed HTTP stream is not evidence that its authenticated connection failed. Probe before replacing transport, never replay a write. */
     @MainActor public static func recoverStream(_ error: Error, current: () -> Bool,
         readMetadata: () async throws -> NativeJSON) async -> PhoneEventRecovery? {
         await recoverStream(error, current: current, readCheckpoint: readMetadata)
     }
     @MainActor public static func recoverStream<Metadata: Sendable>(_ error: Error, current: () -> Bool,
+        isConnectionAlive: (() async -> Bool)? = nil,
         readCheckpoint: () async throws -> Metadata) async -> PhoneStreamRecovery<Metadata>? {
         guard current(), !(error is CancellationError) else { return nil }
         let action = streamFailure(error)
-        guard (error as? NativeFailure) == .unavailable else { return PhoneStreamRecovery(action: action, snapshot: nil) }
+        let failure = error as? NativeFailure
+        guard failure == .unavailable || failure == .resultUnknown else {
+            return PhoneStreamRecovery(action: action, snapshot: nil)
+        }
         do {
             let value = try await readCheckpoint()
             guard current() else { return nil }
             return PhoneStreamRecovery(action: .retryEvents, snapshot: value)
         } catch {
+            guard current(), !(error is CancellationError) else { return nil }
+            // When the underlying HTTP/2 channel is still active (e.g. brief cellular handover or padded queue congestion),
+            // retry the read-only checkpoint probe once after 450 ms before tearing down the entire inner-TLS + Relay tunnel.
+            if let isConnectionAlive, await isConnectionAlive(), current() {
+                try? await Task.sleep(for: .milliseconds(450))
+                if current(), !Task.isCancelled, await isConnectionAlive() {
+                    if let value = try? await readCheckpoint(), current() {
+                        return PhoneStreamRecovery(action: .retryEvents, snapshot: value)
+                    }
+                }
+            }
             guard current(), !(error is CancellationError) else { return nil }
             return PhoneStreamRecovery(action: .reconnect, snapshot: nil)
         }

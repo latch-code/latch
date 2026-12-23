@@ -137,7 +137,8 @@ public actor NativeHTTPConnection {
             throw NativeFailure.identityMismatch
         }
     }
-    public func request(_ method: NativeHTTPMethod, path: String, body: Data? = nil, headers: [String: String] = [:], maximum: Int = 1_048_576, timeoutSeconds: Int64 = 15) async throws -> NativeHTTPResponse {
+    public func request(_ method: NativeHTTPMethod, path: String, body: Data? = nil, headers: [String: String] = [:], maximum: Int = 1_048_576, timeoutSeconds: Int64? = nil) async throws -> NativeHTTPResponse {
+        let effectiveTimeout = timeoutSeconds ?? (usesRelay && (method == .get || method == .head) ? 30 : 15)
         guard !closed, channel.isActive else { throw NativeFailure.unavailable }
         guard requests < 16, path.hasPrefix("/link/api/"), path.utf8.count <= 4096, path.utf8.allSatisfy({ $0 >= 33 && $0 < 127 }),
               (body?.count ?? 0) <= 1_048_576, (0...1_048_576).contains(maximum), headers.count <= 8,
@@ -150,7 +151,7 @@ public actor NativeHTTPConnection {
         }
         let opening = openNativeHTTP2Stream(on: channel.eventLoop, using: streams, response: NativeHTTPResponse.self) { stream, response in
             stream.eventLoop.makeCompletedFuture {
-                try stream.pipeline.syncOperations.addHandlers(HTTP2FramePayloadToHTTP1ClientCodec(httpProtocol: .https), HTTPResponseCollector(promise: response, maximum: maximum, timeoutSeconds: timeoutSeconds))
+                try stream.pipeline.syncOperations.addHandlers(HTTP2FramePayloadToHTTP1ClientCodec(httpProtocol: .https), HTTPResponseCollector(promise: response, maximum: maximum, timeoutSeconds: effectiveTimeout))
             }
         }
         var openedStream: (any Channel)?
@@ -490,6 +491,7 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
     private var pathProbe: (sequence: UInt64, deadline: Scheduled<Void>, acceptDataLiveness: Bool)?
     private var seenInboundSinceLastTick = false
     private var lastInboundWallTime: NIODeadline?
+    private var lastPathProbeWallTime: NIODeadline?
     private var ticksSincePingAck = 0
     private var outstanding = false
     private var missed = 0
@@ -501,10 +503,12 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
         self.pathProbeEnabled = fast || pathProbe
         self.adaptiveRelay = adaptiveRelay
         self.interval = max(fast ? min(interval, Self.fastInterval) : interval, .milliseconds(10))
-        // Direct LAN fails fast (2 s) on explicit ViabilityUpdate(false); padded cross-region/cellular Relay needs headroom (5 s).
-        self.probeDeadline = max(min(interval, fast ? .seconds(2) : .seconds(5)), .milliseconds(10))
-        // Non-fatal PathChanged route churn gets wider headroom so routine Wi-Fi/5G interface churn never drops live sockets.
-        self.pathChangedDeadline = max(min(interval, fast ? .seconds(4) : .seconds(8)), self.probeDeadline)
+        // Direct LAN fails fast (2 s) on explicit ViabilityUpdate(false); non-adaptive probe uses 5 s;
+        // real padded cross-region/cellular adaptive Relay gets 8 s / 12 s headroom across radio handovers.
+        let baseProbe: TimeAmount = fast ? .seconds(2) : (adaptiveRelay ? .seconds(8) : .seconds(5))
+        self.probeDeadline = max(min(interval, baseProbe), .milliseconds(10))
+        let baseChanged: TimeAmount = fast ? .seconds(4) : (adaptiveRelay ? .seconds(12) : .seconds(8))
+        self.pathChangedDeadline = max(min(interval, baseChanged), self.probeDeadline)
         self.misses = max(1, misses)
     }
     func setInterval(_ next: TimeAmount) {
@@ -517,8 +521,18 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
         }
     }
     func setStandby(_ value: Bool) {
+        let wasStandby = standby
         standby = value
-        if !value { missed = 0 }
+        if !value {
+            missed = 0
+            // If a keepalive tick was suppressed while backgrounded in standby, emit a PING immediately on wake so
+            // Host HTTP/2 liveness never expires waiting for the next 35 s timer tick.
+            if wasStandby, adaptiveRelay, !outstanding, pathProbe == nil,
+               let context, context.channel.isActive,
+               Int64(ticksSincePingAck) * interval.nanoseconds >= Self.adaptiveRelayKeepaliveMax.nanoseconds {
+                ping(context)
+            }
+        }
     }
     public func handlerAdded(context: ChannelHandlerContext) {
         self.context = context
@@ -539,6 +553,7 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
             // Viability returned while an earlier probe (likely dropped while unviable) is still pending: re-probe now
             // on the recovered path with a fresh deadline instead of letting the stale timer kill a healthy socket.
             active.deadline.cancel()
+            lastPathProbeWallTime = .now()
             ping(context)
             let deadline = context.eventLoop.scheduleTask(in: probeDeadline) { [weak self, weak channel = context.channel] in
                 guard let self, let channel else { return }
@@ -546,10 +561,19 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
             }
             pathProbe = (sequence, deadline, acceptDataLiveness: active.acceptDataLiveness)
         } else if pathProbeEnabled, context.channel.isActive, pathProbe == nil, (isNotViable || isPathChanged) {
-            // Skip probing on benign PathChanged when inbound peer traffic arrived moments ago.
+            if adaptiveRelay && standby && isPathChanged && !isNotViable {
+                context.fireUserInboundEventTriggered(event)
+                return
+            }
+            // Skip probing on benign PathChanged when inbound peer traffic or a prior route probe occurred recently
+            // (15 s on adaptive relay so routine cellular/IPv6 RA updates do not wake the 40 ms padding grid).
+            let quietWindow: TimeAmount = adaptiveRelay ? .seconds(15) : .seconds(2)
+            let now = NIODeadline.now()
             let recentlyActive = isPathChanged && !isNotViable
-                && (lastInboundWallTime.map { (NIODeadline.now() - $0) < .seconds(2) } ?? false)
+                && ((lastInboundWallTime.map { (now - $0) < quietWindow } ?? false)
+                    || (adaptiveRelay && (lastPathProbeWallTime.map { (now - $0) < quietWindow } ?? false)))
             if !recentlyActive {
+                lastPathProbeWallTime = now
                 ping(context)
                 let limit = isNotViable ? probeDeadline : pathChangedDeadline
                 let deadline = context.eventLoop.scheduleTask(in: limit) { [weak self, weak channel = context.channel] in

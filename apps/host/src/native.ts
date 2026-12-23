@@ -230,9 +230,9 @@ export async function startNativeHost(options: NativeHostOptions) {
               .filter(([, item]) => {
                 if (item.id !== id || item.bulk) return false
                 const staleIp = !item.relayId && bind !== undefined && item.localAddress !== bind.host
-                // Adaptive relay connections ping every 35-70 s (95 s threshold avoids evicting healthy idle relays);
-                // direct LAN connections ping every 2 s (10 s threshold reclaims dead half-open LAN sockets promptly).
-                const silentHalfOpen = now - item.lastActive >= (item.relayId ? 95_000 : 10_000)
+                // Adaptive relay connections ping every 35-70 s plus up to 30 s silent iOS background standby
+                // (140 s threshold avoids evicting healthy held relays); direct LAN pings every 2 s (10 s threshold).
+                const silentHalfOpen = now - item.lastActive >= (item.relayId ? 140_000 : 10_000)
                 return staleIp || silentHalfOpen
               })
               .sort((a, b) => {
@@ -424,7 +424,9 @@ export async function startNativeHost(options: NativeHostOptions) {
       }
       h2.on('error', failed)
       h2.on('sessionError', failed)
-      h2.setTimeout(90_000, () => {
+      // Adaptive relay suppresses client HTTP/2 PINGs up to 70 s + 30 s iOS background standby while dummy cells
+      // are stripped below HTTP/2; 135 s gives safe headroom over relay without relaxing direct LAN's 90 s timeout.
+      h2.setTimeout(direct ? 90_000 : 135_000, () => {
         ending(state, 'idle-timeout')
         accepted.socket.destroy()
       })

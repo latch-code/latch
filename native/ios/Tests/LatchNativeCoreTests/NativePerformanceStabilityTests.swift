@@ -663,6 +663,27 @@ final class NativePerformanceStabilityTests: XCTestCase {
         relay.embeddedEventLoop.advanceTime(by: .seconds(120))
         XCTAssertEqual(try readPings(relay).count, 0)
         XCTAssertTrue(relay.isActive)
+
+        // Leaving standby after suppressed keepalive ticks immediately emits ONE PING so Host HTTP/2 liveness refreshes on wake.
+        relay.pipeline.context(handlerType: NativeLivenessHandler.self).whenSuccess { ctx in
+            (ctx.handler as? NativeLivenessHandler)?.setStandby(false)
+        }
+        relay.embeddedEventLoop.run()
+        let wakePings = try readPings(relay)
+        XCTAssertEqual(wakePings.count, 1)
+        try relay.writeInbound(HTTP2Frame(streamID: .rootStream, payload: .ping(wakePings[0], ack: true)))
+        _ = try relay.readInbound(as: HTTP2Frame.self)
+
+        // Adaptive relay ViabilityUpdate(false) uses wider 8 s probe headroom across cellular handovers before closing.
+        relay.pipeline.fireUserInboundEventTriggered(NIOTSNetworkEvents.ViabilityUpdate(isViable: false))
+        let handoverProbe = try readPings(relay)
+        XCTAssertEqual(handoverProbe.count, 1)
+        relay.embeddedEventLoop.advanceTime(by: .milliseconds(7_999))
+        XCTAssertTrue(relay.isActive)
+        try relay.writeInbound(HTTP2Frame(streamID: .rootStream, payload: .ping(handoverProbe[0], ack: true)))
+        _ = try relay.readInbound(as: HTTP2Frame.self)
+        relay.embeddedEventLoop.advanceTime(by: .seconds(1))
+        XCTAssertTrue(relay.isActive)
     }
 
     func testEventSlotTrackerSynchronousIdempotentRelease() {
@@ -970,5 +991,53 @@ final class NativePerformanceStabilityTests: XCTestCase {
         var decoder = NativePaddingWire.Decoder()
         let decoded = try decoder.feed(cell.withUnsafeReadableBytes { Data($0) })
         XCTAssertEqual(decoded.first, Data("recheck-probe".utf8))
+    }
+
+    @MainActor
+    func testStreamRecoveryRetriesTransientBlipOnlyOnLiveChannelAndDeduplicatesHomeSurface() async {
+        var probes = 0
+        let recovered = await PhoneUnlock.recoverStream(
+            NativeFailure.unavailable,
+            current: { true },
+            isConnectionAlive: { true },
+            readCheckpoint: { () async throws -> String in
+                probes += 1
+                if probes == 1 { throw NativeFailure.resultUnknown }
+                return "ok"
+            }
+        )
+        XCTAssertEqual(probes, 2)
+        XCTAssertEqual(recovered?.action, .retryEvents)
+        XCTAssertEqual(recovered?.snapshot, "ok")
+
+        var deadProbes = 0
+        let dead = await PhoneUnlock.recoverStream(
+            NativeFailure.unavailable,
+            current: { true },
+            isConnectionAlive: { false },
+            readCheckpoint: { () async throws -> String in
+                deadProbes += 1
+                throw NativeFailure.unavailable
+            }
+        )
+        XCTAssertEqual(deadProbes, 1)
+        XCTAssertEqual(dead?.action, .reconnect)
+
+        // Single-indicator rule: once dockCard is shown, navActivity steps down to .none.
+        let reconnectingShown = PhoneHomeConnectionSurface.resolve(
+            connected: true, offline: false, restoring: true, reconnectingVisible: true,
+            hasHostNotice: false, hasSelectedHost: true, retryInitiated: false, retryingFromOffline: false,
+            connectingQuietVisible: true, slowConnectingVisible: true, recoveringInitialList: false, hasVisibleRows: true
+        )
+        XCTAssertEqual(reconnectingShown.dockCard, .reconnecting)
+        XCTAssertEqual(reconnectingShown.navActivity, .none)
+
+        let retryingOffline = PhoneHomeConnectionSurface.resolve(
+            connected: false, offline: false, restoring: false, reconnectingVisible: false,
+            hasHostNotice: false, hasSelectedHost: true, retryInitiated: true, retryingFromOffline: true,
+            connectingQuietVisible: true, slowConnectingVisible: true, recoveringInitialList: false, hasVisibleRows: true
+        )
+        XCTAssertEqual(retryingOffline.dockCard, .offline(retrying: true))
+        XCTAssertEqual(retryingOffline.navActivity, .none)
     }
 }

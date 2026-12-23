@@ -401,8 +401,20 @@ struct PromptComposer: View {
                 CodexTeamView(sessionId: draftId, focusComposer: canReturnToDraft ? { focused = true } : nil)
             }
             if editsOffline && model.offline {
-                Label("\(model.currentComputerName) 不在线，连上后可发送", systemImage: "wifi.slash")
-                    .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
+                HStack(spacing: 8) {
+                    Label("\(model.currentComputerName) 不在线，连上后可发送", systemImage: "wifi.slash")
+                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    Spacer(minLength: 4)
+                    if model.selectedHost != nil {
+                        Button("重试") { model.retryConnection() }
+                            .font(PhoneTheme.caption.weight(.semibold))
+                            .foregroundStyle(PhoneTheme.ink2)
+                            .buttonStyle(.plain)
+                            .disabled(model.busy)
+                            .opacity(model.busy ? 0.45 : 1)
+                    }
+                }
+                .padding(.horizontal, 16)
             }
             if dictation.isActive && running {
                 HStack(spacing: 8) {
@@ -445,7 +457,24 @@ struct PromptComposer: View {
             // The gate's words name no computer; the one shown here is the selected one.
             Text(words == "Mac 不在线" ? "\(model.currentComputerName) 不在线" : words).font(.subheadline).foregroundStyle(PhoneTheme.muted).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
-            if running && gate != "Mac 不在线" && model.detail["approvals"].array.isEmpty { stopButton(quiet: false) }
+            if gate == "Mac 不在线", model.selectedHost != nil {
+                Button { model.retryConnection() } label: {
+                    Text("重试")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(PhoneTheme.ink)
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
+                        .background(PhoneTheme.canvas, in: Capsule())
+                        .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.busy)
+                .opacity(model.busy ? 0.45 : 1)
+            } else if running && gate != "Mac 不在线" && model.detail["approvals"].array.isEmpty {
+                stopButton(quiet: false)
+            }
         }
         .padding(.leading, 16).padding(.trailing, 8).frame(minHeight: 52)
         .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().strokeBorder(PhoneTheme.lineStrong))

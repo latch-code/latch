@@ -101,6 +101,37 @@ struct PhoneActionFeedback: Equatable {
 }
 
 /**
+ * Isolated per-room live streaming revision tracker.
+ * Only an active `AgentRoomView` reading `revision(for:)` observes updates for that room, preventing 260 ms room
+ * SSE hints from firing `PhoneModel.objectWillChange` across `PhoneRootView`, `InboxView`, and `ConversationView`.
+ */
+@MainActor @Observable final class PhoneRoomLiveTracker {
+    private var revisions: [String: Int] = [:]
+
+    func revision(for roomId: String) -> Int {
+        revisions[roomId] ?? 0
+    }
+
+    func advance(roomId: String, to next: Int) {
+        if (revisions[roomId] ?? 0) < next {
+            revisions[roomId] = next
+        }
+    }
+
+    func remove(_ roomId: String) {
+        if revisions[roomId] != nil {
+            revisions.removeValue(forKey: roomId)
+        }
+    }
+
+    func clear() {
+        if !revisions.isEmpty {
+            revisions.removeAll()
+        }
+    }
+}
+
+/**
  * Isolated observable stream overlay for pure liveText/liveReasoning deltas.
  * Only the single active streaming leaf view observes this object, so 10 Hz token deltas never trigger
  * `PhoneModel.objectWillChange` or re-evaluate ConversationView, AgentChat, PromptComposer, or settled turns.
@@ -316,6 +347,8 @@ struct PhoneWindowKey: Equatable {
             larkConversationsCache = nil
             boardSnapshotCache = nil
             teamGraphsCache = nil
+            pushOfferedCache = nil
+            tabsDerivedCache = nil
             projectSourceCache.updateList(snapshot, replacing: oldValue)
         }
     }
@@ -327,9 +360,30 @@ struct PhoneWindowKey: Equatable {
     var agentRoomCacheOrder: [String] = []
     var agentRoomEtags: [String: (host: UUID, window: UUID, path: String, etag: String)] = [:]
     var inflightRoomReads: [String: (host: UUID, window: UUID, task: Task<Result<PhoneRoomDetail, Error>, Never>)] = [:]
-    /** Monotonic per-room live streaming revisions delivered directly over SSE `roomLive` without full snapshot reloads. */
-    @Published var roomLiveRevisions: [String: Int] = [:]
+    /** Monotonic per-room live streaming revisions isolated in `@Observable` so room ticks never broadcast `PhoneModel.objectWillChange`. */
+    let roomLive = PhoneRoomLiveTracker()
     var appsDashboardCache: (connected: Bool, controls: Set<String>, value: PhoneAppsDashboard)?
+    private var pushOfferedCache: [Bool]?
+    private var tabsDerivedCache: (selected: PhoneTab, entries: [PhoneTabEntry], codeDot: Bool, agentsDot: Bool)?
+
+    func cachedPushOffered() -> [Bool] {
+        if let hit = pushOfferedCache { return hit }
+        let computed = PhonePush.offered(snapshot)
+        pushOfferedCache = computed
+        return computed
+    }
+
+    func cachedTabsDerived(selected: PhoneTab) -> (entries: [PhoneTabEntry], codeDot: Bool, agentsDot: Bool) {
+        if let hit = tabsDerivedCache, hit.selected == selected {
+            return (hit.entries, hit.codeDot, hit.agentsDot)
+        }
+        let entries = PhoneTabs.entries(snapshot, selected: selected)
+        let shown = entries.contains { $0.id == selected } ? selected : .code
+        let codeDot = PhoneTabs.codeDot(snapshot, current: shown)
+        let agentsDot = PhoneTabs.agentsDot(snapshot, current: shown)
+        tabsDerivedCache = (selected, entries, codeDot, agentsDot)
+        return (entries, codeDot, agentsDot)
+    }
     var larkConversationsCache: (window: UUID, snapshotVersion: UInt64, replyRevision: String, raw: NativeJSON, value: [PhoneSourceReply.ConversationGroup])?
     var warmedAgentSessions = Set<String>()
     var canHydrateSelectedBody: Bool { storageAvailable && !hold.holding }
@@ -842,13 +896,8 @@ struct PhoneWindowKey: Equatable {
     }
     /** True when an inline reconnecting or offline recovery surface with its own retry button is already visible. */
     var hasVisibleReconnectSurface: Bool {
-        if sessionId != nil || selectedRoomId != nil {
-            return showsReconnectingBanner
-        }
-        if tab == .code && !workItemsShown {
-            return showsReconnectingBanner || offline || retryingFromOffline
-        }
-        return false
+        guard selectedHost != nil, tab != .settings else { return false }
+        return showsReconnectingBanner || offline || retryingFromOffline
     }
     /** True while returning from a <=30 s background hold and rechecking the window over Relay. */
     @Published private(set) var resumingHold = false
@@ -2527,19 +2576,23 @@ struct PhoneWindowKey: Equatable {
         }
     }
 
-    /** True when two summaries for the same task differ only in running heartbeat timestamps (`updatedAt`, `live.lastEventAt`, `live.lastOutputAt`). */
-    private static func isVolatileTimestampOnlySummaryChange(from before: NativeJSON, to after: NativeJSON) -> Bool {
+    /**
+     * True when two summaries for the same running task differ only in transient in-run telemetry (`updatedAt`, `usage`,
+     * and `live` activity/tool/timestamp ticks) without changing status, runId, shelf placement, title, or attention state.
+     */
+    private static func isVolatileRunningSummaryChange(from before: NativeJSON, to after: NativeJSON) -> Bool {
         guard case let .object(a) = before, case let .object(b) = after,
               a["status"]?.string == "running", b["status"]?.string == "running" else { return false }
-        for (key, lhs) in a where key != "updatedAt" && key != "live" {
+        let volatileTop: Set<String> = ["updatedAt", "usage", "live"]
+        for (key, lhs) in a where !volatileTop.contains(key) {
             if b[key] != lhs { return false }
         }
-        for key in b.keys where key != "updatedAt" && key != "live" && a[key] == nil { return false }
+        for key in b.keys where !volatileTop.contains(key) && a[key] == nil { return false }
         guard case let .object(la) = a["live"], case let .object(lb) = b["live"] else { return false }
         // If an unrecognized request is present, `lastEventAt` clears `stuckOnRequest`: project immediately.
         if (la["unrecognized"] != nil && la["unrecognized"] != .null)
             || (lb["unrecognized"] != nil && lb["unrecognized"] != .null) { return false }
-        let volatileLive: Set<String> = ["lastEventAt", "lastOutputAt"]
+        let volatileLive: Set<String> = ["lastEventAt", "lastOutputAt", "activity", "toolName", "title", "silent"]
         for (key, lhs) in la where !volatileLive.contains(key) {
             if lb[key] != lhs { return false }
         }
@@ -2567,20 +2620,23 @@ struct PhoneWindowKey: Equatable {
         self.detail = detail
         cacheSessionBody(detail, for: session)
         conversationPrefetcher.warmTailIfSettled(turns: history.transcript.turns, session: session, model: self)
-        // Defer before copying the tasks array. On exit recheck the latest body against the current list.
+        // Defer transient in-run telemetry projections so tool bursts do not clone `tasks` and wipe global caches on every step.
         let now = ContinuousClock.now
-        if let last = lastVolatileSummaryProjectionAt, last.duration(to: now) < .seconds(10),
-           let existing = snapshot["tasks"].array.first(where: { $0["id"].string == session }),
-           Self.isVolatileTimestampOnlySummaryChange(from: existing, to: detail["summary"]) {
+        let isTransientRunningTick: Bool = {
+            guard let existing = snapshot["tasks"].array.first(where: { $0["id"].string == session }) else { return false }
+            return Self.isVolatileRunningSummaryChange(from: existing, to: detail["summary"])
+        }()
+        if isTransientRunningTick,
+           let last = lastVolatileSummaryProjectionAt, last.duration(to: now) < .seconds(4) {
             deferredSummarySession = session
         } else {
             deferredSummarySession = nil
             if let projected = PhoneSessions.projectedCurrentSummary(snapshot: snapshot, detail: detail, sessionId: session, cached: false) {
                 lastVolatileSummaryProjectionAt = now
                 snapshot = projected
+                updateQuestionAttention()
             }
         }
-        updateQuestionAttention()
         reconcilePendingWrites(with: detail, session: session)
         if let time = PhoneTime.parse(detail["sync"]["hostTime"]) { hostClockOffset = time.timeIntervalSinceNow }
         noteHeard()
@@ -3094,10 +3150,7 @@ struct PhoneWindowKey: Equatable {
                            PhoneAgentRooms.validRoomId(roomId),
                            let liveRev = liveObj["liveRevision"]?.integer {
                             noteHeard()
-                            let next = Int(liveRev)
-                            if (roomLiveRevisions[roomId] ?? 0) < next {
-                                roomLiveRevisions[roomId] = next
-                            }
+                            roomLive.advance(roomId: roomId, to: Int(liveRev))
                             if pendingEvent == nil, refreshTask == nil, let applied = snapshot["revision"].integer {
                                 try? await workspace.acknowledge(event, from: stream, sessionId: nil, appliedRevision: applied)
                             }
@@ -3152,6 +3205,8 @@ struct PhoneWindowKey: Equatable {
                 guard let recovery = await PhoneUnlock.recoverStream(error, current: {
                     !Task.isCancelled && self.generation == current && self.streamGeneration == streamId && self.privateSnapshot.accepts(reading)
                         && self.installedTransport === transport && transport.valid
+                }, isConnectionAlive: {
+                    await workspace.hasActiveConnection()
                 }, readCheckpoint: { try await workspace.listCheckpoint() }) else { return }
                 if recovery.action == .eventOverflow {
                     // The selected reader already spent its one full repair; a new event task must not reset it.
@@ -3300,13 +3355,16 @@ struct PhoneWindowKey: Equatable {
         eventTask?.cancel(); eventTask = nil; streamSessionId = nil; streamTransport = nil; streamHasLease = false; inflightListRefresh = nil; refreshTask?.cancel(); initialListTask?.cancel()
         bodyRead?.cancelPending(); cancelUpgrade()
         let current = generation
-        // If a newly installed path died within 15 s (and was not intentionally parked after 30 s background hold),
-        // cool it down BEFORE the next dial round starts so recovery never flaps back onto a broken LAN IP or PoP.
+        // If a newly installed path died shortly after connecting (60 s for Direct LAN so weak/isolated Wi-Fi cannot
+        // loop `Relay <-> Direct` every 20-40 s; 20 s for Relay), cool it down BEFORE the next dial round starts.
         var premature: (id: String, kind: NativePathCandidate.Kind)?
-        if !returningFromPark, let installedAt = installedPathAt, installedAt.duration(to: .now) < .seconds(15),
+        if !returningFromPark, let installedAt = installedPathAt,
            let candidateId = installedCandidateId, let kind = activePathKind {
-            if kind == .direct { winners.record(.relay, gateway: currentGateway()) }
-            premature = (candidateId, kind)
+            let prematureWindow: Duration = kind == .direct ? .seconds(60) : .seconds(20)
+            if installedAt.duration(to: .now) < prematureWindow {
+                if kind == .direct { winners.record(.relay, gateway: currentGateway()) }
+                premature = (candidateId, kind)
+            }
         }
         // Brief sub-second handoffs stay quiet; longer Relay recoveries surface a calm reconnecting banner before offline.
         offlineTask = Task { [weak self] in
@@ -3741,7 +3799,7 @@ struct PhoneWindowKey: Equatable {
         // Wait calmly before attempting a background Relay -> LAN upgrade so a freshly recovered Relay stabilizes first.
         // Never silently bounce a user back to LAN after they explicitly asked to use Relay.
         if kind == .relay, modeOverride != .relayOnly, manualRelayOverrideHostId != latest.id {
-            let stabilize: Duration = recovering ? .seconds(15) : .seconds(5)
+            let stabilize: Duration = recovering ? .seconds(30) : .seconds(10)
             upgradeStabilizeUntil = ContinuousClock.now.advanced(by: stabilize)
             tryUpgrade(after: stabilize)
         }
@@ -3767,7 +3825,7 @@ struct PhoneWindowKey: Equatable {
             defer { if self?.upgradeTask?.id == id { self?.upgradeTask = nil } }
             if delay > .zero { do { try await Task.sleep(for: delay) } catch { return } }
             var attempts = 0
-            while attempts < 5 {
+            while attempts < 2 {
                 guard let self, !Task.isCancelled, self.generation == current, self.transportReady, !self.hold.holding, self.storageAvailable,
                       self.workspace === workspace, self.installedTransport === transport, await workspace.installedPathKind() == .relay else { return }
                 let latest = self.hosts.first { $0.id == host.id } ?? host
@@ -3822,8 +3880,8 @@ struct PhoneWindowKey: Equatable {
                     if kind == .direct { self.scheduleProximity(workspace) }
                     return
                 }
-                guard attempts < 5 else { return }
-                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                guard attempts < 2 else { return }
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
             }
         }, false)
     }
@@ -4155,9 +4213,8 @@ struct PhoneWindowKey: Equatable {
     }
     /** Explains why a user-initiated action could not run during Relay recovery or offline, avoiding duplicate reconnect surfaces. */
     func notifyTransportBlocked(_ words: String) {
-        // When an inline ConversationReconnectingBanner is already directly visible in the active conversation or room,
-        // suppress a stacked duplicate reconnect toast above it.
-        if showsReconnectingBanner && (sessionId != nil || selectedRoomId != nil) {
+        // When any inline reconnecting banner is already visible, suppress stacked reconnect toasts.
+        if showsReconnectingBanner && hasVisibleReconnectSurface {
             dismissTransportBlockedNotice()
             return
         }
@@ -4166,7 +4223,7 @@ struct PhoneWindowKey: Equatable {
         let notice = PhoneNotice(
             kind: offline ? .failure : .warning,
             words: words,
-            action: canRetry ? ("立即重连", { @MainActor [weak self] in
+            action: canRetry ? ("重试", { @MainActor [weak self] in
                 guard let self, self.generation == current else { return }
                 self.retryConnection()
             }) : nil
@@ -4231,7 +4288,7 @@ struct PhoneWindowKey: Equatable {
         agentRoomEtags.removeAll()
         for entry in inflightRoomReads.values { entry.task.cancel() }
         inflightRoomReads.removeAll()
-        roomLiveRevisions.removeAll()
+        roomLive.clear()
         larkConversationsCache = nil
         warmedAgentSessions.removeAll()
         decisionFocus = nil

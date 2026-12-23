@@ -36,8 +36,18 @@ struct InboxView: View {
         return !shelves.isEmpty || searching || model.showArchived || filtering
             || !model.otherComputerGroups.isEmpty || model.workItems.contains { $0.group == .attention }
     }
-    private func homeSurface(hasVisibleRows: Bool) -> PhoneHomeConnectionSurface {
-        PhoneHomeConnectionSurface.resolve(
+    private var detailOwnsConnectionSurface: Bool {
+        guard width == .regular, !usesFullWidthBoard else { return false }
+        if model.workItemsShown && model.offersWorkItems {
+            return model.workItemId != nil || model.boardSessionId != nil
+        }
+        return model.sessionId != nil
+    }
+    private func homeSurface(hasVisibleRows: Bool, allowSplitSuppression: Bool = true) -> PhoneHomeConnectionSurface {
+        if allowSplitSuppression && detailOwnsConnectionSurface {
+            return PhoneHomeConnectionSurface(navActivity: .none, dockCard: .none, centeredColdConnect: false)
+        }
+        return PhoneHomeConnectionSurface.resolve(
             connected: model.connected,
             offline: model.offline,
             restoring: model.restoringTransport,
@@ -251,7 +261,7 @@ struct InboxView: View {
     }
 
     private var fullWidthBoard: some View {
-        let surface = homeSurface(hasVisibleRows: hasActiveCodeRows)
+        let surface = homeSurface(hasVisibleRows: hasActiveCodeRows, allowSplitSuppression: false)
         return WorkItemList(disclosure: $disclosure, forceColumns: true)
             .safeAreaInset(edge: .top, spacing: 0) {
                 codeViewSwitcher
@@ -1025,13 +1035,11 @@ struct HomeConnectionDock: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var attempt: PathAttempt?
-    private enum PathAttempt { case relayWorking, relayFailed, directWorking, directFailed }
-    /** What the computer's verified address book says of its ways in, read once when offline or recovering. */
-    @State private var ways: (lan: Bool, hasRelay: Bool, noBook: Bool)?
+    /** What the computer's verified address book says of its ways in, read once when offline. */
+    @State private var ways: (hasRelay: Bool, noBook: Bool)?
 
     private var waysHostId: String? {
-        (model.offline || model.restoringTransport || model.retryingFromOffline) ? model.selectedHost?.id : nil
+        (model.offline || model.retryingFromOffline) ? model.selectedHost?.id : nil
     }
 
     var body: some View {
@@ -1059,21 +1067,19 @@ struct HomeConnectionDock: View {
                     .transition(PhoneMotion.rise(reduce: reduceMotion))
             }
         }
-        .onChange(of: model.connected) { _, live in if live && !model.restoringTransport { attempt = nil } }
-        .onChange(of: model.offline) { _, isOffline in if !isOffline, attempt == .directFailed || attempt == .relayFailed { attempt = nil } }
         .onChange(of: waysHostId, initial: true) { _, id in
             // Only what the verified book says, checked once rather than at every redraw: no book, no claim about its ways in.
             guard let id, let host = model.hosts.first(where: { $0.id == id }) ?? model.selectedHost else { ways = nil; return }
             #if LATCH_SCREENS
             if model.staged, let stagedWays = model.stagedHostWays {
-                ways = (lan: stagedWays.lan, hasRelay: stagedWays.relayCount > 0, noBook: false)
+                ways = (hasRelay: stagedWays.relayCount > 0, noBook: false)
                 return
             }
             #endif
-            if let book = host.device.currentAddressBook() {
-                ways = (lan: !NativeDirectEndpoint.signed(book).isEmpty, hasRelay: model.hasConfiguredRelay(for: host), noBook: false)
+            if host.device.currentAddressBook() != nil {
+                ways = (hasRelay: model.hasConfiguredRelay(for: host), noBook: false)
             } else {
-                ways = (lan: false, hasRelay: false, noBook: true)
+                ways = (hasRelay: false, noBook: true)
             }
         }
     }
@@ -1085,22 +1091,22 @@ struct HomeConnectionDock: View {
     private func cardSurface(amberTint: Bool, amberBorder: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         let border: Color = amberBorder
-            ? PhoneTheme.amber.opacity(colorScheme == .dark ? (amberTint ? 0.42 : 0.34) : (amberTint ? 0.30 : 0.24))
+            ? PhoneTheme.amber.opacity(colorScheme == .dark ? (amberTint ? 0.36 : 0.28) : (amberTint ? 0.24 : 0.20))
             : (colorScheme == .dark ? Color.white.opacity(0.16) : PhoneTheme.lineStrong)
         return ZStack {
             shape.fill(opaqueSurface)
             if amberTint {
-                shape.fill(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.08 : 0.05))
+                shape.fill(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.06 : 0.04))
             }
         }
-        .shadow(color: .black.opacity(colorScheme == .dark ? 0.50 : 0.12), radius: 14, y: 4)
-        .overlay { shape.strokeBorder(border, lineWidth: 0.85) }
+        .shadow(color: .black.opacity(colorScheme == .dark ? 0.46 : 0.10), radius: 12, y: 4)
+        .overlay { shape.strokeBorder(border, lineWidth: 0.75) }
     }
 
     private func leadingBadge(amber: Bool, spinning: Bool, symbol: String? = nil) -> some View {
         ZStack {
             Circle().fill(amber
-                ? PhoneTheme.amber.opacity(colorScheme == .dark ? 0.20 : 0.13)
+                ? PhoneTheme.amber.opacity(colorScheme == .dark ? 0.18 : 0.11)
                 : PhoneTheme.sunken)
             if spinning {
                 ProgressView().controlSize(.small).tint(amber ? PhoneTheme.amber : PhoneTheme.muted)
@@ -1114,84 +1120,63 @@ struct HomeConnectionDock: View {
         .accessibilityHidden(true)
     }
 
+    private func dockRetryButton(title: String, disabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(PhoneTheme.ink)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .background(PhoneTheme.raised, in: Capsule())
+                .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
+    }
+
     private func offlineCard(retrying: Bool) -> some View {
         let host = model.selectedHost
         let name = host.map(model.computerName) ?? "Mac"
-        let lan = ways?.lan == true
         let hasRelay = ways?.hasRelay == true
         let noRelay = ways?.noBook == false && !hasRelay
         let mode = host.map { model.connectionMode(for: $0.id).effective(hasRelay: hasRelay) } ?? .auto
-        let pathBusy = attempt == .relayWorking || attempt == .directWorking
-        let busy = retrying || pathBusy || model.busy
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                leadingBadge(amber: true, spinning: retrying || pathBusy, symbol: "wifi.slash")
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(retrying ? "正在重连 \(name)…" : "\(name) 不在线")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(PhoneTheme.ink)
-                            .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
-                        if mode != .auto {
-                            Text(mode.shortLabel)
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(PhoneTheme.muted)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(PhoneTheme.raised, in: Capsule())
-                        }
-                    }
-                    // No book makes no claim about relays; the network here can still be the reason.
-                    if !retrying, let reason = model.offlineReason(hasRelay: !noRelay) {
-                        Text(reason).font(.caption).foregroundStyle(PhoneTheme.amber)
-                            .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
-                    }
-                    if attempt == .relayWorking {
-                        Text("正在经中继连接…").font(.caption).foregroundStyle(PhoneTheme.muted)
-                    } else if attempt == .directWorking {
-                        Text("正在用局域网地址连接…").font(.caption).foregroundStyle(PhoneTheme.muted)
-                    } else if retrying {
-                        Text("正在尝试恢复连接…").font(.caption).foregroundStyle(PhoneTheme.muted)
-                    } else if attempt == .relayFailed {
-                        Text("中继暂未连上，可重试或改用局域网").font(.caption).foregroundStyle(PhoneTheme.amber)
-                    } else if attempt == .directFailed {
-                        Text("局域网地址没有连上").font(.caption).foregroundStyle(PhoneTheme.muted)
-                    } else if let at = model.lastConfirmed {
-                        Text("上次在线 " + PhoneTime.message(at)).font(.caption).foregroundStyle(PhoneTheme.muted)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Button {
-                    attempt = nil
-                    model.retryConnection()
-                } label: {
-                    Text("重试")
-                        .font(.footnote.weight(.semibold))
+        let busy = retrying || model.busy
+        return HStack(spacing: 10) {
+            leadingBadge(amber: true, spinning: retrying, symbol: "wifi.slash")
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(retrying ? "正在重连 \(name)…" : "\(name) 不在线")
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(PhoneTheme.ink)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 12)
-                        .frame(height: 30)
-                        .background(PhoneTheme.raised, in: Capsule())
-                        .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                    if mode != .auto {
+                        Text(mode.shortLabel)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(PhoneTheme.muted)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(PhoneTheme.raised, in: Capsule())
+                    }
                 }
-                .buttonStyle(.plain)
-                .disabled(busy)
-                .opacity(busy ? 0.45 : 1)
+                if !retrying, let reason = model.offlineReason(hasRelay: !noRelay) {
+                    Text(reason).font(.caption).foregroundStyle(PhoneTheme.muted)
+                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                } else if retrying {
+                    Text("正在同时尝试可用路径…").font(.caption).foregroundStyle(PhoneTheme.muted)
+                } else if let at = model.lastConfirmed {
+                    Text("上次在线 " + PhoneTime.message(at)).font(.caption).foregroundStyle(PhoneTheme.muted)
+                }
             }
-            if let host, hasRelay || lan {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        offlinePathButtons(host: host, hasRelay: hasRelay, lan: lan, disabled: busy)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        offlinePathButtons(host: host, hasRelay: hasRelay, lan: lan, disabled: busy)
-                    }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !retrying {
+                dockRetryButton(title: "重试", disabled: busy) {
+                    model.retryConnection()
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 36)
             }
         }
         .padding(.horizontal, 12)
@@ -1200,64 +1185,20 @@ struct HomeConnectionDock: View {
     }
 
     private var reconnectingCard: some View {
-        let host = model.selectedHost
-        let hasRelay = ways?.hasRelay == true
-        let busy = model.busy || attempt == .relayWorking
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                leadingBadge(amber: true, spinning: true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("正在重连 \(model.currentComputerName)…")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(PhoneTheme.ink)
-                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
-                    Text(attempt == .relayWorking ? "正在经中继重连…"
-                        : attempt == .relayFailed ? "中继暂未连上，继续自动重连中"
-                        : "恢复连接后可继续")
-                        .font(.caption)
-                        .foregroundStyle(PhoneTheme.muted)
-                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                }
+        HStack(spacing: 10) {
+            leadingBadge(amber: true, spinning: true)
+            Text("正在重连 \(model.currentComputerName)…")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(PhoneTheme.ink)
+                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Button {
-                    attempt = nil
-                    model.retryConnection()
-                } label: {
-                    Text("立即重连")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(PhoneTheme.ink)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 10)
-                        .frame(height: 30)
-                        .background(PhoneTheme.raised, in: Capsule())
-                        .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(busy)
-                .opacity(busy ? 0.45 : 1)
-                .accessibilityLabel("立即重连")
+            dockRetryButton(title: "重试", disabled: model.busy) {
+                model.retryConnection()
             }
-            if let host, hasRelay, model.connectionMode(for: host.id) != .relayOnly, model.activePathKind != .relay {
-                HStack(spacing: 8) {
-                    pathChoicePill(
-                        title: "改用中继重连",
-                        symbol: "network",
-                        working: attempt == .relayWorking,
-                        disabled: busy
-                    ) {
-                        attempt = .relayWorking
-                        Task { attempt = await model.reconnectViaRelay(host) ? nil : .relayFailed }
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.leading, 36)
-            }
+            .accessibilityLabel("重试连接")
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.vertical, 4)
         .background { cardSurface(amberTint: true, amberBorder: true) }
     }
 
@@ -1275,24 +1216,9 @@ struct HomeConnectionDock: View {
                     .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button {
+            dockRetryButton(title: "重试", disabled: model.busy) {
                 model.retryConnection()
-            } label: {
-                Text("重试")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(PhoneTheme.ink)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 12)
-                    .frame(height: 30)
-                    .background(PhoneTheme.raised, in: Capsule())
-                    .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .disabled(model.busy)
-            .opacity(model.busy ? 0.45 : 1)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
@@ -1322,47 +1248,6 @@ struct HomeConnectionDock: View {
         .frame(minHeight: 52)
         .background { cardSurface(amberTint: false, amberBorder: false) }
         .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder private func offlinePathButtons(host: RegisteredHost, hasRelay: Bool, lan: Bool, disabled: Bool) -> some View {
-        if hasRelay {
-            pathChoicePill(title: "经中继重连", symbol: "network", working: attempt == .relayWorking, disabled: disabled) {
-                attempt = .relayWorking
-                Task { attempt = await model.reconnectViaRelay(host) ? nil : .relayFailed }
-            }
-        }
-        if lan {
-            pathChoicePill(title: "局域网重连", symbol: "wifi", working: attempt == .directWorking, disabled: disabled) {
-                attempt = .directWorking
-                Task { attempt = await model.reconnectUsingBook(host) ? nil : .directFailed }
-            }
-        }
-    }
-
-    private func pathChoicePill(title: String, symbol: String, working: Bool, disabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                if working {
-                    ProgressView().controlSize(.mini).tint(PhoneTheme.ink2)
-                } else {
-                    Image(systemName: symbol).font(.caption2.weight(.semibold)).foregroundStyle(PhoneTheme.ink2)
-                }
-                Text(title)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(PhoneTheme.ink)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 30)
-            .background(PhoneTheme.raised, in: Capsule())
-            .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.45 : 1)
     }
 }
 
@@ -1754,6 +1639,9 @@ struct PendingWritesBar: View {
 
     private func pendingDetail(_ pending: NativePendingWrite) -> String {
         if !model.transportReady {
+            if model.hasVisibleReconnectSurface {
+                return "连上后可沿用原请求重试，不会重复执行"
+            }
             return model.restoringTransport
                 ? "正在恢复连接，连上后可沿用原请求重试"
                 : "\(model.currentComputerName) 不在线，连上后可沿用原请求重试"
