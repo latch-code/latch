@@ -510,7 +510,15 @@ describe('local dictation in the composer', () => {
         await field(page).fill('检查相关测试，')
         await reachable(mic(page))
         const bounds = (await mic(page).boundingBox())!
-        if (touch) expect(bounds.width).toBeGreaterThanOrEqual(44)
+        if (touch) {
+          expect(bounds.height).toBeGreaterThanOrEqual(44)
+          // The narrowest phone draws it 32 px wide for the model's name; a press 21 px to its free side is still its own.
+          const beside = await mic(page).evaluate(button => {
+            const box = button.getBoundingClientRect()
+            return button.contains(document.elementFromPoint(box.x + box.width / 2 - 21, box.y + box.height / 2))
+          })
+          expect(beside).toBe(true)
+        }
         await noHorizontalOverflow(page, page.locator('.composer-toolbar'))
         if (touch) await mic(page).tap()
         else await mic(page).click()

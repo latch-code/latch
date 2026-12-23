@@ -5618,10 +5618,13 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
             readerRefused: true,
             closedGone: true,
           })
-          // The dial after an expiry reads the list but resumes no window.
+          // The dial after an expiry reads the list but resumes no window. With no window left the challenge of the next
+          // verification is asked for ahead (`prefetchChallenge`); it opens nothing, and may arrive within the dial or after it.
           const dialled = nativeSeen.filter(row => row.at! >= afterExpiry.from && row.at! <= afterExpiry.to).map(row => row.path)
           expect(dialled.some(path => path.startsWith('/link/api/snapshot'))).toBe(true)
-          expect(dialled.filter(path => path.startsWith('/link/api/native/verification'))).toEqual([])
+          expect(
+            dialled.filter(path => path.startsWith('/link/api/native/verification') && path !== '/link/api/native/verification/challenge'),
+          ).toEqual([])
         } finally {
           await new Promise(resolve => silent.close(resolve))
           await rm(markers, { recursive: true, force: true })

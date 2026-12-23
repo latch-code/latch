@@ -173,6 +173,7 @@ describe('设置 › 设备', () => {
 
       // No device yet.
       await page.getByText('还没有别的设备连接这台 Mac。', { exact: true }).waitFor()
+      await page.getByText('iPhone App 还没有可安装的版本', { exact: true }).waitFor()
       await capture('empty')
 
       // The row, its page, its menu and 关于连接. The desktop app reading the page is not listed; another desktop device is.
@@ -196,10 +197,10 @@ describe('设置 › 设备', () => {
       for (const word of ['指纹', '权限', '局域网', '回环', 'HTTPS', '登记有效期'])
         expect(await page.locator('.settings-page').getByText(word).count()).toBe(0)
       // The page's order: the devices, 连接新设备, 关于连接. Without an HTTPS entry there is no row for another computer,
-      // and 关于连接 says why; the phone is one line, its QR kept for an app built from source.
+      // and 关于连接 says why; the phone is one line, which says where to scan once a phone is connected.
       expect(await page.locator('.settings-group-head h3').allInnerTexts()).toEqual(['连到这台 Mac 的设备', '连接新设备', '关于连接'])
       expect(await page.getByRole('button', { name: '复制链接', exact: true }).count()).toBe(0)
-      await page.getByText('iPhone App 还没有可安装的版本', { exact: true }).waitFor()
+      await page.getByText('在手机上的 Latch 里扫这台电脑的二维码', { exact: true }).waitFor()
       const missing = page.locator('.ui-hint', { hasText: '另一台电脑：尚未实现' })
       await missing.waitFor()
       // The reason is the label's tooltip: a hover, or a press and hold by touch.
@@ -221,6 +222,7 @@ describe('设置 › 设备', () => {
       await capture('relays-saved')
       await relay.getByRole('button', { name: '更多', exact: true }).click()
       await page.getByRole('menuitem', { name: '从这台 Mac 移除', exact: true }).click()
+      await page.getByRole('dialog').getByRole('button', { name: '移除', exact: true }).click()
       await relay.waitFor({ state: 'hidden' })
       expect(state.relays).toHaveLength(0)
       await openEntry(page, '设备')
@@ -580,7 +582,8 @@ describe('设置 › 设备', () => {
       await page.screenshot({ path: `${OUTPUT}/sheet-presence-down-desktop-light.png`, animations: 'disabled' })
       expect(state.created ?? 0).toBe(0)
       state.presenceDown = false
-      await page.evaluate(() => window.dispatchEvent(new Event('online')))
+      // Back in front, the page reads the snapshot again.
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
       await qr.waitFor()
       await context.close()
     })

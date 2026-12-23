@@ -284,6 +284,8 @@ describe('a new context in a session', () => {
         const chart = history.getByRole('img', { name: /^已用 tokens/u })
         await chart.waitFor()
         await history.getByText('更早的轮次', { exact: true }).click()
+        // The Host settles the sixth round before the page has drawn it; until then the page lists it as unreported too.
+        await choice(6).waitFor()
         const missing = history.locator('.context-window-missing')
         expect(await missing.innerText()).toMatch(/第 3 轮\s+未报告/u)
         expect(await choice(4).innerText()).not.toContain('净变化')

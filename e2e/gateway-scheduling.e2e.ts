@@ -6,7 +6,7 @@ import type { AppSnapshot, ProviderSettings, TaskDetail } from '@latch-code/prot
 import { startFakeModels, type FakeModels, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, openSection, openSession, openSettings } from './helpers/layout.ts'
+import { noHorizontalOverflow, openSection, openSession, openSettings, showTooltip } from './helpers/layout.ts'
 
 const OUTPUT = 'test-results/gateway-scheduling'
 const KEY_A = 'sk-e2e-first-service-0123456789abcdef'
@@ -164,8 +164,8 @@ describe('model scheduling in the page', () => {
         const tag = meta.locator('.assistant-meta-fallback')
         await expect.poll(() => tag.textContent()).toBe('备选')
         // By pointer: a tooltip opens on focus only when the keyboard put it there.
-        await tag.hover()
-        await page.getByRole('tooltip').filter({ hasText: '这一轮由「备用服务」回答' }).waitFor()
+        const { tip } = await showTooltip(page, tag)
+        expect(await tip.textContent()).toBe('这一轮由「备用服务」回答')
         await noHorizontalOverflow(page)
         await shot(page, `turn-fallback--${theme}--${width}`)
         await page.keyboard.press('Escape')
