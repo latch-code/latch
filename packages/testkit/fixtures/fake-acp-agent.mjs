@@ -1422,6 +1422,12 @@ async function callModel(session, input, model) {
 }
 
 const scenarios = {
+  // Only the model and effort move to configOptions. Mode is still reported separately.
+  'model-options': ({ sessionId, session, say }) => {
+    update(sessionId, { sessionUpdate: 'config_option_update', configOptions: configOptions(session, 'unlisted') })
+    say('model list refreshed')
+    return END
+  },
   'route-alias': async ({ sessionId, session, argument }) => {
     session.model = JSON.stringify(['google', argument])
     save()

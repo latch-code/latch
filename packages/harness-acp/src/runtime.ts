@@ -5084,7 +5084,7 @@ export class AgentRuntime implements Bridge {
       if ((this.configReports.get(sessionId) ?? 0) === before) return { kind: 'unread' }
       const current = this.state.tasks[sessionId]
       const option = current?.config?.find(item => item.id === configId)
-      if (!current || !option) return { kind: 'unread' }
+      if (!current || !option || (this.isModeOption(current, option) && this.unconfirmed.has(sessionId))) return { kind: 'unread' }
       if (this.isModeOption(current, option) && this.changesProcessMode(current, option.currentValue))
         await this.rememberProcessMode(current, option.currentValue)
       const asked =
@@ -7549,7 +7549,9 @@ export class AgentRuntime implements Bridge {
   private reportConfig(task: AcpTask, items: unknown[]): void {
     this.configReported(task.summary.id)
     const prior = this.modeOption(task)
-    const legacy = task.config?.filter(item => task.acp.legacySelectors?.includes(item.id)) ?? []
+    // An agent may send its first configOptions after opening with only legacy selectors.
+    const legacy =
+      task.config?.filter(item => (item.id === 'mode' || item.id === 'model') && !item.source && this.legacySelector(task, item)) ?? []
     const folded = mergeSelectors(items, legacy, this.latchMarks(), this.hiddenConfig())
     task.config = this.offered(task, folded.options)
     task.acp.configSource = 'options'
@@ -7576,7 +7578,10 @@ export class AgentRuntime implements Bridge {
         }
       }
     }
-    const after = this.modeOption(task)?.currentValue
+    const mode = this.modeOption(task)
+    // A carried legacy mode is still selectable. Only a fresh report can confirm its value or settle a change.
+    if (mode && folded.legacySelectors?.includes(mode.id)) return
+    const after = mode?.currentValue
     if (after !== undefined) {
       this.unconfirmed.delete(task.summary.id)
       this.observeMode(task, prior?.currentValue, after)

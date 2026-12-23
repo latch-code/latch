@@ -5070,6 +5070,41 @@ describe('ACP session configuration', () => {
     expect((await settled(restored, sessionId)).permission).toMatchObject({ expectedMode: 'plan', readback: 'mode' })
   })
 
+  it('keeps the separately reported mode when the first modern model list arrives mid-turn', async () => {
+    const fixture = await setup({ FAKE_ACP_CONFIG: 'legacy' })
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'model-options', requestId: rid() })
+    const detail = await settled(bridge, sessionId)
+    expect(detail.config?.map(option => option.id)).toEqual(['model', 'effort', 'mode'])
+    await bridge.setConfig!(sessionId, 'model', 'large')
+    await bridge.setConfig!(sessionId, 'mode', 'plan')
+    const log = await fixture.log()
+    expect(received(log, 'session/set_model')).toHaveLength(0)
+    expect(received(log, 'session/set_config_option')[0].params).toMatchObject({ configId: 'model', value: 'large' })
+    expect(received(log, 'session/set_mode')[0].params).toMatchObject({ modeId: 'plan' })
+  })
+
+  it('does not count a model-only response as a fresh mode readback after silent resume', async () => {
+    const fixture = await setup({
+      FAKE_ACP_CONFIG: 'mixed',
+      FAKE_ACP_CAPS: 'resume',
+      FAKE_ACP_RESUME_SILENT: '1',
+      FAKE_ACP_RESUME_MODE: 'build',
+    })
+    const first = await fixture.open()
+    const { sessionId } = await first.createTask({ prompt: 'echo first', requestId: rid() })
+    await settled(first, sessionId)
+    await first.setConfig!(sessionId, 'mode', 'plan')
+    await first.close()
+    const second = await fixture.open()
+    await second.setConfig!(sessionId, 'model', 'large')
+    await second.prompt(sessionId, 'echo second', rid())
+    await settled(second, sessionId)
+    const log = await fixture.log()
+    expect(log.filter(entry => entry.event === 'prompt-mode').map(entry => entry.mode)).toEqual(['build', 'plan'])
+    expect(received(log, 'session/set_mode')).toHaveLength(2)
+  })
+
   it('folds legacy models and modes into config and routes changes to set_model and set_mode', async () => {
     const fixture = await setup({ FAKE_ACP_CONFIG: 'legacy' })
     const bridge = await fixture.open()
