@@ -1054,6 +1054,31 @@ internal data class TurnFingerprint(
   val outcome: String,
 )
 
+/** A new delivery, approval or question invalidates an in-flight projection even when every list kept its length. */
+class ConversationProjectionGate {
+  class Ticket internal constructor(internal val fields: List<JsonElement?>, internal val cached: Boolean)
+  private var current: Ticket? = null
+
+  fun begin(detail: JsonObject, force: Boolean = false, cached: Boolean = false): Ticket? {
+    val summary = detail["summary"] as? JsonObject
+    // A body delta shares these arrays with the preceding detail. Neither cursor nor live text changes the cards.
+    val fields = listOf(
+      summary?.get("id"), summary?.get("status"),
+      summary?.get("runId") ?: (summary?.get("live") as? JsonObject)?.get("runId"), detail["liveMessageId"],
+      detail["messages"] ?: detail["rows"], detail["messageWindow"],
+      detail["approvals"], detail["questions"], detail["queue"], detail["queueRevision"],
+    )
+    if (!force && current?.cached == cached && current?.fields == fields) return null
+    return Ticket(fields, cached).also { current = it }
+  }
+
+  fun isCurrent(ticket: Ticket): Boolean = current === ticket
+
+  fun clear() {
+    current = null
+  }
+}
+
 /**
  * Off-main-thread turn grouping & structural-sharing projector (`TranscriptTurnProjector` matching `PhoneTranscriptTurns`):
  * - Groups `earlierMessages + messages` into `[ProjectedTurn]`.

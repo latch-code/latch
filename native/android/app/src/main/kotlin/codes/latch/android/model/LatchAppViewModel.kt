@@ -21,6 +21,7 @@ import codes.latch.android.theme.ThemeModeChoice
 import codes.latch.core.AppliedSseCursor
 import codes.latch.core.AttachmentLabel
 import codes.latch.core.BoardWait
+import codes.latch.core.ConversationProjectionGate
 import codes.latch.core.FastTime
 import codes.latch.core.LatchWorkspaceClient
 import codes.latch.core.LatestFrameCoalescer
@@ -46,6 +47,7 @@ import codes.latch.core.ProjectedTurn
 import codes.latch.core.SecurityText
 import codes.latch.core.ShellUnwrap
 import codes.latch.core.TranscriptTurnProjector
+import codes.latch.core.VerificationLease
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -569,8 +571,16 @@ data class LatchUiState(
   val activeConnectionMode: NativeConnectionMode
     get() = activeHostId?.let { connectionModes[it] } ?: NativeConnectionMode.AUTO
 
+  // A tablet can keep the Code selection while the visible pane belongs to an Agent.
+  val conversationId: String?
+    get() = when (topTab) {
+      TopTab.CODE -> selectedSessionId
+      TopTab.AGENTS -> selectedAgent?.chatSessionId
+      TopTab.APPS, TopTab.SETTINGS -> null
+    }
+
   val selectedSession: SessionSummaryItem?
-    get() = sessions.firstOrNull { it.id == selectedSessionId }
+    get() = conversationId?.let { sid -> sessions.firstOrNull { it.id == sid } }
 
   val selectedAgent: PersonalAgentItem?
     get() = personalAgents.firstOrNull { it.id == selectedAgentId }
@@ -618,12 +628,20 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   @Volatile private var appearanceMutated = false
 
   // In-memory LRU of recently read session details & earlier history pages (cleared on background/window expiry!)
-  private val memoryDetails = LinkedHashMap<String, JsonObject>(12, 0.75f, true)
+  private data class EarlierPage(val before: Int, val start: Int, val messages: List<JsonObject>)
   private val earlierHistoryBySession = ConcurrentHashMap<String, List<JsonObject>>()
-  private val prefetchedEarlierPage = ConcurrentHashMap<String, Pair<Int, List<JsonObject>>>()
+  private val prefetchedEarlierPage = ConcurrentHashMap<String, EarlierPage>()
+  private val memoryDetails = object : LinkedHashMap<String, JsonObject>(12, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, JsonObject>?): Boolean {
+      if (size <= 12 || eldest == null) return false
+      earlierHistoryBySession.remove(eldest.key)
+      prefetchedEarlierPage.remove(eldest.key)
+      return true
+    }
+  }
   private val appliedCursors = ConcurrentHashMap<String, AppliedSseCursor>()
   private val backgroundGate = Semaphore(2)
-  private var lastDetailFingerprint: String = ""
+  private val projectionGate = ConversationProjectionGate()
 
   init {
     viewModelScope.launch {
@@ -699,19 +717,27 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
   // --- Lifecycle & Privacy Protection ---
 
-  fun onAppBackgrounded() {
-    // Immediate withdrawal of all private conversation body, queue, diff & previews on backgrounding (`native/android/AGENTS.md`)
-    flushCursorsAsync()
+  private fun withdrawContent(background: Boolean = false) {
     inlineFileResolveJob?.cancel()
-    workspaceClient?.transport?.setPaddingStandby(true)
-    memoryDetails.clear()
+    mentionSearchJob?.cancel()
+    prefetchSessionsJob?.cancel()
+    synchronized(memoryDetails) { memoryDetails.clear() }
     earlierHistoryBySession.clear()
     prefetchedEarlierPage.clear()
-    lastDetailFingerprint = ""
+    publicationGate = null
+    projectionGate.clear()
     _liveStreamState.value = LiveStreamSnapshot()
     _uiState.update {
       it.copy(
-        privacyCurtainVisible = true,
+        privacyCurtainVisible = background || it.privacyCurtainVisible,
+        contentWindowOpen = false,
+        contentWindowExpiresAtMs = 0L,
+        activeQuestions = emptyList(),
+        activeApprovals = emptyList(),
+        loadingEarlier = false,
+        mentionCandidates = emptyList(),
+        mentionLoading = false,
+        pendingWrite = it.pendingWrite?.takeUnless { pending -> pending.fromCard || pending.fromQuestion },
         queuedPrompts = emptyList(),
         projectedTurns = emptyList(),
         settledTurns = emptyList(),
@@ -723,6 +749,12 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         selectedDiffLines = emptyList(),
       )
     }
+  }
+
+  fun onAppBackgrounded() {
+    flushCursorsAsync()
+    workspaceClient?.transport?.setPaddingStandby(true)
+    withdrawContent(background = true)
     backgroundGraceJob?.cancel()
     backgroundGraceJob = viewModelScope.launch {
       delay(30_000L)
@@ -744,9 +776,9 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           val lease = client.currentLease
           if (lease != null && lease.isActive()) {
             val updatedLease = withContext(Dispatchers.IO) { client.resumeVerificationWindow(lease) }
-            _uiState.update { it.copy(contentWindowOpen = true, contentWindowExpiresAtMs = updatedLease.expiresAtMs) }
+            if (!activateWindow(client, updatedLease)) return@launch
             refreshSnapshotAndSelectedSession(client)
-            startEventStream(client, _uiState.value.selectedSessionId)
+            startEventStream(client, _uiState.value.conversationId)
           } else {
             openWindowAndSync(client, activity)
           }
@@ -760,7 +792,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   // --- Navigation & Preferences ---
 
   fun selectTopTab(tab: TopTab) {
-    _uiState.update { it.copy(topTab = tab) }
+    selectConversation { it.copy(topTab = tab) }
     if (tab == TopTab.AGENTS) {
       refreshPersonalAgents()
       refreshAutomations()
@@ -814,7 +846,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
   fun appendCardPrompt(sessionId: String, text: String) {
     val state = _uiState.value
-    if (!state.contentWindowOpen || state.selectedSessionId != sessionId) return
+    if (!state.contentWindowOpen || state.conversationId != sessionId) return
     val draft = state.drafts[sessionId].orEmpty()
     val next = if (draft.isEmpty()) text else "$draft\n\n$text"
     if (next.length > 256_000) {
@@ -838,7 +870,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       state.copy(drafts = next)
     }
     // Inline `@` file mention search with 160 ms debounce & SWR result retention!
-    val sid = _uiState.value.selectedSessionId
+    val sid = _uiState.value.conversationId
     if (sid != null && sid == key) {
       val atIdx = value.lastIndexOf('@')
       val validAt = atIdx >= 0 && (atIdx == 0 || value[atIdx - 1].isWhitespace()) &&
@@ -846,7 +878,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       if (validAt) {
         val mentionQuery = value.substring(atIdx + 1)
         triggerMentionFileSearch(sid, mentionQuery)
-      } else if (_uiState.value.mentionCandidates.isNotEmpty()) {
+      } else if (_uiState.value.mentionCandidates.isNotEmpty() || _uiState.value.mentionLoading) {
         mentionSearchJob?.cancel()
         _uiState.update { it.copy(mentionCandidates = emptyList(), mentionLoading = false) }
       }
@@ -874,7 +906,11 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             ignored = e["ignored"]?.bool() == true,
           )
         }
-        _uiState.update { it.copy(mentionCandidates = parsed, mentionLoading = false) }
+        if (workspaceClient === client && _uiState.value.conversationId == sessionId && _uiState.value.contentWindowOpen) {
+          _uiState.update { it.copy(mentionCandidates = parsed, mentionLoading = false) }
+        }
+      } catch (error: CancellationException) {
+        throw error
       } catch (_: Exception) {
         _uiState.update { it.copy(mentionLoading = false) }
       }
@@ -1139,10 +1175,9 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         if (retainedLease != null && retainedLease.isActive()) {
           try {
             val resumed = withContext(Dispatchers.IO) { client.resumeVerificationWindow(retainedLease) }
-            _uiState.update { it.copy(contentWindowOpen = true, contentWindowExpiresAtMs = resumed.expiresAtMs) }
-            restorePendingOutbox(device.hostId, resumed)
+            if (!activateWindow(client, resumed)) return@launch
             refreshSnapshotAndSelectedSession(client)
-            startEventStream(client, _uiState.value.selectedSessionId)
+            startEventStream(client, _uiState.value.conversationId)
           } catch (_: Exception) {
             openWindowAndSync(client, activity)
           }
@@ -1214,11 +1249,11 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           if (retainedLease != null && retainedLease.isActive()) {
             runCatching {
               val resumed = withContext(Dispatchers.IO) { client.resumeVerificationWindow(retainedLease) }
-              _uiState.update { it.copy(contentWindowOpen = true, contentWindowExpiresAtMs = resumed.expiresAtMs) }
+              if (!activateWindow(client, resumed)) return@launch
             }
           }
           refreshSnapshotAndSelectedSession(client)
-          startEventStream(client, _uiState.value.selectedSessionId)
+          startEventStream(client, _uiState.value.conversationId)
           if (winner.kind == NativePathKind.RELAY && _uiState.value.activeConnectionMode == NativeConnectionMode.AUTO) {
             scheduleIdleLanUpgrade(delayMs = 1200L)
           }
@@ -1317,20 +1352,25 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     }.getOrNull()
   }
 
-  private suspend fun openWindowAndSync(client: LatchWorkspaceClient, activity: FragmentActivity?) {
-    val lease = withContext(Dispatchers.IO) { client.openVerificationWindow() }
+  private suspend fun activateWindow(client: LatchWorkspaceClient, lease: VerificationLease): Boolean {
+    if (workspaceClient !== client || client.currentLease !== lease || !lease.isActive() ||
+      _uiState.value.privacyCurtainVisible || _uiState.value.activeHostId != lease.hostId) return false
     _uiState.update {
-      it.copy(contentWindowOpen = true, contentWindowExpiresAtMs = lease.expiresAtMs, queuedPrompts = emptyList())
+      it.copy(contentWindowOpen = true, contentWindowExpiresAtMs = lease.expiresAtMs)
     }
-    restorePendingOutbox(client.profile.hostId, lease)
     queueExpiryJob?.cancel()
     queueExpiryJob = viewModelScope.launch {
       delay((lease.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L))
-      memoryDetails.clear()
-      _uiState.update { state ->
-        state.copy(contentWindowOpen = false, queuedPrompts = emptyList(), activeQuestions = emptyList(), pendingWrite = state.pendingWrite?.takeUnless { it.fromCard || it.fromQuestion })
-      }
+      if (_uiState.value.activeHostId == lease.hostId && _uiState.value.contentWindowExpiresAtMs == lease.expiresAtMs)
+        withdrawContent()
     }
+    restorePendingOutbox(client.profile.hostId, lease)
+    return workspaceClient === client && client.currentLease === lease && _uiState.value.contentWindowOpen
+  }
+
+  private suspend fun openWindowAndSync(client: LatchWorkspaceClient, activity: FragmentActivity?) {
+    val lease = withContext(Dispatchers.IO) { client.openVerificationWindow() }
+    if (!activateWindow(client, lease)) return
     try {
       val refreshedBook = withContext(Dispatchers.IO) { client.refreshAddressBook() }
       if (refreshedBook.generation > 0) {
@@ -1349,7 +1389,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       if (tpls.isNotEmpty()) _uiState.update { it.copy(promptTemplates = tpls) }
     }
     refreshSnapshotAndSelectedSession(client)
-    startEventStream(client, _uiState.value.selectedSessionId)
+    startEventStream(client, _uiState.value.conversationId)
   }
 
   private fun ensureSeenLoadedIo(hostId: String) {
@@ -1358,12 +1398,12 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     }
   }
 
-  private suspend fun restorePendingOutbox(hostId: String, lease: codes.latch.core.VerificationLease?) {
+  private suspend fun restorePendingOutbox(hostId: String, lease: VerificationLease) {
     val (pending, controls) = withContext(vaultIoDispatcher) {
       vaultStore.loadPendingWrites(hostId, lease).firstOrNull() to vaultStore.loadPendingControls(hostId)
     }
     _uiState.update { st ->
-      if (st.activeHostId != hostId || !st.contentWindowOpen) return@update st
+      if (st.activeHostId != hostId || !st.contentWindowOpen || workspaceClient?.currentLease !== lease) return@update st
       st.copy(
         pendingControls = controls,
         pendingWrite = pending?.let {
@@ -1387,7 +1427,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       ensureSeenLoadedIo(client.profile.hostId)
     }
     applySnapshotJson(snap)
-    val selected = _uiState.value.selectedSessionId
+    val selected = _uiState.value.conversationId
     if (selected != null) {
       loadSessionDetail(selected)
     }
@@ -1415,6 +1455,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   }
 
   private fun startEventStream(client: LatchWorkspaceClient, sessionId: String?) {
+    if (workspaceClient !== client || _uiState.value.conversationId != sessionId) return
     sseJob?.cancel()
     streamCoalescerJob?.cancel()
     streamCoalescer?.close()
@@ -1434,12 +1475,13 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       streamCoalescerJob = viewModelScope.launch {
         coalescer.collect { cand ->
           val accepted = gate.acceptStream(cand, ticket)
-          if (accepted != null) {
+          if (accepted != null && publicationGate === gate && workspaceClient === client) {
             applyTaskDetailOffThread(accepted)
           }
         }
       }
     }
+    val targetCoalescer = streamCoalescer
     sseJob = viewModelScope.launch(Dispatchers.IO) {
       try {
         client.observeEvents(
@@ -1451,7 +1493,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             recordCursor(cursorKey, ep, seq)
           },
           onTaskCandidate = { cand ->
-            streamCoalescer?.offer(cand)
+            targetCoalescer?.offer(cand)
           },
           onRefreshOrInvalidate = { _, payload ->
             // Skip unnecessary full /tasks/:id GET if invalidation explicitly names a different session!
@@ -1463,7 +1505,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
                 ensureSeenLoadedIo(client.profile.hostId)
               }
               withContext(Dispatchers.Main) { applySnapshotJson(snap) }
-              val curSid = _uiState.value.selectedSessionId
+              val curSid = _uiState.value.conversationId
               if (curSid != null && (targetId == null || targetId == curSid)) {
                 loadSessionDetail(curSid)
               }
@@ -1509,7 +1551,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     workspaceClient = null
     if (clearWindow) {
       queueExpiryJob?.cancel()
-      memoryDetails.clear()
+      withdrawContent()
       val hostToPurge = _uiState.value.activeHostId
       if (hostToPurge != null) {
         viewModelScope.launch(vaultIoDispatcher) {
@@ -1520,11 +1562,6 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         it.copy(
           connectionState = "offline",
           reconnectingBannerVisible = false,
-          contentWindowOpen = false,
-          contentWindowExpiresAtMs = 0L,
-          queuedPrompts = emptyList(),
-          activeQuestions = emptyList(),
-          pendingWrite = it.pendingWrite?.takeUnless { pending -> pending.fromCard || pending.fromQuestion },
         )
       }
     }
@@ -1543,7 +1580,16 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         backgroundGate.withPermit {
           runCatching {
             val (detail, _) = client.getTaskDetail(sid)
-            synchronized(memoryDetails) { memoryDetails[sid] = detail }
+            val retained = withContext(Dispatchers.Main) {
+              if (workspaceClient !== client || client.currentLease !== lease || !lease.isActive() ||
+                !_uiState.value.contentWindowOpen || _uiState.value.conversationId == sid) false
+              else synchronized(memoryDetails) {
+                // Keep the open transcript's earlier pages while a tablet prefetches more rows in the sidebar.
+                _uiState.value.conversationId?.let { memoryDetails[it] }
+                memoryDetails.putIfAbsent(sid, detail) == null
+              }
+            }
+            if (!retained) return@runCatching
             withContext(vaultIoDispatcher) {
               vaultStore.cacheTaskDetailBody(client.profile.hostId, sid, detail, lease)
             }
@@ -1559,51 +1605,35 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   }
 
   fun openSession(sessionId: String?, shelfId: String? = null, fromAgentId: String? = null) {
-    lastDetailFingerprint = ""
-    inlineFileResolveJob?.cancel()
-    inlineFileResolveJob = null
-    if (sessionId == null) {
-      _liveStreamState.value = LiveStreamSnapshot()
-      _uiState.update {
-        it.copy(
-          selectedSessionId = null,
-          selectedShelfId = null,
-          returnToAgentId = null,
-          queuedPrompts = emptyList(),
-          projectedTurns = emptyList(),
-          settledTurns = emptyList(),
-          earlierStartIndex = 0,
-          totalMessageCount = 0,
-          liveText = "",
-          liveReasoning = "",
-          sideQuestionAnswer = null,
-          selectedDiffPath = null,
-          selectedDiffText = null,
-          selectedDiffLines = emptyList(),
-          previewFileTitle = null,
-          previewFileContent = null,
-          previewImageBytes = null,
-          confirmedInlineFiles = emptySet(),
-        )
-      }
-      workspaceClient?.let { startEventStream(it, null) }
-      return
-    }
-
-    markSessionSeen(sessionId)
-    val prevSame = _uiState.value.selectedSessionId == sessionId
-    _uiState.update {
+    if (sessionId != null) markSessionSeen(sessionId)
+    selectConversation {
       it.copy(
+        topTab = TopTab.CODE,
         selectedSessionId = sessionId,
-        selectedShelfId = shelfId ?: it.selectedShelfId,
+        selectedShelfId = if (sessionId == null) null else shelfId ?: it.selectedShelfId,
         returnToAgentId = fromAgentId,
-        queuedPrompts = if (prevSame) it.queuedPrompts else emptyList(),
-        projectedTurns = if (prevSame) it.projectedTurns else emptyList(),
-        settledTurns = if (prevSame) it.settledTurns else emptyList(),
-        earlierStartIndex = if (prevSame) it.earlierStartIndex else 0,
-        totalMessageCount = if (prevSame) it.totalMessageCount else 0,
-        liveText = if (prevSame) it.liveText else "",
-        liveReasoning = if (prevSame) it.liveReasoning else "",
+      )
+    }
+  }
+
+  /** Publish the selection and withdraw the previous conversation in the same state change. */
+  private fun selectConversation(change: (LatchUiState) -> LatchUiState) {
+    val before = _uiState.value.conversationId
+    _uiState.update { state ->
+      val next = change(state)
+      if (state.conversationId == next.conversationId) next else next.copy(
+        activeQuestions = emptyList(),
+        activeApprovals = emptyList(),
+        queuedPrompts = emptyList(),
+        projectedTurns = emptyList(),
+        settledTurns = emptyList(),
+        earlierStartIndex = 0,
+        totalMessageCount = 0,
+        loadingEarlier = false,
+        queueRevision = 0,
+        liveMessageId = null,
+        liveText = "",
+        liveReasoning = "",
         sideQuestionAnswer = null,
         selectedDiffPath = null,
         selectedDiffText = null,
@@ -1612,33 +1642,40 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         previewFileContent = null,
         previewImageBytes = null,
         confirmedInlineFiles = emptySet(),
+        mentionCandidates = emptyList(),
+        mentionLoading = false,
       )
     }
-
+    val sessionId = _uiState.value.conversationId
+    if (before == sessionId) return
+    publicationGate = null
+    projectionGate.clear()
+    _liveStreamState.value = LiveStreamSnapshot()
+    inlineFileResolveJob?.cancel()
+    mentionSearchJob?.cancel()
     val client = workspaceClient ?: return
-    // Frame-0 memory hydration immediately; disk vault cache read runs off Main on `vaultIoDispatcher`.
+    val lease = client.currentLease ?: return
+    if (sessionId == null) {
+      startEventStream(client, null)
+      return
+    }
+    if (!canShowDetail(client, lease, sessionId)) return
+    val gate = NativeTaskPublicationGate(currentHostInstanceId, sessionId)
+    publicationGate = gate
+    val previewTicket = gate.capture()
+    // A delayed vault read, including A → B → A, must never override a live answer or re-enable cached cards.
     val memDetail = synchronized(memoryDetails) { memoryDetails[sessionId] }
-    if (memDetail != null) {
-      viewModelScope.launch { applyTaskDetailOffThread(memDetail) }
-    } else {
-      val lease = client.currentLease?.takeIf { it.isActive() }
-      if (lease != null) {
-        viewModelScope.launch {
-          val diskDetail = withContext(vaultIoDispatcher) {
-            vaultStore.loadCachedTaskDetailBody(client.profile.hostId, sessionId, lease)
-          }
-          if (diskDetail != null && workspaceClient === client && _uiState.value.selectedSessionId == sessionId && _uiState.value.projectedTurns.isEmpty()) {
-            applyTaskDetailOffThread(diskDetail)
-          }
-        }
+    viewModelScope.launch {
+      val cached = memDetail ?: withContext(vaultIoDispatcher) {
+        vaultStore.loadCachedTaskDetailBody(client.profile.hostId, sessionId, lease)
+      }
+      if (cached != null && publicationGate === gate && gate.canPreview(previewTicket) && canShowDetail(client, lease, sessionId)) {
+        applyTaskDetailOffThread(cached, cached = true)
       }
     }
-
     viewModelScope.launch {
       loadSessionDetail(sessionId)
-      if (workspaceClient === client && _uiState.value.selectedSessionId == sessionId) {
-        startEventStream(client, sessionId)
-      }
+      if (publicationGate === gate && canShowDetail(client, lease, sessionId)) startEventStream(client, sessionId)
     }
   }
 
@@ -1668,35 +1705,44 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     }
   }
 
-  private suspend fun loadSessionDetail(sessionId: String) {
-    val client = workspaceClient ?: return
+  private fun canShowDetail(client: LatchWorkspaceClient, lease: VerificationLease, sessionId: String): Boolean {
+    val state = _uiState.value
+    return workspaceClient === client && client.currentLease === lease && lease.isActive() &&
+      state.activeHostId == lease.hostId && state.contentWindowOpen && !state.privacyCurtainVisible &&
+      state.conversationId == sessionId
+  }
+
+  private suspend fun loadSessionDetail(sessionId: String) = withContext(Dispatchers.Main.immediate) {
+    val client = workspaceClient ?: return@withContext
+    val lease = client.currentLease ?: return@withContext
+    if (!canShowDetail(client, lease, sessionId)) return@withContext
+    val gate = publicationGate?.also { it.bind(currentHostInstanceId, sessionId) }
+      ?: NativeTaskPublicationGate(currentHostInstanceId, sessionId).also { publicationGate = it }
+    val ticket = gate.capture()
     try {
-      val (detail, _) = withContext(Dispatchers.IO) { client.getTaskDetail(sessionId) }
-      if (workspaceClient !== client || (_uiState.value.selectedSessionId != sessionId && _uiState.value.selectedAgent?.chatSessionId != sessionId)) return
-      synchronized(memoryDetails) { memoryDetails[sessionId] = detail }
-      client.currentLease?.let { lease ->
-        // Avoid encrypted disk churn on every 10 Hz delta while running; flush off-Main when settled!
-        val status = (detail["summary"] as? JsonObject)?.get("status")?.str()
-        if (status != "running") {
-          val hostId = client.profile.hostId
-          viewModelScope.launch(vaultIoDispatcher) {
-            vaultStore.cacheTaskDetailBody(hostId, sessionId, detail, lease)
-          }
+      val candidate = withContext(Dispatchers.IO) {
+        NativeTaskCandidate.fromHttp(client.getTaskDetail(sessionId).first)
+      }
+      if (publicationGate !== gate || !canShowDetail(client, lease, sessionId)) return@withContext
+      val detail = gate.acceptHttp(candidate, ticket) ?: return@withContext
+      if ((detail["summary"] as? JsonObject)?.get("status")?.str() != "running") {
+        viewModelScope.launch(vaultIoDispatcher) {
+          vaultStore.cacheTaskDetailBody(client.profile.hostId, sessionId, detail, lease)
         }
       }
-      val gate = publicationGate?.also { it.bind(currentHostInstanceId, sessionId) }
-        ?: NativeTaskPublicationGate(currentHostInstanceId, sessionId).also { publicationGate = it }
       applyTaskDetailOffThread(detail)
-      gate.capture()
     } catch (e: NativeException) {
-      postToast(e.message, isError = true)
+      if (publicationGate === gate && canShowDetail(client, lease, sessionId)) postToast(e.message, isError = true)
     }
   }
 
   fun prefetchEarlierHistory(sessionId: String) {
     val client = workspaceClient ?: return
+    val lease = client.currentLease ?: return
+    val gate = publicationGate ?: return
+    if (!canShowDetail(client, lease, sessionId)) return
     val beforeIdx = _uiState.value.earlierStartIndex
-    if (beforeIdx <= 0 || prefetchedEarlierPage[sessionId]?.first == beforeIdx) return
+    if (beforeIdx <= 0 || prefetchedEarlierPage[sessionId]?.before == beforeIdx) return
     viewModelScope.launch(Dispatchers.IO) {
       backgroundGate.withPermit {
         runCatching {
@@ -1705,7 +1751,11 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           val nextStart = (page["messageWindow"] as? JsonObject)?.get("start")?.int() ?: (beforeIdx - msgs.size).coerceAtLeast(0)
           if (msgs.isNotEmpty()) {
             withContext(Dispatchers.Default) { TranscriptTurnProjector.projectMessages(msgs) }
-            prefetchedEarlierPage[sessionId] = nextStart to msgs
+            withContext(Dispatchers.Main) {
+              if (publicationGate === gate && canShowDetail(client, lease, sessionId) && _uiState.value.earlierStartIndex == beforeIdx) {
+                prefetchedEarlierPage[sessionId] = EarlierPage(beforeIdx, nextStart, msgs)
+              }
+            }
           }
         }
       }
@@ -1714,35 +1764,40 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
   fun loadEarlierHistory(sessionId: String) {
     val client = workspaceClient ?: return
+    val lease = client.currentLease ?: return
+    val gate = publicationGate ?: return
+    fun current() = publicationGate === gate && canShowDetail(client, lease, sessionId)
     val state = _uiState.value
-    if (state.loadingEarlier || state.earlierStartIndex <= 0 || state.selectedSessionId != sessionId) return
+    if (state.loadingEarlier || state.earlierStartIndex <= 0 || !current()) return
     val beforeIdx = state.earlierStartIndex
     _uiState.update { it.copy(loadingEarlier = true) }
 
     viewModelScope.launch {
       try {
-        val prefetched = prefetchedEarlierPage.remove(sessionId)
+        val prefetched = prefetchedEarlierPage.remove(sessionId)?.takeIf { it.before == beforeIdx }
         val (newStart, olderMsgs) = if (prefetched != null) {
-          prefetched
+          prefetched.start to prefetched.messages
         } else {
           val page = withContext(Dispatchers.IO) { client.getEarlierMessages(sessionId, beforeIdx) }
           val msgs = (page["messages"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
           val start = (page["messageWindow"] as? JsonObject)?.get("start")?.int() ?: (beforeIdx - msgs.size).coerceAtLeast(0)
           start to msgs
         }
-        if (olderMsgs.isEmpty() || _uiState.value.selectedSessionId != sessionId) {
-          _uiState.update { it.copy(loadingEarlier = false, earlierStartIndex = 0) }
+        if (!current() || _uiState.value.earlierStartIndex != beforeIdx) return@launch
+        if (olderMsgs.isEmpty()) {
+          _uiState.update { it.copy(earlierStartIndex = 0) }
           return@launch
         }
         val combinedEarlier = olderMsgs + earlierHistoryBySession[sessionId].orEmpty()
         earlierHistoryBySession[sessionId] = combinedEarlier
         val latestDetail = synchronized(memoryDetails) { memoryDetails[sessionId] }
         if (latestDetail != null) {
-          applyTaskDetailOffThread(latestDetail, overrideEarlierStart = newStart, bumpPrepend = true)
+          applyTaskDetailOffThread(latestDetail, overrideEarlierStart = newStart, bumpPrepend = true, cached = !gate.hasPublished)
         }
-        _uiState.update { it.copy(loadingEarlier = false, earlierStartIndex = newStart) }
-      } catch (_: Exception) {
-        _uiState.update { it.copy(loadingEarlier = false) }
+      } catch (error: NativeException) {
+        if (current()) postToast(error.message, isError = true)
+      } finally {
+        if (publicationGate === gate) _uiState.update { it.copy(loadingEarlier = false) }
       }
     }
   }
@@ -1825,12 +1880,13 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     val text = prompt.trim()
     val state = _uiState.value
     val client = workspaceClient
+    if (state.pendingWrite?.fromQuestion == true || state.sendingAnswerId != null) return
     if (fromCard && (client == null || !state.contentWindowOpen || client.profile.hostId != state.activeHostId)) {
       postToast(if (state.isZh) "请重新连接并打开会话后再发送。" else "Reconnect and reopen the session to send.", isError = true)
       return
     }
     if (client == null || (fromCard && (state.sendingCardPrompt || state.pendingWrite?.requestId != reuseRequestId))) return
-    if (fromCard && reuseRequestId == null && state.selectedSessionId != sessionId) return
+    if (fromCard && reuseRequestId == null && state.conversationId != sessionId) return
     val reqId = reuseRequestId ?: UUID.randomUUID().toString()
     val hostId = client.profile.hostId
     val outboxRecord = PendingWriteRecord(
@@ -1919,7 +1975,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       if (hostId != _uiState.value.activeHostId || _uiState.value.pendingWrite != pending) return@launch
       if (pending.fromQuestion || stored?.isQuestionAnswer == true) {
         if (stored?.questionAnswer() == null) {
-          postToast("原回答暂不可用，请重新验证后再试。", isError = true)
+          postToast(if (_uiState.value.isZh) "原回答暂不可用，请重新验证后再试。" else "The original answer is unavailable. Verify again to retry.", isError = true)
         } else sendQuestion(stored)
         return@launch
       }
@@ -1963,7 +2019,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           if (workspaceClient !== client || _uiState.value.pendingWrite != pending || detail["summary"]?.jsonObject?.get("id")?.str() != sessionId) return@launch
           withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, pending.requestId) }
           clearPendingWrite(pending.requestId)
-          if (workspaceClient === client && _uiState.value.selectedSessionId == sessionId) loadSessionDetail(sessionId)
+          if (workspaceClient === client && _uiState.value.conversationId == sessionId) loadSessionDetail(sessionId)
         } catch (e: NativeException) {
           postToast(e.message, isError = true)
         }
@@ -1985,7 +2041,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           )
           if (OutboxCodec.wasDeliveredOnHost(rec, detail)) {
             alreadyDelivered = true
-            applyTaskDetailOffThread(detail)
+            if (workspaceClient === client) loadSessionDetail(pending.sessionId)
           }
         }
       }
@@ -2066,7 +2122,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         val nextControls = _uiState.value.pendingControls.filterNot { it.requestId == reqId }
         _uiState.update { it.copy(pendingControls = nextControls) }
         withContext(vaultIoDispatcher) { vaultStore.savePendingControls(hostId, nextControls) }
-        _uiState.value.selectedSessionId?.let { loadSessionDetail(it) }
+        _uiState.value.conversationId?.let { loadSessionDetail(it) }
         val snap = withContext(Dispatchers.IO) { client.getSnapshot() }
         applySnapshotJson(snap)
       } catch (e: NativeException) {
@@ -2090,7 +2146,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   ) {
     val client = workspaceClient ?: return
     val state = _uiState.value
-    if (!state.contentWindowOpen || state.pendingWrite != null || state.selectedSessionId != sessionId) return
+    if (!state.contentWindowOpen || state.pendingWrite != null || state.conversationId != sessionId) return
     val card = state.activeQuestions.firstOrNull { it.id == questionId && it.sessionId == sessionId && !it.isDispatchReview } ?: return
     if (decline && !card.canDecline) return
     val items = if (decline) emptyList() else card.prompts.map { q ->
@@ -2117,7 +2173,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     val sessionId = record.sessionId ?: return
     val (questionId, body) = record.questionAnswer() ?: return
     val state = _uiState.value
-    if (state.activeHostId != hostId || !state.contentWindowOpen || state.sendingAnswerId != null) return
+    if (state.activeHostId != hostId || !state.contentWindowOpen || state.sendingAnswerId != null || state.sendingCardPrompt) return
     if (state.pendingWrite != null && state.pendingWrite.requestId != record.requestId) return
     val retry = state.pendingWrite != null
     _uiState.update { it.copy(sendingAnswerId = record.requestId) }
@@ -2130,7 +2186,10 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           }
           if (!saved) {
             withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, record.requestId) }
-            if (workspaceClient === client) postToast("未能保存回答，尚未提交。请重新验证后重试。", isError = true)
+            if (workspaceClient === client) postToast(
+              if (state.isZh) "未能保存回答，尚未提交。请重新验证后重试。" else "Answer not saved or sent. Verify again to retry.",
+              isError = true,
+            )
             return@launch
           }
         }
@@ -2139,7 +2198,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, record.requestId) }
         if (workspaceClient !== client) return@launch
         clearPendingWrite(record.requestId)
-        if (_uiState.value.selectedSessionId == sessionId) loadSessionDetail(sessionId)
+        if (_uiState.value.conversationId == sessionId) loadSessionDetail(sessionId)
       } catch (e: NativeException) {
         val closed = e.hostErrorCode in setOf("question-answered", "question-closed", "question-not-found")
         if (!closed && (retry || e.code == NativeFailureCode.RESULT_UNKNOWN || e.code == NativeFailureCode.UNAVAILABLE)) {
@@ -2150,9 +2209,12 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, record.requestId) }
           if (workspaceClient !== client) return@launch
           clearPendingWrite(record.requestId)
-          if (closed && _uiState.value.selectedSessionId == sessionId) loadSessionDetail(sessionId)
+          if (closed && _uiState.value.conversationId == sessionId) loadSessionDetail(sessionId)
         }
-        if (workspaceClient === client) postToast(if (closed) "该提问已结束，请查看会话。" else e.message, isError = !closed)
+        if (workspaceClient === client) postToast(
+          if (!closed) e.message else if (state.isZh) "该提问已结束，请查看会话。" else "This question has closed. Check the conversation.",
+          isError = !closed,
+        )
       } finally {
         _uiState.update { if (it.sendingAnswerId == record.requestId) it.copy(sendingAnswerId = null) else it }
       }
@@ -2236,6 +2298,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   // --- Interactive Prompt Queue Actions ---
 
   fun steerQueuedPrompt(sessionId: String, item: QueuedPromptItem) {
+    if (_uiState.value.conversationId != sessionId) return
     val client = workspaceClient
     if (client == null) {
       // Stage preview support
@@ -2501,7 +2564,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     viewModelScope.launch {
       try {
         withContext(Dispatchers.IO) { client.deleteSession(sessionId) }
-        if (_uiState.value.selectedSessionId == sessionId) openSession(null)
+        if (_uiState.value.selectedSessionId == sessionId && _uiState.value.topTab == TopTab.CODE) openSession(null)
         refreshSnapshotAndSelectedSession(client)
         postToast("已删除会话")
       } catch (e: NativeException) {
@@ -2618,7 +2681,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       try {
         val listObj = withContext(Dispatchers.IO) { client.listPersonalAgents() }
         val agents = parseAgentsList(listObj, _uiState.value.sessions, _uiState.value.automations)
-        _uiState.update { it.copy(personalAgents = agents) }
+        if (workspaceClient === client) selectConversation { it.copy(personalAgents = agents) }
       } catch (_: Exception) {
       }
     }
@@ -2648,8 +2711,9 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   }
 
   fun selectPersonalAgent(agentId: String?, initialTab: AgentDetailTab = AgentDetailTab.CHAT) {
-    _uiState.update {
+    selectConversation {
       it.copy(
+        topTab = TopTab.AGENTS,
         selectedAgentId = agentId,
         agentDetailTab = initialTab,
         agentMemories = if (agentId == null) emptyList() else it.agentMemories,
@@ -2657,16 +2721,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         agentBatches = if (agentId == null) emptyList() else it.agentBatches,
       )
     }
-    if (agentId != null) {
-      val agent = _uiState.value.personalAgents.firstOrNull { it.id == agentId }
-      if (agent?.chatSessionId != null) {
-        viewModelScope.launch {
-          loadSessionDetail(agent.chatSessionId)
-          workspaceClient?.let { startEventStream(it, agent.chatSessionId) }
-        }
-      }
-      refreshAgentWorkspaceDetails(agentId)
-    }
+    if (agentId != null) refreshAgentWorkspaceDetails(agentId)
   }
 
   fun setAgentDetailTab(tab: AgentDetailTab) {
@@ -2762,19 +2817,19 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             existingSessionId = agent.chatSessionId,
           )
         }
-        updateDraft("agent_${agent.id}", "")
+        if (workspaceClient !== client) return@launch
+        if (_uiState.value.drafts["agent_${agent.id}"]?.trim() == text) updateDraft("agent_${agent.id}", "")
         val snap = withContext(Dispatchers.IO) { client.getSnapshot() }
+        if (workspaceClient !== client) return@launch
         applySnapshotJson(snap)
         refreshPersonalAgents()
         val sid = (res["task"] as? JsonObject)?.get("id")?.str() ?: agent.chatSessionId
         if (sid != null) {
-          _uiState.update { st ->
+          selectConversation { st ->
             st.copy(
               personalAgents = st.personalAgents.map { if (it.id == agent.id) it.copy(chatSessionId = sid) else it },
             )
           }
-          loadSessionDetail(sid)
-          startEventStream(client, sid)
         }
       } catch (e: NativeException) {
         postToast(e.message, isError = true)
@@ -2783,14 +2838,21 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   }
 
   fun openDelegatedSessionFromAgent(agentId: String, sessionId: String) {
-    _uiState.update { it.copy(topTab = TopTab.CODE) }
     openSession(sessionId, fromAgentId = agentId)
   }
 
   fun returnToOriginAgent(agentId: String) {
-    openSession(null)
-    _uiState.update { it.copy(topTab = TopTab.AGENTS) }
-    selectPersonalAgent(agentId)
+    selectConversation {
+      it.copy(
+        topTab = TopTab.AGENTS,
+        selectedAgentId = agentId,
+        agentDetailTab = AgentDetailTab.CHAT,
+        selectedSessionId = null,
+        selectedShelfId = null,
+        returnToAgentId = null,
+      )
+    }
+    refreshAgentWorkspaceDetails(agentId)
   }
 
   fun addAgentMemory(agentId: String, text: String) {
@@ -3171,7 +3233,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       } else next.projectedTurns
       val finalState = if (projected !== next.projectedTurns) next.copy(projectedTurns = projected) else next
       _liveStreamState.value = LiveStreamSnapshot(
-        sessionId = finalState.selectedSessionId,
+        sessionId = finalState.conversationId,
         messageId = finalState.liveMessageId,
         text = finalState.liveText,
         reasoning = finalState.liveReasoning,
@@ -3249,7 +3311,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       val updatedAt = t["updatedAt"]?.str() ?: ""
       val updatedMs = FastTime.parseIsoEpochMs(updatedAt) ?: 0L
       val seenMs = seenRecord?.seen?.get(id)?.let(FastTime::parseIsoEpochMs) ?: baselineMs
-      val unread = id != _uiState.value.selectedSessionId && updatedMs > seenMs
+      val unread = id != _uiState.value.conversationId && updatedMs > seenMs
       val status = t["status"]?.str() ?: "idle"
       val liveObj = t["live"] as? JsonObject
       val activity = liveObj?.get("activity")?.str()
@@ -3376,7 +3438,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       arr.mapNotNull { parseSingleAgent(it as? JsonObject, tasks, _uiState.value.automations) }
     }
 
-    _uiState.update { prev ->
+    selectConversation { prev ->
       prev.copy(
         availableHarnesses = harnesses,
         availableProjects = projects,
@@ -3391,27 +3453,28 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     }
   }
 
-  fun applyTaskDetailJson(detail: JsonObject) {
-    viewModelScope.launch { applyTaskDetailOffThread(detail) }
-  }
-
   private suspend fun applyTaskDetailOffThread(
     detail: JsonObject,
     overrideEarlierStart: Int? = null,
     bumpPrepend: Boolean = false,
+    cached: Boolean = false,
   ) {
+    val visibleClient = workspaceClient ?: return
+    val lease = visibleClient.currentLease ?: return
     val summaryObj = detail["summary"] as? JsonObject
-    val sid = summaryObj?.get("id")?.str() ?: _uiState.value.selectedSessionId ?: ""
-    val status = summaryObj?.get("status")?.str() ?: "idle"
+    val sid = summaryObj?.get("id")?.str() ?: return
+    if (!canShowDetail(visibleClient, lease, sid)) return
+    if (!cached) synchronized(memoryDetails) { memoryDetails[sid] = detail }
+    val status = summaryObj["status"]?.str() ?: "idle"
     val isRunning = status == "running" || status == "waiting-approval"
     val liveMsgId = detail["liveMessageId"]?.str()
     val liveTxt = detail["liveText"]?.str() ?: ""
     val liveReas = detail["liveReasoning"]?.str() ?: ""
 
     val rawMessagesArr = (detail["messages"] as? JsonArray) ?: (detail["rows"] as? JsonArray) ?: JsonArray(emptyList())
-    val apprArr = detail["approvals"] as? JsonArray
-    val questArr = detail["questions"] as? JsonArray
-    val queueArr = detail["queue"] as? JsonArray
+    val apprArr = if (cached) null else detail["approvals"] as? JsonArray
+    val questArr = if (cached) null else detail["questions"] as? JsonArray
+    val queueArr = if (cached) null else detail["queue"] as? JsonArray
 
     // Always update the leaf-only liveStreamState immediately so streaming text updates at 30 Hz with 0 UI lag!
     _liveStreamState.value = LiveStreamSnapshot(
@@ -3422,34 +3485,24 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       isRunning = isRunning || liveTxt.isNotEmpty() || liveReas.isNotEmpty(),
     )
 
-    // Check if this is a body-only streaming delta (`PhoneConversation.isBodyOnlyChange`):
-    // If messages count + last message id/length + status + approvals + questions + queue are identical, skip `_uiState` update completely!
-    val lastMsg = rawMessagesArr.lastOrNull() as? JsonObject
-    val structuralFp = buildString {
-      append(sid).append('|').append(status).append('|')
-      append(rawMessagesArr.size).append('|')
-      append(lastMsg?.get("id")?.str()).append('|')
-      append((lastMsg?.get("text")?.str() ?: "").length).append('|')
-      append(apprArr?.size ?: 0).append('|')
-      append(questArr?.hashCode() ?: 0).append('|')
-      append(detail["cursor"]?.long()).append('|')
-      append(queueArr?.hashCode() ?: 0).append('|')
-      append(bumpPrepend)
-    }
-    if (!bumpPrepend && structuralFp == lastDetailFingerprint && _uiState.value.projectedTurns.isNotEmpty()) {
-      return
-    }
-    lastDetailFingerprint = structuralFp
+    // A cached transcript can paint immediately. Only a live detail may re-enable its decision cards.
+    val ticket = projectionGate.begin(detail, force = bumpPrepend, cached = cached) ?: return
 
     val prevProjected = _uiState.value.projectedTurns
     val earlier = earlierHistoryBySession[sid].orEmpty()
 
-    val projected = withContext(Dispatchers.Default) {
-      val tailObjs = rawMessagesArr.mapNotNull { it as? JsonObject }
-      val allMessages = if (earlier.isEmpty()) tailObjs else earlier + tailObjs
-      TranscriptTurnProjector.projectMessages(allMessages, previousTurns = prevProjected)
+    val projected = try {
+      withContext(Dispatchers.Default) {
+        val tailObjs = rawMessagesArr.mapNotNull { it as? JsonObject }
+        val allMessages = if (earlier.isEmpty()) tailObjs else earlier + tailObjs
+        TranscriptTurnProjector.projectMessages(allMessages, previousTurns = prevProjected)
+      }
+    } catch (error: CancellationException) {
+      if (projectionGate.isCurrent(ticket)) projectionGate.clear()
+      throw error
     }
 
+    if (!projectionGate.isCurrent(ticket) || !canShowDetail(visibleClient, lease, sid)) return
     val msgWindow = detail["messageWindow"] as? JsonObject
     val winStart = overrideEarlierStart ?: (msgWindow?.get("start")?.int()?.let { (it - earlier.size).coerceAtLeast(0) } ?: 0)
     val winTotal = msgWindow?.get("total")?.int() ?: (earlier.size + rawMessagesArr.size)
@@ -3543,18 +3596,16 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     }.orEmpty()
 
     _uiState.update { prev ->
-      val updatedSessions = if (summaryObj != null) {
-        prev.sessions.map { s ->
-          if (s.id == sid) {
-            s.copy(
-              status = status,
-              title = summaryObj["title"]?.str()?.ifBlank { s.title } ?: s.title,
-              waitKind = BoardWait.waitKindOf(summaryObj, hasApproval = approvals.isNotEmpty()),
-              runId = summaryObj["runId"]?.str() ?: s.runId,
-            )
-          } else s
-        }
-      } else prev.sessions
+      val updatedSessions = if (cached) prev.sessions else prev.sessions.map { s ->
+        if (s.id == sid) {
+          s.copy(
+            status = status,
+            title = summaryObj["title"]?.str()?.ifBlank { s.title } ?: s.title,
+            waitKind = BoardWait.waitKindOf(summaryObj, hasApproval = approvals.isNotEmpty()),
+            runId = summaryObj["runId"]?.str() ?: (summaryObj["live"] as? JsonObject)?.get("runId")?.str(),
+          )
+        } else s
+      }
 
       prev.copy(
         sessions = updatedSessions,
@@ -3564,13 +3615,13 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         prependGeneration = if (bumpPrepend) prev.prependGeneration + 1 else prev.prependGeneration,
         queueRevision = queueRev,
         liveMessageId = liveMsgId,
-        liveText = liveTxt,
-        liveReasoning = liveReas,
+        liveText = _liveStreamState.value.text,
+        liveReasoning = _liveStreamState.value.reasoning,
         activeApprovals = approvals,
         activeQuestions = questions,
         queuedPrompts = when {
           prev.privacyCurtainVisible || !prev.contentWindowOpen || prev.contentWindowExpiresAtMs <= System.currentTimeMillis() -> emptyList()
-          prev.selectedSessionId != sid && prev.selectedAgent?.chatSessionId != sid -> prev.queuedPrompts
+          prev.conversationId != sid -> emptyList()
           else -> queue
         },
       )
@@ -3599,7 +3650,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
                 }
               }.awaitAll().filterNotNull()
             }
-            if (confirmed.isNotEmpty() && workspaceClient === client && _uiState.value.selectedSessionId == sid) {
+            if (confirmed.isNotEmpty() && workspaceClient === client && _uiState.value.conversationId == sid) {
               _uiState.update { it.copy(confirmedInlineFiles = it.confirmedInlineFiles + confirmed) }
             }
           }

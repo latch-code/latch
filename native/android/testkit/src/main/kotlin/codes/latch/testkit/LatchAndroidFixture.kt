@@ -15,6 +15,7 @@ import codes.latch.core.NativeIdentityProvider
 import codes.latch.core.NativeJson
 import codes.latch.core.NativeRelayAddress
 import codes.latch.core.NativeTaskCandidate
+import codes.latch.core.ConversationProjectionGate
 import codes.latch.core.NativeTaskPublicationGate
 import codes.latch.core.NativeTaskPublicationTicket
 import codes.latch.core.NativeTaskStreamProjection
@@ -99,6 +100,34 @@ fun main() {
     val operation = input["operation"]?.jsonPrimitive?.content ?: ""
     val output: JsonObject = runBlocking {
       when (operation) {
+        "questionProjection" -> {
+          val gate = ConversationProjectionGate()
+          val frames = input["frames"]!!.jsonArray.map { it.jsonObject }
+          val preview = gate.begin(frames[0], cached = true)!!
+          val original = gate.begin(frames[0])!!
+          val liveReplacedPreview = !gate.isCurrent(preview) && gate.isCurrent(original)
+          val delta = gate.begin(frames[1])
+          val delivery = gate.begin(frames[2])
+          val next = gate.begin(frames[3])!!
+          val received = !gate.isCurrent(original) && delivery != null && !gate.isCurrent(delivery) && gate.isCurrent(next)
+          gate.clear()
+          val reopened = gate.begin(frames[3])
+          val publication = NativeTaskPublicationGate("host", "session")
+          val old = publication.capture()
+          publication.bind("host", "agent-chat")
+          publication.bind("host", "session")
+          val current = publication.capture()
+          val stale = !publication.canPreview(old) && publication.canPreview(current)
+          val live = NativeTaskCandidate(frames[3], "host", "session", 10L)
+          val first = publication.acceptStream(live, current)
+          val older = publication.acceptHttp(live.copy(detail = frames[0], revision = 9L), current)
+          buildJsonObject {
+            put("bodyOnly", delta == null)
+            put("received", received)
+            put("isolated", !gate.isCurrent(next) && reopened != null && gate.isCurrent(reopened))
+            put("liveWins", liveReplacedPreview && stale && first != null && older == null && !publication.canPreview(current))
+          }
+        }
         "harnessQuestions" -> {
           val raw = input["messages"]!!.jsonArray.map { it.jsonObject }
           val before = TranscriptTurnProjector.projectMessages(raw)

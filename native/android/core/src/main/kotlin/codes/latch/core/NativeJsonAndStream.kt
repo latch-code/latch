@@ -501,6 +501,10 @@ data class NativeTaskCandidate(
     fun fromHttp(data: ByteArray): NativeTaskCandidate {
       val value = NativeJson.decode(data) as? JsonObject
         ?: throw NativeException(NativeFailureCode.INVALID_RECORD, message = "HTTP detail is not an object")
+      return fromHttp(value)
+    }
+
+    fun fromHttp(value: JsonObject): NativeTaskCandidate {
       val sessionId = value["summary"]?.let { it as? JsonObject }?.get("id")?.strOrNull()
         ?: throw NativeException(NativeFailureCode.INVALID_RECORD, message = "Missing summary.id")
       if (!TaskStreamCheck.isValidDetail(value, sessionId)) {
@@ -1043,6 +1047,11 @@ class NativeTaskPublicationGate(
   private var priority: Int = 0
 
   fun capture(): NativeTaskPublicationTicket = NativeTaskPublicationTicket(generation)
+
+  val hasPublished: Boolean get() = revision != null
+
+  /** A cached frame has no publication authority once a live source wins or the selection changes. */
+  fun canPreview(ticket: NativeTaskPublicationTicket): Boolean = ticket.generation == generation && !hasPublished
 
   fun bind(instanceId: String, sessionId: String) {
     if (this.instanceId == instanceId && this.sessionId == sessionId) return

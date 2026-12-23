@@ -226,11 +226,12 @@ fun ConversationScreen(
   val colors = LocalLatchColors.current
   val isZh = state.isZh
   val session = state.selectedSession
-  val sessionId = state.selectedSessionId ?: return
+  val sessionId = state.conversationId ?: return
   val draft = state.drafts[sessionId].orEmpty()
   val isRunning = session?.status == "running" || session?.status == "waiting-approval"
   val canEditCard = state.contentWindowOpen && session?.archived == false
-  val canSendCard = canEditCard && !isRunning && state.pendingWrite == null && !state.sendingCardPrompt
+  val answerPending = state.sendingAnswerId != null || state.pendingWrite?.fromQuestion == true
+  val canSendCard = canEditCard && !isRunning && state.pendingWrite == null && !state.sendingCardPrompt && !answerPending
   val attachments = state.composerAttachments[sessionId].orEmpty()
 
   val effectiveLiveFlow = liveStreamFlow ?: remember(sessionId, state.liveMessageId, state.liveText, state.liveReasoning, isRunning) {
@@ -311,113 +312,23 @@ fun ConversationScreen(
       .background(colors.canvas)
       .testTag("conversation_screen"),
   ) {
-    // Top bar with capped title width so action buttons are never squeezed
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .background(colors.raised)
-        .padding(horizontal = 8.dp, vertical = 6.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      if (showBackButton || backLabelOverride != null) {
-        TextButton(
-          onClick = onBack,
-          modifier = Modifier
-            .heightIn(min = 44.dp)
-            .testTag("conv_back_btn")
-            .semantics { contentDescription = backLabelOverride ?: "返回列表" },
-        ) {
-          Text(backLabelOverride ?: (if (isZh) "← 返回" else "← Back"), color = colors.ink, maxLines = 1)
-        }
-      }
-      Column(modifier = Modifier.weight(1f).padding(horizontal = 6.dp)) {
-        Text(
-          text = session?.title ?: (if (isZh) "会话详情" else "Conversation"),
-          style = MaterialTheme.typography.titleSmall,
-          fontWeight = FontWeight.SemiBold,
-          color = colors.ink,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-          EngineTile(harnessId = session?.harnessId, size = 13.dp)
-          Text(
-            text = "${engineDisplayName(session?.harnessId)} · ${session?.projectName ?: "workspace"}",
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.muted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-      }
-      TextButton(
-        onClick = { findSheetOpen = true },
-        modifier = Modifier.heightIn(min = 44.dp).testTag("conv_find_btn"),
-      ) {
-        Text(if (isZh) "目录" else "Find", color = colors.ink2)
-      }
-      TextButton(
-        onClick = {
-          onOpenFiles()
-          filesSheetOpen = true
-        },
-        modifier = Modifier.heightIn(min = 44.dp).testTag("conv_files_btn"),
-      ) {
-        Text(if (isZh) "文件" else "Files", color = colors.ink2)
-      }
-      TextButton(
-        onClick = {
-          onOpenChanges()
-          changesSheetOpen = true
-        },
-        modifier = Modifier.heightIn(min = 44.dp).testTag("conv_changes_btn"),
-      ) {
-        Text(if (isZh) "改动" else "Diff", color = colors.accentInk)
-      }
-    }
-
-    HorizontalDivider(color = colors.line)
-
-    // Unknown-result write retry/abandon bar (retains original `requestId`!)
-    state.pendingWrite?.let { pw ->
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .background(colors.amberSoft)
-          .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Text(pw.description, style = MaterialTheme.typography.bodySmall, color = colors.amber, modifier = Modifier.weight(1f))
-        TextButton(onClick = onAbandonPendingWrite, enabled = !state.sendingCardPrompt && state.sendingAnswerId == null, modifier = Modifier.heightIn(min = 40.dp)) {
-          Text(if (isZh) "放弃" else "Abandon", color = colors.muted)
-        }
-        Button(
-          onClick = onRetryPendingWrite,
-          enabled = !state.sendingCardPrompt && state.sendingAnswerId == null,
-          colors = ButtonDefaults.buttonColors(containerColor = colors.ink, contentColor = colors.canvas),
-          modifier = Modifier.heightIn(min = 40.dp),
-        ) {
-          Text(if (isZh) "重试原请求" else "Retry")
-        }
-      }
-    }
-
-    // Side-question (/btw) non-intrusive answer card
-    state.sideQuestionAnswer?.let { sq ->
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 14.dp, vertical = 6.dp)
-          .clip(RoundedCornerShape(12.dp))
-          .background(colors.sunken)
-          .border(1.dp, colors.lineStrong, RoundedCornerShape(12.dp))
-          .padding(12.dp),
-      ) {
-        Text(if (isZh) "旁支提问 (/btw)" else "Side Question (/btw)", style = MaterialTheme.typography.labelMedium, color = colors.accentInk)
-        Spacer(Modifier.height(4.dp))
-        Text(sq, style = MaterialTheme.typography.bodyMedium, color = colors.ink)
-      }
-    }
+    ConversationHeader(
+      state = state,
+      showBackButton = showBackButton,
+      backLabelOverride = backLabelOverride,
+      onBack = onBack,
+      onFind = { findSheetOpen = true },
+      onOpenFiles = {
+        onOpenFiles()
+        filesSheetOpen = true
+      },
+      onOpenChanges = {
+        onOpenChanges()
+        changesSheetOpen = true
+      },
+      onRetryPendingWrite = onRetryPendingWrite,
+      onAbandonPendingWrite = onAbandonPendingWrite,
+    )
 
     val visibleTurns = remember(state.projectedTurns, findQuery) {
       val q = findQuery.trim().lowercase()
@@ -565,58 +476,21 @@ fun ConversationScreen(
       }
 
       if (showReturnToLatestPill) {
-        Surface(
-          shape = RoundedCornerShape(999.dp),
-          color = colors.raised,
-          shadowElevation = 3.dp,
-          modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .padding(bottom = 10.dp)
-            .border(1.dp, colors.lineStrong, RoundedCornerShape(999.dp))
-            .clickable {
-              isFollowingBottom = true
-              uiScope.launch { listState.animateScrollToItem((totalListCount - 1).coerceAtLeast(0)) }
-            },
-        ) {
-          Text(
-            text = if (isZh) "↓ 回到最新" else "↓ Latest",
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.ink,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-          )
+        ReturnToLatest(Modifier.align(Alignment.BottomCenter), isZh) {
+          isFollowingBottom = true
+          uiScope.launch { listState.animateScrollToItem((totalListCount - 1).coerceAtLeast(0)) }
         }
       }
     }
 
-    // Locked Security Cards: Approvals, Dispatch Reviews & Agent Questions (zero transition animation)
-    state.activeApprovals.forEach { approval ->
-      ApprovalSecurityDrawer(
-        approval = approval,
-        isZh = isZh,
-        onDecide = { decision, optId, note -> onDecideApproval(approval.id, decision, optId, note) },
-      )
-    }
-
-    state.activeQuestions.forEach { question ->
-      if (question.isDispatchReview) {
-        AgentDispatchSecurityDrawer(
-          question = question,
-          availableHarnesses = state.availableHarnesses,
-          isZh = isZh,
-          onSubmit = { confirmed, cIds, tIds, hMap, wMap ->
-            onSubmitDispatchReview(question.id, confirmed, cIds, tIds, hMap, wMap)
-          },
-        )
-      } else {
-        key(state.activeHostId, sessionId, state.contentWindowExpiresAtMs, question.id) {
-          QuestionSecurityDrawer(
-            question = question, isZh = isZh,
-            enabled = state.contentWindowOpen && state.pendingWrite == null && state.sendingAnswerId == null,
-            onSubmit = { sel, notes, decline -> onAnswerQuestion(question.id, sel, notes, decline) },
-          )
-        }
-      }
-    }
+    ConversationDecisions(
+      state = state,
+      sessionId = sessionId,
+      answerEnabled = state.contentWindowOpen && state.pendingWrite == null && !state.sendingCardPrompt && !answerPending,
+      onDecideApproval = onDecideApproval,
+      onAnswerQuestion = onAnswerQuestion,
+      onSubmitDispatchReview = onSubmitDispatchReview,
+    )
 
     // Window-isolated Prompt Queue (`native/android/AGENTS.md` invariant!)
     if (state.queuedPrompts.isNotEmpty()) {
@@ -763,6 +637,7 @@ fun ConversationScreen(
     ConcentricPromptComposer(
       draft = draft,
       isRunning = isRunning,
+      answerPending = answerPending,
       followUpSteerPreferred = state.followUpSteerPreferred,
       attachments = attachments,
       engineName = engineDisplayName(session?.harnessId),
@@ -1013,6 +888,7 @@ private data class SlashPopupItem(
 private fun ConcentricPromptComposer(
   draft: String,
   isRunning: Boolean,
+  answerPending: Boolean,
   followUpSteerPreferred: Boolean,
   attachments: List<ComposerAttachmentItem>,
   engineName: String,
@@ -1274,7 +1150,7 @@ private fun ConcentricPromptComposer(
       }
 
       // Concentric Trailing Action (`36.dp` capsule inside `44.dp` padded slot -> `18.dp` radius concentric with `26.dp` bar!)
-      val showsStop = isRunning && !hasContent
+      val showsStop = isRunning && (!hasContent || answerPending)
       if (showsStop) {
         Box(
           modifier = Modifier
@@ -1295,7 +1171,7 @@ private fun ConcentricPromptComposer(
           )
         }
       } else {
-        val sendActive = hasContent
+        val sendActive = hasContent && !answerPending
         Box(
           modifier = Modifier
             .size(44.dp)
@@ -2489,7 +2365,204 @@ private fun buildAnsiAnnotatedString(
   }
 }
 
+@Composable
+private fun ConversationHeader(
+  state: LatchUiState,
+  showBackButton: Boolean,
+  backLabelOverride: String?,
+  onBack: () -> Unit,
+  onFind: () -> Unit,
+  onOpenFiles: () -> Unit,
+  onOpenChanges: () -> Unit,
+  onRetryPendingWrite: () -> Unit,
+  onAbandonPendingWrite: () -> Unit,
+) {
+  val isZh = state.isZh
+  val colors = LocalLatchColors.current
+  val session = state.selectedSession
+  // Top bar with capped title width so action buttons are never squeezed
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .background(colors.raised)
+      .padding(horizontal = 8.dp, vertical = 6.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    if (showBackButton || backLabelOverride != null) {
+      TextButton(
+        onClick = onBack,
+        modifier = Modifier
+          .heightIn(min = 44.dp)
+          .testTag("conv_back_btn")
+          .semantics { contentDescription = backLabelOverride ?: "返回列表" },
+      ) {
+        Text(backLabelOverride ?: (if (isZh) "← 返回" else "← Back"), color = colors.ink, maxLines = 1)
+      }
+    }
+    Column(modifier = Modifier.weight(1f).padding(horizontal = 6.dp)) {
+      Text(
+        text = session?.title ?: (if (isZh) "会话详情" else "Conversation"),
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = colors.ink,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        EngineTile(harnessId = session?.harnessId, size = 13.dp)
+        Text(
+          text = "${engineDisplayName(session?.harnessId)} · ${session?.projectName ?: "workspace"}",
+          style = MaterialTheme.typography.bodySmall,
+          color = colors.muted,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+    TextButton(
+      onClick = onFind,
+      modifier = Modifier.heightIn(min = 44.dp).testTag("conv_find_btn"),
+    ) {
+      Text(if (isZh) "目录" else "Find", color = colors.ink2)
+    }
+    TextButton(
+      onClick = onOpenFiles,
+      modifier = Modifier.heightIn(min = 44.dp).testTag("conv_files_btn"),
+    ) {
+      Text(if (isZh) "文件" else "Files", color = colors.ink2)
+    }
+    TextButton(
+      onClick = onOpenChanges,
+      modifier = Modifier.heightIn(min = 44.dp).testTag("conv_changes_btn"),
+    ) {
+      Text(if (isZh) "改动" else "Diff", color = colors.accentInk)
+    }
+  }
+
+  HorizontalDivider(color = colors.line)
+
+  // Unknown-result write retry/abandon bar (retains original `requestId`!)
+  state.pendingWrite?.let { pw ->
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .background(colors.amberSoft)
+        .padding(horizontal = 14.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(pw.description, style = MaterialTheme.typography.bodySmall, color = colors.amber, modifier = Modifier.weight(1f))
+      TextButton(onClick = onAbandonPendingWrite, enabled = !state.sendingCardPrompt && state.sendingAnswerId == null, modifier = Modifier.heightIn(min = 40.dp)) {
+        Text(if (isZh) "放弃" else "Abandon", color = colors.muted)
+      }
+      Button(
+        onClick = onRetryPendingWrite,
+        enabled = !state.sendingCardPrompt && state.sendingAnswerId == null,
+        colors = ButtonDefaults.buttonColors(containerColor = colors.ink, contentColor = colors.canvas),
+        modifier = Modifier.heightIn(min = 40.dp),
+      ) {
+        Text(if (isZh) "重试原请求" else "Retry")
+      }
+    }
+  }
+
+  // Side-question (/btw) non-intrusive answer card
+  state.sideQuestionAnswer?.let { sq ->
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 14.dp, vertical = 6.dp)
+        .clip(RoundedCornerShape(12.dp))
+        .background(colors.sunken)
+        .border(1.dp, colors.lineStrong, RoundedCornerShape(12.dp))
+        .padding(12.dp),
+    ) {
+      Text(if (isZh) "旁支提问 (/btw)" else "Side Question (/btw)", style = MaterialTheme.typography.labelMedium, color = colors.accentInk)
+      Spacer(Modifier.height(4.dp))
+      Text(sq, style = MaterialTheme.typography.bodyMedium, color = colors.ink)
+    }
+  }
+}
+
+@Composable
+private fun ReturnToLatest(modifier: Modifier, isZh: Boolean, onClick: () -> Unit) {
+  val colors = LocalLatchColors.current
+  val shape = RoundedCornerShape(999.dp)
+  Surface(
+    shape = shape,
+    color = colors.raised,
+    shadowElevation = 3.dp,
+    modifier = modifier
+      .padding(bottom = 10.dp)
+      .border(1.dp, colors.lineStrong, shape)
+      .clickable(onClick = onClick),
+  ) {
+    Text(
+      text = if (isZh) "↓ 回到最新" else "↓ Latest",
+      style = MaterialTheme.typography.labelMedium,
+      color = colors.ink,
+      modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+    )
+  }
+}
+
 // --- Security Drawers (Approvals, Dispatch Review & Questions) ---
+
+@Composable
+private fun ConversationDecisions(
+  state: LatchUiState,
+  sessionId: String,
+  answerEnabled: Boolean,
+  onDecideApproval: (approvalId: String, decision: String, optionId: String?, note: String?) -> Unit,
+  onAnswerQuestion: (questionId: String, selections: Map<String, List<String>>, notes: Map<String, String>, decline: Boolean) -> Unit,
+  onSubmitDispatchReview: (
+    questionId: String,
+    confirmed: Boolean,
+    selectedConsultations: Set<String>,
+    selectedTasks: Set<String>,
+    harnessOverrides: Map<String, String>,
+    worktreeOverrides: Map<String, Boolean>,
+  ) -> Unit,
+) {
+  val isZh = state.isZh
+  val decisions = state.activeApprovals.size + state.activeQuestions.size
+  if (decisions > 0) BoxWithConstraints(Modifier.fillMaxWidth()) {
+    // Leave room for the composer even when a non-blocking question arrives with the keyboard open.
+    // A single form scrolls between its heading and actions. Multiple cards must all remain reachable.
+    val available = (maxHeight - 80.dp).coerceAtLeast(196.dp)
+    val singleForm = decisions == 1 && state.activeQuestions.singleOrNull()?.isDispatchReview == false && maxHeight >= 196.dp
+    val stack = rememberScrollState()
+    Column(Modifier.heightIn(max = available).then(if (singleForm) Modifier else Modifier.verticalScroll(stack))) {
+      state.activeApprovals.forEach { approval ->
+        ApprovalSecurityDrawer(
+          approval = approval,
+          isZh = isZh,
+          onDecide = { decision, optId, note -> onDecideApproval(approval.id, decision, optId, note) },
+        )
+      }
+
+      state.activeQuestions.forEach { question ->
+        if (question.isDispatchReview) {
+          AgentDispatchSecurityDrawer(
+            question = question,
+            availableHarnesses = state.availableHarnesses,
+            isZh = isZh,
+            onSubmit = { confirmed, cIds, tIds, hMap, wMap ->
+              onSubmitDispatchReview(question.id, confirmed, cIds, tIds, hMap, wMap)
+            },
+          )
+        } else {
+          key(state.activeHostId, sessionId, state.contentWindowExpiresAtMs, question.id) {
+            QuestionSecurityDrawer(
+              question = question, isZh = isZh,
+              enabled = answerEnabled,
+              onSubmit = { sel, notes, decline -> onAnswerQuestion(question.id, sel, notes, decline) },
+            )
+          }
+        }
+      }
+    }
+  }
+}
 
 @Composable
 private fun ApprovalSecurityDrawer(
@@ -2810,7 +2883,7 @@ private fun QuestionSecurityDrawer(
       Text(if (isZh) "不影响当前执行，Agent 可随时撤回提问" else "Work continues. The agent can withdraw this question.",
         style = MaterialTheme.typography.bodySmall, color = sec.muted)
     }
-    Column(Modifier.heightIn(max = 274.dp).verticalScroll(rememberScrollState())) {
+    Column(Modifier.weight(1f, fill = false).heightIn(max = 274.dp).verticalScroll(rememberScrollState())) {
       Text(question.title, style = MaterialTheme.typography.titleSmall, color = sec.ink)
 
       question.prompts.forEach { q ->
@@ -2849,8 +2922,8 @@ private fun QuestionSecurityDrawer(
           val hint = when {
             q.numeric -> buildList {
               add(if (q.input == "integer") { if (isZh) "整数" else "Integer" } else if (isZh) "数字" else "Number")
-              q.minimum?.let { add("≥ $it") }
-              q.maximum?.let { add("≤ $it") }
+              q.minimum?.let { add("≥ " + it.toString().removeSuffix(".0")) }
+              q.maximum?.let { add("≤ " + it.toString().removeSuffix(".0")) }
             }.joinToString(" · ")
             q.input == "note" && curSel.isNotEmpty() -> if (isZh) "补充说明（可选）" else "Note (optional)"
             q.options.isEmpty() -> if (isZh) "你的回答" else "Your answer"

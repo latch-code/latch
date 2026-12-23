@@ -319,7 +319,7 @@ fun LatchAdaptiveRoot(
                 if (chatSid != null) {
                   ConversationPane(
                     sessionId = chatSid,
-                    state = if (state.selectedSessionId == chatSid) state else state.copy(selectedSessionId = chatSid),
+                    state = state,
                     viewModel = viewModel,
                     showBackButton = false,
                     modifier = Modifier.fillMaxSize(),
@@ -332,10 +332,7 @@ fun LatchAdaptiveRoot(
             TopTab.APPS -> AppsCatalogScreen(
               state = state,
               onInspectApp = viewModel::openAppInspector,
-              onOpenOriginatedSession = { sid ->
-                viewModel.selectTopTab(TopTab.CODE)
-                viewModel.openSession(sid)
-              },
+              onOpenOriginatedSession = { sid -> viewModel.openSession(sid) },
             )
 
             TopTab.SETTINGS -> SettingsScreen(

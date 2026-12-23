@@ -446,7 +446,8 @@ object ScreensStage {
         selectedSessionId = when (scene) {
           "conversation", "approval", "question", "question-form", "dispatch" -> "sess-approval"
           "prompt-queue", "prompt-queue-paused" -> "sess-running"
-          "agent-chat" -> "sess-agt-chat"
+          // Keep a different Code selection to exercise the Agent pane's own chat binding on tablets.
+          "agent-chat" -> "sess-approval"
           else -> null
         },
         queuedPrompts = promptQueue(scene),

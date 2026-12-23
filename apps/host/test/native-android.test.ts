@@ -86,6 +86,27 @@ describe.skipIf(!hasJdk)('Kotlin Android native wire, streaming projection, and 
     }
   })
 
+  it('keeps body-only updates out of Android Harness cards and drops stale projections after a new answer or window', async () => {
+    const frame = {
+      summary: { id: 'session', status: 'running' },
+      messages: [{ id: 'steer', role: 'user', text: 'Check', steered: true, steerDelivery: 'pending' }],
+      questions: [{ id: 'first', prompt: 'A' }],
+      cursor: 4,
+    }
+    const delivered = { ...frame, messages: [{ ...frame.messages[0], steerDelivery: 'consumed' }] }
+    expect(
+      await invokeAndroid({
+        operation: 'questionProjection',
+        frames: [
+          frame,
+          { ...frame, liveText: 'working', cursor: 5 },
+          delivered,
+          { ...delivered, questions: [{ id: 'other', prompt: 'B' }] },
+        ],
+      }),
+    ).toEqual({ bodyOnly: true, received: true, isolated: true, liveWins: true })
+  })
+
   it('matches shared link-v1 knock, serverBinding, outer-pad-v2, HKDF pairing, P-256 verification and hostProof vectors', async () => {
     const vectors = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/link-v1.json'), 'utf8')) as {
       knock: string
