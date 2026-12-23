@@ -780,7 +780,7 @@ Codex 的原生委派在同一会话的详情里沿用 `Message.subagent`。
 
 **运行中的投影。** detail 带 `runStartedAt`、`runWaitMs`（已结束的审批等待）与 `runWaitingSince`（有审批正在等时），客户端据此算出不含等待的已运行时间，等待时停住。`lastOutputAt` 是可见输出（正文、推理、工具、计划、新消息）最后一次变化。`liveReasoningStartedAt` 与正文开始后的 `liveReasoningMs` 给出正在流出的思考用时。
 
-**Host 时钟。** 客户端从快照与每个 `task-state` 的 `hostTime` 得到 Host 时钟与本机时钟的差；变化小于一秒视为网络抖动，不更新。所有活的计时都按 Host 时钟算，手机时钟不准时各设备读到的仍一样。Host 不发 `hostTime` 时差为零。走秒由页面共享的一个计时器驱动，页面隐藏时停止。
+**Host 时钟。** 客户端从快照与每个 `task-state` 的 `hostTime` 得到 Host 时钟与本机时钟的差；变化小于一秒视为网络抖动，不更新。所有活的计时都按 Host 时钟算，手机时钟不准时各设备读到的仍一样。Host 不发 `hostTime` 时差为零。走秒由页面共享的一个计时器驱动，页面隐藏时停止。iOS 取较大的样本，因为在途时间、合并的预取与 304 沿用的正文只会让样本偏小；连续 30 秒都偏小才改用其中最大的，换电脑或 Host 实例时清空（`NativeHostClock`）。
 
 **用量。**
 

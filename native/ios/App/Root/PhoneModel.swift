@@ -330,7 +330,9 @@ struct PhoneWindowKey: Equatable {
 @MainActor final class PhoneModel: ObservableObject {
     @Published var hosts: [RegisteredHost] = []
     var forgettingComputers: Set<String> = []
-    @Published var selectedHost: RegisteredHost?
+    @Published var selectedHost: RegisteredHost? {
+        didSet { if oldValue?.id != selectedHost?.id { hostClock.reset() } }
+    }
     private(set) var snapshotVersion: UInt64 = 0
     @Published var snapshot = NativeJSON.null {
         didSet {
@@ -1235,7 +1237,8 @@ struct PhoneWindowKey: Equatable {
     /** A notification tapped before the store was open again: opened once it is. */
     var pendingOther: (computer: String, session: String)?
     private var shelfCache: (query: String, archived: Bool, window: Bool, shelves: [PhoneShelf])?
-    private(set) var hostClockOffset: TimeInterval = 0
+    private var hostClock = NativeHostClock()
+    var hostClockOffset: TimeInterval { hostClock.offset }
     /** Where to come back to after the App returns from the background: within this process only. */
     private var resumeSession: String?
     /** Preserves Agent / Room navigation across `lock()` -> `connect()` on the same computer. */
@@ -2628,13 +2631,14 @@ struct PhoneWindowKey: Equatable {
     /** What an accepted body publication changes: the detail, the list row it projects, attention and the Host's clock. */
     private func showPublishedDetail(_ detail: NativeJSON, session: String) {
         timeline.recordOnce(.bodyVisible)
+        // A prefetched body, or one a 304 confirmed, still carries the time it was first read (`NativeHostClock`).
+        if let time = PhoneTime.parse(detail["sync"]["hostTime"]) { hostClock.observe(hostTime: time) }
         // Pure streaming text/reasoning delta: update only the leaf `@Observable` overlay so the full
         // conversation tree, PromptComposer, AgentChat, and settled TurnViews do 0 body evaluations.
         if !detailCached, self.detail["summary"]["id"].string == session,
            PhoneConversation.isBodyOnlyChange(from: freshestDetail, to: detail) {
             liveStream.sync(session: session, detail: detail)
             cacheSessionBody(detail, for: session)
-            if let time = PhoneTime.parse(detail["sync"]["hostTime"]) { hostClockOffset = time.timeIntervalSinceNow }
             noteHeard()
             return
         }
@@ -2663,7 +2667,6 @@ struct PhoneWindowKey: Equatable {
             }
         }
         reconcilePendingWrites(with: detail, session: session)
-        if let time = PhoneTime.parse(detail["sync"]["hostTime"]) { hostClockOffset = time.timeIntervalSinceNow }
         noteHeard()
     }
     /**
@@ -4381,6 +4384,10 @@ struct PhoneWindowKey: Equatable {
         guard let projected = adopting.adopt(value, captured: withdraw ? privateSnapshot.epoch : captured ?? privateSnapshot.epoch,
             windowOpen: windowOpen && !withdraw) else { return false }
         if adopting.confirmed != privateSnapshot.confirmed { privateSnapshot = adopting }
+        if changedInstance { hostClock.reset() }
+        let hostTime = PhoneTime.parse(value["hostTime"])
+        // A cached list is old by definition: it says when it was true, not what the Host's clock reads now.
+        if live, let hostTime { hostClock.observe(hostTime: hostTime) }
         let previousSources = workItemsShown ? snapshot["tasks"].array : []
         timeline.recordOnce(.listVisible)
         let next = PhoneSessions.projectingCurrentSummary(snapshot: projected, detail: detail, sessionId: sessionId, cached: detailCached)
@@ -4427,10 +4434,7 @@ struct PhoneWindowKey: Equatable {
                 mentionPushAfterPairing(value)
             }
         }
-        if let hostTime = PhoneTime.parse(value["hostTime"]) {
-            // A cached list is old by definition: it says when it was true, not what the Host's clock reads now.
-            if live { hostClockOffset = hostTime.timeIntervalSinceNow; noteHeard() } else { lastConfirmed = hostTime }
-        } else if live { noteHeard() }
+        if live { noteHeard() } else if let hostTime { lastConfirmed = hostTime }
         if live, let computer = selectedHost?.id {
             QuotaWidgetWriter.note(snapshot["catalog"], computer: computer, hostNow: hostNow(), hostOffset: hostClockOffset)
             if let bodyLease, bodyLease.valid { warmDefaultUsageIfNeeded(lease: bodyLease) }
