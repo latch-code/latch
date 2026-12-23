@@ -20,20 +20,42 @@ struct PairingWelcome: View {
 /** Scanner, connecting, confirm on the Mac, connected, or one error with one action. */
 struct PairingView: View {
     @EnvironmentObject private var model: PhoneModel
+    /** Opened to scan, so the scanner is what it goes back to; otherwise a link opened it and the pairing's end closes it. */
+    let scanning: Bool
     let close: () -> Void
+    @State private var last: PhonePairingPhase?
+    @State private var closing = false
+    /** The step the cover closes on: it stays until the cover is gone, so neither the scanner nor the camera starts under it. */
+    private var leaving: PhonePairingPhase? {
+        // A lock withdraws the step with everything else.
+        guard model.pairing == nil, model.storeState == .ready, let last else { return nil }
+        if case .connected = last { return last }
+        return closing || !scanning ? last : nil
+    }
     var body: some View {
-        content.onChange(of: model.pairing) { previous, next in
-            if case .connected = previous, next == nil { close() }
-        }
+        content
+            .allowsHitTesting(leaving == nil)
+            .onChange(of: model.pairing, initial: true) { previous, next in
+                if let next { last = next; closing = false }
+                if case .connected = previous, next == nil { close() }
+            }
+            .onChange(of: model.storeState) { _, next in
+                if next != .ready { last = nil }
+            }
+    }
+    /** Closing is noted first: ending the pairing already draws the next frame. */
+    private func leave(_ end: () -> Void) {
+        closing = true
+        end(); close()
     }
     @ViewBuilder private var content: some View {
-        switch model.pairing {
+        switch model.pairing ?? leaving {
         case nil: PairingScanner(close: close)
         case .connecting, .reconnecting:
             PairingStep {
                 ProgressView().controlSize(.large)
                 Text("正在连接 Mac…").font(.title3.weight(.semibold))
-                Button("取消") { model.cancelPairing(); close() }.buttonStyle(PhoneActionStyle(.secondary))
+                Button("取消") { leave(model.cancelPairing) }.buttonStyle(PhoneActionStyle(.secondary))
             }
         case let .confirming(comparisonCode):
             PairingStep {
@@ -43,12 +65,12 @@ struct PairingView: View {
                     Text(verbatim: PairingView.grouped(code)).font(.largeTitle.monospacedDigit().weight(.semibold)).privacySensitive()
                         .accessibilityLabel("核对码 \(PairingView.spoken(code))")
                     Text("仅当 Mac 的系统窗口也显示这六位数字时，才在 Mac 上允许连接。").foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Button("数字不一致，取消连接", role: .cancel) { model.cancelPairing(); close() }.buttonStyle(PhoneActionStyle(.secondary))
+                    Button("数字不一致，取消连接", role: .cancel) { leave(model.cancelPairing) }.buttonStyle(PhoneActionStyle(.secondary))
                 } else {
                     Image(systemName: "laptopcomputer").scaledFont(44).foregroundStyle(.secondary).accessibilityHidden(true)
                     Text("在 Mac 上确认").font(.title2.weight(.semibold))
                     Text("在 Mac 的系统窗口中，用 Touch ID 或登录密码允许这台设备。").foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Button("取消") { model.cancelPairing(); close() }.buttonStyle(PhoneActionStyle(.secondary))
+                    Button("取消") { leave(model.cancelPairing) }.buttonStyle(PhoneActionStyle(.secondary))
                 }
             }
         case let .connected(name):
@@ -64,12 +86,16 @@ struct PairingView: View {
                 case .localNetworkDenied:
                     Button("打开设置") {
                         if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                        model.dismissPairingFailure(); close()
+                        leave(model.dismissPairingFailure)
                     }.buttonStyle(PhoneActionStyle(.primary))
                 case .hostTooOld:
-                    Button("好") { model.dismissPairingFailure(); close() }.buttonStyle(PhoneActionStyle(.primary))
+                    Button("好") { leave(model.dismissPairingFailure) }.buttonStyle(PhoneActionStyle(.primary))
                 default:
-                    Button("重新扫码") { model.dismissPairingFailure() }.buttonStyle(PhoneActionStyle(.primary))
+                    Button("重新扫码") {
+                        // Back to the scanner, whose own 取消 must not bring this failure up again.
+                        if scanning { last = nil }
+                        model.dismissPairingFailure()
+                    }.buttonStyle(PhoneActionStyle(.primary))
                 }
             }
         }
@@ -123,20 +149,24 @@ private struct PairingScanner: View {
     @State private var camera: Camera = .checking
     @State private var inputError: String?
     @State private var submitting = false
+    /** 取消 while submitting: this step stays until the cover is gone, rather than the camera coming back under it. */
+    @State private var closing = false
     private var cameraReady: Bool { phase == .active && model.storeState == .ready }
     private var showingPreview: Bool { cameraReady && camera == .scanning }
 
     var body: some View {
-        if submitting {
+        if submitting || closing {
             PairingStep {
                 ProgressView().controlSize(.large).accessibilityHidden(true)
                 statusTitle("正在准备连接…")
                 Button("取消") {
+                    closing = true
                     submitting = false
                     model.cancelPairing()
                     close()
                 }.buttonStyle(PhoneActionStyle(.secondary))
             }
+            .allowsHitTesting(!closing)
         } else {
             scannerContent
         }

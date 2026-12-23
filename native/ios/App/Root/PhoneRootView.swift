@@ -50,7 +50,7 @@ struct PhoneRootView: View {
         #endif
         .fullScreenCover(isPresented: Binding(get: { scan || model.pairing != nil }, set: { if !$0 { scan = false } })) {
             // A cover is its own presentation; it is handed the model rather than trusting inheritance.
-            PairingView { scan = false }.environmentObject(model)
+            PairingView(scanning: scan) { scan = false }.environmentObject(model)
         }
         .modifier(QuestionLiveActivityObserver())
         // Ordinary failures and undo pass at the top, above sheets too; what needs a decision stays an alert below.
