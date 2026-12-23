@@ -181,6 +181,8 @@ import SwiftUI
 struct PhoneNotificationBellButton: View {
     @EnvironmentObject private var model: PhoneModel
     @ObservedObject private var ledger = PhoneNotificationLedger.shared
+    /** Off for a button under another layer: `sheetPresented` is shared, so two mounted buttons would both present. */
+    var presents = true
 
     var body: some View {
         let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
@@ -230,7 +232,7 @@ struct PhoneNotificationBellButton: View {
             .frame(width: 28, height: 28)
         }
         .accessibilityLabel(count > 0 ? "通知，\(count) 条未读" : "通知")
-        .sheet(isPresented: $ledger.sheetPresented) {
+        .sheet(isPresented: presents ? $ledger.sheetPresented : .constant(false)) {
             PhoneNotificationCenterSheet()
                 .environmentObject(model)
         }

@@ -449,6 +449,8 @@ private struct TabBarVisibilityBridge: UIViewControllerRepresentable {
             super.viewWillDisappear(animated)
             visible = false
             guard wantedHidden, let bar = tabBarController, bar.view.window != nil, view.window != nil else { return }
+            // A conversation leaving the phone's session split must not bring the bar back over the board page above it.
+            guard !anotherVisiblePageHidesBar(in: bar) else { return }
             let presentingModal = bar.presentedViewController != nil
                 || navigationController?.presentedViewController != nil
                 || parent?.presentedViewController != nil
@@ -469,6 +471,11 @@ private struct TabBarVisibilityBridge: UIViewControllerRepresentable {
             guard let bar = tabBarController, bar.view.window != nil, !requiresOwnWindow || view.window != nil,
                   bar.isTabBarHidden != wantedHidden else { return }
             bar.setTabBarHidden(wantedHidden, animated: animated)
+        }
+
+        private func anotherVisiblePageHidesBar(in controller: UIViewController) -> Bool {
+            if let bridge = controller as? Controller, bridge !== self, bridge.visible, bridge.wantedHidden { return true }
+            return controller.children.contains { anotherVisiblePageHidesBar(in: $0) }
         }
 
         private static func containsHiddenBridge(in controller: UIViewController) -> Bool {

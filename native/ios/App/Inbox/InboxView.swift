@@ -27,14 +27,14 @@ struct InboxView: View {
     @State private var newSessionTransitionGuard = Date.distantPast
     private var showsConnectionStatus: Bool { (!model.connected && (model.selectedHost != nil || model.offline || model.hostNotice != nil)) || (model.restoringTransport && model.selectedHost != nil) }
     private var connecting: Bool { !model.connected && !model.offline && !model.restoringTransport && !model.retryingFromOffline && model.hostNotice == nil && model.selectedHost != nil }
-    private var hasActiveCodeRows: Bool {
-        if model.workItemsShown && model.offersWorkItems {
+    private func hasActiveCodeRows(board: Bool, others: [PhoneComputerGroup]) -> Bool {
+        if board {
             return !model.boardSnapshot().allCards.isEmpty || model.snapshot != .null
         }
         let searching = PhoneSearch.query(query) != nil && model.canSearchContent && !model.showArchived
         let shelves = model.shelves(query: query, archived: model.showArchived)
         return !shelves.isEmpty || searching || model.showArchived || filtering
-            || !model.otherComputerGroups.isEmpty || model.workItems.contains { $0.group == .attention }
+            || !others.isEmpty || model.workItems.contains { $0.group == .attention }
     }
     private var detailOwnsConnectionSurface: Bool {
         guard width == .regular, !usesFullWidthBoard else { return false }
@@ -73,8 +73,17 @@ struct InboxView: View {
         return model.reviewTarget != nil
     }
     private var retainsCompactDetail: Bool { reviewing || (model.workItemsShown && (model.workItemId != nil || model.boardSessionId != nil)) }
+    private var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
+    private static let coveredOffset: CGFloat = 4_000
+    /** The phone's board is a stack of its own above the split view, which stays mounted so the session list keeps its place. */
     private var usesCompactWorkStack: Bool {
-        UIDevice.current.userInterfaceIdiom == .phone && width == .compact && model.workItemsShown && model.offersWorkItems
+        isPhone && width == .compact && model.workItemsShown && model.offersWorkItems
+    }
+    /** What the split view shows once its columns collapse. Under the phone's board it always rests on the session list. */
+    private var opensCompactDetail: Bool {
+        if usesCompactWorkStack { return false }
+        if model.workItemsShown { return model.offersWorkItems && (model.workItemId != nil || model.boardSessionId != nil) }
+        return model.sessionId != nil || model.reviewTarget != nil || model.newSessionDraft != nil
     }
     private var usesFullWidthBoard: Bool {
         width == .regular && model.workItemsShown && model.offersWorkItems && ipadBoardColumns
@@ -86,7 +95,8 @@ struct InboxView: View {
     }
 
     private func activeRowTag(in shelves: [PhoneShelf]) -> InboxRowTag? {
-        guard let id = model.sessionId else { return nil }
+        // Under the phone's board the open session is the board's own, not a row chosen here.
+        guard !usesCompactWorkStack, let id = model.sessionId else { return nil }
         if let preferred = selectedShelf,
            let shelf = shelves.first(where: { $0.id == preferred }),
            !disclosure.isCollapsed(shelf.id, computer: computer, filtering: filtering),
@@ -105,6 +115,7 @@ struct InboxView: View {
         Binding(
             get: { activeRowTag(in: shelves) },
             set: { next in
+                guard !usesCompactWorkStack else { return }
                 if let next {
                     selectionCoordinator.noteSelectionActivated()
                     if selectedShelf != next.shelf { selectedShelf = next.shelf }
@@ -123,31 +134,28 @@ struct InboxView: View {
         )
     }
     private var review: Binding<PhoneReviewTarget?> {
-        Binding(get: { model.reviewTarget }, set: { next in
-            if next == nil, let current = model.reviewTarget { returnFromReview(current) }
+        // Under the phone's board the review belongs to the board session's page.
+        Binding(get: { usesCompactWorkStack ? nil : model.reviewTarget }, set: { next in
+            if !usesCompactWorkStack, next == nil, let current = model.reviewTarget { returnFromReview(current) }
         })
     }
     var body: some View {
         Group {
-            if usesCompactWorkStack {
-                CompactWorkNavigation { sidebar }
-            } else if usesFullWidthBoard {
+            if usesFullWidthBoard {
                 NavigationStack { fullWidthBoard }
-            } else {
-                NavigationSplitView(columnVisibility: $visibility, preferredCompactColumn: $column) {
-                    sidebar
-                } detail: {
-                    if model.workItemsShown && model.offersWorkItems {
-                        if let id = model.workItemId { WorkItemStack(itemId: id).id(id) }
-                        else if let sid = model.boardSessionId {
-                            NavigationStack { BoardStandaloneSessionPage(sessionId: sid, usesSplitBack: true) }.id(sid)
-                        }
-                        else if model.boardSnapshot().allCards.isEmpty { PhoneTheme.canvas.ignoresSafeArea() }
-                        else {
-                            PhoneStateView(title: "选择卡片", symbol: "rectangle.split.3x1").background(PhoneTheme.canvas)
-                        }
-                    } else { sessionDetail }
+            } else if isPhone {
+                ZStack {
+                    splitView
+                        .opacity(usesCompactWorkStack ? 0 : 1)
+                        // Two navigation bars over the same points leave VoiceOver on the covered one, whose buttons
+                        // are hidden, so the board's 通知 and ＋ could not be reached. Off screen it keeps its layout.
+                        .offset(x: usesCompactWorkStack ? Self.coveredOffset : 0)
+                        .allowsHitTesting(!usesCompactWorkStack)
+                        .accessibilityHidden(usesCompactWorkStack)
+                    if usesCompactWorkStack { CompactWorkNavigation { sidebar(covered: false) } }
                 }
+            } else {
+                splitView
             }
         }
         .toolbar(width != .compact && reviewing ? .hidden : .automatic, for: .tabBar)
@@ -185,15 +193,23 @@ struct InboxView: View {
             initial: true) { _, showingCodeList in
             if showingCodeList { visibility = .all }
         }
+        .onChange(of: usesCompactWorkStack) { _, covered in
+            // A search field left focused under the board would keep the keyboard up and take the typing.
+            if covered { PhoneKeyboard.dismiss() }
+            column = opensCompactDetail ? .detail : .sidebar
+        }
         .onChange(of: model.agentProjectReturn, initial: true) { previous, route in
+            guard !usesCompactWorkStack else { return }
             if route != nil { column = .detail }
             else if previous != nil, model.sessionId == nil, model.newSessionDraft == nil { column = .sidebar }
         }
         .onChange(of: model.reviewTarget, initial: true) { old, next in
+            guard !usesCompactWorkStack else { return }
             if next != nil { column = .detail }
             else if old != nil, model.sessionId == nil, model.newSessionDraft == nil { column = .sidebar }
         }
         .onChange(of: model.newSessionDraft, initial: true) { old, next in
+            guard !usesCompactWorkStack else { return }
             if next != nil {
                 newSessionTransitionGuard = Date().addingTimeInterval(0.45)
                 column = .detail
@@ -211,18 +227,18 @@ struct InboxView: View {
             }
         }
         .onChange(of: model.workItemId, initial: true) { _, id in
-            if model.workItemsShown { column = (id == nil && model.boardSessionId == nil) ? .sidebar : .detail }
+            if model.workItemsShown, !usesCompactWorkStack { column = (id == nil && model.boardSessionId == nil) ? .sidebar : .detail }
         }
         .onChange(of: model.boardSessionId, initial: true) { _, sid in
-            if model.workItemsShown { column = (sid == nil && model.workItemId == nil) ? .sidebar : .detail }
+            if model.workItemsShown, !usesCompactWorkStack { column = (sid == nil && model.workItemId == nil) ? .sidebar : .detail }
         }
         .onChange(of: model.offersWorkItems) { _, supported in if !supported { model.resetWorkItems() } }
         .onChange(of: width) { _, now in
             selectionCoordinator.reset()
-            if now == .compact, retainsCompactDetail || model.newSessionDraft != nil { column = .detail }
+            if now == .compact, !usesCompactWorkStack, retainsCompactDetail || model.newSessionDraft != nil { column = .detail }
         }
         .onChange(of: column) { _, now in
-            if width == .compact, now == .sidebar {
+            if width == .compact, !usesCompactWorkStack, now == .sidebar {
                 if retainsCompactDetail {
                     // The split view can report its sidebar during an inner pop or a resize.
                     column = .detail
@@ -260,8 +276,25 @@ struct InboxView: View {
         }
     }
 
+    private var splitView: some View {
+        NavigationSplitView(columnVisibility: $visibility, preferredCompactColumn: $column) {
+            sidebar(covered: usesCompactWorkStack)
+        } detail: {
+            if model.workItemsShown && model.offersWorkItems && !usesCompactWorkStack {
+                if let id = model.workItemId { WorkItemStack(itemId: id).id(id) }
+                else if let sid = model.boardSessionId {
+                    NavigationStack { BoardStandaloneSessionPage(sessionId: sid, usesSplitBack: true) }.id(sid)
+                }
+                else if model.boardSnapshot().allCards.isEmpty { PhoneTheme.canvas.ignoresSafeArea() }
+                else {
+                    PhoneStateView(title: "选择卡片", symbol: "rectangle.split.3x1").background(PhoneTheme.canvas)
+                }
+            } else { sessionDetail }
+        }
+    }
+
     private var fullWidthBoard: some View {
-        let surface = homeSurface(hasVisibleRows: hasActiveCodeRows, allowSplitSuppression: false)
+        let surface = homeSurface(hasVisibleRows: hasActiveCodeRows(board: true, others: []), allowSplitSuppression: false)
         return WorkItemList(disclosure: $disclosure, forceColumns: true)
             .safeAreaInset(edge: .top, spacing: 0) {
                 codeViewSwitcher
@@ -317,17 +350,21 @@ struct InboxView: View {
         }
     }
 
-    private var sidebar: some View {
-        let surface = homeSurface(hasVisibleRows: hasActiveCodeRows)
+    /** `covered`: the split view's own list while the phone's board is above it, kept as the session list and inert. */
+    private func sidebar(covered: Bool) -> some View {
+        let work = model.workItemsShown && !covered
+        let board = work && model.offersWorkItems
+        let others = board ? [] : model.otherComputerGroups
+        let surface = homeSurface(hasVisibleRows: hasActiveCodeRows(board: board, others: others))
         let title = model.offersWorkItems ? "Code" : "会话"
         return Group {
-            if model.workItemsShown && model.offersWorkItems {
+            if board {
                 WorkItemList(
                     disclosure: $disclosure,
                     onToggleColumns: width == .regular ? { ipadBoardColumns = true } : nil
                 )
             }
-            else { sessionList }
+            else { sessionList(others: others) }
         }
         // The bar holds only the computer and the actions; 会话 | 看板 gets a full-width row under it, so a long
         // computer name never squeezes the switch.
@@ -346,13 +383,13 @@ struct InboxView: View {
                 HomeLeadingActivityItem(activity: surface.navActivity)
             }
             // 额度与用量 beside the session list, tinted when a subscription is nearly or wholly used.
-            if !model.workItemsShown && !model.snapshot["catalog"]["harnesses"].array.isEmpty {
+            if !work && !model.snapshot["catalog"]["harnesses"].array.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) { UsageToolbarButton() }
             }
-            ToolbarItem(placement: .topBarTrailing) { PhoneNotificationBellButton() }
-            if !model.workItemsShown || model.offersWorkCreation {
+            ToolbarItem(placement: .topBarTrailing) { PhoneNotificationBellButton(presents: !covered) }
+            if !work || model.offersWorkCreation {
                 ToolbarItem(placement: .topBarTrailing) {
-                    if !model.workItemsShown {
+                    if !work {
                         // Offline or recovering over Relay still answers a tap, with why, rather than going grey without a word.
                         let blockedWords = PhoneReconnectCopy.actionBlocked(
                             action: "新建会话", restoring: model.restoringTransport, offline: model.offline, computer: model.currentComputerName
@@ -361,7 +398,7 @@ struct InboxView: View {
                             if model.transportReady { model.openNewSession() } else { model.notifyTransportBlocked(blockedWords) }
                         }.labelStyle(.iconOnly).opacity(model.transportReady ? 1 : 0.45)
                             .accessibilityHint(model.transportReady ? "" : blockedWords)
-                            .keyboardShortcut("n", modifiers: .command)
+                            .keyboardShortcut(covered ? nil : KeyboardShortcut("n", modifiers: .command))
                     } else if model.offersWorkCreation {
                         Button("新建待办", systemImage: "plus") {
                             Task { creatingWorkItem = await model.prepareWorkCreation() }
@@ -380,10 +417,11 @@ struct InboxView: View {
         }
         // Collapsing the iPad sidebar must not restore the tab bar over the review's title.
         .background {
-            if width == .compact { Color.clear.syncTabBar(hidden: false) }
+            if width == .compact && !covered { Color.clear.syncTabBar(hidden: false) }
         }
         .background(
-            PhoneCompactSidebarAppearanceBridge(coordinator: selectionCoordinator) { returnedAfterHide in
+            PhoneCompactSidebarAppearanceBridge(coordinator: covered ? nil : selectionCoordinator) { returnedAfterHide in
+                guard !usesCompactWorkStack else { return }
                 guard width == .compact, model.newSessionDraft != nil else { return }
                 guard returnedAfterHide || Date() >= newSessionTransitionGuard else { return }
                 model.newSessionDraft = nil
@@ -397,7 +435,10 @@ struct InboxView: View {
     private var sessionDetail: some View {
         NavigationStack {
             Group {
-                if let id = model.sessionId {
+                if usesCompactWorkStack {
+                    // The board's stack mounts the open session; a second page for it here would act on it too.
+                    PhoneTheme.canvas.ignoresSafeArea()
+                } else if let id = model.sessionId {
                     let projectReturn = model.agentProjectReturn.flatMap { route in route.target.session == id ? route : nil }
                     ConversationView(id: id, back: projectReturn.map { route in { model.returnToProjectActivity(route) } },
                                      backLabel: projectReturn.map { $0.chat == nil ? "返回项目会话" : "返回 Agent 聊天" } ?? "返回", openChanges: {
@@ -432,7 +473,7 @@ struct InboxView: View {
         else if !target.fromConversation { visibilityBeforeReview = .all }
     }
 
-    private var sessionList: some View {
+    private func sessionList(others: [PhoneComputerGroup]) -> some View {
         // Memoized per-snapshot derivations so high-frequency streaming ticks avoid O(N²) array scans.
         let derived = model.inboxDerived()
         let shelves = model.shelves(query: query, archived: model.showArchived)
@@ -444,13 +485,13 @@ struct InboxView: View {
         let hostClockOffset = model.hostClockOffset
         let frozenWords = frozen ? (model.lastConfirmed.map { "上次确认 " + PhoneTime.message($0) } ?? "状态未更新") : nil
         let splitSidebar = width != .compact
-        let prefetchTrigger = "\(computer)|\(model.hasContentWindow)|\(model.projectListConfirmed)|\(model.sessionId == nil)|\(model.snapshot["revision"].integer ?? 0)"
+        let prefetchTrigger = "\(computer)|\(model.hasContentWindow)|\(model.projectListConfirmed)|\(model.sessionId == nil)|\(model.snapshot["revision"].integer ?? 0)|\(usesCompactWorkStack)"
         let approvals = derived.listedApprovals
         let awaitingReturn = derived.awaitingReturn
         let archivedCount = derived.archivedCount
         let searching = PhoneSearch.query(query) != nil && model.canSearchContent && !model.showArchived
         let hasVisibleSessionRows = !shelves.isEmpty || searching || model.showArchived || filtering
-            || !model.otherComputerGroups.isEmpty || model.workItems.contains { $0.group == .attention }
+            || !others.isEmpty || model.workItems.contains { $0.group == .attention }
         let surface = homeSurface(hasVisibleRows: hasVisibleSessionRows)
         let recoveringEmptyList = !hasVisibleSessionRows && model.connected && !model.snapshot["tasksComplete"].bool && model.recoveringInitialList
         let incompleteEmptyList = !hasVisibleSessionRows && model.connected && !model.snapshot["tasksComplete"].bool && !model.recoveringInitialList
@@ -483,8 +524,8 @@ struct InboxView: View {
             if model.showArchived {
                 Button { model.showArchived = false } label: { ArchivedLine(back: true, count: archivedCount) }.buttonStyle(.plain).plainRow()
             }
-            let others = model.showArchived || filtering ? [] : model.otherComputerGroups
-            if !others.isEmpty, shelves.first?.id != "waiting" { OtherComputersSection(groups: others) }
+            let listedOthers = model.showArchived || filtering ? [] : others
+            if !listedOthers.isEmpty, shelves.first?.id != "waiting" { OtherComputersSection(groups: listedOthers) }
             let waitingItems = model.showArchived || filtering ? 0 : model.workItems.filter { $0.group == .attention }.count
             if waitingItems > 0 && shelves.first?.id != "waiting" {
                 Section { workWaitingLink(count: waitingItems).plainRow() } header: { ShelfHeader(label: "等你处理", count: nil) }
@@ -561,13 +602,13 @@ struct InboxView: View {
                                 .sessionActions(row.task, model: model) { swiped += 1 }
                                 .onAppear {
                                     visibleTracker.appeared(row.id)
-                                    model.scheduleInboxPrefetch(candidates: visibleTracker.orderedCandidates(from: orderedIds))
+                                    prefetchVisibleRows(orderedIds)
                                 }
                                 .onDisappear { visibleTracker.disappeared(row.id) }
                         }
                     }
                 }
-                if shelf.id == "waiting", !others.isEmpty { OtherComputersSection(groups: others) }
+                if shelf.id == "waiting", !listedOthers.isEmpty { OtherComputersSection(groups: listedOthers) }
             }
             if shelves.isEmpty && !searching && !showsConnectionStatus && !firstUse && !recoveringEmptyList && !incompleteEmptyList {
                 emptyState.plainRow()
@@ -610,18 +651,22 @@ struct InboxView: View {
         }
         .refreshable { await model.refreshInbox() }
         .sensoryFeedback(.selection, trigger: swiped)
-        .onChange(of: prefetchTrigger, initial: true) { _, _ in
-            model.scheduleInboxPrefetch(candidates: visibleTracker.orderedCandidates(from: orderedIds))
-        }
+        .onChange(of: prefetchTrigger, initial: true) { _, _ in prefetchVisibleRows(orderedIds) }
         .background {
             // ⌘1…⌘9 open the list's first nine sessions as drawn, folded groups left out.
             let tags = Array(orderedTags.prefix(9))
             ForEach(Array(tags.enumerated()), id: \.offset) { index, tag in
-                PhoneKeyCommand(title: "打开第 \(index + 1) 个会话", key: KeyEquivalent(Character(String(index + 1)))) {
+                PhoneKeyCommand(title: "打开第 \(index + 1) 个会话", key: KeyEquivalent(Character(String(index + 1))), enabled: !usesCompactWorkStack) {
                     selectionBinding.wrappedValue = tag
                 }
             }
         }
+    }
+
+    /** Rows still come and go in the list under the phone's board; only a list being read warms its sessions. */
+    private func prefetchVisibleRows(_ orderedIds: [String]) {
+        guard !usesCompactWorkStack else { return }
+        model.scheduleInboxPrefetch(candidates: visibleTracker.orderedCandidates(from: orderedIds))
     }
 
     /** A pinned session drawn in 置顶 and again in its own shelf counts once, where it first appears. */
