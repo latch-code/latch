@@ -158,6 +158,7 @@ import { SessionSearchResults } from '../components/SessionSearchResults.tsx'
 import { ArchiveBatch } from '../components/ArchiveBatch.tsx'
 import { offersPluginPanel, surfaceKey, surfaceOf, type PanelSurface } from '../components/SessionPanels.tsx'
 import { requestTranscriptRow } from '../components/transcriptWindow.ts'
+import { returnFocus } from '../core/returnFocus.ts'
 import { awaitingHistory, holdsMessage, loadHistoryUntil, wholeDetail } from '../core/sessionHistory.ts'
 import {
   closePanelTab,
@@ -614,8 +615,11 @@ export function useShellLayout({
     chooseSession(id, afterSelect, intent)
   })
 
-  // Rows that catch a cached conversation up to its first confirmed detail arrived while the reader was away.
-  const conversationEpoch = harness.cachedDetail || harness.retainedDetail ? null : `${harness.resyncs}:${selectedId ?? ''}`
+  // Rows that catch a cached conversation up to its first confirmed detail arrived while the reader was away. So did
+  // the rows of a session's first read: while its place is still a skeleton there is no epoch either, or the frame that
+  // drew the skeleton would make everything the read brings look like it had just arrived.
+  const firstRead = selectedId !== null && harness.detail?.summary.id !== selectedId
+  const conversationEpoch = harness.cachedDetail || harness.retainedDetail || firstRead ? null : `${harness.resyncs}:${selectedId ?? ''}`
   const coarse = useCoarsePointer()
   const drawerMode = !layer && usesDrawer(viewport)
   // From 1024px the sidebar can be dragged wider or narrower, or shut. An embedded right stage hides its own sidebar.
@@ -1935,12 +1939,11 @@ export function useShellLayout({
   /** Closing gives focus back to the Agent's profile button. */
   const closeProfile = () => {
     setProfile(null)
-    requestAnimationFrame(() => {
-      const button = [...document.querySelectorAll<HTMLButtonElement>('button.agent-frame-who')].find(
+    returnFocus(() =>
+      [...document.querySelectorAll<HTMLButtonElement>('button.agent-frame-who')].find(
         button => button.checkVisibility() && !button.closest('[inert]'),
-      )
-      button?.focus({ preventScroll: true })
-    })
+      ),
+    )
   }
   const toggleProfile = (owner: string) => {
     if (profileShown) {
@@ -2037,21 +2040,20 @@ export function useShellLayout({
       setSettings({ section: 'plugins' })
       return
     }
-    const returnFocus = marketReturnFocus.current
+    const opener = marketReturnFocus.current
     marketReturnFocus.current = null
-    requestAnimationFrame(() => {
-      if (document.querySelector('dialog[open]')) return
+    returnFocus(() => {
+      if (document.querySelector('dialog[open]')) return undefined
       const frame = appShell.current
       const targets = [
-        returnFocus,
+        opener,
         ...(frame?.querySelectorAll<HTMLElement>('[data-marketplace-nav], .board-surface, .workbench-home, main.workspace') ?? []),
       ]
       const target = targets.find(
         element => element?.isConnected && element.checkVisibility({ visibilityProperty: true }) && !element.closest('[inert]'),
       )
-      if (!target) return
-      if (target.tabIndex < 0 && !target.hasAttribute('tabindex')) target.tabIndex = -1
-      target.focus({ preventScroll: true })
+      if (target && target.tabIndex < 0 && !target.hasAttribute('tabindex')) target.tabIndex = -1
+      return target
     })
   })
   useEffect(() => {
@@ -2624,7 +2626,7 @@ export function useShellLayout({
     setInfoPage(false)
     const back = panelReturn.current
     panelReturn.current = null
-    requestAnimationFrame(() => (back?.isConnected ? back : panelToggle.current)?.focus({ preventScroll: true }))
+    returnFocus(() => (back?.isConnected ? back : panelToggle.current))
   }
   /** Closes one tab; the panel stays open on its neighbour, or on the choices once none is left. */
   const closePanelTabKey = (key: PanelKey) => {
@@ -2725,7 +2727,7 @@ export function useShellLayout({
   const closeTerminal = () => {
     setTerminalIntent(undefined)
     setPreference('dockOpen', false)
-    requestAnimationFrame(() => terminalToggle.current?.focus({ preventScroll: true }))
+    returnFocus(() => terminalToggle.current)
   }
   const focusTerminalScreen = (place: HTMLElement | null) =>
     place?.querySelector<HTMLElement>('.terminal-pane[data-focused]:not([hidden]) .xterm-helper-textarea')?.focus()
@@ -2859,7 +2861,7 @@ export function useShellLayout({
     }
     if (homeInspector) {
       setDraftFilesOpen(!homeInspectorOpen)
-      if (homeInspectorOpen) requestAnimationFrame(() => panelToggle.current?.focus({ preventScroll: true }))
+      if (homeInspectorOpen) returnFocus(() => panelToggle.current)
       return
     }
     if (!summary && canBrowseFiles && !filesVisible) {
@@ -3100,7 +3102,7 @@ export function useShellLayout({
       setSubagentView(null)
       const target = subagentOpener.current
       subagentOpener.current = null
-      requestAnimationFrame(() => (target?.isConnected ? target : panelToggle.current)?.focus({ preventScroll: true }))
+      returnFocus(() => (target?.isConnected ? target : panelToggle.current))
       return
     }
     if (!canViewContext || !selectedId) return
@@ -3871,14 +3873,20 @@ export function useShellLayout({
   const phoneReview = usePhoneReview({ phone: phone && selectedId === null, snapshot, isUnread: session.unread, setSeen: session.setSeen })
   const column = usePresence(columnOpen, MOTION.panelExit)
   // Which way the columns last moved: a fold takes the exit timing. Unchanged state keeps the last direction.
-  const columns = useRef({ right: columnOpen, left: sidebarCollapsed, folding: false })
+  // `placed`: the right column changed because another page or session was opened, not because it was toggled where the
+  // person is. It then takes its place at once: sliding would wrap the conversation anew on every frame of the way.
+  const scene = `${route.entry}:${hasStart ? '' : (selectedId ?? '')}`
+  const columns = useRef({ right: columnOpen, left: sidebarCollapsed, folding: false, placed: false, scene })
   if (columns.current.right !== columnOpen || columns.current.left !== sidebarCollapsed)
     columns.current = {
       right: columnOpen,
       left: sidebarCollapsed,
       folding: (columns.current.right && !columnOpen) || (!columns.current.left && sidebarCollapsed),
+      placed: columns.current.left === sidebarCollapsed && columns.current.scene !== scene,
+      scene,
     }
-  const folding = columns.current.folding
+  else columns.current.scene = scene
+  const { folding, placed: columnPlaced } = columns.current
   const page = usePresence(pageMode && infoPage, MOTION.pushExit)
   const closeInfoPage = () => {
     setSubagentView(null)
@@ -3935,6 +3943,7 @@ export function useShellLayout({
     switchStartComputer,
     external,
     folding,
+    columnPlaced,
     route,
     setRoute,
     board,

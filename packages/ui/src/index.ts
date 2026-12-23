@@ -1,7 +1,17 @@
 // The primitives of the browser client. Their styles are in ./ui.css (and ./base.css), loaded after ./tokens.css.
 export { Button, ButtonLink, IconButton, type ButtonSize, type ButtonVariant, type IconButtonSize } from './button.tsx'
 export { SelectButton, SplitButton } from './split-button.tsx'
-export { LiveChanges, captureStill, motionAllowed, setReducedMotion, useLiveChange, useLivePrevious, watchMotion } from './changes.ts'
+export {
+  LiveChanges,
+  LiveScope,
+  captureStill,
+  motionAllowed,
+  setReducedMotion,
+  useLiveChange,
+  useLiveMount,
+  useLivePrevious,
+  watchMotion,
+} from './changes.ts'
 export { Checkbox, ChoiceList, Radio, type ChoiceOption } from './choice.tsx'
 export { Suggest, SuggestPanel, type SuggestProps, type SuggestPanelProps, type SuggestGroup, type SuggestItem } from './suggest.tsx'
 export { Dialog, DialogSurface, LayerHistory, Sheet, SheetSurface, type DialogSize, type OpenLayer, type SheetDetent } from './dialog.tsx'

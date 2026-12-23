@@ -13,7 +13,9 @@ import {
   markImageLoaded,
   peekAttachmentMedia,
   peekFileMedia,
+  peekVideoFrame,
   preloadImage,
+  rememberVideoFrame,
   resetMediaCaches,
   resolveAttachmentMedia,
   resolveFileMediaCached,
@@ -265,6 +267,38 @@ describe('authority-bound media cache and micro-batching', () => {
     expect(peekFileMedia(api, 'session-2', 'out/b.png')).toBeUndefined()
     expect(isImageLoaded(`/link/api/files/${HANDLE_A}?v=${'a'.repeat(32)}`)).toBe(false)
     expect(peekDiagramCache('mermaid', 'light', 'graph TD; A-->B')).toBeUndefined()
+  })
+
+  it('keeps what a video tile drew only for media a session holds, and drops it with that session or authority', async () => {
+    // One attachment at a time is resolved by its own address.
+    vi.stubGlobal('fetch', async (url: string) => {
+      const id = /attachments\/([^/]+)\/resolve$/u.exec(url)![1]!
+      const file = imageMeta({
+        handle: id,
+        source: 'attachment',
+        attachmentId: id,
+        name: 'clip.webm',
+        ext: 'webm',
+        kind: 'video',
+        mime: 'video/webm',
+      })
+      return new Response(JSON.stringify({ file }), { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+    const clip = (id: string) => attachmentRef(id, { name: 'clip.webm', mime: 'video/webm' })
+    const one = await resolveAttachmentMedia(api, 'session-1', clip(HANDLE_A), 'video')
+    const two = await resolveAttachmentMedia(api, 'session-2', clip(HANDLE_B), 'video')
+    const drawn = { duration: 12.5, videoWidth: 0, videoHeight: 0 } as HTMLVideoElement
+    const stray = `/link/api/attachments/${'C'.repeat(22)}/content`
+    for (const url of [one.url, two.url, stray]) rememberVideoFrame(url, drawn)
+    expect(peekVideoFrame(one.url)).toEqual({ sessionId: 'session-1', duration: 12.5 })
+    // A URL no cache holds for a session has nothing to go with, so nothing of it is kept.
+    expect(peekVideoFrame(stray)).toBeUndefined()
+
+    forgetSessionMedia('session-1')
+    expect(peekVideoFrame(one.url)).toBeUndefined()
+    expect(peekVideoFrame(two.url)?.duration).toBe(12.5)
+    bindMediaAuthority('auth-2')
+    expect(peekVideoFrame(two.url)).toBeUndefined()
   })
 
   it('retries a single missing image once and keeps editor previews out of the published message cache', async () => {

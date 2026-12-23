@@ -8,10 +8,15 @@ const rowTaskId = (row: HTMLElement | null): string | undefined => row?.dataset.
 
 /**
  * Reads a session ahead while the pointer rests on its sidebar row, on primary pointerdown (so the fetch begins before
- * click fires and is adopted by `select`), or when keyboard focus lands on it. Leaving the row stops the wait and the
- * read; touch pointerover never starts one, since scrolling passes over rows.
+ * click fires and is adopted by `select`), or when keyboard focus lands on it. Leaving that row stops the wait and the
+ * read; touch pointerover never starts one, since scrolling passes over rows. `pressed`: the session is being opened,
+ * told even when its read has begun or ended.
  */
-export function useRowPrefetch(container: RefObject<HTMLElement | null>, prefetch: (id: string | null) => void, enabled: boolean): void {
+export function useRowPrefetch(
+  container: RefObject<HTMLElement | null>,
+  prefetch: (id: string | null, pressed?: boolean) => void,
+  enabled: boolean,
+): void {
   const latest = useRef(prefetch)
   latest.current = prefetch
   useEffect(() => {
@@ -27,16 +32,16 @@ export function useRowPrefetch(container: RefObject<HTMLElement | null>, prefetc
       target = null
       latest.current(null)
     }
-    const start = (id: string, immediate = false) => {
-      if (id === target && (!immediate || timer === undefined)) return
+    const start = (id: string, pressed = false) => {
+      if (id === target && !pressed) return
       if (id !== target) stop()
       else {
         clearTimeout(timer)
         timer = undefined
       }
       target = id
-      if (immediate) {
-        latest.current(id)
+      if (pressed) {
+        latest.current(id, true)
         return
       }
       timer = setTimeout(() => {
@@ -56,7 +61,8 @@ export function useRowPrefetch(container: RefObject<HTMLElement | null>, prefetc
     }
     const leave = (event: PointerEvent | FocusEvent) => {
       const from = rowOf(event.target)
-      if (from && rowOf(event.relatedTarget) !== from) stop()
+      // Pressing a row takes focus from the one opened before it: only leaving the awaited row itself ends its read.
+      if (from && rowTaskId(from) === target && rowOf(event.relatedTarget) !== from) stop()
     }
     const focus = (event: FocusEvent) => {
       const row = rowOf(event.target)

@@ -84,6 +84,9 @@ function editedFiles(replies: readonly Message[]): SummaryFile[] {
   return [...byPath.values()]
 }
 
+/** The query that lists one recorded turn's files, as its card and whatever reads ahead of it both ask. */
+export const turnListSearch = (turnId: string) => new URLSearchParams({ scope: 'turn', turn: turnId }).toString()
+
 /** Files the turn changed: from the Host's record when there is one, else its tools' edits and the watched changes. */
 export function turnSummary(turn: Turn, list: ChangeList | undefined, outputs: readonly FileChange[]): TurnSummary {
   if (list) return fromList(list)

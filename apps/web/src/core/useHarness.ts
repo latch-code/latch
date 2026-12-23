@@ -250,7 +250,8 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
   /** Whether a queued synchronization re-establishes state instead of following a change; merged requests keep it. */
   const pendingResync = useRef(false)
   const request = useRef<AbortController | null>(null)
-  const readSelection = useRef<ProjectionTicket | null>(null)
+  /** A listed session just selected, whose read overlaps the listing; `onRead` gets its detail as it arrives. */
+  const readSelection = useRef<{ ticket: ProjectionTicket; onRead?: ((detail: TaskDetail) => void) | undefined } | null>(null)
   /** In-flight prefetch adopted by `select(id)` so pointerdown/hover clicks reuse the same HTTP request instead of restarting it. */
   const adoptedAhead = useRef<{
     ticket: ProjectionTicket
@@ -265,6 +266,8 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
   const selectionSync = useRef<{ ticket: ProjectionTicket; done: Promise<boolean> } | null>(null)
   const detailRequest = useRef<AbortController | null>(null)
   const globalInvalidations = useRef(0)
+  /** The newest global refresh counted in `globalInvalidations`. The revision counter restarts with the Host process. */
+  const newestRefresh = useRef<{ instanceId: string; revision: number } | null>(null)
   const activeStream = useRef<{
     stream: EventStreamConnection
     ticket: ProjectionTicket
@@ -525,8 +528,8 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
             const adopted = adoptedAhead.current
             adoptedAhead.current = null
             let earlyDetail: Promise<{ detail: TaskDetail; etag?: string } | null> | undefined
-            if (prefetch && ticket.sessionId !== null && guard.current.current(prefetch) && !currentResync) {
-              if (adopted && adopted.ticket === prefetch) {
+            if (prefetch && ticket.sessionId !== null && guard.current.current(prefetch.ticket) && !currentResync) {
+              if (adopted && adopted.ticket === prefetch.ticket) {
                 // A newer selection or invalidation must release this pass even while it awaits the adopted read.
                 controller.signal.addEventListener('abort', () => adopted.controller.abort(), { once: true })
                 earlyDetail = adopted.promise.catch(() => null)
@@ -536,6 +539,10 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
                   () => null,
                 )
               }
+              // Nothing is drawn before the listing answers, but what the drawing will need can be asked for.
+              void earlyDetail.then(read => {
+                if (read && !controller.signal.aborted && guard.current.current(ticket)) prefetch.onRead?.(read.detail)
+              })
             } else {
               adopted?.controller.abort()
             }
@@ -656,8 +663,16 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
                   && detail.sync.revision === next.revision)
               if (seeded && seeded.sessionId === id) seededDetail.current = null
               if (detailTicket.sessionId !== null && !unchanged) {
-                // The queued full sync will read this detail after rechecking that the device can still see it.
-                if (invalidationsAtStart !== globalInvalidations.current) continue
+                // The queued full sync will read this detail after rechecking that the device can still see it. A listing
+                // at least as new as the refresh has already rechecked: a subscription that opens while its selection's
+                // listing is still read would otherwise discard that listing's parallel read every time.
+                const refreshed = newestRefresh.current
+                const answered =
+                  refreshed !== null
+                  && refreshed.instanceId === next.instanceId
+                  && next.revision !== undefined
+                  && next.revision >= refreshed.revision
+                if (invalidationsAtStart !== globalInvalidations.current && !answered) continue
                 detailRequest.current = controller
                 const early = earlyDetail && guard.current.current(ticket) ? await earlyDetail : null
                 if (controller.signal.aborted || !guard.current.current(detailTicket)) continue
@@ -669,8 +684,10 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
                   && early.detail.sync?.instanceId === next.instanceId
                 if (earlyUsable && !detailOwnsSummary(next, early.detail)) {
                   if (early.etag) guard.current.rememberEtag(detailTicket.sessionId, early.etag)
-                  // Show the authorized parallel read immediately as warm state while revalidating via 304/200.
-                  if (latestDetail.current.detail?.summary.id !== detailTicket.sessionId) {
+                  // Show the authorized parallel read immediately as warm state while revalidating via 304/200: when
+                  // nothing of this session is drawn yet, and over a held detail it is newer than (the revision gate
+                  // decides), so a session that moved on is not left as it was for a second round trip.
+                  if (latestDetail.current.detail?.summary.id !== detailTicket.sessionId || latestDetail.current.cached) {
                     const shown = guard.current.admit(detailTicket, early.detail)
                     if (shown) publishDetail(shown, true)
                   }
@@ -994,6 +1011,11 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
         if (ahead.current?.controller === controller) ahead.current = null
       })
   }, [])
+  /** The detail this page holds of a session, once the read under way for it has ended. */
+  const aheadDetail = useCallback(async (id: string): Promise<TaskDetail | undefined> => {
+    if (ahead.current?.id === id) await ahead.current.promise.catch(() => null)
+    return guard.current.held(id)
+  }, [])
   const adoptAgent = useCallback(
     (agent: CustomAgent): void => {
       deletedAgents.current.delete(agent.id)
@@ -1041,8 +1063,9 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
     },
     [publishDetail, publishSnapshot],
   )
+  /** `onRead`: called with the detail of a listed session as soon as it is read, before the page renders it. */
   const select = useCallback(
-    (id: string | null, initialDetail?: TaskDetail): void => {
+    (id: string | null, initialDetail?: TaskDetail, onRead?: (detail: TaskDetail) => void): void => {
       setRestoredRoomId(undefined)
       // Reuse an in-flight read-ahead for the exact session being opened (e.g. from pointerdown/hover) instead of
       // aborting and starting a duplicate request; cancel any read-ahead targeting another session.
@@ -1076,7 +1099,7 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
         }
         setSelectedId(id)
         if (listed && !seeded) {
-          readSelection.current = ticket
+          readSelection.current = { ticket, onRead }
           if (reusableAhead) adoptedAhead.current = { ticket, controller: reusableAhead.controller, promise: reusableAhead.promise }
         } else {
           reusableAhead?.controller.abort()
@@ -1349,6 +1372,9 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
         if (event.type === 'refresh') {
           seededDetail.current = null
           globalInvalidations.current++
+          const newest = newestRefresh.current
+          if (newest?.instanceId !== event.instanceId || newest.revision < event.revision)
+            newestRefresh.current = { instanceId: event.instanceId, revision: event.revision }
           detailRequest.current?.abort()
         }
         void synchronize('all')
@@ -1600,6 +1626,7 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
     dropAgent,
     adoptDetail,
     prefetch,
+    aheadDetail,
     loadOlder,
     loadUntil,
     forgetSession,

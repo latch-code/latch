@@ -25,6 +25,8 @@ const MAX_LOCAL_PREVIEWS = 64
 const MAX_DRAWINGS = 64
 const MAX_DRAWING_BYTES = 4 * 1024 * 1024
 const MAX_LOADED_URLS = 1024
+const MAX_VIDEO_FRAMES = 64
+const VIDEO_FRAME_EDGE = 512
 const BATCH_LIMIT = 64
 const BATCH_DELAY_MS = 12
 // Keep TTLs comfortably below Host handle expirations (15 min file handles, 10 min attachment handles).
@@ -73,6 +75,11 @@ const localAttachmentEntries = new Map<string, LocalAttachmentEntry>()
 const drawingCache = new Map<string, DrawingEntry>()
 let drawingCacheBytes = 0
 const loadedImageUrls = new Set<string>()
+/**
+ * A drawn video tile's first frame (an object URL of this page) and length, by the URL it was drawn from. Kept only
+ * for a URL one of the caches above holds for a session, and dropped with that session.
+ */
+const videoFrames = new Map<string, { sessionId: string; poster?: string; duration?: number }>()
 const preloadingImages = new Map<string, HTMLImageElement>()
 const resetHooks = new Set<() => void>()
 
@@ -224,6 +231,7 @@ function purgeAllCaches(): void {
   drawingCache.clear()
   drawingCacheBytes = 0
   loadedImageUrls.clear()
+  clearVideoFrames()
   cancelAllPreloads()
   for (const bucket of pendingFileBatches.values()) {
     if (bucket.timer !== undefined) clearTimeout(bucket.timer)
@@ -257,6 +265,7 @@ registerAuthorityHandler(bindMediaAuthority)
 
 /** Purges cached media handles for a session that was removed or forgotten. */
 export function forgetSessionMedia(sessionId: string): void {
+  for (const [url, entry] of [...videoFrames]) if (entry.sessionId === sessionId) dropVideoFrame(url)
   for (const [key, entry] of fileMediaCache) if (entry.sessionId === sessionId) fileMediaCache.delete(key)
   for (const [key, entry] of attachmentCache) if (entry.sessionId === sessionId) attachmentCache.delete(key)
   for (const [id, entry] of localAttachmentEntries) {
@@ -330,6 +339,68 @@ function cancelAllPreloads(): void {
 export function unmarkImageLoaded(url: string): void {
   loadedImageUrls.delete(url)
   cancelPreload(url)
+}
+
+function dropVideoFrame(url: string): void {
+  const poster = videoFrames.get(url)?.poster
+  videoFrames.delete(url)
+  if (poster && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(poster)
+}
+
+function clearVideoFrames(): void {
+  for (const url of [...videoFrames.keys()]) dropVideoFrame(url)
+}
+
+/** The session a drawn media URL was resolved for, while one of the caches still holds it. */
+function sessionOfMediaUrl(url: string): string | undefined {
+  for (const entry of attachmentCache.values()) if (entry.value !== 'failed' && entry.value.url === url) return entry.sessionId
+  for (const entry of fileMediaCache.values()) if (entry.value !== 'plain' && entry.value.url === url) return entry.sessionId
+  for (const entry of localAttachmentEntries.values()) if (entry.url === url) return entry.sessionId
+  return undefined
+}
+
+/** What a video tile drew from `url` before: drawn again, it starts from that frame and length instead of a skeleton. */
+export function peekVideoFrame(url: string | undefined): { poster?: string; duration?: number } | undefined {
+  return url ? videoFrames.get(url) : undefined
+}
+
+/**
+ * Keeps the frame a video tile shows and its length, once per URL. The frame is drawn from this origin's own video, at
+ * most `VIDEO_FRAME_EDGE` on its long side, and goes with its session's other cached media: when the session is
+ * forgotten, when the URL lapses, and on a change of authority.
+ */
+export function rememberVideoFrame(url: string, video: HTMLVideoElement): void {
+  if (!url) return
+  const known = videoFrames.get(url)
+  const sessionId = known?.sessionId ?? sessionOfMediaUrl(url)
+  if (sessionId === undefined) return
+  const duration = Number.isFinite(video.duration) ? video.duration : known?.duration
+  videoFrames.delete(url)
+  videoFrames.set(url, { sessionId, ...(known?.poster ? { poster: known.poster } : {}), ...(duration !== undefined ? { duration } : {}) })
+  while (videoFrames.size > MAX_VIDEO_FRAMES) {
+    const oldest = videoFrames.keys().next().value
+    if (oldest === undefined) break
+    dropVideoFrame(oldest)
+  }
+  if (known?.poster || !video.videoWidth || !video.videoHeight || typeof document === 'undefined') return
+  const scale = Math.min(1, VIDEO_FRAME_EDGE / Math.max(video.videoWidth, video.videoHeight))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(video.videoWidth * scale))
+  canvas.height = Math.max(1, Math.round(video.videoHeight * scale))
+  const epoch = authorityEpoch
+  try {
+    const context = canvas.getContext('2d')
+    if (!context) return
+    context.drawImage(video, 0, 0, canvas.width, canvas.height)
+    canvas.toBlob(blob => {
+      // Dropped or replaced meanwhile: the frame belongs to an entry that is no longer kept.
+      const entry = videoFrames.get(url)
+      if (!blob || epoch !== authorityEpoch || !entry || entry.poster) return
+      entry.poster = URL.createObjectURL(blob)
+    }, 'image/png')
+  } catch {
+    // A frame that cannot be read back (a tainted or unsupported source) is simply drawn anew next time.
+  }
 }
 
 /**
@@ -561,6 +632,7 @@ export function invalidateFileMedia(api: HostApi, scope: string | FileContext, r
 /** Evicts any cached file or attachment entry matching a drawn URL (used when an `<img>`/`<video>` handle lapses). */
 export function invalidateMediaUrl(url: string): void {
   unmarkImageLoaded(url)
+  dropVideoFrame(url)
   for (const [key, entry] of fileMediaCache) {
     if (entry.value !== 'plain' && entry.value.url === url) fileMediaCache.delete(key)
   }

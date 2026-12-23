@@ -32,6 +32,7 @@ import type { PanelKey } from '../panel/panelTabs.ts'
 import { currentShell } from '../core/shell.ts'
 import { sessionReadOnly } from '../core/permissions.ts'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
+import { returnFocus } from '../core/returnFocus.ts'
 import { useWholeHistory } from '../core/sessionHistory.ts'
 
 const COPY = defineCopy(
@@ -439,7 +440,7 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
           setFileExpanded(false)
           if (last) {
             setInfoPage(false)
-            requestAnimationFrame(() => panelToggle.current?.focus({ preventScroll: true }))
+            returnFocus(() => panelToggle.current)
           }
         })
       }}

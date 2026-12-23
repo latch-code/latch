@@ -27,9 +27,9 @@ import {
 import { attend, openedSettle, problemOpenedSettle, settledOpenedSettle } from '../core/attend.ts'
 import { snapshotAuthority, type useHarness } from '../core/useHarness.ts'
 import { forgetSessionMedia } from '../preview/mediaCache.ts'
-import { forgetTurnChanges } from '../conversation/useTurnChanges.ts'
+import { forgetTurnChanges, prewarmTurnChanges } from '../conversation/useTurnChanges.ts'
 import { forgetSessionCache } from '../core/sessionCache.ts'
-import { forgetKnownFiles } from '../components/FileReferences.tsx'
+import { forgetKnownFiles, prewarmFileReferences } from '../components/FileReferences.tsx'
 import { forgetPersonEdit } from '../preview/personEdits.ts'
 import { prewarmSessionMedia } from '../preview/prewarmMedia.ts'
 import { hasFileMention } from '../fileMentions.ts'
@@ -57,6 +57,7 @@ import {
   storageScope,
   submissionTargetKey,
   targetKeyFor,
+  type HostApi,
   type PendingSubmission,
   type SubmissionTargetKey,
 } from '../core/api.ts'
@@ -109,20 +110,7 @@ import { mayReadAhead, privateSession, windowTitle } from './frontSession.ts'
 import { sessionMenuSections, type BoardMarkActions, type SessionPatch } from '../sessionMenu.ts'
 import { askJoinItem, leaveItem } from '../board/ItemPageJoin.tsx'
 import { codeSession, itemOfSession } from '../board/items.ts'
-import {
-  emptySeen,
-  isUnread,
-  markSeen,
-  markUnread,
-  pruneSeen,
-  readSeen,
-  inAttention,
-  waitingCount,
-  waitsOnYou,
-  writeSeen,
-  type SeenState,
-  projectOf,
-} from '../sessions.ts'
+import { isUnread, markSeen, markUnread, inAttention, waitingCount, waitsOnYou, projectOf } from '../sessions.ts'
 import { useNewContentMark, useReadingPosition } from '../core/useReadingPosition.ts'
 import { useWindowedReading } from '../hooks/useWindowedReading.ts'
 import { currentShell, shellFolders } from '../core/shell.ts'
@@ -131,6 +119,7 @@ import { useRejectionNote } from '../composer/useRejectionNote.ts'
 import { useDraftSelect } from '../hooks/draftStore.ts'
 import { firstMessageReferences } from '../conversation/conversationDraft.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
+import { useReadMarkers } from '../hooks/useReadMarkers.ts'
 import { useRunStart } from '../hooks/useRunStart.ts'
 import { useSubmission, type StartDisplay } from '../hooks/useSubmission.ts'
 import { type RunState } from '../composer/Composer.tsx'
@@ -249,35 +238,10 @@ const COPY = defineCopy(
   },
 )
 
-/** A row can keep its unread callback after the conversation it was rendered beside has closed. */
-function useReadMarkers(
-  origin: string,
-  deviceId: string,
-  tasks: TaskSummary[],
-  selected: Pick<TaskSummary, 'id' | 'updatedAt'> | undefined,
-  activelyViewing: boolean,
-) {
-  const seenKey = `latch.seen.${origin}.${deviceId}`
-  const [seen, setSeen] = useState<SeenState>(() => readSeen(seenKey) ?? emptySeen())
-  const loadedKey = useRef(seenKey)
-  useEffect(() => {
-    if (loadedKey.current === seenKey) return
-    loadedKey.current = seenKey
-    setSeen(readSeen(seenKey) ?? emptySeen())
-  }, [seenKey])
-  const id = selected?.id
-  const updatedAt = selected?.updatedAt
-  useEffect(() => {
-    if (activelyViewing && id !== undefined && updatedAt !== undefined) setSeen(previous => markSeen(previous, id, updatedAt))
-  }, [activelyViewing, id, updatedAt])
-  useEffect(() => {
-    setSeen(previous => (Object.keys(previous.seen).length > tasks.length + 50 ? pruneSeen(previous, tasks) : previous))
-  }, [tasks])
-  useEffect(() => {
-    writeSeen(seenKey, seen)
-  }, [seenKey, seen])
-  const unread = useCallback((task: TaskSummary) => isUnread(task, seen), [seen])
-  return { seen, seenKey, setSeen, unread }
+/** Asks for what drawing an opened session will need, as soon as its detail is read. */
+function prewarmContent(api: HostApi, detail: TaskDetail): void {
+  prewarmSessionMedia(api, detail)
+  prewarmFileReferences(api, detail)
 }
 
 /** Session IDs are never empty. */
@@ -416,6 +380,9 @@ export function useSessionController({
   // Ignore last-seen churn, but invalidate every access boundary used by private editors.
   const access = useMemo(() => deviceAccess(snapshot, shell, api), [scopesKey, shell, api])
   const privateVisible = snapshot.device.dataScope === 'all' && snapshot.device.scopes.includes('view')
+  /** The same condition the conversation reads its per-turn records under (`ConversationView`). */
+  const readsTurnChanges = catalog?.features?.changes === true && readsProjectFiles(snapshot.device.dataScope)
+  const readsFiles = catalog?.features?.filePreview === true
   const creatorAllowed = privateVisible && access.local && access.admin && access.scopes.has('run')
   const creatorAvailable = creatorAllowed && catalog?.features?.pluginCreation === true
   const pendingCreator = () => {
@@ -1558,7 +1525,8 @@ export function useSessionController({
     if (intent?.consumeDraft) setFileMentions([])
     setQueuedRetry(null)
     onBeforeSelect(id)
-    select(id)
+    if (id !== null && readsTurnChanges) prewarmTurnChanges(api, id)
+    select(id, undefined, readsFiles ? detail => prewarmContent(api, detail) : undefined)
     afterSelect?.()
     if (id !== inputId) submission.setError('', currentTarget)
     setActionError(previous => (previous?.sessionId === id ? previous : null))
@@ -2745,9 +2713,11 @@ export function useSessionController({
 
   /**
    * Reads a session ahead of its opening, as a pointer rests on its row: only one this device may read here (a private
-   * session only with the full data scope), while connected, and never the open one. `null` stops the read.
+   * session only with the full data scope), while connected, and never the open one. `null` stops the read. Which of its
+   * paths are files is asked only once the row is pressed: the Host records each file it tells a device about, and a
+   * pointer passing down the list opens nothing.
    */
-  const prefetchSession = useStableCallback((id: string | null) => {
+  const prefetchSession = useStableCallback((id: string | null, pressed = false) => {
     const task = id === null ? undefined : snapshot.tasks.find(item => item.id === id)
     const reader = {
       privateVisible,
@@ -2755,8 +2725,11 @@ export function useSessionController({
       connected: harness.connection === 'connected',
       selectedId,
     }
-    const canPreview = catalog?.features?.filePreview === true
-    harness.prefetch(mayReadAhead(task, reader) ? task.id : null, canPreview ? detail => prewarmSessionMedia(api, detail) : undefined)
+    const ahead = mayReadAhead(task, reader) ? task.id : null
+    if (ahead !== null && readsTurnChanges) prewarmTurnChanges(api, ahead, true)
+    harness.prefetch(ahead, readsFiles ? detail => prewarmSessionMedia(api, detail) : undefined)
+    if (pressed && ahead !== null && readsFiles)
+      void harness.aheadDetail(ahead).then(detail => detail && prewarmFileReferences(api, detail))
   })
 
   const sessionPending = sessionTarget ? submission.pendingFor(sessionTarget) : null

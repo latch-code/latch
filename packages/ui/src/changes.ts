@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react'
+import { createContext, createElement, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 /**
  * The page's resynchronization epoch: a value that changes whenever the state on screen is established again rather
@@ -85,4 +85,44 @@ export function useLivePrevious<T>(value: T): T | undefined {
   const next = { value, epoch, previous: epoch !== null && seen.epoch === epoch ? seen.value : undefined }
   setSeen(next)
   return next.previous
+}
+
+/** Which epoch a `LiveScope` has had on screen for a whole frame. */
+const LiveShown = createContext<{ epoch: string | number | null } | null>(null)
+
+function LiveMounts({ children }: { children?: ReactNode }): ReactNode {
+  const epoch = useContext(LiveChanges)
+  const [shown] = useState<{ epoch: string | number | null }>(() => ({ epoch: null }))
+  useEffect(() => {
+    if (shown.epoch === epoch) return undefined
+    shown.epoch = null
+    // After the frame that mounted it: everything mounted by one load sees the epoch as new.
+    const frame = requestAnimationFrame(() => {
+      shown.epoch = epoch
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+    }
+  }, [epoch, shown])
+  return createElement(LiveShown.Provider, { value: shown }, children)
+}
+
+/**
+ * A `LiveChanges` provider that also remembers its epoch once it has been on screen for a frame, for `useLiveMount`
+ * below it. The record is its own, so it holds whichever rows happen to be mounted.
+ */
+export function LiveScope({ epoch, children }: { epoch: string | number | null; children?: ReactNode }): ReactNode {
+  return createElement(LiveChanges.Provider, { value: epoch }, createElement(LiveMounts, null, children))
+}
+
+/**
+ * Whether this component mounted for a change the page saw happen: its epoch had already been on screen for a frame.
+ * Decided once, on mount. False on a first load, after a resynchronization, on a session switch and outside
+ * `LiveScope`, so what was already there when the view appeared is never replayed as if it had just arrived.
+ */
+export function useLiveMount(): boolean {
+  const epoch = useContext(LiveChanges)
+  const shown = useContext(LiveShown)
+  const [live] = useState(() => epoch !== null && shown !== null && shown.epoch === epoch)
+  return live
 }

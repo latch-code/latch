@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { ChangeList, ChangeReceipt, Message, TurnChanges } from '@latch-code/protocol'
 import { Button, Collapse, Hint, ICON_STROKE, WarningGlyph, UndoGlyph } from '@latch-code/ui'
@@ -20,6 +20,7 @@ import {
   undoExceptions,
   type SummaryFile,
   type TurnUndo,
+  turnListSearch,
 } from './turnChanges.ts'
 import { TURN_CHANGES_COPY } from './turnChanges.copy.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
@@ -67,33 +68,37 @@ const COPY = defineCopy(
 
 /**
  * Reads the turn's list the first time the card comes into view, and again when the record moves or something else moved
- * on while it stays in view. The card's root element changes with its state, so the observer follows the element.
+ * on while it stays in view. The card's root element changes with its state, so each one is observed as it mounts; it is
+ * not kept in state, which would draw the conversation twice whenever a card comes or goes.
  */
 function useTurnList(sessionId: string, record: TurnChanges | undefined, revision: string) {
   const api = useApi()
-  const [element, setElement] = useState<HTMLElement | null>(null)
   const [seen, setSeen] = useState(false)
   // A settled turn that changed nothing has nothing to list.
   const turnId = record?.files === 0 ? undefined : record?.turnId
-  const search = turnId !== undefined ? new URLSearchParams({ scope: 'turn', turn: turnId }).toString() : undefined
+  const search = turnId !== undefined ? turnListSearch(turnId) : undefined
   const cacheKey = search !== undefined ? `${sessionId}\0${search}` : undefined
   const [fetched, setFetched] = useState<{ key: string; list: ChangeList }>()
+  const [failed, setFailed] = useState<string>()
   // A run that just ended is read as running until the Host has recorded it, and refreshing does not move the session.
   const recorded = `${record?.state}:${record?.files}:${record?.undone}`
-  useEffect(() => {
-    if (!element || seen) return undefined
-    if (typeof IntersectionObserver !== 'function') {
-      setSeen(true)
-      return undefined
-    }
-    const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) setSeen(true)
-    })
-    observer.observe(element)
-    return () => {
-      observer.disconnect()
-    }
-  }, [element, seen])
+  const cardRef = useCallback(
+    (element: HTMLElement | null) => {
+      if (!element || seen) return undefined
+      if (typeof IntersectionObserver !== 'function') {
+        setSeen(true)
+        return undefined
+      }
+      const observer = new IntersectionObserver(entries => {
+        if (entries.some(entry => entry.isIntersecting)) setSeen(true)
+      })
+      observer.observe(element)
+      return () => {
+        observer.disconnect()
+      }
+    },
+    [seen],
+  )
   useEffect(() => {
     if (search === undefined || cacheKey === undefined) {
       setFetched(undefined)
@@ -101,17 +106,28 @@ function useTurnList(sessionId: string, record: TurnChanges | undefined, revisio
     }
     if (!seen) return undefined
     const controller = new AbortController()
+    setFailed(undefined)
     void fetchChangeListShared(api, sessionId, search, controller.signal)
       .then(answer => {
         if (!controller.signal.aborted) setFetched({ key: cacheKey, list: answer })
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (!controller.signal.aborted) setFailed(cacheKey)
+      })
     return () => {
       controller.abort()
     }
   }, [seen, sessionId, search, cacheKey, recorded, revision, api])
   const list = cacheKey === undefined ? undefined : fetched?.key === cacheKey ? fetched.list : changeListCache.get(cacheKey)
-  return { list, cardRef: setElement }
+  // The Host recorded files for a settled turn and their list is still to come: the card will stand here.
+  const awaited =
+    list === undefined
+    && cacheKey !== undefined
+    && failed !== cacheKey
+    && record?.state === 'settled'
+    && (record.files ?? 0) > 0
+    && !record.undone
+  return { list, cardRef, awaited }
 }
 
 function Stat({ add, del }: { add: number | undefined; del: number | undefined }) {
@@ -273,7 +289,7 @@ export function TurnCards({
   const { undo: undoGate, offline = false, refresh } = useContext(TurnSummaryOptions)
   const link = useChangesLink()
   const usable = enabled ? record : undefined
-  const { list, cardRef } = useTurnList(sessionId, usable, revision)
+  const { list, cardRef, awaited } = useTurnList(sessionId, usable, revision)
   const [open, setOpen] = useState(false)
   const [phase, setPhase] = useState<UndoPhase>('idle')
   // The record it arrived against: the Host's record takes over once it has moved on.
@@ -414,7 +430,8 @@ export function TurnCards({
   // A record with files is still a reason to read its list, though the turn's own rows say nothing about them.
   if (!hasRow && produced.length === 0)
     return (
-      <div ref={cardRef}>
+      // While its list is read the card's place is kept, so the card is drawn into it instead of pushing the conversation.
+      <div ref={cardRef} className={awaited ? 'turn-cards' : undefined} data-awaited={awaited ? '' : undefined}>
         <PartialNote list={list} />
         {notes}
       </div>

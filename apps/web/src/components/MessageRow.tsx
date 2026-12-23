@@ -1,6 +1,6 @@
 import { UserText } from './MentionedText.tsx'
 import { MessageAttachments } from './MessageAttachments.tsx'
-import { createContext, Fragment, memo, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import { GitFork, RotateCcw } from 'lucide-react'
 import { splitChangeNote, type HarnessInfo, type Message } from '@latch-code/protocol'
 import { MessageContent, ReasoningContent } from '../MessageContent.tsx'
@@ -11,7 +11,7 @@ import { parseDuration, parseTime, useHostNow, useTicker } from '../core/hostClo
 import { useLocale } from '../core/i18n.ts'
 import { absoluteTime, formatDuration, messageTime } from '../format.ts'
 import { useHeightTransition } from '../hooks/useHeightTransition.ts'
-import { observeSize } from '../hooks/sharedResize.ts'
+import { useTallBubble } from '../hooks/useTallBubble.ts'
 import { usePacedText } from '../hooks/usePacedText.ts'
 import { useLasting } from '../hooks/useMounted.ts'
 import { MarkTile } from './BrandTile.tsx'
@@ -40,6 +40,7 @@ import {
   AlertGlyph,
   UndoGlyph,
   CloseGlyph,
+  useLiveMount,
 } from '@latch-code/ui'
 
 /** Times of the live reply's reasoning, which the Host reports on the detail while it streams. */
@@ -286,9 +287,6 @@ export function AuthorLine({
   )
 }
 
-/** A bubble taller than this clamps behind a fade with 「显示全部」. */
-const BUBBLE_CLAMP = 176
-
 export const TurnEditLocked = createContext(false)
 
 function EditTurnButton({ message, onEdit }: { message: Message; onEdit: (message: Message) => void }) {
@@ -334,7 +332,6 @@ function UserMessage({
   const bubble = useRef<HTMLDivElement>(null)
   const prompt = useRef<HTMLDivElement>(null)
   const prepareBubble = useHeightTransition(bubble)
-  const [tall, setTall] = useState(false)
   const [whole, setWhole] = useState(false)
   // What an undo told the engine sits in front of the words the person wrote; it is a record, not part of the bubble.
   const { note, text } = sourceText !== undefined ? { text: sourceText } : splitChangeNote(message.text.slice(ownTextStart(message)))
@@ -346,14 +343,7 @@ function UserMessage({
     && !message.importContext
     && !message.accountSeed
     && !message.fileRefs?.length
-  useLayoutEffect(() => {
-    const element = bubble.current
-    if (!element || alwaysFits) return
-    setTall(element.scrollHeight > BUBBLE_CLAMP + 1)
-    return observeSize(element, entry => {
-      if (entry.contentRect.height > 0) setTall(entry.contentRect.height >= BUBBLE_CLAMP && element.scrollHeight > BUBBLE_CLAMP + 1)
-    })
-  }, [alwaysFits, message.text, sourceText])
+  const tall = useTallBubble(bubble, alwaysFits, message.text, sourceText)
   return (
     <article
       className="message message-user"
@@ -389,7 +379,7 @@ function UserMessage({
       {message.origin === 'conversation-reference' && <p className="message-change-note">{COPY.readReference}</p>}
       <MessageAttachments attachments={message.attachments} />
       {(sourceText ?? message.text) && (
-        <div className="user-bubble" data-clamped={!alwaysFits && tall && !whole ? '' : undefined}>
+        <div className="user-bubble" data-clamped={tall && !whole ? '' : undefined}>
           <div className="user-bubble-text" ref={bubble}>
             {sourceText === undefined && message.forkContext && message.nativeFork && !message.forkContext.moved && (
               // The harness forked its own record: the text record was not sent, so there is none to show.
@@ -437,7 +427,7 @@ function UserMessage({
               {sourceText !== undefined ? <VisibleText text={text} /> : <UserText text={text} refs={message.fileRefs} />}
             </div>
           </div>
-          {!alwaysFits && tall && (
+          {tall && (
             <button
               type="button"
               className="user-bubble-more"
@@ -548,6 +538,7 @@ function AssistantMessage({
 }) {
   const isStreaming = streaming && !frozen
   const text = usePacedText(message.text, isStreaming)
+  const arrived = useLiveMount()
   const stream = useRef<HTMLDivElement>(null)
   useStreamingLayer(stream, observeStream && isStreaming && !!message.text)
   const wasStreamingRef = useRef(isStreaming)
@@ -567,6 +558,7 @@ function AssistantMessage({
   return (
     <article
       className={`message message-assistant ${isStreaming ? 'is-live' : ''}`}
+      data-arrived={arrived ? '' : undefined}
       data-message-id={message.id}
       aria-label={streaming ? COPY.live : undefined}>
       <MessageAttachments attachments={message.attachments} output inline />

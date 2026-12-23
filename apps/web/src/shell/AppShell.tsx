@@ -23,7 +23,7 @@ import {
   Backdrop,
   Button,
   IconButton,
-  LiveChanges,
+  LiveScope,
   LayerHistory,
   Modal,
   ResizeHandle,
@@ -67,6 +67,7 @@ import { CodeSideQuestions } from '../conversation/CodeSideQuestions.tsx'
 import { useShellLayout } from './useShellLayout.tsx'
 import { useSshPanels } from './useSshPanels.tsx'
 import { ComputerFeedback } from '../components/Computers.tsx'
+import { useOpeningReferences } from '../components/FileReferences.tsx'
 import { PhoneComputer, SidebarComputer, TabletRail, WorkbenchConnection } from './WorkbenchNav.tsx'
 import { UsageEntry } from '../usage/UsageEntry.tsx'
 import { ShellUpdateCheck } from './UpdateCheck.tsx'
@@ -93,7 +94,7 @@ type Harness = ReturnType<typeof useHarness>
  * while one of them is in front. Each of those is this component again as a `layer`, with no frame of its own.
  */
 export function AppShell({
-  harness,
+  harness: source,
   snapshot,
   layer = false,
   stage,
@@ -103,12 +104,15 @@ export function AppShell({
   layer?: boolean
   stage?: ReactNode
 }) {
+  const waits = useOpeningReferences(source.selectedId, source.detail, snapshot.catalog?.features?.filePreview === true)
+  const harness = waits ? { ...source, detail: null } : source
   const shell = useShellLayout({ harness, snapshot, layer })
   const [baseStageAnchor, setBaseStageAnchor] = useState<{ left: number; right?: number; bottom: number } | null>(null)
   const {
     phoneSession: selectedPhoneSession,
     phoneReview,
     folding,
+    columnPlaced,
     route,
     setRoute,
     appShell,
@@ -571,7 +575,7 @@ export function AppShell({
     <FileOpenContext.Provider value={catalog?.features?.filePreview ? openFile : undefined}>
       <DetachedPlace.Provider value={catalog?.features?.terminal === true && !phone ? DETACHED : undefined}>
         <LayerHistory value={phone || shell.marketplace ? openLayer : null}>
-          <LiveChanges value={harness.resyncs}>
+          <LiveScope epoch={harness.resyncs}>
             <div
               ref={appShell}
               className={`app-shell viewport-${viewport}`}
@@ -584,6 +588,7 @@ export function AppShell({
               data-embedded-stage={shell.layer ? '' : undefined}
               data-remote-stage={shell.remoteStageActive ? '' : undefined}
               data-folding={folding ? '' : undefined}
+              data-placed={columnPlaced ? '' : undefined}
               data-sidebar={sidebarColumn || layer ? (sidebarCollapsed ? 'collapsed' : 'open') : undefined}
               data-inspector={columnOpen && !shell.marketplace ? (placement?.kind === 'sheet' ? 'sheet' : 'open') : undefined}
               data-home-inspector={shell.homeInspectorOpen && !shell.marketplace ? '' : undefined}
@@ -762,7 +767,7 @@ export function AppShell({
                 />
               )}
               <OnStage away={offStage}>
-                <LiveChanges value={conversationEpoch}>
+                <LiveScope epoch={conversationEpoch}>
                   {(!phone || phoneSession) && (
                     <main
                       ref={main}
@@ -920,7 +925,7 @@ export function AppShell({
                       onReset={resetInspector}
                     />
                   )}
-                </LiveChanges>
+                </LiveScope>
                 <TerminalDock shell={shell} />
                 {(start || coveredHome) && (
                   <section
@@ -1135,7 +1140,7 @@ export function AppShell({
               {!layer && <EditLeaveGuard />}
               {!layer && <EditorChooser />}
             </div>
-          </LiveChanges>
+          </LiveScope>
         </LayerHistory>
       </DetachedPlace.Provider>
     </FileOpenContext.Provider>

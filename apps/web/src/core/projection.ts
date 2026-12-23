@@ -175,6 +175,12 @@ export class ProjectionGuard {
    */
   private readonly ahead = new Map<string, ReadDetail & { cost: number }>()
   private aheadCost = 0
+  /**
+   * A newer read of one session held in `recent`, made as its row is pressed or rested on: opening the session admits
+   * it over the held detail in the same step, so a session that moved on while the page looked elsewhere is first drawn
+   * as it is now. It counts against the same budget, belongs to one session at a time, and goes with its ETag.
+   */
+  private fresher: { id: string; detail: TaskDetail; cost: number } | null = null
   /** Last HTTP content ETag per session under the current authority, for conditional `GET /tasks/:id` (`304`). */
   private readonly etags = new Map<string, string>()
   private authority = 0
@@ -208,6 +214,7 @@ export class ProjectionGuard {
     this.recentCost = 0
     this.ahead.clear()
     this.aheadCost = 0
+    this.fresher = null
     this.etags.clear()
     this.authority++
   }
@@ -221,7 +228,12 @@ export class ProjectionGuard {
     const previous = this.displayed
     const aheadOf = sessionId !== null ? (this.ahead.get(sessionId) ?? null) : null
     if (aheadOf && sessionId !== null) this.dropAhead(sessionId)
-    const saved = warm && sessionId !== null ? (this.recent.get(sessionId) ?? aheadOf ?? undefined) : undefined
+    const held = warm && sessionId !== null ? this.recent.get(sessionId) : undefined
+    const saved = held ?? (warm ? (aheadOf ?? undefined) : undefined)
+    // Only over the detail it was read to follow; any other selection ends it.
+    const fresher = held && this.fresher?.id === sessionId ? this.fresher.detail : undefined
+    if (!fresher) this.dropFresher()
+    this.fresher = null
     if (saved) this.dropRecent(saved.detail.summary.id)
     this.sessionId = sessionId
     this.reset()
@@ -235,7 +247,18 @@ export class ProjectionGuard {
         this.trimRecent(RECENT_DETAILS)
       }
     }
-    return saved && this.accept(this.capture(), saved.detail, saved.source) ? saved.detail : null
+    if (!saved || !this.accept(this.capture(), saved.detail, saved.source)) return null
+    if (!fresher) return saved.detail
+    // Joined after the older rows the held detail carries, exactly as the read this selection starts would be.
+    const joined = this.admit(this.capture(), fresher)
+    if (!joined && sessionId !== null) this.etags.delete(sessionId)
+    return joined ?? saved.detail
+  }
+  /** Ends a newer read that was not opened. Its ETag names that read, not the detail still held, so it goes too. */
+  private dropFresher(): void {
+    if (!this.fresher) return
+    this.etags.delete(this.fresher.id)
+    this.fresher = null
   }
   private dropRecent(sessionId: string): void {
     const entry = this.recent.get(sessionId)
@@ -257,10 +280,16 @@ export class ProjectionGuard {
       if (this.recent.has(id)) this.dropAhead(id)
     }
     this.trimAhead()
+    if (this.fresher && (!this.recent.has(this.fresher.id) || this.recentCost + this.aheadCost + this.fresher.cost > RECENT_DETAIL_BUDGET))
+      this.dropFresher()
   }
-  /** Whether a read ahead of `sessionId` could add anything: it is neither open nor already held. */
+  /**
+   * Whether a read ahead of `sessionId` could add anything: it is not open, and not already read ahead. A session held
+   * from an earlier visit is read again, since it may have moved on; the read is conditional, so one that did not costs
+   * no body.
+   */
   wantsAhead(sessionId: string): boolean {
-    return sessionId !== this.sessionId && !this.recent.has(sessionId) && !this.ahead.has(sessionId)
+    return sessionId !== this.sessionId && !this.ahead.has(sessionId)
   }
   aheadTicket(): AheadTicket {
     return { authority: this.authority, instanceId: this.instanceId }
@@ -273,7 +302,17 @@ export class ProjectionGuard {
   keepAhead(ticket: AheadTicket, detail: TaskDetail): boolean {
     const id = detail.summary.id
     if (!this.currentAhead(ticket)) return false
-    if (detail.sync?.instanceId !== this.instanceId || id === this.sessionId || this.recent.has(id)) return false
+    if (detail.sync?.instanceId !== this.instanceId || id === this.sessionId) return false
+    const held = this.recent.get(id)
+    if (held) {
+      // The same or an older revision adds nothing to what is held, and must not take over its ETag.
+      if ((held.detail.sync?.revision ?? -1) >= (detail.sync?.revision ?? -1)) return false
+      const cost = detailCost(detail)
+      this.dropFresher()
+      if (cost > MAX_SINGLE_DETAIL_COST || this.recentCost + this.aheadCost + cost > RECENT_DETAIL_BUDGET) return false
+      this.fresher = { id, detail, cost }
+      return true
+    }
     const cost = detailCost(detail)
     if (cost > MAX_SINGLE_DETAIL_COST || this.recentCost + cost > RECENT_DETAIL_BUDGET) return false
     this.dropAhead(id)
@@ -286,11 +325,14 @@ export class ProjectionGuard {
   conditionalOf(sessionId: string): { detail: TaskDetail; etag: string } | undefined {
     const etag = this.etags.get(sessionId)
     if (!etag) return undefined
-    const detail =
-      this.displayed?.detail.summary.id === sessionId
-        ? this.displayed.detail
-        : (this.recent.get(sessionId)?.detail ?? this.ahead.get(sessionId)?.detail)
+    const detail = this.held(sessionId)
     return detail ? { detail, etag } : undefined
+  }
+  /** The newest detail this page holds of a session, open or not. */
+  held(sessionId: string): TaskDetail | undefined {
+    if (this.displayed?.detail.summary.id === sessionId) return this.displayed.detail
+    if (this.fresher?.id === sessionId) return this.fresher.detail
+    return this.recent.get(sessionId)?.detail ?? this.ahead.get(sessionId)?.detail
   }
   /** Records the Host's content ETag for `sessionId` under the current authority. */
   rememberEtag(sessionId: string, etag: string | undefined): void {
@@ -306,6 +348,7 @@ export class ProjectionGuard {
   forget(sessionId: string): void {
     this.dropAhead(sessionId)
     this.dropRecent(sessionId)
+    if (this.fresher?.id === sessionId) this.fresher = null
     this.etags.delete(sessionId)
     if (this.sessionId === sessionId) this.reset()
   }
@@ -326,6 +369,8 @@ export class ProjectionGuard {
       this.dropAhead(id)
       this.etags.delete(id)
     }
+    // Held only beside its session's recent detail: when the listing ended that one, this goes with it.
+    if (this.fresher && !this.recent.has(this.fresher.id)) this.dropFresher()
     if (current === null || !selected || listed.has(current) || (selected.detail.sync?.revision ?? -1) > snapshot.revision) return null
     this.sessionId = null
     this.etags.delete(current)

@@ -100,6 +100,7 @@ import { VisibleText } from './VisibleText.tsx'
 import { transcriptMarkdown } from '../exportMarkdown.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { wholeDetail } from '../core/sessionHistory.ts'
+import { useRunEnd } from '../hooks/useRunEnd.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useLiveDetail, type LiveDetail } from '../core/liveDetail.ts'
 import {
@@ -1552,11 +1553,7 @@ export const Transcript = memo(function Transcript({
     if (!openFile) return
     prewarmSessionMedia(api, latestDetailRef.current)
   }, [openFile, detailSessionId, detailMessageCount, api])
-  const wasActiveRef = useRef(active)
-  useEffect(() => {
-    if (wasActiveRef.current && !active) clearPlainFileMedia(detailSessionId)
-    wasActiveRef.current = active
-  }, [active, detailSessionId])
+  useRunEnd(detailSessionId, active, () => clearPlainFileMedia(detailSessionId))
   // Stable, so the subagent rows under it do not draw again with every render of the page.
   const stopSubagent = useStableCallback((subagentId: string) => onStopSubagent!(subagentId))
   const inspectSubagent = useStableCallback((subagentId: string, opener?: HTMLElement) => onInspectSubagent!(subagentId, opener))

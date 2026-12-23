@@ -21,6 +21,8 @@ import { ChangesLinkContext } from '../src/conversation/changesLink.ts'
 import { pillLabels, TurnCards } from '../src/conversation/TurnCards.tsx'
 import { buildNotificationCenter, emptyNotificationLedger } from '../src/core/notificationCenter.ts'
 import { approvalActions } from '../src/core/permissions.ts'
+import { HostScope } from '../src/core/hostScope.tsx'
+import { fakeHostApi } from './host-api.ts'
 import { bindSessionCacheAuthority, changeListCache } from '../src/core/sessionCache.ts'
 import { diffCounts, diffLines } from '../src/diff.ts'
 import { createStreamingMarkdown } from '../src/markdown/renderBlocks.tsx'
@@ -158,6 +160,64 @@ describe('TurnCards flat file chips for <= 3 changed files', () => {
     } finally {
       twoFiles.unmount()
       bindSessionCacheAuthority(null)
+    }
+  })
+})
+
+describe('a turn card whose files are still being read', () => {
+  it('keeps its place until the list comes, and gives it up when the list cannot be read', async () => {
+    vi.stubGlobal('IntersectionObserver', undefined)
+    bindSessionCacheAuthority('host-1:dev-1:all')
+    let answer!: (list: ChangeList) => void
+    let refuse!: (error: Error) => void
+    const api = fakeHostApi()
+    api.mockImplementation(
+      () =>
+        new Promise<ChangeList>((resolve, reject) => {
+          answer = resolve
+          refuse = reject
+        }) as Promise<never>,
+    )
+    const card = (turnId: string, files: number) =>
+      createElement(HostScope, {
+        api,
+        children: createElement(
+          ChangesLinkContext.Provider,
+          { value: { open: vi.fn() } },
+          createElement(TurnCards, {
+            sessionId: 'sess-2',
+            turn: emptyTurn,
+            record: makeTurnRecord(turnId, files),
+            revision: 'r1',
+            enabled: true,
+            engine: 'Claude Code',
+            active: false,
+            outputs: undefined,
+          }),
+        ),
+      })
+    const view = mount(card('turn-7', 2))
+    try {
+      expect(view.container.querySelector('.turn-cards[data-awaited]')).not.toBeNull()
+      expect(view.container.querySelector('.changed-files')).toBeNull()
+      await act(async () => {
+        answer(makeChangeList('turn-7', 2))
+      })
+      expect(view.container.querySelector('[data-awaited]')).toBeNull()
+      expect(view.container.querySelector('.turn-cards .changed-files')).not.toBeNull()
+      // A turn that changed nothing has no card to wait for.
+      view.rerender(card('turn-8', 0))
+      expect(view.container.querySelector('[data-awaited]')).toBeNull()
+      view.rerender(card('turn-9', 3))
+      expect(view.container.querySelector('.turn-cards[data-awaited]')).not.toBeNull()
+      await act(async () => {
+        refuse(new Error('offline'))
+      })
+      expect(view.container.querySelector('[data-awaited]')).toBeNull()
+    } finally {
+      view.unmount()
+      bindSessionCacheAuthority(null)
+      vi.unstubAllGlobals()
     }
   })
 })

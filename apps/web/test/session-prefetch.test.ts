@@ -102,7 +102,12 @@ it('reads a session ahead of its opening, one at a time and never on a hidden pa
     expect(reads.map(read => read.path)).toEqual(['tasks/third?history=tail', 'tasks/next?history=tail'])
     expect(reads[0]!.signal?.aborted).toBe(true)
     expect(reads[1]!.signal?.aborted).toBe(false)
+    // What a press asks about it waits for the read under way, and finds what is held afterwards.
+    const early = harness.aheadDetail('next')
     await act(async () => reads[1]!.answer(detail('next')))
+    expect((await early)?.summary.id).toBe('next')
+    expect((await harness.aheadDetail('next'))?.summary.id).toBe('next')
+    expect(await harness.aheadDetail('third')).toBeUndefined()
 
     // Opening it draws what was read at once, marked as not yet confirmed, while the selection reads it again.
     await act(async () => harness.select('next'))
@@ -173,9 +178,24 @@ it('starts a read once the pointer has rested on a sidebar row, stops it on leav
     b!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'touch' }))
     expect(prefetch).toHaveBeenCalledTimes(3)
     b!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }))
-    expect(prefetch).toHaveBeenLastCalledWith('b')
+    expect(prefetch).toHaveBeenLastCalledWith('b', true)
     agent.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }))
-    expect(prefetch).toHaveBeenLastCalledWith('agent-chat-1')
+    expect(prefetch).toHaveBeenLastCalledWith('agent-chat-1', true)
+    // A press is told even after the rest has read the session: what it may ask differs.
+    pointer('pointerover', a!)
+    vi.advanceTimersByTime(ROW_REST_MS)
+    expect(prefetch).toHaveBeenLastCalledWith('a')
+    a!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }))
+    expect(prefetch).toHaveBeenLastCalledWith('a', true)
+
+    // The row opened before still has focus: pressing another row moves it, which must not end the read just begun.
+    b!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }))
+    expect(prefetch).toHaveBeenLastCalledWith('b', true)
+    a!.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: b! }))
+    pointer('pointerout', a!, 'mouse', null)
+    expect(prefetch).toHaveBeenLastCalledWith('b', true)
+    b!.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
+    expect(prefetch).toHaveBeenLastCalledWith(null)
   } finally {
     await act(async () => root.unmount())
     container.remove()
@@ -238,7 +258,8 @@ it('adopts the selected prefetch and lets a newer selection proceed while the pr
     await act(async () => harness.prefetch('next'))
     expect(reads.map(read => read.path)).toEqual(['tasks/next?history=tail'])
     holdSnapshot = true
-    await act(async () => harness.select('next'))
+    const onRead = vi.fn((read: TaskDetail) => read.summary.id)
+    await act(async () => harness.select('next', undefined, onRead))
     // The in-flight prefetch is adopted rather than aborted and duplicated.
     expect(reads.map(read => read.path)).toEqual(['tasks/next?history=tail'])
     expect(reads[0]!.signal?.aborted).toBe(false)
@@ -246,6 +267,8 @@ it('adopts the selected prefetch and lets a newer selection proceed while the pr
     // Resolving the adopted detail still waits for the matching snapshot before publishing.
     await act(async () => reads[0]!.answer(detail('next')))
     expect(harness.detail?.summary.id).not.toBe('next')
+    // What drawing it will need can be asked for meanwhile.
+    expect(onRead.mock.results.map(result => result.value)).toEqual(['next'])
 
     await act(async () => resolveHeldSnapshot?.(snapshot()))
     expect(harness.detail?.summary.id).toBe('next')
@@ -254,13 +277,14 @@ it('adopts the selected prefetch and lets a newer selection proceed while the pr
     // Keep the replacement streams opening while the person advances through two more rows.
     holdSnapshot = false
     await act(async () => harness.prefetch('third'))
-    await act(async () => harness.select('third'))
+    await act(async () => harness.select('third', undefined, onRead))
     expect(harness.connection).toBe('connected')
     const abandoned = reads.at(-1)!
     expect(abandoned.path).toBe('tasks/third?history=tail')
     expect(abandoned.signal?.aborted).toBe(false)
     await act(async () => harness.select('open'))
     expect(abandoned.signal?.aborted).toBe(true)
+    expect(onRead).toHaveBeenCalledTimes(1)
     expect(harness.detail?.summary.id).toBe('open')
     expect(harness.cachedDetail).toBe(false)
     expect(harness.connection).toBe('connected')
@@ -269,6 +293,108 @@ it('adopts the selected prefetch and lets a newer selection proceed while the pr
     container.remove()
   }
 })
+
+it.each(['answered', 'older', 'unlisted', 'restarted'] as const)(
+  'keeps the read begun with a selection when its listing answers the refresh the new subscription opens with: %s',
+  async outcome => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    let instanceId = 'host'
+    const listing = (revision: number, ids = ['open', 'next']): AppSnapshot => ({
+      ...snapshot(),
+      instanceId,
+      revision,
+      tasks: ids.map(summary),
+    })
+    const read = (id: string, revision: number): TaskDetail => ({ ...detail(id), sync: { instanceId, revision } })
+    const reads: Array<{ signal: AbortSignal | undefined; answer: (value: TaskDetail) => void }> = []
+    let held: ((value: AppSnapshot) => void) | undefined
+    let hold = false
+    let listed = 1
+    let listings = 0
+    vi.mocked(api).mockImplementation((path, options) => {
+      if (path === 'snapshot') {
+        listings++
+        if (!hold) return Promise.resolve(listing(listed))
+        hold = false
+        return new Promise<AppSnapshot>(resolve => {
+          held = resolve
+        })
+      }
+      if (path === 'tasks/open?history=tail') return Promise.resolve(read('open', listed))
+      return new Promise((resolve, reject) => {
+        reads.push({ signal: options?.signal, answer: resolve as (value: TaskDetail) => void })
+        options?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+      })
+    })
+    let handlers!: EventStreamHandlers
+    vi.mocked(connectEventStream).mockImplementation((_url, next) => {
+      handlers = next
+      return { open: true, close() {}, reconnect() {}, repair: () => false, suspend() {}, deferReconnect() {} }
+    })
+    let harness!: ReturnType<typeof useHarness>
+    function App() {
+      harness = useHarness(true)
+      return null
+    }
+    const refresh = (revision: number) =>
+      act(async () => handlers.onEvent({ event: 'refresh', data: JSON.stringify({ type: 'refresh', instanceId, revision }) }))
+    try {
+      await act(async () => root.render(createElement(App)))
+      await act(async () => handlers.onOpen())
+      await act(async () => harness.select('open'))
+      await act(async () => handlers.onOpen())
+      expect(harness.detail?.summary.id).toBe('open')
+      if (outcome === 'restarted') {
+        // A refresh of the old process is on record at a revision the new process, counting from zero, is far below.
+        listed = 90
+        await refresh(90)
+        instanceId = 'host-2'
+        listed = 2
+        await refresh(2)
+        await act(async () => handlers.onOpen())
+        expect(harness.snapshot?.instanceId).toBe('host-2')
+        expect(harness.detail?.summary.id).toBe('open')
+      }
+      const before = listings
+      const revision = listed + 4
+
+      // The selection reads its listing and its detail together; the subscription opens before the listing answers.
+      hold = true
+      await act(async () => harness.select('next'))
+      expect(reads.length).toBe(1)
+      await act(async () => handlers.onOpen())
+      await refresh(revision)
+      listed = revision
+      await act(async () => held!(listing(outcome === 'older' ? revision - 1 : revision, outcome === 'unlisted' ? ['open'] : undefined)))
+      if (outcome === 'older') {
+        // The listing may predate what the refresh tells of: the read is given up, and made again after a newer listing.
+        expect(reads[0]!.signal?.aborted).toBe(true)
+        expect(reads.length).toBe(2)
+        expect(listings - before).toBe(2)
+        await act(async () => reads[1]!.answer(read('next', revision)))
+        expect(harness.detail?.summary.id).toBe('next')
+        return
+      }
+      expect(reads[0]!.signal?.aborted).toBe(false)
+      expect(reads.length).toBe(1)
+      await act(async () => reads[0]!.answer(read('next', revision)))
+      if (outcome === 'unlisted') {
+        // A listing as new as the refresh, without the session: what was read under the listing before it stays unseen.
+        expect(harness.detail?.summary.id).not.toBe('next')
+        expect(harness.snapshot?.tasks.map(task => task.id)).toEqual(['open'])
+        return
+      }
+      expect(harness.detail?.summary.id).toBe('next')
+      expect(harness.cachedDetail).toBe(false)
+    } finally {
+      await act(async () => root.unmount())
+      container.remove()
+    }
+  },
+)
 
 it.each(['updated', 'failed', 'switched', 'revoked', 'following', 'offscreen'] as const)(
   'keeps revalidated history separate from the live tail: %s',

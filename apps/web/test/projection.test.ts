@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AppSnapshot, CurrentDevice, CustomAgent, HostView, TaskDetail } from '@latch-code/protocol'
+import {
+  emptyHistoryFacts,
+  type AppSnapshot,
+  type CurrentDevice,
+  type CustomAgent,
+  type HostView,
+  type Message,
+  type TaskDetail,
+} from '@latch-code/protocol'
 import { ApiTimeoutError, pageApi as api } from '../src/core/api.ts'
 import {
   AHEAD_LIMIT,
@@ -255,6 +263,111 @@ describe('authoritative stream projection', () => {
     expect(guard.keepAhead(guard.aheadTicket(), detail('f', 5))).toBe(true)
     guard.invalidate()
     expect(guard.wantsAhead('f')).toBe(true)
+  })
+
+  it('opens a held session on a newer read made as its row was pressed, and drops that read with any other selection', () => {
+    const guard = new ProjectionGuard()
+    guard.bind('host')
+    guard.select('left')
+    expect(guard.accept(guard.capture(), detail('left', 1))).toBe(true)
+    guard.rememberEtag('left', 'left-1')
+    guard.select('open')
+    expect(guard.accept(guard.capture(), detail('open', 2))).toBe(true)
+    // A held session is read again, conditionally on what is held; the same or an older revision adds nothing.
+    expect(guard.wantsAhead('left')).toBe(true)
+    expect(guard.conditionalOf('left')).toEqual({ detail: detail('left', 1), etag: 'left-1' })
+    expect(guard.keepAhead(guard.aheadTicket(), detail('left', 1))).toBe(false)
+    const newer = detail('left', 5)
+    expect(guard.keepAhead(guard.aheadTicket(), newer)).toBe(true)
+    guard.rememberEtag('left', 'left-5')
+    expect(guard.conditionalOf('left')).toEqual({ detail: newer, etag: 'left-5' })
+    // Opened, it is drawn as the newer read has it, and an older reply cannot undo that.
+    expect(guard.select('left', true)).toBe(newer)
+    expect(guard.conditionalOf('left')).toEqual({ detail: newer, etag: 'left-5' })
+    expect(guard.accept(guard.capture(), detail('left', 4))).toBe(false)
+
+    // Not opened: another selection ends it together with its ETag, and the session opens as it was held.
+    guard.select('open', true)
+    const later = detail('left', 9)
+    expect(guard.keepAhead(guard.aheadTicket(), later)).toBe(true)
+    guard.rememberEtag('left', 'left-9')
+    guard.select('other')
+    expect(guard.conditionalOf('left')).toBeUndefined()
+    expect(guard.select('left', true)).toBe(newer)
+
+    // An unlisted opening draws nothing and ends it; a whole listing without the session and a new authority drop it.
+    guard.select('open', true)
+    expect(guard.keepAhead(guard.aheadTicket(), later)).toBe(true)
+    expect(guard.select('left', false)).toBeNull()
+    guard.select('open', true)
+    expect(guard.select('left', true)).toBe(newer)
+    guard.select('open', true)
+    expect(guard.keepAhead(guard.aheadTicket(), later)).toBe(true)
+    guard.rememberEtag('left', 'left-9')
+    expect(guard.retain({ tasks: [detail('open', 10).summary], tasksComplete: true, revision: 10 })).toBeNull()
+    expect(guard.conditionalOf('left')).toBeUndefined()
+    expect(guard.select('left', true)).toBeNull()
+    const before = guard.aheadTicket()
+    guard.invalidate()
+    expect(guard.keepAhead(before, later)).toBe(false)
+  })
+
+  it('joins a newer read of a held session after its older rows only when the Host says they stand', () => {
+    const rows = (from: number, to: number): Message[] =>
+      Array.from({ length: to - from }, (_, index) => ({
+        id: `m${from + index}`,
+        role: 'assistant' as const,
+        text: `row ${from + index}`,
+        createdAt: '2026-01-01',
+      }))
+    // The session's last rows from `start`, as a read of its tail answers them.
+    const tail = (revision: number, start: number, total: number, earlierSince?: number): TaskDetail => ({
+      ...detail('left', revision),
+      messages: rows(start, total),
+      history: {
+        total,
+        start,
+        hasOlder: start > 0,
+        ...(start > 0 ? { cursor: `c${start}`, previousId: `m${start - 1}` } : {}),
+        earlier: emptyHistoryFacts(),
+        ...(earlierSince === undefined ? {} : { earlierSince }),
+      },
+    })
+    const held = () => {
+      const guard = new ProjectionGuard()
+      guard.bind('host')
+      guard.select('left')
+      expect(guard.accept(guard.capture(), tail(10, 0, 4))).toBe(true)
+      guard.select('open')
+      expect(guard.accept(guard.capture(), detail('open', 11))).toBe(true)
+      return guard
+    }
+    const ids = (shown: TaskDetail | null) => shown?.messages.map(message => message.id)
+
+    // The newer page starts where the held rows go on, and none before it changed since they were read: one history.
+    let guard = held()
+    expect(guard.keepAhead(guard.aheadTicket(), tail(12, 2, 6, 9))).toBe(true)
+    let shown = guard.select('left', true)
+    expect(ids(shown)).toEqual(['m0', 'm1', 'm2', 'm3', 'm4', 'm5'])
+    expect(shown?.messages.map(message => message.text)).toEqual(rows(0, 6).map(message => message.text))
+    expect(shown?.history).toMatchObject({ total: 6, start: 0, hasOlder: false })
+    expect(shown?.sync?.revision).toBe(12)
+
+    // It starts beyond where they end: nothing held joins on, and the session is drawn as that read alone.
+    guard = held()
+    expect(guard.keepAhead(guard.aheadTicket(), tail(12, 6, 9, 9))).toBe(true)
+    shown = guard.select('left', true)
+    expect(ids(shown)).toEqual(['m6', 'm7', 'm8'])
+    expect(shown?.history).toMatchObject({ total: 9, start: 6, hasOlder: true })
+
+    // A row before the page changed after the held ones were read, or the Host does not tell: they are not kept.
+    for (const earlierSince of [11, undefined]) {
+      guard = held()
+      expect(guard.keepAhead(guard.aheadTicket(), tail(12, 2, 6, earlierSince))).toBe(true)
+      shown = guard.select('left', true)
+      expect(ids(shown)).toEqual(['m2', 'm3', 'm4', 'm5'])
+      expect(shown?.history).toMatchObject({ total: 6, start: 2, hasOlder: true })
+    }
   })
 
   it('rejects older revisions, old Host instances and old selection generations, including A → B → A', () => {

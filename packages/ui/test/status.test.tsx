@@ -1,4 +1,5 @@
-import { StrictMode, type ReactNode } from 'react'
+import { StrictMode, useState, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { describe, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-react'
 import { Circle, CircleDot } from 'lucide-react'
@@ -6,6 +7,7 @@ import {
   Count,
   Icon,
   LiveChanges,
+  LiveScope,
   Spinner,
   StatusGlyph,
   StatusPill,
@@ -13,6 +15,7 @@ import {
   StatusWord,
   StatusWords,
   setReducedMotion,
+  useLiveMount,
   useLivePrevious,
   type SlotStatus,
   CheckGlyph,
@@ -523,5 +526,57 @@ it('animates nothing under reduced motion: changes show at once and every still 
     expect(screen.container.querySelector('.ui-status-slot')?.textContent).toBe('2 分钟')
     expect(screen.container.querySelector('.ui-count')?.textContent).toBe('3')
     expect(screen.container.querySelector('.ui-status-word .ui-spinner')).not.toBeNull()
+  })
+})
+
+describe('what mounted for a change the page saw', () => {
+  it('counts a mount only once its epoch has been on screen, never what came with a load or a session', async () => {
+    const live: Record<string, boolean> = {}
+    function Row({ name }: { name: string }) {
+      live[name] = useLiveMount()
+      return <span>{name}</span>
+    }
+    type Scene = { epoch: number | null; names: string[]; scoped?: boolean }
+    let show!: (scene: Scene) => void
+    function Page({ first }: { first: Scene }) {
+      const [scene, setScene] = useState(first)
+      show = next => {
+        flushSync(() => {
+          setScene(next)
+        })
+      }
+      const rows = scene.names.map(name => <Row key={name} name={name} />)
+      return scene.scoped === false ? (
+        <LiveChanges value={scene.epoch}>{rows}</LiveChanges>
+      ) : (
+        <LiveScope epoch={scene.epoch}>{rows}</LiveScope>
+      )
+    }
+    await render(<Page first={{ epoch: 1, names: ['loaded'] }} />)
+    await frames()
+    show({ epoch: 1, names: ['loaded', 'arrived'] })
+    // The epoch changes with what it brought, and what follows before its first frame belongs to the same load.
+    show({ epoch: 2, names: ['loaded', 'arrived', 'switched'] })
+    show({ epoch: 2, names: ['loaded', 'arrived', 'switched', 'same-frame'] })
+    await frames()
+    show({ epoch: 2, names: ['loaded', 'arrived', 'switched', 'same-frame', 'next'] })
+    // No epoch: the state on screen is a held copy, so nothing that mounts is an arrival.
+    show({ epoch: null, names: ['held'] })
+    await frames()
+    show({ epoch: null, names: ['held', 'held-next'] })
+    expect(live).toEqual({
+      loaded: false,
+      arrived: true,
+      switched: false,
+      'same-frame': false,
+      next: true,
+      held: false,
+      'held-next': false,
+    })
+
+    await render(<Page first={{ epoch: 1, names: ['bare'], scoped: false }} />)
+    await frames()
+    show({ epoch: 1, names: ['bare', 'bare-next'], scoped: false })
+    expect(live['bare-next']).toBe(false)
   })
 })

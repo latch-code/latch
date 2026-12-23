@@ -1,12 +1,22 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Message } from '@latch-code/protocol'
+import type { Message, TaskDetail } from '@latch-code/protocol'
 import { MessageContent } from '../src/MessageContent.tsx'
-import { KnownFiles, KnownFilesContext, toolFileTargets } from '../src/components/FileReferences.tsx'
+import {
+  bindKnownFilesAuthority,
+  FileReferences,
+  KnownFiles,
+  KnownFilesContext,
+  prewarmFileReferences,
+  toolFileTargets,
+} from '../src/components/FileReferences.tsx'
+import { HostScope } from '../src/core/hostScope.tsx'
+import { FileOpenContext } from '../src/preview/fileContext.ts'
 import { ToolCard } from '../src/components/ToolCard.tsx'
 import type { FileKnownResult } from '../src/core/shell.ts'
 import { codePathCandidate } from '../src/fileReference.ts'
+import { fakeHostApi } from './host-api.ts'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -166,6 +176,33 @@ describe('asking main which references are files', () => {
     expect(batches).toHaveLength(3)
   })
 
+  it('keeps no answer from a question that failed, so its references are asked about again when next wanted', async () => {
+    vi.useFakeTimers()
+    let failing = true
+    const { known, batches } = store(['out/deck.pptx'], paths =>
+      failing ? { status: 'failed', code: 'shell-failed' } : { status: 'ok', known: paths.filter(path => path === 'out/deck.pptx') },
+    )
+    const changes = vi.fn()
+    known.subscribe(changes)
+    known.want('out/deck.pptx')
+    known.want('missing.ts')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(batches).toHaveLength(1)
+    expect(known.answer('out/deck.pptx')).toBeUndefined()
+    expect(changes).not.toHaveBeenCalled()
+    // The session is opened once the Host answers again, and its rows want the same reference.
+    failing = false
+    known.want('out/deck.pptx')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(batches.at(-1)).toEqual(['out/deck.pptx'])
+    expect(known.isFile('out/deck.pptx')).toBe(true)
+    // What nothing wanted again is asked about with the others when a turn settles.
+    known.recheck()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(batches.at(-1)).toEqual(['missing.ts'])
+    expect(known.answer('missing.ts')).toBe('unavailable')
+  })
+
   it('draws a chip for inline code the Host says is a file, and leaves other code and a streaming reply as code', async () => {
     vi.useFakeTimers()
     const { known } = store(['out/deck.pptx'])
@@ -185,6 +222,60 @@ describe('asking main which references are files', () => {
     expect(within(known, createElement(MessageContent, { text: '```\nout/deck.pptx\n```' }))).not.toContain('data-file-chip')
     // Without the desktop app's answers every reference stays code.
     expect(renderToStaticMarkup(createElement(MessageContent, { text: '`out/deck.pptx`' }))).toContain('<code>out/deck.pptx</code>')
+  })
+
+  it('asks about the references of a session read ahead, newest reply first, so its first render draws their chips', async () => {
+    vi.useFakeTimers()
+    const asked: string[][] = []
+    const api = fakeHostApi()
+    api.mockImplementation(async (_path, options) => {
+      const { paths } = options!.body as { paths: string[] }
+      asked.push(paths)
+      return { files: paths.map(input => ({ input, status: input === 'missing.ts' ? 'missing' : 'ok' })) } as never
+    })
+    bindKnownFilesAuthority('host')
+    try {
+      const say = (id: string, role: Message['role'], text: string): Message => ({ id, role, text })
+      const detail = (status: 'idle' | 'running', messages: Message[]): TaskDetail => ({
+        summary: { harnessId: 'standard', id: 'ahead', title: 'ahead', status, updatedAt: '2026-01-01' },
+        messages,
+        approvals: [],
+        liveText: '',
+        cursor: 1,
+      })
+      const settled = [
+        say('u1', 'user', '看 `prompt.md`'),
+        say('a1', 'assistant', '改了 `src/old.ts`。\n```sh\ncat `fenced.ts`\n```\n'),
+        say('a2', 'assistant', '已写入 `out/deck.pptx`，见 `missing.ts` 与 `npm run build`。'),
+      ]
+      // A reply still being written is asked about when it settles, as on screen.
+      prewarmFileReferences(api, detail('running', [...settled, say('a3', 'assistant', '正在写 `live.ts`')]))
+      // Sent in this very task: the render that needs the answer may start with the next one.
+      expect(asked).toHaveLength(1)
+      await vi.runAllTimersAsync()
+      expect(api.mock.calls.map(call => call[0])).toEqual(['tasks/ahead/files/resolve'])
+      expect(asked).toEqual([['out/deck.pptx', 'missing.ts', 'src/old.ts']])
+      const html = renderToStaticMarkup(
+        createElement(HostScope, {
+          api,
+          children: createElement(FileOpenContext.Provider, {
+            value: () => {},
+            children: createElement(FileReferences, {
+              sessionId: 'ahead',
+              active: false,
+              children: createElement(MessageContent, { text: settled[2]!.text }),
+            }),
+          }),
+        }),
+      )
+      expect(html).toContain('<span class="file-chip-folders">out/</span><span class="file-chip-name">deck.pptx</span>')
+      expect(html).toContain('<code>missing.ts</code>')
+      prewarmFileReferences(api, detail('idle', settled))
+      await vi.runAllTimersAsync()
+      expect(asked).toHaveLength(1)
+    } finally {
+      bindKnownFilesAuthority(null)
+    }
   })
 
   it("asks about a finished tool's files only, and draws its chips only once the row is opened", async () => {

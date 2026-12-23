@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { TurnChanges } from '@latch-code/protocol'
 import { sameData, type Turn } from '../conversation.ts'
-import { fetchTurnChangesShared, forgetSessionChangesCache } from '../core/sessionCache.ts'
+import { changeListCache, fetchChangeListShared, fetchTurnChangesShared, forgetSessionChangesCache } from '../core/sessionCache.ts'
 import type { HostApi } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { registerAuthorityHandler } from '../core/authorityRegistry.ts'
-import { matchTurnChanges } from './turnChanges.ts'
+import { takeReadAhead } from '../core/readAheadBudget.ts'
+import { matchTurnChanges, turnListSearch } from './turnChanges.ts'
 
 const NONE: ReadonlyMap<string, TurnChanges> = new Map()
 /** A run just settled may take a while to be recorded: the Host snapshots its folders first, up to its own time limit per folder. */
@@ -14,10 +15,14 @@ const SETTLE_RETRIES = 40
 /** Coming back to the page re-reads the records, for what another device did; flicking between windows should not. */
 const RETURN_INTERVAL = 30_000
 const TURN_CHANGES_CACHE_LIMIT = 32
+/** How many of a session's last recorded turns have their file lists read ahead: the cards that stand at its foot. */
+const PREWARM_LISTS = 3
 
 let turnChangesAuthority: string | null = null
 /** By `api.scope` + session. */
 const turnChangesCache = new Map<string, { sessionId: string; revision: string; turns: TurnChanges[] }>()
+/** Sessions whose records are being read ahead, by the same key: a rest and the press after it ask once. */
+const prewarming = new Set<string>()
 
 /** Purges cached per-turn change records synchronously whenever Host authority or device scope changes. */
 export function bindTurnChangesAuthority(authority: string | null): void {
@@ -51,6 +56,32 @@ function writeCachedTurnChanges(api: HostApi, sessionId: string, revision: strin
     if (oldest === undefined) break
     turnChangesCache.delete(oldest)
   }
+}
+
+/**
+ * Reads a session's records as it is about to be opened, and the file lists of its last turns' cards, so those cards
+ * are drawn with its first frame instead of pushing the conversation a frame later. Kept without a revision: the
+ * opened session reads again against its own. `ahead`: the session is only rested on or pressed, not opened, so these
+ * requests come out of the budget for reading ahead.
+ */
+export function prewarmTurnChanges(api: HostApi, sessionId: string, ahead = false): void {
+  const authority = turnChangesAuthority
+  const key = api.scope + sessionId
+  if (authority === null || turnChangesCache.has(key) || prewarming.has(key)) return
+  if (ahead && !takeReadAhead(1 + PREWARM_LISTS)) return
+  prewarming.add(key)
+  void fetchTurnChangesShared(api, sessionId)
+    .finally(() => prewarming.delete(key))
+    .then(turns => {
+      if (turnChangesAuthority !== authority || turnChangesCache.has(key)) return
+      writeCachedTurnChanges(api, sessionId, '', turns)
+      const listed = turns.filter(turn => turn.state === 'settled' && (turn.files ?? 0) > 0 && !turn.undone).slice(-PREWARM_LISTS)
+      for (const turn of listed) {
+        const search = turnListSearch(turn.turnId)
+        if (!changeListCache.get(`${sessionId}\0${search}`)) void fetchChangeListShared(api, sessionId, search).catch(() => undefined)
+      }
+    })
+    .catch(() => undefined)
 }
 
 type ChangesWriter = 'conversation' | 'panel'

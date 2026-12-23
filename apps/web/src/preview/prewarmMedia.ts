@@ -5,7 +5,10 @@ import { linkTarget, referenceText } from '../fileReference.ts'
 import { mediaTypeOf, type MediaKind } from './fileImages.ts'
 import { prewarmAttachments, prewarmFileMedia } from './mediaCache.ts'
 
+/** How far back to look: replies and prompts that stand at the foot of the conversation. A turn's tool calls are many
+ * and fold into one row, so they are passed over without using this up. */
 const PREWARM_TAIL_MESSAGES = 12
+const PREWARM_SCAN_LIMIT = 240
 const PREWARM_MAX_REFS = 24
 const PREWARM_MAX_ATTACHMENTS = 24
 // Match Markdown `![alt](target)` and `[label](target)` outside fenced code blocks.
@@ -59,14 +62,16 @@ export function prewarmSessionMedia(api: HostApi, detail: TaskDetail): void {
   const sessionId = detail.summary.id
   const messages = detail.messages
   if (!sessionId || messages.length === 0) return
-  const start = Math.max(0, messages.length - PREWARM_TAIL_MESSAGES)
+  const start = Math.max(0, messages.length - PREWARM_SCAN_LIMIT)
+  let standing = 0
   const attachments: Array<{ attachment: AttachmentRef; type: MediaKind }> = []
   const fileRefs: string[] = []
   const seenRefs = new Set<string>()
 
   // Scan newest-first so what sits at the bottom of the conversation warms first.
-  for (let i = messages.length - 1; i >= start; i--) {
+  for (let i = messages.length - 1; i >= start && standing < PREWARM_TAIL_MESSAGES; i--) {
     const message = messages[i]!
+    if (message.role !== 'tool') standing++
     if (message.attachments?.length && attachments.length < PREWARM_MAX_ATTACHMENTS) {
       for (const ref of message.attachments) {
         const type = tileType(ref)

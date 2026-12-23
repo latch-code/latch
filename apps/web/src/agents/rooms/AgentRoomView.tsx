@@ -67,10 +67,10 @@ import { FileOpenContext, FolderOpenContext } from '../../preview/fileContext.ts
 import { FilePreview } from '../../preview/FilePreview.tsx'
 import { useHeightTransition } from '../../hooks/useHeightTransition.ts'
 import { discardAttachmentTray } from '../../hooks/useAttachments.ts'
-import { observeSize } from '../../hooks/sharedResize.ts'
 import { useStableCallback } from '../../hooks/useStableCallback.ts'
 import { useDelayedFlag, useSteady } from '../../hooks/useSteady.ts'
 import { useLasting } from '../../hooks/useMounted.ts'
+import { useTallBubble } from '../../hooks/useTallBubble.ts'
 import { ReplyViewport } from '../../MessageContent.tsx'
 import { backdropLevel } from '../../preferences.ts'
 import { WorkbenchDecision } from '../../shell/WorkbenchDecision.tsx'
@@ -825,9 +825,6 @@ const RoomSessionRefCards = memo(function RoomSessionRefCards({
   )
 })
 
-/** Same height threshold as Code session's UserMessage: taller bubbles clamp behind a fade with 「显示全部」. */
-const BUBBLE_CLAMP = 176
-
 interface RoomPersonMessageProps {
   roomId: string
   message: AgentRoomMessage
@@ -871,7 +868,6 @@ const RoomPersonMessage = memo(
     const bubbleRef = useRef<HTMLDivElement>(null)
     const prepareBubble = useHeightTransition(bubbleRef)
     const [shown, setShown] = useState(false)
-    const [tall, setTall] = useState(false)
     const [whole, setWhole] = useState(false)
     const slowSending = useDelayedFlag(message.status === 'sending', 500)
     const sessionLabels = useMemo(
@@ -881,14 +877,7 @@ const RoomPersonMessage = memo(
     const roomFileSession = useMemo<FileSessionInfo>(() => ({ id: roomId }), [roomId])
     const hasBubbleBody = Boolean(message.text || replyPreview)
     const alwaysFits = message.text.length <= 24 && !message.text.includes('\n') && !replyPreview
-    useLayoutEffect(() => {
-      const element = bubbleRef.current
-      if (!element || alwaysFits) return
-      setTall(element.scrollHeight > BUBBLE_CLAMP + 1)
-      return observeSize(element, entry => {
-        if (entry.contentRect.height > 0) setTall(entry.contentRect.height >= BUBBLE_CLAMP && element.scrollHeight > BUBBLE_CLAMP + 1)
-      })
-    }, [alwaysFits, message.text, replyPreview])
+    const tall = useTallBubble(bubbleRef, alwaysFits, message.text, replyPreview)
     return (
       <article
         className="message message-user agent-room-msg agent-room-msg-person"
@@ -913,7 +902,7 @@ const RoomPersonMessage = memo(
           </FileSession.Provider>
         )}
         {hasBubbleBody && (
-          <div className="user-bubble agent-room-person-bubble" data-clamped={!alwaysFits && tall && !whole ? '' : undefined}>
+          <div className="user-bubble agent-room-person-bubble" data-clamped={tall && !whole ? '' : undefined}>
             <div className="user-bubble-text" ref={bubbleRef}>
               {replyPreview
                 && (replyPreview.messageId ? (
@@ -955,7 +944,7 @@ const RoomPersonMessage = memo(
                 />
               )}
             </div>
-            {!alwaysFits && tall && (
+            {tall && (
               <button
                 type="button"
                 className="user-bubble-more"
@@ -2401,7 +2390,7 @@ export function AgentRoomView({
 
   return (
     <GenerativeUiActionContext.Provider value={generativeUiActions}>
-      <GenerativeUiStageProvider key={roomId}>
+      <GenerativeUiStageProvider scope={roomId}>
         <div className="agent-room-shell" data-drawer={drawerOpen ? 'open' : 'closed'} data-in-titlebar={inTitlebar ? '' : undefined}>
           {inTitlebar && shell.titleSlot && createPortal(<div className="agent-room-titlebar-inner">{headerContent}</div>, shell.titleSlot)}
           <div className="agent-room-main">

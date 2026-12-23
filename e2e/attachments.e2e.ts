@@ -347,6 +347,9 @@ describe('private attachments through the composer', () => {
       })
       await openSession(page, other.sessionId)
       await page.locator('.transcript').getByText('阅读另一条会话', { exact: true }).first().waitFor()
+      // Off the list: a row that comes to rest under the pointer is read ahead, and what such a read brings of the first
+      // session would join its newest page to the rows this tab already holds.
+      await page.mouse.move(800, 450)
       for (let turn = 1; turn <= 14; turn++) {
         await bridge.prompt(sessionId, `后续第 ${turn} 轮`, randomUUID())
         await idle(sessionId)

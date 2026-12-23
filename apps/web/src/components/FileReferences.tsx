@@ -5,6 +5,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
@@ -13,6 +14,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { Toast } from '@latch-code/ui'
+import { useRunEnd } from '../hooks/useRunEnd.ts'
 import { FileOpenContext } from '../preview/fileContext.ts'
 import { drawableMedia, mediaTypeOf } from '../preview/fileImages.ts'
 import { isImageLoaded, peekFileMediaThumb, resolveFileMediaCached } from '../preview/mediaCache.ts'
@@ -20,9 +22,9 @@ import { resolvedFolder } from '../preview/treeFiles.ts'
 import type { HostApi } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { registerAuthorityHandler } from '../core/authorityRegistry.ts'
-import type { FileKind, FileMention, Message } from '@latch-code/protocol'
+import type { FileKind, FileMention, Message, TaskDetail } from '@latch-code/protocol'
 import { FILE_COPY } from '../core/securityCopy.ts'
-import { referenceName } from '../fileReference.ts'
+import { codePathCandidate, referenceName } from '../fileReference.ts'
 import { MediaPreview } from './MediaPreview.tsx'
 import { shellFiles, type FileKnownResult } from '../core/shell.ts'
 import { useLasting } from '../hooks/useMounted.ts'
@@ -35,8 +37,13 @@ import { toolKind } from '../icons.tsx'
 const BATCH = 64
 /** References one session's view keeps track of. */
 const TRACKED_LIMIT = 512
-/** How long the view gathers references before it asks. */
+/** How long the view gathers references before it asks again. */
 const GATHER_MS = 120
+/**
+ * A view's first references are all asked for in the commit that draws them: one turn of the event loop gathers them, so
+ * a session just opened turns its paths into chips a frame or two after it is drawn, not a visible moment later.
+ */
+const FIRST_GATHER_MS = 0
 const BUSY_RETRY_MS = 500
 const BUSY_RETRIES = 5
 
@@ -79,10 +86,15 @@ export class KnownFiles {
   private readonly answers = new Map<string, PathAnswer>()
   private readonly queued = new Set<string>()
   private readonly asking = new Set<string>()
+  /** References whose question did not get through. They have no answer: wanted again, they are asked again. */
+  private readonly unanswered = new Set<string>()
   private readonly listeners = new Set<() => void>()
   private readonly pathListeners = new Map<string, Set<() => void>>()
   private readonly pathVersions = new Map<string, number>()
+  private readonly waiting = new Set<{ paths: readonly string[]; done: () => void }>()
   private timer: ReturnType<typeof setTimeout> | undefined
+  /** When the last question was sent: references wanted soon after it gather for the next one. */
+  private askedAt = -Infinity
   private busy = 0
   private closed = false
   version = 0
@@ -165,21 +177,57 @@ export class KnownFiles {
     path = rootId ? `${rootId}\0${path}` : path
     if (this.closed || this.answers.has(path) || this.asking.has(path) || this.queued.has(path)) return
     if (this.answers.size + this.asking.size + this.queued.size >= TRACKED_LIMIT) return
+    this.unanswered.delete(path)
     this.queued.add(path)
-    this.schedule(GATHER_MS)
+    this.schedule(this.asking.size === 0 && performance.now() - this.askedAt >= GATHER_MS ? FIRST_GATHER_MS : GATHER_MS)
+  }
+
+  /** Asks about `paths` in this very task: a timer would wait for the render that the answer is to be ready for. */
+  wantNow(paths: readonly string[]): void {
+    for (const path of paths) this.want(path)
+    if (this.queued.size === 0 || this.asking.size > 0 || this.busy > 0) return
+    clearTimeout(this.timer)
+    this.timer = undefined
+    void this.ask()
   }
 
   /** After a turn the same name may be a file, a directory or gone. Older desktop shells only recognise files. */
   recheck(includeFiles = false): void {
     for (const [path, answer] of this.answers) if ((includeFiles || answer !== 'file') && !this.asking.has(path)) this.queued.add(path)
+    for (const path of this.unanswered) if (!this.asking.has(path)) this.queued.add(path)
+    this.unanswered.clear()
     if (this.queued.size > 0) this.schedule(GATHER_MS)
+  }
+
+  private open(path: string): boolean {
+    return !this.closed && (this.queued.has(path) || this.asking.has(path))
+  }
+
+  /** Resolves once none of `paths` is waiting for the Host, answered or not. */
+  whenAsked(paths: readonly string[]): Promise<void> {
+    if (!paths.some(path => this.open(path))) return Promise.resolve()
+    return new Promise(done => this.waiting.add({ paths, done }))
+  }
+
+  private wake(): void {
+    for (const entry of this.waiting) {
+      if (entry.paths.some(path => this.open(path))) continue
+      this.waiting.delete(entry)
+      entry.done()
+    }
   }
 
   close(): void {
     this.closed = true
+    this.wake()
     clearTimeout(this.timer)
     this.listeners.clear()
     this.pathListeners.clear()
+  }
+
+  /** A view on screen is drawing from these answers. */
+  watched(): boolean {
+    return this.listeners.size > 0 || this.pathListeners.size > 0
   }
 
   private schedule(delay: number): void {
@@ -191,6 +239,7 @@ export class KnownFiles {
   }
 
   private async ask(): Promise<void> {
+    this.askedAt = performance.now()
     const first = [...this.queued][0] ?? ''
     const rootId = first.includes('\0') ? first.slice(0, first.indexOf('\0')) : undefined
     const batch = [...this.queued].filter(path => (rootId ? path.startsWith(`${rootId}\0`) : !path.includes('\0'))).slice(0, BATCH)
@@ -212,6 +261,15 @@ export class KnownFiles {
       return
     }
     this.busy = 0
+    // A question that failed on the way (no connection, too many requests, a busy main process) says nothing about its
+    // references. Recorded as not files, a session read ahead at such a moment would open without its path chips.
+    if (result.status === 'failed' || result.status === 'busy') {
+      if (this.unanswered.size + batch.length > TRACKED_LIMIT) this.unanswered.clear()
+      for (const path of batch) this.unanswered.add(path)
+      this.wake()
+      if (this.queued.size > 0) this.schedule(GATHER_MS)
+      return
+    }
     const found = new Set(result.status === 'ok' ? result.known : [])
     const changedKeys: string[] = []
     for (const path of batch) {
@@ -222,6 +280,7 @@ export class KnownFiles {
       this.answers.set(path, answer)
     }
     if (changedKeys.length > 0) this.notifyKeys(changedKeys)
+    this.wake()
     if (this.queued.size > 0) this.schedule(GATHER_MS)
   }
 }
@@ -369,13 +428,93 @@ function acquireKnownFiles(api: HostApi, sessionId: string, known: Known, mode: 
   }
   const store = new KnownFiles(sessionId, known)
   knownFilesCache.set(key, { sessionId, known, store })
-  while (knownFilesCache.size > KNOWN_FILES_CACHE_LIMIT) {
-    const oldestKey = knownFilesCache.keys().next().value
-    if (oldestKey === undefined) break
-    knownFilesCache.get(oldestKey)?.store.close()
+  // Sessions read ahead take a place without being opened, so the oldest may be the one on screen: it stays.
+  for (const [oldestKey, entry] of [...knownFilesCache]) {
+    if (knownFilesCache.size <= KNOWN_FILES_CACHE_LIMIT) break
+    if (entry.store === store || entry.store.watched()) continue
+    entry.store.close()
     knownFilesCache.delete(oldestKey)
   }
   return { store, cached: true }
+}
+
+/** A fenced block, whose backticks are not inline code. */
+const FENCED = /^[^\S\n]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[^\S\n]*\1[^\n]*$|(?![\s\S]))/gmu
+const INLINE_CODE = /`([^`\n]+)`/gu
+
+/** What a detail's replies name in inline code, the newest reply first and one batch at most. */
+function namedPaths(detail: TaskDetail): string[] {
+  const messages = detail.messages
+  // A reply still being written is left for when it settles, as on screen.
+  const live = detail.summary.status === 'running' ? messages.length - 1 : -1
+  const paths = new Set<string>()
+  for (let index = messages.length - 1; index >= 0 && paths.size < BATCH; index--) {
+    const message = messages[index]!
+    if (message.role !== 'assistant' || index === live || !message.text.includes('`')) continue
+    for (const match of message.text.replace(FENCED, '').matchAll(INLINE_CODE)) {
+      const path = codePathCandidate(match[1]!)
+      if (path !== undefined) paths.add(path)
+      if (paths.size >= BATCH) break
+    }
+  }
+  return [...paths]
+}
+
+/**
+ * Asks about a detail's references as its session is pressed or its detail read, so the session draws its path chips
+ * with its first frame instead of wrapping those lines again when the answer comes. Only where the Host answers
+ * (`FileOpenContext`), and never for a session merely rested on: the Host records each file it tells a device about.
+ */
+export function prewarmFileReferences(api: HostApi, detail: TaskDetail): void {
+  if (knownFilesAuthority === null) return
+  const paths = namedPaths(detail)
+  if (paths.length > 0) acquireKnownFiles(api, detail.summary.id, apiKnown(api), 'api').store.wantNow(paths)
+}
+
+/** How long a session's first drawing may wait for its references: a Host nearby answers well within it. */
+export const OPENING_HOLD_MS = 120
+
+/**
+ * Whether the page should treat `detail` as not read yet, a moment longer. A session's detail can be here before the
+ * Host has said which of its paths are files (a tap, the palette, a notification, a quick click), and lines would wrap
+ * again under the reader's eyes. The first drawing of a session just opened waits for those answers behind the loading
+ * surface, `OPENING_HOLD_MS` at most, so the conversation is drawn once; what a drawn session names later never hides
+ * it. A press asks ahead, and a session opened before has its answers, so neither usually waits. `answers`: the Host
+ * answers about files here (`FileOpenContext`).
+ */
+export function useOpeningReferences(sessionId: string | null, detail: TaskDetail | null, answers: boolean): boolean {
+  const api = useApi()
+  /** The session whose conversation is on screen. */
+  const drawn = useRef<string | null>(null)
+  const [, drawNow] = useReducer((count: number) => count + 1, 0)
+  const read = detail?.summary.id === sessionId ? sessionId : null
+  const paths = read !== null && answers && drawn.current !== read && knownFilesAuthority !== null ? namedPaths(detail!) : []
+  const store = paths.length > 0 ? knownFilesCache.get(`${api.scope}${read}\0api`)?.store : undefined
+  const waits = paths.some(path => store?.answer(path) === undefined)
+  const asked = useRef(paths)
+  asked.current = paths
+  useLayoutEffect(() => {
+    if (!waits || read === null) {
+      drawn.current = read
+      return
+    }
+    const { store } = acquireKnownFiles(api, read, apiKnown(api), 'api')
+    store.wantNow(asked.current)
+    let ended = false
+    const end = () => {
+      if (ended) return
+      ended = true
+      drawn.current = read
+      drawNow()
+    }
+    const timer = setTimeout(end, OPENING_HOLD_MS)
+    void store.whenAsked(asked.current).then(end)
+    return () => {
+      ended = true
+      clearTimeout(timer)
+    }
+  }, [api, sessionId, read, waits])
+  return waits
 }
 
 /**
@@ -400,11 +539,7 @@ export function FileReferences({ sessionId, active, children }: { sessionId: str
       acquired.store.close()
     }
   }, [acquired])
-  const wasActive = useRef(active)
-  useEffect(() => {
-    if (wasActive.current && !active) store?.recheck(!!preview)
-    wasActive.current = active
-  }, [active, store, preview])
+  useRunEnd(sessionId, active, () => store?.recheck(!!preview))
   return (
     <KnownFilesContext.Provider value={store}>
       <FileMediaContext.Provider value={previewMedia}>{children}</FileMediaContext.Provider>

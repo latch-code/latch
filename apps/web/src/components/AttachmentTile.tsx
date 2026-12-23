@@ -2,7 +2,15 @@ import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type ReactNod
 import { AudioLines, FileArchive, FileCode, FileSpreadsheet, FileText, Film, Image as ImageGlyph, Play } from 'lucide-react'
 import { Icon, FileGlyph, type IconComponent } from '@latch-code/ui'
 import { ATTACHMENT_FILE_BYTES, type AttachmentRef } from '@latch-code/protocol'
-import { invalidateMediaUrl, isImageLoaded, markImageLoaded, unmarkImageLoaded, useMediaLoadSlot } from '../preview/mediaCache.ts'
+import {
+  invalidateMediaUrl,
+  isImageLoaded,
+  markImageLoaded,
+  peekVideoFrame,
+  rememberVideoFrame,
+  unmarkImageLoaded,
+  useMediaLoadSlot,
+} from '../preview/mediaCache.ts'
 import { VisibleText } from './VisibleText.tsx'
 
 /** What a tile shows: the media itself where a browser can draw it, else a typed tile with the file's extension. */
@@ -211,13 +219,20 @@ function Media({
       </>
     )
   if (activeSrc && broken !== activeSrc && type === 'video') {
+    // The frame this tile drew before stands in until the video has it again: no skeleton on the way back to a session.
+    const poster = peekVideoFrame(activeSrc)?.poster
     const videoLoaded = videoReadySrc === activeSrc
     return (
       <>
-        {!videoLoaded && <span className="attachment-tile-skeleton ui-skeleton" aria-hidden="true" />}
+        {poster ? (
+          // An image decodes with the frame that draws it; a video's own poster would come a frame later.
+          <img data-loaded="" data-instant="" src={poster} alt="" decoding="sync" draggable={false} />
+        ) : (
+          !videoLoaded && <span className="attachment-tile-skeleton ui-skeleton" aria-hidden="true" />
+        )}
         <video
           ref={videoRef}
-          data-loaded={videoLoaded ? '' : undefined}
+          data-loaded={videoReadySrc === activeSrc ? '' : undefined}
           src={activeSrc}
           muted
           playsInline
@@ -231,7 +246,11 @@ function Media({
             video.currentTime = Math.min(0.1, video.duration / 2 || 0)
           }}
           onLoadedData={() => setVideoReadySrc(activeSrc)}
-          onSeeked={() => setVideoReadySrc(activeSrc)}
+          onSeeked={event => {
+            // The frame the tile settles on, not the one at zero it may pass through.
+            rememberVideoFrame(activeSrc, event.currentTarget)
+            setVideoReadySrc(activeSrc)
+          }}
           onError={() => {
             invalidateMediaUrl(activeSrc)
             setBroken(activeSrc)
@@ -329,7 +348,9 @@ export const AttachmentTile = forwardRef<HTMLButtonElement, AttachmentTileProps>
   },
   ref,
 ) {
-  const [duration, setDuration] = useState<number>()
+  const [read, setDuration] = useState<number>()
+  // A video's length is known from the last time this tile was drawn, before its metadata is read again.
+  const duration = read ?? (type === 'video' ? peekVideoFrame(src)?.duration : undefined)
   useAudioDuration(src, type === 'audio', setDuration)
   const { head, tail } = nameParts(name)
   const face = (
