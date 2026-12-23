@@ -20,7 +20,8 @@ enum PhoneTheme {
     static let muted = Color(uiMuted)
     /** WCAG AA >= 4.5:1 tertiary ink matching web tokens without dropping below readable contrast. */
     static let faint = dynamic(0x6E6E77, 0x8B8B95)
-    static let canvas = dynamic(0xFFFFFF, 0x111113)
+    static let uiCanvas = uiDynamic(0xFFFFFF, 0x111113)
+    static let canvas = Color(uiCanvas)
     static let raised = dynamic(0xFFFFFF, 0x18181B)
     /** Elevated card and floating surface tokens so dark-mode cards & banners separate cleanly from canvas. */
     static let card = dynamic(0xFFFFFF, 0x222226)

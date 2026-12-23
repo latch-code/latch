@@ -41,7 +41,7 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
         privacy = application.connectedScenes.compactMap { scene in
             guard let scene = scene as? UIWindowScene, scene.activationState != .background else { return nil }
             let window = UIWindow(windowScene: scene), controller = UIViewController()
-            controller.view.backgroundColor = .systemBackground
+            controller.view.backgroundColor = PhoneTheme.uiCanvas
             window.rootViewController = controller; window.windowLevel = .alert + 1
             window.isUserInteractionEnabled = false; window.isHidden = false
             return window
@@ -53,7 +53,18 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
         PhonePush.shared.invalidateBadgeMemo()
         PhonePush.shared.refreshAuthorizationStatus()
         beforeUncover?()
-        for window in privacy { window.isHidden = true }; privacy.removeAll()
+        let leaving = privacy
+        privacy.removeAll()
+        guard !UIAccessibility.isReduceMotionEnabled else {
+            for window in leaving { window.isHidden = true }
+            return
+        }
+        // Only the way out fades. Going inactive again meanwhile puts up a new, opaque cover at once, above these.
+        UIView.animate(withDuration: 0.15, delay: 0, options: [.curveEaseOut]) {
+            for window in leaving { window.alpha = 0 }
+        } completion: { _ in
+            for window in leaving { window.isHidden = true }
+        }
     }
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         // The token is private input for the encrypted registration hook, never a notification body or log value.
