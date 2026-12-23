@@ -6,6 +6,7 @@ import {
   type CustomAgentSummary,
   type Message,
   type TaskDetail,
+  type TaskHistory,
   type TaskHistoryPage,
   type TaskStateEvent,
   type TaskSummary,
@@ -148,12 +149,29 @@ function detailCost(detail: TaskDetail): number {
   return cost
 }
 
+/** When the whole history is too large, keep the tail with the first fill page if possible, then the tail alone.
+ * Only use page boundaries the Host actually supplied, with the matching cursor and earlier facts. */
+function cacheableDetail(detail: TaskDetail, boundaries: readonly TaskHistory[]) {
+  const cost = detailCost(detail)
+  if (cost <= MAX_SINGLE_DETAIL_COST) return { detail, cost }
+  if (!detail.history) return undefined
+  for (const history of boundaries) {
+    if (!history.cursor || history.total !== detail.history.total) continue
+    const offset = history.start - detail.history.start
+    if (offset <= 0 || offset >= detail.messages.length || detail.messages[offset - 1]?.id !== history.previousId) continue
+    const newest = { ...detail, messages: detail.messages.slice(offset), history }
+    const reduced = detailCost(newest)
+    if (reduced <= MAX_SINGLE_DETAIL_COST) return { detail: newest, cost: reduced }
+  }
+  return undefined
+}
+
 /** Selection generations and Host-scoped revisions protect async replacements. */
 export class ProjectionGuard {
   private generation = 0
   private revision = -1
   private sourcePriority = 0
-  private displayed: ReadDetail | null = null
+  private displayed: (ReadDetail & { boundaries: readonly TaskHistory[] }) | null = null
   /** The last join of older rows held with a newer page, so a frame that changes only text keeps the same rows. */
   private joined: { incoming: readonly Message[]; count: number; messages: Message[] } | null = null
   /** The next paged detail replaces what is held instead of joining it: the older rows may no longer be the session's. */
@@ -239,11 +257,11 @@ export class ProjectionGuard {
     this.reset()
     // Once per switch, never on a text delta: the detail in use can be larger than the warm cache.
     if (previous) {
-      const cost = detailCost(previous.detail)
-      if (cost <= MAX_SINGLE_DETAIL_COST && cost <= RECENT_DETAIL_BUDGET) {
+      const cached = cacheableDetail(previous.detail, previous.boundaries)
+      if (cached) {
         this.dropAhead(previous.detail.summary.id)
-        this.recent.set(previous.detail.summary.id, { ...previous, cost })
-        this.recentCost += cost
+        this.recent.set(previous.detail.summary.id, { ...cached, source: previous.source })
+        this.recentCost += cached.cost
         this.trimRecent(RECENT_DETAILS)
       }
     }
@@ -403,9 +421,16 @@ export class ProjectionGuard {
       this.sourcePriority = priority
     } else if (this.revision >= 0) return
     this.noteRewrites(detail, outside)
+    // A 304 advances sync while reusing the entire displayed history, not just the original HTTP page.
+    const boundaries =
+      this.displayed?.detail.messages === detail.messages && this.displayed.detail.history === detail.history
+        ? this.displayed.boundaries
+        : detail.history?.hasOlder
+          ? [detail.history]
+          : []
     const shown = this.join(detail, outside, continuous ? undefined : before)
     this.dropRecent(detail.summary.id)
-    this.displayed = { detail: shown, source }
+    this.displayed = { detail: shown, source, boundaries }
     this.trimRecent(RECENT_DETAILS - 1)
     return shown
   }
@@ -498,10 +523,12 @@ export class ProjectionGuard {
     for (const id of added) ids.add(id)
     this.heldIds = { messages, ids }
     // The count is the shown state's: the page may have been read while newer rows arrived.
-    const detail: TaskDetail = { ...held.detail, messages, history: { ...page.history, total: history.total } }
+    const earlier = { ...page.history, total: history.total }
+    const detail: TaskDetail = { ...held.detail, messages, history: earlier }
     const incoming = this.joined?.messages === held.detail.messages ? this.joined.incoming : held.detail.messages
     this.joined = { incoming, count: messages.length - incoming.length, messages }
-    this.displayed = { ...held, detail }
+    const boundaries = held.boundaries.length === 1 && earlier.hasOlder ? [earlier, ...held.boundaries] : held.boundaries
+    this.displayed = { ...held, detail, boundaries }
     return detail
   }
   /** Whether a change after the page was read covers it: then it holds rows as they no longer are. */

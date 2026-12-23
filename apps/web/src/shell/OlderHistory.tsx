@@ -38,6 +38,8 @@ const COPY = defineCopy(
 export const OLDER_NEAR = 1.25
 /** Older pages read one after another without the reader moving, at most. */
 export const OLDER_CHAIN = 3
+/** Give a nearby Host a chance to fill a short first frame. Never make reading the tail depend on a slow older page. */
+const FIRST_FILL_MS = 120
 
 type Held = Pick<TaskDetail, 'summary' | 'history'>
 type Rows = Pick<TaskDetail, 'messages' | 'history'>
@@ -100,9 +102,8 @@ function fillsPane(scroller: HTMLElement): boolean {
 
 /**
  * Reads older whole turns while the reader is near the top of a session that holds only its newest pages
- * (docs/STREAMING.md#分段读取历史). A page too short for the pane waits behind the loading surface for the turns above
- * it. Once the pane is full, at most three more pages are read before the next gesture. A failed read reveals the rows
- * held and offers a retry.
+ * (docs/STREAMING.md#分段读取历史). A slow first page fills in above an already readable tail. Once the pane is full,
+ * at most three more pages are read before the next gesture. A failed read reveals the rows held and offers a retry.
  */
 export function useOlderHistory(detail: TaskDetail | null, reading: Reading, visible: boolean, authority: string) {
   const sessionId = detail?.summary.id ?? null
@@ -119,12 +120,27 @@ export function useOlderHistory(detail: TaskDetail | null, reading: Reading, vis
   /** The session whose rows do not fill the pane yet. The ref is what the state was last set to. */
   const [short, setShort] = useState<string | null>(null)
   const waits = useRef<string | null>(null)
-  const preparing = visible && older && !refreshing && short === sessionId && !load.failed
+  const [aligned, setAligned] = useState<string | null>(null)
+  if (aligned !== null && aligned !== sessionId) setAligned(null)
+  const alignLatest = sessionId !== null && aligned === sessionId
+  const preparing = visible && older && !refreshing && short === sessionId && !load.failed && !alignLatest
 
   useLayoutEffect(() => {
     chain.current = 0
     presented.current = null
   }, [sessionId])
+
+  useLayoutEffect(() => {
+    if (!preparing || sessionId === null) return undefined
+    // One deadline per opening, independent of how many pages or stream updates arrive meanwhile. Keep this alignment
+    // for the visit even if the last page is still short: jumping to the top would move the words under the reader.
+    const timer = setTimeout(() => {
+      if (waits.current !== sessionId) return
+      presented.current = sessionId
+      setAligned(sessionId)
+    }, FIRST_FILL_MS)
+    return () => clearTimeout(timer)
+  }, [preparing, sessionId])
 
   useLayoutEffect(() => {
     if (!visible || !refreshing || sessionId === null || load.loading) return
@@ -173,8 +189,6 @@ export function useOlderHistory(detail: TaskDetail | null, reading: Reading, vis
     }
 
     // Decided before paint, once the reading position is set in the same commit: before that, every reader is at the top.
-    // A cold short page takes the loading surface of the detail request until the pane is full, or until the Host
-    // confirms the beginning of the conversation.
     const cancel = readAfterCommit(check)
     const resize = new ResizeObserver(schedule)
     resize.observe(element)
@@ -189,7 +203,7 @@ export function useOlderHistory(detail: TaskDetail | null, reading: Reading, vis
       if (frame !== null) cancelAnimationFrame(frame)
     }
   }, [scroller, sessionId, older, start, load.loading, load.failed, visible, refreshing])
-  return { preparing, refresh }
+  return { preparing, refresh, alignLatest }
 }
 
 /**

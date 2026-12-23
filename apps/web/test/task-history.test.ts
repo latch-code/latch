@@ -8,7 +8,7 @@ import {
   type TaskStateEvent,
 } from '@latch-code/protocol'
 import { pageApi } from '../src/core/api.ts'
-import { ProjectionGuard } from '../src/core/projection.ts'
+import { MAX_SINGLE_DETAIL_COST, ProjectionGuard } from '../src/core/projection.ts'
 import { bodyOnlyChange } from '../src/core/liveDetail.ts'
 import { TaskStreamProjection } from '../src/core/taskStream.ts'
 import {
@@ -252,6 +252,44 @@ describe('paged history in the projection', () => {
     guard.select('session-b')
     expect(guard.select(SESSION, true)).toBe(read)
   })
+
+  it.each(['filled', 'oversized', 'advanced', 'revalidated'] as const)(
+    'keeps the verified %s tail when older pages exceed the cache limit',
+    mode => {
+      const all = rows(12)
+      all[mode === 'oversized' ? 5 : 1].text = 'x'.repeat(MAX_SINGLE_DETAIL_COST / 2)
+      const guard = new ProjectionGuard()
+      guard.bind('host')
+      guard.select(SESSION)
+      const ticket = guard.capture()
+      const opened = tail(all, 8, 1)
+      guard.admit(ticket, opened)
+      joinedOf(guard.prepend(ticket, page(all, 4, 8)))
+      const whole = joinedOf(guard.prepend(ticket, page(all, 0, 4)))
+      let expected = mode === 'oversized' ? opened : tail(all, 4, 1)
+      if (mode === 'advanced') {
+        all.push(...rows(2, 12))
+        expected = tail(all, 10, 2)
+        guard.admit(ticket, expected, 'stream')
+      } else if (mode === 'revalidated') {
+        // A 304 reuses the displayed rows, including the pages prepended since the HTTP response.
+        expected = tail(all, 4, 2)
+        guard.admit(ticket, { ...whole, sync: expected.sync })
+      }
+      const start = expected.history!.start
+      guard.select('session-b')
+      const cached = guard.select(SESSION, true)
+      expect(cached?.history).toEqual(expected.history)
+      expect(cached?.messages.length).toBe(expected.messages.length)
+      expect(cached?.sync).toEqual(expected.sync)
+      expect(cached?.messages).toEqual(expected.messages)
+      const older = joinedOf(guard.prepend(guard.capture(), page(all, start - 2, start, 2)))
+      expect(ids(older.messages)).toEqual(ids(all.slice(start - 2)))
+      guard.select('session-b')
+      guard.invalidate()
+      expect(guard.select(SESSION, true)).toBeNull()
+    },
+  )
 })
 
 function state(detail: TaskDetail, stateSeq = 1): string {

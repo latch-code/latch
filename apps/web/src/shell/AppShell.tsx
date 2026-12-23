@@ -67,7 +67,6 @@ import { CodeSideQuestions } from '../conversation/CodeSideQuestions.tsx'
 import { useShellLayout } from './useShellLayout.tsx'
 import { useSshPanels } from './useSshPanels.tsx'
 import { ComputerFeedback } from '../components/Computers.tsx'
-import { useOpeningReferences } from '../components/FileReferences.tsx'
 import { PhoneComputer, SidebarComputer, TabletRail, WorkbenchConnection } from './WorkbenchNav.tsx'
 import { UsageEntry } from '../usage/UsageEntry.tsx'
 import { ShellUpdateCheck } from './UpdateCheck.tsx'
@@ -94,7 +93,7 @@ type Harness = ReturnType<typeof useHarness>
  * while one of them is in front. Each of those is this component again as a `layer`, with no frame of its own.
  */
 export function AppShell({
-  harness: source,
+  harness,
   snapshot,
   layer = false,
   stage,
@@ -104,8 +103,6 @@ export function AppShell({
   layer?: boolean
   stage?: ReactNode
 }) {
-  const waits = useOpeningReferences(source.selectedId, source.detail, snapshot.catalog?.features?.filePreview === true)
-  const harness = waits ? { ...source, detail: null } : source
   const shell = useShellLayout({ harness, snapshot, layer })
   const [baseStageAnchor, setBaseStageAnchor] = useState<{ left: number; right?: number; bottom: number } | null>(null)
   const {

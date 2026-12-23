@@ -294,7 +294,7 @@ it('adopts the selected prefetch and lets a newer selection proceed while the pr
   }
 })
 
-it.each(['answered', 'older', 'unlisted', 'restarted'] as const)(
+it.each(['answered', 'older', 'unlisted', 'restarted', 'manual', 'interrupted'] as const)(
   'keeps the read begun with a selection when its listing answers the refresh the new subscription opens with: %s',
   async outcome => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -367,6 +367,7 @@ it.each(['answered', 'older', 'unlisted', 'restarted'] as const)(
       expect(reads.length).toBe(1)
       await act(async () => handlers.onOpen())
       await refresh(revision)
+      if (outcome === 'manual') void harness.refresh()
       listed = revision
       await act(async () => held!(listing(outcome === 'older' ? revision - 1 : revision, outcome === 'unlisted' ? ['open'] : undefined)))
       if (outcome === 'older') {
@@ -380,6 +381,15 @@ it.each(['answered', 'older', 'unlisted', 'restarted'] as const)(
       }
       expect(reads[0]!.signal?.aborted).toBe(false)
       expect(reads.length).toBe(1)
+      if (outcome === 'interrupted') {
+        // A later withdrawal still has priority over the stalled detail.
+        await refresh(++listed)
+        expect(reads[0].signal?.aborted).toBe(true)
+        expect(listings - before).toBe(2)
+        await act(async () => reads[1].answer(read('next', listed)))
+        expect(harness.detail?.sync?.revision).toBe(listed)
+        return
+      }
       await act(async () => reads[0]!.answer(read('next', revision)))
       if (outcome === 'unlisted') {
         // A listing as new as the refresh, without the session: what was read under the listing before it stays unseen.
@@ -389,6 +399,11 @@ it.each(['answered', 'older', 'unlisted', 'restarted'] as const)(
       }
       expect(harness.detail?.summary.id).toBe('next')
       expect(harness.cachedDetail).toBe(false)
+      // Do not repeat both reads just for the opening refresh. A separate manual request must still be honored.
+      const expected = outcome === 'manual' ? 2 : 1
+      expect(listings - before).toBe(expected)
+      expect(reads).toHaveLength(expected)
+      if (outcome === 'manual') await act(async () => reads[1].answer(read('next', revision)))
     } finally {
       await act(async () => root.unmount())
       container.remove()

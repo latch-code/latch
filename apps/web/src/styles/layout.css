@@ -813,7 +813,19 @@ body {
   overflow: hidden;
   pointer-events: none;
 }
-.transcript-shell[data-preparing] :is(.transcript-content, .conversation-rail, .jump-latest) {
+@media (prefers-reduced-motion: no-preference) {
+  .transcript-loading {
+    animation: ui-fade-in var(--m-micro) var(--e-enter) var(--m-micro) backwards;
+  }
+}
+/* Reserve the missing history's space above a short tail. The newest rows stay put when it arrives. */
+@media screen {
+  .transcript-content[data-align-latest] {
+    min-height: 100%;
+    justify-content: flex-end;
+  }
+}
+.transcript-shell[data-preparing] :is(.transcript-content, .conversation-rail) {
   visibility: hidden;
 }
 .transcript-shell:has(> .conversation-rail) {
