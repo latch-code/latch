@@ -100,6 +100,7 @@ struct PhoneRootView: View {
         .onChange(of: model.staged) { _, _ in if ScreensStage.scanning { scan = true } }
         #endif
     }
+    private var opensPush: Bool { (push.hint != nil || push.pendingLocalTarget != nil) && model.pairing == nil }
     @ViewBuilder private func waiting(_ opening: Opening) -> some View {
         if opening == .conversation {
             // Debounced conversation outline: quick vault reopen swaps straight to the real session with zero flash.
@@ -133,9 +134,10 @@ struct PhoneRootView: View {
             if hasComputers {
                 RootTabs(addComputer: { scan = true }).modifier(PhoneQuestionReminders())
                     .overlay(alignment: .top) {
-                        if (push.hint != nil || push.pendingLocalTarget != nil) && model.pairing == nil {
-                            PushOpeningBanner(push: push)
+                        ZStack {
+                            if opensPush { PushOpeningBanner(push: push) }
                         }
+                        .animation(PhoneMotion.moving(.enter, reduce: reduceMotion), value: opensPush)
                     }
             }
             else {
