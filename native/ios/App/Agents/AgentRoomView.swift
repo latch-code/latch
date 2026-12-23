@@ -1316,6 +1316,8 @@ private struct RoomFrameTitle: View {
                                     .padding(.vertical, 1)
                                     .background(PhoneTheme.amber.opacity(0.14), in: Capsule())
                                     .lineLimit(1)
+                                    // The state is read whole; a long title gives way to it.
+                                    .fixedSize()
                             } else if !room.activeSpeakers.isEmpty {
                                 Text("回应中")
                                     .font(.caption2.weight(.semibold))
@@ -1324,6 +1326,7 @@ private struct RoomFrameTitle: View {
                                     .padding(.vertical, 1)
                                     .background(PhoneTheme.sunken, in: Capsule())
                                     .lineLimit(1)
+                                    .fixedSize()
                             }
                         }
                     }
