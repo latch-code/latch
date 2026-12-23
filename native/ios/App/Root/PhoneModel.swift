@@ -516,8 +516,19 @@ struct PhoneWindowKey: Equatable {
         return value
     }
 
+    /** How far apart `detail` is published while all that changes is the output of a running tool. */
+    private static let runningOutputPace: Duration = .milliseconds(150)
+    private var lastDetailPublishedAt: ContinuousClock.Instant?
+    private var runningOutputFlush: Task<Void, Never>?
+    /**
+     * Behind `freshestDetail` by at most streamed prose and, for `runningOutputPace`, a running tool's output. Whatever a
+     * decision reads (approvals, questions, queue, status, run, permission, message IDs) is the same in both.
+     */
     @Published var detail = NativeJSON.null {
         didSet {
+            // Newer than what a flush would show, or content being taken down: either way nothing is left to flush.
+            runningOutputFlush?.cancel(); runningOutputFlush = nil
+            lastDetailPublishedAt = .now
             currentSummaryCache = nil
             if !preservingCachedFlag && detailCached { detailCached = false }
             if detail != .null && detailFailed != nil { detailFailed = nil }
@@ -2646,6 +2657,35 @@ struct PhoneWindowKey: Equatable {
             noteHeard()
             return
         }
+        // Output of a running tool arrives every few frames and redraws the whole conversation: show it a few times a
+        // second. Everything that reads the newest body already has it, and any other change publishes at once.
+        if !detailCached, self.detail["summary"]["id"].string == session, let last = lastDetailPublishedAt,
+           case let wait = Self.runningOutputPace - last.duration(to: .now), wait > .zero,
+           PhoneConversation.isRunningOutputChange(from: freshestDetail, to: detail) {
+            liveStream.sync(session: session, detail: detail)
+            cacheSessionBody(detail, for: session)
+            reconcilePendingWrites(with: detail, session: session)
+            noteHeard()
+            scheduleRunningOutputFlush(after: wait, session: session)
+            return
+        }
+        publishDetail(detail, session: session)
+        reconcilePendingWrites(with: detail, session: session)
+        noteHeard()
+    }
+    /** One trailing publication of the newest body. Taking content down replaces `detail`, which cancels it. */
+    private func scheduleRunningOutputFlush(after wait: Duration, session: String) {
+        guard runningOutputFlush == nil else { return }
+        runningOutputFlush = Task { [weak self] in
+            do { try await Task.sleep(for: wait) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.runningOutputFlush = nil
+            guard self.sessionId == session, !self.detailCached, self.hasContentWindow,
+                  self.detail["summary"]["id"].string == session else { return }
+            self.publishDetail(self.freshestDetail, session: session)
+        }
+    }
+    private func publishDetail(_ detail: NativeJSON, session: String) {
         // What was loaded above the window stays through a new read of it, re-keyed by absolute index.
         if let held = earlier {
             history.earlier = held.carried(from: freshestDetail, into: detail)
@@ -2670,8 +2710,6 @@ struct PhoneWindowKey: Equatable {
                 updateQuestionAttention()
             }
         }
-        reconcilePendingWrites(with: detail, session: session)
-        noteHeard()
     }
     /**
      * Settles unknown pending writes automatically when live Host session detail provides direct evidence of completion:

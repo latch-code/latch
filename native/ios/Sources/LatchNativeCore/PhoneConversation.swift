@@ -412,10 +412,42 @@ public enum PhoneConversation {
     public static func isLive(_ detail: NativeJSON) -> Bool { !(detail["liveText"].string ?? "").isEmpty || !(detail["liveReasoning"].string ?? "").isEmpty }
     /**
      * True when `after` differs from `before` only in fields a pure text/reasoning streaming delta changes (`liveText`,
-     * `liveReasoning`, `cursor`, `sync`, `lastOutputAt`, `summary.updatedAt`, `summary.live.lastEventAt/lastOutputAt`).
+     * `liveReasoning`, `cursor`, `sync`, `lastOutputAt`, `summary.updatedAt`, `summary.live.lastEventAt/lastOutputAt`),
+     * or in `summary.usage`, which an agent reports beside its prose and nothing in the App reads from a session.
      * Starting or ending live prose or reasoning, or changing messages, status, tools, approvals or plan, returns false.
      */
     public static func isBodyOnlyChange(from before: NativeJSON, to after: NativeJSON) -> Bool {
+        isLive(before) && changesOnlyStream(from: before, to: after) { a, b in
+            a.count == b.count && (sharesStorage(a, b) || a == b)
+        }
+    }
+    /**
+     * True when at least one tool that is still running shows other output (`tool.output`, and the row's `text`, which
+     * repeats it) and nothing else differs but what `isBodyOnlyChange` lets differ. A tool starting or ending, any other
+     * field of a row, and every field outside `messages` that a decision reads return false.
+     */
+    public static func isRunningOutputChange(from before: NativeJSON, to after: NativeJSON) -> Bool {
+        changesOnlyStream(from: before, to: after) { a, b in
+            guard a.count == b.count, !sharesStorage(a, b) else { return false }
+            var changed = false
+            for (old, new) in zip(a, b) where old != new {
+                guard old["role"].string == "tool", old["state"].string == "running",
+                      case var .object(oldRow) = old, case var .object(newRow) = new,
+                      case var .object(oldTool)? = oldRow["tool"], case var .object(newTool)? = newRow["tool"] else { return false }
+                oldTool["output"] = nil; newTool["output"] = nil
+                oldRow["text"] = nil; newRow["text"] = nil
+                oldRow["tool"] = .object(oldTool); newRow["tool"] = .object(newTool)
+                guard oldRow == newRow else { return false }
+                changed = true
+            }
+            return changed
+        }
+    }
+    private static func sharesStorage(_ a: [NativeJSON], _ b: [NativeJSON]) -> Bool {
+        a.isEmpty || a.withUnsafeBufferPointer { p1 in b.withUnsafeBufferPointer { p2 in p1.baseAddress == p2.baseAddress } }
+    }
+    private static func changesOnlyStream(from before: NativeJSON, to after: NativeJSON,
+                                          messages: ([NativeJSON], [NativeJSON]) -> Bool) -> Bool {
         guard case let .object(a) = before, case let .object(b) = after else { return false }
         let aId = a["summary"]?["id"].string, bId = b["summary"]?["id"].string
         guard let aId, aId == bId else { return false }
@@ -429,17 +461,12 @@ public enum PhoneConversation {
         let bHasReasoning = !(b["liveReasoning"]?.string ?? "").isEmpty
         guard aHasReasoningKey == bHasReasoningKey, aHasReasoning == bHasReasoning else { return false }
         guard a["liveMessageId"] == b["liveMessageId"] else { return false }
-        guard aHasText || aHasReasoning else { return false }
 
         let bodyKeys: Set<String> = ["liveText", "liveReasoning", "cursor", "sync", "lastOutputAt", "summary"]
         for (key, lhs) in a where !bodyKeys.contains(key) {
             guard let rhs = b[key] else { return false }
             if key == "messages", case let .array(ma) = lhs, case let .array(mb) = rhs {
-                if ma.count != mb.count { return false }
-                let sameStorage = ma.isEmpty || ma.withUnsafeBufferPointer { p1 in
-                    mb.withUnsafeBufferPointer { p2 in p1.baseAddress == p2.baseAddress }
-                }
-                if !sameStorage && ma != mb { return false }
+                if !messages(ma, mb) { return false }
             } else if lhs != rhs {
                 return false
             }
@@ -447,7 +474,7 @@ public enum PhoneConversation {
         for key in b.keys where !bodyKeys.contains(key) && a[key] == nil { return false }
 
         guard case let .object(sa) = a["summary"], case let .object(sb) = b["summary"] else { return false }
-        let summaryBodyKeys: Set<String> = ["updatedAt", "live"]
+        let summaryBodyKeys: Set<String> = ["updatedAt", "live", "usage"]
         for (key, lhs) in sa where !summaryBodyKeys.contains(key) {
             if sb[key] != lhs { return false }
         }
