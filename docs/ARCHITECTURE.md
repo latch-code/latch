@@ -443,7 +443,7 @@ Agent 以完整的 `latch-reply` Markdown 围栏作为本轮最终回答时，Ho
 
 **许可。** 「让这个人在这里替我回答」针对一个 Latch 话题里的一个已核验对话和其中一位已核验发送者，记录在 `agents/plugin-replies.json` 的 `deciders`（键与会话回复方式相同：插件安装与修订、设置修订、Agent、话题、对话摘要、账号和收件会话），值是发送者摘要、显示名、授权设备及其授权修订、时间和独立的修订号。`POST /tasks/:id/source-replies/:replyId/decider` 接受 `{ requestId, mode: 'on' | 'off', baseRevision }`。开启与开启直接回复的要求相同：完整数据范围、`view`、`run`、`admin`、`approve:elevated`，经执行电脑的 `host.sock` 和一次 `policy.change` 本机确认；另外要求这条来信带发送者、插件当前代登记了决定处理器、话题仍是无人值守的插件话题、这个对话已经是直接回复（Agent 的提问是它自己写的文字，先审后发的对话不让它未经审阅地出去），并且这台设备此刻能为该 Agent 的无人值守运行作保。同一对话只有一位被许可的人，再指定别人即替换。收回只需能读取该记录的管理员设备，审计故障时也可收回。插件安装身份、修订或设置变化、授权设备权限收窄或过了活跃期、对话改回先审后发、话题删除，都使许可失效；恢复后需重新开启。写 `plugin.decider.granted` 与 `plugin.decider.revoked`。
 
-**转交。** 决定中转（`apps/host/src/plugin-decisions.ts`）只存在于内存，没有定时器，由提问出现或结束、来信绑定到话题、回复记录变化这几个已有事件触发。一道等待中的提问只有同时满足下列条件才交给插件：它是「向你提问」的单选题（一道题、二到六个选项、不是代码派发确认），题面和选项里没有凭据；话题最新一条仍等回复的来信带发送者，且该发送者持有这个对话当前有效的许可；这条来信晚于许可、在本次 Host 运行中按直接回复绑定；会话记录末尾的输入正是这条来信触发的那一轮；话题没有被人从 Latch 接话；授权设备仍可作保。满足时先写 `plugin.decision.offered`（只含题面摘要），再调用插件的决定处理器，给出一次性的 `decisionId`、原事件的回复目标、Host 写的标题、脱敏截断后的题面和选项，限时 30 秒。插件返回 `shown` 与回执后这个决定才可在对话里回答。每道题只交给插件一次；同一道题始终可以在 Latch 里回答。
+**转交。** 决定中转（`apps/host/src/plugin-decisions.ts`）只存在于内存，没有定时器，由提问出现或结束、来信绑定到话题、回复记录变化这几个已有事件触发。阻塞本轮的提问只有同时满足下列条件才交给插件：它是「向你提问」的单选题（一道题、二到六个选项、不是代码派发确认），题面和选项里没有凭据；话题最新一条仍等回复的来信带发送者，且该发送者持有这个对话当前有效的许可；这条来信晚于许可、在本次 Host 运行中按直接回复绑定；会话记录末尾的输入正是这条来信触发的那一轮；话题没有被人从 Latch 接话；授权设备仍可作保。满足时先写 `plugin.decision.offered`（只含题面摘要），再调用插件的决定处理器，给出一次性的 `decisionId`、原事件的回复目标、Host 写的标题、脱敏截断后的题面和选项，限时 30 秒。插件返回 `shown` 与回执后这个决定才可在对话里回答。每道题只交给插件一次；同一道题始终可以在 Latch 里回答。
 
 **接受选择。** 插件调用 `decide` 上报 `decisionId`、选项和从点击事件核验出的发送者与对话。Host 依次核对：插件当前代在用且输入合规；每个插件安装每分钟至多 30 次上报；决定属于本次运行且由同一插件安装展示；对话与展示时一致；发送者摘要与许可一致；每个对话每分钟至多 6 次选择；决定尚未结束、尚未接受过回答；许可仍是展示时那一份且未过期；选项在所给范围内；提问仍在等待且题面未变；会话末尾仍是那一轮；随后以给出许可的那台设备的身份调用 `Questions.answer`，在它的每个检查点重跑人在 Latch 里回答时的全部检查（设备 `run` 与数据范围、会话可见与可写、工作区、权限漂移）以及上面的许可检查，并在接受前写 `plugin.decision.accepted`（话题、提问、许可范围与修订、作答设备）。任何一步不成立都返回原因码并写 `plugin.decision.refused`，超出插件额度的上报不写审计。一个决定只接受一次回答。接受后把所选项记在那一轮的回复记录上（`decided`），供时间线显示。
 
@@ -968,7 +968,7 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 - 设备名与设备 ID 不进这条记录，只在审计里。
 - 记录写的是人的决定，不是调用有没有执行。内置 Harness 在允许之前不执行调用；ACP Agent 的询问只是提示，它之后报告的状态与差异照常记下。Agent 为同一调用询问多次时，记录保留已经给出的允许。
 - 拒绝可以附一句说明 `note`：去掉首尾空白、换行统一为 `\n` 后最多 500 个字符，每一行都不能含 `escapeSecurityText` 会标出的字符（`packages/protocol/src/decision.ts` 的 `rejectionNote`），否则在审计之前返回 400 `invalid-note`；允许时带说明同样 400。
-- Host 只把说明交给 `capabilities.permission.rejectionNote` 为真的 Harness（内置 Harness 声明它；ACP 的权限回复不能带文字）。给其他 Harness 的说明检查后丢弃，拒绝照常生效。
+- Host 只向声明 `capabilities.permission.rejectionNote` 的 Harness 转交说明。内置 Harness 把它放在工具拒绝结果里，Claude Agent SDK 直连写入本次拒绝的 `message`。标准 ACP 回复没有文字字段，其他通道仍只接收决定。带说明时在审计前后核对运行与私有会话权限，审计和决定回执不含说明正文。
 - 说明是给模型的输入，所以另需 `run`（403 `scope-required`）和对应的私有会话权限。Host 在写审计前检查它们，写完后在交给 Driver 前复查当前设备权限和原生验证窗口。说明正文不写进审计；只有查看权限的设备仍可以不附说明地拒绝。
 
 **没有问人的调用。** Harness 自己的模型代人决定时，那次调用带 `ToolDetail.judged = { by, outcome }`（`approved`、`denied`、`none`，或没有问人就运行的 `unasked`）。它不是决定记录，也不是人的批准，每一条另写审计 `task.tool.judged`。Harness 在调用运行之前自己拦下它时带 `ToolDetail.blocked = { by, source, reason? }`（`model` 或 `rule`），界面读作「拦下」，不算失败也不算改动。见 [HARNESSES.md](./HARNESSES.md)「权限菜单」。
@@ -1542,8 +1542,8 @@ Host 用所选 Standard Agent 的模型、名称和工作指令单独回答。�
 
 内置 `user-questions:ask_user` 是 Host 明确列出的 R0 工具；第三方同名工具仍为 R2。
 
-- **存储。** `questions.json` 是 0600 的 strict 文件，最多 128 个活跃问题、100000 条记录。题目与选项只在受保护的 `TaskDetail.questions` 返回；快照列表只带 Host 派生的 `pendingQuestions` 数量，不信任插件声明。
-- **回答。** `POST /tasks/:id/questions/:questionId/answer` 接受 `{ requestId, answers: [{ questionId, optionIds, other? }] }`，需要 `run`，并复查设备、数据范围、会话权限与项目。每题必答。首份回答绑定设备、请求标识和内容哈希：同一提交可重试，其他提交冲突。审计只写会话与问题 ID。
+- **存储。** `questions.json` 是 0600 的 strict 文件，最多 128 个活跃问题、100000 条记录。题目与选项只在受保护的 `TaskDetail.questions` 返回；快照列表只带 Host 派生的 阻塞式 `pendingQuestions` 数量，不信任插件声明。 Host 按会话索引活跃问题，列表、看板和忙闲检查只取计数。额外的输入约束只随活跃的 Driver 请求保存在内存中，重启不重新发布表单。
+- **回答。** `POST /tasks/:id/questions/:questionId/answer` 接受 `{ requestId, answers: [{ questionId, optionIds, other? }] }`，需要 `run`，并复查设备、数据范围、会话权限与项目。必答题须完整，选填题可省略。只有声明 `canDecline` 的表单接受 `{ requestId, decline: true, answers: [] }`，不能同时派发任务。Host 以正在等待的表单为准检查选项、数字范围与补充文字，拒绝疑似凭据。首份回答绑定设备、请求标识和内容哈希，同一提交可重试，其他提交冲突。审计只写会话与问题 ID。
 - **结算。** 先持久化 `answering` 再交给工具；Standard 持久化对应的工具结果后 Host 才返回 `answered`。取消或关闭结束待答题，重启不重新提问；只有会话里确有相同的已完成工具输出时，才把中途的回答恢复为已确认回执。
 - **保留。** 终态只保留标识与哈希，正文留在会话历史中；删除会话清除相关记录。等待输入沿用 `waiting-approval` 状态，工作计时排除等待。
 - **客户端。** 同一问题的各张卡片共用一份回答草稿与原请求编号；提交前先把编号与答案存到本设备，写不进存储时不发送，失败后重试不生成新回答。
@@ -1575,6 +1575,7 @@ Host 用所选 Standard Agent 的模型、名称和工作指令单独回答。�
 - Driver 说是所选值记 `applied`；会话空闲且读到修改之前的值（回执另存它的哈希 `priorHash`）记 `failed`。
 - 读到第三个值、忙或读不到保持 `unknown`，并回答原因（`running`、`subagents`、`neither`、`unread`）。
 - 结算时写审计 `task.config.checked`（字段与目标值的哈希、结果，`refSeq` 指向这次修改自己的审计条目）。
+- `models.textRecovery` 只支持同账号、同模型按文字记录重新开始。Host 从本会话生成记录，拒绝借此改用其他账号、模型或服务，沿用启动权限检查和账号操作的审计与回执。
 - 换账号（请求体带 `account`，或带 `reseed` 重新开始）的回执连同账号计入内容；核对读到的是模型与执行账号，执行账号是目标才记 `applied`。`reseed` 读不出新旧原生会话的区别，核对保持 `unknown`。
 
 **存储与上限。** Host 在 `sessions-meta.json` 保存设备、编号、请求体 SHA-256、时间与状态，不保存配置的值或字段名。

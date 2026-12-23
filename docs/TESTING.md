@@ -420,6 +420,8 @@ Android 工程（`native/android/`）共享同一套协议向量、Host 互操�
 
 模拟器验收只使用 `screens` 变体（`codes.latch.android.screens`）和本次新建、结束后删除的 AVD，配合 `startTestHost`（临时目录与端口 0）实走会话、看板、审批、提问、个人 Agent、浅深色与手机/平板双栏布局；配对凭据不进命令行、日志或截图。
 
+Android 的 `question` 场景检查非阻塞的纯选项题，`question-form` 检查整数范围与单选补充。iOS 的 `work-question` 场景检查可跳过的非阻塞表单。`questions-harnesses.e2e.ts` 核对多设备竞争、正文草稿、规划切换和异步建议填入。
+
 ### 性能测量
 
 默认跳过。读数只用于同一台机器、安静窗口里的前后对比，不作跨机器阈值；没有开启断言的基线通过不代表预算达标。

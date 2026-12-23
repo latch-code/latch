@@ -506,6 +506,7 @@ Agent 发来的请求只处理 `session/request_permission` 与提问，其他�
 - **握手与登录。** `initialize` 之后发 `initialized`；版本取自回答的 `userAgent`。开会话前先 `account/read`：没有账号且需要 OpenAI 登录时按未登录处理（409 `agent-auth-required`），不开 thread。
 - **会话。** 新会话 `thread/start`，恢复 `thread/resume`（`excludeTurns`）。只有 Codex 自己说没有这个 thread 时才是「该 Harness 已找不到这个会话」；其他拒绝脱敏后照原样显示，接入已有会话据此认出「正在别处使用」。
 - **一轮。** `turn/start` 带输入（文字；图片作 data URL；显式技能用官方目录里的 name 与 path）、模型、思考与当前模式的设置，等到 `turn/completed` 才结束：`completed` 正常，`interrupted` 算取消，`failed` 带 Codex 的原因失败。运行中追加用 `turn/steer`（带当前一轮的 ID）。
+- **规划。** 直连在启动读取期间并发调用 `collaborationMode/list`。同时报告 `plan`、`default` 且已知模型时，才提供独立的「协作模式」。选定后用 `turn/start.collaborationMode` 传入模式、当前模型与思考档，不改变审批或文件权限。恢复时无法核实已选规划则先拒绝输入。`item/plan/delta` 展示草稿，同一原生条目的最终 Markdown 取代流式文字。中途插入工具或其他回复时仍按原条目更新，重复完成不会再追加一条。建议计划不是工具步骤清单。网页与桌面端可退出规划并起草执行指令，仍需手动发送。
 - **事件。** 回答与推理增量流式显示；`commandExecution`、`fileChange`、`mcpToolCall`、`webSearch` 是工具调用；`turn/plan/updated` 是计划，`thread/tokenUsage/updated` 是用量；`willRetry` 的 `error` 是一条重试提示。推理摘要分段到达而段间没有分隔，Latch 在换段时补一个空行。命令结算时优先采用 Codex 给的完整输出；完整输出为空时保留本次调用已收到的输出。退出码单独记录在工具详情，主 Agent 与子 Agent 的同名调用按 thread 分开。
 - **窗口归属。** `thread/tokenUsage/updated` 的原生 `turnId` 与这轮 Codex 输入匹配时，窗口样本才归入这轮。上一轮迟到的累计用量可补上新一轮的计量起点。旧版省略 `turnId` 时按会话报告处理。
 - **系统错误。** Codex 遇到错误就把 thread 标为 `systemError`（`thread/status/changed`）；会结束一轮的错误另发一条不带 `willRetry` 的 `error`，之后 Codex 可能不再报告这一轮结束。两者都到了、3 秒内这一轮既没有结束也没有新的条目时，Latch 发 `turn/interrupt`（最多等 2 秒），然后以 Codex 最后一条 `error` 的原话（没有时写「Codex 报告这个会话出了内部错误，这一轮没有结束」）结束为失败，不是取消；thread 照常可以继续。只有状态、没有 `error` 的（回滚失败、拒绝追加之类，Codex 不为它结束一轮）不动这一轮。
@@ -572,14 +573,14 @@ Codex 自己中断、Latch 没有要求停止的一轮同样先等它的命令�
 - **删除。** pi 没有删除命令；它的文档说删除会话就是删掉那个 `.jsonl`，一个会话的全部记录就是这一个文件。Host 由启动脚本给了 `cliStore` 时，线声明 `delete`：先 `new_session` 离开这个文件（pi 按路径追加，否则会重新写出它），再只删这一个文件，条件是文件名是 pi 的 `<时间>_<ID>.jsonl`、文件头的 `id` 与名字相同、`cwd` 是进程目录、所在目录是会话存储本身（平铺）或其下一层且都是本人的真目录、文件是本人的普通文件并且删除前一刻仍是核对过的那个（`dev` 与 `inode`）。不符就留着。接入的会话不删（`remove` 把它排除；「同时删除原会话」由另一处选择决定）。这之前开的会话记的是 `deletable: false`，下一次恢复后才会删，在那之前删除仍留下 pi 的文件。测试 Host 没有 `cliStore`，不声明删除。
 - **MCP。** pi 0.99 起内置 MCP（`~/.pi/agent/mcp.json` 与受信项目的 `.pi/mcp.json`，扩展可用 `pi.registerMcpServer` 只为当前会话登记）。Latch 还不把会话的 MCP 服务器交给 pi：收到 `mcpServers` 就拒绝，技能服务器不提供（见「尚未实现」）。
 - **项目信任。** RPC 模式没有人可问，pi 只按 `trust.json` 里离会话目录最近的决定（`true`/`false`），没有时按全局 `defaultProjectTrust`（`always` 才算信任）决定是否加载项目 `.pi` 的设置、扩展、MCP 与技能。会话目录有 `.pi` 且 Host 有 `cliStore` 时，Latch 读这两个文件（只取这两项）并在权限面板写「.pi 已信任：会加载」或「.pi 未信任：不加载」（`pi-store.ts` 的 `piProjectTrust`）。Latch 自己的扩展经 `-e` 加载，不受信任影响。
-- **权限扩展。** 启动追加 Latch 私有的 0600 扩展 `latch-permission.ts`（`-e`，`wires/pi-gate.ts`）。`ask`：read、grep、find、ls 不问，其余先问；`plan` 拦下所有非读取；`rule` 直接允许 edit 与 write，其他先问；`never` 直接允许。线经私有命令换档，只接受 `get_commands` 报告的完整扩展路径与本次进程的状态回报；用户提示不能调用这个控制命令。扩展拒绝或询问失败时不执行调用。pi 的其他扩展仍可在工具回调之外运行代码，这不是隔离。
+- **权限扩展。** 启动追加 Latch 私有的 0600 扩展 `latch-permission.ts`（`-e`，`wires/pi-gate.ts`）。`ask`：read、grep、find、ls 不问，其余先问；`plan` 拦下所有非读取；`rule` 直接允许 edit 与 write，其他先问；`never` 直接允许。线经私有命令换档，只接受 `get_commands` 报告的完整扩展路径与本次进程的状态回报；用户提示不能调用这个控制命令。扩展拒绝或询问失败时不执行调用。pi 的其他扩展仍可在工具回调之外运行代码，这不是隔离。 每次读取或换档都同时等这条命令的 `handled` 和扩展的新状态报告。报告可早于或晚于命令应答，相同档位也要重新报告。超时、取消或断开均不沿用缓存作为本次证明。
 - **模型与思考。** `get_available_models` 列出模型（值写作 `provider/model`），一个都没有按未登录处理；`get_available_thinking_levels` 列出当前模型的思考深度，换模型后重读，读回 `get_state` 才算换好。恢复会话会重置进程内的模型与思考选择（`resumeResetsOptions`），下一轮前按会话记录重设并核对。经 Latch 模型网关时，扩展按所选思考深度向模型请求透传 `reasoning`（`off` 时省略），并把 `maxTokens` 限制在 `contextWindow` 内。
 - **一轮。** `prompt` 发出，等到 `agent_settled` 才结束，再读 `get_session_stats`（令牌、上下文占用与花费）。回复以 `error` 结束时这一轮失败；以 `length` 结束按达到长度上限处理；扩展把输入当自己的命令处理（`handled`）时检查进程当前是否仍在执行或压缩，空闲时立即结束。
 - **停止。** 先 `clear_queue` 再 `abort`：不清空队列，`abort` 会接着处理排队的追加。提示预热期间收到停止时，发完命令后补发 `abort` 防止孤立执行。清掉的追加内容在会话里写一行。
-- **运行中追加。** pi 在跑这一轮（`agent_start` 到 `agent_end`）时用 `steer`；若 `steer` 与 `agent_end` 竞争，先清队列核对再交回 Host 排队，避免漏投或误重发；其他时候交回 Host 排队。
+- **运行中追加。** pi 在跑这一轮（`agent_start` 到 `agent_end`）时用 `steer`；若 `steer` 与 `agent_end` 竞争，先清队列核对再交回 Host 排队，避免漏投或误重发；其他时候交回 Host 排队。 只按本轮新增的用户消息正文和 `clear_queue` 撤回清单匹配未结算的追加。同文按顺序匹配，缺少证据就标为未确认。网关报错后由 Latch 停止自动重试时保留模型错误和已知用量，用户亲自停止仍按取消处理。
 - **工具与其他事件。** `tool_execution_*` 成为工具行（`bash` 命令，`read` 读取，`edit`、`write` 改文件，`grep`、`find`、`ls` 搜索）。每次压缩分配独立标识，开始和结束共用，只有结束事件时也记一条。恢复原会话后再次压缩会另记一条。自动重试、扩展的通知与扩展出错成为通知。pi 转来的失败回复、重试原因、压缩失败原因与扩展出错都先遮住像密钥的部分。
 - **经 Latch 的会话不让 pi 自己重试。** pi 报告 `auto_retry_start` 时线发 `abort_retry`（RPC 文档的命令，不写设置），通知只写错误，不写「第几次重试」；原因里带 `gateway-busy`（Host 的队列满）的除外。网关已经重试过几秒内会好的失败，pi 的重试按错误文字判断、不读 `x-should-retry`，而 `retry.maxRetries` 只在 pi 的设置文件里，`set_auto_retry` 会写用户的全局设置；重试只由网关一层负责。
-- **扩展的提问。** `confirm` 像审批一样交给人；`select`、`input`、`editor` 是一道题，进同一张提问卡（下文「Agent 的提问」）：`select` 的回答只能是它列出的选项之一（自己写的话答「已取消」，会话里写一行），`input` 与 `editor` 收自己写的话。没人回答时答「已取消」。
+- **扩展的提问。** `confirm` 走审批。`select` 只能从列出的选项中选择，`input` 和 `editor` 在卡片内填写。编辑器会带入最多 2000 字符的非敏感预填值。敏感字段、超长预填与用户跳过都向 pi 返回取消。
 
 **`/compact`。** pi 的 RPC 不列出它界面里的 `/compact`，当文字发出去会交给模型，所以 Latch 在会话第一轮开始时把它列为 pi 的命令。
 
@@ -627,7 +628,11 @@ Cursor 预设的定义在这台 Mac 上带了 `CURSOR_API_KEY`，且 Host 找得
 - 会话开始时要的档位不在这三档里（例如从 ACP 路线的草稿或分叉带来的 `agent`），Host 以 409 `permission-ask-unavailable` 拒绝，不拿别的档位顶替；会话中也只能在这三档之间换。要逐次询问就去掉密钥、用 `cursor-agent acp`。
 - 档位的读回是运行器报告它交给 SDK 的值，不是 SDK 自己报告的。
 
-**翻译。** `session/new` 是 `Agent.create`，`session/resume` 是 `Agent.resume`（SDK 找不到时是「该 Harness 已找不到这个会话」；遇到 `AgentBusyError` 或残留运行状态时以 `local: { force: true }` 恢复并清理原句柄）。模型菜单来自 `Cursor.models.list`，每个变体一个选项（值写作 `id?参数=值`，思考在模型里选）；没有指定时用标了默认的那个。一轮用 `agent.send`：`onDelta` 的 `text-delta`、`thinking-delta` 是回复与思考，`run.stream()` 的 `tool_call` 是工具行（`running` 开始，`completed`、`error` 结束，展开真实 SDK 的 `mcp` 工具名与参数并保留 `task` 子 Agent 委派调用），SDK 没发增量时才用整条 `assistant` 消息。shell 行保留标准输出、错误输出与 SDK 报告的退出码；非 shell 工具的 `status: 'error'` 与 MCP 结果 `isError: true` 同样标为失败，所有工具与错误输出均脱敏。退出码非零或 SDK 报错时显示失败。运行中追加用 `run.steer`。停止发 `run.cancel()`，等 `run.wait()` 报告 `cancelled` 才算停下。运行器退出时这一轮按进程退出处理。
+**翻译。** `session/new` 是 `Agent.create`，`session/resume` 是 `Agent.resume`（SDK 找不到时是「该 Harness 已找不到这个会话」；遇到 `AgentBusyError` 或残留运行状态时以 `local: { force: true }` 恢复并清理原句柄）。模型菜单来自 `Cursor.models.list`，每个变体一个选项（值写作 `id?参数=值`，思考在模型里选）；没有指定时用标了默认的那个。一轮用 `agent.send`：`onDelta` 的 `text-delta`、`thinking-delta` 是回复与思考，`run.stream()` 的 `tool_call` 是工具行（`running` 开始，`completed`、`error` 结束，展开真实 SDK 的 `mcp` 工具名与参数并保留 `task` 子 Agent 委派调用），正文、思考和各工具调用分别去重，缺少对应增量时仍接收完整消息和工具终态。shell 行保留标准输出、错误输出与 SDK 报告的退出码；非 shell 工具的 `status: 'error'` 与 MCP 结果 `isError: true` 同样标为失败，所有工具与错误输出均脱敏。退出码非零或 SDK 报错时显示失败。运行中追加用 `run.steer`。停止发 `run.cancel()`，等 `run.wait()` 报告 `cancelled` 才算停下。运行器退出时这一轮按进程退出处理。
+
+**带文字记录重新开始。** SDK 找不到原生会话时，网页和桌面端提供这个操作。需要 `run` 权限和可用的当前模型。Host 沿用分叉的文字筛选和长度限制，清空上下文之前的记录不带过去。下次手动发送时才把这段文字交给当前账号的新原生会话。不会重发刚被拒绝的消息，也无法还原原生工具状态。操作不提供跨账号切换，权限档位仍须按原规则核实。
+
+**实时进度与压缩。** 同时只有一个可归属的 shell 调用时展示完整输出行，最多 64 Ki 个 UTF-16 码元，后续按 80 ms 合并。并行调用无法区分时等各自的最终结果。`edit` 的 `diffString` 映射为文件差异，`task` 的嵌套更新按父调用进入子 Agent。SDK 实际提供 `agent.summarize` 才列出 `/summarize`，限空闲时单独发送。自动和手动压缩都显示进行中、完成或失败，回退到精简历史时说明原因。清空上下文会更换专用运行器。
 
 **使用统计。** SDK 依赖 `@statsig/js-client`，但只用后端下发的开关，并设了 `preventAllNetworkTraffic`；它自己的使用事件（运行开始与结束、失败、延迟等，带 SDK 版本与系统平台）用这把密钥发到 Cursor 的后端（`api2.cursor.sh`）。没有文档化的开关能关掉，Latch 也不改它。
 
@@ -646,11 +651,12 @@ Cursor 预设的定义在这台 Mac 上带了 `CURSOR_API_KEY`，且 Host 找得
 - **用 Latch 的模型服务时。** 人的配置可以给任一 Agent（含隐藏的 `compaction`、`summary`、`title`）钉自己的模型，那些请求不经 Latch。直连在开会话和恢复时读 `/api/agent`，把钉了别家模型的列在权限面板下面（「不经 Latch 的模型服务 · compaction 用 anthropic/…」），不改配置。
 - **会话。** 新会话 `POST /api/session`（`location.directory`）；恢复 `GET /api/session/:id`，目录不同则拒绝，服务没有这个会话时是「该 Harness 已找不到这个会话」；载入另按 `GET /api/session/:id/message`（每页 200）重放。其他文件夹的授权与适配器写法相同（会话的 `permissions` 与 `metadata["opencode.acp.additionalDirectories"]`），两条路线互相读得懂。会话给的 MCP 服务器经 `PUT /api/experimental/mcp/:name` 登记，与适配器相同。没发过消息就关闭的会话删除。
 - **一轮。** 线自己按 OpenCode 的格式生成输入的消息 ID，`POST /api/session/:id/prompt`（`delivery: steer`），看到 `session.inbox.delivered` 是这条消息才算开始，`session.execution.succeeded`、`interrupted`、`failed` 才结束。只给模型看的上下文先 `POST …/synthetic`；`/compact` 走 `POST …/compact`；目录里的命令走 `POST …/command`，它回答后服务排进的那条输入就是这一轮（5 秒内没有排进任何输入则这一轮结束）。运行中追加（`_session/steering`）照 `opencode acp` 先查 `GET /api/session/active`，仍在运行时以 `delivery: steer`、`resume: false` 发往 `…/synthetic` 与 `…/prompt`。本轮结束时会等已发出的追加请求收尾。若发送上下文期间本轮已结束，线停止发送正文。对结束或停止时尚未确认投递的部分，线按条目 ID 撤回，并查同一会话的消息历史。只有输入和随附上下文都确认撤回才答 `promptRequired`，允许 Host 重排。撤回失败、历史无法核对或只投递了一部分时，Host 保留原请求为结果未知。对先前已答 `injected` 的追加，线在停止或本轮结束时同样核对，撤回无法确认时提醒人查看会话记录。真实 2.4.2 加本地假模型核对（`steering.live.test.ts`）：工具运行时追加的内容在下一步送达；最后一次模型调用期间追加的，这次运行也会接着取走，下一轮不会再跑。图片作 data URI，`file://` 链接与文字资源与适配器的换法相同。
+- **子会话与输出。** 已核实父链的子会话单独保存运行中的工具、重试和压缩状态。父轮结束后仍投影运行中子会话的正文与工具结算，后续父轮不计入这些旧任务的用量。shell 的 `metadata.output` 只展示完整行，重复快照不推送，后续进度按 80 ms 合并。最终结果有正文时覆盖临时输出，没有正文时保留已显示的完整行。shell 返回的整数 `metadata.exit` 单独显示为退出码。
 - **事件。** 文字与推理增量（推理的消息 ID 是 `<消息>:reasoning:<序号>`）、工具调用（`tool.input.started`、`called`、`progress`、`success`、`failed`，标题、种类、位置与原始输入同适配器）、主会话的 `todo.updated`（作 `plan` 更新）、压缩、重试；每步的 `tokens` 加起来是这一轮的用量（输入不含缓存），最后一步的总数与模型的上下文窗口、会话的 `cost` 作为 `usage_update`。改动文件的调用带它报告的补丁里的改动片段（适配器读整份文件，这条线不读项目文件）。
 - **审批。** `permission.asked` 交给人，选项与适配器相同（`once`、`always`、`reject`），答复 `POST …/permission/:id/reply`。OpenCode 报告已在别处答复（`permission.replied`）的请求，Latch 撤下卡片（`$/cancel_request`）。OpenCode 的问题表单（`form.created`）在客户端声明能显示时作为提问卡，否则取消并告诉模型没能显示。
 - **停止一轮。** 先拒绝这一轮还开着的审批，消息与运行中追加还没被取走时 `DELETE …/inbox/:id` 撤回，再 `POST …/interrupt`；只有服务报告这次运行结束（或撤回后 `/api/session/active` 里没有这个会话）才算停下。
 - **模式、模型与思考。** `POST …/agent` 与 `POST …/model`（`variant` 是思考档位），先调用服务接口并在确认成功后再落回本地状态（失败不污染本地状态），服务回声的 `session.*.selected` 不再改变什么。
-- **命令与上下文。** 目录里的命令与 `/compact` 均标为 `idleOnly` 且不附带人物 brief（`commandsWithoutContext`）。
+- **命令与上下文。** 目录里的命令与 `/compact` 均标为 `idleOnly` 且不附带人物 brief（`commandsWithoutContext`）。 `/compact` 不接受参数、附件和额外上下文，发送前报错。目录变更时两份约束一起更新。
 
 **与 `opencode acp` 不同的地方。**
 
@@ -678,7 +684,7 @@ Cursor 预设的定义在这台 Mac 上带了 `CURSOR_API_KEY`，且 Host 找得
 | Claude Agent、OpenCode、Antigravity | `PromptResponse.usage`（OpenCode 直连含子 Agent 步） | 一轮 | 输入不含缓存，加回 |
 | Grok Build | `PromptResponse._meta.usage`（`turnUsage`） | 一轮 | 已含 |
 | Qwen Code | 每次模型调用（含子 Agent 的）后一条空文字的 `agent_message_chunk` 的 `_meta.usage`（`callUsage`，0.26.8），只在已发出的一轮里收，相加；载入历史时重放的不收 | 一轮 | 已含；有一次没报缓存，这一轮就不记缓存 |
-| Cursor 经 SDK | 运行结束时 `RunResult.usage`（没有时 `run.usage`）；花费是 `agent.getUsage()` 的 `cost.chargedCents`，经 `usage_update` | 一轮 | 未核实，按原样（`cacheReadTokens`、`cacheWriteTokens` 另列） |
+| Cursor 经 SDK | 运行结束时 `RunResult.usage`（没有时 `run.usage`）；花费是 `agent.getUsage()` 的 `cost.chargedCents`，经 `usage_update` 异步补报。查询不阻塞下一轮，旧查询不能覆盖新合计 | 一轮 | 未核实，按原样（`cacheReadTokens`、`cacheWriteTokens` 另列） |
 | DeepSeek Harness | 适配器不报告 tokens（`usage_update` 只有上下文）；自己登录的轮次由 Host 读它这一个会话的日志（见下） | 一轮，只进轮次记录 | 日志里输入不含缓存，加回 |
 | GitHub Copilot | 没有核对（没发过提示），不记（`usageScope: 'none'`） | — | — |
 | goose | `PromptResponse.usage` 是这个会话最后一次模型调用的上下文（1.57.0 `session.usage`），既不是这一轮也不是累计，不记（`usageScope: 'none'`）；Host 读它的 `usage_ledger`（见「CLI 自己的存储」） | 一轮，只进轮次记录 | 已含（goose 的 `Usage` 输入含缓存） |
@@ -714,10 +720,10 @@ Claude Agent 与 OpenCode 的预设原先保存的是适配器路线（`claude-a
 - **工具行。** 标题、种类、差异与位置照适配器给既非 AIR 也非 ACP v2 的客户端的样子（`wires/claude-tools.ts`，依据它的 `tool-calls/reporters/`）：`Read a.txt`（位置带行号）、`Edit`（`old_string` 到 `new_string` 的差异）、`Write`（新文本的差异，运行后换成结果里 `structuredPatch` 的真实差异）、`NotebookEdit` 只有标题，命令的输出放进 console 代码块。命令失败时优先显示工具的错误文字。标准输出和标准错误为空时保留结果里的文字，两者都无内容时清掉运行前的命令说明。SDK 给整条消息附的结构化结果只用于能唯一对应的调用。
 - **任务清单。** TodoWrite 的列表与 `TaskCreate`、`TaskUpdate`、`TaskList` 的结果作 `plan` 更新，它们不成工具行，与适配器相同。真实核对时 2.1.327 的 SDK 会话没有提供这些工具（`init` 只列 `Task`、`TaskStop`），所以只用假 SDK 测过。
 - **子 Agent。** 照适配器的 RFD 形式：Agent 调用在发起它的会话上宣告 `subagent_update`（`state: running`），子会话 ID 是 `<会话>/subagent/<调用 ID>`；带这次调用 `parent_tool_use_id` 的文字与工具调用发在子会话上，它的审批（`canUseTool` 的 `agentID`）也在子会话上。`task_started` 之后带 `capabilities.cancel`，单独停止经 `stopTask`。Agent 调用的结果到达时报告 `idle`（失败时带错误，停止这一轮时 `cancelled`）。
-- **审批。** `canUseTool` 成为运行时的权限请求，选项与适配器的 `permissions/options*` 相同（ID、类型、名字与顺序，`wires/claude-permissions.ts`）：一般调用 `allow-once`、`reject`，Claude 给出建议时另有 `allow-with-updates`（`allow_always`，选中时把建议原样作 `updatedPermissions` 交回），Skill 的 `allow-skill-*`、WebFetch 的按域名规则；人的 ask 规则触发或 `suppressAlwaysAllowRule` 时不给。Latch 对所有预设都只展示一次性的允许与拒绝（见「预设的权限配置」），所以「始终允许」在两条路线上都不出现。ExitPlanMode 给 `exit-plan-clear-*`、`exit-plan-auto`/`exit-plan-bypass` 或 `exit-plan-accept-edits`、`exit-plan-default`、`reject`；接受时把 Claude 换到所选模式并报告；`reject`（继续规划）以 `interrupt` 拒绝，这一轮按取消结束，与适配器相同。EnterPlanMode 的类型是 `switch_mode`。Claude 自己拦下的调用（`permission_denied`）照适配器的样子写 `_meta.claudeCode.toolResponse`。当 SDK 经 `AbortSignal` 取消挂起的权限或提问回调时，线经 `$/cancel_request` 通知运行时撤下对应卡片并释放计数，不泄露挂起状态。
+- **审批。** `canUseTool` 成为运行时的权限请求，选项与适配器的 `permissions/options*` 相同（ID、类型、名字与顺序，`wires/claude-permissions.ts`）：一般调用 `allow-once`、`reject`，Claude 给出建议时另有 `allow-with-updates`（`allow_always`，选中时把建议原样作 `updatedPermissions` 交回），Skill 的 `allow-skill-*`、WebFetch 的按域名规则；人的 ask 规则触发或 `suppressAlwaysAllowRule` 时不给。Latch 对所有预设都只展示一次性的允许与拒绝（见「预设的权限配置」），所以「始终允许」在两条路线上都不出现。ExitPlanMode 给 `exit-plan-clear-*`、`exit-plan-auto`/`exit-plan-bypass` 或 `exit-plan-accept-edits`、`exit-plan-default`、`reject`；接受时把 Claude 换到所选模式并报告；`reject`（继续规划）以 `interrupt` 拒绝，这一轮按取消结束，与适配器相同。EnterPlanMode 的类型是 `switch_mode`。Claude 自己拦下的调用（`permission_denied`）照适配器的样子写 `_meta.claudeCode.toolResponse`。当 SDK 经 `AbortSignal` 取消挂起的权限或提问回调时，线经 `$/cancel_request` 通知运行时撤下对应卡片并释放计数，不泄露挂起状态。 用户明确选择「拒绝并说明」时，SDK 的 `deny.message` 附上经校验的说明。普通拒绝和允许选项保持原样，说明不进入决定回执。
 - **提问。** 客户端声明表单提问时（Latch 有 `askUser` 时），AskUserQuestion 经 `canUseTool` 成为 `elicitation/create` 的表单：每题 `question_<n>`（单选 `oneOf`、多选 `anyOf`）加 `question_<n>_custom`；回答写进工具输入的 `answers`（多选逗号连接，选了又写的话进 `annotations[问题].notes`），拒答给空的 `answers`，取消中止调用。没有表单时与适配器一样关掉这个工具。MCP 服务器的表单提问经 `onElicitation` 同样交给人，URL 形式答「取消」。
 - **模式、模型与思考。** 选项 ID 与适配器相同：`mode`（`default`、`acceptEdits`、`plan`、模型支持时 `auto`、`bypassPermissions`）经 `setPermissionMode`；`model` 的值是 `supportedModels()` 的 `value`，`default` 经 `setModel()` 交回 Claude；`effort`（`default` 加模型声明的档位）经 `applyFlagSettings({ effortLevel })`，与适配器相同；切换模型后若新模型不支持当前思考档位，线同时调用 `applyFlagSettings({ effortLevel: null })` 清除 CLI 残留。新会话与恢复的会话都以 `default` 开始；运行时在下一条消息前把会话记下的模式设回去（模式读回），模型与思考经 `resumeResetsOptions` 设回去。当前模型按 `getContextUsage()` 报告的模型认出所在一行。Claude 自己换模式（`init`、`status` 消息里的 `permissionMode`）时报告 `config_option_update`。
-- **取消与轮次结束。** `session/cancel` 发 `interrupt()`，等它答复、且这一轮的结果到了才按取消结束。线给 `claude` 设 `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`（与适配器相同），`session_state_changed` 的 `idle` 是 Claude 说这一轮已结束：已经到了这一轮自己的结果、只差中断答复的取消由它结算。线用 `owedIdles` 过滤上一轮已结算结果遗留的 `idle`，并要求本轮已观测到实际活动（取消轮还须已收到 `interrupt()` 确认或本轮结果）才启动无结果 `idle` 的有界恢复计时，既不误杀正常轮次或提前确认取消，也不让丢结果的轮次无限挂起。
+- **取消与轮次结束。** `session/cancel` 发 `interrupt()`，等它答复、且这一轮的结果到了才按取消结束。线给 `claude` 设 `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`（与适配器相同），`session_state_changed` 的 `idle` 是 Claude 说这一轮已结束：已经到了这一轮自己的结果、只差中断答复的取消由它结算。线用 `owedIdles` 过滤上一轮已结算结果遗留的 `idle`，并要求本轮已观测到实际活动（取消轮还须已收到 `interrupt()` 确认或本轮结果）才启动无结果 `idle` 的有界恢复计时，既不误杀正常轮次或提前确认取消，也不让丢结果的轮次无限挂起。 有待投递追加时，停止会请求 SDK 一并取消排队输入。已确认撤回的条目标为未送达。还有排队输入或缺少可核对的取消回报时，停止这个会话的进程并保留不确定状态。
 - **恢复前查记录。** `resume` 前在存储进程里 `getSessionInfo`（先按目录，再跨项目；没有摘要的会话再看有没有消息）；记录已不在时直接回 `-32002` 并带 `lostReason`（Claude 会删除超过 `cleanupPeriodDays`，默认 30 天未用的会话），运行时把原因写进提示，不再起 `claude` 等它说找不到。读不到存储时照常恢复。
 - **删除。** `session/delete` 在存储进程里 `deleteSession`（先按目录，再跨项目；找不到算成功），不起 `claude`、不运行项目里的任何东西；删的是转录与同名目录（子 Agent、大工具输出），`file-history/<id>`、`session-env/<id>` 等由 Claude 自己按 `cleanupPeriodDays` 清理。线自己开着这个会话时先关掉，另一个 `claude` 开着时（注册表）拒绝。进程已退出时，运行时直接在读取进程里删除（先查注册表，开着的不删），不核对启动指纹、项目列表与命令，也不看会话开始时记下的 `deletable`，所以改动前开始的会话、项目已移除的会话同样真删除。
 - **分叉。** 宣告 `forks`，回答 `FORK_METHOD`：在存储进程里读来源的全部条目（`importSessionToStore`，压缩前的也在），沿 `parentUuid`（压缩处 `logicalParentUuid`）找到 `uuid` 等于 `through` 的那条人的提示，取下一条人的提示之前最后一条用户或助手记录作 `forkSession` 的 `upToMessageId`；复制出的最后一条的 `forkedFrom.messageUuid` 不是它时删掉副本。之后 `resume` 新会话。找不到这一轮（改动前或在适配器上开始的会话）、复制没停在这一轮或副本打不开时 `ForkRefused`，运行时改用背景文本。副本的 `entrypoint` 沿用来源（Latch 的会话是 `sdk-ts`），终端 `/resume` 不列出。
@@ -956,7 +962,7 @@ Latch 内置的档位由 Latch 自己执行：它不改调用的风险等级，�
 | `tool_call` / `tool_call_update` | 工具消息 `tool:<轮次>:<toolCallId>`，状态 pending/in_progress/completed/failed → queued/running/completed/failed。diff 的 `oldText` 为 `null` 记 `previous: 'none'`（新文件），为字符串记 `'text'`，缺少时不设（原内容未知）。运行中的调用只带输出（`content`、`rawOutput`）的更新立即写进这一行，会话的 revision 与通知每 125 ms 至多一次；子 Agent 接着写的回复和它运行中调用的输出相同。状态变化、结算、审批、新的一步与这一轮结束立即通知 |
 | `session/request_permission` | 审批（`advisory: true`、`risk: 'R2'`），只含过滤后的选项；`toolCallId` 为 `<轮次>:<toolCallId>` |
 | `plan` | `TaskDetail.plan`（整体替换） |
-| `configOptions`，或旧式 `models` / `modes` | `TaskDetail.config`（只保留下拉选项）；`setConfig` 调用 `session/set_config_option`、`set_model` 或 `set_mode` |
+| `configOptions`、旧式 `models` / `modes` | `TaskDetail.config`（按选择器分别判断来源，只保留下拉选项）；`setConfig` 调用 `session/set_config_option`、`set_model` 或 `set_mode` |
 | `current_mode_update` / `config_option_update` | 更新记录的模式；被放宽时见「权限模式」 |
 | `session_info_update.title` | 会话标题（用户重命名优先） |
 | `session_info_update._meta.<queue.meta>` | 定义来自声明了 `queue` 的插件 Harness 提供时（[PLUGIN-DEVELOPMENT](PLUGIN-DEVELOPMENT.md#提供-harness)），本会话这一轮的 `live.harnessQueue`：只在内存，值变了才通知，有输出、结束或停止时清掉；子会话与其他路径不读 |
@@ -989,9 +995,10 @@ ACP 没有会话之外的模型接口，模型、思考与模式随 `session/new
 **读取。** 还没有列表时可以不开始会话读一次：`POST /link/api/agents/:id/catalogue { auto?, model? }`（`HarnessInfo.catalogueRead`）。
 
 - 在 Host 临时目录的新空文件夹里启动 Agent，`session/new` 带空的 `mcpServers`，不发提示；Agent 若在 `session/new` 返回后的下一事件循环才推送 `available_commands_update`，最多等 250 ms 收齐，再按声明用 `session/delete`、profile 的删除请求（Qwen Code 的 `deleteSession`）或 `session/close` 结束空会话，停止进程并删除文件夹，最多 20 秒。同一次读取一并把该定义自身的命令（及空目录里报告的技能）记入 `acp-store/`（`AcpState.ownCommands`，`HarnessInfo.commandCatalogue` 的 `checked` 与 `reportedAt`），供草稿 `/` 菜单使用。DeepSeek Harness 不能删会话，连这个空会话也写进它的历史，所以进程停下后由 Host 删掉（见「CLI 自己的存储」）。
-- Codex 不开会话：只发 `initialize`、`config/read` 与 `model/list`（最多 5 页）；直连同时记下自身的 `/compact` 命令。经 codex-acp 时用定义的命令加 `cli app-server`。它不报告模式，`catalogueRead.modes` 是 `false`。
+- Codex 读取目录无需新开会话。读取 `initialize`、`config/read`、`model/list`（最多 5 页），直连还并发检查 `collaborationMode/list` 并记下自身 `/compact`。协作模式不是权限读回，`catalogueRead.modes` 仍为 `false`。经 codex-acp 时用定义的命令加 `cli app-server`。
 - Grok Build 不开会话：它对 `initialize` 的回答 `_meta.modelState` 已有默认模型、模型列表与每个模型的思考档位（`reasoningEfforts`），Latch 照 `session/new` 报告的样子写成 `model` 与 `reasoning_effort` 两项（`profiles/grok.ts` 的 `grokStartCatalogue`，ID 与取值对真实 1.0.89 核对过），并一并收下 `_meta.availableCommands` 里的命令列表。这个进程不开会话，不启动人配置的 MCP 服务器与钩子（1.0.89 核对）。每个模型的思考都已知，选模型时不再读。`catalogueRead.modes` 是 `false`。
 - **草稿自动预取与按需补读。** 桌面端、浏览器与原生 iOS 在草稿显示或切换 Harness 时读取项目缓存。已确认定义允许 `catalogueRead.when === 'select'` 时，自动读取缺少的模型目录。旧目录已含模型但尚未核对自身命令时，项目缓存未命中也会提前补读一次（`auto: true`，Host 复查），在同一次读取里把模型、思考档位、权限模式与自身斜杠命令全部写入 ACP 存储（`acp-store/`）。Codex、Grok Build 与 Claude Code 直连在首次预取时即记下全部模型的思考档位。请求中的读取由模型面板和斜杠菜单共用。Host 回 `ran: false`（如命令未在这台 Mac 确认）后，同一观测只响应显式打开或读取。声明 `when === 'request'` 的定义（GitHub Copilot：空会话会载入人自己的 MCP、插件与钩子）等打开相应菜单后再读。待添加的预设只在桌面或本机管理员浏览器打开模型面板、草稿 `/` 菜单或开始会话时先保存定义再读取。草稿选中的自管模型缺少思考档位时，为该模型单独预读一次。读取失败可在模型面板重试。
+- **兼容配置。** 同时报告 `configOptions` 和旧式 `modes`、`models` 的 Agent，按每个选择器实际来源调用 `set_config_option`、`set_mode` 或 `set_model`。新选项优先，同名项被隐藏或不可识别时不从旧字段补回。保留当前生效值，模型或普通选项最多 500 项，旧模式最多 100 项。会话内切换已保存的自定义模型时，只接受当前账号的记录，服务路线独立校验。
 - **预取照常启动 CLI。** 空文件夹与空的 `mcpServers` 只挡住项目配置和 Latch 的 MCP 服务器，挡不住人自己的全局配置：Claude Agent、Claude Code 直连与 pi 会运行人的会话开始钩子并加载插件或扩展，Antigravity 可能加载人的钩子与插件，Qwen Code 的 `session/new` 连接人配置的 MCP 服务器并触发 `SessionStart` 钩子（0.27.4 源码，没有开关能关），goose 的 `session/new` 启动人在 goose 里启用的全部扩展（含 stdio MCP 程序）并等它们（1.57.0 实测一个不握手的扩展让它等了 20 秒）。这些在每个定义第一次展示草稿时发生一次。
 
 - **命令核对。** 预读发现命令未经确认或已经指向别的程序时，Host 返回 `ran: false`。显式请求遇到相同情况返回原因（如 409 `harness-unconfirmed`）。仅选中待添加的预设不会保存定义或启动进程。
@@ -1032,7 +1039,7 @@ ACP 没有会话之外的模型接口，模型、思考与模式随 `session/new
 - 一个会话可以同时有多个审批；多设备竞争时只有一个决定生效。不在进行中一轮里的询问答复取消。
 - 允许要 `run`，任何设备都可以，不弹确认，不提供「始终允许」；拒绝要 `view`。
 - **决定记录（`ToolDetail.decision`）。** 人的允许或拒绝记 `allowed`、`rejected` 与在哪里决定。取消、一轮结束、进程退出、Host 重启时还开着的询问，以及漂移时 Latch 自己拒绝的询问记 `cancelled`，不算某人的拒绝。Agent 撤回的询问不留记录。同一调用询问多次时，已给出的允许不被之后的拒绝或取消覆盖。见 [ARCHITECTURE.md](./ARCHITECTURE.md)「决定记录与拒绝说明」。
-- 拒绝不保证 Agent 不执行：它之后报告的开始、完成与差异照常显示。ACP 的权限回复不能带文字，所以拒绝附带的说明不会转给 Agent。
+- 拒绝不保证 Agent 不执行。之后报告的开始、完成与差异照常显示。标准 ACP 的权限回复不能带文字。内置 Harness 与 Claude Agent SDK 直连可随拒绝传入说明，需要 `run` 权限。
 - 不请求审批的 Agent 没有审批卡片。Latch 的审批不是操作系统沙箱。
 - 文件编辑的展示按设备数据范围投影，见 [STREAMING.md](STREAMING.md#文件差异的设备投影)：Codex 的 fileChange 与 pi 明确的 diff 提供不含正文的输出摘要，普通 ACP 的编辑输出对 `work` 设备省略内容段。
 
@@ -1076,6 +1083,8 @@ ACP Agent 在 `initialize` 的 `_meta.steering = { supported: true }` 声明后�
 | `failed` 或 Agent 明确返回错误 | 报告追加失败 |
 | 无法识别的回答 | 从队列追加时保留为结果未知。输入框的普通追加仍沿用原错误行为 |
 | 30 秒没有回答 | 结果未知，不重发 |
+
+使用原生送达回报的直连会在同一条追加消息上更新 `steerDelivery`。`pending` 表示已收下，`consumed` 需要读到本条的证据，`not-delivered` 表示确定撤回或拒绝，`unknown` 表示证据不足。Claude 按本条 UUID 判断，OpenCode 逐项核对收件箱和对应的历史记录，pi 核对本轮用户消息或撤回清单。其他工具输出不能替一条追加确认送达。Host 重启后把尚在等待的记录改为未确认。对已明确失败或仍未确认的追加，重放原请求会告知当前结果，不自动复制输入。
 
 停止开始后不再追加。Codex、pi、Claude 与 OpenCode 的直连线同时声明 `_meta.steering.attachments: true`，其他 ACP Agent 可按同一约定声明；Antigravity 经并发 `session/prompt` 追加（`promptSteer`），同样可附图片与嵌入上下文，并在权限审批或提问待答期间暂停。此时草稿或队列里的附件按普通输入的能力交付，图片可单独发送。只声明 `supported` 的轮次（如 `codex-acp`、`claude-agent-acp`、`opencode acp`、Cursor SDK）可追加文字，附件排队；上游未实现运行中引导的 ACP 服务（DeepSeek Harness、Qwen Code、goose、Grok Build、`cursor-agent acp`）仍可排队，待本轮结束后发出。语义见 [STREAMING.md](./STREAMING.md#追加到运行中的一轮)。
 
@@ -1176,23 +1185,23 @@ profile 可以读某个 Agent 在 ACP 之外发来的请求（`extensions`）。
 
 源码：[questions.ts](../packages/harness-acp/src/questions.ts)。Host 给 Driver `askUser` 与 `questionSettled`（`HarnessHostOptions`）。提问与内置 Harness 的「向你提问」是同一张卡、同一个回答接口（`POST /tasks/:id/questions/:qid/answer`，`run`，`requestId` 重试同一回答）。
 
-- **ACP 标准提问 `elicitation/create`。** 只声明表单模式，不声明 URL 模式（它会把人带到 Latch 无法担保的页面）。每个字段是一道题：`enum`、`oneOf`/`anyOf` 的取值是选项，`boolean` 是「是 / 否」，元素是枚举的数组可多选，没有取值的字符串与数字用「其他」填写；没有字段的表单问「同意 / 不同意」。
+- **ACP 标准提问 `elicitation/create`。** 只声明表单模式。`enum`、`oneOf`、`anyOf` 和布尔值提供选项，枚举数组可多选。字符串可直接填写，整数与数字按上下界校验。只有显式列出 `required` 时，未列入的字段才标为选填，空白选填字段不传给 Agent。没有字段的表单问「同意 / 不同意」。
 - **超限。** 超过 10 个字段、超出提问卡的长度（说明 2000、题目 1000、选项 500 字符）、URL 模式或读不懂的字段答复 `-32602`，会话里写一行；URL 模式的请求内容不写进会话。
-- **答复。** 回答后 `{ action: 'accept', content }`；停止或这一轮结束时 `{ action: 'cancel' }`。
-- **`cursor/ask_question`，任何 Harness 发来都读。** 最多 10 题、每题 20 个选项，每段文字不超过 4,000 字符。问题与选项都有 `id` 时放进提问卡，按 Cursor 的形状回答；人只写了「其他」时 Cursor 收不了选项外的文字，答复 `skipped` 并把文字放在 `reason` 里。缺 `id` 或 Host 不提供 `askUser` 时答复 `skipped`，在会话里写下它问了什么。
-- **行与状态。** 每个提问有自己的一行 `ask_user`（`tool:<轮次>:ask-<UUID>`），从不借用 Agent 同 ID 的调用行。等待时会话为 `waiting-approval`。回答按选项位置（`optionIds`）而不是文字映射回 Agent 的取值。
+- **答复。** 有效回答返回 `{ action: 'accept', content }`，整组不回答返回 `{ action: 'decline' }`，停止或撤回时返回 `{ action: 'cancel' }`。明确标记敏感、密码或只写的表单会跳过，提示不带原始问题。
+- **`cursor/ask_question`。** 最多 10 题，每题 20 个选项。问题 ID 和每题的选项 ID 都必须可区分。Cursor 只能按 ID 接收选择。混有自由文字时，回复 `skipped`，在 `reason` 中写出所选 ID、标签与补充文字。用户主动跳过时只说明跳过。
+- **行与状态。** 每个提问有独立的 `ask_user` 行，回答按 `optionIds` 的位置映射回 Agent 的取值。等待回答时会话为 `waiting-approval`。Codex 直连显式给出 `isBlocking: false` 的提问不改变执行状态和计时，仍可由用户回答或由 Agent 撤回。
 - **回执。** 回答写进这一行的结果并落盘后，才由 `questionSettled` 给回答的设备回执；落盘失败时回执是结果尚未确认。没人回答的提问记为已结束，Host 停止时这一行带 `interrupted`。
 - **选项说明。** `oneOf`/`anyOf` 取值的 `description` 成为选项的说明。
-- **自己写的话的栏位。** 选项字段 `<键>` 旁边有一个非必填文字字段 `<键>_custom` 或 `<键>_other` 时（Claude 适配器的 `question_0_custom`、Antigravity 的 `q0_other`：每题后面一个「Other」框），它不另成一题：提问卡的「其他…」写进这个字段，选项留在原字段。
-- **Codex 的 `item/tool/requestUserInput`。** 线把它换成同样的表单提问：每题一个字段，标题是 `header：question`，选项与说明照原样；回答按题目 ID 回 `{ answers: { <id>: { answers: [选中的选项或写的话] } } }`，没人回答回空的 `answers`。标为 `isSecret` 的题不经 Latch 收：回答会留在会话记录里，所以直接回空的 `answers`，会话里写一行原因。这一点在核对请求形状之前判断，读不懂的请求里有密码类的题时，它的文字也不写进会话。
+- **自己写的话的栏位。** 选项字段 `<键>` 旁边有一个非必填文字字段 `<键>_custom` 或 `<键>_other` 时（Claude 适配器的 `question_0_custom`、Antigravity 的 `q0_other`：每题后面一个「Other」框），它不另成一题：提问卡的「其他…」写进这个字段，选项留在原字段。 Claude 单选允许保留选项并填写说明，回写 `annotations`。只有固定选项且没有补充栏位的题不接受任意文字。
+- **Codex 的 `item/tool/requestUserInput`。** 线把它换成同样的表单提问：每题一个字段，标题是 `header：question`，选项与说明照原样；回答按题目 ID 回 `{ answers: { <id>: { answers: [选中的选项或写的话] } } }`，没人回答回空的 `answers`。标为 `isSecret` 的题不经 Latch 收：回答会留在会话记录里，所以直接回空的 `answers`，会话里写一行原因。这一点在核对请求形状之前判断，读不懂的请求里有密码类的题时，它的文字也不写进会话。 显式 `isOther: false` 时选项题只接受给出的选项。`agentMessage.questions` 没有回复 ID，只提供填入草稿的操作。建议和规划按进度消息记录，不能当作最终回复自动转发。
 - **pi 扩展的 `select`、`input`、`editor`** 见「pi 的 RPC 模式」。
 
 | Harness | 能回答的提问 | 不支持 |
 | --- | --- | --- |
 | Latch 内置 | `ask_user`：选项、多选、其他 | — |
-| Claude Agent | AskUserQuestion（经 `elicitation/create`）：单选、多选、选项说明、Other；MCP 服务器的表单提问 | URL 模式 |
-| Codex | `requestUserInput`：选项、选项说明、自己写的话 | 标为密码或密钥的题 |
-| Cursor | `cursor/ask_question`：单选、多选 | 只写「其他」：Cursor 只收选项 ID，写的话作为跳过的原因带回 |
+| Claude Agent | AskUserQuestion 支持单选、多选、选项说明、其他与单选补充。也支持 MCP 服务器的表单提问 | URL 模式 |
+| Codex | `requestUserInput` 可阻塞或异步，支持选项说明及允许时的文字回答 | 标为密码或密钥的题 |
+| Cursor | `cursor/ask_question` 支持单选、多选 | 混有自由文字时按跳过原因带回 |
 | pi | 扩展的 `select`、`input`、`editor`、`confirm` | — |
 | 其他 ACP Agent | 表单模式的 `elicitation/create` | URL 模式、超过 10 题或卡片长度 |
 
@@ -1364,7 +1373,7 @@ AGENTS.md「CLI 目录与配置」允许读 CLI 自己的目录，只是尽量�
 **当前会话。**
 
 - Harness 可以在创建或恢复会话时报告命令（`available_commands_update`、会话响应的 `availableCommands`，或 Grok Build `initialize._meta.availableCommands`），也可以在运行中更新。Latch 在等待会话建立时暂存 `available_commands_update` 与技能报告，拿到会话标识后采用这个会话最后一份有效报告。命令随 `TaskDetail.commands` 发给客户端并持久化，空列表撤下旧命令。恢复时重放的聊天内容仍由已有历史提供。
-- 每份 ACP 报告按顺序检查至多 400 项，取前 200 条可公开的命令。名称最多 100 字符，不能含空白或控制字符，允许冒号；名称畸形时整份报告丢弃并保留上一份报告。说明与输入提示先脱敏再分别截断到 1000 与 500 字符（空值省略），超长说明不会丢弃整份命令列表。
+- 每份 ACP 报告按顺序检查至多 400 项，取前 200 条可公开的命令。名称最多 100 字符，不能含空白或控制字符，允许冒号；逐项跳过畸形记录，重名只取首条。全是畸形项时保留上一份，显式空表撤下旧命令。说明与输入提示先脱敏再分别截断到 1000 与 500 字符（空值省略），超长说明不会丢弃整份命令列表。
 - Harness 把本机 MCP 提示报告为 `mcp:服务器:提示` 一类的命令时，列在它的普通命令组里，发送时保留名称（见 [MCP.md](MCP.md#提示)）。
 - 点按与 Tab 只把命令插入草稿；键盘 Enter 的条件见 [DESIGN.md](DESIGN.md)。
 - Codex、pi、OpenCode 与 Claude 的直连在打开或恢复会话时就提供已知命令。打开输入框里的菜单只读已有目录。公开命令取决于接入方式和项目，比如 Codex 直连提供 `/compact`，pi 还会列出本项目加载的扩展命令。
@@ -1413,7 +1422,8 @@ Host 经 `HarnessInfo.extensionSupport` 给出当前适配器能报告的类别�
 | Codex 直连 | 命令（`/compact`）、技能（`skills/list`）、MCP（`mcpServerStatus/list`）、钩子（`hooks/list`） |
 | pi | 命令、技能与注册过命令的扩展（`get_commands`） |
 | Antigravity | 命令（`available_commands_update`）、MCP（`agy mcp list`，读取时不启动 MCP 服务器，远程地址只保留 `http(s)` origin）、已启用的插件名（`agy plugin list --json`，不含路径） |
-| DeepSeek Harness、Cursor SDK 直连 | 当前接入方式没有命令目录。Cursor 通过 `cursor-agent acp` 连接时可接收 ACP 命令报告 |
+| Cursor SDK 直连 | 只在当前 SDK 支持时提供 `/summarize`。通过 `cursor-agent acp` 连接时可接收 ACP 命令报告 |
+| DeepSeek Harness | 当前接入方式没有命令目录 |
 | 其他 ACP Harness（含 Codex ACP） | 收到的命令（`available_commands_update`）。有些 Harness 把技能作为命令报告 |
 
 **pi 的插件一栏。** 按 `sourceInfo` 聚合扩展命令，显示包或扩展目录的最后一段，独立文件显示文件名去掉代码后缀。精确排除 Latch 的权限扩展，也略过 pi 内置扩展。不同来源同名时省略该名称并标出清单不完整。最多 200 个名称，每个最多 200 字符。完整路径和安装来源只参与线内归组。清理后的名称只进入普通会话的扩展报告。空报告表示没有扩展命令。
@@ -1488,7 +1498,7 @@ Host 经 `HarnessInfo.extensionSupport` 给出当前适配器能报告的类别�
 | 桌面安装包里的 Cursor SDK 路线 | 打包的 Host 不带 `node_modules`，找不到 `@cursor/sdk` 时走 `cursor-agent acp`；SDK 是专有许可，是否随包分发未定 |
 | 关掉 Cursor SDK 的使用统计 | 没有文档化的开关，见「Cursor 的 SDK 路线」 |
 | Cursor SDK 路线的项目其他文件夹、接入已有会话与分叉 | 没有接线：只给主文件夹，分叉用背景文本 |
-| Cursor SDK 路线在 Host 重启后恢复会话 | agent 的记录在会话私有临时目录，Host 停止时随运行目录删除；要放到数据目录还得接上删除会话时的清理 |
+| Cursor SDK 路线在 Host 重启后恢复原生会话 | 原生记录随运行目录清理。保留原始记录涉及额外的私有数据存储与删除。可在同账号、同模型上按文字记录重新开始 |
 | Cursor SDK 路线只读档与沙箱档里的 Latch MCP 服务器（技能、浏览器、桥） | 只读档与沙箱档都不给 `mcp`（MCP 工具不受 Cursor 沙箱或只读约束，两档均走 Markdown 回退） |
 | Claude 适配器路线第一轮前的额度 | 适配器只在每轮模型回答后的限额事件里报告；它的 `/usage` 要开一个 Claude 会话并发提示，Latch 不发。直连线见「Claude 的 Agent SDK 线」 |
 | Codex 按模型的额度桶 | 只显示套餐自己的桶 |
