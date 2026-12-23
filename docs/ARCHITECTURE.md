@@ -488,8 +488,9 @@ Agent 以完整的 `latch-reply` Markdown 围栏作为本轮最终回答时，Ho
 - 环境只有 `serverEnvironment`（MCP 本机命令同用）的几个基础与代理变量、`HOME` 与声明的 `env`；没有 `LATCH_*`、`NODE_OPTIONS`、网关令牌或 Host 的秘密。声明的变量名不能是保留名（`isReservedAgentEnvName`，另加 `NODE_PATH`）。秘密只以 `{secretFile:…}` 的文件路径给出：文件 0600，在运行时目录下每次运行自己的 0700 目录里，进程结束即删；`{setting:…}` 引用秘密字段的声明被拒绝。
 - **服务的令牌。** 用 `{tokenFile}` 的服务每次启动得到新的 `lst1.` 令牌（32 个随机字节），只在 Host 内存与这次运行目录里的 0600 文件，进程结束即删；不进参数、变量、URL、SSE、审计、`providers.json`、`policy.json` 或错误，`redactKnownSecrets` 按格式遮盖。它只用于这个服务，以及网关、模型列表与检查对它的调用：从它的提供添加（或由插件拥有）的服务调用时，Host 按协议的密钥头发送此刻的令牌，代替保存的密钥，只发往服务此刻端口上的提供地址（`plugin-service-tokens.ts`）。令牌不进服务的指纹，重启不撤销网关凭据。服务自己核对令牌；它挡住其他用户，同一用户的进程本来可信。
 - 以声明的 `waits` 退出码退出时不重启、不计崩溃，状态 `waiting-login` 或 `waiting-setting`，审计 `plugin.service.stopped`；人重启或保存设置（再激活）后再启动。
-- 每个（安装身份、服务）一个回环端口，首次启动时选定并写入 `plugin-services/ports.json`（0600，strict），之后一直复用；被占用时状态是 `port-in-use`，不自动换，人在这台电脑上按「换端口」（审计 `plugin.service.port-changed`）。家目录 `plugin-services/homes/<哈希>`（0700），是进程的工作目录与 `HOME`；随插件资产删除，`--plugin` 的插件按 `startup` 保留。
+- 每个（安装身份、服务）一个回环端口，首次启动时选定并写入 `plugin-services/ports.json`（0600，strict），之后一直复用；启动时被占用就隔 1、2、3、4、5 秒各再看一次（共约 15 秒，停止、换代或关闭即取消），仍被占用才是 `port-in-use`，不自动换，人在这台电脑上按「换端口」（审计 `plugin.service.port-changed`）。家目录 `plugin-services/homes/<哈希>`（0700），是进程的工作目录与 `HOME`；随插件资产删除，`--plugin` 的插件按 `startup` 保留。
 - 启动前审计 `plugin.service.started`（插件、服务、端口、自动重启次数），写不进就不启动（`failed`，原因 `audit`）；`plugin.service.stopped`、`plugin.service.failed` 是收紧，审计失败照常。停止先向进程组发 SIGTERM，10 秒后 SIGKILL，只结束这个进程组；Host 关闭时在注册表之前停止所有服务。
+- **随 Host 结束。** Host 被 SIGKILL、崩溃或强制退出时来不及停止服务，所以每个服务的 3 号描述符是一条只有 Host 握着另一端、从不写入的管道；它关闭就说明 Host 没了。Host 用 `--import=data:…`（`SERVICE_LIFELINE`）在脚本之前载入一小段监听：管道关闭时向自己的进程组发 SIGTERM，进程退出时或 2 秒后 SIGKILL。它不让服务多活、不碰标准输入输出，在 Worker、`fork` 出的子进程、不是进程组首进程或 3 号不是套接字对时什么都不做。用 `data:` 地址是为了不多一个构建入口和随发布形态变化的路径；命令行里没有秘密。事件循环被占死的服务收不到，仍会留下。
 - 输出最后 200 行只在内存，逐行经 `redactKnownSecrets`，不进 `host.log`、SSE、快照或审计；只有 `admin` 且数据范围 `all` 的设备能读。端口只告诉本机；重启与换端口只经 `host.sock`。
 
 ### 客户端
@@ -502,7 +503,7 @@ Agent 以完整的 `latch-reply` Markdown 围栏作为本轮最终回答时，Ho
 
 ### host.json 与数据目录锁
 
-**`host.json`。** `pnpm start`（包括桌面启动器启动的 Host）在 Host 启动完成后写入 `<数据目录>/host.json`（版本 2，0600，原子写入）：PID、hostId、实例 ID、`host.sock` 路径、回环与 HTTPS 地址、启动时间与数据目录，不含凭据；退出时只在它仍记录本实例时删除。`pnpm stop`、`pnpm latch`、桌面启动器与 Electron 主进程都经 `host.sock` 读取 `host-info` 核对 PID、hostId 与实例 ID，从不通过 HTTP 探测。
+**`host.json`。** `pnpm start`（包括桌面启动器启动的 Host）在 Host 启动完成后写入 `<数据目录>/host.json`（版本 2，0600，原子写入）：PID、hostId、实例 ID、`host.sock` 路径、回环与 HTTPS 地址、启动时间与数据目录，不含凭据；有人要求的停止（SIGTERM、SIGINT、SIGHUP）只在它仍记录本实例时删除它，因未捕获的异常退出时留下它，和崩溃一样。`pnpm stop`、`pnpm latch`、桌面启动器与 Electron 主进程都经 `host.sock` 读取 `host-info` 核对 PID、hostId 与实例 ID，从不通过 HTTP 探测。
 
 **`host.lock`。** `<数据目录>/host.lock`（0600）让取锁的进程之间同一时间只有一个持有者，记录 PID、实例 ID、角色（`host` 或 `cli`）与开机时间。
 
@@ -532,11 +533,11 @@ Agent 以完整的 `latch-reply` Markdown 围栏作为本轮最终回答时，Ho
 **分工。** Host 自己宣布运行状态并重新加载证书。让它常驻、重启和保持唤醒的是桌面端主进程（`apps/desktop/src/lifecycle.cjs`），因为登录项、电源断言与系统睡眠通知只在 Electron 中可用。
 
 - **运行状态通告。** Host 在事件流上发送 `host-state`（帧与客户端处理见 [STREAMING.md](./STREAMING.md)「Host 的状态流」）。`sleeping` 与 `awake` 在收到报告时立即发出，`awake` 之后另发一次 `refresh`；`stopping` 是 Host 关闭时每条流的最后一帧，原因取此前 60 秒内报告的 `restart`、`update` 或 `shutdown`，没有报告时为 `shutdown`。`retryAfter`（秒）默认 `restart` 2、`update` 10、`sleep` 10、`shutdown` 15，报告可给 1–3600。
-- **有序停止。** Host 逐项停止各部分，每项有时限；各 Harness 的 Driver 同时停止。超时的一项不挡后面各项，最后的记录照样写出，但停止要等它真正结束才完成，随后重跑这期间失败的项并再落盘用量、轮次与待办，所以停止完成后 Host 不再写数据目录。`pnpm start` 收到信号后最多等 20 秒，到时强制退出。
+- **有序停止。** Host 逐项停止各部分，每项有时限；各 Harness 的 Driver 同时停止。超时的一项不挡后面各项，最后的记录照样写出，但停止要等它真正结束才完成，随后重跑这期间失败的项并再落盘用量、轮次与待办，所以停止完成后 Host 不再写数据目录。`pnpm start` 收到 SIGTERM、SIGINT 或 SIGHUP 后最多等 20 秒，到时强制退出。信号处理在启动之前就装好：`startServer` 之前收到就直接退出并交还 `host.lock`；启动途中收到，等它完成（最多 5 秒）再停止，不写 `host.json`。
 - **报告。** `POST /link/api/host/state` 只在 `host.sock` 上接受（不带设备凭据，只用于通告与展示），其他入口 404；桌面端页面经主进程转发的这类请求由主进程返回 403 `shell-managed`。桌面端另报 `{ state: 'desktop', keepAwake, pid }`（`keepAwake` 是桌面端此刻保持唤醒的原因：`busy`、`schedule` 或空；`pid` 是它的主进程，「操控这台 Mac」据此拒绝指向 Latch 的调用，见 [MCP.md](MCP.md#逐次核对)）。复用它的启动器报 `{ state: 'launch-ignored', flags, environment? }`（`launchIgnoredSchema`，strict）：只有本次没有应用的参数名（至多 16 个，不带值）、环境里的 Host 设置是否被略过和是否复用其他构建（`otherBuild`）；Host 只在内存里记最近一次，快照的 `host.ignoredLaunch` 带 `at`，这台电脑的桌面端页面按 `at` 提示一次（`LaunchNotice.tsx`）。
 - **谁报告。** 主进程在 `powerMonitor` 的 `suspend` 与 `resume` 时报告睡眠与唤醒。系统宣布注销、重启或关机时只报告 `shutdown`，不停止 Host（注销可能被取消）；随后 30 秒内系统要求桌面端退出时，主进程推迟退出，停止 Host（核对后 SIGTERM，最多等 3 秒）再退出。所有者自己退出桌面端（⌘Q）不停止 Host。睡眠前的最后一帧不保证送达。
 - **启动记录。** 桌面启动器启动 Host 后写入 `<数据目录>/desktop-launch.json`（0600，原子写入）：版本、Host 的 PID 与 hostId、启动方式 `launch`。环境中有数据目录以外的 Host 设置（`HOST_ENV_NAMES`）时 `launch` 为 null，因为桌面端无法按原样启动它。写入失败时照常返回已启动的 Host，并提示它不会被自动重启。主进程严格解析它，不符合的内容视为没有记录。
-- **崩溃后重启。** 主进程每 5 秒读 `host.json` 并经 `host.sock` 核对。有序停止会删除 `host.json`，所以它仍记录一个已退出的进程就是崩溃。只有 PID 与 hostId 都和启动记录一致、且 `launch` 不为 null 的 Host 会被重启：等待 1、2、4、8……秒（最长 30 秒），60 秒内没有核对通过或启动后立即退出都算一次崩溃，10 分钟内第 5 次崩溃时停止自动重启。其他 Host 崩溃时只报告。
+- **崩溃后重启。** 主进程每 5 秒读 `host.json` 并经 `host.sock` 核对。有序停止会删除 `host.json`，所以它仍记录一个已退出的进程就是崩溃。只有 PID 与 hostId 都和启动记录一致、且 `launch` 不为 null 的 Host 会被重启：等待 1、2、4、8……秒（最长 30 秒），60 秒内没有核对通过或启动后立即退出都算一次崩溃，10 分钟内第 5 次崩溃时停止自动重启。其他 Host 崩溃时只报告。主进程自己启动的 Host 崩溃时，日志写出退出码或信号名，状态的 `lastExit`（`{ code, signal }`）带同样的内容；启动器启动的 Host 退出时主进程看不到这些。
 - **没有响应。** 进程还在、但连续 3 次检查都无法核对的 Host 不再算作运行中，也不再让电脑保持唤醒；主进程不停止它，因为它可能只是忙。
 - **手动重启。** 仅限启动记录中的 Host。主进程经 `host.sock` 核对实例，有运行中或待审批会话、打开的终端或 `restartBlocked` 时拒绝重启。该标记只在有排队消息、在途配置、启动、轮次、仓库操作、系统确认或更新窗口时出现。空闲时先报告 `restart`，再发 SIGTERM，等退出后再启动（最多 60 秒）。桌面端启动时没有运行中的 Host 而启动记录可用，按记录启动一次，失败不重试。
 - **重建后启动。** Host 启动时取一次构建号（`readCodeBuild` 对启动脚本字节与旁边 `dist/web/build.json` 的构建号求 SHA-256），在 `host-info` 里报告。`pnpm desktop` 和 `scripts/desktop.sh` 对照经套接字核对的 `devMode`、`build` 和启动记录。来源或构建不同且不能确认由本仓库启动时，只提示正在复用的服务。只有 PID、hostId、脚本都匹配，构建变了且空闲，启动器才在复验同一实例与忙闲后报告 `restart`、发 SIGTERM、等退出（最多 30 秒，从不 SIGKILL）并按本次参数启动。`launch` 为 null 时无法核对脚本，保留现有进程。忙闲检测是快照，不提供跨构建原子切换。

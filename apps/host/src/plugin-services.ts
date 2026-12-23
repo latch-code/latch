@@ -8,7 +8,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
-import { createServer } from 'node:net'
+import { createServer, type Socket } from 'node:net'
 import { join } from 'node:path'
 import { z } from 'zod'
 import type {
@@ -39,6 +39,8 @@ export interface PluginServiceTimings {
   /** Wait before each automatic restart; one more crash within `crashWindowMs` than there are waits means failed. */
   backoffMs: readonly number[]
   crashWindowMs: number
+  /** Wait before each look at a port something else holds; still taken after the last means `port-in-use`. */
+  portWaitsMs: readonly number[]
   /** Between readiness polls while starting. */
   startPollMs: number
   /** Between health checks while running; three failures in a row count as a crash. */
@@ -50,12 +52,49 @@ export interface PluginServiceTimings {
 const DEFAULT_TIMINGS: PluginServiceTimings = {
   backoffMs: [2000, 4000, 8000],
   crashWindowMs: 10 * 60_000,
+  portWaitsMs: [1000, 2000, 3000, 4000, 5000],
   startPollMs: 250,
   healthIntervalMs: 10_000,
   healthRequestMs: 2000,
   killGraceMs: 10_000,
 }
 const HEALTH_FAILURES = 3
+
+/**
+ * Ends a service with its Host, whatever ended the Host. Only the Host holds the other end of the service's fd 3 and it
+ * never writes there, so that pipe closing means the Host is gone: the service's process group gets SIGTERM and, once the
+ * service exits or after two seconds, SIGKILL, as the group can hold a process that ignores the first.
+ *
+ * Node runs it before the service's script. It is a `data:` URL rather than a file, so it needs no build entry and no
+ * path that differs between a checkout, `dist/`, the npm package and the app. A `fork` in the service would pass the
+ * option on, to a child whose fd 3 is its IPC channel: it takes itself out of `process.execArgv`, and does nothing
+ * outside the leader of a group. libuv makes the pipe a socket pair; with none, fd 3 is Node's own kqueue or epoll.
+ */
+const LIFELINE_SCRIPT = `
+import { fstatSync } from 'node:fs'
+import { Socket } from 'node:net'
+import { isMainThread } from 'node:worker_threads'
+const signalGroup = name => { try { return process.kill(-process.pid, name) } catch { return false } }
+const connected = () => { try { return fstatSync(3).isSocket() } catch { return false } }
+if (isMainThread) {
+  const at = process.execArgv.indexOf('--import=' + import.meta.url)
+  if (at >= 0) process.execArgv.splice(at, 1)
+  if (signalGroup(0) && connected()) {
+    let ended = false
+    const end = () => {
+      if (ended) return
+      ended = true
+      process.on('SIGTERM', () => {})
+      process.on('exit', () => signalGroup('SIGKILL'))
+      signalGroup('SIGTERM')
+      setTimeout(() => signalGroup('SIGKILL'), 2000).unref()
+    }
+    new Socket({ fd: 3, readable: true, writable: false }).on('error', end).on('end', end).on('close', end).resume().unref()
+  }
+}
+`
+/** The Node option that gives a service its lifeline; it holds no secret, as anyone can read a command line. */
+export const SERVICE_LIFELINE = `--import=data:text/javascript,${encodeURIComponent(LIFELINE_SCRIPT)}`
 
 /** What a package hands the Host once its modules activated (plugin-packages.ts). */
 export interface PluginServiceHost {
@@ -534,7 +573,7 @@ export class PluginServices implements PluginServiceHost, OfferTokens {
   }
 
   /** Spawns the slot's generation's service, on record first; readiness is watched in the background. */
-  private async start(slot: Slot, actor: AuditActor): Promise<void> {
+  private async start(slot: Slot, actor: AuditActor, portTries = 0): Promise<void> {
     const gen = slot.gen
     const service = gen?.services.find(item => item.id === slot.serviceId)
     if (!gen || !service || gen.released || this.closing || this.current(gen.pluginId) !== gen) return
@@ -543,7 +582,7 @@ export class PluginServices implements PluginServiceHost, OfferTokens {
     delete slot.retry
     this.set(slot, 'starting', slot.error)
     try {
-      await this.spawn(slot, epoch, gen, service, actor)
+      await this.spawn(slot, epoch, gen, service, actor, portTries)
     } catch (error) {
       this.options.log(
         `插件 ${gen.pluginId} 的服务 ${service.id} 没有启动：${redactKnownSecrets(error instanceof Error ? error.message : String(error))}`,
@@ -552,10 +591,17 @@ export class PluginServices implements PluginServiceHost, OfferTokens {
     }
   }
 
-  private async spawn(slot: Slot, epoch: number, gen: Generation, service: PluginServiceDeclaration, actor: AuditActor): Promise<void> {
+  private async spawn(
+    slot: Slot,
+    epoch: number,
+    gen: Generation,
+    service: PluginServiceDeclaration,
+    actor: AuditActor,
+    portTries: number,
+  ): Promise<void> {
     const port = await this.portOf(gen.pluginId, gen.owner, service.id)
     slot.port = port
-    if (await portInUse(port)) return this.set(slot, 'port-in-use')
+    if (await portInUse(port)) return this.portBusy(slot, epoch, actor, portTries)
     const home = join(this.directory, HOMES, homeName(gen.pluginId, gen.owner, service.id))
     await mkdir(home, { recursive: true, mode: 0o700 })
     await chmod(home, 0o700)
@@ -588,7 +634,7 @@ export class PluginServices implements PluginServiceHost, OfferTokens {
     try {
       child = spawn(
         process.execPath,
-        ['--disable-sigusr1', join(gen.root, ...serviceScript(service.script).split('/')), ...expanded.args],
+        ['--disable-sigusr1', SERVICE_LIFELINE, join(gen.root, ...serviceScript(service.script).split('/')), ...expanded.args],
         {
           cwd: home,
           env: serverEnvironment(
@@ -597,7 +643,7 @@ export class PluginServices implements PluginServiceHost, OfferTokens {
             this.options.directories?.() ?? [],
             this.options.hostEnv,
           ),
-          stdio: ['ignore', 'pipe', 'pipe'],
+          stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
           detached: true,
           shell: false,
         },
@@ -612,6 +658,9 @@ export class PluginServices implements PluginServiceHost, OfferTokens {
       await discard()
       return this.crashed(slot, epoch, 'spawn-failed')
     }
+    const lifeline = child.stdio[3] as Socket
+    lifeline.on('error', () => {})
+    lifeline.unref()
     let exited!: () => void
     const running: Running = {
       child,
@@ -642,6 +691,19 @@ export class PluginServices implements PluginServiceHost, OfferTokens {
     this.capture(slot, child, 'stdout')
     this.capture(slot, child, 'stderr')
     void this.watchReady(slot, epoch, running, port, service).catch(this.noted)
+  }
+
+  /** Something else holds its port, perhaps a service of a Host that just ended: looks again after each wait. */
+  private portBusy(slot: Slot, epoch: number, actor: AuditActor, tries: number): void {
+    if (slot.epoch !== epoch || this.closing) return
+    const wait = this.timings.portWaitsMs[tries]
+    if (wait === undefined) return this.set(slot, 'port-in-use')
+    slot.retry = setTimeout(() => {
+      void this.serial(slot.pluginId, async () => {
+        if (slot.epoch === epoch) await this.start(slot, actor, tries + 1)
+      }).catch(this.noted)
+    }, wait)
+    slot.retry.unref?.()
   }
 
   /** What a background step of a service threw: said in the Host's log, never left unhandled. */

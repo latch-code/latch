@@ -29,12 +29,17 @@ interface HostState {
   instanceId?: string
   socketPath: string
 }
+interface HostExit {
+  code: number | null
+  signal: string | null
+}
 interface HostView {
   status: string
   supervised: boolean
   reason?: string
   restartInMs?: number
   crashes: number
+  lastExit?: HostExit
 }
 interface KeepAwakeView {
   enabled: boolean
@@ -91,7 +96,7 @@ const lifecycle = require('../src/lifecycle.cjs') as {
   spawnHost(
     launch: Launch,
     options: { dataDir: string; env: NodeJS.ProcessEnv },
-  ): Promise<{ pid: number; exited: Promise<void>; launch: Launch }>
+  ): Promise<{ pid: number; exited: Promise<HostExit>; launch: Launch }>
   backoff(crashes: number): number
   createHostSupervisor(options: Record<string, unknown>): Supervisor
   createKeepAwake(options: Record<string, unknown>): KeepAwake
@@ -240,7 +245,7 @@ console.log('started')`,
       { node: process.execPath, nodeArgs: [], script, args: ['--data-dir', dataDir, '--demo'], cwd: dataDir },
       { dataDir, env },
     )
-    await child.exited
+    expect(await child.exited).toEqual({ code: 0, signal: null })
     const seen = JSON.parse(await readFile(join(dataDir, 'seen.json'), 'utf8')) as {
       argv: string[]
       execArgv: string[]
@@ -258,6 +263,21 @@ console.log('started')`,
     await symlink(join(linked, 'target.txt'), join(linked, 'host.log'))
     await expect(lifecycle.spawnHost(launch({ node: process.execPath, script }), { dataDir: linked, env })).rejects.toThrow()
     expect(await readFile(join(linked, 'target.txt'), 'utf8')).toBe('untouched')
+  })
+
+  it('says how the Host it started exited: its code, or the signal that ended it', async () => {
+    const dataDir = await directory()
+    const script = join(dataDir, 'host.mjs')
+    const exitOf = async (text: string) => {
+      await writeFile(script, text)
+      const started = await lifecycle.spawnHost(
+        { node: process.execPath, nodeArgs: [], script, args: [], cwd: dataDir },
+        { dataDir, env: { PATH: process.env.PATH } },
+      )
+      return started.exited
+    }
+    expect(await exitOf('process.exit(134)')).toEqual({ code: 134, signal: null })
+    expect(await exitOf("process.kill(process.pid, 'SIGKILL'); setInterval(() => {}, 1000)")).toEqual({ code: null, signal: 'SIGKILL' })
   })
 })
 
@@ -285,17 +305,17 @@ function world(replacementNode?: string) {
     starts: 0,
     terminated: [] as number[],
   }
-  const exits = new Map<number, () => void>()
+  const exits = new Map<number, (exit?: HostExit) => void>()
   const startHost = vi.fn(async (requested: Launch) => {
     state.starts++
     const pid = nextPid++
     alive.add(pid)
-    const exited = new Promise<void>(done => exits.set(pid, done))
+    const exited = new Promise<HostExit>(done => exits.set(pid, (exit = { code: 0, signal: null }) => done(exit)))
     const mode = state.nextStart
     setTimeout(() => {
       if (mode === 'exit') {
         alive.delete(pid)
-        exits.get(pid)?.()
+        exits.get(pid)?.({ code: 1, signal: null })
       } else if (mode === 'up') state.hostJson = { pid, hostId: HOST_ID, instanceId: `instance-${pid}`, socketPath: `/run/${pid}.sock` }
     }, 300)
     return { pid, exited, launch: { ...requested, node: replacementNode ?? requested.node } }
@@ -345,10 +365,10 @@ function world(replacementNode?: string) {
     return pid
   }
   /** The Host process dies without stopping in order: host.json stays behind. */
-  function crash() {
+  function crash(exit?: HostExit) {
     const pid = state.hostJson!.pid
     alive.delete(pid)
-    exits.get(pid)?.()
+    exits.get(pid)?.(exit)
   }
   return { state, supervisor, startHost, reports, lines, views, activity, launched, crash, alive }
 }
@@ -381,6 +401,32 @@ describe('Host supervision', () => {
     expect(w.state.hostJson!.pid).not.toBe(first)
     expect(w.state.record).toEqual({ version: 1, pid: w.state.hostJson!.pid, hostId: HOST_ID, launch: launch() })
     expect(w.views.map(view => view.status)).toEqual(['running', 'restarting', 'starting', 'running'])
+  })
+
+  it('names what ended a Host it started, and nothing for one whose exit it cannot see', async () => {
+    vi.useFakeTimers()
+    const w = world()
+    // The launcher started this one, so its exit code went there.
+    w.launched()
+    await w.supervisor.check()
+    w.crash()
+    await w.supervisor.check()
+    expect(w.supervisor.view()).not.toHaveProperty('lastExit')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(w.supervisor.view().status).toBe('running')
+
+    w.crash({ code: null, signal: 'SIGABRT' })
+    await w.supervisor.check()
+    expect(w.supervisor.view()).toMatchObject({ status: 'restarting', crashes: 2, lastExit: { code: null, signal: 'SIGABRT' } })
+    expect(w.lines.at(-1)).toBe('Host 意外退出（信号 SIGABRT），2 秒后重新启动（10 分钟内第 2 次）。')
+
+    // It goes with the crashes it belongs to: the owner's own start counts anew.
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(w.supervisor.view()).toMatchObject({ status: 'running', lastExit: { signal: 'SIGABRT' } })
+    const restarting = w.supervisor.restartNow()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await restarting).toEqual({ ok: true })
+    expect(w.supervisor.view()).toEqual({ status: 'running', supervised: true, crashes: 0 })
   })
 
   it('records the Node actually used when a crashed Host starts with a new runtime', async () => {
@@ -442,10 +488,10 @@ describe('Host supervision', () => {
       await vi.advanceTimersByTimeAsync(lifecycle.backoff(crash) + 1_000)
       expect(w.supervisor.view().status).toBe('running')
     }
-    w.crash()
+    w.crash({ code: 134, signal: null })
     await w.supervisor.check()
-    expect(w.supervisor.view()).toMatchObject({ status: 'crash-loop', crashes: 5 })
-    expect(w.lines.at(-1)).toBe('Host 在 10 分钟内意外退出 5 次，已停止自动重启。请查看数据目录中的 host.log。')
+    expect(w.supervisor.view()).toMatchObject({ status: 'crash-loop', crashes: 5, lastExit: { code: 134, signal: null } })
+    expect(w.lines.at(-1)).toBe('Host 在 10 分钟内意外退出 5 次（退出码 134），已停止自动重启。请查看数据目录中的 host.log。')
     await vi.advanceTimersByTimeAsync(10 * 60_000)
     await w.supervisor.check()
     expect(w.startHost).toHaveBeenCalledTimes(4)
@@ -467,7 +513,7 @@ describe('Host supervision', () => {
     w.crash()
     await w.supervisor.check()
     await vi.advanceTimersByTimeAsync(1_000 + 1_000)
-    expect(w.lines).toContain('Host 启动后立即退出。')
+    expect(w.lines).toContain('Host 启动后立即退出（退出码 1）。')
     expect(w.supervisor.view()).toMatchObject({ status: 'restarting', crashes: 2 })
     expect(w.supervisor.view().restartInMs).toBeLessThanOrEqual(2_000)
     w.state.nextStart = 'hang'
@@ -488,7 +534,7 @@ describe('Host supervision', () => {
     const started = w.supervisor.restartNow({ retry: false })
     await vi.advanceTimersByTimeAsync(1_000)
     expect(await started).toMatchObject({ ok: false, error: 'host-start-failed' })
-    expect(w.lines).toContain('Host 启动后立即退出。')
+    expect(w.lines).toContain('Host 启动后立即退出（退出码 1）。')
     expect(w.supervisor.view()).toMatchObject({ status: 'stopped', crashes: 0 })
     await vi.advanceTimersByTimeAsync(10 * 60_000)
     expect(w.startHost).toHaveBeenCalledTimes(1)

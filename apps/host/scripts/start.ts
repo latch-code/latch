@@ -3,6 +3,7 @@ import { stat } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { homedir, networkInterfaces } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
@@ -40,6 +41,8 @@ const PLAINTEXT_REMOVED = '明文局域网接入已移除：请提供 --tls-cert
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1'])
 
 const SHUTDOWN_DEADLINE_MS = 20_000
+/** How long a stop waits for a start still going on: the desktop app starts another Host 10 s after ending a slow one. */
+const STARTUP_STOP_MS = 5_000
 
 function ignoreBenignPipe(stream: NodeJS.WriteStream): void {
   stream.on('error', (error: NodeJS.ErrnoException) => {
@@ -60,8 +63,22 @@ process.on('unhandledRejection', reason => {
   console.error(`[Latch] 未处理的异步错误：${formatFatal(reason)}`)
 })
 
+/** Set once there is a Host to close, even one still starting. */
 let activeShutdown: (() => Promise<void>) | undefined
+let stopRequested = false
 let fatalHandled = false
+const ending = () => stopRequested || fatalHandled
+/** The Host that host.json names, once it does. */
+let announced: { dataDir: string; instanceId: string } | undefined
+
+/**
+ * A stop someone asked for removes host.json. A Host that ends on its own error leaves it naming a dead process, as any
+ * crash does: that is how the desktop app knows to start the Host again.
+ */
+async function forgetHost(): Promise<void> {
+  if (announced && (stopRequested || !fatalHandled)) await removeHostState(announced.dataDir, announced.instanceId)
+}
+
 process.on('uncaughtException', error => {
   if (fatalHandled) return
   fatalHandled = true
@@ -78,6 +95,33 @@ process.on('uncaughtException', error => {
     process.exit(1)
   }
 })
+
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+  process.on(signal, () => {
+    stopRequested = true
+    // Nothing runs yet, and the 'exit' handler gives the data-dir lock back.
+    if (!activeShutdown) process.exit(0)
+    // Bound shutdown so a stuck driver or subsystem cannot leave the Host wedged past desktop's stop window.
+    const deadline = setTimeout(() => {
+      console.error(`[Latch] 停止超时（${SHUTDOWN_DEADLINE_MS / 1000}s），强制清理退出`)
+      void forgetHost()
+        .catch(() => {})
+        .finally(() => process.exit(1))
+    }, SHUTDOWN_DEADLINE_MS)
+    deadline.unref()
+    void activeShutdown().then(
+      () => {
+        clearTimeout(deadline)
+        process.exit(0)
+      },
+      error => {
+        clearTimeout(deadline)
+        console.error(redactKnownSecrets(String(error)))
+        process.exit(1)
+      },
+    )
+  })
+}
 
 class StartupError extends Error {}
 
@@ -318,7 +362,7 @@ async function main(): Promise<void> {
       && Boolean(env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY || existsSync(join(codeRoot, '.latch-package'))),
   })
   const build = await codeBuild
-  const server = await startServer({
+  const starting = startServer({
     dataDir: paths.dataDir,
     workspaceRoot: paths.workspaceRoot,
     ...(development ? { developmentProfile: true, worktreesDir: paths.worktreesDir } : {}),
@@ -393,9 +437,24 @@ async function main(): Promise<void> {
         }
       : {}),
   })
+  let watchers: Array<{ close(): Promise<void> }> = []
+  activeShutdown = createShutdown(async () => {
+    try {
+      const server = await Promise.race([starting, delay(STARTUP_STOP_MS)])
+      if (!server) return console.error('[Latch] 启动还没有完成，不再等待，直接退出')
+      await Promise.all(watchers.map(watcher => watcher.close()))
+      await server.close()
+    } finally {
+      await forgetHost()
+      await lock.release()
+    }
+  })
+  const server = await starting
+  // A stop that came meanwhile closes this Host: it is never announced.
+  if (ending()) return
   if (format !== 'unchanged')
     await recordHostFormat(paths.dataDir).catch(() => console.error('没有记住本次数据格式，下次使用源码版时可能会再次询问。'))
-  const watchers = watched.map(({ directory, plugin }) =>
+  watchers = watched.map(({ directory, plugin }) =>
     watchPluginPackage({
       directory,
       current: plugin,
@@ -403,42 +462,8 @@ async function main(): Promise<void> {
       log: text => console.error(redactKnownSecrets(`[Latch] ${text}`)),
     }),
   )
-  const stop = createShutdown(async () => {
-    try {
-      await Promise.all(watchers.map(watcher => watcher.close()))
-      await server.close()
-    } finally {
-      await removeHostState(paths.dataDir, server.instanceId)
-      await lock.release()
-    }
-  })
-  activeShutdown = stop
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-    process.on(signal, () => {
-      // Bound shutdown so a stuck driver or subsystem cannot leave the Host wedged past desktop's stop window.
-      const deadline = setTimeout(() => {
-        console.error(`[Latch] 停止超时（${SHUTDOWN_DEADLINE_MS / 1000}s），强制清理退出`)
-        void removeHostState(paths.dataDir, server.instanceId)
-          .catch(() => {})
-          .finally(() => {
-            lock.releaseSync()
-            process.exit(1)
-          })
-      }, SHUTDOWN_DEADLINE_MS)
-      deadline.unref()
-      void stop().then(
-        () => {
-          clearTimeout(deadline)
-          process.exit(0)
-        },
-        error => {
-          clearTimeout(deadline)
-          console.error(redactKnownSecrets(String(error)))
-          process.exit(1)
-        },
-      )
-    })
-  }
+  if (ending()) return
+  announced = { dataDir: paths.dataDir, instanceId: server.instanceId }
   await writeHostState(paths.dataDir, {
     version: 2,
     pid: process.pid,

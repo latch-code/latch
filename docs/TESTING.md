@@ -189,7 +189,7 @@ exit "$check_rc"
 | 安全策略、出站 | `policy.test.ts`、`egress.test.ts` |
 | 审计 | `audit.test.ts`、`audit-actions.test.ts` |
 | 日志脱敏与秘密形状 | `tests/redact.test.ts`；新增秘密格式时补用例 |
-| Host 进程、数据目录锁、`pnpm latch`、`--disable-sigusr1` | `security.test.ts`、`cli.test.ts`、`desktop-host.test.ts`、`data-home.test.ts`。`e2e/desktop-rebuild.e2e.ts` 用两份临时配置和模拟钥匙串验证双开，重建页面用生产参数，避免测试进程的 React 开发模式影响下一组用例。`e2e/settings-pages.e2e.ts` 验证独立开发状态命令、三宽与深浅色 |
+| Host 进程、数据目录锁、`pnpm latch`、`--disable-sigusr1` | `security.test.ts`、`cli.test.ts`、`desktop-host.test.ts`、`data-home.test.ts`、`start-exit.test.ts`（信号与致命异常之后的 `host.json`、锁和运行目录，启动途中的信号）。`e2e/desktop-rebuild.e2e.ts` 用两份临时配置和模拟钥匙串验证双开，重建页面用生产参数，避免测试进程的 React 开发模式影响下一组用例。`e2e/settings-pages.e2e.ts` 验证独立开发状态命令、三宽与深浅色 |
 | 路径、项目目录与会话文件夹 | `paths.test.ts`、`projects.test.ts`、`session-folders.test.ts` |
 | 排队编辑、顺序与本轮追加 | `prompt-queues.test.ts`、`prompt-queue-api.test.ts` 检查长队列、并发、重启、慢附件跨轮、原手机窗口过期后跨端编辑与派发、实际操作者验证过期时拒绝、派发成功后读不到新轮次、追加回退与未知结果。`transcript-window.test.ts` 验长队列预览和计划共存。`ios-screens.e2e.ts` 的 `prompt-queue` 与 `checklist-long` 检查八条待发消息、长命令只显示一次和长清单，并覆盖提交中与结果未知的切换、展开时本轮结束或内容被其他设备修改。`e2e/prompt-queue.e2e.ts` 检查三宽浅深色收放、切换、编辑与草稿、收起后执行和暂停，并与原生的 `native-swift.test.ts` 核对消息顺序。`prompt-queue-api.test.ts` 另验跨设备预览的授权和撤回、消息已发布但图片仍在绑定的窗口。`desktop-attachments.e2e.ts` 在隔离 Electron 验证其他设备排队图片的缩略图、大图和派发后显示。Web 用例还检查双设备图片预览失败后的恢复、拖放插入位置、跨设备编辑冲突、图片拖入与草稿恢复、假 Agent 收到的图片，以及点「引导」后内置模型在同一轮收到的实际输入。`questions.e2e.ts` 检查提问到来时保留排队编辑。内置循环的长轮次、显式步数限制、批量审批和重启回执见 `tests/runtime.test.ts` |
 | 风险分级与审批 | `risk.test.ts`、`tests/runtime.test.ts`、`hub.test.ts`；Latch 内置的权限档位是 `tests/permission-modes.test.ts`、`builtin-modes.test.ts`、`apps/web/test/builtin-permission.test.ts` 与 `e2e/builtin-modes.e2e.ts` |
@@ -217,7 +217,7 @@ exit "$check_rc"
 | 会话上下文图表 | `tests/runtime.test.ts`、`tests/agent-context.test.ts`、`packages/harness-acp/test/acp.test.ts`、`apps/web/test/components-panel.test.ts`、`apps/web/test/context-tools.test.ts` 与 `e2e/context.e2e.ts`；两轮多步输入的组成、历史选择、原对话定位与外部窗口分别验收 |
 | 插件资产与生命周期 | `plugin-assets.test.ts`、`plugin-packages.test.ts`、`tests/registry.test.ts` |
 | 插件设置与秘密 | `plugin-settings.test.ts`（声明校验、本机才能写的字段、秘密不出 Host、审计、再激活、更新与删除）、`tests/registry.test.ts`、`apps/web/test/plugin-settings-group.test.ts` |
-| 插件托管服务 | `plugin-services.test.ts`（声明校验、执行摘要、固定端口与家、端口被占用与换端口、崩溃退避、停用与 Host 关闭后无残留进程、秘密文件、审计先行、日志遮蔽与权限、经网关的提供）、`tests/registry.test.ts`、`apps/web/test/plugin-services-group.test.ts` |
+| 插件托管服务 | `plugin-services.test.ts`（声明校验、执行摘要、固定端口与家、端口被占用与换端口、崩溃退避、停用与 Host 关闭后无残留进程、秘密文件、审计先行、日志遮蔽与权限、经网关的提供）、`plugin-service-lifeline.test.ts`（杀掉 Host 或测试 Host 的进程后服务整组结束、`fork` 与标准输出不受影响、端口稍后空出与一直被占用）、`tests/registry.test.ts`、`apps/web/test/plugin-services-group.test.ts` |
 | 插件提供的 Harness | `harness-offers.test.ts`（声明校验、找到命令、只在本机添加、确认单的命令与登录行、一致性与每个提供一个、客户端不能设关联、改命令解除关联、用假 ACP 开会话、登录终端）、`tests/registry.test.ts`、`apps/web/test/components-settings.test.ts` |
 | 插件包的规范化与哈希、插件工程（`latch-plugin`、`--plugin-watch`、暂存的 SDK 与 CLI） | `plugin-bundle-hashes.test.ts`（`examples/` 示例的 `revision` 与 `executionHash` 固定，改了即作废已有批准）、`plugin-cli.test.ts`、`plugin-dev-reload.test.ts`、`plugin-npm-staging.test.ts`（较慢：离线 `npm pack` 与安装、仓库外类型检查、每个模板的构建与自带测试、从脚手架到测试 Host 注册）；SDK 的测试与 Node 辅助在 `tests/plugin-sdk-testing.test.ts`、`tests/plugin-sdk-node.test.ts` |
 | Harness 扩展报告 | `extensions.test.ts`、`packages/harness-acp/test/pi-plugins.test.ts`、`command-cache.test.ts`（ACP）和 `e2e/harness-extensions.e2e.ts` |
@@ -589,7 +589,7 @@ testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`
 
 ## 启动脚本的子进程用例
 
-`security.test.ts`、`cli.test.ts` 与 `desktop-host.test.ts`（都在 `apps/host/test/`）会真实启动 `apps/host/scripts/` 下的 `start.ts`、`stop.ts` 或 `latch.ts`。规则：
+`security.test.ts`、`cli.test.ts`、`start-exit.test.ts` 与 `desktop-host.test.ts`（都在 `apps/host/test/`）会真实启动 `apps/host/scripts/` 下的 `start.ts`、`stop.ts` 或 `latch.ts`。规则：
 
 - 每次都显式传临时 `--data-dir`，子进程的 `cwd` 也设为临时目录：省略时数据目录可能落到仓库的 `.runtime/` 或用户的默认数据目录。
 - 子进程环境去掉开发者终端里的 `LATCH_*` 变量（`childEnv()`、`cleanEnvironment()`）。

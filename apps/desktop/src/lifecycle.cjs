@@ -71,6 +71,11 @@ function argumentList(value, limit) {
   )
 }
 
+/**
+ * How a process ended: its exit code, or the name of the signal that ended it.
+ * @typedef {{ code: number | null, signal: string | null }} HostExit
+ */
+
 /** @typedef {{ node: string, nodeArgs: string[], script: string, args: string[], cwd: string }} HostLaunch */
 
 /**
@@ -228,7 +233,7 @@ const HOST_LOG_ROTATE_BYTES = 20 * 1024 * 1024
  * Starts the Host as the launcher does: detached, `--disable-sigusr1` first, output appended to the 0600 host.log
  * (never through a symbolic link), and an environment without Host settings.
  * @param {HostLaunch} launch
- * @returns {Promise<{ pid: number, exited: Promise<void>, launch: HostLaunch }>}
+ * @returns {Promise<{ pid: number, exited: Promise<HostExit>, launch: HostLaunch }>}
  */
 async function spawnHost(launch, { dataDir, env }) {
   const logPath = join(dataDir, 'host.log')
@@ -245,7 +250,7 @@ async function spawnHost(launch, { dataDir, env }) {
       stdio: ['ignore', log.fd, log.fd],
       env: hostEnvironment(env),
     })
-    const exited = /** @type {Promise<void>} */ (new Promise(done => child.once('exit', () => done(undefined))))
+    const exited = /** @type {Promise<HostExit>} */ (new Promise(done => child.once('exit', (code, signal) => done({ code, signal }))))
     await new Promise((resolve, reject) => {
       child.once('spawn', resolve)
       child.once('error', reject)
@@ -255,6 +260,15 @@ async function spawnHost(launch, { dataDir, env }) {
   } finally {
     await log.close()
   }
+}
+
+/**
+ * For the log: what ended the Host, when this app started it and so was told.
+ * @param {HostExit | undefined} exit
+ */
+function exitCause(exit) {
+  if (!exit) return ''
+  return exit.signal ? `（信号 ${exit.signal}）` : `（退出码 ${exit.code}）`
 }
 
 function backoff(crashes) {
@@ -318,6 +332,16 @@ function createHostSupervisor(options) {
   let supervision = { supervised: false, reason: 'external' }
   let crashes = []
   let countedPid
+  /**
+   * How the last Host this app started ended, by its pid; the launcher's own Host tells only the launcher.
+   * @type {{ pid: number, exit: HostExit } | undefined}
+   */
+  let ended
+  /**
+   * Of the latest crash.
+   * @type {HostExit | undefined}
+   */
+  let lastExit
   let timer
   let restartAt
   let starting
@@ -339,6 +363,7 @@ function createHostSupervisor(options) {
       ...(supervision.supervised ? {} : { reason: supervision.reason }),
       ...(status === 'restarting' && restartAt !== undefined ? { restartInMs: Math.max(0, restartAt - now()) } : {}),
       crashes: crashes.length,
+      ...(crashes.length && lastExit ? { lastExit } : {}),
     }
   }
 
@@ -377,9 +402,9 @@ function createHostSupervisor(options) {
   }
 
   /** A start that did not come up: counts as a crash, or with `retry` false (the desktop app's own start) only ends. */
-  function failed(launch, retry) {
+  function failed(launch, retry, exit) {
     if (retry) {
-      afterCrash(launch)
+      afterCrash(launch, exit)
       return
     }
     restartAt = undefined
@@ -387,18 +412,19 @@ function createHostSupervisor(options) {
   }
 
   /** A crash of a Host started from `launch`: schedules the next start, or stops at the crash limit. */
-  function afterCrash(launch) {
+  function afterCrash(launch, exit) {
     pruneCrashes()
+    lastExit = exit
     crashes.push(now())
     if (crashes.length >= CRASH_LIMIT) {
       restartAt = undefined
-      log(`Host 在 10 分钟内意外退出 ${crashes.length} 次，已停止自动重启。请查看数据目录中的 host.log。`)
+      log(`Host 在 10 分钟内意外退出 ${crashes.length} 次${exitCause(exit)}，已停止自动重启。请查看数据目录中的 host.log。`)
       setStatus('crash-loop')
       return
     }
     const wait = backoff(crashes.length)
     restartAt = now() + wait
-    log(`Host 意外退出，${Math.round(wait / 1000)} 秒后重新启动（10 分钟内第 ${crashes.length} 次）。`)
+    log(`Host 意外退出${exitCause(exit)}，${Math.round(wait / 1000)} 秒后重新启动（10 分钟内第 ${crashes.length} 次）。`)
     timer = setTimer(() => {
       timer = undefined
       void start(launch)
@@ -442,8 +468,9 @@ function createHostSupervisor(options) {
       log(`无法记录 Host 的启动方式：${error instanceof Error ? error.message : '未知错误'}`)
     })
     const outcome = { exited: false }
-    void child.exited.then(() => {
+    void child.exited.then(exit => {
       outcome.exited = true
+      ended = { pid: child.pid, exit }
     })
     let elapsed = 0
     let lastTick = now()
@@ -480,8 +507,10 @@ function createHostSupervisor(options) {
       if (stopTimer !== undefined) clearTimer(stopTimer)
     }
     countedPid = child.pid
-    log(timedOut ? 'Host 没有在 60 秒内启动，已停止它。' : 'Host 启动后立即退出。')
-    failed(child.launch, retry)
+    // One stopped for being slow ended on this app's own signal, which says nothing about the cause.
+    const exit = timedOut ? undefined : ended?.exit
+    log(timedOut ? 'Host 没有在 60 秒内启动，已停止它。' : `Host 启动后立即退出${exitCause(exit)}。`)
+    failed(child.launch, retry, exit)
     return false
   }
 
@@ -565,7 +594,7 @@ function createHostSupervisor(options) {
       setStatus('crashed')
       return
     }
-    afterCrash(record.launch)
+    afterCrash(record.launch, ended && ended.pid === state.pid ? ended.exit : undefined)
   }
 
   /**

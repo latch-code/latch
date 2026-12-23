@@ -34,7 +34,14 @@ const HOST_MODULE = fileURLToPath(new URL('./fixtures/plugin-service/lib/host.mj
 // No credential shape of its own: masked only because the Host knows it as a plugin secret.
 const SECRET = 'opaque-service-token-5821'
 const PLUGIN = 'local-gateway'
-const TIMINGS = { backoffMs: [50, 100, 150], startPollMs: 25, healthIntervalMs: 100, healthRequestMs: 500, killGraceMs: 2000 }
+const TIMINGS = {
+  backoffMs: [50, 100, 150],
+  portWaitsMs: [50, 100],
+  startPollMs: 25,
+  healthIntervalMs: 100,
+  healthRequestMs: 500,
+  killGraceMs: 2000,
+}
 
 function manifest(extra: Record<string, unknown> = {}) {
   return {
