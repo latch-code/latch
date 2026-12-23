@@ -39,7 +39,6 @@ private struct ReviewDiff: Sendable {
     @Published private var displayed: ReviewDiff? { didSet { placeNotes() } }
     private(set) var placed = PhoneReview.place([], old: [], new: [])
     @Published var fileFailure: String?
-    @Published var loadingFile = false
     @Published var notes: [PhoneReviewNote]?
     @Published var noteList = NativeJSON.null
     @Published var notesFailure: String?
@@ -104,7 +103,7 @@ private struct ReviewDiff: Sendable {
         cancelFiles()
         fileCache.removeAll(); fileCacheOrder.removeAll()
         listing = nil; displayed = nil; current = nil; displayedScope = nil
-        loadingFile = false; listFailure = nil; fileFailure = nil; notesFailure = nil; error = nil
+        listFailure = nil; fileFailure = nil; notesFailure = nil; error = nil
         notes = nil; noteList = .null; notesByFile.removeAll()
     }
 
@@ -179,16 +178,15 @@ private struct ReviewDiff: Sendable {
         if !refreshing || key != current { displayed = nil }
         current = key; fileFailure = nil
         guard let key, let file, !PhoneReview.contentHidden(file) else {
-            displayed = nil; loadingFile = false
+            displayed = nil
             return
         }
         let turnId = list?["turnId"].string
         if let cached = fileCache[key] {
-            displayed = cached; loadingFile = false
+            displayed = cached
             prefetch(model, target: target, turnId: turnId)
             return
         }
-        loadingFile = true
         fileTask = Task {
             guard !Task.isCancelled else { return }
             do {
@@ -196,12 +194,11 @@ private struct ReviewDiff: Sendable {
                 guard !Task.isCancelled, current == key else { return }
                 guard model.publishReview(target.work, {
                     rememberFile(key, diff)
-                    displayed = diff; loadingFile = false
+                    displayed = diff
                 }) else { return }
                 prefetch(model, target: target, turnId: turnId)
             } catch {
                 guard !Task.isCancelled, current == key else { return }
-                loadingFile = false
                 if displayed == nil {
                     fileFailure = (error as? NativeFailure) == .invalidRecord ? "文件太大，到 Mac 上看" : "读不到这个文件"
                 }
@@ -552,7 +549,7 @@ struct ReviewView: View {
                         PhoneStateView(title: failure, symbol: "exclamationmark.triangle",
                             action: ("重试", { store.retryFile(model, target: target) }), fill: false, tone: .failure)
                     } else if let lines = store.lines {
-                        diff(lines).opacity(store.loadingFile ? 0.65 : 1)
+                        diff(lines)
                     } else { PhoneStateView.loading("正在读取差异", fill: false) }
                     sideQuestionCards(file)
                 }

@@ -19,6 +19,8 @@ struct PromptComposer: View {
     var placeholder: String? = nil
     /** Why this phone cannot type here; nil when it can. */
     let gate: String?
+    /** Holds the chips' place under the gate while a session that will have them opens, so the body changes no height. */
+    var reservesChips = false
     let editsOffline: Bool
     let engine: String
     var person: Bool = false
@@ -429,7 +431,10 @@ struct PromptComposer: View {
                 && frame.memberRound == nil && frame.draft.slashAction == nil && frame.heldBack == nil && frame.followUp != .none {
                 followUpModeBar(frame)
             }
-            if let gate, !editsOffline { gateLine(gate) }
+            if let gate, !editsOffline {
+                gateLine(gate)
+                if reservesChips { Color.clear.frame(height: Self.chipRow).accessibilityHidden(true) }
+            }
             else if let agent = addressing {
                 AgentMentionField(consultation: agent.mentions, editor: slash, owner: agent.owner, text: draftText, focused: $focused,
                     hasMaterial: frame.hasRoundMaterials || frame.draft.hasQuotes,
@@ -481,6 +486,7 @@ struct PromptComposer: View {
         .padding(.horizontal, 12)
     }
     static let closedWindow = "查看内容后可以回复"
+    private static let chipRow: CGFloat = 44
     private func inputMenu(_ frame: RenderFrame) -> some View {
         ComposerMenu(key: attachKey, harness: harness, selection: attachKey.flatMap { model.attachSelection($0) }, source: $attachSource) {
             if model.detail["canReferenceConversation"].bool && model.canRun && model.hasContentWindow {
@@ -925,7 +931,7 @@ struct PromptComposer: View {
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 12).frame(height: 32)
             .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().strokeBorder(PhoneTheme.line))
-            .frame(minHeight: 44).contentShape(Rectangle())
+            .frame(minHeight: Self.chipRow).contentShape(Rectangle())
             .transaction { $0.animation = nil }
     }
 }

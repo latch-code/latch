@@ -319,9 +319,22 @@ extension PhoneModel {
         }
         guard let itemId = workItemId else { return }
         // Withdraw candidates even if a subsequent checkpoint restores the source before SwiftUI next draws.
-        if previous.contains(where: { $0["id"].string.map { !visible.contains($0) } == true }) { workSelection = UUID() }
+        let gone = Set(previous.compactMap { $0["id"].string }).subtracting(visible)
+        if !gone.isEmpty, workSources(itemId).map({ !$0.isDisjoint(with: gone) }) ?? true { workSelection = UUID() }
         let kept = Array(workPath.prefix { workDestinationAllowed($0, itemId: itemId) })
         if kept != workPath { setWorkPath(kept) }
+    }
+
+    /** Every session the open item draws from: its members, the pages over it, and what its last reading showed. Nil before one. */
+    private func workSources(_ itemId: String) -> Set<String>? {
+        guard let read = workItemReadCache[itemId], read.host == generation, read.window == privateSnapshot.epoch else { return nil }
+        var sources = Set(read.detail.item.sessionIds)
+        sources.formUnion(workItem(itemId)?.sessionIds ?? [])
+        sources.formUnion(workPath.map(\.sourceSession))
+        sources.formUnion(read.posts.compactMap(\.sourceSessionId))
+        if let origin = read.detail.origin { sources.insert(origin.sessionId) }
+        if let session = read.attention?.sourceSessionId { sources.insert(session) }
+        return sources
     }
 
     func resetWorkItems() {

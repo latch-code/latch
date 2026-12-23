@@ -802,7 +802,14 @@ private struct WorkItemContents: View {
             current.posts.insert(contentsOf: older.posts, at: 0)
             current.before = older.before
             current.withdrawUnreadableSources(model.snapshot)
-            model.publishWork(stamp, itemId: itemId) { anchor = oldAnchor; value = current }
+            model.publishWork(stamp, itemId: itemId) {
+                anchor = oldAnchor; value = current
+                // `reconcileWorkSources` counts the sessions behind these posts among the item's sources.
+                model.storeCachedWorkItem(
+                    itemId, stamp: stamp, detail: current.detail, posts: current.posts,
+                    before: current.before, threadRevision: current.threadRevision, attention: current.attention
+                )
+            }
         } catch {
             guard mine == ticket, stamp == model.workStamp(itemId), !Task.isCancelled, !(error is CancellationError) else { return }
             model.publishWork(stamp, itemId: itemId) {

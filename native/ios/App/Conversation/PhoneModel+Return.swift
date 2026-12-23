@@ -91,3 +91,23 @@ struct ConversationUpdatingMark: View {
         .accessibilityElement(children: .combine)
     }
 }
+
+/** 更新中 over the top of a transcript: it comes and goes without taking height from what is being read. */
+private struct ReturnUpdatingOverlay: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let shown: Bool
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .top) {
+            ZStack {
+                if shown { ConversationUpdatingMark().padding(.top, 8).transition(.opacity) }
+            }
+            .animation(PhoneMotion.fading(.enter, reduce: reduceMotion), value: shown)
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+extension View {
+    func returnUpdatingMark(_ shown: Bool) -> some View { modifier(ReturnUpdatingOverlay(shown: shown)) }
+}

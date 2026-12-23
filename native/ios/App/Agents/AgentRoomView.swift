@@ -318,36 +318,43 @@ struct AgentRoomView: View {
                 AgentsAway()
             default:
                 if let activeDetail {
-                    roomTimeline(activeDetail, index: index)
-                        .overlay(alignment: .top) {
-                            if model.returnUpdating {
-                                ConversationUpdatingMark()
-                                    .padding(.top, 8)
-                                    .transition(.opacity)
-                            }
-                        }
+                    let approvals = localApprovalTasks(detail: activeDetail, index: index)
+                    let motion = RoomDockMotion(
+                        notice: model.hostNotice != nil, reconnecting: model.showsReconnectingBanner,
+                        control: model.controlPending != .null && model.controlsInFlight.isEmpty,
+                        approvals: approvals.compactMap { $0["id"].string }.sorted()
+                    )
+                    roomTimeline(activeDetail, index: index, motion: motion)
+                        // A dock row takes its height from the timeline, which the dock's own animation does not reach.
+                        .animation(PhoneMotion.moving(.sheet, reduce: reduceMotion), value: motion)
+                        .returnUpdatingMark(model.returnUpdating)
                         .conversationDock(followsKeyboard: true) {
                             VStack(spacing: 0) {
-                                if let notice = model.hostNotice {
-                                    ConversationHostNotice(notice: notice)
-                                        .padding(.bottom, 6)
+                                VStack(spacing: 0) {
+                                    if let notice = model.hostNotice {
+                                        ConversationHostNotice(notice: notice)
+                                            .padding(.bottom, 6)
+                                            .frame(maxWidth: 760)
+                                            .frame(maxWidth: .infinity)
+                                    } else if model.showsReconnectingBanner {
+                                        ConversationReconnectingBanner()
+                                            .padding(.bottom, 6)
+                                            .frame(maxWidth: 760)
+                                            .frame(maxWidth: .infinity)
+                                            .transition(PhoneMotion.rise(reduce: reduceMotion))
+                                    }
+                                    ControlPendingBar()
                                         .frame(maxWidth: 760)
                                         .frame(maxWidth: .infinity)
-                                } else if model.showsReconnectingBanner {
-                                    ConversationReconnectingBanner()
-                                        .padding(.bottom, 6)
-                                        .frame(maxWidth: 760)
-                                        .frame(maxWidth: .infinity)
+                                    if !approvals.isEmpty {
+                                        approvalStrip(approvals)
+                                            .frame(maxWidth: 760)
+                                            .frame(maxWidth: .infinity)
+                                            // Like the approval it leads to, it neither slides nor fades (DESIGN.md).
+                                            .transition(.identity)
+                                    }
                                 }
-                                ControlPendingBar()
-                                    .frame(maxWidth: 760)
-                                    .frame(maxWidth: .infinity)
-                                let approvals = localApprovalTasks(detail: activeDetail, index: index)
-                                if !approvals.isEmpty {
-                                    approvalStrip(approvals)
-                                        .frame(maxWidth: 760)
-                                        .frame(maxWidth: .infinity)
-                                }
+                                .animation(PhoneMotion.fading(.sheet, reduce: reduceMotion), value: motion)
                                 AgentRoomComposerView(
                                     roomId: roomId,
                                     detail: activeDetail,
@@ -437,7 +444,7 @@ struct AgentRoomView: View {
         }
         .environment(\.phoneModel, PhoneModelReference(model: model))
         .sessionFilePreview(files)
-        .syncTabBar(hidden: width == .compact && model.agentAccess == .ready)
+        .syncTabBar(hidden: width == .compact)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let activeRoom, model.agentAccess == .ready {
@@ -701,7 +708,7 @@ struct AgentRoomView: View {
     }
 
     @ViewBuilder
-    private func roomTimeline(_ detail: PhoneRoomDetail, index: PhoneRoomSnapshotIndex) -> some View {
+    private func roomTimeline(_ detail: PhoneRoomDetail, index: PhoneRoomSnapshotIndex, motion: RoomDockMotion) -> some View {
         let derived = timelineDerived(for: detail, index: index)
         let blocks = derived.blocks
         let rows = derived.rows
@@ -899,6 +906,8 @@ struct AgentRoomView: View {
                 .padding(.bottom, 14)
                 .frame(maxWidth: 760, alignment: .leading)
                 .frame(maxWidth: .infinity, minHeight: bounds.size.height, alignment: .top)
+                // Messages that arrive with a dock row are placed at once: only the viewport's edge eases.
+                .transaction(value: motion) { $0.animation = nil }
                 }
                 .modifier(RoomBottomAnchorModifier())
                 .modifier(RoomBottomProximityObserver(nearBottom: $nearBottom))
@@ -1168,6 +1177,14 @@ private struct RoomBottomAnchorModifier: ViewModifier {
             content
         }
     }
+}
+
+/** The rows above the room's input that take their height from its timeline. */
+private struct RoomDockMotion: Equatable {
+    let notice: Bool
+    let reconnecting: Bool
+    let control: Bool
+    let approvals: [String]
 }
 
 /** Tracks whether the room timeline ScrollView is within 120 pt of the bottom without stealing scroll inertia. */

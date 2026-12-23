@@ -82,7 +82,7 @@ struct AppsTabView: View {
                     )
                     .background(PhoneTheme.canvas)
                 }
-            } else if dashboard.rows.isEmpty {
+            } else if width == .compact || dashboard.rows.isEmpty {
                 PhoneTheme.canvas.ignoresSafeArea()
             } else {
                 PhoneStateView(title: "选择应用", symbol: "square.grid.2x2")
