@@ -172,7 +172,7 @@ export interface Preferences {
   handoffTarget?: HandoffTargetPreference
 }
 
-export interface HandoffTargetPreference {
+interface HandoffTargetPreference {
   hostId: string
   mode: 'code' | 'agent'
   worktree: boolean
