@@ -9880,6 +9880,12 @@ S4 -->|是\n继续| End["保留\\n"]`
       account('codex-d', 'Codex · 停用', 'd', ['gpt-5.4'], 'unavailable'),
       { id: 'plain', status: 'ready', presetId: 'plain', capabilities: { display: { label: 'Plain' }, models: { owner: 'harness' } } },
       {
+        id: 'cursor',
+        status: 'ready',
+        presetId: 'cursor',
+        capabilities: { display: { label: 'Cursor' }, models: { owner: 'harness', textRecovery: true } },
+      },
+      {
         id: 'claude',
         status: 'ready',
         presetId: 'claude-agent',
@@ -9913,6 +9919,11 @@ S4 -->|是\n继续| End["保留\\n"]`
       routed: detailOf({ modelRoute: { providerId: 'p', model: 'm' } }),
       running: detailOf({ status: 'running' }),
       fixed: detailOf({ harnessId: 'plain' }),
+      recovery: detailOf({ harnessId: 'cursor' }),
+      wrongAccount: detailOf({ harnessId: 'cursor', account: 'other' }),
+      otherRoute: detailOf({ harnessId: 'cursor', modelRoute: { providerId: 'p', model: 'm' } }),
+      empty: { ...detailOf({ harnessId: 'cursor' }), messages: [] },
+      active: detailOf({ harnessId: 'cursor', status: 'running' }),
       reseeded: {
         ...detailOf({}),
         messages: [...detailOf({}).messages, { id: 'm', role: 'system', text: '账号改为 Codex · 带文字记录' }],
@@ -9940,11 +9951,17 @@ S4 -->|是\n继续| End["保留\\n"]`
     ])
     expect((result.routedAccounts as Array<{ rows: string[] }>)[1]!.rows).toEqual(['~own\u0000gpt-5.4'])
     expect(result.fixedAccounts).toEqual([])
+    expect(result.recovery).toEqual([true, false, false, false, false, false])
+    expect(result.recoveryAccounts).toEqual([])
+    expect(result.recoveryTarget).toBe('ses_1')
+    expect(result.recoveryWords).toBe('带文字记录重新开始的结果待确认')
+    expect(result.staleRecovery).toBe('refused')
     expect(result.blocked).toBe('会话空闲后才能换账号')
     const body = (extra: Record<string, unknown>) => ({
       path: '/link/api/tasks/ses_1/config',
       body: { configId: 'model', requestId: '<id>', ...extra },
     })
+    expect(result.recoveryWrite).toEqual(body({ value: 'gpt-5.5', account: 'cursor', reseed: true }))
     expect(result.writes).toEqual([
       body({ value: 'gpt-5.4', account: 'codex-c' }),
       'refused',

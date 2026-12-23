@@ -736,7 +736,21 @@ struct ConversationView: View {
             // Only what the Host put above the composer moves, and only while no approval card is up: the composer itself stays anchored without sliding.
             .animation(dockMotion.approval ? nil : PhoneMotion.fading(.sheet, reduce: reduceMotion), value: dockMotion)
 
-            if rebuiltInto == nil, model.lostSessions.contains(id), !running {
+            if rebuiltInto == nil, model.lostSessions.contains(id), !running, hasContent, model.canRun,
+               PhoneSessionAccounts.canRecoverText(model.detail, harnesses: model.snapshot["catalog"]["harnesses"].array) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(PhoneHistory.lostWords, systemImage: "shield")
+                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
+                    Text("保留当前对话。下次发送时会把文字记录带给原账号，不会自动重发。")
+                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).fixedSize(horizontal: false, vertical: true)
+                    Button("带文字记录重新开始", systemImage: "clock.arrow.circlepath") {
+                        Task { await model.reseedSession() }
+                    }
+                    .buttonStyle(PhoneActionStyle(.secondary, capsule: true))
+                    .disabled(!model.transportReady || model.busy || !model.pending.isEmpty)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 8)
+            } else if rebuiltInto == nil, model.lostSessions.contains(id), !running {
                 // The Harness lost its own session: input stops here, as the web's stop row says.
                 HStack(spacing: 8) {
                     Image(systemName: "shield").font(.footnote).foregroundStyle(PhoneTheme.muted)

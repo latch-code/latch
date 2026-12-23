@@ -379,6 +379,7 @@ const SCENES = [
   'history-imported',
   'history-seed',
   'history-lost',
+  'history-recovery',
   'brands',
   'harness-menu',
   'account-models',

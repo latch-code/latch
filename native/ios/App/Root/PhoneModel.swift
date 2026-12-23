@@ -1099,7 +1099,7 @@ struct PhoneWindowKey: Equatable {
     /** A scene's team members' sessions, read when a result row opens. */
     var stagedMemberSessions: [String: [NativeJSON]] = [:]
     #endif
-    /** Sessions whose Harness lost its own session (`harness-session-lost` on a prompt): input stops, 按文字重建 offered. In memory only. */
+    /** A lost native session blocks input until an explicit history rebuild or same-account recovery. In memory only. */
     @Published var lostSessions: Set<String> = []
     /** Previews to let go of on the Host, kept for the next window when none is open. In memory only. */
     var historyCloser = PhoneHistoryCloser()

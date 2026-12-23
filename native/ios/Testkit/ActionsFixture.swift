@@ -546,6 +546,8 @@ func phoneAccountsFixture(_ input: [String: Any]) throws -> [String: Any] {
         PhoneSessionAccounts.others(detail, harnesses: harnesses).map { ["account": $0.account, "name": $0.name, "store": $0.storeWords, "rows": $0.rows.map(\.value)] }
     }
     let detail = value["detail"], moved = value["moved"], routed = value["routed"], running = value["running"], fixed = value["fixed"]
+    let recovery = value["recovery"]
+    let recoveryWrite = try? PhoneSessionAccounts.reseed(sessionId: "ses_1", detail: recovery, harnesses: harnesses)
     func reseeds(_ detail: NativeJSON, latest: Bool = true) -> Bool {
         PhoneConversation.turns(detail["messages"].array).last.map {
             PhoneSessionAccounts.reseedNote($0, latest: latest, detail: detail, harnesses: harnesses) != nil
@@ -557,6 +559,14 @@ func phoneAccountsFixture(_ input: [String: Any]) throws -> [String: Any] {
         "movedAccounts": listed(moved),
         "routedAccounts": listed(routed),
         "fixedAccounts": listed(fixed),
+        "recovery": [recovery, value["wrongAccount"], value["otherRoute"], value["empty"], value["active"], fixed].map {
+            PhoneSessionAccounts.canRecoverText($0, harnesses: harnesses)
+        },
+        "recoveryAccounts": listed(recovery),
+        "recoveryTarget": recoveryWrite.flatMap(PhonePending.reseedTarget) ?? "",
+        "recoveryWords": recoveryWrite.map(PhonePending.words) ?? "",
+        "recoveryWrite": write { try PhoneSessionAccounts.reseed(sessionId: "ses_1", detail: recovery, harnesses: harnesses) },
+        "staleRecovery": write { try PhoneSessionAccounts.reseed(sessionId: "other", detail: recovery, harnesses: harnesses) },
         "blocked": PhoneSessionAccounts.blocked(running["summary"]) ?? "",
         "writes": [
             write { try PhoneSessionAccounts.write(sessionId: "ses_1", account: "codex-c", value: "gpt-5.4", detail: detail, harnesses: harnesses) },

@@ -3071,6 +3071,23 @@ extension ScreensStage {
         case "history-seed":
             model.sessionId = "ses_imported"
             model.detail = json(#"{"summary":{"id":"ses_imported","title":"登录页的 token 刷新","status":"idle","harnessId":"opencode","workspaceId":"latch","mode":"agent","imported":{"from":"codex","mode":"text","prefixLength":120}},"sync":{"instanceId":"screens","revision":42},"approvals":[],"questions":[],"queue":[],"messages":[]}"#)
+        case "history-recovery":
+            let summary = json(#"{"id":"ses_cursor","title":"整理测试清单","status":"idle","updatedAt":"{{-3500}}","harnessId":"cursor","workspaceId":"latch","mode":"agent"}"#)
+            model.sessionId = "ses_cursor"
+            model.lostSessions = ["ses_cursor"]
+            model.snapshot = patched(model.snapshot) { object in
+                object["tasks"] = .array([summary] + object["tasks"]!.array)
+                object["catalog"] = patched(object["catalog"]!) { catalog in
+                    let cursor = json(#"{"id":"cursor","presetId":"cursor","status":"ready","modes":["agent"],"capabilities":{"models":{"owner":"harness","textRecovery":true},"display":{"label":"Cursor","mark":"cursor"}}}"#)
+                    catalog["harnesses"] = .array([cursor] + catalog["harnesses"]!.array.filter { $0["id"].string != "cursor" })
+                }
+            }
+            model.detail = .object([
+                "summary": summary, "sync": json(#"{"instanceId":"screens","revision":42}"#),
+                "approvals": .array([]), "questions": .array([]), "queue": .array([]),
+                "messages": json(#"[{"id":"u","role":"user","text":"先列出还要验证的内容。","createdAt":"{{-90000}}"},{"id":"a","role":"assistant","text":"还要检查重连、重复提交和草稿恢复。","createdAt":"{{-86000}}"}]"#),
+                "config": json(#"[{"id":"model","category":"model","name":"模型","currentValue":"auto","options":[{"value":"auto","name":"Auto"}]}]"#)
+            ])
         case "history-lost":
             model.sessionId = "ses_lost"; model.lostSessions = ["ses_lost"]
             model.detail = json(#"{"summary":{"id":"ses_lost","title":"拆分 relay 的握手","status":"idle","harnessId":"codex","workspaceId":"latch","mode":"agent","imported":{"from":"codex","mode":"native"}},"sync":{"instanceId":"screens","revision":42},"approvals":[],"questions":[],"queue":[],"messages":[{"id":"l1","role":"user","text":"把握手拆成两步。","imported":true,"createdAt":"{{-90000}}"},{"id":"l2","role":"assistant","text":"拆好了：先验 HMAC，再发证书。","imported":true,"createdAt":"{{-89900}}"}]}"#)

@@ -763,13 +763,24 @@ public enum PhoneSessionAccounts {
         return try NativePendingWrite(method: .post, path: "/link/api/tasks/\(sessionId)/config",
             fields: ["configId": .string(configId), "value": .string(value), "account": .string(account)])
     }
+    /** Rebuilding in place on the same account does not grant an account switch. */
+    public static func canRecoverText(_ detail: NativeJSON, harnesses: [NativeJSON]) -> Bool {
+        let summary = detail["summary"]
+        guard let id = summary["harnessId"].string, !summary["archived"].bool,
+              summary["account"] == .null, summary["modelRoute"] == .null, blocked(summary) == nil,
+              !detail["messages"].array.isEmpty,
+              let owner = harnesses.first(where: { $0["id"].string == id }), owner["status"].string == "ready",
+              owner["capabilities"]["models"]["textRecovery"].bool else { return false }
+        return detail["config"].array.contains { $0["category"].string == "model" && $0["id"].string != nil && $0["currentValue"].string != nil }
+    }
     /**
      * 带文字记录重新开始: a new native session on the account it runs as, on the model it is on, with the text record. Not
      * on a Latch model service, where the Host takes only an own model's choice.
      */
     public static func reseed(sessionId: String, detail: NativeJSON, harnesses: [NativeJSON]) throws -> NativePendingWrite {
         let summary = detail["summary"]
-        guard LinkBytes.matches(sessionId, "[A-Za-z0-9_-]{1,160}"), blocked(summary) == nil, owner(summary, harnesses: harnesses) != nil,
+        guard LinkBytes.matches(sessionId, "[A-Za-z0-9_-]{1,160}"), summary["id"].string == sessionId, blocked(summary) == nil,
+              owner(summary, harnesses: harnesses) != nil || canRecoverText(detail, harnesses: harnesses),
               summary["modelRoute"] == .null,
               let account = summary["account"].string ?? summary["harnessId"].string,
               let option = detail["config"].array.first(where: { $0["category"].string == "model" }),

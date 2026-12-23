@@ -506,6 +506,7 @@ extension PhoneModel {
                 error = "排队项已移除。先前的发送结果仍待确认，请核对会话记录。"
             }
             noteWriteReceipt()
+            if let target = PhonePending.reseedTarget(request) { lostSessions.remove(target) }
             if let target = PhonePending.questionAnswerTarget(request) {
                 questionDrafts.removeValue(forKey: target.questionId)
             }
@@ -555,10 +556,14 @@ extension PhoneModel {
                 discardRefusedWrite(mayRestore: failure != .expired && failure != .revoked && failure != .forbidden && failure != .contextChanged)
             }
             guard contentGeneration == reading else { return false }
-            // The Harness lost its own session: the stop row above the input says so and offers 按文字重建, as the web does.
-            // Only a session brought in as it was gets that row; any other keeps the ordinary failure (HARNESSES.md).
-            if (error as? NativeFailure) == .sessionLost, let id = PhoneHistory.promptSession(request.path),
-               PhoneHistory.stopsAsLost(detail["summary"]["id"].string == id ? detail["summary"] : summary(of: id)) { lostSessions.insert(id); return false }
+            if (error as? NativeFailure) == .sessionLost, let id = PhoneHistory.promptSession(request.path) {
+                let shown = detail["summary"]["id"].string == id
+                if PhoneHistory.stopsAsLost(shown ? detail["summary"] : summary(of: id))
+                    || (shown && PhoneSessionAccounts.canRecoverText(detail, harnesses: snapshot["catalog"]["harnesses"].array)) {
+                    lostSessions.insert(id)
+                    return false
+                }
+            }
             // Probe connection liveness & reconcile Host evidence immediately if a write dropped on a silently dead socket.
             if (failure == .unavailable || failure == .resultUnknown), installedTransport != nil, transportReady, !restoringTransport {
                 let probeBody = failure == .resultUnknown && sessionId != nil

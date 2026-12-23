@@ -121,7 +121,7 @@ extension PhoneModel {
         defer { if generation == current, configInFlight == "model" { configInFlight = nil } }
         await perform({ try PhoneSessionAccounts.write(sessionId: id, account: account, value: value, detail: detail, harnesses: harnesses) }, blockedAction: "切换模型")
     }
-    /** 带文字记录重新开始: the agent refused its own session after an account move; a new one goes on with the text record. */
+    /** The agent lost or refused its own session. Carry the text record with the person's next message. */
     func reseedSession() async {
         guard let id = sessionId else { return }
         let detail = self.detail, harnesses = snapshot["catalog"]["harnesses"].array

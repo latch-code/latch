@@ -635,6 +635,12 @@ public enum PhonePendingKind: Equatable, Sendable {
 }
 
 public enum PhonePending {
+    public static func reseedTarget(_ write: NativePendingWrite) -> String? {
+        guard write.method == "POST", write.path.hasSuffix("/config"),
+              case let .session(id) = kind(write), write.path == "/link/api/tasks/\(id)/config",
+              (try? NativeJSON.decode(write.body))?["reseed"].bool == true else { return nil }
+        return id
+    }
     public static func kind(_ write: NativePendingWrite) -> PhonePendingKind {
         if let round = write.teamRound { return .session(id: round.session) }
         if let owner = PhoneAgentBatch.owner(of: write) { return .agent(id: owner) }
@@ -679,6 +685,7 @@ public enum PhonePending {
             return "通知开关的结果待确认"
         case .start: return (try? NativeJSON.decode(write.body))?["forkOf"] != .null ? "分叉结果待确认" : "提交结果待确认"
         case .session:
+            if reseedTarget(write) != nil { return "带文字记录重新开始的结果待确认" }
             if write.path.hasSuffix("/config") { return "切换结果待确认" }
             if questionAnswerTarget(write) != nil { return "回答结果待确认" }
             return "提交结果待确认"
