@@ -190,7 +190,30 @@ data class QuestionPromptItem(
   val label: String,
   val multiple: Boolean,
   val options: List<ApprovalOptionItem>,
-)
+  val input: String? = null,
+  val optional: Boolean = false,
+  val minimum: Double? = null,
+  val maximum: Double? = null,
+  val initialText: String? = null,
+) {
+  val numeric get() = input == "integer" || input == "number"
+  val mayCombine get() = multiple || input == "note"
+
+  fun validText(text: String): Boolean {
+    val value = text.trim()
+    if (value.isEmpty()) return true
+    if (value.length > 2000 || input == "options") return false
+    if (!numeric) return true
+    if (value.any { it !in "0123456789+-.eE" }) return false
+    val number = value.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return false
+    if (input == "integer" && (number % 1.0 != 0.0 || kotlin.math.abs(number) > 9007199254740991.0)) return false
+    return (minimum == null || number >= minimum) && (maximum == null || number <= maximum)
+  }
+
+  fun answered(selected: List<String>, text: String): Boolean =
+    validText(text) && (optional || selected.isNotEmpty() || text.isNotBlank()) &&
+      (multiple || selected.size <= 1) && (mayCombine || selected.isEmpty() || text.isBlank())
+}
 
 @Immutable
 data class QuestionCardItem(
@@ -198,6 +221,8 @@ data class QuestionCardItem(
   val sessionId: String,
   val title: String,
   val prompts: List<QuestionPromptItem>,
+  val canDecline: Boolean = false,
+  val nonBlocking: Boolean = false,
   val dispatchConsultations: List<DispatchConsultationDraft> = emptyList(),
   val dispatchTasks: List<DispatchTaskDraft> = emptyList(),
 ) {
@@ -412,6 +437,7 @@ data class PendingWriteBanner(
   val sessionId: String?,
   val promptText: String?,
   val fromCard: Boolean = false,
+  val fromQuestion: Boolean = false,
 )
 
 @Immutable
@@ -523,6 +549,7 @@ data class LatchUiState(
   val usageTotalTokensText: String = "—",
   val pendingWrite: PendingWriteBanner? = null,
   val sendingCardPrompt: Boolean = false,
+  val sendingAnswerId: String? = null,
   val pendingControls: List<PendingControlRecord> = emptyList(),
   val undoBanner: UndoBanner? = null,
   val toastMessage: String? = null,
@@ -1301,7 +1328,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       delay((lease.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L))
       memoryDetails.clear()
       _uiState.update { state ->
-        state.copy(contentWindowOpen = false, queuedPrompts = emptyList(), pendingWrite = state.pendingWrite?.takeUnless { it.fromCard })
+        state.copy(contentWindowOpen = false, queuedPrompts = emptyList(), activeQuestions = emptyList(), pendingWrite = state.pendingWrite?.takeUnless { it.fromCard || it.fromQuestion })
       }
     }
     try {
@@ -1346,6 +1373,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             sessionId = it.sessionId,
             promptText = it.promptPreview,
             fromCard = it.isCardPrompt,
+            fromQuestion = it.isQuestionAnswer,
           )
         } ?: st.pendingWrite,
       )
@@ -1495,7 +1523,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           contentWindowOpen = false,
           contentWindowExpiresAtMs = 0L,
           queuedPrompts = emptyList(),
-          pendingWrite = it.pendingWrite?.takeUnless { pending -> pending.fromCard },
+          activeQuestions = emptyList(),
+          pendingWrite = it.pendingWrite?.takeUnless { pending -> pending.fromCard || pending.fromQuestion },
         )
       }
     }
@@ -1888,6 +1917,12 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       } else null
       val storedPreview = stored?.promptPreview
       if (hostId != _uiState.value.activeHostId || _uiState.value.pendingWrite != pending) return@launch
+      if (pending.fromQuestion || stored?.isQuestionAnswer == true) {
+        if (stored?.questionAnswer() == null) {
+          postToast("原回答暂不可用，请重新验证后再试。", isError = true)
+        } else sendQuestion(stored)
+        return@launch
+      }
       if (pending.sessionId != null) {
         val text = pending.promptText ?: storedPreview.orEmpty()
         if (pending.fromCard && text.isBlank()) {
@@ -1920,6 +1955,20 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     val hostId = _uiState.value.activeHostId
     val client = workspaceClient
     viewModelScope.launch {
+      if (pending.fromQuestion) {
+        val sessionId = pending.sessionId ?: return@launch
+        if (hostId == null || client == null || _uiState.value.sendingAnswerId != null) return@launch
+        try {
+          val (detail, _) = withContext(Dispatchers.IO) { client.getTaskDetail(sessionId, useConditionalEtag = false) }
+          if (workspaceClient !== client || _uiState.value.pendingWrite != pending || detail["summary"]?.jsonObject?.get("id")?.str() != sessionId) return@launch
+          withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, pending.requestId) }
+          clearPendingWrite(pending.requestId)
+          if (workspaceClient === client && _uiState.value.selectedSessionId == sessionId) loadSessionDetail(sessionId)
+        } catch (e: NativeException) {
+          postToast(e.message, isError = true)
+        }
+        return@launch
+      }
       // Reconcile against Host first (`PhoneModel+Sessions.swift:542-593`) so we never duplicate an already-delivered prompt!
       var alreadyDelivered = false
       if (client != null && pending.sessionId != null) {
@@ -2037,26 +2086,75 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     questionId: String,
     selections: Map<String, List<String>>,
     otherNotes: Map<String, String>,
+    decline: Boolean = false,
   ) {
-    val client = workspaceClient
-    if (client == null) {
-      _uiState.update { st -> st.copy(activeQuestions = st.activeQuestions.filterNot { it.id == questionId }) }
-      return
-    }
-    val card = _uiState.value.activeQuestions.firstOrNull { it.id == questionId } ?: return
-    val items = card.prompts.map { q ->
+    val client = workspaceClient ?: return
+    val state = _uiState.value
+    if (!state.contentWindowOpen || state.pendingWrite != null || state.selectedSessionId != sessionId) return
+    val card = state.activeQuestions.firstOrNull { it.id == questionId && it.sessionId == sessionId && !it.isDispatchReview } ?: return
+    if (decline && !card.canDecline) return
+    val items = if (decline) emptyList() else card.prompts.map { q ->
+      if (!q.answered(selections[q.id].orEmpty(), otherNotes[q.id].orEmpty())) return
       LatchWorkspaceClient.QuestionAnswerItem(
         questionId = q.id,
         optionIds = selections[q.id].orEmpty(),
         other = otherNotes[q.id]?.takeIf { it.isNotBlank() },
       )
     }
+    val requestId = UUID.randomUUID().toString()
+    sendQuestion(PendingWriteRecord(
+      requestId = requestId, kind = "answer-question", method = "POST", sessionId = sessionId,
+      path = "/link/api/tasks/$sessionId/questions/$questionId/answer",
+      bodyJson = client.questionAnswerBody(items, requestId, decline).toString(),
+      description = if (state.isZh) "回答结果未确认，请核对或重试原回答。" else "Answer unconfirmed. Check the conversation or retry.",
+    ))
+  }
+
+  private fun sendQuestion(record: PendingWriteRecord) {
+    val client = workspaceClient ?: return
+    val lease = client.currentLease?.takeIf { it.isActive() } ?: return
+    val hostId = client.profile.hostId
+    val sessionId = record.sessionId ?: return
+    val (questionId, body) = record.questionAnswer() ?: return
+    val state = _uiState.value
+    if (state.activeHostId != hostId || !state.contentWindowOpen || state.sendingAnswerId != null) return
+    if (state.pendingWrite != null && state.pendingWrite.requestId != record.requestId) return
+    val retry = state.pendingWrite != null
+    _uiState.update { it.copy(sendingAnswerId = record.requestId) }
     viewModelScope.launch {
       try {
-        withContext(Dispatchers.IO) { client.answerQuestion(sessionId, questionId, items) }
-        loadSessionDetail(sessionId)
+        if (!retry) {
+          val saved = withContext(vaultIoDispatcher) {
+            vaultStore.savePendingWrite(hostId, record, lease)
+            vaultStore.loadPendingWrites(hostId, lease).any { it.requestId == record.requestId && it.bodyJson == record.bodyJson }
+          }
+          if (!saved) {
+            withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, record.requestId) }
+            if (workspaceClient === client) postToast("未能保存回答，尚未提交。请重新验证后重试。", isError = true)
+            return@launch
+          }
+        }
+        if (workspaceClient !== client || client.currentLease !== lease || !lease.isActive()) return@launch
+        withContext(Dispatchers.IO) { client.submitQuestionAnswer(sessionId, questionId, body) }
+        withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, record.requestId) }
+        if (workspaceClient !== client) return@launch
+        clearPendingWrite(record.requestId)
+        if (_uiState.value.selectedSessionId == sessionId) loadSessionDetail(sessionId)
       } catch (e: NativeException) {
-        postToast(e.message, isError = true)
+        val closed = e.hostErrorCode in setOf("question-answered", "question-closed", "question-not-found")
+        if (!closed && (retry || e.code == NativeFailureCode.RESULT_UNKNOWN || e.code == NativeFailureCode.UNAVAILABLE)) {
+          if (workspaceClient === client && _uiState.value.contentWindowOpen) {
+            _uiState.update { it.copy(pendingWrite = PendingWriteBanner(record.requestId, record.description, sessionId, null, fromQuestion = true)) }
+          }
+        } else {
+          withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, record.requestId) }
+          if (workspaceClient !== client) return@launch
+          clearPendingWrite(record.requestId)
+          if (closed && _uiState.value.selectedSessionId == sessionId) loadSessionDetail(sessionId)
+        }
+        if (workspaceClient === client) postToast(if (closed) "该提问已结束，请查看会话。" else e.message, isError = !closed)
+      } finally {
+        _uiState.update { if (it.sendingAnswerId == record.requestId) it.copy(sendingAnswerId = null) else it }
       }
     }
   }
@@ -3333,7 +3431,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       append(lastMsg?.get("id")?.str()).append('|')
       append((lastMsg?.get("text")?.str() ?: "").length).append('|')
       append(apprArr?.size ?: 0).append('|')
-      append(questArr?.size ?: 0).append('|')
+      append(questArr?.hashCode() ?: 0).append('|')
+      append(detail["cursor"]?.long()).append('|')
       append(queueArr?.hashCode() ?: 0).append('|')
       append(bumpPrepend)
     }
@@ -3421,13 +3520,19 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           val oid = oo["id"]?.str() ?: return@mapNotNull null
           ApprovalOptionItem(oid, SecurityText.escapeSecurityText(oo["label"]?.str() ?: oid))
         }.orEmpty()
-        QuestionPromptItem(iid, ilabel, mult, opts)
+        QuestionPromptItem(
+          iid, ilabel, mult, opts, input = io["input"]?.str(), optional = io["optional"]?.bool() == true,
+          minimum = io["minimum"]?.double(), maximum = io["maximum"]?.double(),
+          initialText = io["initialText"]?.str()?.takeIf { it.length <= 2000 && io["input"]?.str() != "options" },
+        )
       }.orEmpty()
       QuestionCardItem(
         id = qid,
         sessionId = sid,
         title = title,
         prompts = qItems,
+        canDecline = q["canDecline"]?.bool() == true,
+        nonBlocking = q["nonBlocking"]?.bool() == true,
         dispatchConsultations = consultations,
         dispatchTasks = dTasks,
       )

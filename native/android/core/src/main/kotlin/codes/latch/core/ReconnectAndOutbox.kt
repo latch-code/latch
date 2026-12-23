@@ -528,6 +528,20 @@ data class PendingWriteRecord(
 
   // A card confirms its own text only. Retries must never borrow the current composer's attachments.
   val isCardPrompt: Boolean get() = kind == "card-prompt"
+  val isQuestionAnswer: Boolean get() = kind == "answer-question"
+
+  /** Never turn a missing or locked answer body into a new prompt or a decline. */
+  fun questionAnswer(): Pair<String, JsonObject>? {
+    if (!isQuestionAnswer || method != "POST" || sessionId.isNullOrBlank()) return null
+    val saved = bodyJson ?: return null
+    val prefix = "/link/api/tasks/$sessionId/questions/"
+    if (!path.startsWith(prefix) || !path.endsWith("/answer")) return null
+    val questionId = path.removePrefix(prefix).removeSuffix("/answer")
+    if (questionId.isBlank() || '/' in questionId) return null
+    val body = runCatching { NativeJson.decodeString(saved) as? JsonObject }.getOrNull() ?: return null
+    if (body["requestId"]?.strOrNull() != requestId || body["answers"] !is JsonArray) return null
+    return questionId to body
+  }
   fun promptAttachmentIds(uploaded: List<String>): List<String>? =
     if (isCardPrompt) null else uploaded.ifEmpty { null }
 }

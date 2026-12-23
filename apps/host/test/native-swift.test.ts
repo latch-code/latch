@@ -418,6 +418,24 @@ async function invoke(input: unknown, timeoutMs = 15_000): Promise<Record<string
 }
 
 describe.skipIf(process.platform !== 'darwin')('Swift native core interoperability', () => {
+  it('checks Harness question constraints on iOS before sending the answer', async () => {
+    const number = { input: 'integer', minimum: -2, maximum: 5 }
+    const questionFields = [
+      { ...number, text: '0' },
+      { ...number, text: '1.5' },
+      { ...number, text: '-3' },
+      { ...number, text: '0x2' },
+      { input: 'number', text: '1.25e-2' },
+      { input: 'number', text: '1e500' },
+      { input: 'options', text: 'unexpected' },
+      { input: 'note', text: 'Add a test' },
+      { text: '😀'.repeat(1001) },
+    ]
+    expect(await invoke({ operation: 'phoneProjection', questionFields })).toEqual({
+      accepted: [true, false, false, false, true, false, false, true, false],
+    })
+  })
+
   it('keeps a fork on its source account when the account is disabled or removed', async () => {
     const defaultHarness = { id: 'codex', status: 'ready', modes: ['chat'] }
     const disabled = { id: 'work', account: true, status: 'unavailable', modes: ['chat'] }

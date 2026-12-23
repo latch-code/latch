@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -197,7 +198,7 @@ fun ConversationScreen(
   onRetryPendingWrite: () -> Unit,
   onAbandonPendingWrite: () -> Unit,
   onDecideApproval: (approvalId: String, decision: String, optionId: String?, note: String?) -> Unit,
-  onAnswerQuestion: (questionId: String, selections: Map<String, List<String>>, notes: Map<String, String>) -> Unit,
+  onAnswerQuestion: (questionId: String, selections: Map<String, List<String>>, notes: Map<String, String>, decline: Boolean) -> Unit,
   onSubmitDispatchReview: (
     questionId: String,
     confirmed: Boolean,
@@ -387,12 +388,12 @@ fun ConversationScreen(
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Text(pw.description, style = MaterialTheme.typography.bodySmall, color = colors.amber, modifier = Modifier.weight(1f))
-        TextButton(onClick = onAbandonPendingWrite, enabled = !state.sendingCardPrompt, modifier = Modifier.heightIn(min = 40.dp)) {
+        TextButton(onClick = onAbandonPendingWrite, enabled = !state.sendingCardPrompt && state.sendingAnswerId == null, modifier = Modifier.heightIn(min = 40.dp)) {
           Text(if (isZh) "放弃" else "Abandon", color = colors.muted)
         }
         Button(
           onClick = onRetryPendingWrite,
-          enabled = !state.sendingCardPrompt,
+          enabled = !state.sendingCardPrompt && state.sendingAnswerId == null,
           colors = ButtonDefaults.buttonColors(containerColor = colors.ink, contentColor = colors.canvas),
           modifier = Modifier.heightIn(min = 40.dp),
         ) {
@@ -607,11 +608,13 @@ fun ConversationScreen(
           },
         )
       } else {
-        QuestionSecurityDrawer(
-          question = question,
-          isZh = isZh,
-          onSubmit = { sel, notes -> onAnswerQuestion(question.id, sel, notes) },
-        )
+        key(state.activeHostId, sessionId, state.contentWindowExpiresAtMs, question.id) {
+          QuestionSecurityDrawer(
+            question = question, isZh = isZh,
+            enabled = state.contentWindowOpen && state.pendingWrite == null && state.sendingAnswerId == null,
+            onSubmit = { sel, notes, decline -> onAnswerQuestion(question.id, sel, notes, decline) },
+          )
+        }
       }
     }
 
@@ -1581,9 +1584,19 @@ private fun ProjectedTurnRow(
     turn.steeredNotes.forEach { steered ->
       Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         Text(
-          text = if (isZh) "已追加到本轮" else "Steered into turn",
+          text = when (steered.delivery) {
+            "pending" -> if (isZh) "已追加，等待 Agent 读取" else "Waiting for the agent to read"
+            "consumed" -> if (isZh) "Agent 已读取追加内容" else "Read by the agent"
+            "not-delivered" -> if (isZh) "追加未送达，需要时请重新发送" else "Not delivered. Resend if needed."
+            "unknown" -> if (isZh) "追加结果未确认，请先核对会话" else "Delivery unconfirmed. Check the conversation first."
+            else -> if (isZh) "已追加到本轮" else "Steered into turn"
+          },
           style = MaterialTheme.typography.labelSmall,
-          color = colors.muted,
+          color = when (steered.delivery) {
+            "unknown" -> colors.amber
+            "not-delivered" -> colors.red
+            else -> colors.muted
+          },
           modifier = Modifier.padding(bottom = 3.dp, end = 4.dp),
         )
         Column(
@@ -1688,6 +1701,9 @@ private fun ProjectedTurnRow(
     }
 
     // 7. Pre-parsed Rich Markdown Blocks (keyed per block!)
+    if (turn.proposedPlan) {
+      Text(if (isZh) "建议计划" else "Proposed plan", style = MaterialTheme.typography.labelMedium, color = colors.muted)
+    }
     if (turn.assistantBlocks.isNotEmpty()) {
       RichMarkdownBlocksView(
         blocks = turn.assistantBlocks,
@@ -1697,6 +1713,27 @@ private fun ProjectedTurnRow(
         onFillPrompt = onFillPrompt,
         onSendPrompt = onSendPrompt,
       )
+    }
+
+    for (question in turn.suggestedReplies) {
+      Text(question.title, style = MaterialTheme.typography.bodyMedium, color = colors.ink)
+      for (option in question.options.ifEmpty { listOf("") }) {
+        TextButton(
+          enabled = onFillPrompt != null,
+          onClick = {
+            val draft = if (isZh) {
+              if (option.isEmpty()) "关于「${question.title}」，" else "关于「${question.title}」，我选择「$option」。"
+            } else {
+              if (option.isEmpty()) "Regarding “${question.title}”, " else "For “${question.title}”, I choose “$option”."
+            }
+            onFillPrompt?.invoke(draft)
+          },
+        ) { Text(option.ifEmpty { if (isZh) "起草回答" else "Draft a reply" }) }
+      }
+    }
+    if (turn.suggestedReplies.isNotEmpty()) {
+      Text(if (isZh) "选择后填入草稿，可编辑再发送" else "Choose to fill the draft. Edit before sending.",
+        style = MaterialTheme.typography.bodySmall, color = colors.muted)
     }
 
     // 8. Metadata-only Assistant Attachments
@@ -2742,11 +2779,16 @@ fun AgentDispatchSecurityDrawer(
 private fun QuestionSecurityDrawer(
   question: QuestionCardItem,
   isZh: Boolean,
-  onSubmit: (selections: Map<String, List<String>>, notes: Map<String, String>) -> Unit,
+  enabled: Boolean,
+  onSubmit: (selections: Map<String, List<String>>, notes: Map<String, String>, decline: Boolean) -> Unit,
 ) {
   val sec = LocalLatchColors.current.lockedForSecuritySurface()
   val selectedMap = remember(question.id) { mutableStateMapOf<String, List<String>>() }
-  val otherMap = remember(question.id) { mutableStateMapOf<String, String>() }
+  val otherMap = remember(question.id) {
+    mutableStateMapOf<String, String>().apply {
+      for (q in question.prompts) q.initialText?.let { put(q.id, it) }
+    }
+  }
 
   Column(
     modifier = Modifier
@@ -2764,57 +2806,95 @@ private fun QuestionSecurityDrawer(
       color = sec.amber,
     )
     Spacer(Modifier.height(4.dp))
-    Text(question.title, style = MaterialTheme.typography.titleSmall, color = sec.ink)
+    if (question.nonBlocking) {
+      Text(if (isZh) "不影响当前执行，Agent 可随时撤回提问" else "Work continues. The agent can withdraw this question.",
+        style = MaterialTheme.typography.bodySmall, color = sec.muted)
+    }
+    Column(Modifier.heightIn(max = 274.dp).verticalScroll(rememberScrollState())) {
+      Text(question.title, style = MaterialTheme.typography.titleSmall, color = sec.ink)
 
-    question.prompts.forEach { q ->
-      Spacer(Modifier.height(10.dp))
-      Text(q.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = sec.ink)
-      val curSel = selectedMap[q.id].orEmpty()
-      q.options.forEach { opt ->
-        val checked = opt.id in curSel
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .clickable {
-              selectedMap[q.id] = if (q.multiple) {
-                if (checked) curSel - opt.id else curSel + opt.id
-              } else {
-                listOf(opt.id)
+      question.prompts.forEach { q ->
+        Spacer(Modifier.height(10.dp))
+        val optional = if (!q.optional) "" else if (isZh) "（选填）" else " (optional)"
+        if (q.label != question.title || q.optional) {
+          Text(q.label + optional, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = sec.ink)
+        }
+        val curSel = selectedMap[q.id].orEmpty()
+        q.options.forEach { opt ->
+          val checked = opt.id in curSel
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .toggleable(value = checked, enabled = enabled, role = if (q.multiple) Role.Checkbox else Role.RadioButton) {
+                selectedMap[q.id] = if (q.multiple) {
+                  if (checked) curSel - opt.id else curSel + opt.id
+                } else if (checked) emptyList() else listOf(opt.id)
+                if (!checked && !q.mayCombine) otherMap.remove(q.id)
               }
+              .heightIn(min = 44.dp)
+              .testTag("question_opt_${opt.id}"),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            if (q.multiple) {
+              Checkbox(checked = checked, onCheckedChange = null)
+            } else {
+              RadioButton(selected = checked, onClick = null)
             }
-            .heightIn(min = 44.dp)
-            .testTag("question_opt_${opt.id}"),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          if (q.multiple) {
-            Checkbox(checked = checked, onCheckedChange = null)
-          } else {
-            RadioButton(selected = checked, onClick = null)
+            Spacer(Modifier.width(8.dp))
+            Text(opt.label, style = MaterialTheme.typography.bodyMedium, color = sec.ink)
           }
-          Spacer(Modifier.width(8.dp))
-          Text(opt.label, style = MaterialTheme.typography.bodyMedium, color = sec.ink)
+        }
+        if (q.input != "options") {
+          val text = otherMap[q.id].orEmpty()
+          val hint = when {
+            q.numeric -> buildList {
+              add(if (q.input == "integer") { if (isZh) "整数" else "Integer" } else if (isZh) "数字" else "Number")
+              q.minimum?.let { add("≥ $it") }
+              q.maximum?.let { add("≤ $it") }
+            }.joinToString(" · ")
+            q.input == "note" && curSel.isNotEmpty() -> if (isZh) "补充说明（可选）" else "Note (optional)"
+            q.options.isEmpty() -> if (isZh) "你的回答" else "Your answer"
+            else -> if (isZh) "其他答案" else "Other answer"
+          }
+          OutlinedTextField(
+            value = text,
+            enabled = enabled,
+            onValueChange = {
+              otherMap[q.id] = it
+              if (it.isNotBlank() && !q.mayCombine) selectedMap.remove(q.id)
+            },
+            label = { Text(hint) },
+            isError = !q.validText(text),
+            singleLine = q.numeric,
+            maxLines = if (q.numeric) 1 else 4,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          if (!q.validText(text)) Text(
+            if (text.trim().length > 2000) { if (isZh) "回答不能超过 2000 个字符" else "Limit your answer to 2,000 characters." }
+            else if (isZh) "请填写符合范围的数值" else "Enter a number within the range.",
+            color = sec.red, style = MaterialTheme.typography.bodySmall,
+          )
         }
       }
-      OutlinedTextField(
-        value = otherMap[q.id].orEmpty(),
-        onValueChange = { otherMap[q.id] = it },
-        placeholder = { Text(if (isZh) "补充说明（可选）" else "Other answer (optional)") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-      )
     }
 
     Spacer(Modifier.height(12.dp))
-    Button(
-      onClick = { onSubmit(selectedMap.toMap(), otherMap.toMap()) },
-      colors = ButtonDefaults.buttonColors(containerColor = sec.ink, contentColor = sec.canvas),
-      shape = RoundedCornerShape(999.dp),
-      modifier = Modifier
-        .fillMaxWidth()
-        .heightIn(min = 46.dp)
-        .testTag("question_submit_btn"),
-    ) {
-      Text(if (isZh) "提交回答" else "Submit Answer")
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      if (question.canDecline) TextButton(onClick = { onSubmit(emptyMap(), emptyMap(), true) }, enabled = enabled) {
+        Text(if (isZh) "整组不回答" else "Decline all", color = sec.ink)
+      }
+      Button(
+        enabled = enabled && question.prompts.isNotEmpty() && question.prompts.all { it.answered(selectedMap[it.id].orEmpty(), otherMap[it.id].orEmpty()) },
+        onClick = { onSubmit(selectedMap.toMap(), otherMap.toMap(), false) },
+        colors = ButtonDefaults.buttonColors(containerColor = sec.ink, contentColor = sec.canvas),
+        shape = RoundedCornerShape(999.dp),
+        modifier = Modifier
+          .weight(1f)
+          .heightIn(min = 46.dp)
+          .testTag("question_submit_btn"),
+      ) {
+        Text(if (isZh) "提交回答" else "Submit Answer")
+      }
     }
   }
 }

@@ -3236,6 +3236,13 @@ extension ScreensStage {
          "questions":[{"id":"layout","label":"窄屏文件列表","options":[{"id":"sheet","label":"用弹出列表选择"},{"id":"inline","label":"展开内嵌列表"}]}]}
         """#)) { fields in
             if settled { fields["state"] = .string("answered") }
+            if scene == "work-question" {
+                fields["canDecline"] = .bool(true)
+                fields["nonBlocking"] = .bool(true)
+                fields["questions"] = .array((fields["questions"]?.array ?? []).map { entry in
+                    patched(entry) { $0["input"] = .string("options") }
+                })
+            }
             if scene == "work-waiting-large" {
                 fields["prompt"] = .string("请决定小屏如何打开文件列表，返回审阅后要保留上次选中位置？")
             }

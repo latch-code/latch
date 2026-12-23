@@ -63,6 +63,29 @@ describe.skipIf(!hasJdk)('Kotlin Android native wire, streaming projection, and 
     }
   }, 600_000)
 
+  it('keeps Android Harness answer bodies out of the index and updates a same-text steering receipt', async () => {
+    const messages = [
+      { id: 'm1', role: 'user', text: 'Test' },
+      { id: 'm2', role: 'user', text: 'More', steered: true, steerDelivery: 'pending' },
+      { id: 'm3', role: 'assistant', text: 'Which?', suggestedQuestions: [{ title: 'Which?', options: ['One', 'Two'] }] },
+      { id: 'm4', role: 'assistant', text: 'Test the answer', proposedPlan: true },
+    ]
+    for (const answer of [
+      { requestId: 'original', answers: [{ questionId: 'q0', optionIds: ['blue'], other: 'Add a test' }] },
+      { requestId: 'original', answers: [], decline: true },
+    ]) {
+      expect(await invokeAndroid({ operation: 'harnessQuestions', messages, answer })).toEqual({
+        updated: true,
+        delivery: 'not-delivered',
+        choice: 'One',
+        plan: true,
+        locked: true,
+        retry: answer,
+        mismatch: true,
+      })
+    }
+  })
+
   it('matches shared link-v1 knock, serverBinding, outer-pad-v2, HKDF pairing, P-256 verification and hostProof vectors', async () => {
     const vectors = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/link-v1.json'), 'utf8')) as {
       knock: string

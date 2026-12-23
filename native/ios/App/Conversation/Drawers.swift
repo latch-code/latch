@@ -395,7 +395,7 @@ struct QuestionDrawer: View {
     private var ordinary: some View {
         let item = items.indices.contains(page) ? items[page] : .null
         let id = item["id"].string ?? ""
-        let canSubmit = model.transportReady && model.pending.isEmpty && items.allSatisfy(answered)
+        let canRespond = model.transportReady && model.pending.isEmpty && !awaitingThisAnswer
             && !model.busy && question["state"].string == "pending" && model.canRun
         let submitLabel: String = {
             if awaitingThisAnswer { return "等待确认回答" }
@@ -418,25 +418,20 @@ struct QuestionDrawer: View {
                     }.buttonStyle(.plain)
                 }
             }
-            if let prompt = question["prompt"].string, !prompt.isEmpty, page == 0 {
+            if question["nonBlocking"].bool {
+                Text("不影响当前执行，Agent 可随时撤回提问").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            }
+            if let prompt = question["prompt"].string, !prompt.isEmpty, prompt != item["label"].string, page == 0 {
                 CappedScroll(limit: promptLimit) {
                     Text(PhoneConversation.visible(prompt)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                 }
             }
-            Text(PhoneConversation.visible(item["label"].string ?? "")).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
+            Text(PhoneConversation.visible(item["label"].string ?? "") + (item["optional"].bool ? "（选填）" : ""))
+                .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
             BoundedScroll(limit: 240) {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(item["options"].array, id: \.id) { option in optionRow(option, question: item).disabled(!mayEditAnswers) }
-                    if mayEditAnswers, writing {
-                        LocalTextEditor(text: Binding(get: { other[id] ?? "" }, set: { other[id] = $0; persistDraft() }), placeholder: "其他想法")
-                            .padding(10).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
-                    } else if mayEditAnswers {
-                        Button { writing = true; persistDraft() } label: {
-                            Label("填写其他答案", systemImage: "square.and.pencil")
-                                .font(.subheadline).foregroundStyle(PhoneTheme.ink2)
-                                .frame(minHeight: 44).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                    }
+                    if mayEditAnswers && item["input"].string != "options" { textAnswer(item, id: id) }
                 }
             }
             if !model.connected && !model.showsReconnectingBanner {
@@ -447,13 +442,19 @@ struct QuestionDrawer: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
+                if question["canDecline"].bool && mayEditAnswers {
+                    Button("整组不回答") { answer(decline: true) }.buttonStyle(PhoneActionStyle(.secondary))
+                        .disabled(!canRespond)
+                }
                 Spacer()
                 if page < items.count - 1 {
-                    Button("下一题") { writing = false; page += 1; persistDraft() }.buttonStyle(PhoneActionStyle(.secondary))
+                    Button(item["optional"].bool && (choices[id] ?? []).isEmpty && (other[id] ?? "").isEmpty ? "跳过" : "下一题") {
+                        writing = false; page += 1; persistDraft()
+                    }.buttonStyle(PhoneActionStyle(.secondary))
                         .disabled(mayEditAnswers && !answered(item))
                 } else if mayEditAnswers {
                     Button(submitLabel) { answer() }.buttonStyle(PhoneActionStyle(.primary))
-                        .disabled(!canSubmit)
+                        .disabled(!canRespond || !items.allSatisfy(answered))
                 }
             }
         }
@@ -464,6 +465,11 @@ struct QuestionDrawer: View {
     private func restoreDraft(for id: String?) {
         guard let id, let saved = model.questionDrafts[id] else {
             page = 0; choices = [:]; other = [:]; writing = false
+            for item in items {
+                if let key = item["id"].string, let initial = item["initialText"].string, item["input"].string != "options" {
+                    other[key] = initial
+                }
+            }
             return
         }
         page = items.indices.contains(saved.page) ? saved.page : 0
@@ -481,6 +487,10 @@ struct QuestionDrawer: View {
             var value = choices[id] ?? []
             if on { value.remove(optionId) } else { if !item["multiple"].bool { value.removeAll() }; value.insert(optionId) }
             choices[id] = value
+            if !value.isEmpty && !item["multiple"].bool && item["input"].string != "note" {
+                other[id] = nil
+                writing = false
+            }
             persistDraft()
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -493,19 +503,47 @@ struct QuestionDrawer: View {
             }.padding(.vertical, 6).frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
     }
+    @ViewBuilder private func textAnswer(_ item: NativeJSON, id: String) -> some View {
+        let note = item["input"].string == "note" && !(choices[id] ?? []).isEmpty
+        let label = note ? "补充说明" : item["options"].array.isEmpty ? "你的回答" : "其他答案"
+        if writing || item["options"].array.isEmpty || other[id] != nil {
+            if let hint = PhoneQuestionField.numberHint(item) {
+                Text(hint).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            }
+            LocalTextEditor(text: Binding(get: { other[id] ?? "" }, set: { text in
+                other[id] = text
+                if !text.isEmpty && !item["multiple"].bool && item["input"].string != "note" { choices[id] = nil }
+                persistDraft()
+            }), placeholder: label)
+                .accessibilityLabel(label)
+                .padding(10).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
+            if let problem = PhoneQuestionField.problem(item, text: other[id] ?? "") {
+                Text(problem).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
+            }
+        } else {
+            Button { writing = true; persistDraft() } label: {
+                Label(note ? "补充说明" : "填写其他答案", systemImage: "square.and.pencil")
+                    .font(.subheadline).foregroundStyle(PhoneTheme.ink2)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        }
+    }
     private func answered(_ item: NativeJSON) -> Bool {
         guard let id = item["id"].string else { return false }
-        return !(choices[id] ?? []).isEmpty || !(other[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let text = (other[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if PhoneQuestionField.problem(item, text: text) != nil { return false }
+        return item["optional"].bool || !(choices[id] ?? []).isEmpty || !text.isEmpty
     }
-    private func answer() {
+    private func answer(decline: Bool = false) {
         guard let id = question["id"].string else { return }
-        let answers = items.compactMap { value -> NativeJSON? in
+        let answers = decline ? [] : items.compactMap { value -> NativeJSON? in
             guard let id = value["id"].string else { return nil }
             var fields: [String: NativeJSON] = ["questionId": .string(id), "optionIds": .array((choices[id] ?? []).sorted().map(NativeJSON.string))]
             if let text = other[id], !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { fields["other"] = .string(text) }
             return .object(fields)
         }
-        Task { await model.mutate(.post, path: "/link/api/tasks/\(sessionId)/questions/\(id)/answer", fields: ["answers": .array(answers)], context: room ?? work?.decision(in: model)) }
+        let payload: [String: NativeJSON] = decline ? ["answers": .array([]), "decline": .bool(true)] : ["answers": .array(answers)]
+        Task { await model.mutate(.post, path: "/link/api/tasks/\(sessionId)/questions/\(id)/answer", fields: payload, context: room ?? work?.decision(in: model)) }
     }
 }
 

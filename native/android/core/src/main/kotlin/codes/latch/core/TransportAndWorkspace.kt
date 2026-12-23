@@ -1378,8 +1378,13 @@ class LatchWorkspaceClient(
     questionId: String,
     answers: List<QuestionAnswerItem>,
     requestId: String = UUID.randomUUID().toString(),
-  ): JsonObject {
-    val body = buildJsonObject {
+    decline: Boolean = false,
+  ): JsonObject = submitQuestionAnswer(sessionId, questionId, questionAnswerBody(answers, requestId, decline))
+
+  fun questionAnswerBody(answers: List<QuestionAnswerItem>, requestId: String, decline: Boolean): JsonObject =
+    buildJsonObject {
+      require(!decline || answers.isEmpty())
+      if (decline) put("decline", true)
       put("requestId", requestId)
       put(
         "answers",
@@ -1396,9 +1401,14 @@ class LatchWorkspaceClient(
         },
       )
     }
+  suspend fun submitQuestionAnswer(sessionId: String, questionId: String, body: JsonObject): JsonObject {
     val res = transport.requestJson("POST", "/link/api/tasks/$sessionId/questions/$questionId/answer", body)
     requireOk(res)
-    return res.json!!.jsonObject
+    val reply = res.json as? JsonObject
+    if (reply == null || reply["answered"] != JsonPrimitive(true) ||
+      reply["requestId"] != body["requestId"] || reply["questionId"] != JsonPrimitive(questionId)
+    ) throw NativeException(NativeFailureCode.RESULT_UNKNOWN)
+    return reply
   }
 
   suspend fun askSideQuestion(

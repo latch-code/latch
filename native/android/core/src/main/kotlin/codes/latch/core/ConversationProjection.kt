@@ -996,7 +996,10 @@ data class SteeredPromptNote(
   val id: String,
   val text: String,
   val attachments: List<AttachmentLabel> = emptyList(),
+  val delivery: String? = null,
 )
+
+data class SuggestedReply(val title: String, val options: List<String>)
 
 /**
  * Structured conversation turn grouping 1 user prompt + any steered follow-ups + reasoning + tool segments + assistant replies.
@@ -1015,6 +1018,8 @@ class ProjectedTurn internal constructor(
   val reasoning: String?,
   val toolCalls: List<ProjectedToolCall>,
   val uiCards: List<ProjectedUiCard> = emptyList(),
+  val suggestedReplies: List<SuggestedReply> = emptyList(),
+  val proposedPlan: Boolean = false,
   val subagentLinks: List<Pair<String, String>>, // sessionId to title
   val assistantText: String,
   val assistantBlocks: List<RichBlock>,
@@ -1040,6 +1045,8 @@ internal data class TurnFingerprint(
   val reasoning: String?,
   val toolFingerprint: Int,
   val uiCardFingerprint: Int = 0,
+  val suggestedReplies: List<SuggestedReply> = emptyList(),
+  val proposedPlan: Boolean = false,
   val subagentLinks: List<Pair<String, String>>,
   val assistantText: String,
   val assistantAttachments: List<AttachmentLabel>,
@@ -1106,6 +1113,8 @@ object TranscriptTurnProjector {
     val reasoningParts = ArrayList<String>()
     val toolCalls = ArrayList<ProjectedToolCall>()
     val uiCards = ArrayList<ProjectedUiCard>()
+    val suggestions = ArrayList<SuggestedReply>()
+    var proposedPlan = false
     val subagents = ArrayList<Pair<String, String>>()
     val proseParts = ArrayList<String>()
     val assistantAttachments = ArrayList<AttachmentLabel>()
@@ -1119,11 +1128,22 @@ object TranscriptTurnProjector {
       val steered = (m["steered"] as? JsonPrimitive)?.booleanOrNull == true
       val rawText = m["text"]?.strOrNull() ?: m["content"]?.strOrNull() ?: ""
       val msgState = m["state"]?.strOrNull()
+      if (rawRole == "assistant") {
+        if ((m["proposedPlan"] as? JsonPrimitive)?.booleanOrNull == true) proposedPlan = true
+        for (item in (m["suggestedQuestions"] as? JsonArray).orEmpty().take(10)) {
+          val choice = item as? JsonObject ?: continue
+          val title = choice["title"]?.strOrNull()?.takeIf { it.isNotBlank() && it.length <= 1000 } ?: continue
+          val options = (choice["options"] as? JsonArray).orEmpty().take(20).mapNotNull { option ->
+            option.strOrNull()?.takeIf { it.isNotBlank() && it.length <= 500 }?.let { SecurityText.escapeSecurityText(it) }
+          }
+          suggestions.add(SuggestedReply(SecurityText.escapeSecurityText(title), options))
+        }
+      }
       if (msgState == "failed") outcome = "failed"
       else if (msgState == "cancelled" || msgState == "stopped") outcome = "stopped"
 
       if (rawRole == "user" && steered) {
-        steeredNotes.add(SteeredPromptNote(mid, rawText, AttachmentLabel.fromMessage(m)))
+        steeredNotes.add(SteeredPromptNote(mid, rawText, AttachmentLabel.fromMessage(m), m["steerDelivery"]?.strOrNull()))
         continue
       }
 
@@ -1249,10 +1269,12 @@ object TranscriptTurnProjector {
       userText = userText,
       userAttachments = userAttachments,
       steeredCount = steeredNotes.size,
-      steeredTextHash = steeredNotes.fold(0) { acc, s -> 31 * acc + s.text.hashCode() + s.attachments.hashCode() },
+      steeredTextHash = steeredNotes.hashCode(),
       reasoning = combinedReasoning,
       toolFingerprint = toolFp,
       uiCardFingerprint = uiFp,
+      suggestedReplies = suggestions,
+      proposedPlan = proposedPlan,
       subagentLinks = subagents,
       assistantText = combinedProse,
       assistantAttachments = assistantAttachments,
@@ -1279,6 +1301,8 @@ object TranscriptTurnProjector {
       reasoning = combinedReasoning,
       toolCalls = toolCalls,
       uiCards = uiCards,
+      suggestedReplies = suggestions,
+      proposedPlan = proposedPlan,
       subagentLinks = subagents,
       assistantText = combinedProse,
       assistantBlocks = blocks,

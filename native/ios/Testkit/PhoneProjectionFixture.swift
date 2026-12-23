@@ -15,6 +15,11 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
     if input["invariantsProperty"] != nil { return try invariantsPropertyFixture() }
     if let probe = input["transportCompression"] as? [String: Any] { return try transportCompressionFixture(probe) }
     let value = try NativeJSON.decode(JSONSerialization.data(withJSONObject: input))
+    if case let .array(cases) = value["questionFields"] {
+        return ["accepted": cases.map { item in
+            PhoneQuestionField.problem(item, text: item["text"].string ?? "") == nil
+        }]
+    }
     if case let .array(cases) = value["forkAccountCases"] {
         let fork = PhoneForkDraft(taskId: "source", upToMessageId: "turn", title: "Source", turn: 1)
         return ["choices": cases.map { item in

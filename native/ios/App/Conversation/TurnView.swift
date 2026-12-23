@@ -153,6 +153,9 @@ struct TurnView: View, Equatable {
                         }
                     case let .prose(message):
                         VStack(alignment: .leading, spacing: 10) {
+                            if message["proposedPlan"].bool {
+                                Text("建议计划").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                            }
                             if let delivered, message["id"].string == deliveredAnchor {
                                 DeliveredLarkReply(target: delivered, original: message["text"].string).id(delivered)
                             } else if let text = message["text"].string, !text.isEmpty {
@@ -206,6 +209,9 @@ struct TurnView: View, Equatable {
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }
+                            if !message["suggestedQuestions"].array.isEmpty {
+                                SuggestedReplies(items: message["suggestedQuestions"].array)
+                            }
                             messageCards(message)
                             ReplyAttachments(message: message, open: open)
                         }
@@ -214,7 +220,13 @@ struct TurnView: View, Equatable {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     case let .note(message) where message["steered"].bool:
                         VStack(alignment: .trailing, spacing: 4) {
-                            Text("已追加到本轮").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                            switch message["steerDelivery"].string {
+                            case "pending": Text("已追加，等待 Agent 读取").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                            case "consumed": Text("Agent 已读取追加内容").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                            case "not-delivered": Text("追加未送达，需要时请重新发送").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
+                            case "unknown": Text("追加结果未确认，请先核对会话").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
+                            default: Text("已追加到本轮").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                            }
                             UserBubble(message: message, delivery: nil, open: open)
                                 .environment(\.codeSideTextSelection, messageSelection(message))
                             messageCards(message)
@@ -292,6 +304,31 @@ struct TurnView: View, Equatable {
                 .disabled(actionsDisabled)
                 .opacity(actionsDisabled ? 0.5 : 1)
                 .padding(.leading, -8)
+        }
+    }
+}
+
+private struct SuggestedReplies: View {
+    @Environment(\.generativeUIActions) private var actions
+    let items: [NativeJSON]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(items.prefix(10).enumerated()), id: \.offset) { _, question in
+                if let title = question["title"].string {
+                    let options = question["options"].array.compactMap(\.string)
+                    Text(PhoneConversation.visible(title)).font(.subheadline).foregroundStyle(PhoneTheme.ink)
+                    ForEach(Array((options.isEmpty ? [""] : options).prefix(20).enumerated()), id: \.offset) { _, option in
+                        Button(option.isEmpty ? "起草回答" : PhoneConversation.visible(option)) {
+                            guard actions.canWrite else { return }
+                            actions.fillPrompt?(option.isEmpty ? "关于「\(title)」，" : "关于「\(title)」，我选择「\(option)」。")
+                        }
+                        .buttonStyle(PhoneActionStyle(.secondary))
+                        .disabled(!actions.canWrite || actions.fillPrompt == nil)
+                    }
+                }
+            }
+            Text("选择后填入草稿，可编辑再发送").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
         }
     }
 }

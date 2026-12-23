@@ -215,15 +215,15 @@ object ScreensStage {
       SessionSummaryItem(
         id = "sess-approval",
         title = "升级 Android 双路径竞速与无抖动流式渲染",
-        status = "waiting-approval",
+        status = if (scene == "question") "running" else "waiting-approval",
         harnessId = "codex",
         projectName = "latch",
         updatedAt = "2026-12-17T09:50:00Z",
         relativeTime = "2m",
         pinned = false,
         archived = false,
-        waitKind = "approval",
-        pendingQuestions = 0,
+        waitKind = when (scene) { "question" -> null; "question-form" -> "question"; else -> "approval" },
+        pendingQuestions = if (scene == "question-form") 1 else 0,
         unread = true,
       ),
       SessionSummaryItem(
@@ -444,7 +444,7 @@ object ScreensStage {
         },
         codeSubView = if (scene == "board") CodeSubView.BOARD else CodeSubView.SESSIONS,
         selectedSessionId = when (scene) {
-          "conversation", "approval", "question", "dispatch" -> "sess-approval"
+          "conversation", "approval", "question", "question-form", "dispatch" -> "sess-approval"
           "prompt-queue", "prompt-queue-paused" -> "sess-running"
           "agent-chat" -> "sess-agt-chat"
           else -> null
@@ -465,14 +465,32 @@ object ScreensStage {
           )
         } else emptyList(),
         activeQuestions = when (scene) {
+          "question-form" -> listOf(
+            QuestionCardItem(
+              id = "q-form",
+              sessionId = "sess-approval",
+              title = "验证计划",
+              canDecline = true,
+              prompts = listOf(
+                QuestionPromptItem("retries", "失败后最多重试几次？", false, emptyList(), "integer", minimum = 0.0, maximum = 3.0),
+                QuestionPromptItem(
+                  "checks", "额外检查", false, listOf(ApprovalOptionItem("lint", "静态检查")),
+                  input = "note", optional = true,
+                ),
+              ),
+            ),
+          )
           "question" -> listOf(
             QuestionCardItem(
               id = "q-1",
               sessionId = "sess-approval",
               title = "请选择 Android 构建变体策略",
+              canDecline = true,
+              nonBlocking = true,
               prompts = listOf(
                 QuestionPromptItem(
                   id = "flavor",
+                  input = "options",
                   label = "真机包与压测探针如何隔离？",
                   multiple = false,
                   options = listOf(
@@ -617,7 +635,7 @@ fun StreamBenchProbeScreen(
     onRetryPendingWrite = {},
     onAbandonPendingWrite = {},
     onDecideApproval = { _, _, _, _ -> },
-    onAnswerQuestion = { _, _, _ -> },
+    onAnswerQuestion = { _, _, _, _ -> },
     onAskSideQuestion = {},
     onOpenChanges = {},
     onSelectDiffFile = {},
@@ -823,7 +841,7 @@ fun ScrollBenchProbeScreen(
     onRetryPendingWrite = {},
     onAbandonPendingWrite = {},
     onDecideApproval = { _, _, _, _ -> },
-    onAnswerQuestion = { _, _, _ -> },
+    onAnswerQuestion = { _, _, _, _ -> },
     onAskSideQuestion = {},
     onOpenChanges = {},
     onSelectDiffFile = {},

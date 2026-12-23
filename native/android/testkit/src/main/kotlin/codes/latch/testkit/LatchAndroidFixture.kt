@@ -21,6 +21,9 @@ import codes.latch.core.NativeTaskStreamProjection
 import codes.latch.core.NativeTaskStreamResult
 import codes.latch.core.NativeTransport
 import codes.latch.core.NativeWireCrypto
+import codes.latch.core.OutboxCodec
+import codes.latch.core.PendingWriteRecord
+import codes.latch.core.TranscriptTurnProjector
 import codes.latch.core.P256Certificate
 import codes.latch.core.P256Crypto
 import codes.latch.core.PreparedNativeDevice
@@ -96,6 +99,28 @@ fun main() {
     val operation = input["operation"]?.jsonPrimitive?.content ?: ""
     val output: JsonObject = runBlocking {
       when (operation) {
+        "harnessQuestions" -> {
+          val raw = input["messages"]!!.jsonArray.map { it.jsonObject }
+          val before = TranscriptTurnProjector.projectMessages(raw)
+          val revised = raw.map { if (it["steered"] == JsonPrimitive(true)) JsonObject(it + ("steerDelivery" to JsonPrimitive("not-delivered"))) else it }
+          val changed = TranscriptTurnProjector.projectMessages(revised, previousTurns = before)
+          val current = changed.single()
+          val record = PendingWriteRecord(
+            requestId = "original", kind = "answer-question", method = "POST", sessionId = "session",
+            path = "/link/api/tasks/session/questions/q1/answer", description = "Pending", bodyJson = input["answer"].toString(),
+          )
+          val index = OutboxCodec.decodePendingIndex(OutboxCodec.encodePendingIndex(listOf(record))).single()
+          val retry = OutboxCodec.decodePendingBody(OutboxCodec.encodePendingBody(record))!!
+          buildJsonObject {
+            put("updated", current.contentVersion != before.single().contentVersion)
+            put("delivery", current.steeredNotes.single().delivery)
+            put("choice", current.suggestedReplies.single().options.first())
+            put("plan", current.proposedPlan)
+            put("locked", index.isQuestionAnswer && index.bodyJson == null && index.questionAnswer() == null)
+            put("retry", retry.questionAnswer()!!.second)
+            put("mismatch", retry.copy(requestId = "different").questionAnswer() == null && retry.copy(sessionId = "other").questionAnswer() == null)
+          }
+        }
         "vectors" -> {
           stage = "vectors"
           handleVectors(input)

@@ -1,5 +1,36 @@
 import Foundation
 
+/** Mirror the Host's text and numeric checks before sending a question answer. */
+public enum PhoneQuestionField {
+    private static func bound(_ value: NativeJSON) -> Double? {
+        if case let .number(number) = value { return number }
+        return nil
+    }
+    public static func numberHint(_ item: NativeJSON) -> String? {
+        guard let kind = item["input"].string, kind == "integer" || kind == "number" else { return nil }
+        func show(_ value: Double) -> String {
+            value.rounded() == value && abs(value) <= Double(LinkBytes.maximumInteger) ? String(Int64(value)) : String(value)
+        }
+        var hints = [kind == "integer" ? "整数" : "数字"]
+        if let min = bound(item["minimum"]) { hints.append("最小 \(show(min))") }
+        if let max = bound(item["maximum"]) { hints.append("最大 \(show(max))") }
+        return hints.joined(separator: " · ")
+    }
+    public static func problem(_ item: NativeJSON, text: String) -> String? {
+        let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if input.isEmpty { return nil }
+        if input.utf16.count > 2000 { return "回答不能超过 2000 个字符" }
+        if item["input"].string == "options" { return "请从选项中选择" }
+        guard let kind = item["input"].string, kind == "integer" || kind == "number" else { return nil }
+        guard input.allSatisfy({ "0123456789+-.eE".contains($0) }),
+              let number = Double(input), number.isFinite,
+              kind != "integer" || (number.rounded() == number && abs(number) <= Double(LinkBytes.maximumInteger)),
+              number >= (bound(item["minimum"]) ?? -.infinity), number <= (bound(item["maximum"]) ?? .infinity)
+        else { return kind == "integer" ? "请填写范围内的整数" : "请填写范围内的数字" }
+        return nil
+    }
+}
+
 /** The transcript viewport excludes the composer and keyboard. Floating controls never enter its measurements. */
 public struct PhoneTranscriptFrame: Equatable, Sendable {
     private let contentHeight: CGFloat, viewportHeight: CGFloat, offset: CGFloat
@@ -1246,7 +1277,7 @@ public enum PhoneConversation {
         if stopping || activity == "cancelling" || live["activity"].string == "cancelling" {
             return PhoneRunStatus(tone: .plain, text: "正在停止…", clock: nil)
         }
-        if !detail["questions"].array.isEmpty { return PhoneRunStatus(tone: .quiet, text: "等你回答", clock: nil) }
+        if detail["questions"].array.contains(where: { !$0["nonBlocking"].bool }) { return PhoneRunStatus(tone: .quiet, text: "等你回答", clock: nil) }
         if !detail["approvals"].array.isEmpty || detail["summary"]["status"].string == "waiting-approval" || activity == "approval" {
             return PhoneRunStatus(tone: .quiet, text: "需要你允许", clock: nil)
         }

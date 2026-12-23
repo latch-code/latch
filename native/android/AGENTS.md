@@ -14,6 +14,7 @@
 - 排队内容按电脑、会话和正文窗口隔离。默认收起，保留总数、暂停和异常状态；展开按 Host 顺序显示文字、附件数和原因，支持转为引导/立即发送、上下调整顺序、拉取全文编辑与移除。后台或窗口失效时清除。模拟器场景用 `prompt-queue`、`prompt-queue-paused`。
 - 电脑撤销须 Root 签名绑定电脑和本设备；本机移除清理连接资料、密钥与缓存。
 - 看板须 `workItems`；子 Agent 对话只读；审批、提问与个人 Agent 分工确认（`dispatch`）带安全表面锁定，优先展示结构化标题并转义不可见字符；应用页如实标明原生页面框尚未实现，不暗示 OS 沙箱。
+- 问答按题型校验，未确认回答按原请求和正文重试。正文锁定时不可重发。追加回执变更须更新对应轮次。
 - 场景、流式与滚动渲染探针（`StreamBench`、`ScrollBench`）及模拟器免硬件的软件密钥仅限 `screens` 变体（`src/screens/`），严禁进入 `product` 变体与 `:core`（由 `pnpm check:boundaries` 与构建产物检查守住）。
 - Vitest 经 `:testkit` 核对 `security-v1`、`link-v1`、`task-delta-v1`、`slash-match-v1`、`shell-unwrap-v1`、`board-v1` 共享向量及真实 Host / 中继互操作。
 
