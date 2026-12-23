@@ -81,7 +81,9 @@ async function spawnWire(
     },
     options.route,
   )
-  cleanups.push(() => void wire.stop('kill', 100))
+  cleanups.push(async () => {
+    await wire.stop('kill', 100)
+  })
   const log = async (): Promise<LogEntry[]> =>
     (await readFile(logFile, 'utf8').catch(() => ''))
       .split('\n')

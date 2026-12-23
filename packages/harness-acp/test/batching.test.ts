@@ -490,7 +490,9 @@ async function codexCommand() {
       exit: () => {},
     },
   )
-  cleanups.push(() => void wire.stop('kill', 100))
+  cleanups.push(async () => {
+    await wire.stop('kill', 100)
+  })
   await wire.request('initialize', {}, 5_000)
   const opened = (await wire.request('session/new', { cwd: root, mcpServers: [] }, 5_000)) as { sessionId: string }
   void wire.request('session/prompt', { sessionId: opened.sessionId, prompt: [{ type: 'text', text: 'sleep' }] }, 5_000).catch(() => {})

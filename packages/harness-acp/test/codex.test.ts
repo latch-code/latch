@@ -2139,7 +2139,9 @@ describe('Codex over its app-server', () => {
         exit: () => {},
       },
     )
-    cleanups.push(() => void wire.stop('kill', 100))
+    cleanups.push(async () => {
+      await wire.stop('kill', 100)
+    })
     await wire.request('initialize', {}, 5_000)
     const { sessionId } = (await wire.request('session/new', { cwd: root, mcpServers: [] }, 5_000)) as { sessionId: string }
     const native = wire as unknown as {
@@ -2609,7 +2611,9 @@ describe('Codex over its app-server', () => {
         exit: () => {},
       },
     )
-    cleanups.push(() => void wire.stop('kill', 100))
+    cleanups.push(async () => {
+      await wire.stop('kill', 100)
+    })
     await wire.request('initialize', {}, 5_000)
     const opened = (await wire.request('session/new', { cwd: root, mcpServers: [] }, 5_000)) as { sessionId: string }
     await wire.request('session/prompt', { sessionId: opened.sessionId, prompt: [{ type: 'text', text: 'tool-child' }] }, 5_000)
@@ -2640,7 +2644,9 @@ describe('Codex over its app-server', () => {
       },
       { request: () => new Promise(resolve => answers.push(resolve)), notification: () => {}, exit: () => {} },
     )
-    cleanups.push(() => void wire.stop('kill', 100))
+    cleanups.push(async () => {
+      await wire.stop('kill', 100)
+    })
     await wire.request('initialize', {}, 5_000)
     const opened = (await wire.request('session/new', { cwd: root, mcpServers: [] }, 5_000)) as { sessionId: string }
     const prompt = () => wire.request('session/prompt', { sessionId: opened.sessionId, prompt: [{ type: 'text', text: 'tool' }] }, 5_000)
@@ -2687,7 +2693,9 @@ describe('Codex over its app-server', () => {
         exit: () => {},
       },
     )
-    cleanups.push(() => void wire.stop('kill', 100))
+    cleanups.push(async () => {
+      await wire.stop('kill', 100)
+    })
     await wire.request('initialize', {}, 5_000)
     const opened = (await wire.request('session/new', { cwd: root, mcpServers: [] }, 5_000)) as { sessionId: string }
     const run = wire
@@ -3475,12 +3483,16 @@ describe('Codex over its app-server', () => {
           { request: async () => ({}), notification: () => {}, exit: () => {} },
         )
       const slow = wire('150')
-      cleanups.push(() => void slow.stop('kill', 100))
+      cleanups.push(async () => {
+        await slow.stop('kill', 100)
+      })
       await slow.request('initialize', {}, 5_000)
       // Each page alone is well within 300 ms; the three together are not.
       await expect(slow.request(MCP_STATUS_METHOD, {}, 300)).rejects.toBeInstanceOf(RequestTimeout)
       const quick = wire('10')
-      cleanups.push(() => void quick.stop('kill', 100))
+      cleanups.push(async () => {
+        await quick.stop('kill', 100)
+      })
       await quick.request('initialize', {}, 5_000)
       expect(((await quick.request(MCP_STATUS_METHOD, {}, 300)) as { servers: unknown[] }).servers).toHaveLength(3)
     })
