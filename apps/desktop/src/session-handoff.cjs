@@ -93,6 +93,9 @@ function sanitizeReachability(raw) {
     relayConfigured: raw.relayConfigured === true || raw.relay === true,
     relayConnected: raw.relayConnected === true,
     pushConfigured: raw.pushConfigured === true || raw.pushChannels === true,
+    // Older Hosts say nothing about phones: keep that as unknown, never as "no phone".
+    ...(typeof raw.phonePaired === 'boolean' ? { phonePaired: raw.phonePaired } : {}),
+    ...(typeof raw.phoneAlerts === 'boolean' ? { phoneAlerts: raw.phoneAlerts } : {}),
   }
 }
 
@@ -369,7 +372,7 @@ function projectAgentReceipt(hostId, agentId, receipt) {
  * Supports `inspect` (coalesced lightweight capability & on-demand repo key lookup) and `handoff` (explicitly
  * confirmed, idempotent creation of a Cloud Code Session or delivery to a Cloud Personal Agent).
  */
-function createSessionHandoffHandler({ senderOf, gestureOf, proxyFor, confirm, localRequest, onPendingChanged }) {
+function createSessionHandoffHandler({ senderOf, gestureOf, proxyFor, confirm, localRequest, onPendingChanged, trail }) {
   /** Coalesces concurrent `inspect` calls for the same `(hostId, sourceWorkspaceId)` pair. */
   const inflightInspect = new Map()
   /** Remembers confirmed immutable request digests by `requestId` so retries after `unknown` stay bound to the confirmed payload. */
@@ -437,6 +440,23 @@ function createSessionHandoffHandler({ senderOf, gestureOf, proxyFor, confirm, l
       if (!sourceKey) return fail('invalid', COPY.invalid)
       const entry = pendingBySource.get(sourceKey)
       return { ok: true, ...(entry ? { pending: { ...entry } } : {}) }
+    }
+
+    // Where this source was last handed off. Survives a restart, unlike the pending record, and never holds the brief.
+    if (op === 'trail') {
+      const sourceKey = matches(SOURCE_KEY, raw.sourceKey) ? raw.sourceKey : undefined
+      if (!sourceKey) return fail('invalid', COPY.invalid)
+      const entry = trail ? await trail.get(sourceKey).catch(() => undefined) : undefined
+      if (!current()) return fail('forbidden', COPY.forbidden)
+      return { ok: true, ...(entry ? { trail: entry } : {}) }
+    }
+
+    if (op === 'forget-trail') {
+      const sourceKey = matches(SOURCE_KEY, raw.sourceKey) ? raw.sourceKey : undefined
+      if (!sourceKey) return fail('invalid', COPY.invalid)
+      if (!gestureOf(event)) return fail('gesture-required', COPY.gesture)
+      await trail?.remove(sourceKey).catch(() => false)
+      return { ok: true }
     }
 
     if (op === 'discard') {
@@ -545,6 +565,19 @@ function createSessionHandoffHandler({ senderOf, gestureOf, proxyFor, confirm, l
     }
     const updatePendingFromResult = (result, baselineOverride) => {
       if (!sourceKey) return result
+      // A delivery the destination refused or dropped was not handed off; one that runs, waits or finished was.
+      if (result.ok && trail && !['failed', 'cancelled', 'interrupted'].includes(result.status)) {
+        void trail
+          .put({
+            sourceKey,
+            hostId,
+            hostName,
+            mode,
+            ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+            ...(mode === 'agent' ? { agentId: result.agentId ?? agentId } : {}),
+          })
+          .catch(() => {})
+      }
       const currentPending = pendingBySource.get(sourceKey)
       if (!stillCurrent()) return result
       const base = {

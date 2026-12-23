@@ -22,8 +22,14 @@ import { AgentRoomView } from '../src/agents/rooms/AgentRoomView.tsx'
 import { AgentsHome } from '../src/agents/AgentsHome.tsx'
 import { resetRoomCreateStore } from '../src/agents/rooms/roomCreateStore.ts'
 import { directRemoteRoomAgentsOf, evictCachedRoom, remoteRoomDeliverability } from '../src/agents/rooms/roomsModel.ts'
-import { pageApi } from '../src/core/api.ts'
+import { pageApi, type HostApi } from '../src/core/api.ts'
+import { HostScope } from '../src/core/hostScope.tsx'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
+
+/** The handoff dialog reads the source session's Git state from its Host. These tests have none, so the read fails at once. */
+const noHost = Object.assign(async () => Promise.reject(new Error('no host')), { hostId: null, own: true, scope: '' }) as unknown as HostApi
+const handoffDialog = (shell: ShellState) =>
+  createElement(HostScope, { api: noHost, children: createElement(CloudHandoffDialog, { shell, onClose: vi.fn() }) })
 
 const localId = 'a'.repeat(52)
 const remoteId = 'b'.repeat(52)
@@ -1156,7 +1162,7 @@ it('preserves pending handoff requestId and locked offline target across Esc/unm
   try {
     // 1. Mount and inspect: project proj-1 is uniquely matched.
     await act(async () => {
-      root.render(createElement(CloudHandoffDialog, { shell: makeShell(onlineComputers), onClose: vi.fn() }))
+      root.render(handoffDialog(makeShell(onlineComputers)))
     })
     const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!
     act(() => {
@@ -1168,7 +1174,7 @@ it('preserves pending handoff requestId and locked offline target across Esc/unm
     // 2. If proj-1 is deleted from the remote computer directory, Submit is disabled while edited brief stays intact.
     const removedProjectComputers = onlineComputers.map(c => (c.hostId === remoteId ? { ...c, projects: [] } : c))
     await act(async () => {
-      root.render(createElement(CloudHandoffDialog, { shell: makeShell(removedProjectComputers), onClose: vi.fn() }))
+      root.render(handoffDialog(makeShell(removedProjectComputers)))
     })
     expect(container.textContent).toContain('所选项目已从远端电脑移除')
     expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('我编辑好的交接正文')
@@ -1183,7 +1189,7 @@ it('preserves pending handoff requestId and locked offline target across Esc/unm
 
     // Restore proj-1 and submit -> returns unknown, storing pending request outside dialog state.
     await act(async () => {
-      root.render(createElement(CloudHandoffDialog, { shell: makeShell(onlineComputers), onClose: vi.fn() }))
+      root.render(handoffDialog(makeShell(onlineComputers)))
     })
     const submitBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('交给云电脑'))!
     await act(async () => {
@@ -1201,7 +1207,7 @@ it('preserves pending handoff requestId and locked offline target across Esc/unm
     act(() => root.render(null))
     const offlineTargetComputers = onlineComputers.map(c => (c.hostId === remoteId ? { ...c, state: 'offline' as const } : c))
     await act(async () => {
-      root.render(createElement(CloudHandoffDialog, { shell: makeShell(offlineTargetComputers), onClose: vi.fn() }))
+      root.render(handoffDialog(makeShell(offlineTargetComputers)))
     })
     expect(container.textContent).toContain('linux-a')
     expect(container.textContent).toContain('已保留原请求号和目标绑定')
@@ -1218,7 +1224,7 @@ it('preserves pending handoff requestId and locked offline target across Esc/unm
 
     // 5. Switch to Agent mode and receive a `failed` receipt -> MUST show failure card (never green success title).
     await act(async () => {
-      root.render(createElement(CloudHandoffDialog, { shell: makeShell(onlineComputers), onClose: vi.fn() }))
+      root.render(handoffDialog(makeShell(onlineComputers)))
     })
     const agentModeBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('云端 Agent 接手'))!
     act(() => agentModeBtn.click())
@@ -1400,7 +1406,7 @@ it('observes live in-flight handoff settlement across Esc/reopen, preserves requ
   const root = createRoot(container)
   try {
     await act(async () => {
-      root.render(createElement(CloudHandoffDialog, { shell, onClose: vi.fn() }))
+      root.render(handoffDialog(shell))
     })
     expect(inspectCloudHandoff).toHaveBeenCalledTimes(1)
 
@@ -1413,7 +1419,7 @@ it('observes live in-flight handoff settlement across Esc/reopen, preserves requ
 
     act(() => root.render(null))
     await act(async () => {
-      root.render(createElement(CloudHandoffDialog, { shell, onClose: vi.fn() }))
+      root.render(handoffDialog(shell))
     })
     expect(container.textContent).toContain('正在交给云电脑')
 
@@ -1684,7 +1690,7 @@ it('hydrates locked pending Cloud Handoff record from Electron main process afte
   const root = createRoot(container)
   try {
     await act(async () => {
-      root.render(createElement(CloudHandoffDialog, { shell, onClose: vi.fn() }))
+      root.render(handoffDialog(shell))
     })
     expect(pendingCloudHandoff).toHaveBeenCalledWith('sess-reloaded-1')
     expect(container.textContent).toContain('按原请求核对')
@@ -1937,7 +1943,7 @@ it.each(['live', 'hidden', 'rejected'])('restores a reloaded Cloud Handoff after
   const root = createRoot(container)
   try {
     await act(async () => {
-      root.render(createElement(CloudHandoffDialog, { shell, onClose: vi.fn() }))
+      root.render(handoffDialog(shell))
     })
     expect(container.textContent).toContain('正在交给云电脑')
 
@@ -1950,7 +1956,7 @@ it.each(['live', 'hidden', 'rejected'])('restores a reloaded Cloud Handoff after
     } else {
       act(() => root.render(null))
       vi.mocked(window.latchShell!.computers!.pendingCloudHandoff!).mockResolvedValue(result)
-      await act(async () => root.render(createElement(CloudHandoffDialog, { shell, onClose: vi.fn() })))
+      await act(async () => root.render(handoffDialog(shell)))
     }
     if (scenario === 'rejected') {
       expect(container.textContent).toContain('请核对最新基线后重新确认')

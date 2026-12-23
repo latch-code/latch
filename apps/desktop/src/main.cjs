@@ -59,6 +59,7 @@ const {
 const { apiOf, createPlaceOpener } = require('./computer-navigation.cjs')
 const { createWorkDelegationHandler, followDelegations } = require('./work-delegations.cjs')
 const { createSessionHandoffHandler } = require('./session-handoff.cjs')
+const { createHandoffTrail } = require('./handoff-trail.cjs')
 const { createRoomDelegationHandler, followRoomDelegations } = require('./room-delegations.cjs')
 const {
   canManageHarnessAccounts,
@@ -1817,6 +1818,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     return result
   })
   const cloudHandoffs = createSessionHandoffHandler({
+    trail: createHandoffTrail({ directory: app.getPath('userData') }),
     senderOf: event => (!event.sender.isDestroyed() && isDisplayedPage(event.sender) ? senderCheck(event) : undefined),
     gestureOf,
     localRequest,

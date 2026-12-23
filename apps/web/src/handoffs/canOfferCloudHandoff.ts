@@ -12,3 +12,8 @@ export function canOfferCloudHandoff(shell: ShellState): boolean {
   if (shell.route.entry === 'agents' && shell.selectedId) return true
   return false
 }
+
+/** What a handoff from this window is keyed by: the open session, else the Agent whose chat is open. */
+export function cloudHandoffSourceKey(shell: ShellState): string {
+  return shell.selectedId ?? (shell.route.entry === 'agents' ? shell.route.myAgent?.id : undefined) ?? 'default'
+}

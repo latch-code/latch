@@ -1,6 +1,6 @@
 import { SHELL_COPY } from './copy.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
-import { ArrowLeft, CloudUpload, Store } from 'lucide-react'
+import { ArrowLeft, CloudCheck, CloudUpload, Store } from 'lucide-react'
 import { useCallback, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -30,7 +30,8 @@ import { ShellUpdateCheck } from './UpdateCheck.tsx'
 import { WorkbenchPanes } from './WorkbenchPanes.tsx'
 import { HeadComputer, WorkbenchComputer } from './WorkbenchNav.tsx'
 import { ViewSwitch } from './ViewSwitch.tsx'
-import { canOfferCloudHandoff } from '../handoffs/canOfferCloudHandoff.ts'
+import { canOfferCloudHandoff, cloudHandoffSourceKey } from '../handoffs/canOfferCloudHandoff.ts'
+import { useCloudHandoffTrail } from '../handoffs/handoffStore.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import { defineCopy, plural } from '../core/i18n.ts'
 
@@ -42,6 +43,7 @@ const COPY = defineCopy(
     sshTools: 'SSH 终端与端口',
     cloudHandoff: '交给云电脑继续',
     cloudHandoffHint: '交给云电脑继续执行（合盖后仍可在云端运行）',
+    cloudHandedOff: (name: string) => `已交给 ${name}，点按查看或再次交接`,
   },
   {
     waiting: (count: number) => plural(count, { one: '{n} item needs your attention', other: '{n} items need your attention' }),
@@ -50,6 +52,7 @@ const COPY = defineCopy(
     sshTools: 'SSH terminal and ports',
     cloudHandoff: 'Hand off to cloud',
     cloudHandoffHint: 'Hand off to a cloud computer to continue after closing your Mac',
+    cloudHandedOff: (name: string) => `Handed off to ${name}. Click to open it or hand off again`,
   },
 )
 
@@ -117,6 +120,8 @@ export function TitleBar({
   const startContext = sessions && route.start && !shell.board && !pendingStart
   const project = startContext && shell.catalog?.workspaces.find(item => item.id !== 'default' && item.id === shell.choice.workspaceId)
   const showCloudHandoff = !embedded && Boolean(onOpenCloudHandoff) && canOfferCloudHandoff(shell)
+  // The conversation that was already handed off says so on its own button, also after the app restarted.
+  const handedOff = useCloudHandoffTrail(showCloudHandoff ? cloudHandoffSourceKey(shell) : undefined)
   // On tablets in sessions the 60px navigation rail carries the view switch; everywhere else the titlebar's lead does.
   const viewInTabletRail = !embedded && shell.viewport === 'tablet' && !board && (sessions || frameOnly)
   // The window has one notification list, this Mac's. Its bell stands in the title row of whichever computer is on stage.
@@ -318,9 +323,9 @@ export function TitleBar({
             {showCloudHandoff && (
               <IconButton
                 label={COPY.cloudHandoff}
-                tooltip={COPY.cloudHandoffHint}
-                icon={CloudUpload}
-                data-cloud-handoff=""
+                tooltip={handedOff ? COPY.cloudHandedOff(handedOff.hostName) : COPY.cloudHandoffHint}
+                icon={handedOff ? CloudCheck : CloudUpload}
+                data-cloud-handoff={handedOff ? 'handed-off' : ''}
                 onClick={onOpenCloudHandoff}
               />
             )}

@@ -168,6 +168,21 @@ export interface Preferences {
   sidebarNav?: SidebarNavPreference
   /** The card of words for people who come from chat bots was dismissed on this device; absent until then. */
   botWordsDismissed?: boolean
+  /** Where the last handoff from this device went and how, to prefill the next one; absent until a handoff succeeds. */
+  handoffTarget?: HandoffTargetPreference
+}
+
+export interface HandoffTargetPreference {
+  hostId: string
+  mode: 'code' | 'agent'
+  worktree: boolean
+}
+
+function parseHandoffTarget(value: unknown): HandoffTargetPreference | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const item = value as Record<string, unknown>
+  if (typeof item.hostId !== 'string' || !/^[a-z2-7]{52}$/u.test(item.hostId)) return undefined
+  return { hostId: item.hostId, mode: item.mode === 'agent' ? 'agent' : 'code', worktree: item.worktree !== false }
 }
 
 const KEY = 'latch.preferences'
@@ -228,6 +243,7 @@ export function parsePreferences(raw: string | null): Preferences {
     if (typeof value !== 'object' || value === null) return { ...defaults }
     const item = value as Record<string, unknown>
     const sidebarNav = parseSidebarNav(item.sidebarNav)
+    const handoffTarget = parseHandoffTarget(item.handoffTarget)
     return {
       autoOpenDocuments: typeof item.autoOpenDocuments === 'boolean' ? item.autoOpenDocuments : defaults.autoOpenDocuments,
       diffLayout: item.diffLayout === 'split' ? 'split' : 'unified',
@@ -269,6 +285,7 @@ export function parsePreferences(raw: string | null): Preferences {
       remoteProjectOrder: parseRemoteProjectOrder(item.remoteProjectOrder),
       ...(sidebarNav ? { sidebarNav } : {}),
       ...(item.botWordsDismissed === true ? { botWordsDismissed: true } : {}),
+      ...(handoffTarget ? { handoffTarget } : {}),
     }
   } catch {
     return { ...defaults }

@@ -3,6 +3,7 @@ import type {
   ComputerDestination,
   ComputerSession,
   ComputerSummary,
+  HostReachability,
   ProviderKind,
   RemoteBrowseResult,
   RemoteHarnessEntry,
@@ -456,6 +457,20 @@ export interface SshTools {
     port?: number,
   ): Promise<{ ok: true; ports: SshPort[] } | { ok: false; error: string }>
 }
+/** The last successful handoff of one local session or Agent chat: enough to say where it went and to open it there. */
+export interface CloudHandoffTrail {
+  sourceKey: string
+  hostId: string
+  hostName: string
+  mode: 'code' | 'agent'
+  /** The session it started there (`code`). */
+  sessionId?: string
+  /** The Agent that took it there (`agent`). */
+  agentId?: string
+  /** When the destination confirmed it, by this Mac's clock. */
+  at: string
+}
+
 export interface PendingCloudHandoffSnapshot {
   sourceKey: string
   requestId: string
@@ -518,7 +533,7 @@ export interface ShellComputers {
         sourceRepoKeys?: string[]
         agents: Array<{ id: string; name: string }>
         canDeliverAgent: boolean
-        reachability?: { relayConfigured: boolean; relayConnected: boolean; pushConfigured: boolean }
+        reachability?: HostReachability
       }
     | { ok: false; error: string; message: string }
   >
@@ -562,6 +577,10 @@ export interface ShellComputers {
   pendingCloudHandoff?(sourceKey: string): Promise<PendingCloudHandoffSnapshot | undefined>
   subscribeCloudHandoffPending?(callback: (event: { sourceKey: string; pending: PendingCloudHandoffSnapshot | null }) => void): () => void
   discardCloudHandoff?(sourceKey: string, requestId: string): Promise<ComputerResult>
+  /** Where this source was last handed off. Kept by the desktop app across restarts, without the brief. */
+  cloudHandoffTrail?(sourceKey: string): Promise<CloudHandoffTrail | undefined>
+  /** Forgets that record on a person's press. The work on the other computer is untouched. */
+  forgetCloudHandoffTrail?(sourceKey: string): Promise<ComputerResult>
   delegateWorkPost?(
     itemId: string,
     input: { requestId: string; text: string; customAgentId: string; hostId: string; agentId: string },

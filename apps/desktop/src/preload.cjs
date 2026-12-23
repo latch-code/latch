@@ -719,6 +719,8 @@ function computerItem(value, full) {
         relayConfigured: value.reachability.relayConfigured === true,
         relayConnected: value.reachability.relayConnected === true,
         pushConfigured: value.reachability.pushConfigured === true,
+        ...(typeof value.reachability.phonePaired === 'boolean' ? { phonePaired: value.reachability.phonePaired } : {}),
+        ...(typeof value.reachability.phoneAlerts === 'boolean' ? { phoneAlerts: value.reachability.phoneAlerts } : {}),
       }
     }
     if (typeof value.timezone === 'string' && /^[A-Za-z0-9_/+.-]{1,64}$/u.test(value.timezone)) item.timezone = value.timezone
@@ -1136,6 +1138,8 @@ function computersApi(full) {
                         relayConfigured: value.reachability.relayConfigured === true,
                         relayConnected: value.reachability.relayConnected === true,
                         pushConfigured: value.reachability.pushConfigured === true,
+                        ...(typeof value.reachability.phonePaired === 'boolean' ? { phonePaired: value.reachability.phonePaired } : {}),
+                        ...(typeof value.reachability.phoneAlerts === 'boolean' ? { phoneAlerts: value.reachability.phoneAlerts } : {}),
                       },
                     }
                   : {}),
@@ -1319,6 +1323,40 @@ function computersApi(full) {
       }
       ipcRenderer.on('latch:computers:cloud-handoff-changed', listener)
       return () => ipcRenderer.removeListener('latch:computers:cloud-handoff-changed', listener)
+    }
+    const cloudHandoffTrailView = (sourceKey, entry) => {
+      if (
+        !entry
+        || typeof entry !== 'object'
+        || entry.sourceKey !== sourceKey
+        || !matches(entry.hostId, HOST_ID)
+        || (entry.mode !== 'code' && entry.mode !== 'agent')
+        || typeof entry.at !== 'string'
+        || !Number.isFinite(Date.parse(entry.at))
+      )
+        return undefined
+      return {
+        sourceKey,
+        hostId: entry.hostId,
+        hostName: shortText(entry.hostName, 80) ? entry.hostName : entry.hostId,
+        mode: entry.mode,
+        ...(entry.mode === 'code' && matches(entry.sessionId, SESSION_ID) ? { sessionId: entry.sessionId } : {}),
+        ...(entry.mode === 'agent' && validWorkAgent(entry.agentId) ? { agentId: entry.agentId } : {}),
+        at: entry.at,
+      }
+    }
+    /** Where `sourceKey` was last handed off, kept across restarts; never the brief. */
+    api.cloudHandoffTrail = sourceKey => {
+      if (typeof sourceKey !== 'string' || sourceKey.length === 0 || sourceKey.length > 200) return Promise.resolve(undefined)
+      return ipcRenderer
+        .invoke('latch:computers:cloud-handoff', 'trail', { sourceKey })
+        .then(value => (value?.ok === true ? cloudHandoffTrailView(sourceKey, value.trail) : undefined))
+    }
+    /** Forgets that record on a person's press; the work on the other computer is untouched. */
+    api.forgetCloudHandoffTrail = sourceKey => {
+      if (typeof sourceKey !== 'string' || sourceKey.length === 0 || sourceKey.length > 200)
+        return Promise.resolve(computerResult(undefined))
+      return ipcRenderer.invoke('latch:computers:cloud-handoff', 'forget-trail', { sourceKey }).then(computerResult)
     }
     /** Explicitly discards the main-process pending Cloud Handoff record for `sourceKey`. */
     api.discardCloudHandoff = (sourceKey, requestId) => {

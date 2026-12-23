@@ -919,6 +919,13 @@ export class DeviceStore {
     )
   }
 
+  /** Paired phone and tablet apps that can still answer an approval here: what is left to a person away from every computer. */
+  approverPhones(): string[] {
+    return this.state.devices
+      .filter(device => device.native && device.scopes.some(scope => scope.startsWith('approve:')) && this.standsBehind(device.id))
+      .map(device => device.id)
+  }
+
   nativeCandidates(): Array<{ id: string; kind: 'registered'; certificate: string; knockKey: Uint8Array }> {
     return this.state.devices
       .filter(device => device.native && device.credential && (device.status === 'active' || device.status === 'review'))
