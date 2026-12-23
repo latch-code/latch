@@ -622,8 +622,12 @@ span.topbar-handoff:hover {
   cursor: pointer;
   white-space: nowrap;
 }
-.cloud-handoff-lid-toggle:hover {
+.cloud-handoff-lid-toggle:hover:not(:disabled) {
   color: var(--ink);
+}
+.cloud-handoff-lid-toggle:disabled {
+  cursor: default;
+  opacity: 0.5;
 }
 .cloud-handoff-lid-toggle:focus-visible {
   outline: 2px solid var(--accent);

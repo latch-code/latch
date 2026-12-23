@@ -8,12 +8,17 @@ export function canOfferCloudHandoff(shell: ShellState): boolean {
   if (!api?.cloudHandoff || !api?.inspectCloudHandoff) return false
   const computers = shell.desktopComputers?.computers ?? []
   if (!computers.some(item => !item.local)) return false
-  if (shell.route.entry === 'sessions' && !shell.route.start && !shell.board && shell.selectedId) return true
-  if (shell.route.entry === 'agents' && shell.selectedId) return true
-  return false
+  // A Code session and a personal Agent's chat are both open sessions. The pages of 我的 Agent (overview, rooms, an
+  // Agent with no chat yet) keep the last selected session's id without showing it, so they have nothing to hand off.
+  return shell.route.entry === 'sessions' && !shell.route.start && !shell.board && Boolean(shell.selectedId)
 }
 
-/** What a handoff from this window is keyed by: the open session, else the Agent whose chat is open. */
+/** The other computers this Mac is paired with, by id; undefined until the desktop app has sent its list. */
+export function pairedComputerIds(shell: ShellState): string[] | undefined {
+  return shell.desktopComputers?.computers.filter(item => !item.local).map(item => item.hostId)
+}
+
+/** What a handoff from this window is keyed by: the open session. */
 export function cloudHandoffSourceKey(shell: ShellState): string {
-  return shell.selectedId ?? (shell.route.entry === 'agents' ? shell.route.myAgent?.id : undefined) ?? 'default'
+  return shell.selectedId ?? 'default'
 }

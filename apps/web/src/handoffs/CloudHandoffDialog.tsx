@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ComputerSummary, GitDeliveryState, HostReachability } from '@latch-code/protocol'
+import type { ComputerSummary, GitDeliveryState, HostReachability, SessionGitReposResponse } from '@latch-code/protocol'
 import { Button, Checkbox, Dialog, Icon, InfoGlyph, InlineNotice, SegmentedControl, Spinner, Tooltip } from '@latch-code/ui'
 import { AlertCircle, CheckCircle2, CloudUpload, ShieldAlert } from 'lucide-react'
 import { useApi } from '../core/hostScope.tsx'
@@ -21,7 +21,7 @@ import {
 } from './handoffStore.ts'
 import { lidCheck } from './lidCheck.ts'
 import { LidCheckPanel } from './LidCheckPanel.tsx'
-import { leavesWorkBehind, sameCommit, sourceWork } from './sourceWork.ts'
+import { combineSourceWork, leavesWorkBehind, sameCommit, sourceWork, type SourceWork } from './sourceWork.ts'
 
 interface InspectedFolder {
   id: string
@@ -53,6 +53,9 @@ interface InspectedComputer {
   canDeliverAgent: boolean
   reachability?: HostReachability
 }
+
+/** Repositories of one session read for what a handoff leaves behind; a project holds far fewer folders. */
+const MAX_SOURCE_REPOS = 16
 
 const COPY = defineCopy(
   {
@@ -335,7 +338,7 @@ function resolveShownBaseline(
 }
 
 /** Returns true when this window can offer one-click Cloud Handoff (local Mac main window with at least one paired remote computer). */
-import { canOfferCloudHandoff, cloudHandoffSourceKey } from './canOfferCloudHandoff.ts'
+import { canOfferCloudHandoff, cloudHandoffSourceKey, pairedComputerIds } from './canOfferCloudHandoff.ts'
 
 export { canOfferCloudHandoff }
 
@@ -579,7 +582,9 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
   )
 
   const selectionInvalid = workspaceInvalid || folderRemoved || folderSelectionRequired || harnessInvalid || agentInvalid
-  const reachability = (inspected?.hostId === effectiveHostId ? inspected.reachability : undefined) ?? selectedComputer?.reachability
+  // Only the inspection says whether a phone is paired: the directory's snapshot leaves that out, so falling back to
+  // it would call a current Latch an old one until the inspection answered, and for good when it failed.
+  const reachability = inspected?.hostId === effectiveHostId ? inspected.reachability : undefined
   const lid = useMemo(
     () => lidCheck({ reachability, ...(selectedComputer?.systemdStatus ? { systemdStatus: selectedComputer.systemdStatus } : {}) }),
     [reachability, selectedComputer?.systemdStatus],
@@ -670,21 +675,34 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
   // What the source repository holds that the handoff leaves here, read once: the dialog is short-lived.
   const api = useApi()
   const localSessionId = shell.route.entry === 'sessions' ? (shell.selectedId ?? undefined) : undefined
-  const [localGit, setLocalGit] = useState<GitDeliveryState>()
+  const [localWork, setLocalWork] = useState<SourceWork>()
   useEffect(() => {
     if (!localSessionId || !localWorkspaceId) return undefined
     const abort = new AbortController()
-    api<GitDeliveryState>(`tasks/${encodeURIComponent(localSessionId)}/git`, { signal: abort.signal })
-      .then(state => {
-        if (!abort.signal.aborted) setLocalGit(state)
+    const base = `tasks/${encodeURIComponent(localSessionId)}/git`
+    const stateOf = (folderId?: string) =>
+      api<GitDeliveryState>(folderId ? `${base}?folderId=${encodeURIComponent(folderId)}` : base, { signal: abort.signal })
+    // A session of several folders has a repository in each: the plain read answers for the first one only.
+    api<SessionGitReposResponse>(`${base}/repos`, { signal: abort.signal })
+      .then(
+        answer => answer.repos.filter(repo => !repo.notGit && !repo.worktree?.removed).map(repo => repo.folderId),
+        // An older Host has no such list; it also has one folder per session.
+        () => undefined,
+      )
+      .then(async folders => {
+        if (folders === undefined || folders.length <= 1) return [sourceWork(await stateOf(folders?.[0]))]
+        // One repository that cannot be read leaves the count short, so say nothing rather than too little.
+        return Promise.all(folders.slice(0, MAX_SOURCE_REPOS).map(async folderId => sourceWork(await stateOf(folderId))))
+      })
+      .then(works => {
+        if (!abort.signal.aborted) setLocalWork(combineSourceWork(works))
       })
       // No repository, no file scope or an older Host: the dialog then says nothing about local work.
       .catch(() => {})
     return () => abort.abort()
   }, [api, localSessionId, localWorkspaceId])
-  const localWork = useMemo(() => (localGit ? sourceWork(localGit) : undefined), [localGit])
 
-  const trail = useCloudHandoffTrail(sourceKey)
+  const trail = useCloudHandoffTrail(sourceKey, pairedComputerIds(shell))
   const trailComputer = trail ? computers.find(item => !item.local && item.hostId === trail.hostId) : undefined
   const openTrail = useCallback(() => {
     if (!trail) return
@@ -1125,7 +1143,7 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
                 />
               </div>
 
-              {!lid && (
+              {!lid && !inspecting && (
                 <Tooltip content={COPY.approvalCaveatTip}>
                   <p className="cloud-handoff-caveat" tabIndex={0}>
                     <Icon icon={ShieldAlert} size={14} />

@@ -40,6 +40,21 @@ export function sourceWork(state: GitDeliveryState): SourceWork {
   }
 }
 
+/**
+ * The repositories of one session as one answer. Counts add up. HEAD is kept only for a single repository: with several,
+ * no one commit stands for the session, and comparing it with the destination's would compare two different repositories.
+ */
+export function combineSourceWork(works: readonly SourceWork[]): SourceWork | undefined {
+  if (works.length === 0) return undefined
+  if (works.length === 1) return works[0]
+  const counted = works.filter(work => work.unpushed !== undefined)
+  return {
+    uncommitted: works.reduce((sum, work) => sum + work.uncommitted, 0),
+    unpushed: counted.length ? counted.reduce((sum, work) => sum + (work.unpushed ?? 0), 0) : undefined,
+    neverPushed: works.some(work => work.neverPushed),
+  }
+}
+
 /** Whether anything here would be left behind: the only case in which the handoff says so. */
 export function leavesWorkBehind(work: SourceWork): boolean {
   return work.uncommitted > 0 || (work.unpushed ?? 0) > 0 || work.neverPushed

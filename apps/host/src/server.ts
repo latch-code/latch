@@ -1,5 +1,6 @@
 import { apnsDirectUpdateInput, approvalAgent } from './apple-push.ts'
 import { PushTransport, type PushTransportState } from './push-transport.ts'
+import { phoneReach } from './phone-reach.ts'
 import { RelayPushBridges } from './relay-push.ts'
 import { InterruptedNotices } from './interrupted-notices.ts'
 import {
@@ -2795,11 +2796,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       // Who is paired is the device list's business (admin). Only a caller about to leave work here learns this much.
       if (!phones) return reach
-      const approvers = devices.approverPhones()
       return {
         ...reach,
-        phonePaired: approvers.length > 0,
-        phoneAlerts: Boolean(nativePush && approvers.some(id => nativePush!.subscribed(id))),
+        ...phoneReach({
+          approvers: devices.approverPhones(),
+          pushReady: pushState().state === 'ready',
+          subscribed: id => nativePush?.subscribed(id) === true,
+        }),
       }
     }
     await excludeFromBackup([join(dataDir, 'native')], { log })

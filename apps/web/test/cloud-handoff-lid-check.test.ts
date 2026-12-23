@@ -6,10 +6,11 @@ import type { GitDeliveryState } from '@latch-code/protocol'
 import { ApiTimeoutError, type HostApi } from '../src/core/api.ts'
 import { HostScope } from '../src/core/hostScope.tsx'
 import type { ComputersView } from '../src/core/shell.ts'
+import { canOfferCloudHandoff } from '../src/handoffs/canOfferCloudHandoff.ts'
 import { CloudHandoffDialog } from '../src/handoffs/CloudHandoffDialog.tsx'
 import { clearPendingCloudHandoff, resetCloudHandoffTrails } from '../src/handoffs/handoffStore.ts'
 import { lidCheck } from '../src/handoffs/lidCheck.ts'
-import { leavesWorkBehind, sameCommit, sourceWork } from '../src/handoffs/sourceWork.ts'
+import { combineSourceWork, leavesWorkBehind, sameCommit, sourceWork } from '../src/handoffs/sourceWork.ts'
 import { readPreferences, setPreference } from '../src/preferences.ts'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 
@@ -115,6 +116,18 @@ describe('sourceWork', () => {
     const pushedWithoutUpstream = sourceWork(git({ upstream: undefined, remoteBranch: { name: 'origin/feat/x', ahead: 0 } }))
     expect(leavesWorkBehind(pushedWithoutUpstream)).toBe(false)
     expect(leavesWorkBehind(sourceWork(git()))).toBe(false)
+  })
+
+  it('adds up the repositories of one session and keeps no single commit to compare', () => {
+    const clean = sourceWork(git())
+    const dirty = sourceWork(git({ head: 'b'.repeat(40), ahead: 2, untracked: ['x.ts'] }))
+    expect(combineSourceWork([])).toBeUndefined()
+    expect(combineSourceWork([clean])).toBe(clean)
+    const both = combineSourceWork([clean, dirty])!
+    expect(both).toEqual({ uncommitted: 1, unpushed: 2, neverPushed: false })
+    expect(leavesWorkBehind(both)).toBe(true)
+    // Two repositories, two commits: neither is "the" commit of this computer.
+    expect(both.head).toBeUndefined()
   })
 
   it('compares a short hash with a full one', () => {
@@ -275,6 +288,160 @@ describe('CloudHandoffDialog', () => {
     } finally {
       act(() => root.unmount())
     }
+  })
+
+  it('waits for the inspection before it says anything about phones, and says nothing when it fails', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    // As the desktop directory has it: the snapshot's reachability, which never carries the phone fields.
+    const listed = computers.map(item =>
+      item.local ? item : { ...item, reachability: { relayConfigured: true, relayConnected: true, pushConfigured: false } },
+    ) as ComputersView['computers']
+    let answer: (value: ReturnType<typeof inspected> | { ok: false; message: string }) => void = () => {}
+    const inspectCloudHandoff = vi.fn(
+      () =>
+        new Promise<ReturnType<typeof inspected> | { ok: false; message: string }>(resolve => {
+          answer = resolve
+        }),
+    )
+    window.latchShell = {
+      kind: 'electron',
+      platform: 'darwin',
+      devMode: true,
+      computers: {
+        list: async () => ({ computers: listed }),
+        subscribe: () => () => {},
+        open: async () => ({ ok: true }),
+        inspectCloudHandoff,
+        cloudHandoff: vi.fn(),
+      },
+    } as unknown as typeof window.latchShell
+    const { container, root } = await mount(makeShell(listed), hostApi(undefined))
+    try {
+      // Still asking: a current Latch must not be called an old one in the meantime.
+      expect(container.querySelector('[data-lid-check]')).toBeNull()
+      expect(container.textContent).not.toContain('Latch 较旧')
+      await act(async () => {
+        answer(
+          inspected(remoteId, { relayConfigured: true, relayConnected: true, pushConfigured: false, phonePaired: true, phoneAlerts: true }),
+        )
+      })
+      expect(container.querySelector('[data-lid-check]')?.getAttribute('data-lid-check')).toBe('ready')
+
+      // The other computer's inspection fails: no verdict from the directory's half of the facts.
+      const select = container.querySelector<HTMLSelectElement>('#cloud-handoff-computer')!
+      await act(async () => {
+        select.value = otherId
+        select.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await act(async () => {
+        answer({ ok: false, message: '读取失败' })
+      })
+      expect(container.querySelector('[data-lid-check]')).toBeNull()
+      expect(container.textContent).toContain('读取失败')
+      expect(container.textContent).not.toContain('Latch 较旧')
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('reads every repository of a session of several folders, and compares no commit across them', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    window.latchShell = {
+      kind: 'electron',
+      platform: 'darwin',
+      devMode: true,
+      computers: {
+        list: async () => ({ computers }),
+        subscribe: () => () => {},
+        open: async () => ({ ok: true }),
+        inspectCloudHandoff: vi.fn(async (hostId: string) =>
+          inspected(hostId, { relayConfigured: true, relayConnected: true, pushConfigured: false, phonePaired: true, phoneAlerts: true }),
+        ),
+        cloudHandoff: vi.fn(),
+      },
+    } as unknown as typeof window.latchShell
+    const states: Record<string, GitDeliveryState> = {
+      // The first folder is clean and on another repository's commit; the second holds the work.
+      'fld-a': git({ head: 'a'.repeat(40) }),
+      'fld-b': git({ head: 'b'.repeat(40), ahead: 3, unstaged: [{ path: 'src/x.ts', status: 'M' }] }),
+    }
+    const call = vi.fn(async (path: string) => {
+      if (path === `tasks/${SOURCE}/git/repos`)
+        return {
+          repos: [
+            { folderId: 'fld-a', name: 'app', dirty: 0, ahead: 0, behind: 0 },
+            { folderId: 'fld-b', name: 'lib', dirty: 1, ahead: 3, behind: 0 },
+            { folderId: 'fld-c', name: 'notes', dirty: 0, ahead: 0, behind: 0, notGit: true },
+          ],
+        }
+      const folder = new URLSearchParams(path.split('?')[1] ?? '').get('folderId')
+      if (path.startsWith(`tasks/${SOURCE}/git?`) && folder && states[folder]) return states[folder]
+      throw new Error('unexpected read')
+    })
+    const api = Object.assign(call, { hostId: null, own: true, scope: '' }) as unknown as HostApi
+    const { container, root } = await mount(makeShell(computers), api)
+    try {
+      await act(async () => {})
+      expect(call.mock.calls.map(args => args[0])).toEqual([
+        `tasks/${SOURCE}/git/repos`,
+        `tasks/${SOURCE}/git?folderId=fld-a`,
+        `tasks/${SOURCE}/git?folderId=fld-b`,
+      ])
+      expect(container.textContent).toContain('本机有1 个文件未提交、3 个提交未推送，都不会带到 linux-a')
+      expect(container.textContent).not.toContain('本机在提交')
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('forgets where a session went once that computer is no longer paired, and offers nothing on a page with no open session', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const cloudHandoffTrail = vi.fn(async () => ({
+      sourceKey: SOURCE,
+      hostId: otherId,
+      hostName: 'linux-b',
+      mode: 'code' as const,
+      sessionId: 'sess_cloud_1',
+      at: '2026-12-23T10:00:00.000Z',
+    }))
+    window.latchShell = {
+      kind: 'electron',
+      platform: 'darwin',
+      devMode: true,
+      computers: {
+        list: async () => ({ computers }),
+        subscribe: () => () => {},
+        open: async () => ({ ok: true }),
+        inspectCloudHandoff: vi.fn(async (hostId: string) =>
+          inspected(hostId, { relayConfigured: true, relayConnected: true, pushConfigured: false, phonePaired: true, phoneAlerts: true }),
+        ),
+        cloudHandoff: vi.fn(),
+        cloudHandoffTrail,
+        forgetCloudHandoffTrail: vi.fn(async () => ({ ok: true })),
+      },
+    } as unknown as typeof window.latchShell
+    const first = await mount(makeShell(computers), hostApi(undefined))
+    await act(async () => {})
+    expect(first.container.querySelector('[data-cloud-handoff-trail]')?.textContent).toContain('linux-b')
+    act(() => first.root.unmount())
+
+    // linux-b was removed in 设置 › 电脑: the desktop app dropped its record without telling the page.
+    const second = await mount(makeShell(computers.filter(item => item.hostId !== otherId)), hostApi(undefined))
+    await act(async () => {})
+    expect(second.container.querySelector('[data-cloud-handoff-trail]')).toBeNull()
+    act(() => second.root.unmount())
+
+    // Paired again later: what the page read before the removal does not come back.
+    const third = await mount(makeShell(computers), hostApi(undefined))
+    await act(async () => {})
+    expect(third.container.querySelector('[data-cloud-handoff-trail]')).toBeNull()
+    expect(cloudHandoffTrail).toHaveBeenCalledTimes(1)
+    act(() => third.root.unmount())
+
+    // 我的 Agent's own pages keep the last session's id without showing it: nothing there to hand off.
+    expect(canOfferCloudHandoff(makeShell(computers))).toBe(true)
+    expect(canOfferCloudHandoff(makeShell(computers, { route: { entry: 'agents' } }))).toBe(false)
+    expect(canOfferCloudHandoff(makeShell(computers, { route: { entry: 'agents', roomId: 'room-1' } }))).toBe(false)
   })
 
   it('starts from the last destination, records the handoff on the source and offers to stop the local turn', async () => {
