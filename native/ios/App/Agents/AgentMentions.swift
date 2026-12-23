@@ -110,14 +110,15 @@ struct AgentMentionVisitPage: View {
     private var readable: Bool {
         (consultation.visit == nil || consultation.visit == visit)
             && model.agentPath.first == visit.source && model.tab == .agents && model.connected
-            && model.hasContentWindow && model.agentAccess == .ready && PhoneAgents.entry(model.snapshot, id: visit.source) != nil
+            && model.hasContentWindow && model.agentAccess == .ready && model.agentsDashboard().workbenches[visit.source] != nil
             && destination.available(in: model.snapshot)
     }
     private var accessible: Bool {
         consultation.visit == visit && readable
     }
     private var title: String {
-        PhoneAgents.entry(model.snapshot, id: destination.target).map { PhoneConversation.visible($0.name) } ?? "原回合"
+        let entry = model.agentsDashboard().workbenches[destination.target]?.entry ?? PhoneAgents.entry(model.snapshot, id: destination.target)
+        return entry.map { PhoneConversation.visible($0.name) } ?? "原回合"
     }
     private var detailPath: String { "/link/api/tasks/" + destination.session }
     private var shownDetail: PhoneAgentRead {
@@ -314,7 +315,7 @@ struct AgentMentionField<Content: View>: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(PhoneTheme.muted)
                         .frame(minHeight: 32)
-                        .contentShape(Rectangle())
+                        .minimumTapArea()
                     }
                     .buttonStyle(PhonePressStyle())
                     .disabled(sending || held != nil)

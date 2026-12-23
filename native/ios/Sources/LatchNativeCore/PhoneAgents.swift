@@ -27,10 +27,10 @@ public enum PhoneTabs {
         let roomIds = Set(rawTasks.compactMap { $0["roomOf"] != .null ? $0["id"].string : nil })
             .union(PhoneSpaces.roomSessionIds(in: snapshot))
         let split = PhoneSpaces.split(snapshot)
-        let placed = Dictionary(uniqueKeysWithValues: rawTasks.compactMap { task -> (String, PhoneSpace)? in
+        let placed = Dictionary(rawTasks.compactMap { task -> (String, PhoneSpace)? in
             guard let id = task["id"].string, !reviewIds.contains(id) else { return nil }
             return (id, split ? (roomIds.contains(id) ? .agents : PhoneSpaces.of(task)) : .code)
-        })
+        }, uniquingKeysWith: { first, _ in first })
         let here: (String) -> Bool = { id in
             !reviewIds.contains(id) && (space == nil || placed[id] == space)
         }

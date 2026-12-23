@@ -137,6 +137,54 @@ struct Unavailable: View {
     }
 }
 
+/** What `AgentList` derives from the list and the search, kept so a publish that changes neither does not filter and index it again. */
+@MainActor private final class AgentListMemo {
+    struct Key: Equatable {
+        let snapshotVersion: UInt64
+        /** The window the rows were read in: closing it withdraws them even when the list itself has not moved. */
+        let window: UUID?
+        let connected: Bool
+        let controls: Set<String>
+        let offersRooms: Bool
+        let pins: [String: String?]
+        let needle: String
+    }
+    struct Value {
+        var pinned: [PhoneUnifiedChatItem] = []
+        var feed: [PhoneUnifiedChatItem] = []
+        var roomAttention: [PhoneRoomSummary] = []
+        var runningRooms: [PhoneRoomSummary] = []
+        var avatarById: [String: PhoneAgentAvatar] = [:]
+        var sessionPrefetch: [String] = []
+        var roomPrefetch: [String] = []
+    }
+    private var hit: (key: Key, value: Value)?
+    /** No key while the list may not be shown: what was kept is dropped with it. */
+    func value(_ key: Key?, build: () -> Value) -> Value {
+        guard let key else { hit = nil; return Value() }
+        if let hit, hit.key == key { return hit.value }
+        let built = build()
+        hit = (key, built)
+        return built
+    }
+}
+
+/** The list's shape: which rows the chats hold, in order, and which sections are there. */
+private struct AgentListArrangement: Equatable {
+    let feed: [String]
+    let sections: [Bool]
+}
+
+private extension EnvironmentValues {
+    @Entry var agentListArrangement: AgentListArrangement? = nil
+}
+
+/** A row moves with the list, while what it draws changes at once. */
+private struct SteadyRowContent: ViewModifier {
+    @Environment(\.agentListArrangement) private var arrangement
+    func body(content: Content) -> some View { content.transaction(value: arrangement) { $0.animation = nil } }
+}
+
 private struct AgentTopicsSheetMode: Identifiable {
     let id = UUID()
     let archived: Bool
@@ -165,6 +213,7 @@ private struct AgentList: View {
     @Environment(\.larkInbox) private var allLarkTopics
     @Environment(\.retryLarkInbox) private var retryLarkInbox
     @State private var visibleTracker = AgentVisibleTracker()
+    @State private var listMemo = AgentListMemo()
     @State private var navConnectingShown = false
     @State private var slowConnectingShown = false
 
@@ -180,33 +229,23 @@ private struct AgentList: View {
         let dashboard = access == .ready ? model.agentsDashboard() : .empty
         let allRows = dashboard.rows
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let rows: [PhoneAgentOverviewRow] = needle.isEmpty ? allRows : allRows.filter { row in
-            row.entry.name.lowercased().contains(needle)
-                || row.entry.duty.lowercased().contains(needle)
-                || (row.entry.place?.lowercased().contains(needle) ?? false)
-                || (row.latestTopicTitle?.lowercased().contains(needle) ?? false)
-                || row.capabilities.contains { $0.lowercased().contains(needle) }
-        }
         let larkTopics = needle.isEmpty ? allLarkTopics : allLarkTopics.filter { $0.matchingTopic(needle) != nil }
         let retryLark = retryLarkInbox
 
         let allRooms = access == .ready && model.offersAgentRooms ? model.agentRooms() : []
-        let rooms = needle.isEmpty ? allRooms : allRooms.filter {
-            $0.title.lowercased().contains(needle)
-                || ($0.lastMessage?.preview.lowercased().contains(needle) ?? false)
-        }
         let optimisticPinStamps: [String: String?] = optimisticPins.mapValues(\.stamp)
-        let unifiedAll = access == .ready
-            ? model.unifiedAgentChats(optimisticPins: optimisticPinStamps)
-            : (pinned: [], feed: [])
-        let unifiedFiltered = needle.isEmpty
-            ? unifiedAll
-            : PhoneAgentsDashboard.unifiedChats(
-                rows: rows,
-                rooms: rooms,
-                connected: model.connected,
-                optimisticPins: optimisticPinStamps
-            )
+        let memoKey = access == .ready ? AgentListMemo.Key(
+            snapshotVersion: model.snapshotVersion,
+            window: model.hasContentWindow && model.privateSnapshot.confirmed ? model.privateSnapshot.epoch : nil,
+            connected: model.connected,
+            controls: model.controlsInFlight,
+            offersRooms: model.offersAgentRooms,
+            pins: optimisticPinStamps,
+            needle: needle
+        ) : nil
+        let list = listMemo.value(memoKey) {
+            projectList(dashboard: dashboard, allRooms: allRooms, needle: needle, optimisticPins: optimisticPinStamps)
+        }
         let taskById = access == .ready ? model.roomSnapshotIndex().taskById : [:]
         let serverPinDigest: [String: Bool] = {
             guard !optimisticPins.isEmpty else { return [:] }
@@ -215,10 +254,10 @@ private struct AgentList: View {
             for room in allRooms { map["room:\(room.id)"] = room.pinnedAt != nil }
             return map
         }()
-        let pinnedItems = filtering ? [] : unifiedAll.pinned
-        let feedItems = unifiedFiltered.feed
-        let roomAttention = filtering ? [] : allRooms.filter { $0.attention != nil }
-        let runningRooms = filtering ? [] : allRooms.filter { !$0.activeSpeakers.isEmpty && $0.attention == nil }
+        let pinnedItems = list.pinned
+        let feedItems = list.feed
+        let roomAttention = list.roomAttention
+        let runningRooms = list.runningRooms
 
         let attentionTopics = filtering ? [] : dashboard.attentionTopics
         let delegated = filtering ? [] : dashboard.delegatedAttention
@@ -242,29 +281,15 @@ private struct AgentList: View {
 
         let prefetchOrder: [String] = {
             guard access == .ready else { return [] }
-            var seen = Set<String>()
-            var ids: [String] = []
-            for item in attentionTopics where seen.insert(item.id).inserted { ids.append(item.id) }
-            for item in pinnedItems {
-                if let sid = item.row?.prefetchSessionId, seen.insert(sid).inserted { ids.append(sid) }
-            }
-            for item in feedItems {
-                if let sid = item.row?.prefetchSessionId, seen.insert(sid).inserted { ids.append(sid) }
-            }
+            var ids = list.sessionPrefetch
+            // Outside the memo: which topic a group opens also follows what was read, not only the snapshot.
             for group in larkTopics.prefix(4) {
                 let target = model.larkDestination(group, query: needle)
-                if seen.insert(target.id).inserted { ids.append(target.id) }
+                if !ids.contains(target.id) { ids.append(target.id) }
             }
             return ids
         }()
-        let roomPrefetchOrder: [String] = {
-            guard access == .ready && model.offersAgentRooms else { return [] }
-            var seen = Set<String>()
-            var ids: [String] = []
-            for item in pinnedItems where item.kind == .room && seen.insert(item.rawId).inserted { ids.append(item.rawId) }
-            for item in feedItems where item.kind == .room && seen.insert(item.rawId).inserted { ids.append(item.rawId) }
-            return ids
-        }()
+        let roomPrefetchOrder = list.roomPrefetch
         let prefetchTrigger = "\(model.selectedHost?.id ?? "")|\(model.hasContentWindow)|\(model.projectListConfirmed)|\(model.sessionId == nil)|\(model.snapshot["revision"].integer ?? 0)"
         let hostNow = model.hostNow()
         let detailOwnsConnection = horizontalWidth == .regular && (model.selectedRoomId != nil || !model.agentPath.isEmpty)
@@ -289,6 +314,17 @@ private struct AgentList: View {
             if bare && (access == .closed || access == .hidden), case .offline = surface.dockCard { return .none }
             return surface.dockCard
         }()
+
+        let offersFooter = !filtering && (offersTopics || offersSchedules)
+        let arrangement = AgentListArrangement(
+            feed: feedItems.map(\.id),
+            sections: [
+                showsSearch, model.createdHelper != nil, !pinnedItems.isEmpty, attentionTotal > 0, runningTotal > 0,
+                retryLark != nil, !larkTopics.isEmpty, offersFooter,
+            ]
+        )
+        // A first fill, another computer and a search replace the list rather than rearrange it.
+        let listIdentity = [String(bare), model.generation.uuidString, needle]
 
         let activeExternal = externalSelection
         let listSelection = Binding<String?>(get: { activeExternal == nil ? selection : nil }, set: { value in
@@ -323,7 +359,7 @@ private struct AgentList: View {
                         handoffs: handoffAttention,
                         proposals: proposals,
                         rooms: roomAttention,
-                        allRows: allRows,
+                        avatarById: list.avatarById,
                         now: hostNow,
                         prefetchOrder: prefetchOrder
                     )
@@ -335,7 +371,7 @@ private struct AgentList: View {
                         runningNonPersonal: runningNonPersonal,
                         runningRooms: runningRooms,
                         runningHandoffs: runningHandoffs,
-                        allRows: allRows
+                        avatarById: list.avatarById
                     )
                 }
 
@@ -376,7 +412,7 @@ private struct AgentList: View {
                     )
                 }
 
-                if !filtering && (offersTopics || offersSchedules) {
+                if offersFooter {
                     spaceFooterSection(
                         dashboard: dashboard,
                         offersTopics: offersTopics,
@@ -385,6 +421,9 @@ private struct AgentList: View {
                 }
             }
         }
+        .environment(\.agentListArrangement, arrangement)
+        .transaction(value: listIdentity) { $0.animation = nil }
+        .animation(PhoneMotion.moving(.sheet, reduce: reduceMotion), value: arrangement)
         .listStyle(.plain)
         .listSectionSeparator(.hidden)
         .listSectionSpacing(.compact)
@@ -414,24 +453,25 @@ private struct AgentList: View {
             } else {
                 HomeLeadingActivityItem(activity: surface.navActivity)
             }
-            if access == .ready {
-                ToolbarItem(placement: .topBarTrailing) {
-                    PhoneNotificationBellButton()
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    if model.offersAgentRooms && !allRows.isEmpty {
-                        Menu {
-                            Button("新建 Agent", systemImage: "person.crop.circle.badge.plus") { creating = true }
-                            Button("新建聊天室", systemImage: "bubble.left.and.bubble.right") { creatingRoom = true }
-                        } label: {
-                            Label("新建", systemImage: "plus").labelStyle(.iconOnly)
-                        }
-                        .disabled(!model.canRun)
-                    } else {
-                        Button("新建 Agent", systemImage: "plus") { creating = true }
-                            .labelStyle(.iconOnly)
-                            .disabled(!model.canRun)
+            // Both hold their place until the list is ready. The bell draws in a fixed ink, so it is dimmed by hand.
+            ToolbarItem(placement: .topBarTrailing) {
+                PhoneNotificationBellButton(presents: access == .ready)
+                    .disabled(access != .ready)
+                    .opacity(access == .ready ? 1 : 0.45)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                if model.offersAgentRooms && !allRows.isEmpty {
+                    Menu {
+                        Button("新建 Agent", systemImage: "person.crop.circle.badge.plus") { creating = true }
+                        Button("新建聊天室", systemImage: "bubble.left.and.bubble.right") { creatingRoom = true }
+                    } label: {
+                        Label("新建", systemImage: "plus").labelStyle(.iconOnly)
                     }
+                    .disabled(access != .ready || !model.canRun)
+                } else {
+                    Button("新建 Agent", systemImage: "plus") { creating = true }
+                        .labelStyle(.iconOnly)
+                        .disabled(access != .ready || !model.canRun)
                 }
             }
         }
@@ -559,6 +599,51 @@ private struct AgentList: View {
         }
     }
 
+    private func projectList(
+        dashboard: PhoneAgentsDashboard,
+        allRooms: [PhoneRoomSummary],
+        needle: String,
+        optimisticPins: [String: String?]
+    ) -> AgentListMemo.Value {
+        var value = AgentListMemo.Value()
+        value.avatarById = Dictionary(dashboard.rows.map { ($0.id, $0.entry.avatar) }, uniquingKeysWith: { first, _ in first })
+        if needle.isEmpty {
+            let chats = model.unifiedAgentChats(optimisticPins: optimisticPins)
+            value.pinned = chats.pinned
+            value.feed = chats.feed
+            value.roomAttention = allRooms.filter { $0.attention != nil }
+            value.runningRooms = allRooms.filter { !$0.activeSpeakers.isEmpty && $0.attention == nil }
+        } else {
+            let rows = dashboard.rows.filter { row in
+                row.entry.name.lowercased().contains(needle)
+                    || row.entry.duty.lowercased().contains(needle)
+                    || (row.entry.place?.lowercased().contains(needle) ?? false)
+                    || (row.latestTopicTitle?.lowercased().contains(needle) ?? false)
+                    || row.capabilities.contains { $0.lowercased().contains(needle) }
+            }
+            let rooms = allRooms.filter {
+                $0.title.lowercased().contains(needle)
+                    || ($0.lastMessage?.preview.lowercased().contains(needle) ?? false)
+            }
+            value.feed = PhoneAgentsDashboard.unifiedChats(
+                rows: rows,
+                rooms: rooms,
+                connected: model.connected,
+                optimisticPins: optimisticPins
+            ).feed
+        }
+        var seen = Set<String>()
+        for item in needle.isEmpty ? dashboard.attentionTopics : [] where seen.insert(item.id).inserted { value.sessionPrefetch.append(item.id) }
+        for item in value.pinned + value.feed {
+            if let sid = item.row?.prefetchSessionId, seen.insert(sid).inserted { value.sessionPrefetch.append(sid) }
+        }
+        var seenRooms = Set<String>()
+        for item in value.pinned + value.feed where item.kind == .room && seenRooms.insert(item.rawId).inserted {
+            value.roomPrefetch.append(item.rawId)
+        }
+        return value
+    }
+
     private func resolveRemoteComputerName(_ destination: PhoneAgentDestination) -> String? {
         guard case let .remote(hostId, _) = destination else { return nil }
         let host = model.hosts.first { $0.device.hostId == hostId }
@@ -603,7 +688,7 @@ private struct AgentList: View {
         handoffs: [PhoneAgentHandoffItem],
         proposals: [PhoneAgentProposalSummary],
         rooms: [PhoneRoomSummary],
-        allRows: [PhoneAgentOverviewRow],
+        avatarById: [String: PhoneAgentAvatar],
         now: Date,
         prefetchOrder: [String]
     ) -> some View {
@@ -615,7 +700,6 @@ private struct AgentList: View {
             proposals: proposals,
             rooms: rooms
         )
-        let avatarById = Dictionary(uniqueKeysWithValues: allRows.map { ($0.id, $0.entry.avatar) })
         return Section {
             AgentsSectionHeader(title: "等你处理", count: attentionTotal, symbol: "flag", symbolTint: PhoneTheme.amberIcon)
                 .agentSectionHeaderRow()
@@ -640,9 +724,8 @@ private struct AgentList: View {
         runningNonPersonal: [PhoneAgentTopicItem],
         runningRooms: [PhoneRoomSummary],
         runningHandoffs: [PhoneAgentHandoffItem],
-        allRows: [PhoneAgentOverviewRow]
+        avatarById: [String: PhoneAgentAvatar]
     ) -> some View {
-        let avatarById = Dictionary(uniqueKeysWithValues: allRows.map { ($0.id, $0.entry.avatar) })
         let limit = runningExpanded ? Int.max : 3
         let shownTopics = Array(runningNonPersonal.prefix(limit))
         let afterTopics = max(0, limit - shownTopics.count)
@@ -829,6 +912,7 @@ private struct AgentList: View {
             ) {
                 toggleAgentPinsCollapsed()
             }
+            .modifier(SteadyRowContent())
             if !pinsCollapsed {
                 VStack(spacing: 8) {
                     LazyVGrid(columns: columns, spacing: 10) {
@@ -846,6 +930,7 @@ private struct AgentList: View {
                                     unread: isItemUnread(item, taskById: taskById)
                                 )
                                 .equatable()
+                                .modifier(SteadyRowContent())
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
@@ -888,6 +973,8 @@ private struct AgentList: View {
                             .foregroundStyle(PhoneTheme.muted)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 4)
+                            .minimumTapArea()
+                            .modifier(SteadyRowContent())
                         }
                         .buttonStyle(.plain)
                     }
@@ -998,6 +1085,7 @@ private struct AgentList: View {
                 .equatable()
             }
         }
+        .modifier(SteadyRowContent())
         .tag(item.rawId)
         .tint(PhoneTheme.ink)
         .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
@@ -1084,7 +1172,7 @@ private struct AgentList: View {
                             .foregroundStyle(PhoneTheme.ink)
                             .lineLimit(1)
                         HStack(spacing: 5) {
-                            Text(PhoneConversation.visible(topic.ownerName))
+                            Text(PhoneConversation.visible(topic.ownerName)).lineLimit(1)
                             Text("·").accessibilityHidden(true)
                             Text(topic.kind.words)
                         }
@@ -1120,7 +1208,7 @@ private struct AgentList: View {
                             .foregroundStyle(PhoneTheme.ink)
                             .lineLimit(1)
                         HStack(spacing: 5) {
-                            Text(PhoneConversation.visible(handoff.ownerName))
+                            Text(PhoneConversation.visible(handoff.ownerName)).lineLimit(1)
                             if let branch = handoff.branch, !branch.isEmpty {
                                 Text("·").accessibilityHidden(true)
                                 Text(PhoneConversation.visible(branch))
@@ -1312,7 +1400,7 @@ private struct AgentList: View {
                                 .foregroundStyle(PhoneTheme.ink)
                                 .lineLimit(1)
                             HStack(spacing: 5) {
-                                Text(PhoneConversation.visible(topic.ownerName))
+                                Text(PhoneConversation.visible(topic.ownerName)).lineLimit(1)
                                 if let at = topic.updatedAt {
                                     Text("·").accessibilityHidden(true)
                                     Text(PhoneTime.relative(at, now: now)).monospacedDigit()
@@ -1819,14 +1907,22 @@ extension View {
             .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
     }
 
+    /** A 44-point tap area centred on a smaller control, which keeps its drawn size and its place in the layout. */
+    func minimumTapArea() -> some View {
+        contentShape(Rectangle())
+            .overlay { Color.clear.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
+    }
+
     func agentSectionHeaderRow() -> some View {
-        listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 4, trailing: 16))
+        modifier(SteadyRowContent())
+            .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 4, trailing: 16))
             .listRowSeparator(.hidden)
             .listRowBackground(PhoneTheme.canvas)
     }
 
     func agentSectionRow() -> some View {
-        tint(PhoneTheme.ink)
+        modifier(SteadyRowContent())
+            .tint(PhoneTheme.ink)
             .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
             .listRowSeparator(.hidden)
             .listRowBackground(PhoneTheme.canvas)
@@ -1838,7 +1934,8 @@ extension View {
         selected: Bool = false,
         showSeparator: Bool
     ) -> some View {
-        tint(PhoneTheme.ink)
+        modifier(SteadyRowContent())
+            .tint(PhoneTheme.ink)
             .listRowInsets(EdgeInsets(top: 9, leading: 16, bottom: 9, trailing: 16))
             .listRowBackground(
                 PhoneListRowBackground(

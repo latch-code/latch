@@ -203,7 +203,7 @@ struct DeliveredLarkReply: View {
                     Button { details = true } label: {
                         Label("已发送到飞书", systemImage: "checkmark")
                             .frame(minHeight: 32)
-                            .contentShape(Rectangle())
+                            .minimumTapArea()
                     }
                     .buttonStyle(.plain)
                     Button {
@@ -219,7 +219,7 @@ struct DeliveredLarkReply: View {
                         Label(copied ? "已复制" : "复制已发送的回复", systemImage: copied ? "checkmark" : "doc.on.doc")
                             .labelStyle(.iconOnly)
                             .frame(minWidth: 32, minHeight: 32)
-                            .contentShape(Rectangle())
+                            .minimumTapArea()
                     }
                     .buttonStyle(.plain)
                 }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)

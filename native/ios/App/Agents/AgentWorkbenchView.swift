@@ -345,7 +345,7 @@ struct AgentWorkbenchView: View {
                                     Text(topic.kind.words)
                                     if let at = topic.updatedAt {
                                         Text("·").accessibilityHidden(true)
-                                        Text(PhoneTime.relative(at, now: model.hostNow()))
+                                        Text(PhoneTime.relative(at, now: model.hostNow())).monospacedDigit()
                                     }
                                 }
                                 .font(PhoneTheme.caption)
@@ -564,7 +564,7 @@ struct AgentWorkbenchView: View {
                                     .foregroundStyle(PhoneTheme.ink)
                                     .lineLimit(1)
                                 if let at = run.at {
-                                    Text(PhoneTime.relative(at, now: model.hostNow()))
+                                    Text(PhoneTime.relative(at, now: model.hostNow())).monospacedDigit()
                                         .font(PhoneTheme.caption)
                                         .foregroundStyle(PhoneTheme.muted)
                                 }
@@ -589,7 +589,8 @@ struct AgentWorkbenchView: View {
             ? PhoneAgentOpening.starters(snapshot: model.snapshot, owner: owner)
             : []
         return VStack(alignment: .leading, spacing: 12) {
-            AgentFace(avatar: slice.entry.avatar, size: 42, face: slice.entry.face)
+            // Still while the conversation covers 主页: a mounted face keeps the shared clock running.
+            AgentFace(avatar: slice.entry.avatar, size: 42, face: slice.entry.face, still: frame.viewMode != .home)
             Text("还没开始工作")
                 .font(.headline)
                 .foregroundStyle(PhoneTheme.ink)
@@ -643,7 +644,7 @@ struct AgentWorkbenchView: View {
                         Text(topic.kind.words)
                         if let at = topic.updatedAt {
                             Text("·").accessibilityHidden(true)
-                            Text(PhoneTime.relative(at, now: model.hostNow()))
+                            Text(PhoneTime.relative(at, now: model.hostNow())).monospacedDigit()
                         }
                     }
                     .font(PhoneTheme.caption)
@@ -689,11 +690,11 @@ struct AgentWorkbenchView: View {
                                     .lineLimit(1)
                             }
                             if let at = handoff.updatedAt {
-                                Text(PhoneAgentsDashboard.whenWords(at, now: model.hostNow()))
+                                Text(PhoneAgentsDashboard.whenWords(at, now: model.hostNow())).monospacedDigit()
                             }
                             if let why = handoff.deliveryReason {
                                 Text("·").accessibilityHidden(true)
-                                Text(why)
+                                Text(why).lineLimit(1)
                             }
                         }
                         .font(PhoneTheme.caption)
@@ -844,12 +845,12 @@ struct AgentTopicsSheet: View {
     }
 
     var body: some View {
-        let sources = Dictionary(uniqueKeysWithValues: larkInbox.map { ($0.latest.id, $0) })
+        let sources = Dictionary(larkInbox.map { ($0.latest.id, $0) }, uniquingKeysWith: { first, _ in first })
         let groups = groups(sources: sources)
         let groupedCount = larkInbox.reduce(0) { $0 + $1.topics.count - 1 }
         let openCount = max(0, dashboard.openTopicCount - groupedCount)
         let retryLark = showArchived ? nil : retryLarkInbox
-        let byId = Dictionary(uniqueKeysWithValues: dashboard.openTopicGroups.flatMap { $0.topics.map { ($0.id, $0) } })
+        let byId = Dictionary(dashboard.openTopicGroups.flatMap { $0.topics.map { ($0.id, $0) } }, uniquingKeysWith: { first, _ in first })
         NavigationStack {
             List {
                 if dashboard.openTopicCount + dashboard.archivedTopicCount >= 4 || !query.isEmpty {

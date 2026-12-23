@@ -431,8 +431,8 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
 
         let agentChats = snapshot["agentChats"]
         for agent in snapshot["customAgents"].array {
-            guard let id = agent["id"].string, PhoneAgents.validId(id), id != PhoneAgents.generalId else { continue }
-            knownAgentIds.insert(id)
+            guard let id = agent["id"].string, PhoneAgents.validId(id), id != PhoneAgents.generalId,
+                  knownAgentIds.insert(id).inserted else { continue }
             rawAgentsById[id] = agent
             let available = agent["available"].bool
             let ownOpen = rawOpenByOwner[id] ?? []

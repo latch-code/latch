@@ -95,8 +95,12 @@ private struct AgentFrameTitle: View {
                     HStack(spacing: 6) {
                         Text(PhoneConversation.visible(source?.title ?? entry.name))
                             .font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink).lineLimit(1).layoutPriority(1)
-                        if let statusWords {
-                            FaceWord(face: statusFace, words: statusWords).lineLimit(1)
+                        // The bar centres this title, so its width stays the same while the word comes, changes and goes.
+                        ZStack(alignment: .leading) {
+                            FaceWord(face: .running, words: "在跑命令").lineLimit(1).hidden()
+                            if let statusWords {
+                                FaceWord(face: statusFace, words: statusWords).lineLimit(1)
+                            }
                         }
                     }
                     if frame.viewMode == .home {
@@ -172,6 +176,8 @@ struct AgentChat: View {
     @State private var profile = false
     @State private var requestedProfilePart: AgentProfileSheet.Part?
     @State private var viewMode: AgentViewMode = .chat
+    /** 主页 is mounted from its first visit on, so it keeps its place under the conversation. */
+    @State private var homeVisited = false
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.larkInbox) private var larkInbox
@@ -285,11 +291,11 @@ struct AgentChat: View {
                 initialPart: requestedProfilePart,
                 openWorkbench: viewMode == .home ? nil : {
                     profile = false
-                    viewMode = .home
+                    show(.home)
                 },
                 openTopic: { topic in
                     profile = false
-                    viewMode = .chat
+                    show(.chat)
                     reach(topic)
                 }
             )
@@ -310,17 +316,18 @@ struct AgentChat: View {
         .onChange(of: model.tab == .agents ? model.agentDraftDestination : nil, initial: true) { _, target in
             guard let target, target.owner == id, model.tab == .agents, model.agentPath.first == id,
                   PhoneAgentChat.session(model.snapshot, owner: id) == target.session else { return }
-            picked = nil; firstPage = false; profile = false; mentions.visit = nil; viewMode = .chat
+            picked = nil; firstPage = false; profile = false; mentions.visit = nil; show(.chat, closingHome: true)
             model.agentDraftDestination = nil
         }
-        .onChange(of: model.agentInitialMode?.token, initial: true) { _, _ in
+        .onChange(of: model.agentInitialMode?.token, initial: true) { old, token in
             guard let initial = model.agentInitialMode, initial.owner == id else { return }
             if model.agentTopicToOpen == nil {
                 picked = nil
                 firstPage = false
             }
             mentions.visit = nil
-            viewMode = initial.mode
+            // `old == token` only on the page's first pass: it opens on its mode, with no fade during the push.
+            show(initial.mode, animated: old != token, closingHome: true)
             if let part = initial.profilePart {
                 requestedProfilePart = part
                 profile = true
@@ -337,10 +344,21 @@ struct AgentChat: View {
             if let target = model.agentTopicToOpen { consumePendingTopic(target) }
         }
         .task(id: [id, PhoneProposals.signature(model.snapshot, owner: id), model.verifiedUntil == nil ? "closed" : "open"]) { await model.loadProposals(id) }
-        .onChange(of: model.verifiedUntil == nil) { _, closed in if closed { profile = false; viewMode = .chat } }
+        .onChange(of: model.verifiedUntil == nil) { _, closed in if closed { profile = false; show(.chat); homeVisited = false } }
         #if LATCH_SCREENS
         .onAppear { if ScreensStage.profile { profile = true } }
         #endif
+    }
+    /**
+     * The one place that changes `viewMode`, so every route fades as the switch does. `closingHome` is for links from
+     * outside this page: what 主页 has open, a sheet or a pushed run log, closes with it.
+     */
+    private func show(_ mode: AgentViewMode, animated: Bool = true, closingHome: Bool = false) {
+        guard viewMode != mode else { return }
+        withAnimation(animated ? PhoneMotion.fading(.enter, reduce: reduceMotion) : nil) {
+            viewMode = mode
+            if mode == .home { homeVisited = true } else if closingHome { homeVisited = false }
+        }
     }
     private func consumePendingTopic(_ target: String?) {
         guard let target, model.agentPath.first == id,
@@ -348,7 +366,7 @@ struct AgentChat: View {
         picked = target == PhoneAgentChat.session(model.snapshot, owner: id) ? nil : target
         firstPage = false
         profile = false
-        viewMode = .chat
+        show(.chat, closingHome: true)
         model.agentTopicToOpen = nil
     }
     /**
@@ -357,7 +375,7 @@ struct AgentChat: View {
      */
     private func reach(_ session: String) {
         if PhoneAgentChat.home(tasks, session: session, owner: id) == .agents {
-            viewMode = .chat
+            show(.chat)
             if session == PhoneAgentChat.session(model.snapshot, owner: id) {
                 picked = nil
                 firstPage = false
@@ -491,9 +509,7 @@ struct AgentChat: View {
             needsYouCount: needsCount,
             toggleViewMode: {
                 PhoneKeyboard.dismiss()
-                withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) {
-                    viewMode = viewMode == .chat ? .home : .chat
-                }
+                show(viewMode == .chat ? .home : .chat)
             },
             openProfile: { requestedProfilePart = nil; profile = true },
             openTopic: { reach($0) }
@@ -515,7 +531,7 @@ struct AgentChat: View {
             .allowsHitTesting(viewMode == .chat)
             .accessibilityHidden(viewMode != .chat)
 
-            if viewMode == .home {
+            if homeVisited {
                 AgentWorkbenchView(
                     owner: id,
                     frame: frame,
@@ -525,7 +541,7 @@ struct AgentChat: View {
                         } else {
                             picked = nil
                             firstPage = false
-                            viewMode = .chat
+                            show(.chat)
                         }
                     },
                     openProfilePart: { part in
@@ -537,9 +553,12 @@ struct AgentChat: View {
                         model.addToDraft(starterText, session: targetKey)
                         picked = nil
                         firstPage = false
-                        viewMode = .chat
+                        show(.chat)
                     }
                 )
+                .opacity(viewMode == .home ? 1 : 0)
+                .allowsHitTesting(viewMode == .home)
+                .accessibilityHidden(viewMode != .home)
             }
         }
     }

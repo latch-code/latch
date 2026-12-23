@@ -175,7 +175,7 @@ private struct AgentBatchRow: View {
     private var route: PhoneAgentMentionDestination? {
         guard item.consult, let id = item.mentionId, let row = frame.mentions.rows.first(where: { $0.id == id }),
               row.source == batch.owner, row.targetSession == item.target || item.target == nil else { return nil }
-        let target = PhoneAgents.entry(model.snapshot, id: row.target, windowOpen: model.hasContentWindow)
+        let target = model.agentsDashboard().workbenches[row.target]?.entry
         return row.destination(in: model.snapshot, entry: target)
     }
     private var target: String? {
