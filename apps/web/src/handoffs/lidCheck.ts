@@ -4,8 +4,8 @@ import type { ComputerSummary, HostReachability } from '@latch-code/protocol'
  * What a person can still be reached through after closing this Mac, as the destination itself reports it. `unknown` is
  * an older Host that does not say: never shown as a failure, never as a pass.
  */
-export type LidCheckState = 'ok' | 'missing' | 'unknown'
-export type LidCheckId = 'stays' | 'relay' | 'phone' | 'alerts'
+type LidCheckState = 'ok' | 'missing' | 'unknown'
+type LidCheckId = 'stays' | 'relay' | 'phone' | 'alerts'
 
 export interface LidCheckItem {
   id: LidCheckId
