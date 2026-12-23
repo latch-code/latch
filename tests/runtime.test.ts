@@ -1577,6 +1577,51 @@ describe('independent harness runtime', () => {
     expect(backend.release).toHaveBeenCalledTimes(1)
   })
 
+  it('announces the first token immediately and folds a burst into one trailing update without losing the live message', async () => {
+    const dataDir = await directory()
+    const ready = deferred(),
+      start = deferred(),
+      written = deferred(),
+      finish = deferred()
+    let notices = 0,
+      first = 0
+    const provider: ModelProvider = {
+      ...textProvider(),
+      async *stream() {
+        ready.resolve()
+        await start.promise
+        yield { type: 'reasoning', text: 'checking' }
+        first = notices
+        for (let index = 0; index < 1000; index++) yield { type: 'text', text: 'A' }
+        written.resolve()
+        await finish.promise
+        yield { type: 'finish', reason: 'stop' }
+      },
+    }
+    const bridge = own(createRuntime({ dataDir, workspaceRoot: dataDir, registry: registry(provider), providerId: 'fixture' }))
+    const { sessionId } = await bridge.createTask({ prompt: 'burst', requestId: 'burst' })
+    await ready.promise
+    const unsubscribe = bridge.subscribe(id => {
+      if (id === sessionId) notices++
+    })
+    let liveId: string | undefined
+    try {
+      start.resolve()
+      await written.promise
+      expect(first).toBe(1)
+      await new Promise<void>(done => setImmediate(done))
+      expect(notices).toBe(2)
+      const live = await bridge.detail(sessionId)
+      expect(live).toMatchObject({ liveText: 'A'.repeat(1000), liveReasoning: 'checking' })
+      liveId = live.liveMessageId
+    } finally {
+      unsubscribe()
+      finish.resolve()
+    }
+    await waitStatus(bridge, sessionId, 'idle')
+    expect((await bridge.detail(sessionId)).messages.at(-1)).toMatchObject({ id: liveId, text: 'A'.repeat(1000), state: 'completed' })
+  })
+
   it('propagates cancellation to the provider and preserves delivered partial text', async () => {
     const dataDir = await directory()
     const waiting = deferred()

@@ -108,6 +108,7 @@ import {
 } from '@latch-code/sdk'
 import { errorCodeOf, HOST_STOPPED, interruptedNote, runEndRecord } from './run-end.ts'
 import { isoTime, ReasoningTimer, RunClock } from './node-kit/timing.ts'
+import { SessionNotifications } from './node-kit/notifications.ts'
 import { redactKnownSecrets } from './node-kit/redact.ts'
 import { RECALL_LIMITS, recallText } from './node-kit/recall.ts'
 import {
@@ -803,7 +804,7 @@ class HarnessRuntime implements Bridge {
   private readonly runs = new Map<string, Run>()
   private readonly pending = new Map<string, PendingApproval>()
   private readonly live = new Map<string, LiveStep>()
-  private readonly listeners = new Set<(sessionId?: string) => void>()
+  private readonly notifications = new SessionNotifications()
   /** Per-session commit queues so concurrent sessions serialize independently without blocking each other. */
   private readonly sessionQueues = new Map<string, Promise<void>>()
   /** Serializes index-level mutations (`createTask`, `remove`) and custom-store commits. */
@@ -968,7 +969,7 @@ class HarnessRuntime implements Bridge {
       await this.flushSoon().catch(() => {})
       await Promise.all([this.globalQueue, ...this.sessionQueues.values()])
       await this.store.close()
-      this.listeners.clear()
+      this.notifications.clear()
     })())
   }
 
@@ -2338,20 +2339,11 @@ class HarnessRuntime implements Bridge {
   }
 
   subscribe(listener: (sessionId?: string) => void): () => void {
-    this.listeners.add(listener)
-    return () => {
-      this.listeners.delete(listener)
-    }
+    return this.notifications.subscribe(listener)
   }
 
   private notify(sessionId?: string): void {
-    for (const listener of this.listeners) {
-      try {
-        listener(sessionId)
-      } catch {
-        /* One subscriber cannot prevent execution or other updates. */
-      }
-    }
+    this.notifications.notify(sessionId)
   }
 
   /** Side-effect-free description of a call; a failing or missing preview never blocks the call. */
@@ -3065,7 +3057,7 @@ class HarnessRuntime implements Bridge {
             if (delta.type === 'reasoning') live.reasoningTimer.reasoning()
             else live.reasoningTimer.text()
             this.output(run)
-            this.notify(run.sessionId)
+            this.notifications.stream(run.sessionId)
           } else if (delta.type === 'tool-call') {
             if (run.mode === 'text-only') throw new AppError(502, 'chat-tools-disabled', '这轮委托只允许回复文字。')
             if (run.teamPlanningFrom !== undefined && !tools.has(delta.call.name))
