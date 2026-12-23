@@ -66,7 +66,7 @@ Provider 负责模型协议转换；Tool 执行一种操作；HarnessDriver 提�
 | 监听入口与 HTTPS 证书热加载 | `apps/host/src/listeners.ts` |
 | 限流与访问错误 | `apps/host/src/access.ts` |
 | 配置文件读写、模型服务管理 | `apps/host/src/config.ts`、`providers.ts` |
-| 运行状态通告、流量计数、时间机器排除 | `apps/host/src/lifecycle.ts`、`traffic.ts`、`backup.ts` |
+| 运行状态通告、流量计数、事件循环与内存、时间机器排除 | `apps/host/src/lifecycle.ts`、`traffic.ts`、`loop-health.ts`、`backup.ts` |
 | 设备与登记、Host 身份、编码与签名 | `apps/host/src/auth.ts`、`identity.ts`、`crypto.ts` |
 | 本机确认 | `apps/host/src/presence.ts`、`presence-reason.ts`；组件 `native/macos/LatchPresence.swift` |
 | 审计与动作表 | `apps/host/src/audit.ts`、`audit-actions/` |
@@ -1244,7 +1244,7 @@ ACP 在普通会话更新时复用已序列化的回执。新增或修改输入�
 
 Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它的连接；浏览器重连通过 HTTP 重新同步，不重放历史；断开 SSE 不取消任务。帧、增量与门禁见 [STREAMING.md](./STREAMING.md)。网页只读选中会话最新的整轮（`?history=tail`，流同形），更早的轮次按游标逐页读取（`GET /tasks/:id/history?before=`）；不选择加入的读者得到与以前相同的整份详情（[STREAMING.md](./STREAMING.md#分段读取历史)）。
 
-**流量计数。** Host 在内存里按排入发送的整帧计算事件流字节数，另计快照和会话详情响应体。按连接记录最大帧、排空等待次数、关闭原因和关闭时的积压情况，断流时可能只有部分字节到达。只含数字、时间、枚举与会话 ID，重启清零。通过 `GET /traffic` 或 `pnpm latch traffic --json` 查看[流量计数](./STREAMING.md#流量计数)。
+**流量计数。** Host 在内存里按排入发送的整帧计算事件流字节数，另计快照和会话详情响应体。按连接记录最大帧、排空等待次数、关闭原因和关闭时的积压情况，断流时可能只有部分字节到达。同一份结果还有事件循环延迟、内存占用和超时的会话读取次数。只含数字、时间、枚举与会话 ID，重启清零。通过 `GET /traffic` 或 `pnpm latch traffic --json` 查看[流量计数](./STREAMING.md#流量计数)。
 
 ## HTTP API
 

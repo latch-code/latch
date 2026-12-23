@@ -16,6 +16,7 @@ sources:
   - apps/host/src/run-silence.ts
   - apps/host/src/session-meta.ts
   - apps/host/src/traffic.ts
+  - apps/host/src/loop-health.ts
   - apps/host/src/task-delta.ts
   - apps/host/src/task-history.ts
   - apps/host/src/native-replay.ts
@@ -121,10 +122,14 @@ Provider.stream             Standard Runtime             Host                   
 
 - Host 每 15 秒发注释心跳。每次推送与心跳前检查打开这条流的凭据是否仍被接受，不被接受就结束这条流。
 - 某个会话的 detail 读取失败时，本轮只向各连接发一次 `refresh`。
+- 一轮推送最多等一个会话的读取 1.5 秒，只计 Host 事件循环在转的时间，超时后先发其他会话。读取超过时限的会话，之后的读取不再让推送等待，直到有一次按时完成；同一会话同时只有一次读取。
+- 迟到的结果按发布时的修订发出；读取期间会话又有变化时，再读一次。只有读取开始后，其他读者拿到过这个会话的详情正文（`GET /tasks/:id` 的完整、分段与原生正文，更早历史页，写入回执附带的详情；回答 304 的条件读取没有给出正文，不算），才丢弃结果并重新读取，以免旧状态盖过客户端已有的新状态。读取期间有变化而结果是失败的，也只重新读取。
+- 快照最多等通知核对 250 毫秒，超时后先按已有通知返回。核对在后台完成，有变化时再安排推送；仍未完成时，后续快照不再各自开始一次核对。
 - 网页选中会话的正文独立于原生重放的单帧容量。即使历史超过 1 MiB，网页仍接收当前设备有权查看的完整状态，之后可以协商正文追加。协商了 `delta-v1` 或 `delta-v2` 的原生流遇到超限长会话时，Host 按尾窗裁剪为符合原生 JSON 界限的 `task-state` 基线，随后在同一流上继续发送增量帧；无法裁剪的降级 `refresh` 按流节流合并。
 - Web 与桌面端的单帧超过 256 KiB 时按 64 KiB 分片，原生和中继分别按 512 KiB 和 1 MiB 分片。写入遇到背压就等 Node 的 `drain`，恢复写入前再核对凭据与权限。设备权限变化时清掉基线，若仍有旧范围的半帧或已编码的通知排队，结束订阅，重连按新范围同步。
 - 同一帧不能插入其他事件。排空期间按最新修订合并 `task-state`、`refresh` 和 `tasks-invalidated`，实际发送时才推进基线序号。小批量的 `host-state`、`app.data` 和 `app.updated` 等当前帧写完，临时 `agent-room.live` 和心跳让位。同批同步广播刚超过阈值但未分片的通知仍有 16 KiB 余量。停机时给当前帧和最后的通告共 500 毫秒，超时关闭。
-- 待写字节减少或分片排空都会重新计时。普通流连续 2 秒没有进展才断开。Web 与桌面端仅在 Node 实际写队列达到 2 MiB 时缩短到 400 毫秒，尚未提交给 Node 的帧尾不触发这个短时限。原生直连沿用包含帧尾的 2 MiB 判断，中继仍等 10 秒。
+- 待写字节减少或分片排空都会重新计时。原生直连连续 2 秒没有进展才断开；Web 与桌面端经 `host.sock` 或回环为 8 秒，经其他入口为 2 秒，仅在 Node 实际写队列达到 2 MiB 时缩短到 400 毫秒，尚未提交给 Node 的帧尾不触发这个短时限。原生直连沿用包含帧尾的 2 MiB 判断，中继仍等 10 秒。
+- Web 与桌面端的时限只计 Host 事件循环在转的时间（[loop-health.ts](../apps/host/src/loop-health.ts)），Host 自己卡住的时间不算在对端头上。内核每收下一部分字节就算进展，不必等整个分片写完；排空期间至少每秒检查一次。到时限后，先让事件循环处理一轮套接字事件再核对，仍无进展才断开。
 
 ### 协商后的正文追加
 
@@ -232,7 +237,8 @@ Host 从启动起在内存里计数自己发出的字节（[traffic.ts](../apps/
 
 - **计什么。** 事件流每帧按排入发送的完整大小计一次，含心跳。中途断开时这可能大于对端实际收到的字节数。另计快照（`GET /snapshot`）与会话详情（`GET /tasks/:id`）的响应体。HTTP 头、分块编码与 TLS 记录不计入。
 - **怎么分。** 每一类有次数、字节数与 9 档大小分布（≤256 B、1、4、16、64、256 KiB、1、4 MiB 与更大）；每个会话有点名它的帧与它的详情响应；每条事件流有入口类别、开关时间、帧数、字节数与心跳数。会话至多保留 1000 个，已关闭的事件流保留最近 100 条。
-- **断流诊断。** 每条连接记录最大帧 `maxFrameBytes` 和等待排空次数 `drainWaits`。关闭时记录含剩余帧尾的待写字节 `pendingBytesAtClose`、未观察到排空进展的毫秒数 `stallMsAtClose` 和 `closeReason`。原因分为背压 `backpressure`、超过连接数上限 `evicted`、权限或凭据变化 `authorization-lost`、Host 停机 `host-stopping`、写入失败 `write-error` 和对端关闭 `peer-closed`。对端关闭无法区分页面切换和传输中断。计数不含正文、标题、设备 ID、设备名、地址或错误原文。
+- **断流诊断。** 每条连接记录最大帧 `maxFrameBytes` 和等待排空次数 `drainWaits`。关闭时记录含剩余帧尾的待写字节 `pendingBytesAtClose`、未观察到排空进展的毫秒数 `stallMsAtClose`、其中 Host 事件循环没有在转的毫秒数 `loopLateMsAtClose` 和 `closeReason`。原因分为背压 `backpressure`、超过连接数上限 `evicted`、权限或凭据变化 `authorization-lost`、Host 停机 `host-stopping`、写入失败 `write-error` 和对端关闭 `peer-closed`。对端关闭无法区分页面切换和传输中断。计数不含正文、标题、设备 ID、设备名、地址或错误原文。
+- **Host 是否卡顿。** `loop` 是启动以来事件循环的延迟：p50、p99、最长，以及 50 毫秒定时器迟到达到 250 毫秒和 1 秒的次数，电脑睡眠也可能计入。`memory` 是读取时的进程内存。`slowReads` 是推送没有等到的会话读取次数。
 - **谁能看。** `GET /link/api/traffic` 需要 `admin`，或 `host.sock` 上的匿名命令行；`pnpm latch traffic` 打印摘要，`--json` 打印原样。
 
 ## 客户端：事件流、凭据与版本门禁

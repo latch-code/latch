@@ -1820,6 +1820,11 @@ describe('traffic counters', () => {
       expect.objectContaining({ listener: 'loopback-tcp', frames: expect.any(Number), bytes: expect.any(Number), heartbeats: 0 }),
     ])
     expect(summary.connections[0]?.closedAt).toBeUndefined()
+    expect(summary).toMatchObject({
+      slowReads: 0,
+      loop: { p50Ms: expect.any(Number), p99Ms: expect.any(Number), maxMs: expect.any(Number), delaysOver250Ms: expect.any(Number) },
+      memory: { rss: expect.any(Number), heapUsed: expect.any(Number) },
+    })
     const text = JSON.stringify(summary)
     for (const secret of [prompt, '秘密标题', '管理设备', admin.id, viewer.id, t.host.hostId]) expect(text).not.toContain(secret)
 

@@ -396,6 +396,8 @@ describe('latch CLI', () => {
     expect(output.stdout).toMatch(/^统计自 \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}（UTC/u)
     expect(output.stdout).toMatch(/类别\s+次数\s+字节\s+平均\s+≤256B\s+≤1KiB\s+≤4KiB\s+≤16KiB\s+≤64KiB\s+≤256KiB\s+≤1MiB\s+≤4MiB\s+更大/u)
     expect(output.stdout).toMatch(/快照响应\s+1\s+[\d.]+ (?:B|KiB)/u)
+    expect(output.stdout).toMatch(/事件循环延迟：p50 [\d.]+ ms，p99 [\d.]+ ms，最长 [\d.]+ ms；达到 250 ms \d+ 次，达到 1 秒 \d+ 次/u)
+    expect(output.stdout).toMatch(/内存：RSS [\d.]+ MiB/u)
     expect(output.stdout).not.toContain('测试浏览器')
     const json = cli()
     expect(await json.latch('traffic', '--json', '--data-dir', t.dataDir)).toBe(0)

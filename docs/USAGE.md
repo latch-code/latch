@@ -470,7 +470,7 @@ latch status
 | `presence test` | 任意 | 显示一次示例本机确认 |
 | `customization reset` | 任意 | 把外观恢复默认，历史保留；页面因自定义无法使用时的出路（[CUSTOMIZATION.md](CUSTOMIZATION.md)） |
 | `audit verify` | 任意 | 只读校验审计记录的哈希链 |
-| `traffic [--json]` | 运行中 | 本次启动以来的流量与帧大小分布。`--json` 另列每条流的最大帧、排空等待次数和[断流原因](STREAMING.md#流量计数)，不含会话正文 |
+| `traffic [--json]` | 运行中 | 本次启动以来的流量与帧大小分布、事件循环延迟和内存占用。`--json` 另列每条流的最大帧、排空等待次数和[断流原因](STREAMING.md#流量计数)，不含会话正文 |
 | `diagnostics --out <文件>` | 运行中 | 导出诊断文件：版本、Harness 与插件状态、近期事件，不含日志原文、对话、文件内容与密钥。写入新建的 0600 文件，已存在时拒绝 |
 
 - **项目、Harness 与模型服务命令**在 Host 运行中优先经 `host.sock` 生效（活跃完全访问会话期间拒绝扩权写入，返回 409），Host 停止时 `project` 与 `provider set-key` 自动回退到离线直写（逐个检查文件夹并先写审计；首次启动之前加 `--workspace <启动目录>`）。非交互环境用 `--yes` 确认。

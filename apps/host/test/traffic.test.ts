@@ -35,8 +35,9 @@ describe('traffic meter', () => {
     meter.waitForDrain(phone)
     meter.response('detail', 5000, 'task-a')
     meter.response('snapshot', 9000)
+    meter.slowRead()
     time.state.now += 60_000
-    meter.close(phone, 'backpressure', 500, 2_010)
+    meter.close(phone, 'backpressure', 500, 2_010, 1_900)
     meter.close(phone, 'peer-closed')
     meter.waitForDrain(phone)
     const summary = meter.summary()
@@ -65,6 +66,7 @@ describe('traffic meter', () => {
         closeReason: 'backpressure',
         pendingBytesAtClose: 500,
         stallMsAtClose: 2_010,
+        loopLateMsAtClose: 1_900,
         frames: 3,
         bytes: 1073,
         heartbeats: 1,
@@ -72,6 +74,7 @@ describe('traffic meter', () => {
         drainWaits: 2,
       },
     ])
+    expect(summary.slowReads).toBe(1)
     expect(summary.kinds.snapshot).toMatchObject({ count: 1, bytes: 9000 })
     expect(summary.kinds.heartbeat).toMatchObject({ count: 1, bytes: 13 })
   })

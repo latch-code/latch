@@ -1,4 +1,5 @@
 import type { ListenerClass } from '@latch-code/protocol'
+import type { HostHealth } from './loop-health.ts'
 
 /** Upper bounds in bytes of the size histogram's buckets; one more bucket counts anything larger. */
 export const TRAFFIC_BUCKETS: readonly number[] = [256, 1024, 4096, 16_384, 65_536, 262_144, 1_048_576, 4_194_304]
@@ -55,6 +56,8 @@ export interface ConnectionTraffic {
   pendingBytesAtClose?: number
   /** Time without observed drain progress when closed, zero outside a drain wait. */
   stallMsAtClose?: number
+  /** The part of `stallMsAtClose` in which the Host's own event loop was not turning. */
+  loopLateMsAtClose?: number
   frames: number
   bytes: number
   heartbeats: number
@@ -66,7 +69,7 @@ export interface ConnectionTraffic {
  * Bytes the Host sent since it started: the text of each event-stream frame and the body of each snapshot and session
  * detail response. HTTP headers, chunked framing and TLS records are not counted. Numbers, enums and session IDs only.
  */
-export interface TrafficSummary {
+export interface TrafficSummary extends HostHealth {
   since: string
   at: string
   buckets: number[]
@@ -75,6 +78,8 @@ export interface TrafficSummary {
   sessions: SessionTraffic[]
   /** Open streams, then up to 100 recently closed ones, newest first. */
   connections: ConnectionTraffic[]
+  /** Session reads that took too long for the broadcast that wanted them, which went on without them. */
+  slowReads: number
 }
 
 /** The meter's handle for one event stream. */
@@ -113,6 +118,7 @@ export class TrafficMeter {
   private readonly open = new Map<number, ConnectionTraffic>()
   private readonly closed: ConnectionTraffic[] = []
   private nextId = 1
+  private slowReads = 0
 
   constructor(private readonly now: () => number = Date.now) {
     this.since = now()
@@ -166,8 +172,12 @@ export class TrafficMeter {
     }
   }
 
+  slowRead(): void {
+    this.slowReads++
+  }
+
   /** The stream ended; idempotent. */
-  close(stream: StreamMeter, reason: StreamCloseReason, pendingBytes = 0, stallMs = 0): void {
+  close(stream: StreamMeter, reason: StreamCloseReason, pendingBytes = 0, stallMs = 0, loopLateMs = 0): void {
     const connection = this.open.get(stream.id)
     if (!connection) return
     this.open.delete(stream.id)
@@ -175,11 +185,12 @@ export class TrafficMeter {
     connection.closeReason = reason
     connection.pendingBytesAtClose = pendingBytes
     connection.stallMsAtClose = stallMs
+    connection.loopLateMsAtClose = loopLateMs
     this.closed.unshift(connection)
     if (this.closed.length > MAX_CLOSED) this.closed.length = MAX_CLOSED
   }
 
-  summary(): TrafficSummary {
+  summary(): Omit<TrafficSummary, keyof HostHealth> {
     return structuredClone({
       since: new Date(this.since).toISOString(),
       at: new Date(this.now()).toISOString(),
@@ -187,6 +198,7 @@ export class TrafficMeter {
       kinds: this.kinds,
       sessions: [...this.sessions.values()].toSorted((a, b) => b.frameBytes + b.detailBytes - (a.frameBytes + a.detailBytes)),
       connections: [...[...this.open.values()].toReversed(), ...this.closed],
+      slowReads: this.slowReads,
     })
   }
 

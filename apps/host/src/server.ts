@@ -646,6 +646,7 @@ import { AgentProbes } from './agent-probes.ts'
 import type { HostInfo } from './host-state.ts'
 import { HostLifecycle, hostStateInputSchema, launchIgnoredSchema } from './lifecycle.ts'
 import { HostComputer, KEEP_AWAKE_HOLD_MS, desktopReportSchema } from './computer.ts'
+import { LoopHealth } from './loop-health.ts'
 import { TrafficMeter, type FrameKind, type StreamCloseReason, type StreamMeter } from './traffic.ts'
 import { type TaskDeltaBatch, TaskDeltaCache, TaskDeltaStream } from './task-delta.ts'
 import { forgetObservedHistory, historyPage, historyTail, type HistoryWatch } from './task-history.ts'
@@ -789,6 +790,12 @@ const SNAPSHOT_JOIN_SESSIONS = 16
  * that resumes replays only the latest of a burst anyway, so the states in between are read and written for no one.
  */
 const NATIVE_HELD_STATE_MS = 500
+/** How long one broadcast waits for a session's read, in `responsiveNow()` time, before it goes on without that session. */
+const SLOW_READ_MS = 1_500
+/** How long a snapshot waits for the notifications to be reconciled. */
+const SNAPSHOT_RECONCILE_MS = 250
+/** How often a draining web or desktop stream is looked at, so its progress is noticed close to when it happened. */
+const STALL_SAMPLE_MS = 1_000
 const L3_WARNINGS = [
   '它可以读写 Latch 的数据和这台 Mac 的身份密钥，也可以在其他电脑上冒充这台 Mac 上的 Latch。',
   '它发起的询问只是提示，Latch 不隔离它。',
@@ -1505,6 +1512,8 @@ export interface ServerOptions {
   codeBuild?: string
   /** Tests: credentials, confirmations, enrollments. */
   now?: () => number
+  /** Tests: milliseconds in which the event loop was turning, for stalled event streams. Default `LoopHealth`. */
+  responsiveNow?: () => number
   /** Tests: the times recorded on messages and runs and sent to clients as the Host's time. Default `Date.now`. */
   clock?: () => number
   /** Tests: the computer's name in the snapshot; default the operating system's host name. */
@@ -1666,7 +1675,14 @@ interface DeferredRawFrame {
   sessionId?: string
 }
 
+/** What one broadcast read of a changed session. */
+type TaskFlushItem =
+  | { kind: 'error'; sessionId: string }
+  | { kind: 'summary'; sessionId: string; summary: TaskSummary; approvals: Approval[]; deferred: boolean }
+  | { kind: 'detail'; sessionId: string; detail: TaskDetail }
+
 interface EventStream {
+  listener: ListenerClass
   nativeOpening?: NativeOpening
   paddingObserved?: boolean
   deviceId: string
@@ -1680,6 +1696,10 @@ interface EventStream {
   drainingSince?: number
   /** Observed pending bytes when `drainingSince` was recorded, so active drain progress refreshes the stall window. */
   drainingBytes?: number
+  /** `responsiveNow()` when `drainingSince` was recorded: time in which the Host's loop was blocked is not the reader's. */
+  drainingResponsiveSince?: number
+  /** `kernelBytes()` when `drainingSince` was recorded. */
+  drainingKernelBytes?: number
   /** Active `'drain'` listener scheduled while this stream waits to continue a chunked frame or flush coalesced events. */
   drainListener?: () => void
   /** Bounded timer checking whether an above-limit stream is draining or stalled unread. */
@@ -2224,6 +2244,30 @@ async function prepareDataDir(dataDir: string): Promise<void> {
     throw new AppError(500, 'data-dir-insecure', `数据目录 ${dataDir} 不属于当前用户或不是目录，已拒绝启动。`)
   }
   if (process.platform !== 'win32' && (stats.mode & 0o077) !== 0) await chmod(dataDir, 0o700)
+}
+
+/**
+ * What `work` resolves to, or undefined once `ms` passed on `clock`. The deadline waits out the next poll, so work that
+ * became ready while the loop was blocked is not late.
+ */
+async function settledWithin<T>(work: Promise<T>, ms: number, clock: () => number): Promise<T | undefined> {
+  const startedAt = clock()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      work,
+      new Promise<undefined>(resolve => {
+        const expire = () => {
+          const left = ms - (clock() - startedAt)
+          if (left > 0) timer = setTimeout(expire, Math.ceil(left))
+          else setImmediate(resolve, undefined)
+        }
+        timer = setTimeout(expire, ms)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** One Host holds tasks while any number of clients reconnect, over host.sock, loopback and optional TLS. */
@@ -4907,6 +4951,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     // One answer per cancel request at a time, so a copy sent while the first is settling gets the same receipt.
     const cancelFlights = new Map<string, Promise<CancelReceipt>>()
     const traffic = new TrafficMeter(now)
+    const loopHealth = new LoopHealth()
+    startupCleanup.push(() => loopHealth.close())
+    const responsiveNow = options.responsiveNow ?? (() => loopHealth.responsiveNow())
     // Frames are shared only within one content projection; restricted events have a separate identity.
     const frames = new WeakMap<ChangeEvent | TaskStateEvent, string>()
     /** Each event's JSON, written once for every reader that sends it, with or without its own stamp. */
@@ -5010,6 +5057,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     let listGeneration = 0
     let eventTimer: ReturnType<typeof setTimeout> | undefined
     let flushing = false
+    /** Reads that outlived their broadcast, and whether the session changed since. None is read again until its read ends. */
+    const slowReads = new Map<string, { dirty: boolean }>()
+    /** Sessions whose last read was late: no broadcast waits for the next one. */
+    const slowSessions = new Set<string>()
+    /** What late reads found, for the next broadcast: it is published unless a reader was given a detail since the read began. */
+    const lateReads = new Map<string, { item: TaskFlushItem; dirty: boolean; revision: number; detailsRead: number }>()
+    /** How often each session's detail was read for anyone but the event streams. */
+    const detailsRead = new Map<string, number>()
+    /** A snapshot's reconciliation of the notifications still runs after the snapshot was sent. */
+    let snapshotReconcileOverdue = false
     /** Independent per-domain serialization queues so unrelated settings and plugin writes never block each other. */
     const domainQueues = new Map<SerialDomain, Promise<void>>()
     const agentProbes = new AgentProbes({ root: runtime.tmpRoot, dataDir, now })
@@ -16963,6 +17020,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
     }
 
+    /** A detail is about to leave outside the event streams: a read that began before must not replace it (`lateReads`). */
+    function noteDetailRead(sessionId: string): void {
+      detailsRead.set(sessionId, (detailsRead.get(sessionId) ?? 0) + 1)
+    }
+
+    /** A `TaskDetail` a response always carries, whole or in part, is read here. The conditional read counts its own bodies. */
+    async function detailForReader(sessionId: string): Promise<TaskDetail> {
+      const detail = await decoratedDetail(sessionId)
+      noteDetailRead(sessionId)
+      return detail
+    }
+
     function settled(approvalId: string, caller: DeviceCaller): AppError {
       const record = hub!.receipts.approval(approvalId)?.record
       // The name is the device's current one; a device the Host no longer knows is named by nothing.
@@ -17636,12 +17705,38 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // A browser's unsent frame tail has not reached the socket. Only an actual queue warrants the shorter grace.
       // Native readers retain their existing budget over the whole pending frame.
       const queued = stream.nativeOpening ? pendingStreamBytes(res, stream) : res.writableLength
-      return queued >= 2 * 1024 * 1024 ? 400 : 2_000
+      if (queued >= 2 * 1024 * 1024) return 400
+      // Closing a stream on this computer costs its reader a full resync, while what waits for it is bounded.
+      return stream.listener === 'unix' || stream.listener === 'loopback-tcp' ? 8_000 : 2_000
+    }
+
+    /**
+     * Bytes the kernel took from this response's connection. `bytesWritten` counts a write in full once libuv has it, and
+     * a macOS Unix socket takes 8 KiB per loop turn, so what libuv still queues is subtracted. Node has no public
+     * property for that queue; without it only a finished write counts as progress.
+     */
+    function kernelBytes(res: ServerResponse): number | undefined {
+      const handle = (res.socket as { _handle?: { bytesWritten?: unknown; writeQueueSize?: unknown } | null } | null)?._handle
+      const { bytesWritten, writeQueueSize } = handle ?? {}
+      return typeof bytesWritten === 'number' && typeof writeQueueSize === 'number' ? bytesWritten - writeQueueSize : undefined
+    }
+
+    function markDraining(res: ServerResponse, stream: EventStream): void {
+      stream.drainingSince = now()
+      stream.drainingBytes = pendingStreamBytes(res, stream)
+      stream.drainingResponsiveSince = responsiveNow()
+      stream.drainingKernelBytes = kernelBytes(res)
+    }
+
+    function responsiveStallMs(stream: EventStream): number {
+      return stream.drainingResponsiveSince === undefined ? 0 : responsiveNow() - stream.drainingResponsiveSince
     }
 
     function clearStreamBackpressure(res: ServerResponse, stream: EventStream): void {
       delete stream.drainingSince
       delete stream.drainingBytes
+      delete stream.drainingResponsiveSince
+      delete stream.drainingKernelBytes
       if (stream.stallTimer !== undefined) {
         clearTimeout(stream.stallTimer)
         delete stream.stallTimer
@@ -17652,6 +17747,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
     }
 
+    /** Only a native stream is ever `'stalled'` here; for web and desktop streams the stall timer decides (`judgeStall`). */
     function recordDrainProgress(res: ServerResponse, stream: EventStream): 'clear' | 'draining' | 'stalled' {
       const { writableLimit } = streamBackpressureLimits(stream)
       const buffered = pendingStreamBytes(res, stream)
@@ -17659,13 +17755,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         clearStreamBackpressure(res, stream)
         return 'clear'
       }
-      const at = now()
       if (stream.drainingSince === undefined || stream.drainingBytes === undefined || buffered < stream.drainingBytes) {
-        stream.drainingSince = at
-        stream.drainingBytes = buffered
+        markDraining(res, stream)
         return 'draining'
       }
-      return at - stream.drainingSince >= streamDrainGraceMs(res, stream) ? 'stalled' : 'draining'
+      if (!stream.nativeOpening) {
+        if ((kernelBytes(res) ?? 0) > (stream.drainingKernelBytes ?? 0)) markDraining(res, stream)
+        return 'draining'
+      }
+      return now() - stream.drainingSince >= streamDrainGraceMs(res, stream) ? 'stalled' : 'draining'
     }
 
     function flushDeferredRaw(res: ServerResponse, stream: EventStream): void {
@@ -17707,8 +17805,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           break
         }
         if (!ok) {
-          stream.drainingSince = now()
-          stream.drainingBytes = pendingStreamBytes(res, stream)
+          markDraining(res, stream)
           armStreamDrain(res, stream)
           return true
         }
@@ -17718,8 +17815,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         flushDeferredRaw(res, stream)
         flushDeferredStream(res, stream)
       } else {
-        stream.drainingSince = now()
-        stream.drainingBytes = pendingStreamBytes(res, stream)
+        markDraining(res, stream)
         armStreamDrain(res, stream)
       }
       return true
@@ -17806,33 +17902,54 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       if (stream.stallTimer === undefined) {
         const graceMs = streamDrainGraceMs(res, stream)
-        const elapsed = stream.drainingSince !== undefined ? now() - stream.drainingSince : 0
+        const elapsed = stream.nativeOpening
+          ? stream.drainingSince !== undefined
+            ? now() - stream.drainingSince
+            : 0
+          : responsiveStallMs(stream)
         const waitMs = Math.max(10, graceMs - elapsed + 10)
-        stream.stallTimer = setTimeout(() => {
-          delete stream.stallTimer
-          if (streams.get(res) !== stream) return
-          const state = recordDrainProgress(res, stream)
-          if (state === 'stalled') {
-            forgetStream(res, 'backpressure')
-            if (!res.destroyed) res.destroy()
-            return
-          }
-          if (state === 'clear') {
-            flushDeferredRaw(res, stream)
-            flushDeferredStream(res, stream)
-            return
-          }
-          armStreamDrain(res, stream)
-        }, waitMs)
+        stream.stallTimer = setTimeout(
+          () => {
+            delete stream.stallTimer
+            judgeStall(res, stream)
+          },
+          stream.nativeOpening ? waitMs : Math.min(waitMs, STALL_SAMPLE_MS),
+        )
         stream.stallTimer.unref()
       }
+    }
+
+    /** `polled`: called again for a web or desktop stream that looked stalled, after the loop polled its sockets. */
+    function judgeStall(res: ServerResponse, stream: EventStream, polled = false): void {
+      if (streams.get(res) !== stream) return
+      let state = recordDrainProgress(res, stream)
+      if (!stream.nativeOpening && state === 'draining' && responsiveStallMs(stream) >= streamDrainGraceMs(res, stream)) {
+        // After a block timers run before the poll that reports what the reader took meanwhile.
+        if (!polled) {
+          setImmediate(judgeStall, res, stream, true)
+          return
+        }
+        state = 'stalled'
+      }
+      if (state === 'stalled') {
+        forgetStream(res, 'backpressure')
+        if (!res.destroyed) res.destroy()
+        return
+      }
+      if (state === 'clear') {
+        flushDeferredRaw(res, stream)
+        flushDeferredStream(res, stream)
+        return
+      }
+      armStreamDrain(res, stream)
     }
 
     function forgetStream(res: ServerResponse, reason: StreamCloseReason): void {
       const stream = streams.get(res)
       if (!stream) return
       const stalledMs = stream.drainingSince === undefined ? 0 : Math.max(0, now() - stream.drainingSince)
-      traffic.close(stream.meter, reason, pendingStreamBytes(res, stream), stalledMs)
+      const loopLateMs = Math.max(0, Math.round(stalledMs - responsiveStallMs(stream)))
+      traffic.close(stream.meter, reason, pendingStreamBytes(res, stream), stalledMs, loopLateMs)
       clearStreamBackpressure(res, stream)
       delete stream.writingFrame
       delete stream.deferred
@@ -18021,8 +18138,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (res.writableLength <= writableLimit) {
         clearStreamBackpressure(res, stream)
       } else {
-        stream.drainingSince ??= now()
-        stream.drainingBytes = pendingStreamBytes(res, stream)
+        if (stream.drainingSince === undefined) markDraining(res, stream)
+        else stream.drainingBytes = pendingStreamBytes(res, stream)
         if (withinNotice) stream.noticeBytesLeft = noticeBytesLeft - bytes
         else if (stream.noticeBytesLeft === undefined) {
           // Node may keep the frame queued until this broadcast returns, even when the peer is reading.
@@ -18189,7 +18306,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const global = pendingGlobal
       const privateOnly = pendingPrivate && !global
       const globalRevision = revision
-      const tasks = [...pendingTasks]
+      const tasks = [...pendingTasks].filter(([sessionId]) => {
+        const slow = slowReads.get(sessionId)
+        if (slow) slow.dirty = true
+        return !slow
+      })
+      const late = tasks.flatMap(([sessionId, queuedRevision]) => {
+        const read = lateReads.get(sessionId)
+        lateReads.delete(sessionId)
+        return read ? [{ ...read, sessionId, dirty: read.dirty || read.revision !== queuedRevision }] : []
+      })
+      const lateSessions = new Set(late.map(read => read.sessionId))
       const roomLives = [...pendingRoomLive]
       pendingGlobal = false
       pendingPrivate = false
@@ -18239,10 +18366,6 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         let anyAttentionChanged = false
         const watchedSessions = new Set<string>()
         for (const stream of streams.values()) if (stream.sessionId) watchedSessions.add(stream.sessionId)
-        type TaskFlushItem =
-          | { kind: 'error'; sessionId: string }
-          | { kind: 'summary'; sessionId: string; summary: TaskSummary; approvals: Approval[]; deferred: boolean }
-          | { kind: 'detail'; sessionId: string; detail: TaskDetail }
         const readTask = async (sessionId: string): Promise<TaskFlushItem> => {
           const watched = watchedSessions.has(sessionId)
           const fast = hub!.hasFastSummary(sessionId)
@@ -18271,7 +18394,44 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             return { kind: 'error', sessionId }
           }
         }
-        const results = await Promise.all(tasks.map(([sessionId]) => readTask(sessionId)))
+        const results = (
+          await Promise.all(
+            tasks.map(async ([sessionId]) => {
+              if (lateSessions.has(sessionId)) return undefined
+              const readBefore = detailsRead.get(sessionId) ?? 0
+              const read = readTask(sessionId)
+              const inTime = settledWithin(read, SLOW_READ_MS, responsiveNow)
+              if (!slowSessions.has(sessionId)) {
+                const item = await inTime
+                if (item) return item
+              }
+              const slow = { dirty: false }
+              slowReads.set(sessionId, slow)
+              void inTime.then(item => {
+                if (item) slowSessions.delete(sessionId)
+                else {
+                  slowSessions.add(sessionId)
+                  traffic.slowRead()
+                }
+              })
+              void read.then(item => {
+                slowReads.delete(sessionId)
+                if (closing) return
+                const dirty = slow.dirty || pendingTasks.has(sessionId)
+                queueChange(sessionId)
+                lateReads.set(sessionId, { item, dirty, revision, detailsRead: readBefore })
+              })
+              return undefined
+            }),
+          )
+        ).filter(item => item !== undefined)
+        for (const { sessionId, item, dirty, detailsRead: readBefore } of late) {
+          // Published at this broadcast's revision, it would replace a newer detail a reader got at an earlier one. A
+          // change alone is no reason to drop it: a session that is always late and keeps changing would never be shown.
+          const replaced = (detailsRead.get(sessionId) ?? 0) !== readBefore
+          if (!replaced && !(dirty && item.kind === 'error')) results.push(item)
+          if (replaced || dirty) queueChange(sessionId)
+        }
         for (const item of results) {
           const { sessionId } = item
           if (item.kind === 'error') {
@@ -18416,7 +18576,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ),
         )
         const observed = new Map(results.flatMap(item => (item.kind === 'detail' ? [[item.sessionId, item.detail] as const] : [])))
-        for (const [sessionId] of tasks)
+        for (const { sessionId } of results)
           void promptQueues
             .changed(sessionId, running.has(sessionId), observed.get(sessionId))
             .catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列'))
@@ -19293,7 +19453,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         recheck(caller, 'view')
         checkPrivateSession(caller, id)
         const detailRevision = revision
-        const detail = await decoratedDetail(id)
+        const detail = await detailForReader(id)
         recheck(caller, 'view')
         privateAccess(caller, detail.summary)
         checkPrivateSession(caller, id)
@@ -21680,6 +21840,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const row = reader ? transcriptRow(query) : undefined
         const record = row === undefined ? undefined : await harnessHub.transcriptMessage(id, row)
         // A message page only needs the record and its session's scope. The empty session opens on its current state.
+        // Counted as read only below, where a body leaves: a 304 gives the reader nothing newer than it held.
         const detail: TaskDetail =
           record && record.count > 0
             ? { summary: record.summary, messages: record.message ? [record.message] : [], approvals: [], liveText: '', cursor: 0 }
@@ -21716,6 +21877,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             return true
           }
           if (etag) res.setHeader('etag', etag)
+          noteDetailRead(id)
           traffic.response(
             'detail',
             await jsonTextAsync(res, body, 200, {
@@ -21747,6 +21909,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             return true
           }
           res.setHeader('etag', etag)
+          noteDetailRead(id)
           traffic.response(
             'detail',
             await jsonTextAsync(res, body, 200, {
@@ -21762,7 +21925,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         requireScope(caller, 'view')
         const detailRevision = revision
         const query = new URL(req.url ?? '/', 'http://latch.invalid').searchParams
-        const detail = await decoratedDetail(id)
+        const detail = await detailForReader(id)
         recheck(caller, 'view')
         privateAccess(caller, detail.summary)
         checkPrivateSession(caller, id)
@@ -24876,7 +25039,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             .filter(task => task.reviewOf === undefined && task.roomOf === undefined)
             .map(({ teamOf: _team, ...task }) => task)
         }
-        if (await reconcileNotifications(listing.tasks.map(questionSummary))) schedulePush()
+        if (snapshotReconcileOverdue) scheduleNotificationReconcile()
+        else {
+          let settled = false
+          const reconcile = reconcileNotifications(listing.tasks.map(questionSummary))
+            .then(changed => {
+              if (changed && !closing) schedulePush()
+            })
+            .catch(() => {})
+            .finally(() => {
+              settled = true
+              snapshotReconcileOverdue = false
+            })
+          await settledWithin(reconcile, SNAPSHOT_RECONCILE_MS, () => performance.now())
+          if (!settled) snapshotReconcileOverdue = true
+        }
         // Private previews, notification reconciliation and compression can each outlive the original authority.
         const beforeSend = () => {
           recheck(caller, 'view')
@@ -25028,6 +25205,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (!oldest.destroyed) oldest.destroy()
         }
         streams.set(res, {
+          listener: caller.connection.listener,
           deviceId: caller.device.id,
           credentialHash: caller.credentialHash,
           ...(nativeOpening ? { nativeOpening } : {}),
@@ -25129,7 +25307,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (path === '/link/api/traffic' && method === 'GET') {
         // Counts and opaque session IDs only, for the owner: an admin device or the command line on host.sock.
         if (caller.device) requireScope(caller, 'admin')
-        json(res, traffic.summary())
+        json(res, { ...traffic.summary(), ...loopHealth.summary() })
         return
       }
       if (path === '/link/api/diagnostics' && method === 'POST') {
@@ -26118,6 +26296,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           clearInterval(sleepWatchdog)
           clearInterval(heartbeat)
           clearTimeout(eventTimer)
+          loopHealth.close()
           unsubscribe()
           modelRequests.close()
           unattendedRuns.close()

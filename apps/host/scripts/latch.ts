@@ -80,6 +80,7 @@ import {
   type PresencePolicy,
 } from '../src/presence.ts'
 import { isLatchTerminal } from '../src/terminal/environment.ts'
+import type { HostHealth } from '../src/loop-health.ts'
 import { TRAFFIC_KINDS, type TrafficKind, type TrafficSummary } from '../src/traffic.ts'
 import { CLI_PROGRAM, PACKAGED, cliStopCommand, developmentProfile } from '../src/distribution.ts'
 import { readCodeBuild } from '../src/ui-build.ts'
@@ -704,8 +705,21 @@ function timeText(iso: string): string {
   return iso.replace('T', ' ').slice(0, 19)
 }
 
+/** What a Host reports; one started from an older build has no health to report. */
+type TrafficReport = Omit<TrafficSummary, keyof HostHealth | 'slowReads'> & Partial<Pick<TrafficSummary, keyof HostHealth | 'slowReads'>>
+
+function healthText({ loop, memory, slowReads }: TrafficReport): string[] {
+  if (!loop || !memory) return []
+  return [
+    `事件循环延迟：p50 ${loop.p50Ms} ms，p99 ${loop.p99Ms} ms，最长 ${loop.maxMs} ms；达到 250 ms ${loop.delaysOver250Ms} 次，达到 1 秒 ${loop.delaysOver1000Ms} 次。`,
+    `内存：RSS ${bytesText(memory.rss)}，堆 ${bytesText(memory.heapUsed)} / ${bytesText(memory.heapTotal)}，外部 ${bytesText(memory.external)}（ArrayBuffer ${bytesText(memory.arrayBuffers)}）。`,
+    `推送未等到的会话读取：${slowReads ?? 0} 次。`,
+    '',
+  ]
+}
+
 /** Numbers only: the summary holds counts, enums and opaque session IDs, never content or names. */
-function trafficReport(summary: TrafficSummary): string {
+function trafficReport(summary: TrafficReport): string {
   const bounds = summary.buckets.map(bound => `≤${boundText(bound)}`)
   const kinds = table([
     ['类别', '次数', '字节', '平均', ...bounds, '更大'],
@@ -755,6 +769,7 @@ function trafficReport(summary: TrafficSummary): string {
     `统计自 ${timeText(summary.since)}（UTC，Host 本次启动以来）到 ${timeText(summary.at)}。`,
     '计入事件流每帧的文本与快照、会话详情的响应体；不含 HTTP 头、分块编码与 TLS。',
     '',
+    ...healthText(summary),
     kinds,
     `会话（按字节，最多 ${SHOWN_SESSIONS} 个）`,
     sessionTable + more,
@@ -1812,7 +1827,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
     }
     if (group === 'traffic' && command === undefined) {
       const { state } = await runningHost(dataDir)
-      const summary = (await api(state, 'GET', 'traffic')) as TrafficSummary
+      const summary = (await api(state, 'GET', 'traffic')) as TrafficReport
       out(flags.has('--json') ? JSON.stringify(summary, null, 2) : trafficReport(summary))
       return 0
     }

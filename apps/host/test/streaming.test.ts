@@ -14,7 +14,8 @@ import { HostRelayController } from '../src/relay/controller.ts'
 import { NativePush } from '../src/native-push.ts'
 import { NativeReplay } from '../src/native-replay.ts'
 import { HostNotificationHub } from '../src/notifications.ts'
-import type { TrafficSummary } from '../src/traffic.ts'
+import { PushChannelDispatcher } from '../src/push-channels.ts'
+import { TrafficMeter, type TrafficSummary } from '../src/traffic.ts'
 import { startTestHost, type TestHost, type TestHostOptions } from './helpers/host.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -78,6 +79,107 @@ async function events(device: TestDevice, query: string) {
   })
   return received
 }
+
+function blockLoop(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+/** Blocks the loop, with one turn between two blocks, from the moment the next frame of at least `minBytes` is written. */
+function blockAfterFrame(minBytes: number, blocks: readonly number[]) {
+  const done = deferred()
+  const remaining = [...blocks]
+  const next = () => {
+    const ms = remaining.shift()
+    if (ms === undefined) return done.resolve()
+    blockLoop(ms)
+    setImmediate(next)
+  }
+  const original = TrafficMeter.prototype.frame
+  let armed = true
+  const spy = vi.spyOn(TrafficMeter.prototype, 'frame').mockImplementation(function (this: TrafficMeter, stream, kind, bytes, sessionId) {
+    original.call(this, stream, kind, bytes, sessionId)
+    if (!armed || kind !== 'task-state' || bytes < minBytes) return
+    armed = false
+    setImmediate(next)
+  })
+  cleanups.push(async () => spy.mockRestore())
+  return done.promise
+}
+
+/** Resolves after `turns` turns of the loop; each `blocks` entry blocks one of them. */
+async function loopTurns(turns: number, blocks: readonly number[]): Promise<void> {
+  for (let turn = 0; turn < turns; turn++) {
+    await new Promise(resolve => setImmediate(resolve))
+    if (blocks[turn] !== undefined) blockLoop(blocks[turn])
+  }
+}
+
+/** A Harness without `taskSummary`, so every change reads `detail()`, which can be held per session. */
+function heldBridge(ids: readonly string[]) {
+  const state = {
+    notify: (_sessionId?: string): void => {},
+    text: new Map(ids.map(id => [id, 'initial'])),
+    /** While set for a session, each of its reads waits for what this returns. */
+    held: new Map<string, () => Promise<void>>(),
+    reads: new Map(ids.map(id => [id, 0])),
+  }
+  const summary = (id: string) => ({ harnessId: 'held', id, title: id, status: 'idle' as const, updatedAt: '2026-01-01' })
+  const bridge: Bridge = {
+    async start() {},
+    async close() {},
+    async listTasks() {
+      return ids.map(summary)
+    },
+    async detail(id) {
+      state.reads.set(id, state.reads.get(id)! + 1)
+      const detail: TaskDetail = {
+        summary: summary(id),
+        messages: [{ id: 'first', role: 'user', text: 'hello' }],
+        approvals: [],
+        liveText: state.text.get(id)!,
+        cursor: 1,
+      }
+      await state.held.get(id)?.()
+      return detail
+    },
+    async createTask() {
+      throw new Error('Unused fixture operation')
+    },
+    async prompt() {},
+    async cancel() {},
+    approvals() {
+      return []
+    },
+    async decide() {
+      return false
+    },
+    subscribe(listener) {
+      state.notify = listener
+      return () => {
+        state.notify = () => {}
+      }
+    },
+  }
+  const options: TestHostOptions = {
+    demo: false,
+    harnessId: 'held',
+    plugins: [
+      {
+        id: 'held-driver',
+        name: 'Held fixture',
+        version: '1',
+        description: 'Bridge whose details can be held',
+        activate(ctx) {
+          ctx.registerHarness({ id: 'held', name: 'Held', version: '1', create: () => bridge })
+        },
+      },
+    ],
+  }
+  return { state, options }
+}
+
+const liveTexts = (received: ReadonlyArray<ChangeEvent | TaskStateEvent>) =>
+  received.flatMap(event => (event.type === 'task-state' ? [event.detail.liveText] : []))
 
 describe('streamed task state', () => {
   it('does not send an older batch to a subscriber that joins while an external Bridge detail is pending', async () => {
@@ -229,7 +331,28 @@ describe('streamed task state', () => {
     expect(received.map(event => event.type)).toEqual(['refresh', 'refresh'])
   })
 
-  it.each(['backpressure', 'authorization-lost', 'host-stopping'] as const)('closes an undrained large frame on %s', async reason => {
+  it('publishes a late read of a session that did not change meanwhile, instead of reading it again', async () => {
+    const { state, options } = heldBridge(['slow'])
+    const { device } = await testHost({ ...options, dataDir: await directory() })
+    const slow = await events(device, '?sessionId=slow')
+    await vi.waitFor(() => expect(slow.length).toBeGreaterThan(0))
+    // Every read of this session is late, so reading it again would never publish it.
+    const waiting: Array<() => void> = []
+    state.held.set('slow', () => new Promise(resolve => waiting.push(resolve)))
+    cleanups.push(async () => {
+      state.held.clear()
+      for (const resolve of waiting) resolve()
+    })
+    state.text.set('slow', 'changed once')
+    state.notify('slow')
+    await expect.poll(async () => (await device.json<TrafficSummary>('traffic')).slowReads, { timeout: 5_000 }).toBe(1)
+    const reads = state.reads.get('slow')
+    for (const resolve of waiting.splice(0)) resolve()
+    await vi.waitFor(() => expect(liveTexts(slow)).toEqual(['changed once']))
+    expect(state.reads.get('slow')).toBe(reads)
+  })
+
+  it.each(['authorization-lost', 'host-stopping'] as const)('closes an undrained large frame on %s', async reason => {
     const { t, device } = await testHost({ dataDir: await directory() })
     const viewer = await t.enroll({ listener: 'unix' })
     const bridge = t.host.bridge
@@ -274,11 +397,245 @@ describe('streamed task state', () => {
       expect(closed?.maxFrameBytes).toBeGreaterThan(text.length)
       expect(closed?.drainWaits).toBeGreaterThan(0)
       expect(closed?.pendingBytesAtClose).toBeGreaterThan(0)
-      if (reason === 'backpressure') expect(closed?.stallMsAtClose).toBeGreaterThanOrEqual(2_000)
     } finally {
       controller.abort()
       large.mockRestore()
     }
+  })
+
+  it.each([
+    { name: 'one 2.5 s block', blocks: [2_500] },
+    { name: 'twenty 300 ms blocks', blocks: Array.from({ length: 20 }, () => 300) },
+    // A slice then takes far longer than the grace, and only the bytes the kernel took of it show progress.
+    {
+      name: 'twenty 300 ms blocks counted tenfold',
+      blocks: Array.from({ length: 20 }, () => 300),
+      responsiveNow: () => performance.now() * 10,
+    },
+  ])('delivers a large frame to a prompt reader through $name of the Host loop', async ({ blocks, responsiveNow }) => {
+    const { state, options } = heldBridge(['large'])
+    const { device } = await testHost({ ...options, dataDir: await directory(), ...(responsiveNow ? { responsiveNow } : {}) })
+    const received = await events(device, '?sessionId=large')
+    await vi.waitFor(() => expect(received.length).toBeGreaterThan(0))
+    const text = 'x'.repeat(1_100_000)
+    const blocked = blockAfterFrame(text.length, blocks)
+    state.text.set('large', text)
+    state.notify('large')
+    await blocked
+    await vi.waitFor(() => expect(liveTexts(received).at(-1) === text).toBe(true), { timeout: 5_000 })
+    const connection = (await device.json<TrafficSummary>('traffic')).connections[0]
+    expect(connection?.closeReason).toBeUndefined()
+    expect(connection?.maxFrameBytes).toBeGreaterThan(text.length)
+  })
+
+  it('closes a local stream whose reader stopped after 8 s in which the Host loop turned, and says how much was its own', async () => {
+    let responsive = 0
+    let skew = 0
+    const { state, options } = heldBridge(['large'])
+    const { t, device } = await testHost({
+      ...options,
+      dataDir: await directory(),
+      responsiveNow: () => responsive,
+      now: () => Date.now() + skew,
+    })
+    const viewer = await t.enroll({ listener: 'unix' })
+    const controller = new AbortController()
+    try {
+      const response = await viewer.request('events?sessionId=large', { signal: controller.signal })
+      expect(response.status).toBe(200)
+      const text = 'x'.repeat(4 * 1024 * 1024)
+      state.text.set('large', text)
+      state.notify('large')
+      const traffic = async () => (await device.json<TrafficSummary>('traffic')).connections[0]
+      await expect.poll(async () => (await traffic())?.bytes ?? 0).toBeGreaterThan(text.length)
+      // Wall time alone never closes it: as far as this clock tells, the loop has been blocked all along.
+      await delay(2_500)
+      expect((await traffic())?.closeReason).toBeUndefined()
+      responsive = 7_900
+      await delay(1_200)
+      expect((await traffic())?.closeReason).toBeUndefined()
+      responsive = 8_000
+      skew = 60_000
+      await expect.poll(async () => (await traffic())?.closeReason, { timeout: 5_000 }).toBe('backpressure')
+      const closed = await traffic()
+      expect(closed?.drainWaits).toBeGreaterThan(0)
+      expect(closed?.pendingBytesAtClose).toBeGreaterThan(0)
+      expect(closed?.stallMsAtClose).toBeGreaterThanOrEqual(60_000)
+      expect(closed?.loopLateMsAtClose).toBe(closed!.stallMsAtClose! - 8_000)
+    } finally {
+      controller.abort()
+    }
+  })
+
+  it('keeps the other sessions flowing while one read hangs, then publishes what it read and the latest state', async () => {
+    const { state, options } = heldBridge(['slow', 'quick'])
+    const { device } = await testHost({ ...options, dataDir: await directory() })
+    const slow = await events(device, '?sessionId=slow')
+    const quick = await events(device, '?sessionId=quick')
+    await vi.waitFor(() => expect(Math.min(slow.length, quick.length)).toBeGreaterThan(0))
+    const change = (id: string, text: string) => {
+      state.text.set(id, text)
+      state.notify(id)
+    }
+    /** A change of the other session arrives sooner than another wait for the hung read would allow. */
+    const quickly = async (text: string) => {
+      change('quick', text)
+      await vi.waitFor(() => expect(liveTexts(quick)).toContain(text), { timeout: 1_000, interval: 10 })
+    }
+    const hang = async () => {
+      let resolve!: () => void
+      let reject!: (error: Error) => void
+      const held = new Promise<void>((done, fail) => {
+        resolve = done
+        reject = fail
+      })
+      held.catch(() => {})
+      cleanups.push(async () => resolve())
+      state.held.set('slow', () => held)
+      const before = state.reads.get('slow')!
+      change('slow', 'outdated')
+      await vi.waitFor(() => expect(state.reads.get('slow')).toBeGreaterThan(before))
+      // Only this first flush waits, for as long as a read may take.
+      const first = `after hang ${before}`
+      change('quick', first)
+      await vi.waitFor(() => expect(liveTexts(quick)).toContain(first), { timeout: 5_000 })
+      return { resolve, reject }
+    }
+
+    const first = await hang()
+    const reads = state.reads.get('slow')
+    for (let index = 0; index < 5; index++) {
+      change('slow', `newer ${index}`)
+      await quickly(`quick ${index}`)
+    }
+    expect(state.reads.get('slow')).toBe(reads)
+    expect(liveTexts(slow)).toEqual([])
+    expect((await device.json<TrafficSummary>('traffic')).slowReads).toBe(1)
+    state.held.delete('slow')
+    first.resolve()
+    await vi.waitFor(() => expect(liveTexts(slow)).toEqual(['outdated', 'newer 4']))
+    await quickly('settled')
+    expect(liveTexts(slow)).toEqual(['outdated', 'newer 4'])
+
+    const refreshes = quick.filter(event => event.type === 'refresh').length
+    const second = await hang()
+    change('slow', 'after a failure')
+    await quickly('during the second')
+    state.held.delete('slow')
+    second.reject(new Error('Session data unavailable'))
+    await vi.waitFor(() => expect(liveTexts(slow)).toEqual(['outdated', 'newer 4', 'after a failure']))
+    // The late failure is not published as an unreadable session.
+    expect(quick.filter(event => event.type === 'refresh')).toHaveLength(refreshes)
+  })
+
+  it('publishes every read of a session whose reads are all late and that keeps changing', async () => {
+    const { state, options } = heldBridge(['slow', 'quick'])
+    const { device } = await testHost({ ...options, dataDir: await directory() })
+    const slow = await events(device, '?sessionId=slow')
+    const quick = await events(device, '?sessionId=quick')
+    await vi.waitFor(() => expect(Math.min(slow.length, quick.length)).toBeGreaterThan(0))
+    let finished = 0
+    state.held.set('slow', async () => {
+      await delay(1_800)
+      finished++
+    })
+    let step = 0
+    const change = setInterval(() => {
+      state.text.set('slow', `step ${++step}`)
+      state.notify('slow')
+    }, 20)
+    cleanups.push(async () => clearInterval(change))
+    // Only the first read is waited for. From then on the other session keeps its own pace.
+    await vi.waitFor(() => expect(liveTexts(slow)).toHaveLength(1), { timeout: 5_000 })
+    for (let index = 0; finished < 4; index++) {
+      state.text.set('quick', `quick ${index}`)
+      state.notify('quick')
+      await vi.waitFor(() => expect(liveTexts(quick)).toContain(`quick ${index}`), { timeout: 1_000, interval: 10 })
+    }
+    await vi.waitFor(() => expect(liveTexts(slow)).toHaveLength(4))
+    const steps = liveTexts(slow).map(text => Number(text.slice('step '.length)))
+    expect(steps).toEqual([...new Set(steps)].sort((a, b) => a - b))
+    // Once it rests, the last read brings the last change.
+    clearInterval(change)
+    await vi.waitFor(() => expect(liveTexts(slow).at(-1)).toBe(`step ${step}`), { timeout: 5_000 })
+  })
+
+  it.each([
+    { reader: 'the whole detail', path: 'tasks/slow' },
+    { reader: 'the newest turns', path: 'tasks/slow?history=tail' },
+    { reader: 'the native reader body', path: 'tasks/slow?format=reader-v1' },
+    { reader: 'one native row', path: 'tasks/slow?format=reader-v1&row=latest' },
+    { reader: 'the detail in the answer to a message', path: 'tasks/slow/prompt', prompt: 'hello' },
+  ])('discards a late read when $reader was read meanwhile', async ({ path, prompt }) => {
+    const { state, options } = heldBridge(['slow'])
+    const { device } = await testHost({ ...options, dataDir: await directory() })
+    const slow = await events(device, '?sessionId=slow')
+    await vi.waitFor(() => expect(slow.length).toBeGreaterThan(0))
+    const release = deferred()
+    cleanups.push(async () => release.resolve())
+    state.held.set('slow', () => release.promise)
+    state.text.set('slow', 'older')
+    state.notify('slow')
+    await expect.poll(async () => (await device.json<TrafficSummary>('traffic')).slowReads, { timeout: 5_000 }).toBe(1)
+    // The other reader is answered while the broadcast's read still hangs, and sees the change after it.
+    state.held.delete('slow')
+    state.text.set('slow', 'newer')
+    state.notify('slow')
+    const response = await device.request(
+      path,
+      prompt ? { method: 'POST', headers: { 'x-latch-include': 'detail' }, body: { prompt, requestId: randomUUID() } } : {},
+    )
+    expect(response.status).toBe(200)
+    if (prompt) expect(await response.json()).toMatchObject({ detail: { liveText: 'newer' } })
+    release.resolve()
+    await vi.waitFor(() => expect(liveTexts(slow)).toEqual(['newer']))
+  })
+
+  it.each([
+    { reader: 'the newest turns', path: 'tasks/slow?history=tail' },
+    { reader: 'the native reader body', path: 'tasks/slow?format=reader-v1' },
+  ])('keeps a late read when $reader was only confirmed unchanged meanwhile', async ({ path }) => {
+    const { state, options } = heldBridge(['slow', 'quick'])
+    const { device } = await testHost({ ...options, dataDir: await directory() })
+    const slow = await events(device, '?sessionId=slow')
+    const quick = await events(device, '?sessionId=quick')
+    await vi.waitFor(() => expect(Math.min(slow.length, quick.length)).toBeGreaterThan(0))
+    const etag = (await device.request(path)).headers.get('etag')!
+    expect(etag).toBeTruthy()
+    const release = deferred()
+    cleanups.push(async () => release.resolve())
+    state.held.set('slow', () => release.promise)
+    state.text.set('slow', 'late')
+    state.notify('slow')
+    await expect.poll(async () => (await device.json<TrafficSummary>('traffic')).slowReads, { timeout: 5_000 }).toBe(1)
+    // A poller that already holds what the session held before: it is given no body, so it holds nothing newer.
+    state.held.delete('slow')
+    state.text.set('slow', 'initial')
+    expect((await device.request(path, { headers: { 'if-none-match': etag } })).status).toBe(304)
+    state.text.set('slow', 'late')
+    const reads = state.reads.get('slow')
+    release.resolve()
+    await vi.waitFor(() => expect(liveTexts(slow)).toEqual(['late']))
+    state.text.set('quick', 'next')
+    state.notify('quick')
+    await vi.waitFor(() => expect(liveTexts(quick)).toContain('next'))
+    // Published as read: nothing made the Host read the session again.
+    expect(state.reads.get('slow')).toBe(reads)
+  })
+
+  it.each([
+    { name: 'one 2.5 s block', blocks: [2_500] },
+    { name: 'twenty 300 ms blocks', blocks: Array.from({ length: 20 }, () => 300) },
+  ])('does not count a read of a few loop turns as slow through $name of the Host loop', async ({ blocks }) => {
+    const { state, options } = heldBridge(['busy'])
+    const { device } = await testHost({ ...options, dataDir: await directory() })
+    const busy = await events(device, '?sessionId=busy')
+    await vi.waitFor(() => expect(busy.length).toBeGreaterThan(0))
+    state.held.set('busy', () => loopTurns(20, blocks))
+    state.text.set('busy', 'read through the block')
+    state.notify('busy')
+    await vi.waitFor(() => expect(liveTexts(busy)).toEqual(['read through the block']), { timeout: 10_000 })
+    expect((await device.json<TrafficSummary>('traffic')).slowReads).toBe(0)
   })
 
   it.each([
@@ -681,6 +1038,11 @@ describe('streamed task state', () => {
       await release.promise
       return { summary: waiting, messages: [], approvals: [], cursor: 1, liveText: '' }
     })
+    // The change must land while the snapshot still waits for the reconciliation, however slow this machine is.
+    const setTimer = globalThis.setTimeout
+    const bound = vi
+      .spyOn(globalThis, 'setTimeout')
+      .mockImplementation(((run: () => void, ms?: number) => setTimer(run, ms === 250 ? 60_000 : ms)) as typeof setTimeout)
     const pending = reader.request('snapshot')
     try {
       await Promise.race([
@@ -700,6 +1062,53 @@ describe('streamed task state', () => {
     } finally {
       release.resolve()
       await pending.catch(() => undefined)
+      bound.mockRestore()
+      detail.mockRestore()
+      list.mockRestore()
+    }
+  })
+
+  it('answers a snapshot while notification reconciliation hangs, and schedules push once it reports a change', async () => {
+    const { device } = await testHost({ dataDir: await directory() })
+    const release = deferred()
+    const waiting = {
+      id: 'notification-fixture',
+      harnessId: 'standard',
+      title: 'Waiting fixture',
+      status: 'waiting-approval',
+      updatedAt: '2026-10-24T06:00:00.000Z',
+    } as const
+    const originalList = HarnessHub.prototype.listTasksProven
+    const list = vi.spyOn(HarnessHub.prototype, 'listTasksProven').mockImplementation(async function (this: HarnessHub, scope) {
+      const result = await originalList.call(this, scope)
+      return { ...result, tasks: [...result.tasks, waiting] }
+    })
+    let hung = 0
+    const originalDetail = HarnessHub.prototype.detail
+    const detail = vi.spyOn(HarnessHub.prototype, 'detail').mockImplementation(async function (this: HarnessHub, id) {
+      if (id !== waiting.id) return originalDetail.call(this, id)
+      hung++
+      await release.promise
+      return { summary: waiting, messages: [], approvals: [], cursor: 1, liveText: '' }
+    })
+    const reconcile = vi.spyOn(HostNotificationHub.prototype, 'reconcile').mockReturnValue(true)
+    const push = vi.spyOn(PushChannelDispatcher.prototype, 'schedule').mockReturnValue(undefined)
+    try {
+      for (let index = 0; index < 5; index++) {
+        const response = await device.request('snapshot', { signal: AbortSignal.timeout(5_000) })
+        expect(response.status).toBe(200)
+        expect(((await response.json()) as AppSnapshot).tasks.map(task => task.id)).toContain(waiting.id)
+      }
+      // The snapshot's own reconciliation and the scheduled one, however many snapshots are read meanwhile.
+      expect(hung).toBeLessThanOrEqual(2)
+      expect(reconcile).not.toHaveBeenCalled()
+      push.mockClear()
+      release.resolve()
+      await vi.waitFor(() => expect(push).toHaveBeenCalled())
+    } finally {
+      release.resolve()
+      push.mockRestore()
+      reconcile.mockRestore()
       detail.mockRestore()
       list.mockRestore()
     }
