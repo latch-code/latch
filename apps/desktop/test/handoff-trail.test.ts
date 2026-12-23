@@ -122,6 +122,15 @@ describe('handoff trail', () => {
     expect(await createHandoffTrail({ directory: linked }).get('sess-1')).toBeUndefined()
   })
 
+  it('keeps a computer’s name within the 80 units the window accepts, without cutting a character in half', async () => {
+    const dir = await directory()
+    const trail = createHandoffTrail({ directory: dir })
+    // 60 emoji are 60 characters and 120 UTF-16 units.
+    const saved = await trail.put({ sourceKey: 'sess-1', hostId: HOST_ID, hostName: '🖥'.repeat(60), mode: 'code', sessionId: 'sess_a' })
+    expect(saved?.hostName).toBe('🖥'.repeat(40))
+    expect(saved!.hostName.length).toBe(80)
+  })
+
   it('never replaces a newer version’s file, and drops a forgotten computer’s entries', async () => {
     const dir = await directory()
     const newer = JSON.stringify({ version: 2, records: { kept: true } })

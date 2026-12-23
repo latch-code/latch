@@ -30,7 +30,7 @@ import { ShellUpdateCheck } from './UpdateCheck.tsx'
 import { WorkbenchPanes } from './WorkbenchPanes.tsx'
 import { HeadComputer, WorkbenchComputer } from './WorkbenchNav.tsx'
 import { ViewSwitch } from './ViewSwitch.tsx'
-import { canOfferCloudHandoff, cloudHandoffSourceKey } from '../handoffs/canOfferCloudHandoff.ts'
+import { canOfferCloudHandoff, cloudHandoffSourceKey, pairedComputerIds } from '../handoffs/canOfferCloudHandoff.ts'
 import { useCloudHandoffTrail } from '../handoffs/handoffStore.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import { defineCopy, plural } from '../core/i18n.ts'
@@ -121,7 +121,7 @@ export function TitleBar({
   const project = startContext && shell.catalog?.workspaces.find(item => item.id !== 'default' && item.id === shell.choice.workspaceId)
   const showCloudHandoff = !embedded && Boolean(onOpenCloudHandoff) && canOfferCloudHandoff(shell)
   // The conversation that was already handed off says so on its own button, also after the app restarted.
-  const handedOff = useCloudHandoffTrail(showCloudHandoff ? cloudHandoffSourceKey(shell) : undefined)
+  const handedOff = useCloudHandoffTrail(showCloudHandoff ? cloudHandoffSourceKey(shell) : undefined, pairedComputerIds(shell))
   // On tablets in sessions the 60px navigation rail carries the view switch; everywhere else the titlebar's lead does.
   const viewInTabletRail = !embedded && shell.viewport === 'tablet' && !board && (sessions || frameOnly)
   // The window has one notification list, this Mac's. Its bell stands in the title row of whichever computer is on stage.

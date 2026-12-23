@@ -118,11 +118,33 @@ function readTrail(sourceKey: string): void {
   trailReads.set(sourceKey, pending)
 }
 
-/** The last successful handoff of this source, or undefined while unknown or when there is none. */
-export function useCloudHandoffTrail(sourceKey: string | undefined): CloudHandoffTrail | undefined {
+/**
+ * The desktop app deletes a removed computer's records from its file and does not tell the page. What the page already
+ * read would keep saying "handed to X" until a reload, so the page drops it when X leaves the list of paired computers.
+ */
+function dropTrailsOfUnpaired(paired: ReadonlySet<string>): void {
+  let changed = false
+  for (const [sourceKey, trail] of trailBySource) {
+    if (!trail || paired.has(trail.hostId)) continue
+    trailBySource.set(sourceKey, null)
+    changed = true
+  }
+  if (changed) emit()
+}
+
+/**
+ * The last successful handoff of this source, or undefined while unknown or when there is none. `paired` is the ids of
+ * the other computers this Mac is paired with, undefined until that list has loaded.
+ */
+export function useCloudHandoffTrail(sourceKey: string | undefined, paired: readonly string[] | undefined): CloudHandoffTrail | undefined {
   useEffect(() => {
     if (sourceKey) readTrail(sourceKey)
   }, [sourceKey])
+  const pairedKey = paired?.join('\0')
+  useEffect(() => {
+    if (pairedKey !== undefined) dropTrailsOfUnpaired(new Set(pairedKey ? pairedKey.split('\0') : []))
+    // A record read after this ran is checked by the next change of the list; `sourceKey` covers a new read.
+  }, [pairedKey, sourceKey])
   return (
     useSyncExternalStore(
       subscribeCloudHandoff,

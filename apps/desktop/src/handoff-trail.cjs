@@ -22,13 +22,22 @@ const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u
 
 const matches = (pattern, value) => typeof value === 'string' && pattern.test(value)
 
+/** At most 80 UTF-16 units, the measure the preload checks by, cut between characters and never inside one. */
+function shortName(text) {
+  let out = ''
+  for (const character of text) {
+    if (out.length + character.length > 80) break
+    out += character
+  }
+  return out.trim()
+}
+
 /** One entry as stored and as returned; anything else in the file is dropped. */
 function cleanEntry(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   if (!matches(SOURCE_KEY, value.sourceKey) || !matches(HOST_ID, value.hostId) || !matches(ISO_TIME, value.at)) return undefined
   if (value.mode !== 'code' && value.mode !== 'agent') return undefined
-  const hostName =
-    typeof value.hostName === 'string' ? [...value.hostName.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, ' ').trim()].slice(0, 80).join('').trim() : ''
+  const hostName = typeof value.hostName === 'string' ? shortName(value.hostName.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, ' ').trim()) : ''
   const sessionId = value.mode === 'code' && matches(SESSION_ID, value.sessionId) ? value.sessionId : undefined
   const agentId = value.mode === 'agent' && matches(AGENT_ID, value.agentId) ? value.agentId : undefined
   // Without the session or Agent there is nothing to open, and the trail would only repeat the computer's name.

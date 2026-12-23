@@ -925,9 +925,11 @@ export class DeviceStore {
     return this.state.devices
       .filter(
         device =>
-          device.native !== undefined
-          && device.credential !== undefined
-          && (device.status === 'active' || device.status === 'review')
+          isNativeListener(device.listener)
+          && !!device.native
+          && !!device.credential
+          // A device under review is view-only, and lock-screen alerts go to active devices only.
+          && device.status === 'active'
           && now - device.native.lastVerifiedAt <= CREDENTIAL_LIFETIME
           && device.scopes.some(scope => scope.startsWith('approve:')),
       )

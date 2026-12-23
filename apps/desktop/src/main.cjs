@@ -1412,8 +1412,8 @@ const CODE_FILE_LIMIT = 4096
  * a code file. The handlers are registered at once; `load` reads the saved list and starts looking at each computer.
  */
 function startComputers({ localHostId, localState, localSnapshot, localRequest, onSnapshot, onChange, onForget }) {
-  const handoffTrail = createHandoffTrail({ directory: app.getPath('userData') })
   const userData = app.getPath('userData')
+  const handoffTrail = createHandoffTrail({ directory: userData })
   const localUi = createLocalUi({ uiDir: resolve(__dirname, '../../../dist/web') })
   const managedSsh = { directory: join(userData, 'latch-ssh'), safeStorage }
   const sshControl = sshControlMod.createSshControl({
