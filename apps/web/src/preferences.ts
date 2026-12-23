@@ -170,6 +170,40 @@ export interface Preferences {
   botWordsDismissed?: boolean
   /** Where the last handoff from this device went and how, to prefill the next one; absent until a handoff succeeds. */
   handoffTarget?: HandoffTargetPreference
+  /**
+   * How each SSH-managed computer was last seen to keep Latch running, by hostId. The desktop app holds this in memory
+   * only, so without it the lid check loses its first row at every relaunch and can call a computer ready that is not.
+   */
+  computerStays?: Record<string, ComputerStays>
+}
+
+type ComputerStays = 'enabled' | 'enabled-no-linger' | 'skipped-external' | 'unavailable' | 'failed'
+const COMPUTER_STAYS = new Set<string>(['enabled', 'enabled-no-linger', 'skipped-external', 'unavailable', 'failed'])
+
+function parseComputerStays(value: unknown): Record<string, ComputerStays> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const out: Record<string, ComputerStays> = {}
+  for (const [hostId, status] of Object.entries(value).slice(0, 16)) {
+    if (/^[a-z2-7]{52}$/u.test(hostId) && typeof status === 'string' && COMPUTER_STAYS.has(status)) out[hostId] = status as ComputerStays
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+/**
+ * Keeps what the list of computers says now about each one's background service, and forgets a computer that is no
+ * longer listed. A computer listed without a status keeps the one seen before.
+ */
+export function rememberComputerStays(computers: ReadonlyArray<{ hostId: string; local: boolean; systemdStatus?: ComputerStays }>): void {
+  const before = snapshot().computerStays ?? {}
+  const next: Record<string, ComputerStays> = {}
+  for (const computer of computers) {
+    if (computer.local) continue
+    const status = computer.systemdStatus ?? before[computer.hostId]
+    if (status) next[computer.hostId] = status
+  }
+  const same =
+    Object.keys(next).length === Object.keys(before).length && Object.entries(next).every(([id, status]) => before[id] === status)
+  if (!same) setPreference('computerStays', next)
 }
 
 interface HandoffTargetPreference {
@@ -244,6 +278,7 @@ export function parsePreferences(raw: string | null): Preferences {
     const item = value as Record<string, unknown>
     const sidebarNav = parseSidebarNav(item.sidebarNav)
     const handoffTarget = parseHandoffTarget(item.handoffTarget)
+    const computerStays = parseComputerStays(item.computerStays)
     return {
       autoOpenDocuments: typeof item.autoOpenDocuments === 'boolean' ? item.autoOpenDocuments : defaults.autoOpenDocuments,
       diffLayout: item.diffLayout === 'split' ? 'split' : 'unified',
@@ -286,6 +321,7 @@ export function parsePreferences(raw: string | null): Preferences {
       ...(sidebarNav ? { sidebarNav } : {}),
       ...(item.botWordsDismissed === true ? { botWordsDismissed: true } : {}),
       ...(handoffTarget ? { handoffTarget } : {}),
+      ...(computerStays ? { computerStays } : {}),
     }
   } catch {
     return { ...defaults }

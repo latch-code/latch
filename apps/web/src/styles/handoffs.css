@@ -676,6 +676,12 @@ span.topbar-handoff:hover {
   flex: none;
   color: var(--green);
 }
+.cloud-handoff-trail[data-cloud-handoff-trail='waiting'] > svg {
+  color: var(--amber);
+}
+.cloud-handoff-trail[data-cloud-handoff-trail='failed'] > svg {
+  color: var(--red);
+}
 .cloud-handoff-trail > span {
   flex: 1;
   min-width: 0;

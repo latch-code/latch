@@ -1,6 +1,6 @@
 import { SHELL_COPY } from './copy.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
-import { ArrowLeft, CloudCheck, CloudUpload, Store } from 'lucide-react'
+import { ArrowLeft, CloudAlert, CloudCheck, CloudUpload, Store } from 'lucide-react'
 import { useCallback, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -31,6 +31,7 @@ import { WorkbenchPanes } from './WorkbenchPanes.tsx'
 import { HeadComputer, WorkbenchComputer } from './WorkbenchNav.tsx'
 import { ViewSwitch } from './ViewSwitch.tsx'
 import { canOfferCloudHandoff, cloudHandoffSourceKey, pairedComputerIds } from '../handoffs/canOfferCloudHandoff.ts'
+import { handoffNeedsLook, handoffProgress, handoffProgressText } from '../handoffs/handoffProgress.ts'
 import { useCloudHandoffTrail } from '../handoffs/handoffStore.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import { defineCopy, plural } from '../core/i18n.ts'
@@ -43,7 +44,8 @@ const COPY = defineCopy(
     sshTools: 'SSH 终端与端口',
     cloudHandoff: '交给云电脑继续',
     cloudHandoffHint: '交给云电脑继续执行（合盖后仍可在云端运行）',
-    cloudHandedOff: (name: string) => `已交给 ${name}，点按查看或再次交接`,
+    cloudHandedOff: (name: string, progress: string) => `已交给 ${name}${progress ? '，' + progress : ''}。点按查看或再次交接`,
+    cloudHandoffUnconfirmed: (name: string) => `上次交给 ${name} 没有收到确认，可能已经开始。点按查看`,
   },
   {
     waiting: (count: number) => plural(count, { one: '{n} item needs your attention', other: '{n} items need your attention' }),
@@ -52,7 +54,9 @@ const COPY = defineCopy(
     sshTools: 'SSH terminal and ports',
     cloudHandoff: 'Hand off to cloud',
     cloudHandoffHint: 'Hand off to a cloud computer to continue after closing your Mac',
-    cloudHandedOff: (name: string) => `Handed off to ${name}. Click to open it or hand off again`,
+    cloudHandedOff: (name: string, progress: string) =>
+      `Handed off to ${name}${progress ? ': ' + progress : ''}. Click to open it or hand off again`,
+    cloudHandoffUnconfirmed: (name: string) => `The last handoff to ${name} was never confirmed and may have started. Click to look`,
   },
 )
 
@@ -122,6 +126,14 @@ export function TitleBar({
   const showCloudHandoff = !embedded && Boolean(onOpenCloudHandoff) && canOfferCloudHandoff(shell)
   // The conversation that was already handed off says so on its own button, also after the app restarted.
   const handedOff = useCloudHandoffTrail(showCloudHandoff ? cloudHandoffSourceKey(shell) : undefined, pairedComputerIds(shell))
+  // Where it stands over there, from what the directory already keeps of that computer: no request of its own.
+  const handedOffProgress = handedOff
+    ? handoffProgress(
+        handedOff,
+        shell.desktopComputers?.computers.find(item => !item.local && item.hostId === handedOff.hostId),
+      )
+    : 'unknown'
+  const handedOffText = handedOff ? handoffProgressText(handedOffProgress, handedOff.mode) : ''
   // On tablets in sessions the 60px navigation rail carries the view switch; everywhere else the titlebar's lead does.
   const viewInTabletRail = !embedded && shell.viewport === 'tablet' && !board && (sessions || frameOnly)
   // The window has one notification list, this Mac's. Its bell stands in the title row of whichever computer is on stage.
@@ -323,9 +335,16 @@ export function TitleBar({
             {showCloudHandoff && (
               <IconButton
                 label={COPY.cloudHandoff}
-                tooltip={handedOff ? COPY.cloudHandedOff(handedOff.hostName) : COPY.cloudHandoffHint}
-                icon={handedOff ? CloudCheck : CloudUpload}
+                tooltip={
+                  !handedOff
+                    ? COPY.cloudHandoffHint
+                    : handedOff.unconfirmed
+                      ? COPY.cloudHandoffUnconfirmed(handedOff.hostName)
+                      : COPY.cloudHandedOff(handedOff.hostName, handedOffText)
+                }
+                icon={!handedOff ? CloudUpload : handoffNeedsLook(handedOffProgress) ? CloudAlert : CloudCheck}
                 data-cloud-handoff={handedOff ? 'handed-off' : ''}
+                {...(handedOff ? { 'data-cloud-handoff-progress': handedOffProgress } : {})}
                 onClick={onOpenCloudHandoff}
               />
             )}

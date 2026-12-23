@@ -640,6 +640,142 @@ describe('Cross-computer Cloud Handoff main-process bridge', () => {
     })
   })
 
+  it('keeps a request this app timed out on as unconfirmed, and says which refusal the destination gave', async () => {
+    const answers: Array<{ status: number; body: Record<string, unknown> }> = [
+      // What the proxy answers when the 30 s limit ends the request: nothing from the destination, which may still take it.
+      { status: 499, body: { error: 'request-aborted', message: '请求已取消' } },
+      { status: 409, body: { error: 'agent-mention-busy', message: '这位 Agent 正在处理另一轮，请等它停下后再发。' } },
+      { status: 422, body: { error: 'agent-mention-secret', message: '这条消息含有凭据，请移除后再发送。' } },
+    ]
+    const posted: string[] = []
+    const proxy = {
+      handle: vi.fn(async (req: Request) => {
+        const url = new URL(req.url)
+        if (url.pathname === '/link/api/handoff-target') return new Response(JSON.stringify(makeTargetPayload()), { status: 200 })
+        if (req.method === 'POST' && url.pathname === '/link/api/agent-deliveries') {
+          posted.push(((await req.json()) as { requestId: string }).requestId)
+          const answer = answers.shift()!
+          return new Response(JSON.stringify(answer.body), { status: answer.status })
+        }
+        return new Response('not found', { status: 404 })
+      }),
+    }
+    const pushes: Array<{ sourceKey: string; state?: string }> = []
+    const handler = createSessionHandoffHandler({
+      senderOf: () => ({ kind: 'full' }),
+      gestureOf: () => true,
+      proxyFor: () => proxy,
+      confirm: vi.fn(async () => true),
+      onPendingChanged: (sourceKey: string, entry: { state?: string } | null) =>
+        pushes.push({ sourceKey, ...(entry?.state ? { state: entry.state } : {}) }),
+    })
+    const input = (requestId: string, sourceKey: string) => ({
+      hostId: HOST_ID,
+      mode: 'agent',
+      requestId,
+      agentId: AGENT_ID,
+      text: '继续这项任务',
+      sourceKey,
+    })
+
+    const timedOut = await handler(makeEvent(), 'handoff', input(REQUEST_ID, 'sess-a'))
+    // Not a refusal: the same request id stays, so a retry looks the request up before it sends anything again.
+    expect(timedOut).toMatchObject({ ok: false, error: 'handoff-unknown', unknown: true })
+    expect(pushes.at(-1)).toEqual({ sourceKey: 'sess-a', state: 'unknown' })
+    expect((await handler(makeEvent(), 'pending', { sourceKey: 'sess-a' })).pending).toMatchObject({
+      requestId: REQUEST_ID,
+      state: 'unknown',
+    })
+
+    const busy = await handler(makeEvent(), 'handoff', input('22222222-2222-3333-4444-555555555555', 'sess-b'))
+    expect(busy).toMatchObject({ ok: false, error: 'agent-mention-busy' })
+    expect(busy.message).toContain('正在处理另一轮')
+    expect(pushes.at(-1)).toEqual({ sourceKey: 'sess-b', state: 'rejected' })
+
+    const secret = await handler(makeEvent(), 'handoff', input('33333333-2222-3333-4444-555555555555', 'sess-c'))
+    expect(secret).toMatchObject({ ok: false, error: 'agent-mention-secret' })
+    expect(secret.message).toContain('凭据')
+    expect(posted).toEqual([REQUEST_ID, '22222222-2222-3333-4444-555555555555', '33333333-2222-3333-4444-555555555555'])
+  })
+
+  it('marks a handoff that got no answer beside what was confirmed, across a restart, and takes off only that request’s mark', async () => {
+    const { createHandoffTrail } = require('../src/handoff-trail.cjs') as {
+      createHandoffTrail(options: { directory: string }): { get(sourceKey: string): Promise<Record<string, unknown> | undefined> }
+    }
+    const { mkdtemp, readFile, rm } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const directory = await mkdtemp(join(tmpdir(), 'latch-handoff-unconfirmed-'))
+    const ids = ['11111111-2222-3333-4444-555555555555', '22222222-2222-3333-4444-555555555555', '33333333-2222-3333-4444-555555555555']
+    try {
+      const running = (requestId: string) => ({ status: 200, body: { requestId, targetAgentId: AGENT_ID, status: 'running' } })
+      const silent = { status: 499, body: { error: 'request-aborted' } }
+      const answers = [running(REQUEST_ID), silent, silent, { status: 409, body: { error: 'agent-mention-busy' } }, running(ids[2]!)]
+      const proxy = {
+        handle: vi.fn(async (req: Request) => {
+          const url = new URL(req.url)
+          if (url.pathname === '/link/api/handoff-target') return new Response(JSON.stringify(makeTargetPayload()), { status: 200 })
+          if (req.method === 'POST' && url.pathname === '/link/api/agent-deliveries') {
+            const answer = answers.shift()!
+            return new Response(JSON.stringify(answer.body), { status: answer.status })
+          }
+          return new Response('not found', { status: 404 })
+        }),
+      }
+      const options = { senderOf: () => ({ kind: 'full' }), gestureOf: () => true, proxyFor: () => proxy, confirm: vi.fn(async () => true) }
+      const start = () => createSessionHandoffHandler({ ...options, trail: createHandoffTrail({ directory }) })
+      const input = (requestId: string, sourceKey: string) => ({
+        hostId: HOST_ID,
+        mode: 'agent',
+        requestId,
+        agentId: AGENT_ID,
+        text: '继续这项任务',
+        sourceKey,
+      })
+      const trailOf = async (handler: ReturnType<typeof start>, sourceKey: string) =>
+        (await handler(makeEvent(), 'trail', { sourceKey })).trail
+      const onDisk = async () => readFile(join(directory, 'handoff-trail.json'), 'utf8').catch(() => '')
+
+      // Handed off and confirmed, then handed off again with no answer: the mark shows in front of the first handoff.
+      const handler = start()
+      expect(await handler(makeEvent(), 'handoff', input(REQUEST_ID, 'sess-a'))).toMatchObject({ ok: true })
+      expect(await handler(makeEvent(), 'discard', { sourceKey: 'sess-a', requestId: REQUEST_ID })).toEqual({ ok: true })
+      expect(await trailOf(handler, 'sess-a')).not.toHaveProperty('unconfirmed')
+      expect(await handler(makeEvent(), 'handoff', input(ids[0]!, 'sess-a'))).toMatchObject({ ok: false, unknown: true })
+      await vi.waitFor(async () => expect(await onDisk()).toContain('"unconfirmed"'))
+      expect(await onDisk()).not.toContain('继续这项任务')
+
+      // The app quits here: the request and its brief are gone, the mark is not.
+      const restarted = start()
+      expect((await restarted(makeEvent(), 'pending', { sourceKey: 'sess-a' })).pending).toBeUndefined()
+      const marked = await trailOf(restarted, 'sess-a')
+      expect(marked).toMatchObject({ sourceKey: 'sess-a', hostId: HOST_ID, mode: 'agent', agentId: AGENT_ID, unconfirmed: true })
+      expect(marked).not.toHaveProperty('requestId')
+
+      // Letting that request go takes its mark off, and the confirmed handoff under it shows again.
+      expect(await handler(makeEvent(), 'discard', { sourceKey: 'sess-a', requestId: ids[0] })).toEqual({ ok: true })
+      const confirmed = await trailOf(handler, 'sess-a')
+      expect(confirmed).toMatchObject({ agentId: AGENT_ID })
+      expect(confirmed).not.toHaveProperty('unconfirmed')
+
+      // Another request on the same source that is refused outright says nothing about the unanswered one.
+      expect(await handler(makeEvent(), 'handoff', input(ids[0]!, 'sess-b'))).toMatchObject({ ok: false, unknown: true })
+      await vi.waitFor(async () => expect(await trailOf(handler, 'sess-b')).toMatchObject({ unconfirmed: true }))
+      await vi.waitFor(async () => expect(await onDisk()).toContain('sess-b'))
+      const later = start()
+      expect(await later(makeEvent(), 'handoff', input(ids[1]!, 'sess-b'))).toMatchObject({ ok: false, error: 'agent-mention-busy' })
+      expect(await later(makeEvent(), 'discard', { sourceKey: 'sess-b', requestId: ids[1] })).toEqual({ ok: true })
+      expect(await trailOf(later, 'sess-b')).toMatchObject({ unconfirmed: true })
+
+      // A confirmed handoff of that source is where it went: the mark is replaced.
+      expect(await later(makeEvent(), 'handoff', input(ids[2]!, 'sess-b'))).toMatchObject({ ok: true })
+      await vi.waitFor(async () => expect(await trailOf(later, 'sess-b')).not.toHaveProperty('unconfirmed'))
+      expect(await trailOf(later, 'sess-b')).toMatchObject({ agentId: AGENT_ID })
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it('verifies existing agent delivery by requestId before reposting on retry', async () => {
     const calls: string[] = []
     let dropFirstPost = true

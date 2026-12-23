@@ -12,11 +12,14 @@ interface TrailEntry {
   mode: 'code' | 'agent'
   sessionId?: string
   agentId?: string
+  unconfirmed?: true
   at: string
 }
 interface Trail {
   get(sourceKey: string): Promise<TrailEntry | undefined>
   put(entry: Record<string, unknown>): Promise<TrailEntry | undefined>
+  mark(entry: Record<string, unknown>): Promise<TrailEntry | undefined>
+  unmark(sourceKey: string, requestId: string): Promise<boolean>
   remove(sourceKey: string): Promise<boolean>
   removeHost(hostId: string): Promise<number>
   settled(): Promise<void>
@@ -96,6 +99,45 @@ describe('handoff trail', () => {
     expect(entries).toHaveLength(200)
     expect(entries.at(-1)).toEqual(again)
     expect(entries.filter(entry => entry.sourceKey === 'sess-1')).toHaveLength(1)
+  })
+
+  it('keeps an unanswered request’s mark beside the confirmed handoff, by request, and drops both with the source or its computer', async () => {
+    const dir = await directory()
+    const other = 'c'.repeat(52)
+    const first = '11111111-2222-3333-4444-555555555555'
+    const second = '22222222-2222-3333-4444-555555555555'
+    const trail = createHandoffTrail({ directory: dir })
+    await trail.put({ sourceKey: 'sess-1', hostId: HOST_ID, hostName: 'box', mode: 'code', sessionId: 'sess_done' })
+    // A mark needs the request it stands for; the brief is not a field it has.
+    expect(await trail.mark({ sourceKey: 'sess-1', hostId: other, hostName: 'far', mode: 'code' })).toBeUndefined()
+    const marked = await trail.mark({ sourceKey: 'sess-1', hostId: other, hostName: 'far', mode: 'code', requestId: first, text: '说明' })
+    expect(marked).toMatchObject({ sourceKey: 'sess-1', hostId: other, unconfirmed: true })
+    expect(marked).not.toHaveProperty('text')
+    expect(marked).not.toHaveProperty('requestId')
+    await trail.settled()
+    const file = await readFile(join(dir, 'handoff-trail.json'), 'utf8')
+    expect(file).toContain(first)
+    expect(file).not.toContain('说明')
+
+    // Read back after a restart; another request's settling does not take it off, its own does.
+    const reopened = createHandoffTrail({ directory: dir })
+    expect(await reopened.get('sess-1')).toMatchObject({ hostId: other, unconfirmed: true })
+    expect(await reopened.unmark('sess-1', second)).toBe(false)
+    expect(await reopened.get('sess-1')).toMatchObject({ unconfirmed: true })
+    expect(await reopened.unmark('sess-1', first)).toBe(true)
+    expect(await reopened.get('sess-1')).toEqual(expect.objectContaining({ hostId: HOST_ID, sessionId: 'sess_done' }))
+    expect(await reopened.get('sess-1')).not.toHaveProperty('unconfirmed')
+
+    // Forgetting the computer it was sent to takes the mark and leaves the other computer's handoff.
+    await reopened.mark({ sourceKey: 'sess-1', hostId: other, hostName: 'far', mode: 'code', requestId: second })
+    expect(await reopened.removeHost(other)).toBe(1)
+    expect(await reopened.get('sess-1')).toMatchObject({ hostId: HOST_ID, sessionId: 'sess_done' })
+    // Forgetting the source takes both.
+    await reopened.mark({ sourceKey: 'sess-1', hostId: other, hostName: 'far', mode: 'code', requestId: second })
+    expect(await reopened.remove('sess-1')).toBe(true)
+    expect(await reopened.get('sess-1')).toBeUndefined()
+    await reopened.settled()
+    expect(await createHandoffTrail({ directory: dir }).get('sess-1')).toBeUndefined()
   })
 
   it('reads a malformed, oversized or linked file as no trail and refuses entries with nothing to open', async () => {

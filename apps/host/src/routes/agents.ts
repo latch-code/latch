@@ -129,6 +129,19 @@ const avatarUpload = z.strictObject({
 /** Opening an Agent's chat: its process may start before the person writes. */
 const WARM = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/warm$/u
 const MENTION_RECEIPT = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/mentions\/by-request\/([A-Za-z0-9_-]{8,128})$/u
+/**
+ * The refusals a paired computer may tell apart. Two are about the words it sent itself; a busy Agent is something its
+ * own list of this computer's Agents already shows. Every other failure stays one code: why this Host refused is its own.
+ */
+const BUSY_REFUSAL = { code: 'agent-mention-busy', message: '这位 Agent 正在处理另一轮，请等它停下后再发。' }
+const REFERENCE_REFUSALS: Record<string, { code: string; message: string } | undefined> = {
+  'agent-mention-expired': { code: 'agent-mention-expired', message: '工作电脑未返回可用回执。' },
+  'agent-mention-secret': { code: 'agent-mention-secret', message: '这条消息含有凭据，请移除后再发送。' },
+  'agent-mention-reference': { code: 'agent-mention-reference', message: '提及只发送文字，请先移除会话引用。' },
+  'task-running': BUSY_REFUSAL,
+  'agent-chat-starting': BUSY_REFUSAL,
+  'agent-chat-move-pending': BUSY_REFUSAL,
+}
 /** A paired computer follows the turn by identity. Its answer, failures and approval details stay on this Host. */
 function mentionReference(mention: AgentMention, includeReply = false, includeLive = false) {
   const { id, requestId, sourceAgentId, targetAgentId, initiator, text, status, canRetry, targetSessionId, targetMessageId, reply, live } =
@@ -268,8 +281,8 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         } catch (cause) {
           if (!reference) throw cause
           const status = cause instanceof AppError ? cause.status : cause instanceof z.ZodError ? 400 : 500
-          const expired = cause instanceof AppError && cause.code === 'agent-mention-expired'
-          throw new AppError(status, expired ? 'agent-mention-expired' : 'agent-mention-unavailable', '工作电脑未返回可用回执。')
+          const refusal = cause instanceof AppError ? REFERENCE_REFUSALS[cause.code] : undefined
+          throw new AppError(status, refusal?.code ?? 'agent-mention-unavailable', refusal?.message ?? '工作电脑未返回可用回执。')
         }
       }
       if (delivery) {

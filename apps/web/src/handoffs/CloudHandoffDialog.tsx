@@ -7,7 +7,7 @@ import { defineCopy } from '../core/i18n.ts'
 import { isUncertain } from '../core/api.ts'
 import { currentShell, shellComputers } from '../core/shell.ts'
 import { dateTime, isActive } from '../format.ts'
-import { readPreferences, setPreference } from '../preferences.ts'
+import { readPreferences, rememberComputerStays, setPreference, usePreferences } from '../preferences.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import {
   clearPendingCloudHandoff,
@@ -19,6 +19,7 @@ import {
   type AgentDeliveryStatus,
   type HandoffMode,
 } from './handoffStore.ts'
+import { handoffNeedsLook, handoffProgress, handoffProgressText } from './handoffProgress.ts'
 import { lidCheck } from './lidCheck.ts'
 import { LidCheckPanel } from './LidCheckPanel.tsx'
 import { combineSourceWork, leavesWorkBehind, sameCommit, sourceWork, type SourceWork } from './sourceWork.ts'
@@ -113,6 +114,9 @@ const COPY = defineCopy(
     verifySameRequest: '按原请求核对状态',
     discardRequest: '放弃',
     doneTitle: '目标云电脑已开始执行',
+    doneCompletedTitle: '云端 Agent 已完成这一轮',
+    agentBusyTag: '正在执行',
+    agentBusy: (name: string) => `${name} 正在处理另一轮。它一次只接一轮，现在交接会被拒绝。等它停下，或换一位 Agent。`,
     waitingApprovalTitle: '云端 Agent 正在等待审批',
     failedTitle: '云端 Agent 执行未成功',
     doneCodeDetail: (name: string, hasSession: boolean) =>
@@ -133,8 +137,10 @@ const COPY = defineCopy(
     doneClose: '留在当前页面',
     fallbackTitle: '云端交接任务',
     serverTag: 'Linux Server',
-    trailLine: (when: string, name: string, agent: boolean) =>
-      `上次交接：${when} 交给 ${name}（${agent ? '云端 Agent 接手' : '云端 Code 会话'}）`,
+    trailLine: (when: string, name: string, agent: boolean, progress: string) =>
+      `上次交接：${when} 交给 ${name}（${agent ? '云端 Agent 接手' : '云端 Code 会话'}）${progress ? '，' + progress : ''}`,
+    trailUnconfirmed: (when: string, name: string) =>
+      `${when} 交给 ${name} 的那次没有收到确认，可能已经在那边开始。再次交接前先去那台电脑看一眼，以免重复。`,
     trailOpen: '打开',
     trailForget: '不再显示',
     trailForgetTip: '只清除这条记录，不影响那台电脑上的任务。',
@@ -209,6 +215,10 @@ const COPY = defineCopy(
     verifySameRequest: 'Verify request status',
     discardRequest: 'Discard',
     doneTitle: 'Started on cloud computer',
+    doneCompletedTitle: 'The cloud Agent finished this turn',
+    agentBusyTag: 'busy',
+    agentBusy: (name: string) =>
+      `${name} is busy with another turn. It takes one turn at a time, so a handoff now is refused. Wait for it to stop, or pick another Agent.`,
     waitingApprovalTitle: 'Cloud Agent is waiting for approval',
     failedTitle: 'Cloud Agent did not succeed',
     doneCodeDetail: (name: string, hasSession: boolean) =>
@@ -228,8 +238,10 @@ const COPY = defineCopy(
     jumpToCloud: 'Switch to cloud computer',
     jumpToApprove: 'Approve on cloud computer',
     doneClose: 'Stay here',
-    trailLine: (when: string, name: string, agent: boolean) =>
-      `Last handoff: ${when}, to ${name} (${agent ? 'cloud Agent' : 'cloud Code session'})`,
+    trailLine: (when: string, name: string, agent: boolean, progress: string) =>
+      `Last handoff: ${when}, to ${name} (${agent ? 'cloud Agent' : 'cloud Code session'})${progress ? ': ' + progress : ''}`,
+    trailUnconfirmed: (when: string, name: string) =>
+      `The handoff to ${name} at ${when} was never confirmed and may have started there. Look on that computer before handing off again, so the work is not started twice.`,
     trailOpen: 'Open',
     trailForget: 'Hide',
     trailForgetTip: 'Removes this note only. The task on that computer is not affected.',
@@ -581,14 +593,25 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
     activeMode === 'agent' && activeAgentId && inspected?.hostId === effectiveHostId && !availableAgents.some(a => a.id === activeAgentId),
   )
 
+  // An Agent has one chat and takes one turn at a time: say so before the destination refuses. From the directory, so
+  // it is as fresh as the sidebar and costs nothing; the destination's own answer still decides.
+  const busyAgents = useMemo(
+    () => new Set((selectedComputer?.agents ?? []).filter(a => a.status === 'running' || a.status === 'waiting').map(a => a.id)),
+    [selectedComputer?.agents],
+  )
+
   const selectionInvalid = workspaceInvalid || folderRemoved || folderSelectionRequired || harnessInvalid || agentInvalid
   // Only the inspection says whether a phone is paired: the directory's snapshot leaves that out, so falling back to
   // it would call a current Latch an old one until the inspection answered, and for good when it failed.
   const reachability = inspected?.hostId === effectiveHostId ? inspected.reachability : undefined
-  const lid = useMemo(
-    () => lidCheck({ reachability, ...(selectedComputer?.systemdStatus ? { systemdStatus: selectedComputer.systemdStatus } : {}) }),
-    [reachability, selectedComputer?.systemdStatus],
-  )
+  // The desktop app knows a computer's background service only since it was last set up or looked at in this run.
+  // What this device saw before stands in after a relaunch, so the row does not vanish and take a "not ready" with it.
+  useEffect(() => {
+    if (shell.desktopComputers) rememberComputerStays(shell.desktopComputers.computers)
+  }, [shell.desktopComputers])
+  const rememberedStays = usePreferences().computerStays
+  const staysStatus = selectedComputer?.systemdStatus ?? (effectiveHostId ? rememberedStays?.[effectiveHostId] : undefined)
+  const lid = useMemo(() => lidCheck({ reachability, ...(staysStatus ? { systemdStatus: staysStatus } : {}) }), [reachability, staysStatus])
   const canRun = targetOnline && (inspected?.hostId === effectiveHostId ? inspected.canRun : selectedComputer?.canRun !== false)
   const briefCharCount = useMemo(() => [...activeBrief.trim()].length, [activeBrief])
 
@@ -704,6 +727,7 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
 
   const trail = useCloudHandoffTrail(sourceKey, pairedComputerIds(shell))
   const trailComputer = trail ? computers.find(item => !item.local && item.hostId === trail.hostId) : undefined
+  const trailProgress = trail ? handoffProgress(trail, trailComputer) : 'unknown'
   const openTrail = useCallback(() => {
     if (!trail) return
     onClose()
@@ -823,7 +847,15 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
         <div className="cloud-handoff-done" data-cloud-handoff-done={doneIsFailed ? 'failed' : doneIsApproval ? 'waiting-approval' : 'ok'}>
           <div className="cloud-handoff-done-head">
             <Icon icon={doneIsFailed ? AlertCircle : doneIsApproval ? ShieldAlert : CheckCircle2} size={20} />
-            <strong>{doneIsFailed ? COPY.failedTitle : doneIsApproval ? COPY.waitingApprovalTitle : COPY.doneTitle}</strong>
+            <strong>
+              {doneIsFailed
+                ? COPY.failedTitle
+                : doneIsApproval
+                  ? COPY.waitingApprovalTitle
+                  : done.mode === 'agent' && done.status === 'completed'
+                    ? COPY.doneCompletedTitle
+                    : COPY.doneTitle}
+            </strong>
           </div>
           {doneIsFailed ? (
             <InlineNotice tone="error">{COPY.doneAgentDetail(done.hostName, done.status, done.failure)}</InlineNotice>
@@ -858,11 +890,20 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
       ) : (
         <div className="cloud-handoff-body">
           {trail && !locked && (
-            <div className="cloud-handoff-trail" data-cloud-handoff-trail="">
-              <Icon icon={CheckCircle2} size={14} />
-              <span>{COPY.trailLine(dateTime(trail.at), trailComputer?.name ?? trail.hostName, trail.mode === 'agent')}</span>
+            <div className="cloud-handoff-trail" data-cloud-handoff-trail={trailProgress}>
+              <Icon icon={handoffNeedsLook(trailProgress) ? AlertCircle : CheckCircle2} size={14} />
+              <span>
+                {trail.unconfirmed
+                  ? COPY.trailUnconfirmed(dateTime(trail.at), trailComputer?.name ?? trail.hostName)
+                  : COPY.trailLine(
+                      dateTime(trail.at),
+                      trailComputer?.name ?? trail.hostName,
+                      trail.mode === 'agent',
+                      handoffProgressText(trailProgress, trail.mode),
+                    )}
+              </span>
               {trailComputer && (
-                <Button size="xs" variant="secondary" onClick={openTrail}>
+                <Button size="xs" variant={handoffNeedsLook(trailProgress) ? 'primary' : 'secondary'} onClick={openTrail}>
                   {COPY.trailOpen}
                 </Button>
               )}
@@ -1085,10 +1126,15 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
                       onChange={event => setAgentId(event.target.value)}>
                       {availableAgents.map(agent => (
                         <option key={agent.id} value={agent.id}>
-                          {agent.name}
+                          {busyAgents.has(agent.id) ? `${agent.name}（${COPY.agentBusyTag}）` : agent.name}
                         </option>
                       ))}
                     </select>
+                  )}
+                  {!locked && activeAgentId && busyAgents.has(activeAgentId) && (
+                    <InlineNotice tone="warn">
+                      {COPY.agentBusy(availableAgents.find(agent => agent.id === activeAgentId)?.name ?? '')}
+                    </InlineNotice>
                   )}
                 </div>
               )}

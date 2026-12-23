@@ -53,6 +53,10 @@ const COPY = defineCopy(
     sending: '请求正在向目标云端 Agent 投递，尚未确认开始执行。请稍候点击「刷新核对状态」。',
     unknown: '请求已发出但未确认目标电脑处理结果。请保持原请求号核对或重试，避免重复创建任务。',
     failed: '云端交接未能启动，请检查目标电脑状态后重试。',
+    agentBusy: '那位 Agent 正在处理另一轮，这次没有交接出去。等它停下再试，或换一位 Agent。',
+    briefSecret: '交接说明里可能含有密钥或其他凭据，目标电脑没有接收。请删掉后再交接。',
+    briefReference: '交接说明里含有会话引用，交接只发送文字。请删掉引用后再交接。',
+    harnessUnconfirmed: '目标电脑上还没有确认过这个 Harness。请先在那台电脑上用它开始一个会话，再交接。',
   },
   {
     forbidden: 'Start cloud handoff from this Mac’s main window.',
@@ -72,6 +76,10 @@ const COPY = defineCopy(
     sending: 'Delivering to the cloud Agent; execution has not been confirmed yet. Refresh status to verify.',
     unknown: 'The delivery outcome is unconfirmed. Verify or retry with the same request ID to avoid duplicating work.',
     failed: 'Could not start the cloud handoff. Check the destination computer and retry.',
+    agentBusy: 'That Agent is busy with another turn, so nothing was handed off. Try again once it stops, or pick another Agent.',
+    briefSecret: 'The brief may contain a key or another credential, so the destination did not take it. Remove it and hand off again.',
+    briefReference: 'The brief contains a session reference, and a handoff sends text only. Remove it and hand off again.',
+    harnessUnconfirmed: 'This Harness has not been confirmed on the destination. Start a session with it there first, then hand off.',
   },
 )
 
@@ -81,6 +89,15 @@ const COPY = defineCopy(
  * @param {Record<string, unknown>} [extra]
  */
 const fail = (error, message, extra) => ({ ok: false, error, message, ...(extra ?? {}) })
+/** What the destination said no to, where it says which: the person can act on these without opening that computer. */
+function refusalMessage(code) {
+  if (code === 'worktree-folder-missing') return COPY.folderMissing
+  if (code === 'agent-mention-busy') return COPY.agentBusy
+  if (code === 'agent-mention-secret') return COPY.briefSecret
+  if (code === 'agent-mention-reference') return COPY.briefReference
+  if (code === 'harness-unconfirmed') return COPY.harnessUnconfirmed
+  return COPY.failed
+}
 function changedBaseline(baseline, retry = false) {
   const sha = baseline?.commit ?? baseline?.fullCommit
   const short = matches(SHORT_SHA, sha) ? sha.slice(0, 12) : undefined
@@ -468,7 +485,11 @@ function createSessionHandoffHandler({ senderOf, gestureOf, proxyFor, confirm, l
       if (existing) {
         pendingBySource.delete(sourceKey)
         if (existing.requestId) confirmedRequests.delete(existing.requestId)
-        notifyPending(sourceKey, null)
+        // The person let this request go: its "may have started" mark goes with it, before the page is told and reads
+        // the trail again. A confirmed handoff of this source, and another request's mark, stay.
+        if (trail && existing.requestId) await trail.unmark(sourceKey, existing.requestId).catch(() => {})
+        // A handoff reserved while that was written is the page's news now, not this.
+        if (!pendingBySource.has(sourceKey)) notifyPending(sourceKey, null)
       }
       return { ok: true }
     }
@@ -563,6 +584,15 @@ function createSessionHandoffHandler({ senderOf, gestureOf, proxyFor, confirm, l
       }
       rememberPending(sourceKey, reservation)
     }
+    // No answer came: the destination may have taken it. Kept on disk without the brief, so a restart still says so.
+    const markUnconfirmed = () => {
+      if (!trail) return
+      void trail.mark({ sourceKey, hostId, hostName, mode, ...(mode === 'agent' ? { agentId } : {}), requestId }).catch(() => {})
+    }
+    /** A definite answer that is not a handoff: the mark of this request goes, and nothing else on the source. */
+    const clearUnconfirmed = () => {
+      if (trail) void trail.unmark(sourceKey, requestId).catch(() => {})
+    }
     const updatePendingFromResult = (result, baselineOverride) => {
       if (!sourceKey) return result
       // A delivery the destination refused or dropped was not handed off; one that runs, waits or finished was.
@@ -577,7 +607,7 @@ function createSessionHandoffHandler({ senderOf, gestureOf, proxyFor, confirm, l
             ...(mode === 'agent' ? { agentId: result.agentId ?? agentId } : {}),
           })
           .catch(() => {})
-      }
+      } else if (result.ok) clearUnconfirmed()
       const currentPending = pendingBySource.get(sourceKey)
       if (!stillCurrent()) return result
       const base = {
@@ -608,7 +638,9 @@ function createSessionHandoffHandler({ senderOf, gestureOf, proxyFor, confirm, l
           ...(result.sessionId ? { sessionId: result.sessionId } : {}),
           status: 'sending',
         })
+        markUnconfirmed()
       } else if (result.unknown || retry === true) {
+        markUnconfirmed()
         rememberPending(sourceKey, {
           ...base,
           state: existingPending?.state === 'sending' && result.error === 'unavailable' ? 'sending' : 'unknown',
@@ -663,12 +695,13 @@ function createSessionHandoffHandler({ senderOf, gestureOf, proxyFor, confirm, l
         return unknown(baseline)
       }
       const { status, json } = response
-      if (status === 408 || status >= 500 || status < 200 || (status >= 300 && status < 400)) return unknown(baseline)
+      // 499 is this app giving up on its own request (the 30 s limit), not an answer: the destination may still take it.
+      if (status === 408 || status === 499 || status >= 500 || status < 200 || (status >= 300 && status < 400)) return unknown(baseline)
       if (status >= 400) {
         if (isCode && status === 409 && json?.error === 'baseline-changed')
           return settle(changedBaseline(json.baseline, retry === true), baseline)
         const code = matches(/^[a-z0-9-]{1,40}$/u, json?.error) ? json.error : 'handoff-failed'
-        return settle(fail(code, code === 'worktree-folder-missing' ? COPY.folderMissing : COPY.failed, retryUnknownExtra), baseline)
+        return settle(fail(code, refusalMessage(code), retryUnknownExtra), baseline)
       }
       if (json?.requestId !== undefined && json.requestId !== requestId) return unknown(baseline)
       if (!isCode) {
