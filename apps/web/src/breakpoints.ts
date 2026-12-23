@@ -21,10 +21,25 @@ export const usesDrawer = (viewport: Viewport) => viewport === 'tablet'
 
 const queries = [`(min-width: ${BREAKPOINTS.md}px)`, `(min-width: ${BREAKPOINTS.lg}px)`, `(min-width: ${BREAKPOINTS.xl}px)`]
 
+const lists = new Map<string, MediaQueryList>()
+let matcher: typeof window.matchMedia | undefined
+/** One live list per query, shared by every control: each asks again whenever it is drawn. */
+function mediaList(query: string): MediaQueryList {
+  if (matcher !== window.matchMedia) {
+    matcher = window.matchMedia
+    lists.clear()
+  }
+  const known = lists.get(query)
+  if (known) return known
+  const made = window.matchMedia(query)
+  lists.set(query, made)
+  return made
+}
+
 function subscribeTo(list: string[]) {
   return (changed: () => void) => {
     if (typeof window === 'undefined' || !window.matchMedia) return () => {}
-    const media = list.map(query => window.matchMedia(query))
+    const media = list.map(mediaList)
     for (const item of media) item.addEventListener('change', changed)
     return () => {
       for (const item of media) item.removeEventListener('change', changed)
@@ -35,7 +50,7 @@ function subscribeTo(list: string[]) {
 const subscribeViewport = subscribeTo(queries)
 function currentViewport(): Viewport {
   if (typeof window === 'undefined' || !window.matchMedia) return 'desktop'
-  const [md, lg, xl] = queries.map(query => window.matchMedia(query).matches)
+  const [md, lg, xl] = queries.map(query => mediaList(query).matches)
   return xl ? 'desktop' : lg ? 'laptop' : md ? 'tablet' : 'phone'
 }
 
@@ -45,7 +60,7 @@ export function useViewport(): Viewport {
 
 const coarseQuery = '(pointer: coarse)'
 const subscribeCoarse = subscribeTo([coarseQuery])
-const currentCoarse = () => typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia(coarseQuery).matches
+const currentCoarse = () => typeof window !== 'undefined' && !!window.matchMedia && mediaList(coarseQuery).matches
 
 /** Touch-first devices: Enter inserts a newline and hover-only controls stay visible. */
 export function useCoarsePointer(): boolean {

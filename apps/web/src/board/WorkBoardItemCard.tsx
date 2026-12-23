@@ -166,7 +166,7 @@ export interface ItemCardProps {
   card: ItemCard
   shell: ShellState
   marked: boolean
-  menu: MenuSection[]
+  menu: () => MenuSection[]
   write: ItemWriteState | undefined
   /** The 待办's page on the board. */
   onOpenItem: (item: WorkItemSummary) => void
@@ -255,7 +255,9 @@ export const WorkBoardItemCard = memo(function WorkBoardItemCard({
           <PriorityMark task={item} />
           <Icon icon={ListTodo} size={14} className="work-board-item-glyph" />
           <span className="work-board-card-title">{title}</span>
-          <time dateTime={updatedAt}>{relativeTime(updatedAt, new Date(now))}</time>
+          <time className="work-board-card-time" dateTime={updatedAt}>
+            {relativeTime(updatedAt, new Date(now))}
+          </time>
         </span>
         <BoardPlace
           harness={

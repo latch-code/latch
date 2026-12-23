@@ -60,7 +60,7 @@ function Row({
   task: TaskSummary
   shell: ShellState
   marked: boolean
-  menu: MenuSection[]
+  menu: () => MenuSection[]
   onOpen: (id: string) => void
   /** A session of the 待办 above it. */
   nested?: boolean
@@ -141,7 +141,7 @@ function ItemRow({
   card: ItemCard
   shell: ShellState
   marked: string | null
-  menu: MenuSection[]
+  menu: () => MenuSection[]
   sessionMenu: (task: TaskSummary) => MenuSection[]
   write: ItemWriteState | undefined
   folded: boolean
@@ -240,7 +240,7 @@ function ItemRow({
       </li>
       {!folded
         && sessions.map(task => (
-          <Row key={task.id} task={task} shell={shell} marked={marked === task.id} menu={sessionMenu(task)} onOpen={onOpen} nested />
+          <Row key={task.id} task={task} shell={shell} marked={marked === task.id} menu={() => sessionMenu(task)} onOpen={onOpen} nested />
         ))}
     </>
   )
@@ -373,14 +373,21 @@ export function WorkBoardTable({
             card.kind === 'proposal' ? (
               <ProposalRow key={card.id} card={card} shell={shell} onReview={onReview} />
             ) : card.kind === 'session' ? (
-              <Row key={card.id} task={card.task} shell={shell} marked={marked === card.id} menu={menuFor(card.task)} onOpen={onOpen} />
+              <Row
+                key={card.id}
+                task={card.task}
+                shell={shell}
+                marked={marked === card.id}
+                menu={() => menuFor(card.task)}
+                onOpen={onOpen}
+              />
             ) : (
               <ItemRow
                 key={card.id}
                 card={card}
                 shell={shell}
                 marked={marked}
-                menu={itemMenu(card)}
+                menu={() => itemMenu(card)}
                 sessionMenu={menuFor}
                 write={writes.get(card.id)}
                 folded={folded.has(card.id)}

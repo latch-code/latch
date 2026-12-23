@@ -307,6 +307,12 @@
     box-shadow: var(--work-card-shadow);
     transition: box-shadow var(--m-micro) var(--e-micro);
   }
+  /* A card out of view is not drawn: opening the board lays out what is on screen, not every session. A decision's own
+     card draws its ring outside this box, which would clip it. */
+  .work-board-card:not([data-decision]) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 84px;
+  }
   /* The session last opened from the board, or just started from it. */
   .work-board-card[data-marked] {
     box-shadow:
@@ -375,7 +381,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .work-board-card-head time,
+  .work-board-card-time,
   .work-board-row-time {
     flex: none;
     color: var(--faint);
@@ -511,7 +517,7 @@
     }
   }
   /* Over a card's time, the ⋯ takes its place while shown. */
-  .work-board-card:is(:hover, :has(:focus-visible), :has([aria-expanded='true'])) .work-board-card-head time {
+  .work-board-card:is(:hover, :has(:focus-visible), :has([aria-expanded='true'])) .work-board-card-time {
     opacity: 0;
   }
   .work-board-card[data-decision] .work-board-card-actions {
@@ -663,7 +669,7 @@
     order: -1;
     align-items: flex-start;
   }
-  .work-board-item-write[data-state='refused'] > :first-child {
+  .work-board-item-write[data-state='refused'] > .ui-status-word {
     flex: 1 1 auto;
     overflow: visible;
     white-space: normal;
@@ -685,7 +691,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .work-board-item-write > :first-child + * {
+  .work-board-item-write > :nth-child(2) {
     margin-inline-start: auto;
   }
 
@@ -832,6 +838,8 @@
   }
   .work-board-row {
     position: relative;
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 40px;
     border-bottom: 1px solid var(--line);
   }
   .work-board-row .work-board-card-actions {

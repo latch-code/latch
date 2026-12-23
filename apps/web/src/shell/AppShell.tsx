@@ -493,13 +493,13 @@ export function AppShell({
   const backdropEnabled = level !== 'off' && shell.space === 'code' && !shell.underSettings && !shell.marketplace
   const homeBackdrop = backdropEnabled && start
   const referenceDrag = useReferenceDrag(
+    !phone,
     !phone
       && !board
       && route.entry === 'sessions'
       && (start
         ? !!shell.draftReferenceTarget
         : !pendingStart && shell.current?.canReferenceConversation === true && shell.current.summary.id === selectedId),
-    start,
   )
   // Both surfaces can stay mounted. Never redirect a drop if its editor changed during the drag.
   const conversationDrop = useRef<AttachmentReceiver | null>(null)

@@ -698,7 +698,7 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
           card={card}
           shell={shell}
           marked={markedCard(card)}
-          menu={itemMenu(card)}
+          menu={() => itemMenu(card)}
           write={writes.states.get(card.id)}
           onOpenItem={openItem}
           onOpenSession={open}
@@ -729,7 +729,7 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
         marked={marked === task.id}
         delivery={remote ? undefined : delivery.get(task.id)}
         sharedFolder={!remote && !!task.cwd && !task.worktree && sharedFolders.has(task.cwd)}
-        menu={menuFor(task)}
+        menu={() => menuFor(task)}
         onOpen={open}
         decision={!remote && decide ? <WorkbenchDecision task={task} shell={decisionShell} /> : undefined}
         write={remote ? undefined : sessionWrite(task.id)}

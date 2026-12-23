@@ -6,6 +6,7 @@ import { ownTextStart, type Turn } from '../conversation.ts'
 import { overlayDismissed } from '../escapeGrace.ts'
 import { escapeHiddenCharacters } from './VisibleText.tsx'
 import { loadAllHistory, loadOlderHistory } from '../core/sessionHistory.ts'
+import { readAfterCommit } from '../hooks/sharedResize.ts'
 
 const MIN_TURNS = 6
 const PREVIEW_LIMIT = 240
@@ -150,7 +151,7 @@ export const ConversationRail = memo(function ConversationRail({
     }
   }, [])
   // The rows are fixed-height. A reply can change the anchor lookup while leaving all marks in place.
-  useLayoutEffect(keepCurrentInView, [keepCurrentInView, viewIndex, markerOrder])
+  useLayoutEffect(() => readAfterCommit(keepCurrentInView), [keepCurrentInView, viewIndex, markerOrder])
   useEffect(() => {
     const scroller = track.current
     if (!visible || !scroller) return

@@ -384,13 +384,12 @@ function textOf(node: { type: string; value?: string; children?: unknown[] } | u
   return (node.children ?? []).map(child => textOf(child as Parameters<typeof textOf>[0])).join('')
 }
 
-const SourceText = createContext<{
-  source: string
-  offset: number
-  messageId?: string
-  messageAt?: string
-  file?: boolean
-}>({ source: '', offset: 0 })
+const SourceText = createContext<{ source: string; offset: number; file?: boolean }>({ source: '', offset: 0 })
+/**
+ * The message a reply's blocks belong to. Apart from `SourceText`, which is part of each block drawn: a reply's time is
+ * set again as it settles, and a renderer made anew for that would parse every block of it once more.
+ */
+const MessageOrigin = createContext<{ messageId?: string; messageAt?: string }>({})
 /** Whether this Markdown block is already closed before the active streaming tail, allowing media to load mid-stream. */
 const BlockSettled = createContext(true)
 const FrameRenderer = createContext<((input: FrameInput) => ReactNode) | undefined>(undefined)
@@ -410,7 +409,8 @@ function codeClosed(source: string, start: number, end: number): boolean {
 }
 function ClosedCode({ code, language, start, end }: { code: string; language?: string; start?: number; end?: number }) {
   const renderFrame = useContext(FrameRenderer)
-  const { source, offset, messageId, messageAt, file } = useContext(SourceText),
+  const { source, offset, file } = useContext(SourceText),
+    { messageId, messageAt } = useContext(MessageOrigin),
     settled = useContext(ReplySettled)
   const delimited = start !== undefined && end !== undefined && codeClosed(source, start, end)
   const closed = settled || delimited
@@ -1156,13 +1156,13 @@ export const MessageContent = memo(function MessageContent({
         },
         (source, child, index, blockSettled, offset) => (
           <BlockSettled.Provider key={index} value={blockSettled}>
-            <SourceText.Provider value={{ source, offset, messageId, messageAt, file: path !== undefined }}>
+            <SourceText.Provider value={{ source, offset, file: path !== undefined }}>
               {isValidElement(child) ? cloneElement(child, { key: 'content' }) : child}
             </SourceText.Provider>
           </BlockSettled.Provider>
         ),
       ),
-    [path, remarkRehypeOptions, messageComponents, onOpenFile, footnoteLabel, messageId, messageAt],
+    [path, remarkRehypeOptions, messageComponents, onOpenFile, footnoteLabel],
   )
   const tooDeep = useMemo(() => exceedsMarkdownNesting(normalized), [normalized])
   const rendered = useStreamingMarkdown(renderer, normalized, streaming && path === undefined, tooDeep)
@@ -1188,6 +1188,7 @@ export const MessageContent = memo(function MessageContent({
       effectivePeekDrawing,
     ],
   )
+  const origin = useMemo(() => ({ messageId, messageAt }), [messageId, messageAt])
   const plain = <PlainText text={text} />
   const content = (
     <div className="message-content" aria-busy={streaming || undefined}>
@@ -1197,7 +1198,9 @@ export const MessageContent = memo(function MessageContent({
         <ErrorBoundary resetKey={text} fallback={plain}>
           <ReplySettled.Provider value={!streaming}>
             <FrameRenderer.Provider value={renderFrame ?? (openFile && session ? renderDocumentFrame : undefined)}>
-              <MarkdownFileContext.Provider value={files}>{rendered}</MarkdownFileContext.Provider>
+              <MarkdownFileContext.Provider value={files}>
+                <MessageOrigin.Provider value={origin}>{rendered}</MessageOrigin.Provider>
+              </MarkdownFileContext.Provider>
             </FrameRenderer.Provider>
           </ReplySettled.Provider>
         </ErrorBoundary>

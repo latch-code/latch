@@ -1,4 +1,4 @@
-import { Children, Fragment, isValidElement, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Children, Fragment, isValidElement, useDeferredValue, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { closeInline } from './closeInline.ts'
 import { blockSource, definitionContext, splitStreamBlocks, streamSource, type StreamBlock } from './streamBlocks.ts'
 
@@ -138,13 +138,19 @@ export function createStreamingMarkdown(
   return Object.defineProperty(draw, 'due', { get: () => due }) as StreamingMarkdown
 }
 
-/** Draws `source` through `renderer`, and once more when a held-back source falls due. */
+/**
+ * Draws `source` through `renderer`, and once more when a held-back source falls due. The commit that ends a reply also
+ * settles its turn and lays the conversation out again, so it keeps the blocks already drawn, with the text complete,
+ * and the parse of the whole follows in a render of its own. A reply first drawn settled is parsed whole at once.
+ */
 export function useStreamingMarkdown(renderer: StreamingMarkdown, source: string, streaming: boolean, plain: boolean): ReactNode | null {
   const [fallen, setFallen] = useState(0)
+  const settling = useDeferredValue(streaming)
+  const byBlock = streaming || settling
   const rendered = useMemo(
-    () => (plain ? null : renderer(source, streaming)),
+    () => (plain ? null : renderer(source, byBlock)),
     // `fallen` asks for the held-back source again once its time is up.
-    [renderer, source, streaming, plain, fallen],
+    [renderer, source, byBlock, plain, fallen],
   )
   const wait = plain ? 0 : renderer.due
   useEffect(() => {

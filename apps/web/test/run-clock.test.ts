@@ -46,8 +46,14 @@ it('only remembers the start of an observed run, and time passing commits nothin
     })
     await show('waiting-approval', 'seen')
     expect(commits.at(-1)).toBe(1500)
+    commits.length = 0
     await show('idle', 'seen')
-    expect(commits.at(-1)).toBeUndefined()
+    expect(commits).toEqual([undefined])
+    // The Host's own start is shown: a run that begins or ends is drawn once.
+    commits.length = 0
+    await show('running', null)
+    await show('idle', null)
+    expect(commits).toEqual([undefined, undefined])
     expect(vi.getTimerCount()).toBe(0)
   } finally {
     await act(async () => root.unmount())

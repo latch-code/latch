@@ -26,8 +26,9 @@ function branchTailStart(text: string): number {
 const clips = (element: Element) => element.clientWidth > 0 && element.scrollWidth - element.clientWidth > 1
 
 /**
- * Whether a line of text is cut short where it stands now: the element or one of its parts clips. Measured again
- * whenever its box changes size or `text` changes, so a hover can say the whole text only when some of it is hidden.
+ * Whether a line of text is cut short where it stands now: the element or one of its parts clips. Measured once the
+ * browser has laid it out, and again whenever its box changes size or `text` changes, so a hover can say the whole text
+ * only when some of it is hidden. Nothing drawn depends on it, so the page is never laid out for it.
  */
 export function useCutText<T extends HTMLElement>(text: unknown): readonly [RefObject<T | null>, boolean] {
   const ref = useRef<T>(null)
@@ -38,7 +39,6 @@ export function useCutText<T extends HTMLElement>(text: unknown): readonly [RefO
     const measure = () => {
       setCut(clips(element) || [...element.children].some(clips))
     }
-    measure()
     const observer = new ResizeObserver(measure)
     observer.observe(element)
     for (const part of element.children) observer.observe(part)

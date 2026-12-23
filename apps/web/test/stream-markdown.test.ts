@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, Fragment, type ReactNode } from 'react'
+import { act, createElement, Fragment, useLayoutEffect, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import remarkGfm from 'remark-gfm'
@@ -394,6 +394,42 @@ describe('whole parses while a reply arrives', () => {
       vi.advanceTimersByTime(WHOLE_PARSE_INTERVAL_MS)
     })
     expect(host.textContent).toContain('尾巴')
+    act(() => root.unmount())
+  })
+
+  it('ends a reply on the blocks already drawn and parses the whole in a later render; one first drawn settled at once', async () => {
+    const source = '第一段。\n\n第二段 `code`。\n\n- 一\n- 二\n'
+    const calls: Array<{ settled: boolean; whole: boolean }> = []
+    const create = () =>
+      createStreamingMarkdown(
+        (text, settled) => {
+          calls.push({ settled, whole: text === source })
+          return markdown(text)
+        },
+        (_source, child, index) => createElement(Fragment, { key: index }, child),
+      )
+    const drawn: string[] = []
+    function View({ renderer, text, streaming }: { renderer: ReturnType<typeof create>; text: string; streaming: boolean }) {
+      const content = useStreamingMarkdown(renderer, text, streaming, false)
+      useLayoutEffect(() => {
+        drawn.push(`${calls.filter(call => call.settled).length}:${renderToStaticMarkup(createElement(Fragment, null, content))}`)
+      })
+      return createElement('div', null, content)
+    }
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const renderer = create()
+    await act(async () => root.render(createElement(View, { renderer, text: source.slice(0, -4), streaming: true })))
+    drawn.length = 0
+    await act(async () => root.render(createElement(View, { renderer, text: source, streaming: false })))
+    // The commit that settles has every word, drawn by block; only the one after it holds the parse of the whole.
+    expect(drawn).toEqual([`0:${html(source)}`, `1:${html(source)}`])
+    expect(calls.filter(call => call.settled)).toEqual([{ settled: true, whole: true }])
+
+    calls.length = 0
+    drawn.length = 0
+    await act(async () => root.render(createElement(View, { key: 'opened', renderer: create(), text: source, streaming: false })))
+    expect(drawn).toEqual([`1:${html(source)}`])
     act(() => root.unmount())
   })
 })

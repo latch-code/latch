@@ -144,7 +144,9 @@ export const WorkBoardProposalCard = memo(function WorkBoardProposalCard({
         <span className="work-board-card-head">
           <Icon icon={Lightbulb} size={14} className="work-board-proposal-glyph" />
           <span className="work-board-card-title">{title}</span>
-          <time dateTime={updatedAt}>{relativeTime(updatedAt, new Date(now))}</time>
+          <time className="work-board-card-time" dateTime={updatedAt}>
+            {relativeTime(updatedAt, new Date(now))}
+          </time>
         </span>
         {group && (
           <ol className="work-board-proposal-entries">

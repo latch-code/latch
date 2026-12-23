@@ -178,14 +178,35 @@ export function formatDuration(ms: number, live = false): string | undefined {
   return TIME_COPY.hoursMinutes(Math.floor(seconds / 3600), Math.floor((seconds % 3600) / 60))
 }
 
-/** A calendar day in the page's language: 「10月3日」, 「2025年10月3日」 / "Oct 3", "Oct 3, 2025". */
-const calendarDay = (date: Date, withYear: boolean) =>
-  date.toLocaleDateString(currentLocale(), {
+const calendarDays = new Map<string, string>()
+/**
+ * A calendar day in the page's language: 「10月3日」, 「2025年10月3日」 / "Oct 3", "Oct 3, 2025". Every message's time
+ * writes one each time its row is drawn and most share a day, so the words are kept by local date; the platform's
+ * formatter costs far more than the rest of a row.
+ */
+const calendarDay = (date: Date, withYear: boolean) => {
+  const locale = currentLocale()
+  const key = `${locale} ${withYear} ${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
+  const known = calendarDays.get(key)
+  if (known !== undefined) return known
+  const words = date.toLocaleDateString(locale, {
     ...(withYear ? { year: 'numeric' } : {}),
-    month: currentLocale() === 'en' ? 'short' : 'long',
+    month: locale === 'en' ? 'short' : 'long',
     day: 'numeric',
   })
-const weekday = (date: Date) => date.toLocaleDateString(currentLocale(), { weekday: 'short' })
+  if (calendarDays.size >= 256) calendarDays.clear()
+  calendarDays.set(key, words)
+  return words
+}
+const weekdays = new Map<string, string>()
+const weekday = (date: Date) => {
+  const key = `${currentLocale()} ${date.getDay()}`
+  const known = weekdays.get(key)
+  if (known !== undefined) return known
+  const words = date.toLocaleDateString(currentLocale(), { weekday: 'short' })
+  weekdays.set(key, words)
+  return words
+}
 const clock = (date: Date) => `${pad(date.getHours())}:${pad(date.getMinutes())}`
 /** Calendar days from `then` to `now`, by the local calendar. */
 const daysBetween = (then: Date, now: Date) => Math.round((startOfDay(now) - startOfDay(then)) / 86_400_000)

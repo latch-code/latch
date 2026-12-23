@@ -1070,7 +1070,7 @@ export function useNewContentMark(
       if (sending !== '') {
         pendingLand.current = null
         mark.clear(ids, following())
-        setShownId(null)
+        if (shownId !== null) setShownId(null)
       }
     }
     const returnedToFollow = !wasFollowing.current && isFollowing

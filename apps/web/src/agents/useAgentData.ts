@@ -138,7 +138,7 @@ function useAgentRead<T>(
     readScope.current = { authority, key }
     if (locked) {
       shown.current = undefined
-      setRead({ state: 'locked' })
+      setRead(previous => (previous.state === 'locked' ? previous : { state: 'locked' }))
       return undefined
     }
     if (path === null || key === null) {

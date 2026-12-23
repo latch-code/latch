@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useReducer, useRef } from 'react'
 import type { TaskSummary } from '@latch-code/protocol'
 import { isActive } from '../format.ts'
 
@@ -9,22 +9,24 @@ import { isActive } from '../format.ts'
  */
 export function useRunStart(tasks: TaskSummary[], selectedId: string | null): number | undefined {
   const activeBefore = useRef<Set<string> | null>(null)
-  const [starts, setStarts] = useState(() => new Map<string, number>())
+  const starts = useRef(new Map<string, number>())
+  const [, redraw] = useReducer((count: number) => count + 1, 0)
+  const running = selectedId !== null && tasks.some(task => task.id === selectedId && isActive(task.status))
+  const shown = running ? starts.current.get(selectedId) : undefined
 
   useEffect(() => {
     const previous = activeBefore.current
     const active = new Set<string>()
-    const startedAt = Date.now()
-    let changed: Map<string, number> | undefined
     for (const task of tasks) {
       if (isActive(task.status)) {
         active.add(task.id)
-        if (previous !== null && !previous.has(task.id) && !starts.has(task.id)) (changed ??= new Map(starts)).set(task.id, startedAt)
-      } else if (starts.has(task.id)) (changed ??= new Map(starts)).delete(task.id)
+        if (previous !== null && !previous.has(task.id) && !starts.current.has(task.id)) starts.current.set(task.id, Date.now())
+      } else starts.current.delete(task.id)
     }
     activeBefore.current = active
-    if (changed) setStarts(changed)
-  }, [tasks, starts])
+    // The whole workbench draws from here: only a start that is shown is worth drawing it again.
+    if (running && starts.current.get(selectedId) !== shown) redraw()
+  }, [tasks, selectedId, running, shown])
 
-  return selectedId === null ? undefined : starts.get(selectedId)
+  return shown
 }

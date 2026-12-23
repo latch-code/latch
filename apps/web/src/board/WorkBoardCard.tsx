@@ -155,7 +155,8 @@ export interface CardProps {
   marked: boolean
   delivery?: WorkbenchDeliveryEntry | undefined
   sharedFolder: boolean
-  menu: MenuSection[]
+  /** Asked for when the card's menu opens: a board of a hundred cards keeps no closed menus in the page. */
+  menu: () => MenuSection[]
   onOpen: (id: string) => void
   /** In place of the card's body: the request the first approval card answers on the board. */
   decision?: ReactNode
@@ -227,7 +228,9 @@ export const WorkBoardCard = memo(function WorkBoardCard({
           <span className="work-board-card-head">
             <PriorityMark task={task} />
             <span className="work-board-card-title">{title}</span>
-            <time dateTime={task.updatedAt}>{relativeTime(task.updatedAt, new Date(now))}</time>
+            <time className="work-board-card-time" dateTime={task.updatedAt}>
+              {relativeTime(task.updatedAt, new Date(now))}
+            </time>
           </span>
           <BoardPlace
             harness={{

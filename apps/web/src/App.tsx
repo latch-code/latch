@@ -108,8 +108,9 @@ export function App({ startAtHome = false }: { startAtHome?: boolean } = {}) {
   useEffect(() => followSystemTheme(), [])
   // While waiting for the first snapshot in the desktop shell, treat an actively starting/restarting Host as connecting.
   const [shellStarting, setShellStarting] = useState(false)
+  const answered = harness.snapshot !== null || harness.auth !== null
   useEffect(() => {
-    if (harness.snapshot !== null || harness.auth !== null) {
+    if (answered) {
       setShellStarting(false)
       return undefined
     }
@@ -129,7 +130,7 @@ export function App({ startAtHome = false }: { startAtHome?: boolean } = {}) {
       active = false
       stop?.()
     }
-  }, [harness.snapshot, harness.auth])
+  }, [answered])
   const page =
     harness.snapshot !== null ? (
       <ErrorBoundary
