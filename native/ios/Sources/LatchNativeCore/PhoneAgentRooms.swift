@@ -163,8 +163,13 @@ public struct PhoneRoomMessage: Equatable, Sendable, Identifiable {
     public let delivery: PhoneRoomDeliverySummary?
     public let durationMs: Int?
 
+    /** Its turn is still going, so its text may still grow. An unconfirmed remote receipt alone does not count. */
+    public var isReplying: Bool {
+        status.map { ["running", "sending", "waiting-approval", "queued"].contains($0) } ?? false
+    }
+
     public var isUnsettled: Bool {
-        if let status, ["running", "sending", "waiting-approval", "queued"].contains(status) { return true }
+        if isReplying { return true }
         if let remote, remote.status.isUnsettled { return true }
         return false
     }
@@ -443,6 +448,30 @@ public enum PhoneAgentRooms {
         return messages.last?.id
     }
 
+    /** True when `lhs` was read before `rhs`. The live count only orders two readings of the same revision. */
+    public static func isOlder(_ lhs: PhoneRoomSummary, than rhs: PhoneRoomSummary) -> Bool {
+        lhs.revision != rhs.revision ? lhs.revision < rhs.revision : lhs.liveRevision < rhs.liveRevision
+    }
+
+    /**
+     * The room to keep once a Host response arrives, whichever request it answers: a late one never replaces a newer
+     * reading, a delta joins what is held, and a full page keeps the earlier messages already loaded.
+     */
+    public static func merge(current: PhoneRoomDetail?, incoming: PhoneRoomDetail) -> PhoneRoomDetail {
+        guard let current, current.room.id == incoming.room.id else { return incoming }
+        if isOlder(incoming.room, than: current.room) { return current }
+        if incoming.delta { return mergeDelta(previous: current, incoming: incoming) }
+        guard let first = incoming.messages.first?.id,
+              let overlap = current.messages.firstIndex(where: { $0.id == first }), overlap > 0 else { return incoming }
+        return PhoneRoomDetail(
+            room: incoming.room,
+            members: incoming.members,
+            messages: Array(current.messages[..<overlap]) + incoming.messages,
+            hasOlder: current.hasOlder,
+            delta: false
+        )
+    }
+
     /** O(k) incremental delta merge keeping identical settled `PhoneRoomMessage` values untouched for SwiftUI diffing. */
     public static func mergeDelta(previous: PhoneRoomDetail?, incoming: PhoneRoomDetail) -> PhoneRoomDetail {
         guard incoming.delta, let previous, previous.room.id == incoming.room.id else {
@@ -483,14 +512,14 @@ public enum PhoneAgentRooms {
         )
     }
 
-    /** Prepends an earlier page fetched via `?before=` without duplicating messages. */
+    /** Prepends an earlier page fetched via `?before=` without duplicating messages. The page may be late: only its messages are taken. */
     public static func prependOlder(current: PhoneRoomDetail, older: PhoneRoomDetail) -> PhoneRoomDetail {
         guard current.room.id == older.room.id else { return current }
         let existingIds = Set(current.messages.map(\.id))
         let prepended = older.messages.filter { !existingIds.contains($0.id) }
         return PhoneRoomDetail(
-            room: older.room,
-            members: older.members,
+            room: current.room,
+            members: current.members,
             messages: prepended + current.messages,
             hasOlder: older.hasOlder,
             delta: false
@@ -526,7 +555,7 @@ public enum PhoneAgentRooms {
 
     /**
      * Classifies a Chatroom Agent reply as a compact IM soft bubble (`false`) or a full-width rich surface (`true`).
-     * Strictly monotonic as text streams so a reply never oscillates width mid-generation.
+     * Strictly monotonic as text streams, but it does turn once: a room holds full width while `isReplying`.
      */
     public static func isRichSurface(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -544,6 +573,18 @@ public enum PhoneAgentRooms {
             }
         }
         return false
+    }
+
+    /** Where a message sent at `date` is drawn under `last`, by the rules that place it once the Host lists it. */
+    public static func outgoingPlacement(after last: PhoneRoomTimelineBlock?, at date: Date, isReply: Bool) -> (grouped: Bool, divider: String?) {
+        guard case let .message(previous)? = last, previous.author != .system,
+              let previousDate = PhoneTime.parse(.string(previous.at)) else { return (false, nil) }
+        if shouldShowTimeDivider(previousDate: previousDate, currentDate: date) {
+            return (false, formatTimeDivider(date: date, now: date))
+        }
+        guard !isReply, case .person = previous.author else { return (false, nil) }
+        let delta = date.timeIntervalSince(previousDate)
+        return (delta >= 0 && delta < 300, nil)
     }
 
     /** True when `current` immediately continues `previous` from the same speaker within 5 min without a quote break. */

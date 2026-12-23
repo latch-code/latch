@@ -286,6 +286,7 @@ const SCENES = [
   'agents-empty',
   'agents-failed',
   'agent-chat',
+  'agent-room',
   'agent-home',
   'agent-history-sources',
   'agent-new',

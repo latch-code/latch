@@ -176,28 +176,14 @@ extension PhoneModel {
         }
     }
 
-    /** Per-room monotonic sequence guard so out-of-order delta / older-page reads never overwrite newer state. */
-    @MainActor private static var roomLoadSeq: [String: UInt64] = [:]
     /** In-flight attend dedup so rapid `liveRevision` ticks never duplicate `POST /attend`. */
     @MainActor private static var attendingRoomKeys: Set<String> = []
 
-    /** Merges a fresh Host mutation/page response with any earlier paginated history still in cache. */
-    private func mergeRoomPreservingOlder(_ roomId: String, incoming: PhoneRoomDetail) -> PhoneRoomDetail {
-        guard let existing = cachedAgentRoom(roomId),
-              !existing.messages.isEmpty,
-              let firstIncoming = incoming.messages.first?.id,
-              let overlapIdx = existing.messages.firstIndex(where: { $0.id == firstIncoming }),
-              overlapIdx > 0 else {
-            return incoming
-        }
-        let prefix = Array(existing.messages[..<overlapIdx])
-        return PhoneRoomDetail(
-            room: incoming.room,
-            members: incoming.members,
-            messages: prefix + incoming.messages,
-            hasOlder: existing.hasOlder,
-            delta: false
-        )
+    /** Every Host response that carries a room is stored here, so a late one never rolls back what a newer one showed. */
+    private func adoptAgentRoom(_ incoming: PhoneRoomDetail, over fallback: PhoneRoomDetail? = nil) -> PhoneRoomDetail {
+        let merged = PhoneAgentRooms.merge(current: cachedAgentRoom(incoming.room.id) ?? fallback, incoming: incoming)
+        storeAgentRoom(merged)
+        return merged
     }
 
     /** Resolves exact display markdown strings (matching `AgentRoomMessageRowView`) so `MarkdownCache` gets 100% Frame-1 hits. */
@@ -260,6 +246,8 @@ extension PhoneModel {
         guard let raw = try? await workspace.cachedAgentRoom(roomId),
               current == generation, privateSnapshot.accepts(window), hasContentWindow,
               let parsed = PhoneAgentRooms.parseDetail(raw) else { return nil }
+        // A Host response may have landed while the vault was read; it outranks the copy.
+        if let mem = cachedAgentRoom(roomId) { return mem }
         storeAgentRoom(parsed)
         await prewarmRoomMarkdown(parsed, awaitTail: true)
         return parsed
@@ -267,6 +255,9 @@ extension PhoneModel {
 
     /** Loads initial room page (`?limit=20`) or O(k) incremental delta (`?after=<lastSettledId>`) with Vault cache, ETag 304, and inflight join. */
     func loadAgentRoom(_ roomId: String, incremental: Bool = true, isPrefetch: Bool = false) async -> Result<PhoneRoomDetail, Error> {
+        #if LATCH_SCREENS
+        if staged, let hit = cachedAgentRoom(roomId) { return .success(hit) }
+        #endif
         guard let workspace, transportReady else { return .failure(NativeFailure.unavailable) }
         let current = generation, content = privateSnapshot.epoch
         // Join an already-running fetch for this exact room (e.g. tapping a room mid-prefetch) instead of duplicating HTTP I/O.
@@ -294,8 +285,6 @@ extension PhoneModel {
             await prewarmRoomMarkdown(beforeExisting, awaitTail: !isPrefetch)
             return .success(beforeExisting)
         }
-        let seq = (Self.roomLoadSeq[roomId] ?? 0) &+ 1
-        Self.roomLoadSeq[roomId] = seq
         let after = beforeExisting.flatMap { PhoneAgentRooms.lastSettledMessageId($0.messages) }
         guard let path = PhoneAgentRooms.detailPath(roomId: roomId, limit: after == nil ? 20 : nil, after: after) else {
             return .failure(NativeFailure.invalidRecord)
@@ -332,26 +321,16 @@ extension PhoneModel {
                     if let tag = full.etag {
                         self.agentRoomEtags[roomId] = (host: current, window: content, path: path, etag: tag)
                     }
-                    let merged = fullParsed.delta
-                        ? PhoneAgentRooms.mergeDelta(previous: self.cachedAgentRoom(roomId) ?? beforeExisting, incoming: fullParsed)
-                        : self.mergeRoomPreservingOlder(roomId, incoming: fullParsed)
-                    self.storeAgentRoom(merged)
-                    if !fullParsed.delta { await workspace.storeCachedAgentRoom(roomId, detail: fullRaw) }
+                    let merged = self.adoptAgentRoom(fullParsed, over: beforeExisting)
+                    if !fullParsed.delta, !PhoneAgentRooms.isOlder(fullParsed.room, than: merged.room) {
+                        await workspace.storeCachedAgentRoom(roomId, detail: fullRaw)
+                    }
                     await self.prewarmRoomMarkdown(merged, awaitTail: !isPrefetch)
                     return .success(merged)
                 }
                 guard let parsed = PhoneAgentRooms.parseDetail(raw) else { return .failure(NativeFailure.invalidRecord) }
-                // Re-read the freshest cache after `await` so concurrent `loadOlder` or message sends are never clobbered.
-                let latestExisting = self.cachedAgentRoom(roomId) ?? beforeExisting
-                if (Self.roomLoadSeq[roomId] ?? 0) > seq, let latestExisting,
-                   latestExisting.room.revision > parsed.room.revision
-                    || (latestExisting.room.revision == parsed.room.revision && latestExisting.room.liveRevision > parsed.room.liveRevision) {
-                    return .success(latestExisting)
-                }
-                let merged: PhoneRoomDetail = parsed.delta
-                    ? PhoneAgentRooms.mergeDelta(previous: latestExisting, incoming: parsed)
-                    : self.mergeRoomPreservingOlder(roomId, incoming: parsed)
-                self.storeAgentRoom(merged)
+                let merged = self.adoptAgentRoom(parsed, over: beforeExisting)
+                if PhoneAgentRooms.isOlder(parsed.room, than: merged.room) { return .success(merged) }
                 if !parsed.delta {
                     await workspace.storeCachedAgentRoom(roomId, detail: raw)
                 }
@@ -439,9 +418,9 @@ extension PhoneModel {
         }
         let raw = try await workspace.agentRoomAction(method: .post, path: "/link/api/agent-rooms", fields: fields)
         guard let detail = PhoneAgentRooms.parseDetail(raw["room"]) else { throw NativeFailure.invalidRecord }
-        storeAgentRoom(detail)
+        let created = adoptAgentRoom(detail)
         Task { _ = await self.refresh() }
-        return detail
+        return created
     }
 
     /** Attachment draft tray key isolated per Agent Chat Room (starts with NUL so it never collides with session IDs). */
@@ -476,9 +455,10 @@ extension PhoneModel {
             timeoutSeconds: 45
         )
         guard let parsed = PhoneAgentRooms.parseDetail(raw["room"]) else { throw NativeFailure.invalidRecord }
-        let detail = mergeRoomPreservingOlder(roomId, incoming: parsed)
-        storeAgentRoom(detail)
-        await workspace.storeCachedAgentRoom(roomId, detail: raw["room"])
+        let detail = adoptAgentRoom(parsed)
+        if !PhoneAgentRooms.isOlder(parsed.room, than: detail.room) {
+            await workspace.storeCachedAgentRoom(roomId, detail: raw["room"])
+        }
         return detail
     }
 
@@ -522,9 +502,7 @@ extension PhoneModel {
             timeoutSeconds: 45
         )
         guard let parsed = PhoneAgentRooms.parseDetail(raw) else { throw NativeFailure.invalidRecord }
-        let detail = mergeRoomPreservingOlder(roomId, incoming: parsed)
-        storeAgentRoom(detail)
-        return detail
+        return adoptAgentRoom(parsed)
     }
 
     func patchAgentRoom(roomId: String, baseRevision: Int, fields extra: [String: NativeJSON]) async throws -> PhoneRoomDetail {
@@ -534,8 +512,7 @@ extension PhoneModel {
         fields["baseRevision"] = .number(Double(baseRevision))
         let raw = try await workspace.agentRoomAction(method: .patch, path: "/link/api/agent-rooms/\(roomId)", fields: fields)
         guard let parsed = PhoneAgentRooms.parseDetail(raw) else { throw NativeFailure.invalidRecord }
-        let detail = mergeRoomPreservingOlder(roomId, incoming: parsed)
-        storeAgentRoom(detail)
+        let detail = adoptAgentRoom(parsed)
         if extra["pinned"] != nil || extra["title"] != nil {
             Task { _ = await self.refresh() }
         }

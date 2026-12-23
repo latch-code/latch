@@ -454,6 +454,37 @@ import UIKit
 
     private static let windowStart = 150, windowTotal = 160
 
+    /** A room of two: a settled rich reply, a settled short one, and one still being written. */
+    private static func stageAgentRoom(_ model: PhoneModel) {
+        let room = "rm_screensroom00000000000"
+        let detail = json(#"""
+        {"room":{"id":"\#(room)","title":"发布前核对","workspaceId":"latch","memberIds":["\#(review)","\#(daily)"],"autoRelay":true,"relayLimit":6,
+          "activeSpeakers":[{"agentId":"\#(review)","sessionId":"ses_room_review","messageId":"rmsg_screens000000005","startedAt":"{{-20}}","activity":"正在读取 RelayClient.swift","toolCount":3}],
+          "messageCount":5,"revision":7,"liveRevision":4,"createdAt":"{{-900}}","updatedAt":"{{-10}}"},
+         "members":[{"agentId":"\#(review)","addedAt":"{{-900}}","sessionId":"ses_room_review"},{"agentId":"\#(daily)","addedAt":"{{-900}}","sessionId":"ses_room_daily"}],
+         "messages":[
+          {"id":"rmsg_screens000000001","at":"{{-600}}","author":{"kind":"person","deviceId":"dev_screens0000000000000000"},"text":"发布前核对一下重连的退避时间，再看看 CI。"},
+          {"id":"rmsg_screens000000002","at":"{{-540}}","author":{"kind":"agent","agentId":"\#(review)","agentName":"代码审阅","harnessId":"codex","sessionId":"ses_room_review"},"sideSessionId":"ses_room_review","status":"completed","toolCount":6,"durationMs":42000,
+           "text":"重连的退避时间写在一处，但没有上限。连续失败十次后要等十七分钟才会再试，手机回到前台时看起来就像一直离线。\n\n```swift\nlet delay = min(pow(2, Double(attempt)), 30)\ntry await Task.sleep(for: .seconds(delay))\n```\n\n建议把上限设为三十秒，并在网络恢复或回到前台时把次数清零。这样最坏的情况下，恢复网络后半分钟内一定会重试一次，也不会在离线时频繁唤醒。改动只涉及一个文件，现有的重连用例可以直接覆盖。"},
+          {"id":"rmsg_screens000000003","at":"{{-500}}","author":{"kind":"agent","agentId":"\#(daily)","agentName":"每日简报","harnessId":"standard","sessionId":"ses_room_daily"},"sideSessionId":"ses_room_daily","status":"completed","durationMs":3000,"text":"CI 今天全部通过。"},
+          {"id":"rmsg_screens000000004","at":"{{-60}}","author":{"kind":"person","deviceId":"dev_screens0000000000000000"},"text":"好，按三十秒改。"},
+          {"id":"rmsg_screens000000005","at":"{{-20}}","author":{"kind":"agent","agentId":"\#(review)","agentName":"代码审阅","harnessId":"codex","sessionId":"ses_room_review"},"sideSessionId":"ses_room_review","status":"running","toolCount":3,"liveActivity":"正在读取 RelayClient.swift","text":"先确认退避时间的调用方"}]}
+        """#)
+        model.tab = .agents
+        model.snapshot = patched(model.snapshot) { root in
+            root["catalog"] = patched(root["catalog"]!) { catalog in
+                catalog["features"] = patched(catalog["features"]!) { $0["agentRooms"] = .bool(true) }
+            }
+            root["agentRooms"] = .array([detail["room"]])
+            root["tasks"] = .array(root["tasks"]!.array + [
+                json(#"{"id":"ses_room_review","title":"发布前核对","harnessId":"codex","workspaceId":"latch","mode":"agent","status":"running","updatedAt":"{{-10}}","roomOf":{"roomId":"\#(room)","agentId":"\#(review)"}}"#),
+                json(#"{"id":"ses_room_daily","title":"发布前核对","harnessId":"standard","workspaceId":"latch","mode":"agent","status":"idle","updatedAt":"{{-500}}","roomOf":{"roomId":"\#(room)","agentId":"\#(daily)"}}"#),
+            ])
+        }
+        if let parsed = PhoneAgentRooms.parseDetail(detail) { model.storeAgentRoom(parsed) }
+        model.selectedRoomId = room
+    }
+
     /** The first page extends a folded command group without changing its height. Only the second reaches the prompt. */
     private static func stageConversationFill(_ model: PhoneModel, failing: Bool) {
         let session = "ses_review"
@@ -1205,6 +1236,8 @@ import UIKit
             model.sessionId = "ses_review"; model.detail = conversation()
             var store = PhoneProposalStore(); let token = store.begin(review); store.finish(review, token: token, list: json(proposalsText), windowOpen: true); model.proposals = store
             profile = name != "agent-chat"; profilePart = name == "agent-memory" ? .memory : .activity
+        case "agent-room":
+            stageAgentRoom(model)
         case "agent-permission":
             model.tab = .agents; model.agentPath = [daily]; model.sessionId = "ses_daily_talk"
             chat(model, owner: daily, session: "ses_daily_talk")
