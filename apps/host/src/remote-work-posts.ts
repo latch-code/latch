@@ -25,6 +25,8 @@ const terminal = (state: WorkPostRemote['status']) => ['completed', 'failed', 'c
 const awaitingDelivery = (state: WorkPostRemote['status']) => ['prepared', 'offline', 'unknown'].includes(state)
 export const remoteWorkReceipt = remoteWorkTarget.extend({ revision, ...observation.shape }).refine(remote => {
   if (remote.status === 'prepared' || remote.status === 'offline') return !remote.mentionId && !remote.sessionId && !remote.messageId
+  // Local cancellation of an unclaimed prepared/offline turn before wire dispatch carries no remote evidence.
+  if (remote.status === 'cancelled' && !remote.deviceId && !remote.mentionId && !remote.sessionId && !remote.messageId) return true
   if (remote.status !== 'unknown' && !remote.deviceId) return false
   if (remote.mentionId && !remote.deviceId) return false
   if (!remote.mentionId && remote.status !== 'failed' && remote.status !== 'unknown') return false
@@ -53,6 +55,8 @@ export function updateRemoteWorkPost(previous: WorkPostRemote, report: z.infer<t
   if (awaitingDelivery(report.status) && !awaitingDelivery(previous.status)) next.status = previous.status
   if (previous.status === 'unknown' && (report.status === 'prepared' || report.status === 'offline')) next.status = 'unknown'
   if (terminal(previous.status) && previous.status !== next.status) throw changed()
+  if (report.status === 'cancelled' && (!next.deviceId || !next.mentionId))
+    throw new AppError(400, 'remote-post-invalid', '远端回执缺少对应的设备、提及或会话。')
   if (!remoteWorkReceipt.safeParse(next).success) throw new AppError(400, 'remote-post-invalid', '远端回执缺少对应的设备、提及或会话。')
   if (
     next.status === previous.status

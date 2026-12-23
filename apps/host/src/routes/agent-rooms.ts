@@ -36,6 +36,7 @@ import {
   classifyRoomLetter,
   cleanRoomReply,
   formatRemoteHandoffPrompt,
+  formatRemoteRoomPrompt,
   MSG_ID_RE,
   newDispatchGroupId,
   newRoomId,
@@ -190,6 +191,7 @@ const ROOM_FILES = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/files$/u
 const ROOM_MESSAGES = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/messages$/u
 const ROOM_MESSAGE_UI = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/messages\/(rmsg_[A-Za-z0-9_-]{16,32})\/ui$/u
 const ROOM_MESSAGE_REMOTE = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/messages\/(rmsg_[A-Za-z0-9_-]{16,32})\/remote$/u
+const ROOM_MESSAGE_REMOTE_LIVE = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/messages\/(rmsg_[A-Za-z0-9_-]{16,32})\/remote\/live$/u
 const ROOM_CONTROL = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/control$/u
 const ROOM_ATTEND = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/attend$/u
 const ROOM_STEER = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/steer$/u
@@ -206,6 +208,14 @@ const ACTIVE_TASK_STATUSES = new Set(['running', 'waiting-approval'])
 const UNSETTLED_LOCAL_STATUSES = new Set<AgentRoomMessage['status']>(['sending', 'running', 'waiting-approval'])
 const UNSETTLED_REMOTE_STATUSES = new Set<AgentRoomRemoteStatus>(['prepared', 'offline', 'unknown', 'running', 'waiting-approval'])
 const REMOTE_FOLLOWED_STATUSES = new Set<AgentRoomRemoteStatus>(['unknown', 'running', 'waiting-approval'])
+const REMOTE_TERMINAL_STATUSES = new Set<AgentRoomRemoteStatus>(['completed', 'failed', 'cancelled', 'interrupted'])
+const REMOTE_OFFLINE_AUTO_RETRY_MS = 10 * 60_000
+const CTRL_ACTIVITY = /[\u0000-\u001f\u007f]/gu
+const remoteLiveSchema = z.strictObject({
+  text: z.string().max(8_192).optional(),
+  liveActivity: z.string().max(120).optional(),
+  toolCount: z.number().int().min(0).max(10_000).optional(),
+})
 const STREAM_THROTTLE_MS = 120
 const ROOM_LIVE_COALESCE_MS = 75
 const NATIVE_ROOM_LIVE_COALESCE_MS = 260
@@ -355,6 +365,7 @@ const postMessageSchema = z.strictObject({
   requestId: reqIdSchema,
   text: z.string().max(AGENT_ROOM_LIMITS.messageChars * 2),
   targetAgentId: agentIdSchema.optional(),
+  targetAgentIds: z.array(agentIdSchema).min(1).max(AGENT_ROOM_LIMITS.members).optional(),
   sessionRefs: z.array(z.string().min(1).max(256)).max(AGENT_ROOM_LIMITS.sessionRefs).optional(),
   fileRefs: z.array(fileRefSchema).max(AGENT_ROOM_LIMITS.fileRefs).optional(),
   attachmentIds: z.array(attachmentIdSchema).max(AGENT_ROOM_LIMITS.attachments).optional(),
@@ -494,7 +505,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       if (!message || author?.kind !== 'agent' || !room.members.some(m => m.agentId === author.agentId)) return false
       if (!message.remote) return true
       return (
-        room.syncRemoteReplies === true
+        room.syncRemoteReplies !== false
         && message.remoteDispatch?.syncReply === true
         && message.remoteDispatch.workspaceId !== REVOKED_RELAY_SCOPE
         && message.remoteDispatch.workspaceId === room.workspaceId
@@ -505,6 +516,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     return current
   }
   const roomLiveRevisions = new Map<string, number>()
+  /** Ephemeral in-memory live progress for active remote/SSH turns (`roomId -> messageId -> overlay`). Never written to disk. */
+  const remoteLiveOverlays = new Map<string, Map<string, RoomLiveMessageOverlay>>()
   const roomLiveTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const roomLiveLastSentAt = new Map<string, number>()
   const roomNativeLiveTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -620,6 +633,20 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           ...(run.liveActivity !== undefined ? { liveActivity: run.liveActivity } : {}),
           ...(run.toolCount > 0 ? { toolCount: run.toolCount } : {}),
           ...(run.sessionId ? { sideSessionId: run.sessionId } : stored?.sideSessionId ? { sideSessionId: stored.sideSessionId } : {}),
+        })
+      }
+    }
+    const remoteOverlays = remoteLiveOverlays.get(roomId)
+    if (remoteOverlays?.size) {
+      for (const [msgId, overlay] of remoteOverlays) {
+        const stored = room.messages.find(m => m.id === msgId)
+        if (!stored?.remote || (stored.remote.status !== 'running' && stored.remote.status !== 'waiting-approval')) continue
+        messages.push({
+          id: msgId,
+          status: stored.remote.status === 'waiting-approval' ? 'waiting-approval' : 'running',
+          ...(overlay.text !== undefined ? { text: overlay.text } : {}),
+          ...(overlay.liveActivity !== undefined ? { liveActivity: overlay.liveActivity } : {}),
+          ...(overlay.toolCount !== undefined && overlay.toolCount > 0 ? { toolCount: overlay.toolCount } : {}),
         })
       }
     }
@@ -774,18 +801,23 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         }
       }
     }
-    // Project active/waiting remote-computer turns into activeSpeakers & approval attention too.
+    // Project active/waiting remote-computer turns into activeSpeakers, ephemeral live overlays, & approval attention too.
+    const remoteOverlays = remoteLiveOverlays.get(room.id)
     const remoteApprovals: Array<{ hostId: string; messageId: string }> = []
     for (const msg of room.messages) {
       if (!msg.remote || msg.author.kind !== 'agent') continue
       if (!deps.findAgent(msg.author.agentId)) continue
       if (msg.remote.status === 'running' || msg.remote.status === 'waiting-approval') {
+        const overlay = remoteOverlays?.get(msg.id)
+        if (overlay) liveMessages.set(msg.id, overlay)
         activeSpeakers.push({
           agentId: msg.author.agentId,
           sessionId: msg.remote.sessionId ?? '',
           messageId: msg.id,
           startedAt: msg.at,
           remoteHostId: msg.remote.hostId,
+          ...(overlay?.liveActivity ? { activity: overlay.liveActivity } : {}),
+          ...(overlay?.toolCount && overlay.toolCount > 0 ? { toolCount: overlay.toolCount } : {}),
           ...(msg.remote.status === 'waiting-approval' ? { waitingApproval: true as const } : {}),
         })
       }
@@ -1054,7 +1086,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         deps.notifyChanged()
         return
       }
-      // A prepared remote card never starts a turn. Only automatic local launches consume relay slots.
+      // Remote relay turns auto-dispatch via Electron main once prepared, so they consume `relayLimit` slots atomically
+      // just like local auto-relays (overflow pauses with `relay-limit` and resumes cleanly on `continue-limit`).
       if (remoteCandidates.length > 0 && cleaned) {
         const speakerName = deps.findAgent(run.agentId)?.name ?? 'Agent'
         const handoffPrompt = formatRemoteHandoffPrompt({
@@ -1083,6 +1116,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           })
           prepared.push({ msgId: remoteMsgId, info })
         }
+        let remoteOverflow: string[] = []
         await store.update(run.roomId, (current, at) => {
           if (
             current.archived
@@ -1096,46 +1130,65 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           const alreadyPrepared = new Set(
             current.messages.filter(m => m.triggerMessageId === run.messageId && m.remote).map(m => m.remote!.customAgentId),
           )
+          const eligible = prepared.filter(
+            item => !alreadyPrepared.has(item.info.id) && current.members.some(m => m.agentId === item.info.id),
+          )
+          if (!eligible.length) return undefined
+          const remaining = Math.max(0, current.relayLimit - current.consecutiveBotTurns)
+          const selected = eligible.slice(0, remaining)
+          remoteOverflow = eligible.slice(selected.length).map(item => item.info.id)
+          if (!selected.length) {
+            return { ...current, autoRelay: false, pausedReason: 'relay-limit' as const }
+          }
           const frozenHash = sha256Hex(handoffPrompt)
-          const frozenSync = current.syncRemoteReplies === true
-          const placeholders: AgentRoomRecord['messages'][number][] = prepared
-            .filter(item => !alreadyPrepared.has(item.info.id) && current.members.some(m => m.agentId === item.info.id))
-            .map(item => ({
-              id: item.msgId,
-              at,
-              author: {
-                kind: 'agent' as const,
-                agentId: item.info.id,
-                agentName: item.info.name,
-                harnessId: 'remote',
-                sessionId: '',
-              },
-              text: '',
-              status: 'sending' as const,
-              dispatchGroupId: handoffGroupId,
-              triggerMessageId: run.messageId,
-              triggerDeviceId: run.caller.device.id,
-              relayDepth: run.relayDepth + 1,
-              remoteDispatch: {
-                promptText: handoffPrompt,
-                promptHash: frozenHash,
-                syncReply: frozenSync,
-                ...(current.workspaceId ? { workspaceId: current.workspaceId } : {}),
-              },
-              remote: {
-                customAgentId: item.info.id,
-                hostId: item.info.workComputer.hostId,
-                agentId: item.info.workComputer.agentId,
-                status: 'prepared' as const,
-                revision: 1,
-              },
-            }))
-          if (!placeholders.length) return undefined
+          const frozenSync = current.syncRemoteReplies !== false
+          const placeholders: AgentRoomRecord['messages'][number][] = selected.map(item => ({
+            id: item.msgId,
+            at,
+            author: {
+              kind: 'agent' as const,
+              agentId: item.info.id,
+              agentName: item.info.name,
+              harnessId: 'remote',
+              sessionId: '',
+            },
+            text: '',
+            status: 'sending' as const,
+            dispatchGroupId: handoffGroupId,
+            triggerMessageId: run.messageId,
+            triggerDeviceId: run.caller.device.id,
+            relayDepth: run.relayDepth + 1,
+            remoteDispatch: {
+              promptText: handoffPrompt,
+              promptHash: frozenHash,
+              syncReply: frozenSync,
+              ...(current.workspaceId ? { workspaceId: current.workspaceId } : {}),
+            },
+            remote: {
+              customAgentId: item.info.id,
+              hostId: item.info.workComputer.hostId,
+              agentId: item.info.workComputer.agentId,
+              status: 'prepared' as const,
+              revision: 1,
+            },
+          }))
           return {
             ...current,
+            ...(remoteOverflow.length > 0 ? { autoRelay: false, pausedReason: 'relay-limit' as const } : {}),
+            consecutiveBotTurns: current.consecutiveBotTurns + placeholders.length,
             messages: [...current.messages, ...placeholders],
           }
         })
+        if (remoteOverflow.length > 0) {
+          const existingPending = pendingRelays.get(run.roomId) ?? []
+          const seenPending = new Set(existingPending.map(item => item.agentId))
+          pendingRelays.set(run.roomId, [
+            ...existingPending,
+            ...remoteOverflow
+              .filter(agentId => !seenPending.has(agentId))
+              .map(agentId => ({ agentId, relayDepth: run.relayDepth + 1, triggerMessageId: run.messageId })),
+          ])
+        }
         bumpLiveRevision(run.roomId)
         deps.notifyChanged()
       }
@@ -1678,6 +1731,15 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         if (msg.remote) return UNSETTLED_REMOTE_STATUSES.has(msg.remote.status)
         return UNSETTLED_LOCAL_STATUSES.has(msg.status)
       })
+      if (hasRemovedMember || hasUnsettledRemovedTurn) {
+        const overlays = remoteLiveOverlays.get(room.id)
+        if (overlays) {
+          for (const msg of room.messages) {
+            if (msg.author.kind === 'agent' && isRemoved(msg.author.agentId)) overlays.delete(msg.id)
+          }
+          if (overlays.size === 0) remoteLiveOverlays.delete(room.id)
+        }
+      }
       if (!hasRemovedMember && !hasUnsettledRemovedTurn) continue
 
       for (const m of room.members) {
@@ -1762,39 +1824,132 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       sessionRuns.clear()
       pendingRelays.clear()
       roomLiveRevisions.clear()
+      remoteLiveOverlays.clear()
     },
 
     async route({ req, res, path: pathname, method, caller }): Promise<boolean> {
       if (!pathname.startsWith(ROOMS_ROOT)) return false
       const store = deps.store()
 
-      // GET /link/api/agent-rooms/remote-turns (desktop background follower for active cross-computer turns)
+      // GET /link/api/agent-rooms/remote-turns (desktop background follower for active and auto-dispatchable cross-computer turns)
       if (pathname === ROOMS_REMOTE_TURNS) {
         if (method !== 'GET') throw new AppError(405, 'method-not-allowed', '不支持此操作')
         context.requireScope(caller, 'view')
         requireRemoteCaller(caller)
-        const turns: Array<{ roomId: string; messageId: string }> = []
+        const wantsMeta = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('meta') === '1'
+        const turns: Array<{
+          roomId: string
+          messageId: string
+          autoDispatch?: true
+          hostId?: string
+          status?: AgentRoomRemoteStatus
+          retryOffline?: true
+        }> = []
+        const nowMs = now()
         for (const room of store.list()) {
           if (room.archived) continue
           for (const msg of room.messages) {
+            const agent = msg.remote ? deps.findAgent(msg.remote.customAgentId) : undefined
+            if (!msg.remote || msg.triggerDeviceId !== caller.device.id || !agent) continue
             const needsReplySync =
               msg.replySyncPending === true
-              && msg.remote?.status === 'completed'
+              && msg.remote.status === 'completed'
               && msg.remoteDispatch?.syncReply === true
-              && room.syncRemoteReplies === true
+              && room.syncRemoteReplies !== false
               && !msg.text.trim()
+            if (msg.remote.deviceId && (REMOTE_FOLLOWED_STATUSES.has(msg.remote.status) || needsReplySync)) {
+              turns.push({
+                roomId: room.id,
+                messageId: msg.id,
+                ...(wantsMeta ? { hostId: msg.remote.hostId, status: msg.remote.status } : {}),
+              })
+              continue
+            }
+            const bindingMatches = agent.workComputer?.hostId === msg.remote.hostId && agent.workComputer?.agentId === msg.remote.agentId
+            const isRelay = (msg.relayDepth ?? 0) > 0
+            const relayAllowed =
+              !isRelay
+              || (room.autoRelay
+                && !room.pausedReason
+                && msg.remoteDispatch !== undefined
+                && msg.remoteDispatch.workspaceId !== REVOKED_RELAY_SCOPE
+                && msg.remoteDispatch.workspaceId === room.workspaceId)
+            const recentOffline =
+              wantsMeta
+              && msg.remote.status === 'offline'
+              && Number.isFinite(Date.parse(msg.at))
+              && nowMs - Date.parse(msg.at) < REMOTE_OFFLINE_AUTO_RETRY_MS
             if (
-              msg.remote
-              && msg.remote.deviceId
-              && msg.triggerDeviceId === caller.device.id
-              && (REMOTE_FOLLOWED_STATUSES.has(msg.remote.status) || needsReplySync)
-              && deps.findAgent(msg.remote.customAgentId)
+              !msg.remote.deviceId
+              && (msg.remote.status === 'prepared' || recentOffline)
+              && bindingMatches
+              && relayAllowed
+              && room.members.some(m => m.agentId === msg.remote!.customAgentId)
             ) {
-              turns.push({ roomId: room.id, messageId: msg.id })
+              turns.push({
+                roomId: room.id,
+                messageId: msg.id,
+                autoDispatch: true,
+                ...(wantsMeta
+                  ? {
+                      hostId: msg.remote.hostId,
+                      status: msg.remote.status,
+                      ...(recentOffline ? { retryOffline: true as const } : {}),
+                    }
+                  : {}),
+              })
             }
           }
         }
         json(res, { turns })
+        return true
+      }
+
+      // POST /link/api/agent-rooms/:id/messages/:msgId/remote/live (ephemeral in-memory live progress for active remote turns)
+      const remoteLiveMatch = ROOM_MESSAGE_REMOTE_LIVE.exec(pathname)
+      if (remoteLiveMatch) {
+        if (method !== 'POST') throw new AppError(405, 'method-not-allowed', '不支持此操作')
+        const roomId = remoteLiveMatch[1]!
+        const messageId = remoteLiveMatch[2]!
+        context.requireScope(caller, 'view')
+        requireRemoteCaller(caller)
+        const record = store.get(roomId)
+        if (!record) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
+        const msg = record.messages.find(m => m.id === messageId)
+        if (!msg?.remote || msg.triggerDeviceId !== caller.device.id) {
+          throw new AppError(404, 'room-message-not-found', '找不到这条远端投递。')
+        }
+        const body = remoteLiveSchema.parse(await jsonBody(req, REMOTE_REPORT_LIMIT))
+        if (msg.remote.status !== 'running' && msg.remote.status !== 'waiting-approval') {
+          json(res, { ok: true, changed: false })
+          return true
+        }
+        const syncAllowed = msg.remoteDispatch?.syncReply === true && record.syncRemoteReplies !== false
+        const safeText = syncAllowed && body.text !== undefined ? cleanRoomReply(body.text) : undefined
+        const safeActivity =
+          body.liveActivity !== undefined
+            ? redactKnownSecrets(body.liveActivity).replace(CTRL_ACTIVITY, '').trim().slice(0, 80) || undefined
+            : undefined
+        const nextOverlay: RoomLiveMessageOverlay = {
+          ...(safeText !== undefined ? { text: safeText } : {}),
+          ...(safeActivity !== undefined ? { liveActivity: safeActivity } : {}),
+          ...(body.toolCount !== undefined && body.toolCount > 0 ? { toolCount: body.toolCount } : {}),
+        }
+        let roomMap = remoteLiveOverlays.get(roomId)
+        const prev = roomMap?.get(messageId)
+        const changed =
+          prev?.text !== nextOverlay.text || prev?.liveActivity !== nextOverlay.liveActivity || prev?.toolCount !== nextOverlay.toolCount
+        if (changed) {
+          if (!roomMap) {
+            roomMap = new Map()
+            remoteLiveOverlays.set(roomId, roomMap)
+          }
+          roomMap.set(messageId, nextOverlay)
+          bumpLiveRevision(roomId)
+          scheduleRoomLive(roomId)
+          scheduleNativeRoomLive(roomId)
+        }
+        json(res, { ok: true, changed })
         return true
       }
 
@@ -1824,7 +1979,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             promptText = msg.remoteDispatch.promptText
             promptHash = msg.remoteDispatch.promptHash
             // Turning room sync OFF immediately narrows even in-flight dispatches; turning ON only covers new dispatches.
-            syncAllowed = msg.remoteDispatch.syncReply === true && record.syncRemoteReplies === true
+            syncAllowed = msg.remoteDispatch.syncReply === true && record.syncRemoteReplies !== false
           } else {
             const trigger = msg.triggerMessageId ? record.messages.find(m => m.id === msg.triggerMessageId) : undefined
             promptText = trigger?.text ?? ''
@@ -1862,7 +2017,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         }
         if (method === 'GET') {
           const dispatch = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('dispatch') === '1'
-          const { msg, remote, promptText, promptHash, syncAllowed } = authored(store.get(roomId), dispatch)
+          const { record, msg, remote, promptText, promptHash, syncAllowed } = authored(store.get(roomId), dispatch)
           if (dispatch) {
             context.requireScope(caller, 'run')
             requireRemoteCaller(caller, remote)
@@ -1870,6 +2025,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           }
           json(res, {
             roomId,
+            roomTitle: record.title,
             message: projectRoomMessage(msg),
             promptText,
             promptHash,
@@ -1937,12 +2093,22 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             const nextMessages: AgentRoomRecord['messages'] = record.messages.map(entry => {
               if (entry.id !== messageId) return entry
               const { replySyncPending: _oldPending, ...withoutPending } = entry
+              const settlingTerminal = REMOTE_TERMINAL_STATUSES.has(nextRemote.status)
+              const liveToolCount = settlingTerminal ? remoteLiveOverlays.get(roomId)?.get(messageId)?.toolCount : undefined
+              const elapsedMs = settlingTerminal && entry.durationMs === undefined ? now() - Date.parse(entry.at) : undefined
+              const nextDurationMs =
+                elapsedMs !== undefined && Number.isFinite(elapsedMs) && elapsedMs >= 0
+                  ? Math.min(86_400_000, Math.round(elapsedMs))
+                  : entry.durationMs
+              const nextToolCount = liveToolCount !== undefined && liveToolCount > (entry.toolCount ?? 0) ? liveToolCount : entry.toolCount
               if (!acceptingFinalReply) {
                 return {
                   ...withoutPending,
                   triggerDeviceId: caller.device.id,
                   remote: nextRemote,
                   status: roomStatusOfRemote(nextRemote.status),
+                  ...(nextToolCount !== undefined && nextToolCount > 0 ? { toolCount: nextToolCount } : {}),
+                  ...(nextDurationMs !== undefined ? { durationMs: nextDurationMs } : {}),
                   ...(nextReplySyncPending ? { replySyncPending: true as const } : {}),
                 }
               }
@@ -1954,6 +2120,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                 remote: nextRemote,
                 status: roomStatusOfRemote(nextRemote.status),
                 text: nextText,
+                ...(nextToolCount !== undefined && nextToolCount > 0 ? { toolCount: nextToolCount } : {}),
+                ...(nextDurationMs !== undefined ? { durationMs: nextDurationMs } : {}),
                 ...(nextLetter ? { letter: nextLetter } : {}),
                 ...(nextMentions.length ? { mentions: nextMentions } : {}),
               }
@@ -2078,6 +2246,14 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             ])
           }
           if (changed) {
+            const latestRemoteStatus = updated.messages.find(m => m.id === messageId)?.remote?.status
+            if (latestRemoteStatus && REMOTE_TERMINAL_STATUSES.has(latestRemoteStatus)) {
+              const overlays = remoteLiveOverlays.get(roomId)
+              if (overlays) {
+                overlays.delete(messageId)
+                if (overlays.size === 0) remoteLiveOverlays.delete(roomId)
+              }
+            }
             bumpLiveRevision(roomId)
             deps.notifyChanged()
           }
@@ -2520,6 +2696,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           roomLiveLastSentAt.delete(roomId)
           pendingRelays.delete(roomId)
           roomLiveRevisions.delete(roomId)
+          remoteLiveOverlays.delete(roomId)
           const seq = await audited(
             {
               action: 'agent.room.changed',
@@ -2597,6 +2774,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           canonicalJson({
             text,
             targetAgentId: body.targetAgentId ?? null,
+            ...(body.targetAgentIds?.length ? { targetAgentIds: [...new Set(body.targetAgentIds)] } : {}),
             sessionRefs: body.sessionRefs ?? [],
             fileRefs,
             ...(attachmentIds.length ? { attachmentIds } : {}),
@@ -2628,12 +2806,16 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         // Parse `@mentions` against ALL Agents (local + paired work computers) so mentioning a non-member auto-invites them;
         // multiple `@mentions` run in parallel unless separated by an explicit sequential handoff cue (`交给 / 然后 / 完成后`).
         const allAgents = deps.listAgents()
-        const { mentions, targets: mentionTargets } = resolveMentionDispatchTargets(
+        const { mentions: parsedMentions, targets: mentionTargets } = resolveMentionDispatchTargets(
           text,
           allAgents.map(a => ({ id: a.id, name: a.name })),
         )
         let targetAgentIds: string[]
-        if (body.targetAgentId) {
+        let mentions = parsedMentions
+        if (body.targetAgentIds?.length) {
+          targetAgentIds = [...new Set(body.targetAgentIds)]
+          mentions = [...new Set([...parsedMentions, ...targetAgentIds])]
+        } else if (body.targetAgentId) {
           targetAgentIds = [body.targetAgentId]
         } else if (mentionTargets.length > 0) {
           targetAgentIds = mentionTargets
@@ -2752,33 +2934,56 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           },
         })
 
-        // Freeze exact sanitized outbound prompt & sync scope at prepare time so subsequent room/member renames
-        // or sync toggle changes never alter what is sent or retroactively widen older dispatches.
-        let frozenRemotePrompt = text
-        if (replyTarget?.text.trim()) {
-          const quotedSpeaker =
-            replyTarget.author.kind === 'person'
-              ? '用户'
-              : replyTarget.author.kind === 'system'
-                ? '系统'
-                : (deps.findAgent(replyTarget.author.agentId)?.name ?? replyTarget.author.agentName ?? 'Agent')
-          const safeQuote = redactKnownSecrets(replyTarget.text)
-            .replace(/\[conversation-ref:[\da-f-]{36}\]/gu, '[已省略会话引用]')
-            .trim()
-          const prefix = `[引用 ${quotedSpeaker}]: ${safeQuote.length > 600 ? `${safeQuote.slice(0, 599)}…` : safeQuote}\n\n`
-          if (prefix.length + text.length <= REMOTE_TEXT_MAX) {
-            frozenRemotePrompt = `${prefix}${text}`
+        // Freeze exact sanitized outbound room prompt & sync scope per remote target at prepare time so subsequent
+        // room/member renames or sync toggle changes never alter what is sent or retroactively widen older dispatches.
+        const agentNamesForRemote = new Map<string, string>()
+        const roomMemberIdsForRemote = new Set([...current.members.map(m => m.agentId), ...targetAgentIds, ...mentions])
+        const memberNamesForRemote: string[] = []
+        for (const id of roomMemberIdsForRemote) {
+          const info = deps.findAgent(id)
+          if (info?.name) {
+            agentNamesForRemote.set(id, info.name)
+            memberNamesForRemote.push(info.name)
           }
         }
-        const frozenRemoteHash = sha256Hex(frozenRemotePrompt)
+        for (const a of allAgents) {
+          if (!agentNamesForRemote.has(a.id)) agentNamesForRemote.set(a.id, a.name)
+        }
 
         // Audit each prepared remote work-computer dispatch up front before persisting its receipt.
         const preparedRemotes: Array<{
           msgId: string
           info: RoomAgentInfo
           workComputer: { hostId: string; agentId: string }
+          promptText: string
+          promptHash: string
         }> = []
         for (const target of remoteTargets) {
+          let lastSeenIdx = -1
+          for (let i = current.messages.length - 1; i >= 0; i -= 1) {
+            const entry = current.messages[i]!
+            if (
+              entry.author.kind === 'agent'
+              && entry.author.agentId === target.info.id
+              && entry.remote
+              && (entry.remote.status === 'completed' || entry.remote.status === 'running')
+            ) {
+              lastSeenIdx = i
+              break
+            }
+          }
+          const unseenRecent = lastSeenIdx >= 0 ? current.messages.slice(lastSeenIdx + 1) : current.messages
+          const targetPrompt = formatRemoteRoomPrompt({
+            roomTitle: current.title,
+            recipientName: target.info.name,
+            memberNames: memberNamesForRemote,
+            recentMessages: unseenRecent,
+            agentNames: agentNamesForRemote,
+            ...(replyTo ? { replyTo } : {}),
+            latestText: text,
+            maxChars: REMOTE_TEXT_MAX,
+          })
+          const targetHash = sha256Hex(targetPrompt)
           const remoteMsgId = newRoomMessageId()
           await audited({
             action: 'agent.room.posted',
@@ -2791,10 +2996,10 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               hostId: target.workComputer.hostId,
               remoteAgentId: target.workComputer.agentId,
               relayDepth: 0,
-              textHash: frozenRemoteHash,
+              textHash: targetHash,
             },
           })
-          preparedRemotes.push({ msgId: remoteMsgId, ...target })
+          preparedRemotes.push({ msgId: remoteMsgId, ...target, promptText: targetPrompt, promptHash: targetHash })
         }
 
         const localPlans = localTargets.length ? prepareLocalPlaceholders(current, caller, localTargets, new Date(now()).toISOString()) : []
@@ -2830,7 +3035,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             ...(replyTarget ? { replyToId: replyTarget.id } : {}),
             requestId: body.requestId,
           }
-          const frozenSyncReply = record.syncRemoteReplies === true
+          const frozenSyncReply = record.syncRemoteReplies !== false
           const remotePlaceholders = preparedRemotes.map(item => ({
             id: item.msgId,
             at,
@@ -2847,8 +3052,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             triggerMessageId: msgId,
             triggerDeviceId: caller.device.id,
             remoteDispatch: {
-              promptText: frozenRemotePrompt,
-              promptHash: frozenRemoteHash,
+              promptText: item.promptText,
+              promptHash: item.promptHash,
               syncReply: frozenSyncReply,
               ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
             },
@@ -3197,9 +3402,25 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           const updated = await store.update(roomId, record => ({
             ...record,
             ...(!body.agentId ? { autoRelay: false, pausedReason: 'manual' as const } : {}),
-            messages: record.messages.map(m =>
-              stoppedMsgIds.has(m.id) ? { ...m, status: 'cancelled', text: m.text || '（已手动停止）' } : m,
-            ),
+            messages: record.messages.map(m => {
+              if (stoppedMsgIds.has(m.id)) {
+                return { ...m, status: 'cancelled' as const, text: m.text || '（已手动停止）' }
+              }
+              // Unclaimed prepared/offline remote turns can be safely cancelled locally (no bytes sent yet).
+              if (
+                m.remote
+                && !m.remote.deviceId
+                && (m.remote.status === 'prepared' || m.remote.status === 'offline')
+                && (!body.agentId || m.remote.customAgentId === body.agentId)
+              ) {
+                return {
+                  ...m,
+                  status: 'cancelled' as const,
+                  remote: { ...m.remote, status: 'cancelled' as const, revision: m.remote.revision + 1 },
+                }
+              }
+              return m
+            }),
           }))
           bumpLiveRevision(roomId)
           deps.notifyChanged()
@@ -3266,17 +3487,114 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           }))
           if (pending?.length && body.action === 'continue-limit') {
             pendingRelays.delete(roomId)
+            const pendingLocals = pending.filter(p => !deps.findAgent(p.agentId)?.workComputer)
+            const pendingRemotes = pending
+              .map(p => ({ item: p, info: deps.findAgent(p.agentId) }))
+              .filter(
+                (
+                  entry,
+                ): entry is {
+                  item: (typeof pending)[number]
+                  info: RoomAgentInfo & { workComputer: { hostId: string; agentId: string } }
+                } => Boolean(entry.info?.workComputer),
+              )
             try {
-              await dispatchAgentTurns({
-                req,
-                res,
-                roomId,
-                targetAgentIds: pending.map(p => p.agentId),
-                caller,
-                isRelay: true,
-                relayDepth: pending[0]!.relayDepth,
-                ...(pending[0]!.triggerMessageId ? { triggerMessageId: pending[0]!.triggerMessageId } : {}),
-              })
+              if (pendingRemotes.length) {
+                const handoffGroupId = newDispatchGroupId()
+                const prepared: Array<{
+                  msgId: string
+                  item: (typeof pending)[number]
+                  info: RoomAgentInfo & { workComputer: { hostId: string; agentId: string } }
+                  prompt: string
+                }> = []
+                for (const { item, info } of pendingRemotes) {
+                  const trigger = item.triggerMessageId ? updated.messages.find(m => m.id === item.triggerMessageId) : undefined
+                  if (!trigger?.text.trim()) continue
+                  const speakerName =
+                    trigger.author.kind === 'agent'
+                      ? (deps.findAgent(trigger.author.agentId)?.name ?? trigger.author.agentName ?? 'Agent')
+                      : '用户'
+                  const prompt = formatRemoteHandoffPrompt({
+                    roomTitle: updated.title,
+                    speakerName,
+                    text: trigger.text,
+                    maxChars: REMOTE_TEXT_MAX,
+                  })
+                  const remoteMsgId = newRoomMessageId()
+                  await audited({
+                    action: 'agent.room.posted',
+                    actor: actorOf(caller),
+                    detail: {
+                      roomId,
+                      messageId: remoteMsgId,
+                      authorKind: 'agent',
+                      targetAgentId: info.id,
+                      hostId: info.workComputer.hostId,
+                      remoteAgentId: info.workComputer.agentId,
+                      relayDepth: item.relayDepth,
+                      textHash: sha256Hex(prompt),
+                    },
+                  })
+                  prepared.push({ msgId: remoteMsgId, item, info, prompt })
+                }
+                if (prepared.length) {
+                  await store.update(roomId, (record, at) => {
+                    const remaining = Math.max(0, record.relayLimit - record.consecutiveBotTurns)
+                    const selected = prepared.slice(0, remaining)
+                    if (!selected.length) return undefined
+                    const frozenSync = record.syncRemoteReplies !== false
+                    return {
+                      ...record,
+                      consecutiveBotTurns: record.consecutiveBotTurns + selected.length,
+                      messages: [
+                        ...record.messages,
+                        ...selected.map(entry => ({
+                          id: entry.msgId,
+                          at,
+                          author: {
+                            kind: 'agent' as const,
+                            agentId: entry.info.id,
+                            agentName: entry.info.name,
+                            harnessId: 'remote',
+                            sessionId: '',
+                          },
+                          text: '',
+                          status: 'sending' as const,
+                          dispatchGroupId: handoffGroupId,
+                          ...(entry.item.triggerMessageId ? { triggerMessageId: entry.item.triggerMessageId } : {}),
+                          triggerDeviceId: caller.device.id,
+                          relayDepth: entry.item.relayDepth,
+                          remoteDispatch: {
+                            promptText: entry.prompt,
+                            promptHash: sha256Hex(entry.prompt),
+                            syncReply: frozenSync,
+                            ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
+                          },
+                          remote: {
+                            customAgentId: entry.info.id,
+                            hostId: entry.info.workComputer.hostId,
+                            agentId: entry.info.workComputer.agentId,
+                            status: 'prepared' as const,
+                            revision: 1,
+                          },
+                        })),
+                      ],
+                    }
+                  })
+                }
+              }
+              if (pendingLocals.length) {
+                await dispatchAgentTurns({
+                  req,
+                  res,
+                  roomId,
+                  targetAgentIds: pendingLocals.map(p => p.agentId),
+                  caller,
+                  isRelay: true,
+                  relayDepth: pendingLocals[0]!.relayDepth,
+                  ...(pendingLocals[0]!.triggerMessageId ? { triggerMessageId: pendingLocals[0]!.triggerMessageId } : {}),
+                })
+              }
             } catch (error) {
               // Restore queued overflow relays and paused limit state if dispatch fails so queued turns are never dropped.
               pendingRelays.set(roomId, pending)

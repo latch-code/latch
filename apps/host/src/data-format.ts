@@ -20,8 +20,8 @@ const schema = z.strictObject({
  */
 const current = {
   v: 1,
-  // Revision 2 adds remote dispatch and reply sync fields to strict room and message records.
-  revision: 2,
+  // Revision 3 adds roomId to strict agent mention records and allows locally-cancelled unclaimed remote room receipts.
+  revision: 3,
   actions: sha256Hex(canonicalJson(Object.keys(AUDIT_DETAIL).toSorted())),
 } as const
 

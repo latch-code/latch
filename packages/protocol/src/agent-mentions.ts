@@ -27,6 +27,8 @@ export interface AgentMention {
   status: 'sending' | 'running' | 'waiting-approval' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'unknown'
   /** Read from the addressed turn only; never persisted in the source chat. */
   reply?: { messageId: string; text: string; more?: true }
+  /** Ephemeral in-flight progress for active turns (`running` / `waiting-approval`), never persisted. */
+  live?: { activity?: string; toolCount?: number; text?: string }
   /** An unconfirmed submission made by the device reading this view. */
   canRetry?: true
   failure?: string

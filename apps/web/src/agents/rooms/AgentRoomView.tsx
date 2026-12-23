@@ -11,7 +11,7 @@ import {
   type WheelEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowRightLeft, CornerUpLeft, FolderGit2, GitBranch, Laptop, Pause, Play, RotateCcw, Square } from 'lucide-react'
+import { ArrowRightLeft, CornerUpLeft, FolderGit2, GitBranch, Laptop, Pause, Play, RefreshCw, RotateCcw, Square } from 'lucide-react'
 import {
   AGENT_ROOM_LIMITS,
   type AgentRoomDetail,
@@ -95,6 +95,7 @@ import {
   directRemoteRoomAgentsOf,
   ensureWorkComputerAgent,
   extractReferencedSessionIds,
+  formatDurationCompact,
   formatRoomTimeDivider,
   groupRoomTimeline,
   handoffAgentRoomMember,
@@ -104,6 +105,7 @@ import {
   patchAgentRoom,
   plainRoomQuoteExcerpt,
   RELAY_LIMIT_STEPS,
+  remoteStatusLabel,
   renameAgentRoom,
   ROOM_COPY,
   roomAgentsOf,
@@ -432,7 +434,7 @@ function RoomSettingsPopoverBody({
             </span>
             <Switch
               label={ROOM_COPY.syncRemoteRepliesLabel}
-              checked={room.syncRemoteReplies === true}
+              checked={room.syncRemoteReplies !== false}
               disabled={!canWrite}
               onCheckedChange={next => {
                 close()
@@ -573,6 +575,10 @@ interface MessageRowProps {
   canWrite: boolean
   onInspectSide: (sessionId: string) => void
   onOpenRemoteTurn?: (message: AgentRoomMessage) => void
+  onRetryRemoteTurn?: (message: AgentRoomMessage) => void
+  onRefreshRemoteTurn?: (message: AgentRoomMessage) => void
+  onCancelRemoteTurn?: (message: AgentRoomMessage) => void
+  remoteStopping?: boolean
   onOpenDiff: (sessionId: string) => void
   onOpenSession: (sessionId: string) => void
   onOpenAttachment: (target: ContextFileOpenTarget) => void
@@ -662,7 +668,10 @@ function sameRoomMessage(a: AgentRoomMessage, b: AgentRoomMessage): boolean {
     && a.fileRefs?.length === b.fileRefs?.length
     && a.remote?.hostId === b.remote?.hostId
     && a.remote?.status === b.remote?.status
+    && a.remote?.revision === b.remote?.revision
+    && a.remote?.deviceId === b.remote?.deviceId
     && a.remote?.sessionId === b.remote?.sessionId
+    && a.remote?.messageId === b.remote?.messageId
   )
 }
 
@@ -749,6 +758,10 @@ function areAgentRoomMessageRowPropsEqual(a: MessageRowProps, b: MessageRowProps
     && a.canWrite === b.canWrite
     && a.onInspectSide === b.onInspectSide
     && a.onOpenRemoteTurn === b.onOpenRemoteTurn
+    && a.onRetryRemoteTurn === b.onRetryRemoteTurn
+    && a.onRefreshRemoteTurn === b.onRefreshRemoteTurn
+    && a.onCancelRemoteTurn === b.onCancelRemoteTurn
+    && a.remoteStopping === b.remoteStopping
     && a.onOpenDiff === b.onOpenDiff
     && a.onOpenSession === b.onOpenSession
     && a.onOpenAttachment === b.onOpenAttachment
@@ -1033,6 +1046,10 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   canWrite,
   onInspectSide,
   onOpenRemoteTurn,
+  onRetryRemoteTurn,
+  onRefreshRemoteTurn,
+  onCancelRemoteTurn,
+  remoteStopping,
   onOpenDiff,
   onOpenSession,
   onOpenAttachment,
@@ -1043,7 +1060,10 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   onRetry,
   onStopMember,
 }: MessageRowProps) {
-  const running = message.author.kind === 'agent' && !message.remote && (message.status === 'running' || message.status === 'sending')
+  const remote = message.remote
+  const remoteActive = Boolean(remote && (remote.status === 'prepared' || remote.status === 'running'))
+  const running = message.author.kind === 'agent' && (remote ? remoteActive : message.status === 'running' || message.status === 'sending')
+  const remotePreparedStuck = useDelayedFlag(Boolean(remote && !remote.sessionId && remote.status === 'prepared'), 4_000)
   const agentBubbleRef = useRef<HTMLDivElement>(null)
   // Mark streaming room bubbles in the shared streaming layer so Backdrop and decorative pulses pause cleanly during generation.
   useStreamingLayer(agentBubbleRef, active && running && Boolean(message.text))
@@ -1110,31 +1130,97 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   }
 
   const author = message.author
-  const failed = message.status === 'failed'
-  const retryable = failed || message.status === 'cancelled' || message.status === 'unknown'
+  const failed = message.status === 'failed' || remote?.status === 'failed' || remote?.status === 'interrupted'
+  const retryable = !remote && (failed || message.status === 'cancelled' || message.status === 'unknown')
+  const remoteCanRetry = Boolean(
+    remote
+    && !remote.sessionId
+    && ((remote.status === 'prepared' && remotePreparedStuck) || ['offline', 'unknown', 'failed'].includes(remote.status))
+    && onRetryRemoteTurn,
+  )
+  const remoteCanCancel = Boolean(
+    remote
+    && canWrite
+    && onCancelRemoteTurn
+    && (remote.status === 'prepared' || remote.status === 'running' || remote.status === 'waiting-approval'),
+  )
+  const remoteCanRefresh = Boolean(
+    remote && remote.deviceId && ['running', 'waiting-approval', 'unknown'].includes(remote.status) && onRefreshRemoteTurn,
+  )
   const hue = avatar === 'unknown' ? 'neutral' : avatar.hue
   const hasSteps = (message.toolCount ?? 0) > 0
   const hasSideSession = Boolean(message.sideSessionId && sideTask)
-  const hasRemoteSession = Boolean(message.remote?.sessionId && remoteBadge?.paired && onOpenRemoteTurn)
-  const quietTrace = !running && !retryable && !hasSteps && !hasRemoteSession && !isLatestAgent && !sideTask?.worktree?.branch
-  const rawLiveStatus = running ? (message.liveActivity ?? ROOM_COPY.speaking(authorName)) : ''
+  const hasRemoteSession = Boolean(remote?.sessionId && remoteBadge?.paired && onOpenRemoteTurn)
+  const remoteWaitingApproval = remote?.status === 'waiting-approval'
+  const remoteEmptyCompleted = Boolean(remote?.status === 'completed' && !message.text.trim())
+  const remoteEmptySettledStatus =
+    remote && !message.text.trim() && !remoteActive
+      ? remote.status === 'offline'
+        ? ROOM_COPY.remoteOfflineAutoHint
+        : remoteStatusLabel(remote.status, Boolean(remote.sessionId))
+      : undefined
+  const remoteDesktopHint = Boolean(remote && !remote.sessionId && !onRetryRemoteTurn && !hasRemoteSession && !message.text.trim())
+  const settledDuration =
+    !running && !(message.delivery && message.delivery.files > 0) ? formatDurationCompact(message.durationMs) : undefined
+  const quietTrace =
+    !running
+    && !retryable
+    && !remoteCanRetry
+    && !remoteCanCancel
+    && !remoteCanRefresh
+    && !remoteWaitingApproval
+    && !hasSteps
+    && !hasRemoteSession
+    && !isLatestAgent
+    && !sideTask?.worktree?.branch
+  const rawLiveStatus = running
+    ? remote
+      ? remote.status === 'prepared'
+        ? onRetryRemoteTurn
+          ? ROOM_COPY.remoteDispatching
+          : ROOM_COPY.remotePrepared
+        : (message.liveActivity ?? (hasSteps ? ROOM_COPY.stepsCount(message.toolCount!) : ROOM_COPY.speaking(authorName)))
+      : (message.liveActivity ?? ROOM_COPY.speaking(authorName))
+    : ''
   const steadyLiveStatus = useSteady(rawLiveStatus, rawLiveStatus, 650)
   const liveStatusText = running ? steadyLiveStatus || ROOM_COPY.speaking(authorName) : undefined
+  const remoteOpenLabel =
+    remoteWaitingApproval && remoteBadge
+      ? ROOM_COPY.remoteOpenApproval(remoteBadge.label)
+      : remoteEmptyCompleted && remoteBadge
+        ? ROOM_COPY.remoteOpenResult(remoteBadge.label)
+        : remoteBadge
+          ? hasSteps
+            ? `${ROOM_COPY.stepsCount(message.toolCount!)} · ${ROOM_COPY.remoteOpenProcess(remoteBadge.label)}`
+            : ROOM_COPY.remoteOpenProcess(remoteBadge.label)
+          : undefined
 
   const renderedReply = (
-    <RoomAgentText
-      roomId={roomId}
-      messageId={message.id}
-      messageAt={message.at}
-      hasUi={message.hasUi}
-      text={message.text}
-      agents={agents}
-      streaming={running}
-      liveStatusText={liveStatusText}
-      sessionLabels={sessionLabels}
-      onMentionClick={canWrite ? onMentionClick : undefined}
-      onSessionClick={onOpenSession}
-    />
+    <>
+      <RoomAgentText
+        roomId={roomId}
+        messageId={message.id}
+        messageAt={message.at}
+        hasUi={message.hasUi}
+        text={message.text}
+        agents={agents}
+        streaming={running}
+        liveStatusText={liveStatusText}
+        sessionLabels={sessionLabels}
+        onMentionClick={canWrite ? onMentionClick : undefined}
+        onSessionClick={onOpenSession}
+      />
+      {remoteEmptySettledStatus && (
+        <div className="agent-room-live-status" role="status">
+          <span>{remoteEmptySettledStatus}</span>
+        </div>
+      )}
+      {remoteDesktopHint && (
+        <div className="agent-room-live-status" role="status">
+          <span>{ROOM_COPY.remoteDesktopOnly}</span>
+        </div>
+      )}
+    </>
   )
 
   return (
@@ -1229,7 +1315,15 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
           <RoomSessionRefCards sessions={referencedSessions} align="start" onOpenDiff={onOpenDiff} onOpenSession={onOpenSession} />
         )}
 
-        {(hasSideSession || hasRemoteSession || (retryable && canRetry) || running || Boolean(message.text)) && (
+        {(hasSideSession
+          || hasRemoteSession
+          || (retryable && canRetry)
+          || remoteCanRetry
+          || remoteCanCancel
+          || remoteCanRefresh
+          || (running && !remote)
+          || Boolean(settledDuration)
+          || Boolean(message.text)) && (
           <footer className="agent-room-trace-row" data-quiet={quietTrace ? 'true' : undefined}>
             {grouped && (
               <time className="agent-room-time" dateTime={message.at}>
@@ -1248,18 +1342,35 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
                 <Icon icon={ChevronRightGlyph} size={12} />
               </button>
             )}
-            {hasRemoteSession && remoteBadge && (
-              <button type="button" className="agent-room-trace-btn" onClick={() => onOpenRemoteTurn?.(message)}>
+            {hasRemoteSession && remoteOpenLabel && (
+              <button
+                type="button"
+                className="agent-room-trace-btn"
+                data-tone={remoteWaitingApproval ? 'warn' : undefined}
+                onClick={() => onOpenRemoteTurn?.(message)}>
                 <Icon icon={Laptop} size={12} />
-                <span>{ROOM_COPY.remoteOpenProcess(remoteBadge.label)}</span>
+                <span>{remoteOpenLabel}</span>
                 <Icon icon={ChevronRightGlyph} size={12} />
               </button>
             )}
 
-            {running && canWrite && (
+            {settledDuration && <span className="agent-room-duration-pill">{settledDuration}</span>}
+
+            {running && !remote && canWrite && (
               <button type="button" className="agent-room-subtle-link" onClick={() => onStopMember(author.agentId)}>
                 <Icon icon={Square} size={12} />
                 <span>{ROOM_COPY.stop}</span>
+              </button>
+            )}
+
+            {remoteCanCancel && (
+              <button
+                type="button"
+                className="agent-room-subtle-link"
+                disabled={remoteStopping}
+                onClick={() => onCancelRemoteTurn?.(message)}>
+                <Icon icon={Square} size={12} />
+                <span>{remoteStopping ? ROOM_COPY.remoteStopping : ROOM_COPY.stop}</span>
               </button>
             )}
 
@@ -1267,6 +1378,20 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
               <button type="button" className="agent-room-retry-link" onClick={() => onRetry(message)}>
                 <Icon icon={RotateCcw} size={12} />
                 <span>{ROOM_COPY.retry}</span>
+              </button>
+            )}
+
+            {remoteCanRetry && canWrite && (
+              <button type="button" className="agent-room-retry-link" onClick={() => onRetryRemoteTurn?.(message)}>
+                <Icon icon={RotateCcw} size={12} />
+                <span>{ROOM_COPY.retry}</span>
+              </button>
+            )}
+
+            {remoteCanRefresh && (
+              <button type="button" className="agent-room-subtle-link" onClick={() => onRefreshRemoteTurn?.(message)}>
+                <Icon icon={RefreshCw} size={12} />
+                <span>{ROOM_COPY.remoteRefresh}</span>
               </button>
             )}
 
@@ -1352,6 +1477,8 @@ export function AgentRoomView({
   const [titleDraft, setTitleDraft] = useState('')
   const [replyTarget, setReplyTarget] = useState<AgentRoomMessage | null>(null)
   const [optimisticMsg, setOptimisticMsg] = useState<AgentRoomMessage | null>(null)
+  const [optimisticBoundAgents, setOptimisticBoundAgents] = useState<CustomAgentSummary[]>([])
+  const [stoppingRemoteIds, setStoppingRemoteIds] = useState<ReadonlySet<string>>(() => new Set())
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const streamRef = useRef<HTMLDivElement>(null)
@@ -1372,10 +1499,26 @@ export function AgentRoomView({
   const anchorSeqRef = useRef(0)
   const pendingAnchorRef = useRef<string | null>(null)
 
-  const allRoomAgents = useMemo(
+  const baseRoomAgents = useMemo(
     () => roomAgentsOf({ customAgents: snapshot.customAgents, generalAgent: snapshot.generalAgent }),
     [snapshot.customAgents, snapshot.generalAgent],
   )
+  const allRoomAgents = useMemo(() => {
+    if (!optimisticBoundAgents.length) return baseRoomAgents
+    const existingIds = new Set(baseRoomAgents.map(a => a.id))
+    const extras = optimisticBoundAgents.filter(a => !existingIds.has(a.id))
+    return extras.length ? [...baseRoomAgents, ...extras] : baseRoomAgents
+  }, [baseRoomAgents, optimisticBoundAgents])
+  useEffect(() => {
+    if (!optimisticBoundAgents.length) return
+    const existingIds = new Set(baseRoomAgents.map(a => a.id))
+    if (optimisticBoundAgents.some(a => existingIds.has(a.id))) {
+      setOptimisticBoundAgents(prev => prev.filter(a => !existingIds.has(a.id)))
+    }
+  }, [baseRoomAgents, optimisticBoundAgents])
+  const handleAgentBound = useStableCallback((agent: CustomAgentSummary) => {
+    setOptimisticBoundAgents(prev => (prev.some(a => a.id === agent.id) ? prev : [...prev, agent]))
+  })
   const agentById = useMemo(() => new Map(allRoomAgents.map(a => [a.id, a])), [allRoomAgents])
   const workspaces = useMemo(() => (catalog?.workspaces ?? []).filter(w => w.id !== 'default'), [catalog?.workspaces])
   const workspaceNameById = useMemo(() => new Map((catalog?.workspaces ?? []).map(w => [w.id, w.name])), [catalog?.workspaces])
@@ -2007,7 +2150,7 @@ export function AgentRoomView({
   }
 
   const toggleSyncRemoteReplies = async (next: boolean) => {
-    if (!detail || !canWrite || next === (detail.room.syncRemoteReplies === true)) return
+    if (!detail || !canWrite || next === (detail.room.syncRemoteReplies !== false)) return
     try {
       const updated = await patchAgentRoom(api, detail.room.id, { baseRevision: detail.room.revision, syncRemoteReplies: next })
       setDetail(updated)
@@ -2019,12 +2162,15 @@ export function AgentRoomView({
   }
 
   const directRemotes = useMemo(() => directRemoteRoomAgentsOf(snapshot, computersView?.computers), [snapshot, computersView?.computers])
+  const agentSnapshot = useMemo(
+    () => ({ customAgents: snapshot.customAgents, generalAgent: snapshot.generalAgent }),
+    [snapshot.customAgents, snapshot.generalAgent],
+  )
 
   const handleAddDirectRemote = async (target: DirectRemoteRoomAgent) => {
     if (!detail || !canWrite) return
     try {
       const agentId = await ensureWorkComputerAgent(api, snapshot, target)
-      // Preserve the room's existing syncRemoteReplies setting when adding a member (never silently widen scope).
       const updated = await patchAgentRoom(api, detail.room.id, {
         baseRevision: detail.room.revision,
         addMemberId: agentId,
@@ -2041,6 +2187,48 @@ export function AgentRoomView({
     void computersBridge.openRoomTurn(detail.room.id, message.id).then(res => {
       if (res && !res.ok && res.message) shell.setToast({ text: res.message, tone: 'error' })
     })
+  })
+
+  const handleRetryRemoteTurn = useStableCallback((message: AgentRoomMessage) => {
+    if (!detail || !computersBridge?.retryRoomTurn) return
+    void computersBridge.retryRoomTurn(detail.room.id, message.id).then(res => {
+      if (res && !res.ok && res.error !== 'cancelled' && res.message) {
+        shell.setToast({ text: res.message, tone: 'error' })
+      }
+      void shell.refresh()
+    })
+  })
+
+  const handleRefreshRemoteTurn = useStableCallback((message: AgentRoomMessage) => {
+    if (!detail || !computersBridge?.refreshRoomTurn) return
+    void computersBridge.refreshRoomTurn(detail.room.id, message.id).then(res => {
+      if (res && !res.ok && res.message) shell.setToast({ text: res.message, tone: 'error' })
+      void shell.refresh()
+    })
+  })
+
+  const handleCancelRemoteTurn = useStableCallback((message: AgentRoomMessage) => {
+    if (!detail || !message.remote) return
+    if (!message.remote.deviceId && (message.remote.status === 'prepared' || message.remote.status === 'offline')) {
+      if (message.author.kind === 'agent') void runControl('stop', { agentId: message.author.agentId })
+      return
+    }
+    if (!computersBridge?.cancelRoomTurn) return
+    setStoppingRemoteIds(prev => new Set(prev).add(message.id))
+    void computersBridge
+      .cancelRoomTurn(detail.room.id, message.id)
+      .then(res => {
+        if (res && !res.ok && res.message) shell.setToast({ text: res.message, tone: 'error' })
+        void shell.refresh()
+      })
+      .finally(() => {
+        setStoppingRemoteIds(prev => {
+          if (!prev.has(message.id)) return prev
+          const next = new Set(prev)
+          next.delete(message.id)
+          return next
+        })
+      })
   })
 
   const toggleMember = async (agentId: string, inRoom: boolean) => {
@@ -2125,6 +2313,15 @@ export function AgentRoomView({
 
   const handleStopAll = useStableCallback(() => {
     void runControl('stop')
+    if (detail && computersBridge?.cancelRoomTurn) {
+      const activeRemotes = detail.messages.filter(
+        m => m.remote?.deviceId && (m.remote.status === 'running' || m.remote.status === 'waiting-approval'),
+      )
+      for (const remoteMsg of activeRemotes) {
+        void computersBridge.cancelRoomTurn(detail.room.id, remoteMsg.id).catch(() => {})
+      }
+      if (activeRemotes.length) void shell.refresh()
+    }
   })
 
   const handleRetry = useStableCallback((message: AgentRoomMessage) => {
@@ -2219,7 +2416,9 @@ export function AgentRoomView({
   const showBackdrop = backdrop !== 'off'
   const inTitlebar = Boolean(active && !phone && !shell.drawerMode && !shell.sidebarCollapsed && shell.titleSlot)
 
-  const headerAvatars = detail.members.slice(0, 4).map(member => findAgent(snapshot, member.agentId)?.avatar ?? 'unknown')
+  const headerAvatars = detail.members
+    .slice(0, 4)
+    .map(member => agentById.get(member.agentId)?.avatar ?? findAgent(snapshot, member.agentId)?.avatar ?? 'unknown')
   const headerAvatarSig = headerAvatars
     .map(avatar => {
       if (avatar === 'unknown') return 'u'
@@ -2320,7 +2519,7 @@ export function AgentRoomView({
             <button {...props} type="button" className="agent-room-avatar-stack" aria-label={ROOM_COPY.memberCount(detail.members.length)}>
               <span className="agent-room-avatar-overlap">
                 {detail.members.slice(0, 4).map(member => {
-                  const info = findAgent(snapshot, member.agentId)
+                  const info = agentById.get(member.agentId) ?? findAgent(snapshot, member.agentId)
                   return (
                     <AgentAvatar
                       key={member.agentId}
@@ -2514,6 +2713,7 @@ export function AgentRoomView({
                                 onOpenDiff={handleOpenDiff}
                                 onStopAll={handleStopAll}
                                 onStopMember={handleStopMember}
+                                onCancelRemoteTurn={computersBridge?.cancelRoomTurn ? handleCancelRemoteTurn : undefined}
                                 onSynthesize={handleSynthesize}
                                 onRefreshRoom={handleRefreshRoom}
                               />
@@ -2589,6 +2789,10 @@ export function AgentRoomView({
                               onInspectSide={handleInspectSide}
                               onOpenDiff={handleOpenDiff}
                               onOpenRemoteTurn={computersBridge?.openRoomTurn ? handleOpenRemoteTurn : undefined}
+                              onRetryRemoteTurn={computersBridge?.retryRoomTurn ? handleRetryRemoteTurn : undefined}
+                              onRefreshRemoteTurn={computersBridge?.refreshRoomTurn ? handleRefreshRemoteTurn : undefined}
+                              onCancelRemoteTurn={computersBridge?.cancelRoomTurn || canWrite ? handleCancelRemoteTurn : undefined}
+                              remoteStopping={stoppingRemoteIds.has(msg.id)}
                               onOpenSession={handleOpenSession}
                               onOpenAttachment={handleOpenAttachment}
                               onJumpToMessage={handleJumpToMessage}
@@ -2668,6 +2872,8 @@ export function AgentRoomView({
                 members={detail.members}
                 activeSpeakerCount={activeSpeakers.length}
                 allRoomAgents={allRoomAgents}
+                directRemotes={directRemotes}
+                agentSnapshot={agentSnapshot}
                 memberIds={memberIds}
                 workspaceNameById={workspaceNameById}
                 computers={computersView?.computers}
@@ -2682,6 +2888,7 @@ export function AgentRoomView({
                 onClearReply={handleClearReply}
                 onOptimisticMessage={setOptimisticMsg}
                 onDetailUpdated={setDetail}
+                onAgentBound={handleAgentBound}
                 onStopAll={handleStopAll}
                 onRefresh={handleRefreshRoom}
                 onReloadRoom={reload}

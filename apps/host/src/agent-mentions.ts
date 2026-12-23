@@ -3,6 +3,7 @@ import type { ServerResponse } from 'node:http'
 import { setImmediate } from 'node:timers/promises'
 import { z } from 'zod'
 import {
+  containsSecret,
   escapeSecurityText,
   refusedBeforeAccepting,
   type AgentConsultationMode,
@@ -17,10 +18,17 @@ import type { DeviceCaller } from './routes/registry.ts'
 import { cut, workPostTurn } from './work-threads.ts'
 
 const owner = z.string().regex(/^(?:general|agt_[\da-f-]{36})$/u)
+const ROOM_ID = /^rm_[A-Za-z0-9_-]{22}$/u
+const CTRL_TITLE = /[\u0000-\u001f\u007f]/u
+const roomRef = z.strictObject({
+  id: z.string().regex(ROOM_ID),
+  title: z.string().trim().min(1).max(80).optional(),
+})
 const request = z.strictObject({
   requestId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u),
   target: z.strictObject({ kind: z.literal('agent'), customAgentId: owner }),
   text: z.string().trim().min(1).max(16_000),
+  room: roomRef.optional(),
 })
 const record = z.strictObject({
   id: z.string().uuid(),
@@ -30,6 +38,8 @@ const record = z.strictObject({
   /** Fixed when accepted so renaming the source cannot change a replay. Older exchanges delivered their text alone. */
   sourceLabel: z.string().min(1).max(800).optional(),
   sourceSessionId: z.string().optional(),
+  /** Set when delivered on behalf of a cross-computer chat room so execution uses a detached room session. */
+  roomId: z.string().regex(ROOM_ID).optional(),
   targetAgentId: owner,
   initiator: z.enum(['person', 'agent']),
   consultationMode: z.enum(['text-only', 'own-permissions']).optional(),
@@ -65,8 +75,16 @@ interface MentionDeps {
   owners(): Set<string>
   /** Only the Host decides which chat is current for an Agent. */
   slot(caller: DeviceCaller, id: string): Promise<{ state: 'empty' | 'starting' } | { state: 'ready'; sessionId: string }>
+  /** Resolves an existing healthy detached room session for a cross-computer room delivery, if one is still usable. */
+  roomSession?(caller: DeviceCaller, targetAgentId: string, roomId: string, candidates: readonly string[]): Promise<string | undefined>
+  /** Recovers a detached room session ID from `taskCreateReceipts` if the first turn crashed before persisting `targetSessionId`. */
+  roomSessionByRequest?(caller: DeviceCaller, dispatchId: string): string | undefined
+  /** Retires detached remote room sessions when their owning Agent is deleted. */
+  retireRoomSessions?(sessionIds: readonly string[]): Promise<void>
+  /** Cancels an active turn on a session delivered by this device. */
+  cancelSession?(caller: DeviceCaller, sessionId: string, runId?: string, res?: ServerResponse): Promise<void>
   detail(id: string): Promise<TaskDetail>
-  deliver(caller: DeviceCaller, mention: MentionRecord, authorize: () => void, res?: ServerResponse): Promise<string>
+  deliver(caller: DeviceCaller, mention: MentionRecord, authorize: () => void, res?: ServerResponse, roomTitle?: string): Promise<string>
   audit(caller: DeviceCaller, item: MentionRecord): Promise<void>
   changed(): void
 }
@@ -281,6 +299,41 @@ export class AgentMentions {
     )
   }
 
+  /** Cancels an active turn delivered by this device, only if this exact request is still the latest run on its session. */
+  async cancelDeliveryByRequest(caller: DeviceCaller, requestId: string, res?: ServerResponse): Promise<AgentMention> {
+    const authorize = () => {
+      this.deps.access(caller, false)
+      this.deps.access(caller, true)
+    }
+    authorize()
+    await this.journal.recover()
+    authorize()
+    const item = this.journal
+      .read()
+      .records.find(row => row.deviceId === caller.device.id && row.initiator === 'person' && row.requestId === requestId)
+    if (!item) throw missing()
+    this.deps.owner(item.targetAgentId, true)
+    const held = this.sending.get(item.id)
+    if (held) await held.catch(() => {})
+    const latestRow = this.journal.read().records.find(row => row.id === item.id)
+    if (!latestRow) throw missing()
+    const session =
+      latestRow.targetSessionId
+      ?? latestRow.destination
+      ?? (latestRow.roomId ? this.deps.roomSessionByRequest?.(caller, latestRow.dispatchId) : undefined)
+    if (session && this.deps.cancelSession) {
+      const detail = await this.deps.detail(session).catch(() => undefined)
+      const turn = detail && workPostTurn(detail, latestRow.dispatchId)
+      const isLatest = Boolean(turn && detail.messages.findLast(m => m.role === 'user' && !m.steered)?.id === turn.turn.userMessageId)
+      if (isLatest && (detail!.summary.status === 'running' || detail!.summary.status === 'waiting-approval')) {
+        authorize()
+        this.deps.owner(latestRow.targetAgentId, true)
+        await this.deps.cancelSession(caller, session, turn!.turn.runId, res)
+      }
+    }
+    return this.findReceipt(caller, undefined, row => row.id === latestRow.id, true)
+  }
+
   byRequest(caller: DeviceCaller, sourceAgentId: string, requestId: string): Promise<AgentMention> {
     return this.findReceipt(
       caller,
@@ -340,6 +393,17 @@ export class AgentMentions {
     if (mentionsConversationReference(input.text)) throw new AppError(400, 'agent-mention-reference', '提及只发送文字，请先移除会话引用。')
     if (redactKnownSecrets(input.text) !== input.text) throw new AppError(422, 'agent-mention-secret', '这条消息含有凭据，请移除后再发送。')
     if (sourceAgentId === targetAgentId) throw new AppError(400, 'agent-mention-self', '请选择另一位 Agent。')
+    if (input.room) {
+      if (sourceAgentId !== undefined || byAgent) {
+        throw new AppError(400, 'invalid-input', '房间上下文仅用于跨电脑群聊投递。')
+      }
+      if (input.room.title !== undefined) {
+        if (CTRL_TITLE.test(input.room.title)) throw new AppError(400, 'room-title-invalid', '房间名称包含无效字符。')
+        if (containsSecret(input.room.title) || redactKnownSecrets(input.room.title) !== input.room.title) {
+          throw new AppError(422, 'agent-mention-secret', '房间名称疑似包含凭据，请移除后再发送。')
+        }
+      }
+    }
     await this.journal.recover()
     const initiator = byAgent ? 'agent' : 'person'
     const find = (records: MentionRecord[]) => records.find(item => item.requestId === input.requestId)
@@ -347,11 +411,47 @@ export class AgentMentions {
     let fresh = false
     if (!item) {
       authorize()
-      const [source, target] = await Promise.all([
-        sourceAgentId === undefined ? undefined : this.deps.slot(caller, sourceAgentId),
-        this.deps.slot(caller, targetAgentId),
-      ])
-      if (target.state === 'starting') throw new AppError(409, 'agent-chat-starting', '这位 Agent 正在确认第一条消息，请稍后再发。')
+      let sourceSlot: { state: 'empty' | 'starting' } | { state: 'ready'; sessionId: string } | undefined
+      let destination: string | undefined
+      if (input.room) {
+        // Wait for any in-flight start targeting the exact same `(device, agent, room)` so back-to-back sends reuse ONE detached session.
+        const priorInFlight = this.journal
+          .read()
+          .records.filter(
+            row =>
+              row.deviceId === caller.device.id
+              && row.targetAgentId === targetAgentId
+              && row.roomId === input.room!.id
+              && this.sending.has(row.id),
+          )
+          .map(row => this.sending.get(row.id))
+          .filter((p): p is Promise<void> => Boolean(p))
+        if (priorInFlight.length) {
+          await Promise.allSettled(priorInFlight)
+          authorize()
+        }
+        const candidates: string[] = []
+        const seen = new Set<string>()
+        const priorRows = this.journal.read().records
+        for (let i = priorRows.length - 1; i >= 0; i -= 1) {
+          const row = priorRows[i]!
+          if (row.deviceId !== caller.device.id || row.targetAgentId !== targetAgentId || row.roomId !== input.room.id) continue
+          const sid = row.targetSessionId ?? row.destination ?? this.deps.roomSessionByRequest?.(caller, row.dispatchId)
+          if (sid && !seen.has(sid)) {
+            seen.add(sid)
+            candidates.push(sid)
+          }
+        }
+        destination = await this.deps.roomSession?.(caller, targetAgentId, input.room.id, candidates)
+      } else {
+        const [source, target] = await Promise.all([
+          sourceAgentId === undefined ? undefined : this.deps.slot(caller, sourceAgentId),
+          this.deps.slot(caller, targetAgentId),
+        ])
+        if (target.state === 'starting') throw new AppError(409, 'agent-chat-starting', '这位 Agent 正在确认第一条消息，请稍后再发。')
+        sourceSlot = source
+        destination = target.state === 'ready' ? target.sessionId : undefined
+      }
       const proposed: MentionRecord = {
         id: randomUUID(),
         requestId: input.requestId,
@@ -361,12 +461,13 @@ export class AgentMentions {
         ...(byAgent && sourceAgentId !== undefined
           ? { sourceLabel: sourceLabel(byAgent.name, sourceAgentId), consultationMode: byAgent.mode }
           : {}),
+        ...(input.room ? { roomId: input.room.id } : {}),
         targetAgentId,
         initiator,
         text: input.text,
         createdAt: new Date().toISOString(),
-        sourceSessionId: byAgent?.sessionId ?? (source?.state === 'ready' ? source.sessionId : undefined),
-        destination: target.state === 'ready' ? target.sessionId : undefined,
+        sourceSessionId: byAgent?.sessionId ?? (sourceSlot?.state === 'ready' ? sourceSlot.sessionId : undefined),
+        destination,
       }
       // A unique change key per attempt: a recovered store write can never skip the body check below.
       item = await this.journal.change(
@@ -397,6 +498,7 @@ export class AgentMentions {
       || item.text !== input.text
       // A delivery names no source; a retry of one sent through an Agent's chat before deliveries existed is still the same request.
       || (sourceAgentId !== undefined && item.sourceAgentId !== sourceAgentId)
+      || item.roomId !== input.room?.id
       || item.targetAgentId !== targetAgentId
       || item.initiator !== initiator
       || (byAgent && (byAgent.sessionId !== item.sourceSessionId || byAgent.mode !== (item.consultationMode ?? 'text-only')))
@@ -408,7 +510,7 @@ export class AgentMentions {
       const held = this.sending.get(item.id)
       if (held) await held
       else {
-        const operation = this.dispatch(caller, item, authorize, fresh, res).finally(() => this.sending.delete(item.id))
+        const operation = this.dispatch(caller, item, authorize, fresh, res, input.room?.title).finally(() => this.sending.delete(item.id))
         this.sending.set(item.id, operation)
         await operation
       }
@@ -417,7 +519,14 @@ export class AgentMentions {
     return this.findReceipt(caller, sourceAgentId, row => row.id === id)
   }
 
-  private async dispatch(caller: DeviceCaller, item: MentionRecord, check: () => void, fresh: boolean, res?: ServerResponse) {
+  private async dispatch(
+    caller: DeviceCaller,
+    item: MentionRecord,
+    check: () => void,
+    fresh: boolean,
+    res?: ServerResponse,
+    roomTitle?: string,
+  ) {
     const authorize = () => {
       check()
       if (!this.journal.read().records.some(row => row.id === item.id)) throw missing()
@@ -426,7 +535,7 @@ export class AgentMentions {
     try {
       authorize()
       if (!item.outcome && !this.observedOutcomes.has(item.id)) this.trackOutcome(item)
-      const targetSessionId = await this.deps.deliver(caller, item, authorize, res)
+      const targetSessionId = await this.deps.deliver(caller, item, authorize, res, roomTitle)
       outcome = { targetSessionId }
     } catch (cause) {
       // A refusal on retry cannot disprove acceptance of the earlier attempt.
@@ -475,8 +584,12 @@ export class AgentMentions {
     const observed = item.outcome ?? this.observedOutcomes.get(id)?.outcome
     let session = item.targetSessionId ?? item.destination
     if (!session) {
-      const slot = await this.deps.slot(caller, targetAgentId).catch(() => undefined)
-      if (slot?.state === 'ready') session = slot.sessionId
+      if (item.roomId) {
+        session = this.deps.roomSessionByRequest?.(caller, item.dispatchId)
+      } else {
+        const slot = await this.deps.slot(caller, targetAgentId).catch(() => undefined)
+        if (slot?.state === 'ready') session = slot.sessionId
+      }
     }
     if (this.sending.has(id)) view.status = 'sending'
     if (!item.targetSessionId && view.status === 'unknown' && item.deviceId === caller.device.id && item.initiator === 'person')
@@ -521,6 +634,21 @@ export class AgentMentions {
       // A stale read racing the next prompt can no longer rely on the driver's last outcome for crash recovery.
       if (read.overlapsPrompt) await save
       else void save.catch(() => {})
+    }
+    if (view.status === 'running' || view.status === 'waiting-approval') {
+      let toolCount = 0
+      let activeTool: string | undefined
+      for (const row of turn.rows) {
+        if (row.role !== 'tool') continue
+        toolCount += 1
+        const rawName = (row.toolName ?? row.tool?.kind ?? '').trim()
+        const safeName = rawName.replace(/[^\p{L}\p{N}_.:/-]/gu, '').slice(0, 36)
+        if (safeName) activeTool = safeName
+      }
+      const activity = view.status === 'waiting-approval' ? '等待你的确认' : activeTool ? `正在执行 ${activeTool}` : undefined
+      if (activity || toolCount > 0) {
+        view.live = { ...(activity ? { activity } : {}), ...(toolCount > 0 ? { toolCount } : {}) }
+      }
     }
     if (view.status === 'waiting-approval' && turn.current && turn.turn.runId) {
       const approval = detail.approvals.find(
@@ -595,17 +723,21 @@ export class AgentMentions {
     })
   }
 
-  forget(kind: 'agent' | 'session', id: string): Promise<void> {
-    return this.removeWhere(row =>
+  async forget(kind: 'agent' | 'session', id: string): Promise<void> {
+    const retiredRooms = await this.removeWhere(row =>
       kind === 'agent'
         ? row.sourceAgentId === id || row.targetAgentId === id
         : row.sourceSessionId === id || row.targetSessionId === id || row.destination === id,
     )
+    if (kind === 'agent' && retiredRooms.length > 0) {
+      await this.deps.retireRoomSessions?.(retiredRooms)
+    }
   }
 
-  private async removeWhere(matches: (row: MentionRecord) => boolean): Promise<void> {
+  private async removeWhere(matches: (row: MentionRecord) => boolean): Promise<string[]> {
     const key = randomUUID()
     await this.journal.recover()
+    const retiredRoomSessions = new Set<string>()
     await this.journal.change(key, key, draft => {
       const until = Date.now() + RECEIPT_MS
       const removed: MentionRecord[] = []
@@ -613,6 +745,7 @@ export class AgentMentions {
         if (!matches(row)) return true
         draft.retired[sha256Hex(row.requestId)] = until
         removed.push(row)
+        if (row.roomId && row.targetSessionId) retiredRoomSessions.add(row.targetSessionId)
         return false
       })
       if (kept.length === draft.records.length) return { value: true, changed: false }
@@ -624,5 +757,6 @@ export class AgentMentions {
         },
       }
     })
+    return [...retiredRoomSessions]
   }
 }

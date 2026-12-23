@@ -906,7 +906,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   const liveRemoteAgentsByTarget = useMemo(() => {
     const map = new Map<string, string>()
     for (const comp of remoteComputers) {
-      if (comp.state !== 'online' || !comp.agents?.length) continue
+      if (comp.state === 'revoked' || comp.state === 'wrong-host' || !comp.agents?.length) continue
       for (const agent of comp.agents) {
         map.set(`${comp.hostId}:${agent.id}`, agent.name.trim().toLowerCase())
       }

@@ -5,6 +5,7 @@ import type {
   AgentRoomFileRef,
   AgentRoomMember,
   AgentRoomMessage,
+  AppSnapshot,
   AttachmentRef,
   AttachmentSelection,
   ComputerSummary,
@@ -36,17 +37,23 @@ import { useDelayedFlag } from '../../hooks/useSteady.ts'
 import { useLasting } from '../../hooks/useMounted.ts'
 import { peekLocalAttachmentRefs } from '../../preview/mediaCache.ts'
 import { AgentAvatar } from '../AgentAvatar.tsx'
+import { RemoteAgentAvatar } from '../ComputerAgents.tsx'
 import { RoomRemoteBadge } from './RoomRichCards.tsx'
 import {
   computerBadgeOf,
   detectMentionTrigger,
+  ensureWorkComputerAgent,
   filterMentionAgents,
+  filterMentionDirectRemotes,
   filterMentionSessions,
+  filterMentionUnavailableRemotes,
+  findMentionedDirectRemotes,
   insertMentionToken,
   postAgentRoomMessage,
   ROOM_COPY,
   subscribeRoomSessionRef,
   takeRoomSessionRef,
+  type DirectRemoteRoomAgent,
   type MentionTrigger,
 } from './roomsModel.ts'
 
@@ -64,6 +71,7 @@ export interface RoomReplyBanner {
 
 type SuggestEntry =
   | { kind: 'agent'; agent: CustomAgentSummary; inRoom: boolean }
+  | { kind: 'direct-remote'; remote: DirectRemoteRoomAgent }
   | { kind: 'file'; ref: AgentRoomFileRef; name: string }
   | { kind: 'session'; task: TaskSummary }
 
@@ -79,6 +87,9 @@ function sessionToneOf(task: TaskSummary): { tone: 'waiting' | 'running' | 'fail
 interface PendingUnknownRoomSend {
   requestId: string
   text: string
+  targetAgentId?: string
+  targetAgentIds?: string[]
+  mentionedDirects?: DirectRemoteRoomAgent[]
   sessionRefs: string[]
   fileRefs: AgentRoomFileRef[]
   attachmentIds: string[]
@@ -102,6 +113,8 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   members,
   activeSpeakerCount,
   allRoomAgents,
+  directRemotes,
+  agentSnapshot,
   memberIds,
   workspaceNameById,
   computers,
@@ -116,6 +129,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   onClearReply,
   onOptimisticMessage,
   onDetailUpdated,
+  onAgentBound,
   onStopAll,
   onRefresh,
   onReloadRoom,
@@ -131,6 +145,8 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   members: readonly AgentRoomMember[]
   activeSpeakerCount: number
   allRoomAgents: readonly CustomAgentSummary[]
+  directRemotes: readonly DirectRemoteRoomAgent[]
+  agentSnapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>
   memberIds: ReadonlySet<string>
   workspaceNameById: ReadonlyMap<string, string>
   computers: readonly ComputerSummary[] | undefined
@@ -145,6 +161,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   onClearReply: () => void
   onOptimisticMessage: (msg: AgentRoomMessage | null) => void
   onDetailUpdated: (room: AgentRoomDetail) => void
+  onAgentBound?: (agent: CustomAgentSummary) => void
   onStopAll: () => void
   onRefresh: () => void
   onReloadRoom: () => void
@@ -159,6 +176,16 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   const [sending, setSending] = useState(false)
   const [pendingUnknown, setPendingUnknown] = useState<PendingUnknownRoomSend | null>(null)
   const sendingRef = useRef(false)
+  const pickedDirectRemotesRef = useRef(new Map<string, DirectRemoteRoomAgent>())
+  const bindingRequestIdsRef = useRef(new Map<string, string>())
+  const resolvedBindingsRef = useRef(new Map<string, string>())
+  const bindingScopeRef = useRef(api.scope)
+  if (bindingScopeRef.current !== api.scope) {
+    bindingScopeRef.current = api.scope
+    bindingRequestIdsRef.current.clear()
+    resolvedBindingsRef.current.clear()
+    pickedDirectRemotesRef.current.clear()
+  }
   // Optimistic user bubble is already visible at 0ms; wait 450ms before swapping the send button to a spinner so normal local/cold-start POSTs never strobe.
   const showSpinner = useDelayedFlag(sending, 450)
   const [mentionTrigger, setMentionTrigger] = useState<MentionTrigger | null>(null)
@@ -206,9 +233,10 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     setPendingUnknown(null)
   }, [pendingUnknown, optimisticStatus, attachments])
 
-  // Clear stale unknown-outcome state if switching to a different room.
+  // Clear stale unknown-outcome state and picked remote hints if switching to a different room.
   useLasting(() => {
     setPendingUnknown(null)
+    pickedDirectRemotesRef.current.clear()
   }, [roomId])
 
   const dictationScope = `room:${roomId}`
@@ -265,6 +293,14 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     [applyDraftEdit],
   )
 
+  const deliverableDirectRemotes = useMemo(() => directRemotes.filter(item => item.deliverable), [directRemotes])
+  const knownMentionNames = useMemo(
+    () => [...allRoomAgents.map(agent => agent.name), ...directRemotes.flatMap(item => [item.agent.name, item.computerName])],
+    [allRoomAgents, directRemotes],
+  )
+  const knownMentionNamesRef = useRef(knownMentionNames)
+  knownMentionNamesRef.current = knownMentionNames
+
   const composerCatalogue = useMemo<PromptCatalogue>(
     () => ({
       members: [
@@ -274,6 +310,12 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
           title: agent.description || agent.name,
           media: <AgentAvatar avatar={agent.avatar} size={18} bare />,
         })),
+        ...deliverableDirectRemotes.map(item => ({
+          token: `@${item.agent.name}`,
+          name: item.agent.name,
+          title: `${item.agent.name} · ${item.computerName}`,
+          media: <RemoteAgentAvatar agent={item.agent} size={18} state="idle" />,
+        })),
         ...sessionRefs.map(ref => ({
           token: `@#${ref.title}`,
           name: ref.title,
@@ -282,7 +324,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
         })),
       ],
     }),
-    [allRoomAgents, sessionRefs],
+    [allRoomAgents, deliverableDirectRemotes, sessionRefs],
   )
 
   const fileSearchContext = useMemo<FileContext | undefined>(
@@ -299,19 +341,30 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     if (mentionTrigger.kind === 'session') {
       return filterMentionSessions(mentionTrigger.query, tasks, roomWorkspaceId).map(task => ({ kind: 'session', task }))
     }
-    const agentItems: SuggestEntry[] = filterMentionAgents(mentionTrigger.query, allRoomAgents, memberIds).map(item => ({
+    const agentItems: SuggestEntry[] = filterMentionAgents(mentionTrigger.query, allRoomAgents, memberIds, computers).map(item => ({
       kind: 'agent',
       agent: item.agent,
       inRoom: item.inRoom,
     }))
+    const directRemoteItems: SuggestEntry[] = filterMentionDirectRemotes(mentionTrigger.query, directRemotes).map(remote => ({
+      kind: 'direct-remote',
+      remote,
+    }))
     const fileItems: SuggestEntry[] = roomWorkspaceId
       ? fileSearch.files.slice(0, 6).map(f => ({ kind: 'file', ref: { root: f.root, path: f.path }, name: f.name }))
       : []
-    return [...agentItems, ...fileItems]
-  }, [mentionTrigger, allRoomAgents, memberIds, tasks, roomWorkspaceId, fileSearch.files])
+    return [...agentItems, ...directRemoteItems, ...fileItems]
+  }, [mentionTrigger, allRoomAgents, directRemotes, memberIds, computers, tasks, roomWorkspaceId, fileSearch.files])
+
+  const unavailableDirectRemotes = useMemo(
+    () => (mentionTrigger?.kind === 'agent' ? filterMentionUnavailableRemotes(mentionTrigger.query, directRemotes) : []),
+    [mentionTrigger, directRemotes],
+  )
 
   const mentionCount = suggestEntries.length
-  const showSuggestPopover = Boolean(mentionTrigger && (mentionCount > 0 || mentionTrigger.kind === 'session'))
+  const showSuggestPopover = Boolean(
+    mentionTrigger && (mentionCount > 0 || unavailableDirectRemotes.length > 0 || mentionTrigger.kind === 'session'),
+  )
 
   useEffect(() => {
     if (!showSuggestPopover || mentionCount === 0) return
@@ -323,13 +376,13 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     setDraft(value)
     setFileRefs(prev => (prev.length ? prev.filter(ref => value.includes(mentionMarker(ref))) : prev))
     setSessionRefs(prev => (prev.length ? prev.filter(ref => value.includes(`@#${ref.title}`)) : prev))
-    const trigger = caret !== null ? detectMentionTrigger(value, caret) : null
+    const trigger = caret !== null ? detectMentionTrigger(value, caret, knownMentionNamesRef.current) : null
     setMentionTrigger(trigger)
     setMentionIdx(0)
   }, [])
 
   const handleCaretChange = useCallback((caret: number | null, value: string) => {
-    const trigger = caret !== null ? detectMentionTrigger(value, caret) : null
+    const trigger = caret !== null ? detectMentionTrigger(value, caret, knownMentionNamesRef.current) : null
     setMentionTrigger(trigger)
     setMentionIdx(0)
   }, [])
@@ -339,7 +392,15 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     const entry = suggestEntries[index]
     if (!entry) return
     if (entry.kind === 'agent') {
+      pickedDirectRemotesRef.current.delete(entry.agent.name.trim().toLowerCase())
       const next = insertMentionToken(draft, mentionTrigger.start, mentionTrigger.end, `@${entry.agent.name}`)
+      setMentionTrigger(null)
+      applyDraftEdit(next.text, next.caret)
+      return
+    }
+    if (entry.kind === 'direct-remote') {
+      pickedDirectRemotesRef.current.set(entry.remote.agent.name.trim().toLowerCase(), entry.remote)
+      const next = insertMentionToken(draft, mentionTrigger.start, mentionTrigger.end, `@${entry.remote.agent.name}`)
       setMentionTrigger(null)
       applyDraftEdit(next.text, next.caret)
       return
@@ -431,6 +492,8 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
         })()
       : []
 
+    const savedPickedDirectRemotes = new Map(pickedDirectRemotesRef.current)
+    const mentionedDirects = findMentionedDirectRemotes(clean, directRemotes, savedPickedDirectRemotes, allRoomAgents)
     const requestId = newRequestId()
     const savedSessionRefs = sessionRefs
     const refs = savedSessionRefs.map(r => r.id)
@@ -443,6 +506,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     setDraft('')
     setSessionRefs([])
     setFileRefs([])
+    pickedDirectRemotesRef.current.clear()
     onClearReply()
     setMentionTrigger(null)
     const optimisticBase: AgentRoomMessage = {
@@ -459,10 +523,66 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
       requestId,
     }
     onOptimisticMessage(optimisticBase)
+    const notifyBoundAgent = (target: DirectRemoteRoomAgent, boundId: string) => {
+      if (!onAgentBound) return
+      onAgentBound({
+        id: boundId,
+        name: target.agent.name,
+        description: '',
+        avatar: target.agent.avatar ?? { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'slate' },
+        harnessId: 'standard',
+        mode: 'agent',
+        revision: 1,
+        skillCount: 0,
+        memoryCount: 0,
+        sessionCount: 0,
+        available: true,
+        canAutomate: false,
+        workComputer: { hostId: target.hostId, agentId: target.agent.id },
+      })
+    }
+
+    let targetAgentId: string | undefined
+    let targetAgentIds: string[] | undefined
     try {
+      if (mentionedDirects.length > 0) {
+        const boundIds = await Promise.all(
+          mentionedDirects.map(async target => {
+            const reqKey = api.scope + target.key
+            let bindReqId = bindingRequestIdsRef.current.get(reqKey)
+            if (!bindReqId) {
+              bindReqId = newRequestId()
+              bindingRequestIdsRef.current.set(reqKey, bindReqId)
+            }
+            const boundId = await ensureWorkComputerAgent(api, agentSnapshot, target, {
+              requestId: bindReqId,
+              resolvedCache: resolvedBindingsRef.current,
+            })
+            notifyBoundAgent(target, boundId)
+            return { target, id: boundId }
+          }),
+        )
+        // Disambiguate when any explicitly picked direct-remote shares a name with an existing local Agent.
+        const collided = boundIds.some(({ target }) =>
+          allRoomAgents.some(a => a.name.trim().toLowerCase() === target.agent.name.trim().toLowerCase()),
+        )
+        if (collided) {
+          const pickedRemoteNames = new Set(boundIds.map(({ target }) => target.agent.name.trim().toLowerCase()))
+          const otherMentionedIds = allRoomAgents
+            .filter(
+              a => !pickedRemoteNames.has(a.name.trim().toLowerCase()) && clean.toLowerCase().includes(`@${a.name.trim().toLowerCase()}`),
+            )
+            .map(a => a.id)
+          const resolvedIds = [...new Set([...boundIds.map(b => b.id), ...otherMentionedIds])]
+          if (resolvedIds.length === 1) targetAgentId = resolvedIds[0]
+          else if (resolvedIds.length > 1) targetAgentIds = resolvedIds
+        }
+      }
       const result = await postAgentRoomMessage(api, roomId, {
         requestId,
         text: clean,
+        ...(targetAgentId ? { targetAgentId } : {}),
+        ...(targetAgentIds ? { targetAgentIds } : {}),
         ...(refs.length ? { sessionRefs: refs } : {}),
         ...(activeFiles.length ? { fileRefs: activeFiles } : {}),
         ...(attachmentIds.length ? { attachmentIds } : {}),
@@ -471,16 +591,19 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
       if (attachmentIds.length) attachments.clear()
       onDetailUpdated(result.room)
       onOptimisticMessage(null)
+      onRefresh()
       if (result.remoteDispatches?.length && computersBridge?.dispatchRoomTurns) {
         const dispatchRes = await computersBridge.dispatchRoomTurns(
           roomId,
           result.remoteDispatches.map(entry => entry.messageId),
         )
-        if (!dispatchRes.ok && dispatchRes.error !== 'cancelled' && dispatchRes.message) {
+        if (!dispatchRes.ok && dispatchRes.error === 'gesture-required') {
+          void computersBridge.syncRoomTurns?.().catch(() => {})
+        } else if (!dispatchRes.ok && dispatchRes.error !== 'cancelled' && dispatchRes.message) {
           onToast({ text: dispatchRes.message, tone: 'error' })
         }
+        onRefresh()
       }
-      onRefresh()
     } catch (cause) {
       if (isUncertain(cause)) {
         // AGENTS.md invariant: keep unknown-outcome writes with their original `requestId` so retries are idempotent
@@ -488,6 +611,9 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
         setPendingUnknown({
           requestId,
           text: clean,
+          ...(targetAgentId ? { targetAgentId } : {}),
+          ...(targetAgentIds ? { targetAgentIds } : {}),
+          ...(mentionedDirects.length ? { mentionedDirects } : {}),
           sessionRefs: refs,
           fileRefs: activeFiles,
           attachmentIds,
@@ -502,6 +628,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
         setDraft(current => joinDraft(clean, current))
         setSessionRefs(savedSessionRefs)
         setFileRefs(activeFiles)
+        pickedDirectRemotesRef.current = savedPickedDirectRemotes
         onToast({ text: errorMessage(cause), tone: 'error' })
       }
     } finally {
@@ -530,9 +657,35 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     }
     onOptimisticMessage(optimisticBase)
     try {
+      let resolvedTargetId = payload.targetAgentId
+      if (payload.mentionedDirects?.length) {
+        for (const target of payload.mentionedDirects) {
+          const reqKey = api.scope + target.key
+          let bindReqId = bindingRequestIdsRef.current.get(reqKey)
+          if (!bindReqId) {
+            bindReqId = newRequestId()
+            bindingRequestIdsRef.current.set(reqKey, bindReqId)
+          }
+          const boundId = await ensureWorkComputerAgent(api, agentSnapshot, target, {
+            requestId: bindReqId,
+            resolvedCache: resolvedBindingsRef.current,
+          })
+          if (!resolvedTargetId && payload.mentionedDirects.length === 1) {
+            const hasCollision = allRoomAgents.some(a => a.name.trim().toLowerCase() === target.agent.name.trim().toLowerCase())
+            const otherAgentsMentioned = allRoomAgents.some(
+              a =>
+                a.name.trim().toLowerCase() !== target.agent.name.trim().toLowerCase()
+                && payload.text.toLowerCase().includes(`@${a.name.toLowerCase()}`),
+            )
+            if (hasCollision && !otherAgentsMentioned) resolvedTargetId = boundId
+          }
+        }
+      }
       const result = await postAgentRoomMessage(api, roomId, {
         requestId: payload.requestId,
         text: payload.text,
+        ...(resolvedTargetId ? { targetAgentId: resolvedTargetId } : {}),
+        ...(payload.targetAgentIds ? { targetAgentIds: payload.targetAgentIds } : {}),
         ...(payload.sessionRefs.length ? { sessionRefs: payload.sessionRefs } : {}),
         ...(payload.fileRefs.length ? { fileRefs: payload.fileRefs } : {}),
         ...(payload.attachmentIds.length ? { attachmentIds: payload.attachmentIds } : {}),
@@ -542,16 +695,19 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
       setPendingUnknown(null)
       onDetailUpdated(result.room)
       onOptimisticMessage(null)
+      onRefresh()
       if (result.remoteDispatches?.length && computersBridge?.dispatchRoomTurns) {
         const dispatchRes = await computersBridge.dispatchRoomTurns(
           roomId,
           result.remoteDispatches.map(entry => entry.messageId),
         )
-        if (!dispatchRes.ok && dispatchRes.error !== 'cancelled' && dispatchRes.message) {
+        if (!dispatchRes.ok && dispatchRes.error === 'gesture-required') {
+          void computersBridge.syncRoomTurns?.().catch(() => {})
+        } else if (!dispatchRes.ok && dispatchRes.error !== 'cancelled' && dispatchRes.message) {
           onToast({ text: dispatchRes.message, tone: 'error' })
         }
+        onRefresh()
       }
-      onRefresh()
     } catch (cause) {
       if (isUncertain(cause)) {
         onOptimisticMessage({ ...optimisticBase, status: 'unknown' })
@@ -635,85 +791,137 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
                 </span>
               </div>
             ) : (
-              suggestEntries.map((entry, idx) => {
-                const prev = idx > 0 ? suggestEntries[idx - 1] : undefined
-                const showFileHeading = entry.kind === 'file' && prev?.kind !== 'file' && suggestEntries.some(e => e.kind === 'agent')
-                return (
-                  <div
-                    key={
-                      entry.kind === 'agent'
-                        ? entry.agent.id
-                        : entry.kind === 'file'
-                          ? `${entry.ref.root}:${entry.ref.path}`
-                          : entry.task.id
-                    }>
-                    {showFileHeading && <div className="agent-room-suggest-group">{ROOM_COPY.filesGroup}</div>}
-                    {entry.kind === 'agent' ? (
-                      <button
-                        type="button"
-                        role="option"
-                        aria-selected={idx === mentionIdx}
-                        className="agent-room-suggest-item"
-                        data-hue={entry.agent.avatar.hue}
-                        onMouseEnter={() => setMentionIdx(idx)}
-                        onMouseDown={e => {
-                          e.preventDefault()
-                          pickMention(idx)
-                        }}>
-                        <AgentAvatar avatar={entry.agent.avatar} size={20} />
-                        <span className="agent-room-suggest-name">
-                          <VisibleText text={entry.agent.name} />
-                        </span>
-                        {entry.agent.workComputer && (
-                          <RoomRemoteBadge badge={computerBadgeOf(entry.agent.workComputer.hostId, computers)!} />
-                        )}
-                        <span className="agent-room-suggest-meta">{entry.inRoom ? ROOM_COPY.inRoom : ROOM_COPY.autoInviteTag}</span>
-                      </button>
-                    ) : entry.kind === 'file' ? (
-                      <button
-                        type="button"
-                        role="option"
-                        aria-selected={idx === mentionIdx}
-                        className="agent-room-suggest-item"
-                        onMouseEnter={() => setMentionIdx(idx)}
-                        onMouseDown={e => {
-                          e.preventDefault()
-                          pickMention(idx)
-                        }}>
-                        <Icon icon={FileText} size={14} />
-                        <span className="agent-room-suggest-name">
-                          <VisibleText text={entry.name} />
-                        </span>
-                        <span className="agent-room-suggest-meta">{entry.ref.path}</span>
-                      </button>
-                    ) : (
-                      (() => {
-                        const s = sessionToneOf(entry.task)
-                        const proj = entry.task.workspaceId ? workspaceNameById.get(entry.task.workspaceId) : undefined
-                        const branch = entry.task.worktree?.branch ?? entry.task.branch
-                        return (
-                          <button
-                            type="button"
-                            role="option"
-                            aria-selected={idx === mentionIdx}
-                            className="agent-room-suggest-item"
-                            onMouseEnter={() => setMentionIdx(idx)}
-                            onMouseDown={e => {
-                              e.preventDefault()
-                              pickMention(idx)
-                            }}>
-                            <span className="agent-room-session-dot" data-tone={s.tone} aria-hidden="true" />
-                            <span className="agent-room-suggest-name">
-                              <VisibleText text={entry.task.title || entry.task.id} />
-                            </span>
-                            <span className="agent-room-suggest-meta">{[proj, branch, s.label].filter(Boolean).join(' · ')}</span>
-                          </button>
-                        )
-                      })()
+              <>
+                {suggestEntries.map((entry, idx) => {
+                  const prev = idx > 0 ? suggestEntries[idx - 1] : undefined
+                  const showRemoteHeading = entry.kind === 'direct-remote' && prev?.kind === 'agent' && !prev.agent.workComputer
+                  const showFileHeading =
+                    entry.kind === 'file'
+                    && prev?.kind !== 'file'
+                    && suggestEntries.some(e => e.kind === 'agent' || e.kind === 'direct-remote')
+                  return (
+                    <div
+                      key={
+                        entry.kind === 'agent'
+                          ? entry.agent.id
+                          : entry.kind === 'direct-remote'
+                            ? entry.remote.key
+                            : entry.kind === 'file'
+                              ? `${entry.ref.root}:${entry.ref.path}`
+                              : entry.task.id
+                      }>
+                      {showRemoteHeading && <div className="agent-room-suggest-group">{ROOM_COPY.remoteGroup}</div>}
+                      {showFileHeading && <div className="agent-room-suggest-group">{ROOM_COPY.filesGroup}</div>}
+                      {entry.kind === 'agent' ? (
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={idx === mentionIdx}
+                          className="agent-room-suggest-item"
+                          data-hue={entry.agent.avatar.hue}
+                          onMouseEnter={() => setMentionIdx(idx)}
+                          onMouseDown={e => {
+                            e.preventDefault()
+                            pickMention(idx)
+                          }}>
+                          <AgentAvatar avatar={entry.agent.avatar} size={20} />
+                          <span className="agent-room-suggest-name">
+                            <VisibleText text={entry.agent.name} />
+                          </span>
+                          {entry.agent.workComputer && (
+                            <RoomRemoteBadge badge={computerBadgeOf(entry.agent.workComputer.hostId, computers)!} />
+                          )}
+                          <span className="agent-room-suggest-meta">{entry.inRoom ? ROOM_COPY.inRoom : ROOM_COPY.autoInviteTag}</span>
+                        </button>
+                      ) : entry.kind === 'direct-remote' ? (
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={idx === mentionIdx}
+                          className="agent-room-suggest-item"
+                          data-hue={entry.remote.agent.avatar?.hue ?? 'slate'}
+                          data-remote-suggest={`${entry.remote.hostId}:${entry.remote.agent.id}`}
+                          onMouseEnter={() => setMentionIdx(idx)}
+                          onMouseDown={e => {
+                            e.preventDefault()
+                            pickMention(idx)
+                          }}>
+                          <RemoteAgentAvatar agent={entry.remote.agent} size={20} state="idle" />
+                          <span className="agent-room-suggest-name">
+                            <VisibleText text={entry.remote.agent.name} />
+                          </span>
+                          {computerBadgeOf(entry.remote.hostId, computers) && (
+                            <RoomRemoteBadge badge={computerBadgeOf(entry.remote.hostId, computers)!} />
+                          )}
+                          <span className="agent-room-suggest-meta">{ROOM_COPY.autoInviteTag}</span>
+                        </button>
+                      ) : entry.kind === 'file' ? (
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={idx === mentionIdx}
+                          className="agent-room-suggest-item"
+                          onMouseEnter={() => setMentionIdx(idx)}
+                          onMouseDown={e => {
+                            e.preventDefault()
+                            pickMention(idx)
+                          }}>
+                          <Icon icon={FileText} size={14} />
+                          <span className="agent-room-suggest-name">
+                            <VisibleText text={entry.name} />
+                          </span>
+                          <span className="agent-room-suggest-meta">{entry.ref.path}</span>
+                        </button>
+                      ) : (
+                        (() => {
+                          const s = sessionToneOf(entry.task)
+                          const proj = entry.task.workspaceId ? workspaceNameById.get(entry.task.workspaceId) : undefined
+                          const branch = entry.task.worktree?.branch ?? entry.task.branch
+                          return (
+                            <button
+                              type="button"
+                              role="option"
+                              aria-selected={idx === mentionIdx}
+                              className="agent-room-suggest-item"
+                              onMouseEnter={() => setMentionIdx(idx)}
+                              onMouseDown={e => {
+                                e.preventDefault()
+                                pickMention(idx)
+                              }}>
+                              <span className="agent-room-session-dot" data-tone={s.tone} aria-hidden="true" />
+                              <span className="agent-room-suggest-name">
+                                <VisibleText text={entry.task.title || entry.task.id} />
+                              </span>
+                              <span className="agent-room-suggest-meta">{[proj, branch, s.label].filter(Boolean).join(' · ')}</span>
+                            </button>
+                          )
+                        })()
+                      )}
+                    </div>
+                  )
+                })}
+                {unavailableDirectRemotes.length > 0 && (
+                  <>
+                    {!suggestEntries.some(e => e.kind === 'direct-remote') && (
+                      <div className="agent-room-suggest-group">{ROOM_COPY.remoteGroup}</div>
                     )}
-                  </div>
-                )
-              })
+                    {unavailableDirectRemotes.map(item => (
+                      <div
+                        key={item.key}
+                        className="agent-room-suggest-item agent-room-suggest-disabled"
+                        aria-disabled="true"
+                        title={item.reason}>
+                        <RemoteAgentAvatar agent={item.agent} size={20} state="resting" />
+                        <span className="agent-room-suggest-name">
+                          <VisibleText text={item.agent.name} />
+                        </span>
+                        {computerBadgeOf(item.hostId, computers) && <RoomRemoteBadge badge={computerBadgeOf(item.hostId, computers)!} />}
+                        {item.reason && <span className="agent-room-suggest-meta">{item.reason}</span>}
+                      </div>
+                    ))}
+                  </>
+                )}
+              </>
             )}
           </div>
         )}

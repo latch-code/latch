@@ -130,8 +130,8 @@ const avatarUpload = z.strictObject({
 const WARM = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/warm$/u
 const MENTION_RECEIPT = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/mentions\/by-request\/([A-Za-z0-9_-]{8,128})$/u
 /** A paired computer follows the turn by identity. Its answer, failures and approval details stay on this Host. */
-function mentionReference(mention: AgentMention, includeReply = false) {
-  const { id, requestId, sourceAgentId, targetAgentId, initiator, text, status, canRetry, targetSessionId, targetMessageId, reply } =
+function mentionReference(mention: AgentMention, includeReply = false, includeLive = false) {
+  const { id, requestId, sourceAgentId, targetAgentId, initiator, text, status, canRetry, targetSessionId, targetMessageId, reply, live } =
     mention
   // Only expose reply body text once the turn has definitively completed; in-progress turns report status only.
   const completed = status === 'completed'
@@ -140,6 +140,21 @@ function mentionReference(mention: AgentMention, includeReply = false) {
       ? reply.text.length > 12_000
         ? `${reply.text.slice(0, 11_999)}…`
         : reply.text
+      : undefined
+  const active = status === 'running' || status === 'waiting-approval'
+  const liveText =
+    includeLive && includeReply && active && typeof reply?.text === 'string' && reply.text.trim().length > 0
+      ? reply.text.length > 8_000
+        ? `${reply.text.slice(0, 7_999)}…`
+        : reply.text
+      : undefined
+  const liveView =
+    includeLive && active && (live?.activity || (live?.toolCount ?? 0) > 0 || liveText !== undefined)
+      ? {
+          ...(live?.activity ? { activity: live.activity } : {}),
+          ...(live?.toolCount ? { toolCount: live.toolCount } : {}),
+          ...(liveText !== undefined ? { text: liveText } : {}),
+        }
       : undefined
   return {
     id,
@@ -159,6 +174,7 @@ function mentionReference(mention: AgentMention, includeReply = false) {
           ...(boundedText !== undefined && (reply.more || reply.text.length > 12_000) ? { more: true as const } : {}),
         }
       : undefined,
+    ...(liveView ? { live: liveView } : {}),
   }
 }
 const BATCHES = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/batches(?:\/([a-f0-9-]{36}))?$/u
@@ -167,6 +183,7 @@ const MENTIONS = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/ment
 /** A person's message to one Agent from a device, sent from no Agent's chat: a 待办 handed to another computer. */
 const DELIVERIES = '/link/api/agent-deliveries'
 const DELIVERY_RECEIPT = /^\/link\/api\/agent-deliveries\/by-request\/([A-Za-z0-9_-]{8,128})$/u
+const DELIVERY_CANCEL = /^\/link\/api\/agent-deliveries\/by-request\/([A-Za-z0-9_-]{8,128})\/cancel$/u
 const EXPORT = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36})\/export(\/preview)?$/u
 const IMPORT = /^\/link\/api\/custom-agents\/import(\/preview)?$/u
 /** Short enough that each schedule's own request, derived from it, still fits a request ID. */
@@ -226,6 +243,9 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         agentMentionLookup: true,
         agentDelivery: true,
         agentDeliveryReply: true,
+        agentDeliveryRoom: true,
+        agentDeliveryLive: true,
+        agentDeliveryCancel: true,
         agentWakes: true,
         sourceReplies: true,
         larkConversations: true,
@@ -256,9 +276,14 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         context.requireDevice(caller)
         res.setHeader('cache-control', 'no-store')
         const receipt = method === 'GET' && DELIVERY_RECEIPT.exec(path)
+        const cancel = method === 'POST' && DELIVERY_CANCEL.exec(path)
         if (receipt) {
-          const includeReply = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('includeReply') === '1'
-          json(res, mentionReference(await deps.mentions().deliveryByRequest(caller, receipt[1]!), includeReply))
+          const search = new URL(req.url ?? '/', 'http://latch.invalid').searchParams
+          const includeReply = search.get('includeReply') === '1'
+          const includeLive = search.get('includeLive') === '1'
+          json(res, mentionReference(await deps.mentions().deliveryByRequest(caller, receipt[1]!), includeReply, includeLive))
+        } else if (cancel) {
+          json(res, mentionReference(await deps.mentions().cancelDeliveryByRequest(caller, cancel[1]!, res)))
         } else if (path === DELIVERIES && method === 'POST') await send(caller, undefined)
         else throw new AppError(404, 'not-found', '接口不存在。')
         return true

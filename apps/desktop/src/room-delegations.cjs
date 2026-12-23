@@ -17,6 +17,10 @@ const MAX_BATCH = 8
 const REPLY_TEXT_MAX = 12_000
 const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'interrupted'])
 const STATUS = new Set(['unknown', 'running', 'waiting-approval', ...TERMINAL])
+const ACTIVE_STREAM = new Set(['running', 'waiting-approval'])
+const LIVE_TEXT_MAX = 8_000
+const LIVE_ACTIVITY_MAX = 80
+const CTRL_ACTIVITY = /[\u0000-\u001f\u007f]/gu
 
 const sha256Hex = value => createHash('sha256').update(value).digest('hex')
 
@@ -112,19 +116,92 @@ function evidence(receipt, mention) {
   }
 }
 
+/** Extract bounded ephemeral live progress (`activity`, `toolCount`, `text`) for active remote turns only. */
+function liveEvidence(receipt, mention) {
+  const status = mention?.status === 'sending' ? 'unknown' : mention?.status
+  if (!ACTIVE_STREAM.has(status) || !mention?.live || typeof mention.live !== 'object') return undefined
+  const rawActivity = typeof mention.live.activity === 'string' ? mention.live.activity.replace(CTRL_ACTIVITY, '').trim() : ''
+  const liveActivity = rawActivity ? rawActivity.slice(0, LIVE_ACTIVITY_MAX) : undefined
+  const toolCount =
+    Number.isInteger(mention.live.toolCount) && mention.live.toolCount > 0 && mention.live.toolCount <= 10_000
+      ? mention.live.toolCount
+      : undefined
+  const rawText =
+    receipt.syncRemoteReplies === true && typeof mention.live.text === 'string' && mention.live.text.length > 0
+      ? mention.live.text.length > LIVE_TEXT_MAX
+        ? mention.live.text.slice(0, LIVE_TEXT_MAX)
+        : mention.live.text
+      : undefined
+  if (liveActivity === undefined && toolCount === undefined && rawText === undefined) return undefined
+  return {
+    ...(rawText !== undefined ? { text: rawText } : {}),
+    ...(liveActivity !== undefined ? { liveActivity } : {}),
+    ...(toolCount !== undefined ? { toolCount } : {}),
+  }
+}
+
 /**
  * Orchestrates cross-computer (HTTPS & SSH tunnel) turns in Agent Chat Rooms while preserving strict Host isolation:
- * local Host never touches remote credentials; main confirms once per multi-computer dispatch, sends via each destination's
- * own proxy, and records only bounded receipt observations back into the local room.
+ * local Host never touches remote credentials; members the user invited into a room dispatch directly via each
+ * destination's own proxy (into a detached room session when the destination supports `agentDeliveryRoom`), stream
+ * bounded ephemeral live progress into local memory, support real remote cancellation, and record only bounded receipt
+ * observations back into the local room.
  */
-function createRoomDelegationHandler({ senderOf, gestureOf, localRequest, proxyFor, confirm, openSession, now = Date.now }) {
+function createRoomDelegationHandler({ senderOf, gestureOf, localRequest, proxyFor, featuresFor, openSession, now = Date.now }) {
   /** @type {Map<string, { callers: Set<() => boolean>, promise: Promise<{ ok: boolean, error?: string, message?: string }> }>} */
   const inFlightRefresh = new Map()
-  const refreshDeduped = async (current, roomId, messageId) => {
+  /** @type {Map<string, { callers: Set<() => boolean>, promise: Promise<{ ok: boolean, error?: string, message?: string }> }>} */
+  const inFlightDispatch = new Map()
+  /** @type {Map<string, Promise<any>>} */
+  const inFlightProbes = new Map()
+  /** @type {Map<string, { proxy: any, live: boolean, room: boolean, cancel: boolean }>} */
+  const hostCapabilities = new Map()
+  /** @type {Map<string, string>} */
+  const lastLivePosted = new Map()
+
+  const capabilitiesOf = (hostId, proxy) => {
+    const cached = hostCapabilities.get(hostId)
+    if (cached && cached.proxy === proxy) return cached
+    const external = typeof featuresFor === 'function' ? featuresFor(hostId) : undefined
+    if (external && typeof external === 'object') {
+      return {
+        proxy,
+        live: external.live === true,
+        room: external.room === true,
+        cancel: external.cancel === true,
+      }
+    }
+    return { proxy, live: false, room: false, cancel: false }
+  }
+
+  const recordCapabilities = (hostId, proxy, snapshot) => {
+    const features = snapshot?.catalog?.features
+    hostCapabilities.set(hostId, {
+      proxy,
+      live: features?.agentDeliveryLive === true,
+      room: features?.agentDeliveryRoom === true,
+      cancel: features?.agentDeliveryCancel === true,
+    })
+  }
+
+  const probeHost = (hostId, proxy) => {
+    const existing = inFlightProbes.get(hostId)
+    if (existing) return existing
+    const pending = Promise.resolve()
+      .then(() => proxy.probe())
+      .catch(() => undefined)
+      .finally(() => {
+        if (inFlightProbes.get(hostId) === pending) inFlightProbes.delete(hostId)
+      })
+    inFlightProbes.set(hostId, pending)
+    return pending
+  }
+
+  const dedupe = (map, action, roomId, messageId, current) => async () => {
     if (!current()) return fail('forbidden', copy.forbidden)
     if (!matches(ROOM, roomId) || !matches(MSG, messageId)) return fail('invalid', copy.invalid)
     const key = `${roomId}\u0000${messageId}`
-    let entry = inFlightRefresh.get(key)
+    let entry = map.get(key)
     if (entry) {
       entry.callers.add(current)
       try {
@@ -139,11 +216,11 @@ function createRoomDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
       for (const check of callers) if (check()) return true
       return false
     }
-    const promise = runOne(anyCurrent, () => false, 'refresh', roomId, messageId, true).finally(() => {
-      if (inFlightRefresh.get(key)?.promise === promise) inFlightRefresh.delete(key)
+    const promise = runOne(anyCurrent, () => false, action, roomId, messageId, true).finally(() => {
+      if (map.get(key)?.promise === promise) map.delete(key)
     })
     entry = { callers, promise }
-    inFlightRefresh.set(key, entry)
+    map.set(key, entry)
     try {
       const result = await promise
       return current() ? result : fail('source-changed', copy.source)
@@ -151,6 +228,8 @@ function createRoomDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
       callers.delete(current)
     }
   }
+  const refreshDeduped = (current, roomId, messageId) => dedupe(inFlightRefresh, 'refresh', roomId, messageId, current)()
+  const dispatchDeduped = (current, roomId, messageId) => dedupe(inFlightDispatch, 'retry', roomId, messageId, current)()
   const handler = async (event, action, roomId, input) => {
     const frame = event.senderFrame
     const current = () => frame && event.senderFrame === frame && senderOf(event)?.kind === 'full'
@@ -158,9 +237,16 @@ function createRoomDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
       return dispatchBatch(current, () => gestureOf(event), roomId, input)
     }
     if (action === 'refresh') return refreshDeduped(current, roomId, input)
+    if (action === 'retry') {
+      if (!current()) return fail('forbidden', copy.forbidden)
+      if (!matches(ROOM, roomId) || !matches(MSG, input)) return fail('invalid', copy.invalid)
+      if (!gestureOf(event)) return fail('gesture-required', copy.gesture)
+      return dispatchDeduped(current, roomId, input)
+    }
     return runOne(current, () => gestureOf(event), action, roomId, input, false)
   }
   handler.refresh = (roomId, messageId, current = () => true) => refreshDeduped(current, roomId, messageId)
+  handler.autoDispatch = (roomId, messageId, current = () => true) => dispatchDeduped(current, roomId, messageId)
   return handler
 
   async function loadReceipt(roomId, messageId, dispatch) {
@@ -182,94 +268,24 @@ function createRoomDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
     if (!messageIds.every(id => matches(MSG, id))) return fail('invalid', copy.invalid)
     if (!gesture()) return fail('gesture-required', copy.gesture)
 
-    // Pre-read all prepared receipts and probe each destination host concurrently so the user sees ONE clear confirmation.
-    const loadedEntries = await Promise.all(messageIds.map(async msgId => ({ msgId, loaded: await loadReceipt(roomId, msgId, true) })))
-    if (!current()) return fail('source-changed', copy.source)
-    const validLoaded = []
-    const uniqueHostIds = []
-    const seenHosts = new Set()
-    for (const item of loadedEntries) {
-      if (!item.loaded) continue
-      validLoaded.push({ msgId: item.msgId, loaded: item.loaded })
-      const hostId = item.loaded.receipt.message.remote.hostId
-      if (!seenHosts.has(hostId)) {
-        seenHosts.add(hostId)
-        uniqueHostIds.push(hostId)
-      }
-    }
-    const probes = new Map()
-    await Promise.all(
-      uniqueHostIds.map(async hostId => {
-        const proxy = proxyFor(hostId)
-        if (!proxy) return
-        const probe = await proxy.probe().catch(() => undefined)
-        probes.set(hostId, probe)
-      }),
-    )
-    if (!current()) return fail('source-changed', copy.source)
-    const entries = []
-    for (const { msgId, loaded } of validLoaded) {
-      const target = loaded.receipt.message.remote
-      const probe = probes.get(target.hostId)
-      const snapshot = probe?.state === 'online' ? probe.snapshot : undefined
-      const agents = workAgents(snapshot, target.hostId)
-      const destination = agents?.find(entry => entry.id === target.agentId)
-      entries.push({
-        msgId,
-        target,
-        dispatchId: loaded.receipt.dispatchId,
-        agentName: destination?.name ?? loaded.receipt.message.author?.agentName,
-        text: loaded.receipt.promptText,
-        promptHash: loaded.receipt.promptHash,
-        syncRemoteReplies: loaded.receipt.syncRemoteReplies === true,
-      })
-    }
-    if (!entries.length) return fail('source-changed', copy.source)
-
-    const syncRemoteReplies = entries.some(entry => entry.syncRemoteReplies)
-    const distinctTexts = new Set(entries.map(entry => entry.text))
-    const ok = await confirm({
-      targets: entries.map(entry => ({
-        hostId: entry.target.hostId,
-        agentId: entry.target.agentId,
-        agentName: entry.agentName,
-        ...(distinctTexts.size > 1 ? { text: entry.text } : {}),
-        ...(entry.syncRemoteReplies ? { syncRemoteReplies: true } : {}),
-      })),
-      text: entries[0].text,
-      ...(distinctTexts.size > 1 ? { distinctPrompts: true } : {}),
-      ...(syncRemoteReplies ? { syncRemoteReplies: true } : {}),
-    })
-    if (!ok) return fail('cancelled', '')
-    if (!current()) return fail('source-changed', copy.source)
-
-    // Fan out across all confirmed remote/SSH computers concurrently, pinning each item to its exact confirmed snapshot!
-    const results = await Promise.all(
-      entries.map(entry =>
-        runOne(current, () => true, 'retry', roomId, entry.msgId, {
-          text: entry.text,
-          promptHash: entry.promptHash,
-          dispatchId: entry.dispatchId,
-          target: entry.target,
-          syncRemoteReplies: entry.syncRemoteReplies,
-        }),
-      ),
-    )
+    // Fan out across all remote/SSH computers concurrently with zero redundant modal confirmations:
+    // the user explicitly invited these members into the room and authored this turn.
+    const results = await Promise.all(messageIds.map(msgId => dispatchDeduped(current, roomId, msgId)))
     const anyOk = results.some(r => r.ok)
     if (anyOk) return { ok: true }
     return results[0] ?? fail('delivery-unknown', copy.unknown)
   }
 
-  async function runOne(current, gesture, action, roomId, messageId, preconfirmed) {
-    const confirmedSnapshot = preconfirmed && typeof preconfirmed === 'object' ? preconfirmed : undefined
-    const isPreconfirmed = Boolean(preconfirmed)
+  async function runOne(current, gesture, action, roomId, messageId, preauthorized) {
+    const isPreauthorized = Boolean(preauthorized)
     const invalid = () => fail('invalid', copy.invalid)
     const changed = () => fail('source-changed', copy.source)
     const unavailable = () => fail('work-computer-unavailable', copy.unavailable)
     if (!current()) return fail('forbidden', copy.forbidden)
-    if (!matches(ROOM, roomId) || !['retry', 'refresh', 'open'].includes(action) || !matches(MSG, messageId)) return invalid()
+    if (!matches(ROOM, roomId) || !['retry', 'refresh', 'open', 'cancel'].includes(action) || !matches(MSG, messageId)) return invalid()
     const writing = action === 'retry'
-    if (action !== 'refresh' && !isPreconfirmed && !gesture()) return fail('gesture-required', copy.gesture)
+    const cancelling = action === 'cancel'
+    if (action !== 'refresh' && !isPreauthorized && !gesture()) return fail('gesture-required', copy.gesture)
 
     try {
       const loaded = await loadReceipt(roomId, messageId, writing)
@@ -280,36 +296,17 @@ function createRoomDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
       const { hostId, agentId } = target
       const text = receipt.promptText
       const { dispatchId, promptHash } = receipt
-      // If preconfirmed in a batch, verify the prompt, hash, target, dispatchId, and sync scope did NOT mutate during confirmation.
-      if (
-        confirmedSnapshot
-        && (text !== confirmedSnapshot.text
-          || promptHash !== confirmedSnapshot.promptHash
-          || dispatchId !== confirmedSnapshot.dispatchId
-          || !sameTarget(target, confirmedSnapshot.target)
-          || (receipt.syncRemoteReplies === true) !== confirmedSnapshot.syncRemoteReplies)
-      ) {
-        return changed()
-      }
       const proxy = proxyFor(hostId)
       const stillHere = () => current() && proxy && proxyFor(hostId) === proxy
+      const liveKey = `${roomId}\u0000${messageId}`
 
-      const probe = writing && proxy ? await proxy.probe().catch(() => undefined) : undefined
+      const probe = writing && proxy ? await probeHost(hostId, proxy) : undefined
       if (!current() || proxyFor(hostId) !== proxy) return changed()
       const snapshot = probe?.state === 'online' ? probe.snapshot : undefined
+      if (snapshot) recordCapabilities(hostId, proxy, snapshot)
       const agents = workAgents(snapshot, hostId)
       const destination = agents?.find(entry => entry.id === agentId)
       const online = !!agents && matches(DEVICE, snapshot.device.id) && snapshot.catalog.features.agentDelivery === true
-
-      if (writing && !isPreconfirmed) {
-        const confirmed = await confirm({
-          targets: [{ hostId, agentId, agentName: destination?.name ?? receipt.message.author?.agentName }],
-          text,
-          ...(receipt.syncRemoteReplies ? { syncRemoteReplies: true } : {}),
-        })
-        if (!confirmed) return fail('cancelled', '')
-        if (!current() || proxyFor(hostId) !== proxy) return changed()
-      }
 
       const check = row =>
         row?.dispatchId === dispatchId
@@ -344,6 +341,7 @@ function createRoomDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
           dispatchId,
           promptText: text,
           promptHash,
+          ...(typeof receipt.roomTitle === 'string' ? { roomTitle: receipt.roomTitle } : {}),
           message: result.json.message,
           ...(receipt.syncRemoteReplies ? { syncRemoteReplies: true } : {}),
         }
@@ -367,13 +365,24 @@ function createRoomDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
         return unavailable()
       }
 
-      if (!receipt.message.remote.deviceId) {
-        if (!writing) return fail('no-receipt', copy.missing)
-        if (!destination || !(await reload(true)) || !sameDevice() || !(await patch({ status: 'prepared', deviceId }))) return changed()
+      const caps = capabilitiesOf(hostId, proxy)
+      const mentionSuffix = (allowLive = false) => {
+        const params = []
+        if (receipt.syncRemoteReplies === true) params.push('includeReply=1')
+        if (allowLive && caps.live) params.push('includeLive=1')
+        return '/by-request/' + dispatchId + (params.length ? '?' + params.join('&') : '')
+      }
+      const readMention = (allowLive = false) => deliveryRequest(proxy, hostId, 'GET', mentionSuffix(allowLive))
+
+      const pushLive = async mention => {
+        const live = liveEvidence(receipt, mention)
+        if (!live || !sameDevice()) return
+        const sig = JSON.stringify(live)
+        if (lastLivePosted.get(liveKey) === sig) return
+        lastLivePosted.set(liveKey, sig)
+        await localRequest('POST', path + '/live', live).catch(() => {})
       }
 
-      const readMention = () =>
-        deliveryRequest(proxy, hostId, 'GET', '/by-request/' + dispatchId + (receipt.syncRemoteReplies === true ? '?includeReply=1' : ''))
       /**
        * @param {any} mention
        * @param {Record<string, unknown>} [extra]
@@ -383,6 +392,11 @@ function createRoomDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
         if (!values || !sameDevice()) return changed()
         const settled = receipt.replySyncPending && values.status === 'completed' && values.replyText === undefined
         if (!(await patch({ ...values, ...(settled ? { replySyncPending: false } : {}), ...extra }))) return changed()
+        if (TERMINAL.has(values.status)) {
+          lastLivePosted.delete(liveKey)
+        } else if (action === 'refresh' || writing) {
+          await pushLive(mention)
+        }
         if (action === 'open') {
           if (!values.sessionId || !sameDevice() || !(await reload()) || !sameDevice()) return fail('no-receipt', copy.missing)
           const anchor = values.messageId ?? mention.targetMessageId
@@ -391,20 +405,44 @@ function createRoomDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
         return { ok: true }
       }
 
-      const lookup = await readMention()
-      if (!sameDevice()) return unavailable()
-      let mayRetryUnknown = false
-      if (lookup.status === 200) {
-        if (!evidence(receipt, lookup.json)) return changed()
-        mayRetryUnknown = writing && lookup.json.status === 'unknown' && lookup.json.canRetry === true
-        if (!mayRetryUnknown) return await present(lookup.json)
-      } else if (lookup.status !== 404 || lookup.json?.error !== 'agent-mention-missing') {
+      if (cancelling) {
+        if (!receipt.message.remote.deviceId) return fail('no-receipt', copy.missing)
+        if (TERMINAL.has(receipt.message.remote.status)) return { ok: true }
+        const cancelled = await deliveryRequest(proxy, hostId, 'POST', '/by-request/' + dispatchId + '/cancel', undefined, 15_000).catch(
+          () => undefined,
+        )
+        if (!sameDevice()) return unavailable()
+        if (cancelled?.status === 200) {
+          lastLivePosted.delete(liveKey)
+          return await present(cancelled.json)
+        }
+        if (cancelled?.status === 404) {
+          const fallback = await readMention(false).catch(() => undefined)
+          if (sameDevice() && fallback?.status === 200) return await present(fallback.json)
+        }
         return unavailable()
       }
 
-      if (!writing) return fail('no-receipt', copy.missing)
-      if (!destination || !(await reload(true)) || !sameDevice() || receipt.message.remote.deviceId !== deviceId) return changed()
+      // Fast path: an unclaimed `prepared` or `offline` turn has never put a byte on the wire for `dispatchId`,
+      // so skip the guaranteed-404 `by-request` SSH round-trip and claim + mark `unknown` in a single atomic PATCH!
       const prior = receipt.message.remote
+      const neverClaimed = !prior.deviceId && (prior.status === 'prepared' || prior.status === 'offline')
+      let mayRetryUnknown = false
+
+      if (!neverClaimed) {
+        const lookup = await readMention(action === 'refresh')
+        if (!sameDevice()) return unavailable()
+        if (lookup.status === 200) {
+          if (!evidence(receipt, lookup.json)) return changed()
+          mayRetryUnknown = writing && lookup.json.status === 'unknown' && lookup.json.canRetry === true
+          if (!mayRetryUnknown) return await present(lookup.json)
+        } else if (lookup.status !== 404 || lookup.json?.error !== 'agent-mention-missing') {
+          return unavailable()
+        }
+      }
+
+      if (!writing) return fail('no-receipt', copy.missing)
+      if (!destination || !sameDevice()) return changed()
       if (TERMINAL.has(prior.status) || prior.sessionId || (prior.mentionId && !mayRetryUnknown)) return fail('no-receipt', copy.missing)
 
       const timeLeft = () => {
@@ -413,30 +451,17 @@ function createRoomDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
       }
       if (timeLeft() <= 0) return fail('retry-expired', copy.expired)
 
-      const checked = await proxy.probe().catch(() => undefined)
-      const live = checked?.state === 'online' && checked.snapshot
-      if (
-        !live
-        || !sameDevice()
-        || live.device?.id !== deviceId
-        || live.catalog?.features?.agentDelivery !== true
-        || !workAgents(live, hostId)?.some(entry => entry.id === agentId && entry.name === destination.name)
-      ) {
-        return unavailable()
-      }
-
-      // Persist uncertainty before putting a byte on the wire so crash/sleep recovers cleanly via `by-request`.
-      if (!(await patch({ status: 'unknown' })) || !sameDevice()) return changed()
-      if (
-        !(await reload(true))
-        || !sameDevice()
-        || receipt.message.remote.status !== 'unknown'
-        || receipt.message.remote.deviceId !== deviceId
-      )
-        return changed()
+      // Persist uncertainty (and device claim for first attempt) in ONE atomic PATCH before putting a byte on the wire
+      // so crash/sleep recovers cleanly via `by-request` with zero redundant probes or reloads.
+      const preWirePatch = neverClaimed ? { status: 'unknown', deviceId } : { status: 'unknown' }
+      if (!(await patch(preWirePatch)) || !sameDevice()) return changed()
+      if (receipt.message.remote.status !== 'unknown' || receipt.message.remote.deviceId !== deviceId) return changed()
 
       const timeoutMs = Math.min(30_000, timeLeft())
       if (timeoutMs <= 0) return fail('retry-expired', copy.expired)
+      const supportsRoomDelivery = snapshot.catalog?.features?.agentDeliveryRoom === true
+      const roomTitle =
+        typeof receipt.roomTitle === 'string' && receipt.roomTitle.trim().length > 0 ? receipt.roomTitle.trim().slice(0, 80) : undefined
       const sent = await deliveryRequest(
         proxy,
         hostId,
@@ -446,13 +471,14 @@ function createRoomDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
           requestId: dispatchId,
           target: { kind: 'agent', customAgentId: agentId },
           text,
+          ...(supportsRoomDelivery ? { room: { id: roomId, ...(roomTitle ? { title: roomTitle } : {}) } } : {}),
         },
         timeoutMs,
       ).catch(() => undefined)
       if (!sameDevice()) return unavailable()
       if (sent && sent.status >= 200 && sent.status < 300) {
         if (receipt.syncRemoteReplies === true && TERMINAL.has(sent.json?.status) && !sent.json?.reply?.text) {
-          const withReply = await readMention().catch(() => undefined)
+          const withReply = await readMention(false).catch(() => undefined)
           if (sameDevice() && withReply?.status === 200) return await present(withReply.json)
           if (sent.json?.status === 'completed') {
             return await present(sent.json, { replySyncPending: true })
@@ -460,7 +486,7 @@ function createRoomDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
         }
         return await present(sent.json)
       }
-      const recovered = await readMention().catch(() => undefined)
+      const recovered = await readMention(false).catch(() => undefined)
       if (recovered?.status === 200) return await present(recovered.json)
       const missing = sameDevice() && recovered?.status === 404 && recovered.json?.error === 'agent-mention-missing'
       if (missing && sent?.status === 409 && sent.json?.error === 'agent-mention-expired') {
@@ -478,21 +504,27 @@ function createRoomDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
 }
 
 const FOLLOW_EVERY_MS = 15_000
+const FOLLOW_ACTIVE_MS = 700
 const FOLLOW_LIMIT = 20
 
 /**
- * Follows in-flight remote room turns in the background (read-only refresh, never sends or retries) so rooms and
- * approval badges stay accurate even while the user is working in another tab or window.
+ * Follows in-flight remote room turns in the background and auto-dispatches Host-authorized prepared turns for
+ * members the user explicitly added to a room, adapting poll cadence down to sub-second while a turn is live so
+ * streaming previews, approvals, and completions appear near-instantly with zero idle overhead.
  */
 function followRoomDelegations(
   handler,
   {
     localRequest,
     everyMs = FOLLOW_EVERY_MS,
+    activeEveryMs = everyMs,
     idleMs = everyMs,
     limit = FOLLOW_LIMIT,
     concurrency = 4,
+    withMeta = false,
     hasRemotes = () => true,
+    isHostOnline = /** @type {(hostId: string) => boolean} */ (() => true),
+    isFocused = () => true,
     setTimer = setTimeout,
     clearTimer = clearTimeout,
   },
@@ -500,6 +532,8 @@ function followRoomDelegations(
   let stopped = false
   let inFlight = false
   let rerun = false
+  /** @type {Set<string> | null} */
+  let pendingHosts = null
   let timer
   let seen = new Set()
   const schedule = ms => {
@@ -515,27 +549,51 @@ function followRoomDelegations(
       return
     }
     inFlight = true
+    const hostFilter = pendingHosts
+    pendingHosts = null
     let activeCount = 0
+    let liveRunningCount = 0
     try {
       if (!hasRemotes()) {
         seen.clear()
         return
       }
-      const listed = await localRequest('GET', '/link/api/agent-rooms/remote-turns')
-      if (stopped) return
-      const turns = (listed?.status === 200 && Array.isArray(listed.json?.turns) ? listed.json.turns : []).filter(
-        entry => matches(ROOM, entry?.roomId) && matches(MSG, entry?.messageId),
+      const listed = await localRequest(
+        'GET',
+        withMeta ? '/link/api/agent-rooms/remote-turns?meta=1' : '/link/api/agent-rooms/remote-turns',
       )
-      activeCount = turns.length
-      const ids = new Set(turns.map(entry => entry.messageId))
+      if (stopped) return
+      const allTurns = (listed?.status === 200 && Array.isArray(listed.json?.turns) ? listed.json.turns : [])
+        .filter(entry => matches(ROOM, entry?.roomId) && matches(MSG, entry?.messageId))
+        .map(entry => ({
+          roomId: entry.roomId,
+          messageId: entry.messageId,
+          autoDispatch: entry.autoDispatch === true,
+          retryOffline: entry.retryOffline === true,
+          hostId: typeof entry.hostId === 'string' ? entry.hostId : undefined,
+          status: typeof entry.status === 'string' ? entry.status : undefined,
+        }))
+      const runnableTurns = allTurns.filter(entry => {
+        if (entry.retryOffline && entry.hostId && !isHostOnline(entry.hostId)) return false
+        if (entry.hostId && !entry.autoDispatch && !isHostOnline(entry.hostId)) return false
+        return true
+      })
+      activeCount = runnableTurns.length
+      liveRunningCount = runnableTurns.filter(
+        entry => entry.autoDispatch || entry.status === 'running' || entry.status === 'waiting-approval',
+      ).length
+      const turns = hostFilter ? runnableTurns.filter(entry => !entry.hostId || hostFilter.has(entry.hostId)) : runnableTurns
+      const ids = new Set(runnableTurns.map(entry => entry.messageId))
       for (const id of seen) if (!ids.has(id)) seen.delete(id)
       let batch = turns.filter(entry => !seen.has(entry.messageId)).slice(0, limit)
       if (batch.length < limit) {
         const picked = new Set(batch.map(entry => entry.messageId))
         const restart = turns.filter(entry => !picked.has(entry.messageId)).slice(0, limit - batch.length)
         batch = [...batch, ...restart]
-        seen = new Set(restart.map(entry => entry.messageId))
-      } else for (const entry of batch) seen.add(entry.messageId)
+        if (!hostFilter) seen = new Set(restart.map(entry => entry.messageId))
+      } else if (!hostFilter) {
+        for (const entry of batch) seen.add(entry.messageId)
+      }
       if (batch.length > 0 && !stopped) {
         let nextIndex = 0
         const workerCount = Math.max(1, Math.min(concurrency, batch.length))
@@ -544,7 +602,13 @@ function followRoomDelegations(
             while (nextIndex < batch.length) {
               if (stopped) break
               const entry = batch[nextIndex++]
-              await handler.refresh(entry.roomId, entry.messageId, () => !stopped).catch(() => undefined)
+              if (entry.autoDispatch) {
+                if (typeof handler.autoDispatch === 'function') {
+                  await handler.autoDispatch(entry.roomId, entry.messageId, () => !stopped).catch(() => undefined)
+                }
+              } else {
+                await handler.refresh(entry.roomId, entry.messageId, () => !stopped).catch(() => undefined)
+              }
             }
           }),
         )
@@ -557,6 +621,8 @@ function followRoomDelegations(
         if (rerun) {
           rerun = false
           schedule(0)
+        } else if (liveRunningCount > 0 && isFocused()) {
+          schedule(activeEveryMs)
         } else {
           schedule(activeCount > 0 ? everyMs : idleMs)
         }
@@ -565,20 +631,32 @@ function followRoomDelegations(
   }
   const tick = () => void round()
   schedule(everyMs)
-  return {
-    soon() {
-      if (stopped) return
-      if (inFlight) {
-        rerun = true
-        return
+  const wakeNow = hostId => {
+    if (stopped) return
+    if (hostId) {
+      if (pendingHosts === null && !inFlight && timer !== undefined) {
+        pendingHosts = new Set([hostId])
+      } else if (pendingHosts !== null) {
+        pendingHosts.add(hostId)
       }
-      if (timer === undefined) return
-      clearTimer(timer)
-      schedule(0)
-    },
+    } else {
+      pendingHosts = null
+    }
+    if (inFlight) {
+      rerun = true
+      return
+    }
+    if (timer === undefined) return
+    clearTimer(timer)
+    schedule(0)
+  }
+  return {
+    soon: () => wakeNow(undefined),
+    soonForHost: hostId => wakeNow(hostId),
     stop() {
       stopped = true
       rerun = false
+      pendingHosts = null
       seen.clear()
       if (timer !== undefined) clearTimer(timer)
       timer = undefined
@@ -586,4 +664,4 @@ function followRoomDelegations(
   }
 }
 
-module.exports = { createRoomDelegationHandler, followRoomDelegations }
+module.exports = { FOLLOW_ACTIVE_MS, createRoomDelegationHandler, followRoomDelegations }

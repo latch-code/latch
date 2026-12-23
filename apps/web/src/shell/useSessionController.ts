@@ -1439,9 +1439,12 @@ export function useSessionController({
   const consumedRetry = useRef<typeof queuedRetry>(null)
   const roomBySession = useMemo(() => {
     const byId = new Map<string, string>()
-    for (const task of snapshot.tasks) if (task.roomOf) byId.set(task.id, task.roomOf.roomId)
+    const localRoomIds = new Set((snapshot.agentRooms ?? []).map(room => room.id))
+    for (const task of snapshot.tasks) {
+      if (task.roomOf && localRoomIds.has(task.roomOf.roomId)) byId.set(task.id, task.roomOf.roomId)
+    }
     return byId
-  }, [snapshot.tasks])
+  }, [snapshot.tasks, snapshot.agentRooms])
   // A member session identifies the execution, never a second place to type into the room.
   const openMember = (sessionId: string, approvalId?: string) => {
     const roomId = roomBySession.get(sessionId)

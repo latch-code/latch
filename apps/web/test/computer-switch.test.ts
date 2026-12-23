@@ -15,6 +15,7 @@ import { buildRemoteFeedItems, buildRemotePinnedItems, RemoteAgentAvatar } from 
 import { CloudHandoffDialog } from '../src/handoffs/CloudHandoffDialog.tsx'
 import { clearPendingCloudHandoff, getPendingCloudHandoff } from '../src/handoffs/handoffStore.ts'
 import { ComputersSettings } from '../src/settings/ComputersSettings.tsx'
+import { AgentRoomComposer } from '../src/agents/rooms/AgentRoomComposer.tsx'
 import { AgentRoomCreateDialog } from '../src/agents/rooms/AgentRoomCreateDialog.tsx'
 import { resetRoomCreateStore } from '../src/agents/rooms/roomCreateStore.ts'
 import { directRemoteRoomAgentsOf, remoteRoomDeliverability } from '../src/agents/rooms/roomsModel.ts'
@@ -2155,6 +2156,196 @@ it('preserves frozen room create across Esc/unmount+reopen, migrates binding #1 
   } finally {
     act(() => root.unmount())
     resetRoomCreateStore()
+    globalThis.fetch = origFetch
+    container.remove()
+    delete window.latchShell
+    vi.unstubAllGlobals()
+  }
+})
+
+it('shows unbound devbox/SSH agents in @ autocomplete, binds and invites them on send, and dispatches without confirmation', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const localAgentId = 'agt_11111111-1111-1111-1111-111111111111'
+  const remoteAgentId = 'agt_22222222-2222-2222-2222-222222222222'
+  const createdProxyId = 'agt_33333333-3333-3333-3333-333333333333'
+  const roomId = 'rm_' + 'A'.repeat(22)
+  const remoteMsgId = 'rmsg_' + 'B'.repeat(16)
+  const localAgent = {
+    id: localAgentId,
+    name: '本地成员',
+    description: 'local',
+    harnessId: 'standard',
+    mode: 'agent' as const,
+    revision: 1,
+    skillCount: 0,
+    memoryCount: 0,
+    sessionCount: 0,
+    available: true,
+    canAutomate: false,
+    avatar: { kind: 'face' as const, bracket: 'round' as const, eyes: 'dot' as const, hue: 'pine' as const },
+  }
+  const computers: ComputersView['computers'] = [
+    { hostId: localId, name: 'studio', local: true, state: 'online' },
+    {
+      hostId: remoteId,
+      name: 'devbox',
+      sshTarget: 'dev@devbox',
+      local: false,
+      state: 'online',
+      canRun: true,
+      canDeliverAgent: true,
+      agents: [{ id: remoteAgentId, name: 'devbox 小助手', status: 'idle', available: true }],
+    },
+  ]
+  const dispatchRoomTurns = vi.fn(async () => ({ ok: true as const }))
+  const syncRoomTurns = vi.fn(async () => ({ ok: true as const }))
+  window.latchShell = {
+    kind: 'electron',
+    platform: 'darwin',
+    devMode: true,
+    computers: {
+      list: async () => ({ computers }),
+      subscribe: () => () => {},
+      open: async () => ({ ok: true }),
+      dispatchRoomTurns,
+      syncRoomTurns,
+    },
+  }
+
+  const bindBodies: Array<Record<string, unknown>> = []
+  const postBodies: Array<Record<string, unknown>> = []
+  const origFetch = globalThis.fetch
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (url.endsWith('/link/api/custom-agents') && init?.method === 'POST') {
+      bindBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>)
+      return new Response(JSON.stringify({ id: createdProxyId }), { status: 201, headers: { 'content-type': 'application/json' } })
+    }
+    if (url.endsWith(`/link/api/agent-rooms/${roomId}/messages`) && init?.method === 'POST') {
+      postBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>)
+      return new Response(
+        JSON.stringify({
+          room: {
+            room: {
+              id: roomId,
+              title: '研发群',
+              memberIds: [localAgentId, createdProxyId],
+              autoRelay: true,
+              relayLimit: 6,
+              consecutiveBotTurns: 0,
+              messageCount: 1,
+              revision: 2,
+              createdAt: '2026-12-23T00:00:00.000Z',
+              updatedAt: '2026-12-23T00:00:00.000Z',
+            },
+            members: [
+              { agentId: localAgentId, addedAt: '2026-12-23T00:00:00.000Z' },
+              { agentId: createdProxyId, addedAt: '2026-12-23T00:00:00.000Z' },
+            ],
+            messages: [],
+          },
+          message: {
+            id: 'rmsg_' + 'P'.repeat(16),
+            at: '2026-12-23T00:00:00.000Z',
+            author: { kind: 'person', deviceId: 'desktop' },
+            text: '@devbox 小助手 你好呀',
+          },
+          remoteDispatches: [{ messageId: remoteMsgId, customAgentId: createdProxyId, hostId: remoteId, agentId: remoteAgentId }],
+        }),
+        { status: 201, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+  }) as typeof fetch
+
+  const onAgentBound = vi.fn()
+  const directRemotes = directRemoteRoomAgentsOf({ customAgents: [localAgent] }, computers)
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  const composerRef = { current: null as { setDraftText(text: string, append?: boolean): void } | null }
+  const blurEditor = () => {
+    // happy-dom fires `selectionchange` synchronously inside Selection.collapse while CodeMirror is mid-update.
+    ;(document.activeElement as HTMLElement | null)?.blur?.()
+  }
+  try {
+    await act(async () => {
+      root.render(
+        createElement(AgentRoomComposer, {
+          composerRef: composerRef as never,
+          deviceId: 'desktop',
+          tasks: [],
+          sendKey: 'enter',
+          connectionReported: false,
+          roomId,
+          roomWorkspaceId: undefined,
+          members: [{ agentId: localAgentId, addedAt: '2026-12-23T00:00:00.000Z' }],
+          activeSpeakerCount: 0,
+          allRoomAgents: [localAgent],
+          directRemotes,
+          agentSnapshot: { customAgents: [localAgent] },
+          memberIds: new Set([localAgentId]),
+          workspaceNameById: new Map(),
+          computers,
+          fileSearchHarnessId: 'standard',
+          defaultResponder: localAgent,
+          defaultResponderName: localAgent.name,
+          canWrite: true,
+          optimisticStatus: undefined,
+          replyTarget: null,
+          replyBanner: undefined,
+          onClearReply: vi.fn(),
+          onOptimisticMessage: vi.fn(),
+          onDetailUpdated: vi.fn(),
+          onAgentBound,
+          onStopAll: vi.fn(),
+          onRefresh: vi.fn(),
+          onReloadRoom: vi.fn(),
+          onToast: vi.fn(),
+        }),
+      )
+    })
+
+    // Clicking the `@` button opens the mention popover listing the unbound devbox agent under the Work computers group!
+    const atBtn = container.querySelector<HTMLButtonElement>('.agent-room-composer-tool')!
+    await act(async () => atBtn.click())
+    const remoteOption = container.querySelector<HTMLButtonElement>(`[data-remote-suggest="${remoteId}:${remoteAgentId}"]`)
+    expect(remoteOption).not.toBeNull()
+    expect(remoteOption?.textContent).toContain('devbox 小助手')
+    expect(remoteOption?.textContent).toContain('SSH · devbox')
+    expect(container.querySelector('.agent-room-suggest-group')?.textContent).toBe('工作电脑')
+
+    // Picking the devbox agent inserts its mention, and submitting binds it (firing onAgentBound for Frame-0 avatar), posts, and dispatches directly!
+    blurEditor()
+    await act(async () => {
+      remoteOption!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+    })
+    blurEditor()
+    await act(async () => {
+      composerRef.current?.setDraftText('你好呀', true)
+    })
+    blurEditor()
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+
+    expect(bindBodies).toHaveLength(1)
+    expect(bindBodies[0]).toMatchObject({
+      name: 'devbox 小助手',
+      workComputer: { hostId: remoteId, agentId: remoteAgentId },
+    })
+    expect(onAgentBound).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: createdProxyId,
+        name: 'devbox 小助手',
+        workComputer: { hostId: remoteId, agentId: remoteAgentId },
+      }),
+    )
+    expect(postBodies).toHaveLength(1)
+    expect(postBodies[0]?.text).toBe('@devbox 小助手 \n\n你好呀')
+    expect(dispatchRoomTurns).toHaveBeenCalledWith(roomId, [remoteMsgId])
+  } finally {
+    act(() => root.unmount())
     globalThis.fetch = origFetch
     container.remove()
     delete window.latchShell

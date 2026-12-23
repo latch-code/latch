@@ -1565,6 +1565,9 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
   let delegations
   /** @type {ReturnType<typeof followRoomDelegations> | undefined} */
   let roomDelegations
+  /** @type {Map<string, { live: boolean, room: boolean, cancel: boolean }>} */
+  const remoteDeliveryFeatures = new Map()
+  let localRoomWakeTimer
 
   computers = createComputers({
     directory: userData,
@@ -1615,6 +1618,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
       setTimeout(() => {
         if (!computers.known(hostId)) void rm(folder, { recursive: true, force: true }).catch(() => {})
       }, 2_000).unref()
+      remoteDeliveryFeatures.delete(hostId)
       onForget(hostId)
     },
     onChange: kind => {
@@ -1631,7 +1635,18 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
       }
     },
     focused: () => BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && window.isFocused()),
-    onSnapshot: (hostId, snapshot) => onSnapshot(hostId, computers.nameOf(hostId), snapshot),
+    onSnapshot: (hostId, snapshot) => {
+      const features = snapshot?.catalog?.features
+      if (features && typeof features === 'object') {
+        remoteDeliveryFeatures.set(hostId, {
+          live: features.agentDeliveryLive === true,
+          room: features.agentDeliveryRoom === true,
+          cancel: features.agentDeliveryCancel === true,
+        })
+      }
+      onSnapshot(hostId, computers.nameOf(hostId), snapshot)
+      roomDelegations?.soonForHost?.(hostId)
+    },
     log,
   })
 
@@ -1908,66 +1923,32 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     gestureOf,
     localRequest,
     proxyFor: hostId => computers.proxyFor(hostId),
+    featuresFor: hostId => remoteDeliveryFeatures.get(hostId),
     openSession: showComputer,
-    async confirm({ targets, text, distinctPrompts, syncRemoteReplies }) {
-      const parent = mainWindow
-      if (!parent || parent.isDestroyed() || !parent.isFocused() || !dialogGate.enter()) return false
-      try {
-        const english = currentLocale() === 'en'
-        const visible = value =>
-          value.replace(/[\p{Cf}\p{Cc}]/gu, c => (['\n', '\t'].includes(c) ? c : '⟨U+' + c.codePointAt(0).toString(16).toUpperCase() + '⟩'))
-        const targetLines = targets.map(target => {
-          const name = computers.nameOf(target.hostId) ?? ''
-          const header = `${visible(name)} · ${target.hostId}\n${visible(target.agentName ?? 'Agent')} · ${target.agentId}`
-          return distinctPrompts && typeof target.text === 'string' ? `${header}\n${visible(target.text)}` : header
-        })
-        const plural = targets.length > 1
-        const choice = await dialog.showMessageBox(parent, {
-          type: 'question',
-          buttons: english ? ['Cancel', 'Send'] : ['取消', '发送'],
-          defaultId: 0,
-          cancelId: 0,
-          noLink: true,
-          message: english
-            ? plural
-              ? `Send this room message to ${targets.length} work computers? Each target Agent will use its own permissions.`
-              : 'Send this room message to the work computer? The target Agent will use its own permissions to handle it.'
-            : plural
-              ? `将这条聊天室消息发给 ${targets.length} 台工作电脑？目标 Agent 会各自按自己的权限处理。`
-              : '将这条聊天室消息发给工作电脑？目标 Agent 会按自己的权限处理。',
-          detail: [
-            english
-              ? 'If a work computer is offline or times out, the message stays in this room so you can refresh or retry.'
-              : '如果工作电脑离线或发送超时，记录会保留在当前聊天室，可随时刷新状态或点击「重试」。',
-            ...(syncRemoteReplies
-              ? [
-                  english
-                    ? 'Reply sync is enabled for this room: the redacted final reply text will appear in this room and can be read by local members.'
-                    : '该聊天室已开启云端回复同步：脱敏后的最终回复正文会直接回显到本机聊天室，并可供本机成员继续协作。',
-                ]
-              : []),
-            '',
-            ...targetLines,
-            ...(distinctPrompts ? [] : ['', visible(text)]),
-          ].join('\n'),
-        })
-        return choice.response === 1
-      } finally {
-        dialogGate.leave()
-      }
-    },
   })
   ipcMain.handle('latch:computers:room-turn', async (event, action, roomId, input) => {
+    if (action === 'sync') {
+      if (senderOf(event) !== 'full' || !isDisplayedPage(event.sender)) return refused
+      roomDelegations?.soon()
+      return { ok: true }
+    }
     const result = await roomTurns(event, action, roomId, input)
-    if (result?.ok && (action === 'dispatch' || action === 'retry')) roomDelegations?.soon()
+    if (result?.ok && (action === 'dispatch' || action === 'retry' || action === 'cancel')) roomDelegations?.soon()
     return result
   })
   roomDelegations = followRoomDelegations(roomTurns, {
     localRequest,
+    withMeta: true,
+    activeEveryMs: 700,
     hasRemotes: () => computers.remotes().length > 0,
+    isHostOnline: hostId => computers.stateOf(hostId) === 'online',
+    isFocused: () => BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && window.isVisible()),
     idleMs: 60_000,
   })
-  app.on('will-quit', () => roomDelegations?.stop())
+  app.on('will-quit', () => {
+    if (localRoomWakeTimer) clearTimeout(localRoomWakeTimer)
+    roomDelegations?.stop()
+  })
   ipcMain.handle(COMPUTER_CHANNELS.add, async (event, source) => {
     if (senderOf(event) !== 'full') return refused
     if (!gestureOf(event)) return noGesture
@@ -2239,6 +2220,14 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     delegations?.soon()
     roomDelegations?.soon()
   }
+  function wakeRoomsDebounced() {
+    if (!computers.remotes().length || localRoomWakeTimer) return
+    localRoomWakeTimer = setTimeout(() => {
+      localRoomWakeTimer = undefined
+      roomDelegations?.soon()
+    }, 150)
+    localRoomWakeTimer.unref?.()
+  }
 
   /**
    * Routes `/link/hosts/<hostId>/api/*` requests from Mac's unified `latch://app/` workbench to the owning Host's proxy
@@ -2297,6 +2286,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     routeHostFrame,
     load,
     wake,
+    wakeRoomsDebounced,
   }
 }
 
@@ -2693,7 +2683,10 @@ async function start() {
         }),
         { shell: true },
       ),
-    onSignal: pollNotifications,
+    onSignal: () => {
+      pollNotifications()
+      reach?.wakeRoomsDebounced?.()
+    },
   })
   hooks.onResume = () => {
     proxy.resetRenewalBackoff()

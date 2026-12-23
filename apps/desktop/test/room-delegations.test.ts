@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 type ComputerResult = { ok: boolean; error?: string; message?: string }
 type RoomHandler = ((event: unknown, action: string, roomId: string, input: unknown) => Promise<ComputerResult>) & {
   refresh(roomId: string, messageId: string, current?: () => boolean): Promise<ComputerResult>
+  autoDispatch(roomId: string, messageId: string, current?: () => boolean): Promise<ComputerResult>
 }
 
 const { createRoomDelegationHandler, followRoomDelegations } = createRequire(import.meta.url)('../src/room-delegations.cjs') as {
@@ -36,6 +37,7 @@ function setup() {
     {
       dispatchId: string
       promptText: string
+      roomTitle?: string
       message: {
         id: string
         at: string
@@ -47,6 +49,7 @@ function setup() {
     [msgA]: {
       dispatchId: dispatchA,
       promptText,
+      roomTitle: '跨机联调群',
       message: {
         id: msgA,
         at: new Date(when).toISOString(),
@@ -57,6 +60,7 @@ function setup() {
     [msgB]: {
       dispatchId: dispatchB,
       promptText,
+      roomTitle: '跨机联调群',
       message: {
         id: msgB,
         at: new Date(when).toISOString(),
@@ -66,23 +70,25 @@ function setup() {
     },
   }
 
-  const localRequest = vi.fn(async (method: string, path: string, body?: Record<string, unknown>) => {
-    if (path === '/link/api/agent-rooms/remote-turns') {
-      const turns = Object.values(messages)
-        .filter(e => e.message.remote.deviceId && ['unknown', 'running', 'waiting-approval'].includes(String(e.message.remote.status)))
-        .map(e => ({ roomId, messageId: e.message.id }))
-      return { status: 200, json: { turns } }
-    }
-    const id = path.includes(msgA) ? msgA : msgB
-    const entry = messages[id]!
-    if (method === 'PATCH') {
-      expect(body?.baseRevision).toBe(entry.message.remote.revision)
-      const { baseRevision, ...fields } = body!
-      entry.message.remote = { ...entry.message.remote, ...fields, revision: Number(baseRevision) + 1 }
-      return { status: 200, json: { message: structuredClone(entry.message) } }
-    }
-    return { status: 200, json: structuredClone(entry) }
-  })
+  const localRequest = vi.fn(
+    async (method: string, path: string, body?: Record<string, unknown>): Promise<{ status: number; json: Record<string, unknown> }> => {
+      if (path === '/link/api/agent-rooms/remote-turns') {
+        const turns = Object.values(messages)
+          .filter(e => e.message.remote.deviceId && ['unknown', 'running', 'waiting-approval'].includes(String(e.message.remote.status)))
+          .map(e => ({ roomId, messageId: e.message.id }))
+        return { status: 200, json: { turns } }
+      }
+      const id = path.includes(msgA) ? msgA : msgB
+      const entry = messages[id]!
+      if (method === 'PATCH') {
+        expect(body?.baseRevision).toBe(entry.message.remote.revision)
+        const { baseRevision, ...fields } = body!
+        entry.message.remote = { ...entry.message.remote, ...fields, revision: Number(baseRevision) + 1 }
+        return { status: 200, json: { message: structuredClone(entry.message) } }
+      }
+      return { status: 200, json: structuredClone(entry) }
+    },
+  )
 
   const makeProxy = (hostId: string, deviceId: string, agentId: string, agentName: string, dispatchId: string, mentionId: string) => {
     const snapshot = {
@@ -143,19 +149,12 @@ function setup() {
 }
 
 describe('desktop room-delegations (cross-machine & SSH orchestration)', () => {
-  it('dispatches a multi-computer batch with ONE confirmation, persists bounded receipts, follows in background, and opens verified turns', async () => {
+  it('dispatches a multi-computer batch directly without confirmation dialogs, persists bounded receipts, follows in background, and opens verified turns', async () => {
     const s = setup()
     const res = await s.handler(s.frame, 'dispatch', roomId, [msgA, msgB])
     expect(res).toEqual({ ok: true })
-    // ONE unified confirmation dialog listing both target computers!
-    expect(s.confirm).toHaveBeenCalledTimes(1)
-    expect(s.confirm.mock.calls[0]?.[0]).toMatchObject({
-      text: promptText,
-      targets: [
-        { hostId: hostA, agentId: remoteAgentA, agentName: 'SSH 后端' },
-        { hostId: hostB, agentId: remoteAgentB, agentName: 'GPU 评测' },
-      ],
-    })
+    // Members the user explicitly invited into a room dispatch immediately with zero modal confirmations!
+    expect(s.confirm).not.toHaveBeenCalled()
     expect(s.messages[msgA]!.message.remote).toMatchObject({
       status: 'running',
       deviceId: devA,
@@ -307,7 +306,7 @@ describe('desktop room-delegations (cross-machine & SSH orchestration)', () => {
     })
 
     expect(await s.handler(s.frame, 'dispatch', roomId, [msgA])).toEqual({ ok: true })
-    expect(s.confirm.mock.calls[0]?.[0]).toMatchObject({ syncRemoteReplies: true })
+    expect(s.confirm).not.toHaveBeenCalled()
 
     s.pA.state.status = 'completed'
     expect(await s.handler.refresh(roomId, msgA)).toEqual({ ok: true })
@@ -319,51 +318,85 @@ describe('desktop room-delegations (cross-machine & SSH orchestration)', () => {
     expect(s.localRequest.mock.calls.filter(([m]) => m === 'PATCH').length).toBe(patchCountBefore)
   })
 
-  it('shows every distinct prompt in batch confirmation and aborts without POSTing if prompt text mutates mid-confirm (B1)', async () => {
+  it('sends room context when the remote Host advertises agentDeliveryRoom, auto-dispatches prepared turns in background, and deduplicates concurrent dispatches', async () => {
     const s = setup()
-    s.messages[msgA]!.promptText = '发给机器 A 的专用说明'
-    s.messages[msgB]!.promptText = '发给机器 B 的不同说明'
-    s.pB.proxy.handle.mockImplementation(async (req: Request) => {
+    const postedBodies: Array<Record<string, unknown>> = []
+    const origProbeA = s.pA.proxy.probe.getMockImplementation()!
+    s.pA.proxy.probe.mockImplementation(async () => {
+      const res = await origProbeA()
+      if ('snapshot' in res && res.snapshot) {
+        const snap = structuredClone(res.snapshot)
+        ;(snap.catalog.features as Record<string, unknown>).agentDeliveryRoom = true
+        return { ...res, snapshot: snap }
+      }
+      return res
+    })
+    let releasePost!: () => void
+    const postGate = new Promise<void>(resolve => {
+      releasePost = resolve
+    })
+    s.pA.proxy.handle.mockImplementation(async (req: Request) => {
       const payload = {
-        id: mentionB,
-        requestId: dispatchB,
+        id: mentionA,
+        requestId: dispatchA,
         initiator: 'person',
-        targetAgentId: remoteAgentB,
-        text: '发给机器 B 的不同说明',
+        targetAgentId: remoteAgentA,
+        text: promptText,
         status: 'running',
-        targetSessionId: 'ses-bbbb',
-        targetMessageId: 'msg-bbbb',
+        targetSessionId: 'ses-detached-room',
+        targetMessageId: 'msg-aaaa',
       }
       if (req.method === 'GET') {
-        return s.pB.state.accepted ? Response.json(payload) : Response.json({ error: 'agent-mention-missing' }, { status: 404 })
+        return s.pA.state.accepted ? Response.json(payload) : Response.json({ error: 'agent-mention-missing' }, { status: 404 })
       }
-      expect(await req.json()).toEqual({
-        requestId: dispatchB,
-        target: { kind: 'agent', customAgentId: remoteAgentB },
-        text: '发给机器 B 的不同说明',
-      })
-      s.pB.state.accepted = true
+      postedBodies.push((await req.json()) as Record<string, unknown>)
+      await postGate
+      s.pA.state.accepted = true
       return Response.json(payload)
     })
-    // Mutate msgA's promptText WHILE the user is reading the confirmation dialog!
-    s.confirm.mockImplementationOnce(async () => {
-      s.messages[msgA]!.promptText = '确认期间被篡改的正文'
-      return true
+
+    // Concurrent foreground dispatch + background autoDispatch for the same turn MUST deduplicate to ONE wire POST.
+    const d1 = s.handler(s.frame, 'dispatch', roomId, [msgA])
+    const d2 = s.handler.autoDispatch(roomId, msgA)
+    releasePost()
+    expect(await Promise.all([d1, d2])).toEqual([{ ok: true }, { ok: true }])
+    expect(postedBodies).toHaveLength(1)
+    expect(postedBodies[0]).toEqual({
+      requestId: dispatchA,
+      target: { kind: 'agent', customAgentId: remoteAgentA },
+      text: promptText,
+      room: { id: roomId, title: '跨机联调群' },
     })
 
-    const result = await s.handler(s.frame, 'dispatch', roomId, [msgA, msgB])
-    expect(s.confirm).toHaveBeenCalledTimes(1)
-    expect(s.confirm.mock.calls[0]?.[0]).toMatchObject({
-      distinctPrompts: true,
-      targets: [
-        expect.objectContaining({ hostId: hostA, text: '发给机器 A 的专用说明' }),
-        expect.objectContaining({ hostId: hostB, text: '发给机器 B 的不同说明' }),
-      ],
+    // Background follower auto-dispatches `autoDispatch: true` turns (e.g. local-agent @remote relays) without confirmation!
+    const origLocal = s.localRequest.getMockImplementation()!
+    s.localRequest.mockImplementation(async (method: string, path: string, body?: Record<string, unknown>) => {
+      if (path === '/link/api/agent-rooms/remote-turns') {
+        const turns =
+          !s.messages[msgB]!.message.remote.deviceId && s.messages[msgB]!.message.remote.status === 'prepared'
+            ? [{ roomId, messageId: msgB, autoDispatch: true }]
+            : []
+        return { status: 200, json: { turns } }
+      }
+      return origLocal(method, path, body)
     })
-    // msgA's prompt mutated during confirmation -> MUST NEVER POST to hostA; msgB remained identical -> succeeds on hostB.
-    expect(result).toEqual({ ok: true })
-    expect(s.pA.proxy.handle).not.toHaveBeenCalled()
-    expect(s.pB.proxy.handle).toHaveBeenCalled()
+    const timers: Array<() => void> = []
+    const follower = followRoomDelegations(s.handler, {
+      localRequest: s.localRequest,
+      everyMs: 15_000,
+      setTimer: (fn: () => void) => {
+        timers.push(fn)
+        return timers.length
+      },
+      clearTimer: () => {},
+    })
+    timers.shift()?.()
+    await vi.waitFor(() => {
+      expect(s.messages[msgB]!.message.remote.status).toBe('running')
+      expect(s.messages[msgB]!.message.remote.sessionId).toBe('ses-bbbb')
+    })
+    follower.stop()
+    expect(s.confirm).not.toHaveBeenCalled()
   })
 
   it('never forwards replyText while status is running; only syncs once status is completed with reply messageId (B3)', async () => {
@@ -487,5 +520,157 @@ describe('desktop room-delegations (cross-machine & SSH orchestration)', () => {
         ...(hasText ? { replyText: '补拉回来的远端回复正文' } : { replySyncPending: false }),
       }),
     )
+  })
+
+  it('coalesces same-host probes, skips redundant pre-POST lookups, streams ephemeral live progress, supports remote cancel, and auto-recovers offline turns on reconnect', async () => {
+    const s = setup()
+    // Put BOTH msgA and msgB on hostA to verify concurrent batch dispatch coalesces to ONE probe!
+    s.messages[msgB]!.message.remote.hostId = hostA
+    s.messages[msgB]!.message.remote.agentId = remoteAgentA
+    ;(s.messages[msgA]! as Record<string, unknown>).syncRemoteReplies = true
+    ;(s.messages[msgB]! as Record<string, unknown>).syncRemoteReplies = true
+
+    const livePosts: Array<{ path: string; body: Record<string, unknown> }> = []
+    const origLocal = s.localRequest.getMockImplementation()!
+    s.localRequest.mockImplementation(async (method: string, path: string, body?: Record<string, unknown>) => {
+      if (method === 'POST' && path.endsWith('/remote/live')) {
+        livePosts.push({ path, body: { ...body } })
+        return { status: 200, json: { ok: true, changed: true } }
+      }
+      if (path === '/link/api/agent-rooms/remote-turns?meta=1') {
+        const turns = Object.values(s.messages)
+          .filter(e => !e.message.remote.deviceId && e.message.remote.status === 'offline')
+          .map(e => ({
+            roomId,
+            messageId: e.message.id,
+            autoDispatch: true,
+            retryOffline: true,
+            hostId: e.message.remote.hostId,
+            status: 'offline',
+          }))
+        return { status: 200, json: { turns } }
+      }
+      return origLocal(method, path, body)
+    })
+
+    const origProbeA = s.pA.proxy.probe.getMockImplementation()!
+    s.pA.proxy.probe.mockImplementation(async () => {
+      const res = await origProbeA()
+      if ('snapshot' in res && res.snapshot) {
+        const snap = structuredClone(res.snapshot)
+        ;(snap.catalog.features as Record<string, unknown>).agentDeliveryRoom = true
+        ;(snap.catalog.features as Record<string, unknown>).agentDeliveryLive = true
+        ;(snap.catalog.features as Record<string, unknown>).agentDeliveryCancel = true
+        return { ...res, snapshot: snap }
+      }
+      return res
+    })
+
+    let getLookupCalls = 0
+    let cancelCalls = 0
+    const livePayload = { activity: '正在执行 bash', toolCount: 3, text: '正在排查日志…' }
+    s.pA.proxy.handle.mockImplementation(async (req: Request) => {
+      const url = new URL(req.url)
+      const isA = url.pathname.includes(dispatchA) || req.method === 'POST'
+      const reqId = url.pathname.includes(dispatchB) ? dispatchB : dispatchA
+      const mId = reqId === dispatchB ? mentionB : mentionA
+      if (req.method === 'POST' && url.pathname.endsWith('/cancel')) {
+        cancelCalls += 1
+        s.pA.state.status = 'cancelled'
+        return Response.json({
+          id: mId,
+          requestId: reqId,
+          initiator: 'person',
+          targetAgentId: remoteAgentA,
+          text: promptText,
+          status: 'cancelled',
+          targetSessionId: 'ses-aaaa',
+          targetMessageId: 'msg-aaaa',
+        })
+      }
+      if (req.method === 'GET') {
+        getLookupCalls += 1
+        expect(url.searchParams.get('includeLive')).toBe('1')
+        return Response.json({
+          id: mId,
+          requestId: reqId,
+          initiator: 'person',
+          targetAgentId: remoteAgentA,
+          text: promptText,
+          status: s.pA.state.status,
+          targetSessionId: 'ses-aaaa',
+          targetMessageId: 'msg-aaaa',
+          ...(s.pA.state.status === 'running' ? { live: livePayload } : {}),
+        })
+      }
+      const posted = (await req.json()) as { requestId: string }
+      const postedMention = posted.requestId === dispatchB ? mentionB : mentionA
+      return Response.json({
+        id: postedMention,
+        requestId: posted.requestId,
+        initiator: 'person',
+        targetAgentId: remoteAgentA,
+        text: promptText,
+        status: isA ? 'running' : 'running',
+        targetSessionId: 'ses-aaaa',
+        targetMessageId: 'msg-aaaa',
+      })
+    })
+
+    // 1. Batch dispatch of TWO turns on hostA shares ONE coalesced probe and performs ZERO pre-POST GET lookups!
+    expect(await s.handler(s.frame, 'dispatch', roomId, [msgA, msgB])).toEqual({ ok: true })
+    expect(s.pA.proxy.probe).toHaveBeenCalledTimes(1)
+    expect(getLookupCalls).toBe(0)
+
+    // 2. Refresh while running forwards ephemeral live progress to `/remote/live` and deduplicates identical frames!
+    expect(await s.handler.refresh(roomId, msgA)).toEqual({ ok: true })
+    expect(await s.handler.refresh(roomId, msgA)).toEqual({ ok: true })
+    expect(livePosts).toHaveLength(1)
+    expect(livePosts[0]).toEqual({
+      path: `/link/api/agent-rooms/${roomId}/messages/${msgA}/remote/live`,
+      body: { text: '正在排查日志…', liveActivity: '正在执行 bash', toolCount: 3 },
+    })
+
+    // 3. Real remote cancellation calls `/by-request/:id/cancel` and persists settled `cancelled` receipt.
+    s.gestureOf.mockReturnValueOnce(false)
+    expect(await s.handler(s.frame, 'cancel', roomId, msgA)).toMatchObject({ ok: false, error: 'gesture-required' })
+    expect(await s.handler(s.frame, 'cancel', roomId, msgA)).toEqual({ ok: true })
+    expect(cancelCalls).toBe(1)
+    expect(s.messages[msgA]!.message.remote.status).toBe('cancelled')
+
+    // 4. Adaptive follower with `withMeta: true` skips offline turns while host is offline, then auto-dispatches on `soonForHost` once online!
+    s.messages[msgB]!.message.remote = {
+      customAgentId: customAgentB,
+      hostId: hostA,
+      agentId: remoteAgentA,
+      revision: 1,
+      status: 'offline',
+    }
+    let hostOnline = false
+    const timers: Array<{ fn: () => void; ms: number }> = []
+    const follower = followRoomDelegations(s.handler, {
+      localRequest: s.localRequest,
+      withMeta: true,
+      everyMs: 15_000,
+      activeEveryMs: 700,
+      idleMs: 60_000,
+      isHostOnline: (h: string) => h === hostA && hostOnline,
+      setTimer: (fn: () => void, ms: number) => {
+        timers.push({ fn, ms })
+        return timers.length
+      },
+      clearTimer: () => {},
+    })
+    timers.shift()?.fn()
+    await vi.waitFor(() => expect(timers.length).toBeGreaterThan(0))
+    expect(s.messages[msgB]!.message.remote.status).toBe('offline')
+
+    hostOnline = true
+    ;(follower as unknown as { soonForHost(h: string): void }).soonForHost(hostA)
+    timers.pop()?.fn()
+    await vi.waitFor(() => {
+      expect(s.messages[msgB]!.message.remote.status).toBe('running')
+    })
+    follower.stop()
   })
 })

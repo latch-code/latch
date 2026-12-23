@@ -1016,10 +1016,21 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(readDispatch.status).toBe(200)
       const dispatchInfo = (await readDispatch.json()) as {
         dispatchId: string
+        roomTitle: string
         promptText: string
+        syncRemoteReplies: boolean
         message: { remote: { revision: number } }
       }
-      expect(dispatchInfo.promptText).toBe('@本地前端 @SSH后端 各自核对一下接口兼容')
+      expect(dispatchInfo.roomTitle).toBe('跨机联调房')
+      expect(dispatchInfo.syncRemoteReplies).toBe(true)
+      expect(dispatchInfo.promptText).toContain('[协作房间「跨机联调房」· 你是 @SSH后端')
+      expect(dispatchInfo.promptText).toContain('@本地前端 @SSH后端 各自核对一下接口兼容')
+
+      // Unclaimed prepared turn authored by this desktop device appears in `/remote-turns` with `autoDispatch: true`!
+      const beforeClaimTurns = await owner.json<{ turns: Array<{ roomId: string; messageId: string; autoDispatch?: boolean }> }>(
+        'agent-rooms/remote-turns',
+      )
+      expect(beforeClaimTurns.turns).toContainEqual({ roomId, messageId: remoteMsgId, autoDispatch: true })
 
       const remoteDevId = `dev_${'R'.repeat(22)}`
       const mentionUuid = randomUUID()
@@ -2383,7 +2394,7 @@ describe('Host Agent Chat Rooms integration', () => {
       const proxyA = await mkAgent('云端甲', { hostId: remoteHostA, agentId: remoteAgentIdA })
       const proxyB = await mkAgent('云端乙', { hostId: remoteHostB, agentId: remoteAgentIdB })
 
-      // 1. B1 + B2: Room created WITHOUT syncRemoteReplies freezes promptText + syncReply=false on prepare.
+      // 1. B1 + B2: Room created with explicit `syncRemoteReplies: false` freezes promptText + syncReply=false on prepare.
       const room1Created = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
         method: 'POST',
         body: {
@@ -2391,6 +2402,7 @@ describe('Host Agent Chat Rooms integration', () => {
           title: '原房间名称',
           memberIds: [localA, proxyA],
           autoRelay: true,
+          syncRemoteReplies: false,
           relayLimit: 2,
         },
       })
@@ -3082,6 +3094,208 @@ describe('Host Agent Chat Rooms integration', () => {
         })
         expect(resumed.messages.filter(m => m.triggerMessageId === turn.id)).toHaveLength(1)
       }
+    },
+  )
+
+  it(
+    'enables reply sync by default when a remote member is pulled into an existing local room, includes unseen room context, and enforces relayLimit on remote auto-relays',
+    SLOW,
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), 'latch-room-remote-ctx-'))
+      tempDirs.push(root)
+      const repliesFile = join(root, 'replies.json')
+      await writeFile(repliesFile, JSON.stringify(['先总结一下本机发现：API 响应码正常。', '请 @devbox小助手 核验远端服务日志。']))
+      const host = await startTestHost({ demo: false })
+      hosts.push(host)
+      const owner = await host.enroll({ listener: 'unix' })
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'ctx-local-acp',
+              name: 'Ctx Local ACP',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: repliesFile },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      const mkAgent = async (body: Record<string, unknown>) => {
+        const res = await owner.json<{ id?: string; agent?: { id: string } }>('custom-agents', {
+          method: 'POST',
+          body: { requestId: randomUUID(), mode: 'agent', instructions: '助手', skills: [], ...body },
+        })
+        return res.id ?? res.agent!.id
+      }
+      const localA = await mkAgent({ name: '本地分析员', description: '本地', harnessId: 'ctx-local-acp' })
+      const devboxA = await mkAgent({
+        name: 'devbox小助手',
+        description: '远端',
+        harnessId: 'standard',
+        workComputer: { hostId: 'f'.repeat(52), agentId: `agt_${randomUUID()}` },
+      })
+
+      // 1. Create a local-only room (syncRemoteReplies omitted -> undefined), have localA speak first.
+      const created = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '本机转跨机群', memberIds: [localA], autoRelay: true, relayLimit: 1 },
+      })
+      const roomId = created.room.room.id
+      await owner.json(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '先看下接口状态' },
+      })
+      await waitFor(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        return d.messages.some(m => m.author.kind === 'agent' && m.status === 'completed') ? d : undefined
+      })
+
+      // 2. `@devbox小助手` auto-invites devboxA into the existing room -> syncRemoteReplies defaults ON, prompt carries prior local reply!
+      const invitePost = await owner.json<{
+        room: AgentRoomDetail
+        remoteDispatches?: Array<{ messageId: string }>
+      }>(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@devbox小助手 接着上面的结论核查一下' },
+      })
+      expect(invitePost.room.members.map(m => m.agentId)).toContain(devboxA)
+      const remoteMsgId = invitePost.remoteDispatches![0]!.messageId
+      const dispatch = await owner.json<{ syncRemoteReplies: boolean; promptText: string; roomTitle: string }>(
+        `agent-rooms/${roomId}/messages/${remoteMsgId}/remote?dispatch=1`,
+      )
+      expect(dispatch.syncRemoteReplies).toBe(true)
+      expect(dispatch.roomTitle).toBe('本机转跨机群')
+      expect(dispatch.promptText).toContain('API 响应码正常')
+      expect(dispatch.promptText).toContain('@devbox小助手 接着上面的结论核查一下')
+
+      // 3. Local agent `@devbox小助手` prepares an auto-dispatchable remote relay consuming relayLimit=1!
+      await owner.json(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@本地分析员 再查一下并转给远端' },
+      })
+      const withRelay = await waitFor(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        const relay = d.messages.find(m => m.remote?.customAgentId === devboxA && (m.relayDepth ?? 0) > 0)
+        return relay ? { d, relay } : undefined
+      })
+      expect(withRelay.d.room.consecutiveBotTurns).toBe(1)
+      const autoTurns = await owner.json<{ turns: Array<{ roomId: string; messageId: string; autoDispatch?: boolean }> }>(
+        'agent-rooms/remote-turns',
+      )
+      expect(autoTurns.turns).toContainEqual({ roomId, messageId: withRelay.relay.id, autoDispatch: true })
+
+      // Pausing the room immediately hides the relay turn from auto-dispatch!
+      await owner.json(`agent-rooms/${roomId}/control`, { method: 'POST', body: { requestId: randomUUID(), action: 'pause' } })
+      const pausedTurns = await owner.json<{ turns: Array<{ roomId: string; messageId: string; autoDispatch?: boolean }> }>(
+        'agent-rooms/remote-turns',
+      )
+      expect(pausedTurns.turns.some(t => t.messageId === withRelay.relay.id)).toBe(false)
+
+      // 4. Ephemeral remote live progress projects into activeSpeakers + detail without bumping persisted revision,
+      // and terminal PATCH records durationMs + toolCount and clears the live overlay.
+      const beforeLiveDetail = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+      const revBeforeClaim = beforeLiveDetail.room.revision
+      const remoteDev = `dev_${'Q'.repeat(22)}`
+      const mentionId = randomUUID()
+      expect(
+        (
+          await owner.request(`agent-rooms/${roomId}/messages/${remoteMsgId}/remote`, {
+            method: 'PATCH',
+            body: { baseRevision: 1, status: 'unknown', deviceId: remoteDev },
+          })
+        ).status,
+      ).toBe(200)
+      expect(
+        (
+          await owner.request(`agent-rooms/${roomId}/messages/${remoteMsgId}/remote`, {
+            method: 'PATCH',
+            body: { baseRevision: 2, status: 'running', mentionId, sessionId: 'ses-devbox-1' },
+          })
+        ).status,
+      ).toBe(200)
+      const runningDetail = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+      const revRunning = runningDetail.room.revision
+      expect(revRunning).toBeGreaterThan(revBeforeClaim)
+
+      const liveRes = await owner.json<{ ok: boolean; changed: boolean }>(`agent-rooms/${roomId}/messages/${remoteMsgId}/remote/live`, {
+        method: 'POST',
+        body: { text: '正在查看日志流…', liveActivity: '正在执行 bash', toolCount: 2 },
+      })
+      expect(liveRes).toEqual({ ok: true, changed: true })
+      const liveDetail = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+      // Persisted revision MUST NOT bump for ephemeral live updates!
+      expect(liveDetail.room.revision).toBe(revRunning)
+      expect(liveDetail.room.activeSpeakers?.find(s => s.messageId === remoteMsgId)).toMatchObject({
+        activity: '正在执行 bash',
+        toolCount: 2,
+      })
+      expect(liveDetail.messages.find(m => m.id === remoteMsgId)).toMatchObject({
+        text: '正在查看日志流…',
+        liveActivity: '正在执行 bash',
+        toolCount: 2,
+      })
+
+      // Settling completed persists toolCount + durationMs and clears ephemeral liveActivity!
+      expect(
+        (
+          await owner.request(`agent-rooms/${roomId}/messages/${remoteMsgId}/remote`, {
+            method: 'PATCH',
+            body: {
+              baseRevision: 3,
+              status: 'completed',
+              mentionId,
+              sessionId: 'ses-devbox-1',
+              messageId: 'rep-devbox-1',
+              replyText: '远端日志正常。',
+            },
+          })
+        ).status,
+      ).toBe(200)
+      const settledDetail = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+      const settledMsg = settledDetail.messages.find(m => m.id === remoteMsgId)!
+      expect(settledMsg.text).toBe('远端日志正常。')
+      expect(settledMsg.toolCount).toBe(2)
+      expect(typeof settledMsg.durationMs).toBe('number')
+      expect(settledMsg.liveActivity).toBeUndefined()
+
+      // 5. `remote-turns?meta=1` exposes recent unclaimed `offline` turns with `retryOffline: true`, and `control: stop` cancels unclaimed prepared/offline remote turns!
+      const stopPost = await owner.json<{ remoteDispatches?: Array<{ messageId: string }> }>(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@devbox小助手 测试离线恢复与取消' },
+      })
+      const offMsgId = stopPost.remoteDispatches![0]!.messageId
+      expect(
+        (
+          await owner.request(`agent-rooms/${roomId}/messages/${offMsgId}/remote`, {
+            method: 'PATCH',
+            body: { baseRevision: 1, status: 'offline' },
+          })
+        ).status,
+      ).toBe(200)
+      const metaTurns = await owner.json<{
+        turns: Array<{ roomId: string; messageId: string; hostId?: string; retryOffline?: boolean; autoDispatch?: boolean }>
+      }>('agent-rooms/remote-turns?meta=1')
+      expect(metaTurns.turns).toContainEqual(
+        expect.objectContaining({ roomId, messageId: offMsgId, hostId: 'f'.repeat(52), autoDispatch: true, retryOffline: true }),
+      )
+      // Device PATCH must still refuse cancelling without remote deviceId + mentionId evidence.
+      expect(
+        (
+          await owner.request(`agent-rooms/${roomId}/messages/${offMsgId}/remote`, {
+            method: 'PATCH',
+            body: { baseRevision: 2, status: 'cancelled' },
+          })
+        ).status,
+      ).toBe(400)
+      await owner.json(`agent-rooms/${roomId}/control`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), action: 'stop', agentId: devboxA },
+      })
+      const afterStop = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+      expect(afterStop.messages.find(m => m.id === offMsgId)?.remote?.status).toBe('cancelled')
     },
   )
 })

@@ -569,11 +569,14 @@ export interface ShellComputers {
   retryWorkPost?(itemId: string, postId: string): Promise<ComputerResult>
   refreshWorkPost?(itemId: string, postId: string): Promise<ComputerResult>
   openWorkPost?(itemId: string, postId: string): Promise<ComputerResult>
-  /** Dispatches one or more prepared remote/SSH turns in a chat room with a single multi-computer confirmation. */
+  /** Dispatches one or more prepared remote/SSH turns in a chat room directly via each target computer's proxy. */
   dispatchRoomTurns?(roomId: string, messageIds: string[]): Promise<ComputerResult>
   retryRoomTurn?(roomId: string, messageId: string): Promise<ComputerResult>
   refreshRoomTurn?(roomId: string, messageId: string): Promise<ComputerResult>
   openRoomTurn?(roomId: string, messageId: string): Promise<ComputerResult>
+  cancelRoomTurn?(roomId: string, messageId: string): Promise<ComputerResult>
+  /** Nudges the desktop background room follower to immediately check Host-authorized remote turns. */
+  syncRoomTurns?(): Promise<ComputerResult>
   add?(source: 'clipboard' | 'file'): Promise<ComputerResult>
   cancelAdd?(): Promise<ComputerResult>
   /** This Mac's page: the SSH aliases main read from ~/.ssh/config (never a key path or another setting). */

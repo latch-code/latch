@@ -1020,6 +1020,8 @@ function computersApi(full) {
     api.retryRoomTurn = (roomId, messageId) => roomTurn('retry', roomId, messageId)
     api.refreshRoomTurn = (roomId, messageId) => roomTurn('refresh', roomId, messageId)
     api.openRoomTurn = (roomId, messageId) => roomTurn('open', roomId, messageId)
+    api.cancelRoomTurn = (roomId, messageId) => roomTurn('cancel', roomId, messageId)
+    api.syncRoomTurns = () => ipcRenderer.invoke('latch:computers:room-turn', 'sync').then(computerResult)
     /** Inspects available Harnesses, workspaces (with on-demand repo keys/HEAD), Agents, and reachability on a paired remote computer. */
     api.inspectCloudHandoff = (hostId, sourceWorkspaceId) =>
       matches(hostId, HOST_ID)

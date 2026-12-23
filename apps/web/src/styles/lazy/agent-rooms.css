@@ -1015,6 +1015,16 @@
       color: var(--ink);
     }
   }
+  .agent-room-trace-btn[data-tone='warn'] {
+    color: var(--amber);
+    font-weight: 500;
+  }
+  @media (hover: hover) {
+    .agent-room-trace-btn[data-tone='warn']:hover {
+      color: var(--amber);
+      text-decoration: underline;
+    }
+  }
   .agent-room-trace-extras {
     display: inline-flex;
     align-items: center;
@@ -1092,6 +1102,11 @@
   .agent-room-suggest-item[data-hue][aria-selected='true'],
   .agent-room-suggest-item[data-hue]:hover {
     background: color-mix(in srgb, var(--room-agent-hue) 12%, var(--raised));
+  }
+  .agent-room-suggest-disabled {
+    opacity: 0.45;
+    cursor: default;
+    pointer-events: none;
   }
   .agent-room-suggest-name {
     flex: 1;

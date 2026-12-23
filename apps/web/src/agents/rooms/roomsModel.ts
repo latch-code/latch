@@ -172,6 +172,7 @@ export const ROOM_COPY = defineCopy(
     loadOlder: '加载更早消息',
     loadingOlder: '正在加载…',
     membersGroup: '成员',
+    remoteGroup: '工作电脑',
     filesGroup: '项目文件',
     emptyPrompt: '直接发消息开始聊，或点击成员名字 @ 它先出手；同时 @ 多人可并行协作。',
     mentionPick: '提及成员、文件或会话',
@@ -179,6 +180,9 @@ export const ROOM_COPY = defineCopy(
     thisComputer: '这台电脑',
     remoteComputer: '工作电脑',
     remoteOffline: '工作电脑离线',
+    remoteConnecting: '正在连接工作电脑…',
+    remoteOfflineAutoHint: '工作电脑离线，重新连线后将自动发送',
+    remoteStopping: '正在停止…',
     remoteUnpaired: '未配对的工作电脑',
     remotePrepared: '待发送',
     remoteUnknown: '未确认送达',
@@ -190,6 +194,7 @@ export const ROOM_COPY = defineCopy(
     remoteCancelled: '已取消',
     remoteInterrupted: '执行中断',
     remoteDesktopOnly: '请在桌面端发送或查看工作电脑的进度',
+    remoteDispatching: '正在发送到工作电脑…',
     remoteSendNow: '发送到工作电脑',
     remoteRefresh: '刷新状态',
     remoteOpenResult: (name: string) => `在 ${name} 上查看结果`,
@@ -364,6 +369,7 @@ export const ROOM_COPY = defineCopy(
     loadOlder: 'Load earlier messages',
     loadingOlder: 'Loading…',
     membersGroup: 'Members',
+    remoteGroup: 'Work computers',
     filesGroup: 'Project files',
     emptyPrompt: 'Send a message to get started, or tap a member below. Mention multiple members to run them in parallel.',
     mentionPick: 'Mention member, file, or session',
@@ -371,6 +377,9 @@ export const ROOM_COPY = defineCopy(
     thisComputer: 'This computer',
     remoteComputer: 'Work computer',
     remoteOffline: 'Work computer offline',
+    remoteConnecting: 'Connecting to work computer…',
+    remoteOfflineAutoHint: 'Work computer is offline; will send automatically when back online',
+    remoteStopping: 'Stopping…',
     remoteUnpaired: 'Unpaired work computer',
     remotePrepared: 'Ready to send',
     remoteUnknown: 'Delivery unconfirmed',
@@ -382,6 +391,7 @@ export const ROOM_COPY = defineCopy(
     remoteCancelled: 'Cancelled',
     remoteInterrupted: 'Interrupted',
     remoteDesktopOnly: 'Send or inspect work computer runs from the desktop app',
+    remoteDispatching: 'Sending to work computer…',
     remoteSendNow: 'Send to work computer',
     remoteRefresh: 'Refresh',
     remoteOpenResult: (name: string) => `View on ${name}`,
@@ -543,7 +553,7 @@ export interface MentionTrigger {
 }
 
 /** Detects an active `@query`, `@#query`, or `#query` token immediately before the caret. */
-export function detectMentionTrigger(text: string, caret: number): MentionTrigger | null {
+export function detectMentionTrigger(text: string, caret: number, knownNames?: readonly string[]): MentionTrigger | null {
   const before = text.slice(0, caret)
   const at = before.lastIndexOf('@')
   const hash = before.lastIndexOf('#')
@@ -560,7 +570,18 @@ export function detectMentionTrigger(text: string, caret: number): MentionTrigge
   if (at < 0) return null
   if (at > 0 && /[A-Za-z0-9_.-]/u.test(before[at - 1]!)) return null
   const slice = before.slice(at + 1)
-  if (/[\s\n]/u.test(slice)) return null
+  if (slice.includes('\n')) return null
+  if (/\s/u.test(slice)) {
+    // Allow spaces inside `@query` only while matching a known multi-word Agent or computer name (e.g. `@devbox 小助手`).
+    const lower = slice.toLowerCase()
+    const matchesKnown = Boolean(
+      knownNames?.some(name => {
+        const norm = name.trim().toLowerCase()
+        return norm.length > 0 && norm.startsWith(lower) && norm.length >= lower.length
+      }),
+    )
+    if (!matchesKnown) return null
+  }
   if (slice.startsWith('#')) {
     return { kind: 'session', query: slice.slice(1), start: at, end: caret }
   }
@@ -1038,10 +1059,23 @@ export function filterMentionAgents(
   query: string,
   agents: readonly CustomAgentSummary[],
   memberIds: ReadonlySet<string>,
+  computers?: readonly ComputerSummary[],
 ): MentionAgentCandidate[] {
   const needle = query.trim().toLowerCase()
   return agents
-    .filter(a => !needle || a.name.toLowerCase().includes(needle) || a.description.toLowerCase().includes(needle))
+    .filter(a => {
+      if (!needle) return true
+      if (a.name.toLowerCase().includes(needle) || a.description.toLowerCase().includes(needle)) return true
+      if (a.workComputer) {
+        const badge = computerBadgeOf(a.workComputer.hostId, computers)
+        if (badge && badge.label.toLowerCase().includes(needle)) return true
+        const remoteName = computers
+          ?.find(c => !c.local && c.hostId === a.workComputer?.hostId)
+          ?.agents?.find(entry => entry.id === a.workComputer?.agentId)?.name
+        if (remoteName && remoteName.toLowerCase().includes(needle)) return true
+      }
+      return false
+    })
     .map(agent => ({ agent, inRoom: memberIds.has(agent.id) }))
     .sort(
       (a, b) =>
@@ -1049,7 +1083,96 @@ export function filterMentionAgents(
         || Number(Boolean(a.agent.workComputer)) - Number(Boolean(b.agent.workComputer))
         || a.agent.name.localeCompare(b.agent.name),
     )
-    .slice(0, 8)
+    .slice(0, 20)
+}
+
+/** Filters online deliverable remote/SSH Agents (not yet bound locally) for `@` autocomplete in a chat room. */
+export function filterMentionDirectRemotes(query: string, directRemotes: readonly DirectRemoteRoomAgent[]): DirectRemoteRoomAgent[] {
+  const needle = query.trim().toLowerCase()
+  return directRemotes
+    .filter(item => {
+      if (!item.deliverable) return false
+      if (!needle) return true
+      return (
+        item.agent.name.toLowerCase().includes(needle)
+        || item.computerName.toLowerCase().includes(needle)
+        || (item.ssh && `ssh · ${item.computerName}`.toLowerCase().includes(needle))
+      )
+    })
+    .toSorted((a, b) => a.computerName.localeCompare(b.computerName) || a.agent.name.localeCompare(b.agent.name))
+    .slice(0, 12)
+}
+
+/** Filters temporarily unavailable/offline custom remote Agents (excluding `general`) for quiet informational rows in `@` autocomplete. */
+export function filterMentionUnavailableRemotes(query: string, directRemotes: readonly DirectRemoteRoomAgent[]): DirectRemoteRoomAgent[] {
+  const needle = query.trim().toLowerCase()
+  return directRemotes
+    .filter(item => {
+      if (item.deliverable || !REMOTE_CUSTOM_AGENT_ID.test(item.agent.id)) return false
+      if (!needle) return true
+      return (
+        item.agent.name.toLowerCase().includes(needle)
+        || item.computerName.toLowerCase().includes(needle)
+        || (item.ssh && `ssh · ${item.computerName}`.toLowerCase().includes(needle))
+      )
+    })
+    .toSorted((a, b) => a.computerName.localeCompare(b.computerName) || a.agent.name.localeCompare(b.agent.name))
+    .slice(0, 4)
+}
+
+function textMentionsName(text: string, name: string): boolean {
+  const trimmed = name.trim()
+  if (!trimmed || !text.includes('@')) return false
+  const lower = text.toLowerCase()
+  const needle = trimmed.toLowerCase()
+  const lastChar = trimmed[trimmed.length - 1]!
+  const asciiEnd = /[A-Za-z0-9_-]/u.test(lastChar)
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] !== '@') continue
+    if (i > 0 && /[A-Za-z0-9._+-]/u.test(text[i - 1]!)) continue
+    if (!lower.startsWith(needle, i + 1)) continue
+    const after = text[i + 1 + trimmed.length]
+    if (after && asciiEnd && /[A-Za-z0-9_-]/u.test(after)) continue
+    return true
+  }
+  return false
+}
+
+/**
+ * Resolves which unbound deliverable remote/SSH Agents are `@`-mentioned in outgoing room text so the composer can
+ * bind them locally via `ensureWorkComputerAgent` right before posting (enabling one-step `@` auto-invite).
+ */
+export function findMentionedDirectRemotes(
+  text: string,
+  directRemotes: readonly DirectRemoteRoomAgent[],
+  pickedByLowerName: ReadonlyMap<string, DirectRemoteRoomAgent>,
+  existingAgents: readonly CustomAgentSummary[],
+): DirectRemoteRoomAgent[] {
+  if (!text.includes('@') || !directRemotes.length) return []
+  const deliverable = directRemotes.filter(item => item.deliverable)
+  if (!deliverable.length) return []
+  const existingNames = new Set(existingAgents.map(a => a.name.trim().toLowerCase()))
+  const pickedMatched: DirectRemoteRoomAgent[] = []
+  const seenKeys = new Set<string>()
+  const pickedNames = new Set<string>()
+  for (const [lowerName, picked] of pickedByLowerName) {
+    const live = deliverable.find(item => item.key === picked.key)
+    if (!live || !textMentionsName(text, live.agent.name)) continue
+    seenKeys.add(live.key)
+    pickedNames.add(lowerName)
+    pickedMatched.push(live)
+  }
+  const sorted = [...deliverable].toSorted((a, b) => b.agent.name.length - a.agent.name.length || a.key.localeCompare(b.key))
+  for (const item of sorted) {
+    const lowerName = item.agent.name.trim().toLowerCase()
+    if (seenKeys.has(item.key) || pickedNames.has(lowerName) || existingNames.has(lowerName)) continue
+    if (textMentionsName(text, item.agent.name)) {
+      seenKeys.add(item.key)
+      pickedNames.add(lowerName)
+      pickedMatched.push(item)
+    }
+  }
+  return pickedMatched
 }
 
 function sessionMentionPriority(task: TaskSummary, preferWorkspaceId?: string): number {
@@ -1283,6 +1406,7 @@ export function remoteRoomDeliverability(
   computer: Pick<ComputerSummary, 'state' | 'canRun' | 'canDeliverAgent'>,
   agent: Pick<ComputerAgent, 'id' | 'available'>,
 ): { deliverable: true } | { deliverable: false; reason: string } {
+  if (computer.state === 'connecting') return { deliverable: false, reason: ROOM_COPY.remoteConnecting }
   if (computer.state !== 'online') return { deliverable: false, reason: ROOM_COPY.remoteOffline }
   if (!REMOTE_CUSTOM_AGENT_ID.test(agent.id)) return { deliverable: false, reason: ROOM_COPY.remoteCustomOnly }
   if (computer.canRun === false) return { deliverable: false, reason: ROOM_COPY.remoteNeedsRun }
@@ -1291,10 +1415,12 @@ export function remoteRoomDeliverability(
   return { deliverable: true }
 }
 
+const REMOTE_DISCOVERABLE_STATES = new Set<ComputerSummary['state']>(['online', 'connecting', 'offline', 'sleeping', 'stopping'])
+
 /**
- * Online Agents hosted on paired remote/SSH computers that do NOT yet have a local `workComputer` binding.
- * Allows picking deliverable cloud Agents directly in Chat Room creation and member management while explaining
- * why ineligible entries cannot be selected.
+ * Agents hosted on paired remote/SSH computers that do NOT yet have a local `workComputer` binding.
+ * Includes temporarily reconnecting/offline computers (marked non-deliverable with reason) so devbox Agents
+ * never mysteriously vanish during brief SSH reconnects.
  */
 export function directRemoteRoomAgentsOf(
   snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>,
@@ -1309,7 +1435,7 @@ export function directRemoteRoomAgentsOf(
   }
   const out: DirectRemoteRoomAgent[] = []
   for (const computer of computers) {
-    if (computer.local || computer.state !== 'online' || !computer.agents?.length) continue
+    if (computer.local || !REMOTE_DISCOVERABLE_STATES.has(computer.state) || !computer.agents?.length) continue
     for (const agent of computer.agents) {
       if (boundTargets.has(`${computer.hostId}:${agent.id}`)) continue
       const eligibility = remoteRoomDeliverability(computer, agent)
@@ -1371,9 +1497,9 @@ export type RoomTimelineBlock =
   | { kind: 'dispatch'; groupId: string; messages: Array<{ message: AgentRoomMessage; index: number }> }
 
 /**
- * Groups parallel multi-Agent or cross-computer turns sharing `dispatchGroupId` into a single orchestration matrix
- * card at the start of the batch while still emitting completed text replies (both local and synced remote) cleanly beneath it.
- * A single completed remote reply with synced text renders directly as an inline chat bubble without a redundant 1-row matrix card.
+ * Groups parallel multi-Agent turns (2+ targets sharing `dispatchGroupId`) into a single orchestration matrix card
+ * while still emitting completed text replies beneath it. Single-target turns (local OR remote) always render
+ * directly as inline chat rows so solo remote/SSH conversations feel native to the group chat.
  */
 export function groupRoomTimeline(messages: readonly AgentRoomMessage[]): RoomTimelineBlock[] {
   const byGroup = new Map<string, Array<{ message: AgentRoomMessage; index: number }>>()
@@ -1391,14 +1517,7 @@ export function groupRoomTimeline(messages: readonly AgentRoomMessage[]): RoomTi
     const m = messages[i]!
     const groupId = m.dispatchGroupId && m.author.kind === 'agent' ? m.dispatchGroupId : undefined
     const group = groupId ? byGroup.get(groupId) : undefined
-    const singleSettledRemoteWithReply =
-      group?.length === 1
-      && Boolean(group[0]!.message.remote)
-      && group[0]!.message.remote!.status === 'completed'
-      && group[0]!.message.text.trim().length > 0
-    const showMatrix = Boolean(
-      group && !singleSettledRemoteWithReply && (group.length >= 2 || group.some(item => Boolean(item.message.remote))),
-    )
+    const showMatrix = Boolean(group && group.length >= 2)
     if (showMatrix && groupId && group) {
       if (!emittedGroups.has(groupId)) {
         emittedGroups.add(groupId)
@@ -1532,13 +1651,32 @@ export function remoteStatusLabel(status: AgentRoomRemoteStatus, hasSession: boo
 
 const REMOTE_POLL_STATES = new Set<AgentRoomRemoteStatus>(['unknown', 'running', 'waiting-approval'])
 
-/** Reads one active/unconfirmed remote room turn at a time while the room is open and visible. Never sends or retries. */
+/** Reads one active/unconfirmed remote room turn at a time while the room is open and visible, and nudges main when a prepared remote turn is ready. */
 export function useRemoteRoomRefresh(
   detail: AgentRoomDetail | undefined,
   computers: readonly ComputerSummary[] | undefined,
   bridge: ShellComputers | null,
   onRefresh: () => void,
 ): void {
+  const syncStamps = (detail?.messages ?? [])
+    .filter(
+      msg =>
+        msg.remote
+        && ((msg.remote.status === 'prepared' && !msg.remote.deviceId)
+          || (msg.remote.status === 'offline' && !msg.remote.deviceId)
+          || (msg.remote.deviceId && REMOTE_POLL_STATES.has(msg.remote.status)))
+        && computers?.some(c => !c.local && c.hostId === msg.remote?.hostId && c.state === 'online'),
+    )
+    .map(msg => `${msg.id}:${msg.remote!.status}:${msg.remote!.revision}`)
+    .join(',')
+  const lastNudgedRef = useRef('')
+  useEffect(() => {
+    if (!syncStamps || !bridge?.syncRoomTurns) return
+    if (lastNudgedRef.current === syncStamps) return
+    lastNudgedRef.current = syncStamps
+    void bridge.syncRoomTurns().catch(() => {})
+  }, [syncStamps, bridge])
+
   const candidates = (detail?.messages ?? []).filter(
     msg =>
       msg.remote
@@ -1565,9 +1703,9 @@ export function useRemoteRoomRefresh(
     let index = 0
     const tick = async () => {
       if (await tickOne(index)) index += 1
-      if (!stopped) timer = window.setTimeout(() => void tick(), 3_500)
+      if (!stopped) timer = window.setTimeout(() => void tick(), 2_000)
     }
-    let timer = window.setTimeout(() => void tick(), 3_500)
+    let timer = window.setTimeout(() => void tick(), 2_000)
     return () => {
       stopped = true
       window.clearTimeout(timer)

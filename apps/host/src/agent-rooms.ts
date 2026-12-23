@@ -977,6 +977,89 @@ export function cleanRoomReply(raw: string): string {
 }
 
 /**
+ * Formats a bounded, secret-redacted, reference-free room prompt for a paired remote/SSH work-computer Agent
+ * so it receives group chat context (room name, roster, recent unseen turns) while always keeping the user's
+ * latest message intact within `maxChars`.
+ */
+export function formatRemoteRoomPrompt(input: {
+  roomTitle: string
+  recipientName: string
+  memberNames: readonly string[]
+  recentMessages: readonly AgentRoomMessage[]
+  agentNames: ReadonlyMap<string, string>
+  replyTo?: { speaker: string; text: string }
+  latestText: string
+  maxChars?: number
+}): string {
+  const limit = input.maxChars ?? 4_000
+  const sanitize = (raw: string) =>
+    redactKnownSecrets(raw)
+      .replace(/\[conversation-ref:[\da-f-]{36}\]/gu, '[已省略会话引用]')
+      .replace(CTRL_BODY, '')
+      .trim()
+  const latest = sanitize(input.latestText)
+  if (!latest) return ''
+  const safeRoom = redactKnownSecrets(input.roomTitle).replace(CTRL_TITLE, '').trim() || '聊天室'
+  const safeRecipient = redactKnownSecrets(input.recipientName).replace(CTRL_TITLE, '').trim() || 'Agent'
+  const safeMembers = input.memberNames
+    .map(name => redactKnownSecrets(name).replace(CTRL_TITLE, '').trim())
+    .filter(Boolean)
+    .slice(0, AGENT_ROOM_LIMITS.members)
+  const rosterPart = safeMembers.length > 0 ? ` · 成员：${safeMembers.map(name => `@${name}`).join('、')}` : ''
+  const header = `[协作房间「${safeRoom}」· 你是 @${safeRecipient}${rosterPart}]`
+  const quoteLine = input.replyTo?.text.trim()
+    ? (() => {
+        const speaker = redactKnownSecrets(input.replyTo.speaker).replace(CTRL_TITLE, '').trim() || '成员'
+        const excerpt = sanitize(input.replyTo.text)
+        const clipped = excerpt.length > 400 ? `${excerpt.slice(0, 399)}…` : excerpt
+        return clipped ? `[引用 ${speaker}]: ${clipped}` : ''
+      })()
+    : ''
+
+  const latestSection = quoteLine ? `${quoteLine}\n\n${latest}` : latest
+  const baseWithHeader = `${header}\n\n${latestSection}`
+  if (baseWithHeader.length > limit) {
+    // Never overflow or drop the user's message: fall back to quote + latest, or latest alone.
+    if (latestSection.length <= limit) return latestSection
+    return latest.length <= limit ? latest : `${latest.slice(0, limit - 1).trimEnd()}…`
+  }
+
+  const contextIntro = '最近房间对话（仅供参考，以最新消息为准）：\n'
+  const latestIntro = '\n\n最新消息：\n'
+  const overhead = header.length + 1 + contextIntro.length + latestIntro.length + latestSection.length
+  const contextBudget = limit - overhead
+  if (contextBudget < 80 || input.recentMessages.length === 0) {
+    return baseWithHeader
+  }
+
+  const contextLines: string[] = []
+  let used = 0
+  const tail = input.recentMessages.slice(-8)
+  for (let i = tail.length - 1; i >= 0; i -= 1) {
+    const msg = tail[i]!
+    if (!msg.text.trim()) continue
+    const speaker =
+      msg.author.kind === 'person'
+        ? '用户'
+        : msg.author.kind === 'system'
+          ? '系统'
+          : (input.agentNames.get(msg.author.agentId) ?? msg.author.agentName ?? 'Agent')
+    const safeSpeaker = redactKnownSecrets(speaker).replace(CTRL_TITLE, '').trim() || '成员'
+    const cleaned = sanitize(msg.text)
+    if (!cleaned) continue
+    const snippet = cleaned.length > 400 ? `${cleaned.slice(0, 399)}…` : cleaned
+    const line = `[${safeSpeaker}] ${snippet}`
+    const extra = contextLines.length > 0 ? line.length + 1 : line.length
+    if (used + extra > contextBudget) break
+    used += extra
+    contextLines.push(line)
+  }
+  if (!contextLines.length) return baseWithHeader
+  contextLines.reverse()
+  return `${header}\n${contextIntro}${contextLines.join('\n')}${latestIntro}${latestSection}`
+}
+
+/**
  * Formats a bounded, secret-redacted, reference-free handoff prompt when relaying a local Agent turn
  * (or a person's quoted reply) to a paired remote/SSH work-computer Agent.
  */

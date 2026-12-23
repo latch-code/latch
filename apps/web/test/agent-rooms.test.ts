@@ -19,10 +19,14 @@ import {
   computerBadgeOf,
   defaultRoomResponder,
   detectMentionTrigger,
+  directRemoteRoomAgentsOf,
   evictCachedRoom,
   extractReferencedSessionIds,
   filterMentionAgents,
+  filterMentionDirectRemotes,
   filterMentionSessions,
+  filterMentionUnavailableRemotes,
+  findMentionedDirectRemotes,
   formatRoomTimeDivider,
   groupRoomTimeline,
   insertMentionToken,
@@ -591,6 +595,100 @@ describe('agent rooms web model', () => {
     const soloSynced = groupRoomTimeline([mPerson, syncedRemote])
     expect(soloSynced.map(b => b.kind)).toEqual(['message', 'message'])
     expect(soloSynced[1]?.kind === 'message' ? soloSynced[1].message.id : '').toBe(syncedRemote.id)
+
+    // Solo running/prepared remote turn also renders inline directly in the chat stream (never a "Parallel run · 1 task" box).
+    const soloRunning = groupRoomTimeline([mPerson, mRemoteRunning])
+    expect(soloRunning.map(b => b.kind)).toEqual(['message', 'message'])
+    expect(soloRunning[1]?.kind === 'message' ? soloRunning[1].message.id : '').toBe(mRemoteRunning.id)
+  })
+
+  it('finds unbound deliverable devbox/SSH agents in @ autocomplete by name or computer name and resolves mentions for auto-invite', () => {
+    const devboxHost = 'd'.repeat(52)
+    const computers = [{ hostId: devboxHost, local: false, name: 'devbox', sshTarget: 'user@devbox', state: 'online' as const }]
+    const mk = (id: string, name: string, extra?: Partial<CustomAgentSummary>): CustomAgentSummary => ({
+      id,
+      name,
+      description: 'local',
+      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'pine' },
+      harnessId: 'standard',
+      mode: 'agent',
+      revision: 1,
+      skillCount: 0,
+      memoryCount: 0,
+      sessionCount: 0,
+      available: true,
+      canAutomate: false,
+      ...extra,
+    })
+    const locals = Array.from({ length: 9 }, (_, i) => mk(`agt_local_${i}`, `本地${i}`))
+    const boundRemote = mk('agt_bound_remote', '已绑助手', {
+      description: '',
+      workComputer: { hostId: devboxHost, agentId: 'agt_00000000-0000-4000-8000-000000000001' },
+    })
+    // Typing `@` with 9 local agents must NOT clip bound remote agents, and `@devbox` matches by computer name.
+    const allOpen = filterMentionAgents('', [...locals, boundRemote], new Set(), computers)
+    expect(allOpen.some(item => item.agent.id === boundRemote.id)).toBe(true)
+    expect(filterMentionAgents('devbox', [...locals, boundRemote], new Set(), computers).map(item => item.agent.id)).toEqual([
+      boundRemote.id,
+    ])
+
+    const directRemotes = [
+      {
+        key: `remote:${devboxHost}:agt_00000000-0000-4000-8000-000000000002`,
+        hostId: devboxHost,
+        computerName: 'devbox',
+        ssh: true,
+        agent: { id: 'agt_00000000-0000-4000-8000-000000000002', name: 'devbox 小助手', status: 'idle' as const, available: true },
+        deliverable: true,
+      },
+      {
+        key: `remote:${devboxHost}:general`,
+        hostId: devboxHost,
+        computerName: 'devbox',
+        ssh: true,
+        agent: { id: 'general', name: '通用', status: 'idle' as const, available: true },
+        deliverable: false,
+        reason: '只能向远端的自建 Agent 投递',
+      },
+    ]
+    expect(filterMentionDirectRemotes('devbox', directRemotes).map(item => item.agent.name)).toEqual(['devbox 小助手'])
+    expect(filterMentionDirectRemotes('小助手', directRemotes).map(item => item.agent.name)).toEqual(['devbox 小助手'])
+    expect(filterMentionDirectRemotes('', directRemotes)).toHaveLength(1)
+
+    // Resolves direct remotes mentioned directly by text or picked from popover.
+    const foundByText = findMentionedDirectRemotes('@devbox 小助手 你好呀', directRemotes, new Map(), locals)
+    expect(foundByText.map(item => item.agent.id)).toEqual(['agt_00000000-0000-4000-8000-000000000002'])
+    expect(findMentionedDirectRemotes('普通消息没有提及', directRemotes, new Map(), locals)).toEqual([])
+
+    // Keeps `@` trigger open across spaces when typing multi-word devbox agent names (`@devbox 小`), while closing on unrelated prose.
+    expect(detectMentionTrigger('@devbox 小', 9, ['devbox 小助手', '本地0'])).toEqual({
+      kind: 'agent',
+      query: 'devbox 小',
+      start: 0,
+      end: 9,
+    })
+    expect(detectMentionTrigger('@devbox 你好', 10, ['devbox 小助手', '本地0'])).toBeNull()
+
+    // Temporarily connecting/offline devbox computers still surface their cached custom agents as unavailable rows (excluding `general`).
+    const connectingRemotes = directRemoteRoomAgentsOf({ customAgents: [] }, [
+      {
+        hostId: devboxHost,
+        local: false,
+        name: 'devbox',
+        sshTarget: 'user@devbox',
+        state: 'connecting',
+        canRun: true,
+        canDeliverAgent: true,
+        agents: [
+          { id: 'agt_00000000-0000-4000-8000-000000000002', name: 'devbox 小助手', status: 'idle', available: true },
+          { id: 'general', name: '通用', status: 'idle', available: true },
+        ],
+      },
+    ])
+    expect(filterMentionDirectRemotes('', connectingRemotes)).toHaveLength(0)
+    expect(filterMentionUnavailableRemotes('devbox', connectingRemotes)).toMatchObject([
+      { agent: { name: 'devbox 小助手' }, deliverable: false, reason: '正在连接工作电脑…' },
+    ])
   })
 
   it('renders room person links, fenced code, inline span mention chips, and message-content markdown aligned with Code sessions', () => {

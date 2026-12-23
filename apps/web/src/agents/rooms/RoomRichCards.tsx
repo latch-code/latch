@@ -12,6 +12,7 @@ import { Button, ChevronRightGlyph, Icon, StatusWord } from '@latch-code/ui'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { describeFailure } from '../../core/securityCopy.ts'
 import type { ShellComputers } from '../../core/shell.ts'
+import { useDelayedFlag } from '../../hooks/useSteady.ts'
 import { AgentAvatar } from '../AgentAvatar.tsx'
 import { computerBadgeOf, formatDurationCompact, remoteStatusLabel, ROOM_COPY, type RoomComputerBadge } from './roomsModel.ts'
 
@@ -110,6 +111,7 @@ interface RoomDispatchCardProps {
   onOpenDiff: (sessionId: string) => void
   onStopAll: () => void
   onStopMember: (agentId: string) => void
+  onCancelRemoteTurn?: (message: AgentRoomMessage) => void
   onSynthesize: (names: string[]) => void
   onRefreshRoom: () => void
 }
@@ -168,11 +170,20 @@ export const RoomDispatchCard = memo(
     onOpenDiff,
     onStopAll,
     onStopMember,
+    onCancelRemoteTurn,
     onSynthesize,
     onRefreshRoom,
   }: RoomDispatchCardProps) {
     const [busyId, setBusyId] = useState<string | null>(null)
     const [rowError, setRowError] = useState<Record<string, { rev: number; text: string }>>({})
+    const hasPreparedRemote = messages.some(
+      item =>
+        item.message.remote
+        && !item.message.remote.sessionId
+        && item.message.remote.status === 'prepared'
+        && Boolean(bridge?.dispatchRoomTurns),
+    )
+    const preparedStuck = useDelayedFlag(hasPreparedRemote, 4_000)
 
     const agentById = new Map(agents.map(a => [a.id, a]))
     const hostSet = new Set<string>()
@@ -184,7 +195,8 @@ export const RoomDispatchCard = memo(
     for (const { message } of messages) {
       if (message.remote) {
         hostSet.add(message.remote.hostId)
-        if (message.remote.status === 'running') runningCount += 1
+        const autoDispatching = message.remote.status === 'prepared' && Boolean(bridge?.dispatchRoomTurns)
+        if (message.remote.status === 'running' || autoDispatching) runningCount += 1
         else if (message.remote.status === 'waiting-approval') approvalCount += 1
         else if (message.remote.status === 'completed') {
           doneCount += 1
@@ -208,9 +220,11 @@ export const RoomDispatchCard = memo(
 
     const allDone = doneCount === messages.length && messages.length > 0
     const hasRemote = messages.some(item => Boolean(item.message.remote))
-    const hasLocalRunning = messages.some(
-      item => !item.message.remote && (item.message.status === 'running' || item.message.status === 'sending'),
-    )
+    const hasAnyRunning =
+      messages.some(item => !item.message.remote && (item.message.status === 'running' || item.message.status === 'sending'))
+      || messages.some(
+        item => Boolean(item.message.remote) && (item.message.remote!.status === 'running' || item.message.remote!.status === 'prepared'),
+      )
 
     const invokeRemote = async (action: 'dispatch' | 'retry' | 'refresh' | 'open', message: AgentRoomMessage) => {
       if (!message.remote || busyId) return
@@ -269,7 +283,7 @@ export const RoomDispatchCard = memo(
           </div>
 
           <div className="agent-room-dispatch-head-actions">
-            {hasLocalRunning && canWrite && (
+            {hasAnyRunning && canWrite && (
               <Button size="xs" variant="ghost" icon={Square} onClick={onStopAll}>
                 {ROOM_COPY.stopAll}
               </Button>
@@ -297,6 +311,9 @@ export const RoomDispatchCard = memo(
             const duration = formatDurationCompact(message.durationMs)
             const remoteBusy = busyId === message.id
             const err = remote && rowError[message.id]?.rev === remote.revision ? rowError[message.id]?.text : undefined
+            const remoteAutoDispatching = Boolean(
+              remote && !remote.sessionId && remote.status === 'prepared' && bridge?.dispatchRoomTurns && !preparedStuck,
+            )
             const remoteCanRefresh =
               remote
               && Boolean(remote.deviceId)
@@ -305,8 +322,15 @@ export const RoomDispatchCard = memo(
             const remoteCanSend =
               remote
               && !remote.sessionId
-              && ['prepared', 'offline', 'unknown'].includes(remote.status)
+              && !remoteAutoDispatching
+              && ['prepared', 'offline', 'unknown', 'failed'].includes(remote.status)
               && Boolean(bridge?.dispatchRoomTurns || bridge?.retryRoomTurn)
+            const remoteCanStop = Boolean(
+              remote
+              && canWrite
+              && onCancelRemoteTurn
+              && (remote.status === 'running' || remote.status === 'waiting-approval' || remote.status === 'prepared'),
+            )
             const remoteCanOpen = Boolean(remote?.sessionId && computer && bridge?.openRoomTurn)
             const remoteOpenLabel =
               remote?.status === 'waiting-approval'
@@ -325,7 +349,13 @@ export const RoomDispatchCard = memo(
                   <AgentAvatar
                     avatar={agent?.avatar ?? 'unknown'}
                     size={20}
-                    state={localRunning || remote?.status === 'running' ? 'running' : message.status === 'failed' ? 'failed' : 'idle'}
+                    state={
+                      localRunning || remote?.status === 'running' || remoteAutoDispatching
+                        ? 'running'
+                        : message.status === 'failed'
+                          ? 'failed'
+                          : 'idle'
+                    }
                   />
                   <span className="agent-room-dispatch-name">
                     <VisibleText text={name} />
@@ -345,8 +375,12 @@ export const RoomDispatchCard = memo(
 
                 <div className="agent-room-dispatch-status">
                   {remote ? (
-                    <StatusWord tone={REMOTE_TONES[remote.status]}>
-                      {remoteStatusLabel(remote.status, Boolean(remote.sessionId))}
+                    <StatusWord tone={remoteAutoDispatching ? 'running' : REMOTE_TONES[remote.status]}>
+                      {remoteAutoDispatching
+                        ? ROOM_COPY.remoteDispatching
+                        : remote.status === 'running' && (message.liveActivity || message.toolCount)
+                          ? (message.liveActivity ?? ROOM_COPY.stepsCount(message.toolCount!))
+                          : remoteStatusLabel(remote.status, Boolean(remote.sessionId))}
                     </StatusWord>
                   ) : localWaiting ? (
                     <StatusWord tone="waiting">{ROOM_COPY.remoteWaitingApproval}</StatusWord>
@@ -404,13 +438,22 @@ export const RoomDispatchCard = memo(
                       {remoteCanSend && (
                         <Button
                           size="xs"
-                          variant={remote.status === 'prepared' ? 'primary' : 'ghost'}
+                          variant="ghost"
                           icon={remote.status === 'prepared' ? Send : RotateCcw}
                           disabled={remoteBusy}
                           loading={remoteBusy}
                           onClick={() => void invokeRemote(remote.status === 'prepared' ? 'dispatch' : 'retry', message)}>
                           {remote.status === 'prepared' ? ROOM_COPY.remoteSendNow : ROOM_COPY.retry}
                         </Button>
+                      )}
+                      {remoteCanStop && (
+                        <button
+                          type="button"
+                          className="agent-room-subtle-link"
+                          disabled={remoteBusy}
+                          onClick={() => onCancelRemoteTurn?.(message)}>
+                          {ROOM_COPY.stop}
+                        </button>
                       )}
                       {remoteCanRefresh && (
                         <Button
@@ -445,6 +488,7 @@ export const RoomDispatchCard = memo(
     && a.onOpenDiff === b.onOpenDiff
     && a.onStopAll === b.onStopAll
     && a.onStopMember === b.onStopMember
+    && a.onCancelRemoteTurn === b.onCancelRemoteTurn
     && a.onSynthesize === b.onSynthesize
     && a.onRefreshRoom === b.onRefreshRoom
     && sameDispatchMessages(a.messages, b.messages, a.taskById, b.taskById),

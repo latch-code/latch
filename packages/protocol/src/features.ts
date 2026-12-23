@@ -124,6 +124,12 @@ export interface HostFeatures {
   agentDelivery?: true
   /** `GET /agent-deliveries/by-request/:id?includeReply=1`: returns the bounded, redacted reply text alongside delivery evidence. */
   agentDeliveryReply?: true
+  /** `POST /agent-deliveries` accepts an optional `room` (`{ id, title? }`) to run in a detached room session instead of the Agent's 1:1 chat. */
+  agentDeliveryRoom?: true
+  /** `GET /agent-deliveries/by-request/:id?includeLive=1`: returns bounded ephemeral live progress (tool count, activity, and redacted live text when `includeReply=1`). */
+  agentDeliveryLive?: true
+  /** `POST /agent-deliveries/by-request/:id/cancel`: cancels an active turn delivered by this device. */
+  agentDeliveryCancel?: true
   /** `/agent-rooms`: multi-Agent collaborative chat rooms with detached member sessions, live steering, and bounded `@` relay. */
   agentRooms?: true
   /** `/agent-rooms/.../remote`: cross-computer (HTTPS & SSH) member receipts and multi-host dispatch orchestration. */

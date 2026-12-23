@@ -215,6 +215,248 @@ test('a person delivers to an Agent from a device on a Host with no 通用 and r
   expect((await owner.request(lookup)).status).toBe(404)
 })
 
+test('a room delivery runs in a detached roomOf session without touching the target Agent 1:1 chat and reuses it per room', async () => {
+  const { owner, seen } = await fixture()
+  const snap0 = await owner.json<AppSnapshot>('snapshot')
+  expect(snap0.catalog?.features?.agentDeliveryRoom).toBe(true)
+  expect(snap0.catalog?.features?.agentDeliveryLive).toBe(true)
+  expect(snap0.catalog?.features?.agentDeliveryCancel).toBe(true)
+  const target = await owner.json<CustomAgent>('custom-agents', { method: 'POST', body: definition({ name: 'devbox小助手' }) })
+  const roomA = 'rm_' + 'A'.repeat(22)
+  const roomB = 'rm_' + 'B'.repeat(22)
+  const path = 'agent-deliveries?receipt=reference'
+
+  // Reject room context on 1:1 agent mentions and reject secret-like room titles.
+  expect(
+    (
+      await owner.request(`custom-agents/${target.id}/mentions`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), target: { kind: 'agent', customAgentId: target.id }, text: 'hi', room: { id: roomA } },
+      })
+    ).status,
+  ).toBe(400)
+  expect(
+    (
+      await owner.request(path, {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          target: { kind: 'agent', customAgentId: target.id },
+          text: 'hi',
+          room: { id: roomA, title: 'sk-1234567890abcdef1234567890abcdef' },
+        },
+      })
+    ).status,
+  ).toBe(422)
+
+  // Turn 1 in roomA: creates a detached `roomOf` session; target Agent's main 1:1 chat stays completely empty!
+  const req1 = randomUUID()
+  const sent1 = await owner.json<Record<string, unknown>>(path, {
+    method: 'POST',
+    body: {
+      requestId: req1,
+      target: { kind: 'agent', customAgentId: target.id },
+      text: '群里第一句',
+      room: { id: roomA, title: '研发群' },
+    },
+  })
+  const sesA = sent1.targetSessionId as string
+  expect(sesA).toBeTruthy()
+  await settled(owner, sesA)
+
+  const snapAfter1 = await owner.json<AppSnapshot>('snapshot')
+  expect(snapAfter1.agentChats?.[target.id]).toEqual({ state: 'empty' })
+  const taskA = snapAfter1.tasks.find(task => task.id === sesA)
+  expect(taskA?.roomOf).toEqual({ roomId: `remote:${owner.id}:${roomA}`, agentId: target.id })
+  expect(taskA?.agent).toBeUndefined()
+  expect(taskA?.agentPrivate).toBe(true)
+
+  // Lookup with `?includeReply=1` returns the redacted reply body; retrying with a renamed room title is idempotent; different roomId conflicts!
+  const reply1 = await owner.json<Record<string, unknown>>(`agent-deliveries/by-request/${req1}?includeReply=1`)
+  expect((reply1.reply as { text?: string })?.text?.length).toBeGreaterThan(0)
+  expect(
+    (
+      await owner.json<Record<string, unknown>>(path, {
+        method: 'POST',
+        body: {
+          requestId: req1,
+          target: { kind: 'agent', customAgentId: target.id },
+          text: '群里第一句',
+          room: { id: roomA, title: '改名后的群' },
+        },
+      })
+    ).id,
+  ).toBe(sent1.id)
+  expect(
+    (
+      await owner.request(path, {
+        method: 'POST',
+        body: { requestId: req1, target: { kind: 'agent', customAgentId: target.id }, text: '群里第一句', room: { id: roomB } },
+      })
+    ).status,
+  ).toBe(409)
+
+  // Turn 2 in roomA reuses the SAME detached session; Turn 1 in roomB starts a DIFFERENT detached session!
+  const sent2 = await owner.json<Record<string, unknown>>(path, {
+    method: 'POST',
+    body: {
+      requestId: randomUUID(),
+      target: { kind: 'agent', customAgentId: target.id },
+      text: '群里第二句',
+      room: { id: roomA, title: '研发群' },
+    },
+  })
+  expect(sent2.targetSessionId).toBe(sesA)
+  await settled(owner, sesA)
+
+  const sentB = await owner.json<Record<string, unknown>>(path, {
+    method: 'POST',
+    body: {
+      requestId: randomUUID(),
+      target: { kind: 'agent', customAgentId: target.id },
+      text: '另一个群',
+      room: { id: roomB, title: '测试群' },
+    },
+  })
+  const sesB = sentB.targetSessionId as string
+  expect(sesB).toBeTruthy()
+  expect(sesB).not.toBe(sesA)
+  await settled(owner, sesB)
+  expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[target.id]).toEqual({ state: 'empty' })
+  expect(seen).toHaveLength(3)
+
+  // Deleting the target Agent retires its detached remote room sessions cleanly.
+  await owner.json(`custom-agents/${target.id}`, { method: 'DELETE', body: { requestId: randomUUID() } })
+  const snapDeleted = await owner.json<AppSnapshot>('snapshot')
+  expect(snapDeleted.tasks.some(task => task.id === sesA || task.id === sesB)).toBe(false)
+})
+
+test('a remote room delivery supports live progress reads, real cancel by requestId, and interrupting an active turn in the same room', async () => {
+  let releaseFirst!: () => void
+  const firstTurnGate = new Promise<void>(resolve => {
+    releaseFirst = resolve
+  })
+  let firstAborted = false
+  let thirdAborted = false
+  let callIndex = 0
+  const streamingPlugin: HarnessPlugin = {
+    id: 'agent-provider',
+    name: 'fixture',
+    version: '1',
+    description: '',
+    activate(ctx) {
+      ctx.registerProvider({
+        id: 'agent-provider',
+        name: 'fixture',
+        model: 'fixture',
+        async *stream({ signal }) {
+          callIndex += 1
+          const turn = callIndex
+          if (turn === 1) {
+            yield { type: 'text', text: '第一轮正在排查…' }
+            await new Promise<void>(resolve => {
+              const onAbort = () => {
+                firstAborted = true
+                resolve()
+              }
+              if (signal.aborted) return onAbort()
+              signal.addEventListener('abort', onAbort, { once: true })
+              void firstTurnGate.then(resolve)
+            })
+            if (signal.aborted) return
+            yield { type: 'finish', reason: 'stop' }
+            return
+          }
+          if (turn === 2) {
+            yield { type: 'text', text: '已接管第二轮回复' }
+            yield { type: 'finish', reason: 'stop' }
+            return
+          }
+          yield { type: 'text', text: '第三轮等待取消…' }
+          await new Promise<void>(resolve => {
+            const onAbort = () => {
+              thirdAborted = true
+              resolve()
+            }
+            if (signal.aborted) return onAbort()
+            signal.addEventListener('abort', onAbort, { once: true })
+          })
+        },
+      })
+    },
+  }
+  const { owner } = await fixture({ plugins: [streamingPlugin] })
+  const target = await owner.json<CustomAgent>('custom-agents', { method: 'POST', body: definition({ name: 'devbox长任务' }) })
+  const roomA = 'rm_' + 'C'.repeat(22)
+  const req1 = randomUUID()
+  const sent1 = await owner.json<Record<string, unknown>>('agent-deliveries?receipt=reference', {
+    method: 'POST',
+    body: {
+      requestId: req1,
+      target: { kind: 'agent', customAgentId: target.id },
+      text: '开始长任务',
+      room: { id: roomA, title: '联调群' },
+    },
+  })
+  const sesA = sent1.targetSessionId as string
+  expect(sesA).toBeTruthy()
+
+  // Live lookup exposes ephemeral `live.text` while keeping `reply.text` strictly empty during running!
+  await expect
+    .poll(async () => {
+      const live = await owner.json<{ status: string; reply?: { text?: string }; live?: { text?: string } }>(
+        `agent-deliveries/by-request/${req1}?includeReply=1&includeLive=1`,
+      )
+      return { status: live.status, hasReplyText: live.reply?.text !== undefined, liveText: live.live?.text ?? '' }
+    })
+    .toEqual({ status: 'running', hasReplyText: false, liveText: '第一轮正在排查…' })
+
+  // Re-addressing the SAME room while turn 1 is still running interrupts cleanly on the SAME detached session (no 409 task-running)!
+  const req2 = randomUUID()
+  const sent2 = await owner.json<Record<string, unknown>>('agent-deliveries?receipt=reference', {
+    method: 'POST',
+    body: {
+      requestId: req2,
+      target: { kind: 'agent', customAgentId: target.id },
+      text: '插话改查错误率',
+      room: { id: roomA, title: '联调群' },
+    },
+  })
+  expect(sent2.targetSessionId).toBe(sesA)
+  expect(firstAborted).toBe(true)
+  releaseFirst()
+  await settled(owner, sesA)
+  const done2 = await owner.json<{ status: string; reply?: { text?: string } }>(`agent-deliveries/by-request/${req2}?includeReply=1`)
+  expect(done2.status).toBe('completed')
+  expect(done2.reply?.text).toContain('已接管第二轮回复')
+
+  // Real active-turn cancel waits for driver settlement and marks the delivery cancelled.
+  const req3 = randomUUID()
+  await owner.json<Record<string, unknown>>('agent-deliveries?receipt=reference', {
+    method: 'POST',
+    body: {
+      requestId: req3,
+      target: { kind: 'agent', customAgentId: target.id },
+      text: '开始第三轮',
+      room: { id: roomA, title: '联调群' },
+    },
+  })
+  await expect
+    .poll(
+      async () =>
+        (await owner.json<{ live?: { text?: string } }>(`agent-deliveries/by-request/${req3}?includeReply=1&includeLive=1`)).live?.text,
+    )
+    .toBe('第三轮等待取消…')
+  const cancelled3 = await owner.json<{ status: string }>(`agent-deliveries/by-request/${req3}/cancel`, { method: 'POST' })
+  expect(thirdAborted).toBe(true)
+  expect(cancelled3.status).toBe('cancelled')
+
+  // Cancel endpoint settles cleanly on an already-completed turn and rejects unknown requestIds with 404.
+  const cancelDone = await owner.json<{ status: string }>(`agent-deliveries/by-request/${req2}/cancel`, { method: 'POST' })
+  expect(cancelDone.status).toBe('completed')
+  expect((await owner.request(`agent-deliveries/by-request/${randomUUID()}/cancel`, { method: 'POST' })).status).toBe(404)
+})
+
 test('the delivery lookup still finds a delegation sent through a kept 通用 before deliveries existed', async () => {
   const { owner } = await fixture(withGeneral())
   const target = await owner.json<CustomAgent>('custom-agents', { method: 'POST', body: definition({ name: '架构师' }) })

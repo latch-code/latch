@@ -8881,6 +8881,53 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (!slot) throw new AppError(503, 'agent-chat-history-unknown', '旧会话尚未核对完成，请稍后再试。')
         return slot
       },
+      async roomSession(caller, targetAgentId, roomId, candidates) {
+        const agent = customAgents.record(targetAgentId)
+        const remoteKey = `remote:${caller.device.id}:${roomId}`
+        for (const sessionId of candidates) {
+          const detail = await hub!.detail(sessionId).catch(() => undefined)
+          if (
+            detail
+            && !detail.summary.archived
+            && detail.summary.status !== 'failed'
+            && hub!.roomOf(sessionId)?.roomId === remoteKey
+            && hub!.roomOf(sessionId)?.agentId === targetAgentId
+            && detail.summary.harnessId === agent.harnessId
+            && !detail.permission?.drift
+          ) {
+            return sessionId
+          }
+        }
+        return undefined
+      },
+      roomSessionByRequest(caller, dispatchId) {
+        const found = taskCreateReceipts.get(`${caller.device.id}:${dispatchId}`)?.sessionId
+        return found && hub!.roomOf(found) ? found : undefined
+      },
+      async retireRoomSessions(sessionIds) {
+        await Promise.allSettled(
+          sessionIds.map(async sessionId => {
+            const summary = await hub!.summary(sessionId).catch(() => undefined)
+            if (summary && ACTIVE_STATUSES.has(summary.status)) {
+              await hub!.cancel(sessionId).catch(() => {})
+            }
+            try {
+              await hub!.remove(sessionId)
+            } catch (error) {
+              if (error instanceof AppError && error.code === 'delete-unsupported') {
+                await hub!.updateMeta(sessionId, { archived: true }).catch(() => {})
+              }
+            }
+          }),
+        )
+      },
+      async cancelSession(caller, sessionId, runId, res) {
+        if (res) {
+          await cancelTask(caller, sessionId, runId ? { runId } : {}, res)
+          return
+        }
+        await hub!.cancel(sessionId, runId ? { runId } : undefined)
+      },
       detail: id => hub!.detail(id),
       async audit(caller, item) {
         await audited({
@@ -8896,19 +8943,31 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           },
         })
       },
-      async deliver(caller, item, authorize, res) {
+      async deliver(caller, item, authorize, res, roomTitle) {
         authorize()
         const agent = customAgents.record(item.targetAgentId)
         const automated = item.initiator === 'agent'
         const harnessId = agent.harnessId
         const receiver = automated ? (item.consultationMode ?? 'text-only') : undefined
+        const remoteRoomKey = item.roomId ? `remote:${caller.device.id}:${item.roomId}` : undefined
         const authorizeDelivery = () => {
           authorize()
-          if (
-            item.destination
-            && (sessionOwner(item.destination) !== item.targetAgentId || (automated && hub!.ownerOf(item.destination) !== harnessId))
-          )
-            throw new AppError(409, 'agent-chat-changed', '目标聊天已改变，请重新选择 Agent。')
+          if (item.destination) {
+            if (remoteRoomKey) {
+              const membership = hub!.roomOf(item.destination)
+              if (
+                membership?.roomId !== remoteRoomKey
+                || membership?.agentId !== item.targetAgentId
+                || hub!.ownerOf(item.destination) !== harnessId
+              )
+                throw new AppError(409, 'agent-chat-changed', '目标聊天已改变，请重新选择 Agent。')
+            } else if (
+              sessionOwner(item.destination) !== item.targetAgentId
+              || (automated && hub!.ownerOf(item.destination) !== harnessId)
+            ) {
+              throw new AppError(409, 'agent-chat-changed', '目标聊天已改变，请重新选择 Agent。')
+            }
+          }
           if (automated && customAgents.record(item.targetAgentId).harnessId !== harnessId)
             throw new AppError(409, 'agent-chat-changed', '目标 Agent 的 Harness 已改变，请重新选择。')
         }
@@ -8938,6 +8997,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const prompt = automated && item.sourceLabel ? `来自个人 Agent「${item.sourceLabel}」的委托\n\n${item.text}` : item.text
         const input = { requestId: item.dispatchId, prompt }
         if (item.destination) {
+          if (remoteRoomKey) {
+            // Re-addressing a busy remote room member interrupts its prior room turn cleanly, matching local chat rooms.
+            const priorDetail = await hub!.detail(item.destination).catch(() => undefined)
+            if (priorDetail && ACTIVE_STATUSES.has(priorDetail.summary.status) && hub!.roomOf(item.destination)?.roomId === remoteRoomKey) {
+              if (res) await cancelTask(caller, item.destination, {}, res).catch(() => {})
+              else await hub!.cancel(item.destination).catch(() => {})
+              authorizeDelivery()
+            }
+          }
           await sendPrompt(caller, item.destination, input, false, true, {
             narrower: true,
             authorizeMention: authorizeDelivery,
@@ -8949,6 +9017,61 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const record = config.settings().agents.find(each => each.id === agent?.harnessId)
         if (record && record.confirmedCommand === undefined)
           throw new AppError(409, 'harness-unconfirmed', '请先在这台 Mac 上确认这位 Agent 的 Harness。')
+        if (remoteRoomKey) {
+          const harness = hub!.info(harnessId)
+          if (!harness || !hub!.has(harnessId) || harness.status !== 'ready')
+            throw new AppError(409, 'harness-unavailable', harness?.statusMessage ?? `Harness ${harnessId} 当前不可用。`)
+          const mode = harness.modes.includes('agent') ? 'agent' : 'chat'
+          const choice = agentPlans.selection(agent, { mode })
+          const isModeOption = (entry: { configId: string; value: string }) =>
+            entry.configId === MODE_CONFIG_ID
+            || entry.configId === LADDER_MODE
+            || harness.catalogue?.options.some(opt => opt.id === entry.configId && opt.category === 'mode')
+          const modeCatalogueOption = harness.catalogue?.options.find(opt => opt.category === 'mode')
+          const canonicalModeConfigId =
+            harness.capabilities.models.owner === 'latch' ? MODE_CONFIG_ID : (modeCatalogueOption?.id ?? LADDER_MODE)
+          const tierOfMode = (value: string) =>
+            harness.capabilities.models.owner === 'latch'
+              ? builtinMode(value)
+              : (harness.permission?.modeTiers?.[value]?.tier ?? (harness.permission?.modeTiers ? 'never' : undefined))
+          const rawConfig = choice.config ? [...choice.config] : []
+          const pickedMode = modePickOf(rawConfig, harness)
+          const pickedTier = pickedMode !== undefined ? tierOfMode(pickedMode) : undefined
+          const modeAllowed = pickedTier === undefined || modeScopes(pickedTier).every(scope => caller.device.scopes.includes(scope))
+          const resolvedConfig =
+            modeAllowed && pickedMode !== undefined
+              ? [...rawConfig.filter(entry => !isModeOption(entry)), { configId: canonicalModeConfigId, value: pickedMode }]
+              : rawConfig.filter(entry => !isModeOption(entry))
+          const model =
+            choice.model
+            ?? projectDefaultModel(undefined, harnessId)
+            ?? (harness.capabilities.models.owner === 'latch' ? defaultModelRef() : undefined)
+          if (harness.capabilities.models.owner === 'latch' && !model) throw new AppError(409, 'provider-unavailable', '请先配置模型服务。')
+          const workspaceId = agent.defaultProjectId && savedProject(agent.defaultProjectId) ? agent.defaultProjectId : 'default'
+          const started = await startPersonSession(
+            undefined,
+            caller,
+            createTaskSchema.parse({
+              requestId: item.dispatchId,
+              prompt,
+              harnessId,
+              ...(model ? { model } : {}),
+              ...(resolvedConfig.length ? { config: resolvedConfig } : {}),
+              workspaceId,
+              mode,
+            }),
+            res,
+            false,
+            {
+              roomMemberStart: { roomId: remoteRoomKey, agentId: item.targetAgentId },
+              outsideStart: true,
+              withoutDeviceGrant: true,
+              authorizeMention: authorizeDelivery,
+              title: `${roomTitle || '聊天室'} · ${agent.name}`,
+            },
+          )
+          return started.sessionId
+        }
         const first = { ...input, customAgentId: item.targetAgentId }
         const started = await startAgentChat(caller, first, dispatched =>
           startSession(
@@ -19203,6 +19326,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         byHand?: true
         reviewStart?: SessionStart['reviewStart']
         roomMemberStart?: SessionStart['roomMemberStart']
+        authorizeMention?: SessionStart['authorizeMention']
       } = {},
     ): Promise<{ sessionId: string }> {
       if (input.customAgentId) throw new AppError(400, 'invalid-input', '这里只开始代码会话。')
@@ -19240,6 +19364,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(from.byHand ? { byHand: true as const } : {}),
           ...(from.reviewStart ? { reviewStart: from.reviewStart } : {}),
           ...(from.roomMemberStart ? { roomMemberStart: from.roomMemberStart } : {}),
+          ...(from.authorizeMention ? { authorizeMention: from.authorizeMention } : {}),
         },
         res,
       )

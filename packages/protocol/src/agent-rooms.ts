@@ -284,6 +284,8 @@ export interface AgentRoomPost {
   requestId: string
   text: string
   targetAgentId?: string
+  /** Optional explicit Agent IDs chosen via `@` autocomplete to disambiguate duplicate local/remote Agent names. */
+  targetAgentIds?: string[]
   sessionRefs?: string[]
   fileRefs?: AgentRoomFileRef[]
   attachmentIds?: string[]
