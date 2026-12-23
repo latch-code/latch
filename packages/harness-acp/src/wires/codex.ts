@@ -35,7 +35,7 @@ import {
   type CodexModels,
 } from '../codex-models.ts'
 import { clip, TOOL_TEXT_LIMIT, truncateUnits } from '../mapping.ts'
-import { suggestedQuestions } from '../questions.ts'
+import { privateQuestion, suggestedQuestions } from '../questions.ts'
 import { generatedImage, generatedImageNote, savedImagePath } from './codex-images.ts'
 import { codexHooks, hooksReport, type CodexHooks } from './codex-hooks.ts'
 import { CODEX_GATEWAY_PROVIDER, CODEX_MODES, type CodexMode } from '../profiles/codex.ts'
@@ -2366,7 +2366,7 @@ export class CodexWire implements AgentWire {
           return
         }
         const questions =
-          item.type === 'agentMessage' && this.turn?.id && nativeTurn === this.turn.id
+          item.type === 'agentMessage' && this.turn?.id && nativeTurn === this.turn.id && item.questions && !privateQuestion(item)
             ? suggestedQuestions.safeParse(item.questions).data
             : undefined
         const text =
@@ -3188,7 +3188,7 @@ export class CodexWire implements AgentWire {
   ): Promise<unknown> {
     // Read before the shape is checked: a request Latch cannot read is written into the session as an unknown one, and a
     // secret question's words must never be.
-    const secret = Array.isArray(params.questions) && params.questions.some(item => isRecord(item) && item.isSecret === true)
+    const secret = privateQuestion(params)
     const parsed = userInputParams.safeParse(params)
     if (!secret && !parsed.success)
       return this.handlers.request('item/tool/requestUserInput', { ...params, ...(this.threadId ? { sessionId: this.threadId } : {}) }, id)

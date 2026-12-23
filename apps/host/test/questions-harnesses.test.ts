@@ -137,8 +137,8 @@ test('never asks a Codex question marked secret through Latch: Codex gets no ans
   expect(JSON.stringify((await detail()).messages)).toContain('Latch 不代收这类回答')
 })
 
-test('never writes a secret question into the session, even in a request Latch cannot read', async () => {
-  const { detail, reply } = await codexAsked('ask-user secret many')
+test.each(['secret', 'write-only'])('never writes a %s question into the session, even in a request Latch cannot read', async mark => {
+  const { detail, reply } = await codexAsked(`ask-user ${mark} many`)
   expect(await reply()).toBe('answers: {}')
   const written = JSON.stringify((await detail()).messages)
   expect(written).toContain('Latch 不代收这类回答')

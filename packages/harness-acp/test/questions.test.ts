@@ -6,8 +6,14 @@ const result = (answers: QuestionResult['answers']): QuestionResult => ({ kind: 
 
 it('checks privacy flags before parsing forms and refuses fields that cannot be mapped unambiguously', () => {
   expect(privateQuestion({ questions: [{ isSecret: true, prompt: null }] })).toBe(true)
-  for (const field of [{ format: 'password' }, { sensitive: true }, { writeOnly: true }, { secret: true }]) {
+  for (const field of [{ format: 'password' }, { sensitive: true }, { writeOnly: true }, { secret: true }, { password: true }]) {
     expect(privateQuestion({ requestedSchema: { properties: { field } } })).toBe(true)
+    expect(privateQuestion({ questions: [{ options: [field] }] })).toBe(true)
+    expect(privateQuestion({ requestedSchema: { properties: { list: { items: field } } } })).toBe(true)
+    for (const shape of ['anyOf', 'oneOf']) {
+      const items = { [shape]: [{ const: 'choice', title: 'Private', ...field }] }
+      expect(privateQuestion({ requestedSchema: { properties: { list: { type: 'array', items } } } })).toBe(true)
+    }
   }
   expect(privateQuestion({ requestedSchema: { properties: { tokens: { type: 'integer' } } } })).toBe(false)
   const repeated = { id: 'id', prompt: 'Which?', options: [{ id: 'x', label: 'X' }] }

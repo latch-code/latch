@@ -470,7 +470,7 @@ async function play(text) {
           header: 'H',
           question: n === 0 ? 'SECRET-QUESTION-TEXT' : `Question ${n}`,
           isOther: false,
-          isSecret: n === 0,
+          ...(text.includes('write-only') ? { writeOnly: n === 0 } : { isSecret: n === 0 }),
           options: null,
         })),
       })

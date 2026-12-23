@@ -1554,6 +1554,8 @@ describe('OpenCode server wire', () => {
       { key: 'token' },
       { title: 'Enter tokens', type: 'string' },
       { secret: true },
+      { writeOnly: true },
+      { isSecret: true },
       { format: 'password' },
       { title: '请输入密钥' },
       { type: 'unsupported' },
@@ -1563,6 +1565,7 @@ describe('OpenCode server wire', () => {
     ])
       expect(formSchema({ ...form, fields: [fields[0], { ...fields[1], ...field }] })).toBeUndefined()
     expect(formSchema({ ...form, title: 'Private key' })).toBeUndefined()
+    expect(formSchema({ ...form, sensitive: true })).toBeUndefined()
   })
 
   it('recovers continued child permissions and forms on a resumed process via bounded parent lookup', async () => {

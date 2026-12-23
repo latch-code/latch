@@ -24,17 +24,28 @@ const markedPrivate = (item: unknown) =>
     || item.secret === true
     || item.sensitive === true
     || item.writeOnly === true
+    || item.password === true
     || item.type === 'password'
     || item.format === 'password')
+
+function privateField(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  // Single-select choices live on the field, multi-select choices on its items schema.
+  return [value, value.items].some(input => {
+    if (!isRecord(input)) return false
+    return (
+      markedPrivate(input)
+      || [input.options, input.oneOf, input.anyOf].some(choices => Array.isArray(choices) && choices.some(markedPrivate))
+    )
+  })
+}
 
 /** Check explicit privacy markers before a tolerant parser discards unrecognized fields or a fallback quotes the request. */
 export function privateQuestion(params: unknown): boolean {
   if (!isRecord(params)) return false
-  if (markedPrivate(params) || (Array.isArray(params.questions) && params.questions.some(markedPrivate))) return true
+  if (privateField(params) || (Array.isArray(params.questions) && params.questions.some(privateField))) return true
   const schema = params.requestedSchema
-  return (
-    isRecord(schema) && (markedPrivate(schema) || (isRecord(schema.properties) && Object.values(schema.properties).some(markedPrivate)))
-  )
+  return isRecord(schema) && (markedPrivate(schema) || (isRecord(schema.properties) && Object.values(schema.properties).some(privateField)))
 }
 
 /** Async items offer editable replies. They have no question IDs and no response channel. */

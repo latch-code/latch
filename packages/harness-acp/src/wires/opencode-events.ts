@@ -7,6 +7,7 @@
 import { isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { patchDiff } from '../mapping.ts'
+import { privateQuestion } from '../questions.ts'
 import { isRecord } from './process.ts'
 
 export type Json = Record<string, unknown>
@@ -556,14 +557,7 @@ const asksForCredential = (text: unknown): boolean => typeof text === 'string' &
 const TOKEN_COUNT = /\b(?:how many tokens|(?:input|output|context|total) tokens?|token (?:count|limit|budget|usage))\b/giu
 
 function credentialLike(field: Json): boolean {
-  if (
-    field.secret === true
-    || field.sensitive === true
-    || field.password === true
-    || asksForCredential(field.key)
-    || asksForCredential(field.format)
-  )
-    return true
+  if (privateQuestion(field) || asksForCredential(field.key) || asksForCredential(field.format)) return true
   const numeric = field.type === 'integer' || field.type === 'number'
   // Only number fields can ask for a token count. Never make the exception for names, options or free input.
   if (
@@ -680,7 +674,7 @@ export function formSchema(form: Json): Json | undefined {
   if (typeof kind !== 'string' || !ELICITED_KINDS.has(kind)) return undefined
   const fields = (Array.isArray(form.fields) ? form.fields : []).filter(isRecord)
   if (!fields.length || fields.length !== (form.fields as unknown[]).length) return undefined
-  if (asksForCredential(form.title) || fields.some(credentialLike)) return undefined
+  if (privateQuestion(form) || asksForCredential(form.title) || fields.some(credentialLike)) return undefined
   if (fields.some(field => field.type === 'external' || (Array.isArray(field.when) && field.when.length))) return undefined
   if (fields.some(field => field.hidden === true && field.required === true && field.default === undefined)) return undefined
   const keys = new Set(fields.map(field => String(field.key)))
