@@ -26,7 +26,9 @@ import {
   classifyRoomLetter,
   cleanRoomReply,
   hasRoomEnterWorktreeMarker,
+  holdsPendingRoomMarkerPrefix,
   holdsPendingWorktreeMarkerPrefix,
+  isRoomNoReply,
   newRoomId,
   newRoomMessageId,
   parseRoomMentions,
@@ -235,6 +237,68 @@ describe('agent-rooms helpers and persistence', () => {
       targets: ['agt_1'],
       parallel: false,
     })
+  })
+
+  it('does not read time ranges or word fragments as a sequential hand-off', () => {
+    const candidates = [
+      { id: 'agt_1', name: '小满' },
+      { id: 'agt_2', name: '老周' },
+    ]
+    expect(resolveMentionDispatchTargets('@小满 看 3 月之后的数据，@老周 看之前的', candidates).parallel).toBe(true)
+    expect(resolveMentionDispatchTargets('@小满 strengthen the tests, @老周 write docs', candidates).parallel).toBe(true)
+    expect(resolveMentionDispatchTargets('@小满 写完之后 @老周 来审', candidates)).toMatchObject({ targets: ['agt_1'], parallel: false })
+    expect(resolveMentionDispatchTargets('@小满 fix it, then @老周 review', candidates)).toMatchObject({
+      targets: ['agt_1'],
+      parallel: false,
+    })
+  })
+
+  it('sends the newest person message whole and keeps a floor of earlier context', () => {
+    const names = new Map([['agt_1', '小满']])
+    const roster = [{ agentId: 'agt_1', name: '小满', harnessLabel: 'Coder', isSelf: true }]
+    const long = `${'需求细节'.repeat(700)}最后一条要求`
+    const latest = {
+      id: newRoomMessageId(),
+      at: '2026-12-18T00:02:00.000Z',
+      author: { kind: 'person' as const, deviceId: 'd1' },
+      text: long,
+    }
+    const earlier = {
+      id: newRoomMessageId(),
+      at: '2026-12-18T00:01:00.000Z',
+      author: { kind: 'person' as const, deviceId: 'd1' },
+      text: '更早的背景',
+    }
+    for (const mode of ['full', 'delta'] as const) {
+      const prompt = buildRoomTurnPrompt({
+        room: { title: '联调房', relayLimit: 6, consecutiveBotTurns: 0 },
+        recipient: roster[0]!,
+        roster,
+        recentMessages: [earlier, latest],
+        trigger: latest,
+        triggerKind: 'latest',
+        agentNames: names,
+        isRelay: false,
+        mode,
+      })
+      expect(prompt).toContain('用户的最新消息（全文）：')
+      expect(prompt).toContain('最后一条要求')
+      expect(prompt).toContain('更早的背景')
+      expect(prompt).toContain('请直接回应用户的最新消息。')
+      expect(prompt).not.toContain('本次重试的原消息')
+      expect(prompt).toContain('[[LATCH_NO_REPLY]]')
+    }
+  })
+
+  it('recognises a reply that is only the no-reply marker', () => {
+    expect(isRoomNoReply('[[LATCH_NO_REPLY]]')).toBe(true)
+    expect(isRoomNoReply('  **[[latch_no_reply]]**。\n')).toBe(true)
+    expect(isRoomNoReply('没有补充 [[LATCH_NO_REPLY]]')).toBe(false)
+    expect(isRoomNoReply('写 `[[LATCH_NO_REPLY]]` 表示没有补充，这里我有补充。')).toBe(false)
+    expect(isRoomNoReply('')).toBe(false)
+    expect(holdsPendingRoomMarkerPrefix('[[LATCH_NO', ['[[LATCH_NO_REPLY]]'])).toBe(true)
+    expect(holdsPendingRoomMarkerPrefix('[[LATCH_NO_REPLY]]', ['[[LATCH_NO_REPLY]]'])).toBe(true)
+    expect(holdsPendingRoomMarkerPrefix('好的，我来看', ['[[LATCH_NO_REPLY]]'])).toBe(false)
   })
 
   it('builds compact delta prompts for reused sessions and validates file references', () => {
@@ -3589,6 +3653,164 @@ describe('Host Agent Chat Rooms integration', () => {
       )
       expect(retriedPayload.promptText).toContain('测试离线恢复与取消')
       expect(retriedPayload.syncRemoteReplies).toBe(true)
+    },
+  )
+
+  it(
+    'keeps a hand-off for a member that is still answering, drops it once the person speaks, and keeps a chosen pause across their messages',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: false })
+      hosts.push(host)
+      const owner = await host.enroll({ listener: 'unix' })
+
+      const gateOne = join(host.root, 'reviewer-gate-1')
+      const gateTwo = join(host.root, 'reviewer-gate-2')
+      const coderReplies = join(host.root, 'coder-replies.json')
+      await writeFile(
+        coderReplies,
+        JSON.stringify([
+          '小满的方案写好了，@老周 请复核这一版。',
+          '小满二号房的方案写好了，@老周 请看一下。',
+          '小满收到新的方向，已经改好。',
+          '小满确认：暂停期间只回答你。',
+          '小满最后一步做完了，@老周 还有要补充的吗？',
+        ]),
+      )
+      const reviewerReplies = join(host.root, 'reviewer-replies.json')
+      await writeFile(
+        reviewerReplies,
+        JSON.stringify([
+          { text: '老周第一轮：整体结构看完了。', until: gateOne },
+          '老周第二轮：复核了小满的方案，没有问题。',
+          { text: '老周二号房第一轮：看完了。', until: gateTwo },
+          '[[LATCH_NO_REPLY]]',
+        ]),
+      )
+      for (const [id, name, queue] of [
+        ['coder-acp', 'Coder ACP', coderReplies],
+        ['reviewer-acp', 'Reviewer ACP', reviewerReplies],
+      ] as const) {
+        expect(
+          (
+            await owner.confirmed('agents', {
+              method: 'POST',
+              body: { id, name, command: process.execPath, args: [FAKE_ACP_AGENT], env: { FAKE_ACP_REPLY_QUEUE: queue } },
+            })
+          ).status,
+        ).toBe(201)
+      }
+      const createAgent = async (name: string, harnessId: string) => {
+        const res = await owner.request('custom-agents', {
+          method: 'POST',
+          body: {
+            requestId: randomUUID(),
+            name,
+            description: `${name}的职责`,
+            harnessId,
+            mode: 'agent',
+            instructions: `你是${name}。`,
+            skills: [],
+          },
+        })
+        expect(res.status).toBeLessThan(300)
+        const body = (await res.json()) as { id?: string; agent?: { id: string } }
+        return body.id ?? body.agent!.id
+      }
+      const xiaomanId = await createAgent('小满', 'coder-acp')
+      const laozhouId = await createAgent('老周', 'reviewer-acp')
+      const createRoom = async (title: string) => {
+        const res = await owner.request('agent-rooms', {
+          method: 'POST',
+          body: { requestId: randomUUID(), title, memberIds: [xiaomanId, laozhouId], autoRelay: true, relayLimit: 4 },
+        })
+        expect(res.status).toBe(201)
+        return ((await res.json()) as { room: AgentRoomDetail }).room.room.id
+      }
+      const post = async (roomId: string, text: string) => {
+        const res = await owner.request(`agent-rooms/${roomId}/messages`, { method: 'POST', body: { requestId: randomUUID(), text } })
+        expect(res.status).toBe(201)
+      }
+      const by = (detail: AgentRoomDetail, agentId: string) =>
+        detail.messages.filter(m => m.author.kind === 'agent' && m.author.agentId === agentId)
+
+      // 1. 小满 hands off to 老周 while 老周 is still answering the person: the hand-off waits, then reaches 老周.
+      const roomOne = await createRoom('交接排队房')
+      await post(roomOne, '@小满 @老周 各自先看一下')
+      const waiting = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomOne}`)
+        return by(d, xiaomanId).some(m => m.status === 'completed') && by(d, laozhouId).some(m => m.status === 'running') ? d : undefined
+      })
+      const handoff = by(waiting, xiaomanId)[0]!
+      expect(handoff.mentions).toEqual([laozhouId])
+      expect(by(waiting, laozhouId)).toHaveLength(1)
+      await writeFile(gateOne, '')
+      const delivered = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomOne}`)
+        return by(d, laozhouId).filter(m => m.status === 'completed').length === 2 ? d : undefined
+      })
+      const [first, second] = by(delivered, laozhouId)
+      expect(first!.text).toContain('老周第一轮')
+      expect(second).toMatchObject({ triggerMessageId: handoff.id, relayDepth: 1 })
+      expect(second!.text).toContain('老周第二轮')
+      expect(delivered.room.pausedReason).toBeUndefined()
+
+      // 2. The person speaks before 老周 settles: the waiting hand-off is no longer what they want and is dropped.
+      const roomTwo = await createRoom('新消息优先房')
+      await post(roomTwo, '@小满 @老周 各自先看一下')
+      await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomTwo}`)
+        return by(d, xiaomanId).some(m => m.status === 'completed') && by(d, laozhouId).some(m => m.status === 'running') ? d : undefined
+      })
+      await post(roomTwo, '@小满 换个方向，先不用交接')
+      await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomTwo}`)
+        return by(d, xiaomanId).filter(m => m.status === 'completed').length === 2 ? d : undefined
+      })
+      await writeFile(gateTwo, '')
+      await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomTwo}`)
+        return by(d, laozhouId).some(m => m.status === 'completed') ? d : undefined
+      })
+      await new Promise(resolve => setTimeout(resolve, 800))
+      const settled = await owner.json<AgentRoomDetail>(`agent-rooms/${roomTwo}`)
+      expect(by(settled, laozhouId)).toHaveLength(1)
+      expect(settled.room.activeSpeakers ?? []).toHaveLength(0)
+
+      // 3. A pause the person chose holds across their next message; resume turns relays back on.
+      const paused = await owner.json<AgentRoomDetail>(`agent-rooms/${roomTwo}/control`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), action: 'pause' },
+      })
+      expect(paused.room.autoRelay).toBe(false)
+      expect(paused.room.pausedReason).toBeUndefined()
+      await post(roomTwo, '@小满 暂停期间再确认一下')
+      const afterPost = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomTwo}`)
+        return by(d, xiaomanId).filter(m => m.status === 'completed').length === 3 ? d : undefined
+      })
+      expect(afterPost.room.autoRelay).toBe(false)
+      expect(afterPost.room.pausedReason).toBeUndefined()
+      const resumed = await owner.json<AgentRoomDetail>(`agent-rooms/${roomTwo}/control`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), action: 'resume' },
+      })
+      expect(resumed.room.autoRelay).toBe(true)
+
+      // 4. A member with nothing to add answers with the marker alone: the room shows a short line, and no relay follows.
+      await post(roomTwo, '@小满 最后确认一遍')
+      const quiet = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomTwo}`)
+        return by(d, laozhouId).filter(m => m.status === 'completed').length === 2 ? d : undefined
+      })
+      const silent = by(quiet, laozhouId).at(-1)!
+      expect(silent.text).toBe('（没有要补充的）')
+      expect(silent.text).not.toContain('LATCH_NO_REPLY')
+      expect(silent.mentions ?? []).toEqual([])
+      expect(quiet.room.autoRelay).toBe(true)
+      expect(quiet.room.pausedReason).toBeUndefined()
+      // Staying silent gives the relay slot back.
+      expect(quiet.room.consecutiveBotTurns).toBe(0)
     },
   )
 })

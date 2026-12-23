@@ -3,6 +3,7 @@ import { forgetSlashHistory } from './slashHistory.ts'
 import { forgetAgentCreations } from './agentCreation.ts'
 import { storageDeviceCurrent } from './deviceStorageScope.ts'
 import { forgetProjectReadingMarks } from './projectReadingMarks.ts'
+import { forgetRoomDrafts } from './roomDrafts.ts'
 import { conversationIdsIn, isConversationRefIds } from './conversationReferences.ts'
 
 interface Draft {
@@ -97,6 +98,7 @@ export function forgetStoredDrafts(origin: string, keep?: string): void {
   forgetSlashHistory(origin, keep)
   forgetAgentCreations(origin, keep)
   forgetProjectReadingMarks(origin, keep)
+  forgetRoomDrafts()
   if (keep === undefined) forgotten.set(origin, (forgotten.get(origin) ?? 0) + 1)
   try {
     if (keep === undefined) localStorage.setItem(forgottenKey(origin), `${Date.now()}.${Math.random().toString(36).slice(2)}`)

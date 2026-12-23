@@ -8,6 +8,7 @@ import {
   AGENT_ROOM_LIMITS,
   ROOM_ENTER_WORKTREE_MARKER,
   ROOM_ENTER_WORKTREE_TOOL_NAME,
+  ROOM_NO_REPLY_MARKER,
   containsSecret,
   isAttachmentRef,
   isLatchUiDocument,
@@ -28,6 +29,9 @@ import {
   type TaskSummary,
 } from '@latch-code/protocol'
 import { redactKnownSecrets, writeFileAtomic } from '@latch-code/core/node-kit'
+
+// The addressing rules live in the protocol package so the composer can show who will answer before a message is sent.
+export { parseRoomMentions, resolveMentionDispatchTargets } from '@latch-code/protocol'
 import { remoteWorkReceipt } from './remote-work-posts.ts'
 
 export const AGENT_ROOMS_DIR = join('agents', 'rooms')
@@ -171,11 +175,6 @@ const roomFileSchema = z.strictObject({
 
 export type AgentRoomRecord = z.infer<typeof roomFileSchema>
 
-export interface RoomMentionCandidate {
-  id: string
-  name: string
-}
-
 export function newRoomId(): string {
   return `rm_${randomBytes(16).toString('base64url').slice(0, 22)}`
 }
@@ -251,70 +250,6 @@ export function resolveDefaultRoomTarget(record: Pick<AgentRoomRecord, 'members'
     }
   }
   return record.members[0]?.agentId
-}
-
-/**
- * Extracts ordered unique Agent IDs addressed via `@<name>` in room text.
- * Longest names are matched first to avoid prefix collisions; skips email-like tokens (`a@b`).
- */
-export function parseRoomMentions(text: string, candidates: readonly RoomMentionCandidate[]): string[] {
-  if (!text.includes('@') || !candidates.length) return []
-  const sorted = [...candidates]
-    .filter(item => item.name.trim().length > 0)
-    .toSorted((a, b) => b.name.length - a.name.length || a.id.localeCompare(b.id))
-  const found: Array<{ index: number; id: string }> = []
-  const seen = new Set<string>()
-  const lower = text.toLowerCase()
-
-  for (let i = 0; i < text.length; i += 1) {
-    if (text[i] !== '@') continue
-    if (i > 0 && /[A-Za-z0-9._+-]/u.test(text[i - 1]!)) continue
-    for (const candidate of sorted) {
-      const nameLower = candidate.name.toLowerCase()
-      if (!lower.startsWith(nameLower, i + 1)) continue
-      const after = text[i + 1 + candidate.name.length]
-      // For ASCII names, require a token boundary after the name so `@cod` does not match `@codex`.
-      if (after && /[A-Za-z0-9_-]/u.test(candidate.name[candidate.name.length - 1]!) && /[A-Za-z0-9_-]/u.test(after)) {
-        continue
-      }
-      if (!seen.has(candidate.id)) {
-        seen.add(candidate.id)
-        found.push({ index: i, id: candidate.id })
-      }
-      i += candidate.name.length
-      break
-    }
-  }
-  return found.toSorted((a, b) => a.index - b.index).map(item => item.id)
-}
-
-const SEQUENTIAL_CUE_RE =
-  /(?:然后|之后|接着|完成后|改完后|写完后|做好后|并?交给|再给|再让|再由|转给|传给|then\b|after\s+that\b|hand\s*off\s+to\b)/iu
-
-/**
- * Decides whether multiple `@mentions` in a human message should run in parallel (`@A @B 各自给方案`)
- * or start with the first speaker as a sequential handoff pipeline (`@A 写完后交给 @B 复核`).
- */
-export function resolveMentionDispatchTargets(
-  text: string,
-  candidates: readonly RoomMentionCandidate[],
-): { mentions: string[]; targets: string[]; parallel: boolean } {
-  const mentions = parseRoomMentions(text, candidates)
-  if (mentions.length <= 1) return { mentions, targets: mentions, parallel: false }
-  const first = candidates.find(c => c.id === mentions[0])
-  const second = candidates.find(c => c.id === mentions[1])
-  if (first && second) {
-    const lower = text.toLowerCase()
-    const i1 = lower.indexOf(`@${first.name.toLowerCase()}`)
-    const i2 = lower.indexOf(`@${second.name.toLowerCase()}`, i1 >= 0 ? i1 + first.name.length + 1 : 0)
-    if (i1 >= 0 && i2 > i1) {
-      const between = text.slice(i1 + first.name.length + 1, i2)
-      if (SEQUENTIAL_CUE_RE.test(between)) {
-        return { mentions, targets: [mentions[0]!], parallel: false }
-      }
-    }
-  }
-  return { mentions, targets: mentions, parallel: true }
 }
 
 /** Heuristic classification for high-signal room letter tags. */
@@ -416,6 +351,26 @@ export function holdsPendingWorktreeMarkerPrefix(raw: string): boolean {
   return ROOM_ENTER_WORKTREE_MARKER.startsWith(trimmed.toUpperCase())
 }
 
+const NO_REPLY_MARKER_RE = /^\s*(?:\*\*|`)?\s*\[\[\s*LATCH_NO_REPLY\s*\]\]\s*(?:\*\*|`)?\s*[。.]?\s*$/iu
+
+/** Text stored for a member that answered with only `[[LATCH_NO_REPLY]]`. */
+export const ROOM_NO_REPLY_TEXT = '（没有要补充的）'
+
+/** True when the whole reply is the no-reply marker, so explaining the marker inside a longer answer never counts. */
+export function isRoomNoReply(raw: string): boolean {
+  return Boolean(raw) && raw.length <= 64 && NO_REPLY_MARKER_RE.test(raw)
+}
+
+/**
+ * Returns true while streamed output is still an incomplete prefix of a room marker (`[[LATCH_ENTER_WORKTREE]]` or
+ * `[[LATCH_NO_REPLY]]`), so raw marker syntax never flashes in the live preview.
+ */
+export function holdsPendingRoomMarkerPrefix(raw: string, markers: readonly string[]): boolean {
+  const trimmed = raw.trim().toUpperCase()
+  if (!trimmed) return false
+  return markers.some(marker => trimmed.length <= marker.length && marker.startsWith(trimmed))
+}
+
 /** Strips standalone `[[LATCH_ENTER_WORKTREE]]` directives while keeping quoted code spans/fences intact. */
 export function stripRoomEnterWorktreeMarker(raw: string): string {
   if (!raw || !raw.includes('[')) return raw
@@ -446,9 +401,15 @@ export function buildRoomTurnPrompt(input: {
   fileRefs?: readonly AgentRoomFileRef[]
   replyTo?: { speaker: string; text: string }
   isRelay: boolean
+  /**
+   * What `trigger` is: the hand-off that woke this member, the message being retried, or the person's newest message.
+   * Defaults from `isRelay` so older callers keep their wording.
+   */
+  triggerKind?: 'relay' | 'retry' | 'latest'
   mode?: 'full' | 'delta'
 }): string {
   const { room, projectName, recipient, roster, recentMessages, agentNames, sessionBriefs, fileRefs, replyTo, isRelay } = input
+  const triggerKind = input.triggerKind ?? (isRelay ? 'relay' : 'retry')
   const mode = input.mode ?? 'full'
   const worktreeState = input.worktreeState ?? (room.worktree ? 'active' : 'none')
   const lines: string[] = []
@@ -505,7 +466,9 @@ export function buildRoomTurnPrompt(input: {
   // The @mention and instructions can be at the very end. Bound ordinary context first.
   const triggerLines = trigger ? formatTranscriptBlock([trigger], agentNames, AGENT_ROOM_LIMITS.replyChars + 1024, trigger.text.length) : []
   const tail = recentMessages.slice(mode === 'delta' ? -12 : -16).filter(message => message.id !== trigger?.id)
-  const transcriptLines = formatTranscriptBlock(tail, agentNames, budget - (triggerLines[0]?.length ?? 0))
+  // The trigger is always sent whole. A long one must not starve the rest, so earlier context keeps a floor.
+  const contextFloor = mode === 'delta' ? 2_000 : 3_000
+  const transcriptLines = formatTranscriptBlock(tail, agentNames, Math.max(contextFloor, budget - (triggerLines[0]?.length ?? 0)))
   lines.push('')
   if (mode === 'full') {
     lines.push('提示：需要查询项目下现有代码会话、改动或最近结论时，可调用只读工具 list_project_sessions 与 inspect_code_session。')
@@ -513,13 +476,18 @@ export function buildRoomTurnPrompt(input: {
   }
   lines.push('```text')
   lines.push(...transcriptLines)
-  if (triggerLines.length) lines.push(isRelay ? '本次接力的原消息：' : '本次重试的原消息：', ...triggerLines)
+  if (triggerLines.length) {
+    lines.push(
+      triggerKind === 'relay' ? '本次接力的原消息：' : triggerKind === 'latest' ? '用户的最新消息（全文）：' : '本次重试的原消息：',
+      ...triggerLines,
+    )
+  }
   lines.push('```')
   lines.push('')
   lines.push(
     isRelay
       ? `这是一次由房间内其他成员 @你 触发的自动接力（当前已连续接力 ${room.consecutiveBotTurns}/${room.relayLimit} 轮）。`
-      : triggerLines.length
+      : triggerLines.length && triggerKind !== 'latest'
         ? '请处理本次重试的原消息，以用户目标为准。'
         : '请直接回应用户的最新消息。',
   )
@@ -536,8 +504,11 @@ export function buildRoomTurnPrompt(input: {
   }
   if (mode === 'full') {
     lines.push(
-      '协作约定：回复保持精炼、先给结论；需要另一位房间成员接着执行、审阅或修复时，在回复中明确写 `@成员名` 并给出具体要求；已全部完成或需要用户拍板/交付时，直接写 `@用户` 汇报结论（不要替用户合并 PR）。',
+      `协作约定：回复保持精炼、先给结论；需要另一位房间成员接着执行、审阅或修复时，在回复中明确写 \`@成员名\` 并给出具体要求；任何 \`@成员名\` 都会叫醒对方，只是提到某位成员而不需要对方行动时写名字、不要加 @；已全部完成或需要用户拍板/交付时，直接写 \`@用户\` 汇报结论（不要替用户合并 PR）；本轮确实没有要补充的内容时，整条回复只写 ${ROOM_NO_REPLY_MARKER}。`,
     )
+  } else {
+    // A reused session only gets new messages, so the two rules that decide who is woken next ride along every turn.
+    lines.push(`提醒：\`@成员名\` 会叫醒对方接手，只是提到时不要加 @；没有要补充的内容时，整条回复只写 ${ROOM_NO_REPLY_MARKER}。`)
   }
   return lines.join('\n')
 }

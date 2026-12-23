@@ -27,6 +27,12 @@ export const ROOM_ENTER_WORKTREE_MARKER = '[[LATCH_ENTER_WORKTREE]]'
 /** Host-provided R0/MCP tool allowing a room member to trigger on-demand Git worktree creation when entering coding. */
 export const ROOM_ENTER_WORKTREE_TOOL_NAME = 'enter_worktree'
 
+/**
+ * Marker a room member writes as its whole reply when it has nothing to add. The Host stores a short neutral line in
+ * place of the marker, starts no relay from it and gives the relay slot back.
+ */
+export const ROOM_NO_REPLY_MARKER = '[[LATCH_NO_REPLY]]'
+
 export type AgentRoomMessageStatus = 'sending' | 'running' | 'waiting-approval' | 'completed' | 'failed' | 'cancelled' | 'unknown'
 
 export type AgentRoomRemoteStatus =
@@ -351,4 +357,76 @@ export interface AgentRoomWorktreesSummary {
     blocked: number
     busy: number
   }
+}
+
+/** A member or Agent that `@name` in room text can address. */
+export interface RoomMentionCandidate {
+  id: string
+  name: string
+}
+
+/**
+ * Extracts ordered unique Agent IDs addressed via `@<name>` in room text.
+ * Longest names are matched first to avoid prefix collisions; skips email-like tokens (`a@b`).
+ */
+export function parseRoomMentions(text: string, candidates: readonly RoomMentionCandidate[]): string[] {
+  if (!text.includes('@') || !candidates.length) return []
+  const sorted = [...candidates]
+    .filter(item => item.name.trim().length > 0)
+    .toSorted((a, b) => b.name.length - a.name.length || a.id.localeCompare(b.id))
+  const found: Array<{ index: number; id: string }> = []
+  const seen = new Set<string>()
+  const lower = text.toLowerCase()
+
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] !== '@') continue
+    if (i > 0 && /[A-Za-z0-9._+-]/u.test(text[i - 1]!)) continue
+    for (const candidate of sorted) {
+      const nameLower = candidate.name.toLowerCase()
+      if (!lower.startsWith(nameLower, i + 1)) continue
+      const after = text[i + 1 + candidate.name.length]
+      // For ASCII names, require a token boundary after the name so `@cod` does not match `@codex`.
+      if (after && /[A-Za-z0-9_-]/u.test(candidate.name[candidate.name.length - 1]!) && /[A-Za-z0-9_-]/u.test(after)) {
+        continue
+      }
+      if (!seen.has(candidate.id)) {
+        seen.add(candidate.id)
+        found.push({ index: i, id: candidate.id })
+      }
+      i += candidate.name.length
+      break
+    }
+  }
+  return found.toSorted((a, b) => a.index - b.index).map(item => item.id)
+}
+
+// `之后的…` reads as a time range ("3 月之后的数据"), not a hand-off, and the English cues need a word start so
+// `strengthen` or `lengthen` never count as `then`.
+const SEQUENTIAL_CUE_RE =
+  /(?:然后|之后(?!的)|接着|完成后|改完后|写完后|做好后|并?交给|再给|再让|再由|转给|传给|\bthen\b|\bafter\s+that\b|\bhand\s*off\s+to\b)/iu
+
+/**
+ * Decides whether multiple `@mentions` in a human message should run in parallel (`@A @B 各自给方案`)
+ * or start with the first speaker as a sequential handoff pipeline (`@A 写完后交给 @B 复核`).
+ */
+export function resolveMentionDispatchTargets(
+  text: string,
+  candidates: readonly RoomMentionCandidate[],
+): { mentions: string[]; targets: string[]; parallel: boolean } {
+  const mentions = parseRoomMentions(text, candidates)
+  if (mentions.length <= 1) return { mentions, targets: mentions, parallel: false }
+  const first = candidates.find(c => c.id === mentions[0])
+  const second = candidates.find(c => c.id === mentions[1])
+  if (first && second) {
+    const lower = text.toLowerCase()
+    const i1 = lower.indexOf(`@${first.name.toLowerCase()}`)
+    const i2 = lower.indexOf(`@${second.name.toLowerCase()}`, i1 >= 0 ? i1 + first.name.length + 1 : 0)
+    if (i1 >= 0 && i2 > i1) {
+      const between = text.slice(i1 + first.name.length + 1, i2)
+      if (SEQUENTIAL_CUE_RE.test(between)) {
+        return { mentions, targets: [mentions[0]!], parallel: false }
+      }
+    }
+  }
+  return { mentions, targets: mentions, parallel: true }
 }

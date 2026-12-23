@@ -1,17 +1,18 @@
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type FormEvent, type Ref } from 'react'
 import { AtSign, CornerUpLeft, FileText, Hash, Square } from 'lucide-react'
-import type {
-  AgentRoomDetail,
-  AgentRoomFileRef,
-  AgentRoomMember,
-  AgentRoomMessage,
-  AppSnapshot,
-  AttachmentRef,
-  AttachmentSelection,
-  ComputerSummary,
-  CustomAgentSummary,
-  FileContext,
-  TaskSummary,
+import {
+  resolveMentionDispatchTargets,
+  type AgentRoomDetail,
+  type AgentRoomFileRef,
+  type AgentRoomMember,
+  type AgentRoomMessage,
+  type AppSnapshot,
+  type AttachmentRef,
+  type AttachmentSelection,
+  type ComputerSummary,
+  type CustomAgentSummary,
+  type FileContext,
+  type TaskSummary,
 } from '@latch-code/protocol'
 import { Button, CloseGlyph, ICON_STROKE, Icon, IconButton, InlineNotice, SendGlyph, Spinner, Swap, Tooltip } from '@latch-code/ui'
 import { AttachmentButton, AttachmentDrafts, dropAttachments, pasteAttachments } from '../../composer/AttachmentDrafts.tsx'
@@ -26,6 +27,7 @@ import { PromptEditor, type PromptInput } from '../../composer/PromptEditor.tsx'
 import type { PromptCatalogue } from '../../composer/prompt-tokens.ts'
 import { joinDraft } from '../../core/draftHandoff.ts'
 import { errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { rememberRoomDraft, roomDraft } from '../../core/roomDrafts.ts'
 import { useApi } from '../../core/hostScope.tsx'
 import type { SendKey } from '../../preferences.ts'
 import { shellComputers } from '../../core/shell.ts'
@@ -51,6 +53,7 @@ import {
   insertMentionToken,
   postAgentRoomMessage,
   ROOM_COPY,
+  steerAgentRoomSession,
   subscribeRoomSessionRef,
   takeRoomSessionRef,
   type DirectRemoteRoomAgent,
@@ -112,6 +115,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   roomWorkspaceId,
   members,
   activeSpeakerCount,
+  speakingLocalIds,
   allRoomAgents,
   directRemotes,
   agentSnapshot,
@@ -144,6 +148,8 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   roomWorkspaceId: string | undefined
   members: readonly AgentRoomMember[]
   activeSpeakerCount: number
+  /** Comma-joined ids of local members answering right now. A string so streaming updates never re-render the composer. */
+  speakingLocalIds: string
   allRoomAgents: readonly CustomAgentSummary[]
   directRemotes: readonly DirectRemoteRoomAgent[]
   agentSnapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>
@@ -170,7 +176,9 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   const api = useApi()
   const computersBridge = shellComputers()
 
-  const [draft, setDraft] = useState('')
+  // Text typed in this room before it was last left, so switching rooms does not lose it.
+  const [draft, setDraft] = useState(() => roomDraft(api.scope, roomId))
+  const [steering, setSteering] = useState(false)
   const [sessionRefs, setSessionRefs] = useState<Array<{ id: string; title: string }>>([])
   const [fileRefs, setFileRefs] = useState<AgentRoomFileRef[]>([])
   const [sending, setSending] = useState(false)
@@ -196,7 +204,8 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   const draftRef = useRef(draft)
   useEffect(() => {
     draftRef.current = draft
-  }, [draft])
+    rememberRoomDraft(api.scope, roomId, draft)
+  }, [draft, api.scope, roomId])
 
   const attachmentTarget = useMemo(() => {
     const defaultLocal =
@@ -464,7 +473,60 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   }
 
   const hasContent = Boolean(draft.trim() || attachments.items.length > 0)
-  const sendable = canWrite && !sending && !dictating && !attachments.preparing && hasContent
+  const sendable = canWrite && !sending && !steering && !dictating && !attachments.preparing && hasContent
+
+  // Who the Host will start for this draft, worked out with the Host's own addressing rules, so the person sees it
+  // before sending: the default responder, several members at once, or one member first. It also says when sending
+  // interrupts a member that is still answering.
+  const responder = useMemo(() => {
+    if (!canWrite || !members.length || !draft.trim()) return null
+    if (findMentionedDirectRemotes(draft, directRemotes, pickedDirectRemotesRef.current, allRoomAgents).length > 0) return null
+    const nameOf = (id: string) => allRoomAgents.find(agent => agent.id === id)?.name ?? id
+    const resolved = resolveMentionDispatchTargets(
+      draft,
+      allRoomAgents.map(agent => ({ id: agent.id, name: agent.name })),
+    )
+    const targets = resolved.targets.length ? resolved.targets : defaultResponder ? [defaultResponder.id] : []
+    if (!targets.length) return null
+    const speaking = new Set(speakingLocalIds ? speakingLocalIds.split(',') : [])
+    const interrupted = targets.filter(id => speaking.has(id))
+    const names = targets.map(nameOf)
+    const line =
+      resolved.mentions.length > 1 && !resolved.parallel
+        ? ROOM_COPY.responderSequential(names[0]!, resolved.mentions.slice(1).map(nameOf))
+        : names.length > 1
+          ? ROOM_COPY.responderParallel(names)
+          : ROOM_COPY.responderOne(names[0]!)
+    // Adding to a running turn without restarting it only works for one member, with text alone.
+    const steerSessionId =
+      interrupted.length === 1 && targets.length === 1 ? members.find(member => member.agentId === interrupted[0])?.sessionId : undefined
+    return {
+      line,
+      interrupts: interrupted.length ? ROOM_COPY.responderInterrupts(interrupted.map(nameOf)) : undefined,
+      steer: steerSessionId ? { sessionId: steerSessionId, name: nameOf(interrupted[0]!) } : undefined,
+    }
+  }, [canWrite, members, draft, directRemotes, allRoomAgents, defaultResponder, speakingLocalIds])
+  const canSteer = Boolean(responder?.steer) && sendable && attachments.items.length === 0 && sessionRefs.length === 0 && !replyTarget
+
+  /** Sends the draft into the running member's own turn, so what it has done so far is kept. */
+  const steerRunningMember = async () => {
+    const target = responder?.steer
+    const clean = draft.trim()
+    if (!target || !clean || !canSteer || sendingRef.current) return
+    setSteering(true)
+    try {
+      await steerAgentRoomSession(api, roomId, target.sessionId, clean)
+      setDraft('')
+      setFileRefs([])
+      setMentionTrigger(null)
+      onToast({ text: ROOM_COPY.steerSent, tone: 'ok' })
+      onRefresh()
+    } catch (cause) {
+      onToast({ text: errorMessage(cause), tone: 'error' })
+    } finally {
+      setSteering(false)
+    }
+  }
 
   const submitMessage = async (event?: FormEvent) => {
     event?.preventDefault()
@@ -947,6 +1009,24 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
           </InlineNotice>
         )}
 
+        {responder && (
+          <div className="agent-room-responder-hint" data-interrupts={responder.interrupts ? '' : undefined} aria-live="polite">
+            <span className="agent-room-responder-line">
+              <VisibleText text={responder.line} />
+            </span>
+            {responder.interrupts && (
+              <span className="agent-room-responder-warn">
+                <VisibleText text={responder.interrupts} />
+              </span>
+            )}
+            {canSteer && responder.steer && (
+              <Button size="xs" variant="outline" disabled={steering} onClick={() => void steerRunningMember()}>
+                {ROOM_COPY.steerInstead}
+              </Button>
+            )}
+          </div>
+        )}
+
         <form
           className={`composer agent-room-composer${activeSpeakerCount > 0 ? ' is-running' : ''}`}
           onDragOver={event => {
@@ -1083,11 +1163,11 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
                       {ROOM_COPY.cancel}
                     </Button>
                   ) : (
-                    <Tooltip side="bottom" content={activeSpeakerCount > 0 ? ROOM_COPY.interruptSend : ROOM_COPY.send}>
+                    <Tooltip side="bottom" content={responder?.interrupts ? ROOM_COPY.interruptSend : ROOM_COPY.send}>
                       <button
                         type="submit"
                         className="send-button"
-                        aria-label={activeSpeakerCount > 0 ? ROOM_COPY.interruptSend : ROOM_COPY.send}
+                        aria-label={responder?.interrupts ? ROOM_COPY.interruptSend : ROOM_COPY.send}
                         aria-disabled={!sendable || undefined}
                         aria-busy={sending || undefined}
                         onClick={event => {
