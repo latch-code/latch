@@ -2,7 +2,8 @@ import { copyFile, mkdtemp, open, readFile, readdir, rename, rm, writeFile } fro
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { sessionFileName, type AtomicWriteFs } from '@latch-code/core/node-kit'
+import { deepFreeze, sessionFileName, type AtomicWriteFs } from '@latch-code/core/node-kit'
+import type { Message } from '@latch-code/protocol'
 import { createAcpStore, emptyAcpState, type AcpState, type AcpTask } from '../src/store.ts'
 
 const roots: string[] = []
@@ -204,6 +205,66 @@ describe('the ACP store, one file per session', () => {
     const back = await loaded(dataDir)
     expect(back.receipts).toEqual(initial.receipts)
     expect(back.customModels).toEqual(['updated-model'])
+  })
+
+  it('writes a session whose rows are frozen as the file its state serialized whole gives, through every edit of its rows', async () => {
+    const dataDir = await directory()
+    const { fs, renamed } = recording(dataDir)
+    const store = createAcpStore(dataDir, { fs })
+    const id = 'session-rows'
+    const row = (n: number) => deepFreeze<Message>({ id: `row-${n}`, role: 'assistant', text: `第 ${n} 行 😀`, state: 'completed' })
+    try {
+      const state = await store.load()
+      const messages: Message[] = [row(1), row(2), row(3)]
+      state.tasks[id] = { ...task(id), messages }
+      state.tasks['session-other'] = { ...task('session-other'), messages: [row(1)] }
+      state.receipts[`create-${id}`] = { taskId: id, payloadHash: 'c', kind: 'create' }
+      state.receipts['prompt-rows'] = { taskId: id, payloadHash: 'p', kind: 'prompt' }
+      const prompt = { receipts: new Map([['prompt-rows', id]]) }
+      const only = { sessions: new Set([id]), header: false }
+      const whole = () => {
+        const receipts = Object.hasOwn(state.receipts, 'prompt-rows') ? { receipts: { 'prompt-rows': state.receipts['prompt-rows'] } } : {}
+        return `${JSON.stringify({ id, state: { task: state.tasks[id], ...receipts } })}\n`
+      }
+      const file = () => readFile(join(dataDir, 'acp-store', sessionPath(id)), 'utf8')
+      await store.write(state, { sessions: 'all', header: true, ...prompt })
+      expect(await file()).toBe(whole())
+
+      // Written by itself, its rows are remembered from here on: an unchanged session is still the file that is there.
+      renamed.length = 0
+      await store.write(state, only)
+      await store.write(state, only)
+      expect(renamed).toEqual([])
+      // A row being edited is a copy that changes where it is, until a reader freezes it.
+      const draft = { ...messages[1]!, text: 'edited' }
+      messages[1] = draft
+      await store.write(state, only)
+      expect(await file()).toBe(whole())
+      draft.text = 'edited again'
+      await store.write(state, only)
+      expect(await file()).toBe(whole())
+      deepFreeze(draft)
+      messages.push(row(4))
+      await store.write(state, only)
+      expect(await file()).toBe(whole())
+      messages.splice(0, 1)
+      messages.reverse()
+      state.tasks[id]!.revision++
+      delete state.receipts['prompt-rows']
+      await store.write(state, { ...only, ...prompt })
+      expect(await file()).toBe(whole())
+      expect(renamed).toEqual(Array.from({ length: 4 }, () => sessionPath(id)))
+      // A write of every session, and one after the other session is gone, give the same file again.
+      delete state.tasks['session-other']
+      messages.push(row(5))
+      await store.write(state, { sessions: 'all', header: true })
+      expect(await file()).toBe(whole())
+      expect(store.sizes().get(id)).toBe(Buffer.byteLength(whole()))
+    } finally {
+      await store.close()
+    }
+    const back = await loaded(dataDir)
+    expect(back.tasks[id]?.messages.map(message => message.text)).toEqual(['第 4 行 😀', '第 3 行 😀', 'edited again', '第 5 行 😀'])
   })
 
   it('retries a receipt-only write that failed before replacing its session file', async () => {
