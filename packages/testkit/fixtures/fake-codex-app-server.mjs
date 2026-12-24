@@ -397,6 +397,32 @@ async function play(text) {
     return reply('Finished', 'final_answer')
   }
   if (word === 'echo') return reply(`echo: ${text}`)
+  // `image unannounced`: the picture's item completes without ever having been started, in the middle of a message
+  // (`before ` … `after`), so its completion is the first a client hears of it.
+  if (word === 'image' && text.trim().split(/\s+/u)[1] === 'unannounced') {
+    const messageId = `msg-${randomUUID()}`
+    const startedAtMs = Date.now()
+    const said = { type: 'agentMessage', id: messageId, text: 'before after', startedAtMs, completedAtMs: startedAtMs + 400 }
+    const end = item({ type: 'agentMessage', id: messageId, text: '', startedAtMs }, () => said)
+    notify('item/agentMessage/delta', { threadId: thread.id, turnId: turn.id, itemId: messageId, delta: 'before ' })
+    const id = `ig_${randomUUID()}`
+    const done = {
+      type: 'imageGeneration',
+      id,
+      revisedPrompt: 'a blue gradient',
+      generationId: null,
+      transparentBackground: null,
+      status: 'completed',
+      result: png(96, 64, [74, 120, 220]).toString('base64'),
+    }
+    notify('item/completed', { threadId: thread.id, turnId: turn.id, item: done })
+    turn.items.push(done)
+    await sleep(30)
+    notify('item/agentMessage/delta', { threadId: thread.id, turnId: turn.id, itemId: messageId, delta: 'after' })
+    end()
+    turn.items.push({ type: 'agentMessage', id: messageId, text: said.text })
+    return
+  }
   // `image <result|saved|failed|big|bad|two> [WxH]`: Codex's image tool as 0.170 reports it (`imageGeneration`). Each
   // picture is also saved under FAKE_CODEX_IMAGE_DIR, as Codex keeps them in its home; `saved` sends only that path,
   // with an empty `result` and a `fileId` (as the migration does), for fs/readFile. `big` is over 5 MiB; `bad` is not a

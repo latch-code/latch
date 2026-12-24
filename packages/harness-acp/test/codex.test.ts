@@ -871,6 +871,25 @@ describe('Codex over its app-server', () => {
       expect(sent(log, 'fs/readFile')).toHaveLength(0)
     })
 
+    it('gives a picture first heard of when it is done its row there and then, after what the reply had said', async () => {
+      let release!: () => void
+      const held = new Promise<void>(resolve => (release = resolve))
+      const { detail, row } = await (async () => {
+        const run = imaging('unannounced', async () => held)
+        // Kept only once the rest of the sentence has been said: the row's place is where the picture was reported.
+        setTimeout(release, 300)
+        return run
+      })()
+      expect(detail.summary.status).toBe('idle')
+      expect(row).toMatchObject({ state: 'completed', attachments: [picture(0)], tool: { imageGeneration: true } })
+      const from = detail.messages.findLastIndex(message => message.role === 'user')
+      expect(detail.messages.slice(from + 1).map(message => (message.role === 'tool' ? 'picture' : message.text))).toEqual([
+        'before ',
+        'picture',
+        'after',
+      ])
+    })
+
     it('holds the row running until its picture is kept, then settles it with the picture', async () => {
       let release!: () => void
       const held = new Promise<void>(resolve => (release = resolve))
