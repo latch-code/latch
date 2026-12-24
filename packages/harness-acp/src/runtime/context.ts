@@ -15,6 +15,7 @@ export interface RuntimeContext {
   readonly selection: ProfileSelection
   readonly profile: AcpPermissionProfile | undefined
   readonly redact: (text: string) => string
+  readonly clock: () => number
   readonly workspaceRoot: string
 }
 
