@@ -341,6 +341,10 @@ export function childText(child: Child, row: RowDraft, piece: string, at: string
   child.textStep = id
 }
 
+/** The step of a message between sessions on a subagent's row: the same for a message ID whenever it is seen. */
+const messageStepId = (child: Child, messageId: string) =>
+  `message:${sha256Hex(JSON.stringify([child.taskId, child.acpSessionId, messageId]))}`
+
 /**
  * A `session_message` or one chunk of it (`piece`) in a subagent's own transcript, shown on its row once. What its
  * parent sent it is the row's brief when the row has none, and a follow-up after that, as a parent's delegation calls
@@ -358,6 +362,25 @@ export function childMessage(
 ): boolean {
   const messages = (child.messages ??= new Map())
   let message = messages.get(update.messageId)
+  if (!message && 'piece' in update) {
+    // More of a message that is no longer kept (`MAX_MESSAGES`): who sent it went with it, so the piece is not read as a
+    // new message, which would put it alone in the message's step as a note from nobody. The step still says whose
+    // words they are and goes on from what it shows (a follow-up's step was trimmed, so space at the seam is not kept);
+    // one emptied because the message is shown elsewhere stays empty.
+    const kept = findStep(row, messageStepId(child, update.messageId))
+    if (kept) {
+      if (!kept.text) return false
+      const text = redact(append(kept.text, update.piece, TOOL_TEXT_LIMIT))
+      const shown = kept.role === 'user' ? clip(text.trim(), 8_000) : text
+      if (shown === kept.text) return false
+      child.textStep = undefined
+      upsertStep(row, { ...kept, text: shown })
+      return true
+    }
+    // The forgotten message was the row's brief, which has no step: the brief stays as it is.
+    if (child.brief?.messageId === update.messageId) return false
+    // Otherwise a message nobody has named yet: its participants may come later.
+  }
   if (!message) {
     if (messages.size >= MAX_MESSAGES) messages.delete(messages.keys().next().value!)
     message = { text: '', at }
@@ -408,7 +431,7 @@ export function childMessage(
   if (!body && !message.step) return changed
   const from = role === 'system' && sender !== undefined ? parties.title(sender) : undefined
   const step: StoredRow = {
-    id: (message.step ??= `message:${sha256Hex(JSON.stringify([child.taskId, child.acpSessionId, update.messageId]))}`),
+    id: (message.step ??= messageStepId(child, update.messageId)),
     // A view that turned out to be shown elsewhere keeps its place with nothing in it, which no client draws.
     role: role ?? 'system',
     text: role === 'system' && body ? `${from ? `来自「${from}」的消息` : '来自其他会话的消息'}：\n${body}` : body,

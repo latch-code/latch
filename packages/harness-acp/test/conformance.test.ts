@@ -194,6 +194,48 @@ describe('messages between sessions', () => {
     expect(steps(row)).toEqual([['user', 'And hurry.']])
   })
 
+  it('goes on from the step it shows when a chunk comes for a message it no longer keeps, and leaves the brief alone', () => {
+    const child: Child = { acpSessionId: 'child', taskId: 'task', title: 'Helper', depth: 1, tools: new Map(), loose: new Map() }
+    const row: Message = { id: 'row', role: 'tool', text: '', subagent: { title: 'Helper', steps: [] } }
+    const parties = {
+      parent: (id: string) => id === 'root',
+      own: () => false,
+      title: (id: string) => (id === 'peer' ? 'Reviewer' : undefined),
+    }
+    const send = (update: Parameters<typeof childMessage>[2]) =>
+      childMessage(child, row, update, parties, text => text, '2026-01-01T00:00:00.000Z')
+    const words = (text: string) => [{ type: 'text', text }]
+    send({ messageId: 'brief', senderSessionId: 'root', recipientSessionId: 'child', content: words('Find the cause.') })
+    send({ messageId: 'reply', senderSessionId: 'child', recipientSessionId: 'root', content: words('It is the ') })
+    send({ messageId: 'note', senderSessionId: 'peer', recipientSessionId: 'child', content: words('Check the ') })
+    send({ messageId: 'more', senderSessionId: 'root', recipientSessionId: 'child', content: words('Also the') })
+    const early = steps(row)
+    expect(early).toEqual([
+      ['assistant', 'It is the '],
+      ['system', '来自「Reviewer」的消息：\nCheck the '],
+      ['user', 'Also the'],
+    ])
+    // Enough later messages that the four above are forgotten; their steps stay.
+    for (let index = 0; index < 200; index++)
+      send({ messageId: `later-${index}`, senderSessionId: 'child', recipientSessionId: 'root', content: words(`later ${index}`) })
+    expect(steps(row).slice(0, 3)).toEqual(early)
+    const count = steps(row).length
+
+    // Each late piece joins its own message, as whose words it was; none becomes a note from nobody.
+    expect(send({ messageId: 'reply', piece: 'cache.' })).toBe(true)
+    expect(send({ messageId: 'note', piece: 'lock.' })).toBe(true)
+    expect(send({ messageId: 'more', piece: ' tests.' })).toBe(true)
+    expect(steps(row).slice(0, 3)).toEqual([
+      ['assistant', 'It is the cache.'],
+      ['system', '来自「Reviewer」的消息：\nCheck the lock.'],
+      ['user', 'Also the tests.'],
+    ])
+    // The brief has no step: a late piece of it neither clears it nor shows up as another session's message.
+    expect(send({ messageId: 'brief', piece: ' Quickly.' })).toBe(false)
+    expect(row.subagent!.prompt).toBe('Find the cause.')
+    expect(steps(row)).toHaveLength(count)
+  })
+
   it('reads the row’s brief from the parent’s own call first, and does not repeat it when the subagent’s view arrives', () => {
     const child: Child = { acpSessionId: 'child', taskId: 'task', title: 'Helper', depth: 1, tools: new Map(), loose: new Map() }
     const row: Message = { id: 'row', role: 'tool', text: '', subagent: { title: 'Helper', prompt: 'Count the files.', steps: [] } }
