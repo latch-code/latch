@@ -503,15 +503,20 @@ class DelayedRun {
   async cancel() { log({ call: 'cancel', runId: this.id }) }
 }
 class DelayedAgent {
-  constructor() { this.agentId = 'agent-1' }
+  constructor() {
+    this.agentId = 'agent-1'
+    this.closing = new Promise(resolve => (this.beginClosing = resolve))
+  }
+  // Answers only once the runner is shutting down, so the send is in flight then however late the stop comes.
   async send() {
     log({ call: 'send-start' })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await this.closing
     return new DelayedRun()
   }
   async getUsage() { return {} }
   close() {}
   async [Symbol.asyncDispose]() {
+    this.beginClosing()
     await new Promise(resolve => setTimeout(resolve, 150))
     log({ call: 'dispose' })
   }
