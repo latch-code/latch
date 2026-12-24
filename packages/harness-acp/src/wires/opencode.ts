@@ -17,6 +17,7 @@ import { clip } from '../mapping.ts'
 import { PERMISSION_FACTS, RELEASE_CLAIM, RPC, RpcError, STEER_METHOD } from '../protocol.ts'
 import { OPENCODE_DIRECT_MINIMUM, OPENCODE_RULES } from '../profiles/opencode.ts'
 import { compareVersions } from '../semver.ts'
+import { eventStreamReader } from './event-stream.ts'
 import {
   addTokens,
   canonicalName,
@@ -1044,44 +1045,17 @@ export class OpencodeWire implements AgentWire {
           this.streamLost('lost')
           return
         }
-        let buffer = ''
-        let data: string[] = []
-        let dataBytes = 0
-        const overflow = () => {
-          overflowed = true
-          buffer = ''
-          data = []
-          dataBytes = 0
-          response.destroy()
-          this.streamLost('overflow')
-        }
-        response.setEncoding('utf8')
-        response.on('data', (chunk: string) => {
-          if (overflowed) return
-          buffer += chunk
-          // Lines are read in place and the rest kept once per chunk, not cut off line by line.
-          let start = 0
-          let newline = buffer.indexOf('\n')
-          while (newline >= 0) {
-            const end = newline > start && buffer.charCodeAt(newline - 1) === 13 ? newline - 1 : newline
-            const line = buffer.slice(start, end)
-            if (Buffer.byteLength(line, 'utf8') > this.maxLineBytes) return overflow()
-            if (end === start) {
-              if (data.length) this.onEventText(data.join('\n'))
-              data = []
-              dataBytes = 0
-            } else if (line.startsWith('data:')) {
-              const piece = line.slice(line.startsWith('data: ') ? 6 : 5)
-              dataBytes += Buffer.byteLength(piece, 'utf8') + (data.length ? 1 : 0)
-              if (dataBytes > this.maxLineBytes) return overflow()
-              data.push(piece)
-            }
-            start = newline + 1
-            newline = buffer.indexOf('\n', start)
-          }
-          if (start) buffer = buffer.slice(start)
-          if (Buffer.byteLength(buffer, 'utf8') > this.maxLineBytes) return overflow()
+        const read = eventStreamReader({
+          maxLineBytes: this.maxLineBytes,
+          onEvent: text => this.onEventText(text),
+          onOverflow: () => {
+            overflowed = true
+            response.destroy()
+            this.streamLost('overflow')
+          },
         })
+        response.setEncoding('utf8')
+        response.on('data', (chunk: string) => read(chunk))
         response.on('end', () => {
           if (!overflowed) this.streamLost('lost')
         })
