@@ -1812,7 +1812,7 @@ const FIXED = defineCopy<Record<string, string>>(
     'fingerprint-mismatch': '这台设备的密钥和 Mac 读到的不一致，已停止连接。',
     'work-computer-unavailable': '工作电脑上的这个 Agent 现在不可用：它可能已被删除、停用，或这里的绑定已经变了。请重新选择。',
     'work-computer-offline': '工作电脑现在连不上。等它恢复连接后再试，或在「设置 › 电脑」查看它的状态。',
-    'work-computer-access': '这台 Mac 在那台电脑上缺少查看、运行权限，或没有全部数据范围。请在那台电脑的「设置 › 设备」里调整。',
+    'work-computer-access': '这台 Mac 在那台电脑上缺少查看或运行权限，或不能查看全部数据。请在那台电脑的「设置 › 设备」里调整。',
     'work-computer-outdated': '那台电脑上的 Latch 版本较旧，不支持工作电脑。请先在那台电脑上更新。',
     'remote-receipt-removed': '工作电脑已删除这条委托的回执，请到那台电脑核对原会话。',
     'retry-expired': '已超过七天的重试期限，请到工作电脑核对这条发言。',
