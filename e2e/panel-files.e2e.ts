@@ -102,9 +102,8 @@ describe('the right panel', () => {
   const openPanel = async (page: Page) => {
     const toggle = page.getByRole('button', { name: '侧边面板', exact: true }).filter({ visible: true })
     if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click()
-    const tabs = page.getByRole('tablist', { name: '会话面板', exact: true })
-    await tabs.waitFor()
-    return tabs
+    await page.locator('.session-panels').filter({ visible: true }).waitFor()
+    return page.getByRole('tablist', { name: '会话面板', exact: true })
   }
   const openFiles = async (page: Page) => {
     await openPanel(page)
@@ -120,6 +119,7 @@ describe('the right panel', () => {
     const page = await open(Math.max(width, 390), theme, hasTouch)
     try {
       const tabs = await openPanel(page)
+      await openPanelTab(page, '概要')
       await tabs.getByRole('tab', { name: '概要', exact: true }).waitFor()
       if (width === 1440) {
         await page.getByRole('separator', { name: '调整侧边面板宽度', exact: true }).press('Home')
@@ -234,10 +234,13 @@ describe('the right panel', () => {
       const page = await open(width, theme)
       try {
         const panelTabs = await openPanel(page)
+        // A fresh session starts with its panel shut and no tab pre-opened; opening the panel shows the launcher choices first.
+        expect(await panelTabs.getByRole('tab').allTextContents()).toEqual([])
+        await openPanelTab(page, '概要')
         await panelTabs.getByRole('tab', { name: '概要', selected: true }).waitFor()
         await settleShell(page)
         await shot(page, 'overview', width, theme)
-        // A session starts on 概要; 「+」 offers only what this Host and device can actually use, each with its key.
+        // 「+」 offers only what this Host and device can actually use, each with its key.
         expect(await panelTabs.getByRole('tab').allTextContents()).toEqual(['概要'])
         const add = page.getByRole('button', { name: '打开面板', exact: true }).filter({ visible: true })
         if (width >= 768) {
@@ -504,14 +507,24 @@ describe('the right panel', () => {
     const page = await open(1440, 'light')
     const panelHasFocus = () => page.locator('.session-panels').evaluate(element => element.contains(document.activeElement))
     try {
+      await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBeNull()
       await openPanel(page)
+      await openPanelTab(page, '概要')
       await page.getByRole('tabpanel', { name: '会话概要', exact: true }).waitFor()
       const composer = page.getByRole('textbox', { name: '继续对话', exact: true })
       await composer.focus()
       const before = await page.locator('.session-panels').evaluateHandle(element => element)
       await page.keyboard.press('Alt+]')
-      // The panel is keyed by its session; changing sessions must not steal input focus.
+      // Untouched sessions keep their panel shut; returning to one whose panel was left open must not steal input focus.
       await expect.poll(() => before.evaluate(element => element.isConnected)).toBe(false)
+      await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBeNull()
+      await openPanel(page)
+      await openPanelTab(page, '概要')
+      await page.getByRole('tabpanel', { name: '会话概要', exact: true }).waitFor()
+      await composer.focus()
+      const otherPanel = await page.locator('.session-panels').evaluateHandle(element => element)
+      await page.keyboard.press('Alt+[')
+      await expect.poll(() => otherPanel.evaluate(element => element.isConnected)).toBe(false)
       await page.getByRole('tabpanel', { name: '会话概要', exact: true }).waitFor()
       await settleShell(page)
       expect(await panelHasFocus()).toBe(false)

@@ -379,6 +379,9 @@ describe('the phone stack', () => {
       // The panel, a page over the session: back returns to the conversation. Touch has no keys to name, so its rows name none.
       await header.getByRole('button', { name: '侧边面板', exact: true }).click()
       const info = page.getByRole('region', { name: '侧边面板', exact: true })
+      await info.locator('.panel-empty-choice').first().waitFor()
+      expect(await info.locator('.ui-kbd').filter({ visible: true }).count()).toBe(0)
+      await openPanelTab(page, '概要')
       await info.getByRole('tabpanel', { name: '会话概要', exact: true }).waitFor()
       await reachable(info.getByRole('tab', { name: '概要', exact: true }))
       // A connected browser reads project files: a session without changes says so in one line, with no heading.

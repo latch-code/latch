@@ -11,7 +11,7 @@ import { writeHostState } from '@latch-code/host/host-state'
 import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
 import { latchEnv } from '@latch-code/host/env'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { openSession, settleShell } from './helpers/layout.ts'
+import { openPanelTab, openSession, settleShell } from './helpers/layout.ts'
 import { switchView } from './helpers/workbench.ts'
 
 const OUT = 'test-results/desktop-titlebar'
@@ -452,11 +452,12 @@ it.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platform !== 
         topmost: true,
       })
 
-      // Wide desktop: 概要 starts in the side column; 铺满 turns it into the page over the conversation, and 返回对话
+      // Wide desktop: opening 概要 in the side column; 铺满 turns it into the page over the conversation, and 返回对话
       // exits the page while keeping the side column open beside the conversation.
       const toggle = page.getByRole('button', { name: '侧边面板', exact: true }).filter({ visible: true })
       if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click()
       await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBe('open')
+      await openPanelTab(page, '概要')
       await page.getByRole('button', { name: '铺满', exact: true }).click()
       const infoPage = page.locator('.info-page')
       await infoPage.waitFor({ state: 'visible' })

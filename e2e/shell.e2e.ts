@@ -1108,9 +1108,11 @@ describe('the shell', () => {
     await writeFile(resolve(host.workspaceRoot, '验收文档.txt'), '面板验收文件\n')
     const { sessionId } = await host.host.bridge.createTask({ prompt: '面板拖动的会话', requestId: randomUUID(), mode: 'agent' })
     await page.locator(`[data-task-id="${sessionId}"]`).first().click()
+    await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBeNull()
+    await page.getByRole('button', { name: '侧边面板', exact: true }).filter({ visible: true }).click()
     await page.locator('.app-shell[data-inspector="open"]').waitFor()
     await settleShell(page)
-    // The default summary is a column; drag it wider through its real handle than the conversation can give.
+    // An opened empty panel is a 400px column; drag it wider through its real handle than the conversation can give.
     const initialHandle = page.getByRole('separator', { name: '调整侧边面板宽度', exact: true })
     const divider = () => page.locator('.inspector-column-inner').evaluate(element => getComputedStyle(element).borderInlineStartWidth)
     const highlight = () => initialHandle.evaluate(element => getComputedStyle(element, '::after').opacity)

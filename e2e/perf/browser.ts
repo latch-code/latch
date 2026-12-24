@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Locator, type Page } from '@playwright/test'
 import { browserLaunchOptions, connected } from '../helpers/browser.ts'
-import { backToPhoneSessions, motionEnded, settleShell, showShelvesWhole } from '../helpers/layout.ts'
+import { backToPhoneSessions, motionEnded, openPanelTab, settleShell, showShelvesWhole } from '../helpers/layout.ts'
 import { analyse, type OpenResult } from './analyse.ts'
 import { keepFrames, recordFrames, type Painted } from './frames.ts'
 import { installSampler, READ_THE_LOAD, type Watched } from './sampler.ts'
@@ -266,12 +266,20 @@ class OpenedPage {
     const chrome = page.locator('.titlebar, .workbench-tablet-rail, #session-navigation, .topbar')
     const named = (name: string | RegExp) => chrome.getByRole('button', { name, exact: true }).filter({ visible: true }).first()
 
-    // The right panel stands open on a wide window and is a page over the conversation elsewhere.
+    // Pre-arrange 概要 on the cold session so toggling 侧边面板 measures opening and shutting SessionOverview.
     const panel = named('侧边面板')
     const changes = named('改动')
     const back = page.locator('.info-page-head button').first()
     const wide = this.request.viewport === 'desktop'
     const inPanel = (what: string) => `:is(.inspector-column, .info-page) ${what}`
+    await panel.click()
+    await openPanelTab(page, '概要')
+    await page.locator(inPanel('.session-overview')).waitFor()
+    if (!wide) {
+      await (phone ? back : panel).click()
+      await page.locator(inPanel('.session-overview')).waitFor({ state: 'hidden' })
+    }
+    await settleShell(page)
     if (wide) cases.overviewShut = await this.step('overviewShut', panel, { removes: inPanel('.session-overview') })
     cases.overview = await this.step('overview', panel, { brings: inPanel('.session-overview') })
     if (!wide) cases.overviewShut = await this.step('overviewShut', phone ? back : panel, { removes: inPanel('.session-overview') })

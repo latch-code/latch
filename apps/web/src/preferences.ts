@@ -243,7 +243,7 @@ const defaults: Preferences = {
   density: 'standard',
   sendKey: 'enter',
   followUpDefault: 'steer',
-  rightPanel: { open: true },
+  rightPanel: { open: false },
   sidebar: { collapsed: false },
   dockOpen: false,
   foldedShelves: [],
@@ -305,7 +305,7 @@ export function parsePreferences(raw: string | null): Preferences {
       density: item.density === 'compact' ? 'compact' : 'standard',
       sendKey: item.sendKey === 'mod-enter' ? 'mod-enter' : 'enter',
       followUpDefault: item.followUpDefault === 'queue' ? 'queue' : defaults.followUpDefault,
-      rightPanel: item.rightPanel === undefined ? { open: item.workbenchLayout !== 'triage' } : parseRightPanelPreference(item.rightPanel),
+      rightPanel: parseRightPanelPreference(item.rightPanel),
       sidebar: parseSidebarPreference(item.sidebar),
       dockOpen: item.dockOpen === true,
       ...(typeof item.dockHeight === 'number'

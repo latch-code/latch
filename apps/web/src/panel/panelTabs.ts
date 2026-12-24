@@ -50,10 +50,11 @@ export function isBundledContextPanel(panel: UiPanelInfo, hash = bundledContextH
   )
 }
 
-/** The open tabs in order and the one selected; absent from storage until the person first opens or closes one. */
+/** The open tabs in order, the one selected, and whether this session's panel is open; absent from storage until arranged. */
 export interface PanelMemory {
   tabs: PanelKey[]
   active?: PanelKey
+  open?: boolean
 }
 
 const FIXED: ReadonlySet<string> = new Set([
@@ -69,6 +70,7 @@ const FIXED: ReadonlySet<string> = new Set([
 ])
 const MAX_TABS = 24
 const MAX_CONTEXTS = 40
+const FRESH_MEMORY: PanelMemory = { tabs: [] }
 
 function isPanelKey(value: unknown): value is PanelKey {
   if (typeof value !== 'string') return false
@@ -77,9 +79,22 @@ function isPanelKey(value: unknown): value is PanelKey {
   return id.length > 0 && id.length <= 200 && ![...id].some(char => char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f)
 }
 
+function isDefaultMemory(memory: PanelMemory): boolean {
+  return !memory.open && memory.tabs.length === 0
+}
+
+function sameMemory(a: PanelMemory, b: PanelMemory): boolean {
+  return a.open === b.open && a.active === b.active && a.tabs.length === b.tabs.length && a.tabs.every((tab, at) => tab === b.tabs[at])
+}
+
 /** Opening a tab that stands already selects it; otherwise it joins the end of the strip. */
 export function openPanelTab(memory: PanelMemory, key: PanelKey): PanelMemory {
-  return { tabs: memory.tabs.includes(key) ? memory.tabs : [...memory.tabs, key], active: key }
+  if (memory.tabs.includes(key) && memory.active === key) return memory
+  return {
+    ...(memory.open !== undefined ? { open: memory.open } : {}),
+    tabs: memory.tabs.includes(key) ? memory.tabs : [...memory.tabs, key],
+    active: key,
+  }
 }
 
 /** The tab after the closed one takes over, or the one before it at the end of the strip. */
@@ -88,19 +103,33 @@ export function closePanelTab(memory: PanelMemory, key: PanelKey): PanelMemory {
   if (at < 0) return memory
   const tabs = memory.tabs.filter(item => item !== key)
   const active = memory.active === key ? (tabs[at] ?? tabs[at - 1]) : memory.active
-  return active === undefined ? { tabs } : { tabs, active }
+  return {
+    ...(memory.open !== undefined ? { open: memory.open } : {}),
+    tabs,
+    ...(active === undefined ? {} : { active }),
+  }
+}
+
+/** Remembers whether this session's right panel was left open or shut on this device. */
+export function setPanelOpen(memory: PanelMemory, open: boolean): PanelMemory {
+  return memory.open === open ? memory : { ...memory, open }
 }
 
 /** What this session shows of what was remembered: only what it can open here, the selection falling to the first. */
 export function shownPanelTabs(memory: PanelMemory, available: (key: PanelKey) => boolean): PanelMemory {
-  const tabs = memory.tabs.filter(available)
+  const tabs = memory.tabs.every(available) ? memory.tabs : memory.tabs.filter(available)
   const active = memory.active !== undefined && tabs.includes(memory.active) ? memory.active : tabs[0]
-  return active === undefined ? { tabs } : { tabs, active }
+  if (tabs === memory.tabs && active === memory.active) return memory
+  return {
+    ...(memory.open !== undefined ? { open: memory.open } : {}),
+    tabs,
+    ...(active === undefined ? {} : { active }),
+  }
 }
 
-/** A session never arranged on this device starts on its 概要 where it has one, else with nothing open. */
-export function freshPanelMemory(overview: boolean): PanelMemory {
-  return overview ? { tabs: ['overview'], active: 'overview' } : { tabs: [] }
+/** A session never arranged on this device starts shut, with no tab pre-opened. */
+export function freshPanelMemory(): PanelMemory {
+  return FRESH_MEMORY
 }
 
 export function parsePanelMemory(value: unknown): PanelMemory | undefined {
@@ -109,7 +138,12 @@ export function parsePanelMemory(value: unknown): PanelMemory | undefined {
   if (!Array.isArray(tabs)) return undefined
   const valid = [...new Set(tabs.filter(isPanelKey))].slice(0, MAX_TABS)
   const active: unknown = Reflect.get(value, 'active')
-  return isPanelKey(active) && valid.includes(active) ? { tabs: valid, active } : { tabs: valid }
+  const open: unknown = Reflect.get(value, 'open')
+  return {
+    ...(typeof open === 'boolean' ? { open } : {}),
+    tabs: valid,
+    ...(isPanelKey(active) && valid.includes(active) ? { active } : {}),
+  }
 }
 
 function restore(key: string): Record<string, PanelMemory> {
@@ -138,20 +172,30 @@ const keyFor = (api: HostRef, deviceId: string) => `latch.panel-tabs.${storageSc
  */
 export function usePanelTabs(deviceId: string, contextKey: string) {
   const key = keyFor(useApi(), deviceId)
-  const [bank, setBank] = useState(() => ({ key, contexts: restore(key) }))
+  const [bank, setBank] = useState(() => ({ key, contexts: restore(key), dirty: false }))
   const contexts = bank.key === key ? bank.contexts : restore(key)
-  if (bank.key !== key) setBank({ key, contexts })
+  if (bank.key !== key) setBank({ key, contexts, dirty: false })
   useEffect(() => {
-    storageSet(key, JSON.stringify(Object.entries(contexts).slice(-MAX_CONTEXTS)))
-  }, [key, contexts])
+    if (!bank.dirty || bank.key !== key) return
+    const entries = Object.entries(bank.contexts).slice(-MAX_CONTEXTS)
+    storageSet(key, entries.length > 0 ? JSON.stringify(entries) : null)
+  }, [key, bank])
   const memory = contextKey && Object.hasOwn(contexts, contextKey) ? contexts[contextKey] : undefined
   const change = (fresh: PanelMemory, next: (memory: PanelMemory) => PanelMemory) => {
     if (!contextKey) return
     setBank(previous => {
       if (previous.key !== key) return previous
-      const before = Object.hasOwn(previous.contexts, contextKey) ? previous.contexts[contextKey]! : fresh
+      const had = Object.hasOwn(previous.contexts, contextKey)
+      const before = had ? previous.contexts[contextKey]! : fresh
+      const after = next(before)
+      if (isDefaultMemory(after)) {
+        if (!had) return previous
+        const rest = Object.entries(previous.contexts).filter(([id]) => id !== contextKey)
+        return { key, contexts: Object.fromEntries(rest), dirty: true }
+      }
+      if (had && sameMemory(before, after)) return previous
       const rest = Object.entries(previous.contexts).filter(([id]) => id !== contextKey)
-      return { key, contexts: Object.fromEntries([...rest.slice(-(MAX_CONTEXTS - 1)), [contextKey, next(before)]]) }
+      return { key, contexts: Object.fromEntries([...rest.slice(-(MAX_CONTEXTS - 1)), [contextKey, after]]), dirty: true }
     })
   }
   return { memory, change }

@@ -246,12 +246,18 @@ it("drops a private session's draft from storage once the device may no longer s
 })
 
 it('renders the composer for each keystroke, and the shell around it at most once', async () => {
-  // Wide enough for the right panel to stand beside the conversation.
+  // Wide enough for the right panel to stand beside the conversation once opened.
   ;(window as unknown as { happyDOM: { setViewport(size: { width: number; height: number }): void } }).happyDOM.setViewport({
     width: 1600,
     height: 1000,
   })
+  renders.counts.clear()
   await mountApp([summary('s1'), summary('s2')], 's1')
+  expect(renders.counts.get('RightPanel')).toBeUndefined()
+  const toggle = container!.querySelector<HTMLElement>('.workbench-pane-controls button')
+  expect(toggle).not.toBeNull()
+  await act(async () => toggle!.click())
+  await settle()
   const parts = ['AppShell', 'TitleBar', 'Sidebar', 'ConversationView', 'Transcript', 'RightPanel']
   for (const part of parts) expect(renders.counts.get(part), part).toBeGreaterThan(0)
   renders.counts.clear()
@@ -260,4 +266,47 @@ it('renders the composer for each keystroke, and the shell around it at most onc
   // Only the input going from empty to written is the shell's business, and the transcript's props stay the same then.
   for (const part of parts) expect(renders.counts.get(part) ?? 0, part).toBeLessThanOrEqual(1)
   expect(renders.counts.get('Transcript') ?? 0).toBe(0)
+})
+
+it("keeps the right panel shut on untouched sessions and remembers each session's opened panel across switches", async () => {
+  ;(window as unknown as { happyDOM: { setViewport(size: { width: number; height: number }): void } }).happyDOM.setViewport({
+    width: 1600,
+    height: 1000,
+  })
+  await mountApp([summary('s1'), summary('s2')], 's1')
+  const panelStorageKeys = () => Object.keys(localStorage).filter(key => key.startsWith('latch.panel-tabs.'))
+  const shell = () => container!.querySelector<HTMLElement>('.app-shell')!
+  expect(shell().getAttribute('data-inspector')).toBeNull()
+  expect(container!.querySelector('.session-overview')).toBeNull()
+  expect(panelStorageKeys()).toEqual([])
+
+  const toggle = container!.querySelector<HTMLElement>('.workbench-pane-controls button')!
+  await act(async () => toggle.click())
+  await settle()
+  expect(shell().getAttribute('data-inspector')).toBe('open')
+  expect(container!.querySelector('.session-overview')).toBeNull()
+  expect(panelStorageKeys()).toHaveLength(1)
+
+  // Closing an empty panel cleans up its storage entry instead of consuming an LRU slot.
+  await act(async () => toggle.click())
+  await settle()
+  expect(shell().getAttribute('data-inspector')).toBeNull()
+  expect(panelStorageKeys()).toEqual([])
+
+  await act(async () => toggle.click())
+  await settle()
+  const overviewChoice = container!.querySelector<HTMLElement>('.panel-empty-choice[aria-keyshortcuts="O"]')
+  expect(overviewChoice).not.toBeNull()
+  await act(async () => overviewChoice!.click())
+  await settle()
+  expect(container!.querySelector('.session-overview')).not.toBeNull()
+
+  // Another untouched session stays shut; returning to s1 restores its open overview.
+  await open('s2')
+  expect(shell().getAttribute('data-inspector')).toBeNull()
+  expect(container!.querySelector('.session-overview')).toBeNull()
+
+  await open('s1')
+  expect(shell().getAttribute('data-inspector')).toBe('open')
+  expect(container!.querySelector('.session-overview')).not.toBeNull()
 })

@@ -7,7 +7,7 @@ import { expect, it } from 'vitest'
 import type { AppSnapshot, Device, TaskDetail, WorkbenchDelivery, WorkspaceInfo } from '@latch-code/protocol'
 import { startTestHost } from './helpers/host.ts'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
-import { noHorizontalOverflow, settleShell } from './helpers/layout.ts'
+import { noHorizontalOverflow, openPanelTab, settleShell } from './helpers/layout.ts'
 import { switchView } from './helpers/workbench.ts'
 
 const OUT = 'test-results/workbench-git-eligibility'
@@ -100,6 +100,7 @@ it('keeps an ordinary folder, refused Git metadata and a change the session did 
         await page.locator('main.workspace:not([inert]) .transcript-content').waitFor()
         if ((await page.locator('.app-shell').getAttribute('data-inspector')) !== 'open') await page.keyboard.press('Alt+Shift+b')
         await expect.poll(() => page.locator('.app-shell').getAttribute('data-inspector')).toBe('open')
+        await openPanelTab(page, '概要')
       })(),
     ])
     expect((await overviewRead.response())?.ok()).toBe(true)

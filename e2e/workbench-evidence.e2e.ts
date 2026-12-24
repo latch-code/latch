@@ -10,7 +10,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { installFakeGh } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
+import { noHorizontalOverflow, openPanelTab, reachable, settleShell } from './helpers/layout.ts'
 import { switchView } from './helpers/workbench.ts'
 
 const OUT = 'test-results/workbench-evidence'
@@ -214,11 +214,13 @@ it('shows real evidence on the board, decides there, and continues the original 
     await expect.poll(() => page.locator('.app-shell').getAttribute('data-view')).toBe('chat')
     await page.locator('main.workspace:not([inert]) .transcript-content').waitFor()
     if ((await page.locator('.app-shell').getAttribute('data-inspector')) !== 'open') await page.keyboard.press('Alt+Shift+b')
-    await page.getByRole('tab', { name: '概要', exact: true }).click()
+    await openPanelTab(page, '概要')
     await expect.poll(() => page.locator('.session-overview').textContent(), { timeout: 10_000 }).toContain('2 个文件未提交')
     expect(await page.locator('.session-overview').textContent()).toContain('检查通过 2/2')
     // The changes link must use the Host's turn identity, not the user message's unrelated identity.
     await page.locator(`[data-task-id="${sessions[1]}"]`).first().click()
+    if ((await page.locator('.app-shell').getAttribute('data-inspector')) !== 'open') await page.keyboard.press('Alt+Shift+b')
+    await openPanelTab(page, '概要')
     await expect.poll(() => page.locator('.session-overview').textContent()).toContain('settings.ts')
     const detail = await owner.json<TaskDetail>(`tasks/${sessions[1]}`)
     const turnId = detail.messages.findLast(message => message.role === 'user')?.turnId

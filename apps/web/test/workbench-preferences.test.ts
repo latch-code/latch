@@ -62,11 +62,12 @@ describe('对话 or 看板 on this device', () => {
     expect(parsePreferences('{"workbenchLayout":"overview","workView":"board"}').workView).toBe('board')
   })
 
-  it('keeps the right panel shut by default where the old 顶栏 layout kept it so, and open elsewhere', () => {
+  it('keeps the right panel shut by default unless saved open', () => {
     expect(parsePreferences('{"workbenchLayout":"triage"}').rightPanel.open).toBe(false)
-    expect(parsePreferences('{"workbenchLayout":"overview"}').rightPanel.open).toBe(true)
-    expect(parsePreferences('{}').rightPanel.open).toBe(true)
-    expect(parsePreferences('{"workView":"board"}').rightPanel.open).toBe(true)
+    expect(parsePreferences('{"workbenchLayout":"overview"}').rightPanel.open).toBe(false)
+    expect(parsePreferences('{}').rightPanel.open).toBe(false)
+    expect(parsePreferences('{"workView":"board"}').rightPanel.open).toBe(false)
+    expect(parsePreferences('{"rightPanel":{"open":true,"width":460}}').rightPanel).toEqual({ open: true, width: 460 })
   })
 
   it('reads either saved view without changing the other preferences', () => {

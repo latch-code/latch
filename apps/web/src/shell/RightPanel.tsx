@@ -443,7 +443,7 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
           setFileExpanded(false)
           if (last) {
             setInfoPage(false)
-            returnFocus(() => panelToggle.current)
+            if (pageMode || !shell.sessionPanelOpen) returnFocus(() => panelToggle.current)
           }
         })
       }}

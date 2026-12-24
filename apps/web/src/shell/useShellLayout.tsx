@@ -169,6 +169,7 @@ import {
   isBundledContextPanel,
   openPanelTab,
   panelChoices,
+  setPanelOpen,
   shownPanelTabs,
   usePanelTabs,
   type PanelKey,
@@ -1031,9 +1032,11 @@ export function useShellLayout({
   })
   // The right panel's tabs and the selected one, remembered per session (or project files) on this device.
   const panelStore = usePanelTabs(snapshot.device.id, contextKey)
-  const panelFresh = freshPanelMemory(panelAvailable('overview'))
+  const panelFresh = freshPanelMemory()
   const panelMemory = panelStore.memory ?? panelFresh
   const panelShown = shownPanelTabs(panelMemory, panelAvailable)
+  const sessionPanelOpen =
+    panelMemory.open ?? (panelStore.memory !== undefined && panelShown.tabs.length > 0 && preferences.rightPanel.open)
   const changePanel = (next: (memory: typeof panelMemory) => typeof panelMemory) => {
     panelStore.change(panelFresh, next)
   }
@@ -1182,11 +1185,11 @@ export function useShellLayout({
         || browserOpen
         // Only remembered, visible surfaces reopen beside a conversation; floating panels wait for an explicit visit.
         || (!!summary
-          && preferences.rightPanel.open
+          && sessionPanelOpen
           && (panelPageOpen
             || (hasRememberedSurface
               && placement.kind === 'column'
-              && (spaceOf(summary) !== 'agents' || !!fileTabs.active || panelSelected !== undefined)))))
+              && (panelChoiceList.length > 0 || !!fileTabs.active || panelSelected !== undefined)))))
   const workspacePanelOpen = workspaceColumnOpen || (pageMode && panelPageOpen)
   const columnOpen = workspaceColumnOpen || (hasColumn && inspectedSubagentId !== null)
   const inspectorWidth = placement !== null && placement.kind !== 'page' ? placement.width : RIGHT_PANEL_DEFAULT
@@ -1294,7 +1297,6 @@ export function useShellLayout({
     )
     setSurfaceShown(true)
     setFileExpanded(false)
-    setColumnOpen(true)
     setInfoPage(true)
   })
   const offerFile = useStableCallback((target: ContextFileOpenTarget) => {
@@ -2723,7 +2725,7 @@ export function useShellLayout({
     saveSidebar(next.collapsed ? { collapsed: true } : { width: next.width, collapsed: false })
   }
   const setColumnOpen = (open: boolean) => {
-    setPreference('rightPanel', { ...preferences.rightPanel, open })
+    changePanel(memory => setPanelOpen(memory, open))
   }
   /** The panel is on screen: beside the conversation, over it, or as its page. */
   const panelVisible = columnOpen || (pageMode && infoPage)
@@ -2742,11 +2744,11 @@ export function useShellLayout({
     }
     setProfile(null)
     emptyAsked.current = surface.kind === 'empty'
-    if (key) changePanel(memory => openPanelTab(memory, key))
+    if (key) changePanel(memory => setPanelOpen(openPanelTab(memory, key), true))
+    else setColumnOpen(true)
     fileTabs.select(surface.kind === 'file' ? surface.id : undefined)
     setSurfaceShown(true)
     setFileExpanded(false)
-    setColumnOpen(true)
     setInfoPage(true)
   }
   const emptyTakesFocus = () => {
@@ -3089,7 +3091,14 @@ export function useShellLayout({
     if (action === 'close-file') {
       if (fileTabs.active) {
         event.preventDefault()
-        fileTabs.close(fileTabs.active.id, () => setFileExpanded(false))
+        const last = fileTabs.tabs.length === 1 && panelShown.tabs.length === 0
+        fileTabs.close(fileTabs.active.id, () => {
+          setFileExpanded(false)
+          if (last) {
+            setInfoPage(false)
+            if (pageMode || !sessionPanelOpen) returnFocus(() => panelToggle.current)
+          }
+        })
       }
       return
     }
@@ -3236,6 +3245,7 @@ export function useShellLayout({
     setInspectorDrag(false)
     // Resizing is an explicit open intent, including when the chosen width turns the column into a sheet.
     setInfoPage(true)
+    if (!hasStart) setColumnOpen(true)
     setPreference('rightPanel', { ...preferences.rightPanel, width })
   }
   const resetInspector = () => {
@@ -4270,6 +4280,7 @@ export function useShellLayout({
     emptyTakesFocus,
     closePanel,
     panelShown,
+    sessionPanelOpen,
     panelSelected,
     panelVisible,
     sessionAppPages,

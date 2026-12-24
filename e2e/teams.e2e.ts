@@ -10,7 +10,7 @@ import type { AppSnapshot, TaskDetail, TeamAnswer, TeamSummary, WorkProposalSumm
 import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, openSession, reachable, settleShell } from './helpers/layout.ts'
+import { noHorizontalOverflow, openPanelTab, openSession, reachable, settleShell } from './helpers/layout.ts'
 import { promptValue, setPromptSelection } from './helpers/prompt.ts'
 
 const OUTPUT = 'test-results/teams'
@@ -503,7 +503,11 @@ describe('a team of sessions, in the page', () => {
     ] as const) {
       await page.setViewportSize({ width, height })
       await settleShell(page)
-      if (!(await overview.isVisible())) await page.getByRole('button', { name: '侧边面板', exact: true }).filter({ visible: true }).click()
+      if (!(await overview.isVisible())) {
+        const toggle = page.getByRole('button', { name: '侧边面板', exact: true }).filter({ visible: true })
+        if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click()
+        await openPanelTab(page, '概要')
+      }
       const waiting = members.getByRole('listitem').filter({ hasText: '检查窄屏布局' })
       await waiting.getByText('等你处理', { exact: true }).waitFor()
       await members.getByRole('listitem').filter({ hasText: '核对交互状态' }).getByText('运行中', { exact: true }).waitFor()

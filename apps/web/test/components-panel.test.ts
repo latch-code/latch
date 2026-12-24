@@ -9,6 +9,7 @@ import {
   openPanelTab,
   panelChoices,
   parsePanelMemory,
+  setPanelOpen,
   shownPanelTabs,
   type PanelMemory,
 } from '../src/panel/panelTabs.ts'
@@ -100,9 +101,21 @@ describe('what the panel can open', () => {
 describe('the open tabs', () => {
   const memory = (tabs: PanelMemory['tabs'], active?: PanelMemory['active']): PanelMemory => (active ? { tabs, active } : { tabs })
 
-  it('start on 概要 where the session has one, else with nothing open', () => {
-    expect(freshPanelMemory(true)).toEqual(memory(['overview'], 'overview'))
-    expect(freshPanelMemory(false)).toEqual(memory([]))
+  it('start shut with nothing open until arranged on this device, and preserve open state and references across no-op edits', () => {
+    expect(freshPanelMemory()).toEqual(memory([]))
+    expect(freshPanelMemory()).toBe(freshPanelMemory())
+    expect(shownPanelTabs(freshPanelMemory(), () => true)).toBe(freshPanelMemory())
+    const opened = setPanelOpen(freshPanelMemory(), true)
+    expect(opened).toEqual({ open: true, tabs: [] })
+    expect(setPanelOpen(opened, true)).toBe(opened)
+    const withTabs = openPanelTab(openPanelTab(opened, 'overview'), 'changes')
+    expect(withTabs).toEqual({ open: true, tabs: ['overview', 'changes'], active: 'changes' })
+    expect(openPanelTab(withTabs, 'changes')).toBe(withTabs)
+    expect(shownPanelTabs(withTabs, () => true)).toBe(withTabs)
+    expect(closePanelTab(withTabs, 'changes')).toEqual({ open: true, tabs: ['overview'], active: 'overview' })
+    expect(closePanelTab(closePanelTab(withTabs, 'changes'), 'overview')).toEqual({ open: true, tabs: [] })
+    expect(shownPanelTabs(withTabs, key => key === 'overview')).toEqual({ open: true, tabs: ['overview'], active: 'overview' })
+    expect(setPanelOpen(withTabs, false)).toEqual({ open: false, tabs: ['overview', 'changes'], active: 'changes' })
   })
 
   it('focus a single-instance tab that is open instead of adding another, and add a new one at the end', () => {
@@ -126,11 +139,14 @@ describe('the open tabs', () => {
     expect(shownPanelTabs(remembered, () => false)).toEqual(memory([]))
   })
 
-  it('read back only valid tabs from storage', () => {
-    expect(parsePanelMemory({ tabs: ['changes', 'nope', 'plugin:x', 'changes', 3], active: 'plugin:x' })).toEqual(
-      memory(['changes', 'plugin:x'], 'plugin:x'),
-    )
-    expect(parsePanelMemory({ tabs: ['changes'], active: 'browser' })).toEqual(memory(['changes']))
+  it('read back only valid tabs and boolean open state from storage', () => {
+    expect(parsePanelMemory({ open: true, tabs: ['changes', 'nope', 'plugin:x', 'changes', 3], active: 'plugin:x' })).toEqual({
+      open: true,
+      tabs: ['changes', 'plugin:x'],
+      active: 'plugin:x',
+    })
+    expect(parsePanelMemory({ open: false, tabs: [] })).toEqual({ open: false, tabs: [] })
+    expect(parsePanelMemory({ open: 'yes', tabs: ['changes'], active: 'browser' })).toEqual(memory(['changes']))
     expect(parsePanelMemory({ tabs: ['plugin:\u0007'] })).toEqual(memory([]))
     expect(parsePanelMemory('changes')).toBeUndefined()
   })

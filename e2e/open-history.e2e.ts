@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { openSession } from './helpers/layout.ts'
+import { openPanelTab, openSession } from './helpers/layout.ts'
 
 interface HistoryFrame {
   turns: number
@@ -269,6 +269,9 @@ describe('opening a session on a short newest page', () => {
         if (request.url().includes('/history?before=')) reads++
       })
       await open()
+      const toggle = page.getByRole('button', { name: '侧边面板', exact: true }).filter({ visible: true })
+      if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click()
+      await openPanelTab(page, '概要')
       await page.locator('.session-overview').waitFor()
       await expect.poll(async () => (await frames()).length).toBeGreaterThan(3)
       await page.waitForTimeout(300)

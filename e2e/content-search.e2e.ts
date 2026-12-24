@@ -81,7 +81,7 @@ describe('searching file contents in the files panel', () => {
     await settleShell(page)
     const toggle = page.getByRole('button', { name: '侧边面板', exact: true }).filter({ visible: true })
     if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click()
-    await page.getByRole('tablist', { name: '会话面板', exact: true }).waitFor()
+    await page.locator('.session-panels').filter({ visible: true }).waitFor()
     await openPanelTab(page, '文件')
     await page.getByRole('treeitem', { name: 'README.md', exact: true }).waitFor()
     return page

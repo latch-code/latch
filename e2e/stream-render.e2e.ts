@@ -397,7 +397,7 @@ describe('how a turn of work is drawn', () => {
     await page.setViewportSize({ width: 1280, height: 900 })
     const panel = page.getByRole('button', { name: '侧边面板', exact: true })
     if ((await panel.getAttribute('aria-pressed')) !== 'true') await panel.click()
-    await page.getByRole('tablist', { name: '会话面板', exact: true }).waitFor()
+    await page.locator('.session-panels').filter({ visible: true }).waitFor()
     await settleShell(page)
     await page.keyboard.press('Meta+f')
     const find = page.getByRole('search', { name: '会话内查找', exact: true })

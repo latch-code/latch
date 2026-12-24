@@ -2142,7 +2142,7 @@ describe('visual capture of the real product', () => {
         async () => {
           await openSession(target, viewport, sessions.done)
           await shows(target, /建议再补一条/)
-          await openDetails(target, viewport)
+          await closeDetails(target, viewport)
         },
       ],
       [
