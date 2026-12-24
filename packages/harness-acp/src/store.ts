@@ -40,8 +40,8 @@ import type {
 import { AppError } from '@latch-code/sdk'
 import {
   blockingSection,
-  bootTime,
-  sameBoot,
+  bootId,
+  pidNamespace,
   SessionFilesError,
   sessionFiles,
   timedSync,
@@ -840,6 +840,8 @@ export interface AcpStoreOptions {
   log?: (text: string) => void
   /** Writes go through these; tests pass their own to stop a commit part way. */
   fs?: AtomicWriteFs
+  /** Who this process is to `acp.lock`; tests pass their own in place of the platform's. */
+  platform?: LockPlatform
 }
 
 /** Where the per-session layout lives under the driver's data directory, beside the single file it replaced. */
@@ -918,23 +920,46 @@ function checkReceipts(state: AcpState, held: ReadonlySet<string>): void {
   }
 }
 
-/** `acp.lock`. Locks written before `bootTime` existed are judged by their pid alone. */
+/**
+ * `acp.lock`. `bootId` and `pidNamespace` are what the writer's platform said of itself (`LockPlatform`); a lock
+ * without them, as earlier versions wrote, is judged by its pid alone.
+ */
 const lockSchema = z.object({
   pid: z.number().int().positive(),
   token: z.string().optional(),
-  /** Seconds since the epoch at which the machine booted, as the Host's own lock records it. */
-  bootTime: z.number().int().positive().optional(),
+  bootId: z.string().min(1).max(128).optional(),
+  pidNamespace: z.string().min(1).max(128).optional(),
 })
-/** Tokens of the locks this process holds. A lock that names this pid with any other token was left by an earlier process. */
+/** Tokens of the locks this process holds. */
 const heldTokens = new Set<string>()
 
+/** What the store asks the platform about itself to judge a lock; tests pass their own. */
+interface LockPlatform {
+  /** An identity of this boot that no clock sets; undefined where there is none or it cannot be read. */
+  bootId(): Promise<string | undefined>
+  /** The pid namespace of this process; `null` where pids are the machine's, undefined when it cannot be read. */
+  pidNamespace(): Promise<string | null | undefined>
+}
+
+const hostPlatform: LockPlatform = { bootId, pidNamespace }
+
 /**
- * Whether the process that wrote the lock is gone. A pid proves nothing across a reboot, where another process may have
- * it, nor when it is this process's own, as a Host in a container gets the same pid at every start.
+ * Whether the process that wrote the lock is gone. Nothing read from the clock decides this: a boot time moves when
+ * the clock is set, and taking a live Host's lock means two writers on one store. A lock is another boot's only when
+ * both it and this process know their boot's identity and the two differ. A lock that names this process's own pid
+ * with a token no store here holds was left by an earlier process only when it was written in this boot and in this
+ * pid namespace, where no other process can have the pid; two containers that share a data directory are both pid 1.
+ * Everything else is judged as before these fields existed: a live pid holds the lock.
  */
-async function staleLock(lock: z.infer<typeof lockSchema>): Promise<boolean> {
-  if (lock.pid === process.pid) return lock.token === undefined || !heldTokens.has(lock.token)
-  if (lock.bootTime !== undefined && !(await sameBoot(lock.bootTime))) return true
+async function staleLock(lock: z.infer<typeof lockSchema>, platform: LockPlatform): Promise<boolean> {
+  if (lock.pid === process.pid && lock.token !== undefined && heldTokens.has(lock.token)) return false
+  const ours = await platform.bootId()
+  const sameBootId = lock.bootId !== undefined && ours !== undefined ? lock.bootId === ours : undefined
+  if (sameBootId === false) return true
+  if (lock.pid === process.pid && sameBootId) {
+    const namespace = await platform.pidNamespace()
+    if (namespace === null ? lock.pidNamespace === undefined : namespace !== undefined && lock.pidNamespace === namespace) return true
+  }
   try {
     process.kill(lock.pid, 0)
     return false
@@ -951,6 +976,7 @@ async function staleLock(lock: z.infer<typeof lockSchema>): Promise<boolean> {
 export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): AcpStore {
   const lockFile = join(dataDir, 'acp.lock')
   const token = randomUUID()
+  const platform = options.platform ?? hostPlatform
   const log = options.log ?? (text => console.error(`[Latch] ${text}`))
   const files = sessionFiles({
     directory: join(dataDir, ACP_STORE_DIRECTORY),
@@ -976,7 +1002,13 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
 
   async function acquire(): Promise<void> {
     await mkdir(dataDir, { recursive: true, mode: 0o700 })
-    const record = JSON.stringify({ pid: process.pid, token, bootTime: await bootTime() } satisfies z.infer<typeof lockSchema>)
+    const [ownBootId, ownPidNamespace] = await Promise.all([platform.bootId(), platform.pidNamespace()])
+    const record = JSON.stringify({
+      pid: process.pid,
+      token,
+      ...(ownBootId !== undefined ? { bootId: ownBootId } : {}),
+      ...(typeof ownPidNamespace === 'string' ? { pidNamespace: ownPidNamespace } : {}),
+    } satisfies z.infer<typeof lockSchema>)
     // Held before the file exists, so that another store of this process never reads the record as a dead process's.
     heldTokens.add(token)
     try {
@@ -1002,7 +1034,7 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
             if (codeOf(readError) === 'ENOENT') continue
             throw new AppError(409, 'store-lock-invalid', 'Harness 数据锁无法验证，请确认没有另一个运行实例后删除 acp.lock')
           }
-          if (await staleLock(lock)) {
+          if (await staleLock(lock, platform)) {
             if ((await readFile(lockFile, 'utf8').catch(() => '')) === previous) await unlink(lockFile).catch(() => {})
             continue
           }
