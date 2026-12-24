@@ -149,15 +149,15 @@ interface SubagentRowsHost {
   readonly changes: ReadonlyMap<string, ReadonlySet<ModeChange>>
   readonly writePump: Pick<WritePump, 'markProgress'>
   readonly updateAppliers: Pick<UpdateAppliers, 'settleSegment'>
-  /** `SubagentWaits`, spelled out: `subagent-waits.ts` imports this file. */
+  /** `SubagentWaits` and `Requests`, spelled out: their files import this one. */
   readonly subagentWaits: { startInPromptSubagentPoll(run: Run, live: Live): void }
+  readonly requests: { hasOpenInteraction(run: Run): boolean }
   now(): string
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
   mark(taskId?: string, options?: { keepCaches?: boolean }): void
   notify(sessionId?: string): void
   recordOutput(run: Run): void
   working(run: Run): void
-  hasOpenInteraction(run: Run): boolean
   requestCancel(run: Run, withGrace: boolean): void
   /** Wider than the session's mode: the session takes no more input. */
   drift(task: AcpTask, expected: string | undefined, observed: string, subagent?: string): void
@@ -323,7 +323,7 @@ export class SubagentRows {
     }
     if (action.settled && run && !run.reactivePhase && run.awaitingSubagents && !activeAsyncChildren(task, live).length) {
       delete run.awaitingSubagents
-      if (run.activity.phase === 'tool' && run.activity.toolName === 'subagent' && !this.host.hasOpenInteraction(run)) {
+      if (run.activity.phase === 'tool' && run.activity.toolName === 'subagent' && !this.host.requests.hasOpenInteraction(run)) {
         this.host.working(run)
       }
     }
