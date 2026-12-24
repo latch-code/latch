@@ -112,7 +112,8 @@ export function blockText(block: ContentBlock): string {
     case 'image':
       return '[图片]'
     case 'audio':
-      return '[音频]'
+      // Latch keeps no audio: the placeholder says which kind it was, when the agent gave a plain MIME type.
+      return block.mimeType && /^[\w.+-]+\/[\w.+-]+$/u.test(block.mimeType) ? `[音频 ${block.mimeType}]` : '[音频]'
     case 'resource_link':
       return `[${block.name || block.uri || '资源'}](${block.uri ?? ''})`
     case 'resource':

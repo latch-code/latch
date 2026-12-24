@@ -10,6 +10,7 @@ import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { statusLogin } from '../src/auth.ts'
 import { createAcpAgentPlugin, resolveCommand, setLoginPrograms, type AcpAgentOptions, type AgentRecord } from '../src/index.ts'
 import { checkLogin, harnessLogin } from '../src/login.ts'
+import { blockText } from '../src/mapping.ts'
 import { agentProbePreview, probeAgent } from '../src/probe.ts'
 import { childMessage, namedSessionReferences, type Child } from '../src/subagents.ts'
 
@@ -219,6 +220,16 @@ describe('messages between sessions', () => {
       ...plain.content,
       { type: 'content', content: { type: 'text', text: '子 Agent：Helper' } },
     ])
+  })
+})
+
+describe('content Latch keeps only a placeholder for', () => {
+  it('says which kind of audio an agent sent, when it gave a plain MIME type', () => {
+    expect(blockText({ type: 'audio', data: 'UklGRg==', mimeType: 'audio/wav' })).toBe('[音频 audio/wav]')
+    expect(blockText({ type: 'audio', data: 'UklGRg==', mimeType: 'audio/vnd.dolby.dd-raw' })).toBe('[音频 audio/vnd.dolby.dd-raw]')
+    expect(blockText({ type: 'audio', data: 'UklGRg==' })).toBe('[音频]')
+    // Anything else in the field is not shown.
+    expect(blockText({ type: 'audio', data: 'UklGRg==', mimeType: 'audio/wav](https://example.com)' })).toBe('[音频]')
   })
 })
 
