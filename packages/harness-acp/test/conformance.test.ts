@@ -355,9 +355,16 @@ describe("an agent's own report of its login, as ACP defines it", () => {
     await fixture.bridge.prompt(first.summary.id, 'auth-update unauthenticated', rid())
     await fixture.settled(first.summary.id)
     await vi.waitFor(() => expect(harnessLogin(fixture.record)?.reported).toEqual({ status: 'unauthenticated' }))
+    // Nothing is inferred for a process that has stated its login, so what it last said readably stands.
     await fixture.bridge.prompt(first.summary.id, 'auth-update _vendor_state', rid())
     await fixture.settled(first.summary.id)
-    await vi.waitFor(() => expect(harnessLogin(fixture.record)?.reported).toBeUndefined())
+    expect(harnessLogin(fixture.record)?.reported).toEqual({ status: 'unauthenticated' })
+    await fixture.bridge.prompt(first.summary.id, 'auth-update authenticated', rid())
+    await fixture.settled(first.summary.id)
+    await vi.waitFor(() => expect(harnessLogin(fixture.record)?.reported).toEqual({ status: 'authenticated' }))
+    await fixture.bridge.prompt(first.summary.id, 'auth-update unknown', rid())
+    await fixture.settled(first.summary.id)
+    expect(harnessLogin(fixture.record)?.reported).toEqual({ status: 'authenticated' })
     await fixture.bridge.prompt(first.summary.id, 'auth-update not_required', rid())
     await fixture.settled(first.summary.id)
     await vi.waitFor(() => expect(harnessLogin(fixture.record)?.reported).toEqual({ status: 'authenticated', label: '无需登录' }))
@@ -382,8 +389,16 @@ describe("an agent's own report of its login, as ACP defines it", () => {
       expect(asked(await fixture.log())).toHaveLength(1)
       // As before the query was read at all: a turn that answered on the definition's own login shows it logged in.
       expect(harnessLogin(fixture.record)?.reported).toEqual({ status: 'authenticated', observed: true })
+      // Something unreadable again, before anything readable: still what the sessions showed.
+      await fixture.bridge.prompt(first.summary.id, 'auth-update _vendor_state', rid())
+      await fixture.settled(first.summary.id)
+      expect(harnessLogin(fixture.record)?.reported).toEqual({ status: 'authenticated', observed: true })
       // Once it does say something readable, that is its login, and nothing is inferred beside it or after it.
       await fixture.bridge.prompt(first.summary.id, 'auth-update unauthenticated', rid())
+      await fixture.settled(first.summary.id)
+      expect(harnessLogin(fixture.record)?.reported).toEqual({ status: 'unauthenticated' })
+      // A turn that answers after that infers nothing, and a later unreadable statement leaves what it said.
+      await fixture.bridge.prompt(first.summary.id, 'auth-update _vendor_state', rid())
       await fixture.settled(first.summary.id)
       expect(harnessLogin(fixture.record)?.reported).toEqual({ status: 'unauthenticated' })
       await fixture.bridge.close()
@@ -396,7 +411,8 @@ describe("an agent's own report of its login, as ACP defines it", () => {
     await fixture.turn('echo hi')
     setLoginPrograms(resolveCommand)
     expect(harnessLogin(fixture.record)).toMatchObject({ checkable: true, reported: { status: 'authenticated', observed: true } })
-    expect(await checkLogin(fixture.record)).toEqual({ status: 'authenticated' })
+    // The check answers with it, and says that it is an earlier observation, not what the program just said.
+    expect(await checkLogin(fixture.record)).toEqual({ status: 'authenticated', observed: true })
   })
 
   it('never asks an agent that did not announce the query', async () => {

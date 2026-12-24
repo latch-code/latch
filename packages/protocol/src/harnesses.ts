@@ -37,6 +37,8 @@ export interface HarnessLoginCheck {
   status: HarnessLoginStatus
   label?: string
   expiresAt?: string
+  /** The status is what an earlier session or catalogue read showed, not what a program or a running process said now. */
+  observed?: true
 }
 
 /**
@@ -65,10 +67,12 @@ export function settleLogin(
   const pushWins =
     pushedNow !== undefined && pushedNow.status !== 'unknown' && (check.status === 'unknown' || !samePush(pushedThen, pushedNow))
   const status = pushWins ? pushedNow.status : check.status
-  if (status !== 'authenticated') return { status }
+  // Inferred from an earlier session, whichever of the two brought it: an answer says so and does not read as a check.
+  const observed = (pushWins ? pushedNow.observed : check.observed) ? { observed: true as const } : {}
+  if (status !== 'authenticated') return { status, ...observed }
   const label = (pushWins || !check.label) && pushedNow?.status === 'authenticated' ? pushedNow.label : check.label
   const expiresAt = check.status === 'authenticated' ? check.expiresAt : undefined
-  return { status, ...(label ? { label } : {}), ...(expiresAt ? { expiresAt } : {}) }
+  return { status, ...(label ? { label } : {}), ...(expiresAt ? { expiresAt } : {}), ...observed }
 }
 
 /** The built-in harness's name. Reserved: no other harness is shown under it. */
