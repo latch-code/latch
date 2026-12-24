@@ -111,6 +111,9 @@ const COPY = defineCopy(
   },
 )
 
+/** Enough turns to fill a tall window from its top: the ones that do not fit are cut there. */
+const SKELETON_SETS = [0, 1, 2, 3, 4, 5]
+
 /** A newest page not here yet: whole turns down to where the latest reply ends, which is where one just opened lands. */
 function TranscriptSkeleton({ loading }: { loading: boolean }) {
   // The detail can arrive before we know whether its rows fill the pane. Retire the skeleton in the same
@@ -122,8 +125,9 @@ function TranscriptSkeleton({ loading }: { loading: boolean }) {
   return (
     <div className="transcript-loading">
       <div className="transcript-skeleton" role="status" aria-label={SHELL_COPY.loadingTranscript}>
-        <SkeletonTurns />
-        <SkeletonTurns />
+        {SKELETON_SETS.map(set => (
+          <SkeletonTurns key={set} />
+        ))}
       </div>
     </div>
   )
@@ -1087,7 +1091,6 @@ export function ConversationView({
                                       {olderHeld && (
                                         <OlderHistoryRow
                                           detail={{ summary: current.summary, ...(displayedHistory ? { history: displayedHistory } : {}) }}
-                                          reserved={alignLatest && !starting}
                                         />
                                       )}
                                       {mentions && <EarlierMentions mentions={mentions} />}

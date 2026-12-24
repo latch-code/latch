@@ -973,18 +973,6 @@ body {
   max-width: 100%;
 }
 /* The top of a transcript that holds only its newest turns: one line of the same height while it waits, reads or failed. */
-.older-history-fill {
-  flex: 1 1 0;
-  min-height: 0;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  gap: var(--sp-32);
-  pointer-events: none;
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, rgba(0, 0, 0, 0.55) 72px, rgba(0, 0, 0, 0.85) 100%);
-  mask-image: linear-gradient(to bottom, transparent 0, rgba(0, 0, 0, 0.55) 72px, rgba(0, 0, 0, 0.85) 100%);
-}
 .older-history-turn {
   display: flex;
   flex-direction: column;
@@ -1019,6 +1007,12 @@ body {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-6);
+}
+/* A read that returns at once shows nothing: the spinner comes only after it has taken a while. */
+@media (prefers-reduced-motion: no-preference) {
+  .older-history-status {
+    animation: ui-fade-in var(--m-micro) var(--e-enter) calc(4 * var(--m-micro)) backwards;
+  }
 }
 .older-history-action {
   display: inline-flex;
@@ -1063,7 +1057,6 @@ body {
 }
 /* On paper the row says only what the printout leaves out, so nobody takes part of the session for all of it. */
 @media print {
-  .older-history-fill,
   .older-history > :not(.older-history-print) {
     display: none;
   }

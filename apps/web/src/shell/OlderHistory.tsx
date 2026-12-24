@@ -312,39 +312,35 @@ export function SkeletonTurns() {
   ))
 }
 
-/** The top of a transcript that holds only its newest pages: the same height whether it waits, reads or failed. */
-export function OlderHistoryRow({ detail, reserved = false }: { detail: Held; reserved?: boolean }) {
+/**
+ * The top of a transcript that holds only its newest pages: one line of the same height whether it waits, reads or
+ * failed. A read shows only a spinner, and only once it has taken a while: the turns it brings appear above in place.
+ */
+export function OlderHistoryRow({ detail }: { detail: Held }) {
   const load = useHistoryLoad(detail.summary.id)
   if (!holdsOlder(detail)) return null
   const id = detail.summary.id
   return (
-    <>
-      {reserved && load.loading && (
-        <div className="older-history-fill" aria-hidden="true">
-          <SkeletonTurns />
-        </div>
-      )}
-      <div className="older-history" data-older-history="" role="status" aria-live="polite">
-        <span className="older-history-print">{COPY.printPart(detail.history?.earlier.turns ?? 0)}</span>
-        {load.loading ? (
-          <span className="older-history-status">
-            <Spinner size={12} />
-            <span className="older-history-text">{COPY.loading}</span>
-          </span>
-        ) : load.failed ? (
-          <>
-            <span className="older-history-text">{COPY.failed}</span>
-            <button type="button" className="older-history-action" onClick={() => void loadOlderHistory(id)}>
-              {COPY.retry}
-            </button>
-          </>
-        ) : (
+    <div className="older-history" data-older-history="" role="status" aria-live="polite">
+      <span className="older-history-print">{COPY.printPart(detail.history?.earlier.turns ?? 0)}</span>
+      {load.loading ? (
+        <span className="older-history-status">
+          <Spinner size={12} />
+          <span className="sr-only">{COPY.loading}</span>
+        </span>
+      ) : load.failed ? (
+        <>
+          <span className="older-history-text">{COPY.failed}</span>
           <button type="button" className="older-history-action" onClick={() => void loadOlderHistory(id)}>
-            {COPY.more}
+            {COPY.retry}
           </button>
-        )}
-      </div>
-    </>
+        </>
+      ) : (
+        <button type="button" className="older-history-action" onClick={() => void loadOlderHistory(id)}>
+          {COPY.more}
+        </button>
+      )}
+    </div>
   )
 }
 

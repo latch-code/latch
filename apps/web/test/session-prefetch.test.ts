@@ -677,7 +677,7 @@ it('publishes the in-flight first page at once when an interactive older read jo
   let harness!: ReturnType<typeof useHarness>
   function App() {
     harness = useHarness(true)
-    return harness.detail ? createElement(OlderHistoryRow, { detail: harness.detail, reserved: true }) : null
+    return harness.detail ? createElement(OlderHistoryRow, { detail: harness.detail }) : null
   }
   try {
     await act(async () => root.render(createElement(App)))
@@ -688,8 +688,9 @@ it('publishes the in-flight first page at once when an interactive older read jo
       allPromise = loadAllHistory('open')
       pagePromise = loadOlderHistory('open')
     })
-    expect(container.querySelector('.older-history-fill')).not.toBeNull()
+    // Only the spinner shows while it reads; the words are for a screen reader.
     expect(container.querySelector('.older-history-status .ui-spinner')).not.toBeNull()
+    expect(container.querySelector('.older-history-status .sr-only')?.textContent).toBeTruthy()
     await act(async () => {
       releaseFirst()
       await pagePromise
@@ -701,7 +702,6 @@ it('publishes the in-flight first page at once when an interactive older read jo
       expect(await allPromise).toBe(true)
     })
     expect(harness.detail?.messages.map(row => row.id)).toEqual(['m0', 'm1', 'm2'])
-    expect(container.querySelector('.older-history-fill')).toBeNull()
     expect(container.querySelector('.older-history')).toBeNull()
   } finally {
     releaseFirst()
