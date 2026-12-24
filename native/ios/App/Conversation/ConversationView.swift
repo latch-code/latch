@@ -119,6 +119,8 @@ struct ConversationView: View {
             PhoneKeyCommand(title: backLabel, key: "[", enabled: back != nil || (frame == nil && work == nil)) {
                 if let back { back() } else { model.closeSession() }
             }
+            // The magnifier carries ⌘F itself; a menu's item answers a key only while the menu is open.
+            PhoneKeyCommand(title: "在会话中查找", key: "f", enabled: findInTopicMenu && frame?.viewMode != .home, run: find)
         }
         // VoiceOver hears the open session move on its own: waiting for the person, finished, failed.
         .onChange(of: PhoneSessions.rowStatus(summary, frozen: !model.connected, listedApproval: model.snapshot["approvals"].array.contains { $0["sessionId"].string == id })) { previous, next in
@@ -200,7 +202,18 @@ struct ConversationView: View {
         PhoneSessions.resolvedTopicSummary(currentSummary: summary, detailSummary: model.detail["summary"], hasContent: hasContent)
     }
     private var showsTopicActions: Bool { frame != nil && !PhoneSessionMenu.sections(topic, canRun: model.canRun).isEmpty }
-    private var filesInTopicMenu: Bool { width == .compact && showsTopicActions && canOpenFiles }
+    /** On a phone an Agent's bar keeps its room for the name: what would arrive with the content goes into the menu. */
+    private var foldsIntoTopicMenu: Bool { width == .compact && showsTopicActions }
+    private var findInTopicMenu: Bool { foldsIntoTopicMenu && canFind }
+    private var filesInTopicMenu: Bool { foldsIntoTopicMenu && canOpenFiles }
+    private var topicMenuName: LocalizedStringKey {
+        switch (findInTopicMenu, filesInTopicMenu) {
+        case (true, true): "查找、文件与会话操作"
+        case (true, false): "查找与会话操作"
+        case (false, true): "文件与会话操作"
+        case (false, false): "会话操作"
+        }
+    }
 
     @ToolbarContentBuilder private var header: some ToolbarContent {
         if let back { ToolbarItem(placement: .topBarLeading) { Button(backLabel, systemImage: "chevron.backward", action: back).labelStyle(.iconOnly) } }
@@ -215,11 +228,8 @@ struct ConversationView: View {
 
         let chatToolbarVisible = frame?.viewMode != .home
         ToolbarItemGroup(placement: .topBarTrailing) {
-            if chatToolbarVisible && canFind {
-                Button {
-                    PhoneKeyboard.dismiss()
-                    finding = .search
-                } label: { ConversationHeaderIcon("在会话中查找", systemImage: "magnifyingglass") }
+            if chatToolbarVisible && canFind && !findInTopicMenu {
+                Button(action: find) { ConversationHeaderIcon("在会话中查找", systemImage: "magnifyingglass") }
                 .keyboardShortcut("f", modifiers: .command)
             }
             if chatToolbarVisible && canOpenFiles && !filesInTopicMenu {
@@ -227,15 +237,22 @@ struct ConversationView: View {
             }
             if chatToolbarVisible && showsTopicActions {
                 Menu {
-                    if filesInTopicMenu {
-                        Section { Button("文件", systemImage: "folder", action: openSessionFiles) }
+                    if findInTopicMenu || filesInTopicMenu {
+                        Section {
+                            if findInTopicMenu { Button("在会话中查找", systemImage: "magnifyingglass", action: find) }
+                            if filesInTopicMenu { Button("文件", systemImage: "folder", action: openSessionFiles) }
+                        }
                     }
                     SessionMenuButtons(task: topic, open: true)
-                } label: { ConversationHeaderIcon(filesInTopicMenu ? "文件与会话操作" : "会话操作", systemImage: "ellipsis") }
+                } label: { ConversationHeaderIcon(topicMenuName, systemImage: "ellipsis") }
             }
         }
     }
 
+    private func find() {
+        PhoneKeyboard.dismiss()
+        finding = .search
+    }
     private func openSessionFiles() {
         filePanel = SessionFilesPresentation(context: model.filesContext(id), files: sessionFiles)
     }

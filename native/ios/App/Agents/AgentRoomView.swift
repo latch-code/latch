@@ -497,34 +497,23 @@ struct AgentRoomView: View {
         .sessionFilePreview(files)
         .syncTabBar(hidden: width == .compact)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarRole(.editor)
         .toolbar {
             if let activeRoom, model.agentAccess == .ready {
+                let title = RoomFrameTitle(
+                    room: activeRoom,
+                    memberAvatars: memberAvatars,
+                    memberCount: activeDetail?.members.count ?? activeRoom.memberIds.count,
+                    projectName: projectName,
+                    agentById: index.agentById,
+                    connected: model.connected,
+                    compact: width == .compact,
+                    openMembers: { if activeDetail != nil { membersSheet = true } }
+                )
                 if #available(iOS 26, *) {
-                    ToolbarItem(placement: .principal) {
-                        RoomFrameTitle(
-                            room: activeRoom,
-                            memberAvatars: memberAvatars,
-                            memberCount: activeDetail?.members.count ?? activeRoom.memberIds.count,
-                            projectName: projectName,
-                            agentById: index.agentById,
-                            connected: model.connected,
-                            compact: width == .compact,
-                            openMembers: { if activeDetail != nil { membersSheet = true } }
-                        )
-                    }.sharedBackgroundVisibility(.hidden)
+                    ToolbarItem(placement: .principal) { title }.sharedBackgroundVisibility(.hidden)
                 } else {
-                    ToolbarItem(placement: .principal) {
-                        RoomFrameTitle(
-                            room: activeRoom,
-                            memberAvatars: memberAvatars,
-                            memberCount: activeDetail?.members.count ?? activeRoom.memberIds.count,
-                            projectName: projectName,
-                            agentById: index.agentById,
-                            connected: model.connected,
-                            compact: width == .compact,
-                            openMembers: { if activeDetail != nil { membersSheet = true } }
-                        )
-                    }
+                    ToolbarItem(placement: .principal) { title }
                 }
             }
             if !model.connected && model.offline && activeDetail != nil && model.agentAccess == .ready {
@@ -1257,7 +1246,7 @@ private struct RoomBottomProximityObserver: ViewModifier {
     }
 }
 
-/** Tappable room header matching `AgentFrameTitle`: 2x2 collage avatar, room name, live status, project/member subtitle, chevron. */
+/** The room's title: its members' faces, its name, who is answering, and what it belongs to. A tap opens the members. */
 private struct RoomFrameTitle: View {
     let room: PhoneRoomSummary
     let memberAvatars: [PhoneAgentAvatar]
@@ -1268,73 +1257,26 @@ private struct RoomFrameTitle: View {
     let compact: Bool
     let openMembers: () -> Void
 
-    private var subtitle: String {
-        if connected && !room.activeSpeakers.isEmpty {
-            let names = room.activeSpeakers.prefix(2).map { speaker in
-                PhoneConversation.visible(agentById[speaker.agentId]?.name ?? "Agent")
-            }.joined(separator: "、")
-            let suffix = room.activeSpeakers.count > 2 ? " 等 \(room.activeSpeakers.count) 位正在回应…" : " 正在回应…"
-            return names + suffix
-        }
-        var parts: [String] = []
-        if let projectName, !projectName.isEmpty { parts.append(PhoneConversation.visible(projectName)) }
-        parts.append("\(memberCount) 位成员")
-        if !room.autoRelay { parts.append("自动回应已暂停") }
-        return parts.joined(separator: " · ")
+    private var answering: String? {
+        guard !room.activeSpeakers.isEmpty else { return nil }
+        let names = room.activeSpeakers.prefix(2).map { PhoneConversation.visible(agentById[$0.agentId]?.name ?? "Agent") }
+        return names.joined(separator: "、") + (room.activeSpeakers.count > 2 ? " 等 \(room.activeSpeakers.count) 位正在回应…" : " 正在回应…")
     }
 
     var body: some View {
-        Button(action: openMembers) {
-            HStack(spacing: compact ? 7 : 9) {
-                RoomAvatarCollageView(avatars: memberAvatars, size: compact ? 28 : 32)
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 6) {
-                        Text(PhoneConversation.visible(room.title))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(PhoneTheme.ink)
-                            .lineLimit(1)
-                            .layoutPriority(1)
-                        if connected {
-                            if room.pausedReason == "relay-limit" {
-                                Text("已暂停")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(PhoneTheme.amber)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(PhoneTheme.amber.opacity(0.14), in: Capsule())
-                                    .lineLimit(1)
-                                    // The state is read whole; a long title gives way to it.
-                                    .fixedSize()
-                            } else if !room.activeSpeakers.isEmpty {
-                                Text("回应中")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(PhoneTheme.ink2)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(PhoneTheme.sunken, in: Capsule())
-                                    .lineLimit(1)
-                                    .fixedSize()
-                            }
-                        }
-                    }
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(PhoneTheme.muted)
-                        .lineLimit(1)
-                }
-                Image(systemName: "chevron.forward")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(PhoneTheme.muted)
-                    .fixedSize()
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, compact ? 4 : 10)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .cappedWidth(compact ? 228 : 380)
-        .accessibilityLabel("\(PhoneConversation.visible(room.title))，\(memberCount) 位成员")
+        let limited = connected && room.pausedReason == "relay-limit"
+        let answering = connected && !limited ? answering : nil
+        let state: AgentBarState? = limited ? AgentBarState(words: "已暂停", face: .waiting)
+            : answering.map { AgentBarState(words: $0, face: .running) }
+        let facts = [
+            projectName.flatMap { $0.isEmpty ? nil : PhoneConversation.visible($0) },
+            "\(memberCount) 位成员",
+            !room.autoRelay && !limited ? "自动回应已暂停" : nil,
+        ].compactMap { $0 }.joined(separator: " · ")
+        AgentBarTitle(
+            name: PhoneConversation.visible(room.title), state: state, detail: answering == nil ? facts : nil, compact: compact,
+            spoken: "\(PhoneConversation.visible(room.title))，\(memberCount) 位成员", action: openMembers
+        ) { RoomAvatarCollageView(avatars: memberAvatars, size: compact ? 28 : 32) }
     }
 }
 

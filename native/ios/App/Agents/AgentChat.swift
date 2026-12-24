@@ -46,6 +46,7 @@ private struct AgentModeSwitchButton: View {
     let needsYouCount: Int
     let compact: Bool
     let toggle: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let isHome = viewMode == .home
@@ -54,17 +55,17 @@ private struct AgentModeSwitchButton: View {
             HStack(spacing: compact ? 4 : 5) {
                 Image(systemName: isHome ? "bubble.left" : "rectangle.grid.1x2")
                     .font(.caption.weight(.semibold))
-                Text(isHome ? "对话" : "主页")
-                    .font((compact ? Font.caption : Font.footnote).weight(.semibold))
-                    .lineLimit(1)
-                    .fixedSize()
-                if showAmberBadge {
-                    Text(needsYouCount, format: .number)
-                        .font(.caption2.weight(.bold).monospacedDigit())
-                        .foregroundStyle(PhoneTheme.amber)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(PhoneTheme.amber.opacity(0.16), in: Capsule())
+                    // The same mark as on the tab: something waits there. How many is said on 主页, and to VoiceOver.
+                    .overlay(alignment: .topTrailing) {
+                        if showAmberBadge {
+                            Circle().fill(PhoneTheme.amberIcon).frame(width: 7, height: 7).offset(x: 4, y: -4)
+                        }
+                    }
+                // With larger text on a phone the name needs this room more; the symbol and its spoken name stay.
+                if !compact || typeSize < .xxLarge {
+                    Text(isHome ? "对话" : "主页")
+                        .font((compact ? Font.caption : Font.footnote).weight(.semibold))
+                        .lineLimit(1)
                 }
             }
             .foregroundStyle(PhoneTheme.ink)
@@ -73,6 +74,8 @@ private struct AgentModeSwitchButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // The title takes what is left; the bar must not squeeze this out of its own glass for it.
+        .fixedSize()
         .accessibilityLabel(isHome ? "切到对话" : (showAmberBadge ? "切到主页，\(needsYouCount) 项需要处理" : "切到主页"))
     }
 }
@@ -85,43 +88,80 @@ private struct AgentFrameTitle: View {
     var body: some View {
         let entry = frame.entry
         let source = frame.viewMode == .chat ? frame.larkTopic : nil
-        let topicActivity = model.connected ? PhoneHelperSpeech.activity(topic) : nil
-        let statusWords = model.connected ? (topicActivity ?? (topic == .null ? entry.face.words : nil)) : nil
-        let statusFace: PhoneAgentFace = topicActivity != nil ? .running : entry.face
-        Button(action: frame.openProfile) {
-            HStack(spacing: compact ? 6 : 8) {
-                AgentFace(avatar: entry.avatar, size: compact ? 26 : 30, face: statusFace)
+        let doing = model.connected ? PhoneHelperSpeech.activity(topic) : nil
+        let face: PhoneAgentFace = doing == nil ? entry.face : topic["live"]["activity"].string == "approval" ? .waiting : .running
+        let words = model.connected ? (doing ?? (topic == .null ? entry.face.words : nil)) : nil
+        AgentBarTitle(
+            name: PhoneConversation.visible(source?.title ?? entry.name),
+            state: words.map { AgentBarState(words: $0, face: face) },
+            detail: detail(source),
+            compact: compact,
+            spoken: (source.map { PhoneConversation.visible($0.title) + "，" + ($0.kindWords ?? "飞书") + "，" } ?? "")
+                + PhoneConversation.visible(entry.name) + "的资料与设置",
+            action: frame.openProfile
+        ) { AgentFace(avatar: entry.avatar, size: compact ? 28 : 30, face: face) }
+    }
+
+    private func detail(_ source: PhoneSourceReply.Conversation?) -> String {
+        if frame.viewMode == .home { return "主页" }
+        if let source { return (source.kindWords ?? "飞书") + " · " + PhoneConversation.visible(frame.entry.name) }
+        guard let title = topic["title"].string, !title.isEmpty else { return "对话" }
+        return PhoneConversation.visible(title)
+    }
+}
+
+/** What an Agent or a room is doing now, said before the rest of the title's second line. */
+struct AgentBarState {
+    let words: String
+    let face: PhoneAgentFace
+    var tint: Color {
+        switch face {
+        case .waiting: PhoneTheme.amber
+        case .failed: PhoneTheme.red
+        case .running, .idle, .resting: PhoneTheme.ink2
+        }
+    }
+}
+
+/**
+ * The title of an Agent's page and of a room: a picture, the name, and one line with its state and what is open. It has
+ * all the room between Back and the actions and starts at its leading edge, so a word that comes and goes, or the other
+ * page's shorter actions, moves nothing.
+ */
+struct AgentBarTitle<Picture: View>: View {
+    let name: String
+    let state: AgentBarState?
+    let detail: String?
+    let compact: Bool
+    let spoken: String
+    let action: () -> Void
+    @ViewBuilder let picture: Picture
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                picture
                 VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 6) {
-                        Text(PhoneConversation.visible(source?.title ?? entry.name))
-                            .font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink).lineLimit(1).layoutPriority(1)
-                        // The bar centres this title, so its width stays the same while the word comes, changes and goes.
-                        ZStack(alignment: .leading) {
-                            FaceWord(face: .running, words: "在跑命令").lineLimit(1).hidden()
-                            if let statusWords {
-                                FaceWord(face: statusFace, words: statusWords).lineLimit(1)
-                            }
+                    HStack(spacing: 4) {
+                        Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink).lineLimit(1)
+                        Image(systemName: "chevron.forward").font(PhoneIcon.mark).foregroundStyle(PhoneTheme.muted).fixedSize()
+                    }
+                    HStack(spacing: 4) {
+                        if let state {
+                            Text(state.words).fontWeight(.medium).foregroundStyle(state.tint).lineLimit(1).layoutPriority(1)
+                            if detail != nil { Text(verbatim: "·").foregroundStyle(PhoneTheme.muted).layoutPriority(1) }
                         }
+                        if let detail { Text(detail).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
                     }
-                    if frame.viewMode == .home {
-                        Text("主页")
-                            .font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
-                    } else if let source {
-                        Text(verbatim: (source.kindWords ?? "飞书") + " · " + PhoneConversation.visible(entry.name))
-                            .font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
-                    } else if let title = topic["title"].string, !title.isEmpty {
-                        Text(PhoneConversation.visible(title))
-                            .font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
-                    }
+                    .font(.caption)
                 }
-                Image(systemName: "chevron.forward")
-                    .font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted).fixedSize().accessibilityHidden(true)
             }
         }
         .buttonStyle(AgentProfileButtonStyle(horizontalPadding: compact ? 4 : 10))
-        .cappedWidth(compact ? 204 : 360)
-        .accessibilityLabel((source.map { PhoneConversation.visible($0.title) + "，" + ($0.kindWords ?? "飞书") + "，" } ?? "")
-            + PhoneConversation.visible(entry.name) + "的资料与设置")
+        .accessibilityLabel(spoken)
+        .accessibilityValue(state?.words ?? "")
+        // It asks for more than there is, so the bar gives it all that is left; its pages use the role that starts it there.
+        .frame(idealWidth: 1200, maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -547,6 +587,8 @@ struct AgentChat: View {
                 .accessibilityHidden(viewMode != .home)
             }
         }
+        // Centred, the title would slide each time 主页 and 对话 change the room their actions leave.
+        .toolbarRole(.editor)
     }
 }
 
