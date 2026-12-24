@@ -177,6 +177,47 @@ const server = net.createServer(socket => socket.end()).listen(0, '127.0.0.1', a
       /the agent was not started: the sandbox did not block a connection to another port on this computer/u,
     )
   })
+
+  it('allows executing a binary installed under .grok/downloads or .local/share/.../versions while keeping sibling login files unreadable and unwritable', async () => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), 'latch-record-exec-home-')))
+    cleanups.push(() => rm(home, { recursive: true, force: true }))
+    const grokBinDir = join(home, '.grok', 'downloads')
+    const grokSecret = join(home, '.grok', 'config.toml')
+    const shareVerDir = join(home, '.local', 'share', 'cursor-agent', 'versions', '2026.12.02')
+    const shareSecret = join(home, '.local', 'share', 'opencode', 'auth.json')
+    await mkdir(grokBinDir, { recursive: true })
+    await mkdir(shareVerDir, { recursive: true })
+    await mkdir(join(home, '.local', 'share', 'opencode'), { recursive: true })
+    const grokScript = join(grokBinDir, 'grok-1.0.100')
+    const cursorScript = join(shareVerDir, 'entry.mjs')
+    await writeFile(grokSecret, 'api_key = "secret"')
+    await writeFile(shareSecret, '{"token":"secret"}')
+    await writeFile(grokScript, 'binary-bytes')
+    await writeFile(
+      cursorScript,
+      `import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+const check = fn => { try { fn(); return 'allowed' } catch (e) { return e.code } }
+console.log(JSON.stringify({
+  readGrokBin: check(() => readFileSync(${JSON.stringify(grokScript)}, 'utf8')),
+  readGrokSecret: check(() => readFileSync(${JSON.stringify(grokSecret)}, 'utf8')),
+  listGrokDir: check(() => readdirSync(${JSON.stringify(join(home, '.grok'))})),
+  writeGrokBin: check(() => writeFileSync(${JSON.stringify(grokScript)}, 'tamper')),
+  readShareSecret: check(() => readFileSync(${JSON.stringify(shareSecret)}, 'utf8')),
+}))`,
+    )
+    const { spawnSync } = await import('node:child_process')
+    const realNode = await realpath(process.execPath)
+    const profile = sandboxProfile(home, undefined, [process.execPath, realNode, grokScript, cursorScript])
+    const run = spawnSync('/usr/bin/sandbox-exec', ['-p', profile, process.execPath, cursorScript], { encoding: 'utf8' })
+    expect(run.status, run.stderr).toBe(0)
+    expect(JSON.parse(run.stdout)).toEqual({
+      readGrokBin: 'allowed',
+      readGrokSecret: 'EPERM',
+      listGrokDir: 'EPERM',
+      writeGrokBin: 'EPERM',
+      readShareSecret: 'EPERM',
+    })
+  })
 })
 
 /**

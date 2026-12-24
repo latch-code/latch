@@ -616,7 +616,10 @@ testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`
 - 第一行 `transcript_start` 写明预设、场景、`source`（`hand-written` 或 `recorded`）、所依据的 Agent 版本与源码位置（`basis`）和人要做的步骤（`steps`）。
 - 之后每行一帧：`expect_outbound`（Latch 应发的帧）、`emit_inbound`（Agent 发来的帧）或 `runtime_exit`（进程在这里结束）。JSON-RPC 的 ID 由回放补上。
 - `<any>` 匹配任何值或字符串中的任何一段，`<workspace>` 是会话目录；pi 的对话头部写 `protocol: "pi-rpc"`。
-- 现有的都是 `hand-written`，不是从运行中的 Agent 抓到的。
+- 回放与录制遵循两层规则：
+  1. **日常与 CI 测试（`pnpm test` / `replay.test.ts`）从不启动真实 CLI**，全部针对 `REPLAY_AGENT` 回放 `fixtures/replay/` 中的帧，不访问网络、钥匙串或用户登录目录。
+  2. **录制（`pnpm harness:record`）只由这台电脑的所有者在 macOS `sandbox-exec` 中手动运行**：`handshake` 场景零网络（禁止全部外连与本机回环端口，只留本机 unix 套接字）、临时 `HOME`、不开会话不发提示词，可直接对本机已安装的 CLI 录制真实握手；带回合的场景仅允许连接本地假模型服务的唯一端口，并须由人逐份审阅脱敏后的 `.ndjson` 后再提交（`*.stderr.local-only.txt` 绝不提交）。
+- 会话场景当前为 `hand-written`；已安装预设的 `handshake.ndjson` 为真实 CLI 的零网络沙箱录制（`source: "recorded"`）。
 
 `fixtures/replay-agent.mjs`（`REPLAY_AGENT`）代替真实 Agent 逐帧比对，把进度与第一处不符写进 `REPLAY_STATUS`。`packages/harness-acp/test/replay.test.ts` 用真实的驱动按 `steps` 走每个文件；新增场景要在它的 `SCENARIOS` 里写明检查。按名字找命令只指向临时目录里的假程序。
 
@@ -631,13 +634,13 @@ Latch 发出的 `initialize` 变了以后，这些文件在第一帧就不符：
 
 `pnpm harness:record -- --harness <预设> --scenario <场景>` 录制已安装的真实 Agent，只由这台电脑的所有者手动运行，只支持 macOS：
 
-- Agent 在 `sandbox-exec` 中启动：网络只放行到假模型服务的端口，挡住钥匙串文件与各 Agent 的登录目录；`HOME` 与 `XDG_*` 是新的临时目录，环境只留白名单与 `--env` 给的变量。
+- Agent 在 `sandbox-exec` 中启动：网络只放行到假模型服务的端口，挡住钥匙串文件与各 Agent 的登录目录（含 `.grok`）；当 Node 或 Agent 可执行文件本身安装在这类目录下的版本或程序子目录（如 `~/.local/share/.../versions/...`、`~/.grok/downloads/...`、`.app` 包）时，沙箱仅对该程序文件或版本目录恢复只读（`file-read*`）与祖先目录的元数据（`file-read-metadata`），保持同级配置与凭据不可读、全目录不可写；`HOME` 与 `XDG_*` 是新的临时目录，环境只留白名单与 `--env` 给的变量。
 - 每次启动前先确认沙箱挡住了一次对外连接和一次到本机另一个端口的连接，否则不启动 Agent。
 - Agent 经 `--env` 或 `--home-file` 配置成使用假模型服务（`{{MODEL_ORIGIN}}`）。
 - 启动的是驱动经 ACP 对话的那个程序：有 ACP 适配器的预设（Codex、Claude Code、OpenCode）录适配器，其余录预设自己的命令；pi 只说自己的 RPC，不录。预设的版本与登录命令不运行，它们不在沙箱里。
 - 结果规范化路径（工作区、家目录、临时目录）、UUID、时间与邮箱，带用户信息或查询串的地址写成 `<userinfo>@` 与 `?<query>`，换掉用户名与主机名（不分大小写，先换长的；不足 3 个字符的名字只在 `/Users/<名>`、`/home/<名>` 这样的整段路径里换），把名字指向账号的字段（`email`、`login`、`displayName`、`organization`、`team…`、`plan`、`label`、`account` 等）和登录状态里除 `kind` 外的文字写成 `<account>`，把名字指向凭据的字段（`token`、`apiKey` 等）下的全部文字（数组与嵌套对象里的也算）写成 `[redacted]`，Latch 自己的版本写成 `<any>`，再脱敏；仍含本机家目录、用户名或主机名（长短两种，不分大小写）时不写出。写到临时目录，由人读过后移入 fixtures。
 - Agent 的标准错误按同样的规则改写后写到 `<预设>-<场景>.stderr.local-only.txt`（第一行说明用途）；改写后仍含本机名字时只留一行说明。它只供在这台电脑上阅读，不是 fixture，不提交。
-- 尚未验证：拒绝钥匙串服务查找这一项没有对真实钥匙串验证过；各家 Agent 指向假模型服务的配置方式没有用真实 Agent 验证过；`handshake` 场景没有对任何真实 Agent 跑过。Node 或 Agent 装在被挡住的目录（如 `~/.config`、`~/.local/share`）里时沙箱读不到它，按规则应当录不了，同样没有试过。
+- 尚未验证：拒绝钥匙串服务查找这一项没有对真实钥匙串验证过；各家 Agent 指向假模型服务的带回合录制尚未用真实 Agent 跑过（零网络的 `handshake` 场景已对本机安装的 9 个预设实跑并收入 `fixtures/replay/<预设>/handshake.ndjson`）。
 - `record.test.ts` 只用假 ACP Agent 运行它；测试从不运行真实 Agent。没有 `sandbox-exec` 的系统上 `recordHarness` 拒绝运行；测试经 `testOnlySandbox` 给一个替身沙箱跑其余部分（录制器、日志、规范化、写出与回放），这个参数只在测试运行里生效，别处一律拒绝。
 
 `handshake` 场景录的是「测试启动」：驱动的 `probeAgent` 经录制器启动 Agent，发 `initialize`，按预设再问一次登录状态（Antigravity 的 `session/list`、Grok 的 `_x.ai/billing`、Agent 声明了才问的 `auth/status`），等一下它自己推送的登录状态，然后结束进程。不开会话、不发提示词、不调用 `authenticate`，所以不需要模型、登录和网络，没有付费模型也能把「未验证」的预设变成「握手录自某个版本」：

@@ -9,7 +9,7 @@
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { homedir, hostname, tmpdir, userInfo } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AgentProbeResult } from '@latch-code/protocol'
 import { startFakeModels, type FakeReply } from './fake-models.ts'
@@ -64,26 +64,76 @@ export const RECORD_SCENARIOS: Record<string, { steps: ScenarioStep[]; replies: 
   },
 }
 
+const NEVER_READ_HOME_SUBPATHS = ['Library/Keychains', '.ssh', '.aws', '.npmrc']
+const DENIED_CLI_SUBPATHS = ['.codex', '.gemini', '.qwen', '.pi', '.config', '.local/share', '.claude', '.cursor', '.grok']
+
+function executableReadAllowances(realHome: string, executablePaths: readonly string[]): string[] {
+  if (!executablePaths.length) return []
+  const homePrefix = realHome.endsWith('/') ? realHome : `${realHome}/`
+  const quote = (value: string) => JSON.stringify(value)
+  const literals = new Set<string>()
+  const subpaths = new Set<string>()
+  const metadataDirs = new Set<string>()
+
+  const addAncestors = (target: string, root: string) => {
+    let dir = dirname(target)
+    while (dir.length >= root.length && (dir === root || dir.startsWith(`${root}/`))) {
+      metadataDirs.add(dir)
+      const parent = dirname(dir)
+      if (parent === dir) break
+      dir = parent
+    }
+  }
+
+  for (const candidate of executablePaths) {
+    if (!candidate.startsWith(homePrefix)) continue
+    const rel = candidate.slice(homePrefix.length)
+    if (NEVER_READ_HOME_SUBPATHS.some(blocked => rel === blocked || rel.startsWith(`${blocked}/`))) continue
+    const matchedRoot = DENIED_CLI_SUBPATHS.find(denied => rel === denied || rel.startsWith(`${denied}/`))
+    if (!matchedRoot) continue
+    const rootAbs = join(realHome, matchedRoot)
+    const afterRoot = rel.slice(matchedRoot.length + 1)
+    if (!afterRoot) continue
+
+    const appMatch = /^(.+?\.app)(?:\/|$)/u.exec(afterRoot)
+    const versionMatch = /^((?:.+?\/)?(?:versions|node-versions)\/[^/]+|installs\/[^/]+\/[^/]+)(?:\/|$)/u.exec(afterRoot)
+    if (appMatch) {
+      const bundlePath = join(rootAbs, appMatch[1]!)
+      subpaths.add(bundlePath)
+      addAncestors(bundlePath, rootAbs)
+    } else if (versionMatch) {
+      const versionPath = join(rootAbs, versionMatch[1]!)
+      subpaths.add(versionPath)
+      addAncestors(versionPath, rootAbs)
+    } else if (/^(?:bin|downloads|shims)\/[^/]+$/u.test(afterRoot)) {
+      const filePath = join(rootAbs, afterRoot)
+      literals.add(filePath)
+      addAncestors(filePath, rootAbs)
+    }
+  }
+
+  const lines: string[] = []
+  if (metadataDirs.size) {
+    lines.push(`(allow file-read-metadata ${[...metadataDirs].sort().map(dir => `(literal ${quote(dir)})`).join(' ')})`)
+  }
+  const readTargets = [
+    ...[...subpaths].sort().map(dir => `(subpath ${quote(dir)})`),
+    ...[...literals].sort().map(file => `(literal ${quote(file)})`),
+  ]
+  if (readTargets.length) {
+    lines.push(`(allow file-read* ${readTargets.join(' ')})`)
+  }
+  return lines
+}
+
 /**
  * Connections only to `port` on this computer, the fake model services': any other loopback port may be a proxy off it.
  * Without a port, to no network address at all. Local unix sockets stay open in both. Nothing from the keychain or the
- * real home's agent logins.
+ * real home's agent logins; when the agent executable or Node runtime itself is installed under a version/bin/downloads
+ * folder inside one of those CLI directories, read-only access is restored for that program binary/bundle alone.
  */
-export function sandboxProfile(realHome: string, port?: number): string {
-  const denied = [
-    'Library/Keychains',
-    '.codex',
-    '.gemini',
-    '.qwen',
-    '.pi',
-    '.config',
-    '.local/share',
-    '.claude',
-    '.cursor',
-    '.ssh',
-    '.aws',
-    '.npmrc',
-  ]
+export function sandboxProfile(realHome: string, port?: number, executablePaths: readonly string[] = []): string {
+  const denied = [...NEVER_READ_HOME_SUBPATHS.slice(0, 1), ...DENIED_CLI_SUBPATHS, ...NEVER_READ_HOME_SUBPATHS.slice(1)]
   const quote = (path: string) => JSON.stringify(join(realHome, path))
   return [
     '(version 1)',
@@ -93,6 +143,7 @@ export function sandboxProfile(realHome: string, port?: number): string {
     '(allow network-outbound (remote unix-socket))',
     '(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc") (global-name "com.apple.security.agent"))',
     `(deny file-read* file-write* ${denied.map(path => `(subpath ${quote(path)})`).join(' ')})`,
+    ...executableReadAllowances(realHome, executablePaths),
   ].join('\n')
 }
 
@@ -276,6 +327,14 @@ async function recordThroughTee(input: RecordInput, sandboxExec: string): Promis
   }
   /** Nothing that names this computer or its person may leave: a hit means the normalisation missed something. */
   const local = (text: string) => namesThisComputer(text, { paths: [realHome, root], names: [user, host, shortHost] })
+  const executables = [
+    ...new Set([
+      process.execPath,
+      await realpath(process.execPath).catch(() => process.execPath),
+      input.command,
+      await realpath(input.command).catch(() => input.command),
+    ]),
+  ]
   const definition = {
     command: process.execPath,
     args: [RECORD_TEE],
@@ -286,7 +345,7 @@ async function recordThroughTee(input: RecordInput, sandboxExec: string): Promis
       RECORD_KEEP: JSON.stringify(input.keep ?? []),
       RECORD_ENV: JSON.stringify(Object.fromEntries(Object.entries(input.env ?? {}).map(([name, value]) => [name, fill(value)]))),
       RECORD_SANDBOX: sandboxExec,
-      RECORD_PROFILE: sandboxProfile(realHome, models ? Number(new URL(models.origin).port) : undefined),
+      RECORD_PROFILE: sandboxProfile(realHome, models ? Number(new URL(models.origin).port) : undefined, executables),
       RECORD_STDERR: rawStderr,
     },
   }
