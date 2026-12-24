@@ -106,7 +106,7 @@ private struct GenerativeUICardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 8) {
+            HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(title)
@@ -145,7 +145,8 @@ private struct GenerativeUICardView: View {
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
-            .background(PhoneTheme.sunken)
+            // A plain background takes the card's corners at its foot too; this band ends straight on the line below.
+            .background { Rectangle().fill(PhoneTheme.sunken) }
 
             Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider)
 
@@ -399,7 +400,8 @@ private struct DeclarativeUIView: View {
                         }
                     }
                     .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // As tall as the tallest of its row.
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
                     .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                 }
@@ -637,10 +639,13 @@ private struct NativeDiffBlockView: View {
     }
 
     private var computed: (rows: [DiffRow], added: Int, removed: Int) {
-        let oldLines = (oldText ?? "").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        let newLines = newText.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        let a = oldText == nil ? [] : oldLines
-        let b = newLines
+        var a = oldText.map { $0.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) } ?? []
+        var b = newText.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        // The newline both sides end with closes their last line; it is not an empty line of its own.
+        if b.count > 1, b.last == "", a.isEmpty || a.last == "" {
+            b.removeLast()
+            if !a.isEmpty { a.removeLast() }
+        }
         var start = 0
         while start < a.count && start < b.count && a[start] == b[start] { start += 1 }
         var endA = a.count
@@ -695,32 +700,34 @@ private struct NativeDiffBlockView: View {
                     .foregroundStyle(PhoneTheme.accentText)
             }
             .padding(.horizontal, 10).padding(.vertical, 7)
-            .background(PhoneTheme.sunken)
+            .background { Rectangle().fill(PhoneTheme.sunken) }
 
-            Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+            Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(diff.rows) { row in
-                        let prefix = row.kind == .add ? "+" : (row.kind == .remove ? "-" : " ")
-                        let bg: Color = row.kind == .add
-                            ? PhoneTheme.green.opacity(0.12)
-                            : (row.kind == .remove ? PhoneTheme.red.opacity(0.12) : .clear)
-                        let signColor: Color = row.kind == .add
-                            ? PhoneTheme.green
-                            : (row.kind == .remove ? PhoneTheme.red : PhoneTheme.muted)
-                        HStack(spacing: 4) {
-                            Text(prefix).foregroundStyle(signColor)
-                            Text(row.text).foregroundStyle(PhoneTheme.ink)
+            BoundedScroll(limit: 260) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(diff.rows) { row in
+                            let prefix = row.kind == .add ? "+" : (row.kind == .remove ? "-" : " ")
+                            let bg: Color = row.kind == .add
+                                ? PhoneTheme.green.opacity(0.12)
+                                : (row.kind == .remove ? PhoneTheme.red.opacity(0.12) : .clear)
+                            let signColor: Color = row.kind == .add
+                                ? PhoneTheme.green
+                                : (row.kind == .remove ? PhoneTheme.red : PhoneTheme.muted)
+                            HStack(spacing: 4) {
+                                Text(prefix).foregroundStyle(signColor)
+                                Text(row.text).foregroundStyle(PhoneTheme.ink)
+                            }
+                            .font(.system(.caption2, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 8).padding(.vertical, 2)
+                            // To the card's edge, however short the lines are; the scroll view cuts what runs past it.
+                            .background { Rectangle().fill(bg).padding(.trailing, -1000) }
                         }
-                        .font(.system(.caption2, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 8).padding(.vertical, 2)
-                        .background(bg)
                     }
                 }
             }
-            .frame(maxHeight: 260)
         }
         .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
         .clipShape(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
@@ -794,7 +801,7 @@ private struct NativeTableBlockView: View {
                             .buttonStyle(.plain)
                         }
                     }
-                    .background(PhoneTheme.sunken)
+                    .background { Rectangle().fill(PhoneTheme.sunken) }
 
                     ForEach(Array(visibleRows.enumerated()), id: \.offset) { _, row in
                         let rowCell = resolvedKey.flatMap { row[$0] } ?? .empty
@@ -1135,6 +1142,7 @@ private struct NativeCollapseBlockView: View {
         .foregroundStyle(PhoneTheme.ink)
         .padding(10)
         .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border).allowsHitTesting(false))
     }
 }
 
@@ -1235,6 +1243,7 @@ private struct NativeFormBlockView: View {
         }
         .padding(10)
         .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border).allowsHitTesting(false))
     }
 
     private func submit() {

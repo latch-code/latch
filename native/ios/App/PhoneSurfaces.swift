@@ -71,13 +71,15 @@ private struct PhoneMark: ViewModifier {
     let tint: Color?
     let size: PhoneMarkSize
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     func body(content: Content) -> some View {
         let dark = colorScheme == .dark
         content
             .font((size == .row ? Font.caption2 : .caption).weight(.medium))
             .foregroundStyle(tint ?? PhoneTheme.muted)
-            .lineLimit(1)
+            // What a colour says, a warning first of all, wraps at the largest text sizes rather than being cut.
+            .lineLimit(tint != nil && typeSize.isAccessibilitySize ? nil : 1)
             .padding(.horizontal, size == .row ? 6 : 8)
             .padding(.vertical, size == .row ? 2 : 3)
             .background((tint ?? PhoneTheme.ink).opacity(tint == nil ? (dark ? 0.10 : 0.055) : (dark ? 0.20 : 0.12)), in: Capsule())

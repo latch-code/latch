@@ -14,31 +14,41 @@ private struct DrawerCard<Content: View>: View {
     }
 }
 
-/** As tall as its content up to a limit, then it scrolls; sizes synchronously on Frame 0 with no 0 -> limit jump. */
-/** Single-pass height-capped scroll box: measures content once instead of double-instantiating via ViewThatFits. */
+/**
+ * As tall as its content up to a limit, then it scrolls. The height comes out of the layout itself, from the one copy of the
+ * content: measured into state it stood at the limit for a pass first, and a transcript held to its end moved by the difference.
+ */
 struct BoundedScroll<Content: View>: View {
     let limit: CGFloat
     @ViewBuilder var content: Content
-    @State private var measuredHeight: CGFloat?
+    /** Only decides whether a drag belongs to this box; the size does not wait for it. */
+    @State private var overflows = false
 
     var body: some View {
-        let cap = limit
-        let clamped = min(cap, max(1, measuredHeight ?? cap))
-        ScrollView {
-            content
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .onGeometryChange(for: CGFloat.self) { geo in
-                    geo.size.height
-                } action: { next in
-                    let quantized = next.rounded(.up)
-                    if measuredHeight == nil || abs((measuredHeight ?? 0) - quantized) >= 1 {
-                        measuredHeight = quantized
-                    }
-                }
+        ContentHeight(limit: limit) {
+            ScrollView {
+                content
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: Bool.self) { $0.size.height > limit + 1 } action: { overflows = $0 }
+            }
+            .scrollDisabled(!overflows)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .scrollDisabled((measuredHeight ?? 0) <= cap + 1)
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(height: clamped)
+    }
+}
+
+/** Gives a scroll view the height of what it holds, up to a limit, in the pass that first shows it. */
+struct ContentHeight: Layout {
+    var minimum: CGFloat = 0
+    let limit: CGFloat
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let scroll = subviews.first else { return .zero }
+        // Offered no height, a scroll view asks for all of its content's.
+        let whole = scroll.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? whole.width, height: min(limit, max(minimum, whole.height)))
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 

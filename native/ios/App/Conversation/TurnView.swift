@@ -1098,7 +1098,7 @@ private struct ThinkingRowView: View {
 
 /**
  * Single-pass height-capped scroll container for reasoning blocks:
- * - Mounts and measures `content` ONCE (avoiding `BoundedScroll`/`ViewThatFits` double-instantiation on every token).
+ * - Mounts `content` once and takes its height from the layout, so a step opened near the end does not move the transcript.
  * - Disables inner scrolling while content fits below `limit` so vertical drags pass straight to the transcript.
  * - Auto-follows the growing bottom tail while `followTail` is true unless the reader scrolls upward inside the box.
  */
@@ -1106,23 +1106,18 @@ private struct ThinkingScrollBox<Content: View>: View {
     let limit: CGFloat
     let followTail: Bool
     @ViewBuilder var content: Content
-    @State private var measuredHeight: CGFloat?
+    @State private var overflows = false
 
     var body: some View {
-        let cap = limit
-        let clamped = min(cap, max(24, measuredHeight ?? cap))
-        ScrollView {
-            content
-                .onGeometryChange(for: CGFloat.self) { [cap] geo in
-                    min(cap + 1, ceil(geo.size.height))
-                } action: { next in
-                    if measuredHeight != next { measuredHeight = next }
-                }
-                .background(ThinkingTailFollower(followTail: followTail))
+        ContentHeight(minimum: 24, limit: limit) {
+            ScrollView {
+                content
+                    .onGeometryChange(for: Bool.self) { [limit] in ceil($0.size.height) > limit } action: { overflows = $0 }
+                    .background(ThinkingTailFollower(followTail: followTail))
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDisabled(!overflows)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .scrollDisabled((measuredHeight ?? 0) <= cap)
-        .frame(height: min(cap, clamped))
     }
 }
 
@@ -1362,7 +1357,7 @@ private struct CommandRowView: View {
                     }
                     .padding(.leading, 10).padding(.trailing, 4)
                     .frame(minHeight: 40)
-                    .background(PhoneTheme.bubble.opacity(0.6))
+                    .background { Rectangle().fill(PhoneTheme.bubble.opacity(0.6)) }
 
                     Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider)
 

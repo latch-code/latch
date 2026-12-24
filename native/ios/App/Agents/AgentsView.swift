@@ -110,7 +110,9 @@ struct HintLine: View {
                 Image(systemName: "info.circle").font(PhoneIcon.mark).accessibilityHidden(true)
             }
             .foregroundStyle(PhoneTheme.muted)
-            .contentShape(Rectangle().inset(by: -10))
+            // The line, the gap over it and the one below make a 44-point target that stops short of the next control.
+            .padding(.bottom, 12)
+            .padding(8).contentShape(Rectangle()).padding(-8)
         }
         .buttonStyle(PhonePressStyle(scale: 1))
         .accessibilityHint("查看说明")
