@@ -1,4 +1,4 @@
-import type { RunEnd } from '@latch-code/protocol'
+import type { RunEnd, ToolKind } from '@latch-code/protocol'
 import type { ExitInfo } from './wires/process.ts'
 
 /** Why a process was started: for a turn, ahead of one, for a session's settings, or for a read outside any session. */
@@ -6,15 +6,8 @@ export type ProcessPurpose = 'turn' | 'warm-up' | 'session' | 'auxiliary'
 /** How an agent session came to be on a process. */
 export type SessionOpening = 'new' | 'resumed' | 'loaded' | 'forked' | 'carried'
 export type TurnOutcome = 'completed' | 'failed' | 'cancelled' | 'interrupted'
-/** How an ask ended: a person's answer, Latch closing it for nobody, the agent taking it back, or the agent's process ending. */
-export type ApprovalResult = 'allowed' | 'rejected' | 'cancelled' | 'withdrawn' | 'process-ended'
-
-/** ACP's tool kinds; anything else an agent names is `other`, never its own word. */
-export const TOOL_KINDS = ['read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'switch_mode', 'other'] as const
-export type ToolKind = (typeof TOOL_KINDS)[number]
-export function toolKind(kind: string | undefined): ToolKind {
-  return (TOOL_KINDS as readonly string[]).includes(kind ?? '') ? (kind as ToolKind) : 'other'
-}
+/** How an ask ended: a person's answer, Latch closing it for nobody (`cancelled`), the agent taking it back, or its process ending. */
+export type ApprovalResult = 'allowed' | 'rejected' | 'expired' | 'cancelled' | 'withdrawn' | 'process-ended'
 
 /**
  * What a log line is about, for a Host that indexes its log. `harness` is the definition's ID and `session` the key of
@@ -63,6 +56,29 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}$/u
 /** Rounded and never negative: a clock that steps back must not put a nonsense duration into a line. */
 const count = (value: number): number => (Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0)
 
+const PURPOSE_TEXT: Readonly<Record<ProcessPurpose, string>> = {
+  turn: '为一轮对话',
+  'warm-up': '提前预热',
+  session: '为会话的设置或核对',
+  auxiliary: '为会话之外的一次读取',
+}
+const OPENING_TEXT: Readonly<Record<SessionOpening, string>> = {
+  new: '新建了 Agent 会话',
+  resumed: '恢复了 Agent 会话',
+  loaded: '加载了 Agent 会话',
+  forked: '分叉出 Agent 会话',
+  carried: '把 Agent 会话带到了新的模型来源',
+}
+const OUTCOME_TEXT: Readonly<Record<TurnOutcome, string>> = { completed: '完成', failed: '失败', cancelled: '已取消', interrupted: '中断' }
+const APPROVAL_TEXT: Readonly<Record<ApprovalResult, string>> = {
+  allowed: '已允许',
+  rejected: '已拒绝',
+  expired: '已过期',
+  cancelled: '无人回答，已关闭',
+  withdrawn: 'Agent 已撤回',
+  'process-ended': '进程已结束',
+}
+
 /** One definition's lines for the ordinary life of its processes and turns, each with its event. */
 export class Telemetry {
   constructor(
@@ -82,6 +98,63 @@ export class Telemetry {
 
   private subject(session: string): string {
     return `Harness ${this.harness} 会话 ${session}`
+  }
+
+  /** A process is being started. Whether the program could run at all is only known from what follows. */
+  processStart(session: string, purpose: ProcessPurpose): void {
+    this.say(`${this.subject(session)} 启动进程（${PURPOSE_TEXT[purpose]}）。`, session, { name: 'process-start', purpose })
+  }
+
+  /** `ms`: from the start of the process to its answer to `initialize` and the setup that follows it. */
+  handshake(session: string, ms: number, protocolVersion: number, noise: number): void {
+    const event = { name: 'handshake', ms: count(ms), protocolVersion: count(protocolVersion), noise: count(noise) } as const
+    this.say(
+      `${this.subject(session)} 的进程完成握手（用时 ${event.ms} 毫秒，协议版本 ${event.protocolVersion}，此前有 ${event.noise} 行协议之外的输出）。`,
+      session,
+      event,
+    )
+  }
+
+  sessionOpen(session: string, how: SessionOpening, ms: number): void {
+    const event = { name: 'session-open', how, ms: count(ms) } as const
+    this.say(`${this.subject(session)} ${OPENING_TEXT[how]}（用时 ${event.ms} 毫秒）。`, session, event)
+  }
+
+  turnEnd(session: string, turn: Omit<Extract<LogEvent, { name: 'turn-end' }>, 'name' | 'harness' | 'session'>): void {
+    const event = {
+      name: 'turn-end',
+      outcome: turn.outcome,
+      ...(turn.end ? { end: turn.end } : {}),
+      totalMs: count(turn.totalMs),
+      activeMs: count(turn.activeMs),
+      waitMs: count(turn.waitMs),
+      ...(turn.firstOutputMs !== undefined ? { firstOutputMs: count(turn.firstOutputMs) } : {}),
+      toolCalls: count(turn.toolCalls),
+      approvals: count(turn.approvals),
+      noise: count(turn.noise),
+    } as const
+    const first = event.firstOutputMs === undefined ? '没有输出' : `首次输出在第 ${event.firstOutputMs} 毫秒`
+    this.say(
+      `${this.subject(session)} 的一轮结束（${OUTCOME_TEXT[event.outcome]}${event.end ? `，${event.end}` : ''}；共 ${event.totalMs} 毫秒，其中工作 ${event.activeMs} 毫秒、等待审批 ${event.waitMs} 毫秒，${first}；工具调用 ${event.toolCalls} 次，请求审批 ${event.approvals} 次，累计 ${event.noise} 行协议之外的输出）。`,
+      session,
+      event,
+    )
+  }
+
+  /** One line for an ask, when it closes: what kind of call it was about, how it ended and how long it waited. */
+  approval(session: string, kind: ToolKind, result: ApprovalResult, waitMs: number): void {
+    const event = { name: 'approval', kind, result, waitMs: count(waitMs) } as const
+    this.say(`${this.subject(session)} 的一次审批结束（${kind}，${APPROVAL_TEXT[result]}；等待 ${event.waitMs} 毫秒）。`, session, event)
+  }
+
+  /** What a start found left over from a Host that stopped mid-turn. Said only when something was. */
+  recovery(found: { interrupted: number; unknownTools: number; drafts: number; subagents: number }): void {
+    if (!found.interrupted && !found.unknownTools && !found.drafts && !found.subagents) return
+    this.say(
+      `Harness ${this.harness} 启动时恢复：${found.interrupted} 个会话标为已中断，${found.unknownTools} 个工具调用结果未知，恢复 ${found.drafts} 条未写完的回复，结算 ${found.subagents} 个子 Agent。`,
+      undefined,
+      { name: 'recovery', ...found },
+    )
   }
 
   /** The end of a process, said once. `exit`: how it ended, in words; `detail`: what follows, such as the end of its stderr. */
