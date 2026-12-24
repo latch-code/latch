@@ -459,7 +459,7 @@ Agent 发来的请求只处理 `session/request_permission` 与提问，其他�
 | `process-start` | 开始启动一个进程 | `purpose`：`turn`（为一轮）、`warm-up`（预热）、`session`（会话的设置或核对）、`auxiliary`（会话之外的读取，如额度、历史、可选项） |
 | `handshake` | `initialize` 与随后的启动设置完成 | `ms`（从开始启动算起）、`protocolVersion`、`noise`（此前标准输出里没按协议消息处理的行数） |
 | `session-open` | Agent 会话绑定到进程上 | `how`：`new`、`resumed`、`loaded`、`forked`、`carried`；`ms` |
-| `turn-end` | 一轮的结果写进会话时 | `outcome`（即 `runOutcome`）、`end`（`RunEnd.reason`，没有就不带）、`totalMs`、`activeMs`、`waitMs`、`firstOutputMs`（到 Agent 第一次有可见输出；没有输出就不带）、`toolCalls`、`approvals`、`noise`（该进程累计） |
+| `turn-end` | 一轮的结果写进会话时；结束这一轮的步骤在写入结果之前出错、由兜底按失败结束的那一轮也记，每轮只记一次 | `outcome`（即 `runOutcome`）、`end`（`RunEnd.reason`，没有就不带）、`totalMs`、`activeMs`、`waitMs`、`firstOutputMs`（到 Agent 第一次有可见输出；没有输出就不带）、`toolCalls`、`approvals`、`noise`（该进程累计） |
 | `approval` | 一次审批关闭时（提出时不记） | `kind`（`ToolKind`，不认识的记 `other`）、`result`：`allowed`、`rejected`、`expired`、`cancelled`（没人回答，Latch 关闭）、`withdrawn`（Agent 撤回）、`process-ended`；`waitMs` |
 | `write-backlog` | Latch 发给进程的消息积压 | `queued`、`limit`（字符数）、`blockedMs` |
 | `process-exit` | 进程结束，每个进程一行 | `reason`：`exited`（自己退出）或 `stop`、`kill`、`overflow`、`stalled`、`spawn`；`code`、`signal`、`initialized`、`noise`、`queuedMax` |
@@ -470,7 +470,7 @@ Agent 发来的请求只处理 `session/request_permission` 与提问，其他�
 - 时间都取运行节点注入的时钟（`HarnessHostOptions.clock`）。`HarnessTurnRecord` 另带 `firstOutputMs` 与 `handshakeMs`（只有等了进程启动的那一轮才带），Host 的用量记录目前不保存这两项。
 - **写入积压。** Agent 不读标准输入时，Latch 的消息排在写队列里，到 64 MiB 结束进程（`stalled`）。队列超过上限的四分之一，或被堵住满 30 秒后又有消息要写时，记一行 `write-backlog`；同一次积压只记一次，队列清空后才会再记。检查只在消息需要排队时做，不设定时器。`ExitInfo.queuedMax` 是队列到过的最大长度，`stalled` 的结束行写明当时积压多少。
 
-**计数。** 每个定义的 `AgentHealth.counters` 从挂载起累计，重启 Host 归零，经 `HarnessDriver.counters()` 给出副本：`processStarts`、`unexpectedExits`（自己退出或单行超限）、`handshakeTimeouts`、`stalledExits`、`noiseLines`（进程结束时计入）与 `turns`（按 `completed`、`failed`、`cancelled`、`interrupted`）。诊断导出在各 Harness 下列出它们（`counters`），逐项按名读取，只留整数（见 [ARCHITECTURE.md](ARCHITECTURE.md#会话文件)）。
+**计数。** 每个定义的 `AgentHealth.counters` 从挂载起累计，重启 Host 归零，经 `HarnessDriver.counters()` 给出副本：`processStarts`、`unexpectedExits`（自己退出或单行超限）、`handshakeTimeouts`、`stalledExits`、`noiseLines`（进程结束时计入）与 `turns`（按 `completed`、`failed`、`cancelled`、`interrupted`；与 `turn-end` 一一对应，兜底按失败结束的一轮同样计入，已发出提示词的记 `interrupted`，没发出的记 `failed`）。诊断导出在各 Harness 下列出它们（`counters`），逐项按名读取，只留整数（见 [ARCHITECTURE.md](ARCHITECTURE.md#会话文件)）。
 
 **协议跟踪。** 用来查某个 Harness 为什么不对：把 Latch 与一个 Agent 进程之间的每一行记下来，只留结构，不留内容。默认关闭。
 

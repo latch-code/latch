@@ -117,11 +117,35 @@ it('ends a turn as failed when recording its end throws, and still closes', asyn
   expect(logged).toHaveLength(1)
   expect(logged[0]).toContain('broken while ending the turn')
   expect(logged[0]).not.toContain(secret)
+  // It ended, so it is counted and has its line like any other turn, once, as the session says it ended.
+  const ends = () => fixture.events.filter(event => event.name === 'turn-end')
+  expect(ends()).toEqual([expect.objectContaining({ session: sessionId, outcome: 'interrupted', toolCalls: 1 })])
+  expect(fixture.driver.counters!().turns).toEqual({ completed: 0, failed: 0, cancelled: 0, interrupted: 1 })
   // The turn is over for the session: it takes the next one, and that one ends as usual.
   await fixture.prompt(bridge, sessionId, 'echo again')
   const next = await settled(bridge, sessionId)
   expect(next.summary).toMatchObject({ status: 'idle', runOutcome: 'completed' })
   expect(assistantText(next)).toContain('again')
+  expect(ends().map(event => event.outcome)).toEqual(['interrupted', 'completed'])
+  expect(fixture.driver.counters!().turns).toEqual({ completed: 1, failed: 0, cancelled: 0, interrupted: 1 })
+  expect(await within(bridge.close(), 5_000)).toBe(true)
+})
+
+it('counts a turn whose end throws before anything was sent as failed, once', async () => {
+  const fixture = await fakeAgent({ FAKE_ACP_INIT_DELAY: '300' })
+  const bridge = await fixture.open()
+  // Stopped while the agent's process is still starting: the prompt never went out.
+  const sessionId = await fixture.start(bridge, 'echo never sent')
+  vi.spyOn(bridge as unknown as { dropLag(taskId: string): void }, 'dropLag').mockImplementationOnce(() => {
+    throw new Error('broken while ending the turn')
+  })
+  await bridge.cancel(sessionId)
+  const detail = await settled(bridge, sessionId)
+  expect(detail.summary).toMatchObject({ status: 'failed', runOutcome: 'failed' })
+  expect(fixture.events.filter(event => event.name === 'turn-end')).toEqual([
+    expect.objectContaining({ session: sessionId, outcome: 'failed', toolCalls: 0 }),
+  ])
+  expect(fixture.driver.counters!().turns).toEqual({ completed: 0, failed: 1, cancelled: 0, interrupted: 0 })
   expect(await within(bridge.close(), 5_000)).toBe(true)
 })
 
@@ -144,6 +168,9 @@ it('keeps the outcome a turn already has when a later step of its end throws: a 
   expect(systemText(detail)).not.toContain('出错')
   expect(detail.messages.filter(message => message.state === 'failed')).toEqual([])
   expect(fixture.diagnostics.filter(line => line.includes('结束本轮时出错'))).toHaveLength(1)
+  // Counted when its outcome was written, and not again by the guard.
+  expect(fixture.events.filter(event => event.name === 'turn-end').map(event => event.outcome)).toEqual(['cancelled'])
+  expect(fixture.driver.counters!().turns).toEqual({ completed: 0, failed: 0, cancelled: 1, interrupted: 0 })
   // The session takes the next turn, and the cancelled one reached the store as it was recorded.
   await fixture.prompt(bridge, sessionId, 'echo again')
   const next = await settled(bridge, sessionId)

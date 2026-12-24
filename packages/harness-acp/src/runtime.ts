@@ -591,6 +591,8 @@ interface Run {
   id: string
   /** `finishTurn` has written how this turn ended into the session (status, outcome and notes): nothing may end it again. */
   outcomeRecorded?: true
+  /** The turn's end has been counted and given its `turn-end` line, by `finishTurn` or by the guard: never twice. */
+  endReported?: true
   taskId: string
   seq: number
   prompt: string
@@ -8227,6 +8229,31 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /**
+   * Counts the turn's end and writes its `turn-end` line, once for a turn: where `finishTurn` records the outcome, or
+   * in the guard for a turn whose end threw before that (`abandonTurn`).
+   */
+  private reportTurnEnd(
+    run: Run,
+    outcome: NonNullable<DriverTaskSummary['runOutcome']>,
+    timing: { activeMs: number; waitMs: number },
+  ): void {
+    if (run.endReported) return
+    run.endReported = true
+    const tools = this.tools.get(run.taskId)
+    this.telemetry.turnEnd(run.taskId, {
+      outcome,
+      ...(run.end ? { end: run.end } : {}),
+      totalMs: timing.activeMs + timing.waitMs,
+      activeMs: timing.activeMs,
+      waitMs: timing.waitMs,
+      ...(run.firstOutputAt !== undefined ? { firstOutputMs: run.firstOutputAt - run.clock.startedAt } : {}),
+      toolCalls: tools?.seq === run.seq ? tools.calls.size : 0,
+      approvals: run.approvalsAsked ?? 0,
+      noise: run.live?.wire.noise ?? 0,
+    })
+  }
+
+  /**
    * Last resort for a turn whose end threw (`finishTurn` or what runs before it): nothing is left to resolve `run.done`,
    * and `close()` waits for it. A turn whose outcome `finishTurn` had not yet written ends as failed, with what its
    * calls did unknown. One whose outcome was written keeps it: a completed or cancelled turn is not failed, and gets no
@@ -8260,6 +8287,17 @@ export class AgentRuntime implements Bridge, SizedBridge {
           this.mark(task.summary.id, { keepCaches: true })
         })
       else {
+        const abandoned = run.sent ? 'interrupted' : 'failed'
+        // This turn ended too: it is counted and gets its line like any other, with the times its clock still has.
+        step(() => {
+          let timing = { activeMs: 0, waitMs: 0 }
+          try {
+            timing = run.clock.turn()
+          } catch {
+            /* A clock that cannot say leaves the times at nothing; the turn is still counted. */
+          }
+          this.reportTurnEnd(run, abandoned, timing)
+        })
         step(() => {
           for (const permission of [...this.permissions.values()])
             if (permission.taskId === run.taskId) this.closePermission(permission, CANCELLED_OUTCOME, this.unanswered())
@@ -8276,7 +8314,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           }
           task.summary.status = 'failed'
           // As when the process dies under a turn: what was sent may have taken effect, so nothing retries it by itself.
-          task.summary.runOutcome = run.sent ? 'interrupted' : 'failed'
+          task.summary.runOutcome = abandoned
           task.messages.push({
             id: randomUUID(),
             role: 'system',
@@ -9596,17 +9634,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // From here the session says how the turn ended. A step below that throws leaves that as it is (`abandonTurn`).
       run.outcomeRecorded = true
       const timing = run.clock.turn()
-      this.telemetry.turnEnd(run.taskId, {
-        outcome,
-        ...(run.end ? { end: run.end } : {}),
-        totalMs: timing.activeMs + timing.waitMs,
-        activeMs: timing.activeMs,
-        waitMs: timing.waitMs,
-        ...(run.firstOutputAt !== undefined ? { firstOutputMs: run.firstOutputAt - run.clock.startedAt } : {}),
-        toolCalls: tools?.seq === run.seq ? tools.calls.size : 0,
-        approvals: run.approvalsAsked ?? 0,
-        noise: run.live?.wire.noise ?? 0,
-      })
+      this.reportTurnEnd(run, outcome, timing)
       if (prompt) {
         prompt.turn = {
           ...timing,
