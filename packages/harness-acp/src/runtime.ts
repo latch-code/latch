@@ -375,7 +375,7 @@ import {
 } from './store.ts'
 import { editableRow, editableSubagent, type RowDraft, type StoredRow } from './rows.ts'
 import type { AccountBindingRecord, AgentHealth, AgentRecord, ResolvedOptions } from './types.ts'
-import { Telemetry } from './telemetry.ts'
+import { Telemetry, type ProcessPurpose, type SessionOpening } from './telemetry.ts'
 import { assertVersion, compareVersions, knownVersion } from './version.ts'
 
 interface RowSnapshot {
@@ -397,6 +397,14 @@ type AcpState = AcpStateOf<StoredRow>
 
 export const CLIENT_VERSION = '0.1.0'
 const CANCELLED_OUTCOME = { outcome: { outcome: 'cancelled' } }
+/** The requests that put an agent session on a process, as the log names them. */
+const SESSION_OPENINGS: Readonly<Record<string, SessionOpening>> = {
+  'session/new': 'new',
+  'session/resume': 'resumed',
+  'session/load': 'loaded',
+  [FORK_METHOD]: 'forked',
+  [CARRY_METHOD]: 'carried',
+}
 /** A read of the catalogue says nothing worth a long wait: it fails as 「没查到」 and the draft can still start. */
 const READ_TIMEOUT_MS = 20_000
 /** Adding to a turn is answered at once or not at all: past this its result is unknown. */
@@ -601,6 +609,10 @@ interface Run {
   userMessageId?: string
   /** The last change of visible output, in clock milliseconds. */
   lastOutputAt?: number
+  /** The first one. */
+  firstOutputAt?: number
+  /** Asks this turn has put to the person. */
+  approvalsAsked?: number
   /** The last sign of life: anything the agent sent about this session, or the start of a phase. */
   lastEventAt: number
   /** The call the `tool` phase names. */
@@ -679,6 +691,8 @@ interface Run {
 
 interface Permission {
   approval: Approval
+  /** When it was asked, in clock milliseconds. */
+  askedAt: number
   live: Live
   rpcId: RpcId
   taskId: string
@@ -1260,12 +1274,12 @@ function hasUnsettledChildren(live: Live | undefined, taskId: string): boolean {
 
 /**
  * Settles every subagent row that still says it is working, with its unfinished calls, once the process that ran it is
- * gone: nobody can say what it did. True when a row changed.
+ * gone: nobody can say what it did. Returns how many rows it settled.
  */
-function settleLostSubagents(task: AcpTask, at: string): boolean {
-  let changed = false
+function settleLostSubagents(task: AcpTask, at: string): number {
+  let changed = 0
   for (const [index, message] of task.messages.entries())
-    if (message.subagent && unsettled(message, true)) changed = settleSubagent(editableRow(task.messages, index), at, true) || changed
+    if (message.subagent && unsettled(message, true) && settleSubagent(editableRow(task.messages, index), at, true)) changed++
   return changed
 }
 
@@ -1477,6 +1491,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   private recordOutput(run: Run): void {
     run.lastOutputAt = this.clock()
+    run.firstOutputAt ??= run.lastOutputAt
     run.steersSinceOutput?.clear()
   }
 
@@ -1607,6 +1622,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       this.loaded = true
       const scanned = blockingSection('recovery.scan')
       const changed = new Set<string>()
+      const recovered = { interrupted: 0, unknownTools: 0, drafts: 0, subagents: 0 }
       for (const task of Object.values(this.state.tasks)) {
         // A restart can interrupt a flag change after ACP reported but before the chosen launch was committed.
         if (this.restoreLaunchFlag(task)) {
@@ -1653,6 +1669,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           if (interrupted && (draft.text || draft.reasoning) && !task.messages.some(item => item.id === draft.id)) {
             const model = modelName(task.config)
             const thinking = thinkingName(task.config)
+            recovered.drafts++
             task.messages.push({
               id: draft.id,
               role: 'assistant',
@@ -1670,7 +1687,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
           // A turn that went idle leaves a subagent that is still working as it is (`finishTurn`), for the exit of its
           // process to settle (`onExit`). No process outlives the Host, so one that was stopped without seeing that
           // exit settles the rows here. The session's own turn had ended: its status and its place in the list stay.
-          if (settleLostSubagents(task, this.now())) {
+          const settledRows = settleLostSubagents(task, this.now())
+          if (settledRows) {
+            recovered.subagents += settledRows
             task.revision++
             changed.add(task.summary.id)
           }
@@ -1683,9 +1702,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
         for (const [index, stored] of task.messages.entries()) {
           if (!unsettled(stored, true)) continue
           const row = editableRow(task.messages, index)
-          if (row.subagent) settleSubagent(row, at, true)
+          if (row.subagent) recovered.subagents += settleSubagent(row, at, true) ? 1 : 0
           else if (settleToolMessage(row, at)) row.interrupted = true
         }
+        recovered.interrupted++
+        recovered.unknownTools += unknown.length
         task.summary.status = 'interrupted'
         task.summary.runOutcome = 'interrupted'
         task.summary.runEnd = runEndRecord('host-stopped', at, unknown)
@@ -1695,6 +1716,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         changed.add(task.summary.id)
       }
       scanned(() => Object.values(this.state.tasks).reduce((rows, task) => rows + task.messages.length, 0))
+      this.telemetry.recovery(recovered)
       if (changed.size) {
         // Only the sessions recovery changed are written again.
         for (const id of changed) this.invalidateCaches(id)
@@ -9520,7 +9542,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       for (const permission of kept) permission.statusAfter = status
       if (kept.length) task.summary.status = 'waiting-approval'
       // What ran when the process died took effect or not, nobody can say: automations treat it as unknown, not as a failure to retry.
-      task.summary.runOutcome =
+      const outcome =
         status === 'idle'
           ? 'completed'
           : status === 'cancelled'
@@ -9528,6 +9550,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
             : status === 'interrupted' || (run.sent && run.end === 'process-exited')
               ? 'interrupted'
               : 'failed'
+      task.summary.runOutcome = outcome
       if (run.end || unknown.length) task.summary.runEnd = runEndRecord(run.end ?? 'turn-ended', at, unknown)
       if (stopped) task.messages.push(interruptedNote(at))
       const promptIndex = run.userMessageId === undefined ? -1 : task.messages.findLastIndex(item => item.id === run.userMessageId)
@@ -9552,9 +9575,21 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
       // From here the session says how the turn ended. A step below that throws leaves that as it is (`abandonTurn`).
       run.outcomeRecorded = true
+      const timing = run.clock.turn()
+      this.telemetry.turnEnd(run.taskId, {
+        outcome,
+        ...(run.end ? { end: run.end } : {}),
+        totalMs: timing.activeMs + timing.waitMs,
+        activeMs: timing.activeMs,
+        waitMs: timing.waitMs,
+        ...(run.firstOutputAt !== undefined ? { firstOutputMs: run.firstOutputAt - run.clock.startedAt } : {}),
+        toolCalls: tools?.seq === run.seq ? tools.calls.size : 0,
+        approvals: run.approvalsAsked ?? 0,
+        noise: run.live?.wire.noise ?? 0,
+      })
       if (prompt) {
         prompt.turn = {
-          ...run.clock.turn(),
+          ...timing,
           ...(prompt.turn?.contextWindow ? { contextWindow: prompt.turn.contextWindow } : {}),
           ...(prompt.turn?.plan ? { plan: prompt.turn.plan } : {}),
           ...('requests' in routed ? { routed } : {}),
@@ -9878,6 +9913,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     let live!: Live
     let wire: AgentWire
+    const startedAt = this.clock()
     const selectedModel = savedModel && gateway?.models.includes(savedModel) ? savedModel : route?.model
     const savedEffort = moving
       ? undefined
@@ -9976,6 +10012,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
       lastUsed: Date.now(),
     }
     this.lives.set(key, live)
+    const purpose: ProcessPurpose = live.warmOnly
+      ? 'warm-up'
+      : this.runs.has(key)
+        ? 'turn'
+        : this.state.tasks[key]
+          ? 'session'
+          : 'auxiliary'
+    this.telemetry.processStart(key, purpose)
     try {
       const result = initializeResult.safeParse(
         await wire.request(
@@ -10063,6 +10107,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         await this.setProvider(wire, capabilities?.providers !== undefined, gateway)
       live.initialized = true
       this.health.lastError = undefined
+      this.telemetry.handshake(key, this.clock() - startedAt, result.data.protocolVersion, wire.noise ?? 0)
       return live
     } catch (error) {
       const info = error instanceof ConnectionClosed ? error.info : await wire.stop('kill', this.limits.stopGraceMs)
@@ -10140,7 +10185,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     clearTimeout(live.idleTimer)
     live.sessions.clear()
     for (const permission of [...this.permissions.values()]) {
-      if (permission.live === live) this.closePermission(permission, CANCELLED_OUTCOME, this.unanswered())
+      if (permission.live === live) this.closePermission(permission, CANCELLED_OUTCOME, this.unanswered(), true)
     }
     const unexpected = !info.reason || info.reason === 'overflow'
     // A process only warmed ahead of a turn says nothing yet about whether the Harness keeps crashing on real work.
@@ -10150,8 +10195,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     // Normal idle exits do not change global catalog/health state; avoid aborting other sessions' detail requests.
     if (unexpected || authChanged) this.notify()
-    if (info.stderr && (unexpected || !live.initialized)) {
-      try {
+    try {
+      // Every process's end is said once; what it wrote to stderr only for one that ended by itself or never started up.
+      const exit = this.redact(describeExit(info))
+      if (!info.stderr || (!unexpected && live.initialized)) this.telemetry.processExit(live.key, info, live.initialized, exit)
+      else {
         const sensitive =
           live.receivedAttachments
           || this.runs.get(live.key)?.attachments?.length
@@ -10161,12 +10209,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
           live.key,
           info,
           live.initialized,
-          describeExit(info),
+          exit,
           sensitive ? '；含附件会话的错误输出未写入日志。' : `，stderr 末尾（已脱敏）：\n${info.stderr}`,
         )
-      } catch {
-        /* Diagnostics never block cleanup. */
       }
+    } catch {
+      /* Diagnostics never block cleanup. */
     }
     if (info.noise && (unexpected || info.reason === 'stalled' || !live.initialized)) {
       try {
@@ -10408,7 +10456,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
         sessionId: method === 'session/resume' || method === 'session/load' ? current : undefined,
         reports: new Map(),
       }
-      return wire.request(method, request, setupMs, signal).catch(async (error: unknown) => {
+      const began = this.clock()
+      const opened = (result: unknown): unknown => {
+        const how = SESSION_OPENINGS[method]
+        if (how) this.telemetry.sessionOpen(taskId, how, this.clock() - began)
+        return result
+      }
+      return wire.request(method, request, setupMs, signal).then(opened, async (error: unknown) => {
         if (!(error instanceof RequestTimeout)) throw error
         // The turn fails once the process is gone, as after an initialize that timed out: stdin closed, then signals.
         await wire.stop('stop', this.limits.stopGraceMs)
@@ -13568,8 +13622,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     return new Promise((resolve, reject) => {
       const statusAfter = run ? undefined : this.statusAfterTurn(task)
+      if (run) run.approvalsAsked = (run.approvalsAsked ?? 0) + 1
       this.permissions.set(approval.id, {
         approval,
+        askedAt: this.clock(),
         live,
         rpcId,
         taskId,
@@ -13600,8 +13656,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
    * asks about more than once keeps an allowance it was given: what it did after that was allowed, so a later
    * rejection must not make the call read as one that never ran.
    */
-  private closePermission(permission: Permission, result: unknown, decision?: ToolDecision): void {
+  private closePermission(permission: Permission, result: unknown, decision?: ToolDecision, processEnded = false): void {
     if (!this.permissions.delete(permission.approval.id)) return
+    this.telemetry.approval(
+      permission.taskId,
+      toolKind(permission.tool.kind) ?? 'other',
+      processEnded ? 'process-ended' : (decision?.outcome ?? 'withdrawn'),
+      this.clock() - permission.askedAt,
+    )
     permission.claimed = true
     permission.tool.awaiting = Math.max(0, permission.tool.awaiting - 1)
     if (decision && permission.tool.decision?.outcome !== 'allowed') {
