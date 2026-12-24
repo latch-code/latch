@@ -570,13 +570,21 @@ struct GridPath: Shape {
     }
 }
 
+private struct FaceWordSurface: ViewModifier {
+    let tint: Color?
+    let marked: Bool
+    func body(content: Content) -> some View {
+        if marked { content.phoneMark(tint) }
+        else { content.font(.caption2.weight(.medium)).foregroundStyle(PhoneTheme.muted) }
+    }
+}
+
 /** The state badge beside a face: running in calm neutral pill, waiting in amber pill, failed in red pill. */
 struct FaceWord: View {
     let face: PhoneAgentFace
     let words: String
     var body: some View {
-        let tint: Color = face == .waiting ? PhoneTheme.amber : face == .failed ? PhoneTheme.red : face == .running ? PhoneTheme.ink2 : PhoneTheme.muted
-        let tinted = face == .waiting || face == .failed
+        let tint: Color? = face == .waiting ? PhoneTheme.amber : face == .failed ? PhoneTheme.red : nil
         HStack(spacing: 4) {
             if face == .running {
                 Circle()
@@ -585,11 +593,7 @@ struct FaceWord: View {
                     .accessibilityHidden(true)
             }
             Text(words)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(tint)
         }
-        .padding(.horizontal, (tinted || face == .running) ? 6 : 0)
-        .padding(.vertical, (tinted || face == .running) ? 2 : 0)
-        .background(tinted ? tint.opacity(0.12) : face == .running ? PhoneTheme.sunken : Color.clear, in: Capsule())
+        .modifier(FaceWordSurface(tint: tint, marked: tint != nil || face == .running))
     }
 }

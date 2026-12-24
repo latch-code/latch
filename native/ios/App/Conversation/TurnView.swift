@@ -421,7 +421,7 @@ struct UserBubble: View {
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 7)
                                     .frame(maxWidth: .infinity, minHeight: interactive ? 44 : nil, alignment: .leading)
-                                    .background(PhoneTheme.canvas.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .background(PhoneTheme.canvas.opacity(0.55), in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous))
                                     .fixedSize(horizontal: false, vertical: true)
                                     .contentShape(Rectangle())
                                     if interactive {
@@ -493,7 +493,7 @@ struct ConsultationQuestion: View {
                 .multilineTextAlignment(isPerson ? .trailing : .leading)
             if isPerson {
                 question.padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 18))
+                    .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.bubble))
             } else { question }
         }
         .containerRelativeFrame(.horizontal, alignment: isPerson ? .trailing : .leading) { width, _ in width * 0.86 }
@@ -780,7 +780,7 @@ private struct WorkRow: View {
                     .padding(10).frame(maxWidth: .infinity, alignment: .leading)
             }
             .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
-            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: 0.5))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
             .padding(.leading, Self.indent)
         }
         if !diff.isEmpty { ForEach(Array(diff.enumerated()), id: \.offset) { index, entry in
@@ -805,7 +805,7 @@ private struct WorkRow: View {
                         .padding(10)
                 }
                 .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
-                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: 0.5))
+                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                 .padding(.leading, Self.indent)
             } else {
                 PagedConversationText(text: detail, initial: .last, thought: thought, selection: toolSelection(message))
@@ -1293,10 +1293,8 @@ private struct CommandRowView: View {
                             .font(.caption2).foregroundStyle(PhoneTheme.muted)
                     } else if let exitCode, exitCode != 0 {
                         Text("退出 \(exitCode)")
-                            .font(.caption2.monospacedDigit().weight(.medium))
-                            .foregroundStyle(PhoneTheme.red)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(PhoneTheme.red.opacity(0.12), in: Capsule())
+                            .monospacedDigit()
+                            .phoneMark(PhoneTheme.red)
                     } else if failed {
                         Text("失败").font(.caption2.weight(.medium)).foregroundStyle(PhoneTheme.red)
                     } else if state == "cancelled" {
@@ -1322,13 +1320,13 @@ private struct CommandRowView: View {
                 let tailLines = cleanOutput.components(separatedBy: "\n").filter { !$0.isEmpty }.suffix(4).joined(separator: "\n")
                 if !tailLines.isEmpty {
                     Text(PhoneConversation.visible(tailLines))
-                        .font(.system(size: 11.5, design: .monospaced))
+                        .scaledFont(11.5, design: .monospaced, relativeTo: .caption2)
                         .foregroundStyle(PhoneTheme.muted)
                         .lineLimit(4)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(PhoneTheme.line, lineWidth: 0.5))
+                        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+                        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                         .padding(.leading, WorkRow.indent)
                         .padding(.bottom, 6)
                 }
@@ -1371,7 +1369,7 @@ private struct CommandRowView: View {
                     // Highlighted full command
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(alignment: .top, spacing: 6) {
-                            Text("$").font(.system(size: 13, weight: .semibold, design: .monospaced)).foregroundStyle(PhoneTheme.accent)
+                            Text("$").scaledFont(13, weight: .semibold, design: .monospaced, relativeTo: .footnote).foregroundStyle(PhoneTheme.accent)
                             ConversationText(rich: CodeHighlight.shellLine(PhoneConversation.visible(command), size: 13), wraps: false)
                         }
                         .padding(10)

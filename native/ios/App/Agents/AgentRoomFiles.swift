@@ -98,6 +98,7 @@ struct AgentRoomFilesSheet: View {
                 }
             }
         }
+        .disclosureGroupStyle(.automatic)
         .disabled(locating != nil)
         .scrollContentBackground(.hidden)
         .refreshable { reload() }

@@ -88,8 +88,8 @@ private struct MermaidPreview: View {
                     MermaidCanvas(diagram: current, expanded: false)
                 } else if showing {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 12).fill(PhoneTheme.sunken)
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line, lineWidth: 0.5))
+                        RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).fill(PhoneTheme.sunken)
+                            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                         ProgressView("正在绘制图表…").font(.caption).foregroundStyle(PhoneTheme.muted)
                     }
                     .frame(maxWidth: .infinity).frame(height: placeholderHeight)

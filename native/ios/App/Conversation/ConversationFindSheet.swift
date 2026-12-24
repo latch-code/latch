@@ -71,7 +71,7 @@ struct ConversationFindSheet: View {
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(PhoneTheme.muted).accessibilityHidden(true)
-            TextField("查找提问或回复", text: $query).font(.body)
+            TextField("查找提问或回复", text: $query).font(.subheadline)
                 .focused($focused).autocorrectionDisabled().textInputAutocapitalization(.never)
                 .submitLabel(.search).onSubmit { focused = false }
             if !query.isEmpty {
@@ -81,8 +81,7 @@ struct ConversationFindSheet: View {
                 }.buttonStyle(.plain)
             }
         }
-        .padding(.leading, PhoneSpace.m).padding(.trailing, PhoneSpace.xs).frame(minHeight: 44)
-        .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .phoneSearchField()
         .padding(.horizontal, PhoneSpace.page).padding(.top, PhoneSpace.xs).padding(.bottom, PhoneSpace.s)
         .onChange(of: term) { _, _ in result = nil }
     }

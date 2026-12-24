@@ -98,6 +98,29 @@ struct HintButton: View {
     }
 }
 
+/** A few words under a control, which open the whole explanation: the words say what matters, ⓘ says there is more. */
+struct HintLine: View {
+    let words: String
+    let text: String
+    @State private var shown = false
+    var body: some View {
+        Button { shown = true } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(words).font(PhoneTheme.caption).multilineTextAlignment(.leading)
+                Image(systemName: "info.circle").font(PhoneIcon.mark).accessibilityHidden(true)
+            }
+            .foregroundStyle(PhoneTheme.muted)
+            .contentShape(Rectangle().inset(by: -10))
+        }
+        .buttonStyle(PhonePressStyle(scale: 1))
+        .accessibilityHint("查看说明")
+        .popover(isPresented: $shown) {
+            Text(text).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).padding(14).frame(idealWidth: 280)
+                .fixedSize(horizontal: false, vertical: true).presentationCompactAdaptation(.popover)
+        }
+    }
+}
+
 /** A smaller data scope: what is locked, with the fine print behind ⓘ. Never an empty list. */
 struct LockedAgents: View {
     var body: some View {
@@ -773,7 +796,7 @@ private struct AgentList: View {
             selectionCoordinator.noteSelectionActivated()
             model.selectAgentRoom(room.id)
         } label: {
-            PhoneNavigationLabel {
+            PhoneNavigationLabel(systemImage: nil) {
                 HStack(spacing: 12) {
                     AgentFace(avatar: speakerAvatar, size: 32, face: .running)
                     VStack(alignment: .leading, spacing: 3) {
@@ -1163,7 +1186,7 @@ private struct AgentList: View {
         Button {
             model.selectAgent(topic.owner, topic: topic.id)
         } label: {
-            PhoneNavigationLabel {
+            PhoneNavigationLabel(systemImage: nil) {
                 HStack(spacing: 12) {
                     AgentFace(avatar: topic.ownerAvatar, size: 32, face: .running)
                     VStack(alignment: .leading, spacing: 3) {
@@ -1199,7 +1222,7 @@ private struct AgentList: View {
                 model.selectAgent(handoff.owner, topic: handoff.sourceSessionId)
             }
         } label: {
-            PhoneNavigationLabel {
+            PhoneNavigationLabel(systemImage: nil) {
                 HStack(spacing: 12) {
                     AgentFace(avatar: handoff.ownerAvatar, size: 32, face: .running)
                     VStack(alignment: .leading, spacing: 3) {
@@ -1363,7 +1386,7 @@ private struct AgentList: View {
         switch entry {
         case let .reply(item, agentName, avatar):
             Button { reply = item.target } label: {
-                PhoneNavigationLabel {
+                PhoneNavigationLabel(systemImage: nil) {
                     HStack(spacing: 12) {
                         AgentFace(avatar: avatar, size: 34, face: .waiting)
                         VStack(alignment: .leading, spacing: 3) {
@@ -1391,7 +1414,7 @@ private struct AgentList: View {
             Button {
                 model.selectAgent(topic.owner, topic: topic.id)
             } label: {
-                PhoneNavigationLabel {
+                PhoneNavigationLabel(systemImage: nil) {
                     HStack(spacing: 12) {
                         AgentFace(avatar: topic.ownerAvatar, size: 34, face: topic.face)
                         VStack(alignment: .leading, spacing: 3) {
@@ -1419,7 +1442,7 @@ private struct AgentList: View {
             .buttonStyle(.plain)
 
         case let .delegated(task):
-            DelegatedTaskRow(task: task)
+            DelegatedTaskRow(task: task, listed: true)
 
         case let .handoff(handoff):
             Button {
@@ -1429,7 +1452,7 @@ private struct AgentList: View {
                     model.selectAgent(handoff.owner, topic: handoff.sourceSessionId)
                 }
             } label: {
-                PhoneNavigationLabel {
+                PhoneNavigationLabel(systemImage: nil) {
                     HStack(spacing: 12) {
                         AgentFace(avatar: handoff.ownerAvatar, size: 34, face: .waiting)
                         VStack(alignment: .leading, spacing: 3) {
@@ -1453,7 +1476,7 @@ private struct AgentList: View {
             Button {
                 model.selectAgent(proposal.owner, mode: .home)
             } label: {
-                PhoneNavigationLabel {
+                PhoneNavigationLabel(systemImage: nil) {
                     HStack(spacing: 12) {
                         AgentFace(avatar: proposal.ownerAvatar, size: 34, face: .waiting)
                         VStack(alignment: .leading, spacing: 3) {
@@ -1466,9 +1489,7 @@ private struct AgentList: View {
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 6)
-                        Text("去主页")
-                            .font(PhoneTheme.caption.weight(.medium))
-                            .foregroundStyle(PhoneTheme.amber)
+                        ToneWord(word: "去主页", tone: .warn)
                     }
                 }
             }
@@ -1483,7 +1504,7 @@ private struct AgentList: View {
                 selectionCoordinator.noteSelectionActivated()
                 model.selectAgentRoom(room.id)
             } label: {
-                PhoneNavigationLabel {
+                PhoneNavigationLabel(systemImage: nil) {
                     HStack(spacing: 12) {
                         AgentFace(avatar: avatar, size: 34, face: face)
                         VStack(alignment: .leading, spacing: 3) {
@@ -1533,7 +1554,7 @@ struct RoomAvatarCollageView: View, @MainActor Equatable {
                 .fill(PhoneTheme.sunken)
                 .overlay(
                     RoundedRectangle(cornerRadius: corner, style: .continuous)
-                        .stroke(PhoneTheme.line, lineWidth: 0.75)
+                        .stroke(PhoneTheme.line, lineWidth: PhoneSurface.border)
                 )
             if count == 0 {
                 Image(systemName: "bubble.left.and.bubble.right")
@@ -1672,15 +1693,7 @@ private struct UnifiedIMRowView: View, @MainActor Equatable {
                         .lineLimit(1)
                     if item.kind == .room {
                         Text("群")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(PhoneTheme.muted)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .stroke(PhoneTheme.line, lineWidth: 0.5)
-                            )
+                            .phoneMark()
                     }
                     if item.kind == .room, let room = item.room, !room.remoteHosts.isEmpty {
                         Image(systemName: "desktopcomputer")
@@ -1722,11 +1735,7 @@ private struct UnifiedIMRowView: View, @MainActor Equatable {
                     }
                     if let row = item.row, row.activeDelegatedCount > 0 {
                         Text("代码 \(row.activeDelegatedCount)")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(connected && row.delegatedNeedsAttention ? PhoneTheme.amber : PhoneTheme.muted)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(PhoneTheme.sunken, in: Capsule())
+                            .phoneMark(connected && row.delegatedNeedsAttention ? PhoneTheme.amber : nil)
                             .fixedSize()
                     }
                 }
@@ -1810,7 +1819,7 @@ private struct LarkConversationRowView: View, @MainActor Equatable {
     }
 
     var body: some View {
-        PhoneNavigationLabel {
+        PhoneNavigationLabel(systemImage: nil) {
             HStack(alignment: .top, spacing: 12) {
                 AgentFace(avatar: topic.ownerAvatar, size: 38, still: true)
                     .padding(.top, 2)
@@ -2059,7 +2068,7 @@ struct MemoryEditor: View {
         VStack(alignment: .leading, spacing: 12) {
                 LocalTextEditor(text: $draft.text, placeholder: draft.memory == nil ? "新记忆" : "修改记忆", maximumLines: 10)
                     .padding(14).frame(minHeight: 140, alignment: .topLeading)
-                    .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 16))
+                    .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
                     .disabled(write != nil)
                 if draft.text.count > PhoneMemoryWrite.maximum { Text("最多 \(PhoneMemoryWrite.maximum) 字").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
                 if let state { WriteNotice(state: state, retry: { save() }, reload: { saved(); dismiss() }, held: write.flatMap { held in model.pending.first { $0.requestId == held.requestId } }) }
@@ -2110,7 +2119,7 @@ struct NotYet: View {
     var body: some View {
         HStack(spacing: 6) {
             Text(text).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-            Text("尚未实现").font(.system(size: 11, weight: .medium)).foregroundStyle(PhoneTheme.muted)
+            Text("尚未实现").scaledFont(11, weight: .medium, relativeTo: .caption2).foregroundStyle(PhoneTheme.muted)
                 .padding(.horizontal, 6).padding(.vertical, 2).overlay(Capsule().stroke(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border))
             HintButton(label: "在哪里修改", text: "在网页或桌面端修改。")
         }.padding(.top, 8)
@@ -2223,7 +2232,7 @@ struct AgentSettingsSection: View {
     private func field<Value: View>(_ label: String, @ViewBuilder value: () -> Value) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-            value().font(.system(size: 15)).foregroundStyle(PhoneTheme.ink).frame(maxWidth: .infinity, alignment: .leading)
+            value().scaledFont(15, relativeTo: .subheadline).foregroundStyle(PhoneTheme.ink).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

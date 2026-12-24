@@ -596,7 +596,7 @@ struct NewSessionConversationView: View {
 
                     VStack(spacing: 14) {
                         ZStack {
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous)
                                 .fill(PhoneTheme.bubble)
                                 .frame(width: 56, height: 56)
                             if choice.harnessId != nil {
@@ -691,7 +691,7 @@ struct NewSessionConversationView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(PhoneTheme.raised, in: Capsule())
-                    .overlay(Capsule().strokeBorder(PhoneTheme.line, lineWidth: 0.5))
+                    .overlay(Capsule().strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
                 }
             }
             .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 24)

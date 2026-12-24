@@ -31,16 +31,19 @@ struct PhoneActionLabel: View {
 
 /** Use for custom rows. A standard List NavigationLink already draws its disclosure indicator. */
 struct PhoneNavigationLabel<Content: View>: View {
-    var systemImage = "chevron.forward"
+    /** Nil on a row of a list of chats, where every row opens and the end of the row says its state. */
+    var systemImage: String? = "chevron.forward"
     @ViewBuilder let content: Content
 
     var body: some View {
         HStack(spacing: 12) {
             content.frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: systemImage)
-                .font(.footnote.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
-                .fixedSize()
-                .accessibilityHidden(true)
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(PhoneIcon.disclosure).foregroundStyle(PhoneTheme.muted)
+                    .fixedSize()
+                    .accessibilityHidden(true)
+            }
         }
         .frame(minHeight: 44)
         .contentShape(Rectangle())
@@ -619,5 +622,53 @@ struct PhoneCompactSidebarAppearanceBridge: UIViewControllerRepresentable {
             }
             return false
         }
+    }
+}
+
+/**
+ * A fold on a page or in a card: the whole heading opens it, and its arrow is the grey one every other row draws. Set at
+ * the root; a fold that is a row of a system list keeps the list's own.
+ */
+struct PhoneFoldStyle: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View { PhoneFold(configuration: configuration) }
+}
+
+private struct PhoneFold: View {
+    let configuration: DisclosureGroupStyleConfiguration
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
+
+    var body: some View {
+        let open = configuration.isExpanded
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { configuration.isExpanded.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    configuration.label.foregroundStyle(.tint).multilineTextAlignment(.leading)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.down")
+                        .font(PhoneIcon.disclosure).foregroundStyle(PhoneTheme.muted).frame(width: 12)
+                        .rotationEffect(.degrees(open ? 0 : layoutDirection == .rightToLeft ? 90 : -90))
+                        .accessibilityHidden(true)
+                }
+                // A caption's heading is shorter than a finger: the row keeps the height of the tool rows beside it, and the
+                // target reaches past it.
+                .frame(minHeight: 24)
+                .contentShape(Rectangle().inset(by: -10))
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(open ? "已展开" : "已折叠")
+            if open { configuration.content.transition(.opacity) }
+        }
+        // What unfolds shows only as far as the fold has grown, never over the row below it.
+        .clipShape(PhoneFoldEdge())
+    }
+}
+
+/** Cuts at the bottom only: a card's edge and shadow at the sides stay whole. */
+private struct PhoneFoldEdge: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: rect.minX - 20, y: rect.minY - 20, width: rect.width + 40, height: rect.height + 21))
     }
 }

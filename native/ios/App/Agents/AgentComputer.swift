@@ -313,7 +313,7 @@ struct ComputerSection: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 4) {
                 Image(systemName: "exclamationmark.triangle").font(PhoneIcon.mark).foregroundStyle(PhoneTheme.amberIcon)
-                Text("错过 \(view.missedTotal) 次").font(.system(size: 13, weight: .medium)).foregroundStyle(PhoneTheme.amber)
+                Text("错过 \(view.missedTotal) 次").scaledFont(13, weight: .medium, relativeTo: .footnote).foregroundStyle(PhoneTheme.amber)
                 HintButton(label: "错过的时间", text: "Mac 睡眠、关机或 Latch 没有运行时，定时任务不会运行，醒来后也不补跑。")
             }
             ForEach(view.missed) { group in missedRow(group) }
@@ -388,11 +388,7 @@ struct NotificationSection: View {
         let current = settingsQueue.notifications(fallback: PhoneAgentComputer.notifications(agent))
         let locked = !model.canRun || !model.transportReady || !model.pending.isEmpty || settingsQueue.heldWrite != nil
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .top, spacing: 4) {
-                Text("适用于桌面端和浏览器通知，也适用于 iPhone 和 iPad 的锁屏提醒。")
-                    .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                HintButton(label: "通知范围", text: "这些开关适用于这个 Agent 的话题和定时运行通知。iPhone 和 iPad 需要在「设置 › 通知」中为这台电脑开启锁屏提醒。完成和异常提醒还需打开「会话完成或异常时锁屏提醒」。")
-            }
+            HintLine(words: "也用于 iPhone 和 iPad 的锁屏提醒", text: "这些开关适用于这个 Agent 的话题和定时运行通知，在桌面端和浏览器同样生效。iPhone 和 iPad 需要在「设置 › 通知」中为这台电脑开启锁屏提醒。完成和异常提醒还需打开「会话完成或异常时锁屏提醒」。")
             ForEach(PhoneNotificationKind.allCases, id: \.self) { kind in
                 AgentSwitch(title: kind.label, on: current[kind] ?? true, working: false, locked: locked) { on in
                     var next = current

@@ -46,7 +46,7 @@ struct FileEditorView: View {
                     Text(failure).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).padding(.vertical, 8)
                 }
                 TextEditor(text: $text)
-                    .font(.system(size: 13, design: .monospaced)).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    .scaledFont(13, design: .monospaced, relativeTo: .footnote).autocorrectionDisabled().textInputAutocapitalization(.never)
                     .scrollContentBackground(.hidden).padding(.horizontal, 8).disabled(unknown)
             }
             .background(PhoneTheme.canvas)

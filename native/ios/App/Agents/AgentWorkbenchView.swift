@@ -291,11 +291,7 @@ struct AgentWorkbenchView: View {
             }
             Text(text).lineLimit(1)
         }
-        .font(.caption.weight(.medium))
-        .foregroundStyle(amber ? PhoneTheme.amber : muted ? PhoneTheme.muted : PhoneTheme.ink2)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(PhoneTheme.bubble, in: Capsule())
+        .phoneMark(amber ? PhoneTheme.amber : muted ? nil : PhoneTheme.ink2, .header)
     }
 
     private func locationWords(_ entry: PhoneAgentEntry) -> (icon: String, name: String)? {
@@ -602,7 +598,7 @@ struct AgentWorkbenchView: View {
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
                             .frame(minHeight: 44)
-                            .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
@@ -894,7 +890,7 @@ struct AgentTopicsSheet: View {
                                             }
                                         } label: {
                                             VStack(alignment: .leading, spacing: 4) {
-                                                Text(verbatim: PhoneConversation.visible(source.latest.title)).font(PhoneTheme.row)
+                                                Text(verbatim: PhoneConversation.visible(source.latest.title)).font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
                                                 HStack(spacing: 6) {
                                                     Text(source.latest.kindWords ?? "飞书")
                                                     LarkGroupStatus(group: source)
@@ -903,7 +899,7 @@ struct AgentTopicsSheet: View {
                                             }
                                             .frame(minHeight: 44)
                                         }
-                                        .tint(PhoneTheme.ink)
+                                        .tint(PhoneTheme.muted)
                                     } else {
                                         topicButton(topic, title: sources[topic.id]?.latest.title, kind: sources[topic.id]?.latest.kindWords)
                                     }
@@ -919,6 +915,7 @@ struct AgentTopicsSheet: View {
                 }
             }
             .listStyle(.plain)
+            .disclosureGroupStyle(.automatic)
             .listSectionSeparator(.hidden)
             .scrollContentBackground(.hidden)
             .background(PhoneTheme.canvas)
@@ -947,7 +944,7 @@ struct AgentTopicsSheet: View {
             openTopic(topic.owner, topic.id)
             dismiss()
         } label: {
-            PhoneNavigationLabel {
+            PhoneNavigationLabel(systemImage: nil) {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {

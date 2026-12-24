@@ -70,8 +70,8 @@ struct ConversationHostNotice: View {
         }
         .padding(.horizontal, 12)
         .frame(minHeight: 36)
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: 0.5))
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
         .padding(.horizontal, 16)
         .accessibilityElement(children: .combine)
     }
@@ -87,7 +87,7 @@ struct ConversationUpdatingMark: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .background(PhoneTheme.raised, in: Capsule())
-        .overlay(Capsule().strokeBorder(PhoneTheme.line, lineWidth: 0.5))
+        .overlay(Capsule().strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
         .accessibilityElement(children: .combine)
     }
 }

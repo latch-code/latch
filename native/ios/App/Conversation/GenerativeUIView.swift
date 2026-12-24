@@ -40,10 +40,7 @@ struct GenerativeUIFenceView: View {
                         .foregroundStyle(PhoneTheme.ink)
                     Spacer()
                     Text(isWidget ? "交互画布" : "交互视图")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(PhoneTheme.muted)
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(PhoneTheme.sunken, in: Capsule())
+                        .phoneMark()
                 }
                 RoundedRectangle(cornerRadius: 6).fill(PhoneTheme.sunken).frame(height: 16)
                 RoundedRectangle(cornerRadius: 6).fill(PhoneTheme.sunken).frame(width: 160, height: 16)
@@ -117,11 +114,7 @@ private struct GenerativeUICardView: View {
                             .foregroundStyle(PhoneTheme.ink)
                         if title != badge {
                             Text(badge)
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(PhoneTheme.muted)
-                                .padding(.horizontal, 7).padding(.vertical, 2)
-                                .background(PhoneTheme.raised, in: Capsule())
-                                .overlay(Capsule().stroke(PhoneTheme.line, lineWidth: 0.5))
+                                .phoneMark()
                         }
                         if streaming {
                             ProgressView().scaleEffect(0.7)
@@ -211,7 +204,7 @@ private struct WidgetFallbackView: View {
                 .foregroundStyle(PhoneTheme.muted)
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
             if !rawHTML.isEmpty {
                 HStack(spacing: 10) {
                     Button(showCode ? "收起源码" : "查看源码") { showCode.toggle() }
@@ -226,7 +219,7 @@ private struct WidgetFallbackView: View {
                     }
                     .frame(maxHeight: 220)
                     .padding(10)
-                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
+                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
                 }
             }
         }
@@ -285,8 +278,8 @@ private struct DeclarativeUIView: View {
                     }
                 }
                 .padding(10)
-                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border))
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).strokeBorder(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border))
             }
 
             if let feedback {
@@ -379,8 +372,8 @@ private struct DeclarativeUIView: View {
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(toneColor(tone).opacity(0.35), lineWidth: PhoneSurface.border))
+            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).strokeBorder(toneColor(tone).opacity(0.35), lineWidth: PhoneSurface.border))
 
         case let .metrics(items, _):
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 8)], spacing: 8) {
@@ -407,8 +400,8 @@ private struct DeclarativeUIView: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(PhoneTheme.line, lineWidth: 0.5))
+                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+                    .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                 }
             }
 
@@ -429,8 +422,8 @@ private struct DeclarativeUIView: View {
                     if idx < items.count - 1 { Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider) }
                 }
             }
-            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(PhoneTheme.line, lineWidth: 0.5))
+            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
 
         case let .controls(items, _):
             VStack(alignment: .leading, spacing: 10) {
@@ -439,8 +432,8 @@ private struct DeclarativeUIView: View {
                 }
             }
             .padding(10)
-            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(PhoneTheme.line, lineWidth: 0.5))
+            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
 
         case let .table(caption, columns, rows, sortable, searchable, selectBind, selectKey, _):
             NativeTableBlockView(
@@ -488,10 +481,7 @@ private struct DeclarativeUIView: View {
                             Spacer()
                             if let badge = item.badge {
                                 Text(badge)
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(item.tone.map(toneColor) ?? PhoneTheme.muted)
-                                    .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(PhoneTheme.raised, in: Capsule())
+                                    .phoneMark(item.tone.map(toneColor))
                             }
                         }
                         if let detail = item.detail {
@@ -504,8 +494,8 @@ private struct DeclarativeUIView: View {
                     if idx < items.count - 1 { Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider) }
                 }
             }
-            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(PhoneTheme.line, lineWidth: 0.5))
+            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
 
         case let .code(language, text, _):
             MarkdownCode(code: text, language: language, arriving: false, cached: true)
@@ -732,8 +722,8 @@ private struct NativeDiffBlockView: View {
             }
             .frame(maxHeight: 260)
         }
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(PhoneTheme.line, lineWidth: 0.5))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
+        .clipShape(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
     }
 }
 
@@ -780,7 +770,7 @@ private struct NativeTableBlockView: View {
             }
             if searchable || rows.count > 8 {
                 TextField("筛选表格…", text: $query)
-                    .textFieldStyle(.roundedBorder)
+                    .phoneField()
                     .font(.caption)
             }
             ScrollView(.horizontal, showsIndicators: false) {
@@ -843,8 +833,8 @@ private struct NativeTableBlockView: View {
                         }
                     }
                 }
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(PhoneTheme.line, lineWidth: 0.5))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
+                .clipShape(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
             }
         }
     }
@@ -1144,7 +1134,7 @@ private struct NativeCollapseBlockView: View {
         .font(.subheadline.weight(.medium))
         .foregroundStyle(PhoneTheme.ink)
         .padding(10)
-        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
     }
 }
 
@@ -1193,7 +1183,7 @@ private struct NativeFormBlockView: View {
                             get: { texts[field.id] ?? "" },
                             set: { texts[field.id] = $0 }
                         ))
-                        .textFieldStyle(.roundedBorder)
+                        .phoneField()
                         .font(.subheadline)
                     case .range:
                         if let domain = LatchUISliderDomain(min: field.min, max: field.max, step: field.step) {
@@ -1244,7 +1234,7 @@ private struct NativeFormBlockView: View {
                 .buttonStyle(PhoneActionStyle(.primary))
         }
         .padding(10)
-        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
     }
 
     private func submit() {

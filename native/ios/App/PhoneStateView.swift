@@ -370,7 +370,7 @@ struct PhoneLoadingSkeleton: View {
                             // Calm user bubble + assistant reply blocks.
                             HStack {
                                 Spacer(minLength: 80)
-                                RoundedRectangle(cornerRadius: 16).fill(PhoneTheme.bubble).frame(width: 190, height: 38)
+                                RoundedRectangle(cornerRadius: PhoneSurface.Radius.bubble).fill(PhoneTheme.bubble).frame(width: 190, height: 38)
                             }
                             VStack(alignment: .leading, spacing: 10) {
                                 RoundedRectangle(cornerRadius: 5).fill(PhoneTheme.bubble).frame(maxWidth: .infinity).frame(height: 14)
@@ -379,7 +379,7 @@ struct PhoneLoadingSkeleton: View {
                             }
                             HStack {
                                 Spacer(minLength: 110)
-                                RoundedRectangle(cornerRadius: 16).fill(PhoneTheme.bubble).frame(width: 150, height: 36)
+                                RoundedRectangle(cornerRadius: PhoneSurface.Radius.bubble).fill(PhoneTheme.bubble).frame(width: 150, height: 36)
                             }
                             VStack(alignment: .leading, spacing: 10) {
                                 RoundedRectangle(cornerRadius: 5).fill(PhoneTheme.bubble).frame(maxWidth: .infinity).frame(height: 14)

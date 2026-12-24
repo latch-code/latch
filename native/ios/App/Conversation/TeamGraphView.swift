@@ -445,8 +445,8 @@ private struct MemberPill: View {
             }
             if let trailingMenu { trailingMenu }
         }
-        .background(unstarted ? Color.clear : PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(border, style: StrokeStyle(lineWidth: 1, dash: outlined ? [4, 3] : []))
+        .background(unstarted ? Color.clear : PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).strokeBorder(border, style: StrokeStyle(lineWidth: 1, dash: outlined ? [4, 3] : []))
             .allowsHitTesting(false))
     }
 
@@ -468,20 +468,19 @@ private struct MemberPill: View {
                 HStack(spacing: 4) {
                     if member.held {
                         Text("已停下")
-                            .scaledFont(12, weight: .medium, relativeTo: .caption)
-                            .foregroundStyle(PhoneTheme.amber)
-                            .padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(PhoneTheme.amberIcon.opacity(0.12), in: Capsule())
+                            .phoneMark(PhoneTheme.amber)
                     } else {
                         MemberStateWord(state: member.state)
                     }
                     if member.state == "running", let started = PhoneTime.parse(member.startedAt.map(NativeJSON.string) ?? .null) {
                         TimelineView(.periodic(from: .now, by: 1)) { _ in
                             Text(PhoneTime.runClock(seconds: model.hostNow().timeIntervalSince(started)))
-                                .monospacedDigit().scaledFont(13, relativeTo: .footnote).foregroundStyle(PhoneTheme.accent)
+                                .monospacedDigit().scaledFont(13, relativeTo: .footnote).foregroundStyle(PhoneTheme.accentText).lineLimit(1)
                         }
                     }
                 }
+                // The name gives way first: a clock that wraps would change the row's height as it counts.
+                .fixedSize()
             }
             if let blocker = member.blocker {
                 Text("需要决定：" + PhoneConversation.visible(blocker)).scaledFont(13, relativeTo: .footnote)
@@ -500,7 +499,7 @@ private struct MemberPill: View {
         .padding(.horizontal, 12).padding(.vertical, 6)
         .frame(maxWidth: .infinity, minHeight: TeamRail.row, alignment: .leading)
         .contentShape(Rectangle())
-        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .contentShape(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
         .accessibilityElement(children: .contain)
         .accessibilityLabel([member.name, member.title, model.engineName(member.harnessId), member.held ? "已停下" : PhoneTeamReturn.words(member.state), member.line]
             .compactMap { $0.map(PhoneConversation.visible) }.filter { !$0.isEmpty }.joined(separator: "，"))

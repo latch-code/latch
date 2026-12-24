@@ -2,14 +2,16 @@ import SwiftUI
 
 /**
  * What every surface is drawn with, so two of a kind look the same wherever they are. Corners: `tag` for a mark inside
- * a line of text, `control` for a field or a well inside a card, `card` for a card, `panel` for what floats over the
- * page, `dock` for the input. A button, chip or pill that stands alone is a capsule.
+ * a line of text, `control` for a field or a well inside a card, `card` for a card or a picture, `bubble` for a message,
+ * `panel` for what floats over the page or holds cards, `dock` for the input. A button, chip, pill or search field that
+ * stands alone is a capsule.
  */
 enum PhoneSurface {
     enum Radius {
         static let tag: CGFloat = 6
         static let control: CGFloat = 10
         static let card: CGFloat = 14
+        static let bubble: CGFloat = 18
         static let panel: CGFloat = 18
         static let dock: CGFloat = 26
     }
@@ -60,6 +62,64 @@ private struct PhoneLift: ViewModifier {
 extension View {
     /** The one shadow of its level. Put it on the filled shape, under the border. */
     func phoneLift(_ lift: PhoneSurface.Lift) -> some View { modifier(PhoneLift(lift: lift)) }
+}
+
+/** A mark's place: beside a row's title, or the one mark of a page's or a card's own heading. */
+enum PhoneMarkSize { case row, header }
+
+private struct PhoneMark: ViewModifier {
+    let tint: Color?
+    let size: PhoneMarkSize
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let dark = colorScheme == .dark
+        content
+            .font((size == .row ? Font.caption2 : .caption).weight(.medium))
+            .foregroundStyle(tint ?? PhoneTheme.muted)
+            .lineLimit(1)
+            .padding(.horizontal, size == .row ? 6 : 8)
+            .padding(.vertical, size == .row ? 2 : 3)
+            .background((tint ?? PhoneTheme.ink).opacity(tint == nil ? (dark ? 0.10 : 0.055) : (dark ? 0.20 : 0.12)), in: Capsule())
+    }
+}
+
+private struct PhoneTag: ViewModifier {
+    let code: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        content
+            .font(code ? .caption2.monospaced() : .caption2)
+            .foregroundStyle(PhoneTheme.ink2)
+            .lineLimit(1)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(PhoneTheme.ink.opacity(colorScheme == .dark ? 0.10 : 0.055), in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.tag, style: .continuous))
+    }
+}
+
+extension View {
+    /**
+     * A state, a kind or a count written beside a title: a few words in a capsule washed with their own colour, or with
+     * the ink when the colour says nothing. The wash reads on any surface, so it needs no ring.
+     */
+    func phoneMark(_ tint: Color? = nil, _ size: PhoneMarkSize = .row) -> some View { modifier(PhoneMark(tint: tint, size: size)) }
+
+    /** A name somebody gave, beside other text: a tag, or with `code` a branch, a path or a command. */
+    func phoneTag(code: Bool = false) -> some View { modifier(PhoneTag(code: code)) }
+
+    /** A text field a person writes in, on a page or in a card. */
+    func phoneField() -> some View {
+        let shape = RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous)
+        return textFieldStyle(.plain).padding(10).background(PhoneTheme.sunken, in: shape)
+            .overlay { shape.strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border).allowsHitTesting(false) }
+    }
+
+    /** The one shape of a search field on a page or a sheet. */
+    func phoneSearchField() -> some View {
+        padding(.leading, 14).padding(.trailing, 4).frame(minHeight: 44).background(PhoneTheme.bubble, in: Capsule())
+    }
 }
 
 /**

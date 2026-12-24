@@ -17,7 +17,7 @@ struct ToneWord: View {
     let word: String
     let tone: PhoneTone
     var body: some View {
-        Text(word).font(.system(size: 12, weight: .medium)).foregroundStyle(tone.color).lineLimit(1)
+        Text(word).scaledFont(12, weight: .medium, relativeTo: .caption).foregroundStyle(tone.color).lineLimit(1)
     }
 }
 
@@ -66,7 +66,7 @@ struct ResultCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "alarm").font(PhoneIcon.leading).foregroundStyle(PhoneTheme.muted)
-                Text("定时").font(.system(size: 13, weight: .semibold)).foregroundStyle(PhoneTheme.ink)
+                Text("定时").scaledFont(13, weight: .semibold, relativeTo: .footnote).foregroundStyle(PhoneTheme.ink)
                 Text(result.name).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).lineLimit(1)
                 Spacer(minLength: 4)
                 if let at = PhoneTime.parse(.string(result.at)) { Text(PhoneTime.message(at)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
@@ -389,7 +389,7 @@ struct ActivitySection: View {
         VStack(alignment: .leading, spacing: 10) {
             PagedFrame(pages: pages, empty: "还没有动态", retry: reload, more: { Task { await pages.more(model, owner: owner, part: "activity") } }) {
                 ForEach(Array(PhoneActivity.bucketed(pages.read.rows).enumerated()), id: \.offset) { _, bucket in
-                    Text(bucket.label).font(.system(size: 12, weight: .medium)).foregroundStyle(PhoneTheme.muted).padding(.top, 4)
+                    Text(bucket.label).scaledFont(12, weight: .medium, relativeTo: .caption).foregroundStyle(PhoneTheme.muted).padding(.top, 4)
                     ForEach(bucket.rows) { row in
                         rowView(row)
                         Divider().overlay(PhoneTheme.line)

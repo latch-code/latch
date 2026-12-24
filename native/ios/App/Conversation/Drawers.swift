@@ -157,8 +157,8 @@ struct ApprovalDrawer: View {
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line, lineWidth: 0.5))
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
             } else if let command {
                 if let asker = approval["subagent"].string { Text("子 Agent \(PhoneConversation.visible(asker, preservingLayout: false))").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 Label("运行命令", systemImage: "terminal").font(PhoneTheme.body.weight(.medium)).foregroundStyle(PhoneTheme.ink)
@@ -252,7 +252,7 @@ struct ApprovalDrawer: View {
                             LocalTextEditor(text: $note.text, placeholder: "拒绝并说明改做什么…", maximumLines: 4, focused: $noteFocused)
                             if note.text.isEmpty { PromptHint(text: "拒绝并说明改做什么…") }
                         }
-                        .padding(10).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12)).disabled(rejecting)
+                        .padding(10).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control)).disabled(rejecting)
                         // Focus is refused in the update that inserts the editor, and while the 更多 menu is still closing.
                         .task {
                             try? await Task.sleep(for: .milliseconds(400))
@@ -522,7 +522,7 @@ struct QuestionDrawer: View {
                 persistDraft()
             }), placeholder: label)
                 .accessibilityLabel(label)
-                .padding(10).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
+                .padding(10).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
             if let problem = PhoneQuestionField.problem(item, text: other[id] ?? "") {
                 Text(problem).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
             }
@@ -568,11 +568,7 @@ struct AttachmentCountPill: View {
                 .monospacedDigit()
                 .lineLimit(1)
         }
-        .foregroundStyle(emphasized ? PhoneTheme.ink2 : PhoneTheme.muted)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(PhoneTheme.sunken, in: Capsule())
-        .overlay(Capsule().strokeBorder(PhoneTheme.line, lineWidth: 0.5))
+        .phoneMark(emphasized ? PhoneTheme.ink2 : nil)
         .fixedSize()
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(count) 个附件")
@@ -682,11 +678,8 @@ struct QueueChips: View {
                     .font(PhoneTheme.caption.weight(.semibold))
                     .foregroundStyle(PhoneTheme.ink2)
                 Text("\(items.count)")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(PhoneTheme.ink2)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(PhoneTheme.sunken, in: Capsule())
+                    .monospacedDigit()
+                    .phoneMark()
                     .fixedSize()
                 Spacer(minLength: 4)
                 if let alert {
@@ -761,7 +754,7 @@ struct QueueChips: View {
                 .foregroundStyle(PhoneTheme.muted)
                 .frame(width: 22, height: 22)
                 .background(PhoneTheme.sunken, in: Circle())
-                .overlay(Circle().strokeBorder(PhoneTheme.line, lineWidth: 0.5))
+                .overlay(Circle().strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 if !caption.isEmpty || item["textClipped"].bool {

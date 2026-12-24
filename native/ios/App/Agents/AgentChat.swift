@@ -737,7 +737,7 @@ private struct NewTopicView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(PhoneTheme.raised, in: Capsule())
-                    .overlay(Capsule().strokeBorder(PhoneTheme.line, lineWidth: 0.5))
+                    .overlay(Capsule().strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
                 }
                 .frame(maxWidth: 760, alignment: .leading)
                 .padding(.horizontal, 16)
@@ -767,12 +767,7 @@ private struct NewTopicView: View {
                         FlowChips {
                             ForEach(caps, id: \.self) { cap in
                                 Text(cap)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(PhoneTheme.ink2)
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 4)
-                                    .background(PhoneTheme.sunken, in: Capsule())
-                                    .overlay(Capsule().stroke(PhoneTheme.line, lineWidth: 0.5))
+                                    .phoneMark(PhoneTheme.ink2, .header)
                             }
                         }
                     }
@@ -797,9 +792,9 @@ private struct NewTopicView: View {
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 10)
                                     .frame(minHeight: 44)
-                                    .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
                                     .overlay(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous)
                                             .stroke(PhoneTheme.line, lineWidth: PhoneSurface.border)
                                     )
                                 }
@@ -1141,6 +1136,14 @@ private struct NewTopicView: View {
     }
 }
 
+/** The warning's words sit in a mark; ordinary words stand as plain text. */
+private struct WarningMark: ViewModifier {
+    let shown: Bool
+    func body(content: Content) -> some View {
+        if shown { content.phoneMark(PhoneTheme.amber, .header) } else { content }
+    }
+}
+
 private struct HelperPermissionLine: View {
     let name: String
     let note: PhoneHelperPermission?
@@ -1158,9 +1161,7 @@ private struct HelperPermissionLine: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(warn ? PhoneTheme.amber : PhoneTheme.muted)
             }
-            .padding(.horizontal, warn ? 8 : 0)
-            .padding(.vertical, warn ? 3 : 0)
-            .background(warn ? PhoneTheme.amber.opacity(0.11) : Color.clear, in: Capsule())
+            .modifier(WarningMark(shown: warn))
             HintButton(label: "做事前与本机能力", text: (note?.words == "权限没确认" ? "Latch 说不准它动手前会不会问你。" : note?.words == "不先问你" ? "它动手前不问你。" : "") + "它能读写本机文件、运行命令，Latch 不隔离它。")
             Spacer(minLength: 0)
         }

@@ -263,10 +263,7 @@ private struct SubagentDetail: View {
                     HStack(spacing: 6) {
                         ForEach(Array(tags.enumerated()), id: \.offset) { _, tag in
                             Text(tag)
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(PhoneTheme.ink2)
-                                .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(PhoneTheme.sunken, in: Capsule())
+                                .phoneMark()
                         }
                     }
                 }
@@ -355,7 +352,7 @@ private struct SubagentDetail: View {
         .padding(.horizontal, 12).padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: 0.5))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
     }
 
     private func author(_ title: String) -> some View {
@@ -544,14 +541,9 @@ private struct SubagentToolStep: View {
                     if let stat { DiffStatText(add: stat.add, del: stat.del) }
                     if let status = Self.statuses[state] {
                         Text(status)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(state == "failed" ? PhoneTheme.red
+                            .phoneMark(state == "failed" ? PhoneTheme.red
                                 : state == "awaiting-approval" ? PhoneTheme.amber
-                                : state == "running" ? PhoneTheme.accent : PhoneTheme.muted)
-                            .padding(.horizontal, 7).padding(.vertical, 2)
-                            .background((state == "failed" ? PhoneTheme.red
-                                : state == "awaiting-approval" ? PhoneTheme.amber
-                                : state == "running" ? PhoneTheme.accent : PhoneTheme.muted).opacity(0.14), in: Capsule())
+                                : state == "running" ? PhoneTheme.accentText : nil)
                             .fixedSize()
                     }
                     if expandable {
@@ -583,7 +575,7 @@ private struct SubagentToolStep: View {
                         ConversationText(text: PhoneConversation.visible("$ " + label.object), monospaced: true, size: 12.5)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(10)
-                            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous))
                     }
                     if !output.isEmpty {
                         ScrollView {
@@ -596,7 +588,7 @@ private struct SubagentToolStep: View {
                             .padding(10)
                         }
                         .frame(maxHeight: 220)
-                        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous))
                     }
                     ForEach(Array(diffs.enumerated()), id: \.offset) { _, diff in DiffPreview(diff: diff) }
                 }

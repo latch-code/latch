@@ -264,10 +264,10 @@ struct AgentProfileSheet: View {
                 }.buttonStyle(.plain).foregroundStyle(PhoneTheme.ink)
             }
             HStack(spacing: 6) {
-                Text(entry.name).font(.system(size: 22, weight: .semibold)).foregroundStyle(PhoneTheme.ink)
+                Text(entry.name).scaledFont(22, weight: .semibold, relativeTo: .title2).foregroundStyle(PhoneTheme.ink)
                 if let words = entry.face.words { FaceWord(face: entry.face, words: words) }
             }
-            if !entry.duty.isEmpty { Text(entry.duty).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink2) }
+            if !entry.duty.isEmpty { Text(entry.duty).scaledFont(15, relativeTo: .subheadline).foregroundStyle(PhoneTheme.ink2) }
             if entry.destination == .local, !entry.available { Unavailable(reason: entry.unavailableReason) }
             else if !model.connected { Label("\(model.currentComputerName) 不在线", systemImage: "wifi.slash").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
         }
@@ -318,7 +318,7 @@ struct AgentProfileSheet: View {
     }
     private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(PhoneTheme.muted)
+            Text(title).scaledFont(13, weight: .medium, relativeTo: .footnote).foregroundStyle(PhoneTheme.muted)
             content()
         }
     }
@@ -349,7 +349,7 @@ struct ProposalRow: View {
     var body: some View {
         if proposal.refused {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("没有记下").font(.system(size: 12, weight: .medium)).foregroundStyle(PhoneTheme.red)
+                Text("没有记下").scaledFont(12, weight: .medium, relativeTo: .caption).foregroundStyle(PhoneTheme.red)
                 Text(proposal.content).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
             }.accessibilityElement(children: .combine)
         } else { row }
@@ -476,7 +476,7 @@ private struct MemorySection: View {
         VStack(alignment: .leading, spacing: 12) {
             let pending = PhoneProposals.pending(model.proposals[owner] ?? [])
             if !pending.isEmpty {
-                Text("提议").font(.system(size: 13, weight: .medium)).foregroundStyle(PhoneTheme.muted)
+                Text("提议").scaledFont(13, weight: .medium, relativeTo: .footnote).foregroundStyle(PhoneTheme.muted)
                 ForEach(pending) { ProposalRow(owner: owner, proposal: $0, compact: true, saved: reload) }
             }
             HStack(spacing: 6) {
@@ -498,7 +498,7 @@ private struct MemorySection: View {
             let deleted = PhoneMemories.deleted(detail)
             if !deleted.isEmpty {
                 HStack(spacing: 6) {
-                    Text("已删除").font(.system(size: 13, weight: .medium)).foregroundStyle(PhoneTheme.muted)
+                    Text("已删除").scaledFont(13, weight: .medium, relativeTo: .footnote).foregroundStyle(PhoneTheme.muted)
                     HintButton(label: "清除期限", text: "7 天后或按「永久清除」后不能再撤销，记忆与它的提议里不再留这段文字；话题里的对话记录不变。")
                 }.padding(.top, 8)
                 ForEach(deleted.map { ($0["memoryId"].string ?? "", $0) }, id: \.0) { deletedRow($0.1) }
@@ -662,10 +662,13 @@ private struct ConsultationPermission: View {
                     .tint(PhoneTheme.accent)
                     .font(.body.weight(.medium))
                     .disabled(locked)
-                Text(!supported ? "当前运行方式不支持主动联系其他 Agent。" : legacy
-                     ? "当前沿用之前授权的联系范围。扩大后，它也可以联系按自身权限接单的本机 Agent。"
-                     : "你直接发消息时，它可以联系其他本机 Agent。对方使用自己的模型和接单权限，会增加用量。")
-                    .font(.caption).foregroundStyle(PhoneTheme.muted)
+                if supported && !legacy {
+                    HintLine(words: "可同时咨询多位 Agent",
+                             text: "你直接发消息时，它可以联系其他本机 Agent。对方使用自己的模型和接单权限，会增加用量。")
+                } else {
+                    reason(supported ? "当前沿用之前授权的联系范围。扩大后，它也可以联系按自身权限接单的本机 Agent。"
+                                     : "当前运行方式不支持主动联系其他 Agent。")
+                }
                 if legacy && supported {
                     Button("允许联系其他本机 Agent") { setPermission(true) }.buttonStyle(PhoneActionStyle(.secondary)).disabled(locked)
                 }
@@ -674,29 +677,29 @@ private struct ConsultationPermission: View {
                                              set: { write(["useOwnPermissionsForConsultations": .bool($0)]) }))
                 .tint(PhoneTheme.accent)
                 .font(.body.weight(.medium)).disabled(locked)
-            Text(receiveDetail)
-                .font(.caption).foregroundStyle(PhoneTheme.muted)
+            if textOnly && !external { HintLine(words: "默认只回复文字", text: receiveDetail) } else { reason(receiveDetail) }
             if showsCodeDispatch && (supported || dispatchCodeOn) {
                 Toggle("允许派出代码会话", isOn: Binding(get: { dispatchCodeOn },
                                              set: { write(["canDispatchCode": .bool($0)]) }))
                     .tint(PhoneTheme.accent)
                     .font(.body.weight(.medium)).disabled(locked)
-                Text("你直接发消息时，Agent 可以在已保存项目中派发代码任务，会增加模型用量。" +
-                     (model.snapshot["catalog"]["features"]["agentBatches"].bool
-                        ? "同项目、同配置的独立工作树可按派发偏好自动启动。咨询和代码一起派发时，需确认这次分工。" : "") +
-                     (supportsAutoTeam ? "发送时可单独授权本轮自动组队。" : ""))
-                    .font(.caption).foregroundStyle(PhoneTheme.muted)
+                HintLine(words: supportsAutoTeam ? "发送时可单独授权自动组队" : "按派发设置执行",
+                         text: "你直接发消息时，Agent 可以在已保存项目中派发代码任务，会增加模型用量。" +
+                            (model.snapshot["catalog"]["features"]["agentBatches"].bool
+                                ? "同项目、同配置的独立工作树可按派发偏好自动启动。咨询和代码一起派发时，需确认这次分工。" : ""))
             }
             if supported || externalReadOn {
                 Toggle("允许外部消息查询项目会话", isOn: Binding(get: { externalReadOn },
                                                    set: { write(["canReadProjectSessionsExternally": .bool($0)]) }))
                     .tint(PhoneTheme.accent)
                     .font(.body.weight(.medium)).disabled(locked)
-                Text("开启后，从飞书等外部消息触发这位 Agent 时，可只读查询已保存项目下的代码会话状态、分支与简短摘要；不含源码全文与密钥。")
-                    .font(.caption).foregroundStyle(PhoneTheme.muted)
+                HintLine(words: "仅返回只读状态与摘要，不含源码与密钥",
+                         text: "开启后，从飞书等外部消息触发这位 Agent 时，可只读查询已保存项目下的代码会话状态、分支与简短摘要；不含源码全文与密钥。")
             }
         }
     }
+    /** What an account's own permissions mean, or why a switch cannot be used, stays in view. */
+    private func reason(_ text: String) -> some View { Text(text).font(.caption).foregroundStyle(PhoneTheme.muted) }
     private var receiveDetail: String {
         if !textOnly { return "这个 Harness 无法保证只回复文字。开启后，它可以接收委托，以你的电脑账户运行并使用聊天中允许的工具。" }
         return external ? "这个 Harness 以你的电脑账户运行。默认只回复文字，开启后可使用聊天中允许的工具。"

@@ -249,7 +249,7 @@ private struct WorkBoardSurface: View {
                                 .font(PhoneIcon.action)
                                 .foregroundStyle(PhoneTheme.ink)
                                 .frame(minWidth: 44, minHeight: 44)
-                                .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 12))
+                                .background(PhoneTheme.bubble, in: Capsule())
                         }
                         .buttonStyle(PhonePressStyle())
                         .accessibilityLabel(mode == .columns ? "切换为列表视图" : "切换为看板列视图")
@@ -335,9 +335,9 @@ private struct WorkBoardSurface: View {
             }
             .font(.subheadline)
             .foregroundStyle(count > 0 ? PhoneTheme.canvas : PhoneTheme.ink)
-            .padding(.horizontal, 11).frame(minHeight: 44)
+            .padding(.horizontal, 14).frame(minHeight: 44)
             .fixedSize(horizontal: true, vertical: false)
-            .background(count > 0 ? PhoneTheme.ink : PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 12))
+            .background(count > 0 ? PhoneTheme.ink : PhoneTheme.bubble, in: Capsule())
         }
         .buttonStyle(PhonePressStyle())
         .menuActionDismissBehavior(.disabled)
@@ -664,8 +664,8 @@ private struct WorkBoardSurface: View {
         }
         .frame(width: colWidth)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(PhoneTheme.sunken.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border).allowsHitTesting(false))
+        .background(PhoneTheme.sunken.opacity(0.55), in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.panel))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.panel).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border).allowsHitTesting(false))
     }
 
     // MARK: - Card Rendering
@@ -927,7 +927,7 @@ private struct WorkBoardSurface: View {
                 Image(systemName: "chevron.forward").font(PhoneIcon.disclosure).foregroundStyle(PhoneTheme.muted)
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
-            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
+            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1097,10 +1097,7 @@ private struct WorkBoardSurface: View {
         HStack(spacing: 5) {
             ForEach(tags.prefix(3), id: \.self) { tag in
                 Text(PhoneConversation.visible(tag))
-                    .font(.caption2).foregroundStyle(PhoneTheme.ink2)
-                    .lineLimit(1)
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.tag))
+                    .phoneTag()
             }
             if tags.count > 3 {
                 Text("+\(tags.count - 3)").font(.caption2).foregroundStyle(PhoneTheme.muted)

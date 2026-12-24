@@ -128,8 +128,8 @@ struct HelperCreateSheet: View {
             stepTab(.config, number: "2", title: "能力与配置", enabled: !locked && canAdvance)
         }
         .padding(4)
-        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
     }
 
     private func stepTab(_ target: Step, number: String, title: String, enabled: Bool) -> some View {
@@ -152,9 +152,9 @@ struct HelperCreateSheet: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
             .padding(.horizontal, 10)
-            .background(activeStep ? PhoneTheme.raised : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .background(activeStep ? PhoneTheme.raised : Color.clear, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous)
                     .stroke(activeStep ? PhoneTheme.line : Color.clear, lineWidth: PhoneSurface.border)
             )
             .contentShape(Rectangle())
@@ -290,14 +290,14 @@ struct HelperCreateSheet: View {
                     .foregroundStyle(PhoneTheme.muted)
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous))
             } else if filteredReady.isEmpty {
                 Text("没有匹配的 Harness")
                     .font(PhoneTheme.caption)
                     .foregroundStyle(PhoneTheme.muted)
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous))
             } else {
                 let searching = !harnessQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 let limitCount = 4
@@ -368,9 +368,9 @@ struct HelperCreateSheet: View {
         return HStack(alignment: (hasLine || hasAbilities) ? .top : .center, spacing: 10) {
             EngineTile(mark: candidate.mark, size: 22)
                 .frame(width: 34, height: 34)
-                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous)
                         .stroke(selected ? PhoneTheme.lineStrong : PhoneTheme.line, lineWidth: PhoneSurface.border)
                 )
             VStack(alignment: .leading, spacing: 4) {
@@ -381,11 +381,7 @@ struct HelperCreateSheet: View {
                         .lineLimit(1)
                     if candidate.unasked {
                         Text("不先问你")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(PhoneTheme.amber)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(PhoneTheme.amber.opacity(0.12), in: Capsule())
+                            .phoneMark(PhoneTheme.amber)
                     }
                     Spacer(minLength: 4)
                     if selected {
@@ -507,8 +503,8 @@ struct HelperCreateSheet: View {
             Text(title).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             value()
                 .padding(12)
-                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                 .accessibilityLabel(title)
         }
     }

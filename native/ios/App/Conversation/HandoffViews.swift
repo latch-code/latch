@@ -5,17 +5,38 @@ struct DelegatedTaskRow: View {
     @EnvironmentObject private var model: PhoneModel
     let task: PhoneDelegatedTask
     var sourceId: String? = nil
+    /** Drawn as the chats beside it in 等你处理 are: a picture first, and the state at the end of the row. */
+    var listed = false
 
     var body: some View {
         Button {
             Task { await model.openDelegatedTask(task, sourceId: sourceId) }
         } label: {
-            PhoneNavigationLabel {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(PhoneConversation.visible(task.title)).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
-                    Text(PhoneConversation.visible(task.ownerName) + "派出的代码会话").font(.caption).foregroundStyle(PhoneTheme.muted)
-                    Text(task.action).font(.caption.weight(.medium)).foregroundStyle(PhoneTheme.amber)
-                }.padding(.vertical, 4)
+            if listed {
+                PhoneNavigationLabel(systemImage: nil) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "chevron.left.forwardslash.chevron.right")
+                            .font(PhoneIcon.leading).foregroundStyle(PhoneTheme.ink2)
+                            .frame(width: 34, height: 34)
+                            .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous))
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(PhoneConversation.visible(task.title)).font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink).lineLimit(1)
+                            Text(PhoneConversation.visible(task.ownerName) + "派出的代码会话")
+                                .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                        }
+                        Spacer(minLength: 6)
+                        ToneWord(word: task.action, tone: .warn)
+                    }
+                }
+            } else {
+                PhoneNavigationLabel {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(PhoneConversation.visible(task.title)).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
+                        Text(PhoneConversation.visible(task.ownerName) + "派出的代码会话").font(.caption).foregroundStyle(PhoneTheme.muted)
+                        Text(task.action).font(.caption.weight(.medium)).foregroundStyle(PhoneTheme.amber)
+                    }.padding(.vertical, 4)
+                }
             }
         }
         .buttonStyle(.plain)

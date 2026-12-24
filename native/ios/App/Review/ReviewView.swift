@@ -582,7 +582,7 @@ struct ReviewView: View {
                 }
                 let apart = store.outsideNotes
                 if !apart.isEmpty {
-                    Text("不在这个范围的反馈").font(.system(size: 13, weight: .medium)).foregroundStyle(PhoneTheme.muted).padding(.top, 12)
+                    Text("不在这个范围的反馈").scaledFont(13, weight: .medium, relativeTo: .footnote).foregroundStyle(PhoneTheme.muted).padding(.top, 12)
                     ForEach(apart) { NoteCard(note: $0, where: $0.path, quote: true, sessionId: target.sessionId, canWrite: canWrite, write: write) }
                 }
                 if let failure = store.notesFailure, store.notes == nil { Label("读不到反馈 · " + failure, systemImage: "exclamationmark.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
@@ -776,10 +776,10 @@ struct ReviewView: View {
                 if let selection, let lines = store.lines {
                     ScrollView {
                         Text(PhoneConversation.visible(PhoneReview.snippet(PhoneReview.textLines(lines, side: selection.side), selection).joined(separator: "\n")))
-                            .font(.system(size: 12, design: .monospaced)).foregroundStyle(PhoneTheme.ink2).frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                    }.frame(maxHeight: 120).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8)).accessibilityLabel("选中的代码")
+                            .scaledFont(12, design: .monospaced, relativeTo: .caption).foregroundStyle(PhoneTheme.ink2).frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                    }.frame(maxHeight: 120).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control)).accessibilityLabel("选中的代码")
                 }
-                TextField("写给 Agent 的反馈…", text: $noteText, axis: .vertical).lineLimit(3...8).textFieldStyle(.roundedBorder)
+                TextField("写给 Agent 的反馈…", text: $noteText, axis: .vertical).lineLimit(3...8).phoneField()
                 Spacer(minLength: 0)
             }
             .padding(16)
@@ -860,11 +860,11 @@ struct NoteCard: View {
             }
             if stale { staleWarning }
             if stale || quote {
-                Text(PhoneConversation.visible(note.lines.joined(separator: "\n"))).font(.system(size: 12, design: .monospaced)).foregroundStyle(PhoneTheme.ink2)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(8).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 6)).accessibilityLabel("原来的代码")
+                Text(PhoneConversation.visible(note.lines.joined(separator: "\n"))).scaledFont(12, design: .monospaced, relativeTo: .caption).foregroundStyle(PhoneTheme.ink2)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(8).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control)).accessibilityLabel("原来的代码")
             }
             if editing {
-                TextField("反馈", text: $text, axis: .vertical).lineLimit(2...6).textFieldStyle(.roundedBorder)
+                TextField("反馈", text: $text, axis: .vertical).lineLimit(2...6).phoneField()
                 HStack {
                     Spacer()
                     Button("取消") { editing = false }.buttonStyle(PhoneActionStyle(.quiet))
@@ -878,7 +878,7 @@ struct NoteCard: View {
                         .buttonStyle(PhoneActionStyle(.primary)).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy)
                 }
             } else {
-                Text(PhoneConversation.visible(note.text)).font(.system(size: 14)).foregroundStyle(PhoneTheme.ink).textSelection(.disabled)
+                Text(PhoneConversation.visible(note.text)).scaledFont(14, relativeTo: .subheadline).foregroundStyle(PhoneTheme.ink).textSelection(.disabled)
             }
             if canWrite && !editing && (note.canEdit || note.status == .sent || note.status == .claimed) {
                 let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))

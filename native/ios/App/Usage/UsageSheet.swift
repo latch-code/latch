@@ -242,7 +242,7 @@ private struct MinimalQuotaBar: View {
                     let isAlert = state == .limited || state == .near
                     Capsule()
                         .fill(isAlert ? accent.opacity(0.22) : PhoneTheme.line)
-                        .overlay(Capsule().stroke(isAlert ? accent.opacity(0.32) : Color.clear, lineWidth: 0.5))
+                        .overlay(Capsule().stroke(isAlert ? accent.opacity(0.32) : Color.clear, lineWidth: PhoneSurface.border))
                 }
             }
         }
@@ -589,9 +589,8 @@ private struct SpendSummary: View {
                 if !summary.costs.isEmpty {
                     HStack(spacing: 6) {
                         if summary.estimated {
-                            Text("估算").scaledFont(11, weight: .medium, relativeTo: .caption2).foregroundStyle(PhoneTheme.muted)
-                                .padding(.horizontal, 5).padding(.vertical, 1)
-                                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border))
+                            Text("估算")
+                                .phoneMark()
                         }
                         Text(summary.costs.joined(separator: " + ")).monospacedDigit().scaledFont(15, weight: .medium, relativeTo: .subheadline).foregroundStyle(PhoneTheme.ink2)
                     }

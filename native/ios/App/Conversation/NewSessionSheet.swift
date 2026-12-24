@@ -785,7 +785,7 @@ struct ModelList: View {
                         ForEach(group) { item in
                             Button { chosen = item; dismiss() } label: {
                                 HStack {
-                                    Text(item.model).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink)
+                                    Text(item.model).scaledFont(15, relativeTo: .subheadline).foregroundStyle(PhoneTheme.ink)
                                     Spacer()
                                     if item.sameModel(as: chosen) { Image(systemName: "checkmark").foregroundStyle(PhoneTheme.accent) }
                                 }

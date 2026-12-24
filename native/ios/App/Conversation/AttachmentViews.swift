@@ -76,9 +76,9 @@ struct AttachmentPicture: View {
                 if let shown { Image(uiImage: shown).resizable().scaledToFill().transition(.opacity) }
                 else { Image(systemName: "photo").font(.system(size: 20)).foregroundStyle(PhoneTheme.faint) }
             }
-            .frame(width: size.width, height: size.height).clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
-            .contentShape(RoundedRectangle(cornerRadius: 12))
+            .frame(width: size.width, height: size.height).clipShape(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
+            .contentShape(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("图片：" + chip.name).accessibilityHint("预览")
@@ -176,7 +176,7 @@ struct ComposerMenu<Options: View>: View {
             Circle()
                 .fill(PhoneTheme.sunken)
                 .frame(width: 34, height: 34)
-                .overlay(Circle().strokeBorder(PhoneTheme.line, lineWidth: 0.5))
+                .overlay(Circle().strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
             Image(systemName: "plus")
                 .scaledFont(16, weight: .semibold, relativeTo: .body)
                 .foregroundStyle(PhoneTheme.ink2)
@@ -399,10 +399,10 @@ struct AttachmentRows: View {
                         .background(.black.opacity(0.55), in: Circle())
                 }
             }
-            .frame(width: 40, height: 40).clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous)).accessibilityHidden(true)
+            .frame(width: 40, height: 40).clipShape(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous)).accessibilityHidden(true)
         } else {
             Image(systemName: item.icon.symbol).font(.system(size: 16)).foregroundStyle(PhoneTheme.muted).frame(width: 40, height: 40)
-                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 9, style: .continuous)).accessibilityHidden(true)
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous)).accessibilityHidden(true)
         }
     }
     @ViewBuilder private func status(_ item: PhoneAttachDraft) -> some View {

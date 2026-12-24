@@ -453,8 +453,8 @@ struct AgentRoomView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
+                        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.dock, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.dock, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                         .padding(.horizontal, 12)
                         .padding(.top, 6)
                         .padding(.bottom, 8)
@@ -1628,8 +1628,8 @@ private struct AgentRoomComposerView: View {
                 .padding(.leading, 12)
                 .padding(.trailing, 6)
                 .padding(.vertical, 5)
-                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
+                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                 .padding(.horizontal, 12)
             }
 
@@ -1878,7 +1878,6 @@ private struct AgentRoomComposerView: View {
                         ForEach(Array(items.enumerated()), id: \.element.id) { idx, entry in
                             let inRoom = memberSet.contains(entry.id)
                             let hue = PhoneTheme.agentHue(entry.avatar.hue)
-                            let plate = PhoneTheme.agentPlate(entry.avatar.hue)
                             Button {
                                 selectMention(entry, replacing: hit.range)
                             } label: {
@@ -1906,11 +1905,7 @@ private struct AgentRoomComposerView: View {
                                     }
                                     Spacer(minLength: 6)
                                     Text(inRoom ? "已在房内" : "提及后加入")
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundStyle(inRoom ? hue : PhoneTheme.muted)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3)
-                                        .background(inRoom ? plate : PhoneTheme.sunken, in: Capsule())
+                                        .phoneMark(inRoom ? hue : nil)
                                 }
                                 .padding(.horizontal, 12)
                                 .frame(height: 48)
@@ -1994,12 +1989,7 @@ private struct AgentRoomComposerView: View {
                                                 }
                                                 if let branch, !branch.isEmpty {
                                                     Text(PhoneConversation.visible(branch))
-                                                        .font(.caption2.monospaced())
-                                                        .foregroundStyle(PhoneTheme.ink2)
-                                                        .lineLimit(1)
-                                                        .padding(.horizontal, 5)
-                                                        .padding(.vertical, 1)
-                                                        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                                        .phoneTag(code: true)
                                                 }
                                             }
                                         }
@@ -2395,12 +2385,7 @@ private struct AgentRoomMessageRowView: View, Equatable {
                         }
                         if let remoteLabel {
                             Label(remoteLabel, systemImage: "desktopcomputer")
-                                .font(.caption2)
-                                .lineLimit(1)
-                                .foregroundStyle(PhoneTheme.muted)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(PhoneTheme.sunken, in: Capsule())
+                                .phoneMark()
                         }
                         Spacer(minLength: 6)
                         if let meta = formattedMetaLine {
@@ -2672,12 +2657,7 @@ private struct AgentRoomSessionRefCardsView: View {
                         }
                         if let branch = item.branch, !branch.isEmpty {
                             Text(PhoneConversation.visible(branch))
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(PhoneTheme.ink2)
-                                .lineLimit(1)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                .phoneTag(code: true)
                         }
                         Spacer(minLength: 4)
                         Button {
@@ -2736,7 +2716,7 @@ private struct RoomReplyQuoteStrip: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PhoneTheme.canvas.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(PhoneTheme.canvas.opacity(0.55), in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous))
         .fixedSize(horizontal: false, vertical: true)
         .contentShape(Rectangle())
 
@@ -2830,8 +2810,8 @@ private struct RoomPersonBodyView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
+                    .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                 }
             }
 
@@ -2916,11 +2896,7 @@ private struct AgentRoomDeliveryCardView: View {
                     HStack(spacing: 6) {
                         ForEach(delivery.paths.prefix(4), id: \.self) { path in
                             Text(path)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(PhoneTheme.ink2)
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.tag))
-                                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.tag).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
+                                .phoneTag(code: true)
                         }
                     }
                 }
@@ -2982,9 +2958,7 @@ private struct AgentRoomDispatchCardView: View, Equatable {
                 Text("并行协作 · \(messages.count) 项任务").font(.footnote.weight(.semibold)).foregroundStyle(PhoneTheme.ink)
                 if hosts.count > 1 {
                     Text("跨 \(hosts.count) 台电脑")
-                        .font(.caption2).foregroundStyle(PhoneTheme.ink2)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(PhoneTheme.sunken, in: Capsule())
+                        .phoneMark()
                 }
                 Spacer()
                 if waiting > 0 {
@@ -3091,7 +3065,7 @@ private struct AgentRoomDispatchCardView: View, Equatable {
                             }
                         }
                         .padding(8)
-                        .background(isWaiting ? PhoneTheme.amber.opacity(0.08) : PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
+                        .background(isWaiting ? PhoneTheme.amber.opacity(0.08) : PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
                         .accessibilityElement(children: .contain)
                     }
                 }
@@ -3485,7 +3459,7 @@ private struct AgentRoomDrawerSheet: View {
                                             DiffTextView(lines: lines, selection: nil, noted: [], onTap: nil)
                                         }
                                         .padding(8)
-                                        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
+                                        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
                                     }
                                 } else {
                                     ProgressView().padding(8)
@@ -3639,11 +3613,7 @@ struct AgentRoomCreateSheet: View {
                                                 .foregroundStyle(gitInfo.git > 0 ? PhoneTheme.ink : PhoneTheme.muted)
                                             if gitInfo.git > 0 {
                                                 Text("\(gitInfo.git) 仓")
-                                                    .font(.caption2.weight(.medium))
-                                                    .foregroundStyle(PhoneTheme.muted)
-                                                    .padding(.horizontal, 6)
-                                                    .padding(.vertical, 2)
-                                                    .background(PhoneTheme.sunken, in: Capsule())
+                                                    .phoneMark()
                                             }
                                         }
                                         Text(
@@ -3815,11 +3785,7 @@ struct AgentRoomDeleteSheet: View {
                                             }
                                             Spacer(minLength: 4)
                                             Text(badge.label)
-                                                .font(.caption2.weight(.medium))
-                                                .foregroundStyle(tierColor(badge.tone))
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(tierColor(badge.tone).opacity(0.12), in: Capsule())
+                                                .phoneMark(tierColor(badge.tone))
                                         }
                                     }
                                     .buttonStyle(.plain)
@@ -3919,12 +3885,12 @@ struct AgentRoomDeleteSheet: View {
         .disabled(busy)
     }
 
-    private func tierColor(_ tone: String) -> Color {
+    private func tierColor(_ tone: String) -> Color? {
         switch tone {
         case "ok": PhoneTheme.green
         case "warn": PhoneTheme.amber
         case "err": PhoneTheme.red
-        default: PhoneTheme.muted
+        default: nil
         }
     }
 

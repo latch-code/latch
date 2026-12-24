@@ -662,25 +662,13 @@ private struct AppPageView: View {
                 Image(systemName: "wifi.slash").font(.caption2)
                 Text("不在线")
             }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(PhoneTheme.amber)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(PhoneTheme.amber.opacity(0.14), in: Capsule())
+            .phoneMark(PhoneTheme.amber, .header)
         } else if page.status != .ready {
             Text(page.status.words)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(page.status.tone == .failed ? PhoneTheme.red : PhoneTheme.amber)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background((page.status.tone == .failed ? PhoneTheme.red : PhoneTheme.amber).opacity(0.14), in: Capsule())
+                .phoneMark(page.status.tone == .failed ? PhoneTheme.red : PhoneTheme.amber, .header)
         } else {
             Text("已启用")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(PhoneTheme.ink2)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(PhoneTheme.bubble, in: Capsule())
+                .phoneMark(nil, .header)
         }
     }
 
@@ -875,7 +863,7 @@ private struct AppPageView: View {
 
     private var nativeFrameMark: some View {
         Text("原生页面框尚未实现")
-            .font(.system(size: 11, weight: .medium))
+            .scaledFont(11, weight: .medium, relativeTo: .caption2)
             .foregroundStyle(PhoneTheme.muted)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
@@ -987,11 +975,7 @@ private struct AppPageView: View {
                 if let latest = parsed?.first {
                     HStack(spacing: 6) {
                         Text(latest.source.label)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(PhoneTheme.ink2)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(PhoneTheme.bubble, in: Capsule())
+                            .phoneMark()
                         Text(latest.message)
                             .font(PhoneTheme.caption)
                             .foregroundStyle(PhoneTheme.muted)
@@ -1231,11 +1215,7 @@ private struct AppDiagnosticsSheet: View {
                                             ToneWord(word: item.source.label, tone: item.source.tone)
                                             if let code = item.code {
                                                 Text(code)
-                                                    .font(.caption.monospaced())
-                                                    .foregroundStyle(PhoneTheme.ink2)
-                                                    .padding(.horizontal, 6)
-                                                    .padding(.vertical, 2)
-                                                    .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 5))
+                                                    .phoneTag(code: true)
                                             }
                                             Spacer(minLength: 4)
                                             if let at = item.at {
@@ -1389,7 +1369,7 @@ struct AppIcon: View {
             .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(PhoneTheme.lineStrong.opacity(0.65), lineWidth: 0.75)
+                    .strokeBorder(PhoneTheme.lineStrong.opacity(0.65), lineWidth: PhoneSurface.border)
             )
             .overlay(alignment: .topTrailing) {
                 if let badgeColor {

@@ -286,8 +286,8 @@ struct MentionSuggestions: View {
                 }
             }
             .frame(height: min(maximumHeight, 198, max(44, height)))
-            .background(PhoneTheme.raised).clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border).allowsHitTesting(false) }
+            .background(PhoneTheme.raised).clipShape(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+            .overlay { RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border).allowsHitTesting(false) }
             .onChange(of: active) { _, id in if let id { proxy.scrollTo(id) } }
         }
     }

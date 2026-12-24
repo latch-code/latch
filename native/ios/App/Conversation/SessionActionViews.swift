@@ -41,30 +41,17 @@ struct SubagentStatusBadge: View {
 
     private var stale: Bool { !connected && (stopping || waiting || rawStatus == "running") }
 
-    private var tint: Color {
-        if stale { return PhoneTheme.muted }
+    private var tint: Color? {
+        if stale { return nil }
         if waiting { return PhoneTheme.amber }
         if rawStatus == "failed" { return PhoneTheme.red }
-        if !stopping && rawStatus == "running" && connected { return PhoneTheme.accent }
-        return PhoneTheme.muted
-    }
-
-    private var surface: Color {
-        if stale { return PhoneTheme.sunken }
-        if waiting { return PhoneTheme.amber.opacity(0.14) }
-        if rawStatus == "failed" { return PhoneTheme.red.opacity(0.14) }
-        if !stopping && rawStatus == "running" && connected { return PhoneTheme.accent.opacity(0.14) }
-        return PhoneTheme.sunken
+        if !stopping && rawStatus == "running" && connected { return PhoneTheme.accentText }
+        return nil
     }
 
     var body: some View {
         Text(stale ? "状态未知" : status)
-            .font(compact ? .caption2.weight(.medium) : .caption.weight(.medium))
-            .foregroundStyle(tint)
-            .padding(.horizontal, compact ? 6 : 8)
-            .padding(.vertical, compact ? 2 : 3)
-            .background(surface, in: Capsule())
-            .lineLimit(1)
+            .phoneMark(tint, compact ? .row : .header)
             .fixedSize(horizontal: true, vertical: false)
     }
 }
@@ -133,14 +120,11 @@ struct SubagentGroupView: View {
                         HStack(spacing: 8) {
                             Text("\(messages.count) 个子 Agent").scaledFont(14, weight: .semibold)
                             ForEach(counts, id: \.status) { item in
-                                let color = item.status == "waiting" ? PhoneTheme.amber
+                                let color: Color? = item.status == "waiting" ? PhoneTheme.amber
                                     : item.status == "failed" ? PhoneTheme.red
-                                    : item.status == "running" ? PhoneTheme.accent : PhoneTheme.muted
+                                    : item.status == "running" ? PhoneTheme.accentText : nil
                                 Text("\(item.count) \(item.words)")
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(color)
-                                    .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(color.opacity(0.12), in: Capsule())
+                                    .phoneMark(color)
                             }
                         }.fixedSize()
                         VStack(alignment: .leading, spacing: 3) {
@@ -213,19 +197,11 @@ struct SubagentRowView: View {
                                 .scaledFont(14, weight: .medium)
                             if let role = row.role {
                                 Text(PhoneConversation.visible(role))
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(PhoneTheme.muted)
-                                    .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(PhoneTheme.sunken, in: Capsule())
-                                    .lineLimit(1)
+                                    .phoneMark()
                             }
                             if let ws = row.workspaceMode {
                                 Text(ws)
-                                    .font(.caption2)
-                                    .foregroundStyle(PhoneTheme.muted)
-                                    .padding(.horizontal, 5).padding(.vertical, 2)
-                                    .background(PhoneTheme.sunken, in: Capsule())
-                                    .lineLimit(1)
+                                    .phoneMark()
                             }
                             Spacer(minLength: 4)
                             if row.stepCount > 0 {
@@ -542,11 +518,7 @@ struct SessionWorktreeReleaseSheet: View {
                                         }
                                         Spacer(minLength: 4)
                                         Text(slot.removed ? "已释放" : badge.label)
-                                            .font(.caption2.weight(.medium))
-                                            .foregroundStyle(slot.removed ? PhoneTheme.muted : wtTierColor(badge.tone))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background((slot.removed ? PhoneTheme.muted : wtTierColor(badge.tone)).opacity(0.12), in: Capsule())
+                                            .phoneMark(slot.removed ? nil : wtTierColor(badge.tone))
                                     }
                                 }
                                 .buttonStyle(.plain)
@@ -742,7 +714,7 @@ private struct SessionDeleteWorktreeSheet: View {
                                             Spacer(minLength: 4)
                                             Text(badge.label)
                                                 .font(.caption2.weight(.medium))
-                                                .foregroundStyle(wtTierColor(badge.tone))
+                                                .foregroundStyle(wtTierColor(badge.tone) ?? PhoneTheme.muted)
                                         }
                                     }
                                     .buttonStyle(.plain)
@@ -848,12 +820,12 @@ private struct SessionDeleteWorktreeSheet: View {
     }
 }
 
-private func wtTierColor(_ tone: String) -> Color {
+private func wtTierColor(_ tone: String) -> Color? {
     switch tone {
     case "ok": PhoneTheme.green
     case "warn": PhoneTheme.amber
     case "err": PhoneTheme.red
-    default: PhoneTheme.muted
+    default: nil
     }
 }
 

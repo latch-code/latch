@@ -238,7 +238,7 @@ struct CodeSideQuestionsModifier: ViewModifier {
                             VStack(alignment: .leading, spacing: 0) { pendingActions(write, stamp: stamp) }
                         }
                     }
-                    .padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                    .padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
                 }
             }
             .onChange(of: window) { _, _ in
@@ -449,7 +449,7 @@ private struct SideQuestionEditor: View {
             LocalTextEditor(text: text, placeholder: label, maximumLines: maximumLines, minimumLines: 1,
                 focused: focused, composing: composing)
         }.padding(.horizontal, 8).padding(.vertical, 4)
-            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
+            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
     }
 }
 

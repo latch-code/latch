@@ -624,11 +624,8 @@ struct PhoneNotificationCenterSheet: View {
                             .lineLimit(1)
                         if isElevated {
                             Text("高风险")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(PhoneTheme.red)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(PhoneTheme.red.opacity(colorScheme == .dark ? 0.20 : 0.12), in: Capsule())
+                                .fontWeight(.semibold)
+                                .phoneMark(PhoneTheme.red)
                                 .fixedSize()
                         }
                     }

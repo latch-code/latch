@@ -190,7 +190,7 @@ private struct PairingScanner: View {
                     Text("扫不了时，可以用下方「粘贴」填入配对内容。").font(.footnote).opacity(0.85)
                     inputNotice
                 }.multilineTextAlignment(.center).padding(12).foregroundStyle(.white)
-                    .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 12))
+                    .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
                     .frame(maxWidth: 460).padding(.horizontal, 24).padding(.top, 16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             } else {
@@ -203,11 +203,15 @@ private struct PairingScanner: View {
         // 取消 where every sheet keeps it; the bottom holds the one thing to do besides scanning.
         .safeAreaInset(edge: .top, spacing: 0) {
             HStack {
-                Button("取消") { if !submitting { close() } }
-                    .buttonStyle(PhoneActionStyle(.quiet)).font(.body).tint(showingPreview ? .white : PhoneTheme.ink)
-                    .foregroundStyle(showingPreview ? Color.white : PhoneTheme.ink)
+                Button { if !submitting { close() } } label: {
+                    Text("取消").font(.body.weight(.medium))
+                        .foregroundStyle(showingPreview ? Color.white : PhoneTheme.ink)
+                        .padding(.horizontal, PhoneSpace.page).frame(minHeight: 44)
+                        .background { PhoneFloatingGlass(shape: Capsule()) }
+                        .contentShape(Capsule())
+                }.buttonStyle(PhonePressStyle())
                 Spacer()
-            }.padding(.horizontal, PhoneSpace.page - 4).padding(.top, PhoneSpace.xs)
+            }.padding(.horizontal, PhoneSpace.page).padding(.top, PhoneSpace.xs)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             PhoneBottomBar { paste }

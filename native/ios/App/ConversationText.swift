@@ -449,7 +449,13 @@ struct LocalTextEditor: UIViewRepresentable {
     }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: LocalPromptView, context: Context) -> CGSize? {
         guard let maximumLines, let width = proposal.width, width > 0, width.isFinite else { return nil }
-        let line = uiView.font?.lineHeight ?? 22, maximum = line * CGFloat(maximumLines)
+        let line = uiView.font?.lineHeight ?? 22
+        var card: CGFloat = 0
+        uiView.textStorage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: uiView.textStorage.length)) { value, _, _ in
+            if let quote = value as? PromptSourceAttachment, quote.source.isTerminalBlock { card = max(card, quote.bounds.height) }
+        }
+        // A terminal card is taller than the lines the cap counts: it stays whole, with a line of text on either side.
+        let maximum = max(line * CGFloat(maximumLines), card == 0 ? 0 : card + line * 3)
         let size = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
         let scrolls = size.height > maximum
         if uiView.isScrollEnabled != scrolls { uiView.isScrollEnabled = scrolls }
@@ -765,7 +771,7 @@ final class PromptSourceAttachment: NSTextAttachment {
         let size = CGSize(width: max(1, width), height: headerHeight + height + pad)
         return UIGraphicsImageRenderer(size: size).image { _ in
             UIColor.secondarySystemFill.resolvedColor(with: traits).setFill()
-            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: pad).fill()
+            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: PhoneSurface.Radius.control).fill()
             let icon = UIImage(systemName: "terminal", withConfiguration: UIImage.SymbolConfiguration(pointSize: heading.pointSize))
             let h = heading.pointSize, x = pad + h + pad
             icon?.withTintColor(secondary, renderingMode: .alwaysOriginal).draw(in: CGRect(x: pad, y: (headerHeight - h) / 2, width: h, height: h))

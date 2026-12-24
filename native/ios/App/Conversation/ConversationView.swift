@@ -536,7 +536,7 @@ struct ConversationView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(PhoneTheme.raised, in: Capsule())
-                .overlay(Capsule().strokeBorder(PhoneTheme.line, lineWidth: 0.5))
+                .overlay(Capsule().strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
             }
             .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 24)
             .frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
@@ -560,7 +560,7 @@ struct ConversationView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(PhoneTheme.raised, in: Capsule())
-            .overlay(Capsule().strokeBorder(PhoneTheme.line, lineWidth: 0.5))
+            .overlay(Capsule().strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
         }
     }
     private func workTranscript(_ work: PhoneWorkDecisionContext) -> some View {

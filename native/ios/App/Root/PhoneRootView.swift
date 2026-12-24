@@ -52,6 +52,7 @@ struct PhoneRootView: View {
             // A cover is its own presentation; it is handed the model rather than trusting inheritance.
             PairingView(scanning: scan) { scan = false }.environmentObject(model)
         }
+        .disclosureGroupStyle(PhoneFoldStyle())
         .modifier(QuestionLiveActivityObserver())
         // Ordinary failures and undo pass at the top, above sheets too; what needs a decision stays an alert below.
         .background(PhoneNoticeWindow(notices: model.notices))

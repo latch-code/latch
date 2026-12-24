@@ -31,7 +31,7 @@ struct TeamResultsView: View {
             Button { withAnimation(.easeOut(duration: 0.2)) { source.toggle() } } label: {
                 HStack(spacing: 8) {
                     chevron(source)
-                    Text("发给 Agent 的原文").font(.system(size: 14)).foregroundStyle(PhoneTheme.muted)
+                    Text("发给 Agent 的原文").scaledFont(14, relativeTo: .subheadline).foregroundStyle(PhoneTheme.muted)
                     Spacer(minLength: 0)
                 }.padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityValue(source ? "已展开" : "已折叠")
@@ -57,9 +57,9 @@ struct TeamResultsView: View {
         return HStack(spacing: 8) {
             if row.sessionId != nil { chevron(open) } else { Color.clear.frame(width: 12) }
             EngineTile(mark: model.engineMark(row.harnessId), size: 16)
-            Text(PhoneConversation.visible(row.name)).font(.system(size: 15, weight: .medium)).foregroundStyle(PhoneTheme.ink).lineLimit(1).layoutPriority(1)
+            Text(PhoneConversation.visible(row.name)).scaledFont(15, weight: .medium, relativeTo: .subheadline).foregroundStyle(PhoneTheme.ink).lineLimit(1).layoutPriority(1)
             if !open, let said = row.state == "unstarted" ? row.refusal : row.said {
-                Text(PhoneConversation.visible(said)).font(.system(size: 14)).foregroundStyle(row.state == "unstarted" ? PhoneTheme.red.opacity(0.85) : PhoneTheme.muted).lineLimit(1)
+                Text(PhoneConversation.visible(said)).scaledFont(14, relativeTo: .subheadline).foregroundStyle(row.state == "unstarted" ? PhoneTheme.red.opacity(0.85) : PhoneTheme.muted).lineLimit(1)
             }
             Spacer(minLength: 6)
             if let diff = row.diff, diff.hasChanges { TeamDiffView(diff: diff) }
@@ -81,7 +81,7 @@ struct TeamDiffView: View {
                 Text("−\(diff.removed)").foregroundStyle(PhoneTheme.red)
             }
         }
-        .font(.system(size: 12)).monospacedDigit().lineLimit(1).fixedSize()
+        .scaledFont(12, relativeTo: .caption).monospacedDigit().lineLimit(1).fixedSize()
     }
 }
 
@@ -98,11 +98,11 @@ struct MemberStateWord: View {
             }
             Text(PhoneTeamReturn.words(state))
         }
-        .font(.system(size: 13)).foregroundStyle(tone).lineLimit(1).fixedSize()
+        .scaledFont(13, relativeTo: .footnote).foregroundStyle(tone).lineLimit(1).fixedSize()
     }
     private var tone: Color {
         switch state {
-        case "running", "starting": PhoneTheme.accent
+        case "running", "starting": PhoneTheme.accentText
         case "waiting": PhoneTheme.amber
         case "failed", "unstarted": PhoneTheme.red
         case "done": PhoneTheme.ink2

@@ -207,7 +207,7 @@ private struct ConversationReferenceSources: View {
         } label: {
             HStack(spacing: 12) {
                 EngineTile(mark: model.engineMark(engine), size: 18)
-                    .frame(width: 34, height: 34).background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 9))
+                    .frame(width: 34, height: 34).background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: title(source)).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 2)

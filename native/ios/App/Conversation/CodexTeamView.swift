@@ -138,7 +138,7 @@ struct CodexTeamView: View {
                 .lineLimit(3)
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous))
         }
         VStack(alignment: .leading, spacing: 8) {
             ForEach(PhoneConversation.keyed(chosen.members, key: { $0["id"].string ?? "" })) { entry in
@@ -166,11 +166,7 @@ struct CodexTeamView: View {
                                         .lineLimit(1)
                                     if let role = row.role {
                                         Text(PhoneConversation.visible(role))
-                                            .font(.caption2.weight(.medium))
-                                            .foregroundStyle(PhoneTheme.muted)
-                                            .padding(.horizontal, 6).padding(.vertical, 1)
-                                            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 4))
-                                            .lineLimit(1)
+                                            .phoneMark()
                                     }
                                     Spacer(minLength: 4)
                                     if row.stepCount > 0 {

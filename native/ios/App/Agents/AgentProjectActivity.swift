@@ -346,7 +346,7 @@ struct AgentProjectActivityView: View {
                     ForEach(rows) { row in
                         Button {
                             Task { await model.openProjectSession(row.reference, from: selection) }
-                        } label: { PhoneNavigationLabel { ProjectSessionLabel(row: row, showsGroup: group == nil, now: model.hostNow()) } }
+                        } label: { PhoneNavigationLabel(systemImage: nil) { ProjectSessionLabel(row: row, showsGroup: group == nil, now: model.hostNow()) } }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("agents.project.session." + row.id)
                     }

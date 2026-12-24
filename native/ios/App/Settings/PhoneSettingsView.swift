@@ -352,6 +352,7 @@ private struct PhoneHarnessAccounts: View {
                 Text("要添加或管理账号，请在这台 Mac 的 Latch 桌面端打开「设置」里的「Harness」。")
             }
         }
+        .disclosureGroupStyle(.automatic)
         .navigationTitle("Harness 账号")
         .navigationBarTitleDisplayMode(.inline)
     }

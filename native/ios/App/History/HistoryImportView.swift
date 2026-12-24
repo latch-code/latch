@@ -400,12 +400,12 @@ private struct PreviewMessageView: View {
         switch message.role {
         case .tool:
             VStack(alignment: .leading, spacing: 2) {
-                Text(PhoneConversation.visible(message.text)).font(.system(size: 13, design: .monospaced)).foregroundStyle(PhoneTheme.muted).lineLimit(2)
-                Text(message.toolWords).font(.system(size: 12)).foregroundStyle(PhoneTheme.faint)
+                Text(PhoneConversation.visible(message.text)).scaledFont(13, design: .monospaced, relativeTo: .footnote).foregroundStyle(PhoneTheme.muted).lineLimit(2)
+                Text(message.toolWords).scaledFont(12, relativeTo: .caption).foregroundStyle(PhoneTheme.faint)
             }
         case .user:
             Text(PhoneConversation.visible(message.text) + (message.clipped ? " …" : "")).font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink)
-                .padding(.horizontal, 14).padding(.vertical, 9).background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 18))
+                .padding(.horizontal, 14).padding(.vertical, 9).background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.bubble))
                 .frame(maxWidth: .infinity, alignment: .trailing)
         case .assistant:
             Text(PhoneConversation.visible(message.text) + (message.clipped ? " …" : "")).font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink).frame(maxWidth: .infinity, alignment: .leading)
@@ -455,7 +455,7 @@ struct ImportTargetChoice: View {
     private func chosen(chevron: Bool) -> some View {
         HStack(spacing: 5) {
             EngineTile(mark: target?.mark, size: 16)
-            Text(target?.label ?? (targets.isEmpty ? "没有可用的 Harness" : "选择 Harness")).font(.system(size: 14, weight: .medium)).foregroundStyle(PhoneTheme.ink)
+            Text(target?.label ?? (targets.isEmpty ? "没有可用的 Harness" : "选择 Harness")).scaledFont(14, weight: .medium, relativeTo: .subheadline).foregroundStyle(PhoneTheme.ink)
             if chevron { Image(systemName: "chevron.up.chevron.down").font(PhoneIcon.mark).foregroundStyle(PhoneTheme.muted) }
         }
     }

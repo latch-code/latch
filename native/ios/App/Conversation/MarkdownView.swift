@@ -1489,8 +1489,8 @@ struct MarkdownCode: View {
                     .accessibilityValue(expanded ? "已展开" : "已收起")
             }
         }
-        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(PhoneTheme.line))
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line))
     }
     private var label: String {
         switch language?.lowercased() {
@@ -1631,8 +1631,8 @@ struct MarkdownPicture: View {
                     }
                     .padding(.horizontal, 12).padding(.vertical, 10)
                     .frame(minWidth: 180, minHeight: 160, alignment: .leading)
-                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line, lineWidth: 0.5))
+                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+                    .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                 }
             } else {
                 Button {
@@ -1685,7 +1685,7 @@ struct MarkdownPicture: View {
             .aspectRatio(max(0.2, min(5.0, ratio)), contentMode: .fit)
             .overlay { content() }
             .frame(maxWidth: 320, maxHeight: 360)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line, lineWidth: 0.5))
+            .clipShape(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
     }
 }

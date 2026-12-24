@@ -164,7 +164,7 @@ struct DeliveryView: View {
     }
     private func output(_ text: String, label: String) -> some View {
         ScrollView { Text(PhoneConversation.visible(text)).scaledFont(11.5, design: .monospaced, relativeTo: .caption2).foregroundStyle(PhoneTheme.ink2).frame(maxWidth: .infinity, alignment: .leading).padding(8) }
-            .frame(maxHeight: 180).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8)).accessibilityLabel(label)
+            .frame(maxHeight: 180).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control)).accessibilityLabel(label)
     }
     /** A hook that refused: its name, exit code and the end of its output, which can go into the session's draft. */
     private func hookCard(_ value: NativeHostRefusal, push: Bool) -> some View {
@@ -193,6 +193,9 @@ struct DeliveryView: View {
     private func groups(_ state: PhoneGitState) -> some View {
         let fileWrites = !blocked && !turnRunning && state.running == nil
         let pending = rowPending
+        // The page's own button stages everything while nothing is staged; after that the first group of the rest offers it.
+        let stageAllGroup: PhoneDeliveryGroup? = if case .stage? = PhoneDelivery.primary(state, justCommitted: committed) { nil }
+            else { PhoneDeliveryGroup.allCases.first { $0 != .staged && !state.rows($0).isEmpty } }
         return VStack(alignment: .leading, spacing: 14) {
             if state.staged.isEmpty && state.changedCount == 0 { Label("没有未提交的改动", systemImage: "checkmark").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
             else {
@@ -202,8 +205,15 @@ struct DeliveryView: View {
                         VStack(alignment: .leading, spacing: 0) {
                             HStack {
                                 Text(group.title).scaledFont(13, weight: .medium, relativeTo: .footnote).foregroundStyle(PhoneTheme.muted)
-                                Spacer(); Text("\(rows.count)").scaledFont(12, relativeTo: .caption).foregroundStyle(PhoneTheme.faint)
-                            }.padding(.vertical, 6)
+                                Text("\(rows.count)").scaledFont(12, relativeTo: .caption).monospacedDigit().foregroundStyle(PhoneTheme.faint)
+                                Spacer()
+                                if group == stageAllGroup {
+                                    Button("全部暂存") { enqueue(state.stageAllPaths, unstage: false) }
+                                        .buttonStyle(PhoneChipStyle()).disabled(!fileWrites || busy)
+                                        // The 44-point target reaches past the heading, which keeps the height of the others.
+                                        .padding(.vertical, -7)
+                                }
+                            }.frame(minHeight: 30)
                             if rows.isEmpty { Text("还没有暂存的文件").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.faint).padding(.vertical, 6) }
                             ForEach(rows) { row in
                                 let wanted = pending[row.path]
@@ -234,9 +244,6 @@ struct DeliveryView: View {
                     }
                 }
                 if state.more > 0 { Text("还有 \(state.more) 个").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
-                if case .stage? = PhoneDelivery.primary(state, justCommitted: committed) {} else if state.changedCount > 0 {
-                    Button("全部暂存") { enqueue(state.stageAllPaths, unstage: false) }.buttonStyle(PhoneActionStyle(.quiet)).disabled(!fileWrites || busy)
-                }
             }
             if !state.staged.isEmpty || unknown?.path.hasSuffix("/commit") == true { messageBox(state) }
             pushSection(state)
@@ -246,7 +253,8 @@ struct DeliveryView: View {
         let frozen = writing == "commit" || unknown?.path.hasSuffix("/commit") == true
         return VStack(alignment: .leading, spacing: 8) {
             Text("提交信息").scaledFont(13, weight: .medium, relativeTo: .footnote).foregroundStyle(PhoneTheme.muted)
-            TextField("提交信息", text: $message, axis: .vertical).lineLimit(3...6).textFieldStyle(.roundedBorder).scaledFont(14, design: .monospaced, relativeTo: .subheadline)
+            TextField("提交信息", text: $message, axis: .vertical).lineLimit(3...6).scaledFont(14, design: .monospaced, relativeTo: .subheadline)
+                .phoneField()
                 .disabled(frozen || !canWrite).autocorrectionDisabled().textInputAutocapitalization(.never)
             HStack(spacing: 6) {
                 Image(systemName: "point.3.connected.trianglepath.dotted").scaledFont(12, relativeTo: .caption).foregroundStyle(PhoneTheme.muted)
@@ -406,10 +414,5 @@ struct DeliveryView: View {
 /** A detail behind ⓘ, never a sentence under a control. */
 struct InfoHint: View {
     let text: String
-    @State private var shown = false
-    var body: some View {
-        Button { shown = true } label: { PhoneActionLabel("说明", systemImage: "info.circle", iconOnly: true) }
-            .buttonStyle(.plain).foregroundStyle(PhoneTheme.muted)
-            .popover(isPresented: $shown) { Text(text).font(PhoneTheme.caption).padding(14).frame(idealWidth: 280).presentationCompactAdaptation(.popover) }
-    }
+    var body: some View { HintButton(label: "说明", text: text) }
 }

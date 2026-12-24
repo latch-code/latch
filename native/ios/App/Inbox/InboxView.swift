@@ -850,8 +850,7 @@ struct InboxSearchField: View {
             Image(systemName: "magnifyingglass").foregroundStyle(PhoneTheme.muted).accessibilityHidden(true)
             LocalSearchInput(query: $query, prompt: prompt, identifier: identifier)
                 .id([model.generation, model.privateSnapshot.epoch])
-        }.font(.subheadline).padding(.leading, 12).padding(.trailing, 4)
-            .frame(minHeight: 44).background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 12))
+        }.font(.subheadline).phoneSearchField()
             .onChange(of: model.verifiedUntil == nil) { _, closed in if closed { query = "" } }
     }
 }
@@ -1188,11 +1187,7 @@ struct HomeConnectionDock: View {
                         .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                     if mode != .auto {
                         Text(mode.shortLabel)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(PhoneTheme.muted)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(PhoneTheme.raised, in: Capsule())
+                            .phoneMark()
                     }
                 }
                 if !retrying, let reason = model.offlineReason(hasRelay: !noRelay) {
@@ -1424,12 +1419,6 @@ struct InboxRow: View, Equatable {
                         }.buttonStyle(.borderless).accessibilityHint("打开复核页")
                     }
                 }
-            }
-            if needsAttention && inFlightAction == nil {
-                Image(systemName: "chevron.forward")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(PhoneTheme.muted)
-                    .accessibilityHidden(true)
             }
         }
         .opacity(inFlightAction != nil ? 0.62 : 1)
@@ -1823,7 +1812,7 @@ private struct OtherComputersSection: View {
                 if group.live {
                     ForEach(group.items, id: \.taskId) { item in
                         Button { Task { await model.openOther(computer: group.id, session: item.taskId) } } label: {
-                            PhoneNavigationLabel { OtherRow(item: item, computer: group.name) }
+                            PhoneNavigationLabel(systemImage: nil) { OtherRow(item: item, computer: group.name) }
                         }
                             .buttonStyle(.plain).otherRow()
                     }

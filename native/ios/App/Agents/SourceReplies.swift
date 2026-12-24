@@ -169,7 +169,7 @@ struct LarkIncomingBubble: View {
                 Text(verbatim: PhoneConversation.visible(reply.chatByline)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                 ConversationText(text: PhoneConversation.visible(reply.chatBody ?? reply.message))
                     .padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 18))
+                    .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.bubble))
                 if reply.chatTruncated || reply.chatBody == nil {
                     DisclosureGroup("查看原始输入") { Text(verbatim: PhoneConversation.visible(message["text"].string ?? "")) }.font(PhoneTheme.caption)
                 }
