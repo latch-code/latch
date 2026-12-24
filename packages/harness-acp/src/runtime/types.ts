@@ -79,16 +79,6 @@ export const QUEUE_MESSAGE_LIMIT = 200
 /** Updates that are the turn's output: the request they answer has left the Harness's queue. */
 export const QUEUE_ENDS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan', 'plan_update'])
 export const UNRECOGNIZED_METHOD_LIMIT = 200
-/** Snapshot delay after any change other than a running call's output. */
-export const WRITE_DELAY_MS = 150
-/** Snapshot delay while only running calls' output changed: a restart marks such a call's result unknown either way. */
-export const PROGRESS_WRITE_DELAY_MS = 2_000
-/**
- * How long an open reply may wait for the write that saves it, at least: longer when the last write was slow, so
- * saving a reply never takes more than about a twentieth of the time it streams, and never longer than the most.
- */
-export const DRAFT_WRITE_DELAY_MS = 2_000
-export const DRAFT_WRITE_DELAY_MOST_MS = 30_000
 /** Plans an agent may name by ID in one turn (`plan_update`); one past them is not taken. */
 export const PLANS_PER_TURN = 16
 /** How often a running call's output alone moves the session's revision and notifies the Host. */
