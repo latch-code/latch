@@ -40,6 +40,8 @@ import type {
 import { AppError } from '@latch-code/sdk'
 import {
   blockingSection,
+  bootTime,
+  sameBoot,
   SessionFilesError,
   sessionFiles,
   timedSync,
@@ -916,6 +918,31 @@ function checkReceipts(state: AcpState, held: ReadonlySet<string>): void {
   }
 }
 
+/** `acp.lock`. Locks written before `bootTime` existed are judged by their pid alone. */
+const lockSchema = z.object({
+  pid: z.number().int().positive(),
+  token: z.string().optional(),
+  /** Seconds since the epoch at which the machine booted, as the Host's own lock records it. */
+  bootTime: z.number().int().positive().optional(),
+})
+/** Tokens of the locks this process holds. A lock that names this pid with any other token was left by an earlier process. */
+const heldTokens = new Set<string>()
+
+/**
+ * Whether the process that wrote the lock is gone. A pid proves nothing across a reboot, where another process may have
+ * it, nor when it is this process's own, as a Host in a container gets the same pid at every start.
+ */
+async function staleLock(lock: z.infer<typeof lockSchema>): Promise<boolean> {
+  if (lock.pid === process.pid) return lock.token === undefined || !heldTokens.has(lock.token)
+  if (lock.bootTime !== undefined && !(await sameBoot(lock.bootTime))) return true
+  try {
+    process.kill(lock.pid, 0)
+    return false
+  } catch (error) {
+    return codeOf(error) === 'ESRCH'
+  }
+}
+
 /**
  * Single-writer store under the driver's data directory: a lock file, and one file per session beside an index
  * (`sessionFiles`), each written atomically. The single `acp.json` of earlier versions is migrated on the first load and
@@ -949,49 +976,43 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
 
   async function acquire(): Promise<void> {
     await mkdir(dataDir, { recursive: true, mode: 0o700 })
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const handle = await open(lockFile, 'wx', 0o600)
+    const record = JSON.stringify({ pid: process.pid, token, bootTime: await bootTime() } satisfies z.infer<typeof lockSchema>)
+    // Held before the file exists, so that another store of this process never reads the record as a dead process's.
+    heldTokens.add(token)
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          await handle.writeFile(JSON.stringify({ pid: process.pid, token }))
-          await handle.sync()
-        } finally {
-          await handle.close()
-        }
-        owned = true
-        return
-      } catch (error) {
-        if (codeOf(error) !== 'EEXIST') throw error
-        let previous: string
-        let pid: number
-        try {
-          previous = await readFile(lockFile, 'utf8')
-          const value: unknown = JSON.parse(previous)
-          if (
-            typeof value !== 'object'
-            || value === null
-            || !('pid' in value)
-            || !Number.isSafeInteger(value.pid)
-            || Number(value.pid) <= 0
-          )
-            throw new Error('Invalid lock')
-          pid = Number(value.pid)
-        } catch (readError) {
-          if (codeOf(readError) === 'ENOENT') continue
-          throw new AppError(409, 'store-lock-invalid', 'Harness 数据锁无法验证，请确认没有另一个运行实例后删除 acp.lock')
-        }
-        try {
-          process.kill(pid, 0)
-        } catch (probeError) {
-          if (codeOf(probeError) === 'ESRCH') {
+          const handle = await open(lockFile, 'wx', 0o600)
+          try {
+            await handle.writeFile(record)
+            await handle.sync()
+          } finally {
+            await handle.close()
+          }
+          owned = true
+          return
+        } catch (error) {
+          if (codeOf(error) !== 'EEXIST') throw error
+          let previous: string
+          let lock: z.infer<typeof lockSchema>
+          try {
+            previous = await readFile(lockFile, 'utf8')
+            lock = lockSchema.parse(JSON.parse(previous))
+          } catch (readError) {
+            if (codeOf(readError) === 'ENOENT') continue
+            throw new AppError(409, 'store-lock-invalid', 'Harness 数据锁无法验证，请确认没有另一个运行实例后删除 acp.lock')
+          }
+          if (await staleLock(lock)) {
             if ((await readFile(lockFile, 'utf8').catch(() => '')) === previous) await unlink(lockFile).catch(() => {})
             continue
           }
+          throw new AppError(409, 'store-in-use', '同一 Harness 数据目录已有运行实例，请关闭它或选择另一个目录')
         }
-        throw new AppError(409, 'store-in-use', '同一 Harness 数据目录已有运行实例，请关闭它或选择另一个目录')
       }
+      throw new AppError(409, 'store-in-use', '无法取得 Harness 数据目录的写入锁')
+    } finally {
+      if (!owned) heldTokens.delete(token)
     }
-    throw new AppError(409, 'store-in-use', '无法取得 Harness 数据目录的写入锁')
   }
 
   return {
@@ -1149,6 +1170,7 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
       closed = true
       if (!owned) return
       owned = false
+      heldTokens.delete(token)
       const current = await readFile(lockFile, 'utf8').catch(() => '')
       try {
         const value: unknown = JSON.parse(current)
