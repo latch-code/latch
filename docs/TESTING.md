@@ -635,17 +635,19 @@ Latch 发出的 `initialize` 变了以后，这些文件在第一帧就不符：
 - 每次启动前先确认沙箱挡住了一次对外连接和一次到本机另一个端口的连接，否则不启动 Agent。
 - Agent 经 `--env` 或 `--home-file` 配置成使用假模型服务（`{{MODEL_ORIGIN}}`）。
 - 启动的是驱动经 ACP 对话的那个程序：有 ACP 适配器的预设（Codex、Claude Code、OpenCode）录适配器，其余录预设自己的命令；pi 只说自己的 RPC，不录。预设的版本与登录命令不运行，它们不在沙箱里。
-- 结果规范化路径（工作区、家目录、临时目录）、UUID、时间与邮箱，换掉用户名与主机名，把名字指向账号的字段（`email`、`organization`、`account` 等）和登录状态里除 `kind` 外的文字写成 `<account>`，把名字指向凭据的字段（`token`、`apiKey` 等）写成 `[redacted]`，Latch 自己的版本写成 `<any>`，再脱敏；仍含本机家目录或用户名时不写出。写到临时目录，由人读过后移入 fixtures。
+- 结果规范化路径（工作区、家目录、临时目录）、UUID、时间与邮箱，带用户信息或查询串的地址写成 `<userinfo>@` 与 `?<query>`，换掉用户名与主机名（不分大小写，先换长的；不足 3 个字符的名字只在 `/Users/<名>`、`/home/<名>` 这样的整段路径里换），把名字指向账号的字段（`email`、`login`、`displayName`、`organization`、`team…`、`plan`、`label`、`account` 等）和登录状态里除 `kind` 外的文字写成 `<account>`，把名字指向凭据的字段（`token`、`apiKey` 等）下的全部文字（数组与嵌套对象里的也算）写成 `[redacted]`，Latch 自己的版本写成 `<any>`，再脱敏；仍含本机家目录、用户名或主机名（长短两种，不分大小写）时不写出。写到临时目录，由人读过后移入 fixtures。
+- Agent 的标准错误按同样的规则改写后写到 `<预设>-<场景>.stderr.local-only.txt`（第一行说明用途）；改写后仍含本机名字时只留一行说明。它只供在这台电脑上阅读，不是 fixture，不提交。
 - 尚未验证：拒绝钥匙串服务查找这一项没有对真实钥匙串验证过；各家 Agent 指向假模型服务的配置方式没有用真实 Agent 验证过；`handshake` 场景没有对任何真实 Agent 跑过。Node 或 Agent 装在被挡住的目录（如 `~/.config`、`~/.local/share`）里时沙箱读不到它，按规则应当录不了，同样没有试过。
-- `record.test.ts` 只用假 ACP Agent 运行它；测试从不运行真实 Agent。没有 `sandbox-exec` 的系统上 `recordHarness` 拒绝运行，测试用一个替身沙箱跑其余部分：录制器、日志、规范化、写出与回放。
+- `record.test.ts` 只用假 ACP Agent 运行它；测试从不运行真实 Agent。没有 `sandbox-exec` 的系统上 `recordHarness` 拒绝运行；测试经 `testOnlySandbox` 给一个替身沙箱跑其余部分（录制器、日志、规范化、写出与回放），这个参数只在测试运行里生效，别处一律拒绝。
 
 `handshake` 场景录的是「测试启动」：驱动的 `probeAgent` 经录制器启动 Agent，发 `initialize`，按预设再问一次登录状态（Antigravity 的 `session/list`、Grok 的 `_x.ai/billing`、Agent 声明了才问的 `auth/status`），等一下它自己推送的登录状态，然后结束进程。不开会话、不发提示词、不调用 `authenticate`，所以不需要模型、登录和网络，没有付费模型也能把「未验证」的预设变成「握手录自某个版本」：
 
-- 不启动假模型服务，沙箱不放行任何网络连接（本机套接字照旧），不需要 `--env` 与 `--home-file`；启动前的两次连接检查不变。
+- 不启动假模型服务，沙箱不放行任何网络地址（本机 unix 套接字照旧放行），不需要 `--env` 与 `--home-file`；启动前的两次连接检查不变。
+- 写出的握手比其他场景更严：`initialize` 的答复只留 `initializeResult` 读取的字段；其中的文字写成同类占位符（`<name>`、`<description>`、`<text>`），只有 Agent 名字与版本（含 `_meta.agentVersion`）和登录方式的 `id`、`type` 原样保留；schema 不往里读的字段（如 `sessionCapabilities.resume`、`_meta.modelState`）只留空对象或空数组；形状不符的值保留其类型，回放仍会报出它被丢弃。Agent 在握手里发来的其余内容都按登录状态处理：除 `kind`、`state` 外的文字写成 `<account>`，错误只留代码。
 - 一个预设：`pnpm harness:record -- --harness qwen --scenario handshake`，写到 `--out`（默认一个新的临时目录）里的 `qwen-handshake.ndjson`。
 - 所有已安装的预设：`pnpm harness:record -- --all`（可加 `--out <目录>`）。逐个录制，没安装的跳过并说明，写到 `<目录>/<预设>/handshake.ndjson`，最后列出预设、命令、Agent 报告的版本与结果；有录制失败的以非零状态退出。
-- 握手没有完成（没有回答、协议版本不符、版本不在预设支持的范围、在 `initialize` 就要求登录），或 Agent 没有回答登录状态的询问（那样的结尾每次回放的先后不一样）时不写文件，原因在输出里，Agent 的标准错误在 `<预设>-handshake.stderr.txt`。
-- 提交前逐个读一遍：文件里是 Agent 对自己说的全部内容。看头部的 `agent`（它自己报的名字与版本）、`authMethods` 的名字与说明、能力与 `_meta` 里的每个字符串，不应有账号、组织、设备名、路径或密钥；规范化认不出没见过的字段。临时家目录里没有登录，答复里出现已登录的账号就不要提交。只移入 `<预设>/handshake.ndjson` 或它的 `<大版本>.x/`，不改 `source`，标准错误文件不提交。
+- 握手没有完成（没有回答、协议版本不符、版本不在预设支持的范围、在 `initialize` 就要求登录），或 Agent 没有回答登录状态的询问（那样的结尾每次回放的先后不一样）时不写文件，原因在输出里，Agent 的标准错误在 `<预设>-handshake.stderr.local-only.txt`。
+- 提交前逐个读一遍：文件里是 Agent 对自己说的内容中 Latch 读取的那部分。看头部的 `agent`（它自己报的名字与版本）、`authMethods` 的 `id` 与 `type`、能力与 `_meta` 里的每个字符串，不应有账号、组织、设备名、路径或密钥。临时家目录里没有登录，答复里出现已登录的账号就不要提交。只移入 `<预设>/handshake.ndjson` 或它的 `<大版本>.x/`，不改 `source`，标准错误文件不提交。
 - 读过后跑 `pnpm exec vitest run --config vitest.config.ts packages/harness-acp/test/replay.test.ts -t handshake`。
 
 ## 启动脚本的子进程用例

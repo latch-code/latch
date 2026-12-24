@@ -192,41 +192,98 @@ export function readReplayStatus(path: string): ReplayStatus | undefined {
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu
 const ISO_TIME = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\b/gu
 const EMAIL = /\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/gu
+/** An address with a scheme: who it is opened as (`user:secret@`) and what it is asked (`?…`) are masked. */
+const ADDRESS = /\b([a-z][a-z0-9+.-]{1,15}):\/\/([^\s"'<>\\]+)/giu
 /** A key whose text is a credential whatever its shape, as an agent may name one in what it says about itself. */
 const CREDENTIAL_KEY = /(?:token|secret|password|passwd|api[-_]?key|credential|authorization|cookie)s?$/iu
-/** A key whose text names an account or its owner. */
-const ACCOUNT_KEY =
-  /^(?:e-?mail|user(?:[-_]?(?:name|id))?|org(?:ani[sz]ation)?(?:[-_]?(?:name|id))?|account(?:[-_]?(?:name|id|label))?|tenant(?:[-_]?id)?)$/iu
-/** Keys an agent describes a login under (`_auth/status_update`, `auth/status`): every text below them names the account, but these. */
-const ACCOUNT_OBJECT = new Set(['account', 'accounts', 'authStatus'])
+/** A key whose text names an account, its owner, or what the owner belongs to and pays for. */
+const ACCOUNT_KEY = new RegExp(
+  `^(?:${[
+    'e-?mail(?:[-_]?address)?',
+    'user(?:[-_]?(?:name|id))?',
+    'login',
+    '(?:display|full|first|last|given|family|nick)[-_]?name',
+    'org(?:ani[sz]ation)?s?(?:[-_]?(?:name|id|slug))?',
+    'company(?:[-_]?name)?',
+    'account(?:[-_]?(?:name|id|label))?',
+    'tenant(?:[-_]?(?:name|id))?',
+    'teams?(?:[-_]?(?:name|id|slug))?',
+    'workspace[-_]?(?:name|id)',
+    '(?:plan|subscription|tier)(?:[-_]?(?:name|type|tier))?',
+    'label',
+    'owner',
+  ].join('|')})$`,
+  'iu',
+)
+/** Keys an agent describes a login or its owner under (`_auth/status_update`, `auth/status`): every text below them names the account, but these. */
+const ACCOUNT_OBJECT = new Set([
+  'account',
+  'accounts',
+  'authStatus',
+  'user',
+  'owner',
+  'team',
+  'teams',
+  'org',
+  'organization',
+  'organisation',
+  'subscription',
+])
 const ACCOUNT_KEPT = new Set(['kind', 'state'])
+/** A name this short cannot be told from other text: it is replaced, and looked for, only as a whole segment of a path below these. */
+const SHORT_NAME = 3
+const HOME_PARENTS = '(?:Users|home)'
 
 function escaped(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 }
 
+/** Where a computer's or person's name stands in a text: by itself, or for a short name as a home directory's own segment. */
+function namePattern(name: string): RegExp {
+  return name.length < SHORT_NAME
+    ? new RegExp(`(?<=[\\\\/]${HOME_PARENTS}[\\\\/])${escaped(name)}(?![^\\\\/\\s"'<>:,;)\\]}])`, 'giu')
+    : // Not inside a placeholder a path has just become, such as `<root>`.
+      new RegExp(`(?<![<\\p{L}\\p{N}])${escaped(name)}(?![>\\p{L}\\p{N}])`, 'giu')
+}
+
 /**
- * Makes a recording safe to keep and stable to replay: the workspace becomes `<workspace>`, the home directory `/home/replay`,
- * UUIDs are numbered in order of appearance, times move to 2026-01-01 keeping their spacing, email addresses become
- * `person@example.invalid`, and `redact` (the Host's `redactSecrets`) runs over every string last. What an agent says of
- * an account goes too, whatever it looks like: text under a key that names an account or its owner, and all text of a
- * login report but its kind, becomes `<account>`; text under a key that names a credential becomes `[redacted]`. Both
- * directions are rewritten alike, so an ID the agent sends and the client echoes still matches.
+ * Whether `text` still names this computer or its person: one of `paths` anywhere, or one of `names` where the
+ * sanitiser would have replaced it, in any case. What a recording checks before anything is written.
  */
-export function sanitizeEntries(
-  entries: ReplayEntry[],
-  input: {
-    workspace: string
-    home: string
-    others?: Record<string, string>
-    /**
-     * Names of this computer and its person with what replaces each, such as the user name: replaced where no letter or
-     * digit adjoins them, in any case. Names under three characters are left, since they cannot be told from other text.
-     */
-    names?: Record<string, string>
-    redact: (text: string) => string
-  },
-): ReplayEntry[] {
+export function namesThisComputer(text: string, input: { paths: readonly string[]; names: readonly string[] }): boolean {
+  const lower = text.toLowerCase()
+  return (
+    input.paths.some(path => path.length > 1 && lower.includes(path.toLowerCase()))
+    || input.names.some(name => name.length > 0 && namePattern(name).test(text))
+  )
+}
+
+function maskAddress(whole: string, scheme: string, rest: string): string {
+  const cut = rest.search(/[/?#]/u)
+  const authority = cut === -1 ? rest : rest.slice(0, cut)
+  const tail = cut === -1 ? '' : rest.slice(cut)
+  const at = authority.lastIndexOf('@')
+  const query = tail.indexOf('?')
+  if (at === -1 && query === -1) return whole
+  return `${scheme}://${at === -1 ? '' : '<userinfo>@'}${authority.slice(at + 1)}${query === -1 ? tail : `${tail.slice(0, query)}?<query>`}`
+}
+
+export interface SanitizeInput {
+  workspace: string
+  home: string
+  others?: Record<string, string>
+  /**
+   * Names of this computer and its person with what replaces each, such as the user name: replaced where no letter or
+   * digit adjoins them, in any case, the longest first, so a host named after its user keeps the host's placeholder.
+   * A name under three characters cannot be told from other text: it is replaced only as the whole segment of a path
+   * below `/Users/` or `/home/`.
+   */
+  names?: Record<string, string>
+  redact: (text: string) => string
+}
+
+/** One text as a recording keeps it; the numbering of UUIDs and the first time seen are remembered between calls. */
+function sanitizer(input: SanitizeInput): (value: string) => string {
   const uuids = new Map<string, string>()
   let anchor: number | undefined
   const base = Date.parse('2026-01-01T00:00:00.000Z')
@@ -236,13 +293,14 @@ export function sanitizeEntries(
     .sort((a, b) => b[0]!.length - a[0]!.length)
     .map(([path, placeholder]) => [new RegExp(escaped(path!), 'gu'), placeholder!] as const)
   const names = Object.entries(input.names ?? {})
-    .filter(([name]) => name.length >= 3)
-    // Not inside a placeholder a path has just become, such as `<root>`.
-    .map(([name, placeholder]) => [new RegExp(`(?<![<\\p{L}\\p{N}])${escaped(name)}(?![>\\p{L}\\p{N}])`, 'giu'), placeholder] as const)
-  const text = (value: string): string => {
+    .filter(([name]) => name.length > 0)
+    .sort((a, b) => b[0].length - a[0].length)
+    .map(([name, placeholder]) => [namePattern(name), placeholder] as const)
+  return value => {
     let next = value
     for (const [pattern, placeholder] of paths) next = next.replace(pattern, placeholder)
     next = next
+      .replace(ADDRESS, maskAddress)
       .replace(UUID, uuid => {
         const key = uuid.toLowerCase()
         if (!uuids.has(key)) uuids.set(key, `00000000-0000-4000-8000-${String(uuids.size + 1).padStart(12, '0')}`)
@@ -258,6 +316,32 @@ export function sanitizeEntries(
     for (const [pattern, placeholder] of names) next = next.replace(pattern, placeholder)
     return input.redact(next)
   }
+}
+
+/** Plain text, such as what an agent wrote to its error output, as `sanitizeEntries` rewrites the text of a frame. */
+export function sanitizeText(value: string, input: SanitizeInput): string {
+  return sanitizer(input)(value)
+}
+
+/**
+ * Makes a recording safe to keep and stable to replay: the workspace becomes `<workspace>`, the home directory `/home/replay`,
+ * UUIDs are numbered in order of appearance, times move to 2026-01-01 keeping their spacing, email addresses become
+ * `person@example.invalid`, an address loses who it is opened as and what it is asked (`<userinfo>@`, `?<query>`), and
+ * `redact` (the Host's `redactSecrets`) runs over every string last. What an agent says of an account goes too,
+ * whatever it looks like: text under a key that names an account or its owner, and all text of a login report but its
+ * kind, becomes `<account>`; every text under a key that names a credential, in a list or an object below it too,
+ * becomes `[redacted]`. Both directions are rewritten alike, so an ID the agent sends and the client echoes still matches.
+ */
+export function sanitizeEntries(entries: ReplayEntry[], input: SanitizeInput): ReplayEntry[] {
+  const text = sanitizer(input)
+  /** Everything below a key that names a credential: no text of it stays, whatever holds it. */
+  const credential = (item: unknown): unknown => {
+    // An empty text says only that there is none.
+    if (typeof item === 'string') return item ? '[redacted]' : item
+    if (Array.isArray(item)) return item.map(credential)
+    if (!isRecord(item)) return item
+    return Object.fromEntries(Object.entries(item).map(([key, entry]) => [text(key), credential(entry)]))
+  }
   /** `account`: the value is part of a login report. */
   const value = (item: unknown, account = false): unknown => {
     if (typeof item === 'string') return account ? '<account>' : text(item)
@@ -265,14 +349,48 @@ export function sanitizeEntries(
     if (!isRecord(item)) return item
     return Object.fromEntries(
       Object.entries(item).map(([key, entry]) => {
-        // An empty text says only that there is none.
-        if (typeof entry === 'string' && entry && CREDENTIAL_KEY.test(key)) return [text(key), '[redacted]']
+        if (CREDENTIAL_KEY.test(key)) return [text(key), credential(entry)]
         if (typeof entry === 'string' && entry && ACCOUNT_KEY.test(key)) return [text(key), '<account>']
         return [text(key), value(entry, account ? !ACCOUNT_KEPT.has(key) : ACCOUNT_OBJECT.has(key))]
       }),
     )
   }
   return entries.map(entry => (entry.type === 'runtime_exit' ? entry : { ...entry, frame: value(entry.frame) as LogicalFrame }))
+}
+
+/**
+ * The stricter rule for a handshake, whose transcript is kept where anyone reads it. Of the agent's answer to
+ * `initialize` only what `readInitialize` returns stays: the fields the driver's own schema reads, their texts as
+ * placeholders but the few a replay compares (the driver's test helpers build it from that schema). Everything else an
+ * agent says in a handshake is about a login: its texts become `<account>` but `kind` and `state`, and an error keeps
+ * its code alone. What Latch itself sends is left as `sanitizeEntries` made it.
+ */
+export function sanitizeHandshake(entries: ReplayEntry[], readInitialize: (answer: unknown) => unknown): ReplayEntry[] {
+  const login = (item: unknown, kept = false): unknown => {
+    if (typeof item === 'string') return kept || !item ? item : '<account>'
+    if (Array.isArray(item)) return item.map(entry => login(entry))
+    if (!isRecord(item)) return item
+    return Object.fromEntries(Object.entries(item).map(([key, entry]) => [key, login(entry, ACCOUNT_KEPT.has(key))]))
+  }
+  return entries.map(entry => {
+    if (entry.type !== 'emit_inbound') return entry
+    const { frame } = entry
+    const answer = frame.kind === 'response' && frame.method === 'initialize'
+    return {
+      ...entry,
+      frame: {
+        kind: frame.kind,
+        method: frame.method,
+        ...(frame.params === undefined ? {} : { params: login(frame.params) }),
+        ...(frame.result === undefined ? {} : { result: answer ? readInitialize(frame.result) : login(frame.result) }),
+        ...(frame.error === undefined
+          ? {}
+          : {
+              error: isRecord(frame.error) && typeof frame.error.code === 'number' ? { code: frame.error.code, message: '<message>' } : {},
+            }),
+      },
+    }
+  })
 }
 
 /** The parts of a driver's session that a scenario uses; an ACP `Bridge` has them all. */

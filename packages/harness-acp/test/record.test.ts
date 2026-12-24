@@ -1,24 +1,29 @@
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
-import { homedir, hostname, tmpdir, userInfo } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import net from 'node:net'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AGENT_PRESETS } from '@latch-code/protocol'
 import { redactSecrets } from '@latch-code/core/node-kit'
 import {
   entriesFromLog,
   FAKE_ACP_AGENT,
+  namesThisComputer,
   recordHarness,
-  recordThroughTee,
+  recordStderrName,
   sandboxProfile,
   sanitizeEntries,
+  sanitizeHandshake,
+  sanitizeText,
   type RecordInput,
   type Transcript,
 } from '@latch-code/testkit'
 import { agentProbePreview, createAcpAgentPlugin, forgetCommandLookups, probeAgent, setCommandSearch } from '../src/index.ts'
+import { initializeResult } from '../src/protocol.ts'
+import { readInitializeAnswer } from './helpers/handshake-answer.ts'
 import { handshakeTable, recordInstalledHandshakes, recordPreset, recordTarget } from './helpers/record.ts'
-import { activate, openBridge, replayHandshake, replayTranscript } from './helpers/replay.ts'
+import { activate, openBridge, probeDefinition, replayHandshake, replayTranscript } from './helpers/replay.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -158,17 +163,17 @@ const server = net.createServer(socket => socket.end()).listen(0, '127.0.0.1', a
     cleanups.push(() => rm(bin, { recursive: true, force: true }))
     await writeFile(join(bin, 'sandbox-exec'), '#!/bin/sh\nshift 2\nexec "$@"\n')
     await chmod(join(bin, 'sandbox-exec'), 0o755)
-    await expect(record('simple', { sandboxExec: join(bin, 'sandbox-exec') })).rejects.toThrow(
+    await expect(record('simple', { testOnlySandbox: join(bin, 'sandbox-exec') })).rejects.toThrow(
       /the agent was not started: the sandbox did not block/u,
     )
-    await expect(record('simple', { sandboxExec: join(bin, 'missing') })).rejects.toThrow(/needs the macOS sandbox/u)
+    await expect(record('simple', { testOnlySandbox: join(bin, 'missing') })).rejects.toThrow(/needs the macOS sandbox/u)
     // One that blocks hosts elsewhere but every port on this computer, where a local proxy may listen: refused too.
     await writeFile(
       join(bin, 'loopback-sandbox'),
       `#!/bin/sh\nshift 2\nexec /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote ip "localhost:*"))' "$@"\n`,
     )
     await chmod(join(bin, 'loopback-sandbox'), 0o755)
-    await expect(record('simple', { sandboxExec: join(bin, 'loopback-sandbox') })).rejects.toThrow(
+    await expect(record('simple', { testOnlySandbox: join(bin, 'loopback-sandbox') })).rejects.toThrow(
       /the agent was not started: the sandbox did not block a connection to another port on this computer/u,
     )
   })
@@ -193,9 +198,12 @@ async function recorder() {
   )
   await chmod(sandboxExec, 0o755)
   const record = (input: RecordInput) =>
-    sandboxed ? recordHarness({ ...input, realHome }) : recordThroughTee({ ...input, realHome, sandboxExec })
+    recordHarness({ ...input, realHome, computer: COMPUTER, ...(sandboxed ? {} : { testOnlySandbox: sandboxExec }) })
   return { root, realHome, outDir: join(root, 'out'), record, profile }
 }
+
+/** The person and host a recording in these tests runs as, whatever this system's are. */
+const COMPUTER = { user: 'alice', host: 'Alices-MBP.local' }
 
 /** The addresses a sandbox profile lets a process connect to. */
 const connections = (profile: string) => profile.split('\n').filter(line => line.startsWith('(allow network-outbound'))
@@ -270,7 +278,7 @@ describe('recording a handshake', () => {
       outDir,
       env: { FAKE_ACP_LOG: agentLog },
       cleanups,
-      record: input => recordThroughTee({ ...input, sandboxExec: open, realHome: join(root, 'person') }),
+      record: input => recordHarness({ ...input, testOnlySandbox: open, realHome: join(root, 'person') }),
     })
     await expect(refused).rejects.toThrow(/the agent was not started: the sandbox did not block/u)
     expect(existsSync(agentLog)).toBe(false)
@@ -305,7 +313,7 @@ describe('recording a handshake', () => {
     expect(recorded.transcript.entries[0]).toMatchObject({ frame: { params: { protocolVersion: 1, clientInfo: { version: '<any>' } } } })
     expect(recorded.probe).toMatchObject({ status: 'ready', login: 'authenticated' })
     // No model service was started for it, and nothing of the account or this run's directories is kept.
-    expect((await readdir(recorded.outDir)).sort()).toEqual(['dsh-handshake.ndjson', 'dsh-handshake.stderr.txt'])
+    expect((await readdir(recorded.outDir)).sort()).toEqual(['dsh-handshake.ndjson', recordStderrName('dsh', 'handshake')])
     expect(recorded.text).not.toContain(recorded.root)
     expect(recorded.text).not.toContain('person@example.com')
     expect(recorded.text).not.toContain('Example Org')
@@ -322,10 +330,16 @@ describe('recording a handshake', () => {
       status: 'ready',
       agent: { name: 'Fake ACP', version: '4.5.6' },
       capabilities: { images: true, embeddedContext: true, resume: true, load: true, additionalDirectories: true },
-      authMethods: [{ name: 'Fake login', description: 'Run `fake login` in a terminal' }, { name: 'Fake terminal login' }],
+      // What a login method is called is the agent's own text: its place is kept, and the ID Latch tells it by.
+      authMethods: [{ name: '<name>', description: '<description>' }, { name: '<name>' }],
       login: 'authenticated',
     })
     expect(replayed.result.diagnostic).toBeUndefined()
+    const answer = recorded.transcript.entries[1] as { frame: { result: { authMethods: Array<{ id: string; type?: string }> } } }
+    expect(answer.frame.result.authMethods.map(method => method.id)).toEqual(['fake-login', expect.any(String)])
+    expect(answer.frame.result.authMethods[1]!.type).toBe('terminal')
+    expect(recorded.text).not.toContain('Fake login')
+    expect(recorded.text).not.toContain('fake login')
   })
 
   it('records what the launch test asks about the login after the handshake, and a version said beside agentInfo', async () => {
@@ -365,7 +379,7 @@ describe('recording a handshake', () => {
       record,
     })
     await expect(refused).rejects.toThrow(/did not complete the handshake \(authentication-required\)/u)
-    expect(await readdir(outDir)).toEqual(['dsh-handshake.stderr.txt'])
+    expect(await readdir(outDir)).toEqual([recordStderrName('dsh', 'handshake')])
   })
 
   it('writes nothing when the agent leaves a question of the launch test unanswered', async () => {
@@ -381,6 +395,7 @@ describe('recording a handshake', () => {
       outDir,
       redact: redactSecrets,
       open: () => Promise.reject(new Error('no driver is opened')),
+      readInitialize: readInitializeAnswer,
       probe: async ({ definition, dataDir, workspace }) => {
         const agent = { id: 'grok', name: 'Grok', presetId: 'grok', enabled: true, ...definition }
         const options = { dataDir, cwd: workspace }
@@ -390,7 +405,7 @@ describe('recording a handshake', () => {
     })
     await expect(refused).rejects.toThrow(/never answered _x\.ai\/billing/u)
     expect(await readFile(agentLog, 'utf8')).toContain('_x.ai/billing')
-    expect(await readdir(outDir)).toEqual(['grok-handshake.stderr.txt'])
+    expect(await readdir(outDir)).toEqual([recordStderrName('grok', 'handshake')])
   })
 
   it('starts the program whose protocol the driver speaks to the tee: the ACP adapter where a preset has one', () => {
@@ -456,36 +471,119 @@ describe('recording a handshake', () => {
     for (const row of rows) expect(table.some(line => line.startsWith(`${row.preset} `) && line.includes(row.version ?? '-'))).toBe(true)
   })
 
-  it('keeps what an agent says of this computer and its person out of the recording it leaves', async () => {
-    const user = userInfo().username
-    const host = hostname()
+  it('keeps of the answer only what Latch reads, and what an agent says of this computer and its person out of it', async () => {
+    const { user, host } = COMPUTER
     const recorded = await recordHandshake('dsh', ({ realHome }) => ({
       FAKE_ACP_INIT_META: JSON.stringify({
+        // The one text here the schema reads and a replay may compare.
+        agentVersion: `9.9 built in ${join(realHome, 'src')} on ${host}`,
         configFile: join(realHome, '.agent', 'config.json'),
-        cacheDir: join(tmpdir(), 'agent-cache'),
         note: `installed for ${user} on ${host}`,
         account: { email: 'someone@corp.example', organization: 'Corp Ltd' },
+        displayName: 'Some One',
         apiKey: 'opaque-key-0001',
+        modelState: { currentModelId: 'corp-private-model', availableModels: [{ modelId: 'corp-private-model', name: 'Corp Private' }] },
       }),
     }))
-    const answer = recorded.transcript.entries[1]
-    expect(answer).toMatchObject({
-      frame: {
-        result: {
-          _meta: {
-            configFile: '/home/person/.agent/config.json',
-            cacheDir: '/tmp/agent-cache',
-            account: { email: '<account>', organization: '<account>' },
-            apiKey: '[redacted]',
-          },
-        },
-      },
+    const answer = recorded.transcript.entries[1] as { frame: { result: { _meta: unknown } } }
+    // A field the schema reads without looking inside keeps its type alone; one it does not read is not kept.
+    expect(answer.frame.result._meta).toEqual({
+      agentVersion: '9.9 built in /home/person/src on host.invalid',
+      modelState: {},
     })
-    const note = (answer as { frame: { result: { _meta: { note: string } } } }).frame.result._meta.note
-    // Names under three characters cannot be told from other text and stay.
-    const said = (name: string, placeholder: string) => (name.length >= 3 ? placeholder : name)
-    expect(note).toBe(`installed for ${said(user, 'person')} on ${said(host, host.includes('.') ? 'host.invalid' : 'host')}`)
-    for (const leak of [recorded.root, 'corp.example', 'Corp Ltd', 'opaque-key']) expect(recorded.text, leak).not.toContain(leak)
+    for (const leak of [
+      recorded.root,
+      'corp.example',
+      'Corp Ltd',
+      'Corp Private',
+      'corp-private',
+      'Some One',
+      'opaque-key',
+      'installed for',
+    ])
+      expect(recorded.text, leak).not.toContain(leak)
+    const replayed = await replayHandshake(recorded.path, cleanups)
+    expect(replayed.status?.failure).toBeUndefined()
+    expect(replayed.lost).toEqual([])
+    expect(replayed.result).toMatchObject(replayed.expected)
+  })
+
+  it('leaves the agent’s error output rewritten, under a name that says it is to be read here and not committed', async () => {
+    const { outDir, record, realHome } = await recorder()
+    const key = `sk-proj-${'A1b2C3d4'.repeat(4)}`
+    const preset = AGENT_PRESETS.find(item => item.id === 'dsh')!
+    const refused = recordPreset({
+      preset,
+      scenario: 'handshake',
+      command: process.execPath,
+      target: { args: [FAKE_ACP_AGENT], keep: [] },
+      outDir,
+      env: {
+        FAKE_ACP_INIT_ERROR: '1',
+        FAKE_ACP_INIT_DIAGNOSTIC: `config ${join(realHome, '.agent')} of someone@corp.example at https://api.corp.example/v1?key=abc123`,
+        FAKE_SECRET: key,
+      },
+      cleanups,
+      record,
+    })
+    await expect(refused).rejects.toThrow(/did not complete the handshake/u)
+    const name = recordStderrName('dsh', 'handshake')
+    expect(await readdir(outDir)).toEqual([name])
+    // Not a name a fixture has, and not one a glob for transcripts or their old error output matches.
+    expect(name).not.toMatch(/\.ndjson$|\.stderr\.txt$/u)
+    expect(name).toContain('local-only')
+    const text = await readFile(join(outDir, name), 'utf8')
+    expect(text.split('\n')[0]).toMatch(/^# .*不要提交/u)
+    expect(text).toContain(
+      'startup diagnostics config /home/person/.agent of person@example.invalid at https://api.corp.example/v1?<query>',
+    )
+    for (const leak of [realHome, 'someone@', 'abc123', key]) expect(text, leak).not.toContain(leak)
+  })
+
+  it('writes nothing when the transcript would still name this computer, in whatever case', async () => {
+    const { root, outDir, record } = await recorder()
+    // The one place the rewriting does not reach: what the caller itself named the harness.
+    const harness = 'ALICES-mbp'
+    const refused = record({
+      harness,
+      scenario: 'handshake',
+      command: process.execPath,
+      args: [FAKE_ACP_AGENT],
+      env: { FAKE_ACP_LOG: join(root, 'agent.log') },
+      outDir,
+      redact: redactSecrets,
+      open: () => Promise.reject(new Error('no driver is opened')),
+      readInitialize: readInitializeAnswer,
+      probe: ({ definition, dataDir, workspace }) =>
+        probeDefinition({ id: 'dsh', name: 'DeepSeek Harness', presetId: 'dsh', enabled: true, ...definition }, { dataDir, workspace }),
+    })
+    await expect(refused).rejects.toThrow(/still holds a local path, the user name or the host name; nothing was written/u)
+    expect((await readdir(outDir)).filter(name => name.endsWith('.ndjson'))).toEqual([])
+  })
+
+  it('starts nothing behind a stand-in for the sandbox outside a test run, and records no handshake without the reading of its answer', async () => {
+    const { root, outDir, record } = await recorder()
+    const agentLog = join(root, 'agent.log')
+    const input: RecordInput = {
+      harness: 'dsh',
+      scenario: 'handshake',
+      command: process.execPath,
+      args: [FAKE_ACP_AGENT],
+      env: { FAKE_ACP_LOG: agentLog },
+      outDir,
+      redact: redactSecrets,
+      open: () => Promise.reject(new Error('no driver is opened')),
+      probe: () => Promise.reject(new Error('no launch test is run')),
+    }
+    vi.stubEnv('VITEST', '')
+    try {
+      await expect(recordHarness({ ...input, testOnlySandbox: join(root, 'sandbox-exec') })).rejects.toThrow(/outside a test run/u)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    await expect(record(input)).rejects.toThrow(/readInitialize/u)
+    expect(existsSync(agentLog)).toBe(false)
+    expect(existsSync(outDir)).toBe(false)
   })
 })
 
@@ -586,5 +684,221 @@ describe('what a recording keeps of what an agent says', () => {
     expect(push).toMatchObject({
       frame: { params: { authStatus: { kind: 'account', label: '<account>', account: { name: '<account>', id: '<account>' } } } },
     })
+  })
+
+  const place = { workspace: '/tmp/run/workspace', home: '/tmp/run/home', redact: redactSecrets }
+  const frame = (result: unknown) => [{ type: 'emit_inbound' as const, frame: { kind: 'response' as const, method: 'x/describe', result } }]
+  const cleaned = (result: unknown, names: Record<string, string> = {}) =>
+    (sanitizeEntries(frame(result), { ...place, names })[0] as { frame: { result: unknown } }).frame.result
+
+  it('replaces the longest name first, so a host named after its user is the host', () => {
+    const names = { alice: 'person', 'alice-mbp': 'host', 'alice-mbp.local': 'host.invalid' }
+    expect(sanitizeText('alice on alice-mbp (alice-mbp.local), ALICE-MBP', { ...place, names })).toBe('person on host (host.invalid), host')
+  })
+
+  it('replaces a name too short to tell from other text only as a home directory’s own segment', () => {
+    const names = { al: 'person' }
+    expect(sanitizeText('/Users/al/src and /home/al, C:\\Users\\al\\x; also algebra, al and /Users/alba/al', { ...place, names })).toBe(
+      '/Users/person/src and /home/person, C:\\Users\\person\\x; also algebra, al and /Users/alba/al',
+    )
+  })
+
+  it('finds this computer’s paths and names in any case, a short name only as such a segment', () => {
+    const local = (text: string) => namesThisComputer(text, { paths: ['/Users/Alice', '/tmp/run'], names: ['alice', 'Alices-MBP', 'al'] })
+    for (const text of ['in /users/alice/x', 'under /TMP/RUN', '"harness":"ALICE"', 'on alices-mbp', 'at /home/al/', 'see /Users/AL'])
+      expect(local(text), text).toBe(true)
+    for (const text of ['no malice intended', 'al said algebra', '/Users/alba', 'in <alice>', 'plain text'])
+      expect(local(text), text).toBe(false)
+  })
+
+  it('leaves no text under a key that names a credential, in a list or an object below it too', () => {
+    expect(
+      cleaned({
+        tokens: ['opaque-1', 'opaque-2'],
+        credentials: { primary: { value: 'opaque-3', expiresIn: 3600 }, backups: ['opaque-4'], note: '' },
+        apiKey: 'opaque-5',
+        cookies: [{ name: 'sid', value: 'opaque-6' }],
+        inputTokens: 12,
+      }),
+    ).toEqual({
+      tokens: ['[redacted]', '[redacted]'],
+      credentials: { primary: { value: '[redacted]', expiresIn: 3600 }, backups: ['[redacted]'], note: '' },
+      apiKey: '[redacted]',
+      cookies: [{ name: '[redacted]', value: '[redacted]' }],
+      inputTokens: 12,
+    })
+  })
+
+  it('takes out what names an account’s owner, team and plan, under whichever of those keys', () => {
+    const said = {
+      displayName: 'Alice Example',
+      login: 'alice-example',
+      teamName: 'Platform',
+      team: { name: 'Platform', seats: 5 },
+      plan: 'Team (annual)',
+      label: "Alice's team",
+      organisation: { title: 'Corp Ltd' },
+      org_slug: 'corp',
+      companyName: 'Corp Ltd',
+      fullName: 'Alice Example',
+      version: '1.2.3',
+    }
+    expect(cleaned(said)).toEqual({
+      displayName: '<account>',
+      login: '<account>',
+      teamName: '<account>',
+      team: { name: '<account>', seats: 5 },
+      plan: '<account>',
+      label: '<account>',
+      organisation: { title: '<account>' },
+      org_slug: '<account>',
+      companyName: '<account>',
+      fullName: '<account>',
+      version: '1.2.3',
+    })
+  })
+
+  it('masks email addresses, and who an address is opened as and what it is asked, anywhere', () => {
+    expect(
+      cleaned({
+        docs: 'see https://docs.corp.example/start and mail ops@corp.example',
+        proxy: 'http://alice:hunter2@proxy.corp.example:8080/path',
+        callback: 'https://app.corp.example/cb?code=abc123&state=xyz#done',
+        nested: [{ link: 'wss://bob@stream.corp.example/v1?session=s3cr3t' }],
+      }),
+    ).toEqual({
+      docs: 'see https://docs.corp.example/start and mail person@example.invalid',
+      proxy: 'http://<userinfo>@proxy.corp.example:8080/path',
+      callback: 'https://app.corp.example/cb?<query>',
+      nested: [{ link: 'wss://<userinfo>@stream.corp.example/v1?<query>' }],
+    })
+  })
+})
+
+describe('what a handshake keeps of what an agent answers', () => {
+  const ANSWER = {
+    protocolVersion: 1,
+    agentInfo: { name: 'Some Agent', title: 'Some Agent for Corp Ltd', version: '9.9.9' },
+    agentCapabilities: {
+      loadSession: true,
+      promptCapabilities: { image: true, audio: true, embeddedContext: false },
+      sessionCapabilities: { resume: { since: 'v2' }, list: {}, additionalDirectories: { max: 4, roots: ['/Users/alice'] } },
+      mcpCapabilities: { http: true },
+      auth: { logout: {}, status: { accounts: ['alice@corp.example'] } },
+      providers: { corp: { name: 'Corp gateway' } },
+      _meta: { authStatus: { label: 'Alice' }, configDir: '/Users/alice/.agent' },
+    },
+    authMethods: [
+      { id: 'oauth', name: 'Sign in as Alice', description: 'Signed in to Corp Ltd', _meta: { account: 'alice' } },
+      { id: 'key', name: 'Use a key', type: 'terminal', args: ['login', '--team', 'corp'], env: { AGENT_TEAM: 'corp', AGENT_API_KEY: '' } },
+    ],
+    _meta: {
+      steering: { supported: true, attachments: false, owner: 'alice' },
+      agentVersion: '9.9.9-corp',
+      modelState: { currentModelId: 'corp-private', availableModels: [{ modelId: 'corp-private', name: 'Corp Private' }] },
+      availableCommands: [{ name: 'deploy-corp', description: 'Deploy for Corp Ltd' }],
+      account: { displayName: 'Alice Example', plan: 'team' },
+    },
+    accountLabel: 'Alice at Corp',
+  }
+
+  it('keeps only the fields the schema reads, their texts as placeholders but the few a replay compares', () => {
+    const kept = readInitializeAnswer(ANSWER)
+    expect(kept).toEqual({
+      protocolVersion: 1,
+      agentInfo: { name: 'Some Agent', version: '9.9.9' },
+      agentCapabilities: {
+        loadSession: true,
+        promptCapabilities: { image: true, embeddedContext: false },
+        sessionCapabilities: { resume: {}, list: {}, additionalDirectories: {} },
+        auth: { logout: {}, status: {} },
+        providers: {},
+        _meta: { authStatus: {} },
+      },
+      authMethods: [
+        { id: 'oauth', name: '<name>', description: '<description>' },
+        {
+          id: 'key',
+          name: '<name>',
+          type: 'terminal',
+          args: ['<text>', '<text>', '<text>'],
+          env: { AGENT_TEAM: '<text>', AGENT_API_KEY: '' },
+        },
+      ],
+      _meta: { steering: { supported: true, attachments: false }, agentVersion: '9.9.9-corp', modelState: {}, availableCommands: [] },
+    })
+    for (const leak of ['Alice', 'alice', 'Corp', 'corp-private', 'deploy', 'team', 'login'])
+      expect(JSON.stringify(kept).replace('9.9.9-corp', ''), leak).not.toContain(leak)
+    // Latch reads the reduced answer whole, and as it read the agent's own: the same capabilities, as many login methods.
+    const [whole, reduced] = [initializeResult.parse(ANSWER), initializeResult.parse(kept)]
+    expect(reduced.agentCapabilities).toEqual({
+      ...whole.agentCapabilities,
+      sessionCapabilities: { resume: {}, list: {}, additionalDirectories: {} },
+      auth: { logout: {}, status: {} },
+      providers: {},
+      _meta: { authStatus: {} },
+    })
+    expect(reduced.authMethods?.map(method => [method.id, method.type])).toEqual(whole.authMethods?.map(method => [method.id, method.type]))
+  })
+
+  it('keeps a value of a shape the schema does not expect as that shape, so a replay still finds it lost', () => {
+    const odd = {
+      ...ANSWER,
+      agentCapabilities: { ...ANSWER.agentCapabilities, promptCapabilities: { image: 'png for alice' } },
+      authMethods: [{ id: 'web', name: { text: 'Alice' } }],
+    }
+    const kept = readInitializeAnswer(odd) as { agentCapabilities: { promptCapabilities: unknown }; authMethods: unknown }
+    expect(kept.agentCapabilities.promptCapabilities).toEqual({ image: '<text>' })
+    expect(kept.authMethods).toEqual([{ id: 'web', name: {} }])
+    const parsed = initializeResult.parse(kept)
+    expect(parsed.agentCapabilities?.promptCapabilities).toBeUndefined()
+    expect(parsed.authMethods).toBeUndefined()
+  })
+
+  it('applies that reading to the answer, and keeps of everything else an agent sends only what kind of login it reports', () => {
+    const entries = sanitizeHandshake(
+      [
+        {
+          type: 'expect_outbound',
+          frame: { kind: 'request', method: 'initialize', params: { protocolVersion: 1, clientInfo: { name: 'latch' } } },
+        },
+        { type: 'emit_inbound', frame: { kind: 'response', method: 'initialize', result: ANSWER } },
+        {
+          type: 'emit_inbound',
+          frame: { kind: 'notification', method: '_auth/status_update', params: { authStatus: { kind: 'account', nickname: 'Al' } } },
+        },
+        {
+          type: 'emit_inbound',
+          frame: {
+            kind: 'response',
+            method: 'auth/status',
+            result: { state: 'authenticated', accounts: [{ handle: 'al', active: true }] },
+          },
+        },
+        {
+          type: 'emit_inbound',
+          frame: { kind: 'response', method: '_x.ai/billing', result: { tier: 'SuperCorp', seats: 3, history: ['paid by Alice'] } },
+        },
+        {
+          type: 'emit_inbound',
+          frame: {
+            kind: 'response',
+            method: 'session/list',
+            error: { code: -32000, message: 'Alice must sign in', data: { email: 'a@b.c' } },
+          },
+        },
+        { type: 'runtime_exit' },
+      ],
+      readInitializeAnswer,
+    )
+    expect(entries.map(entry => (entry.type === 'runtime_exit' ? entry : entry.frame))).toEqual([
+      { kind: 'request', method: 'initialize', params: { protocolVersion: 1, clientInfo: { name: 'latch' } } },
+      { kind: 'response', method: 'initialize', result: readInitializeAnswer(ANSWER) },
+      { kind: 'notification', method: '_auth/status_update', params: { authStatus: { kind: 'account', nickname: '<account>' } } },
+      { kind: 'response', method: 'auth/status', result: { state: 'authenticated', accounts: [{ handle: '<account>', active: true }] } },
+      { kind: 'response', method: '_x.ai/billing', result: { tier: '<account>', seats: 3, history: ['<account>'] } },
+      { kind: 'response', method: 'session/list', error: { code: -32000, message: '<message>' } },
+      { type: 'runtime_exit' },
+    ])
   })
 })
