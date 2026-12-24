@@ -4324,13 +4324,13 @@ describe('ACP process failures', () => {
     const gated = await promptAuth.createTask({ prompt: 'echo', requestId: rid() })
     expect(systemText(await settled(promptAuth, gated.sessionId))).toContain('还没登录')
 
-    const mismatch = await setup({ FAKE_ACP_PROTOCOL: '2' })
+    const mismatch = await setup({ FAKE_ACP_PROTOCOL: '3' })
     const newer = await mismatch.open()
     const failed = await newer.createTask({ prompt: 'echo', requestId: rid() })
     const result = await settled(newer, failed.sessionId)
     expect(result.summary.status).toBe('failed')
-    expect(systemText(result)).toContain('ACP 协议版本 2')
-    expect(mismatch.driver.status?.().statusMessage).toContain('ACP 协议版本 2')
+    expect(systemText(result)).toContain('ACP 协议版本 3')
+    expect(mismatch.driver.status?.().statusMessage).toContain('ACP 协议版本 3')
   })
 })
 

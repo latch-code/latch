@@ -308,6 +308,8 @@ export function commandName(state: ToolState): string {
  * the text with every input it is given, so the same object given again after a change is printed again.
  */
 const shownInputs = new WeakMap<ToolState, { raw: unknown; text: string }>()
+const shownContents = new WeakMap<readonly unknown[], { texts: string[]; diffs: FileDiff[] }>()
+const shownLocations = new WeakMap<readonly unknown[], string[]>()
 
 function shownInput(state: ToolState): string {
   const known = shownInputs.get(state)
@@ -317,19 +319,40 @@ function shownInput(state: ToolState): string {
   return text
 }
 
-export function toolDetail(state: ToolState): ToolDetail {
-  const kind = toolKind(state.kind)
-  if (state.simulatorInput)
-    return simulatorInputDetail(state.simulatorInput, state.rawInput, {
-      ...(kind ? { kind } : {}),
-      ...(state.final ? { output: state.final.note } : {}),
-      ...(state.decision ? { decision: state.decision } : {}),
-      ...(state.judged ? { judged: state.judged } : {}),
-      ...(state.blocked ? { blocked: state.blocked } : {}),
-    })
+function fastPlainTextContent(item: unknown): string | undefined {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return undefined
+  const record = item as Record<string, unknown>
+  if (record.type !== 'content' || record.path !== undefined || record.oldText !== undefined || record.newText !== undefined) {
+    return undefined
+  }
+  const inner = record.content
+  if (!inner || typeof inner !== 'object' || Array.isArray(inner)) return undefined
+  const block = inner as Record<string, unknown>
+  if (
+    block.type !== 'text'
+    || typeof block.text !== 'string'
+    || block.data !== undefined
+    || block.mimeType !== undefined
+    || block.uri !== undefined
+    || block.name !== undefined
+    || block.resource !== undefined
+  ) {
+    return undefined
+  }
+  return block.text
+}
+
+function parsedToolContent(items: readonly unknown[]): { texts: string[]; diffs: FileDiff[] } {
+  const cached = shownContents.get(items)
+  if (cached) return cached
   const texts: string[] = []
   const diffs: FileDiff[] = []
-  for (const item of state.content) {
+  for (const item of items) {
+    const fastText = fastPlainTextContent(item)
+    if (fastText !== undefined) {
+      if (fastText) texts.push(fastText)
+      continue
+    }
     const parsed = toolContent.safeParse(item)
     if (!parsed.success) continue
     const content = parsed.data
@@ -346,18 +369,50 @@ export function toolDetail(state: ToolState): ToolDetail {
       })
     }
   }
+  const result = { texts, diffs }
+  shownContents.set(items, result)
+  return result
+}
+
+function parsedToolLocations(items: readonly unknown[]): string[] {
+  const cached = shownLocations.get(items)
+  if (cached) return cached
+  const locations: string[] = []
+  for (const item of items) {
+    if (locations.length >= 64) break
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const rec = item as Record<string, unknown>
+      if (typeof rec.path === 'string' && (rec.line === undefined || rec.line === null || Number.isSafeInteger(rec.line))) {
+        locations.push(rec.line != null ? `${rec.path}:${rec.line as number}` : rec.path)
+        continue
+      }
+    }
+    const parsed = toolLocation.safeParse(item)
+    if (parsed.success) {
+      locations.push(parsed.data.line != null ? `${parsed.data.path}:${parsed.data.line}` : parsed.data.path)
+    }
+  }
+  shownLocations.set(items, locations)
+  return locations
+}
+
+export function toolDetail(state: ToolState): ToolDetail {
+  const kind = toolKind(state.kind)
+  if (state.simulatorInput)
+    return simulatorInputDetail(state.simulatorInput, state.rawInput, {
+      ...(kind ? { kind } : {}),
+      ...(state.final ? { output: state.final.note } : {}),
+      ...(state.decision ? { decision: state.decision } : {}),
+      ...(state.judged ? { judged: state.judged } : {}),
+      ...(state.blocked ? { blocked: state.blocked } : {}),
+    })
+  const { texts, diffs } = parsedToolContent(state.content)
   let output = texts.length ? texts.join('\n') : state.rawOutput !== undefined ? pretty(state.rawOutput) : undefined
   let outputWithoutFiles = state.outputWithoutFiles
   if (state.final) output = output ? `${output}\n\n${state.final.note}` : state.final.note
   if (state.final && outputWithoutFiles !== undefined)
     outputWithoutFiles = outputWithoutFiles ? `${outputWithoutFiles}\n\n${state.final.note}` : state.final.note
-  const locations = state.locations
-    .flatMap(item => {
-      const parsed = toolLocation.safeParse(item)
-      if (!parsed.success) return []
-      return [parsed.data.line != null ? `${parsed.data.path}:${parsed.data.line}` : parsed.data.path]
-    })
-    .slice(0, 64)
+  const locations = parsedToolLocations(state.locations)
   const ui = extractToolUi(state)
   return {
     ...(kind ? { kind } : {}),

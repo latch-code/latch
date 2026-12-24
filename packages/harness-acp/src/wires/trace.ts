@@ -290,7 +290,15 @@ function scrub(value: unknown, shape: Shape, walk: Walk, depth: number): unknown
 /** Pseudonyms under one key nobody is told: `<id 1a2b3c4d>`, the same for the same ID while the key lasts. */
 export function tracePseudonyms(): (id: string) => string {
   const key = randomBytes(32)
-  return id => `<id ${createHmac('sha256', key).update(id).digest('hex').slice(0, 8)}>`
+  const cache = new Map<string, string>()
+  return id => {
+    const known = cache.get(id)
+    if (known !== undefined) return known
+    const computed = `<id ${createHmac('sha256', key).update(id).digest('hex').slice(0, 8)}>`
+    if (cache.size >= 1024) cache.delete(cache.keys().next().value!)
+    cache.set(id, computed)
+    return computed
+  }
 }
 
 /**

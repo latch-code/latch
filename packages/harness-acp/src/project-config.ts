@@ -161,15 +161,26 @@ export async function fingerprintProjectConfig(
     }
   }
 
-  async function visit(path: string, rel: string, depth: number): Promise<void> {
+  type LstatOutcome = { ok: true; info: Stats } | { ok: false; error: unknown }
+
+  async function visit(path: string, rel: string, depth: number, prefetched?: LstatOutcome): Promise<void> {
     if (truncated || skip.has(rel)) return
     let info: Stats
-    try {
-      info = await lstat(path)
-    } catch (error) {
-      const code = codeOf(error)
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') entries.push({ path, kind: 'unreadable', code })
-      return
+    if (prefetched) {
+      if (!prefetched.ok) {
+        const code = codeOf(prefetched.error)
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') entries.push({ path, kind: 'unreadable', code })
+        return
+      }
+      info = prefetched.info
+    } else {
+      try {
+        info = await lstat(path)
+      } catch (error) {
+        const code = codeOf(error)
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') entries.push({ path, kind: 'unreadable', code })
+        return
+      }
     }
     if (++visited > limits.entries) {
       truncated = true
@@ -214,13 +225,27 @@ export async function fingerprintProjectConfig(
     entries.push({ path, kind: 'other' })
   }
 
-  const homes = new Set([resolve(home), await realpath(home).catch(() => resolve(home))])
+  const realCache = new Map<string, Promise<{ path: string; resolved: boolean }>>()
+  const cachedReal = (target: string): Promise<{ path: string; resolved: boolean }> => {
+    let pending = realCache.get(target)
+    if (!pending) {
+      pending = realpath(target).then(
+        resolvedPath => ({ path: resolvedPath, resolved: true }),
+        () => ({ path: target, resolved: false }),
+      )
+      realCache.set(target, pending)
+    }
+    return pending
+  }
+
+  const resolvedHome = resolve(home)
+  const homes = new Set([resolvedHome, (await cachedReal(resolvedHome)).path])
   const roots = typeof cwd === 'string' ? [cwd] : cwd
   if (metadata.length) {
     const seen = new Set<string>()
     for (const root of roots) {
       const literal = resolve(root)
-      const directory = await realpath(literal).catch(() => literal)
+      const directory = (await cachedReal(literal)).path
       if (seen.has(directory) || homes.has(directory) || homes.has(literal)) continue
       seen.add(directory)
       for (const path of metadata) {
@@ -231,16 +256,50 @@ export async function fingerprintProjectConfig(
     }
   }
   const seen = new Set<string>()
+  const directoriesToVisit: string[] = []
   for (const root of roots) {
     const literal = resolve(root)
-    for (const start of new Set([literal, await realpath(literal).catch(() => literal)])) {
-      for (let directory = start; ; directory = dirname(directory)) {
-        const identity = await realpath(directory).catch(() => directory)
+    const realRoot = await cachedReal(literal)
+    const starts: Array<{ path: string; canonicalAncestors: boolean }> =
+      realRoot.path === literal
+        ? [{ path: literal, canonicalAncestors: realRoot.resolved }]
+        : [
+            { path: literal, canonicalAncestors: false },
+            { path: realRoot.path, canonicalAncestors: realRoot.resolved },
+          ]
+    for (const start of starts) {
+      for (let directory = start.path; ; directory = dirname(directory)) {
+        const identity = start.canonicalAncestors ? directory : (await cachedReal(directory)).path
         if (!seen.has(identity) && !homes.has(directory) && !homes.has(identity)) {
-          for (const name of paths) await visit(join(directory, name), name, 0)
+          directoriesToVisit.push(directory)
         }
         seen.add(identity)
         if (dirname(directory) === directory) break
+      }
+    }
+  }
+
+  if (directoriesToVisit.length && paths.length && !truncated) {
+    const activePaths = paths.filter(name => !skip.has(name))
+    const probes = await Promise.all(
+      directoriesToVisit.map(directory =>
+        Promise.all(
+          activePaths.map(async name => {
+            const fullPath = join(directory, name)
+            const outcome: LstatOutcome = await lstat(fullPath).then(
+              info => ({ ok: true as const, info }),
+              (error: unknown) => ({ ok: false as const, error }),
+            )
+            return { fullPath, name, outcome }
+          }),
+        ),
+      ),
+    )
+    for (const dirProbes of probes) {
+      if (truncated) break
+      for (const { fullPath, name, outcome } of dirProbes) {
+        if (truncated) break
+        await visit(fullPath, name, 0, outcome)
       }
     }
   }
