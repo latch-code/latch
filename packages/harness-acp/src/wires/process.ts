@@ -69,6 +69,12 @@ export interface ProcessEvents {
 const STDERR_LIMIT = 64 * 1024
 const STDERR_TAIL = 600
 const WRITE_QUEUE_LIMIT = 64 * 1024 * 1024
+let writeQueueLimit = WRITE_QUEUE_LIMIT
+
+/** Tests only: how much an agent may leave unread before it is ended (`undefined` restores the limit). */
+export function setWriteQueueLimit(next: number | undefined): void {
+  writeQueueLimit = next ?? WRITE_QUEUE_LIMIT
+}
 /** After the leader exits, a grandchild could hold the pipes open; stop waiting for them. */
 const CLOSE_FALLBACK_MS = 2_000
 const PROCESS_LIST_MS = 2_000
@@ -222,6 +228,8 @@ export class AgentProcess {
   private queue: string[] = []
   private queued = 0
   private blocked = false
+  /** What it left unread passed the limit: it is being ended, and nothing more is written to it. */
+  private stalled = false
   private exitCode: number | null = null
   private exitSignal: NodeJS.Signals | null = null
   private leaderExited = false
@@ -300,7 +308,7 @@ export class AgentProcess {
   }
 
   write(message: unknown): void {
-    if (this.info || this.child.stdin.destroyed || this.child.stdin.writableEnded) return
+    if (this.info || this.stalled || this.child.stdin.destroyed || this.child.stdin.writableEnded) return
     // Agents that read with line splitters treating U+2028/U+2029 as breaks would otherwise see a torn message.
     const line = `${JSON.stringify(message)
       .replace(/\u2028/g, '\\u2028')
@@ -308,9 +316,13 @@ export class AgentProcess {
     if (this.blocked) {
       this.queue.push(line)
       this.queued += line.length
-      if (this.queued > WRITE_QUEUE_LIMIT) {
+      if (this.queued > writeQueueLimit) {
         // Told apart from a kill someone asked for: the turn's note names what happened.
         this.reason ??= 'stalled'
+        // It is stopped once and reads nothing more: what waited for it goes now, and nothing else is kept.
+        this.stalled = true
+        this.queue = []
+        this.queued = 0
         void this.stop('kill', 0)
       }
       return

@@ -972,7 +972,7 @@ Latch 内置的档位由 Latch 自己执行：它不改调用的风险等级，�
 | `usage_update` | `TaskDetail.usageReport`：上下文已用、窗口大小与费用，整体替换；不算可见输出，不计入 tokens。经网关的会话没报窗口大小时，用服务为当前模型声明的上下文长度。能归属某轮的已用量、来源与窗口分段标记另记入该轮的 `turn.contextWindow`，供逐轮窗口趋势使用 |
 
 - 未知的更新类型被忽略。
-- 上限：单条工具文本 64 KiB；每个工具最多 32 个 diff，原内容与新内容各截到 128 KiB；单行协议消息超过 64 MiB 终止进程（计入崩溃暂停）；Latch 发给 Agent、它还没读走的消息积到 64 MiB 时同样终止进程（不计入）。回合的说明分别写明是哪一种（`ExitInfo.reason` 为 `overflow` 或 `stalled`）。
+- 上限：单条工具文本 64 KiB；每个工具最多 32 个 diff，原内容与新内容各截到 128 KiB；单行协议消息超过 64 MiB 终止进程（计入崩溃暂停）；Latch 发给 Agent、它还没读走的消息积到 64 MiB 时同样终止进程（不计入）：只停这一次，积下的消息当即丢弃，进程退出前不再给它写任何消息。回合的说明分别写明是哪一种（`ExitInfo.reason` 为 `overflow` 或 `stalled`）。
 - 时间都由 Host 的时钟（`HarnessHostOptions.clock`）记录，含义见 [STREAMING.md](./STREAMING.md)「时间与用量」。一轮从 Latch 接受提示开始：记录项目目录时 `activity` 是 `tracking`，之后到提示发出前是 `starting`，发出后是 `model`。一轮结束时由 Latch 替它结算的工具，只有运行过的才写 `completedAt`。
 - 每一步助手消息记下当时的模型 `Message.model` 与思考深度 `Message.thinking`（`thought_level` 选项的当前值）。
 
