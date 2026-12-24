@@ -213,6 +213,7 @@ import { assertVersion, compareVersions, knownVersion } from './version.ts'
 import { CatalogueReads } from './runtime/catalogue-reads.ts'
 import { SubagentRows } from './runtime/children.ts'
 import { CommandReads } from './runtime/commands.ts'
+import { ConfigReads, configWrite, ConfigWrites, legacySelector } from './runtime/config-writes.ts'
 import { accountName, expectedMode, hiddenConfig, isModeOption, latchMarks, modeOption, type RuntimeContext } from './runtime/context.ts'
 import {
   accountUnavailable,
@@ -412,16 +413,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
   /** Requests on a task's process outside a turn or setup, such as a config change; its process must not be stopped. */
   readonly holds = new Map<string, number>()
   /** Sessions whose agent 核对 is reading: nothing else may reach their process meanwhile. */
-  private readonly checking = new Set<string>()
+  readonly checking = new Set<string>()
   /** A new turn must not use the old mode while its replacement is being prepared or applied. */
   private readonly modeWrites = new Set<string>()
   /** A mode change owns this session through stop, resume and service read-back. */
-  private readonly processModeChanges = new Map<string, { value: string; authorize?: () => void }>()
-  private readonly launchThinkingChanges = new Map<string, { selected: { model: string; value: string }; authorize?: () => void }>()
+  readonly processModeChanges = new Map<string, { value: string; authorize?: () => void }>()
+  readonly launchThinkingChanges = new Map<string, { selected: { model: string; value: string }; authorize?: () => void }>()
   /** A move to another route owns this session through stop, the new route's start, resume and the model's read-back. */
   private readonly routeChanges = new Map<string, { authorize?: () => void; carry?: true; done: Promise<void> }>()
-  /** How many times each session's agent has reported its options, from a response or a notification. */
-  private readonly configReports = new Map<string, number>()
   /** Per session, what the harness's own settings do that its approvals do not show, as its process last said. */
   private readonly settingsNotes = new Map<string, string[]>()
   /** Tasks whose ACP session is being set up and first checked; mode reports then are its starting point, not drift. */
@@ -429,7 +428,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   /** Mode changes Latch has requested per task and not yet seen answered. */
   readonly changes = new Map<string, Set<ModeChange>>()
   /** Tasks whose recorded mode dates from an earlier process and has not been reported by the current one. */
-  private readonly unconfirmed = new Set<string>()
+  readonly unconfirmed = new Set<string>()
   /** Launch fingerprint → its definition part and folders, for launches recently previewed. */
   private readonly previews = new Map<string, Previewed>()
   /** New sessions whose agent is started, to learn whether it takes their folders, before they are recorded. */
@@ -455,6 +454,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
   readonly subagentWaits: SubagentWaits
   readonly requests: Requests
   private readonly turnSteering: TurnSteering
+  readonly configWrites: ConfigWrites
+  private readonly configReads: ConfigReads
   /** The plans an agent named by ID in a session's current turn (`plan_update`), in the order it first sent them. */
   plansById = new Map<string, Map<string, PlanEntry[]>>()
   /**
@@ -533,6 +534,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.subagentWaits = new SubagentWaits(this.context, this)
     this.requests = new Requests(this.context, this)
     this.turnSteering = new TurnSteering(this.context, this)
+    this.configWrites = new ConfigWrites(this.context, this)
+    this.configReads = new ConfigReads(this.context, this)
   }
 
   now(): string {
@@ -1563,8 +1566,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
           ...(agentContext?.brief ? { brief: agentContext.brief } : {}),
           ...(agentContext?.note ? { note: agentContext.note } : {}),
           ...(startConfig ? { startConfig } : {}),
-          ...(this.startLaunchThinking(startConfig, route?.model)
-            ? { launchThinking: this.startLaunchThinking(startConfig, route?.model)! }
+          ...(this.configWrites.startLaunchThinking(startConfig, route?.model)
+            ? { launchThinking: this.configWrites.startLaunchThinking(startConfig, route?.model)! }
             : {}),
           ...(route ? { route } : {}),
           leadContext: context,
@@ -1650,8 +1653,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
         ...(agentContext?.brief ? { brief: agentContext.brief } : {}),
         ...(agentContext?.note ? { note: agentContext.note } : {}),
         ...(startConfig ? { startConfig } : {}),
-        ...(this.startLaunchThinking(startConfig, route?.model)
-          ? { launchThinking: this.startLaunchThinking(startConfig, route?.model)! }
+        ...(this.configWrites.startLaunchThinking(startConfig, route?.model)
+          ? { launchThinking: this.configWrites.startLaunchThinking(startConfig, route?.model)! }
           : {}),
         ...(route ? { route } : {}),
         ...(fork ? { fork } : {}),
@@ -1721,8 +1724,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
         ...(agentContext?.brief ? { brief: agentContext.brief } : {}),
         ...(agentContext?.note ? { note: agentContext.note } : {}),
         ...(startConfig ? { startConfig } : {}),
-        ...(this.startLaunchThinking(startConfig, route?.model)
-          ? { launchThinking: this.startLaunchThinking(startConfig, route?.model)! }
+        ...(this.configWrites.startLaunchThinking(startConfig, route?.model)
+          ? { launchThinking: this.configWrites.startLaunchThinking(startConfig, route?.model)! }
           : {}),
         ...(route ? { route } : {}),
         seed: create.seed,
@@ -2149,7 +2152,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.updateAppliers.stray.delete(sessionId)
     this.plansById.delete(sessionId)
     this.unconfirmed.delete(sessionId)
-    this.configReports.delete(sessionId)
+    this.configReads.configReports.delete(sessionId)
     this.settingsNotes.delete(sessionId)
     const compactionPrefix = `${sessionId}\0`
     for (const key of this.updateAppliers.compactions.keys())
@@ -2279,15 +2282,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
     await this.assertLaunch(task.acp.cwd, confirmedOf(task.acp))
     this.assertNotChecking(sessionId, mode)
     options.authorize?.()
-    if (mode && this.changesProcessMode(task, value)) {
+    if (mode && this.configWrites.changesProcessMode(task, value)) {
       await this.assertWorkspace(task)
       this.assertNotChecking(sessionId, mode)
-      return this.writeProcessMode(task, value, options, reach)
+      return this.configWrites.writeProcessMode(task, value, options, reach)
     }
     if (!mode && option.source === 'launch') {
       await this.assertWorkspace(task)
       this.assertNotChecking(sessionId)
-      return this.writeLaunchThinking(task, option, value, options, reach)
+      return this.configWrites.writeLaunchThinking(task, option, value, options, reach)
     }
     if (option.currentValue === value) {
       // Keep a pending start choice that already asks for this same value (e.g., after a deferred account move or
@@ -2335,7 +2338,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         && this.applyDetachedConfig(task, option, value)
       ) {
         reach.sent = true
-        this.applyModel(task)
+        this.configWrites.applyModel(task)
         this.touch(task)
         this.mark(task.summary.id)
         this.notify(sessionId)
@@ -2343,14 +2346,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
         return
       }
       // Before the session is opened, which would set the draft's choice for this option first, or refuse on it.
-      await this.dropStartChoice(sessionId, configId, mode)
+      await this.configWrites.dropStartChoice(sessionId, configId, mode)
       options.authorize?.()
       const binding = await this.attach(sessionId)
-      const legacy = this.legacySelector(task, option)
+      const legacy = legacySelector(task, option)
       const { method, params } =
         legacy && option.category !== 'model'
           ? { method: 'session/set_mode', params: { sessionId: binding.acpSessionId, modeId: value } }
-          : this.configWrite(task, binding.acpSessionId, option, value)
+          : configWrite(this.context, task, binding.acpSessionId, option, value)
       const apply = async (change?: ModeChange): Promise<void> => {
         let result: unknown
         options.authorize?.()
@@ -2384,7 +2387,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           && current.config?.find(item => item.id === configId)?.currentValue === value
         )
           current.acp.routeThinking = value
-        this.applyModel(current)
+        this.configWrites.applyModel(current)
         this.touch(current)
         this.mark(current.summary.id)
         this.notify(sessionId)
@@ -2403,83 +2406,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
   }
 
-  async readConfig(sessionId: string, configId: string, value: string): Promise<ConfigReading> {
-    await this.ready()
-    const task = this.task(sessionId)
-    const choice = parseModelChoice(value)
-    const chosen = choice && task.config?.find(option => option.id === configId && option.category === 'model')
-    if (choice && chosen) return this.readRoute(task, chosen, choice)
-    // The private file records what Latch configured. It cannot prove the effective value of the agent's own overrides.
-    if (task.config?.find(option => option.id === configId)?.source === 'launch') return { kind: 'unread' }
-    // Opened again, the session would report the agent's defaults: neither the value asked for nor the one before it.
-    if (this.selection.profile?.resumeResetsOptions && task.config?.some(option => option.id === configId && !isModeOption(task, option)))
-      return { kind: 'unread' }
-    if (
-      this.selection.profile?.processMode?.unread
-      && task.config?.some(option => option.id === configId && isModeOption(task, option))
-      && this.changesProcessMode(task, value)
-    )
-      return { kind: 'unread' }
-    const busy = (): ConfigReading | undefined => {
-      const current = this.state.tasks[sessionId]
-      if (!current || this.checking.has(sessionId) || this.busy(sessionId) || this.requests.openApprovals(sessionId).length)
-        return { kind: 'busy', reason: 'running' }
-      if (current.summary.status === 'running' || current.summary.status === 'waiting-approval') return { kind: 'busy', reason: 'running' }
-      // A subagent that went on after its turn would end with the process.
-      if (hasUnsettledChildren(this.lives.get(sessionId), sessionId)) return { kind: 'busy', reason: 'subagents' }
-      return undefined
-    }
-    const refused = busy()
-    if (refused) return refused
-    if (!task.acp.acpSessionId) return { kind: 'unread' }
-    this.checking.add(sessionId)
-    try {
-      this.assertUsable(task)
-      await this.assertLaunch(task.acp.cwd, confirmedOf(task.acp))
-      // Again after the wait, in the same step as the stop: a turn reserved meanwhile keeps its process.
-      this.checking.delete(sessionId)
-      const late = busy()
-      this.checking.add(sessionId)
-      if (late) return late
-      const live = this.lives.get(sessionId)
-      if (live) {
-        if (live.initialized && !live.capabilities.resume && !live.capabilities.load) return { kind: 'unread' }
-        // The process an unanswered change went to ends first: that change can no longer land after this reading, and
-        // the next process reports what the session really runs on when it opens the session again.
-        await live.wire.stop('stop', this.limits.stopGraceMs)
-      }
-      const before = this.configReports.get(sessionId) ?? 0
-      await this.attach(sessionId)
-      if ((this.configReports.get(sessionId) ?? 0) === before) return { kind: 'unread' }
-      const current = this.state.tasks[sessionId]
-      const option = current?.config?.find(item => item.id === configId)
-      if (!current || !option || (isModeOption(current, option) && this.unconfirmed.has(sessionId))) return { kind: 'unread' }
-      if (isModeOption(current, option) && this.changesProcessMode(current, option.currentValue))
-        await this.rememberProcessMode(current, option.currentValue)
-      const asked =
-        option.currentValue === value || this.selection.profile?.configValueMatches?.(configId, value, option.currentValue) === true
-      // The person chose this mode and the agent runs in it: the next turn keeps it instead of setting the old one back.
-      const modeRead = asked && isModeOption(current, option) && !current.acp.drift
-      const thinkingRead =
-        asked
-        && option.category === 'thought_level'
-        && current.acp.routeThinking !== undefined
-        && gatewayThinkingAllowed(this.context, current, undefined, value)
-      if (modeRead || thinkingRead) {
-        if (modeRead) current.acp.expectedMode = value
-        if (thinkingRead) current.acp.routeThinking = value
-        this.touch(current)
-        this.mark(current.summary.id)
-        await this.flush()
-      }
-      return { kind: 'read', currentValue: option.currentValue, asked }
-    } catch (error) {
-      this.limits.log(`${this.agent.name} 会话 ${sessionId} 读取设置失败：${clip(this.redact(message(error)), 200)}`)
-      return { kind: 'unread' }
-    } finally {
-      this.checking.delete(sessionId)
-      this.scheduleIdle(sessionId)
-    }
+  readConfig(sessionId: string, configId: string, value: string): Promise<ConfigReading> {
+    return this.configReads.readConfig(sessionId, configId, value)
   }
 
   assertNotChecking(sessionId: string, ownsModeWrite = false): void {
@@ -2491,123 +2419,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
       || this.routeChanges.has(sessionId)
     )
       throw new AppError(409, 'config-check-running', '正在确认设置，结束后再试。')
-  }
-
-  private changesProcessMode(task: AcpTask, value: string): boolean {
-    const processMode = this.selection.profile?.processMode
-    if (!processMode) return false
-    const only = processMode.only
-    return !only || value === only || task.acp.launchMode === only || this.lives.get(task.summary.id)?.launchMode === only
-  }
-
-  /** The process setting is changed only while idle. A flag the agent cannot attest is shown as a launch setting. */
-  private async writeProcessMode(task: AcpTask, value: string, options: SetConfigOptions, reach: { sent: boolean }): Promise<void> {
-    const id = task.summary.id
-    const live = this.lives.get(id)
-    if (
-      this.busy(id, true)
-      || task.summary.status === 'running'
-      || task.summary.status === 'waiting-approval'
-      || hasUnsettledChildren(live, id)
-    )
-      throw new AppError(409, 'task-running', '会话空闲后才能切换这个权限档位。')
-    if (live?.initialized && !live.capabilities.resume && !live.capabilities.load)
-      throw new AppError(409, 'harness-session-lost', '这个 Harness 不能恢复会话，请在新会话中选择权限。')
-    const beforeConfig = structuredClone(task.config)
-    this.processModeChanges.set(id, { value, ...(options.authorize ? { authorize: options.authorize } : {}) })
-    this.enter(this.holds, id)
-    try {
-      options.authorize?.()
-      await this.dropStartChoice(id, modeOption(task)?.id ?? LADDER_MODE, true)
-      options.authorize?.()
-      if (live) await live.wire.stop('stop', this.limits.stopGraceMs)
-      options.authorize?.()
-      reach.sent = true
-      const binding = await this.attach(id)
-      options.authorize?.()
-      const agentMode = this.selection.profile?.processMode?.agentMode
-      if (agentMode && modeOption(task)?.currentValue !== value) {
-        const option = modeOption(task)
-        if (option) await this.applyMode(id, binding, option, value, this.lifetime.signal)
-      }
-      if (modeOption(task)?.currentValue !== value) throw new AppError(503, 'config-outcome-unknown', '没有读到所选权限档位，请核对。')
-      await this.rememberProcessMode(task, value, options)
-      this.notify(id)
-    } catch (error) {
-      // A failed restart must not leave an uncommitted flag or mutated config option running for the next prompt.
-      const replacement = this.lives.get(id)
-      if (replacement && replacement !== live) await replacement.wire.stop('stop', this.limits.stopGraceMs)
-      const restored = restoreLaunchFlag(this.context, task)
-      const configChanged = !restored && !isDeepStrictEqual(task.config, beforeConfig)
-      if (configChanged) task.config = beforeConfig
-      if (restored || configChanged) {
-        this.touch(task)
-        this.mark(task.summary.id)
-        this.notify(id)
-        await this.flush()
-      }
-      throw error
-    } finally {
-      this.processModeChanges.delete(id)
-      this.leave(this.holds, id)
-      this.scheduleIdle(id)
-    }
-  }
-
-  private startLaunchThinking(
-    config?: ReadonlyArray<{ configId: string; value: string }>,
-    routedModel?: string,
-  ): AcpRecord['launchThinking'] {
-    const declared = this.selection.profile?.launchThinking
-    if (!declared) return undefined
-    const known = this.state.catalogue?.options.find(option => option.category === 'model')
-    const model = routedModel ?? config?.find(item => item.configId === (known?.id ?? 'model'))?.value ?? known?.currentValue
-    const option = declared(model)
-    const picked = option && config?.find(item => item.configId === option.id)?.value
-    return model && picked && option.options.some(item => item.value === picked) ? { model, value: picked } : undefined
-  }
-
-  private async writeLaunchThinking(
-    task: AcpTask,
-    option: SessionConfigOption,
-    value: string,
-    options: SetConfigOptions,
-    reach: { sent: boolean },
-  ): Promise<void> {
-    const id = task.summary.id
-    const live = this.lives.get(id)
-    if (this.busy(id) || task.summary.status === 'running' || task.summary.status === 'waiting-approval' || hasUnsettledChildren(live, id))
-      throw new AppError(409, 'task-running', '会话空闲后才能修改这个启动设置。')
-    if (live?.initialized && !live.capabilities.resume && !live.capabilities.load)
-      throw new AppError(409, 'harness-session-lost', '这个 Harness 不能恢复会话，请在新会话中选择思考。')
-    const model = task.config?.find(item => item.category === 'model')?.currentValue
-    if (!model || !this.selection.profile?.launchThinking?.(model)?.options.some(item => item.value === value))
-      throw new AppError(400, 'config-value-invalid', '这个模型不支持所选思考设置。')
-    const selected = { model, value }
-    this.launchThinkingChanges.set(id, { selected, ...(options.authorize ? { authorize: options.authorize } : {}) })
-    this.enter(this.holds, id)
-    try {
-      options.authorize?.()
-      await this.dropStartChoice(id, option.id)
-      options.authorize?.()
-      if (live) await live.wire.stop('stop', this.limits.stopGraceMs)
-      options.authorize?.()
-      reach.sent = true
-      const binding = await this.attach(id)
-      options.authorize?.()
-      await this.verifyMode(id, binding, this.lifetime.signal)
-      if (task.config?.find(item => item.id === option.id)?.currentValue !== value)
-        throw new AppError(503, 'config-outcome-unknown', '启动设置没有完成，请核对。')
-      task.acp.launchThinking = selected
-      this.touch(task)
-      this.mark(task.summary.id)
-      await this.flush()
-      this.notify(id)
-    } finally {
-      this.launchThinkingChanges.delete(id)
-      this.leave(this.holds, id)
-      this.scheduleIdle(id)
-    }
   }
 
   /**
@@ -2742,12 +2553,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // On its own default, a session that still reports the service's model did not reach the harness's own login.
       const leftValue = before.config?.find(item => item.category === 'model')?.currentValue
       const landed = target
-        ? now === undefined || this.serviceModelOf(current, now.currentValue) === target.model
+        ? now === undefined || this.configWrites.serviceModelOf(current, now.currentValue) === target.model
         : choice.kind !== 'own' || (choice.value ? now?.currentValue === choice.value : now === undefined || now.currentValue !== leftValue)
       if (!landed) throw new AppError(409, 'model-unverified', `${name} 没有换到所选模型。`)
       if (target) current.summary.modelRoute = routeSummary(current.acp.route ?? target)
       else delete current.summary.modelRoute
-      this.applyModel(current)
+      this.configWrites.applyModel(current)
       const shown = target
         ? (current.acp.route?.model ?? target.model)
         : (now?.options.find(item => item.value === now.currentValue)?.name ?? now?.currentValue)
@@ -3063,7 +2874,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.unconfirmed.add(id)
         if (toAccount) task.summary.account = toAccount
         else delete task.summary.account
-        this.applyModel(task)
+        this.configWrites.applyModel(task)
         const seeded = !sameStore && acp.seed !== undefined ? ' · 带文字记录' : ''
         task.messages.push({
           id: randomUUID(),
@@ -3210,7 +3021,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (leaving) delete current.summary.modelRoute
       if (toAccount) current.summary.account = toAccount
       else delete current.summary.account
-      this.applyModel(current)
+      this.configWrites.applyModel(current)
       const seeded = !sameStore && move.seed ? ' · 带文字记录' : ''
       current.messages.push({
         id: randomUUID(),
@@ -3457,7 +3268,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /** What the session runs on now, from Latch's record of its route and the model the agent last reported. */
-  private readRoute(task: AcpTask, option: SessionConfigOption, choice: ModelChoice): ConfigReading {
+  readRoute(task: AcpTask, option: SessionConfigOption, choice: ModelChoice): ConfigReading {
     const id = task.summary.id
     if (this.routeChanges.has(id)) return { kind: 'busy', reason: 'running' }
     // A move recorded but not read back yet (the Host stopped during it): the next turn sets and reads the model first.
@@ -3470,41 +3281,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
       return { kind: 'unread' }
     const asked = onModelChoice(choice, task.summary.modelRoute, option.currentValue)
     return { kind: 'read', currentValue: option.currentValue, asked }
-  }
-
-  /** The service's ID of the session's model `value` on its route: the profile's encoding read back, else the value. */
-  private serviceModelOf(task: AcpTask, value: string): string | undefined {
-    const route = task.acp.route
-    if (!route) return undefined
-    const gateway = this.selection.profile?.gateway
-    if (gateway?.via === 'launch' && gateway.models) return gateway.models.id(value, route.wire)
-    if (gateway?.via === 'providers') {
-      const lease = this.lives.get(task.summary.id)?.gateway
-      const key = modelIdKey(value)
-      return lease?.models.find(model => modelIdKey(model) === key)
-    }
-    return value
-  }
-
-  private async rememberProcessMode(task: AcpTask, mode: string, write?: SetConfigOptions): Promise<void> {
-    const confirmed = confirmedOf(task.acp)
-    const launch = await this.assertLaunch(task.acp.cwd, confirmed, mode)
-    const base = task.acp.account
-      ? this.currentLaunch(await projectConfig(this.context, task.acp.cwd, confirmed.folders), confirmed.folders, confirmed.route, mode)
-      : undefined
-    write?.authorize?.()
-    if (write) task.acp.expectedMode = mode
-    if (launch.launchMode) task.acp.launchMode = launch.launchMode
-    else delete task.acp.launchMode
-    task.acp.launchHash = launch.hash
-    if (base) task.acp.accountBase = base.hash
-    this.touch(task)
-    this.mark(task.summary.id)
-    await this.flush()
-  }
-
-  private configReported(taskId: string): void {
-    this.configReports.set(taskId, (this.configReports.get(taskId) ?? 0) + 1)
   }
 
   // ---- task state -------------------------------------------------------------------------------------------
@@ -3948,7 +3724,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
    * the process was restarted, is set once and read back from the response or the agent's notifications; anything
    * short of a confirmed match refuses the turn.
    */
-  private async verifyMode(taskId: string, binding: Binding, signal: AbortSignal): Promise<void> {
+  async verifyMode(taskId: string, binding: Binding, signal: AbortSignal): Promise<void> {
     const task = this.task(taskId)
     const expected = expectedMode(this.context, task)
     if (expected === undefined) return
@@ -3977,14 +3753,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     throw new AppError(409, 'permission-unverified', `无法确认 ${this.agent.name} 已进入预期的权限模式，未发送本轮输入。`)
   }
 
-  private async applyMode(
-    taskId: string,
-    binding: Binding,
-    option: SessionConfigOption,
-    value: string,
-    signal: AbortSignal,
-  ): Promise<void> {
-    const legacy = this.legacySelector(this.task(taskId), option)
+  async applyMode(taskId: string, binding: Binding, option: SessionConfigOption, value: string, signal: AbortSignal): Promise<void> {
+    const legacy = legacySelector(this.task(taskId), option)
     const agentValue = this.selection.profile?.processMode?.agentMode?.(value) ?? value
     await this.changeMode(taskId, [value, option.currentValue], async () => {
       const result = await binding.live.wire.request(
@@ -4024,11 +3794,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   /** The agent's full option list, from a notification or a set response; its mode is checked like any report. */
   private reportConfig(task: AcpTask, items: unknown[]): void {
-    this.configReported(task.summary.id)
+    this.configReads.configReported(task.summary.id)
     const prior = modeOption(task)
     // An agent may send its first configOptions after opening with only legacy selectors.
     const legacy =
-      task.config?.filter(item => (item.id === 'mode' || item.id === 'model') && !item.source && this.legacySelector(task, item)) ?? []
+      task.config?.filter(item => (item.id === 'mode' || item.id === 'model') && !item.source && legacySelector(task, item)) ?? []
     const folded = mergeSelectors(items, legacy, latchMarks(this.context), hiddenConfig(this.context))
     task.config = this.offered(task, folded.options)
     task.acp.configSource = 'options'
@@ -4042,7 +3812,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const same = task.config.find(item => item.id === prior.id)
       if (same) same.category = 'mode'
     }
-    this.applyModel(task)
+    this.configWrites.applyModel(task)
     const run = this.runs.get(task.summary.id)
     if (run?.sent) {
       try {
@@ -5457,7 +5227,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /** Binds the task's ACP session on its process (new, resumed or loaded) and confirms its mode. Concurrent calls share one attempt. */
-  private attach(taskId: string): Promise<Binding> {
+  attach(taskId: string): Promise<Binding> {
     const existing = this.attaching.get(taskId)
     if (existing) return existing.promise
     const controller = new AbortController()
@@ -5892,13 +5662,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
     else this.settingsNotes.delete(taskId)
     const folded = parsed.success ? foldConfig(parsed.data, latchMarks(this.context), hiddenConfig(this.context)) : undefined
     if (folded || live.processModes?.has(acpSessionId)) {
-      this.configReported(taskId)
+      this.configReads.configReported(taskId)
       const earlier = current && this.selection.profile?.resumeResetsOptions ? target.config : undefined
       target.config = this.offered(target, folded?.options ?? [], live.gateway)
       if (earlier) this.carryChoices(target, earlier)
       target.acp.configSource = folded?.source ?? 'options'
       target.acp.legacySelectors = folded?.legacySelectors
-      this.applyModel(target)
+      this.configWrites.applyModel(target)
       // What a session on a route offers is what the gateway's service has, not the harness's own list.
       // Another account's list is that account's, not this definition's draft list.
       if (live.account === undefined) {
@@ -6110,7 +5880,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const kind = role(choice)
       const option = live(choice.configId)
       if (!option || !(option.options.some(item => item.value === choice.value) || this.isCustomModel(task, option, choice.value))) {
-        await this.dropStartChoice(taskId, choice.configId)
+        await this.configWrites.dropStartChoice(taskId, choice.configId)
         if (kind === 'model')
           refused ??= new AppError(
             409,
@@ -6150,7 +5920,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         continue
       }
       if (kind === 'model') {
-        await this.dropStartChoice(taskId, choice.configId)
+        await this.configWrites.dropStartChoice(taskId, choice.configId)
         refused ??= new AppError(
           409,
           'model-unverified',
@@ -6158,7 +5928,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         )
         continue
       }
-      await this.dropStartChoice(taskId, choice.configId)
+      await this.configWrites.dropStartChoice(taskId, choice.configId)
       refused ??= new AppError(
         409,
         'config-option-unverified',
@@ -6174,49 +5944,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return refused
   }
 
-  /**
-   * A choice the agent no longer offers or does not take refuses the turn once and is dropped at once,
-   * so that it is not tried again even when setting the rest of the draft fails; the session then shows what it runs on.
-   */
-  private async dropStartChoice(taskId: string, configId: string, mode = false): Promise<void> {
-    const task = this.task(taskId)
-    if (!forgetStartChoice(task, configId, mode)) return
-    this.touch(task)
-    this.mark(task.summary.id)
-    this.notify(taskId)
-    await this.flush(taskId)
-  }
-
   /** The sentence after a refused start: what the next send will use instead, and that it can be changed first. */
   private nowUsing(taskId: string, option: SessionConfigOption | undefined, control: '模型' | '权限' | '设置'): string {
     const value = control === '权限' ? (expectedMode(this.context, this.task(taskId)) ?? option?.currentValue) : option?.currentValue
     const shown = option?.options.find(item => item.value === value)?.name ?? value
     return shown === undefined ? `在${control}里换一个后重试。` : `再发送会用「${clip(shown, 64)}」，也可以先在${control}里换一个。`
-  }
-
-  /**
-   * One option's write as the session's configuration style takes it. A model choice carries the profile's
-   * `modelSetMeta`. A profile that requires session-only writes must not use `session/set_model`, which may store
-   * the choice in the person's own settings.
-   */
-  private configWrite(
-    task: AcpTask,
-    acpSessionId: string,
-    option: SessionConfigOption,
-    value: string,
-  ): { method: string; params: Record<string, unknown> } {
-    const meta = option.category === 'model' ? this.selection.profile?.modelSetMeta : undefined
-    if (!this.legacySelector(task, option))
-      return {
-        method: 'session/set_config_option',
-        params: { sessionId: acpSessionId, configId: option.id, value, ...(meta ? { _meta: { ...meta } } : {}) },
-      }
-    if (meta) throw new AppError(501, 'not-supported', `${this.agent.name} 的旧版会话接口可能改写原来的模型默认值，不能在 Latch 中切换。`)
-    return { method: 'session/set_model', params: { sessionId: acpSessionId, modelId: value } }
-  }
-
-  private legacySelector(task: AcpTask, option: SessionConfigOption): boolean {
-    return task.acp.configSource === 'legacy' || task.acp.legacySelectors?.includes(option.id) === true
   }
 
   /** One choice of a start, written the way the session's configuration style takes it, and its answer recorded. */
@@ -6227,10 +5959,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
     value: string,
     signal: AbortSignal,
   ): Promise<void> {
-    const legacy = this.legacySelector(this.task(taskId), option)
+    const legacy = legacySelector(this.task(taskId), option)
     // A legacy agent has a method for its model and its mode only.
     if (legacy && option.category !== 'model') return
-    const write = this.configWrite(this.task(taskId), binding.acpSessionId, option, value)
+    const write = configWrite(this.context, this.task(taskId), binding.acpSessionId, option, value)
     const result = await binding.live.wire.request(write.method, write.params, this.limits.requestTimeoutMs, signal)
     const task = this.state.tasks[taskId]
     if (!task) return
@@ -6240,7 +5972,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     else if (legacy) {
       const target = task.config?.find(item => item.id === option.id)
       if (target) target.currentValue = value
-      this.applyModel(task)
+      this.configWrites.applyModel(task)
     } else return
     this.touch(task)
     this.mark(taskId)
@@ -6399,7 +6131,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
   }
 
-  private busy(key: string, ownsModeWrite = false): boolean {
+  busy(key: string, ownsModeWrite = false): boolean {
     if (
       this.runs.has(key)
       || this.attaching.has(key)
@@ -6476,7 +6208,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (task) {
         const before = modeOption(task)?.currentValue
         task.config = withProcessMode(this.context, live, processMode.sessionId, task.config ?? [])
-        this.configReported(task.summary.id)
+        this.configReads.configReported(task.summary.id)
         this.unconfirmed.delete(task.summary.id)
         this.observeMode(task, before, processMode.mode)
         this.touch(task, 'soon', { preserveUpdatedAt: !this.runs.has(task.summary.id), messagesUnchanged: true })
@@ -7094,27 +6826,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.mark(task.summary.id)
         this.notify(task.summary.id)
       })
-  }
-
-  private applyModel(task: AcpTask): void {
-    const model = modelName(task.config)
-    if (model) task.summary.model = clip(model, 200)
-    // The route's summary and stored target name the model the session runs on now, which a change within the service moves.
-    const route = task.acp.route
-    const gateway = this.selection.profile?.gateway
-    const value = task.config?.find(option => option.category === 'model')?.currentValue
-    const lease = this.lives.get(task.summary.id)?.gateway
-    const id = route && value !== undefined && lease ? this.serviceModelOf(task, value) : undefined
-    const initialPending =
-      (gateway?.via === 'providers' || gateway?.models !== undefined)
-      && (!task.acp.routeModelSet || task.acp.startConfig?.some(choice => choice.category === 'model') === true)
-    if (route && id !== undefined && lease?.models.includes(id) && !initialPending) {
-      if (route.model !== id) route.model = id
-      if (task.summary.modelRoute && task.summary.modelRoute.model !== id) {
-        const bypassed = task.summary.modelRoute.bypassed
-        task.summary.modelRoute = { ...routeSummary(route), ...(bypassed ? { bypassed } : {}) }
-      }
-    }
   }
 }
 
