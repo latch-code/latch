@@ -26,17 +26,11 @@ import {
 } from '@latch-code/protocol'
 import { checkedAttachments, promptBlocks } from './attachments.ts'
 import {
-  clearTakenProposals,
   ensureSessionSkills,
-  readProposals,
   removeSessionSkills,
   skillsDirectory,
   skillsServer,
-  writeAnswer,
-  readRounds,
-  writeRoundAnswer,
   writeTeamRoster,
-  clearTakenRounds,
   writeSessionGuides,
   writeSessionSkills,
 } from './skills-server.ts'
@@ -426,7 +420,8 @@ import {
   withProcessMode,
   workspace,
 } from './runtime/launch.ts'
-import { boardTool, proposalTurn, TEAM_STARTING } from './runtime/own-tools.ts'
+import { boardTool, TEAM_STARTING } from './runtime/own-tools.ts'
+import { Proposals } from './runtime/proposals.ts'
 import {
   assertPrompt,
   assertStart,
@@ -543,11 +538,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
    * unfinished, which Latch closed when that turn ended; a late report of one still goes to its own row (`lateToolReport`).
    */
   private readonly tools = new Map<string, { seq: number; calls: Map<string, ToolState>; left?: Map<string, ToolState> }>()
-  /** Each session's read of its proposals file, one at a time. */
-  private readonly proposalReads = new Map<string, Promise<void>>()
-  private readonly roundReads = new Map<string, Promise<void>>()
-  /** Sessions whose board proposal is in flight: their file is read until it ends (`watchProposals`). */
-  private readonly proposalWatches = new Map<string, ReturnType<typeof setTimeout>>()
   /** Assistant text that arrived outside a turn and is being appended to a settled message. */
   private readonly stray = new Map<string, { id: string; acpMessageId?: string }>()
   /** What each compaction row says so far, by session and compaction ID; the row itself is the record. */
@@ -637,11 +627,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private quotaLookNone?: { definitionHash: string; at: number }
   private started?: Promise<void>
   private closing?: Promise<void>
-  private closed = false
+  closed = false
   /** Turn records waiting on the Host's read of their tokens (`readTurnUsage`). */
   private readonly usageReads = new Set<Promise<void>>()
   loaded = false
   private readonly writePump: WritePump
+  private readonly proposals: Proposals
   /** The plans an agent named by ID in a session's current turn (`plan_update`), in the order it first sent them. */
   private plansById = new Map<string, Map<string, PlanEntry[]>>()
   /**
@@ -703,9 +694,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
       selection: this.selection,
       profile: this.profile,
       redact: this.redact,
+      clock: this.clock,
       workspaceRoot: this.workspaceRoot,
     }
     this.writePump = new WritePump(this)
+    this.proposals = new Proposals(this.context, this)
   }
 
   private now(): string {
@@ -954,8 +947,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return (this.closing ??= (async () => {
       this.closed = true
       this.lifetime.abort()
-      for (const timer of this.proposalWatches.values()) clearTimeout(timer)
-      this.proposalWatches.clear()
+      for (const timer of this.proposals.proposalWatches.values()) clearTimeout(timer)
+      this.proposals.proposalWatches.clear()
       await this.started?.catch(() => {})
       this.fileTracking.dispose()
       const runs = [...this.runs.values()]
@@ -3161,7 +3154,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     const skills =
       this.takesMcpServers()
-      && (agentContext?.skillBodies?.length || this.proposing(agentContext) || create.workProposals || create.generativeUi)
+      && (agentContext?.skillBodies?.length || this.proposals.proposing(agentContext) || create.workProposals || create.generativeUi)
         ? skillsDirectory(this.options.dataDir, sessionId)
         : undefined
     if (skills) await writeSessionSkills(skills, agentContext?.skillBodies ?? [])
@@ -3215,7 +3208,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           ...(this.selection.profile ? { profilePresetId: this.selection.profile.presetId } : {}),
           ...(scope?.passed ? { folders: [...scope.passed.paths], folderVia: scope.passed.via } : {}),
           ...(agentContext?.skillBodies?.length ? { skills: true as const } : {}),
-          ...(this.proposing(agentContext) ? { proposals: true as const } : {}),
+          ...(this.proposals.proposing(agentContext) ? { proposals: true as const } : {}),
           ...(create.workProposals ? { workProposals: true as const } : {}),
           ...(create.workProposals && create.teamMember ? { teamMember: true as const } : {}),
           ...(create.generativeUi ? { generativeUi: true as const } : {}),
@@ -3300,7 +3293,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         ...(this.selection.profile ? { profilePresetId: this.selection.profile.presetId } : {}),
         ...(scope?.passed ? { folders: [...scope.passed.paths], folderVia: scope.passed.via } : {}),
         ...(agentContext?.skillBodies?.length ? { skills: true as const } : {}),
-        ...(this.proposing(agentContext) ? { proposals: true as const } : {}),
+        ...(this.proposals.proposing(agentContext) ? { proposals: true as const } : {}),
         ...(create.workProposals ? { workProposals: true as const } : {}),
         ...(create.workProposals && create.teamMember ? { teamMember: true as const } : {}),
         ...(create.generativeUi ? { generativeUi: true as const } : {}),
@@ -3340,7 +3333,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     const skills =
       this.takesMcpServers()
-      && (agentContext?.skillBodies?.length || this.proposing(agentContext) || create.workProposals || create.generativeUi)
+      && (agentContext?.skillBodies?.length || this.proposals.proposing(agentContext) || create.workProposals || create.generativeUi)
         ? skillsDirectory(this.options.dataDir, sessionId)
         : undefined
     const at = this.now()
@@ -3372,7 +3365,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         ...(this.selection.profile ? { profilePresetId: this.selection.profile.presetId } : {}),
         ...(scope?.passed ? { folders: [...scope.passed.paths], folderVia: scope.passed.via } : {}),
         ...(agentContext?.skillBodies?.length ? { skills: true as const } : {}),
-        ...(this.proposing(agentContext) ? { proposals: true as const } : {}),
+        ...(this.proposals.proposing(agentContext) ? { proposals: true as const } : {}),
         ...(create.workProposals ? { workProposals: true as const } : {}),
         ...(create.workProposals && create.teamMember ? { teamMember: true as const } : {}),
         ...(create.generativeUi ? { generativeUi: true as const } : {}),
@@ -3607,19 +3600,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
    */
   async teamChanged(sessionId: string): Promise<void> {
     const task = this.state.tasks[sessionId]
-    if (!task?.acp.workProposals || !this.teamTools()) return
+    if (!task?.acp.workProposals || !this.proposals.teamTools()) return
     await writeTeamRoster(
       skillsDirectory(this.options.dataDir, sessionId),
       this.options.teamRoster?.(sessionId),
       this.options.teamMember?.(sessionId),
-    )
-  }
-
-  /** Whether the Host gives sessions with the board's channel the team tools: a lead's, a member's, or both. */
-  private teamTools(): boolean {
-    return (
-      (this.options.teamRoster !== undefined && this.options.dispatchTeam !== undefined)
-      || (this.options.teamMember !== undefined && this.options.noteTeam !== undefined)
     )
   }
 
@@ -5561,187 +5546,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
       })
   }
 
-  /** Whether a session started with this context gets `propose_memory`: only where the Host takes proposals. */
-  private proposing(agentContext: AgentExecutionContext | undefined): boolean {
-    return agentContext?.proposals === true && this.options.proposeMemory !== undefined
-  }
-
-  /**
-   * Hands the Host what the session's server has written since the last read, one proposal per line, in order. The
-   * session is the directory's; only `content` and `reason` come from the file. A refused line is still read.
-   */
-  private collectProposals(taskId: string): void {
-    const previous = this.proposalReads.get(taskId) ?? Promise.resolve()
-    const next = previous.then(async () => {
-      const task = this.state.tasks[taskId]
-      const propose = this.options.proposeMemory
-      const board = task?.acp.workProposals === true ? this.options.proposeWork : undefined
-      if (!task || !((task.acp.proposals && propose) || board)) return
-      // What the session had done when the lines were written, taken before anything else can change it.
-      const turn = proposalTurn(task)
-      const from = { line: task.acp.proposalsRead ?? 0, offset: task.acp.proposalsOffset ?? 0 }
-      const { lines, next, skipped } = await readProposals(skillsDirectory(this.options.dataDir, taskId), from)
-      for (const reason of skipped) this.limits.log(`${this.agent.name} 会话 ${taskId} 的一条提议无效，已跳过：${reason}`)
-      if (next.line === from.line && next.offset === from.offset) return
-      for (const line of lines) {
-        const common = {
-          sessionId: taskId,
-          ...(turn.messageId ? { messageId: turn.messageId } : {}),
-          external: turn.external || task.acp.unattended === true,
-          key: `line:${line.index}`,
-        }
-        const schedule = task.acp.proposals ? this.options.proposeSchedule : undefined
-        const memory = task.acp.proposals ? propose : undefined
-        const handed =
-          line.kind === 'todo' || line.kind === 'card'
-            ? board
-              ? board({ ...common, ...(line.kind === 'todo' ? { todo: line.todo } : { card: line.card }) })
-              : Promise.reject(new Error('The board cannot be proposed to here.'))
-            : line.kind === 'schedule'
-              ? schedule
-                ? schedule({ ...common, name: line.name, plan: line.plan, prompt: line.prompt })
-                : Promise.reject(new Error('Schedules cannot be proposed here.'))
-              : memory
-                ? memory({ ...common, content: line.content, ...(line.reason ? { reason: line.reason } : {}) })
-                : Promise.reject(new Error('Memories cannot be proposed here.'))
-        const ok = await handed.then(
-          () => true,
-          (error: unknown) => {
-            // The Host's reasons never quote the proposal.
-            this.limits.log(`${this.agent.name} 会话 ${taskId} 的提议没有收下：${clip(this.redact(message(error)), 200)}`)
-            return false
-          },
-        )
-        // The board's tools wait for this before they answer the agent: taken or not, never why.
-        if (line.kind === 'todo' || line.kind === 'card')
-          await writeAnswer(skillsDirectory(this.options.dataDir, taskId), line.index, ok).catch(() => {})
-      }
-      const current = this.state.tasks[taskId]
-      if (!current) return
-      current.acp.proposalsRead = next.line
-      current.acp.proposalsOffset = next.offset
-      this.mark(taskId)
-    })
-    const settled = next.catch(() => {})
-    this.proposalReads.set(taskId, settled)
-    void settled.then(() => {
-      if (this.proposalReads.get(taskId) === settled) this.proposalReads.delete(taskId)
-    })
-  }
-
-  /**
-   * Hands the Host each whole `send_to_members` call the session's server has written since the last read, in order,
-   * and writes the Host's word back for the server to answer the agent: the round's number or why it was refused.
-   */
-  private collectRounds(taskId: string): void {
-    const previous = this.roundReads.get(taskId) ?? Promise.resolve()
-    const next = previous.then(async () => {
-      const task = this.state.tasks[taskId]
-      const dispatch = this.options.dispatchTeam
-      const note = this.options.noteTeam
-      if (!task?.acp.workProposals || !this.teamTools()) return
-      const turn = proposalTurn(task)
-      const directory = skillsDirectory(this.options.dataDir, taskId)
-      const from = { line: task.acp.roundsRead ?? 0, offset: task.acp.roundsOffset ?? 0 }
-      const { calls, notes, refused, next: after } = await readRounds(directory, from)
-      if (after.line === from.line && after.offset === from.offset) return
-      for (const first of refused)
-        await writeRoundAnswer(directory, first, false, 'Not sent: the round was not in the expected form.').catch(() => {})
-      // A member's notes: the Host's word on each, which never repeats the note.
-      for (const call of notes) {
-        const answer = note
-          ? await note({
-              sessionId: taskId,
-              ...(turn.messageId ? { messageId: turn.messageId } : {}),
-              kind: call.note.kind,
-              text: call.note.text,
-              ...(call.note.files ? { files: call.note.files } : {}),
-              key: `note:${call.first}`,
-            }).then(
-              ({ text }) => ({ ok: true, text }),
-              (error: unknown) => ({ ok: false, text: clip(message(error), 300) || 'Not noted.' }),
-            )
-          : { ok: false, text: 'Not noted: this conversation cannot write to a team.' }
-        await writeRoundAnswer(directory, call.first, answer.ok, answer.text).catch(() => {})
-      }
-      for (const call of calls) {
-        if (!dispatch) {
-          await writeRoundAnswer(directory, call.first, false, 'Not sent: this conversation cannot send work to a team.').catch(() => {})
-          continue
-        }
-        const answer = await dispatch({
-          sessionId: taskId,
-          ...(turn.messageId ? { messageId: turn.messageId } : {}),
-          sends: call.sends,
-          key: `round:${call.first}`,
-        }).then(
-          ({ round }) => ({
-            ok: true,
-            text: `Sent as round ${round}. Each member works on it in its own session; the results come back here as one message once every one has ended, so do not wait or poll.`,
-          }),
-          (error: unknown) => ({ ok: false, text: clip(message(error), 300) || 'Not sent.' }),
-        )
-        if (!answer.ok) this.limits.log(`${this.agent.name} 会话 ${taskId} 的一轮团队派活没有发出：${clip(this.redact(answer.text), 200)}`)
-        await writeRoundAnswer(directory, call.first, answer.ok, answer.text).catch(() => {})
-      }
-      const current = this.state.tasks[taskId]
-      if (!current) return
-      current.acp.roundsRead = after.line
-      current.acp.roundsOffset = after.offset
-      this.mark(taskId)
-    })
-    const settled = next.catch(() => {})
-    this.roundReads.set(taskId, settled)
-    void settled.then(() => {
-      if (this.roundReads.get(taskId) === settled) this.roundReads.delete(taskId)
-    })
-  }
-
-  /** As `clearProposals`, for the rounds file. */
-  private async clearRounds(taskId: string): Promise<void> {
-    await this.roundReads.get(taskId)
-    const task = this.state.tasks[taskId]
-    const offset = task?.acp.roundsOffset ?? 0
-    if (!task || offset === 0 || !(await clearTakenRounds(skillsDirectory(this.options.dataDir, taskId), offset))) return
-    task.acp.roundsCleared = task.acp.roundsRead ?? 0
-    task.acp.roundsOffset = 0
-    this.mark(taskId)
-  }
-
-  /** Reads the proposals file every 200 ms for up to 20 s while a board proposal of the session is in flight. */
-  private watchProposals(taskId: string): void {
-    if (this.proposalWatches.has(taskId)) return
-    const until = this.clock() + 20_000
-    const tick = () => {
-      const task = this.state.tasks[taskId]
-      const flying = task?.messages.some(
-        item => item.role === 'tool' && boardTool(item) && (item.state === 'running' || item.state === 'awaiting-approval'),
-      )
-      if (!task || !flying || this.clock() >= until || this.closed) {
-        this.proposalWatches.delete(taskId)
-        return
-      }
-      this.collectProposals(taskId)
-      this.collectRounds(taskId)
-      this.proposalWatches.set(taskId, setTimeout(tick, 200))
-    }
-    this.proposalWatches.set(taskId, setTimeout(tick, 100))
-  }
-
-  /**
-   * Before the session's servers start, nothing writes the proposals file: once the Host has taken every line, empty it,
-   * so their text stays only in the Host's own records. The lines taken still count toward the session's limit.
-   */
-  private async clearProposals(taskId: string): Promise<void> {
-    await this.proposalReads.get(taskId)
-    const task = this.state.tasks[taskId]
-    const offset = task?.acp.proposalsOffset ?? 0
-    if (!task || offset === 0 || !(await clearTakenProposals(skillsDirectory(this.options.dataDir, taskId), offset))) return
-    task.acp.proposalsCleared = task.acp.proposalsRead ?? 0
-    task.acp.proposalsOffset = 0
-    this.mark(taskId)
-  }
-
   private notify(sessionId?: string): void {
     this.notifications.notify(sessionId)
   }
@@ -6310,7 +6114,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   // ---- persistence: memory is authoritative, snapshots are written in order and coalesced -------------------
 
-  private mark(taskId?: string, options?: { keepCaches?: boolean }): void {
+  mark(taskId?: string, options?: { keepCaches?: boolean }): void {
     this.writePump.mark(taskId, options)
   }
 
@@ -7840,8 +7644,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     const task = this.state.tasks[run.taskId]
     let outputMessageId: string | undefined
-    if (task?.acp.proposals || task?.acp.workProposals) this.collectProposals(run.taskId)
-    if (task?.acp.workProposals) this.collectRounds(run.taskId)
+    if (task?.acp.proposals || task?.acp.workProposals) this.proposals.collectProposals(run.taskId)
+    if (task?.acp.workProposals) this.proposals.collectRounds(run.taskId)
     if (task) {
       const at = this.now()
       if (run.segment) this.settleSegment(run, task, status === 'idle' ? 'completed' : status === 'cancelled' ? 'cancelled' : 'failed')
@@ -8815,11 +8619,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const passed = storedFolders(task.acp)
     const directories = passed?.via === 'acp' ? { additionalDirectories: [...passed.paths] } : {}
     const board = task.acp.workProposals === true && this.options.proposeWork !== undefined
-    if (task.acp.proposals || board) await this.clearProposals(taskId)
+    if (task.acp.proposals || board) await this.proposals.clearProposals(taskId)
     // The team tools ride on the board's channel; the roster beside them says whether they are listed now.
-    const team = task.acp.workProposals === true && this.teamTools()
+    const team = task.acp.workProposals === true && this.proposals.teamTools()
     if (team) {
-      await this.clearRounds(taskId)
+      await this.proposals.clearRounds(taskId)
       // A member's first start comes before the Host has it on record: its tools are listed from the start all the same,
       // and its view of the team follows as soon as the Host has it (`teamChanged`).
       // Only its very first start, before the agent has a session: later the Host alone says whether it is a member.
@@ -11195,11 +10999,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
       })
     }
     if ((task.acp.proposals || task.acp.workProposals) && (state.status === 'completed' || state.status === 'failed')) {
-      this.collectProposals(task.summary.id)
-      if (task.acp.workProposals) this.collectRounds(task.summary.id)
+      this.proposals.collectProposals(task.summary.id)
+      if (task.acp.workProposals) this.proposals.collectRounds(task.summary.id)
     }
     // A board proposal in flight waits for the Host's answer: read its lines while it runs, not only when it ends.
-    else if (task.acp.workProposals && !state.coalescedSubagent && boardTool(toolMessage(state))) this.watchProposals(task.summary.id)
+    else if (task.acp.workProposals && !state.coalescedSubagent && boardTool(toolMessage(state)))
+      this.proposals.watchProposals(task.summary.id)
     if (run) this.recordOutput(run)
     const asked = run !== undefined && this.openApprovals(task.summary.id).length > 0
     if (run && !run.cancelRequested && !asked) {
