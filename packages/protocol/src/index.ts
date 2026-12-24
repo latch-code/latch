@@ -1,5 +1,6 @@
 export type * from './agent-dispatch.ts'
 export * from './agent-presets.ts'
+export * from './acp-registry.ts'
 export * from './decision.ts'
 export * from './files.ts'
 export * from './listeners.ts'

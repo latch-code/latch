@@ -383,6 +383,8 @@ async function main(): Promise<void> {
     cliUsage: { home: homedir() },
     // Whether a newer release of a found Harness is out: npm or Homebrew, and Claude's update channel (harness-updates.ts).
     harnessUpdates: { home: homedir() },
+    // Official ACP Agent Registry on-demand sync (`GET /link/api/acp-registry?refresh=1`, `acp-registry.ts`).
+    acpRegistry: { enabled: true },
     // Plugin Git sources with SSH addresses, read with the person's own ssh and ~/.ssh/config (plugin-git-source.ts): the
     // agent the Host was given (macOS's own, for a Dock launch) and the login shell's PATH, for a ProxyCommand's tools.
     pluginGitSsh: {

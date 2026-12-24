@@ -377,6 +377,7 @@ import { NativeReplay } from './native-replay.ts'
 import { bookRelays, RelayProfiles, secretBytes } from './relay/profiles.ts'
 import { HostAddressBooks } from './relay/address-book.ts'
 import { HostRelayDirectory } from './relay/directory.ts'
+import { AcpRegistryService } from './acp-registry.ts'
 import { createEgressFetch, createEgressInspector, type EgressReason, type FetchLike, type LookupFunction } from './egress.ts'
 import { DEEPSEEK_ORIGIN, DSH_KEY_PLUGINS, fetchDeepSeekBalance, readDshKey } from './cli-quota.ts'
 import { HarnessUpdates, type UpdateSource } from './harness-updates.ts'
@@ -1566,6 +1567,11 @@ export interface ServerOptions {
    * asked and nothing is read. `fetch` and `claudeDir` replace the outbound fetch and Claude's directory, for tests only.
    */
   harnessUpdates?: { home: string; fetch?: FetchLike; claudeDir?: string }
+  /**
+   * Lets `GET /link/api/acp-registry?refresh=1` refresh the official ACP Agent Registry snapshot from its fixed HTTPS
+   * CDN URL through `egressFetch`. Off in tests unless explicitly provided.
+   */
+  acpRegistry?: { enabled?: boolean; fetch?: FetchLike }
   /** Tests only: replaces the transport for npm registries and public Git plugin sources. */
   pluginRegistryFetch?: FetchLike
   /**
@@ -2736,6 +2742,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // An installed plugin's confirmed wiring allows its own services' loopback ports, only while it holds (plugin-wiring.ts).
       allow: () => [...policy.get().hostEgressAllow, ...egressExtra, ...ownedAddresses().values()],
       ...(options.egressLookup ? { lookup: options.egressLookup } : {}),
+    })
+    const acpRegistry = new AcpRegistryService({
+      ...(options.acpRegistry?.enabled !== false && options.acpRegistry
+        ? { fetch: options.acpRegistry.fetch ?? egressFetch }
+        : {}),
+      now,
     })
     const harnessUpdates = options.harnessUpdates
       ? (() => {
@@ -23437,6 +23449,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (!updated.audited && !res.headersSent) res.setHeader('x-latch-audit', 'failed')
         refresh()
         json(res, { webSearch: updated.view })
+        return true
+      }
+      if (path === '/link/api/acp-registry' && method === 'GET') {
+        requireScope(caller, 'admin')
+        const refresh = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('refresh') === '1'
+        if (refresh) forgetCommandLookups()
+        json(res, await acpRegistry.read({ refresh, agents: config.settings().agents }))
         return true
       }
       if (path === '/link/api/agents' && method === 'GET') {
