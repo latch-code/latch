@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { foldConfig, planEntries, toolPlanEntries } from '../src/mapping.ts'
+import { foldConfig, markdownPlanEntries, planEntries, toolPlanEntries } from '../src/mapping.ts'
 import { cursorProfile } from '../src/profiles/cursor.ts'
 
 describe('checklist plan mapping', () => {
@@ -32,6 +32,26 @@ describe('checklist plan mapping', () => {
       { content: 'Read', status: 'completed' },
       { content: 'Run checks', status: 'in_progress' },
     ])
+  })
+
+  it('takes the steps of a Markdown plan from its task lines, or from its list when it ticks nothing', () => {
+    expect(markdownPlanEntries('# Plan\n\n1. [x] Read the code\n2. [ ] Write the fix\n* [X] Ask\n- a note, not a step\nprose')).toEqual([
+      { content: 'Read the code', status: 'completed' },
+      { content: 'Write the fix', status: 'pending' },
+      { content: 'Ask', status: 'completed' },
+    ])
+    expect(markdownPlanEntries('Steps:\r\n- Refactor the module\r\n  - Add tests\r\n3) Ship')).toEqual([
+      { content: 'Refactor the module', status: 'pending' },
+      { content: 'Add tests', status: 'pending' },
+      { content: 'Ship', status: 'pending' },
+    ])
+    // A mark that is no tick is a step not done, and a list inside fenced code is no step.
+    expect(markdownPlanEntries('- [~] Half done\n- [-] Dropped\n```sh\n- [x] not a step\n```\n- [x] Done')).toEqual([
+      { content: 'Half done', status: 'pending' },
+      { content: 'Dropped', status: 'pending' },
+      { content: 'Done', status: 'completed' },
+    ])
+    expect(markdownPlanEntries('Just prose about what comes next.')).toEqual([])
   })
 
   it('normalizes step statuses, priorities and notes in planEntries', () => {

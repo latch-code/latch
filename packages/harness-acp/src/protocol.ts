@@ -230,9 +230,23 @@ export const availableCommand = z.object({
   input: z.object({ hint: z.string().nullish() }).nullish(),
 })
 export type AvailableCommand = z.infer<typeof availableCommand>
-export const planUpdate = z.object({
-  entries: z.array(z.object({ content: z.string(), status: optionalText, priority: optionalText, note: optionalText })),
+const planEntryInput = z.object({ content: z.string(), status: optionalText, priority: optionalText, note: optionalText })
+export const planUpdate = z.object({ entries: z.array(planEntryInput) })
+const planId = z.string().min(1).max(256)
+/**
+ * `plan_update`: one of a session's plans by its ID, whole each time, as entries or as Markdown. Latch does not
+ * advertise the capability, so an agent that keeps to the protocol never sends it; one that does is still read. An
+ * entry Latch cannot read is left out, as the schema has clients do, where the older `plan` drops the whole update.
+ */
+export const planIdUpdate = z.object({
+  plan: z.discriminatedUnion('type', [
+    z.object({ type: z.literal('items'), planId, entries: z.array(z.unknown()) }),
+    z.object({ type: z.literal('markdown'), planId, content: z.string() }),
+  ]),
 })
+export const planIdEntry = planEntryInput
+/** `plan_removed`: the agent gave that plan up. */
+export const planRemoved = z.object({ planId })
 export const modeUpdate = z.object({ currentModeId: z.string() })
 export const configUpdate = z.object({ configOptions: z.array(z.unknown()) })
 export const infoUpdate = z.object({ title: optionalText })

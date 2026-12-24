@@ -157,3 +157,30 @@ it.skipIf(process.platform === 'win32')(
     }
   },
 )
+
+function spawnScript(script: string) {
+  return AgentProcess.spawn(
+    { command: process.execPath, args: ['-e', script], cwd: process.cwd(), env: {}, maxLineBytes: 1024, redact: value => value },
+    { record() {}, closed() {} },
+  )
+}
+
+it('ends an agent whose unread messages pass the limit, under a reason of its own', async () => {
+  // It never reads stdin, so the pipe fills and what Latch sends waits in the queue.
+  const agent = spawnScript('setInterval(() => {}, 1000)')
+  const megabyte = 'x'.repeat(1024 * 1024)
+  for (let sent = 0; sent < 80 && !agent.stopping; sent++) agent.write({ megabyte })
+  const info = await agent.exited
+  expect(info.reason).toBe('stalled')
+})
+
+it('counts the lines on stdout that were no message, and reports them when the process ends', async () => {
+  const agent = spawnScript(`
+    console.log('starting up...')
+    console.log(JSON.stringify({ jsonrpc: '2.0', method: 'ready' }))
+    console.log('[1, 2]')
+  `)
+  const info = await agent.exited
+  expect(info.noise).toBe(2)
+  expect(info.reason).toBeUndefined()
+})

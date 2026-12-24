@@ -87,6 +87,13 @@ describe('initialize-only Agent probes', () => {
       expect(result.diagnostic).toContain('[redacted]')
     },
   )
+  it('names what the agent wrote on stdout beside its messages, ahead of however much it wrote on stderr', async () => {
+    const t = await fixture({ FAKE_ACP_INIT_ERROR: '1', FAKE_ACP_INIT_BANNER: '1', FAKE_ACP_INIT_DIAGNOSTIC_SIZE: '10000' })
+    const result = await probeAgent(t.agent, { ...t.options, expectedLaunchHash: t.preview.launchHash })
+    expect(result.status).toBe('failed')
+    expect(result.diagnostic).toMatch(/^provider rejected API key \n标准输出里有 1 行没能按 ACP 消息处理/u)
+    expect(Buffer.byteLength(result.diagnostic!)).toBe(4096)
+  })
   it('refuses a changed fingerprint before spawning', async () => {
     const t = await fixture()
     t.agent.args.push('--changed')

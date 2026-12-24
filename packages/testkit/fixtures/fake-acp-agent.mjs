@@ -861,6 +861,8 @@ async function handle(method, params) {
       if (env.FAKE_ACP_INIT_SILENT === '1') await new Promise(() => {})
       if (env.FAKE_ACP_INIT_DELAY) await delay(Number(env.FAKE_ACP_INIT_DELAY))
       if (env.FAKE_ACP_INIT_AUTH === '1') throw rpcError(-32000, 'Authentication required')
+      // A banner on stdout, where only messages belong, as a command not started in its protocol mode prints.
+      if (env.FAKE_ACP_INIT_BANNER) process.stdout.write('Welcome to Fake 1.0\n')
       if (env.FAKE_ACP_INIT_ERROR) {
         const diagnostic = ['x'.repeat(Math.min(20000, Number(env.FAKE_ACP_INIT_DIAGNOSTIC_SIZE ?? 0))), env.FAKE_ACP_INIT_DIAGNOSTIC]
           .filter(Boolean)
@@ -2449,6 +2451,33 @@ const scenarios = {
       stopReason: 'end_turn',
       usage: env.FAKE_ACP_USAGE ? JSON.parse(env.FAKE_ACP_USAGE) : { totalTokens: 30, inputTokens: 10, outputTokens: 20 },
     }
+  },
+  // `plans [drop|whole]`: plans named by ID, as `plan_update` carries them: entries with one a client cannot read, a
+  // Markdown plan, the removal of a plan nobody named and, with `drop`, of the first. With `whole`, a whole `plan`
+  // comes between the two, which replaces what was named before it.
+  plans: ({ sessionId, argument, say }) => {
+    update(sessionId, {
+      sessionUpdate: 'plan_update',
+      plan: {
+        type: 'items',
+        planId: 'research',
+        entries: [
+          { content: 'Read', priority: 'high', status: 'completed' },
+          { content: 7 },
+          { content: 'Compare', priority: 'low', status: 'in_progress' },
+        ],
+      },
+    })
+    if (argument === 'whole')
+      update(sessionId, { sessionUpdate: 'plan', entries: [{ content: 'Outline', priority: 'medium', status: 'pending' }] })
+    update(sessionId, {
+      sessionUpdate: 'plan_update',
+      plan: { type: 'markdown', planId: 'ship', content: '## Ship\n\nIn two steps:\n- [x] Build\n- [ ] Release\n' },
+    })
+    update(sessionId, { sessionUpdate: 'plan_removed', planId: 'nobody-named-it' })
+    if (argument === 'drop') update(sessionId, { sessionUpdate: 'plan_removed', planId: 'research' })
+    say('planned')
+    return END
   },
   noise: ({ say }) => {
     process.stdout.write('this line is not json\n')

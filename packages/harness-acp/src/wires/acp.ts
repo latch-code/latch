@@ -124,6 +124,11 @@ export class AcpWire implements AgentWire {
     return draining
   }
 
+  /** Lines the agent wrote to stdout that were not handled as a message of the protocol. */
+  get noise(): number {
+    return this.process.noise
+  }
+
   stderrTail(limit?: number): string {
     return this.process.stderrTail(limit)
   }

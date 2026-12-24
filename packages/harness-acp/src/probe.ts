@@ -266,6 +266,14 @@ export async function probeAgent(
   const own = pairing ? undefined : knownVersion(agent, preview.command)?.version
   if (result.agent && !result.agent.version && own) result.agent.version = bounded(own, 100)
   result.checkedAt = new Date().toISOString()
-  if (diagnostic) result.diagnostic = bounded([diagnostic, connection.stderrTail(4096)].filter(Boolean).join('\n'))
+  if (diagnostic) {
+    // A command that prints a banner or its log on stdout is the usual reason a handshake never completes.
+    const noise = connection.noise ? `标准输出里有 ${connection.noise} 行没能按 ACP 消息处理；Agent 的日志应写到标准错误。` : ''
+    // The end of stderr takes what the cause and that line leave, so a long stderr cannot push them out.
+    const head = bounded([diagnostic, noise].filter(Boolean).join('\n'))
+    const room = 4096 - Buffer.byteLength(head, 'utf8') - 1
+    const tail = room > 0 ? bounded(connection.stderrTail(4096), room) : ''
+    result.diagnostic = tail ? `${head}\n${tail}` : head
+  }
   return result
 }

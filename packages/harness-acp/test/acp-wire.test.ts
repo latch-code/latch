@@ -1,0 +1,57 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { RPC, RpcError } from '../src/protocol.ts'
+import { AcpWire } from '../src/wires/acp.ts'
+
+const cleanups: Array<() => Promise<unknown>> = []
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0)) await cleanup()
+})
+
+// An agent whose stdout carries what real ones have sent beside their messages: blank and CRLF lines, IDs of the wrong
+// type, a reply nobody waits for, and one message split across two writes.
+const AGENT = `
+  const out = text => process.stdout.write(text)
+  const frame = value => JSON.stringify({ jsonrpc: '2.0', ...value }) + '\\n'
+  out('\\n   \\r\\n')
+  out(frame({ method: 'note', params: { n: 1 } }).replace('\\n', '\\r\\n'))
+  out(frame({ id: { a: 1 }, method: 'ask' }))
+  out(frame({ id: true, result: {} }))
+  out(frame({ id: 999, result: {} }))
+  out(frame({ method: 'boom' }))
+  out(frame({ id: 'q1', method: 'ask', params: {} }))
+  require('node:readline')
+    .createInterface({ input: process.stdin })
+    .on('line', line => {
+      const message = JSON.parse(line)
+      if (message.method === 'ping') out(frame({ id: message.id, result: { pong: true } }))
+      if (message.id !== 'q1') return
+      const split = frame({ method: 'answered', params: message.result })
+      out(split.slice(0, 20))
+      setTimeout(() => out(split.slice(20)), 30)
+    })
+`
+
+it('reads the messages among what else an agent writes, counts the rest, and keeps answering', async () => {
+  const notes: unknown[] = []
+  const wire = AcpWire.spawn(
+    { command: process.execPath, args: ['-e', AGENT], cwd: process.cwd(), env: {}, maxLineBytes: 1 << 20, redact: text => text },
+    {
+      request: method => (method === 'ask' ? Promise.resolve({ ok: true }) : Promise.reject(new RpcError(RPC.methodNotFound, 'no'))),
+      notification: (method, params) => {
+        if (method === 'boom') throw new Error('a handler that fails must not take the reader down')
+        notes.push([method, params])
+      },
+      exit: () => {},
+    },
+  )
+  cleanups.push(() => wire.stop('kill', 100))
+  await expect(wire.request('ping', {}, 5_000)).resolves.toEqual({ pong: true })
+  await vi.waitFor(() => expect(notes).toContainEqual(['answered', { ok: true }]), { timeout: 3_000, interval: 10 })
+  expect(notes).toEqual([
+    ['note', { n: 1 }],
+    ['answered', { ok: true }],
+  ])
+  // The request and the reply whose IDs are no string or number, and the notification whose handler threw.
+  expect(wire.noise).toBe(3)
+  expect(wire.closed).toBe(false)
+})
