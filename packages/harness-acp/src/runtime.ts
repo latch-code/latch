@@ -568,6 +568,8 @@ interface Run {
   recordConsultationGuard?: CreateTaskInput['recordConsultationGuard']
   /** `TaskSummary.runId` once the turn is recorded; a cancel naming another run leaves this one alone. */
   id: string
+  /** `finishTurn` has written how this turn ended into the session (status, outcome and notes): nothing may end it again. */
+  outcomeRecorded?: true
   taskId: string
   seq: number
   prompt: string
@@ -8177,8 +8179,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   /**
    * Last resort for a turn whose end threw (`finishTurn` or what runs before it): nothing is left to resolve `run.done`,
-   * and `close()` waits for it. A turn whose end was not recorded ends as failed, with what its calls did unknown, and
-   * the run goes either way. Each step stands alone, so that one more failure here cannot stop the next.
+   * and `close()` waits for it. A turn whose outcome `finishTurn` had not yet written ends as failed, with what its
+   * calls did unknown. One whose outcome was written keeps it: a completed or cancelled turn is not failed, and gets no
+   * second note, for a step that threw after it. The run goes either way. Each step stands alone, so that one more
+   * failure here cannot stop the next.
    */
   private abandonTurn(run: Run, error: unknown): void {
     const step = (action: () => void): void => {
@@ -8190,7 +8194,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     step(() =>
       this.limits.log(
-        `Harness ${this.agent.id} 会话 ${run.taskId} 结束本轮时出错，已按失败结束：${clip(this.redact(message(error)), 300)}`,
+        `Harness ${this.agent.id} 会话 ${run.taskId} 结束本轮时出错，${run.outcomeRecorded ? '本轮结果已记录' : '已按失败结束'}：${clip(this.redact(message(error)), 300)}`,
       ),
     )
     // `finishTurn` takes the run away once the session is recorded: past that point only the waiters are owed.
@@ -8198,33 +8202,43 @@ export class AgentRuntime implements Bridge, SizedBridge {
       step(() => clearTimeout(run.graceTimer))
       step(() => this.stopInPromptSubagentPoll(run))
       step(() => this.dropLag(run.taskId))
-      step(() => {
-        for (const permission of [...this.permissions.values()])
-          if (permission.taskId === run.taskId) this.closePermission(permission, CANCELLED_OUTCOME, this.unanswered())
-      })
-      step(() => {
-        const task = this.state.tasks[run.taskId]
-        if (!task) return
-        const at = this.now()
-        for (const [index, stored] of task.messages.entries()) {
-          if (!unsettled(stored, true)) continue
-          const row = editableRow(task.messages, index)
-          if (row.subagent) settleSubagent(row, at, true)
-          else settleToolMessage(row, at)
-        }
-        task.summary.status = 'failed'
-        // As when the process dies under a turn: what was sent may have taken effect, so nothing retries it by itself.
-        task.summary.runOutcome = run.sent ? 'interrupted' : 'failed'
-        task.messages.push({
-          id: randomUUID(),
-          role: 'system',
-          text: 'Latch 在结束这一轮时出错，没能完整记录它，已按失败结束。正在执行的工具结果未知，请核对实际副作用。',
-          state: 'failed',
-          createdAt: at,
+      if (run.outcomeRecorded)
+        // What `finishTurn` wrote stands, and still has to reach the store: it threw before it marked the session.
+        step(() => {
+          const task = this.state.tasks[run.taskId]
+          if (!task) return
+          this.touch(task)
+          this.mark(task.summary.id, { keepCaches: true })
         })
-        this.touch(task)
-        this.mark(task.summary.id)
-      })
+      else {
+        step(() => {
+          for (const permission of [...this.permissions.values()])
+            if (permission.taskId === run.taskId) this.closePermission(permission, CANCELLED_OUTCOME, this.unanswered())
+        })
+        step(() => {
+          const task = this.state.tasks[run.taskId]
+          if (!task) return
+          const at = this.now()
+          for (const [index, stored] of task.messages.entries()) {
+            if (!unsettled(stored, true)) continue
+            const row = editableRow(task.messages, index)
+            if (row.subagent) settleSubagent(row, at, true)
+            else settleToolMessage(row, at)
+          }
+          task.summary.status = 'failed'
+          // As when the process dies under a turn: what was sent may have taken effect, so nothing retries it by itself.
+          task.summary.runOutcome = run.sent ? 'interrupted' : 'failed'
+          task.messages.push({
+            id: randomUUID(),
+            role: 'system',
+            text: 'Latch 在结束这一轮时出错，没能完整记录它，已按失败结束。正在执行的工具结果未知，请核对实际副作用。',
+            state: 'failed',
+            createdAt: at,
+          })
+          this.touch(task)
+          this.mark(task.summary.id)
+        })
+      }
       this.runs.delete(run.taskId)
       step(() => this.notify(run.taskId))
       step(() => this.afterRunProcess(run))
@@ -9513,6 +9527,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
           createdAt: at,
         })
       }
+      // From here the session says how the turn ended. A step below that throws leaves that as it is (`abandonTurn`).
+      run.outcomeRecorded = true
       if (prompt) {
         prompt.turn = {
           ...run.clock.turn(),
