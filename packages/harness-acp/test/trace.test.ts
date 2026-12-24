@@ -268,7 +268,7 @@ function expectNothingPrivate(text: string): void {
   for (const secret of PRIVATE) expect(text).not.toContain(secret)
 }
 
-it('keeps no name a person gave a server, no result of a tool, no metadata, bytes, model, title, path or value', () => {
+it('keeps no name a person gave a server, no result of a tool, no metadata, bytes, model, title, path or value', async () => {
   const buffer = { type: 'Buffer', data: [...Buffer.from(NOTE)] }
   const lines: Array<[TraceWire, unknown]> = [
     // Latch's own `thread/start` to Codex: the servers a person named are the keys of a map.
@@ -369,14 +369,31 @@ it('keeps no name a person gave a server, no result of a tool, no metadata, byte
       },
     ],
   ]
-  const pseudonym = tracePseudonyms()
-  const text = lines.map(([wire, message]) => traceLine(JSON.stringify(message), same, wire, pseudonym)).join('\n')
+  // Through the traces themselves, one for each wire, in both directions: what is read back is what is on disk.
+  const directory = await traceDirectory()
+  const traces = new Map<TraceWire, ProtocolTrace>()
+  for (const [wire, message] of lines) {
+    if (!traces.has(wire))
+      traces.set(wire, new ProtocolTrace({ directory, redact: same, wire, start: { harness: 'fake', session: `task-${wire}` } }))
+    for (const dir of ['out', 'in'] as const) traces.get(wire)!.line(dir, JSON.stringify(message))
+  }
+  for (const trace of traces.values()) {
+    trace.exit({ code: 0, signal: null })
+    await trace.settled()
+  }
+  const files = await readdir(directory)
+  expect(files).toHaveLength(traces.size)
+  const text = (await Promise.all(files.map(name => readFile(join(directory, name), 'utf8')))).join('\n')
+  expect(linesOf(text).filter(line => line.dir)).toHaveLength(lines.length * 2)
   expectNothingPrivate(text)
   // The shape is still there to read: which method, which kind of update, how it ended.
-  expect(text).toContain('"method":"thread/start"')
-  expect(text).toContain('"sessionUpdate":"tool_call_update"')
-  expect(text).toContain('"status":"completed"')
-  expect(text).toContain('"command":"get_state"')
+  const kept = linesOf(text)
+    .flatMap(line => (line.line ? [line.line] : []))
+    .join('\n')
+  expect(kept).toContain('"method":"thread/start"')
+  expect(kept).toContain('"sessionUpdate":"tool_call_update"')
+  expect(kept).toContain('"status":"completed"')
+  expect(kept).toContain('"command":"get_state"')
   // A list of numbers is its length, wherever it sits; a number alone is a number and no more.
   expect(scrubbed({ params: { bytes: buffer.data, update: { used: 1.5, size: 200000 } } })).toEqual({
     params: { '<key 1>': `<${buffer.data.length} numbers>`, update: { used: '<number>', size: 200000 } },
