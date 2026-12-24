@@ -41,6 +41,10 @@ export type HostCommand =
   | { type: 'start'; directories: HostDirectories; dataScope: DataScope; profile: ProfileOptions; uiDir?: string }
   /** A one-time invitation for a browser on loopback, as `latch pair` makes one. */
   | { type: 'invite' }
+  /** A new session whose turn writes `chunks` pieces of text and `tools` tool calls; answered once it has begun. */
+  | { type: 'start-turn'; harnessId: string; chunks: number; tools: number }
+  /** Ends that turn and removes its session, so that a kept store is as it was. */
+  | { type: 'drop-session'; sessionId: string }
   /** A window opened while another is open is one step of it, measured alone; only the outer one has a profile. */
   | { type: 'open-window'; name?: string }
   | { type: 'close-window' }
@@ -314,6 +318,33 @@ async function closeWindow(): Promise<WindowResult> {
   }
 }
 
+async function untilTask(sessionId: string, what: string, done: (detail: TaskDetail) => boolean): Promise<void> {
+  const deadline = performance.now() + 30_000
+  while (!done(await owner!.json<TaskDetail>(`tasks/${sessionId}`))) {
+    if (performance.now() > deadline) throw new Error(`waited too long for ${what}`)
+    await delay(50)
+  }
+}
+
+async function startTurn(harnessId: string, chunks: number, tools: number): Promise<{ sessionId: string }> {
+  const { sessionId } = await owner!.json<{ sessionId: string }>('tasks', {
+    body: { harnessId, prompt: `perf-stream ${chunks} ${tools}`, mode: 'agent', requestId: randomUUID() },
+  })
+  await untilTask(sessionId, 'the reply to begin', detail => detail.messages.some(message => message.role === 'assistant'))
+  return { sessionId }
+}
+
+async function dropSession(sessionId: string): Promise<void> {
+  const { summary } = await owner!.json<TaskDetail>(`tasks/${sessionId}`)
+  if (summary.status === 'running') {
+    const cancelled = await owner!.request(`tasks/${sessionId}/cancel`, { method: 'POST', body: { requestId: randomUUID() } })
+    if (!cancelled.ok) throw new Error(`the turn was not cancelled: ${cancelled.status}`)
+    await untilTask(sessionId, 'the cancelled turn', detail => detail.summary.status !== 'running')
+  }
+  const removed = await owner!.request(`tasks/${sessionId}`, { method: 'DELETE' })
+  if (!removed.ok) throw new Error(`the session was not removed: ${removed.status}`)
+}
+
 async function close(): Promise<void> {
   const closing = testHost
   testHost = undefined
@@ -332,6 +363,10 @@ async function run(command: HostCommand): Promise<unknown> {
       return start(command.directories, command.dataScope, command.profile, command.uiDir)
     case 'invite':
       return testHost!.invite(undefined, 'loopback-tcp')
+    case 'start-turn':
+      return startTurn(command.harnessId, command.chunks, command.tools)
+    case 'drop-session':
+      return dropSession(command.sessionId)
     case 'open-window':
       return openWindow(command.name)
     case 'close-window':

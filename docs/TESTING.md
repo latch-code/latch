@@ -468,7 +468,7 @@ Android 的 `question` 场景检查非阻塞的纯选项题，`question-form` �
 
 #### 打开会话的画面
 
-`pnpm --silent perf:open --frames <目录>` 量打开会话时屏幕上发生了什么：用 `--shape dense` 的合成会话启动同一个测试 Host，再由浏览器按人的操作逐个打开，先 `pnpm build`。每种宽度与深浅各用一个新 Host（会话只有首次读取是冷的）。同样只在测量失败时以非零退出，不对结果下结论。
+`pnpm --silent perf:open --frames <目录>` 量打开会话、切换页面与载入页面时屏幕上发生了什么：用 `--shape dense` 的合成会话启动同一个测试 Host，再由浏览器按人的操作逐步进行，先 `pnpm build`。每种宽度与深浅各用一个新 Host（会话只有首次读取是冷的）。同样只在测量失败时以非零退出，不对结果下结论。
 
 | 情形 | 内容 |
 | --- | --- |
@@ -477,10 +477,16 @@ Android 的 `question` 场景检查非阻塞的纯选项题，`question-form` �
 | `return`、`coldAgain`、`hugeAgain` | 回到本页打开过的会话 |
 | `huge` | 最大的会话 |
 | `load` | 停在最大的会话上重新载入页面 |
+| `overview`、`changes`（`…Shut` 为收起） | 打开与收起右侧面板的概要与改动；手机上是推入的一页 |
+| `agents`、`code` | 从 Code 到「我的 Agent」再回来，`…Again` 是第二次 |
+| `settings`、`settingsShut` | 打开与关闭设置，`…Again` 是第二次 |
+| `loadHome` | 没有打开会话时重新载入页面 |
+| `running`、`runningLeft`、`runningAgain` | 假 Agent 正在回复时打开这个会话、离开、再回来；`runningPressed` 再回来一次，鼠标按住 80 ms 才松开（手机没有） |
+| `runningLoad` | 停在正在回复的会话上重新载入页面 |
 
-每项给出从点击算起的毫秒数：读取发出与收到（`request`）、第一帧正文及它是第几帧（`content`）、此前各帧画的是骨架、空白还是旧会话（`waiting`）、最后一次变化（`settledAt`），以及浏览器报告的布局偏移（`layoutShifts`）、逐帧比较得到的移动与增减（`moves`、`changes`）、长任务和没带 `history=tail` 的整份读取。元素被换成另一个时不算移动，要看画面：`--frames` 下每项一组有变化的帧，和标出变化区域的缩略图表 `<情形>.jpg`。手机上 `waiting.empty` 含会话页滑入之前的列表。
+每项给出从点击算起的毫秒数：读取发出与收到（`request`）、第一帧正文及它是第几帧（`content`）、此前各帧画的是骨架、空白还是旧会话（`waiting`）、最后一次变化（`settledAt`），以及浏览器报告的布局偏移（`layoutShifts`）、逐帧比较得到的移动与增减（`moves`、`changes`）、长任务和没带 `history=tail` 的整份读取。元素被换成另一个时不算移动，要看画面：`--frames` 下每项一组有变化的帧，和标出变化区域的缩略图表 `<情形>.jpg`。手机上 `waiting.empty` 含会话页滑入之前的列表。`load` 类情形从导航开始记录全部画面，每帧的 `ground` 是它面积最大的颜色。正在回复的会话里，正文、光标与回复下方的「复制」一行（`turn-footer`）随文字增长也记成移动与偏移，只看其余的。
 
-`--store <目录>` 留下合成会话供下次使用，`--ui-dir <目录>` 换一份构建好的网页作对照，`--viewports`、`--schemes`、`--repeat` 选择范围，`--hold-ms` 让会话读取晚到（看骨架），`--cpu` 降速，`--quick` 用小会话。
+`--store <目录>` 留下合成会话供下次使用，`--ui-dir <目录>` 换一份构建好的网页作对照，`--viewports`、`--schemes`、`--cases`（`sessions`、`shell`、`running`）、`--repeat` 选择范围，`--hold-ms` 让会话读取晚到（看骨架），`--cpu` 降速，`--quick` 用小会话。
 
 ## 测试辅助
 

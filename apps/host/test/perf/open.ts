@@ -13,14 +13,19 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import type { DataScope } from '@latch-code/protocol'
 import type { HostCommand, HostDirectories, StartResult } from './host-process.ts'
-import { Child, DENSE_FULL, DENSE_QUICK, generateStore, hostScript, type GeneratedStore } from './store.ts'
+import { Child, DENSE_FULL, DENSE_QUICK, generateStore, HARNESS_ID, hostScript, type GeneratedStore } from './store.ts'
 
 const USAGE = `用法：pnpm --silent perf:open --frames <目录> [--quick] [--out <文件>] [--store <目录>] [--ui-dir <目录>]
       [--viewports desktop,tablet,phone] [--schemes light,dark] [--data-scope files|all] [--repeat <次数>] [--cpu <倍数>] [--hold-ms <毫秒>]
+      [--cases sessions,shell,running]
 
-在 --shape dense 的合成会话上启动测试 Host，用浏览器打开会话：首次打开、预读过、再次打开与最大的会话，把每次打开的画面写成 JSON。先 pnpm build。
+在 --shape dense 的合成会话上启动测试 Host，用浏览器打开会话：首次打开、预读过、再次打开与最大的会话，在各处之间切换，打开正在回复的会话，重新载入页面，把每一步的画面写成 JSON。先 pnpm build。
 --frames 是逐帧截图与缩略图表的目录。--store 把合成会话留在这个目录，下次直接用；默认用完即删。
---ui-dir 换一份构建好的网页（默认 dist/web），用来对照。--cpu 让页面主线程慢这么多倍，--hold-ms 让每次会话读取晚这么久才到。`
+--ui-dir 换一份构建好的网页（默认 dist/web），用来对照。--cpu 让页面主线程慢这么多倍，--hold-ms 让每次会话读取晚这么久才到。
+--cases 只量其中几组。`
+
+/** Long enough to stay under way while its session is opened, left and opened again. */
+const RUNNING_TURN = { chunks: 6_000, tools: 12 }
 
 /** The Host does some work once, 2 s after it starts (`BOARD_WARM_DELAY_MS`); the page comes after it. */
 const AFTER_START_MS = 4_000
@@ -69,6 +74,7 @@ async function main(): Promise<void> {
       repeat: { type: 'string' },
       cpu: { type: 'string' },
       'hold-ms': { type: 'string' },
+      cases: { type: 'string' },
       help: { type: 'boolean' },
     },
   })
@@ -82,6 +88,7 @@ async function main(): Promise<void> {
   if (!(await exists(join(uiDir, 'index.html')))) throw new Error(`${uiDir} 里没有构建好的网页，先运行 pnpm build`)
   const viewports = listed(values.viewports, ['desktop', 'tablet', 'phone'], 'viewports')
   const schemes = listed(values.schemes, ['light', 'dark'], 'schemes')
+  const groups = listed(values.cases, ['sessions', 'shell', 'running'], 'cases')
   const dataScope: DataScope = listed(values['data-scope'] ?? 'files', ['files', 'all'], 'data-scope')[0]!
   const repeat = number(values.repeat, 1, 'repeat', 1)
   const cpu = number(values.cpu, 1, 'cpu', 1)
@@ -162,15 +169,24 @@ async function main(): Promise<void> {
         note(`${name}: opening sessions`)
         const at = (runs.length * 2) % (everyday.length - 1)
         const loadBefore = loadavg()[0]!
+        const sessions = { first: store.small, cold: everyday[at]!.id, ahead: everyday[at + 1]!.id, huge: store.huge }
         const cases = await browser.ask<Record<string, unknown>>({
+          type: 'page',
+          groups,
           url,
           viewport,
           scheme,
-          sessions: { first: store.small, cold: everyday[at]!.id, ahead: everyday[at + 1]!.id, huge: store.huge },
+          sessions,
           directory: join(frames, name),
           cpu,
           holdMs,
         })
+        if (groups.includes('running')) {
+          const { sessionId } = await askHost<{ sessionId: string }>({ type: 'start-turn', harnessId: HARNESS_ID, ...RUNNING_TURN })
+          Object.assign(cases, await browser.ask({ type: 'running', session: sessionId, from: sessions.first }))
+          await browser.ask({ type: 'close' })
+          await askHost({ type: 'drop-session', sessionId })
+        } else await browser.ask({ type: 'close' })
         await host.stop()
         runs.push({ viewport, scheme, round: round + 1, loadAverage: Math.round(loadBefore * 100) / 100, cases })
         // A run takes minutes: what is done stays when a later one fails.

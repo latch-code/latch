@@ -16,6 +16,19 @@ export interface SampledFrame {
   boxes: Record<string, Box>
 }
 
+/** What a record starts on and what it looks for. */
+export interface Watched {
+  /** The control whose click it is measured from; null: from now. */
+  on: string | null
+  /**
+   * What the step brings, when that is not a session's turns: the frame that draws it counts as `content`. Text anywhere
+   * in the page is then read too, not only what a conversation shows.
+   */
+  brings?: string
+  /** What the step takes away: `content` is then the frame that no longer draws it. */
+  removes?: string
+}
+
 export interface PageRecord {
   /** When the row was clicked. */
   clickedAt: number
@@ -29,11 +42,11 @@ export interface PageRecord {
 
 declare global {
   interface Window {
-    openPerf: { start(clickOn: string | null): void; contentAt(): number | null; stop(): PageRecord }
+    openPerf: { start(watched: Watched): void; contentAt(): number | null; stop(): PageRecord }
   }
 }
 
-/** Set in the page's session storage before a reload that is to be read from its first frame. */
+/** Holds a `Watched` in the page's session storage before a reload that is to be read from its first frame. */
 export const READ_THE_LOAD = 'perf:open:load'
 
 export function installSampler(readTheLoad: string): void {
@@ -52,8 +65,14 @@ export function installSampler(readTheLoad: string): void {
     '.conversation-rail',
     '.session-group',
     '.right-panel',
+    // Before the shell: what the opening page says, and the card of the connection screens.
+    '#latch-recovery > *',
+    '.enroll-card',
   ].join(',')
-  const PANES = 'main.workspace, .phone-list, #session-navigation, dialog, .right-panel'
+  // A control of any page, a picture, or an element with words of its own.
+  const ANYWHERE = 'button, input, textarea, img, [role="tab"], [role="switch"], .ui-skeleton'
+  const speaks = (element: Element) => Array.from(element.childNodes).some(node => node.nodeType === 3 && node.nodeValue!.trim() !== '')
+  const PANES = 'main.workspace, .phone-list, #session-navigation, dialog, .right-panel, .workbench-home, .agents-page'
 
   type Area = { top: number; left: number; bottom: number; right: number }
 
@@ -68,6 +87,7 @@ export function installSampler(readTheLoad: string): void {
   let startedAt = 0
   let running = false
   let before = new Set<string>()
+  let watched: Watched = { on: null }
 
   const describe = (element: Element): string => {
     const classes = (element.getAttribute('class') ?? '').trim().split(/\s+/u).slice(0, 2).join('.')
@@ -75,6 +95,13 @@ export function installSampler(readTheLoad: string): void {
     const row = element.closest('[data-message-id]')
     const within = row ? ' in the transcript' : element.closest('.composer-dock') ? ' in the composer' : ''
     return `${element.tagName.toLowerCase()}${classes ? `.${classes}` : ''}${label ? ` 「${label.trim().slice(0, 24)}」` : ''}${within}`
+  }
+  /** A pseudo-element or a text says whose it is. */
+  const nodeName = (node: Node | null): string => {
+    if (node === null) return 'gone'
+    if (node instanceof Element) return describe(node)
+    const owner = node.parentElement ?? (node as Node & { element?: Element }).element
+    return owner ? `${node.nodeName} of ${describe(owner)}` : node.nodeName
   }
   const numberOf = (element: Element): string => {
     let number = numbers.get(element)
@@ -94,6 +121,14 @@ export function installSampler(readTheLoad: string): void {
   ]
   const drawn = (element: Element) =>
     element.checkVisibility({ visibilityProperty: true, opacityProperty: true, contentVisibilityAuto: true })
+
+  const onScreen = (selector: string) =>
+    Array.from(document.querySelectorAll(selector)).some(element => {
+      const rect = element.getBoundingClientRect()
+      return rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < innerWidth && drawn(element)
+    })
+  const reached = () =>
+    (watched.brings === undefined || onScreen(watched.brings)) && (watched.removes === undefined || !onScreen(watched.removes))
 
   const sample = (): void => {
     if (!running) return
@@ -130,15 +165,17 @@ export function installSampler(readTheLoad: string): void {
         const rect = element.getBoundingClientRect()
         const bare = rect.width === 0 && rect.height === 0
         if (!bare && (rect.bottom <= area.top || rect.top >= area.bottom || rect.right <= area.left || rect.left >= area.right)) continue
-        if (!bare && element.matches(TRACKED) && drawn(element)) read(element, rect, pane, inTranscript)
+        const tracked = () => element.matches(TRACKED) || (anywhere && (element.matches(ANYWHERE) || speaks(element)))
+        if (!bare && tracked() && drawn(element)) read(element, rect, pane, inTranscript)
         if (element === scroller) walk(element, rect, pane, true)
         else walk(element, area, origins.has(element) ? element : pane, inTranscript)
       }
     }
+    const anywhere = watched.brings !== undefined || watched.removes !== undefined
     walk(document.body, { top: 0, left: 0, bottom: innerHeight, right: innerWidth }, null, false)
     frames.push({
       at: performance.now(),
-      shows: content ? 'content' : placeholder ? 'placeholder' : old ? 'before' : 'empty',
+      shows: anywhere ? (reached() ? 'content' : 'before') : content ? 'content' : placeholder ? 'placeholder' : old ? 'before' : 'empty',
       boxes,
     })
     next()
@@ -165,7 +202,7 @@ export function installSampler(readTheLoad: string): void {
       value: shift.value,
       recentInput: shift.hadRecentInput,
       sources: shift.sources.map(({ node, previousRect, currentRect }) => ({
-        node: node instanceof Element ? describe(node) : (node?.nodeName ?? 'gone'),
+        node: nodeName(node),
         from: boxOf(previousRect, origin),
         to: boxOf(currentRect, origin),
       })),
@@ -180,18 +217,20 @@ export function installSampler(readTheLoad: string): void {
   })
 
   window.openPerf = {
-    start(clickOn) {
+    start(wanted) {
+      watched = wanted
+      const { on } = watched
       names = {}
       frames = []
       shifts = []
       longTasks = []
       requests = []
       startedAt = performance.now()
-      clickedAt = clickOn === null ? startedAt : 0
+      clickedAt = on === null ? startedAt : 0
       before = new Set(Array.from(document.querySelectorAll('.transcript [data-turn]'), turn => turn.getAttribute('data-turn')!))
-      if (clickOn !== null) {
+      if (on !== null) {
         const heard = (event: Event) => {
-          if (!(event.target instanceof Element) || !event.target.closest(`[data-task-id="${clickOn}"]`)) return
+          if (!(event.target instanceof Element) || !event.target.closest(on)) return
           clickedAt = event.timeStamp
           window.removeEventListener('click', heard, true)
         }
@@ -215,8 +254,9 @@ export function installSampler(readTheLoad: string): void {
       }
     },
   }
-  if (sessionStorage.getItem(readTheLoad) !== null) {
+  const load = sessionStorage.getItem(readTheLoad)
+  if (load !== null) {
     sessionStorage.removeItem(readTheLoad)
-    window.openPerf.start(null)
+    window.openPerf.start(JSON.parse(load) as Watched)
   }
 }

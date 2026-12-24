@@ -29,6 +29,8 @@ export interface Painted {
   changed: number
   /** The box around them: left, top, right, bottom. */
   box: [number, number, number, number]
+  /** The colour most of the window has. */
+  ground: string
 }
 
 /**
@@ -85,8 +87,15 @@ export async function keepFrames(
               box[3] = Math.max(box[3], y)
             }
         }
+        const colours = new Map<string, number>()
+        for (let index = 0; index < now.data.length; index += 4 * 97) {
+          // JPEG blurs a flat colour by a step or two.
+          const colour = [0, 1, 2].map(part => Math.round(now.data[index + part]! / 3) * 3).join(' ')
+          colours.set(colour, (colours.get(colour) ?? 0) + 1)
+        }
+        const ground = [...colours].reduce((most, entry) => (entry[1] > most[1] ? entry : most))[0]
         if (!before || changed > 0) held.cells.push({ bitmap, at, box: changed > 0 ? box : null })
-        return changed > 0 ? { changed: Math.round((changed / (now.width * now.height)) * 10_000) / 10_000, box } : null
+        return changed > 0 ? { changed: Math.round((changed / (now.width * now.height)) * 10_000) / 10_000, box, ground } : null
       },
       { data: shot.data, at },
     )

@@ -11,7 +11,7 @@ import type { HostCommand, HostDirectories } from './host-process.ts'
 
 export const KB = 1024
 export const MB = 1024 * KB
-const HARNESS_ID = 'acp-perf-fixture'
+export const HARNESS_ID = 'acp-perf-fixture'
 
 export const FULL = {
   small: { count: 180, bytes: 50 * KB },
