@@ -33,6 +33,7 @@ const COPY = defineCopy(
     check: '重新检查',
     login: '登录',
     notLoggedIn: (name: string) => `${name} 还没登录`,
+    fromConnection: '按最近一次连接判断',
     expires: (value1: string | number, value2: string | number) => `${value1} 的登录 ${value2}到期`,
     closeNotice: '关闭提示',
   },
@@ -49,6 +50,7 @@ const COPY = defineCopy(
     check: 'Check again',
     login: 'Login',
     notLoggedIn: (name: string) => `You’re not logged in to ${name}`,
+    fromConnection: 'Based on the last connection',
     expires: (value1: string | number, value2: string | number) => `${value1} login expires on ${value2}`,
     closeNotice: 'Dismiss notice',
   },
@@ -163,7 +165,13 @@ interface AskedLogin {
 /** The Host's answer, unless a running process pushed something since; before any answer, the push alone. */
 export function shownLogin(asked: AskedLogin | undefined, reported: HarnessLogin['reported']): Partial<HarnessLoginCheck> {
   if (asked) return settleLogin(asked.value, asked.pushed, reported)
-  return reported ? { status: reported.status, ...(reported.label ? { label: reported.label } : {}) } : {}
+  return reported
+    ? {
+        status: reported.status,
+        ...(reported.label ? { label: reported.label } : {}),
+        ...(reported.observed ? { observed: true as const } : {}),
+      }
+    : {}
 }
 
 /** Asks the Host what the harness says about its login; no answer is undefined. */
@@ -243,6 +251,7 @@ export function useLoginStatus(
   // For an uncheckable harness with no runtime observation yet, a test start's explicit verdict still stands.
   const status = shown.status ?? (!id && (probe?.login === 'authenticated' || probe?.login === 'unauthenticated') ? probe.login : undefined)
   const { label, expiresAt } = shown
+  const observed = shown.observed === true
   const probedAt = probe?.checkedAt
   const probed = probe?.login
   const seenProbe = useRef(probedAt)
@@ -262,7 +271,7 @@ export function useLoginStatus(
     }
   }, [check, id, settled, status])
   const loading = Boolean(id && pending && !settled && status === undefined)
-  return { status, label, expiresAt, loading, check }
+  return { status, label, expiresAt, observed, loading, check }
 }
 
 /**
@@ -475,7 +484,7 @@ export function DraftLoginNotice({
   onRead?: (() => void | Promise<void>) | undefined
 }) {
   const api = useApi()
-  const { status, expiresAt, check } = useLoginStatus(harness, allowed)
+  const { status, expiresAt, observed, check } = useLoginStatus(harness, allowed)
   const storageKey = loginExpiryNoticeKey(api, hostId)
   const [dismissed, setDismissed] = useState<{ key: string; records: LoginExpiryDismissals }>(() => ({
     key: storageKey,
@@ -511,7 +520,7 @@ export function DraftLoginNotice({
   if (!harness || (!login && !refused)) return null
   const name = harness.capabilities.display.label
   if (status === 'unauthenticated' || refused) {
-    const readable = harness.catalogueRead?.last?.loginRequired && allowed && harness.offer === undefined
+    const readable = Boolean(harness.catalogueRead && allowed && harness.offer === undefined)
     /** The program's own answer where it has one; otherwise whether its lists can be read now. */
     const recheck = async (): Promise<HarnessLoginStatus | undefined> => {
       const [answer, read] = await Promise.all([
@@ -519,13 +528,16 @@ export function DraftLoginNotice({
         readable ? readHarnessCatalogue(api, harness, false).catch(() => undefined) : undefined,
       ])
       if (readable) await onRead?.()
-      return answer ?? (read?.last?.ok === false && read.last.loginRequired ? 'unauthenticated' : undefined)
+      return (
+        answer ?? (read?.last?.ok ? 'authenticated' : read?.last?.ok === false && read.last.loginRequired ? 'unauthenticated' : undefined)
+      )
     }
     // A harness read only when asked is not started because a command ended: 重新检查 asks.
     const bySelf = harness.catalogueRead?.when === 'select'
     return (
       <section className="setup-card harness-login-card" role="status" aria-label={COPY.login}>
         <strong>{COPY.notLoggedIn(name)}</strong>
+        {observed && <p className="harness-login-note">{COPY.fromConnection}</p>}
         <HarnessLoginSteps
           harnessId={harness.id}
           account={harness.account}

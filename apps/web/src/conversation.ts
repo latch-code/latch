@@ -1802,7 +1802,7 @@ export function runEndLine(
     case 'process-exited':
       return { tone: 'red', text: COPY.exited(harness, uncertain), unknown, retry: true, check }
     case 'forced-stop':
-      return { tone: 'amber', text: COPY.forced(uncertain), unknown, retry: false, check }
+      return { tone: 'amber', text: COPY.forced(uncertain), unknown, retry: count > 0 && checked, check }
     case 'host-stopped':
       return { tone: 'amber', text: COPY.restarted(uncertain), unknown, retry: true, check }
     case 'login-required':

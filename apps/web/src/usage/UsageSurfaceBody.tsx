@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from 'react'
 import type { AppSnapshot, HarnessInfo, UsageSummary } from '@latch-code/protocol'
-import { Button, ModalHeader, SegmentedControl, Spinner } from '@latch-code/ui'
+import { Button, IconButton, ModalHeader, RefreshGlyph, SegmentedControl, Spinner } from '@latch-code/ui'
 import { HarnessTile } from '../components/BrandTile.tsx'
 import { harnessName } from '../composerChoice.ts'
 import { dateTime, formatTokens } from '../format.ts'
@@ -128,6 +128,7 @@ const COPY = defineCopy(
     offline: '连接中断，显示上次收到的额度',
     noDirect: '没有用自己登录的 Harness',
     observed: (value1: string | number) => `${value1} 读到`,
+    refreshQuota: (name: string) => `刷新 ${name} 额度`,
     unsupported: '不报告额度',
     subscriptions: (count: number) => plural(count, { other: '{n} 个订阅' }),
     limitedCount: (count: number) => `${formatNumber(count)} 已用尽`,
@@ -145,6 +146,7 @@ const COPY = defineCopy(
     offline: 'Disconnected. Showing the last reported limits',
     noDirect: 'No Harnesses with their own sign-in',
     observed: (value1: string | number) => `Read ${value1}`,
+    refreshQuota: (name: string) => `Refresh ${name} limits`,
     unsupported: 'Limits unavailable',
     subscriptions: (count: number) => plural(count, { one: '{n} subscription', other: '{n} subscriptions' }),
     limitedCount: (count: number) => `${formatNumber(count)} reached`,
@@ -403,16 +405,38 @@ function LimitsView({
                   <div className="usage-harness-title">
                     <HarnessTile harness={harness} size={20} />
                     <h3>{harnessName(harness)}</h3>
-                    {limits && harness.quotaRead?.running && <Spinner size={12} label={COPY.reading} />}
+                    {limits && harness.quotaRead?.running ? (
+                      <Spinner size={12} label={COPY.reading} />
+                    ) : (
+                      asks
+                      && !offline
+                      && harness.capabilities.models.quota === true
+                      && harness.offer === undefined && (
+                        <IconButton
+                          size="xs"
+                          icon={RefreshGlyph}
+                          label={COPY.refreshQuota(harnessName(harness))}
+                          onClick={() => {
+                            void refreshLimits(api, [harness.id], true)
+                          }}
+                        />
+                      )
+                    )}
                   </div>
-                  {limits && limits.facts.length > 0 && (
+                  {((limits && limits.facts.length > 0) || harness.quota) && (
                     <span className="usage-facts">
-                      {limits.facts.map((fact, index) => (
+                      {(limits?.facts ?? []).map((fact, index) => (
                         <Fragment key={fact}>
                           {index > 0 && <span aria-hidden="true">·</span>}
-                          <span className={fact === limits.who ? 'usage-fact-who' : 'usage-fact'}>{fact}</span>
+                          <span className={fact === limits?.who ? 'usage-fact-who' : 'usage-fact'}>{fact}</span>
                         </Fragment>
                       ))}
+                      {harness.quota && (
+                        <>
+                          {(limits?.facts.length ?? 0) > 0 && <span aria-hidden="true">·</span>}
+                          <span className="usage-fact">{COPY.observed(dateTime(harness.quota.observedAt))}</span>
+                        </>
+                      )}
                     </span>
                   )}
                 </header>

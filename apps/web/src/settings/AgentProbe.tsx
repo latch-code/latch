@@ -23,6 +23,7 @@ const COPY = defineCopy(
     checkDiagnostics: '查看诊断，检查安装、启动配置或登录状态后重试。',
     whatItChecks: '检查程序能否启动，以及它声明的能力。',
     images: '图片',
+    embeddedContext: '嵌入上下文',
     resume: '恢复会话',
     load: '加载会话',
     extraFolders: '附加文件夹',
@@ -59,6 +60,7 @@ const COPY = defineCopy(
     checkDiagnostics: 'See the diagnostics, check the install, launch setup or login, then try again.',
     whatItChecks: 'Checks that the program launches and what it supports.',
     images: 'images',
+    embeddedContext: 'embedded context',
     resume: 'resuming sessions',
     load: 'loading sessions',
     extraFolders: 'extra folders',
@@ -154,6 +156,7 @@ export function AgentProbe({
   const supported = result
     ? [
         result.capabilities.images && COPY.images,
+        result.capabilities.embeddedContext && COPY.embeddedContext,
         result.capabilities.resume && COPY.resume,
         result.capabilities.load && COPY.load,
         result.capabilities.additionalDirectories && COPY.extraFolders,

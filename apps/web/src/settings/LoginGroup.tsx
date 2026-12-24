@@ -79,7 +79,7 @@ export function LoginGroup({
   const api = useApi()
   const computer = useScopedComputerName()
   const login = harness.login
-  const { status, label, expiresAt, loading, check } = useLoginStatus(harness, allowed, probe)
+  const { status, label, expiresAt, observed: shownObserved, loading, check } = useLoginStatus(harness, allowed, probe)
   const [checking, setChecking] = useState(false)
   const [verifyError, setVerifyError] = useState('')
   const [leaving, setLeaving] = useState(false)
@@ -96,7 +96,7 @@ export function LoginGroup({
   const signedIn = status === 'authenticated' && !needsLogin
   const doubted = loginDoubted(signedIn ? 'authenticated' : status, probe)
   const soon = signedIn && loginEndsSoon(expiresAt)
-  const observed = signedIn && login.reported?.observed === true
+  const observed = (signedIn || needsLogin) && (shownObserved || login.reported?.observed === true)
   const unreported = !login.checkable && !signedIn && !needsLogin && !left
   const runnable = login.methods !== undefined || login.command !== undefined
   const title = loading
@@ -119,7 +119,7 @@ export function LoginGroup({
       : [
           signedIn && label,
           signedIn && expiresAt && COPY.expires(loginEndDay(expiresAt)),
-          signedIn && !label && observed && COPY.fromConnection,
+          observed && COPY.fromConnection,
           doubted && COPY.testDisagrees,
         ].filter((part): part is string => Boolean(part))
   const steps = !loading && (!signedIn || switching || doubted) && (runnable || login.note)

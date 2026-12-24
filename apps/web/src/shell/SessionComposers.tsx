@@ -7,6 +7,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { FAILURE_ACTION_LABEL, failureAction, type FailureStep } from '../conversation/failureAction.ts'
 import { Eraser, GitFork } from 'lucide-react'
 import {
+  AUTO_CONTINUE_CONFIG_ID,
   NOT_ACCEPTED_5XX,
   type ModelRef,
   type QueuedPromptContent,
@@ -157,6 +158,8 @@ const COMPOSER_COPY = defineCopy(
     startingSettings: '显示发送时的选择，正在等待 Harness 确认设置。',
     pendingSettings: '下一条消息发出前会先设置这些选择。',
     accountIdle: '会话空闲后才能换账号',
+    autoContinue: '截断时自动续写',
+    autoContinueHelp: '单次输出达到长度上限（max_tokens）时自动续写，每轮最多 3 次',
     workItemReference: '待办不支持会话引用，请移除引用或直接新建会话。',
     sessions: '输入消息 · @ 引用会话',
     sessionsAndCommands: '输入消息 · @ 引用会话 · / 选择命令',
@@ -192,6 +195,8 @@ const COMPOSER_COPY = defineCopy(
     startingSettings: 'Showing the submitted choices while the Harness confirms the settings.',
     pendingSettings: 'These choices are set before the next message is sent.',
     accountIdle: 'Change accounts once the session is idle',
+    autoContinue: 'Auto-continue on truncation',
+    autoContinueHelp: 'Automatically continue up to 3 times per turn when output hits max_tokens',
     workItemReference: 'Remove conversation references to use a task, or start a new session directly.',
     sessions: 'Message · @ conversations',
     sessionsAndCommands: 'Message · @ conversations · / commands',
@@ -781,10 +786,30 @@ export function SessionComposer({
     if (!summary) return
     submission.setOverride(summary.id, model && sameModel(model, currentModel) ? undefined : model)
   }
-  const otherOptions =
+  const baseOtherOptions =
     selectedId === null
-      ? (draftConfig(draftHarness, shownChoice.config)?.config.filter(item => item.category === 'collaboration') ?? [])
+      ? composerOptions(draftConfig(draftHarness, shownChoice.config)?.config ?? [], draftHarness?.capabilities.models.owner === 'latch')
       : composerOptions(sessionConfig, harnessInfo?.capabilities.models.owner === 'latch')
+  const autoContinueOption: SessionConfigOption | undefined =
+    selectedId !== null
+    && current !== null
+    && current.summary.id === selectedId
+    && harnessInfo?.capabilities.models.owner === 'harness'
+    && !summary?.personal
+    && access.scopes.has('run')
+      ? {
+          id: AUTO_CONTINUE_CONFIG_ID,
+          name: COMPOSER_COPY.autoContinue,
+          description: COMPOSER_COPY.autoContinueHelp,
+          kind: 'boolean',
+          currentValue: current.autoContinue === true ? 'true' : 'false',
+          options: [
+            { value: 'true', name: 'true' },
+            { value: 'false', name: 'false' },
+          ],
+        }
+      : undefined
+  const otherOptions = autoContinueOption ? [...baseOtherOptions, autoContinueOption] : baseOtherOptions
   // A new-context send that did not start has cleared it on the Host already: there is nothing left to keep.
   const hostCleared = current?.contextCleared === true && current.summary.id === selectedId
   const showControls =

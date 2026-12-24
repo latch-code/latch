@@ -80,6 +80,10 @@ describe('which login a page shows', () => {
 
   it('shows the push until it has asked, and nothing while neither has spoken', () => {
     expect(shownLogin(undefined, account)).toEqual(account)
+    expect(shownLogin(undefined, { status: 'authenticated', observed: true })).toEqual({
+      status: 'authenticated',
+      observed: true,
+    })
     expect(shownLogin(undefined, undefined)).toEqual({})
   })
 })

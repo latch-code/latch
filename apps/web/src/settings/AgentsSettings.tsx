@@ -3,6 +3,8 @@ import { CircleArrowUp, ShieldCheck, ShieldQuestion } from 'lucide-react'
 import {
   harnessAccountDirectories,
   runsPresetFallback,
+  type AcpRegistryItem,
+  type AcpRegistryResponse,
   type AgentPresetSettings,
   type AgentSettings,
   type AppSnapshot,
@@ -167,6 +169,9 @@ const COPY = defineCopy(
     editLaunch: '编辑启动方式',
     save: '保存',
     addEnvironment: '添加环境变量',
+    updateEnvironment: '修改环境变量',
+    editValue: '修改',
+    editValueName: (key: string) => `修改 ${key}`,
     add: '添加',
     environmentExample: '例如 OPENAI_BASE_URL',
     invalidVariable: '只能包含字母、数字和下划线，不能以数字开头',
@@ -247,6 +252,17 @@ const COPY = defineCopy(
     allInstallable: (count: number) => `共 ${formatNumber(count)} 个`,
     showAll: '全部',
     collapse: '收起',
+    acpRegistry: 'ACP 官方注册表',
+    browseRegistry: 'ACP 官方注册表…',
+    registrySubtitle: (count: number, source: 'bundled' | 'remote') =>
+      `收录 ${formatNumber(count)} 个支持 ACP 协议的外部 Agent（${source === 'remote' ? '已同步官方最新清单' : '内置离线快照'}）`,
+    syncRegistry: '同步最新清单',
+    searchRegistry: '搜索名称、命令或说明…',
+    searchRegistryLabel: '搜索 ACP 官方注册表',
+    registryEmpty: '没有匹配的 ACP Agent',
+    unverifiedRegistry: '未经预设验证',
+    alreadyAdded: '已配置',
+    viewConfigured: '查看',
   },
   {
     accounts: 'Accounts',
@@ -330,6 +346,9 @@ const COPY = defineCopy(
     editLaunch: 'Edit launch',
     save: 'Save',
     addEnvironment: 'Add environment variable',
+    updateEnvironment: 'Update environment variable',
+    editValue: 'Update',
+    editValueName: (key: string) => `Update ${key}`,
     add: 'Add',
     environmentExample: 'e.g. OPENAI_BASE_URL',
     invalidVariable: 'Letters, digits and underscores only, not starting with a digit',
@@ -411,6 +430,17 @@ const COPY = defineCopy(
     allInstallable: (count: number) => `${formatNumber(count)} total`,
     showAll: 'Show all',
     collapse: 'Collapse',
+    acpRegistry: 'Official ACP Registry',
+    browseRegistry: 'ACP Registry…',
+    registrySubtitle: (count: number, source: 'bundled' | 'remote') =>
+      `${formatNumber(count)} ACP-compatible external Agents (${source === 'remote' ? 'synced with official registry' : 'bundled offline snapshot'})`,
+    syncRegistry: 'Sync latest',
+    searchRegistry: 'Search name, command, or description…',
+    searchRegistryLabel: 'Search official ACP Registry',
+    registryEmpty: 'No matching ACP Agents',
+    unverifiedRegistry: 'Unverified external Agent',
+    alreadyAdded: 'Configured',
+    viewConfigured: 'View',
   },
 )
 
@@ -418,7 +448,11 @@ export interface AgentsResponse {
   agents: AgentSettings[]
   presets: AgentPresetSettings[]
 }
-type Editing = { kind: 'agent'; id: string } | { kind: 'new'; preset?: AgentPreset; offer?: HarnessOfferInfo } | null
+type Editing =
+  | { kind: 'agent'; id: string }
+  | { kind: 'new'; preset?: AgentPreset; offer?: HarnessOfferInfo; registry?: AcpRegistryItem; returnToRegistry?: boolean }
+  | { kind: 'registry' }
+  | null
 
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/
 /** Where the Harnesses run, as a person on this device names that computer: 「这台 Mac」 in its own app, else its name. */
@@ -570,25 +604,35 @@ const invalidEnv = (entries: Array<{ key: string }>) => entries.find(item => ite
 function AgentAdd({
   preset,
   offer,
+  registry,
+  local = true,
+  hostName,
   onSaved,
   onCancel,
 }: {
   preset?: AgentPreset
   /** A plugin's offer: its name, command and arguments as declared, which the Host checks again. */
   offer?: HarnessOfferInfo
+  /** An entry picked from the official ACP Registry. */
+  registry?: AcpRegistryItem
+  local?: boolean
+  hostName?: string
   onSaved: () => void
   onCancel: () => void
 }) {
   const api = useApi()
-  const [name, setName] = useState(offer?.name ?? preset?.name ?? '')
-  const [command, setCommand] = useState(offer?.command ?? preset?.command ?? '')
-  const [args, setArgs] = useState((offer?.args ?? preset?.args ?? []).join('\n'))
-  const [env, setEnv] = useState<Array<{ key: string; value: string }>>([])
+  const [name, setName] = useState(offer?.name ?? registry?.name ?? preset?.name ?? '')
+  const [command, setCommand] = useState(offer?.command ?? registry?.command ?? preset?.command ?? '')
+  const [args, setArgs] = useState((offer?.args ?? registry?.args ?? preset?.args ?? []).join('\n'))
+  const [env, setEnv] = useState<Array<{ key: string; value: string }>>(() =>
+    registry ? Object.entries(registry.env).map(([key, value]) => ({ key, value })) : [],
+  )
   const [enabled, setEnabled] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const save = async (event: FormEvent) => {
     event.preventDefault()
+    if (!local) return
     if (!name.trim() || !command.trim()) {
       setError(COPY.nameAndCommand)
       return
@@ -601,12 +645,14 @@ function AgentAdd({
     setBusy(true)
     setError('')
     try {
+      const matchesPreset =
+        preset !== undefined && command.trim() === preset.command && JSON.stringify(lines(args)) === JSON.stringify(preset.args)
       const body = {
         name: name.trim(),
         command: command.trim(),
         args: lines(args),
         enabled,
-        ...(preset ? { presetId: preset.id } : {}),
+        ...(preset && (!registry || matchesPreset) ? { presetId: preset.id } : {}),
         ...(offer ? { offer: { pluginId: offer.pluginId, id: offer.id } } : {}),
         env: Object.fromEntries(env.filter(item => item.key.trim()).map(item => [item.key.trim(), item.value])),
       }
@@ -625,18 +671,54 @@ function AgentAdd({
         void save(event)
       }}>
       <SectionHeading
-        title={offer ? offer.name : preset ? COPY.customStart : COPY.customHarness}
+        title={offer ? offer.name : registry ? registry.name : preset ? COPY.customStart : COPY.customHarness}
         description={
           offer
             ? (offer.description ?? offer.pluginName)
-            : preset
-              ? COPY.presetDescription(preset.name, harnessPresetCopy(preset).description)
-              : COPY.programHere
+            : registry
+              ? registry.description
+              : preset
+                ? COPY.presetDescription(preset.name, harnessPresetCopy(preset).description)
+                : COPY.programHere
         }
       />
-      {preset && (
+      {!local && <InlineNotice tone="neutral">{SETUP_COPY.addAgentElsewhere(computerName(hostName))}</InlineNotice>}
+      {preset && !registry && (
         <SettingsGroup title={COPY.install}>
           <InstallRows preset={preset} />
+        </SettingsGroup>
+      )}
+      {registry && (registry.install || registry.homepage) && (
+        <SettingsGroup title={COPY.install}>
+          {registry.install && (
+            <SettingsRow
+              title={COPY.installCommand}
+              description={<code className="settings-mono">{registry.install}</code>}
+              trailing={
+                <span className="command-actions">
+                  <CopyButton text={registry.install} label={COPY.copyInstallFor(registry.name)} />
+                  <TerminalFillButton command={registry.install} detached />
+                </span>
+              }
+            />
+          )}
+          {registry.homepage && (
+            <SettingsRow
+              title={COPY.homepage}
+              description={`${hostOf(registry.homepage)} · ${registry.license}`}
+              trailing={
+                <ButtonLink
+                  variant="ghost"
+                  href={registry.homepage}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={COPY.openHomepage(registry.name)}>
+                  {COPY.open}
+                  <Icon icon={ExternalGlyph} size={12} />
+                </ButtonLink>
+              }
+            />
+          )}
         </SettingsGroup>
       )}
       <SettingsGroup title={COPY.launch} note={<NoteLine icon={ShieldGlyph} brief={SETUP_COPY.agentFullAccess} />}>
@@ -699,7 +781,7 @@ function AgentAdd({
         <Button size="md" disabled={busy} onClick={onCancel}>
           {COPY.cancel}
         </Button>
-        <Button size="md" type="submit" variant="primary" loading={busy}>
+        <Button size="md" type="submit" variant="primary" disabled={!local} loading={busy}>
           {COPY.addHarness}
         </Button>
       </div>
@@ -796,18 +878,31 @@ function DefinitionDialog({
 /** Adds one environment variable to an agent; the value goes to the Host and is never shown again. */
 function EnvDialog({
   open,
+  initialKey,
   onSubmit,
   onClose,
 }: {
   open: boolean
+  initialKey?: string
   onSubmit: (key: string, value: string) => Promise<string>
   onClose: () => void
 }) {
   const form = useId()
-  const [key, setKey] = useState('')
+  const [key, setKey] = useState(initialKey ?? '')
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [wasOpen, setWasOpen] = useState(open)
+  const [seenKey, setSeenKey] = useState(initialKey)
+  if (wasOpen !== open || seenKey !== initialKey) {
+    setWasOpen(open)
+    setSeenKey(initialKey)
+    if (open) {
+      setKey(initialKey ?? '')
+      setValue('')
+      setError('')
+    }
+  }
   const close = () => {
     setKey('')
     setValue('')
@@ -815,6 +910,7 @@ function EnvDialog({
     onClose()
   }
   const invalid = key.trim() !== '' && !ENV_KEY.test(key.trim())
+  const editingExisting = Boolean(initialKey)
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (!key.trim() || invalid || busy) return
@@ -828,7 +924,7 @@ function EnvDialog({
     <Dialog
       open={open}
       size="lg"
-      title={COPY.addEnvironment}
+      title={editingExisting ? COPY.updateEnvironment : COPY.addEnvironment}
       subtitle={COPY.environmentStored}
       onClose={() => {
         if (!busy) close()
@@ -839,7 +935,7 @@ function EnvDialog({
             {COPY.cancel}
           </Button>
           <Button size="md" variant="primary" type="submit" form={form} disabled={!key.trim() || invalid} loading={busy}>
-            {COPY.add}
+            {editingExisting ? COPY.save : COPY.add}
           </Button>
         </>
       }>
@@ -854,6 +950,7 @@ function EnvDialog({
           value={key}
           spellCheck={false}
           autoComplete="off"
+          readOnly={editingExisting}
           placeholder={COPY.environmentExample}
           error={invalid ? COPY.invalidVariable : undefined}
           onChange={event => {
@@ -1172,6 +1269,7 @@ export function AgentPage({
     if (confirmationError) confirmationErrorLine.current?.scrollIntoView({ block: 'nearest' })
   }, [confirmationError])
   const [dialog, setDialog] = useState<null | 'name' | 'definition' | 'env'>(null)
+  const [editingEnvKey, setEditingEnvKey] = useState<string | undefined>(undefined)
   const [removing, setRemoving] = useState(false)
   const [removeDirectory, setRemoveDirectory] = useState(false)
   const [removed, setRemoved] = useState(false)
@@ -1290,6 +1388,7 @@ export function AgentPage({
               size="xs"
               disabled={busy}
               onClick={() => {
+                setEditingEnvKey(undefined)
                 setDialog('env')
               }}>
               {COPY.addEllipsis}
@@ -1308,17 +1407,29 @@ export function AgentPage({
             trailing={
               canEditLaunch
               && !(keyAccount && agent.id.startsWith('cursor-key-') && key === 'CURSOR_API_KEY') && (
-                <Button
-                  variant="ghost"
-                  disabled={busy}
-                  aria-label={COPY.removeName(key)}
-                  onClick={() => {
-                    void update({ env: { [key]: null } }).then(text => {
-                      if (text) setError(text)
-                    })
-                  }}>
-                  {COPY.remove}
-                </Button>
+                <span className="command-actions">
+                  <Button
+                    variant="ghost"
+                    disabled={busy}
+                    aria-label={COPY.editValueName(key)}
+                    onClick={() => {
+                      setEditingEnvKey(key)
+                      setDialog('env')
+                    }}>
+                    {COPY.editValue}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    disabled={busy}
+                    aria-label={COPY.removeName(key)}
+                    onClick={() => {
+                      void update({ env: { [key]: null } }).then(text => {
+                        if (text) setError(text)
+                      })
+                    }}>
+                    {COPY.remove}
+                  </Button>
+                </span>
               )
             }
           />
@@ -1492,8 +1603,10 @@ export function AgentPage({
         />
         <EnvDialog
           open={dialog === 'env'}
+          initialKey={editingEnvKey}
           onSubmit={(key, value) => update({ env: { [key]: value } })}
           onClose={() => {
+            setEditingEnvKey(undefined)
             setDialog(null)
           }}
         />
@@ -2021,6 +2134,148 @@ function DefaultHarnessRow({ snapshot, onChanged }: { snapshot: AppSnapshot; onC
   )
 }
 
+function AcpRegistryPage({
+  local,
+  hostName,
+  onPick,
+  onOpenAgent,
+}: {
+  local: boolean
+  hostName?: string
+  onPick: (entry: AcpRegistryItem) => void
+  onOpenAgent: (agentId: string) => void
+}) {
+  const api = useApi()
+  const [registry, setRegistry] = useState<AcpRegistryResponse | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [syncing, setSyncing] = useState(false)
+  const [error, setError] = useState('')
+  const [query, setQuery] = useState('')
+
+  const fetchRegistry = useCallback(
+    async (refresh = false) => {
+      if (refresh) setSyncing(true)
+      else setLoading(true)
+      setError('')
+      try {
+        const res = await api<AcpRegistryResponse>(refresh ? 'acp-registry?refresh=1' : 'acp-registry')
+        setRegistry(res)
+        if (refresh && res.refreshError) setError(res.refreshError)
+      } catch (cause) {
+        setError(errorMessage(cause))
+      } finally {
+        setLoading(false)
+        setSyncing(false)
+      }
+    },
+    [api],
+  )
+
+  useEffect(() => {
+    void fetchRegistry(false)
+  }, [fetchRegistry])
+
+  const normalizedQuery = query.trim().toLowerCase()
+  const filtered = (registry?.agents ?? []).filter(entry => {
+    if (!normalizedQuery) return true
+    return (
+      entry.name.toLowerCase().includes(normalizedQuery)
+      || entry.id.toLowerCase().includes(normalizedQuery)
+      || entry.command.toLowerCase().includes(normalizedQuery)
+      || entry.description.toLowerCase().includes(normalizedQuery)
+    )
+  })
+
+  return (
+    <div className="settings-subpage">
+      <SectionHeading
+        title={COPY.acpRegistry}
+        description={registry ? COPY.registrySubtitle(registry.agents.length, registry.source) : undefined}
+        action={
+          registry?.refreshAvailable ? (
+            <Button variant="outline" size="xs" icon={RefreshGlyph} loading={syncing} onClick={() => void fetchRegistry(true)}>
+              {COPY.syncRegistry}
+            </Button>
+          ) : undefined
+        }
+      />
+      {!local && <InlineNotice tone="neutral">{SETUP_COPY.addAgentElsewhere(computerName(hostName))}</InlineNotice>}
+      {error && <InlineNotice tone="warn">{error}</InlineNotice>}
+      <SettingsGroup note={<NoteLine icon={ShieldGlyph} brief={SETUP_COPY.agentFullAccess} />}>
+        <div className="settings-card-body settings-fields">
+          <TextField
+            label={COPY.searchRegistryLabel}
+            placeholder={COPY.searchRegistry}
+            value={query}
+            autoComplete="off"
+            spellCheck={false}
+            onChange={event => setQuery(event.target.value)}
+          />
+        </div>
+        {loading && !registry ? (
+          <SkeletonRows count={5} lead={24} />
+        ) : filtered.length === 0 ? (
+          <SettingsRow title={COPY.registryEmpty} />
+        ) : (
+          filtered.map(entry => (
+            <div key={entry.id} className="agent-install">
+              <SettingsRow
+                className="agent-preset"
+                leading={<MarkTile mark={entry.presetId} size={24} />}
+                record
+                title={
+                  <span className="settings-row-name">
+                    <VisibleText text={entry.name} />
+                    <LicenseMark license={entry.license} />
+                    <span className="settings-row-note">{entry.presetId ? COPY.listed : COPY.unverifiedRegistry}</span>
+                  </span>
+                }
+                description={
+                  <>
+                    <VisibleText text={entry.description} />
+                    {' · '}
+                    <code className="settings-mono">{[entry.command, ...entry.args].join(' ')}</code>
+                  </>
+                }
+                trailing={
+                  entry.configuredAgentId ? (
+                    <Button variant="ghost" size="sm" onClick={() => onOpenAgent(entry.configuredAgentId!)}>
+                      {COPY.alreadyAdded}
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={!local}
+                      aria-label={COPY.addPluginOffer(entry.name)}
+                      onClick={() => onPick(entry)}>
+                      {entry.detected.found ? COPY.add : COPY.addEllipsis}
+                    </Button>
+                  )
+                }
+              />
+              {!entry.detected.found && entry.install && (
+                <div className="agent-how">
+                  <div className="agent-how-command">
+                    <span className="agent-how-prompt" aria-hidden="true">
+                      $
+                    </span>
+                    <code>{entry.install}</code>
+                    <span className="agent-how-actions">
+                      <CopyButton text={entry.install} label={COPY.copyInstallFor(entry.name)} size="xs" />
+                      <TerminalFillButton command={entry.install} detached />
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+          ))
+        )}
+      </SettingsGroup>
+    </div>
+  )
+}
+
 export function AgentsSettings({
   snapshot,
   onChanged,
@@ -2300,42 +2555,62 @@ export function AgentsSettings({
       {offersHere && newOffers.length > 0 && (
         <SettingsGroup title={COPY.pluginOffers}>
           {newOffers.map(offer => (
-            <SettingsRow
-              key={`${offer.pluginId}:${offer.id}`}
-              className="agent-row is-static"
-              leading={<MarkTile mark={undefined} size={24} />}
-              title={
-                <span className="settings-row-name">
-                  {offer.name}
-                  <span className="settings-row-note">{offer.pluginName}</span>
-                </span>
-              }
-              description={<MiddleEllipsis text={[offer.command, ...offer.args].join(' ')} className="settings-mono" />}
-              trailing={
-                <>
-                  <span
-                    className="service-status"
-                    data-tone={offer.found ? undefined : 'warn'}
-                    title={offer.found ? undefined : offer.install}>
-                    {offer.found ? COPY.installed : COPY.notInstalled}
+            <div key={`${offer.pluginId}:${offer.id}`} className="agent-install">
+              <SettingsRow
+                className="agent-row is-static"
+                leading={<MarkTile mark={undefined} size={24} />}
+                title={
+                  <span className="settings-row-name">
+                    {offer.name}
+                    <span className="settings-row-note">{offer.pluginName}</span>
                   </span>
-                  <Button
-                    variant="outline"
-                    aria-label={COPY.addPluginOffer(offer.name)}
-                    disabled={!offer.found}
-                    onClick={() => {
-                      setEditing({ kind: 'new', offer })
-                    }}>
-                    {COPY.add}
-                  </Button>
-                </>
-              }
-            />
+                }
+                description={<MiddleEllipsis text={[offer.command, ...offer.args].join(' ')} className="settings-mono" />}
+                trailing={
+                  <>
+                    <span className="service-status" data-tone={offer.found ? undefined : 'warn'}>
+                      {offer.found ? COPY.installed : COPY.notInstalled}
+                    </span>
+                    <Button
+                      variant="outline"
+                      aria-label={COPY.addPluginOffer(offer.name)}
+                      disabled={!offer.found}
+                      onClick={() => {
+                        setEditing({ kind: 'new', offer })
+                      }}>
+                      {COPY.add}
+                    </Button>
+                  </>
+                }
+              />
+              {!offer.found && offer.install && (
+                <div className="agent-how">
+                  <div className="agent-how-command">
+                    <span className="agent-how-prompt" aria-hidden="true">
+                      $
+                    </span>
+                    <code>{offer.install}</code>
+                    <span className="agent-how-actions">
+                      <CopyButton text={offer.install} label={COPY.copyInstallFor(offer.name)} size="xs" />
+                      <TerminalFillButton command={offer.install} detached />
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
           ))}
         </SettingsGroup>
       )}
-      {(missing.length > 0 || installable.length > 0) && (
-        <SettingsGroup title={COPY.offers}>
+      {(missing.length > 0 || installable.length > 0 || admin) && (
+        <SettingsGroup
+          title={COPY.offers}
+          meta={
+            admin ? (
+              <Button variant="link" size="xs" onClick={() => setEditing({ kind: 'registry' })}>
+                {COPY.browseRegistry}
+              </Button>
+            ) : undefined
+          }>
           {missing.map(renderEngine)}
           {installableList.shown.map(preset => (
             <InstallRow
@@ -2363,21 +2638,57 @@ export function AgentsSettings({
   )
 
   const levels: SettingsLevel[] = []
-  if (editing?.kind === 'new')
+  if (editing?.kind === 'registry' || (editing?.kind === 'new' && editing.returnToRegistry))
     levels.push({
-      key: `new:${editing.offer ? `offer:${editing.offer.pluginId}:${editing.offer.id}` : (editing.preset?.id ?? 'custom')}`,
-      title: editing.offer ? editing.offer.name : editing.preset ? COPY.customStart : COPY.customHarness,
+      key: 'registry',
+      title: COPY.acpRegistry,
       onBack: () => {
         setEditing(null)
       },
       content: (
+        <AcpRegistryPage
+          local={local}
+          hostName={snapshot.hostName}
+          onPick={entry => {
+            const linkedPreset = entry.presetId ? data?.presets.find(item => item.id === entry.presetId) : undefined
+            setEditing({ kind: 'new', preset: linkedPreset, registry: entry, returnToRegistry: true })
+          }}
+          onOpenAgent={agentId => {
+            setEditing({ kind: 'agent', id: agentId })
+          }}
+        />
+      ),
+    })
+  if (editing?.kind === 'new')
+    levels.push({
+      key: `new:${editing.offer ? `offer:${editing.offer.pluginId}:${editing.offer.id}` : editing.registry ? `registry:${editing.registry.id}` : (editing.preset?.id ?? 'custom')}`,
+      title: editing.offer
+        ? editing.offer.name
+        : editing.registry
+          ? editing.registry.name
+          : editing.preset
+            ? COPY.customStart
+            : COPY.customHarness,
+      onBack: () => {
+        setEditing(editing.returnToRegistry ? { kind: 'registry' } : null)
+      },
+      content: (
         <AgentAdd
-          key={editing.offer ? `offer:${editing.offer.pluginId}:${editing.offer.id}` : (editing.preset?.id ?? 'custom')}
+          key={
+            editing.offer
+              ? `offer:${editing.offer.pluginId}:${editing.offer.id}`
+              : editing.registry
+                ? `registry:${editing.registry.id}`
+                : (editing.preset?.id ?? 'custom')
+          }
           preset={editing.preset}
           offer={editing.offer}
+          registry={editing.registry}
+          local={local}
+          hostName={snapshot.hostName}
           onSaved={done}
           onCancel={() => {
-            setEditing(null)
+            setEditing(editing.returnToRegistry ? { kind: 'registry' } : null)
           }}
         />
       ),

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useMounted } from '../hooks/useMounted.ts'
 
-import type { HarnessLogin, TaskDetail } from '@latch-code/protocol'
+import type { HarnessLogin, HarnessLoginCheck, TaskDetail } from '@latch-code/protocol'
 import { Button, ICON_STROKE, Icon, AlertGlyph, CircleCheckGlyph, WarningGlyph } from '@latch-code/ui'
 import { phaseText, runEndLine, runStatus, type LivePhaseOptions, type RunMessageFacts, type RunStatus } from '../conversation.ts'
 import { ApiError, isUncertain } from '../core/api.ts'
@@ -16,7 +16,10 @@ import { personStatus } from '../agents/personWords.ts'
 import { silentWords } from '../sessions.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 
-const COPY = defineCopy({ view: '查看', checked: '已核对', retry: '重试' }, { view: 'View', checked: 'Checked', retry: 'Retry' })
+const COPY = defineCopy(
+  { view: '查看', checked: '已核对', retry: '重试', keepWaiting: '继续等' },
+  { view: 'View', checked: 'Checked', retry: 'Retry', keepWaiting: 'Keep waiting' },
+)
 
 /** The words change at most once a second; waiting on a person, stopping, and showing/hiding the line do not wait. */
 function useHeldStatus(status: RunStatus): RunStatus {
@@ -82,6 +85,9 @@ export function StatusLine({
   frozenAt,
   onView,
 }: StatusLineProps) {
+  const api = useApi()
+  const [keepingWait, setKeepingWait] = useState(false)
+  const [keptThresholdKey, setKeptThresholdKey] = useState<string>()
   useTicker(frozenAt === undefined ? 'second' : false)
   const now = useHostNow()
   const fallbackElapsed = fallbackStart === undefined ? undefined : Math.max(0, Date.now() - fallbackStart)
@@ -108,12 +114,40 @@ export function StatusLine({
       </p>
     )
   }
+  const live = detail.summary.live
+  const thresholdKey =
+    live?.silent === true && live.silenceThresholdMs !== undefined
+      ? `${detail.summary.id}:${live.runId}:${live.silenceThresholdMs}`
+      : undefined
+  const canKeepWaiting = Boolean(status.noOutput && thresholdKey && keptThresholdKey !== thresholdKey)
   return (
     <div className={`status-line is-${status.tone}`}>
       {status.tone === 'amber' && <Icon icon={WarningGlyph} size={14} />}
       <span role="status" aria-live="polite">
         <VisibleText text={status.text} />
       </span>
+      {canKeepWaiting && live && thresholdKey && (
+        <Button
+          size="xs"
+          variant="secondary"
+          loading={keepingWait}
+          onClick={() => {
+            setKeepingWait(true)
+            void api(`tasks/${encodeURIComponent(detail.summary.id)}/keep-waiting`, {
+              method: 'POST',
+              body: { runId: live.runId, thresholdMs: live.silenceThresholdMs },
+            })
+              .then(() => {
+                setKeptThresholdKey(thresholdKey)
+              })
+              .catch(() => {})
+              .finally(() => {
+                setKeepingWait(false)
+              })
+          }}>
+          {COPY.keepWaiting}
+        </Button>
+      )}
       {status.viewMessageId && (
         <button
           type="button"
@@ -197,6 +231,7 @@ export function RunEndNote({
   /** How to log in, when this run ended for want of it. */
   login?: { harnessId: string; account?: boolean | undefined; login: HarnessLogin; surface: LoginSurface } | undefined
 }) {
+  const api = useApi()
   const end = summary.runEnd
   const refused = end?.reason === 'login-required'
   // The run the Harness answered for: a later one refused the same way starts over with the command.
@@ -205,6 +240,15 @@ export function RunEndNote({
   const onLoggedIn = useCallback(() => {
     setLoggedInAt(endedAt)
   }, [endedAt])
+  const checkLoginInNote = useCallback(async () => {
+    if (!login?.login.checkable) return undefined
+    const reply = await api<HarnessLoginCheck>(`harnesses/${encodeURIComponent(login.harnessId)}/login-status`, {
+      method: 'POST',
+      body: { fresh: true },
+    }).catch(() => undefined)
+    if (reply?.status === 'authenticated') onLoggedIn()
+    return reply?.status
+  }, [api, login?.harnessId, login?.login.checkable, onLoggedIn])
   const loggedIn = refused && loggedInAt !== undefined && loggedInAt === endedAt
   const check = useUnknownCheck(summary, onError)
   const line = runEndLine(summary, harness, shown, loggedIn)
@@ -234,7 +278,7 @@ export function RunEndNote({
       </div>
       {/* Without a command the turn's own note already says how to sign in. */}
       {refused && !loggedIn && login && (login.login.command !== undefined || login.login.methods) && (
-        <HarnessLoginSteps {...login} onLoggedIn={onLoggedIn} />
+        <HarnessLoginSteps {...login} {...(login.login.checkable ? { onCheck: checkLoginInNote } : {})} onLoggedIn={onLoggedIn} />
       )}
       {line.unknown.length > 0 && (
         <ul className="run-end-list">

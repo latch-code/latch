@@ -1,5 +1,5 @@
 import type { SessionConfigOption } from '@latch-code/protocol'
-import { IconButton, Popover, ValuePicker, MoreGlyph } from '@latch-code/ui'
+import { IconButton, Popover, SwitchRow, ValuePicker, MoreGlyph } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { agentConfigValues } from './modelReasoning.ts'
@@ -33,19 +33,39 @@ function OptionRows({
 }) {
   return (
     <>
-      {options.map(option => (
-        <ValuePicker
-          key={option.id}
-          variant="row"
-          label={escapeHiddenCharacters(option.name)}
-          value={option.currentValue}
-          options={agentConfigValues(option).map(item => ({ value: item.value, label: escapeHiddenCharacters(item.name) }))}
-          disabled={disabled}
-          onValueChange={value => {
-            onChoose(option, value)
-          }}
-        />
-      ))}
+      {options.map(option =>
+        option.kind === 'boolean' ? (
+          <SwitchRow
+            key={option.id}
+            className="composer-more-line"
+            title={escapeHiddenCharacters(option.name)}
+            description={option.description ? escapeHiddenCharacters(option.description) : undefined}
+            checked={option.currentValue === 'true'}
+            disabled={disabled}
+            onCheckedChange={next => {
+              onChoose(option, next ? 'true' : 'false')
+            }}
+          />
+        ) : (
+          <ValuePicker
+            key={option.id}
+            variant="row"
+            label={escapeHiddenCharacters(option.name)}
+            hint={option.description ? escapeHiddenCharacters(option.description) : undefined}
+            value={option.currentValue}
+            options={agentConfigValues(option).map(item => ({
+              value: item.value,
+              label: escapeHiddenCharacters(item.name),
+              ...(item.description ? { description: escapeHiddenCharacters(item.description) } : {}),
+              ...(item.unavailable ? { disabledReason: escapeHiddenCharacters(item.unavailable) } : {}),
+            }))}
+            disabled={disabled}
+            onValueChange={value => {
+              onChoose(option, value)
+            }}
+          />
+        ),
+      )}
     </>
   )
 }

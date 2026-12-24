@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { AGENT_PRESETS, type AgentPresetSettings, type AgentProbeResult, type AgentSettings } from '@latch-code/protocol'
 import { AgentProbe, probeRowDescription } from '../src/settings/AgentProbe.tsx'
+import { MoreMenu } from '../src/composer/Footer.tsx'
 import { presetGroups } from '../src/settings/AgentsSettings.tsx'
 const base: AgentProbeResult = {
   status: 'ready',
@@ -33,6 +34,11 @@ describe('Agent diagnostic presentation', () => {
     expect(html).toContain('声明支持：图片、恢复会话')
     expect(html).toContain('终端登录')
     expect(html).not.toContain('需要先登录')
+    const withEmbedded = render({
+      ...base,
+      capabilities: { ...base.capabilities, embeddedContext: true },
+    })
+    expect(withEmbedded).toContain('声明支持：图片、嵌入上下文、恢复会话')
   })
   it('says while it runs only how long it waits, since a probe asks for no confirmation', () => {
     expect(probeRowDescription(undefined, true)).toBe('最多等待 20 秒。')
@@ -71,5 +77,27 @@ describe('Harness presets in settings', () => {
     const { found, installable } = presetGroups([preset('codex', true), preset('pi', false)], [{ presetId: 'codex' }, { presetId: 'pi' }])
     expect(found).toEqual([])
     expect(installable).toEqual([])
+  })
+
+  it('renders boolean session config options inside MoreMenu when present', () => {
+    const html = renderToStaticMarkup(
+      createElement(MoreMenu, {
+        options: [
+          {
+            id: 'web_search',
+            name: '联网搜索',
+            description: '允许模型检索公开网页',
+            kind: 'boolean',
+            currentValue: 'true',
+            options: [
+              { value: 'true', name: 'true' },
+              { value: 'false', name: 'false' },
+            ],
+          },
+        ],
+        onOption: () => {},
+      }),
+    )
+    expect(html).toContain('更多选项')
   })
 })

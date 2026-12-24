@@ -7,17 +7,16 @@
  * caches the snapshot in memory for 6 hours with a 60-second refresh floor. No package manager (`npx`, `uvx`) or binary
  * download is ever executed.
  */
+import { basename } from 'node:path'
 import {
   ACP_REGISTRY_URL,
   BUNDLED_ACP_REGISTRY,
-  commandName,
   parseAcpRegistryDocument,
   type AcpRegistryEntry,
   type AcpRegistryItem,
   type AcpRegistryResponse,
-  type AgentRecord,
 } from '@latch-code/protocol'
-import { cachedResolveCommand } from '@latch-code/harness-acp'
+import { cachedResolveCommand, type AgentRecord } from '@latch-code/harness-acp'
 import { isoTime } from '@latch-code/core/node-kit'
 import type { FetchLike } from './egress.ts'
 
@@ -94,7 +93,7 @@ export class AcpRegistryService {
         agent =>
           (entry.presetId !== undefined && agent.presetId === entry.presetId && agent.accountDirectory === undefined)
           || agent.id === entry.id
-          || (agent.accountDirectory === undefined && commandName(agent.command) === entry.command),
+          || (agent.accountDirectory === undefined && basename(agent.command.replace(/\\/gu, '/')) === entry.command),
       )
       return {
         ...entry,
