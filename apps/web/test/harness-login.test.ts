@@ -59,6 +59,25 @@ describe('which login a page shows', () => {
     })
   })
 
+  it('says of an answer that only repeats what an earlier session showed that it is observed, from the check or the push', () => {
+    // A check whose program said nothing readable answers with the observation, marked.
+    expect(shownLogin({ value: { status: 'authenticated', observed: true }, pushed: undefined }, undefined)).toEqual({
+      status: 'authenticated',
+      observed: true,
+    })
+    expect(shownLogin({ value: { status: 'unauthenticated', observed: true }, pushed: undefined }, undefined)).toEqual({
+      status: 'unauthenticated',
+      observed: true,
+    })
+    // What a session showed after the check decides, and is still an observation.
+    expect(shownLogin({ value: { status: 'unknown' }, pushed: undefined }, { status: 'authenticated', observed: true })).toEqual({
+      status: 'authenticated',
+      observed: true,
+    })
+    // A process's own push that came later is not one.
+    expect(shownLogin({ value: { status: 'authenticated', observed: true }, pushed: undefined }, account)).toEqual(account)
+  })
+
   it('shows the push until it has asked, and nothing while neither has spoken', () => {
     expect(shownLogin(undefined, account)).toEqual(account)
     expect(shownLogin(undefined, undefined)).toEqual({})

@@ -407,8 +407,13 @@ export function forgetObservedLogin(record: AgentRecord): boolean {
  * Runs the profile's status command (or no-session `loginRequest`) and reads only its verdict. Three states, like the
  * rest of the page: a check that times out, crashes or says anything else is `unknown`, which no client presents as
  * logged out.
+ * `observed`: the check itself said nothing readable, and the status is what a session or catalogue read showed earlier
+ * (`AuthFacts.observed`).
  */
-export async function checkLogin(record: AgentRecord, options: RunOptions & { version?: string } = {}): Promise<LoginCheck> {
+export async function checkLogin(
+  record: AgentRecord,
+  options: RunOptions & { version?: string } = {},
+): Promise<LoginCheck & { observed?: true }> {
   const { profile } = selectProfile(record)
   const status = profile?.loginStatus
   const program = statusProgram(record)
@@ -440,9 +445,10 @@ export async function checkLogin(record: AgentRecord, options: RunOptions & { ve
   const query = statusQueryProgram(record)
   if (!query) return { status: 'unknown' }
   const answer = await runLoginRequest(record, query, 'status', options)
-  // It announced the query and then said nothing Latch can read: what its sessions showed stands.
+  // It announced the query and then said nothing Latch can read: what its sessions showed stands, marked as what it is,
+  // an earlier observation and not this check's answer.
   const observed = answer.status === 'unknown' ? authFacts(record)?.observed() : undefined
-  return observed ? { status: observed.status } : answer
+  return observed ? { status: observed.status, observed: true } : answer
 }
 
 /**

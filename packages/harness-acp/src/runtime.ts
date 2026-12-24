@@ -9388,6 +9388,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (!report) return
     // A kind Latch cannot read says nothing, so it does not stand in for one it could.
     if (report.status === 'unknown') {
+      // Once a process has stated its login in ACP's way nothing is inferred for it any more, so dropping what it said
+      // would leave it with no login state at all: its last readable statement stands until it makes another.
+      if (own && live.statedLogin) return
       if (this.auth.forget(live)) this.notify()
       return
     }
@@ -11889,12 +11892,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     if (method === 'session/update') return this.onUpdate(live, params)
     if (method === AUTH_STATUS_METHOD || method === AUTH_STATUS_UPDATE) {
-      // Another account's login is that account's to report.
-      if (live.account !== undefined) return
+      // Another account's login is that account's to report. On Latch's model gateway the credential a process speaks
+      // of is Latch's, not this definition's own login, whichever of the two ways it says it.
+      if (live.account !== undefined || live.gateway) return
       // Latch's older extension, or ACP's own notification: both end as the same three states and a label.
       if (method === AUTH_STATUS_METHOD) this.noteLogin(live, reportedLogin(params))
-      // As with the query: on the gateway it would be Latch's credential it speaks of.
-      else if (!live.gateway) this.noteLogin(live, statusLogin(params), true)
+      else this.noteLogin(live, statusLogin(params), true)
       return
     }
     const notifications = this.selection.profile?.extensions?.notifications

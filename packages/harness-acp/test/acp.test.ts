@@ -9810,6 +9810,25 @@ describe('sessions on a model service through the gateway', () => {
     expect(received(await fixture.log(), 'auth/status')).toHaveLength(1)
   })
 
+  it('does not keep the older login push of a process on the gateway either', async () => {
+    const { fixture, route } = await routed(
+      'qwen',
+      { ...QWEN, FAKE_ACP_AUTH_STATUS: '1' },
+      { providerId: 'svc', model: 'fake-model', wire: 'responses' },
+    )
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'echo routed', requestId: rid(), modelRoute: route })
+    await settled(bridge, sessionId)
+    // It pushed `_auth/status_update` after its handshake, as every process of this agent does.
+    expect(received(await fixture.log(), 'initialize')).toHaveLength(1)
+    expect(harnessLogin(fixture.record)?.reported).toBeUndefined()
+    // The same push from a process on the definition's own login is the definition's login.
+    const own = await bridge.createTask({ prompt: 'echo native', requestId: rid() })
+    await settled(bridge, own.sessionId)
+    await vi.waitFor(() => expect(harnessLogin(fixture.record)?.reported).toEqual({ status: 'authenticated', label: 'ChatGPT Plus' }))
+    expect(received(await fixture.log(), 'initialize')).toHaveLength(2)
+  })
+
   it('says so when a Qwen Code turn on a route answered without the gateway', async () => {
     const { fixture, events, route } = await routed('qwen', QWEN, { providerId: 'svc', model: 'fake-model', wire: 'responses' })
     const bridge = await fixture.open()
