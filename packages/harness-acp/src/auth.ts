@@ -5,7 +5,7 @@
  */
 import { escapeSecurityText, isReservedAgentEnvName, type AgentRecord } from '@latch-code/protocol'
 import { redactSecrets, sha256Hex } from '@latch-code/core/node-kit'
-import { authStatusUpdate, type initializeResult } from './protocol.ts'
+import { authStatus, authStatusUpdate, type initializeResult } from './protocol.ts'
 import type { LoginStatus } from './profiles/index.ts'
 import type { z } from 'zod'
 
@@ -88,28 +88,45 @@ export function reportedLogin(params: unknown): ReportedLogin | undefined {
 }
 
 /**
+ * Reads ACP's own report of the same: an answer to `auth/status` or one `auth/status_update`. Undefined: not one Latch
+ * can read. `not_required` reads as logged in, since a session can start, and says so in the label's place; a state
+ * Latch does not know is `unknown`, as ACP has clients read it. The label is that of the account in use (the first
+ * marked `active`, or the only one), by the rules a pushed label follows; nothing else of an account is read.
+ */
+export function statusLogin(value: unknown): ReportedLogin | undefined {
+  const parsed = authStatus.safeParse(value)
+  if (!parsed.success) return undefined
+  const { state, accounts } = parsed.data
+  if (state === 'not_required') return { status: 'authenticated', label: '无需登录' }
+  const status: LoginStatus = state === 'authenticated' || state === 'unauthenticated' ? state : 'unknown'
+  const label = accounts?.find(account => account.active === true)?.label ?? (accounts?.length === 1 ? accounts[0]!.label : undefined)
+  const text = status === 'authenticated' && label?.trim() && !label.includes('@') ? shown(redactSecrets(label), LABEL_MAX) : ''
+  return { status, ...(text ? { label: text } : {}) }
+}
+
+/**
  * One definition's login facts on this Host, in memory only. Logins are kept with the program path that advertised them,
  * so a different program is never run with them; a report holds only while the process that pushed it runs, since a
  * process that is gone says nothing more.
  */
 export class AuthFacts {
-  private advertised?: { path: string; logins: TerminalLogin[]; logout: boolean }
+  private advertised?: { path: string; logins: TerminalLogin[]; logout: boolean; status: boolean }
   private readonly reports = new Map<object, ReportedLogin & { at: number }>()
   private observedLogin?: { status: 'authenticated' | 'unauthenticated'; observed: true }
   private clock = 0
 
-  /** From a handshake of the program at `path`. */
-  learn(path: string, logins: TerminalLogin[], logout: boolean): void {
-    this.advertised = { path, logins, logout }
+  /** From a handshake of the program at `path`. `status`: it announced that it answers `auth/status`. */
+  learn(path: string, logins: TerminalLogin[], logout: boolean, status = false): void {
+    this.advertised = { path, logins, logout, status }
   }
 
   /** What was last advertised, by whichever program. */
-  advertisement(): { path: string; logins: TerminalLogin[]; logout: boolean } | undefined {
+  advertisement(): { path: string; logins: TerminalLogin[]; logout: boolean; status: boolean } | undefined {
     return this.advertised
   }
 
-  /** The logins and logout last advertised, when the program at `path` advertised them. */
-  advertisedBy(path: string | undefined): { logins: TerminalLogin[]; logout: boolean } | undefined {
+  /** The logins, logout and status query last advertised, when the program at `path` advertised them. */
+  advertisedBy(path: string | undefined): { logins: TerminalLogin[]; logout: boolean; status: boolean } | undefined {
     return path !== undefined && this.advertised?.path === path ? this.advertised : undefined
   }
 

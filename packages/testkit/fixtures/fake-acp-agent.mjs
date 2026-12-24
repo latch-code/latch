@@ -857,6 +857,32 @@ function pushAuthStatus() {
   send({ jsonrpc: '2.0', method: '_auth/status_update', params: { authStatus } })
 }
 
+/**
+ * FAKE_ACP_STATUS_QUERY announces ACP's own `agentCapabilities.auth.status`: the agent answers `auth/status`, and sends
+ * `auth/status_update` after a logout and in an `auth-update` turn. `1` says `authenticated`, with an account not in
+ * use and the one in use (whose name, email and organization a client must not keep), or `unauthenticated`, from
+ * FAKE_ACP_LOGIN_FILE; any other value is the state it says, with no accounts.
+ */
+function authStatusSnapshot(state = env.FAKE_ACP_STATUS_QUERY) {
+  if (state !== '1') return { state }
+  if (env.FAKE_ACP_LOGIN_FILE && !existsSync(env.FAKE_ACP_LOGIN_FILE)) return { state: 'unauthenticated' }
+  return {
+    state: 'authenticated',
+    accounts: [
+      { label: 'Vertex AI' },
+      {
+        label: 'Fake Pro',
+        description: 'Signed in here',
+        active: true,
+        name: 'Person',
+        email: 'person@example.com',
+        organization: 'Example Org',
+      },
+    ],
+  }
+}
+const pushAuthStatusSnapshot = state => send({ jsonrpc: '2.0', method: 'auth/status_update', params: authStatusSnapshot(state) })
+
 async function handle(method, params) {
   switch (method) {
     case 'initialize':
@@ -880,7 +906,9 @@ async function handle(method, params) {
           promptCapabilities: { image: caps.has('images'), embeddedContext: caps.has('embedded') },
           ...(mcpMode === 'dsh' ? { mcpCapabilities: { http: true } } : {}),
           loadSession: caps.has('load'),
-          ...(env.FAKE_ACP_LOGOUT === '1' ? { auth: { logout: {} } } : {}),
+          ...(env.FAKE_ACP_LOGOUT === '1' || env.FAKE_ACP_STATUS_QUERY
+            ? { auth: { ...(env.FAKE_ACP_LOGOUT === '1' ? { logout: {} } : {}), ...(env.FAKE_ACP_STATUS_QUERY ? { status: {} } : {}) } }
+            : {}),
           ...(env.FAKE_ACP_PROVIDERS === '1' ? { providers: {} } : {}),
           ...(env.FAKE_ACP_AUTH_STATUS ? { _meta: { authStatus: {} } } : {}),
           sessionCapabilities: {
@@ -1108,7 +1136,11 @@ async function handle(method, params) {
       if (env.FAKE_ACP_LOGOUT !== '1') throw rpcError(-32601, 'Method not found')
       if (env.FAKE_ACP_LOGIN_FILE) rmSync(env.FAKE_ACP_LOGIN_FILE, { force: true })
       setTimeout(pushAuthStatus, 0)
+      if (env.FAKE_ACP_STATUS_QUERY) setTimeout(pushAuthStatusSnapshot, 0)
       return {}
+    case 'auth/status':
+      if (!env.FAKE_ACP_STATUS_QUERY) throw rpcError(-32601, 'Method not found')
+      return authStatusSnapshot()
     case 'session/delete':
       existing(params.sessionId)
       delete sessions[params.sessionId]
@@ -2608,6 +2640,13 @@ const scenarios = {
     return END
   },
   refuse: () => ({ stopReason: 'refusal' }),
+  // `auth-update [state]`: with FAKE_ACP_STATUS_QUERY, an `auth/status_update` in the middle of a turn, as when a login
+  // changes outside the client: the state named, or without one what FAKE_ACP_STATUS_QUERY says now.
+  'auth-update': ({ argument, say }) => {
+    if (env.FAKE_ACP_STATUS_QUERY) pushAuthStatusSnapshot(argument || undefined)
+    say('status sent')
+    return END
+  },
   // Starts a subagent on its own session, as the ACP subagents draft describes, only for a client that takes them. `ask`:
   // the subagent asks for permission on its own session; `crowd` and `long` ask too, after 64 other subagents have finished
   // or after 200 steps of its own; `hang`: it works until the turn is cancelled, `silent` too but without saying it

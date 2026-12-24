@@ -176,7 +176,7 @@ import {
   withModelOptions,
   withServiceOptions,
 } from './catalogue.ts'
-import { authFacts, CURSOR_SDK_SIGN_IN, reportedLogin, terminalLogins, type AuthFacts } from './auth.ts'
+import { authFacts, CURSOR_SDK_SIGN_IN, reportedLogin, statusLogin, terminalLogins, type AuthFacts } from './auth.ts'
 import { QUOTA_UPDATE, QuotaFacts, quotaReport, type QuotaReport } from './quota.ts'
 import {
   CODEX_COLLABORATION_ID,
@@ -261,6 +261,8 @@ import type { GatewayModelValues, GatewayPlace, HarnessProfile, HistoryImportRul
 import { fingerprintProjectConfig, type ProjectConfig } from './project-config.ts'
 import {
   AUTH_STATUS_METHOD,
+  AUTH_STATUS_REQUEST,
+  AUTH_STATUS_UPDATE,
   cancelRequest,
   chunkUpdate,
   clientCapabilities,
@@ -9318,6 +9320,18 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return 'failed'
   }
 
+  /** What a process said of its own login, pushed or answered: kept while that process runs. */
+  private noteLogin(live: Live, report: ReturnType<typeof reportedLogin>): void {
+    if (!report) return
+    // A kind Latch cannot read says nothing, so it does not stand in for one it could.
+    if (report.status === 'unknown') {
+      if (this.auth.forget(live)) this.notify()
+      return
+    }
+    this.auth.report(live, report)
+    this.notify()
+  }
+
   /** Records login evidence from this definition's own login (never gateway routes or another account's process). */
   private observeOwnLogin(live: Live | undefined, status: 'authenticated' | 'unauthenticated', notify = true): void {
     if (live && (live.gateway || live.account !== undefined || live.capabilities.authStatus)) return
@@ -9974,10 +9988,22 @@ export class AgentRuntime implements Bridge, SizedBridge {
         steerAttachments:
           (result.data._meta?.steering?.supported === true && result.data._meta.steering.attachments === true) || promptSteer,
         logout: capabilities?.auth?.logout != null,
-        authStatus: capabilities?._meta?.authStatus != null,
+        authStatus: capabilities?._meta?.authStatus != null || capabilities?.auth?.status != null,
       }
       this.learnPromptCapabilities(live.capabilities)
-      if (live.account === undefined) this.auth.learn(command, terminalLogins(result.data.authMethods), live.capabilities.logout)
+      const answersStatus = capabilities?.auth?.status != null
+      if (live.account === undefined) {
+        this.auth.learn(command, terminalLogins(result.data.authMethods), live.capabilities.logout, answersStatus)
+        // Asked once for each process, without holding its start up; what changes later the agent sends itself.
+        if (answersStatus)
+          void wire.request(AUTH_STATUS_REQUEST, {}, this.limits.requestTimeoutMs).then(
+            answer => {
+              if (this.lives.get(key) === live) this.noteLogin(live, statusLogin(answer))
+            },
+            // An agent that does not answer has said nothing about its login.
+            () => {},
+          )
+      }
       live.authMethods = (result.data.authMethods ?? []).slice(0, 16).map(method => ({
         name: clip(this.redact(method.name), 200),
         ...(method.description ? { description: clip(this.redact(method.description), 500) } : {}),
@@ -11708,18 +11734,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
       return
     }
     if (method === 'session/update') return this.onUpdate(live, params)
-    if (method === AUTH_STATUS_METHOD) {
+    if (method === AUTH_STATUS_METHOD || method === AUTH_STATUS_UPDATE) {
       // Another account's login is that account's to report.
       if (live.account !== undefined) return
-      const report = reportedLogin(params)
-      if (!report) return
-      // A kind Latch cannot read says nothing, so it does not stand in for one it could.
-      if (report.status === 'unknown') {
-        if (this.auth.forget(live)) this.notify()
-        return
-      }
-      this.auth.report(live, report)
-      this.notify()
+      // Latch's older extension, or ACP's own notification: both end as the same three states and a label.
+      this.noteLogin(live, method === AUTH_STATUS_METHOD ? reportedLogin(params) : statusLogin(params))
       return
     }
     const notifications = this.selection.profile?.extensions?.notifications

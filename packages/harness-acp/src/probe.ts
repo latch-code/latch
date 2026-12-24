@@ -2,7 +2,7 @@ import { realpath } from 'node:fs/promises'
 import { AGENT_PROBE_MAX_MS, isRetiredAgentPreset, type AgentProbeResult, type AgentRecord } from '@latch-code/protocol'
 import { AppError, type LaunchPreview } from '@latch-code/sdk'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
-import { authFacts, reportedLogin, terminalLogins, type ReportedLogin } from './auth.ts'
+import { authFacts, reportedLogin, statusLogin, terminalLogins, type ReportedLogin } from './auth.ts'
 import { harnessRetired, redactor, resolveCommand } from './command.ts'
 import { openWire, wireLaunch } from './wires/index.ts'
 import { ConnectionClosed } from './wires/process.ts'
@@ -11,7 +11,16 @@ import { checkLogin, hasConfiguredEnv, loginRequestSpec, readProgramVersion, sup
 import { launchHash, selectProfile, validateAgentDefinition } from './permission.ts'
 import { fingerprintProjectConfig } from './project-config.ts'
 import { assertVersion, knownVersion } from './version.ts'
-import { AUTH_STATUS_METHOD, clientCapabilities, initializeResult, PROTOCOL_VERSION, RPC, RpcError } from './protocol.ts'
+import {
+  AUTH_STATUS_METHOD,
+  AUTH_STATUS_REQUEST,
+  AUTH_STATUS_UPDATE,
+  clientCapabilities,
+  initializeResult,
+  PROTOCOL_VERSION,
+  RPC,
+  RpcError,
+} from './protocol.ts'
 
 interface ProbeOptions {
   dataDir: string
@@ -128,8 +137,8 @@ export async function probeAgent(
         throw new RpcError(RPC.methodNotFound, 'Unsupported during initialize-only probe')
       },
       notification: (method, params) => {
-        if (method !== AUTH_STATUS_METHOD) return
-        const report = reportedLogin(params)
+        if (method !== AUTH_STATUS_METHOD && method !== AUTH_STATUS_UPDATE) return
+        const report = method === AUTH_STATUS_METHOD ? reportedLogin(params) : statusLogin(params)
         if (report?.status === 'unknown') return
         pushed = report
         if (pushed) pushedNow?.()
@@ -167,7 +176,7 @@ export async function probeAgent(
     if (rule && (typeof reported !== 'string' || !new RegExp(rule.pattern).test(reported))) throw new Error('Agent 版本未经此预设验证。')
     const caps = data.agentCapabilities
     const located = resolveCommand(agent.command)
-    if (located) authFacts(agent)?.learn(located, terminalLogins(data.authMethods), caps?.auth?.logout != null)
+    if (located) authFacts(agent)?.learn(located, terminalLogins(data.authMethods), caps?.auth?.logout != null, caps?.auth?.status != null)
     // Pushed after the answer to initialize: a short wait, cut short by the push, the deadline or a cancel.
     if (caps?._meta?.authStatus != null && !pushed) {
       let stop = () => {}
@@ -196,6 +205,14 @@ export async function probeAgent(
             }
             return 'unknown' as const
           },
+        )
+    } else if (caps?.auth?.status != null && !useStatus && !pushed && !options.signal?.aborted) {
+      // ACP's own query, for an agent that announced it and has no check of its profile's: no session, no login attempt.
+      asked = await connection
+        .request(AUTH_STATUS_REQUEST, {}, Math.max(1, Math.min(LOGIN_REQUEST_MS, deadline - Date.now())), options.signal)
+        .then(
+          answer => statusLogin(answer)?.status ?? ('unknown' as const),
+          () => 'unknown' as const,
         )
     }
     result = {

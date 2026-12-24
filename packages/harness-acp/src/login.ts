@@ -6,14 +6,14 @@ import { join } from 'node:path'
 import { AGENT_PRESETS, isReservedAgentEnvName, runsPresetFallback, type AgentRecord, type HarnessLogin } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { redactKnownSecrets, redactSecrets } from '@latch-code/core/node-kit'
-import { authFacts, CURSOR_SDK_SIGN_IN, type TerminalLogin } from './auth.ts'
+import { authFacts, CURSOR_SDK_SIGN_IN, statusLogin, type TerminalLogin } from './auth.ts'
 import { cachedResolveCommand, redactor, resolveCommand } from './command.ts'
 import { accountEnvironment, agentEnvironment } from './environment.ts'
 import { ALWAYS_INHERITED } from './login-shell.ts'
 import { commandName, routeCommand, selectProfile } from './permission.ts'
 import type { HarnessProfile, LoginCheck, QuotaCommand, QuotaCommandOutcome } from './profiles/index.ts'
 import { QWEN_ACCOUNT_MINIMUM } from './profiles/qwen.ts'
-import { clientCapabilities, initializeResult, PROTOCOL_VERSION, RPC, RpcError } from './protocol.ts'
+import { AUTH_STATUS_REQUEST, clientCapabilities, initializeResult, PROTOCOL_VERSION, RPC, RpcError } from './protocol.ts'
 import { compareVersions } from './semver.ts'
 import { openWire } from './wires/index.ts'
 
@@ -141,7 +141,7 @@ function requestProgram(
 function advertised(
   record: AgentRecord,
   resolveCmd = resolveCommand,
-): { path: string; logins: TerminalLogin[]; logout: boolean } | undefined {
+): { path: string; logins: TerminalLogin[]; logout: boolean; status: boolean } | undefined {
   const path = resolveCmd(record.command)
   const known = path === undefined ? undefined : authFacts(record)?.advertisedBy(path)
   if (!path || !known || (record.accountDirectory !== undefined && record.presetId === 'antigravity')) return undefined
@@ -149,7 +149,19 @@ function advertised(
     path,
     logins: selectProfile(record).preset?.signIn || record.accountDirectory !== undefined ? [] : known.logins,
     logout: known.logout,
+    status: known.status,
   }
+}
+
+/**
+ * The definition's own command, for ACP's `auth/status`: only once the start script lets the Host's login checks reach
+ * the person's programs, only for an agent Latch speaks ACP to itself, and only while the command still resolves to the
+ * program whose handshake announced the query.
+ */
+function statusQueryProgram(record: AgentRecord, resolveCmd = resolveCommand): { path: string; args: readonly string[] } | undefined {
+  if (!locate || selectProfile(record).profile?.wire) return undefined
+  const known = advertised(record, resolveCmd)
+  return known?.status ? { path: known.path, args: record.args } : undefined
 }
 
 const PLAIN_WORD = /^[\w./:=@%+,-]+$/u
@@ -179,7 +191,10 @@ export function harnessLogin(record: AgentRecord): HarnessLogin | undefined {
       : program
         ? preset?.login?.note
         : preset?.signIn
-  const checkable = statusProgram(record, find) !== undefined || requestProgram(record, find) !== undefined
+  const checkable =
+    statusProgram(record, find) !== undefined
+    || requestProgram(record, find) !== undefined
+    || statusQueryProgram(record, cachedResolveCommand) !== undefined
   const verifyByRead = !checkable && profile?.sessionAuth === true
   const facts = authFacts(record)
   const reported = facts?.reported() ?? (!checkable ? facts?.observed() : undefined)
@@ -302,12 +317,13 @@ export function loginCheckAddsDate(record: AgentRecord): boolean {
 
 /**
  * Runs a profile's no-session `loginRequest` (`initialize` + `request.method`) in a private empty directory and always
- * stops the process. Nothing of the handshake or response leaves this function.
+ * stops the process. Nothing of the handshake or response leaves this function. `request` `'status'`: ACP's own
+ * `auth/status` instead, sent only when this handshake announces it, and read for its state alone.
  */
 async function runLoginRequest(
   record: AgentRecord,
   program: { path: string; args: readonly string[]; wire?: HarnessProfile['wire'] },
-  request: { readonly method: string; readonly ignoreUnauthWithEnv?: readonly string[] },
+  request: { readonly method: string; readonly ignoreUnauthWithEnv?: readonly string[] } | 'status',
   options: RunOptions,
 ): Promise<LoginCheck> {
   if (options.signal?.aborted) return { status: 'unknown' }
@@ -362,10 +378,14 @@ async function runLoginRequest(
     if (!init.success || init.data.protocolVersion !== PROTOCOL_VERSION) return { status: 'unknown' }
     const left = deadline - Date.now()
     if (left <= 0 || options.signal?.aborted) return { status: 'unknown' }
+    if (request === 'status') {
+      if (init.data.agentCapabilities?.auth?.status == null) return { status: 'unknown' }
+      return { status: statusLogin(await connection.request(AUTH_STATUS_REQUEST, {}, left, options.signal))?.status ?? 'unknown' }
+    }
     await connection.request(request.method, {}, left, options.signal)
     return { status: 'authenticated' }
   } catch (error) {
-    if (error instanceof RpcError && error.code === RPC.authRequired) {
+    if (request !== 'status' && error instanceof RpcError && error.code === RPC.authRequired) {
       if (request.ignoreUnauthWithEnv?.some(name => hasConfiguredEnv(record.env, name))) return { status: 'unknown' }
       return { status: 'unauthenticated' }
     }
@@ -415,6 +435,9 @@ export async function checkLogin(record: AgentRecord, options: RunOptions & { ve
   const request = loginRequestSpec(profile)
   const reqProgram = requestProgram(record)
   if (request && reqProgram) return runLoginRequest(record, reqProgram, request, options)
+  // No check of a profile's: ACP's own query, when the definition's program announced it.
+  const query = statusQueryProgram(record)
+  if (query) return runLoginRequest(record, query, 'status', options)
   return { status: 'unknown' }
 }
 

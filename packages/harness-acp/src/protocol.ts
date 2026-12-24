@@ -80,8 +80,8 @@ export const initializeResult = z.object({
         })
         .nullish()
         .catch(undefined),
-      /** `logout` present: the agent logs out on request. */
-      auth: z.object({ logout: z.unknown().optional() }).nullish().catch(undefined),
+      /** `logout` present: the agent logs out on request. `status` present: it answers `auth/status` and may send `auth/status_update`. */
+      auth: z.object({ logout: z.unknown().optional(), status: z.unknown().optional() }).nullish().catch(undefined),
       /** Present: the agent takes `providers/list`, `providers/set` and `providers/disable`. */
       providers: z.unknown().optional(),
       /** `authStatus` present: the agent pushes `_auth/status_update` after initialize and on each change. */
@@ -446,4 +446,26 @@ export const cancelRequest = z.object({ requestId: z.union([z.string(), z.number
 export const AUTH_STATUS_METHOD = '_auth/status_update'
 export const authStatusUpdate = z.object({
   authStatus: z.object({ kind: z.string().max(64), label: z.string().max(2000).optional().catch(undefined) }),
+})
+/** ACP's own query for the same, asked only of an agent that announced `agentCapabilities.auth.status`. */
+export const AUTH_STATUS_REQUEST = 'auth/status'
+/** The notification such an agent sends when its status changes: a whole snapshot, as the answer to the query is. */
+export const AUTH_STATUS_UPDATE = 'auth/status_update'
+/**
+ * The answer to `auth/status` and the params of `auth/status_update`. `state` is an open set. Of each account only its
+ * `label` and `active` are read: its `name`, `email`, `organization` and `description` are dropped by the schema before
+ * anything keeps them. An account Latch cannot read is left out, as the schema has clients do.
+ */
+export const authStatus = z.object({
+  state: z.string().max(64),
+  accounts: z
+    .array(z.unknown())
+    .max(64)
+    .transform(accounts =>
+      accounts.flatMap(
+        account => z.object({ label: z.string().max(2000), active: z.boolean().nullish().catch(undefined) }).safeParse(account).data ?? [],
+      ),
+    )
+    .nullish()
+    .catch(undefined),
 })
