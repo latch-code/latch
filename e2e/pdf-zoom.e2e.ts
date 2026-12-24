@@ -131,6 +131,25 @@ describe('PDF canvas zoom and reading anchors', () => {
         await preview.getByText(`${number} / 200 页`, { exact: true }).waitFor()
       }
       await preview.getByText('Performance PDF page 004', { exact: true }).waitFor()
+      // Click-to-jump page indicator jumps straight to page 12 and back to page 4; toolbar +/- buttons step zoom cleanly.
+      if (width >= 900) {
+        await preview.getByRole('button', { name: '4 / 200 页', exact: true }).click()
+        const jumpInput = preview.getByRole('textbox', { name: '输入页码（1–200）', exact: true })
+        await jumpInput.fill('12')
+        await jumpInput.press('Enter')
+        await preview.getByText('12 / 200 页', { exact: true }).waitFor()
+        await preview.getByText('Performance PDF page 012', { exact: true }).waitFor()
+        await preview.getByRole('button', { name: '12 / 200 页', exact: true }).click()
+        await jumpInput.fill('4')
+        await jumpInput.press('Enter')
+        await preview.getByText('4 / 200 页', { exact: true }).waitFor()
+        await preview.getByText('Performance PDF page 004', { exact: true }).waitFor()
+        const beforePlus = Number.parseInt((await preview.locator('.pdf-zoom-readout').textContent()) ?? '0', 10)
+        await preview.getByRole('button', { name: '放大', exact: true }).click()
+        await expect
+          .poll(async () => Number.parseInt((await preview.locator('.pdf-zoom-readout').textContent()) ?? '0', 10))
+          .toBe(beforePlus + 10)
+      }
       const percent = await preview.getByRole('status', { name: 'PDF 缩放比例', exact: true }).textContent()
       expect(percent).toMatch(/^\d+%$/u)
       await writeFile(

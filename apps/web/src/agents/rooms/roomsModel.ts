@@ -149,6 +149,10 @@ export const ROOM_COPY = defineCopy(
     openSidePanel: '展开侧边面板',
     closeSidePanel: '收起侧边面板',
     drawerWidth: '调整右侧面板宽度',
+    previewWidth: '调整预览窗口宽度',
+    previewHeight: '调整预览窗口高度',
+    expandPreview: '铺满',
+    restorePreview: '还原',
     viewStructured: '步骤',
     viewChanges: '改动',
     viewLogs: '日志',
@@ -369,6 +373,10 @@ export const ROOM_COPY = defineCopy(
     openSidePanel: 'Open side panel',
     closeSidePanel: 'Close side panel',
     drawerWidth: 'Resize details panel',
+    previewWidth: 'Resize preview width',
+    previewHeight: 'Resize preview height',
+    expandPreview: 'Expand preview',
+    restorePreview: 'Restore preview size',
     viewStructured: 'Steps',
     viewChanges: 'Changes',
     viewLogs: 'Logs',
@@ -2389,6 +2397,75 @@ export function useAgentRoomDetail(
     setDetail,
     reload,
     loadOlder,
+  }
+}
+
+export const ROOM_PREVIEW_DEFAULT_WIDTH = 860
+export const ROOM_PREVIEW_DEFAULT_HEIGHT = 740
+export const ROOM_PREVIEW_MIN_WIDTH = 480
+export const ROOM_PREVIEW_MIN_HEIGHT = 360
+export const ROOM_PREVIEW_MAX_HARD = 4096
+export const ROOM_PREVIEW_MARGIN = 32
+
+export interface RoomPreviewSize {
+  width: number
+  height: number
+}
+
+export function roomPreviewBounds(
+  viewportWidth: number,
+  viewportHeight: number,
+): {
+  minWidth: number
+  maxWidth: number
+  minHeight: number
+  maxHeight: number
+} {
+  const maxWidth = Math.max(240, Math.min(ROOM_PREVIEW_MAX_HARD, Math.floor(viewportWidth - ROOM_PREVIEW_MARGIN)))
+  const maxHeight = Math.max(240, Math.min(ROOM_PREVIEW_MAX_HARD, Math.floor(viewportHeight - ROOM_PREVIEW_MARGIN)))
+  return {
+    minWidth: Math.min(ROOM_PREVIEW_MIN_WIDTH, maxWidth),
+    maxWidth,
+    minHeight: Math.min(ROOM_PREVIEW_MIN_HEIGHT, maxHeight),
+    maxHeight,
+  }
+}
+
+export function clampRoomPreviewSize(
+  desired: Partial<RoomPreviewSize> | undefined,
+  viewportWidth: number,
+  viewportHeight: number,
+): RoomPreviewSize {
+  const { minWidth, maxWidth, minHeight, maxHeight } = roomPreviewBounds(viewportWidth, viewportHeight)
+  const rawW = desired?.width ?? ROOM_PREVIEW_DEFAULT_WIDTH
+  const rawH = desired?.height ?? ROOM_PREVIEW_DEFAULT_HEIGHT
+  return {
+    width: Math.round(Math.min(Math.max(rawW, minWidth), maxWidth)),
+    height: Math.round(Math.min(Math.max(rawH, minHeight), maxHeight)),
+  }
+}
+
+export function parseRoomPreviewSize(raw: string | null): RoomPreviewSize | undefined {
+  if (!raw) return undefined
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return undefined
+    const { width, height } = parsed as Record<string, unknown>
+    if (
+      typeof width !== 'number'
+      || typeof height !== 'number'
+      || !Number.isInteger(width)
+      || !Number.isInteger(height)
+      || width < 240
+      || width > ROOM_PREVIEW_MAX_HARD
+      || height < 240
+      || height > ROOM_PREVIEW_MAX_HARD
+    ) {
+      return undefined
+    }
+    return { width, height }
+  } catch {
+    return undefined
   }
 }
 

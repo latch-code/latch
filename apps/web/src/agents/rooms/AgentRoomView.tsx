@@ -67,7 +67,6 @@ import { MessageAttachments } from '../../components/MessageAttachments.tsx'
 import { JumpLatest } from '../../components/JumpLatest.tsx'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { FileOpenContext, FolderOpenContext } from '../../preview/fileContext.ts'
-import { FilePreview } from '../../components/SessionPanels.tsx'
 import { useHeightTransition } from '../../hooks/useHeightTransition.ts'
 import { discardAttachmentTray } from '../../hooks/useAttachments.ts'
 import { forgetRoomDraft } from '../../core/roomDrafts.ts'
@@ -87,6 +86,7 @@ import { AgentRoomComposer, type AgentRoomComposerHandle } from './AgentRoomComp
 import { AgentRoomDeleteDialog } from './AgentRoomDeleteDialog.tsx'
 import { AgentRoomDrawer, type RoomDrawerMode, type RoomInspectTarget } from './AgentRoomDrawer.tsx'
 import { RemoteRoomDecisions } from './RemoteRoomDecision.tsx'
+import { RoomAttachmentModal } from './RoomAttachmentModal.tsx'
 import { RoomAgentText, RoomPersonText, RoomSystemText } from './RoomMessageText.tsx'
 import { useRoomBlockWindow } from './useRoomBlockWindow.ts'
 import { RoomDeliveryCard, RoomDispatchCard, RoomRemoteBadge } from './RoomRichCards.tsx'
@@ -3208,40 +3208,14 @@ export function AgentRoomView({
             ))}
 
           {active && previewAttachment && (
-            <Modal
-              label={previewAttachment.target.reference}
-              variant="page"
-              className="agent-room-attachment-modal"
-              onClose={() => setPreviewAttachment(null)}>
-              <div className="agent-room-attachment-modal-head">
-                <strong className="agent-room-attachment-modal-title">
-                  <VisibleText text={previewAttachment.target.reference} />
-                </strong>
-                <IconButton icon={CloseGlyph} label={ROOM_COPY.closePanel} onClick={() => setPreviewAttachment(null)} />
-              </div>
-              <div className="agent-room-attachment-modal-body">
-                <HostScope api={previewAttachment.hostId && isHostId(previewAttachment.hostId) ? hostApi(previewAttachment.hostId) : api}>
-                  <FolderOpenContext.Provider value={undefined}>
-                    <FileOpenContext.Provider
-                      value={
-                        previewAttachment.target.attachmentId
-                          ? undefined
-                          : nextTarget => handleOpenAttachment(nextTarget, previewAttachment.hostId)
-                      }>
-                      <FilePreview
-                        key={JSON.stringify(previewAttachment)}
-                        tab={{ id: 'room-preview', target: previewAttachment.target }}
-                        readOnly
-                        rootLabel={ROOM_COPY.roomFiles}
-                        local={!previewAttachment.hostId && shell.access.local}
-                        deviceId={snapshot.device.id}
-                        onResolved={() => {}}
-                      />
-                    </FileOpenContext.Provider>
-                  </FolderOpenContext.Provider>
-                </HostScope>
-              </div>
-            </Modal>
+            <RoomAttachmentModal
+              attachment={previewAttachment}
+              phone={phone}
+              local={shell.access.local}
+              deviceId={snapshot.device.id}
+              onOpenAttachment={handleOpenAttachment}
+              onClose={() => setPreviewAttachment(null)}
+            />
           )}
 
           {pendingChange && (

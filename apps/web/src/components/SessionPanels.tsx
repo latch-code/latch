@@ -39,7 +39,18 @@ import { useWholeHistory } from '../core/sessionHistory.ts'
 export const FilePreview = deferredComponent<Parameters<typeof FilePreviewBody>[0]>(
   () => import('../preview/FilePreview.tsx').then(module => ({ default: module.FilePreview })),
   () => COPY.filePreview,
-  (_props, body) => <section className="file-preview">{body}</section>,
+  (props, body) => (
+    <section className="file-preview">
+      {props.headerTrailing && (
+        <header className="file-preview-head" onDoubleClick={props.onHeaderDoubleClick}>
+          {props.leadingIcon && <span className="file-preview-leading">{props.leadingIcon}</span>}
+          <span className="file-crumbs" />
+          <span className="file-preview-trailing">{props.headerTrailing}</span>
+        </header>
+      )}
+      {body}
+    </section>
+  ),
 )
 
 const COPY = defineCopy(

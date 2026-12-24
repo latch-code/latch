@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { ArrowLeft, ArrowRight } from 'lucide-react'
-import { Button, IconButton, InlineNotice, SearchField, TextField } from '@latch-code/ui'
+import { ArrowLeft, ArrowRight, List, Minus, Plus } from 'lucide-react'
+import { Button, IconButton, InlineNotice, Loading, SearchField, TextField, Tooltip } from '@latch-code/ui'
 import { getDocument, PDFDataRangeTransport, PDFWorker, TextLayer, type PDFDocumentProxy, type PDFPageProxy } from 'pdfjs-dist'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&url'
 import { trustedScriptUrl } from './runtime.ts'
@@ -25,6 +25,10 @@ const COPY = defineCopy(
     previous: '上一页',
     pagesSuffix: ' 页',
     next: '下一页',
+    jumpPage: '跳转到页码',
+    pageInput: (total: number) => `输入页码（1–${formatNumber(total)}）`,
+    zoomOut: '缩小',
+    zoomIn: '放大',
     fit: '适应',
     zoom: 'PDF 缩放比例',
     fitWidth: '适应宽度',
@@ -49,6 +53,10 @@ const COPY = defineCopy(
     previous: 'Previous page',
     pagesSuffix: ' pages',
     next: 'Next page',
+    jumpPage: 'Jump to page',
+    pageInput: (total: number) => `Page number (1–${formatNumber(total)})`,
+    zoomOut: 'Zoom out',
+    zoomIn: 'Zoom in',
     fit: 'Fit',
     zoom: 'PDF zoom',
     fitWidth: 'Fit width',
@@ -76,10 +84,192 @@ class SafeBinaryData {
     return new Uint8Array(await response.arrayBuffer())
   }
 }
+
+interface CachedPdfPage {
+  textContent: Awaited<ReturnType<PDFPageProxy['getTextContent']>>
+  links: Array<{ href: string; rect: [number, number, number, number] }>
+}
+
+const MAX_CACHED_RENDER_PAGES = 24
+const pageRenderCache = new WeakMap<PDFDocumentProxy, Map<number, Promise<CachedPdfPage>>>()
+const pageSearchCache = new WeakMap<PDFDocumentProxy, Map<number, Promise<string>>>()
+
+function buildSearchHaystack(textContent: Awaited<ReturnType<PDFPageProxy['getTextContent']>>): string {
+  const parts: string[] = []
+  for (const item of textContent.items) {
+    if ('str' in item && item.str) parts.push(item.str)
+  }
+  // Concatenate both space-joined and compact forms so queries match across split CJK and Latin PDF spans.
+  return `${parts.join(' ')}\n${parts.join('')}`.toLocaleLowerCase()
+}
+
+function getSearchMap(pdf: PDFDocumentProxy): Map<number, Promise<string>> {
+  let map = pageSearchCache.get(pdf)
+  if (!map) {
+    map = new Map()
+    pageSearchCache.set(pdf, map)
+  }
+  return map
+}
+
+/**
+ * Caches active visible pages' TextContent and link annotations in a 24-page LRU per PDFDocumentProxy so resizing,
+ * zooming, and quoting never re-fetch across worker IPC while keeping memory bounded on 1,000-page documents.
+ */
+function readPdfPageData(pdf: PDFDocumentProxy, index: number, loadedPage?: PDFPageProxy): Promise<CachedPdfPage> {
+  let byPage = pageRenderCache.get(pdf)
+  if (!byPage) {
+    byPage = new Map()
+    pageRenderCache.set(pdf, byPage)
+  }
+  const hit = byPage.get(index)
+  if (hit) {
+    byPage.delete(index)
+    byPage.set(index, hit)
+    return hit
+  }
+  const pending = (async () => {
+    const page = loadedPage ?? (await pdf.getPage(index + 1))
+    try {
+      const [textContent, rawAnnotations] = await Promise.all([page.getTextContent(), page.getAnnotations({ intent: 'display' })])
+      const searchMap = getSearchMap(pdf)
+      if (!searchMap.has(index)) searchMap.set(index, Promise.resolve(buildSearchHaystack(textContent)))
+      const links: CachedPdfPage['links'] = []
+      for (const annotation of rawAnnotations) {
+        const href = typeof annotation.url === 'string' ? annotation.url : undefined
+        if (
+          !href
+          || href.length > 4096
+          || !/^https?:\/\//iu.test(href)
+          || !Array.isArray(annotation.rect)
+          || annotation.rect.length !== 4
+          || !annotation.rect.every((value: unknown) => typeof value === 'number' && Number.isFinite(value))
+        )
+          continue
+        links.push({ href, rect: annotation.rect as [number, number, number, number] })
+      }
+      return { textContent, links }
+    } finally {
+      if (!loadedPage) page.cleanup()
+    }
+  })().catch(error => {
+    byPage.delete(index)
+    throw error
+  })
+  byPage.set(index, pending)
+  while (byPage.size > MAX_CACHED_RENDER_PAGES) {
+    const oldest = byPage.keys().next().value
+    if (oldest === undefined) break
+    byPage.delete(oldest)
+  }
+  return pending
+}
+
+/**
+ * Extracts and caches only the compact lowercase search string for a page, skipping annotation IPC and releasing
+ * PDFPageProxy operator caches immediately on unvisited pages so full-document search stays fast and low-memory.
+ */
+function readPdfSearchHaystack(
+  pdf: PDFDocumentProxy,
+  index: number,
+): { cached: true; promise: Promise<string> } | { cached: false; promise: Promise<string> } {
+  const searchMap = getSearchMap(pdf)
+  const hit = searchMap.get(index)
+  if (hit) return { cached: true, promise: hit }
+  const pending = (async () => {
+    const rendered = pageRenderCache.get(pdf)?.get(index)
+    if (rendered) {
+      const { textContent } = await rendered
+      return buildSearchHaystack(textContent)
+    }
+    const page = await pdf.getPage(index + 1)
+    try {
+      const textContent = await page.getTextContent()
+      return buildSearchHaystack(textContent)
+    } finally {
+      if (!pageRenderCache.get(pdf)?.has(index)) page.cleanup()
+    }
+  })().catch(error => {
+    searchMap.delete(index)
+    throw error
+  })
+  searchMap.set(index, pending)
+  return { cached: false, promise: pending }
+}
+
+function applyPdfHighlights(container: HTMLElement, index: number, query: string): void {
+  if (!('highlights' in CSS) || typeof Highlight === 'undefined') return
+  const key = `latch-pdf-${index}`
+  const trimmed = query.trim()
+  if (!trimmed) {
+    CSS.highlights.delete(key)
+    return
+  }
+  const needle = trimmed.toLocaleLowerCase()
+  const walker = globalThis.document.createTreeWalker(container, NodeFilter.SHOW_TEXT)
+  const nodes: Array<{ node: Text; start: number; end: number }> = []
+  let combined = ''
+  let preserveCrossSpan = true
+  for (let current = walker.nextNode(); current; current = walker.nextNode()) {
+    if (!(current instanceof Text)) continue
+    const raw = current.nodeValue ?? ''
+    if (!raw) continue
+    const lower = raw.toLocaleLowerCase()
+    if (lower.length !== raw.length) preserveCrossSpan = false
+    const start = combined.length
+    combined += lower
+    nodes.push({ node: current, start, end: combined.length })
+  }
+  const ranges: Range[] = []
+  if (preserveCrossSpan && nodes.length > 0) {
+    const locate = (offset: number) => {
+      let lo = 0,
+        hi = nodes.length - 1
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1
+        if (nodes[mid]!.end <= offset) lo = mid + 1
+        else hi = mid
+      }
+      const hit = nodes[lo]!
+      return { node: hit.node, offset: Math.max(0, Math.min(hit.node.length, offset - hit.start)) }
+    }
+    let from = 0
+    while (from <= combined.length - needle.length) {
+      const at = combined.indexOf(needle, from)
+      if (at < 0) break
+      const startPos = locate(at),
+        endPos = locate(at + needle.length - 1)
+      const range = globalThis.document.createRange()
+      range.setStart(startPos.node, startPos.offset)
+      range.setEnd(endPos.node, Math.min(endPos.node.length, endPos.offset + 1))
+      ranges.push(range)
+      from = at + Math.max(1, needle.length)
+    }
+  } else {
+    for (const { node } of nodes) {
+      const raw = node.nodeValue ?? '',
+        lower = raw.toLocaleLowerCase()
+      let from = 0
+      while (from <= lower.length - needle.length) {
+        const at = lower.indexOf(needle, from)
+        if (at < 0) break
+        const range = globalThis.document.createRange()
+        range.setStart(node, Math.min(raw.length, at))
+        range.setEnd(node, Math.min(raw.length, at + needle.length))
+        ranges.push(range)
+        from = at + Math.max(1, needle.length)
+      }
+    }
+  }
+  if (ranges.length > 0) CSS.highlights.set(key, new Highlight(...ranges))
+  else CSS.highlights.delete(key)
+}
+
 function PdfPage({
   document: pdf,
   index,
   width,
+  rasterWidth,
   fit,
   percent,
   query,
@@ -89,6 +279,7 @@ function PdfPage({
   document: PDFDocumentProxy
   index: number
   width: number
+  rasterWidth: number
   fit: boolean
   percent: number
   query: string
@@ -97,87 +288,103 @@ function PdfPage({
 }) {
   const canvas = useRef<HTMLCanvasElement>(null),
     text = useRef<HTMLDivElement>(null),
+    intrinsic = useRef<{ width: number; height: number } | undefined>(undefined),
+    liveWidth = useRef(width),
     [height, setHeight] = useState(1000),
-    [failed, setFailed] = useState(false)
+    [failed, setFailed] = useState(false),
+    [textReady, setTextReady] = useState(0)
+  liveWidth.current = width
   const callbacks = useRef({ onRendered, onDimensions })
   callbacks.current = { onRendered, onDimensions }
+
+  useLayoutEffect(() => {
+    const pageSize = intrinsic.current
+    if (!pageSize) return
+    const ratio = Math.min(devicePixelRatio || 1, 2)
+    const scale = pdfScale(pageSize.width, pageSize.height, width, { fit, percent }, ratio)
+    const displayW = pageSize.width * scale
+    const displayH = pageSize.height * scale
+    setHeight(displayH)
+    if (canvas.current && canvas.current.width > 0) {
+      canvas.current.style.width = `${displayW}px`
+      canvas.current.style.height = `${displayH}px`
+    }
+  }, [width, fit, percent])
+
+  useEffect(
+    () => () => {
+      intrinsic.current = undefined
+      text.current?.replaceChildren()
+      if (canvas.current) {
+        canvas.current.width = 0
+        canvas.current.height = 0
+      }
+      if ('highlights' in CSS) CSS.highlights.delete(`latch-pdf-${index}`)
+    },
+    [pdf, index],
+  )
+
   useEffect(() => {
     setFailed(false)
     let disposed = false,
       page: PDFPageProxy | undefined,
       render: ReturnType<PDFPageProxy['render']> | undefined,
       layer: TextLayer | undefined
+    const buffer = globalThis.document.createElement('canvas')
     void pdf
       .getPage(index + 1)
       .then(async loaded => {
         if (disposed) return
         page = loaded
-        const intrinsic = loaded.getViewport({ scale: 1 }),
+        const base = loaded.getViewport({ scale: 1 }),
           ratio = Math.min(devicePixelRatio || 1, 2),
-          scale = pdfScale(intrinsic.width, intrinsic.height, width, { fit, percent }, ratio),
+          scale = pdfScale(base.width, base.height, rasterWidth, { fit, percent }, ratio),
           viewport = loaded.getViewport({ scale })
         if (!canvas.current || !text.current) return
-        if (index === 0) callbacks.current.onDimensions(intrinsic.width, intrinsic.height)
-        setHeight(viewport.height)
-        canvas.current.dataset.pdfScale = String(scale)
-        canvas.current.width = Math.ceil(viewport.width * ratio)
-        canvas.current.height = Math.ceil(viewport.height * ratio)
-        canvas.current.style.width = `${viewport.width}px`
-        canvas.current.style.height = `${viewport.height}px`
-        text.current.style.width = `${viewport.width}px`
-        text.current.style.height = `${viewport.height}px`
+        intrinsic.current = { width: base.width, height: base.height }
+        if (index === 0) callbacks.current.onDimensions(base.width, base.height)
+        const activeScale = pdfScale(base.width, base.height, liveWidth.current, { fit, percent }, ratio)
+        setHeight(base.height * activeScale)
+        buffer.width = Math.ceil(viewport.width * ratio)
+        buffer.height = Math.ceil(viewport.height * ratio)
         render = loaded.render({
-          canvas: canvas.current,
+          canvas: buffer,
           viewport,
           transform: ratio === 1 ? undefined : [ratio, 0, 0, ratio, 0, 0],
           annotationMode: 0,
         })
+        const pageDataPromise = readPdfPageData(pdf, index, loaded)
         await render.promise
-        if (disposed) return
+        if (disposed || !canvas.current || !text.current) return
+        const commitScale = pdfScale(base.width, base.height, liveWidth.current, { fit, percent }, ratio)
+        canvas.current.dataset.pdfScale = String(scale)
+        canvas.current.width = buffer.width
+        canvas.current.height = buffer.height
+        canvas.current.style.width = `${base.width * commitScale}px`
+        canvas.current.style.height = `${base.height * commitScale}px`
+        canvas.current.getContext('2d')?.drawImage(buffer, 0, 0)
+        buffer.width = 0
+        buffer.height = 0
         // PDF selection spans use document-space line boxes rather than UI text metrics.
+        const { textContent, links } = await pageDataPromise
+        if (disposed || !text.current) return
+        text.current.replaceChildren()
+        text.current.style.width = `${viewport.width}px`
+        text.current.style.height = `${viewport.height}px`
         text.current.style.lineHeight = '1'
-        const content = await loaded.getTextContent()
-        if (disposed || !text.current) return
-        layer = new TextLayer({ textContentSource: content, container: text.current, viewport })
+        layer = new TextLayer({ textContentSource: textContent, container: text.current, viewport })
         await layer.render()
-        if (disposed) return
-        if (query && 'highlights' in CSS && typeof Highlight !== 'undefined') {
-          const walker = document.createTreeWalker(text.current, NodeFilter.SHOW_TEXT),
-            ranges: Range[] = []
-          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-            const value = node.textContent ?? '',
-              at = value.toLocaleLowerCase().indexOf(query.toLocaleLowerCase())
-            if (at >= 0) {
-              const range = document.createRange()
-              range.setStart(node, at)
-              range.setEnd(node, Math.min(value.length, at + query.length))
-              ranges.push(range)
-            }
-          }
-          CSS.highlights.set(`latch-pdf-${index}`, new Highlight(...ranges))
-        }
-        const annotations = await loaded.getAnnotations({ intent: 'display' })
         if (disposed || !text.current) return
-        for (const annotation of annotations) {
-          const href = typeof annotation.url === 'string' ? annotation.url : undefined
-          if (
-            !href
-            || href.length > 4096
-            || !/^https?:\/\//iu.test(href)
-            || !Array.isArray(annotation.rect)
-            || annotation.rect.length !== 4
-            || !annotation.rect.every((value: unknown) => typeof value === 'number' && Number.isFinite(value))
-          )
-            continue
+        for (const annotation of links) {
           const rectangle = [
               ...viewport.convertToViewportPoint(annotation.rect[0], annotation.rect[1]),
               ...viewport.convertToViewportPoint(annotation.rect[2], annotation.rect[3]),
             ],
-            link = document.createElement('a')
-          link.href = href
+            link = globalThis.document.createElement('a')
+          link.href = annotation.href
           link.target = '_blank'
           link.rel = 'noopener noreferrer'
-          link.setAttribute('aria-label', href)
+          link.setAttribute('aria-label', annotation.href)
           link.className = 'pdf-link'
           Object.assign(link.style, {
             left: `${Math.min(rectangle[0], rectangle[2])}px`,
@@ -187,7 +394,8 @@ function PdfPage({
           })
           text.current.append(link)
         }
-        if (!disposed) callbacks.current.onRendered(index, `${fit}:${percent}:${width}`)
+        setTextReady(v => v + 1)
+        callbacks.current.onRendered(index, `${fit}:${percent}:${rasterWidth}`)
       })
       .catch(() => {
         if (!disposed) setFailed(true)
@@ -197,14 +405,16 @@ function PdfPage({
       render?.cancel()
       layer?.cancel()
       page?.cleanup()
-      text.current?.replaceChildren()
-      if (canvas.current) {
-        canvas.current.width = 0
-        canvas.current.height = 0
-      }
-      if ('highlights' in CSS) CSS.highlights.delete(`latch-pdf-${index}`)
+      buffer.width = 0
+      buffer.height = 0
     }
-  }, [pdf, index, width, fit, percent, query])
+  }, [pdf, index, rasterWidth, fit, percent])
+
+  useEffect(() => {
+    if (!text.current) return
+    applyPdfHighlights(text.current, index, query)
+  }, [index, query, textReady])
+
   return (
     <div className="pdf-page" style={{ height }} aria-label={COPY.page(index + 1)}>
       {failed ? (
@@ -218,6 +428,7 @@ function PdfPage({
     </div>
   )
 }
+
 interface PdfResource {
   released?: boolean
   controller: AbortController
@@ -225,6 +436,7 @@ interface PdfResource {
   nativeWorker: Worker
   loading?: ReturnType<typeof getDocument>
 }
+
 function releasePdf(value: PdfResource) {
   if (value.released) return
   value.released = true
@@ -233,6 +445,7 @@ function releasePdf(value: PdfResource) {
   value.worker.destroy()
   value.nativeWorker.terminate()
 }
+
 export default function PdfPreview({ file, read, versionKey, onQuote }: DocumentPreviewProps) {
   const [document, setDocument] = useState<PDFDocumentProxy>(),
     [error, setError] = useState<'partial' | 'cannotOpen'>(),
@@ -241,21 +454,27 @@ export default function PdfPreview({ file, read, versionKey, onQuote }: Document
     [fit, setFit] = useState(true),
     [percent, setPercent] = useState(100),
     [width, setWidth] = useState(480),
+    [rasterWidth, setRasterWidth] = useState(480),
+    [currentPage, setCurrentPage] = useState(0),
+    [editingPage, setEditingPage] = useState(false),
+    [pageDraft, setPageDraft] = useState('1'),
     [query, setQuery] = useState(''),
     [matches, setMatches] = useState<number[]>([]),
     [finding, setFinding] = useState(false),
     [matchIndex, setMatchIndex] = useState(0),
-    [outline, setOutline] = useState<Array<{ title: string; page: number }>>([])
+    [outline, setOutline] = useState<Array<{ title: string; page: number; depth: number }>>([]),
+    [outlineOpen, setOutlineOpen] = useState(false)
   const [loadedVersion, setLoadedVersion] = useState(''),
     [quoteHint, setQuoteHint] = useState<'noQuote' | 'quoteUnavailable'>()
+  const pageInputRef = useRef<HTMLInputElement>(null)
   const resource = useRef<PdfResource | undefined>(undefined),
     generation = useRef(0)
   const reading = useRef({ page: 0, offset: 0 })
   const [dimensions, setDimensions] = useState({ width: 612, height: 792 })
   const zoomState = useRef({ fit, percent })
   zoomState.current = { fit, percent }
-  const currentWidth = useRef(width)
-  currentWidth.current = width
+  const currentWidth = useRef(rasterWidth)
+  currentWidth.current = rasterWidth
   const zoomAnchor = useRef<{ page: number; x: number; y: number; pointX: number; pointY: number } | undefined>(undefined)
   const scroll = useRef<HTMLDivElement>(null),
     virtual = useVirtualizer({
@@ -265,6 +484,14 @@ export default function PdfPreview({ file, read, versionKey, onQuote }: Document
         dimensions.height * pdfScale(dimensions.width, dimensions.height, width, { fit, percent }, devicePixelRatio || 1) + 16,
       overscan: 1,
     })
+
+  const shownPercent = useMemo(() => {
+    if (!fit) return percent
+    const ratio = typeof devicePixelRatio === 'number' && devicePixelRatio > 0 ? devicePixelRatio : 1
+    const scale = pdfScale(dimensions.width, dimensions.height, width, { fit: true, percent }, ratio)
+    return pdfPercent((scale / PDF_CSS_SCALE) * 100)
+  }, [fit, percent, dimensions.width, dimensions.height, width])
+
   const currentPercent = () => {
     if (!zoomState.current.fit) return zoomState.current.percent
     const node = scroll.current
@@ -274,32 +501,36 @@ export default function PdfPreview({ file, read, versionKey, onQuote }: Document
       return rect.bottom > bounds.top && rect.top < bounds.bottom
     })
     const scale = Number(canvas?.dataset.pdfScale)
-    return pdfPercent(Number.isFinite(scale) && scale > 0 ? (scale / PDF_CSS_SCALE) * 100 : percent)
+    return pdfPercent(Number.isFinite(scale) && scale > 0 ? (scale / PDF_CSS_SCALE) * 100 : shownPercent)
   }
+
   const changeZoom = (next: number | 'fit', pointX?: number, pointY?: number) => {
     const node = scroll.current
     if (!node) return
     const value = next === 'fit' ? { fit: true, percent: zoomState.current.percent } : { fit: false, percent: pdfPercent(next) }
     if (value.fit === zoomState.current.fit && value.percent === zoomState.current.percent) return
-    const bounds = node.getBoundingClientRect(),
-      x = pointX ?? node.clientWidth / 2,
-      y = pointY ?? node.clientHeight / 2
+    const bounds = node.getBoundingClientRect()
     const slots = Array.from(node.querySelectorAll<HTMLElement>('.pdf-page-slot'))
+    const probeY = pointY ?? node.clientHeight / 2
     const slot =
-      slots.find(slot => {
-        const rect = slot.getBoundingClientRect()
-        return rect.top <= bounds.top + y && rect.bottom > bounds.top + y
-      }) ?? slots.find(slot => slot.getBoundingClientRect().bottom > bounds.top)
+      slots.find(item => {
+        const rect = item.getBoundingClientRect()
+        return rect.top <= bounds.top + probeY && rect.bottom > bounds.top + probeY
+      }) ?? slots.find(item => item.getBoundingClientRect().bottom > bounds.top)
     const page = slot?.querySelector('.pdf-page'),
       rect = page?.getBoundingClientRect()
-    if (slot && rect?.width && rect.height)
+    if (slot && rect?.width && rect.height) {
+      const topPinned = pointY === undefined && rect.top >= bounds.top - 4 && rect.top <= bounds.top + 32
+      const x = pointX ?? node.clientWidth / 2,
+        y = topPinned ? Math.max(0, rect.top - bounds.top) : probeY
       zoomAnchor.current = {
         page: Number(slot.dataset.index),
         x: Math.max(0, Math.min(1, (bounds.left + x - rect.left) / rect.width)),
-        y: Math.max(0, Math.min(1, (bounds.top + y - rect.top) / rect.height)),
+        y: topPinned ? 0 : Math.max(0, Math.min(1, (bounds.top + y - rect.top) / rect.height)),
         pointX: x,
         pointY: y,
       }
+    }
     zoomState.current = value
     setFit(value.fit)
     setPercent(value.percent)
@@ -324,10 +555,14 @@ export default function PdfPreview({ file, read, versionKey, onQuote }: Document
       }),
     )
   }
-  const goToPage = (index: number) => {
+  const goToPage = (targetIndex: number) => {
+    if (!document) return
+    const clamped = Math.max(0, Math.min(document.numPages - 1, targetIndex))
     // An explicit reading action supersedes a zoom render that may still finish on the previous page.
     zoomAnchor.current = undefined
-    virtual.scrollToIndex(index, { align: 'start' })
+    reading.current = { page: clamped, offset: 0 }
+    setCurrentPage(clamped)
+    virtual.scrollToIndex(clamped, { align: 'start' })
   }
   useLayoutEffect(() => {
     virtual.measure()
@@ -387,8 +622,10 @@ export default function PdfPreview({ file, read, versionKey, onQuote }: Document
   )
   useLayoutEffect(() => {
     if (!document) return
-    virtual.scrollToIndex(Math.min(reading.current.page, document.numPages - 1), { align: 'start' })
+    const restored = Math.min(reading.current.page, document.numPages - 1)
+    virtual.scrollToIndex(restored, { align: 'start' })
     if (scroll.current) scroll.current.scrollTop += reading.current.offset
+    setCurrentPage(restored)
   }, [document])
   useEffect(() => {
     const controller = new AbortController(),
@@ -449,7 +686,7 @@ export default function PdfPreview({ file, read, versionKey, onQuote }: Document
         setError(undefined)
         setPasswordRequest(undefined)
         const tree = await pdf.getOutline()
-        const links: Array<{ title: string; page: number }> = []
+        const links: Array<{ title: string; page: number; depth: number }> = []
         const visit = async (items: typeof tree, depth = 0) => {
           if (!items || depth > 10) return
           for (const item of items.slice(0, 500)) {
@@ -459,7 +696,7 @@ export default function PdfPreview({ file, read, versionKey, onQuote }: Document
               if (destination && destination.length) {
                 const target = typeof destination[0] === 'number' ? destination[0] : await pdf.getPageIndex(destination[0])
                 if (Number.isInteger(target) && target >= 0 && target < pdf.numPages)
-                  links.push({ title: String(item.title).slice(0, 500), page: target })
+                  links.push({ title: String(item.title).slice(0, 500), page: target, depth: Math.min(depth, 3) })
               }
             } catch {
               /* A malformed bookmark does not block the PDF. */
@@ -481,44 +718,82 @@ export default function PdfPreview({ file, read, versionKey, onQuote }: Document
   useEffect(() => {
     const element = scroll.current
     if (!element) return
-    const observer = new ResizeObserver(() => setWidth(element.clientWidth))
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let raf = 0
+    const applyWidth = (next: number) => {
+      setWidth(prev => (prev === next ? prev : next))
+      clearTimeout(timer)
+      if (globalThis.document.documentElement.dataset.resizing !== undefined) {
+        timer = setTimeout(() => setRasterWidth(element.clientWidth), 72)
+      } else {
+        setRasterWidth(prev => (prev === next ? prev : next))
+      }
+    }
+    const observer = new ResizeObserver(() => {
+      if (globalThis.document.documentElement.dataset.resizing !== undefined) {
+        if (!raf) {
+          raf = requestAnimationFrame(() => {
+            raf = 0
+            applyWidth(element.clientWidth)
+          })
+        }
+        return
+      }
+      applyWidth(element.clientWidth)
+    })
     observer.observe(element)
-    setWidth(element.clientWidth)
-    return () => observer.disconnect()
-  }, [document])
+    applyWidth(element.clientWidth)
+    return () => {
+      cancelAnimationFrame(raf)
+      clearTimeout(timer)
+      observer.disconnect()
+    }
+  }, [document, outlineOpen])
   useEffect(() => {
     if (!document || !query.trim()) {
       setMatches([])
       setFinding(false)
       return
     }
+    const needle = query.trim().toLocaleLowerCase()
     let cancelled = false
     setFinding(true)
     setMatches([])
     const timer = setTimeout(() => {
       void (async () => {
         const found: number[] = []
-        for (let index = 0; index < Math.min(document.numPages, 1000) && found.length < 100; index++) {
-          const page = await document.getPage(index + 1),
-            text = await page.getTextContent()
+        let uncachedReads = 0
+        for (let pageIdx = 0; pageIdx < Math.min(document.numPages, 1000) && found.length < 100; pageIdx++) {
+          const entry = readPdfSearchHaystack(document, pageIdx)
+          const searchHaystack = await entry.promise
           if (cancelled) return
-          if (text.items.some(item => 'str' in item && item.str.toLocaleLowerCase().includes(query.toLocaleLowerCase()))) found.push(index)
+          if (searchHaystack.includes(needle)) found.push(pageIdx)
+          if (!entry.cached) {
+            uncachedReads++
+            if (uncachedReads % 24 === 0) await new Promise(resolve => setTimeout(resolve, 0))
+            if (cancelled) return
+          }
         }
         if (!cancelled) {
           setMatches(found)
           setMatchIndex(0)
           setFinding(false)
-          if (found[0] !== undefined) virtual.scrollToIndex(found[0], { align: 'start' })
+          if (found[0] !== undefined) goToPage(found[0])
         }
       })().catch(() => {
         if (!cancelled) setFinding(false)
       })
-    }, 300)
+    }, 240)
     return () => {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [document, query, virtual])
+  }, [document, query])
+  useEffect(() => {
+    if (!editingPage) return
+    pageInputRef.current?.focus()
+    pageInputRef.current?.select()
+  }, [editingPage])
   const quoteNow = useRef<() => void>(() => {})
   useViewerQuote(onQuote ? !!document && loadedVersion === versionKey : undefined, () => {
     quoteNow.current()
@@ -537,8 +812,31 @@ export default function PdfPreview({ file, read, versionKey, onQuote }: Document
         <Button type="submit">{COPY.open}</Button>
       </form>
     )
-  if (!document) return <p role="status">{COPY.reading}</p>
-  const index = pdfPageAt(virtual.getVirtualItems(), scroll.current?.scrollTop ?? 0)?.index ?? 0
+  if (!document) return <Loading label={COPY.reading} />
+
+  const index = Math.min(currentPage, document.numPages - 1)
+  let activeOutline = -1
+  for (let i = 0; i < outline.length; i++) {
+    if (outline[i]!.page <= index) activeOutline = i
+  }
+  if (activeOutline < 0 && outline.length > 0) activeOutline = 0
+
+  const openPageJump = () => {
+    setPageDraft(String(index + 1))
+    setEditingPage(true)
+  }
+  const commitPageJump = () => {
+    setEditingPage(false)
+    const parsed = Number.parseInt(pageDraft, 10)
+    if (Number.isFinite(parsed) && parsed >= 1) goToPage(parsed - 1)
+  }
+  const stepMatch = (delta: 1 | -1) => {
+    if (!matches.length) return
+    const next = (matchIndex + delta + matches.length) % matches.length
+    setMatchIndex(next)
+    goToPage(matches[next]!)
+  }
+
   const quote = async (source: 'page' | 'selection') => {
     if (!onQuote || loadedVersion !== versionKey) return
     if (source === 'selection') {
@@ -552,11 +850,10 @@ export default function PdfPreview({ file, read, versionKey, onQuote }: Document
     const active = document,
       activeGeneration = generation.current
     try {
-      const page = await active.getPage(index + 1),
-        content = await page.getTextContent()
+      const { textContent } = await readPdfPageData(active, index)
       if (activeGeneration !== generation.current) return
       let excerpt = ''
-      for (const item of content.items) {
+      for (const item of textContent.items) {
         if ('str' in item) excerpt += item.str.slice(0, 2001 - excerpt.length) + (item.hasEOL ? '\n' : ' ')
         if (excerpt.length >= 2000) break
       }
@@ -578,49 +875,132 @@ export default function PdfPreview({ file, read, versionKey, onQuote }: Document
       onKeyDown={event => {
         if (event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable=true]')) return
         const command = pdfZoomKey({ ...event, isComposing: event.nativeEvent.isComposing })
-        if (!command) return
-        event.preventDefault()
-        event.stopPropagation()
-        changeZoom(command === 'fit' ? 'fit' : currentPercent() + (command === 'in' ? 10 : -10))
+        if (command) {
+          event.preventDefault()
+          event.stopPropagation()
+          changeZoom(command === 'fit' ? 'fit' : currentPercent() + (command === 'in' ? 10 : -10))
+          return
+        }
+        if (
+          !event.metaKey
+          && !event.ctrlKey
+          && !event.altKey
+          && !event.shiftKey
+          && !event.nativeEvent.isComposing
+          && !(globalThis.window.getSelection()?.toString().length ?? 0)
+        ) {
+          if (event.key === 'ArrowLeft' && index > 0) {
+            event.preventDefault()
+            goToPage(index - 1)
+          } else if (event.key === 'ArrowRight' && index + 1 < document.numPages) {
+            event.preventDefault()
+            goToPage(index + 1)
+          }
+        }
       }}>
       <div className="document-preview-controls">
-        <IconButton label={COPY.previous} icon={ArrowLeft} disabled={index === 0} onClick={() => goToPage(index - 1)} />
-        <span role="status">
-          {index + 1} / {document.numPages}
-          {COPY.pagesSuffix}
-        </span>
-        <IconButton label={COPY.next} icon={ArrowRight} disabled={index + 1 === document.numPages} onClick={() => goToPage(index + 1)} />
-        <Button size="sm" variant="ghost" aria-pressed={fit} onClick={() => changeZoom(fit ? 100 : 'fit')}>
-          {COPY.fit}
-        </Button>
-        <span className="sr-only" role="status" aria-label={COPY.zoom}>
-          {fit ? COPY.fitWidth : `${percent}%`}
-        </span>
-        <SearchField label={COPY.find} value={query} onValueChange={setQuery} />
-        {query && (
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={!matches.length}
-            onClick={() => {
-              const next = (matchIndex + 1) % matches.length
-              setMatchIndex(next)
-              goToPage(matches[next]!)
-            }}>
-            {finding ? COPY.finding : COPY.matched(matches.length ? matchIndex + 1 : 0, matches.length)}
-          </Button>
+        {outline.length > 0 && (
+          <>
+            <Button size="sm" variant="ghost" icon={List} aria-pressed={outlineOpen} onClick={() => setOutlineOpen(open => !open)}>
+              {COPY.contents}
+            </Button>
+            <span className="document-preview-sep" aria-hidden="true" />
+          </>
         )}
+        <div className="document-preview-group">
+          <IconButton size="xs" label={COPY.previous} icon={ArrowLeft} disabled={index === 0} onClick={() => goToPage(index - 1)} />
+          {editingPage ? (
+            <form
+              className="pdf-page-jump-form"
+              onSubmit={event => {
+                event.preventDefault()
+                commitPageJump()
+              }}>
+              <input
+                ref={pageInputRef}
+                className="pdf-page-jump-input"
+                type="text"
+                inputMode="numeric"
+                aria-label={COPY.pageInput(document.numPages)}
+                value={pageDraft}
+                onChange={event => setPageDraft(event.target.value.replace(/[^\d]/gu, ''))}
+                onBlur={commitPageJump}
+                onKeyDown={event => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setEditingPage(false)
+                  }
+                }}
+              />
+              <span>
+                / {document.numPages}
+                {COPY.pagesSuffix}
+              </span>
+            </form>
+          ) : document.numPages > 1 ? (
+            <Tooltip content={COPY.jumpPage}>
+              <button type="button" className="pdf-page-jump" onClick={openPageJump}>
+                {`${index + 1} / ${document.numPages}${COPY.pagesSuffix}`}
+              </button>
+            </Tooltip>
+          ) : (
+            <span className="pdf-page-readout" role="status">
+              {`${index + 1} / ${document.numPages}${COPY.pagesSuffix}`}
+            </span>
+          )}
+          <IconButton
+            size="xs"
+            label={COPY.next}
+            icon={ArrowRight}
+            disabled={index + 1 === document.numPages}
+            onClick={() => goToPage(index + 1)}
+          />
+        </div>
+        <span className="document-preview-sep" aria-hidden="true" />
+        <div className="document-preview-group">
+          <IconButton
+            size="xs"
+            label={COPY.zoomOut}
+            shortcut="⌘-"
+            icon={Minus}
+            disabled={shownPercent <= 10}
+            onClick={() => changeZoom(shownPercent - 10)}
+          />
+          <span className="pdf-zoom-readout" aria-hidden="true">
+            {shownPercent}%
+          </span>
+          <IconButton
+            size="xs"
+            label={COPY.zoomIn}
+            shortcut="⌘+"
+            icon={Plus}
+            disabled={shownPercent >= 400}
+            onClick={() => changeZoom(shownPercent + 10)}
+          />
+          <Button size="sm" variant="ghost" aria-pressed={fit} onClick={() => changeZoom(fit ? 100 : 'fit')}>
+            {COPY.fit}
+          </Button>
+          <span className="sr-only" role="status" aria-label={COPY.zoom}>
+            {fit ? COPY.fitWidth : `${percent}%`}
+          </span>
+        </div>
+        <div
+          className="document-preview-find"
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing && matches.length > 0) {
+              event.preventDefault()
+              stepMatch(event.shiftKey ? -1 : 1)
+            }
+          }}>
+          <SearchField label={COPY.find} value={query} onValueChange={setQuery} />
+          {query && (
+            <Button size="sm" variant="ghost" disabled={!matches.length} onClick={() => stepMatch(1)}>
+              {finding ? COPY.finding : COPY.matched(matches.length ? matchIndex + 1 : 0, matches.length)}
+            </Button>
+          )}
+        </div>
       </div>
-      {outline.length > 0 && (
-        <details className="pdf-outline">
-          <summary>{COPY.contents}</summary>
-          {outline.map((item, i) => (
-            <button type="button" key={i} onClick={() => goToPage(item.page)}>
-              {item.title}
-            </button>
-          ))}
-        </details>
-      )}
       {error && (
         <InlineNotice tone="warn">
           {COPY[error]}
@@ -637,38 +1017,63 @@ export default function PdfPreview({ file, read, versionKey, onQuote }: Document
           {COPY.updating}
         </span>
       )}
-      <div
-        className="pdf-scroll"
-        ref={scroll}
-        tabIndex={0}
-        aria-label={COPY.pages}
-        onScroll={() => {
-          const top = scroll.current?.scrollTop ?? 0,
-            first = pdfPageAt(virtual.getVirtualItems(), top)
-          if (first) reading.current = { page: first.index, offset: Math.max(0, top - first.start) }
-        }}>
-        <div className="pdf-pages" style={{ height: virtual.getTotalSize() }}>
-          {virtual.getVirtualItems().map(item => (
-            <div
-              className="pdf-page-slot"
-              key={item.key}
-              ref={virtual.measureElement}
-              data-index={item.index}
-              style={{ transform: `translateY(${item.start}px)` }}>
-              <PdfPage
-                document={document}
-                index={item.index}
-                width={width}
-                fit={fit}
-                percent={percent}
-                query={query}
-                onRendered={restoreZoomAnchor}
-                onDimensions={(width, height) =>
-                  setDimensions(previous => (previous.width === width && previous.height === height ? previous : { width, height }))
-                }
-              />
-            </div>
-          ))}
+      <div className="pdf-stage">
+        {outlineOpen && outline.length > 0 && (
+          <nav className="pdf-toc" aria-label={COPY.contents}>
+            {outline.map((item, i) => (
+              <button
+                type="button"
+                key={i}
+                className="pdf-toc-item"
+                data-depth={item.depth > 0 ? String(item.depth) : undefined}
+                aria-current={i === activeOutline ? 'location' : undefined}
+                onClick={() => {
+                  goToPage(item.page)
+                  if ((scroll.current?.clientWidth ?? 640) < 420) setOutlineOpen(false)
+                }}>
+                <span className="pdf-toc-title">{item.title}</span>
+                <span className="pdf-toc-page">{item.page + 1}</span>
+              </button>
+            ))}
+          </nav>
+        )}
+        <div
+          className="pdf-scroll"
+          ref={scroll}
+          tabIndex={0}
+          aria-label={COPY.pages}
+          onScroll={() => {
+            const top = scroll.current?.scrollTop ?? 0,
+              first = pdfPageAt(virtual.getVirtualItems(), top)
+            if (first) {
+              reading.current = { page: first.index, offset: Math.max(0, top - first.start) }
+              setCurrentPage(prev => (prev === first.index ? prev : first.index))
+            }
+          }}>
+          <div className="pdf-pages" style={{ height: virtual.getTotalSize() }}>
+            {virtual.getVirtualItems().map(item => (
+              <div
+                className="pdf-page-slot"
+                key={item.key}
+                ref={virtual.measureElement}
+                data-index={item.index}
+                style={{ transform: `translateY(${item.start}px)` }}>
+                <PdfPage
+                  document={document}
+                  index={item.index}
+                  width={width}
+                  rasterWidth={rasterWidth}
+                  fit={fit}
+                  percent={percent}
+                  query={query}
+                  onRendered={restoreZoomAnchor}
+                  onDimensions={(width, height) =>
+                    setDimensions(previous => (previous.width === width && previous.height === height ? previous : { width, height }))
+                  }
+                />
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     </div>

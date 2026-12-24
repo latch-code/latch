@@ -2438,37 +2438,37 @@
   }
   /* Modal host for previewing non-image room attachments in place without leaving the chat room. */
   .agent-room-attachment-modal.ui-modal-page {
-    width: min(860px, calc(100vw - 56px));
-    height: min(740px, calc(100dvh - 56px));
+    --room-preview-width: 860px;
+    --room-preview-height: 740px;
+    width: min(var(--room-preview-width), calc(100vw - 2 * var(--sp-16)));
+    height: min(var(--room-preview-height), calc(100dvh - 2 * var(--sp-16)));
     margin: auto;
   }
   .agent-room-attachment-modal > .ui-modal-surface {
+    position: relative;
     display: flex;
     flex-direction: column;
     border: 1px solid var(--line);
     border-radius: var(--modal-radius);
     box-shadow: var(--sh-dialog);
-    overflow: hidden;
+    overflow: visible;
   }
-  .agent-room-attachment-modal-head {
+  .agent-room-attachment-modal-frame {
+    --room-preview-width: initial;
+    --room-preview-height: initial;
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-8);
-    min-height: 48px;
-    padding: var(--sp-4) var(--sp-10) var(--sp-4) var(--sp-16);
-    border-bottom: 1px solid var(--line);
-    background: var(--raised);
-    flex-shrink: 0;
-  }
-  .agent-room-attachment-modal-title {
+    flex-direction: column;
+    flex: 1;
     min-width: 0;
+    min-height: 0;
+    border-radius: calc(var(--modal-radius) - 1px);
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--fs-ui);
-    line-height: var(--lh-ui);
-    font-weight: 600;
+    contain: layout paint;
+  }
+  .agent-room-attachment-modal .file-preview-head {
+    min-height: 44px;
+    padding: 0 var(--sp-10) 0 var(--sp-12);
+    background: var(--raised);
   }
   .agent-room-attachment-modal-body {
     display: flex;
@@ -2477,6 +2477,97 @@
     min-height: 0;
     overflow: hidden;
     background: var(--canvas);
+  }
+  .agent-room-attachment-modal-body:focus {
+    outline: none;
+  }
+  .agent-room-preview-resize-e {
+    top: var(--sp-10);
+    bottom: var(--sp-10);
+    right: -3px;
+  }
+  .agent-room-preview-resize-s {
+    left: var(--sp-10);
+    right: var(--sp-10);
+    bottom: -3px;
+  }
+  .agent-room-preview-edge,
+  .agent-room-preview-corner {
+    position: absolute;
+    touch-action: none;
+  }
+  .agent-room-preview-edge {
+    z-index: 3;
+  }
+  .agent-room-preview-edge::after {
+    content: '';
+    position: absolute;
+    background: var(--line-strong);
+    opacity: 0;
+    transition: opacity var(--m-micro) var(--e-micro);
+  }
+  .agent-room-preview-edge:hover::after {
+    opacity: 1;
+    transition: opacity var(--m-micro) var(--e-micro) 300ms;
+  }
+  .agent-room-preview-edge[data-dragging]::after {
+    opacity: 1;
+    transition-delay: 0s;
+  }
+  .agent-room-preview-edge-w {
+    top: var(--sp-10);
+    bottom: var(--sp-10);
+    left: -3px;
+    width: 6px;
+    cursor: col-resize;
+  }
+  .agent-room-preview-edge-w::after {
+    top: 0;
+    bottom: 0;
+    left: 3px;
+    width: 1px;
+  }
+  .agent-room-preview-edge-n {
+    left: var(--sp-10);
+    right: var(--sp-10);
+    top: -3px;
+    height: 6px;
+    cursor: row-resize;
+  }
+  .agent-room-preview-edge-n::after {
+    inset: 3px 0 auto;
+    height: 1px;
+  }
+  .agent-room-preview-corner {
+    z-index: 4;
+    width: 12px;
+    height: 12px;
+  }
+  .agent-room-preview-corner-nw {
+    top: -4px;
+    left: -4px;
+    cursor: nwse-resize;
+  }
+  .agent-room-preview-corner-ne {
+    top: -4px;
+    right: -4px;
+    cursor: nesw-resize;
+  }
+  .agent-room-preview-corner-sw {
+    bottom: -4px;
+    left: -4px;
+    cursor: nesw-resize;
+  }
+  .agent-room-preview-corner-se {
+    bottom: -4px;
+    right: -4px;
+    cursor: nwse-resize;
+  }
+  .agent-room-preview-edge[data-dragging]::before,
+  .agent-room-preview-corner[data-dragging]::before {
+    content: '';
+    position: fixed;
+    inset: 0;
   }
   .agent-room-drawer-code-icon {
     display: inline-flex;
@@ -2645,6 +2736,10 @@
     .agent-room-attachment-modal > .ui-modal-surface {
       border-radius: 0;
       border: none;
+      overflow: hidden;
+    }
+    .agent-room-attachment-modal-frame {
+      border-radius: 0;
     }
   }
   /* ---- Responsive adjustments ---- */

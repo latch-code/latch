@@ -755,6 +755,55 @@ it('browses attachments and generated files without opening the member session o
     const preview = page.getByRole('dialog', { name: '联调清单.txt', exact: true })
     await file.click()
     await preview.getByText(text).first().waitFor()
+    // Desktop preview modal starts at 860×740, tracks edge and corner drags 1:1 symmetrically around center,
+    // persists across reopen, supports header Expand/Restore, and resets to default on double-click.
+    const initialPreviewBox = (await preview.boundingBox())!
+    expect([Math.round(initialPreviewBox.width), Math.round(initialPreviewBox.height)]).toEqual([860, 740])
+    // Unified single header bar: breadcrumb + file size + one-click download + expand/close in one bar (no duplicate path header).
+    expect(await preview.locator('.file-preview-head').count()).toBe(1)
+    expect(await preview.locator('.agent-room-attachment-modal-head').count()).toBe(0)
+    await preview.getByRole('button', { name: '下载文件', exact: true }).waitFor()
+    const widthHandle = preview.getByRole('separator', { name: '调整预览窗口宽度', exact: true })
+    const widthBox = (await widthHandle.boundingBox())!
+    await page.mouse.move(widthBox.x + widthBox.width / 2, widthBox.y + widthBox.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(widthBox.x + widthBox.width / 2 + 120, widthBox.y + widthBox.height / 2, { steps: 6 })
+    await page.mouse.up()
+    const widenedPreviewBox = (await preview.boundingBox())!
+    expect([Math.round(widenedPreviewBox.width), Math.round(widenedPreviewBox.height)]).toEqual([1100, 740])
+    // Right edge moved by +120px (1:1 with pointer) while staying centred.
+    expect(Math.round(widenedPreviewBox.x + widenedPreviewBox.width)).toBe(Math.round(initialPreviewBox.x + initialPreviewBox.width + 120))
+
+    const cornerHandle = preview.locator('.agent-room-preview-corner-se')
+    const cornerBox = (await cornerHandle.boundingBox())!
+    await page.mouse.move(cornerBox.x + cornerBox.width / 2, cornerBox.y + cornerBox.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(cornerBox.x + cornerBox.width / 2 + 50, cornerBox.y + cornerBox.height / 2 + 40, { steps: 6 })
+    await page.mouse.up()
+    const cornerPreviewBox = (await preview.boundingBox())!
+    expect([Math.round(cornerPreviewBox.width), Math.round(cornerPreviewBox.height)]).toEqual([1200, 820])
+    await page.screenshot({ path: join(OUT, 'room-preview-resized--desktop.png'), animations: 'disabled' })
+
+    await page.keyboard.press('Escape')
+    await preview.waitFor({ state: 'hidden' })
+    await expect.poll(() => file.evaluate(el => document.activeElement === el)).toBe(true)
+
+    // Reopen and verify custom dimensions persisted, Expand fills viewport margin, Restore returns to custom size,
+    // and double-clicking the resize handle resets to default 860×740.
+    await file.click()
+    await preview.getByText(text).first().waitFor()
+    const reopenedBox = (await preview.boundingBox())!
+    expect([Math.round(reopenedBox.width), Math.round(reopenedBox.height)]).toEqual([1200, 820])
+    await preview.getByRole('button', { name: '铺满', exact: true }).click()
+    const expandedBox = (await preview.boundingBox())!
+    expect([Math.round(expandedBox.width), Math.round(expandedBox.height)]).toEqual([1408, 868])
+    await preview.getByRole('button', { name: '还原', exact: true }).click()
+    const restoredBox = (await preview.boundingBox())!
+    expect([Math.round(restoredBox.width), Math.round(restoredBox.height)]).toEqual([1200, 820])
+    const resetHandleBox = (await widthHandle.boundingBox())!
+    await page.mouse.dblclick(resetHandleBox.x + resetHandleBox.width / 2, resetHandleBox.y + resetHandleBox.height / 2)
+    const resetBox = (await preview.boundingBox())!
+    expect([Math.round(resetBox.width), Math.round(resetBox.height)]).toEqual([860, 740])
     await page.keyboard.press('Escape')
     await preview.waitFor({ state: 'hidden' })
     await expect.poll(() => file.evaluate(el => document.activeElement === el)).toBe(true)
@@ -794,6 +843,8 @@ it('browses attachments and generated files without opening the member session o
     }
     await file.click()
     await preview.getByText(text).first().waitFor()
+    expect(await preview.getByRole('button', { name: '铺满' }).count()).toBe(0)
+    expect(await preview.locator('.agent-room-preview-corner').count()).toBe(0)
     await page.keyboard.press('Escape')
     await preview.waitFor({ state: 'hidden' })
     await panel.getByRole('button', { name: '定位「联调清单.txt」的原消息' }).click()

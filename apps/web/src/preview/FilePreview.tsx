@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { GitCompare, MessageSquareQuote } from 'lucide-react'
 import { ATTACHMENT_FILE_BYTES, isFileMetadata, type FileMetadata, type FileMention } from '@latch-code/protocol'
 import {
@@ -24,7 +24,7 @@ import { useApi } from '../core/hostScope.tsx'
 import { currentShell, revealLabel, shellFiles } from '../core/shell.ts'
 import { editorLabel, openInEditor, useEditors } from '../components/OpenInEditor.tsx'
 import { describeFailure, fileRefusalText } from '../core/securityCopy.ts'
-import { basename } from '../format.ts'
+import { basename, formatSize } from '../format.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { DocumentPreview } from '../composer/AttachmentDrafts.tsx'
 import { FileSandbox } from './FileSandbox.tsx'
@@ -164,10 +164,16 @@ export function FilePreview({
   running = false,
   readOnly = false,
   rootLabel,
+  leadingIcon,
+  headerTrailing,
+  onHeaderDoubleClick,
 }: {
   /** Transient previews have no persistent tab to retain an editor or its drafts. */
   readOnly?: boolean
   rootLabel?: string
+  leadingIcon?: ReactNode
+  headerTrailing?: ReactNode
+  onHeaderDoubleClick?: (event: MouseEvent<HTMLElement>) => void
   /** A turn runs in the session: editing waits for it. */
   running?: boolean
   /** This device may list the session's folders. */
@@ -635,7 +641,8 @@ export function FilePreview({
         event.stopPropagation()
         void native('quickLook')
       }}>
-      <header className="file-preview-head">
+      <header className="file-preview-head" onDoubleClick={onHeaderDoubleClick}>
+        {leadingIcon && <span className="file-preview-leading">{leadingIcon}</span>}
         <FileBreadcrumb
           context={context}
           {...(file && file.folder === undefined ? { root: file.root } : {})}
@@ -660,7 +667,19 @@ export function FilePreview({
             {COPY.saved}
           </span>
         ) : null}
+        {readOnly && file && file.size >= 0 && <span className="file-preview-size">{formatSize(file.size)}</span>}
         <span className="file-preview-actions">
+          {readOnly && file?.actions.download && (
+            <IconButton
+              size="xs"
+              label={downloading ? COPY.downloading : COPY.download}
+              icon={DownloadGlyph}
+              busy={downloading}
+              onClick={() => {
+                void download()
+              }}
+            />
+          )}
           {editRefusal && (
             <IconButton size="xs" label={describeFailure(403, editRefusal, { fallback: COPY.editRestricted })} icon={EditGlyph} disabled />
           )}
@@ -795,6 +814,7 @@ export function FilePreview({
             />
           )}
         </span>
+        {headerTrailing && <span className="file-preview-trailing">{headerTrailing}</span>}
         <span className="sr-only" role="status">
           {copied.state === 'copied' ? COPY.copied : copied.state === 'failed' ? COPY.manualCopy : ''}
         </span>

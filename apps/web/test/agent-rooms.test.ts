@@ -16,6 +16,7 @@ import type {
 import {
   activeRoomMemberMode,
   applyRoomLiveEvent,
+  clampRoomPreviewSize,
   computerBadgeOf,
   defaultRoomResponder,
   detectMentionTrigger,
@@ -35,16 +36,20 @@ import {
   mergeOptimisticRoomMessages,
   mergeRoomDelta,
   mergeRoomFiles,
+  parseRoomPreviewSize,
   plainRoomQuoteExcerpt,
   prefetchAgentRoom,
   queueRoomSessionRef,
   readCachedRoom,
   reconcileRoomDetailWithSnapshot,
+  ROOM_PREVIEW_DEFAULT_HEIGHT,
+  ROOM_PREVIEW_DEFAULT_WIDTH,
   roomAgentsOf,
   roomAgentSurfaceKind,
   roomInboxItems,
   roomMemberPermissionOptions,
   roomMessageKey,
+  roomPreviewBounds,
   roomSyncKeyOf,
   shouldShowRoomTimeDivider,
   splitRoomMentions,
@@ -1361,5 +1366,28 @@ describe('agent rooms web model', () => {
       globalThis.fetch = origFetch
       evictCachedRoom(pageApi)
     }
+  })
+
+  it('parses and clamps room file preview modal dimensions to the active viewport', () => {
+    expect(parseRoomPreviewSize(null)).toBeUndefined()
+    expect(parseRoomPreviewSize('not-json')).toBeUndefined()
+    expect(parseRoomPreviewSize(JSON.stringify({ width: 860.5, height: 740 }))).toBeUndefined()
+    expect(parseRoomPreviewSize(JSON.stringify({ width: 120, height: 740 }))).toBeUndefined()
+    expect(parseRoomPreviewSize(JSON.stringify({ width: 1180, height: 820 }))).toEqual({ width: 1180, height: 820 })
+
+    expect(clampRoomPreviewSize(undefined, 1440, 900)).toEqual({
+      width: ROOM_PREVIEW_DEFAULT_WIDTH,
+      height: ROOM_PREVIEW_DEFAULT_HEIGHT,
+    })
+    expect(roomPreviewBounds(1440, 900)).toEqual({
+      minWidth: 480,
+      maxWidth: 1408,
+      minHeight: 360,
+      maxHeight: 868,
+    })
+    // Oversized dimensions saved on an external monitor clamp cleanly when opened on a smaller laptop screen.
+    expect(clampRoomPreviewSize({ width: 1920, height: 1200 }, 1280, 800)).toEqual({ width: 1248, height: 768 })
+    // Undersized drag values clamp to the minimum readable dimensions.
+    expect(clampRoomPreviewSize({ width: 200, height: 180 }, 1440, 900)).toEqual({ width: 480, height: 360 })
   })
 })
