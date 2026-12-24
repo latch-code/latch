@@ -527,7 +527,7 @@ pnpm stop -- --reason restart           # 告诉手机与浏览器原因：resta
 
 - **Linux**：默认以无界面模式运行（启动时自动绑定 `PATH` 上的官方 Harness 预设），使用命令行本机确认（`pnpm latch confirm`，旧数据目录可在停止 Host 后运行 `pnpm latch presence enable` 启用），尚未提供 polkit 图形确认弹窗；Mac 桌面端可直接经 SSH 免证书连接 Linux Host，并在界面内经 SSH 控制面浏览/克隆远端项目、启用官方 CLI、添加只写模型服务与启停远端 Host，也可部署和使用「我的 Agent」、安装飞书等插件（涉及本机确认的操作在 Linux 的独立 SSH 终端运行 `latch confirm` 批准）。
 - **Windows**：Host 依赖的每用户运行目录（`host.sock`）尚未实现，Host 无法启动。
-- **安装包与自动更新**：安装包只有 Apple 芯片版本，需要 macOS 15 或更新版本，自带 Node.js。Developer ID 签名、公证与应用内更新的代码和发布步骤已有（见「正式签名与公证」），签名版本已发布在 GitHub Releases；从 0.1.1 在应用内更新到 0.2.0 尚未验证。
+- **安装包与自动更新**：安装包只有 Apple 芯片版本，需要 macOS 15 或更新版本，自带 Node.js。签名并公证的版本发布在 GitHub Releases，可以在应用内更新到新版本（发布步骤见「正式签名与公证」）。
 - **中继**：没有官方中继，用[自己的中继](RELAY.md)（Linux 服务器或自己的 Cloudflare 账户）。
 - **插件**：市场默认从官方仓库 `latch-code/plugin-market` 动态获取全部官方插件（当前含 5 个，包括飞书 / Lark），读到的目录保存在这台 Mac 上，离线时照常可用；从未读到时市场为空。添加第三方插件支持 npm 包名、HTTPS 或 SSH Git 仓库地址、本机目录或 `.latch-plugin.json` 插件包（见「插件市场」）。
 - **iPhone 与 iPad**：从源码签名安装。Host 能发 Apple 推送后（在这台 Mac 的「设置 › 通用 › 手机推送」填 Apple 密钥，或在自己的中继上启用推送桥，Host 自动发现），可在已配对设备上开启待处理、完成与异常提醒及灵动岛实时活动。签名真机的投递、撤回、锁屏与灵动岛交互待验收。[配置和验收步骤](IOS-NOTIFICATIONS.md)

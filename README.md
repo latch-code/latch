@@ -158,7 +158,7 @@ More in [Security boundary](docs/USAGE.md#安全边界) and [Security model](doc
 
 | | Status |
 | --- | --- |
-| Mac | Signed, notarized app for Apple silicon (macOS 15 or later) on [Releases](https://github.com/latch-code/latch/releases), with in-app updates and release notes; 0.2.0 is the first update between releases, and installing it from inside the app is not verified yet. Also runs from source. |
+| Mac | Signed, notarized app for Apple silicon (macOS 15 or later) on [Releases](https://github.com/latch-code/latch/releases), with in-app updates and release notes. Also runs from source. |
 | Linux | Headless Host and CLI for x64 and arm64 on npm (`@latch-code/cli`), or installed for you when you add the server from the Mac app. The Mac app pairs over SSH with a managed tunnel (no HTTPS certificate required); browsers and phones connect over HTTPS. Local confirmation happens in a terminal with `latch confirm`. Also runs from source. Polkit GUI prompts are not yet implemented. |
 | iPhone and iPad | Builds from source and pairs with your Mac. Includes the unified Kanban board (`Sessions \| Board`), read-only subagent view, video attachments with metadata stripping, Notification Center, on-device dictation, and [lock screen alerts and rich Live Activities](docs/IOS-NOTIFICATIONS.md) when Apple push credentials are configured. App Store distribution and physical-device verification are pending. |
 | Other devices | Any browser, over HTTPS with a certificate you provide. Latch doesn’t create certificates or offer plain-HTTP access. |

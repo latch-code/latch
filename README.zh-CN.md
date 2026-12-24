@@ -158,7 +158,7 @@ pnpm desktop -- --demo
 
 | | 现状 |
 | --- | --- |
-| Mac | 签名并公证的应用（Apple 芯片，macOS 15 及以上）在 [Releases](https://github.com/latch-code/latch/releases) 下载，带应用内更新与更新日志；0.2.0 是第一次跨版本更新，在应用内装上它尚未验证。也可从源码运行。 |
+| Mac | 签名并公证的应用（Apple 芯片，macOS 15 及以上）在 [Releases](https://github.com/latch-code/latch/releases) 下载，带应用内更新与更新日志。也可从源码运行。 |
 | Linux | 无界面 Host 与 CLI 在 npm 上提供（`@latch-code/cli`，x64 与 arm64），从 Mac 应用添加服务器时也会自动安装。Mac 应用经 SSH 配对并自动建立托管隧道（无需 HTTPS 证书），浏览器与手机经 HTTPS 接入；本机确认在终端运行 `latch confirm`。也可从源码运行。暂未提供 polkit 图形确认弹窗。 |
 | iPhone 与 iPad | 从源码构建并与 Mac 配对。已支持统一原生看板（「会话 \| 看板」）、子 Agent 只读会话、视频附件（自动去除共享元数据）、通知中心、本机语音听写，以及配置 Apple 推送凭据后的[锁屏提醒和实时活动](docs/IOS-NOTIFICATIONS.md)。尚未上架，真机投递与交互待验收。 |
 | 其他设备 | 任何浏览器，经你自己提供证书的 HTTPS。Latch 不生成证书，也没有明文 HTTP 接入。 |
