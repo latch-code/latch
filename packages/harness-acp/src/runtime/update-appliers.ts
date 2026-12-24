@@ -172,6 +172,18 @@ interface UpdateAppliersHost {
   readonly writePump: Pick<WritePump, 'markDraft'>
   readonly proposals: Pick<Proposals, 'collectProposals' | 'collectRounds' | 'watchProposals'>
   readonly notifications: Pick<SessionNotifications, 'stream'>
+  /** `SubagentRows`, spelled out: `children.ts` imports this file. */
+  readonly subagentRows: {
+    judge(task: AcpTask, state: ToolState, toolCallId: string, denial?: ToolDenial): void
+    applySubagentCall(
+      live: Live,
+      task: AcpTask,
+      run: Run | undefined,
+      parent: Child | undefined,
+      fields: ToolFields,
+      action: SubagentCallAction,
+    ): boolean
+  }
   now(): string
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
   mark(taskId?: string, options?: { keepCaches?: boolean }): void
@@ -186,15 +198,6 @@ interface UpdateAppliersHost {
   batchable(run: Run | undefined): run is Run
   lag(task: AcpTask, dirty: boolean): void
   dropLag(taskId: string): void
-  judge(task: AcpTask, state: ToolState, toolCallId: string, denial?: ToolDenial): void
-  applySubagentCall(
-    live: Live,
-    task: AcpTask,
-    run: Run | undefined,
-    parent: Child | undefined,
-    fields: ToolFields,
-    action: SubagentCallAction,
-  ): boolean
 }
 
 export class UpdateAppliers {
@@ -585,7 +588,7 @@ export class UpdateAppliers {
     let row: Message | undefined
     let staticUnchanged = true
     mergeTool(state, fields, this.host.now())
-    this.host.judge(task, state, fields.toolCallId, denial)
+    this.host.subagentRows.judge(task, state, fields.toolCallId, denial)
     if (!state.checklistReported && !state.blocked && state.status !== 'failed' && state.awaiting === 0) {
       const plan = toolPlanEntries(state.name, state.rawInput)
       if (plan !== undefined) {
@@ -607,7 +610,7 @@ export class UpdateAppliers {
     const subCall =
       !state.blocked && live && rawUpdate ? this.context.selection.profile?.readSubagentCall?.(mergedFields, rawUpdate) : undefined
     const askedOnParent = state.awaiting > 0 || state.decision !== undefined
-    if (subCall && live && this.host.applySubagentCall(live, task, run, undefined, mergedFields, subCall)) {
+    if (subCall && live && this.host.subagentRows.applySubagentCall(live, task, run, undefined, mergedFields, subCall)) {
       if (!askedOnParent) state.coalescedSubagent = true
       else this.placeToolRow(task, run, toolMessage(state))
     } else if (!state.coalescedSubagent || askedOnParent) {

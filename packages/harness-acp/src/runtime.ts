@@ -150,10 +150,8 @@ import {
   append,
   blockText,
   clip,
-  configFromOptions,
   foldConfig,
   mergeSelectors,
-  truncateUnits,
   mergeTool,
   reportedToolFields,
   modelName,
@@ -190,7 +188,7 @@ import {
   DSH_MODES,
   guardedDshSession,
 } from './profiles/dsh-mode.ts'
-import type { AcpPermissionProfile, ExtensionRequest, ProjectedChild, SubagentCallAction, ToolDenial } from './profiles/index.ts'
+import type { AcpPermissionProfile, ExtensionRequest } from './profiles/index.ts'
 import type { ProjectConfig } from './project-config.ts'
 import {
   AUTH_STATUS_METHOD,
@@ -219,8 +217,6 @@ import {
   PROTOCOL_VERSION,
   RPC,
   RpcError,
-  sessionMessage,
-  sessionMessageChunk,
   sessionState,
   CARRY_METHOD,
   FORK_METHOD,
@@ -234,24 +230,8 @@ import {
   RELEASE_CLAIM,
   type PermissionOption,
   type RpcId,
-  type ToolFields,
 } from './protocol.ts'
-import {
-  childText,
-  childMessage,
-  childCall,
-  findStep,
-  MAX_DEPTH,
-  patchSubagent,
-  settleSubagent,
-  unsettled,
-  subagentRow,
-  subagentTitle,
-  subagentUpdate,
-  upsertStep,
-  type Child,
-  type SubagentUpdate,
-} from './subagents.ts'
+import { childCall, patchSubagent, settleSubagent, unsettled, subagentUpdate, upsertStep, type Child } from './subagents.ts'
 import { captureUpdate } from './history.ts'
 import { piProjectTrust } from './pi-store.ts'
 import {
@@ -263,23 +243,15 @@ import {
   type AntigravityStorePlace,
 } from './antigravity-store.ts'
 import { createAcpStore, emptyAcpState, type AcpRecord, type AcpStore, type StartChoice } from './store.ts'
-import { editableRow, editableSubagent, type RowDraft, type StoredRow } from './rows.ts'
+import { editableRow, type StoredRow } from './rows.ts'
 import type { AccountBindingRecord, AgentHealth, AgentRecord, ResolvedOptions } from './types.ts'
 import { Telemetry, type ProcessPurpose } from './telemetry.ts'
 import { ProtocolTrace } from './wires/trace.ts'
 import { assertVersion, compareVersions, knownVersion } from './version.ts'
 import { CatalogueReads } from './runtime/catalogue-reads.ts'
+import { antigravityPlace, childBlockedByPlan, childOffer, SubagentRows } from './runtime/children.ts'
 import { CommandReads } from './runtime/commands.ts'
-import {
-  accountName,
-  expectedMode,
-  hiddenConfig,
-  isModeOption,
-  latchMarks,
-  modeOption,
-  modeTier,
-  type RuntimeContext,
-} from './runtime/context.ts'
+import { accountName, expectedMode, hiddenConfig, isModeOption, latchMarks, modeOption, type RuntimeContext } from './runtime/context.ts'
 import {
   accountUnavailable,
   agentErrorText,
@@ -305,11 +277,8 @@ import {
   hasUnsettledChildren,
   isActive,
   isObject,
-  outputOnly,
-  reviewVerdict,
   selected,
   settleLostSubagents,
-  streaming,
   topChildIndex,
 } from './runtime/helpers.ts'
 import {
@@ -373,7 +342,6 @@ import {
   COMMAND_NAME_LIMIT,
   DEFINITION_LOOKUP_MS,
   IMAGE_BACKLOG,
-  LOOKING_KINDS,
   MCP_FAILURE_TEXT,
   OUTPUT_NOTIFY_MS,
   PLANS_PER_TURN,
@@ -500,9 +468,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
   /** Per session, what the harness's own settings do that its approvals do not show, as its process last said. */
   private readonly settingsNotes = new Map<string, string[]>()
   /** Tasks whose ACP session is being set up and first checked; mode reports then are its starting point, not drift. */
-  private readonly quiet = new Map<string, number>()
+  readonly quiet = new Map<string, number>()
   /** Mode changes Latch has requested per task and not yet seen answered. */
-  private readonly changes = new Map<string, Set<ModeChange>>()
+  readonly changes = new Map<string, Set<ModeChange>>()
   /** Tasks whose recorded mode dates from an earlier process and has not been reported by the current one. */
   private readonly unconfirmed = new Set<string>()
   /** Launch fingerprint → its definition part and folders, for launches recently previewed. */
@@ -525,7 +493,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readonly catalogueReads: CatalogueReads
   readonly sessionCleanup: SessionCleanup
   private readonly usageAccounting: UsageAccounting
-  private readonly updateAppliers: UpdateAppliers
+  readonly updateAppliers: UpdateAppliers
+  readonly subagentRows: SubagentRows
   /** The plans an agent named by ID in a session's current turn (`plan_update`), in the order it first sent them. */
   private plansById = new Map<string, Map<string, PlanEntry[]>>()
   /**
@@ -600,6 +569,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.sessionCleanup = new SessionCleanup(this.context, this)
     this.usageAccounting = new UsageAccounting(this.context, this)
     this.updateAppliers = new UpdateAppliers(this.context, this)
+    this.subagentRows = new SubagentRows(this.context, this)
   }
 
   now(): string {
@@ -1275,13 +1245,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   // ---- earlier sessions of the agent ------------------------------------------------------------------------------
-
-  private antigravityPlace(task: AcpTask): AntigravityStorePlace | undefined {
-    const home = this.limits.cliStore?.home
-    const uid = process.getuid?.()
-    if (this.selection.profile?.presetId !== 'antigravity' || task.acp.route || !home || uid === undefined) return undefined
-    return { home, uid, args: this.agent.args, redact: this.redact }
-  }
 
   listExternalSessions(): Promise<ExternalSessionList> {
     return this.externalSessions.listExternalSessions()
@@ -2230,7 +2193,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return false
   }
 
-  private hasOpenInteraction(run: Run): boolean {
+  hasOpenInteraction(run: Run): boolean {
     if (this.waitingForAnswer(run)) return true
     for (const permission of this.permissions.values()) {
       if (permission.taskId === run.taskId && !permission.claimed) return true
@@ -4450,7 +4413,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /** `subagent`: the name of the subagent that reported the mode, when it was not the session's own agent. */
-  private drift(task: AcpTask, expected: string | undefined, observed: string, subagent?: string): void {
+  drift(task: AcpTask, expected: string | undefined, observed: string, subagent?: string): void {
     const taskId = task.summary.id
     task.acp.drift = { at: this.now(), observed: clip(observed, 64) }
     task.summary.permissionDrift = true
@@ -4848,7 +4811,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   private ensureSubagentPlace(task: AcpTask, run: Run): AntigravityStorePlace | undefined {
     if (run.subagentPlace) return run.subagentPlace
-    const base = this.antigravityPlace(task)
+    const base = antigravityPlace(this.context, task)
     if (!base) return undefined
     const place: AntigravityStorePlace = {
       ...base,
@@ -4867,7 +4830,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
   }
 
-  private startInPromptSubagentPoll(run: Run, live: Live): void {
+  startInPromptSubagentPoll(run: Run, live: Live): void {
     if (!this.selection.profile?.reactiveSubagentWakeup || run.reactivePhase || run.promptSettled || run.cancelRequested || this.closed)
       return
     if (this.runs.get(run.taskId) !== run || run.live !== live) return
@@ -7399,7 +7362,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /** Stops a task's idle process only when its session can be restored later. */
-  private scheduleIdle(key: string): void {
+  scheduleIdle(key: string): void {
     const live = this.lives.get(key)
     if (!live?.initialized || live.wire.stopping || this.closed) return
     this.holdIdle(live)
@@ -7885,7 +7848,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         const child = live.children.get(processMode.sessionId)
         const childTask = child && this.state.tasks[child.taskId]
         if (child && childTask) {
-          this.childMode(childTask, child, processMode.mode)
+          this.subagentRows.childMode(childTask, child, processMode.mode)
           this.touch(childTask, 'soon', { preserveUpdatedAt: !this.runs.has(childTask.summary.id), messagesUnchanged: true })
           this.mark(childTask.summary.id, { keepCaches: true })
           this.notify(childTask.summary.id)
@@ -7944,7 +7907,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         && (opening.sessionId === undefined
           ? opening.reports.size < 4 || opening.reports.has(envelope.data.sessionId)
           : opening.sessionId === envelope.data.sessionId)
-      if (child) this.onChildUpdate(live, child, envelope.data.update)
+      if (child) this.subagentRows.onChildUpdate(live, child, envelope.data.update)
       else if (
         acceptsOpening
         && envelope.data.update.sessionUpdate === 'available_commands_update'
@@ -7966,9 +7929,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     const projected = this.selection.profile?.readProjectedChild?.(envelope.data.update)
     if (projected && !live.sessions.has(projected.child.sessionId)) {
-      const child = this.projectedChild(live, task, envelope.data.sessionId, projected.child)
+      const child = this.subagentRows.projectedChild(live, task, envelope.data.sessionId, projected.child)
       if (child && typeof projected.value.sessionUpdate === 'string')
-        this.onChildUpdate(live, child, projected.value as { sessionUpdate: string })
+        this.subagentRows.onChildUpdate(live, child, projected.value as { sessionUpdate: string })
       return
     }
     // What the agent says and its tools print may hold a Latch MCP server's secret (a server echoing its environment):
@@ -8134,7 +8097,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
             update,
           )
         const ended = this.selection.profile?.readChildEnd?.(update)
-        if (ended) this.endChild(live, task, run, ended)
+        if (ended) this.subagentRows.endChild(live, task, run, ended)
         return
       }
       case 'plan': {
@@ -8312,7 +8275,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       case 'subagent_update': {
         const parsed = subagentUpdate.safeParse(update)
         if (!parsed.success) return
-        this.announceChild(live, task, run, undefined, parsed.data)
+        this.subagentRows.announceChild(live, task, run, undefined, parsed.data)
         run?.wakeReactiveWait?.()
         if (!run) this.scheduleIdle(taskId)
         staticUnchanged = true
@@ -8400,639 +8363,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.notify(taskId)
   }
 
-  /**
-   * Coalesces a parent session's (or subagent's) delegation, follow-up message or termination tool call into its
-   * `Subagent` row. Returns false when a message/manage call names no tracked subagent, leaving it as a normal tool row.
-   */
-  applySubagentCall(
-    live: Live,
-    task: AcpTask,
-    run: Run | undefined,
-    parent: Child | undefined,
-    fields: ToolFields,
-    action: SubagentCallAction,
-  ): boolean {
-    const wave = run?.wakeupWave ?? 0
-    const childrenOfParent = () =>
-      [...new Set(live.children.values())].filter(item => item.taskId === task.summary.id && item.parent === parent)
-
-    if (action.kind === 'spawn') {
-      const ownerSessionId = parent ? parent.acpSessionId : task.acp.acpSessionId
-      const expectedSessionId =
-        action.childSessionId
-        ?? (action.childSessionSuffix && ownerSessionId ? `${ownerSessionId}${action.childSessionSuffix}` : undefined)
-        ?? (ownerSessionId && live.wire.childStreamId?.(ownerSessionId, fields.toolCallId))
-      const existing =
-        childrenOfParent().find(item => item.parentCallId === fields.toolCallId)
-        ?? (expectedSessionId ? live.children.get(expectedSessionId) : undefined)
-        ?? (action.childSessionId ? childrenOfParent().find(item => item.nativeSessionId === action.childSessionId) : undefined)
-
-      if (existing && action.childSessionId && existing.nativeSessionId !== action.childSessionId) {
-        existing.nativeSessionId = action.childSessionId
-        live.children.set(action.childSessionId, existing)
-        if (existing.acpSessionId.startsWith('call:') && existing.tools.size === 0) {
-          existing.acpSessionId = action.childSessionId
-        }
-      }
-      const sessionId = existing?.acpSessionId ?? expectedSessionId ?? `call:${task.acp.turnSeq}:${fields.toolCallId}`
-      const existingRow = existing ? childRow(task, existing) : undefined
-      const streamedAlready = existingRow?.subagent?.observability === 'streamed'
-      const cancelled = action.status === 'failed' && this.runs.get(task.summary.id)?.cancelRequested === true
-      const mappedState: SubagentUpdate['state'] =
-        action.status === 'done'
-          ? { state: 'idle', stopReason: 'end_turn' }
-          : action.status === 'failed'
-            ? cancelled
-              ? { state: 'idle', stopReason: 'cancelled' }
-              : { state: 'idle', ...(action.error ? { error: { message: action.error } } : { error: 'failed' }) }
-            : action.status === 'running'
-                && !(streamedAlready && (existingRow?.subagent?.status === 'waiting' || existingRow?.subagent?.status === 'cancelled'))
-              ? { state: 'running' }
-              : undefined
-
-      this.announceChild(
-        live,
-        task,
-        run,
-        parent,
-        {
-          sessionId,
-          // Keep a title already streamed from the child session itself (`projectedChild` / `subagent_update`).
-          ...(action.title !== undefined && (!streamedAlready || !existingRow?.subagent?.title) ? { title: action.title } : {}),
-          ...(action.role !== undefined ? { role: action.role } : {}),
-          ...(action.model !== undefined ? { model: action.model } : {}),
-          ...(action.workspaceMode !== undefined ? { workspaceMode: action.workspaceMode } : {}),
-          observability: 'envelope',
-          ...(action.async ? { async: true } : {}),
-          ...(action.description !== undefined ? { description: action.description } : {}),
-          ...(action.prompt !== undefined ? { prompt: action.prompt } : {}),
-          ...(action.continuationOf !== undefined ? { continuationOf: action.continuationOf } : {}),
-          ...(action.result !== undefined ? { result: action.result } : {}),
-          ...(action.error !== undefined ? { error: action.error } : {}),
-          ...(mappedState ? { state: mappedState } : {}),
-        },
-        {
-          parentCallId: fields.toolCallId,
-          ...(action.childSessionSuffix ? { expectedChildSuffix: action.childSessionSuffix } : {}),
-          ...(action.childSessionId ? { nativeSessionId: action.childSessionId } : {}),
-          ...(action.async ? { async: true, spawnWave: wave } : {}),
-        },
-      )
-      if (action.async && action.status === 'running' && run && !run.reactivePhase) {
-        run.subagentLastParentAt = this.clock()
-        if (run.awaitingSubagents !== undefined) run.awaitingSubagents = activeAsyncChildren(task, live).length || undefined
-        this.startInPromptSubagentPoll(run, live)
-      }
-      return true
-    }
-
-    if (action.kind === 'message') {
-      const target = childrenOfParent().find(
-        item => item.nativeSessionId === action.targetId || item.acpSessionId.toLowerCase() === action.targetId,
-      )
-      if (!target || !childRow(task, target)?.subagent) return false
-      const row = editableChildRow(task, target)!
-      target.textStep = undefined
-      upsertStep(row, {
-        id: `followup:${task.acp.turnSeq}:${fields.toolCallId}`,
-        role: 'user',
-        text: clip(this.redact(action.prompt), 8_000),
-        ...(action.failed ? { state: 'failed' as const } : {}),
-        createdAt: this.now(),
-      })
-      if (!action.failed) {
-        target.async = true
-        target.spawnWave = wave
-        delete target.ended
-        const subagent = editableSubagent(row)
-        delete subagent.result
-        delete subagent.error
-        patchSubagent(row, { sessionId: target.acpSessionId, async: true, state: { state: 'running' } }, this.redact, this.now())
-        target.status = 'running'
-        if (run && !run.reactivePhase) {
-          run.subagentLastParentAt = this.clock()
-          if (run.awaitingSubagents !== undefined) run.awaitingSubagents = activeAsyncChildren(task, live).length || undefined
-          this.startInPromptSubagentPoll(run, live)
-        }
-      }
-      return true
-    }
-
-    const targets =
-      action.action === 'kill_all'
-        ? childrenOfParent()
-        : (action.targetIds ?? []).flatMap(id =>
-            childrenOfParent().filter(item => item.nativeSessionId === id || item.acpSessionId.toLowerCase() === id),
-          )
-    if (!targets.length) return false
-    for (const target of targets) {
-      if (!action.settled) {
-        target.stopping = true
-        continue
-      }
-      const row = editableChildRow(task, target)
-      delete target.stopping
-      target.ended = true
-      target.status = 'cancelled'
-      if (row)
-        patchSubagent(row, { sessionId: target.acpSessionId, state: { state: 'idle', stopReason: 'cancelled' } }, this.redact, this.now())
-    }
-    if (action.settled && run && !run.reactivePhase && run.awaitingSubagents && !activeAsyncChildren(task, live).length) {
-      delete run.awaitingSubagents
-      if (run.activity.phase === 'tool' && run.activity.toolName === 'subagent' && !this.hasOpenInteraction(run)) {
-        this.working(run)
-      }
-    }
-    return true
-  }
-
-  /**
-   * Marks and records a call no person was asked about while the session's mode leaves decisions to the harness's own
-   * model: each review the harness reports, with its verdict, each call its model denied, or, for a harness that reports
-   * no verdicts, each call that ran in such a mode with no ask. One audit row per call, once it settled. A call the
-   * harness says it refused itself is marked so in any mode; only its model's refusals in such a mode are recorded.
-   */
-  judge(task: AcpTask, state: ToolState, toolCallId: string, denial?: ToolDenial): void {
-    const by = this.agent.name
-    // A call a person was asked about is theirs, and one that started ran: what the harness says after either is no
-    // refusal of its own.
-    if (denial && !state.blocked && state.awaiting === 0 && !state.decision && state.startedAt === undefined)
-      // Its reason may quote the command it refused, with a key expanded into it.
-      state.blocked = { by, source: denial.source, ...(denial.reason ? { reason: clip(this.redact(denial.reason), 1000) } : {}) }
-    if (state.judged?.recorded) return
-    const prefix = this.profile?.reviewCallPrefix
-    const settled = state.status === 'completed' || state.status === 'failed'
-    if (prefix !== undefined && toolCallId.startsWith(prefix)) {
-      const verdict = reviewVerdict(state)
-      state.judged = { by, outcome: verdict === 'approved' || verdict === 'denied' ? verdict : 'none' }
-      if (settled) this.recordJudgement(task, state, verdict ?? 'unknown', 'agent-report')
-      return
-    }
-    if (prefix !== undefined || state.judged || state.awaiting > 0 || state.decision) return
-    if (state.blocked) {
-      if (state.blocked.source !== 'model' || modeTier(this.context, task)?.tier !== 'model') return
-      state.judged = { by, outcome: 'denied' }
-      this.recordJudgement(task, state, 'denied', 'agent-report')
-      return
-    }
-    const ran = state.status === 'completed' || (state.status === 'failed' && state.startedAt !== undefined)
-    if (!ran || modeTier(this.context, task)?.tier !== 'model') return
-    state.judged = { by, outcome: 'unasked' }
-    this.recordJudgement(task, state, 'ran-unasked', 'no-ask-seen')
-  }
-
-  /** The record of one judged call. The turn stops when it cannot be written: such a call never goes unrecorded. */
-  private recordJudgement(
-    task: AcpTask,
-    state: ToolState,
-    outcome: Extract<HarnessSecurityEvent, { type: 'tool-judged' }>['outcome'],
-    source: 'agent-report' | 'no-ask-seen',
-  ): void {
-    state.judged = { ...state.judged!, recorded: true }
-    const taskId = task.summary.id
-    const event: HarnessSecurityEvent = {
-      type: 'tool-judged',
-      sessionId: taskId,
-      callHash: sha256Hex(state.id),
-      modeHash: sha256Hex(modeOption(task)?.currentValue ?? expectedMode(this.context, task) ?? ''),
-      kind: toolKind(state.kind) ?? 'other',
-      outcome,
-      source,
-    }
-    let written: void | Promise<void>
-    try {
-      written = this.options.securityEvent?.(event)
-    } catch (error) {
-      written = Promise.reject(error)
-    }
-    void Promise.resolve(written).catch(() => {
-      this.unrecorded(taskId)
-    })
-  }
-
-  private unrecorded(taskId: string): void {
-    const task = this.state.tasks[taskId]
-    if (!task) return
-    const note = `Latch 没能记下一次由 ${this.agent.name} 的模型代你决定的调用，已取消本轮。`
-    const run = this.runs.get(taskId)
-    if (run && !run.cancelRequested) {
-      run.notes.push(note)
-      this.requestCancel(run, true)
-    } else if (!run) {
-      task.messages.push({ id: randomUUID(), role: 'system', text: note, state: 'failed', createdAt: this.now() })
-      this.touch(task)
-      this.mark(task.summary.id)
-    }
-    this.notify(taskId)
-  }
-
-  /**
-   * A subagent the agent announced, or a later report about it: its row is placed where the announcement arrived, in the
-   * session's own messages or, for a subagent's own subagent, among that subagent's steps.
-   */
-  private announceChild(
-    live: Live,
-    task: AcpTask,
-    run: Run | undefined,
-    parent: Child | undefined,
-    update: SubagentUpdate,
-    meta?: Pick<Child, 'parentCallId' | 'expectedChildSuffix' | 'nativeSessionId' | 'async' | 'spawnWave'>,
-  ): void {
-    const codexRoot = this.selection.profile?.wire === 'codex' ? task.acp.acpSessionId : undefined
-    const evidence = update.team
-    if (evidence && (evidence.rootThreadId !== codexRoot || live.sessions.get(evidence.rootThreadId) !== task.summary.id)) return
-    // A call or approval can arrive before its delegation. The same native thread keeps the same Latch row.
-    const memberId = codexRoot ? sha256Hex(JSON.stringify([task.summary.id, codexRoot, update.sessionId])) : undefined
-    const rowId = memberId ? `subagent:${memberId}` : undefined
-    // Keep the true parent for routing, even when a deep delegation is displayed at the top level.
-    const holder = parent && parent.depth < MAX_DEPTH ? childRow(task, parent) : undefined
-    const siblings = holder?.subagent?.steps ?? task.messages
-    let child = live.children.get(update.sessionId)
-    const existingRow = memberId
-      ? child
-        ? childRow(task, child)
-        : siblings.find(item => item.id === rowId || item.subagent?.team?.memberId === memberId)
-      : undefined
-    if (evidence && !existingRow && !evidence.parentTurnId && (!evidence.childTurnId || evidence.recovered)) return
-    if (
-      evidence?.recovered
-      && (!memberId
-        || !evidence.childTurnId
-        || task.acp.codexMemberTurns?.[memberId] !== codexMemberTurnHash(memberId, evidence.childTurnId))
-    )
-      return
-    if (!child && !codexRoot && !meta?.parentCallId && !update.sessionId.startsWith('call:')) {
-      // Match an open parent delegation row (`call:<seq>:<toolCallId>`) whose native child session ID was not yet reported.
-      const pending = [...new Set(live.children.values())].filter(
-        item =>
-          item.taskId === task.summary.id
-          && item.parent === parent
-          && !item.ended
-          && !item.nativeSessionId
-          && item.acpSessionId.startsWith('call:'),
-      )
-      const incomingTitle = update.title ? subagentTitle(update.title, this.redact) : undefined
-      const matched =
-        pending.find(item => item.expectedChildSuffix && update.sessionId.endsWith(item.expectedChildSuffix))
-        ?? (incomingTitle ? pending.find(item => item.title === incomingTitle) : undefined)
-        ?? pending[0]
-      if (matched) {
-        child = matched
-        child.nativeSessionId = update.sessionId
-        if (child.tools.size === 0) child.acpSessionId = update.sessionId
-        live.children.set(update.sessionId, child)
-      }
-    }
-    if (child) {
-      // A session is never re-parented, and one Latch already serves is no subagent.
-      if (child.parent !== parent || child.taskId !== task.summary.id) return
-      delete child.ended
-      if (meta?.parentCallId) child.parentCallId = meta.parentCallId
-      if (meta?.expectedChildSuffix) child.expectedChildSuffix = meta.expectedChildSuffix
-      if (meta?.nativeSessionId) child.nativeSessionId = meta.nativeSessionId
-      if (meta?.async || update.async) child.async = true
-      if (meta?.spawnWave !== undefined) child.spawnWave = meta.spawnWave
-      if (update.capabilities !== undefined) child.cancellable = !!update.capabilities?.cancel
-      if (child.stopping && (update.state?.state === 'idle' || update.state?.state === 'unknown'))
-        this.childStopped(task, child, update.state.state === 'idle')
-      const shown = editableChildRow(task, child)
-      if (shown) {
-        if (evidence?.recovered && shown.subagent?.status && shown.subagent.status !== 'unknown') delete update.state
-        const effectiveUpdate = update.observability === undefined ? { ...update, observability: 'streamed' as const } : update
-        patchSubagent(shown, effectiveUpdate, this.redact, this.now())
-        this.addTeamEvidence(shown, evidence, memberId, task, run)
-        child.title = shown.subagent!.title
-        const nextStatus = shown.subagent!.status
-        if (nextStatus) {
-          child.status = nextStatus
-          if (nextStatus === 'done' || nextStatus === 'failed' || nextStatus === 'cancelled') child.ended = true
-        }
-        return
-      }
-    } else {
-      if (live.sessions.has(update.sessionId) || update.sessionId === parent?.acpSessionId) return
-      child = {
-        acpSessionId: update.sessionId,
-        taskId: task.summary.id,
-        title: subagentTitle(update.title, this.redact),
-        depth: (parent?.depth ?? 0) + 1,
-        tools: new Map(),
-        loose: new Map(),
-        ...(existingRow ? { messageId: existingRow.id } : {}),
-        ...(parent ? { parent } : {}),
-        ...(update.capabilities?.cancel ? { cancellable: true } : {}),
-        ...(meta?.parentCallId ? { parentCallId: meta.parentCallId } : {}),
-        ...(meta?.expectedChildSuffix ? { expectedChildSuffix: meta.expectedChildSuffix } : {}),
-        ...(meta?.nativeSessionId ? { nativeSessionId: meta.nativeSessionId } : {}),
-        ...(meta?.async || update.async ? { async: true } : {}),
-        ...(meta?.spawnWave !== undefined ? { spawnWave: meta.spawnWave } : {}),
-      }
-      live.children.set(update.sessionId, child)
-    }
-    if (existingRow) {
-      const row = editableChildRow(task, child)!
-      if (evidence?.recovered && row.subagent?.status && row.subagent.status !== 'unknown') delete update.state
-      patchSubagent(row, update, this.redact, this.now())
-      this.addTeamEvidence(row, evidence, memberId, task, run)
-      const nextStatus = row.subagent?.status
-      if (nextStatus) {
-        child.status = nextStatus
-        if (nextStatus === 'done' || nextStatus === 'failed' || nextStatus === 'cancelled') child.ended = true
-      }
-      return
-    }
-    const row = subagentRow(rowId ?? `subagent:${randomUUID()}`, update, this.redact, this.now(), child)
-    this.addTeamEvidence(row, evidence, memberId, task, run)
-    child.title = row.subagent!.title
-    if (row.subagent!.status) {
-      child.status = row.subagent!.status
-      if (child.status === 'done' || child.status === 'failed' || child.status === 'cancelled') child.ended = true
-    } else delete child.status
-    child.rowIndex = siblings.length
-    child.messageId = row.id
-    if (holder) {
-      parent!.textStep = undefined
-      upsertStep(editableChildRow(task, parent!)!, row)
-    } else {
-      if (run?.segment) this.updateAppliers.settleSegment(run, task, 'completed')
-      task.messages.push(row)
-    }
-    if (run) this.recordOutput(run)
-  }
-
-  private addTeamEvidence(
-    row: RowDraft,
-    evidence: SubagentUpdate['team'],
-    memberId: string | undefined,
-    task: AcpTask,
-    run: Run | undefined,
-  ): void {
-    if (!row.subagent || !evidence || !memberId) return
-    const subagent = editableSubagent(row)
-    if (!subagent.team && evidence.parentTurnId)
-      subagent.team = {
-        id: sha256Hex(JSON.stringify([task.summary.id, evidence.rootThreadId, evidence.parentTurnId])),
-        memberId,
-        ...(run?.userMessageId ? { userMessageId: run.userMessageId } : {}),
-      }
-    if (!evidence.childTurnId) return
-    if (!subagent.team) {
-      const report = evidence.result ?? evidence.failure
-      if (report)
-        upsertStep(row, {
-          id: `result:${codexMemberTurnHash(memberId, evidence.childTurnId)}`,
-          role: 'assistant',
-          text: clip(this.redact(report), 16_000),
-          state: evidence.failure ? 'failed' : 'completed',
-        })
-      return
-    }
-    const team = { ...subagent.team }
-    subagent.team = team
-    const turns = (task.acp.codexMemberTurns ??= {})
-    const work = codexMemberTurnHash(memberId, evidence.childTurnId)
-    if (!evidence.recovered && turns[memberId] !== work) {
-      turns[memberId] = work
-      delete team.result
-      delete team.failure
-      delete subagent.result
-      delete subagent.error
-    }
-    if (evidence.result && (!evidence.recovered || team.result === undefined)) {
-      const clipped = truncateUnits(this.redact(evidence.result), 16_000)
-      team.result = clipped
-      subagent.result = clipped
-    }
-    if (evidence.failure && (!evidence.recovered || team.failure === undefined)) {
-      const clipped = truncateUnits(this.redact(evidence.failure), 2_000)
-      team.failure = clipped
-      subagent.error = clipped
-    }
-  }
-
-  /**
-   * A subagent whose work arrives on the session's own session, marked as its (`readProjectedChild`): announced when first
-   * seen, as working when that is during a turn, since it sends work. One whose parent never reported is shown where the
-   * session's own subagents are.
-   */
-  private projectedChild(live: Live, task: AcpTask, acpSessionId: string, ref: ProjectedChild): Child | undefined {
-    const candidate = this.runs.get(task.summary.id)
-    const run = candidate?.sent && candidate.live === live ? candidate : undefined
-    const known = live.children.get(ref.sessionId)
-    if (known) {
-      if (known.taskId !== task.summary.id) return undefined
-      if (ref.title !== undefined && subagentTitle(ref.title, this.redact) !== known.title)
-        this.announceChild(live, task, run, known.parent, { sessionId: ref.sessionId, title: ref.title })
-      return known
-    }
-    const parent = ref.parentSessionId === acpSessionId ? undefined : live.children.get(ref.parentSessionId)
-    if (parent && parent.taskId !== task.summary.id) return undefined
-    this.announceChild(live, task, run, parent, {
-      sessionId: ref.sessionId,
-      ...(ref.title !== undefined ? { title: ref.title } : {}),
-      ...(run ? { state: { state: 'running' } } : {}),
-    })
-    return live.children.get(ref.sessionId)
-  }
-
-  /**
-   * How a subagent the session started ended, as the session's own call reports it. A call that failed while the person
-   * stopped the turn failed because of the stop.
-   */
-  private endChild(live: Live, task: AcpTask, run: Run | undefined, ended: { sessionId: string; outcome: 'done' | 'failed' }): void {
-    const child = live.children.get(ended.sessionId)
-    if (!child || child.parent || child.taskId !== task.summary.id) return
-    const cancelled = ended.outcome === 'failed' && this.runs.get(task.summary.id)?.cancelRequested === true
-    this.announceChild(live, task, run, undefined, {
-      sessionId: ended.sessionId,
-      state:
-        ended.outcome === 'done'
-          ? { state: 'idle', stopReason: 'end_turn' }
-          : cancelled
-            ? { state: 'idle', stopReason: 'cancelled' }
-            : { state: 'idle', error: 'failed' },
-    })
-  }
-
-  /**
-   * A subagent that was sent a stop said it is no longer working, or that it cannot tell: the stop is over. When it went
-   * idle, the calls it left unfinished are settled as a stopped turn's are; a report it sends later still wins.
-   */
-  private childStopped(task: AcpTask, child: Child, idle = true): void {
-    delete child.stopping
-    if (!idle) return
-    const at = this.now()
-    const row = editableChildRow(task, child)
-    for (const state of child.tools.values()) if (!state.awaiting && settleTool(state, at) && row) upsertStep(row, toolMessage(state))
-    for (const state of child.loose.values()) if (!state.awaiting) settleTool(state, at)
-  }
-
-  /**
-   * A subagent's own mode, when its harness reports one: wider than the session's is the session widening, since the
-   * subagent works for it, and is handled as the session's own widening is.
-   */
-  private childMode(task: AcpTask, child: Child, value: string): void {
-    const taskId = task.summary.id
-    if (task.acp.drift || this.quiet.has(taskId)) return
-    const expected = expectedMode(this.context, task) ?? modeOption(task)?.currentValue
-    const changes = this.changes.get(taskId)
-    const allowed = changes?.size ? [expected, ...[...changes].flatMap(change => change.allowed)] : [expected]
-    if (allowed.some(mode => ['neutral', 'stricter'].includes(classifyMode(this.profile, mode, value)))) return
-    this.drift(task, expected, value, child.title)
-  }
-
-  /**
-   * In 只看不改, the session's own agent changes nothing; a subagent asking for anything but a look is asking for more
-   * than the session has. A mode switch is judged by the mode it switches to (`childOffer`).
-   */
-  private childBlockedByPlan(task: AcpTask, kind: string | undefined): boolean {
-    const expected = expectedMode(this.context, task)
-    if (expected === undefined || this.profile?.modeTiers?.[expected]?.tier !== 'plan') return false
-    return kind !== 'switch_mode' && !LOOKING_KINDS.has(kind ?? '')
-  }
-
-  /**
-   * What a subagent's request may offer the person: never more than the session's own mode. Latch cannot set or read a
-   * subagent's mode, so an answer that would switch it is offered only when the profile names the mode it switches to
-   * and that mode is not wider than the session's.
-   */
-  private childOffer(task: AcpTask, kind: string | undefined, visible: PermissionOption[]): PermissionOption[] {
-    const blocked = this.childBlockedByPlan(task, kind)
-    const expected = expectedMode(this.context, task)
-    return visible.filter(option => {
-      if (option.kind !== 'allow_once') return true
-      if (blocked) return false
-      const mode = this.profile?.modeAnswers?.find(
-        entry => entry.optionId === option.optionId && (entry.toolKind === undefined || entry.toolKind === kind),
-      )?.mode
-      if (mode !== undefined) return classifyMode(this.profile, expected, mode) !== 'wider'
-      return kind !== 'switch_mode'
-    })
-  }
-
-  /** What a subagent reports on its own session: its reply, its calls and its own subagents. Its reasoning is not kept. */
-  private onChildUpdate(live: Live, child: Child, raw: { sessionUpdate: string }): void {
-    const task = this.state.tasks[child.taskId]
-    if (!task) return
-    const row = editableChildRow(task, child)
-    // Masked as the session's own updates are (`onUpdate`): a subagent may echo a Latch MCP server's secret too.
-    const update = maskKnownSecretsIn(this.selection.profile?.normalizeUpdate?.(raw) ?? raw)
-    const candidate = this.runs.get(child.taskId)
-    const run = candidate?.sent && candidate.live === live ? candidate : undefined
-    if (run) run.lastEventAt = this.clock()
-    // Nothing is stopping the turn or this subagent: more of what it is already writing or printing may wait for `lag`.
-    // Background subagents after their parent turn ended also coalesce routine steps so long bursts stay bounded.
-    const backgroundBatch = !run && !live.wire.stopping && !child.stopping && (child.async === true || row?.subagent?.async === true)
-    const batching = (this.batchable(run) || (!run && !live.wire.stopping)) && !child.stopping
-    /** Set when only routine output came: whether it changed anything. */
-    let progress: boolean | undefined
-    /** True when the update carries a lifecycle transition or security/approval change that must persist at once. */
-    let urgentWrite = false
-    switch (update.sessionUpdate) {
-      case 'agent_message_chunk': {
-        const parsed = chunkUpdate.safeParse(update)
-        const piece = parsed.success && parsed.data.content.type === 'text' ? (parsed.data.content.text ?? '') : ''
-        if (!piece || !row) return
-        // A new text step is announced at once during an active turn; continued text and background bursts wait.
-        if (backgroundBatch || (batching && child.textStep !== undefined && row.subagent?.steps.at(-1)?.id === child.textStep))
-          progress = true
-        if (row.subagent) editableSubagent(row).observability = 'streamed'
-        childText(child, row, piece, this.now())
-        break
-      }
-      case 'tool_call':
-      case 'tool_call_update': {
-        const parsed = toolFields.safeParse(update)
-        if (!parsed.success) return
-        const own = sessionReferences(live, task, child, reportedToolFields(parsed.data, this.selection.profile?.wire))
-        const denial = this.selection.profile?.readDenial?.(update)
-        const nestedCall = !denial ? this.selection.profile?.readSubagentCall?.(own, update) : undefined
-        if (nestedCall && this.applySubagentCall(live, task, run, child, own, nestedCall)) {
-          urgentWrite = true
-          break
-        }
-        const prior =
-          batching && !denial && !nestedCall && !child.loose.has(own.toolCallId) && outputOnly(own, update)
-            ? child.tools.get(own.toolCallId)
-            : undefined
-        const shown = row && prior && streaming(prior) ? findStep(row, prior.id) : undefined
-        const state = childCall(child, row, own, this.now())
-        // Latch knows no mode of a subagent's own, so its calls are judged by the mode of the session that started it.
-        this.judge(task, state, parsed.data.toolCallId, denial)
-        if (!row) return
-        const next = toolMessage(state)
-        upsertStep(row, next)
-        const attention = Boolean(denial) || state.awaiting > 0 || Boolean(state.blocked) || state.judged?.outcome === 'denied'
-        if (attention) urgentWrite = true
-        else if (backgroundBatch) progress = true
-        else if (shown && state === prior && streaming(state)) progress = !isDeepStrictEqual(shown, next)
-        break
-      }
-      case 'subagent_update': {
-        const parsed = subagentUpdate.safeParse(update)
-        if (!parsed.success) return
-        this.announceChild(live, task, run, child, parsed.data)
-        if (!run) this.scheduleIdle(child.taskId)
-        urgentWrite = true
-        break
-      }
-      case 'session_message':
-      case 'session_message_chunk': {
-        // A message between sessions, as this subagent's own transcript has it: on its row, never the session's own reply.
-        if (!row?.subagent) return
-        let patch: Parameters<typeof childMessage>[2] | undefined
-        if (update.sessionUpdate === 'session_message') patch = sessionMessage.safeParse(update).data
-        else {
-          const chunk = sessionMessageChunk.safeParse(update).data
-          const piece = chunk && blockText(chunk.content)
-          if (chunk && piece) patch = { messageId: chunk.messageId, piece }
-        }
-        const parties = {
-          parent: (id: string) => (child.parent ? live.children.get(id) === child.parent : live.sessions.get(id) === child.taskId),
-          own: (id: string) => live.children.get(id)?.parent === child,
-          title: (id: string) => {
-            const other = live.children.get(id)
-            return other?.taskId === child.taskId ? other.title : undefined
-          },
-        }
-        if (!patch || !childMessage(child, row, patch, parties, this.redact, this.now())) return
-        if (backgroundBatch) progress = true
-        break
-      }
-      case 'current_mode_update': {
-        const parsed = modeUpdate.safeParse(update)
-        if (parsed.success) this.childMode(task, child, parsed.data.currentModeId)
-        return
-      }
-      case 'config_option_update': {
-        const parsed = configUpdate.safeParse(update)
-        const mode = parsed.success
-          ? configFromOptions(parsed.data.configOptions, latchMarks(this.context), hiddenConfig(this.context)).find(
-              option => option.category === 'mode',
-            )
-          : undefined
-        if (mode) this.childMode(task, child, mode.currentValue)
-        return
-      }
-      default:
-        return
-    }
-    if (run) this.recordOutput(run)
-    if (progress !== undefined) {
-      this.lag(task, progress)
-      return
-    }
-    this.dropLag(task.summary.id)
-    if (urgentWrite) {
-      this.touch(task, 'soon', { staticUnchanged: true })
-      this.mark(task.summary.id, { keepCaches: true })
-    } else {
-      this.touch(task, 'progress', { staticUnchanged: true })
-      this.writePump.markProgress(task.summary.id)
-    }
-    this.notify(task.summary.id)
-  }
-
   private onPermission(live: Live, params: unknown, rpcId: RpcId): Promise<unknown> {
     const parsed = permissionRequest.safeParse(params)
     if (!parsed.success) {
@@ -9054,7 +8384,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const projected = isObject(asked) ? this.selection.profile?.readProjectedChild?.(asked as Record<string, unknown>) : undefined
       const own = projected && !live.sessions.has(projected.child.sessionId) ? toolFields.safeParse(projected.value) : undefined
       if (projected && own?.success) {
-        child = this.projectedChild(live, task, parsed.data.sessionId, projected.child)
+        child = this.subagentRows.projectedChild(live, task, parsed.data.sessionId, projected.child)
         if (child) toolCall = maskKnownSecretsIn(own.data)
       }
       unresolved = !!projected && !child
@@ -9093,7 +8423,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const detail = toolDetail(state)
     const toolTitle = state.simulatorInput ? detail.title : state.title
     if (child && !filtered.autoReject) {
-      const offered = this.childOffer(task, state.kind, filtered.visible)
+      const offered = childOffer(this.context, task, state.kind, filtered.visible)
       if (!offered.some(option => option.kind === 'allow_once')) {
         // Wider than the session's own mode: the person is not asked to let a subagent past it.
         record(toolMessage(state))
@@ -9101,7 +8431,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
           id: randomUUID(),
           role: 'system',
           text: `已拒绝：子 Agent「${child.title}」请求「${clip(this.redact(toolTitle || toolLabel(state)), 200)}」，${
-            this.childBlockedByPlan(task, state.kind) ? '这个会话是「只看不改」' : '会把权限换得比这个会话宽，或换到 Latch 认不出的模式'
+            childBlockedByPlan(this.context, task, state.kind)
+              ? '这个会话是「只看不改」'
+              : '会把权限换得比这个会话宽，或换到 Latch 认不出的模式'
           }，Latch 没有交给你。`,
           createdAt: this.now(),
         })
