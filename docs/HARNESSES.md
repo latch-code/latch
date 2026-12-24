@@ -1146,7 +1146,7 @@ Latch 在 `initialize` 声明 `clientCapabilities.subagents: {}`（ACP 子 Agent
 **一轮结束时。**
 
 - 停止会话时，子 Agent 挂起的请求与会话自己的一起答复为 `cancelled`。
-- 仍说自己在运行或等批准的子 Agent 记为「未回报结果」；它未完成的调用与会话自己的一样结算，之后再报告完成或失败时以报告为准。直连线若明确报告某子 Agent 仍在后台运行（如 Codex 成员或 Claude 后台子 Agent），父轮正常落回 `idle` 时保留其运行态与未完成调用，直到后台终态到达或进程退出。
+- 仍说自己在运行或等批准的子 Agent 记为「未回报结果」；它未完成的调用与会话自己的一样结算，之后再报告完成或失败时以报告为准。直连线若明确报告某子 Agent 仍在后台运行（如 Codex 成员或 Claude 后台子 Agent），父轮正常落回 `idle` 时保留其运行态与未完成调用，直到后台终态到达、进程退出或 Host 重启（重启后没有进程能再回报，见「持久化与恢复」）。
 - 一轮自己结束（不是停止或失败）时仍在等批准的子 Agent 请求不取消，之后才到的也照常给人：会话显示「等你处理」直到答复，期间空闲进程不结束。答复后会话回到这一轮结束时的状态。
 
 **Claude Code** 的后台子 Agent（显式 `run_in_background: true` 或运行中被自动转后台）：
@@ -1220,7 +1220,7 @@ Latch 只处理 Agent 发来的 `session/request_permission` 与上一节的提�
 - 数据在 `<数据目录>/harnesses/<agent-id>/acp-store/`：`index.json` 记会话顺序、目录与额度等缓存和建会话的回执，`sessions/` 下每个会话一个文件；布局、提交顺序、迁移与损坏处理与 Standard 相同（见 `docs/ARCHITECTURE.md` 的数据目录一节），共用 `@latch-code/core/node-kit` 的 `sessionFiles`，锁文件仍是 `acp.lock`（0600）：记录 PID、本次打开的令牌与开机时间（和 `host.lock` 读同一个值，见 `docs/ARCHITECTURE.md` 的「host.json 与数据目录锁」）。持有进程存活且锁写于本次开机时有效（409 `store-in-use`）；进程已退出、锁写于上次开机之前，或锁写着本进程的 PID 却不是本进程哪个存储的令牌（容器重启后 Host 常拿到同一个 PID）时自动接管。没有开机时间的旧锁只按 PID 判断；读不懂的锁不猜测也不删除（409 `store-lock-invalid`）。旧版的 `acp.json` 首次启动时迁移，布局读回一致后删除，不留备份。字段由 `packages/harness-acp/src/store.ts` 的 zod schema 按文件校验。用户消息与它的请求回执写在同一个会话文件里，在发送 `session/prompt` 之前落盘；用户消息保留 `requestId`。
 - 普通变化按 150 ms 合并写入。仅运行中的工具输出变化时（含子 Agent 接着写的回复），该会话按 2 秒合并；本会话的紧急写入可提前带上这些输出。其他会话发送普通消息时沿用各自的计时，已在进行的磁盘写入仍按顺序完成。关闭时刷新所有会话。正在流式输出、还没成为一行的回复随会话的每次写入存进会话文件（`acp.liveDraft`，只是存储，读者仍从运行中的轮次取实时文字），没有别的写入时最迟 2 秒后自己写一次；上一次写盘慢时这个间隔拉长到它耗时的 20 倍，最多 30 秒，所以保存回复占不到流式时间的二十分之一。它成行时这份副本随同一次写入删除，文件里不会两者并存；Harness 撤回重发时副本一并清空。Host 被强行结束后重启，这段回复沿用同一个 ID 成为被中断那一轮的最后一条回复（状态 `failed`，没有结束时间）；读不懂的副本直接丢弃，不影响会话文件。崩溃丢失的是最后这一个间隔里的输出，未结算的调用恢复为结果未知。
 - 内存里的消息行与读者共用同一对象，读到即冻结，启动载入后也先冻结一遍。改一行先经 [rows.ts](../packages/harness-acp/src/rows.ts) 的 `editableRow` 换成副本（子 Agent 的行经 `editableChildRow`），所以行对象换了就是这一行变了，读者手里的不变。「可单停」之类只在本进程成立的标记写在给读者的副本上，不进存储。`taskHead` 与 `taskRows` 给出的字段和行与 `detail` 相同，不写入也不重排 `detail` 的缓存，所以遍历全部会话不会挤掉打开着的会话。
-- Host 重启后，运行中或待审批的会话转为 `interrupted`，不自动重发输入。
+- Host 重启后，运行中或待审批的会话转为 `interrupted`，不自动重发输入。已落回 `idle`、但还留着运行态子 Agent 行的会话（见「子 Agent」）不算被中断：进程都已不在，这些行与它们未完成的调用按进程退出时的做法结算（子 Agent 记为 `unknown`，调用记为结果未知或未开始），会话的状态与更新时间不变；只重写有变化的会话。
 - **继续进程已退出的会话。** 先核对启动指纹（含项目配置），再依次尝试 `session/resume`、`session/load`（丢弃重放的历史，Latch 已保存），然后读回权限模式；都不支持时 409 `harness-session-lost`。没有启动指纹记录的会话是 409 `l3-confirmation-missing`。
 - **删除会话**删除 Latch 的记录、结束进程并清理临时目录。只有 Agent 声明支持时才调用 `session/delete`，从新到旧：清空过上下文或换过路线的会话，之前的 Agent 会话也一并删除（`earlierSessionIds`），分叉的历史可能引用它分叉自的那一条，先删新的才删得掉。Agent 拒绝删除时只删 Latch 的记录，Host 日志写明它留下了什么与它的原话（脱敏）。
   - Grok Build 不声明 `session/delete`（-32601），但它自己的 `_x.ai/session/delete` 回答 `{ success: true }` 并删掉会话文件夹，没发过消息的也一样（1.0.89 核对）：profile 的 `deleteMethod` 让 Latch 在用 `session/delete` 的地方改用它，包括读模型列表时开的空会话。记下这个能力之前绑定的会话同样删除。经网关的 Grok 会话记录在它私有的家里，随会话删除，不为它启动进程。只剩空的 `<编码的目录>/` 分组文件夹；`session_search.sqlite` 的索引行是否随之清掉没有核对。

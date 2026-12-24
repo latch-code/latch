@@ -1243,6 +1243,17 @@ function hasUnsettledChildren(live: Live | undefined, taskId: string): boolean {
   return false
 }
 
+/**
+ * Settles every subagent row that still says it is working, with its unfinished calls, once the process that ran it is
+ * gone: nobody can say what it did. True when a row changed.
+ */
+function settleLostSubagents(task: AcpTask, at: string): boolean {
+  let changed = false
+  for (const [index, message] of task.messages.entries())
+    if (message.subagent && unsettled(message, true)) changed = settleSubagent(editableRow(task.messages, index), at, true) || changed
+  return changed
+}
+
 export class AgentRuntime implements Bridge, SizedBridge {
   /** Sessions whose options on a service model were kept already (`noteServiceOptions`). */
   private readonly servicesNoted = new WeakSet<AcpTask>()
@@ -1637,7 +1648,16 @@ export class AgentRuntime implements Bridge, SizedBridge {
             })
           }
         }
-        if (task.summary.status !== 'running' && task.summary.status !== 'waiting-approval') continue
+        if (task.summary.status !== 'running' && task.summary.status !== 'waiting-approval') {
+          // A turn that went idle leaves a subagent that is still working as it is (`finishTurn`), for the exit of its
+          // process to settle (`onExit`). No process outlives the Host, so one that was stopped without seeing that
+          // exit settles the rows here. The session's own turn had ended: its status and its place in the list stay.
+          if (settleLostSubagents(task, this.now())) {
+            task.revision++
+            changed.add(task.summary.id)
+          }
+          continue
+        }
         const at = this.now()
         const unknown = task.messages.flatMap(item =>
           toolRowMayHaveRun(item) ? [{ messageId: item.id, name: item.tool?.title ?? item.toolName ?? 'tool' }] : [],
@@ -9961,11 +9981,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         && (live.wire.hasActiveCodexMember
           || task.messages.some(item => item.subagent?.status === 'running' || item.subagent?.status === 'waiting'))
       ) {
-        const at = this.now()
-        let changed = false
-        for (const [index, message] of task.messages.entries())
-          if (message.subagent && unsettled(message, true)) changed = settleSubagent(editableRow(task.messages, index), at, true) || changed
-        if (changed) {
+        if (settleLostSubagents(task, this.now())) {
           this.touch(task)
           this.mark(task.summary.id)
           this.notify(live.key)
