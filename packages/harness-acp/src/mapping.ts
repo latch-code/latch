@@ -528,7 +528,8 @@ const PLAN_FENCE = /^\s*(?:```|~~~)/u
 /**
  * The steps of a plan an agent sent as Markdown, for the checklist: its task-list lines with their ticks (a mark other
  * than a tick or a blank is a step not yet done), or, when it has none, its list lines as steps not yet begun.
- * Headings, prose and fenced code are left out; a plan with no list has no steps.
+ * Headings, prose and fenced code are left out; a plan with no list has no steps, which the caller reads as nothing
+ * said of the checklist.
  */
 export function markdownPlanEntries(content: string): PlanEntry[] {
   const tasks: PlanEntry[] = []

@@ -1072,7 +1072,7 @@ Harness 先给出计划、等人同意再动手时，profile 的 `readPlan` 认�
 
 ## 步骤清单
 
-内置 `update_plan`、ACP `plan`、Antigravity `update_steps`、Codex 计划和 Cursor 待办按收到的有效条目投影并保存在所属回合。ACP 按 ID 报告的计划（`plan_update`、`plan_removed`）也读进同一份清单：一轮里各个计划按首次出现的顺序相接（最多 16 个计划，多出的不收），`items` 取能读懂的条目，`markdown` 只取任务列表行及其勾选（没有任务列表时取列表行，都算未开始），标题、正文和代码块不进清单；`plan_removed` 只移除已知 ID 的计划，随后收到的整份 `plan` 取代它们。Latch 在 `initialize` 里声明 `plan` 能力，守协议的 Agent 于是用 `plan_update` 报告计划；对 profile 自己接计划审批的定义（Claude Agent、Cursor）不声明，它们照旧发整份 `plan`，万一发来这两种更新也照读。计划审批不来自这些更新，仍只来自 `session/request_permission` 或 profile 读的扩展请求（见「计划审批」）。保留各字段和传输体积的校验，映射和持久化不再按条数截取前缀。工具调用已经报告清单后，迟到的状态或相同输入不重写后续计划。输入确实改变才重新投影。Cursor 的合并更新按 ID 保留原顺序，匿名条目独立追加。
+内置 `update_plan`、ACP `plan`、Antigravity `update_steps`、Codex 计划和 Cursor 待办按收到的有效条目投影并保存在所属回合。ACP 按 ID 报告的计划（`plan_update`、`plan_removed`）也读进同一份清单：一轮里各个计划按首次出现的顺序相接（最多 16 个计划，多出的不收），`items` 取能读懂的条目，`markdown` 只取任务列表行及其勾选（没有任务列表时取列表行，都算未开始），标题、正文和代码块不进清单；一条列表行也没有的 Markdown 计划只是说明文字，不登记也不清空，清单（含此前整份 `plan` 或待办工具报告的）保持原样；`plan_removed` 与条目为空的 `items` 计划才拿走步骤，`plan_removed` 只移除已知 ID 的计划，随后收到的整份 `plan` 取代它们。Latch 在 `initialize` 里声明 `plan` 能力，守协议的 Agent 于是用 `plan_update` 报告计划；对 profile 自己接计划审批的定义（Claude Agent、Cursor）不声明，它们照旧发整份 `plan`，万一发来这两种更新也照读。计划审批不来自这些更新，仍只来自 `session/request_permission` 或 profile 读的扩展请求（见「计划审批」）。保留各字段和传输体积的校验，映射和持久化不再按条数截取前缀。工具调用已经报告清单后，迟到的状态或相同输入不重写后续计划。输入确实改变才重新投影。Cursor 的合并更新按 ID 保留原顺序，匿名条目独立追加。
 
 ## 运行中追加
 
