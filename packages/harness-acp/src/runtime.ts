@@ -3557,8 +3557,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
         })
         step(() => {
           const task = this.state.tasks[run.taskId]
+          if (task && run.segment) this.updateAppliers.settleSegment(run, task, 'failed')
+        })
+        step(() => {
+          const task = this.state.tasks[run.taskId]
           if (!task) return
           const at = this.now()
+          const unknown = task.messages.flatMap(item =>
+            toolRowMayHaveRun(item) ? [{ messageId: item.id, name: item.tool?.title ?? item.toolName ?? 'tool' }] : [],
+          )
           for (const [index, stored] of task.messages.entries()) {
             if (!unsettled(stored, true)) continue
             const row = editableRow(task.messages, index)
@@ -3568,6 +3575,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           task.summary.status = 'failed'
           // As when the process dies under a turn: what was sent may have taken effect, so nothing retries it by itself.
           task.summary.runOutcome = abandoned
+          if (run.end || unknown.length) task.summary.runEnd = runEndRecord(run.end ?? 'turn-ended', at, unknown)
           task.messages.push({
             id: randomUUID(),
             role: 'system',
@@ -3906,7 +3914,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
         // A wire that knows why says so (Claude's direct wire: its record was cleaned up).
         const lost = isObject(error.data) ? (error.data as { lostReason?: unknown }).lostReason : undefined
         const why = !hideOutput && typeof lost === 'string' ? clip(this.redact(lost), 300) : ''
-        notes.push(why ? `${name} 找不到这个会话：${why}。请新建会话。` : `${name} 找不到这个会话，请新建会话。`)
+        const note = why ? `${name} 找不到这个会话：${why}。请新建会话。` : `${name} 找不到这个会话，请新建会话。`
+        run.failure = { note, code: 'harness-session-lost' }
+        notes.push(note)
         return 'failed'
       }
       if (run.live && !this.state.tasks[run.taskId]?.acp.route)
@@ -5977,18 +5987,20 @@ export class AgentRuntime implements Bridge, SizedBridge {
         } else if (run?.reactivePhase) {
           this.subagentWaits.reactiveOutput(run, 'tool')
         }
-        if (parsed.success && this.updateAppliers.lateToolReport(task, parsed.data, update.sessionUpdate === 'tool_call')) return
+        const reported =
+          parsed.success ? sessionReferences(live, task, undefined, reportedToolFields(parsed.data, this.selection.profile?.wire)) : undefined
+        if (reported && this.updateAppliers.lateToolReport(task, reported, update.sessionUpdate === 'tool_call')) return
         if (
           parsed.success
           && imageTool(this.context, update)
           && this.updateAppliers.applyImageTool(task, run, parsed.data, update.sessionUpdate === 'tool_call')
         )
           return
-        if (parsed.success)
+        if (reported)
           this.updateAppliers.applyTool(
             task,
             run,
-            sessionReferences(live, task, undefined, reportedToolFields(parsed.data, this.selection.profile?.wire)),
+            reported,
             update.sessionUpdate === 'tool_call',
             this.selection.profile?.readDenial?.(update),
             live,

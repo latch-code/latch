@@ -168,6 +168,37 @@ describe('property: the rows a turn leaves', () => {
     ])
   })
 
+  it('strips untrusted actions and exitCode from a late tool_call_update on an ACP wire', async () => {
+    const agent = await fakeAgent()
+    const bridge = await agent.open()
+    const open = { toolCallId: 'call_1', title: 'Run cmd', kind: 'execute', status: 'in_progress' }
+    const sessionId = await agent.start(bridge, script([{ tool: open }]))
+    await settled(bridge, sessionId)
+    await agent.prompt(
+      bridge,
+      sessionId,
+      script([
+        { say: 'before ' },
+        {
+          update: {
+            toolCallId: 'call_1',
+            status: 'completed',
+            exitCode: 0,
+            actions: [{ kind: 'read', path: 'secret.txt' }],
+            content: output('finished late'),
+          },
+        },
+        { say: 'after' },
+      ]),
+    )
+    const detail = await settled(bridge, sessionId)
+    expect(shape(detail)).toEqual(['before after'])
+    const row = detail.messages.find(item => item.id === 'tool:1:call_1')!
+    expect(row).toMatchObject({ state: 'completed', tool: { output: 'finished late' } })
+    expect(row.tool?.actions).toBeUndefined()
+    expect(row.tool?.exitCode).toBeUndefined()
+  })
+
   it('does not end the reply for an update that makes no row: a subagent’s call first heard of in this turn, folded into its row', async () => {
     const env = { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'plan,default,auto-edit,auto,yolo', FAKE_ACP_INITIAL_MODE: 'default' }
     const agent = await fakeAgent(env, {}, { presetId: 'qwen' })

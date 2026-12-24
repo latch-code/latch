@@ -64,7 +64,7 @@ interface SubagentWaitsHost {
   /** The calls and the plans of each session's current turn; a wakeup turn begins with none. */
   readonly tools: Map<string, { seq: number; calls: Map<string, ToolState>; left?: Map<string, ToolState> }>
   readonly plansById: Map<string, Map<string, PlanEntry[]>>
-  readonly updateAppliers: Pick<UpdateAppliers, 'settleSegment' | 'stray'>
+  readonly updateAppliers: Pick<UpdateAppliers, 'settleSegment' | 'stray' | 'leftTools'>
   readonly quotaReads: Pick<QuotaReads, 'askQuota'>
   readonly requests: Pick<Requests, 'openApprovals' | 'hasOpenInteraction'>
   now(): string
@@ -320,7 +320,7 @@ export class SubagentWaits {
     task.summary.runId = run.id
     delete task.summary.runOutcome
     delete task.summary.runEnd
-    this.host.tools.set(taskId, { seq: run.seq, calls: new Map() })
+    this.host.tools.set(taskId, { seq: run.seq, calls: new Map(), ...this.host.updateAppliers.leftTools(taskId, run.seq) })
     this.host.plansById.delete(taskId)
     this.host.runs.set(taskId, run)
     this.host.touch(task)
