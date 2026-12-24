@@ -1062,7 +1062,7 @@ describe('ACP agent environment', () => {
     expect(alive(promptPid(log, 'echo two'))).toBe(true)
   })
 
-  it('advertises no client file system or terminal, and that it shows notices, compaction, subagents and terminal logins', async () => {
+  it('advertises no client file system or terminal, and that it shows notices, compaction, subagents, named plans and terminal logins', async () => {
     const fixture = await setup()
     const bridge = await fixture.open()
     const { sessionId } = await bridge.createTask({ prompt: 'probe', requestId: rid() })
@@ -1082,6 +1082,7 @@ describe('ACP agent environment', () => {
         terminal: false,
         session: { notices: {}, compaction: {} },
         subagents: {},
+        plan: {},
         auth: { terminal: true },
       },
       clientInfo: { name: 'latch', title: 'Latch', version: expect.any(String) },

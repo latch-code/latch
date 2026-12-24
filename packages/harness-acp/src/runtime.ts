@@ -9925,7 +9925,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
           'initialize',
           {
             protocolVersion: PROTOCOL_VERSION,
-            clientCapabilities: clientCapabilities(this.selection.preset?.signIn === undefined, this.options.askUser !== undefined),
+            clientCapabilities: clientCapabilities(
+              this.selection.preset?.signIn === undefined,
+              this.options.askUser !== undefined,
+              this.selection.profile?.readPlan === undefined,
+            ),
             clientInfo: { name: 'latch', title: 'Latch', version: CLIENT_VERSION },
           },
           Math.min(this.limits.handshakeTimeoutMs, this.limits.requestTimeoutMs),

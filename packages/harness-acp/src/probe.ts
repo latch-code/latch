@@ -152,7 +152,7 @@ export async function probeAgent(
         'initialize',
         {
           protocolVersion: PROTOCOL_VERSION,
-          clientCapabilities: clientCapabilities(selection.preset?.signIn === undefined),
+          clientCapabilities: clientCapabilities(selection.preset?.signIn === undefined, false, profile?.readPlan === undefined),
           clientInfo: { name: 'latch', title: 'Latch', version: '0.1.0' },
         },
         Math.max(1, Math.min(HANDSHAKE_MS, deadline - Date.now())),

@@ -18,14 +18,18 @@ export const RELEASE_CLAIM = 'latchReleaseClaim'
  * subagents are shown where they began, and their requests for approval come to the session that started them.
  * `terminalLogin`: the agent may list logins that run its own program in a terminal on this computer, which Latch can
  * open; false for a harness whose vendor leaves signing in to its own flow.
+ * `plans`: the agent may name its plans by ID (`plan_update`, `plan_removed`), which Latch reads into the checklist.
+ * False for a harness whose profile takes plan approval itself (`HarnessProfile.readPlan`): what its agent does with the
+ * capability has not been checked against the real program, so it is told what it was told before.
  */
-export function clientCapabilities(terminalLogin: boolean, questions = false) {
+export function clientCapabilities(terminalLogin: boolean, questions = false, plans = false) {
   return {
     fs: { readTextFile: false, writeTextFile: false },
     terminal: false,
     ...(questions ? { elicitation: { form: {} } } : {}),
     session: { notices: {}, compaction: {} },
     subagents: {},
+    ...(plans ? { plan: {} } : {}),
     ...(terminalLogin ? { auth: { terminal: true } } : {}),
   }
 }
@@ -234,9 +238,10 @@ const planEntryInput = z.object({ content: z.string(), status: optionalText, pri
 export const planUpdate = z.object({ entries: z.array(planEntryInput) })
 const planId = z.string().min(1).max(256)
 /**
- * `plan_update`: one of a session's plans by its ID, whole each time, as entries or as Markdown. Latch does not
- * advertise the capability, so an agent that keeps to the protocol never sends it; one that does is still read. An
- * entry Latch cannot read is left out, as the schema has clients do, where the older `plan` drops the whole update.
+ * `plan_update`: one of a session's plans by its ID, whole each time, as entries or as Markdown. Latch advertises the
+ * capability (`clientCapabilities`) except to a harness whose profile takes plan approval itself; an agent that sends
+ * it unasked is still read. An entry Latch cannot read is left out, as the schema has clients do, where the older
+ * `plan` drops the whole update.
  */
 export const planIdUpdate = z.object({
   plan: z.discriminatedUnion('type', [
