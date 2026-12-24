@@ -55,3 +55,39 @@ it('reads the messages among what else an agent writes, counts the rest, and kee
   expect(wire.noise).toBe(3)
   expect(wire.closed).toBe(false)
 })
+
+// An agent that answers `good` properly, `null` with a null result, `bare` with a frame that carries only the id, and
+// `text` with an error that is no object.
+const SLOPPY = `
+  const frame = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\\n')
+  require('node:readline')
+    .createInterface({ input: process.stdin })
+    .on('line', line => {
+      const { id, method } = JSON.parse(line)
+      if (method === 'good') frame({ id, result: { ok: true } })
+      if (method === 'null') frame({ id, result: null, error: null })
+      if (method === 'bare') frame({ id })
+      if (method === 'text') frame({ id, error: 'boom' })
+    })
+`
+
+it('fails a request whose reply carries neither a result nor an error, and goes on answering', async () => {
+  const wire = AcpWire.spawn(
+    { command: process.execPath, args: ['-e', SLOPPY], cwd: process.cwd(), env: {}, maxLineBytes: 1 << 20, redact: text => text },
+    { request: () => Promise.reject(new RpcError(RPC.methodNotFound, 'no')), notification: () => {}, exit: () => {} },
+  )
+  cleanups.push(() => wire.stop('kill', 100))
+  const seen: unknown[] = []
+  await expect(wire.request('bare', {}, 5_000, undefined, result => seen.push(result))).rejects.toMatchObject({
+    name: 'RpcError',
+    code: RPC.internal,
+  })
+  await expect(wire.request('text', {}, 5_000)).rejects.toMatchObject({ name: 'RpcError', code: RPC.internal })
+  // A result that is null is a result, also beside the null error some libraries add.
+  await expect(wire.request('null', {}, 5_000)).resolves.toBeNull()
+  await expect(wire.request('good', {}, 5_000)).resolves.toEqual({ ok: true })
+  // The reply was no result, so nothing was handed on as one; both frames count as lines the protocol could not read.
+  expect(seen).toEqual([])
+  expect(wire.noise).toBe(2)
+  expect(wire.closed).toBe(false)
+})
