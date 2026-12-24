@@ -1185,6 +1185,15 @@ const denial = (type, reason) => ({
     },
   },
 })
+/**
+ * A checklist as the client said it takes one: named by ID in a `plan_update` when it advertised `plan`, which ACP has an
+ * agent prefer then, else the whole `plan`, the only form it may send a client that did not.
+ */
+const checklist = (sessionId, planId, entries) => {
+  const named = Boolean(clientCapabilities.plan)
+  log('checklist', { sessionUpdate: named ? 'plan_update' : 'plan' })
+  update(sessionId, named ? { sessionUpdate: 'plan_update', plan: { type: 'items', planId, entries } } : { sessionUpdate: 'plan', entries })
+}
 
 async function prompt({ sessionId, prompt: blocks }) {
   const session = existing(sessionId)
@@ -2039,13 +2048,10 @@ const scenarios = {
   },
   // A plan, then the same question as `permission`: a running session that waits for an answer with a plan in hand.
   'plan-ask': args => {
-    update(args.sessionId, {
-      sessionUpdate: 'plan',
-      entries: [
-        { content: 'List the project root', status: 'in_progress' },
-        { content: 'Summarise the layout', status: 'pending' },
-      ],
-    })
+    checklist(args.sessionId, 'main', [
+      { content: 'List the project root', status: 'in_progress' },
+      { content: 'Summarise the layout', status: 'pending' },
+    ])
     return scenarios.permission(args)
   },
   'persistent-only': options([
@@ -2432,13 +2438,10 @@ const scenarios = {
     return END
   },
   plan: ({ sessionId, say }) => {
-    update(sessionId, {
-      sessionUpdate: 'plan',
-      entries: [
-        { content: 'Read', priority: 'high', status: 'completed' },
-        { content: 'Write', priority: 'medium', status: 'in_progress' },
-      ],
-    })
+    checklist(sessionId, 'main', [
+      { content: 'Read', priority: 'high', status: 'completed' },
+      { content: 'Write', priority: 'medium', status: 'in_progress' },
+    ])
     update(sessionId, { sessionUpdate: 'session_info_update', title: 'Fake title' })
     // FAKE_ACP_COST: what the session has cost so far grows by this much each 「plan」, as an agent's own estimate does.
     planned++
@@ -2458,8 +2461,23 @@ const scenarios = {
   },
   // `plans [drop|whole]`: plans named by ID, as `plan_update` carries them: entries with one a client cannot read, a
   // Markdown plan, the removal of a plan nobody named and, with `drop`, of the first. With `whole`, a whole `plan`
-  // comes between the two, which replaces what was named before it.
+  // comes between the two, which replaces what was named before it. A client that did not advertise `plan` is sent
+  // none of that: the same steps as one whole `plan`, and with `drop` or `whole` a second without the first plan's.
   plans: ({ sessionId, argument, say }) => {
+    if (!clientCapabilities.plan) {
+      const research = [
+        { content: 'Read', priority: 'high', status: 'completed' },
+        { content: 'Compare', priority: 'low', status: 'in_progress' },
+      ]
+      const ship = [
+        { content: 'Build', priority: 'medium', status: 'completed' },
+        { content: 'Release', priority: 'medium', status: 'pending' },
+      ]
+      update(sessionId, { sessionUpdate: 'plan', entries: [...research, ...ship] })
+      if (argument === 'drop' || argument === 'whole') update(sessionId, { sessionUpdate: 'plan', entries: ship })
+      say('planned')
+      return END
+    }
     update(sessionId, {
       sessionUpdate: 'plan_update',
       plan: {

@@ -424,6 +424,7 @@ Agent 详情页的「测试启动」：`POST /link/api/agents/:id/probe { reques
 
 - `fs.readTextFile`、`fs.writeTextFile` 与 `terminal` 都是 false：Agent 用自己的文件与命令执行能力。
 - `session.notices` 与 `session.compaction`（见「通知与压缩」）、`subagents`（见「子 Agent」）。
+- `plan: {}`（见「步骤清单」）：Agent 可以按 ID 报告计划。profile 自己接计划审批的定义（`readPlan`：Claude Agent 与 Cursor）不声明，发给它们的能力与以前逐键相同。
 - Host 提供 `askUser` 时声明 `elicitation: { form: {} }`（见「Agent 的提问」）。
 - 除写了 `signIn` 的预设外声明 `auth.terminal`（见「登录」）。
 
@@ -1070,7 +1071,7 @@ Harness 先给出计划、等人同意再动手时，profile 的 `readPlan` 认�
 
 ## 步骤清单
 
-内置 `update_plan`、ACP `plan`、Antigravity `update_steps`、Codex 计划和 Cursor 待办按收到的有效条目投影并保存在所属回合。ACP 按 ID 报告的计划（`plan_update`、`plan_removed`）也读进同一份清单：一轮里各个计划按首次出现的顺序相接（最多 16 个计划，多出的不收），`items` 取能读懂的条目，`markdown` 只取任务列表行及其勾选（没有任务列表时取列表行，都算未开始），标题、正文和代码块不进清单；`plan_removed` 只移除已知 ID 的计划，随后收到的整份 `plan` 取代它们。Latch 不在 `initialize` 里声明 `plan` 能力，守协议的 Agent 不会发这两种更新，这里只保证发来时不被丢弃。保留各字段和传输体积的校验，映射和持久化不再按条数截取前缀。工具调用已经报告清单后，迟到的状态或相同输入不重写后续计划。输入确实改变才重新投影。Cursor 的合并更新按 ID 保留原顺序，匿名条目独立追加。
+内置 `update_plan`、ACP `plan`、Antigravity `update_steps`、Codex 计划和 Cursor 待办按收到的有效条目投影并保存在所属回合。ACP 按 ID 报告的计划（`plan_update`、`plan_removed`）也读进同一份清单：一轮里各个计划按首次出现的顺序相接（最多 16 个计划，多出的不收），`items` 取能读懂的条目，`markdown` 只取任务列表行及其勾选（没有任务列表时取列表行，都算未开始），标题、正文和代码块不进清单；`plan_removed` 只移除已知 ID 的计划，随后收到的整份 `plan` 取代它们。Latch 在 `initialize` 里声明 `plan` 能力，守协议的 Agent 于是用 `plan_update` 报告计划；对 profile 自己接计划审批的定义（Claude Agent、Cursor）不声明，它们照旧发整份 `plan`，万一发来这两种更新也照读。计划审批不来自这些更新，仍只来自 `session/request_permission` 或 profile 读的扩展请求（见「计划审批」）。保留各字段和传输体积的校验，映射和持久化不再按条数截取前缀。工具调用已经报告清单后，迟到的状态或相同输入不重写后续计划。输入确实改变才重新投影。Cursor 的合并更新按 ID 保留原顺序，匿名条目独立追加。
 
 ## 运行中追加
 
@@ -1483,7 +1484,7 @@ Host 经 `HarnessInfo.extensionSupport` 给出当前适配器能报告的类别�
 | ACP 的原生分叉（`session/fork`） | `session/fork` 只能分叉整个会话；Claude 适配器按某一条分叉只认另一个客户端的私有 `_meta`，`resumeSessionAt` 也不对客户端开放。pi、Codex 与 Claude 直连线以外的分叉都用背景文本 |
 | 「从这里编辑」原地回退 Harness 的上下文 | Codex 0.169 有 `thread/revert`，但 Latch 的会话记录是会话的权威，原地回退会让记录与 Harness 的记忆分开。编辑都从那一条之前分叉，原会话不动（[STREAMING.md](STREAMING.md#从这里编辑)） |
 | 编辑 Harness 的计划 | Claude、Cursor 的 ACP 都没有这个回答 |
-| 声明 ACP 的 `plan` 能力与布尔型配置项 | 声明后 Agent 可以改发 `plan_update`，计划审批卡今天靠的工具调用是否随之变化没有对着真实 Agent 核对；Markdown 计划也只能投影成步骤。布尔项可能是放宽权限的开关，权限只经档位菜单与读回 |
+| 声明布尔型配置项；对 Claude Agent 与 Cursor 声明 ACP 的 `plan` 能力 | 布尔项可能是放宽权限的开关，权限只经档位菜单与读回。这两个定义的计划审批卡靠 profile 读的工具调用或扩展请求（`readPlan`），声明后真实 Agent 是否改变这些调用没有核对过，所以保持不声明；其他定义已声明。Markdown 计划只投影成步骤 |
 | 回答提问时附文件 | 没有哪个 Harness 的提问协议能收文件 |
 | 只有主文件夹的 Codex 会话把 `.agents/skills/` 计入启动指纹 | 原生技能目录读取已接入，指纹范围没有扩展 |
 | iOS 的原生技能选择菜单 | iOS 仍可手动输入原生调用文字 |
