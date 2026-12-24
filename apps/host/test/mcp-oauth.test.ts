@@ -446,9 +446,12 @@ describe('登录 of a remote MCP server', () => {
     expect((await view(w)).oauth?.reason).toBe('expired')
     await expect(fetch(callback)).rejects.toThrow()
     expect(w.auth.requests.some(request => request.path === '/token')).toBe(false)
-    expect((await audit(w.t)).filter(record => record.action === 'mcp.oauth.failed').map(record => record.detail.reason)).toEqual([
-      'expired',
-    ])
+    // The state is shown first; its audit row follows.
+    await vi.waitFor(async () =>
+      expect((await audit(w.t)).filter(record => record.action === 'mcp.oauth.failed').map(record => record.detail.reason)).toEqual([
+        'expired',
+      ]),
+    )
 
     // The device that began it is removed before the browser returns: the login is not finished for it.
     const orphan = await world()

@@ -328,8 +328,9 @@ it('enforces atomic verified-head worktree commit & folder checks and resolves t
     expect(byReq.status).toBe(200)
     expect(await byReq.json()).toMatchObject({ requestId: reqId, sessionId: created.sessionId })
 
-    // A temporary read failure for a known receipt must not authorize a second POST.
-    const unavailable = vi.spyOn(HarnessHub.prototype, 'summary').mockRejectedValueOnce(new AppError(404, 'task-not-found', '找不到该任务'))
+    // A temporary read failure for a known receipt must not authorize a second POST. It lasts until restored: the Host
+    // reads summaries of its own, and one of those would use up a single failure.
+    const unavailable = vi.spyOn(HarnessHub.prototype, 'summary').mockRejectedValue(new AppError(404, 'task-not-found', '找不到该任务'))
     try {
       const missingTask = await owner.request(`tasks/by-request/${reqId}`)
       expect(missingTask.status).toBe(404)

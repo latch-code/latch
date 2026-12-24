@@ -28,6 +28,8 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
   vi.restoreAllMocks()
 })
+/** A walk that has held the loop gives it back through `setTimeout`, so a clock that stands still would hang it on a slow machine. */
+const fakeTimeouts = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true, advanceTimeDelta: 1 })
 function deferred() {
   let resolve!: () => void
   const promise = new Promise<void>(done => {
@@ -219,7 +221,7 @@ describe('bounded filename index', () => {
     const watches = controlledWatches(),
       f = await fixture(false)
     for (let i = 0; i < 40; i++) await mkdir(join(f.root, `child-${i}`))
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    fakeTimeouts()
     await f.search('report')
     expect(watches).toHaveLength(32)
     const scans = vi.mocked(opendir).mock.calls.length
@@ -238,7 +240,7 @@ describe('bounded filename index', () => {
       f = await fixture(true)
     for (let i = 0; i < 40; i++) await mkdir(join(f.root, `child-${i}`, 'deep'), { recursive: true })
     await mkdir(join(f.root, 'node_modules', 'dep'), { recursive: true })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    fakeTimeouts()
     await f.search('report')
     expect(watches.map(watch => [watch.path, watch.options])).toEqual([[f.root, { persistent: false, recursive: true }]])
     const scans = vi.mocked(opendir).mock.calls.length
@@ -291,7 +293,7 @@ describe('bounded filename index', () => {
           { device: 'phone' },
         )
       ).files.map(file => file.name)
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    fakeTimeouts()
     await f.search('report')
     await vi.advanceTimersByTimeAsync(1020)
     await writeFile(join(f.root, 'report-2.txt'), 'ordinary content')
@@ -473,7 +475,7 @@ describe('paged mention search', () => {
 
   it('expires abandoned cursors and refuses to use them for another query', async () => {
     const f = await project({ 'a.ts': '', 'b.ts': '', 'c.ts': '' })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    fakeTimeouts()
     const first = await f.page()
     expect(first.nextCursor).toBeTypeOf('string')
     await expect(f.page('b', first.nextCursor)).rejects.toMatchObject({ code: 'file-search-expired' })
