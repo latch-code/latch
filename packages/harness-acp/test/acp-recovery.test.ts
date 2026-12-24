@@ -125,6 +125,36 @@ it('ends a turn as failed when recording its end throws, and still closes', asyn
   expect(await within(bridge.close(), 5_000)).toBe(true)
 })
 
+it('keeps the outcome a turn already has when a later step of its end throws: a person’s cancel stays cancelled', async () => {
+  const fixture = await fakeAgent()
+  const bridge = await fixture.open()
+  const sessionId = await fixture.start(bridge, 'count 1000')
+  await until(bridge, sessionId, detail => detail.liveText.length > 0)
+  // A step of the end that runs once the status and the notes are in the session, before the run is let go.
+  const tracking = (bridge as unknown as { fileTracking: { capture(runId: string): unknown } }).fileTracking
+  const failing = vi.spyOn(tracking, 'capture').mockImplementationOnce(() => {
+    throw new Error('broken after the outcome was written')
+  })
+  await bridge.cancel(sessionId)
+  const detail = await settled(bridge, sessionId)
+  expect(failing).toHaveBeenCalledTimes(1)
+  failing.mockRestore()
+  expect(detail.summary).toMatchObject({ status: 'cancelled', runOutcome: 'cancelled' })
+  // No second note beside what the cancel itself left, and nothing marked failed.
+  expect(systemText(detail)).not.toContain('出错')
+  expect(detail.messages.filter(message => message.state === 'failed')).toEqual([])
+  expect(fixture.diagnostics.filter(line => line.includes('结束本轮时出错'))).toHaveLength(1)
+  // The session takes the next turn, and the cancelled one reached the store as it was recorded.
+  await fixture.prompt(bridge, sessionId, 'echo again')
+  const next = await settled(bridge, sessionId)
+  expect(next.summary).toMatchObject({ status: 'idle', runOutcome: 'completed' })
+  expect(next.messages.slice(0, detail.messages.length)).toEqual(detail.messages)
+  expect(await within(bridge.close(), 5_000)).toBe(true)
+  const reopened = await fixture.open()
+  expect((await reopened.detail(sessionId)).messages).toEqual(next.messages)
+  await reopened.close()
+})
+
 it('still closes when a turn fails to end after the session was recorded', async () => {
   const fixture = await fakeAgent()
   const bridge = await fixture.open()
