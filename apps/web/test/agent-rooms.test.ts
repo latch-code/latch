@@ -1390,4 +1390,132 @@ describe('agent rooms web model', () => {
     // Undersized drag values clamp to the minimum readable dimensions.
     expect(clampRoomPreviewSize({ width: 200, height: 180 }, 1440, 900)).toEqual({ width: 480, height: 360 })
   })
+
+  it('advances lastSettledMessageId past recovered local unknown turns and reconciles post-restart idle resets cleanly', () => {
+    const mUserDone: AgentRoomMessage = {
+      id: 'rmsg_s1',
+      at: '2026-12-25T00:10:00.000Z',
+      author: { kind: 'person', deviceId: 'dev_1' },
+      text: '开始分析',
+    }
+    const mRecoveredLocal: AgentRoomMessage = {
+      id: 'rmsg_s2',
+      at: '2026-12-25T00:11:00.000Z',
+      author: { kind: 'agent', agentId: 'agt_arch', agentName: '专业架构师', harnessId: 'standard', sessionId: 'ses_1' },
+      text: '',
+      status: 'unknown',
+    }
+    const mLaterDone: AgentRoomMessage = {
+      id: 'rmsg_s3',
+      at: '2026-12-25T00:12:00.000Z',
+      author: { kind: 'agent', agentId: 'agt_arch', agentName: '专业架构师', harnessId: 'standard', sessionId: 'ses_1' },
+      text: '已完成分析。',
+      status: 'completed',
+    }
+    // Recovered local agent `unknown` turns are terminal and must NOT pin `?after=` back in history.
+    expect(lastSettledMessageId([mUserDone, mRecoveredLocal, mLaterDone])).toBe('rmsg_s3')
+
+    // Unconfirmed person submissions (`unknown`) and unsettled remote `unknown` turns still anchor strictly before them.
+    const mUserUnknown: AgentRoomMessage = { ...mUserDone, id: 'rmsg_s4', status: 'unknown' }
+    expect(lastSettledMessageId([mUserDone, mRecoveredLocal, mLaterDone, mUserUnknown])).toBe('rmsg_s3')
+    const mRemoteUnknown: AgentRoomMessage = {
+      id: 'rmsg_s5',
+      at: '2026-12-25T00:13:00.000Z',
+      author: { kind: 'agent', agentId: 'agt_rem', agentName: '远端助手', harnessId: 'remote', sessionId: '' },
+      text: '',
+      status: 'unknown',
+      remote: { customAgentId: 'agt_rem', hostId: 'h'.repeat(52), agentId: 'agt_1', status: 'unknown', revision: 2 },
+    }
+    expect(lastSettledMessageId([mUserDone, mLaterDone, mRemoteUnknown])).toBe('rmsg_s3')
+
+    // Authoritative idle reset (`liveRevision: undefined`, `activeSpeakers: []`) replaces pre-restart ephemeral live state.
+    const baseRoom: AgentRoomSummary = {
+      id: 'rm_reset_12345678901234',
+      title: '架构室',
+      memberIds: ['agt_arch'],
+      autoRelay: true,
+      relayLimit: 6,
+      consecutiveBotTurns: 0,
+      messageCount: 2,
+      revision: 8,
+      liveRevision: 5,
+      activeSpeaker: { agentId: 'agt_arch', sessionId: 'ses_1', messageId: 'rmsg_s2', startedAt: '2026-12-25T00:11:00.000Z' },
+      activeSpeakers: [{ agentId: 'agt_arch', sessionId: 'ses_1', messageId: 'rmsg_s2', startedAt: '2026-12-25T00:11:00.000Z' }],
+      createdAt: '2026-12-25T00:00:00.000Z',
+      updatedAt: '2026-12-25T00:11:00.000Z',
+    }
+    const preRestartDetail: AgentRoomDetail = {
+      room: baseRoom,
+      members: [{ agentId: 'agt_arch', addedAt: '2026-12-25T00:00:00.000Z', sessionId: 'ses_1' }],
+      messages: [mUserDone, { ...mRecoveredLocal, status: 'running' }],
+    }
+    const idleSummary: AgentRoomSummary = {
+      id: baseRoom.id,
+      title: baseRoom.title,
+      memberIds: baseRoom.memberIds,
+      autoRelay: false,
+      pausedReason: 'manual',
+      relayLimit: 6,
+      consecutiveBotTurns: 0,
+      messageCount: 2,
+      revision: 8,
+      createdAt: baseRoom.createdAt,
+      updatedAt: baseRoom.updatedAt,
+    }
+    expect(roomSyncKeyOf(baseRoom.id, baseRoom)).not.toBe(roomSyncKeyOf(baseRoom.id, idleSummary))
+
+    const reconciled = reconcileRoomDetailWithSnapshot(preRestartDetail, idleSummary, undefined)
+    expect(reconciled?.room.activeSpeakers).toBeUndefined()
+    expect(reconciled?.room.autoRelay).toBe(false)
+
+    const mergedIdle = mergeRoomDelta(preRestartDetail, {
+      room: idleSummary,
+      members: preRestartDetail.members,
+      messages: [mUserDone, mRecoveredLocal],
+    })
+    expect(mergedIdle.room.activeSpeakers).toBeUndefined()
+    expect(mergedIdle.messages[1]?.status).toBe('unknown')
+
+    // While `agent-room.live` streaming has advanced `detail.room.liveRevision` ahead of an unrefreshed `/snapshot` summary,
+    // `reconcileRoomDetailWithSnapshot` preserves the newer live speaker progress without rolling back to the older snapshot.
+    const olderSnapshotSummary: AgentRoomSummary = {
+      ...baseRoom,
+      liveRevision: 1,
+      activeSpeakers: [{ agentId: 'agt_arch', sessionId: 'ses_1', messageId: 'rmsg_s2', startedAt: '2026-12-25T00:11:00.000Z' }],
+    }
+    const streamedDetail: AgentRoomDetail = {
+      ...preRestartDetail,
+      room: {
+        ...baseRoom,
+        liveRevision: 6,
+        activeSpeakers: [
+          {
+            agentId: 'agt_arch',
+            sessionId: 'ses_1',
+            messageId: 'rmsg_s2',
+            startedAt: '2026-12-25T00:11:00.000Z',
+            activity: '正在执行 rg',
+            toolCount: 4,
+          },
+        ],
+      },
+    }
+    expect(reconcileRoomDetailWithSnapshot(streamedDetail, olderSnapshotSummary, undefined)).toBe(streamedDetail)
+
+    // Even if an empty `agent-room.live` frame already cleared `activeSpeakers` at `liveRevision: 6` while leaving an
+    // unsettled local row in `messages`, `mergeRoomDelta` still accepts the authoritative idle response and settles it.
+    const speakerClearedDetail: AgentRoomDetail = {
+      ...preRestartDetail,
+      room: {
+        ...idleSummary,
+        liveRevision: 6,
+      },
+    }
+    const healedAfterSpeakerDrop = mergeRoomDelta(speakerClearedDetail, {
+      room: idleSummary,
+      members: preRestartDetail.members,
+      messages: [mUserDone, mRecoveredLocal],
+    })
+    expect(healedAfterSpeakerDrop.messages[1]?.status).toBe('unknown')
+  })
 })

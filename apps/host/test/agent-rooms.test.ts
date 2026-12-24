@@ -4168,4 +4168,173 @@ describe('Host Agent Chat Rooms integration', () => {
     expect(systemLines(settled)).toContain('小满 @ 了 老周，但自动回应已暂停，没有唤起对方。需要的话直接 @ 老周。')
     expect(by(settled, laozhouId)).toHaveLength(2)
   })
+
+  it(
+    'settles superseded local turns on mid-flight retry and heals orphaned unsettled local turns across read, stop, and restart',
+    SLOW,
+    async () => {
+      // 1. Store open bumps revision and persists recovery once when a crash left a local turn unsettled.
+      const crashDir = await mkdtemp(join(tmpdir(), 'latch-room-crash-'))
+      tempDirs.push(crashDir)
+      const crashStore = await AgentRoomStore.open(crashDir)
+      const { id: crashRoomId } = await crashStore.create({
+        title: '重启恢复房间',
+        memberIds: ['general'],
+        receipt: { deviceId: 'dev_test', requestId: 'req-crash-1', payloadHash: 'a'.repeat(64) },
+      })
+      const beforeCrash = await crashStore.update(crashRoomId, (record, at) => ({
+        ...record,
+        messages: [
+          ...record.messages,
+          {
+            id: newRoomMessageId(),
+            at,
+            author: { kind: 'agent', agentId: 'general', agentName: '通用', harnessId: 'standard', sessionId: 'ses-crash' },
+            sideSessionId: 'ses-crash',
+            text: '',
+            status: 'running',
+          },
+        ],
+      }))
+      await crashStore.flush()
+
+      const reopenedFirst = await AgentRoomStore.open(crashDir)
+      const recoveredRecord = reopenedFirst.get(crashRoomId)!
+      expect(recoveredRecord.messages[0]?.status).toBe('unknown')
+      expect(recoveredRecord.revision).toBe(beforeCrash.revision + 1)
+
+      // Second open does not bump revision again because recovery was persisted cleanly.
+      const reopenedSecond = await AgentRoomStore.open(crashDir)
+      expect(reopenedSecond.get(crashRoomId)?.revision).toBe(recoveredRecord.revision)
+
+      // 2. End-to-end route regression with deterministic gate files (zero fixed sleeps):
+      // retrying while a turn is actively running settles the superseded turn instead of leaving a zombie bubble,
+      // and GET authoritatively heals any orphaned unsettled local record in storage.
+      const host = await startTestHost({ demo: false })
+      hosts.push(host)
+      const owner = await host.enroll({ listener: 'unix' })
+      const gate1 = join(host.root, 'retry-gate-1')
+      const gate2 = join(host.root, 'retry-gate-2')
+      const acpLog = join(host.root, 'retry-gated-acp.jsonl')
+      const replyQueue = join(host.root, 'retry-gated-replies.json')
+      await writeFile(
+        replyQueue,
+        JSON.stringify([
+          { error: 'upstream temporary failure' },
+          { text: '第一次重试回应不会完成', until: gate1 },
+          { text: '第二次重试回应不会完成', until: gate2 },
+        ]),
+      )
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'retry-gated-acp',
+              name: 'Retry Gated ACP',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: replyQueue, FAKE_ACP_LOG: acpLog },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      const countRpc = async (method: string) => {
+        try {
+          const raw = await readFile(acpLog, 'utf8')
+          return raw
+            .trim()
+            .split('\n')
+            .filter(Boolean)
+            .filter(line => {
+              const row = JSON.parse(line) as { event?: string; method?: string }
+              return row.event === 'recv' && row.method === method
+            }).length
+        } catch {
+          return 0
+        }
+      }
+
+      const agentCreated = await owner.json<{ id?: string; agent?: { id: string } }>('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: '专业架构师',
+          description: '架构梳理',
+          harnessId: 'retry-gated-acp',
+          mode: 'agent',
+          instructions: '你是专业架构师。',
+          skills: [],
+        },
+      })
+      const architectId = agentCreated.id ?? agentCreated.agent!.id
+      const roomCreated = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '重试与停止收敛房间', memberIds: [architectId] },
+      })
+      const roomId = roomCreated.room.room.id
+
+      const initialPost = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '请梳理整体架构' },
+      })
+      expect(initialPost.status).toBe(201)
+      const afterFailed = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        return d.messages.some(m => m.author.kind === 'agent' && m.status === 'failed') ? d : undefined
+      })
+      const msg0 = afterFailed.messages.findLast(m => m.author.kind === 'agent')!
+      expect(msg0.status).toBe('failed')
+
+      // Retry 1 reaches `running` and enters ACP `session/prompt` (held on gate1), then Retry 2 supersedes it mid-flight.
+      const promptsBeforeRetry1 = await countRpc('session/prompt')
+      const retry1 = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}/control`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), action: 'retry', agentId: architectId, messageId: msg0.id },
+      })
+      const turn1Id = retry1.messages.at(-1)!.id
+      await waitFor<AgentRoomDetail>(async () => {
+        if ((await countRpc('session/prompt')) <= promptsBeforeRetry1) return undefined
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        return d.messages.find(m => m.id === turn1Id)?.status === 'running' ? d : undefined
+      })
+
+      const cancelsBeforeRetry2 = await countRpc('session/cancel')
+      const promptsBeforeRetry2 = await countRpc('session/prompt')
+      const retry2Promise = owner.json<AgentRoomDetail>(`agent-rooms/${roomId}/control`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), action: 'retry', agentId: architectId, messageId: msg0.id },
+      })
+      await waitFor(async () => ((await countRpc('session/cancel')) > cancelsBeforeRetry2 ? true : undefined))
+      await writeFile(gate1, '')
+      const retry2 = await retry2Promise
+      const turn2Id = retry2.messages.at(-1)!.id
+      expect(turn2Id).not.toBe(turn1Id)
+      expect(retry2.messages.find(m => m.id === turn1Id)?.status).toBe('cancelled')
+      await waitFor<AgentRoomDetail>(async () => {
+        if ((await countRpc('session/prompt')) <= promptsBeforeRetry2) return undefined
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        return d.messages.find(m => m.id === turn2Id)?.status === 'running' ? d : undefined
+      })
+
+      const cancelsBeforeStop = await countRpc('session/cancel')
+      const stopPromise = owner.json<AgentRoomDetail>(`agent-rooms/${roomId}/control`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), action: 'stop', agentId: architectId },
+      })
+      await waitFor(async () => ((await countRpc('session/cancel')) > cancelsBeforeStop ? true : undefined))
+      await writeFile(gate2, '')
+      await stopPromise
+      const afterPause = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}/control`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), action: 'pause' },
+      })
+
+      expect(afterPause.room.activeSpeakers ?? []).toEqual([])
+      expect(afterPause.messages.find(m => m.id === turn1Id)).toMatchObject({ status: 'cancelled', text: '（已停止）' })
+      expect(afterPause.messages.find(m => m.id === turn2Id)).toMatchObject({ status: 'cancelled', text: '（已手动停止）' })
+      expect(afterPause.messages.some(m => m.status === 'sending' || m.status === 'running' || m.status === 'waiting-approval')).toBe(false)
+    },
+  )
 })

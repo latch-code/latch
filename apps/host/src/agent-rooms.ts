@@ -679,6 +679,10 @@ export interface ProjectRoomDetailOptions {
 
 const ACTIVE_REMOTE_STATES = new Set(['prepared', 'offline', 'unknown', 'running', 'waiting-approval'])
 
+export function isUnsettledLocalRoomStatus(status: AgentRoomMessage['status']): boolean {
+  return status === 'sending' || status === 'running' || status === 'waiting-approval'
+}
+
 export function projectRoomMessage(
   msg: AgentRoomRecord['messages'][number],
   overlays?: ReadonlyMap<string, RoomLiveMessageOverlay>,
@@ -716,14 +720,7 @@ export function projectRoomDetail(
       for (let i = 0; i < all.length; i += 1) {
         const m = all[i]!
         const activeRemote = m.remote && ACTIVE_REMOTE_STATES.has(m.remote.status)
-        if (
-          i > idx
-          || m.status === 'running'
-          || m.status === 'sending'
-          || m.status === 'waiting-approval'
-          || activeRemote
-          || live?.liveMessages?.has(m.id)
-        ) {
+        if (i > idx || isUnsettledLocalRoomStatus(m.status) || activeRemote || live?.liveMessages?.has(m.id)) {
           if (!seen.has(m.id)) {
             seen.add(m.id)
             slice.push(m)
@@ -810,17 +807,20 @@ export class AgentRoomStore {
         const raw = await readFile(path, 'utf8')
         const parsed = roomFileSchema.parse(JSON.parse(raw))
         if (parsed.id !== id) continue
-        // Recover any local turn left running before a Host restart without auto-re-dispatching.
-        // Remote turns retain their last observed receipt so the desktop follower can refresh them on reconnect.
+        // Recover any local turn left unsettled before a Host restart without auto-re-dispatching. Bump revision and
+        // persist once so reconnecting clients immediately invalidate pre-restart ephemeral live state.
         let recovered = false
         const messages = parsed.messages.map(msg => {
-          if (!msg.remote && (msg.status === 'running' || msg.status === 'sending')) {
+          if (!msg.remote && isUnsettledLocalRoomStatus(msg.status)) {
             recovered = true
             return { ...msg, status: 'unknown' as const }
           }
           return msg
         })
-        const record: AgentRoomRecord = recovered ? { ...parsed, messages } : parsed
+        const record: AgentRoomRecord = recovered ? { ...parsed, messages, revision: parsed.revision + 1 } : parsed
+        if (recovered) {
+          await writeFileAtomic(path, `${JSON.stringify(record, null, 2)}\n`, { prefix: `.${record.id}.json.` }).catch(() => {})
+        }
         rooms.set(record.id, record)
       } catch (error) {
         options.log?.(`agent-rooms: skipped invalid room file ${name}: ${error instanceof Error ? error.message : String(error)}`)

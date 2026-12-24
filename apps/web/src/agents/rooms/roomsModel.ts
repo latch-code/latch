@@ -963,13 +963,58 @@ export function mergeRoomFiles(previous: AgentRoomFiles | undefined, page: Agent
  * into the existing detail, enforcing revision monotonicity so late out-of-order responses never roll back state,
  * preserving scrolled-up paginated history across full mutation replies, and preserving object identity for untouched rows.
  */
+export function isUnsettledLocalRoomStatus(status: AgentRoomMessage['status']): boolean {
+  return status === 'sending' || status === 'running' || status === 'waiting-approval'
+}
+
+function activeSpeakersStamp(summary: Pick<AgentRoomSummary, 'activeSpeaker' | 'activeSpeakers'> | undefined): string {
+  if (!summary) return ''
+  return activeSpeakersOf(summary)
+    .map(s => `${s.agentId}:${s.messageId ?? ''}:${s.sessionId}:${s.activity ?? ''}:${s.toolCount ?? 0}`)
+    .join(',')
+}
+
+function hasOrphanedLocalRow(detail: Pick<AgentRoomDetail, 'room' | 'messages'>): boolean {
+  const speakers = activeSpeakersOf(detail.room)
+  const speakerMsgIds = new Set(speakers.map(s => s.messageId).filter((id): id is string => Boolean(id)))
+  const speakerAgentIds = new Set(speakers.map(s => s.agentId))
+  return detail.messages.some(
+    m =>
+      !m.remote
+      && m.author.kind === 'agent'
+      && isUnsettledLocalRoomStatus(m.status)
+      && (speakerMsgIds.size > 0 ? !speakerMsgIds.has(m.id) : !speakerAgentIds.has(m.author.agentId)),
+  )
+}
+
+/**
+ * True when an authoritative snapshot/detail at the same structural `revision` cleared all active speakers while the
+ * cached detail still holds pre-reset ephemeral `liveRevision` or an unsettled local row without a live speaker.
+ */
+function hasLiveResetToIdle(
+  cached: Pick<AgentRoomDetail, 'room' | 'messages'>,
+  authoritative: Pick<AgentRoomSummary, 'id' | 'revision' | 'liveRevision' | 'activeSpeaker' | 'activeSpeakers'>,
+): boolean {
+  return (
+    cached.room.id === authoritative.id
+    && cached.room.revision === authoritative.revision
+    && authoritative.liveRevision === undefined
+    && (cached.room.liveRevision ?? 0) > 0
+    && activeSpeakersOf(authoritative).length === 0
+    && cached.messages.some(m => !m.remote && m.author.kind === 'agent' && isUnsettledLocalRoomStatus(m.status))
+  )
+}
+
 export function mergeRoomDelta(previous: AgentRoomDetail | undefined, incoming: AgentRoomDetail): AgentRoomDetail {
   if (!previous || previous.room.id !== incoming.room.id) {
     return incoming
   }
+  const liveResetToIdle = hasLiveResetToIdle(previous, incoming.room)
   if (
     incoming.room.revision < previous.room.revision
-    || (incoming.room.revision === previous.room.revision && (incoming.room.liveRevision ?? 0) < (previous.room.liveRevision ?? 0))
+    || (!liveResetToIdle
+      && incoming.room.revision === previous.room.revision
+      && (incoming.room.liveRevision ?? 0) < (previous.room.liveRevision ?? 0))
   ) {
     return previous
   }
@@ -1037,10 +1082,12 @@ export function reconcileRoomDetailWithSnapshot(
 ): AgentRoomDetail | undefined {
   if (!detail) return undefined
   const liveAgentIds = liveAgents ? new Set(liveAgents.map(a => a.id)) : undefined
+  const liveResetToIdle = Boolean(summary && hasLiveResetToIdle(detail, summary))
   const summaryAhead = Boolean(
     summary
     && summary.id === detail.room.id
     && (summary.revision > detail.room.revision
+      || liveResetToIdle
       || (summary.revision === detail.room.revision && (summary.liveRevision ?? 0) >= (detail.room.liveRevision ?? 0))),
   )
   const wantedIds = summaryAhead
@@ -1065,6 +1112,7 @@ export function reconcileRoomDetailWithSnapshot(
       || summary.pausedReason !== detail.room.pausedReason
       || summary.pinnedAt !== detail.room.pinnedAt
       || summary.archived !== detail.room.archived
+      || activeSpeakersStamp(summary) !== activeSpeakersStamp(detail.room)
       || summary.attention?.kind !== detail.room.attention?.kind
       || summary.attention?.count !== detail.room.attention?.count)
 
@@ -1935,8 +1983,11 @@ export function controlAgentRoom(
 const UNSETTLED_REMOTE_STATES = new Set<AgentRoomRemoteStatus>(['prepared', 'offline', 'unknown', 'running', 'waiting-approval'])
 
 function isMessageSettled(m: AgentRoomMessage): boolean {
-  if (m.status === 'running' || m.status === 'sending' || m.status === 'waiting-approval' || m.status === 'unknown') return false
-  if (m.remote && UNSETTLED_REMOTE_STATES.has(m.remote.status)) return false
+  if (m.remote) return !UNSETTLED_REMOTE_STATES.has(m.remote.status)
+  if (isUnsettledLocalRoomStatus(m.status)) return false
+  // Unconfirmed person submissions (`unknown`) stay unsettled; post-restart recovered local agent turns (`unknown`)
+  // are terminal on Host and must never pin incremental `?after=` sync back in history.
+  if (m.author.kind !== 'agent' && m.status === 'unknown') return false
   return true
 }
 
@@ -1982,10 +2033,8 @@ registerAgentDataCache(() => {
 
 export function roomSyncKeyOf(roomId: string, summary: AgentRoomSummary | undefined): string {
   if (!summary) return roomId
-  const speakersStamp = activeSpeakersOf(summary)
-    .map(s => `${s.sessionId}:${s.activity ?? ''}:${s.toolCount ?? 0}`)
-    .join(',')
-  return `${summary.id}:${summary.revision}:${summary.liveRevision ?? 0}:${summary.memberIds.join(',')}:${speakersStamp}:${summary.attention?.kind ?? ''}:${summary.attention?.count ?? 0}`
+  const speakersStamp = activeSpeakersStamp(summary)
+  return `${summary.id}:${summary.revision}:${summary.liveRevision ?? 0}:${summary.autoRelay ? 1 : 0}:${summary.pausedReason ?? ''}:${summary.memberIds.join(',')}:${speakersStamp}:${summary.attention?.kind ?? ''}:${summary.attention?.count ?? 0}`
 }
 
 function resolveRoomCacheScope(deviceId?: string): string {
@@ -2140,6 +2189,8 @@ export function useAgentRoomDetail(
   const [syncError, setSyncError] = useState<string | undefined>(undefined)
   const [nonce, setNonce] = useState(0)
   const seqRef = useRef(0)
+  const roomIdRef = useRef(roomId)
+  roomIdRef.current = roomId
   const detailRef = useRef<AgentRoomDetail | undefined>(detail)
   detailRef.current = detail
 
@@ -2149,8 +2200,15 @@ export function useAgentRoomDetail(
 
   const setDetail = useCallback(
     (next: AgentRoomDetail) => {
+      if (next.room.id !== roomIdRef.current) {
+        const cachedOther = readCachedRoom(api, deviceId, next.room.id)?.detail
+        const mergedOther = mergeRoomDelta(cachedOther, next)
+        writeCachedRoom(api, deviceId, mergedOther, roomSyncKeyOf(mergedOther.room.id, mergedOther.room))
+        return
+      }
       setDetailState(prev => {
-        const merged = mergeRoomDelta(prev, next)
+        const base = prev?.room.id === next.room.id ? prev : readCachedRoom(api, deviceId, next.room.id)?.detail
+        const merged = mergeRoomDelta(base, next)
         writeCachedRoom(api, deviceId, merged, roomSyncKeyOf(merged.room.id, merged.room))
         return merged
       })
@@ -2263,18 +2321,32 @@ export function useAgentRoomDetail(
     const current = detailRef.current?.room.id === roomId ? detailRef.current : cached?.detail
     // Zero-RTT warm open & zero-HTTP streaming: skip GET when cached/live detail is already at or ahead of the
     // Host snapshot's structural revision, liveRevision, members, title, pause state, and attention.
-    const alreadyCaughtUp =
-      nonce === 0
+    const currentOrphaned = current !== undefined && hasOrphanedLocalRow(current)
+    const currentLiveResetToIdle = current !== undefined && latestSummary !== undefined && hasLiveResetToIdle(current, latestSummary)
+    const currentStrictlyAhead =
+      !currentOrphaned
+      && !currentLiveResetToIdle
       && current !== undefined
       && latestSummary !== undefined
-      && current.room.revision >= latestSummary.revision
-      && (current.room.liveRevision ?? 0) >= (latestSummary.liveRevision ?? 0)
-      && current.room.title === latestSummary.title
-      && current.room.pausedReason === latestSummary.pausedReason
-      && current.room.memberIds.join(',') === latestSummary.memberIds.join(',')
-      && current.room.attention?.kind === latestSummary.attention?.kind
-      && current.room.attention?.count === latestSummary.attention?.count
-    if ((nonce === 0 && cached && latestSummary && cached.syncKey === syncKey) || alreadyCaughtUp) {
+      && (current.room.revision > latestSummary.revision
+        || (current.room.revision === latestSummary.revision && (current.room.liveRevision ?? 0) > (latestSummary.liveRevision ?? 0)))
+    const alreadyCaughtUp =
+      nonce === 0
+      && !currentOrphaned
+      && !currentLiveResetToIdle
+      && current !== undefined
+      && latestSummary !== undefined
+      && (currentStrictlyAhead
+        || (current.room.revision === latestSummary.revision
+          && (current.room.liveRevision ?? 0) === (latestSummary.liveRevision ?? 0)
+          && current.room.title === latestSummary.title
+          && current.room.autoRelay === latestSummary.autoRelay
+          && current.room.pausedReason === latestSummary.pausedReason
+          && current.room.memberIds.join(',') === latestSummary.memberIds.join(',')
+          && activeSpeakersStamp(current.room) === activeSpeakersStamp(latestSummary)
+          && current.room.attention?.kind === latestSummary.attention?.kind
+          && current.room.attention?.count === latestSummary.attention?.count))
+    if ((nonce === 0 && !currentOrphaned && cached && latestSummary && cached.syncKey === syncKey) || alreadyCaughtUp) {
       setLoading(false)
       return
     }

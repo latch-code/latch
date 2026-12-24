@@ -105,6 +105,7 @@ import {
   handoffAgentRoomMember,
   isGroupedRoomContinuation,
   isRoomCodeReference,
+  isUnsettledLocalRoomStatus,
   mergeOptimisticRoomMessages,
   patchAgentRoom,
   plainRoomQuoteExcerpt,
@@ -1115,7 +1116,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
 }: MessageRowProps) {
   const remote = message.remote
   const remoteActive = Boolean(remote && (remote.status === 'prepared' || remote.status === 'running'))
-  const running = message.author.kind === 'agent' && (remote ? remoteActive : message.status === 'running' || message.status === 'sending')
+  const running = message.author.kind === 'agent' && (remote ? remoteActive : isUnsettledLocalRoomStatus(message.status))
   const remotePreparedStuck = useDelayedFlag(Boolean(remote && !remote.sessionId && remote.status === 'prepared'), 4_000)
   const agentBubbleRef = useRef<HTMLDivElement>(null)
   // Mark streaming room bubbles in the shared streaming layer so Backdrop and decorative pulses pause cleanly during generation.
@@ -1562,6 +1563,8 @@ export function AgentRoomView({
   const [optimisticMsg, setOptimisticMsg] = useState<AgentRoomMessage | null>(null)
   const [optimisticBoundAgents, setOptimisticBoundAgents] = useState<CustomAgentSummary[]>([])
   const [stoppingRemoteIds, setStoppingRemoteIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [retryingRoomAgents, setRetryingRoomAgents] = useState<ReadonlySet<string>>(() => new Set())
+  const controlInFlightRef = useRef(new Set<string>())
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const streamRef = useRef<HTMLDivElement>(null)
@@ -2147,8 +2150,8 @@ export function AgentRoomView({
     }
     for (const block of timelineDerived.timelineBlocks) {
       if (block.kind === 'dispatch') {
-        if (block.messages.some(entry => entry.message.status === 'running')) keep.push(`dispatch:${block.groupId}`)
-      } else if (block.message.status === 'running') {
+        if (block.messages.some(entry => isUnsettledLocalRoomStatus(entry.message.status))) keep.push(`dispatch:${block.groupId}`)
+      } else if (isUnsettledLocalRoomStatus(block.message.status)) {
         keep.push(roomMessageKey(block.message))
       }
     }
@@ -2397,13 +2400,31 @@ export function AgentRoomView({
   const runControl = useStableCallback(
     async (action: 'pause' | 'resume' | 'stop' | 'continue-limit' | 'retry', options?: { agentId?: string; messageId?: string }) => {
       if (!detail || !canWrite) return
+      const targetRoomId = detail.room.id
+      const lockKey = `${targetRoomId}:${action}:${options?.agentId ?? '*'}`
+      if (controlInFlightRef.current.has(lockKey)) return
+      controlInFlightRef.current.add(lockKey)
+      const retryKey = action === 'retry' && options?.agentId ? `${targetRoomId}:${options.agentId}` : undefined
+      if (retryKey) {
+        setRetryingRoomAgents(prev => (prev.has(retryKey) ? prev : new Set(prev).add(retryKey)))
+      }
       try {
-        const updated = await controlAgentRoom(api, detail.room.id, action, options)
+        const updated = await controlAgentRoom(api, targetRoomId, action, options)
         setDetail(updated)
         if (action === 'retry') void computersBridge?.syncRoomTurns?.().catch(() => {})
         void shell.refresh()
       } catch (cause) {
         shell.setToast({ text: errorMessage(cause), tone: 'error' })
+      } finally {
+        controlInFlightRef.current.delete(lockKey)
+        if (retryKey) {
+          setRetryingRoomAgents(prev => {
+            if (!prev.has(retryKey)) return prev
+            const next = new Set(prev)
+            next.delete(retryKey)
+            return next
+          })
+        }
       }
     },
   )
@@ -3052,9 +3073,17 @@ export function AgentRoomView({
                           const isLiveLocalMember =
                             msg.author.kind === 'agent'
                             && Boolean(agentInfo && !agentInfo.workComputer && memberIds.has(msg.author.agentId))
+                          const rowMayRetry =
+                            msg.status === 'failed'
+                            || msg.status === 'cancelled'
+                            || msg.status === 'unknown'
+                            || Boolean(msg.remote && msg.remote.status !== 'completed')
                           const isLiveRetryableMember =
-                            msg.author.kind === 'agent'
+                            rowMayRetry
+                            && msg.author.kind === 'agent'
                             && Boolean(agentInfo && memberIds.has(msg.author.agentId) && (!agentInfo.workComputer || canProxyRemote))
+                            && !speakingIds.has(msg.author.agentId)
+                            && !retryingRoomAgents.has(`${currentRoom.id}:${msg.author.agentId}`)
                           const currentHarnessId =
                             msg.author.kind === 'agent'
                               ? (memberEntry?.harnessOverride ?? agentInfo?.harnessId ?? msg.author.harnessId)
@@ -3074,7 +3103,7 @@ export function AgentRoomView({
                           const surfaceKind = surfaceKindByMsgId.get(msg.id) ?? 'compact'
                           const timeDivider = timeDividerByMsgId.get(msg.id)
                           const isAnchored = anchoredMessage?.id === msg.id
-                          const isSettledRow = idx < settledCutoff && msg.status !== 'running' && msg.status !== 'sending' && !isAnchored
+                          const isSettledRow = idx < settledCutoff && !isUnsettledLocalRoomStatus(msg.status) && !isAnchored
                           const msgKey = roomMessageKey(msg)
                           const rowNode = (
                             <AgentRoomMessageRow

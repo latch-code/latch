@@ -9,7 +9,14 @@ import { currentShell, type ShellComputers } from '../../core/shell.ts'
 import { useDelayedFlag } from '../../hooks/useSteady.ts'
 import { AgentAvatar } from '../AgentAvatar.tsx'
 import type { RoomInspectTarget } from './AgentRoomDrawer.tsx'
-import { computerBadgeOf, formatDurationCompact, remoteStatusLabel, ROOM_COPY, type RoomComputerBadge } from './roomsModel.ts'
+import {
+  computerBadgeOf,
+  formatDurationCompact,
+  isUnsettledLocalRoomStatus,
+  remoteStatusLabel,
+  ROOM_COPY,
+  type RoomComputerBadge,
+} from './roomsModel.ts'
 
 /** Compact machine/SSH pill showing where a remote Agent runs and whether that computer is online. */
 export const RoomRemoteBadge = memo(function RoomRemoteBadge({ badge }: { badge: RoomComputerBadge }) {
@@ -221,9 +228,13 @@ export const RoomDispatchCard = memo(
     const allDone = doneCount === messages.length && messages.length > 0
     const hasRemote = messages.some(item => Boolean(item.message.remote))
     const hasAnyRunning =
-      messages.some(item => !item.message.remote && (item.message.status === 'running' || item.message.status === 'sending'))
+      messages.some(item => !item.message.remote && isUnsettledLocalRoomStatus(item.message.status))
       || messages.some(
-        item => Boolean(item.message.remote) && (item.message.remote!.status === 'running' || item.message.remote!.status === 'prepared'),
+        item =>
+          Boolean(item.message.remote)
+          && (item.message.remote!.status === 'running'
+            || item.message.remote!.status === 'waiting-approval'
+            || item.message.remote!.status === 'prepared'),
       )
 
     const invokeRemote = async (action: 'dispatch' | 'retry' | 'refresh', message: AgentRoomMessage) => {
@@ -422,7 +433,7 @@ export const RoomDispatchCard = memo(
                           {ROOM_COPY.viewProcess}
                         </button>
                       )}
-                      {localRunning && canWrite && (
+                      {(localRunning || localWaiting) && canWrite && (
                         <button type="button" className="agent-room-subtle-link" onClick={() => onStopMember(author.agentId)}>
                           {ROOM_COPY.stop}
                         </button>
