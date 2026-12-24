@@ -10,19 +10,29 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import type { ExitInfo } from '../src/wires/process.ts'
 
-/** Set while a test wants the watcher's own start to fail. */
-const broken = vi.hoisted(() => ({ lifeline: false }))
+/** Set while a test wants the watcher's own start to fail: its shell is not there, or the system has no descriptors left. */
+const broken = vi.hoisted(() => ({ lifeline: false as false | 'missing' | 'descriptors' }))
 vi.mock('node:child_process', async original => {
   const actual = await original<typeof import('node:child_process')>()
-  const failing = ((command: string, ...rest: unknown[]) =>
+  const { EventEmitter } = await import('node:events')
+  const failing = ((command: string, ...rest: unknown[]) => {
+    if (broken.lifeline === 'descriptors' && command === '/bin/sh') {
+      // What Node hands back when the start ran out of descriptors: a child without pid or pipes, and the cause later.
+      const child = Object.assign(new EventEmitter(), { pid: undefined, stdin: undefined, stdout: undefined, stderr: undefined })
+      process.nextTick(() =>
+        child.emit('error', Object.assign(new Error('spawn /bin/sh EMFILE'), { code: 'EMFILE', syscall: 'spawn /bin/sh' })),
+      )
+      return child
+    }
     // A shell that is not there fails as a start does that the system refuses: later, as an event.
-    Reflect.apply(actual.spawn, undefined, [
-      broken.lifeline && command === '/bin/sh' ? '/nonexistent/sh' : command,
+    return Reflect.apply(actual.spawn, undefined, [
+      broken.lifeline === 'missing' && command === '/bin/sh' ? '/nonexistent/sh' : command,
       ...rest,
-    ])) as typeof actual.spawn
+    ])
+  }) as typeof actual.spawn
   return { ...actual, spawn: failing }
 })
-const { AgentProcess } = await import('../src/wires/process.ts')
+const { LIFELINE_SCRIPT } = await import('../src/wires/process.ts')
 
 const TSX_LOADER = pathToFileURL(resolve('node_modules/tsx/dist/loader.mjs')).href
 const HOST = fileURLToPath(new URL('./fixtures/lifeline-host.mjs', import.meta.url))
@@ -144,11 +154,52 @@ posix('leaves every stop of a living Host as it was: its signals, its waits and 
   }
 })
 
-posix('starts the agent without a watcher when the watcher cannot start, and says so once', async () => {
-  broken.lifeline = true
+posix('sends SIGTERM and stops there where it has no `sleep` to count the grace with', { timeout: 15_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-lifeline-'))
+  // A group of its own whose leader ignores SIGTERM, as the watcher's argument names one.
+  const stubborn = spawn(
+    process.execPath,
+    ['-e', `process.on('SIGTERM', () => console.log('term')); console.log('up'); setInterval(() => {}, 1000)`],
+    { stdio: ['ignore', 'pipe', 'ignore'], detached: true },
+  )
+  onTestFinished(async () => {
+    try {
+      process.kill(-stubborn.pid!, 'SIGKILL')
+    } catch {
+      /* Already gone. */
+    }
+    await rm(root, { recursive: true, force: true })
+  })
+  const lines = createInterface({ input: stubborn.stdout })[Symbol.asyncIterator]()
+  expect((await lines.next()).value).toBe('up')
+  // The watcher's own script, with a PATH in which nothing is found.
+  const watcher = spawn('/bin/sh', ['-c', LIFELINE_SCRIPT, 'latch-agent-lifeline', String(stubborn.pid)], {
+    cwd: '/',
+    env: { PATH: root },
+    stdio: ['pipe', 'ignore', 'ignore'],
+  })
+  const began = performance.now()
+  // The Host is gone: the pipe ends with nothing said on it.
+  watcher.stdin.end()
+  const [code] = (await once(watcher, 'exit')) as [number | null]
+  expect(code).toBe(0)
+  // It did not go round a loop that cannot wait.
+  expect(performance.now() - began).toBeLessThan(1_500)
+  expect((await lines.next()).value).toBe('term')
+  // No SIGKILL without a grace: the group is as SIGTERM left it.
+  await new Promise(resolve => setTimeout(resolve, 300))
+  expect(alive(stubborn.pid!)).toBe(true)
+})
+
+/** Starts two agents while the watcher cannot start, and what the Host's log got. */
+async function withoutWatcher(how: 'missing' | 'descriptors') {
+  broken.lifeline = how
   onTestFinished(() => {
     broken.lifeline = false
   })
+  // A fresh copy of the module: it logs a watcher's failure once for the whole process.
+  vi.resetModules()
+  const { AgentProcess } = await import('../src/wires/process.ts')
   const logged: string[] = []
   const start = () => {
     const records: unknown[] = []
@@ -170,10 +221,23 @@ posix('starts the agent without a watcher when the watcher cannot start, and say
   const first = start()
   const second = start()
   for (const { records } of [first, second]) await vi.waitFor(() => expect(records).toEqual([{ up: true }]), { timeout: 5_000 })
+  return { logged, first }
+}
+
+posix('starts the agent without a watcher when the watcher cannot start, and says so once', async () => {
+  const { logged, first } = await withoutWatcher('missing')
   expect(logged).toHaveLength(1)
   expect(logged[0]).toContain('看护进程')
   // What the system said goes through the definition's redaction like everything else in that log.
   expect(logged[0]).toContain('[redacted]')
   expect(logged[0]).not.toContain('/nonexistent/sh')
+  expect(await first.agent.stop('stop', 2_000)).toMatchObject({ reason: 'stop', code: 0 })
+})
+
+posix('says what the system said when the watcher’s start left it without a pipe, not what Latch tripped over', async () => {
+  const { logged, first } = await withoutWatcher('descriptors')
+  expect(logged).toHaveLength(1)
+  expect(logged[0]).toContain('看护进程')
+  expect(logged[0]).toContain('EMFILE')
   expect(await first.agent.stop('stop', 2_000)).toMatchObject({ reason: 'stop', code: 0 })
 })
