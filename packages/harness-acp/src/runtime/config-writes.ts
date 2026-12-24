@@ -4,7 +4,14 @@
  * never answered. `AgentRuntime.setConfig` decides which way a write goes.
  */
 import { isDeepStrictEqual } from 'node:util'
-import { LADDER_MODE, modelIdKey, parseModelChoice, type ModelChoice, type SessionConfigOption } from '@latch-code/protocol'
+import {
+  AUTO_CONTINUE_CONFIG_ID,
+  LADDER_MODE,
+  modelIdKey,
+  parseModelChoice,
+  type ModelChoice,
+  type SessionConfigOption,
+} from '@latch-code/protocol'
 import { AppError, type ConfigReading, type ModelRoute, type SetConfigOptions } from '@latch-code/sdk'
 import { clip, modelName } from '../mapping.ts'
 import type { LaunchFolders } from '../permission.ts'
@@ -309,6 +316,10 @@ export class ConfigReads {
   async readConfig(sessionId: string, configId: string, value: string): Promise<ConfigReading> {
     await this.host.ready()
     const task = this.host.task(sessionId)
+    if (configId === AUTO_CONTINUE_CONFIG_ID) {
+      const currentValue = task.acp.autoContinue ? 'true' : 'false'
+      return { kind: 'read', currentValue, asked: currentValue === value }
+    }
     const choice = parseModelChoice(value)
     const chosen = choice && task.config?.find(option => option.id === configId && option.category === 'model')
     if (choice && chosen) return this.host.routeMoves.readRoute(task, chosen, choice)

@@ -1126,6 +1126,7 @@ export class HarnessHub implements Bridge {
       usageReport,
       steerAttachments,
       startChoices: reportedChoices,
+      autoContinue,
       ...rest
     } = head
     const usage =
@@ -1147,6 +1148,7 @@ export class HarnessHub implements Bridge {
       ...(standard && requestContext ? { requestContext } : {}),
       ...(standard && contextSteps ? { contextSteps } : {}),
       ...(acp && contextEvents ? { contextEvents } : {}),
+      ...(acp && autoContinue === true ? { autoContinue: true as const } : {}),
       ...(usage ? { usageReport: usage } : {}),
       ...(skills ? { skills, ...(skillsTruncated === true ? { skillsTruncated: true as const } : {}) } : {}),
       ...(startChoices ? { startChoices } : {}),

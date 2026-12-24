@@ -8,6 +8,7 @@ const COPY = defineCopy(
     providers: '打开设置 › 模型服务',
     continue: '在新会话中继续',
     reseed: '带文字记录重新开始',
+    'continue-turn': '继续生成',
   },
   {
     retry: 'Retry',
@@ -16,18 +17,19 @@ const COPY = defineCopy(
     providers: 'Open Settings › Model services',
     continue: 'Continue in new session',
     reseed: 'Start over with a text record',
+    'continue-turn': 'Continue generating',
   },
 )
 /**
  * The one next step a failure offers, chosen by the error code the Host recorded or answered with (`Message.errorCode`,
  * `ApiError.code`). The failure's own text is the reason; an unknown or absent code offers 重试.
  */
-export type FailureAction = 'retry' | 'harness' | 'model' | 'providers' | 'continue' | 'reseed' | 'none'
+export type FailureAction = 'retry' | 'harness' | 'model' | 'providers' | 'continue' | 'reseed' | 'continue-turn' | 'none'
 /**
- * The steps a device takes rather than resend the turn: open something here, or (`reseed`) start a new native session on
- * the account the session runs as, with the Host's text record.
+ * The steps a device takes rather than resend the turn: open something here, (`reseed`) start a new native session on
+ * the account the session runs as with the Host's text record, or (`continue-turn`) continue a truncated turn in place.
  */
-export type FailureStep = 'harness' | 'model' | 'providers' | 'reseed'
+export type FailureStep = 'harness' | 'model' | 'providers' | 'reseed' | 'continue-turn'
 
 /** The Harness's command, version or definition stopped it: the fix is in 设置 › Harness. */
 const HARNESS = new Set([
@@ -62,6 +64,8 @@ const CONTINUE = new Set(['harness-session-lost', 'permission-drift', 'project-c
  * signatures): a new native session with the text record goes on.
  */
 const RESEED = new Set(['native-session-rejected'])
+/** Output hit single-turn length or turn-request limit: continue generating in the same session without discarding partial output. */
+const CONTINUE_TURN = new Set(['model-incomplete'])
 /** Already offered elsewhere: the project recovery panel, or nothing can be sent here. */
 const NONE = new Set(['workspace-changed', 'session-read-only', 'agent-deleted'])
 
@@ -72,6 +76,7 @@ export function failureAction(code: string | undefined): FailureAction {
   if (PROVIDERS.has(code)) return 'providers'
   if (CONTINUE.has(code)) return 'continue'
   if (RESEED.has(code)) return 'reseed'
+  if (CONTINUE_TURN.has(code)) return 'continue-turn'
   if (NONE.has(code)) return 'none'
   return 'retry'
 }
@@ -94,5 +99,8 @@ export const FAILURE_ACTION_LABEL: Record<Exclude<FailureAction, 'none'>, string
   },
   get reseed() {
     return COPY.reseed
+  },
+  get 'continue-turn'() {
+    return COPY['continue-turn']
   },
 }

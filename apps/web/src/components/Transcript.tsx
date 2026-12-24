@@ -875,8 +875,8 @@ function failureStep(
   if (message.role !== 'system' || message.state !== 'failed') return undefined
   const kind = failureAction(message.errorCode)
   if (kind === 'none') return { kind, label: '', run: () => {} }
-  // A new native session goes on from the session as it is now: only the latest turn offers it.
-  if (kind === 'reseed' && !latest) return undefined
+  // A new native session or in-place continuation goes on from the session as it is now: only the latest turn offers it.
+  if ((kind === 'reseed' || kind === 'continue-turn') && !latest) return undefined
   if (kind === 'continue') return onContinue ? { kind, label: FAILURE_ACTION_LABEL.continue, run: onContinue } : undefined
   if (kind === 'retry' || !onStep?.has(kind)) return undefined
   return { kind, label: FAILURE_ACTION_LABEL[kind], run: () => onStep.take(kind) }

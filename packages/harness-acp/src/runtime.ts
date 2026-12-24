@@ -1,6 +1,8 @@
 import { RunFileTracking, recordFileOutputs } from '@latch-code/core/file-tracking'
 import {
+  AUTO_CONTINUE_CONFIG_ID,
   CONTEXT_WINDOW_HISTORY_LIMIT,
+  CONTINUATION_PROMPT,
   currentTurnPlan,
   fileMentionContext,
   GENERATIVE_UI_EXAMPLES,
@@ -8,6 +10,7 @@ import {
   GENERATIVE_UI_GUIDE,
   PLUGIN_CREATION_GUIDE,
   LADDER_MODE,
+  RESEED_CONFIG_ID,
   isRetiredAgentPreset,
   modelIdKey,
   parseModelChoice,
@@ -937,6 +940,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         ...(task.config?.length ? { config: task.config } : {}),
         ...(task.acp.startConfig?.length ? { startChoices: task.acp.startConfig } : {}),
         ...(task.acp.contextCleared ? { contextCleared: true as const } : {}),
+        ...(task.acp.autoContinue ? { autoContinue: true as const } : {}),
       }),
     )
   }
@@ -2222,6 +2226,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   async classifyConfigChange(sessionId: string, configId: string, value: string): Promise<ConfigChangeClass> {
     await this.ready()
     const task = this.task(sessionId)
+    if (configId === AUTO_CONTINUE_CONFIG_ID) return 'neutral'
     const option = task.config?.find(item => item.id === configId)
     if (!option) throw new AppError(404, 'config-not-found', '该会话没有这个设置项')
     if (!isModeOption(task, option)) return 'neutral'
@@ -2236,7 +2241,24 @@ export class AgentRuntime implements Bridge, SizedBridge {
       await this.ready()
       this.assertNotChecking(sessionId)
       const task = this.task(sessionId)
-      const option = task.config?.find(item => item.id === configId)
+      if (configId === AUTO_CONTINUE_CONFIG_ID && !options.account) {
+        if (value !== 'true' && value !== 'false') throw new AppError(400, 'config-value-invalid', '设置值不在可选范围内')
+        this.assertUsable(task)
+        options.authorize?.()
+        reach.sent = true
+        if (value === 'true') task.acp.autoContinue = true
+        else delete task.acp.autoContinue
+        this.touch(task, 'soon', { messagesUnchanged: true })
+        this.mark(task.summary.id)
+        this.notify(sessionId)
+        await this.flush()
+        return
+      }
+      const option =
+        task.config?.find(item => item.id === configId)
+        ?? (configId === RESEED_CONFIG_ID && options.account?.reseed === true
+          ? { id: RESEED_CONFIG_ID, name: '模型', category: 'model', currentValue: value, options: [{ value, name: value }] }
+          : undefined)
       if (!option) throw new AppError(404, 'config-not-found', '该会话没有这个设置项')
       mode = isModeOption(task, option)
       if (mode) this.modeWrites.add(sessionId)
@@ -2440,24 +2462,23 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const id = task.summary.id
     const name = accountName(this.context)
     const move = options.account!
-    // The SDK has only an ephemeral store. Starting anew on this identity grants no account or model change.
+    const fromAccount = task.acp.account
+    const toAccount = move.id === this.agent.id ? undefined : move.id
+    const syntheticReseed = option.id === RESEED_CONFIG_ID
+    // Starting anew on the same identity (`reseed`) grants no account or model change, so every ACP Harness may recover here.
     const recoverHere =
-      this.selection.profile?.wire === 'cursor'
-      && move.reseed === true
+      move.reseed === true
       && !move.sameStore
-      && move.id === this.agent.id
-      && !task.acp.account
+      && fromAccount === toAccount
       && !task.acp.route
       && option.currentValue === value
       && !!move.seed
     if (!this.selection.profile?.accountSwitch && !recoverHere)
       throw new AppError(409, 'account-switch-unsupported', `${name} 的会话不能换账号，新开一个会话。`)
     if (option.category !== 'model') throw new AppError(400, 'config-value-invalid', '设置值不在可选范围内')
-    const fromAccount = task.acp.account
-    const toAccount = move.id === this.agent.id ? undefined : move.id
     const binding = this.bindingOf(toAccount)
     const toName = binding?.name ?? name
-    const choice = parseModelChoice(value)
+    const choice = syntheticReseed ? undefined : parseModelChoice(value)
     if (choice?.kind === 'service') throw new AppError(400, 'config-value-invalid', '换账号时只能选这个账号自己的模型。')
     const from = task.acp.route
     if (choice?.kind === 'own' ? !from : from !== undefined) throw new AppError(400, 'config-value-invalid', '设置值不在可选范围内')
@@ -2474,7 +2495,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     // A seed of a fork or an import still waits for the first message, which is what carries it.
     if (task.acp.seed !== undefined && task.acp.seedFrom === undefined)
       throw new AppError(409, 'task-seed-pending', '会话的第一条消息发出后才能换账号。')
-    const wanted = choice?.kind === 'own' ? choice.value : value
+    const wanted = syntheticReseed ? '' : choice?.kind === 'own' ? choice.value : value
     const own = leaving ? (this.state.catalogue?.options.find(item => item.category === 'model') ?? option) : option
     // Another account can offer models this one does not: the Host checks them against that account's list, and the
     // move is refused and undone below when the new process does not land on the model.
@@ -2552,7 +2573,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const carry = sameStore && leaving && gateway?.carriesAcrossLogin === true
     const targetAccount = this.accountMoves.accountCatalogue(toAccount)
     const deferred =
-      !carry && targetAccount.catalogue
+      !syntheticReseed && !carry && targetAccount.catalogue
         ? resolveAccountConfig(this.context, task, targetAccount.catalogue, wanted, {
             toName,
             customModels: targetAccount.customModels,
@@ -2749,16 +2770,17 @@ export class AgentRuntime implements Bridge, SizedBridge {
         }
       }
       const modelOption = leaving ? own : option
-      const modelChoice = wanted
-        ? [
-            {
-              configId: modelOption.id,
-              value: wanted,
-              category: 'model' as const,
-              label: modelOption.options.find(item => item.value === wanted)?.name ?? wanted,
-            },
-          ]
-        : []
+      const modelChoice =
+        !syntheticReseed && wanted
+          ? [
+              {
+                configId: modelOption.id,
+                value: wanted,
+                category: 'model' as const,
+                label: modelOption.options.find(item => item.value === wanted)?.name ?? wanted,
+              },
+            ]
+          : []
       if (kept.length + modelChoice.length) acp.startConfig = [...kept, ...modelChoice]
       else delete acp.startConfig
       this.mark(id)
@@ -2768,7 +2790,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const current = this.task(id)
       const now = current.config?.find(item => item.category === 'model')
       const leftValue = before.config?.find(item => item.category === 'model')?.currentValue
-      const landed = wanted ? now?.currentValue === wanted : !leaving || now === undefined || now.currentValue !== leftValue
+      const landed = syntheticReseed
+        ? true
+        : wanted
+          ? now?.currentValue === wanted
+          : !leaving || now === undefined || now.currentValue !== leftValue
       if (!landed) throw new AppError(409, 'model-unverified', `${toName} 没有换到所选模型。`)
       if (sameStore && !carry && before.acpSessionId !== undefined && current.acp.acpSessionId !== before.acpSessionId)
         throw new AppError(409, 'harness-session-lost', `${toName} 没有接上原来的会话。`)
@@ -3721,7 +3747,61 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
       if (brief) this.briefSent(run, brief)
       if (note) this.noteSent(run, note)
-      const result = run.promptTurn ? await awaitPromptTurn(run.promptTurn) : await answer
+      let result = run.promptTurn ? await awaitPromptTurn(run.promptTurn) : await answer
+      const AUTO_CONTINUE_MAX = 3
+      let continuations = 0
+      while (
+        continuations < AUTO_CONTINUE_MAX
+        && !run.cancelRequested
+        && !this.closed
+        && !run.recordConsultationGuard
+        && !binding.live.wire.stopping
+        && this.lives.get(run.taskId) === binding.live
+        && this.state.tasks[run.taskId]?.acp.autoContinue === true
+        && !this.state.tasks[run.taskId]?.acp.drift
+        && this.requests.openApprovals(run.taskId).length === 0
+        && promptResult.safeParse(result).data?.stopReason === 'max_tokens'
+      ) {
+        const latestTask = this.state.tasks[run.taskId]
+        if (!latestTask) break
+        const subTokens = addTurnTokens(run.promptTurn?.usage, promptAnswerTokens(this.context, result))
+        if (this.selection.profile?.usageScope === 'turn') {
+          run.continuationUsage = addTurnTokens(run.continuationUsage, subTokens)
+        } else if (subTokens) {
+          run.continuationUsage = subTokens
+        }
+        continuations++
+        run.promptSettled = false
+        stopInPromptSubagentPoll(run)
+        if (run.segment) this.updateAppliers.settleSegment(run, latestTask, 'completed')
+        latestTask.messages.push({
+          id: randomUUID(),
+          role: 'system',
+          text: `输出达到单次长度上限，正在自动续写（${continuations}/${AUTO_CONTINUE_MAX}）…`,
+          createdAt: this.now(),
+        })
+        this.touch(latestTask, 'soon', { staticUnchanged: true })
+        this.mark(run.taskId, { keepCaches: true })
+        this.phase(run, 'model')
+        this.notify(run.taskId)
+        const nextPromptTurn = this.selection.profile?.promptSteer ? ({} as PromptTurn) : undefined
+        const nextAnswer: Promise<unknown> = binding.live.wire.request(
+          'session/prompt',
+          { sessionId: binding.acpSessionId, prompt: [{ type: 'text', text: CONTINUATION_PROMPT }] },
+          undefined,
+          undefined,
+          nextPromptTurn || this.selection.profile?.reactiveSubagentWakeup
+            ? nextResult => this.onPromptResult(run, nextAnswer, nextResult)
+            : undefined,
+        )
+        if (nextPromptTurn) {
+          nextPromptTurn.current = nextAnswer
+          run.promptTurn = nextPromptTurn
+        } else {
+          delete run.promptTurn
+        }
+        result = run.promptTurn ? await awaitPromptTurn(run.promptTurn) : await nextAnswer
+      }
       run.promptSettled = true
       stopInPromptSubagentPoll(run)
       status = this.outcome(run, result, notes)
@@ -3811,7 +3891,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.quotaReads.askQuota(run.live, true)
     this.accountTurnEnded(run)
     const parsed = promptResult.safeParse(result)
-    this.usageAccounting.recordReportedTokens(run, addTurnTokens(run.promptTurn?.usage, promptAnswerTokens(this.context, result)))
+    const subTokens = addTurnTokens(run.promptTurn?.usage, promptAnswerTokens(this.context, result))
+    const totalTokens =
+      this.selection.profile?.usageScope === 'turn' ? addTurnTokens(run.continuationUsage, subTokens) : (subTokens ?? run.continuationUsage)
+    this.usageAccounting.recordReportedTokens(run, totalTokens)
     const stopReason = parsed.success ? parsed.data.stopReason : undefined
     // The Host's own stop is no cancel by anyone: the turn was interrupted, whatever the agent answered.
     if (run.cancelRequested && (this.closed || run.hostStopped) && run.sent) {
@@ -3833,12 +3916,18 @@ export class AgentRuntime implements Bridge, SizedBridge {
         return 'idle'
       case 'cancelled':
         return 'cancelled'
-      case 'max_tokens':
-        notes.push('模型输出达到长度上限，回复可能不完整。')
+      case 'max_tokens': {
+        const note = '模型输出达到长度上限，回复可能不完整。'
+        run.failure = { note, code: 'model-incomplete' }
+        notes.push(note)
         return 'failed'
-      case 'max_turn_requests':
-        notes.push(`已达到 ${name} 的单轮请求上限，本轮提前结束。`)
+      }
+      case 'max_turn_requests': {
+        const note = `已达到 ${name} 的单轮请求上限，本轮提前结束。`
+        run.failure = { note, code: 'model-incomplete' }
+        notes.push(note)
         return 'failed'
+      }
       case 'refusal':
         notes.push('模型拒绝继续处理本轮请求。')
         return 'failed'
@@ -3872,7 +3961,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
   failure(run: Run, error: unknown, notes: string[]): TaskStatus {
     const name = this.runAccountName(run)
     if (run.sent) {
-      this.usageAccounting.recordReportedTokens(run, addTurnTokens(run.promptTurn?.usage, promptErrorTokens(error)))
+      const errTokens = addTurnTokens(run.promptTurn?.usage, promptErrorTokens(error))
+      const totalTokens =
+        this.selection.profile?.usageScope === 'turn'
+          ? addTurnTokens(run.continuationUsage, errTokens)
+          : (errTokens ?? run.continuationUsage)
+      this.usageAccounting.recordReportedTokens(run, totalTokens)
       this.accountTurnEnded(run)
     }
     const hideOutput = run.sensitiveOutput || run.attachments?.length
@@ -3924,9 +4018,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (run.live && !this.state.tasks[run.taskId]?.acp.route)
         this.quotaReads.noteQuota(run.live, this.selection.profile?.quota?.error?.(error.data, this.clock()))
       const said = hideOutput ? `${name} 未能处理本轮附件请求。` : `${name} 返回错误：${clip(this.redact(agentErrorText(error)), 1000)}`
-      // A client offers to start over with the text record (`reseed`) where an account move can do that.
-      if (this.selection.profile?.accountSwitch && nativeHistoryRejected(error))
-        run.failure = { note: said, code: 'native-session-rejected' }
+      // A client offers to start over with the text record (`reseed`) where in-place text recovery is supported.
+      if (nativeHistoryRejected(error)) run.failure = { note: said, code: 'native-session-rejected' }
       notes.push(said)
       return 'failed'
     }

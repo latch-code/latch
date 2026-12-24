@@ -48,7 +48,16 @@ export interface RowSnapshot {
 /** What `detail` keeps between reads until the session's static revision moves. */
 export type DetailStaticFields = Pick<
   DriverTaskDetail,
-  'usageReport' | 'contextEvents' | 'commands' | 'skills' | 'skillsTruncated' | 'plan' | 'config' | 'startChoices' | 'contextCleared'
+  | 'usageReport'
+  | 'contextEvents'
+  | 'commands'
+  | 'skills'
+  | 'skillsTruncated'
+  | 'plan'
+  | 'config'
+  | 'startChoices'
+  | 'contextCleared'
+  | 'autoContinue'
 >
 
 export type AcpTask = AcpTaskOf<StoredRow>
@@ -318,6 +327,8 @@ export interface Run {
   steersSinceOutput?: Set<string>
   /** Active `session/prompt` handoff state for harnesses whose concurrent `session/prompt` steers the turn (`promptSteer`). */
   promptTurn?: PromptTurn
+  /** Usage observed on earlier `max_tokens` continuation sub-prompts within this turn. */
+  continuationUsage?: TurnTokens
   /** Gateway requests of the process when the prompt was sent, for a session on a route. */
   gatewayMark?: number
   /**

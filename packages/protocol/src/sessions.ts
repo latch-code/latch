@@ -966,6 +966,10 @@ export interface RequestContextBytes {
   toolResults: number
 }
 
+export const AUTO_CONTINUE_CONFIG_ID = '~auto_continue'
+export const RESEED_CONFIG_ID = '~reseed'
+export const CONTINUATION_PROMPT = '请紧接上一条输出截断处继续完成，不要重复已经输出的内容。'
+
 export const CONTEXT_STEP_LIMIT = 32
 export const CONTEXT_TOOL_CONTRIBUTION_LIMIT = 5
 
@@ -1092,6 +1096,8 @@ export interface TaskDetail {
    * start: the next prompt starts a new context whether or not it asks.
    */
   contextCleared?: true
+  /** When enabled on an ACP session, `max_tokens` output truncation automatically continues up to 3 times per turn. */
+  autoContinue?: true
   /**
    * 「操控这台 Mac」 is in use: this session's agent holds a bridge to that server now; 停 ends it. `stopping`: 停 ended
    * the bridge while a call it sent may still be running in the driver's daemon, which closing the bridge does not cancel.

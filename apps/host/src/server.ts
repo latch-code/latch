@@ -119,8 +119,10 @@ import { resultContent, sessionOwner as taskOwner } from './agent-activity.ts'
 import { agentPluginRevision } from './agent-revisions.ts'
 import { executionBuildRevision } from './execution-build.ts'
 import {
+  AUTO_CONTINUE_CONFIG_ID,
   BUILTIN_DEFAULT_MODE,
   LADDER_MODE,
+  RESEED_CONFIG_ID,
   TEAM_LIMITS,
   TEAM_PRESET_ID,
   teamSplitGuide,
@@ -22607,32 +22609,32 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const moveAccount = async (before: (context?: ConfigBegin) => Promise<void>) => {
           const detail = await hub!.detail(id)
           const option = detail.config?.find(row => row.id === input.configId)
-          if (option?.category !== 'model') throw new AppError(404, 'config-not-found', '该会话没有这个设置项。')
+          const syntheticReseed = !option && input.configId === RESEED_CONFIG_ID && input.reseed === true
+          if (!syntheticReseed && option?.category !== 'model') throw new AppError(404, 'config-not-found', '该会话没有这个设置项。')
           const ownerId = detail.summary.harnessId
           const agents = config.settings().agents
           const ownerRecord = agents.find(agent => agent.id === ownerId)
           const models = hub!.info(ownerId)?.capabilities.models
+          const fromId = detail.summary.account ?? ownerId
+          const toId = input.account ?? fromId
           const recoverHere =
             models?.textRecovery === true
             && input.reseed === true
             && !detail.summary.modelRoute
-            && (input.account ?? ownerId) === ownerId
-            && !detail.summary.account
-            && input.value === option.currentValue
-          if ((!models?.accountSwitch && !recoverHere) || !ownerRecord?.presetId)
+            && toId === fromId
+            && (syntheticReseed || input.value === option!.currentValue)
+          if (!ownerRecord || (!recoverHere && (!models?.accountSwitch || !ownerRecord.presetId)))
             throw new AppError(409, 'account-switch-unsupported', '这个会话不能换账号，新开一个会话。')
-          if (parseModelChoice(input.value)?.kind === 'service')
+          if (!syntheticReseed && parseModelChoice(input.value)?.kind === 'service')
             throw new AppError(400, 'config-value-invalid', '换账号时只能选这个账号自己的模型。')
-          const fromId = detail.summary.account ?? ownerId
-          const toId = input.account ?? fromId
           const target = agents.find(agent => agent.id === toId)
-          if (!target || target.presetId !== ownerRecord.presetId)
+          if (!target || (!recoverHere && target.presetId !== ownerRecord.presetId))
             throw new AppError(400, 'account-invalid', '只能换到同一个 Harness 的其他账号。')
           if (!target.enabled || hub!.info(toId)?.status !== 'ready')
             throw new AppError(409, 'harness-account-unavailable', `${target.name} 现在不可用，请换一个账号。`)
           // The model is the target account's own: checked against its list when that account has reported one.
-          const picked = parseModelChoice(input.value)
-          const wanted = picked?.kind === 'own' ? picked.value : input.value
+          const picked = syntheticReseed ? undefined : parseModelChoice(input.value)
+          const wanted = syntheticReseed ? undefined : picked?.kind === 'own' ? picked.value : input.value
           const targetInfo = toId !== fromId ? hub!.info(toId) : undefined
           const targetModels = targetInfo?.catalogue?.options.find(item => item.category === 'model')
           if (
@@ -22663,7 +22665,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           })
           try {
             // The value before, as the receipt keys it: 核对 then tells a move that did not happen from one that did.
-            await before({ ...(input.reseed ? {} : { prior: receiptValue({ value: option.currentValue }, fromId) }), auditSeq: seq })
+            await before({
+              ...(input.reseed ? {} : { prior: receiptValue({ value: option!.currentValue }, fromId) }),
+              auditSeq: seq,
+            })
             stillAllowed()
             await hub!.setConfig(id, input.configId, input.value, {
               authorize: authority,
@@ -22692,20 +22697,28 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const change = await hub!.classifyConfigChange(id, input.configId, input.value)
           // The value before the change: what 核对 reads back when the change did not apply.
           let prior: string | undefined
+          const isAutoContinue = input.configId === AUTO_CONTINUE_CONFIG_ID
+          if (isAutoContinue && input.value !== 'true' && input.value !== 'false') {
+            throw new AppError(400, 'config-value-invalid', '设置值不在可选范围内。')
+          }
           if (input.requestId) {
-            const current = await hub!.detailHead(id),
-              selectedOption = current.config?.find(row => row.id === input.configId)
-            if (!selectedOption) throw new AppError(404, 'config-not-found', '该会话没有这个设置项。')
-            if (
-              !selectedOption.options.some(row => row.value === input.value)
-              && !(
-                selectedOption.category === 'model'
-                && !current.summary.modelRoute
-                && hub!.info(current.summary.account ?? current.summary.harnessId)?.customModels?.includes(input.value)
+            const current = await hub!.detailHead(id)
+            if (isAutoContinue) {
+              prior = current.autoContinue === true ? 'true' : 'false'
+            } else {
+              const selectedOption = current.config?.find(row => row.id === input.configId)
+              if (!selectedOption) throw new AppError(404, 'config-not-found', '该会话没有这个设置项。')
+              if (
+                !selectedOption.options.some(row => row.value === input.value)
+                && !(
+                  selectedOption.category === 'model'
+                  && !current.summary.modelRoute
+                  && hub!.info(current.summary.account ?? current.summary.harnessId)?.customModels?.includes(input.value)
+                )
               )
-            )
-              throw new AppError(400, 'config-value-invalid', '设置值不在可选范围内。')
-            prior = selectedOption.currentValue
+                throw new AppError(400, 'config-value-invalid', '设置值不在可选范围内。')
+              prior = selectedOption.currentValue
+            }
           }
           const apply = async () => {
             // A change, including an unconfirmed write, ends this turn's consultation authority. Receipt reads never reach here.
@@ -22715,7 +22728,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               authority()
               const actual = await hub!.detailHead(id)
               authority()
-              if (!actual.config?.some(row => row.id === input.configId && row.currentValue === input.value))
+              const landed = isAutoContinue
+                ? (actual.autoContinue === true ? 'true' : 'false') === input.value
+                : actual.config?.some(row => row.id === input.configId && row.currentValue === input.value) === true
+              if (!landed)
                 throw new AppError(503, 'config-outcome-unknown', 'Agent 尚未确认采用所选配置，请查询原请求。')
             }
           }

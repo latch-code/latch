@@ -1412,6 +1412,25 @@ async function prompt({ sessionId, prompt: blocks }) {
     }
     update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value }, ...(messageId ? { messageId } : {}) })
   }
+  if (keyword !== 'max-tokens' && session.maxTokensRemaining !== undefined) {
+    const step = (session.maxTokensStep ?? 1) + 1
+    if (session.maxTokensRemaining > 0) {
+      session.maxTokensStep = step
+      session.maxTokensRemaining--
+      touched.add(sessionId)
+      save()
+      say(`partial-${step}`)
+      session.history.push({ role: 'assistant', text: reply.join('') })
+      return { stopReason: 'max_tokens' }
+    }
+    delete session.maxTokensRemaining
+    delete session.maxTokensStep
+    touched.add(sessionId)
+    save()
+    say(`complete-${step}`)
+    session.history.push({ role: 'assistant', text: reply.join('') })
+    return END
+  }
   const think = value =>
     update(
       sessionId,
@@ -2821,6 +2840,21 @@ const scenarios = {
     return END
   },
   refuse: () => ({ stopReason: 'refusal' }),
+  'reject-history': () => {
+    throw rpcError(-32603, 'Internal error: invalid_encrypted_content in reasoning item')
+  },
+  // `max-tokens [count]`: streams partial output and stops with `max_tokens` for `count` prompts on this session (default 1),
+  // then completes with `end_turn` on the next prompt (such as an automatic or manual continuation).
+  'max-tokens': ({ sessionId, argument, say }) => {
+    const total = Math.max(1, Number.parseInt(argument || '1', 10) || 1)
+    const state = (sessions[sessionId] ??= {})
+    state.maxTokensRemaining = total - 1
+    state.maxTokensStep = 1
+    touched.add(sessionId)
+    save()
+    say('partial-1')
+    return { stopReason: 'max_tokens' }
+  },
   // `auth-update [state]`: with FAKE_ACP_STATUS_QUERY, an `auth/status_update` in the middle of a turn, as when a login
   // changes outside the client: the state named, or without one what FAKE_ACP_STATUS_QUERY says now.
   'auth-update': ({ argument, say }) => {

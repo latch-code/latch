@@ -345,7 +345,10 @@ export const OWNER_FAILURE_STEPS: readonly FailureStep[] = ['harness', 'model', 
 export const DEVICE_FAILURE_STEPS: readonly FailureStep[] = ['model']
 
 /** Takes a failure's next step: the composer's model menu, or the section of 设置 its fix is in. */
-export function takeFailureStep(step: Exclude<FailureStep, 'reseed'>, openSettings: (section: 'engines' | 'providers') => void): void {
+export function takeFailureStep(
+  step: Exclude<FailureStep, 'reseed' | 'continue-turn'>,
+  openSettings: (section: 'engines' | 'providers') => void,
+): void {
   if (step === 'model') openControlWhenShown('model', 10, false)
   else openSettings(step === 'harness' ? 'engines' : 'providers')
 }

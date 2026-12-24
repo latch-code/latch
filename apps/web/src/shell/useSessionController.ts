@@ -4,6 +4,7 @@ import type { PromptInput } from '../composer/PromptEditor.tsx'
 import { isPersonalChat, personalChatModel, topicOwner } from '../agents/chat.ts'
 import { sessionAgent } from '../agents/model.ts'
 import {
+  RESEED_CONFIG_ID,
   advanceNotificationFeed,
   isStatefulNotificationKind,
   parseModelChoice,
@@ -2109,10 +2110,14 @@ export function useSessionController({
    * record with the next message the person chooses to send.
    */
   const reseedSession = async () => {
-    const option = current?.summary.id === selectedId ? current?.config?.find(item => item.category === 'model') : undefined
+    if (current?.summary.id !== selectedId) return
     const summaryNow = current?.summary
-    if (!option || !summaryNow) return
-    await setConfig(option.id, option.currentValue, { account: summaryNow.account ?? summaryNow.harnessId, reseed: true })
+    if (!summaryNow) return
+    const option = current.config?.find(item => item.category === 'model')
+    await setConfig(option?.id ?? RESEED_CONFIG_ID, option?.currentValue ?? 'reseed', {
+      account: summaryNow.account ?? summaryNow.harnessId,
+      reseed: true,
+    })
   }
 
   const sendConfig = async (id: string, request: ConfigRequest, at: number): Promise<boolean> => {

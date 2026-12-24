@@ -5,7 +5,7 @@ import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useLasting } from '../hooks/useMounted.ts'
 import { readAfterCommit } from '../hooks/sharedResize.ts'
 
-import { firstUserForked, holdsOlder, readsProjectFiles, type HarnessInfo } from '@latch-code/protocol'
+import { CONTINUATION_PROMPT, firstUserForked, holdsOlder, readsProjectFiles, type HarnessInfo } from '@latch-code/protocol'
 import { errorMessage } from '../core/api.ts'
 import { detailOwnsSummary } from '../core/projection.ts'
 import { joinDraft } from '../core/draftHandoff.ts'
@@ -426,19 +426,23 @@ export function ConversationView({
     ],
   )
   const roundPage = useMemo<RoundPage>(() => ({ tasks: snapshot.tasks, teams: snapshot.teams }), [snapshot.tasks, snapshot.teams])
-  // 带文字记录重新开始 only where the session can be moved: a Harness that switches accounts, idle, with a model option.
+  // 带文字记录重新开始 where the session supports in-place text recovery (or account moves), is idle, and is not on a route.
   const canReseed =
     access.scopes.has('run')
-    && harnessInfo?.capabilities.models.accountSwitch === true
+    && (harnessInfo?.capabilities.models.textRecovery === true || harnessInfo?.capabilities.models.accountSwitch === true)
     && current !== null
     && !active
     && current.summary.modelRoute === undefined
-    && current.config?.some(option => option.category === 'model') === true
+    && current.messages.length > 0
+  const canContinueTurn = Boolean(retry) && !active && current !== null
   const baseSteps = owner ? OWNER_FAILURE_STEPS : access.scopes.has('run') ? DEVICE_FAILURE_STEPS : undefined
-  const failureSteps = useMemo(
-    (): readonly FailureStep[] | undefined => (canReseed ? [...(baseSteps ?? []), 'reseed'] : baseSteps),
-    [canReseed, baseSteps],
-  )
+  const failureSteps = useMemo((): readonly FailureStep[] | undefined => {
+    const extra: FailureStep[] = [
+      ...(canReseed ? (['reseed'] as const) : []),
+      ...(canContinueTurn ? (['continue-turn'] as const) : []),
+    ]
+    return extra.length ? [...(baseSteps ?? []), ...extra] : baseSteps
+  }, [canReseed, canContinueTurn, baseSteps])
   const placeOwnTeams = useMemo(
     () => (current && ownTeams.length ? placeTeams(ownTeams, current, { name: harnessName, harness: harnessInfo }) : undefined),
     [current, ownTeams, harnessName, harnessInfo],
@@ -667,8 +671,6 @@ export function ConversationView({
     && current
     && !active
     && !current.summary.modelRoute
-    && !current.summary.account
-    && current.config?.some(option => option.category === 'model')
     && !!current.messages.length
   const importedFrom = current?.summary.imported && catalog?.harnesses.find(item => item.id === current.summary.imported!.from)
   const handoffNonce = useRef(0)
@@ -909,6 +911,7 @@ export function ConversationView({
   )
   const handleFailureStep = useStableCallback((step: FailureStep) => {
     if (step === 'reseed') void shell.reseedSession()
+    else if (step === 'continue-turn') retry?.onResend(CONTINUATION_PROMPT)
     else takeFailureStep(step, openSettings)
   })
   const handleCopyError = useStableCallback((cause: unknown) => {

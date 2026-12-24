@@ -16,6 +16,9 @@ it('offers the one next step a failure code names, and 重试 for any other', ()
   expect(failureAction('http-401')).toBe('providers')
   expect(failureAction('egress-denied')).toBe('providers')
   expect(failureAction('harness-session-lost')).toBe('continue')
+  expect(failureAction('native-session-rejected')).toBe('reseed')
+  expect(failureAction('model-incomplete')).toBe('continue-turn')
+  expect(FAILURE_ACTION_LABEL['continue-turn']).toBe('继续生成')
   // The project recovery panel already says what to do.
   expect(failureAction('workspace-changed')).toBe('none')
   // A deleted Agent's chat cannot be sent to again: nothing to retry.

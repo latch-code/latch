@@ -1,7 +1,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
-import type { Message } from '@latch-code/protocol'
+import { AUTO_CONTINUE_CONFIG_ID, CONTINUATION_PROMPT, RESEED_CONFIG_ID, type Message } from '@latch-code/protocol'
 import { sessionFileName } from '@latch-code/core/node-kit'
 import { createAcpStore } from '../src/store.ts'
 import { alive, assistantText, fakeAgent, settled, systemText, until } from './helpers/fake-bridge.ts'
@@ -253,4 +253,101 @@ it('preserves the streamed assistant reply under its live ID when ending the tur
   const reopened = await fixture.open()
   expect((await reopened.detail(sessionId)).messages.find(message => message.id === liveId)).toEqual(preserved)
   await reopened.close()
+})
+
+it('tags max_tokens with model-incomplete by default and runs bounded 3-step auto-continuation when opted in', async () => {
+  const fixture = await fakeAgent({ FAKE_ACP_CAPS: 'resume' })
+  const bridge = await fixture.open()
+
+  // Default (opt-out): a max_tokens stop records errorCode: 'model-incomplete' without sending another prompt.
+  const manualId = await fixture.start(bridge, 'max-tokens 1')
+  const manual = await settled(bridge, manualId)
+  expect(manual.summary).toMatchObject({ status: 'failed', runOutcome: 'failed' })
+  expect(manual.autoContinue).toBeUndefined()
+  expect(manual.messages.at(-1)).toMatchObject({
+    role: 'system',
+    state: 'failed',
+    errorCode: 'model-incomplete',
+  })
+  expect(assistantText(manual)).toBe('partial-1')
+
+  // Opt-in via ~auto_continue: automatically sends CONTINUATION_PROMPT and settles idle when completed within 3 steps.
+  await bridge.setConfig(manualId, AUTO_CONTINUE_CONFIG_ID, 'true')
+  expect((await bridge.detail(manualId)).autoContinue).toBe(true)
+  expect(await bridge.readConfig!(manualId, AUTO_CONTINUE_CONFIG_ID, 'true')).toEqual({
+    kind: 'read',
+    currentValue: 'true',
+    asked: true,
+  })
+  await fixture.prompt(bridge, manualId, 'max-tokens 2')
+  const recovered = await settled(bridge, manualId)
+  expect(recovered.summary).toMatchObject({ status: 'idle', runOutcome: 'completed' })
+  expect(assistantText(recovered)).toContain('partial-2')
+  expect(assistantText(recovered)).toContain('complete-3')
+  expect(systemText(recovered)).toContain('正在自动续写（1/3）')
+  expect(systemText(recovered)).toContain('正在自动续写（2/3）')
+  const prompts = (await fixture.log()).filter(
+    entry => entry.event === 'prompt-blocks' && Array.isArray(entry.blocks) && entry.blocks.some((b: { text?: string }) => b.text === CONTINUATION_PROMPT),
+  )
+  expect(prompts.length).toBe(2)
+
+  // Bounded cap: 4 consecutive max_tokens stops after 3 auto-continuations with model-incomplete.
+  await fixture.prompt(bridge, manualId, 'max-tokens 4')
+  const capped = await settled(bridge, manualId)
+  expect(capped.summary).toMatchObject({ status: 'failed', runOutcome: 'failed' })
+  expect(capped.messages.at(-1)).toMatchObject({
+    role: 'system',
+    state: 'failed',
+    errorCode: 'model-incomplete',
+  })
+  expect(systemText(capped)).toContain('正在自动续写（3/3）')
+  expect(systemText(capped)).not.toContain('4/3')
+
+  // Persists across restart and can be toggled off.
+  await bridge.close()
+  const reopened = await fixture.open()
+  expect((await reopened.detail(manualId)).autoContinue).toBe(true)
+  await reopened.setConfig(manualId, AUTO_CONTINUE_CONFIG_ID, 'false')
+  expect((await reopened.detail(manualId)).autoContinue).toBeUndefined()
+  await reopened.close()
+})
+
+it('supports universal in-place text recovery (~reseed) on non-accountSwitch ACP Harnesses without a model selector', async () => {
+  const fixture = await fakeAgent({ FAKE_ACP_CAPS: 'resume', FAKE_ACP_MODES: 'build' })
+  const bridge = await fixture.open()
+  expect(fixture.driver.capabilities.models.textRecovery).toBe(true)
+  expect(fixture.driver.capabilities.models.accountSwitch).toBeUndefined()
+
+  const sessionId = await fixture.start(bridge, 'echo first turn')
+  const first = await settled(bridge, sessionId)
+  expect(first.config?.some(option => option.category === 'model') ?? false).toBe(false)
+
+  // Native history rejection tags errorCode: 'native-session-rejected' even on non-accountSwitch Harnesses.
+  await fixture.prompt(bridge, sessionId, 'reject-history')
+  const rejected = await settled(bridge, sessionId)
+  expect(rejected.messages.at(-1)).toMatchObject({
+    role: 'system',
+    state: 'failed',
+    errorCode: 'native-session-rejected',
+  })
+
+  // Reseed in-place via RESEED_CONFIG_ID carries the text seed into a fresh native session on the next prompt.
+  await bridge.setConfig(sessionId, RESEED_CONFIG_ID, 'reseed', {
+    account: {
+      id: 'fake',
+      sameStore: false,
+      reseed: true,
+      seed: '以下是这个会话到第 1 轮为止的记录：\n用户：echo first turn\n回复：first turn',
+    },
+  })
+  const reseeded = await bridge.detail(sessionId)
+  expect(systemText(reseeded)).toContain('账号改为 Fake · 带文字记录')
+
+  await fixture.prompt(bridge, sessionId, 'echo after reseed')
+  const continued = await settled(bridge, sessionId)
+  expect(continued.summary).toMatchObject({ status: 'idle', runOutcome: 'completed' })
+  expect(assistantText(continued)).toContain('after reseed')
+  const seededUser = continued.messages.findLast(message => message.role === 'user')
+  expect(seededUser?.accountSeed?.from).toBe('Fake')
+  await bridge.close()
 })
