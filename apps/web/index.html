@@ -11,7 +11,8 @@
     <link rel="apple-touch-icon" href="/link/icon.png" />
     <link rel="manifest" href="/link/manifest.webmanifest" />
     <title>Latch</title>
-    <script defer src="/recovery.js"></script>
+    <!-- Before the first frame: it puts this device's own colours on the page, which the application sets only once it is loaded. -->
+    <script defer blocking="render" src="/recovery.js"></script>
     <style>
       #root:empty,
       #root:not(:empty) + #latch-recovery {
@@ -26,8 +27,9 @@
         inset: 0;
         overflow: auto;
         padding: 1rem;
-        background: Canvas;
-        color: CanvasText;
+        /* The workbench's own ground, so that the workbench is drawn onto it. System colours stand in without its styles. */
+        background: var(--work-canvas, Canvas);
+        color: var(--work-ink, CanvasText);
         font:
           1rem/1.5 system-ui,
           sans-serif;
@@ -37,12 +39,30 @@
       #latch-recovery p {
         margin: 0 0 0.75rem;
       }
-      /* Told only once the page has not opened for a while. It keeps its place hidden, so nothing moves around it. */
-      #latch-recovery-instructions {
-        visibility: hidden;
-        animation: latch-recovery-late 0s 4s forwards;
+      /* No title row before the workbench: this strip moves the desktop window, and elsewhere no pointer ever meets it. */
+      #latch-recovery::before {
+        content: '';
+        position: fixed;
+        inset: 0 0 auto;
+        height: 52px;
+        pointer-events: none;
+        -webkit-app-region: drag;
       }
-      #latch-recovery-instructions[data-unneeded] {
+      /*
+       * Told only once the page has not opened for a while: one that opens at once goes from its ground to the workbench.
+       * The words keep their places hidden, so nothing moves around them.
+       */
+      #latch-recovery > :is(h1, p) {
+        visibility: hidden;
+        animation: latch-recovery-late 0s 1s forwards;
+      }
+      #latch-recovery > #latch-recovery-instructions {
+        animation-delay: 4s;
+      }
+      #latch-recovery[data-failed] > :is(h1, [role='status']) {
+        visibility: visible;
+      }
+      #latch-recovery > #latch-recovery-instructions[data-unneeded] {
         animation: none;
       }
       @keyframes latch-recovery-late {

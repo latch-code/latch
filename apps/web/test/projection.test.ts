@@ -208,6 +208,12 @@ describe('authoritative stream projection', () => {
     const next = detail('next', 2)
     expect(guard.keepAhead(guard.aheadTicket(), next)).toBe(true)
     expect(guard.wantsAhead('next')).toBe(false)
+    // What is held is as new as a read of the same or an earlier revision, and only of the same Host instance.
+    expect(guard.holdsRevision(next)).toBe(true)
+    expect(guard.holdsRevision(detail('next', 1))).toBe(true)
+    expect(guard.holdsRevision(detail('next', 3))).toBe(false)
+    expect(guard.holdsRevision(detail('next', 2, 'other-host'))).toBe(false)
+    expect(guard.holdsRevision(detail('unread', 1))).toBe(false)
     // Additional reads ahead stay in the LRU up to AHEAD_LIMIT, evicting the oldest once full.
     const extras = Array.from({ length: AHEAD_LIMIT }, (_, index) => detail(`extra-${index}`, index + 3))
     for (const item of extras) expect(guard.keepAhead(guard.aheadTicket(), item)).toBe(true)

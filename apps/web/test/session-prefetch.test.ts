@@ -110,9 +110,20 @@ it('reads a session ahead of its opening, one at a time and never on a hidden pa
     expect(await harness.aheadDetail('third')).toBeUndefined()
 
     // Opening it draws what was read at once, marked as not yet confirmed, while the selection reads it again.
+    const clock = vi.spyOn(performance, 'now')
+    const read = performance.now()
     await act(async () => harness.select('next'))
     expect(harness.detail?.summary.id).toBe('next')
     expect(harness.cachedDetail).toBe(true)
+    // Read with its opening, and no longer so when it is opened again later.
+    expect(harness.openedJustRead).toBe(true)
+    await act(async () => harness.select('open'))
+    expect(harness.openedJustRead).toBe(false)
+    clock.mockReturnValue(read + 5000)
+    await act(async () => harness.select('next'))
+    expect(harness.cachedDetail).toBe(true)
+    expect(harness.openedJustRead).toBe(false)
+    clock.mockRestore()
     expect(reads.at(-1)?.path).toBe('tasks/next?history=tail')
 
     // Leaving a row stops its read; a hidden page reads nothing ahead.

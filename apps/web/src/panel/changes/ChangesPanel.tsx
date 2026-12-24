@@ -82,6 +82,7 @@ import type { GitStagingView } from '@latch-code/protocol'
 import { rowOf } from '../../components/overlays.tsx'
 import { defineCopy, formatNumber, listText, plural } from '../../core/i18n.ts'
 import { useLasting } from '../../hooks/useMounted.ts'
+import { useDelayedFlag } from '../../hooks/useSteady.ts'
 
 const COPY = defineCopy(
   {
@@ -893,6 +894,8 @@ function ReadableChanges({
     offline,
     true,
   )
+  // A list that comes at once is drawn at once, with no word flashing before it.
+  const slowRead = useDelayedFlag(!list && !failure, 300)
   const coarse = useCoarsePointer()
   const stagingView = git?.kind === 'staging'
   const staging = useStaging(summary.id, `${summary.status}:${summary.runId ?? ''}:${revision}`, offline, stagingView, stagingWrites)
@@ -1357,7 +1360,11 @@ function ReadableChanges({
               </Button>
             </Empty>
           ) : !list ? (
-            <Empty title={COPY.reading} />
+            slowRead ? (
+              <Empty title={COPY.reading} />
+            ) : (
+              <span className="sr-only">{COPY.reading}</span>
+            )
           ) : empty ? (
             <Empty title={empty.title} detail={empty.detail}>
               {empty.retry && (

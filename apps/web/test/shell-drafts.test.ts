@@ -184,6 +184,9 @@ async function mountApp(tasks: TaskSummary[], selected: string) {
   // Authentication starts the shell import. Wait for its commit before locating the draft editor.
   await act(async () => vi.dynamicImportSettled())
   await settle()
+  // The first commit of the shell waits for the connection.
+  await act(async () => handlers?.onOpen())
+  await settle()
   return {
     host,
     resync: async () => {

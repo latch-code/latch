@@ -138,8 +138,8 @@ const CHANGED_SESSION_MS = 400
 
 /**
  * A session held from before that has moved on: drawn as it was, it would jump by what is new a moment later. A running
- * turn can change before even the list hears about it, so a fresh listing confirms that one first. Every other session
- * held is drawn with the click, and stays visible through all later updates.
+ * turn can change before even the list hears about it, so a fresh listing confirms that one first, unless it was read as
+ * its row was pressed. Every other session held is drawn with the click, and stays visible through all later updates.
  */
 function useOpeningUpdate({ current, summary, harness, connection, snapshot, sessionError }: ShellState) {
   const held = current?.summary
@@ -149,7 +149,12 @@ function useOpeningUpdate({ current, summary, harness, connection, snapshot, ses
     && summary !== undefined
     && held.id === summary.id
     && (held.status !== summary.status || held.runId !== summary.runId || held.updatedAt < summary.updatedAt)
-  const check = harness.cachedDetail && connection === 'connected' && !sessionError && (changed || held?.status === 'running')
+  const check =
+    harness.cachedDetail
+    && !harness.openedJustRead
+    && connection === 'connected'
+    && !sessionError
+    && (changed || held?.status === 'running')
   const [opening, setOpening] = useState({ id, before: check ? snapshot : null })
   if (opening.id !== id) setOpening({ id, before: check ? snapshot : null })
   else if (opening.before && (!check || (!changed && opening.before !== snapshot && detailOwnsSummary(snapshot, current))))

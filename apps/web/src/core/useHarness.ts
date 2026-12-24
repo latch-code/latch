@@ -210,6 +210,8 @@ export function authStateFor(error: ApiError, renewalFailure: EnrollmentReason |
 
 /** How often, at most, text-only frames redraw the page around the transcript (the list's times, the head's clocks). */
 const BODY_LIST_PACE_MS = 1000
+/** How long a session read ahead of its opening counts as read with it: a press, and the way to it. */
+const JUST_READ_MS = 1000
 
 export interface UseHarnessOptions {
   /** The Host this harness reads and follows for its whole life; the page's own when omitted. Never changes. */
@@ -234,6 +236,9 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
   const [detailView, setDetailView] = useState(EMPTY_DETAIL)
   const [confirmedDetailRead, setConfirmedDetailRead] = useState<{ sessionId: string; pass: number } | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  /** The session read ahead last, and when: what is held of it is as new as that read. */
+  const readAhead = useRef<{ id: string; at: number } | null>(null)
+  const [openedJustRead, setOpenedJustRead] = useState(false)
   const [auth, setAuth] = useState<AuthState | null>(null)
   const [pageError, setPageError] = useState<{ cause: unknown } | null>(null)
   const [failure, setFailure] = useState<ConnectionFailure | null>(null)
@@ -1146,7 +1151,11 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
     ahead.current = { id, ticket, controller, promise }
     void promise
       .then(read => {
-        if (read && alive.current && !controller.signal.aborted && guard.current.keepAhead(ticket, read.detail)) {
+        if (!read || !alive.current || controller.signal.aborted) return
+        const kept = guard.current.keepAhead(ticket, read.detail)
+        if (guard.current.currentAhead(ticket) && guard.current.holdsRevision(read.detail))
+          readAhead.current = { id, at: performance.now() }
+        if (kept) {
           guard.current.rememberEtag(id, read.etag)
           onLoaded?.(read.detail)
         }
@@ -1286,6 +1295,7 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
           seededDetail.current = null
           publishDetail(cached, cached !== null)
         }
+        setOpenedJustRead(id !== null && readAhead.current?.id === id && performance.now() - readAhead.current.at < JUST_READ_MS)
         setSelectedId(id)
         if (listed && !seeded) {
           readSelection.current = { ticket, onRead }
@@ -1818,6 +1828,8 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
     /** The open session's newest text, ahead of `detail` while a reply streams; only the transcript reads it. */
     liveDetail,
     cachedDetail: detailView.cached,
+    /** The open session was read ahead right before it was opened (its row pressed or pointed at). */
+    openedJustRead,
     /** `detail` is the previous Host instance's, shown until the new instance's replaces it: not live, not acted on. */
     retainedDetail: detailView.retained,
     confirmedDetailRead,

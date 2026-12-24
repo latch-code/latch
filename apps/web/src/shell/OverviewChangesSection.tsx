@@ -57,12 +57,15 @@ function FileList({
   choice,
   notice,
   watched = false,
+  reading = false,
   onOpen,
 }: {
   files?: Item[]
   choice: Choice
   notice?: Notice
   watched?: boolean
+  /** The Host's record is still being read: how many files there are, and in which words, is said once it has come. */
+  reading?: boolean
   onOpen: Open
 }) {
   if (files.length === 0 && !notice) return null
@@ -72,7 +75,7 @@ function FileList({
     <section className="session-overview-section" aria-label={title}>
       <header>
         <h3>{title}</h3>
-        {files.length > 0 && (!notice || notice === 'partial') && (
+        {files.length > 0 && !reading && (!notice || notice === 'partial') && (
           <span className="ui-count">
             {watched ? COPY.observed(files.length) : notice === 'partial' ? COPY.minimum(files.length) : COPY.count(files.length)}
           </span>
@@ -135,7 +138,7 @@ function RecordedChanges({
 }) {
   const { list, turns, failure } = useChanges(summary, choice)
   if (failure?.kind === 'turn-gone' || (!failure && list?.unavailable === 'no-turns')) return fallback
-  if (!failure && !list) return <FileList files={watched.files} choice={watched.choice} onOpen={onOpen} />
+  if (!failure && !list) return <FileList files={watched.files} choice={watched.choice} reading onOpen={onOpen} />
   if (failure || !list) return <FileList choice={choice} notice={failure?.kind === 'denied' ? 'denied' : 'unavailable'} onOpen={onOpen} />
   if (
     choice.kind === 'turn'

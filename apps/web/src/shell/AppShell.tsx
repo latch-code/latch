@@ -456,10 +456,10 @@ export function AppShell({
     const frame = appShell.current
     const views = frame?.querySelector<HTMLElement>(':scope > .titlebar > .titlebar-views')
     if (!frame || !views || phone) return undefined
-    const observer = new ResizeObserver(([entry]) => {
-      const width = Math.round(entry.borderBoxSize?.[0]?.inlineSize ?? views.offsetWidth)
-      frame.style.setProperty('--window-controls', `${width}px`)
-    })
+    const measured = (width: number) => frame.style.setProperty('--window-controls', `${Math.round(width)}px`)
+    // At once, then as it changes: an observer first answers after a layout, which would place the strip twice.
+    measured(views.offsetWidth)
+    const observer = new ResizeObserver(([entry]) => measured(entry.borderBoxSize?.[0]?.inlineSize ?? views.offsetWidth))
     observer.observe(views, { box: 'border-box' })
     return () => {
       observer.disconnect()

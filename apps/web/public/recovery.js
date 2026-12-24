@@ -1,5 +1,16 @@
 // Keep this independent of the application's hashed modules and styles.
 {
+  // This device's own look (src/preferences.ts), for the frames before the application is there to set it.
+  const look = document.documentElement.dataset
+  look.palette = 'mono'
+  try {
+    const { theme, palette } = JSON.parse(localStorage.getItem('latch.preferences')) ?? {}
+    if (theme === 'light' || theme === 'dark') look.theme = theme
+    if (palette === 'graphite' || palette === 'cool' || palette === 'warm') look.palette = palette
+  } catch {
+    // Storage that is blocked or holds something else says nothing: the page follows the system.
+  }
+
   const root = document.getElementById('root')
   const surface = document.getElementById('latch-recovery')
   const status = surface?.querySelector('[role="status"]')
@@ -20,6 +31,7 @@
       status.textContent = failed ? copy.failed : copy.loading
       reload.textContent = copy.reload
       reload.hidden = !failed
+      surface.toggleAttribute('data-failed', failed)
     }
 
     showStatus(browserLanguage)
@@ -27,11 +39,16 @@
     // Not `hidden`: the page's own styles take such an element out of the layout, and the words above it would move.
     instructions.dataset.unneeded = ''
 
+    // Once React runs it reports its own failures: an empty root is then a page still waiting for its Host.
+    let started = false
+    document.addEventListener('latch:page-started', () => {
+      started = true
+    })
     // Browser events cover a missing entry, a missing static dependency and startup before React can handle errors.
     window.addEventListener(
       'error',
       event => {
-        if (root.hasChildNodes()) return
+        if (started || root.hasChildNodes()) return
         const moduleFailed = event.target instanceof HTMLScriptElement && event.target.type === 'module'
         const appFailed = event instanceof ErrorEvent && event.filename.startsWith(`${location.origin}/link/`)
         if (!moduleFailed && !appFailed) return

@@ -612,12 +612,16 @@ button.prompt-chip {
   :root:not([data-motion='reduce']) .composer-leading > * {
     transition:
       opacity var(--m-enter) var(--e-enter),
-      transform var(--m-enter) var(--e-enter),
-      visibility var(--m-enter) allow-discrete;
+      transform var(--m-enter) var(--e-enter);
   }
   :root:not([data-motion='reduce']) .composer-toolbar:not([data-dictating]) .composer-voice-toolbar,
   :root:not([data-motion='reduce']) .composer-toolbar[data-dictating] .composer-controls {
     transform: translateY(-2px);
+    /* Only for the side that leaves: the one that stays takes the page's own visibility at once when it is uncovered. */
+    transition:
+      opacity var(--m-enter) var(--e-enter),
+      transform var(--m-enter) var(--e-enter),
+      visibility var(--m-enter) allow-discrete;
   }
   :root:not([data-motion='reduce']):not([data-capture='still']) .composer-voice-toolbar[data-phase='recording'] .composer-voice-glyph {
     animation: composer-voice-breath var(--m-breath) ease-in-out infinite;

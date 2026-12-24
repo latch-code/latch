@@ -262,6 +262,7 @@ export function Composer({
   onOlderPrompts,
   onPage,
   dictationScope,
+  covered = false,
 }: {
   queueable?: boolean
   /** The running turn can take this draft immediately. */
@@ -301,6 +302,8 @@ export function Composer({
   onPage?: (direction: -1 | 1) => void
   /** Identity of the visible draft that may accept dictated text. */
   dictationScope?: string | undefined
+  /** Another page stands over this input. */
+  covered?: boolean
   attachments?: AttachmentDraftController
   /** Related actions share the attachment button's menu, so a personal topic has one ＋. */
   attachmentMenu?: MenuSection[]
@@ -497,7 +500,8 @@ export function Composer({
   const hideFormForPending = pendingInTranscript && pending !== null && !sending
   const showDictation =
     dictationScope !== undefined && readOnly === undefined && answer === undefined && !inPlaceForm && !hideFormForPending
-  const dictation = useComposerDictation(textareaRef, dictationScope, showDictation && !locked)
+  // Under 设置 or another page the microphone listens to nothing, but keeps its place: the input still shows around a dialog.
+  const dictation = useComposerDictation(textareaRef, dictationScope, showDictation && !locked && !covered)
   const dictating = dictation.phase !== undefined
   const deferDeliveryPreview = useRef(false)
   useLayoutEffect(() => {
@@ -1185,7 +1189,7 @@ export function Composer({
             </div>
           )}
           {input}
-          {showDictation && <ComposerDictationStatus dictation={dictation} />}
+          {showDictation && !covered && <ComposerDictationStatus dictation={dictation} />}
           {/* The text, then one line: 「+」, slash and the Harness at its start; the one entry, 「⋯」 and send at its end. */}
           <div className="composer-toolbar" data-dictating={dictating ? '' : undefined}>
             <div className="composer-leading">

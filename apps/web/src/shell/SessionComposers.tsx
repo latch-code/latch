@@ -1357,11 +1357,13 @@ export function SessionComposer({
     <>
       {references.picker}
       <Composer
-        dictationScope={
-          visible
-            ? JSON.stringify([shell.snapshot.host.hostId, shell.snapshot.device.id, home ? 'home' : base.inputTarget, selectedId])
-            : undefined
-        }
+        dictationScope={JSON.stringify([
+          shell.snapshot.host.hostId,
+          shell.snapshot.device.id,
+          home ? 'home' : base.inputTarget,
+          selectedId,
+        ])}
+        covered={!visible}
         inPlaceForm={
           noteMode ? (
             <RejectNoteForm

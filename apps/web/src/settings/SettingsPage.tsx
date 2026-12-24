@@ -321,6 +321,9 @@ export function SettingsPage({
   // On phones the last section stays laid out under the list, so going back slides it away instead of blanking it.
   const [shown, setShown] = useState<SettingsSection | null>(chosen ?? (phone ? null : (ids[0] ?? null)))
   const { active, panel } = settingsPanel(ids, chosen, phone, shown)
+  // The section 设置 opens on is there with the page; only one gone to from another comes in by itself.
+  const [openedOn, setOpenedOn] = useState(panel)
+  if (openedOn !== null && panel !== openedOn) setOpenedOn(null)
   const currentTab = found.some(hit => hit.section.id === (active ?? shown)) ? (active ?? shown) : found[0]?.section.id
   const chosenAllowed = chosen === null || ids.includes(chosen)
   const shownAllowed = shown === null || ids.includes(shown)
@@ -616,7 +619,7 @@ export function SettingsPage({
                     // 设备 (its list, a device's permissions, pairing) keeps the product's own tokens under every customisation.
                     <div
                       key={panel}
-                      className={panel === 'providers' ? 'settings-content' : 'settings-content settings-enter'}
+                      className={panel === 'providers' || panel === openedOn ? 'settings-content' : 'settings-content settings-enter'}
                       data-lock={panel === 'devices' ? '' : undefined}>
                       {/* The section's name heads it; a page opened inside it names itself under its way back. */}
                       {!phone && depth === 0 && current && <h1 className="settings-title">{current.label}</h1>}

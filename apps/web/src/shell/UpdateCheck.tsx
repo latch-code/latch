@@ -40,6 +40,7 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { detachedWorkspace } from './detached.ts'
 import { defineCopy } from '../core/i18n.ts'
+import { useDelayedFlag } from '../hooks/useSteady.ts'
 
 const COPY = defineCopy(
   {
@@ -269,6 +270,8 @@ function UpdateCheck({
   }, [api, editableHarnesses, hostId, refresh])
   const status = buildStatus({ page: PAGE_BUILD, host: hostBuild, served, checking, harnessChecking, app, apiVersion, uiMode, remote })
   const words = buildStatusWords(status, harnesses)
+  // The check every page load makes answers at once: only one that takes a while turns the glyph.
+  const slowCheck = useDelayedFlag(status.kind === 'checking', 300)
   return (
     <Popover
       label={COPY.check}
@@ -290,7 +293,7 @@ function UpdateCheck({
           label={COPY.check}
           icon={RefreshGlyph}
           tooltip={words.tooltip}
-          busy={status.kind === 'checking'}
+          busy={slowCheck}
           {...(words.dot ? { badge: <span className="icon-dot" /> } : {})}
         />
       )}>

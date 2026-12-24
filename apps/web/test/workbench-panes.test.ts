@@ -1,0 +1,33 @@
+import { expect, it } from 'vitest'
+import type { ShellState } from '../src/shell/useShellLayout.tsx'
+import { workbenchPanes } from '../src/shell/WorkbenchPanes.tsx'
+
+const shell = (over: object) =>
+  ({
+    route: { entry: 'sessions', start: false },
+    board: false,
+    phone: false,
+    summary: { id: 's1' },
+    canBrowseFiles: true,
+    canTerminal: true,
+    terminalTarget: { kind: 'session' },
+    homeInspector: false,
+    ...over,
+  }) as unknown as ShellState
+
+/** What stands beside the bell, a toggle or its empty place: the bell moves when this changes. */
+const taken = (over: object) => {
+  const panes = workbenchPanes(shell(over))
+  return [panes.terminal || panes.terminalPlace, panes.right || panes.rightPlace]
+}
+
+it('keeps the same places beside the bell in a session, on the start page and in 我的 Agent', () => {
+  const session = taken({})
+  expect(session).toEqual([true, true])
+  expect(taken({ route: { entry: 'sessions', start: true }, summary: undefined, canTerminal: false })).toEqual(session)
+  expect(taken({ route: { entry: 'agents', start: false }, canTerminal: false })).toEqual(session)
+  // A device without a terminal has no toggle to keep a place for; 看板 and a phone have neither.
+  expect(taken({ canTerminal: false, terminalTarget: undefined })).toEqual([false, true])
+  expect(taken({ board: true, canTerminal: false })).toEqual([false, false])
+  expect(taken({ phone: true, canTerminal: false })).toEqual([false, false])
+})

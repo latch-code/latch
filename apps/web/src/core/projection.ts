@@ -385,6 +385,11 @@ export class ProjectionGuard {
     if (this.fresher?.id === sessionId) return this.fresher.detail
     return this.recent.get(sessionId)?.detail ?? this.ahead.get(sessionId)?.detail
   }
+  /** Whether what is held of this session is at least as new as `detail`. */
+  holdsRevision(detail: TaskDetail): boolean {
+    const held = this.held(detail.summary.id)
+    return held?.sync?.instanceId === detail.sync?.instanceId && (held?.sync?.revision ?? -1) >= (detail.sync?.revision ?? 0)
+  }
   /** Records the Host's content ETag for `sessionId` under the current authority. */
   rememberEtag(sessionId: string, etag: string | undefined): void {
     if (!etag) return

@@ -104,6 +104,72 @@ describe('workbench loading recovery', () => {
     }
   })
 
+  it('opens on this device’s own ground, with words only once the page takes long', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', locale: 'zh-CN' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    try {
+      await enrollBrowser(page, host)
+      await page.evaluate(() => localStorage.setItem('latch.preferences', JSON.stringify({ theme: 'dark', palette: 'graphite' })))
+      const entry = (url: URL) => url.pathname === assets.entry
+      let open = () => {}
+      const opened = new Promise<void>(resolve => (open = resolve))
+      await page.route(entry, async route => {
+        await opened
+        await route.continue()
+      })
+      await page.reload({ waitUntil: 'commit' })
+      const recovery = page.locator('#latch-recovery')
+      const words = recovery.getByText('正在打开…', { exact: true })
+      const reload = recovery.getByRole('button', { name: '重新加载', exact: true })
+      await words.waitFor({ state: 'attached' })
+      const first = await recovery.evaluate(element => ({
+        ground: getComputedStyle(element).backgroundColor,
+        words: getComputedStyle(element.querySelector('[role="status"]')!).visibility,
+      }))
+      expect(first.words).toBe('hidden')
+      await words.waitFor()
+      expect(await reload.isVisible()).toBe(false)
+      open()
+      await connected(page)
+      expect(await page.locator('.workbench-home').evaluate(element => getComputedStyle(element).backgroundColor)).toBe(first.ground)
+    } finally {
+      await page.unrouteAll({ behavior: 'wait' })
+      await context.close()
+    }
+  })
+
+  it('says nothing about connecting while a remembered device waits for its Host', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    try {
+      await enrollBrowser(page, host)
+      await page.addInitScript(() => {
+        document.addEventListener('latch:page-started', () =>
+          setTimeout(() => window.dispatchEvent(new ErrorEvent('error', { filename: `${location.origin}/link/later.js` }))),
+        )
+      })
+      let answer = () => {}
+      const answered = new Promise<void>(resolve => (answer = resolve))
+      await page.route('**/link/api/snapshot*', async route => {
+        await answered
+        await route.continue()
+      })
+      await page.reload({ waitUntil: 'commit' })
+      const recovery = page.locator('#latch-recovery')
+      // An error after the start is not a page that failed to open.
+      await recovery.getByText('正在打开…', { exact: true }).waitFor()
+      expect(await page.locator('.enroll-page').count()).toBe(0)
+      answer()
+      await connected(page)
+      await recovery.waitFor({ state: 'hidden' })
+    } finally {
+      await page.unrouteAll({ behavior: 'wait' })
+      await context.close()
+    }
+  })
+
   it('offers a reload when an effect above the workbench fails', async () => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' })
     const page = await context.newPage()

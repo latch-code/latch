@@ -15,6 +15,7 @@ import { ConnectScreen, CrashScreen, EnrollmentPage } from './components/Enrollm
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import { SafeModeBanner } from './components/SafeModeBanner.tsx'
 import { aboutAppearance } from './hooks/aboutAppearance.ts'
+import { useOpeningPage } from './hooks/useOpeningPage.ts'
 import { AuthenticatedShell } from './shell/AuthenticatedShell.tsx'
 
 const COPY = defineCopy(
@@ -77,6 +78,7 @@ export function App({ startAtHome = false }: { startAtHome?: boolean } = {}) {
   }, [snapshot])
   useEffect(() => {
     customization().markRendered()
+    document.dispatchEvent(new Event('latch:page-started'))
   }, [])
   // This device's key bindings, read again from each Host and device it connects as.
   const hostId = snapshot?.host.hostId
@@ -128,6 +130,14 @@ export function App({ startAtHome = false }: { startAtHome?: boolean } = {}) {
       stop?.()
     }
   }, [answered])
+  const connectError = harness.loading || shellStarting ? '' : harness.error
+  const opening = useOpeningPage({
+    answered,
+    failed: connectError !== '',
+    settling:
+      snapshot !== null
+      && (harness.connection === 'connecting' || (harness.selectedId !== null && harness.detail === null && !harness.sessionError)),
+  })
   const page =
     harness.snapshot !== null ? (
       <ErrorBoundary
@@ -147,12 +157,14 @@ export function App({ startAtHome = false }: { startAtHome?: boolean } = {}) {
       <EnrollmentPage key={harness.auth.reason} auth={harness.auth} onEnrolled={harness.confirmEnrollment} />
     ) : (
       <ConnectScreen
-        error={harness.loading || shellStarting ? '' : harness.error}
+        error={connectError}
         onRetry={() => {
           void harness.resync()
         }}
       />
     )
+  // Nothing is drawn yet: `#latch-recovery` (index.html) stands until the root has something in it.
+  if (opening) return null
   const access = snapshot ? deviceAccess(snapshot, currentShell(), pageApi) : null
   return (
     <CustomizationActionsContext value={writer}>
