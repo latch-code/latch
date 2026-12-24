@@ -200,10 +200,15 @@ function MembersPopoverBody({
 
   return (
     <div className="agent-room-pop-list">
+      {detail.members.length >= AGENT_ROOM_LIMITS.members && (
+        <p className="agent-room-pop-note">{ROOM_COPY.roomFull(AGENT_ROOM_LIMITS.members)}</p>
+      )}
       {agents.map(agent => {
         const member = memberById.get(agent.id)
         const inRoom = Boolean(member)
         const onlyMember = inRoom && livingMemberCount <= 1
+        // The Host counts every member it holds, also one whose Agent is no longer listed here.
+        const full = !inRoom && detail.members.length >= AGENT_ROOM_LIMITS.members
         const remote = agent.workComputer
         const remoteBadge = remote ? computerBadgeOf(remote.hostId, computers) : undefined
         const currentHarness = member?.harnessOverride ?? agent.harnessId
@@ -220,7 +225,8 @@ function MembersPopoverBody({
             <button
               type="button"
               className="agent-room-pop-item"
-              disabled={!canWrite || onlyMember}
+              disabled={!canWrite || onlyMember || full}
+              title={full ? ROOM_COPY.roomFull(AGENT_ROOM_LIMITS.members) : undefined}
               aria-pressed={inRoom}
               onClick={() => {
                 onToggle(agent.id, inRoom)
@@ -3131,6 +3137,9 @@ export function AgentRoomView({
                   show={away && messages.length > 0}
                   blocks={messageCount}
                   onJump={jumpToLatest}
+                  // The cards a member waits on sit at the end of the room: scrolled away from it, the pill says so.
+                  waiting={away && attentionTasks.length > 0 ? ROOM_COPY.waitingBelow(attentionTasks.length) : undefined}
+                  onRevealWaiting={jumpToLatest}
                 />
               </div>
 

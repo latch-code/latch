@@ -665,7 +665,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                       online ? shell.fillAgentDraft(row.id, AGENT_DELIVERY_COPY.handNowDraft) : shell.choose(item.handoff.sourceSessionId)
                     }
                     status={<StatusWord tone="warn">{AGENT_DELIVERY_COPY.carry}</StatusWord>}
-                    link={online ? AGENT_DELIVERY_COPY.handNow : HOME_COPY.goChat}
+                    link={online ? AGENT_DELIVERY_COPY.handInChat : HOME_COPY.goChat}
                   />
                 </li>
               ))}

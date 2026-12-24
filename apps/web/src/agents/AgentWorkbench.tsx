@@ -36,6 +36,7 @@ import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import { topicSourceChip } from './TopicSourceChip.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
+import { useHandNow } from './handNow.ts'
 import { AgentBatches } from './AgentBatches.tsx'
 import { AgentCollaboration } from './AgentCollaboration.tsx'
 import { AgentDispatch } from './AgentDispatch.tsx'
@@ -239,6 +240,7 @@ function DelegatedRow({
   // The safe way to hand it on now is the person's own message in the Agent's chat, which takes held results with it.
   const handNow =
     delivery?.carry && shell.connection === 'connected' && shell.access.scopes.has('run') && workbenchDraftState(shell, owner).available
+  const handing = useHandNow(shell, owner)
   const title = target?.title || (handoff.status === 'starting' ? COPY.startingCode : COPY.untitled)
   const openPrimary = (control: HTMLButtonElement) => {
     if (deliver) {
@@ -285,7 +287,12 @@ function DelegatedRow({
       )}
       {!deliver && <UnaskedStop shell={shell} handoff={handoff} target={target} />}
       {handNow && (
-        <Button size="xs" variant="ghost" onClick={() => shell.fillAgentDraft(owner, AGENT_DELIVERY_COPY.handNowDraft)}>
+        <Button
+          size="xs"
+          variant="ghost"
+          loading={handing.sending}
+          tooltip={AGENT_DELIVERY_COPY.handNowHint}
+          onClick={() => void handing.hand()}>
           {AGENT_DELIVERY_COPY.handNow}
         </Button>
       )}
