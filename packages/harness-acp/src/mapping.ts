@@ -196,6 +196,7 @@ export function mergeTool(state: ToolState, fields: ToolFields, at: string): voi
   if (fields.rawInput !== undefined) {
     if (state.checklistReported && !isDeepStrictEqual(state.rawInput, fields.rawInput)) delete state.checklistReported
     state.rawInput = fields.rawInput
+    shownInputs.delete(state)
   }
   // Later updates may change the display title while keeping the original, corroborated call identity.
   const name =
@@ -299,6 +300,21 @@ export function commandName(state: ToolState): string {
   return text.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim()
 }
 
+/**
+ * A call's input as its row shows it, for the raw input it was made from. A call reports its input once and its output
+ * many times, and every report makes the row again: an input of megabytes is not printed for each. `mergeTool` drops
+ * the text with every input it is given, so the same object given again after a change is printed again.
+ */
+const shownInputs = new WeakMap<ToolState, { raw: unknown; text: string }>()
+
+function shownInput(state: ToolState): string {
+  const known = shownInputs.get(state)
+  if (known && known.raw === state.rawInput) return known.text
+  const text = clip(pretty(state.rawInput), TOOL_TEXT_LIMIT)
+  shownInputs.set(state, { raw: state.rawInput, text })
+  return text
+}
+
 export function toolDetail(state: ToolState): ToolDetail {
   const kind = toolKind(state.kind)
   if (state.simulatorInput)
@@ -344,7 +360,7 @@ export function toolDetail(state: ToolState): ToolDetail {
   return {
     ...(kind ? { kind } : {}),
     ...(state.title ? { title: clip(state.title, 1000) } : {}),
-    ...(state.rawInput !== undefined ? { input: clip(pretty(state.rawInput), TOOL_TEXT_LIMIT) } : {}),
+    ...(state.rawInput !== undefined ? { input: shownInput(state) } : {}),
     ...(output !== undefined ? { output: clip(output, TOOL_TEXT_LIMIT) } : {}),
     ...(state.exitCode !== undefined ? { exitCode: state.exitCode } : {}),
     ...(outputWithoutFiles !== undefined ? { outputWithoutFiles: clip(outputWithoutFiles, TOOL_TEXT_LIMIT) } : {}),
