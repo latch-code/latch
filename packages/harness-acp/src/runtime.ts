@@ -15,10 +15,7 @@ import {
   parseModelChoice,
   promptTitle,
   type ModelChoice,
-  readHarnessPluginReport,
-  readSessionSkills,
   rejectionNote,
-  boundSessionSkills,
   type FileMention,
   simulatorInputOptions,
 } from '@latch-code/protocol'
@@ -34,7 +31,7 @@ import {
 } from './skills-server.ts'
 import { browserServer } from './browser-server.ts'
 import { mcpBridgeServer } from './mcp-bridge.ts'
-import type { AttachmentRef, ModelCapabilities, PlanEntry, QuestionResult } from '@latch-code/protocol'
+import type { AttachmentRef, PlanEntry, QuestionResult } from '@latch-code/protocol'
 import {
   CURSOR_DECLINE_REPLY,
   CURSOR_QUESTION_METHOD,
@@ -49,7 +46,7 @@ import {
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import { CommandCache, commandDirectory, commandDirectoryNow, commandScope, type CommandCacheEntry } from './command-cache.ts'
+import { CommandCache, commandDirectory, commandScope, type CommandCacheEntry } from './command-cache.ts'
 import { harnessPromptSource } from './prompt-source.ts'
 import { terminalResumeCommand, terminalResumeSupported } from './terminal-resume.ts'
 import { lstat, realpath, rm } from 'node:fs/promises'
@@ -64,9 +61,7 @@ import type {
   ContextCompactionEvent,
   Message,
   MessageOrigin,
-  SessionCommand,
   SessionConfigOption,
-  SessionSkill,
   RunEnd,
   RunLive,
   RoutedTurn,
@@ -76,7 +71,6 @@ import type {
   DriverTaskSummary,
   HarnessCatalogue,
   HarnessCommandCatalogue,
-  HarnessPluginReport,
   ServiceModelOptions,
   HarnessOwnMcp,
   HarnessQuota,
@@ -145,34 +139,10 @@ import {
   type SizedBridge,
 } from '@latch-code/core/node-kit'
 import { errorCodeOf, interruptedNote, runEndRecord } from '@latch-code/core/run-end'
-import {
-  catalogueReadOf,
-  declaredThinking,
-  gatewayThinkingLevels,
-  modelListCatalogue,
-  serviceDeclarationHash,
-  shownCatalogue,
-  shownServiceOptions,
-  START_ORDER,
-  startCatalogue,
-  startChoices,
-  withModelOptions,
-  withServiceOptions,
-} from './catalogue.ts'
+import { declaredThinking, START_ORDER, startChoices } from './catalogue.ts'
 import { authFacts, CURSOR_SDK_SIGN_IN, reportedLogin, statusLogin, terminalLogins, type AuthFacts } from './auth.ts'
 import { QUOTA_UPDATE, quotaReport, type QuotaReport } from './quota.ts'
-import {
-  CODEX_COLLABORATION_ID,
-  CODEX_EFFORT_ID,
-  CODEX_TIER_ID,
-  codexOptions,
-  GATEWAY_DEFAULT_EFFORT,
-  gatewayEffortOption,
-  readCodexModels,
-  type CodexModels,
-} from './codex-models.ts'
-import { hooksReport } from './wires/codex-hooks.ts'
-import { COMPACT as CODEX_COMPACT } from './wires/codex.ts'
+import { CODEX_COLLABORATION_ID, GATEWAY_DEFAULT_EFFORT } from './codex-models.ts'
 import { runPresetProgram } from './login.ts'
 import { commandMoved, commandUnconfirmed, harnessRetired, redactor, resolveCommand } from './command.ts'
 import { openWire, wireLaunch } from './wires/index.ts'
@@ -247,8 +217,6 @@ import {
   compactionUpdate,
   configUpdate,
   contentBlock,
-  availableCommand,
-  SESSION_COMMAND_LIMIT,
   harnessQueueStatus,
   infoUpdate,
   initializeResult,
@@ -323,7 +291,18 @@ import type { AccountBindingRecord, AgentHealth, AgentRecord, ResolvedOptions } 
 import { Telemetry, type ProcessPurpose } from './telemetry.ts'
 import { ProtocolTrace } from './wires/trace.ts'
 import { assertVersion, compareVersions, knownVersion } from './version.ts'
-import { accountName, expectedMode, isModeOption, modeOption, modeTier, type RuntimeContext } from './runtime/context.ts'
+import { CatalogueReads } from './runtime/catalogue-reads.ts'
+import { CommandReads } from './runtime/commands.ts'
+import {
+  accountName,
+  expectedMode,
+  hiddenConfig,
+  isModeOption,
+  latchMarks,
+  modeOption,
+  modeTier,
+  type RuntimeContext,
+} from './runtime/context.ts'
 import {
   accountUnavailable,
   agentErrorText,
@@ -419,8 +398,6 @@ import {
   DEFINITION_LOOKUP_MS,
   IMAGE_BACKLOG,
   LOOKING_KINDS,
-  MAX_CUSTOM_MODEL,
-  MAX_CUSTOM_MODELS,
   MCP_FAILURE_TEXT,
   OUTPUT_NOTIFY_MS,
   PENDING_IMAGE_BYTES,
@@ -429,7 +406,6 @@ import {
   PROCESS_POOL_TARGET,
   QUEUE_ENDS,
   QUEUE_MESSAGE_LIMIT,
-  READ_TIMEOUT_MS,
   SESSION_OPENINGS,
   STEER_TIMEOUT_MS,
   TOOL_SETTLE_MS,
@@ -466,15 +442,13 @@ export { CLIENT_VERSION } from './runtime/types.ts'
  */
 
 export class AgentRuntime implements Bridge, SizedBridge {
-  /** Sessions whose options on a service model were kept already (`noteServiceOptions`). */
-  private readonly servicesNoted = new WeakSet<AcpTask>()
   state: AcpState = emptyAcpState()
   private readonly fileTracking: RunFileTracking
   readonly store: AcpStore
-  private readonly commandCache: CommandCache
+  readonly commandCache: CommandCache
   /** `HarnessProfile.savedRules` notes per session, read when it binds. */
   private readonly savedRules = new Map<string, string[]>()
-  private readonly extensionReports: CommandCache
+  readonly extensionReports: CommandCache
   private readonly pendingReportSources = new Map<string, Promise<void>>()
   private readonly workspaceRoot: string
   private readonly redact: (text: string) => string
@@ -552,12 +526,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
   /** The store sees these for the first commit. Readers must not open them or send a turn until it succeeds. */
   private readonly unpublishedImports = new Set<string>()
   private definitionLookup?: { at: number; hash: string | undefined }
-  /** The catalogue read in progress; every request while it runs shares it. */
-  private reading?: Promise<{ ran: boolean }>
-  private readingModel?: string
-  private readingNow = false
-  /** Models a read was asked for, by definition: a selection reads each once, even when that read failed. */
-  private readonly modelReads = new Set<string>()
   private started?: Promise<void>
   private closing?: Promise<void>
   closed = false
@@ -567,8 +535,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
   readonly writePump: WritePump
   private readonly proposals: Proposals
   private readonly quotaReads: QuotaReads
-  private readonly ownMcpReads: OwnMcpReads
+  readonly ownMcpReads: OwnMcpReads
   private readonly externalSessions: ExternalSessions
+  readonly commandReads: CommandReads
+  private readonly catalogueReads: CatalogueReads
   /** The plans an agent named by ID in a session's current turn (`plan_update`), in the order it first sent them. */
   private plansById = new Map<string, Map<string, PlanEntry[]>>()
   /**
@@ -638,6 +608,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.quotaReads = new QuotaReads(this.context, this)
     this.ownMcpReads = new OwnMcpReads(this.context, this)
     this.externalSessions = new ExternalSessions(this.context, this)
+    this.commandReads = new CommandReads(this.context, this)
+    this.catalogueReads = new CatalogueReads(this.context, this)
   }
 
   now(): string {
@@ -1201,7 +1173,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
   }
 
-  private async draftLaunch(input: Parameters<AgentRuntime['launchPreview']>[0]) {
+  async draftLaunch(input: Parameters<AgentRuntime['launchPreview']>[0]) {
     // The agent is given the registered path; configuration is looked up along it and along its real path.
     const given = await workspace(this.context, input.cwd)
     const cwd = await realpath(given)
@@ -1212,400 +1184,40 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   commandCatalogueState(): { checked?: true; reportedAt?: string } | undefined {
-    if (!this.loaded) return undefined
-    const stored = this.state.ownCommands
-    const definitionHash = this.definitionNow()
-    if (!stored || !definitionHash || stored.definitionHash !== definitionHash) return undefined
-    return { checked: true, ...(stored.commands !== null ? { reportedAt: stored.reportedAt } : {}) }
+    return this.commandReads.commandCatalogueState()
   }
 
-  private ownCommandCatalogue(definitionHash = this.definitionNow(true)): { catalogue: HarnessCommandCatalogue } | undefined {
-    const stored = this.state.ownCommands
-    if (!stored || !definitionHash || stored.definitionHash !== definitionHash || stored.commands === null) return undefined
-    return {
-      catalogue: {
-        commands: structuredClone(stored.commands),
-        ...(stored.skills
-          ? { skills: structuredClone(stored.skills), ...(stored.skillsTruncated ? { skillsTruncated: true as const } : {}) }
-          : {}),
-        reportedAt: stored.reportedAt,
-        source: 'harness',
-      },
-    }
-  }
-
-  async commandCatalogue(
+  commandCatalogue(
     input: Parameters<NonNullable<Bridge['commandCatalogue']>>[0],
   ): Promise<{ sourceSessionId?: string; catalogue: HarnessCommandCatalogue } | undefined> {
-    await this.ready()
-    this.assertOpen()
-    if (input.ownOnly || input.cwd === undefined) return this.ownCommandCatalogue()
-    const projectInput = { ...input, cwd: input.cwd }
-    const { cwd, launch } = await this.draftLaunch(projectInput)
-    const directory = await commandDirectory(cwd)
-    if (!directory) return undefined
-    // Directory validation yields: neither a moved command nor changed project configuration may reuse the earlier key.
-    const current = await this.draftLaunch(projectInput)
-    const currentDirectory = await commandDirectory(cwd)
-    this.assertOpen()
-    if (
-      current.cwd !== cwd
-      || current.launch.hash !== launch.hash
-      || currentDirectory !== directory
-      || this.definitionNow(true) !== launch.definitionHash
-    )
-      return undefined
-    this.commandCache.retainDefinition(launch.definitionHash)
-    const record = this.commandCache.read(commandScope(directory, input.workspaceId), launch.hash, launch.definitionHash)
-    if (!record) return this.ownCommandCatalogue(launch.definitionHash)
-    const source = this.state.tasks[record.sourceSessionId]
-    if (
-      !source?.acp.commandContext
-      || source.acp.commandContext.workspaceId !== input.workspaceId
-      || source.acp.launchHash !== record.launchHash
-      || !isDeepStrictEqual(source.commands, record.commands)
-      || !isDeepStrictEqual(source.skills, record.skills)
-      || source.skillsTruncated !== record.skillsTruncated
-    )
-      return this.ownCommandCatalogue(launch.definitionHash)
-    return {
-      sourceSessionId: record.sourceSessionId,
-      catalogue: {
-        commands: record.commands,
-        ...(record.skills ? { skills: record.skills, ...(record.skillsTruncated ? { skillsTruncated: true } : {}) } : {}),
-        reportedAt: record.reportedAt,
-        source: 'previous-session',
-      },
-    }
+    return this.commandReads.commandCatalogue(input)
   }
 
-  /**
-   * The newest cached report of the current definition across folders, including plugin names, for 设置 › 扩展.
-   * The report still has to match the session that supplied it. This neither starts nor probes a program.
-   */
-  async latestCommandReport(
-    accept: (sourceSessionId: string) => boolean = () => true,
+  latestCommandReport(
+    accept?: (sourceSessionId: string) => boolean,
     verifySource?: (sourceSessionId: string) => Promise<boolean>,
   ): ReturnType<NonNullable<Bridge['latestCommandReport']>> {
-    await this.ready()
-    this.assertOpen()
-    const definitionHash = this.definitionNow(true)
-    if (!definitionHash) return undefined
-    for (const record of this.extensionReports.reportsOf(definitionHash)) {
-      const source = this.state.tasks[record.sourceSessionId]
-      const workspaceId = this.options.extensionReportProject?.(record.sourceSessionId)
-      if (!source?.acp.commandContext || workspaceId === undefined) continue
-      const { cwd, commandContext } = source.acp
-      const reportMatches = () =>
-        !this.closed
-        && this.state.tasks[record.sourceSessionId] === source
-        && this.extensionReports.isCurrent(record)
-        && source.acp.cwd === cwd
-        && source.acp.commandContext === commandContext
-        && source.acp.launchHash === record.launchHash
-        && this.options.extensionReportProject?.(record.sourceSessionId) === workspaceId
-        && accept(record.sourceSessionId)
-        && isDeepStrictEqual(source.commands, record.commands)
-        && isDeepStrictEqual(source.skills, record.skills)
-        && source.skillsTruncated === record.skillsTruncated
-        && this.definitionNow(true) === definitionHash
-      if (!reportMatches()) continue
-      const directory = await commandDirectory(cwd)
-      if (directory === undefined || commandScope(directory, workspaceId) !== record.scope || !reportMatches()) continue
-      if (verifySource && (!(await verifySource(record.sourceSessionId)) || !reportMatches())) continue
-      return {
-        sourceSessionId: record.sourceSessionId,
-        workspaceId,
-        ...(record.plugins ? { plugins: record.plugins } : {}),
-        catalogue: {
-          commands: record.commands,
-          ...(record.skills ? { skills: record.skills, ...(record.skillsTruncated ? { skillsTruncated: true } : {}) } : {}),
-          reportedAt: record.reportedAt,
-          source: 'previous-session',
-        },
-        current: () => reportMatches() && commandDirectoryNow(cwd) === directory,
-      }
-    }
-    return undefined
+    return this.commandReads.latestCommandReport(accept, verifySource)
   }
 
   catalogue(): HarnessCatalogue | undefined {
-    const stored = this.state.catalogue
-    if (!this.loaded || !stored || this.definitionNow() !== stored.definitionHash) return undefined
-    return shownCatalogue(stored)
+    return this.catalogueReads.catalogue()
   }
 
   serviceOptions(services: readonly ServiceDeclaration[]): ServiceModelOptions[] {
-    if (!this.loaded) return []
-    const definitionHash = this.definitionNow()
-    const kept = definitionHash ? (this.state.serviceOptions ?? []).filter(entry => entry.definitionHash === definitionHash) : []
-    return (
-      shownServiceOptions(
-        services.flatMap(service =>
-          service.models.flatMap((model): ServiceModelOptions[] => {
-            const capabilities = service.modelCapabilities?.[model]
-            const declared = this.declaredServiceOptions(service, model)
-            if (declared) return [{ providerId: service.providerId, model, options: declared, source: 'declared' }]
-            // Nothing kept for this definition: no model of any service has options to show, so none is hashed.
-            if (!kept.length) return []
-            const declarationHash = serviceDeclarationHash({
-              entry: service.entry,
-              upstream: service.upstream,
-              ...(capabilities ? { capabilities } : {}),
-            })
-            const found = kept.find(
-              entry => entry.providerId === service.providerId && entry.model === model && entry.declarationHash === declarationHash,
-            )
-            if (!found) return []
-            // Kept before the levels were filtered, or reported on another of its levels: a draft is offered what a session is.
-            const fallback = this.selection.profile?.gateway?.via === 'launch' ? this.selection.profile.gateway.defaultThinking : undefined
-            const levels = gatewayThinkingLevels({
-              entry: service.entry,
-              ...(service.upstream ? { upstream: service.upstream } : {}),
-              ...(capabilities?.thinking ? { levels: capabilities.thinking } : {}),
-            })
-            const options = structuredClone(found.options).flatMap(option =>
-              fallback && levels && option.category === 'thought_level' ? (declaredThinking(option, levels, fallback) ?? []) : [option],
-            )
-            return [{ providerId: service.providerId, model, options, source: 'session' }]
-          }),
-        ),
-      ) ?? []
-    )
-  }
-
-  /**
-   * What a session on this model of the service offers that follows from the declaration alone: Codex's own wire offers
-   * thinking as the service's declared levels (`gatewayEffortOption`) on the Responses entry, where the gateway sets it.
-   */
-  private declaredServiceOptions(service: ServiceDeclaration, model: string): SessionConfigOption[] | undefined {
-    if (this.selection.profile?.wire !== 'codex' || service.entry !== 'responses') return undefined
-    const thinking = gatewayEffortOption(service.modelCapabilities?.[model]?.thinking)
-    return thinking ? [thinking] : undefined
-  }
-
-  /**
-   * What a start on a route names its choices by: what a session on that pair last reported, and on Codex's own wire its
-   * thinking, whose levels only the lease knows yet. Naming only: the session's own answer decides what applies.
-   */
-  private routedOptions(route: ModelRoute): SessionConfigOption[] {
-    const definitionHash = this.definitionNow()
-    const kept =
-      this.state.serviceOptions?.find(
-        entry => entry.definitionHash === definitionHash && entry.providerId === route.providerId && entry.model === route.model,
-      )?.options ?? []
-    const thinking =
-      this.selection.profile?.wire === 'codex' && route.wire === 'responses'
-        ? [{ id: CODEX_EFFORT_ID, name: '思考', category: 'thought_level', currentValue: GATEWAY_DEFAULT_EFFORT, options: [] }]
-        : []
-    return [...thinking, ...kept]
-  }
-
-  /**
-   * What a new session on a model of a service reported that follows the model, for drafts on the same pair: once per
-   * session, from the first report on the route's own model, before the draft's other choices or the person's change it.
-   */
-  /** The context window the person declared for the routed model the session runs now, if they declared one. */
-  private declaredContext(task: AcpTask, live: Live): number | undefined {
-    return this.routedCapabilities(task, live)?.contextTokens
-  }
-  /** What the person declared for the routed model the session runs now, if anything. */
-  private routedCapabilities(task: AcpTask, live: Live): ModelCapabilities | undefined {
-    const route = task.acp.route
-    const lease = live.gateway
-    if (!route || !lease?.modelCapabilities) return undefined
-    const gateway = this.selection.profile?.gateway
-    const current = task.config?.find(item => item.category === 'model')?.currentValue
-    const valueOf = (id: string) => (gateway?.via === 'launch' && gateway.models ? gateway.models.value(id, route.wire) : id)
-    const model = (current === undefined ? undefined : lease.models.find(id => id === current || valueOf(id) === current)) ?? route.model
-    return lease.modelCapabilities[model]
-  }
-
-  private noteServiceOptions(task: AcpTask, options: SessionConfigOption[], lease: ModelGatewayLease | undefined): void {
-    const route = task.acp.route
-    const definitionHash = task.acp.definitionHash ?? task.acp.launchHash
-    if (!route || !lease || !definitionHash || this.servicesNoted.has(task)) return
-    // Only what it reported on the route's own model: an agent that opens on another and is switched after
-    // (`routeModel`) reported that one's options.
-    const option = options.find(item => item.category === 'model')
-    const gateway = this.selection.profile?.gateway
-    const expected =
-      option === undefined
-        ? undefined
-        : gateway?.via === 'providers'
-          ? listedModel(option, route.model)
-          : gateway?.via === 'launch' && gateway.models
-            ? gateway.models.value(route.model, route.wire)
-            : route.model
-    if (option && option.currentValue !== expected) return
-    this.servicesNoted.add(task)
-    const capabilities = lease.modelCapabilities?.[route.model]
-    this.state.serviceOptions = withServiceOptions(this.state.serviceOptions, {
-      definitionHash,
-      providerId: route.providerId,
-      model: route.model,
-      declarationHash: serviceDeclarationHash({
-        entry: route.wire,
-        ...(route.upstream ? { upstream: route.upstream } : {}),
-        ...(capabilities ? { capabilities } : {}),
-      }),
-      options,
-      reportedAt: this.now(),
-    })
-    this.writePump.headerUnwritten = true
+    return this.catalogueReads.serviceOptions(services)
   }
 
   promptCapabilities(): { images: boolean; text: boolean } | undefined {
-    const known = this.state.promptCapabilities
-    if (!this.loaded || !known || known.definitionHash !== this.definitionNow()) return undefined
-    return { images: known.images, text: known.embeddedContext }
+    return this.catalogueReads.promptCapabilities()
   }
 
   catalogueRead(): CatalogueRead | undefined {
-    if (!this.loaded) return undefined
-    const last = this.state.catalogueRead
-    const current = last && last.definitionHash === this.definitionNow() ? last : undefined
-    return {
-      ...catalogueReadOf(this.selection.profile),
-      ...(this.readingNow ? { running: true as const } : {}),
-      ...(current
-        ? {
-            last: {
-              at: current.at,
-              ok: current.ok,
-              ...(current.message ? { message: current.message } : {}),
-              ...(current.code === 'agent-auth-required' ? { loginRequired: true as const } : {}),
-            },
-          }
-        : {}),
-    }
+    return this.catalogueReads.catalogueRead()
   }
 
-  /**
-   * Reads what a new session would offer without running a turn, and keeps it as the catalogue. Never on a timer: a
-   * draft's selection asks with `auto`, which reads a `select` harness missing its catalogue or a first check for
-   * its own commands, only if it may launch now; a person asks without it to replace the list. The last read keeps
-   * failures, so a selection does not try again.
-   */
   readCatalogue(options: { auto: boolean; model?: string; before?: () => Promise<void> }): Promise<{ ran: boolean }> {
-    if (this.reading) {
-      if (this.readingModel === options.model) return this.reading
-      // A model picked while the initial list or another model is being read needs its own result, in sequence.
-      return this.reading.then(
-        () => this.readCatalogue(options),
-        () => this.readCatalogue(options),
-      )
-    }
-    this.readingModel = options.model
-    if (options.model !== undefined) return this.readModelOptions(options.model, options)
-    const reading = (async () => {
-      await this.ready()
-      this.assertOpen()
-      if (options.auto) {
-        const read = this.catalogueRead()
-        if (read?.when !== 'select' || read.last?.ok === false) return { ran: false }
-        const missingCommands = this.selection.profile?.wire !== 'cursor' && this.commandCatalogueState()?.checked !== true
-        if (!missingCommands && (read.last || this.catalogue())) return { ran: false }
-        // A selection never runs a definition this Mac has not confirmed, or one whose command now names another
-        // program; a person who asks is told why.
-        try {
-          this.currentLaunch()
-        } catch {
-          return { ran: false }
-        }
-      }
-      const { definitionHash } = this.currentLaunch()
-      await options.before?.()
-      this.readingNow = true
-      this.notify()
-      let failure: { message: string; code: string } | undefined
-      let observedAuth = false
-      try {
-        observedAuth = await this.readOnce(definitionHash)
-      } catch (error) {
-        const shown = this.publicError(error, undefined)
-        failure = { message: clip(shown.message, 300), code: shown.code }
-      }
-      if (this.definitionNow(true) === definitionHash) {
-        this.state.catalogueRead = { definitionHash, at: this.now(), ok: !failure, ...failure }
-        if (failure?.code === 'agent-auth-required') this.observeOwnLogin(undefined, 'unauthenticated', false)
-        else if (!failure && observedAuth) this.observeOwnLogin(undefined, 'authenticated', false)
-        this.writePump.markMeta()
-        await this.flush()
-      }
-      return { ran: true }
-    })().finally(() => {
-      if (this.reading === reading) this.reading = undefined
-      this.readingNow = false
-      this.notify()
-    })
-    this.reading = reading
-    return reading
-  }
-
-  /**
-   * What the harness offers for one model of its list, such as thinking: the empty session of a read is switched to it,
-   * which runs no turn and calls no model, and its answer is kept with the catalogue's other models. Only an ACP harness
-   * whose list came from such a session; Codex's list already holds every model. With `auto`, only a `select` harness,
-   * for a model nothing is known of yet, once per definition, and only one it may launch now.
-   */
-  private readModelOptions(model: string, options: { auto: boolean; before?: () => Promise<void> }): Promise<{ ran: boolean }> {
-    const reading = (async () => {
-      await this.ready()
-      this.assertOpen()
-      const stored = this.state.catalogue
-      const configured = this.selection.profile?.catalogueRead
-      const listed = this.catalogue()
-      const option = listed?.options.find(item => item.category === 'model')
-      if (
-        !stored
-        || !option
-        || (configured && ('codexModels' in configured || 'fromInitialize' in configured))
-        || this.selection.profile?.wire === 'codex'
-      )
-        throw new AppError(409, 'catalogue-model-unsupported', `${this.agent.name} 不能在开始前读取这个模型的选项。`)
-      if (!option.options.some(item => item.value === model) && !this.state.customModels?.includes(model))
-        throw new AppError(400, 'catalogue-model-unknown', `${this.agent.name} 没有列出这个模型。`)
-      const tried = `${stored.definitionHash}\n${model}`
-      if (options.auto) {
-        if (catalogueReadOf(this.selection.profile).when !== 'select') return { ran: false }
-        if (model === option.currentValue || stored.perModel.some(entry => entry.model === model) || this.modelReads.has(tried))
-          return { ran: false }
-        try {
-          this.currentLaunch()
-        } catch {
-          return { ran: false }
-        }
-      }
-      this.modelReads.add(tried)
-      if (this.modelReads.size > 256) this.modelReads.delete(this.modelReads.values().next().value!)
-      const { definitionHash } = this.currentLaunch()
-      await options.before?.()
-      this.readingNow = true
-      this.notify()
-      try {
-        await this.readOnce(definitionHash, model)
-      } catch (error) {
-        throw this.publicError(error, undefined)
-      }
-      return { ran: true }
-    })().finally(() => {
-      if (this.reading === reading) this.reading = undefined
-      this.readingNow = false
-      this.notify()
-    })
-    this.reading = reading
-    return reading
-  }
-
-  /** Its options come from a wire of Latch's own, whose `latch/…` marks (a greyed mode) Latch shows. */
-  latchMarks(): boolean {
-    return this.selection.profile?.wire === 'codex'
-  }
-
-  /** Options of the harness's own that Latch never reads, offers or sets (`HarnessProfile.hiddenConfig`). */
-  hiddenConfig(): readonly string[] {
-    return this.selection.profile?.hiddenConfig ?? []
+    return this.catalogueReads.readCatalogue(options)
   }
 
   ownMcp(): HarnessOwnMcp | undefined {
@@ -1705,258 +1317,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return this.externalSessions.adoptExternalSession(input)
   }
 
-  /** One read in a private empty folder that is removed afterwards, with the process started for it. */
-  private async readOnce(definitionHash: string, model?: string): Promise<boolean> {
-    const key = `catalogue-${randomUUID()}`
-    const cwd = await makeTemporaryDirectory(this.context, 'catalogue-')
-    let sessionId: string | undefined
-    let observedAuth = false
-    try {
-      const configured = this.selection.profile?.catalogueRead
-      if (configured && 'codexModels' in configured) {
-        const { own, ...listed } = await this.readCodexModels(key, cwd, configured.codexModels)
-        if (!listed.options.length) throw new AppError(502, 'catalogue-empty', `${this.agent.name} 没有列出可选的模型。`)
-        const at = this.now()
-        this.state.catalogue = modelListCatalogue(this.state.catalogue, {
-          ...listed,
-          definitionHash,
-          at,
-          ...(this.selection.profile?.wire === 'codex' ? { replaces: [CODEX_TIER_ID, CODEX_COLLABORATION_ID] } : {}),
-        })
-        this.state.ownCommands = {
-          definitionHash,
-          reportedAt: at,
-          commands: this.selection.profile?.wire === 'codex' ? [{ ...CODEX_COMPACT, idleOnly: true }] : null,
-        }
-        // Before any session: its MCP servers by name and its hooks, from the same read, starting none of them. What a
-        // session or a 读取 reported stays.
-        if (own && this.ownMcpReads.reportsOwnMcp() && this.definitionNow(true) === definitionHash && !this.ownMcp()?.last)
-          this.ownMcpReads.noteOwnMcp(
-            { servers: own.servers, namesOnly: true, ...(own.truncated ? { truncated: true } : {}), ...hooksReport(own.hooks) },
-            'read',
-          )
-        return false
-      }
-      const launch = this.currentLaunch(await projectConfig(this.context, cwd))
-      const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
-      if (configured && 'fromInitialize' in configured) {
-        // The process opened no session: its answer to initialize is the list.
-        const listed = configured.fromInitialize(live.startMeta)
-        const commands =
-          isRecord(live.startMeta) && live.startMeta.availableCommands !== undefined
-            ? this.readCommands(live, live.startMeta.availableCommands)
-            : undefined
-        const at = this.now()
-        this.state.ownCommands = { definitionHash: launch.definitionHash, reportedAt: at, commands: commands ?? null }
-        if (!listed?.options.length) throw new AppError(502, 'catalogue-empty', `${this.agent.name} 没有列出可选的模型。`)
-        this.state.catalogue = modelListCatalogue(this.state.catalogue, {
-          ...listed,
-          definitionHash: launch.definitionHash,
-          at,
-        })
-        return false
-      }
-      this.enter(this.holds, key)
-      let result: unknown
-      let switched: SessionConfigOption[] | undefined
-      let openingCommands: Live['openingCommands']
-      try {
-        if (model === undefined) {
-          openingCommands = { reports: new Map() }
-          live.openingCommands = openingCommands
-        }
-        // No MCP servers and no prompt: the session exists only to say what it offers.
-        result = await live.wire.request('session/new', { cwd, mcpServers: [] }, this.readTimeout(), this.lifetime.signal)
-        const created = sessionState.safeParse(result)
-        sessionId = created.data?.sessionId
-        observedAuth = Boolean(sessionId && this.selection.profile?.sessionAuth && !this.reportsLogin(live))
-        try {
-          if (model !== undefined) switched = await this.switchReadModel(live, sessionId, result, model)
-          else if (
-            sessionId
-            && openingCommands
-            && !openingCommands.reports.has(sessionId)
-            && created.data?.availableCommands === undefined
-            && this.selection.profile?.presetId !== 'dsh'
-            && this.selection.profile?.wire !== 'cursor'
-          ) {
-            // Several ACP adapters push `available_commands_update` on the next turn of the event loop after `session/new`.
-            const signal = this.lifetime.signal
-            await new Promise<void>(resolve => {
-              const timer = setTimeout(done, 250)
-              function done() {
-                clearTimeout(timer)
-                signal.removeEventListener('abort', done)
-                if (openingCommands) delete openingCommands.onReport
-                resolve()
-              }
-              if (openingCommands!.reports.has(sessionId!) || signal.aborted) {
-                done()
-                return
-              }
-              openingCommands!.onReport = reportedId => {
-                if (reportedId === sessionId) done()
-              }
-              signal.addEventListener('abort', done, { once: true })
-            })
-          }
-        } finally {
-          delete live.openingCommands
-          const end = live.capabilities.delete ? this.deleteMethod() : live.capabilities.close ? 'session/close' : undefined
-          if (sessionId && end)
-            await live.wire.request(end, this.deleteParams(end, sessionId, cwd), Math.min(this.readTimeout(), 10_000)).catch(() => {})
-        }
-      } catch (error) {
-        throw this.publicError(error, live)
-      } finally {
-        delete live.openingCommands
-        this.leave(this.holds, key)
-      }
-      if (model !== undefined) {
-        const stored = this.state.catalogue
-        if (!switched || stored?.definitionHash !== launch.definitionHash) return observedAuth
-        stored.perModel = withModelOptions(stored.perModel, withLaunchThinking(this.context, switched))
-        // What the model offers is known now, even when it offers nothing that follows it.
-        if (!stored.perModel.some(entry => entry.model === model)) return observedAuth
-        this.writePump.markMeta()
-        await this.flush()
-        return observedAuth
-      }
-      const parsed = sessionState.safeParse(result)
-      const commands =
-        (sessionId ? openingCommands?.reports.get(sessionId) : undefined)
-        ?? (parsed.success && parsed.data.availableCommands !== undefined
-          ? this.readCommands(live, parsed.data.availableCommands)
-          : undefined)
-      const openingSkills = sessionId ? openingCommands?.skills?.get(sessionId) : undefined
-      const at = this.now()
-      this.state.ownCommands = {
-        definitionHash: launch.definitionHash,
-        reportedAt: at,
-        commands: commands ?? null,
-        ...(openingSkills?.skills
-          ? { skills: openingSkills.skills, ...(openingSkills.skillsTruncated ? { skillsTruncated: true as const } : {}) }
-          : {}),
-      }
-      const folded = parsed.success ? foldConfig(parsed.data, this.latchMarks(), this.hiddenConfig()) : undefined
-      if (!folded?.options.length) throw new AppError(502, 'catalogue-empty', `${this.agent.name} 没有报告可选的模型和设置。`)
-      // Read in this empty folder, so no project's own settings widen what a draft is told it will start in.
-      const ownStartMode = await this.cliStartMode(cwd)
-      this.state.catalogue = this.withWirePerModel(
-        startCatalogue(this.state.catalogue, {
-          options: withLaunchThinking(this.context, withProcessMode(this.context, live, parsed.data?.sessionId, folded.options)),
-          isMode: option => option.category === 'mode' || (folded.source === 'legacy' && option.id === 'mode'),
-          startMode: this.profile?.expectedMode,
-          ...(ownStartMode ? { cliStartMode: ownStartMode.mode } : {}),
-          definitionHash: launch.definitionHash,
-          launchHash: launch.hash,
-          ...(live.agentVersion ? { agentVersion: live.agentVersion } : {}),
-          at,
-          source: 'check',
-        }),
-        result,
-      )
-      return observedAuth
-    } finally {
-      await this.discardProcess(key)
-      // A harness that cannot delete one over ACP keeps even this empty session in its history: remove it after exit.
-      if (sessionId) {
-        await this.removeOwnSessions([sessionId], cwd).catch(() => {})
-        await this.deleteByCommand([sessionId], undefined, true).catch(() => {})
-      }
-      await removeTemporaryDirectory(this.context, cwd).catch(() => {})
-    }
-  }
-
-  /**
-   * The empty session of a read switched to `model`, and the options the agent answers with; undefined when it did not
-   * switch. A legacy agent's `session/set_model` answers with nothing to read, so it is not asked.
-   */
-  private async switchReadModel(
-    live: Live,
-    sessionId: string | undefined,
-    created: unknown,
-    model: string,
-  ): Promise<SessionConfigOption[] | undefined> {
-    const parsed = sessionState.safeParse(created)
-    const folded = parsed.success ? foldConfig(parsed.data, this.latchMarks(), this.hiddenConfig()) : undefined
-    const option =
-      folded?.source === 'legacy' || folded?.legacySelectors?.includes('model')
-        ? undefined
-        : folded?.options.find(item => item.category === 'model')
-    if (!sessionId || !option) throw new AppError(502, 'catalogue-empty', `${this.agent.name} 不能在开始前换模型。`)
-    if (option.currentValue === model) return folded!.options
-    const answer = await live.wire.request(
-      'session/set_config_option',
-      {
-        sessionId,
-        configId: option.id,
-        value: model,
-        ...(this.selection.profile?.modelSetMeta ? { _meta: { ...this.selection.profile.modelSetMeta } } : {}),
-      },
-      this.readTimeout(),
-      this.lifetime.signal,
-    )
-    const options = configUpdate.safeParse(answer)
-    const now = options.success ? configFromOptions(options.data.configOptions, this.latchMarks(), this.hiddenConfig()) : undefined
-    return now?.find(item => item.category === 'model')?.currentValue === model ? now : undefined
-  }
-
-  /** Codex's list from its app-server, with the environment and program its sessions get. */
-  private async readCodexModels(
-    key: string,
-    cwd: string,
-    args: readonly string[],
-  ): Promise<ReturnType<typeof codexOptions> & Pick<CodexModels, 'own'>> {
-    const { command } = this.currentLaunch()
-    const materializedEnv = await this.selection.profile?.materialize?.({ dataDir: this.options.dataDir })
-    const env = agentEnvironment({
-      resolvedCommand: command,
-      profile: this.profile,
-      materializedEnv,
-      definitionEnv: this.agent.env,
-      account: this.agent,
-      sessionTmpDir: await prepareTmpDir(this.context, key),
-    })
-    this.assertOpen()
-    const listed = await readCodexModels(
-      { command, args: [...this.agent.args, ...args], cwd, env, redact: this.redact },
-      {
-        timeoutMs: this.readTimeout(),
-        signal: this.lifetime.signal,
-        own: this.ownMcpReads.reportsOwnMcp(),
-        collaboration: this.selection.profile?.wire === 'codex',
-      },
-    ).catch((error: unknown) => {
-      throw this.publicError(error, undefined)
-    })
-    // Speed is offered only where the session's wire sends it: Codex's own app-server, not the adapter.
-    return { ...codexOptions(listed, this.selection.profile?.wire === 'codex'), ...(listed.own ? { own: listed.own } : {}) }
-  }
-
-  private readTimeout(): number {
-    return Math.min(this.limits.requestTimeoutMs, READ_TIMEOUT_MS)
-  }
-
   customModels(): string[] {
-    return this.loaded ? [...(this.state.customModels ?? [])] : []
+    return this.catalogueReads.customModels()
   }
 
-  async setCustomModels(models: readonly string[]): Promise<void> {
-    await this.ready()
-    const kept: string[] = []
-    for (const entry of models) {
-      const model = typeof entry === 'string' ? entry.trim() : ''
-      if (!model || model.length > MAX_CUSTOM_MODEL || /[\u0000-\u001f\u007f\u2028\u2029]/u.test(model))
-        throw new AppError(400, 'model-id-invalid', `模型 ID 不能为空，不能换行，最多 ${MAX_CUSTOM_MODEL} 个字符。`)
-      if (!kept.includes(model)) kept.push(model)
-    }
-    if (kept.length > MAX_CUSTOM_MODELS) throw new AppError(400, 'model-id-invalid', `最多填写 ${MAX_CUSTOM_MODELS} 个模型 ID。`)
-    if (kept.length) this.state.customModels = kept
-    else delete this.state.customModels
-    this.writePump.markMeta()
-    await this.flush()
-    this.notify()
+  setCustomModels(models: readonly string[]): Promise<void> {
+    return this.catalogueReads.setCustomModels(models)
   }
 
   /** A model ID typed for the running account's login; never one for a session on a route, whose gateway would refuse it. */
@@ -2138,7 +1504,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       ...(input.consultation ? { recordConsultationGuard: input.recordConsultationGuard } : {}),
       ...(config.length
         ? {
-            startConfig: startChoices(config, this.state.catalogue, route ? this.routedOptions(route) : undefined),
+            startConfig: startChoices(config, this.state.catalogue, route ? this.catalogueReads.routedOptions(route) : undefined),
           }
         : {}),
       ...(route ? { route } : {}),
@@ -2896,7 +2262,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   private inputBlocks(run: Run, live: Live, prompt: string, attachments: AttachmentRef[]): Promise<unknown[]> {
     const task = this.state.tasks[run.taskId]
-    const routed = task && this.routedCapabilities(task, live)
+    const routed = task && this.catalogueReads.routedCapabilities(task, live)
     return promptBlocks(
       prompt,
       attachments,
@@ -5045,13 +4411,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
     // An agent may send its first configOptions after opening with only legacy selectors.
     const legacy =
       task.config?.filter(item => (item.id === 'mode' || item.id === 'model') && !item.source && this.legacySelector(task, item)) ?? []
-    const folded = mergeSelectors(items, legacy, this.latchMarks(), this.hiddenConfig())
+    const folded = mergeSelectors(items, legacy, latchMarks(this.context), hiddenConfig(this.context))
     task.config = this.offered(task, folded.options)
     task.acp.configSource = 'options'
     task.acp.legacySelectors = folded.legacySelectors
-    this.noteModelOptions(task, task.config)
+    this.catalogueReads.noteModelOptions(task, task.config)
     // An agent that opened on another model reports the route's once the start switches to it.
-    if (task.acp.route && task.acp.startConfig) this.noteServiceOptions(task, task.config, this.lives.get(task.summary.id)?.gateway)
+    if (task.acp.route && task.acp.startConfig)
+      this.catalogueReads.noteServiceOptions(task, task.config, this.lives.get(task.summary.id)?.gateway)
     // ACP makes the category optional, so an option once known as the mode keeps that role under its id.
     if (prior && !modeOption(task)) {
       const same = task.config.find(item => item.id === prior.id)
@@ -5156,34 +4523,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
     throw new AppError(400, 'approval-option-required', '请选择具体的审批选项')
   }
 
-  /** Kept for the attach button: a session's start answers what only 测试启动 answered before. */
-  private learnPromptCapabilities(capabilities: { images: boolean; embeddedContext: boolean }): void {
-    const definitionHash = this.definitionNow(true)
-    if (!definitionHash) return
-    const known = this.state.promptCapabilities
-    if (
-      known?.definitionHash === definitionHash
-      && known.images === capabilities.images
-      && known.embeddedContext === capabilities.embeddedContext
-    )
-      return
-    this.state.promptCapabilities = {
-      definitionHash,
-      images: capabilities.images,
-      embeddedContext: capabilities.embeddedContext,
-      at: this.now(),
-    }
-    this.writePump.markMeta()
-    this.notify()
-  }
-
   // ---- persistence: memory is authoritative, snapshots are written in order and coalesced -------------------
 
   mark(taskId?: string, options?: { keepCaches?: boolean }): void {
     this.writePump.mark(taskId, options)
   }
 
-  private flush(taskId?: string): Promise<void> {
+  flush(taskId?: string): Promise<void> {
     return this.writePump.flush(taskId)
   }
 
@@ -6637,12 +5983,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
    * Whether the process speaks for its own login, so that nothing is inferred from what its sessions do: it announced
    * the older push, or it has stated its login in ACP's way (`Live.statedLogin`).
    */
-  private reportsLogin(live: Live): boolean {
+  reportsLogin(live: Live): boolean {
     return live.capabilities.authStatus || live.statedLogin === true
   }
 
   /** Records login evidence from this definition's own login (never gateway routes or another account's process). */
-  private observeOwnLogin(live: Live | undefined, status: 'authenticated' | 'unauthenticated', notify = true): void {
+  observeOwnLogin(live: Live | undefined, status: 'authenticated' | 'unauthenticated', notify = true): void {
     if (live && (live.gateway || live.account !== undefined || this.reportsLogin(live))) return
     if (this.auth.observe(status) && notify) this.notify()
   }
@@ -7251,7 +6597,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         logout: capabilities?.auth?.logout != null,
         authStatus: capabilities?._meta?.authStatus != null,
       }
-      this.learnPromptCapabilities(live.capabilities)
+      this.catalogueReads.learnPromptCapabilities(live.capabilities)
       const answersStatus = capabilities?.auth?.status != null
       if (live.account === undefined) {
         this.auth.learn(command, terminalLogins(result.data.authMethods), live.capabilities.logout, answersStatus)
@@ -7831,15 +7177,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const commands =
       opening?.reports.get(acpSessionId)
       ?? (parsed.success && parsed.data.availableCommands !== undefined
-        ? this.readCommands(live, parsed.data.availableCommands)
+        ? this.commandReads.readCommands(live, parsed.data.availableCommands)
         : undefined)
       ?? (configured && 'fromInitialize' in configured && isRecord(live.startMeta) && live.startMeta.availableCommands !== undefined
-        ? this.readCommands(live, live.startMeta.availableCommands)
+        ? this.commandReads.readCommands(live, live.startMeta.availableCommands)
         : undefined)
     const openingSkills = opening?.skills?.get(acpSessionId)
     if ((commands || openingSkills) && !signal.aborted && !this.closed && !wire.stopping && this.lives.get(live.key) === live) {
       if (commands) target.commands = commands
-      if (openingSkills) this.applySkillsUpdate(live, target, openingSkills)
+      if (openingSkills) this.commandReads.applySkillsUpdate(live, target, openingSkills)
       this.noteCommandCatalogue(live, target)
     }
     if (carried) {
@@ -7866,7 +7212,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         said.map(note => clip(this.redact(note), 600)),
       )
     else this.settingsNotes.delete(taskId)
-    const folded = parsed.success ? foldConfig(parsed.data, this.latchMarks(), this.hiddenConfig()) : undefined
+    const folded = parsed.success ? foldConfig(parsed.data, latchMarks(this.context), hiddenConfig(this.context)) : undefined
     if (folded || live.processModes?.has(acpSessionId)) {
       this.configReported(taskId)
       const earlier = current && this.selection.profile?.resumeResetsOptions ? target.config : undefined
@@ -7879,9 +7225,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // Another account's list is that account's, not this definition's draft list.
       if (live.account === undefined) {
         if (!target.acp.route) {
-          if (!current) this.noteStartCatalogue(target, target.config, result)
-          else this.noteModelOptions(target, target.config)
-        } else if (!current) this.noteServiceOptions(target, target.config, live.gateway)
+          if (!current) this.catalogueReads.noteStartCatalogue(target, target.config, result)
+          else this.catalogueReads.noteModelOptions(target, target.config)
+        } else if (!current) this.catalogueReads.noteServiceOptions(target, target.config, live.gateway)
       }
     }
     // A restored session can come back in another mode than the previous process last reported, so the recorded
@@ -8473,7 +7819,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /** ACP's delete, or the harness's own where it offers that instead (`HarnessProfile.deleteMethod`). */
-  private deleteMethod(): string {
+  deleteMethod(): string {
     return this.selection.profile?.deleteMethod ?? 'session/delete'
   }
 
@@ -8636,7 +7982,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /** Deletes sessions through `HarnessProfile.deleteCommand` in `tmpdir()`, without starting an ACP process in `cwd`. */
-  private async deleteByCommand(ids: readonly string[], accountId?: string, quiet = false): Promise<void> {
+  async deleteByCommand(ids: readonly string[], accountId?: string, quiet = false): Promise<void> {
     const command = this.selection.profile?.deleteCommand
     if (!command || !ids.length) return
     const record = this.recordForAccount(this.bindingOf(accountId))
@@ -8675,7 +8021,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /** What a delete request carries: the session, and the folder it was opened in for a harness that wants it (Qwen Code). */
-  private deleteParams(method: string, sessionId: string, cwd: string | undefined): Record<string, string> {
+  deleteParams(method: string, sessionId: string, cwd: string | undefined): Record<string, string> {
     return method !== 'session/delete' && this.selection.profile?.deleteWithFolder && cwd !== undefined ? { sessionId, cwd } : { sessionId }
   }
 
@@ -8688,7 +8034,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /** The record of sessions Latch opened, removed by the Host for a harness that cannot delete one (`removesOwnSessions`). */
-  private async removeOwnSessions(sessionIds: readonly string[], cwd: string): Promise<void> {
+  async removeOwnSessions(sessionIds: readonly string[], cwd: string): Promise<void> {
     const profile = this.selection.profile
     const remove = this.limits.storeAccess?.removeSession
     const command = this.agent.confirmedCommand ?? resolveCommand(this.agent.command)
@@ -9098,13 +8444,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
         && envelope.data.update.sessionUpdate === 'available_commands_update'
         && !this.selection.profile?.readProjectedChild?.(envelope.data.update)
       ) {
-        const commands = this.readCommands(live, envelope.data.update.availableCommands)
+        const commands = this.commandReads.readCommands(live, envelope.data.update.availableCommands)
         if (commands) {
           opening.reports.set(envelope.data.sessionId, commands)
           opening.onReport?.(envelope.data.sessionId)
         }
       } else if (acceptsOpening && envelope.data.update.sessionUpdate === SESSION_SKILLS_UPDATE) {
-        const skills = this.readSkillsUpdate(live, maskKnownSecretsIn(envelope.data.update))
+        const skills = this.commandReads.readSkillsUpdate(live, maskKnownSecretsIn(envelope.data.update))
         if (skills) {
           opening.skills ??= new Map()
           opening.skills.set(envelope.data.sessionId, skills)
@@ -9390,7 +8736,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         const tokensOnly = task.acp.route && this.selection.profile?.gateway?.usage === 'tokens-only'
         // The Harness's own figure first; on a route without one, the window the person declared for the model.
         const reportedSize = tokensOnly ? undefined : size
-        const window = reportedSize ?? this.declaredContext(task, live)
+        const window = reportedSize ?? this.catalogueReads.declaredContext(task, live)
         task.usageReport = {
           ...(used !== undefined ? { contextUsed: used, contextSource: source, contextEpoch: epoch } : {}),
           ...(window !== undefined ? { contextSize: window } : {}),
@@ -9423,7 +8769,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         break
       }
       case 'available_commands_update': {
-        const commands = this.readCommands(live, update.availableCommands)
+        const commands = this.commandReads.readCommands(live, update.availableCommands)
         if (!commands) return
         task.commands = commands
         this.noteCommandCatalogue(live, task)
@@ -9431,9 +8777,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
         break
       }
       case SESSION_SKILLS_UPDATE: {
-        const parsedSkills = this.readSkillsUpdate(live, update)
+        const parsedSkills = this.commandReads.readSkillsUpdate(live, update)
         if (!parsedSkills) return
-        this.applySkillsUpdate(live, task, parsedSkills)
+        this.commandReads.applySkillsUpdate(live, task, parsedSkills)
         this.noteCommandCatalogue(live, task)
         messagesUnchanged = true
         break
@@ -10718,7 +10064,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
       case 'config_option_update': {
         const parsed = configUpdate.safeParse(update)
         const mode = parsed.success
-          ? configFromOptions(parsed.data.configOptions, this.latchMarks(), this.hiddenConfig()).find(option => option.category === 'mode')
+          ? configFromOptions(parsed.data.configOptions, latchMarks(this.context), hiddenConfig(this.context)).find(
+              option => option.category === 'mode',
+            )
           : undefined
         if (mode) this.childMode(task, child, mode.currentValue)
         return
@@ -10939,73 +10287,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return 'idle'
   }
 
-  private readCommands(live: Live, reported: unknown): SessionCommand[] | undefined {
-    if (this.closed || this.lives.get(live.key) !== live || live.wire.stopping || !Array.isArray(reported)) return undefined
-    const modeCommands = this.selection.profile?.modeCommands ?? []
-    const commands: SessionCommand[] = []
-    const seen = new Set<string>()
-    // Allow room for hidden commands while bounding the work an oversized ACP report can cause.
-    for (const candidate of reported.slice(0, SESSION_COMMAND_LIMIT * 2)) {
-      const parsed = availableCommand.safeParse(candidate)
-      if (!parsed.success || seen.has(parsed.data.name)) continue
-      const command = parsed.data
-      seen.add(command.name)
-      if (modeCommands.includes(command.name) || this.redact(command.name) !== command.name) continue
-      const description = command.description ? truncateUnits(this.redact(command.description), 1000) : ''
-      const inputHint = command.input?.hint ? truncateUnits(this.redact(command.input.hint), 500) : ''
-      commands.push({
-        name: command.name,
-        ...(description ? { description } : {}),
-        ...(inputHint ? { inputHint } : {}),
-        ...(live.wire.idleCommands?.has(command.name) ? { idleOnly: true as const } : {}),
-      })
-      if (commands.length === SESSION_COMMAND_LIMIT) break
-    }
-    // A wholly malformed report says nothing. An actual empty list withdraws old commands.
-    return reported.length > 0 && !seen.size ? undefined : commands
-  }
-
-  private readSkillsUpdate(
-    live: Live,
-    update: Record<string, unknown>,
-  ): { skills?: SessionSkill[]; skillsTruncated?: true; plugins?: HarnessPluginReport } | undefined {
-    if (this.closed || this.lives.get(live.key) !== live || live.wire.stopping) return undefined
-    const reported = readSessionSkills(update.skills)
-    const visible = reported?.flatMap(skill => {
-      if (this.redact(skill.name) !== skill.name || this.redact(skill.invocation) !== skill.invocation) return []
-      return [
-        { ...skill, ...(skill.description === undefined ? {} : { description: truncateUnits(this.redact(skill.description), 1000) }) },
-      ]
-    })
-    const bounded = visible ? boundSessionSkills(visible) : undefined
-    const skills = bounded?.skills
-    const skillsTruncated =
-      skills && (update.skillsTruncated === true || bounded?.skillsTruncated || reported?.length !== skills.length)
-        ? (true as const)
-        : undefined
-    const plugins = this.selection.profile?.wire === 'pi' ? readHarnessPluginReport(update.plugins) : undefined
-    return {
-      ...(skills !== undefined ? { skills } : {}),
-      ...(skillsTruncated ? { skillsTruncated } : {}),
-      ...(plugins ? { plugins } : {}),
-    }
-  }
-
-  private applySkillsUpdate(
-    live: Live,
-    task: AcpTask,
-    parsed: { skills?: SessionSkill[]; skillsTruncated?: true; plugins?: HarnessPluginReport },
-  ): void {
-    if (parsed.skills === undefined) delete task.skills
-    else task.skills = parsed.skills
-    if (parsed.skillsTruncated) task.skillsTruncated = true
-    else delete task.skillsTruncated
-    if (this.selection.profile?.wire === 'pi' && live.commandCache) {
-      if (parsed.plugins) live.commandCache.plugins = parsed.plugins
-      else delete live.commandCache.plugins
-    }
-  }
-
   private noteCommandCatalogue(live: Live, task: AcpTask): Promise<void> | undefined {
     const cache = live.commandCache
     const context = task.acp.commandContext
@@ -11093,66 +10374,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.mark(task.summary.id)
         this.notify(task.summary.id)
       })
-  }
-
-  /** What a new session of this definition offered, for drafts; the definition it ran is the one it is kept under. */
-  private noteStartCatalogue(task: AcpTask, options: SessionConfigOption[], result?: unknown): void {
-    const definitionHash = task.acp.definitionHash ?? task.acp.launchHash
-    if (!definitionHash || !task.acp.launchHash) return
-    this.state.catalogue = this.withWirePerModel(
-      startCatalogue(this.state.catalogue, {
-        options,
-        isMode: option => isModeOption(task, option),
-        startMode: this.profile?.expectedMode,
-        definitionHash,
-        launchHash: task.acp.launchHash,
-        ...(task.acp.agentVersion ? { agentVersion: task.acp.agentVersion } : {}),
-        at: this.now(),
-        source: 'session',
-      }),
-      result,
-    )
-    this.writePump.headerUnwritten = true
-  }
-
-  /** Per-model options reported up front by Latch's own wires, so switching models or accounts needs no extra process. */
-  private withWirePerModel(catalogue: ReturnType<typeof startCatalogue>, result: unknown): ReturnType<typeof startCatalogue> {
-    const wire = this.selection.profile?.wire
-    if (wire !== 'claude' && wire !== 'codex') return catalogue
-    const parsed = z
-      .object({
-        _meta: z.object({
-          latch: z.object({
-            perModel: z.array(z.object({ model: z.string().min(1).max(256), options: z.array(z.unknown()).max(16) })).max(32),
-          }),
-        }),
-      })
-      .safeParse(result)
-    if (!parsed.success) return catalogue
-    let perModel = catalogue.perModel
-    const current = catalogue.options.find(option => option.category === 'model')?.currentValue
-    for (const entry of parsed.data._meta.latch.perModel) {
-      if (entry.model === current) continue
-      const modelOption: SessionConfigOption = {
-        id: 'model',
-        name: 'Model',
-        category: 'model',
-        currentValue: entry.model,
-        options: [{ value: entry.model, name: entry.model }],
-      }
-      perModel = withModelOptions(perModel, [modelOption, ...withLaunchThinking(this.context, configFromOptions(entry.options))])
-    }
-    return { ...catalogue, perModel }
-  }
-
-  /** Thinking and the like as offered for the model a session runs on, so a draft that picks that model can show them. */
-  private noteModelOptions(task: AcpTask, options: SessionConfigOption[]): void {
-    const stored = this.state.catalogue
-    if (!stored || stored.definitionHash !== (task.acp.definitionHash ?? task.acp.launchHash)) return
-    const perModel = withModelOptions(stored.perModel, options)
-    if (perModel === stored.perModel) return
-    stored.perModel = perModel
-    this.writePump.headerUnwritten = true
   }
 
   private applyModel(task: AcpTask): void {

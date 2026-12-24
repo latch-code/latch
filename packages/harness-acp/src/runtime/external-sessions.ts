@@ -42,7 +42,7 @@ import type { HistoryImportRule } from '../profiles/types.ts'
 import type { ProjectConfig } from '../project-config.ts'
 import { RPC, RpcError, sessionList, sessionState } from '../protocol.ts'
 import { RequestTimeout } from '../wires/process.ts'
-import { harnessName, type RuntimeContext } from './context.ts'
+import { harnessName, hiddenConfig, latchMarks, type RuntimeContext } from './context.ts'
 import { outsideProject, scopeUnavailable } from './errors.ts'
 import { assertLoadSafe, confirmedLaunch, foldersUnsupported, projectConfig, projectConfigChanged, scopeOf } from './launch.ts'
 import { makeTemporaryDirectory, removeTemporaryDirectory, tmpRoot } from './tmp-dirs.ts'
@@ -73,8 +73,6 @@ interface ExternalSessionsHost {
   enter(counts: Map<string, number>, key: string): void
   leave(counts: Map<string, number>, key: string): void
   publicError(error: unknown, live: Live | undefined): AppError
-  latchMarks(): boolean
-  hiddenConfig(): readonly string[]
   commitImport(task: AcpTask): Promise<void>
 }
 
@@ -357,7 +355,7 @@ export class ExternalSessions {
         live.capture = undefined
       }
       const state = sessionState.safeParse(result)
-      const folded = state.success ? foldConfig(state.data, this.host.latchMarks(), this.host.hiddenConfig()) : undefined
+      const folded = state.success ? foldConfig(state.data, latchMarks(this.context), hiddenConfig(this.context)) : undefined
       const model = modelName(folded?.options)
       const load: ExternalSessionLoad = {
         loadId,
