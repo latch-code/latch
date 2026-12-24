@@ -1523,6 +1523,7 @@ Host 经 `HarnessInfo.extensionSupport` 给出当前适配器能报告的类别�
 - 默认测试不启动真实 Agent；预设的权限配置经 `presetId` 套用到假 Agent 上测试。
 - 假 Agent 的网关模式（`FAKE_ACP_GATEWAY`）与回放是照各程序的源码与文档写的，不是真实程序的录制：它们不证明真实 CLI 的行为。
 - 「不修改原 CLI 配置」的回归用临时 HOME、项目与假 Agent 核对原配置与 hooks 哨兵文件不变；真实 CLI 的行为要单列证据。
+- Agent 进程出错的情形经真实驱动与假 Agent 核对（`test/acp-faults.test.ts`）：最后一行没写完就退出、标准输出里的非 UTF-8 字节、同一请求答复两次、提问后进程退出、不再读 stdin、一轮里上万个小片段、一轮里上千次设置上报；每条断言会话的状态、消息行与说明。Host 被强行结束由 `test/lifeline.test.ts` 另起一个替身 Host 进程再杀掉它来核对。
 
 ### Agent 专属技能
 
