@@ -995,7 +995,8 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
               )
               await copyFile(candidate, shot)
             } else if (scene === 'notification-center') {
-              const visible = ['需要你处理', '异常与待核对', '已完成', '全部已读', '高风险']
+              // 「需要你处理」 is read by its start: on a light iPad the reader drops a character of the amber heading.
+              const visible = ['需要你', '异常与待核对', '已完成', '全部已读', '高风险']
               await vi.waitFor(
                 async () => {
                   await simctl('io', udid, 'screenshot', candidate)
@@ -1296,7 +1297,8 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                   await captureReadableFrame(udid, scene, theme)
                   const visible =
                     scene === 'app-page'
-                      ? ['发布检查', '在电脑或浏览器中打开页面', '发版前清单核对', '结构化数据存储', '诊断记录', '读取会话摘要']
+                      ? // The session row is read by its branch: on a dark iPad the reader does not make out the row's title.
+                        ['发布检查', '在电脑或浏览器中打开页面', 'release/0.5.0', '结构化数据存储', '诊断记录', '读取会话摘要']
                       : scene === 'apps-single'
                         ? ['应用', '发布检查', '发布检查记录']
                         : ['应用', '发布检查', '站会看板']

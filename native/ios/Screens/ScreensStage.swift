@@ -483,10 +483,12 @@ import UIKit
         }
         if let parsed = PhoneAgentRooms.parseDetail(detail) { model.storeAgentRoom(parsed) }
         model.selectedRoomId = room
-        // `-LatchRoomArrival`: the running reply settles and another member starts, so the room is seen taking a message.
-        guard ProcessInfo.processInfo.arguments.contains("-LatchRoomArrival") else { return }
+        // `-LatchRoomArrival <seconds>`: the running reply then settles and another member starts, so the room is seen
+        // taking a message.
+        let arrival = UserDefaults.standard.double(forKey: "LatchRoomArrival")
+        guard arrival > 0 else { return }
         Task { @MainActor in
-            try? await Task.sleep(for: .seconds(6))
+            try? await Task.sleep(for: .seconds(arrival))
             let next = patched(detail) { root in
                 root["room"] = patched(root["room"]!) {
                     $0["revision"] = .number(8); $0["liveRevision"] = .number(5); $0["messageCount"] = .number(6)
@@ -1465,6 +1467,17 @@ import UIKit
         case _ where stageHistory(model, name, snapshot: value): break
         case _ where stageAttachments(model, name): break
         default: model.tab = .code
+        }
+        // `-LatchOpenAfter <seconds>`: the scene starts at its list, and its conversation is then opened with its body
+        // already here, as a tap on a session the phone has read opens it.
+        let later = UserDefaults.standard.double(forKey: "LatchOpenAfter")
+        if later > 0, model.tab == .code, let session = model.sessionId, model.detail != .null {
+            let detail = model.detail
+            model.sessionId = nil; model.detail = .null
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(later))
+                model.sessionId = session; model.detail = detail
+            }
         }
     }
     /** The composer's attachments in each state, the reason ＋ gives, a held-back follow-up, the new-session sheet and sent chips. */
