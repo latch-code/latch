@@ -422,6 +422,8 @@ process.stdin.on('data', chunk => {
 })
 process.stdin.on('end', () => {
   log('stdin-end')
+  // FAKE_ACP_IGNORE_EOF: stays, as an agent that never notices its client is gone.
+  if (env.FAKE_ACP_IGNORE_EOF) return void setInterval(() => {}, 1 << 30)
   setTimeout(() => {
     log('exit')
     process.stdout.write('', () => process.exit(0))
