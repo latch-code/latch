@@ -73,7 +73,15 @@ function setTrail(sourceKey: string, trail: CloudHandoffTrail | null): void {
   const previous = trailBySource.get(sourceKey)
   if (
     previous === trail
-    || (previous && trail && previous.at === trail.at && previous.hostId === trail.hostId && previous.unconfirmed === trail.unconfirmed)
+    // The same record read again. Where it went is part of that: two handoffs to one computer can share a millisecond.
+    || (previous
+      && trail
+      && previous.at === trail.at
+      && previous.hostId === trail.hostId
+      && previous.unconfirmed === trail.unconfirmed
+      && previous.mode === trail.mode
+      && previous.sessionId === trail.sessionId
+      && previous.agentId === trail.agentId)
   )
     return
   trailBySource.delete(sourceKey)

@@ -235,6 +235,8 @@ describe('a handoff that got no answer', () => {
       expect(shown()).toBe('to:sess_old')
 
       // Unanswered, then it turns out the turn ran there and failed: it was handed off, and that session is where.
+      // The clock stands still from here on: two handoffs to one computer inside a millisecond are still two.
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-23T03:00:00Z') })
       await act(async () => push!(record('r-2b', 'unknown')))
       await act(async () => push!(record('r-2b', 'done', { status: 'failed', sessionId: 'sess_ran' })))
       expect(shown()).toBe('to:sess_ran')
@@ -244,6 +246,7 @@ describe('a handoff that got no answer', () => {
       await act(async () => push!(record('r-3', 'done', { sessionId: 'sess_new' })))
       expect(shown()).toBe('to:sess_new')
     } finally {
+      vi.useRealTimers()
       act(() => root.unmount())
       container.remove()
       resetCloudHandoffTrails()
