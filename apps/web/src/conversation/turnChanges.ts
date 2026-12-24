@@ -90,12 +90,25 @@ export const turnListSearch = (turnId: string) => new URLSearchParams({ scope: '
 /** Files the turn changed: from the Host's record when there is one, else its tools' edits and the watched changes. */
 export function turnSummary(turn: Turn, list: ChangeList | undefined, outputs: readonly FileChange[]): TurnSummary {
   if (list) return fromList(list)
-  const edited = editedFiles(turn.replies)
-  const known = new Set(edited.map(file => file.path))
+  // Most agents name a file from the disk's root and the watched folders from their own: each edit takes one watched file.
+  // The longest name that fits is the one meant, so a file is not taken for its namesake higher up. Where two folders
+  // have a file of that name the edit still counts once, under its own name: which folder it is in is not known here.
+  const watched = outputs.filter(file => !file.gitIgnored)
+  const taken = new Set<FileChange>()
+  const edited = editedFiles(turn.replies).map((file): SummaryFile => {
+    const named = watched.filter(one => file.path === one.path || file.path.endsWith(`/${one.path}`))
+    const longest = Math.max(...named.map(one => one.path.length))
+    const fits = named.filter(one => one.path.length === longest)
+    const seen = fits.find(one => !taken.has(one))
+    if (!seen) return file
+    taken.add(seen)
+    if (fits.length > 1) return file
+    return { ...file, root: seen.root, path: seen.path, ...(seen.change === 'deleted' ? { deleted: true } : {}) }
+  })
   const files: SummaryFile[] = [
     ...edited,
-    ...outputs
-      .filter(file => !file.gitIgnored && !known.has(file.path))
+    ...watched
+      .filter(file => !taken.has(file))
       .map(file => ({ root: file.root, path: file.path, ...(file.change === 'deleted' ? { deleted: true } : {}) })),
   ]
   const counted = files.every(file => file.add !== undefined)

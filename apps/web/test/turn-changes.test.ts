@@ -99,6 +99,40 @@ describe("a turn's summary", () => {
     expect(summary.add).toBeUndefined()
   })
 
+  it('counts a file once when its edit names it from the root of the disk and the folder from its own', () => {
+    const edits = turnsOf([
+      prompt('u', 0),
+      ...['/work/src/a.ts', '/work/a.ts', '/elsewhere/b.ts'].map((path, index) => ({
+        id: `t${index}`,
+        role: 'tool' as const,
+        text: '',
+        state: 'completed' as const,
+        tool: { kind: 'edit' as const, diffs: [{ path, oldText: 'x\n', newText: 'y\n' }] },
+      })),
+    ])[0]!
+    const seen: FileChange[] = [
+      { root: 'main', path: 'a.ts', change: 'modified' },
+      { root: 'main', path: 'src/a.ts', change: 'modified' },
+      { root: 'main', path: 'c.ts', change: 'modified' },
+    ]
+    expect(turnSummary(edits, undefined, seen).files.map(file => [file.root, file.path])).toEqual([
+      ['main', 'src/a.ts'],
+      ['main', 'a.ts'],
+      [undefined, '/elsewhere/b.ts'],
+      ['main', 'c.ts'],
+    ])
+    // Two folders with a file of the same name: counted once each, and neither is said to be in a folder it may not be in.
+    const twice = turnSummary(edits, undefined, [
+      { root: 'one', path: 'a.ts', change: 'modified' },
+      { root: 'two', path: 'a.ts', change: 'modified' },
+    ])
+    expect(twice.files.map(file => [file.root, file.path])).toEqual([
+      [undefined, '/work/src/a.ts'],
+      [undefined, '/work/a.ts'],
+      [undefined, '/elsewhere/b.ts'],
+    ])
+  })
+
   it("leaves out what was seen once the Host's record says the turn changed nothing, but not its own edits", () => {
     const seen: FileChange[] = [{ root: 'main', path: 'other-session.ts', change: 'modified' }]
     const nothing = record('r1', 0, { state: 'settled', files: 0 })
