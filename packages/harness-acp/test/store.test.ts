@@ -1,13 +1,13 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { copyFile, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdtemp, open, readFile, readdir, readlink, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { bootTime, deepFreeze, sessionFileName, type AtomicWriteFs } from '@latch-code/core/node-kit'
+import { bootId, bootTime, deepFreeze, pidNamespace, sessionFileName, type AtomicWriteFs } from '@latch-code/core/node-kit'
 import type { Message } from '@latch-code/protocol'
-import { createAcpStore, emptyAcpState, type AcpState, type AcpTask } from '../src/store.ts'
+import { createAcpStore, emptyAcpState, type AcpState, type AcpStoreOptions, type AcpTask } from '../src/store.ts'
 
 const roots: string[] = []
 afterEach(async () => {
@@ -569,8 +569,19 @@ describe('the ACP store, one file per session', () => {
 })
 
 describe('the lock of the ACP store', () => {
+  const BOOT = 'a1a1a1a1-0000-4000-8000-00000000b007'
+  const EARLIER_BOOT = 'b2b2b2b2-0000-4000-8000-00000000b007'
+  const SPACE = 'pid:[4026531836]'
+  const OTHER_SPACE = 'pid:[4026532999]'
+  type Platform = NonNullable<AcpStoreOptions['platform']>
+  /** A machine that knows its boot and its pid namespace, unless a case says otherwise. */
+  const machine = (said: { bootId?: string | undefined; pidNamespace?: string | null | undefined } = {}): Platform => ({
+    bootId: async () => ('bootId' in said ? said.bootId : BOOT),
+    pidNamespace: async () => ('pidNamespace' in said ? said.pidNamespace : SPACE),
+  })
   const lockPath = (dataDir: string) => join(dataDir, 'acp.lock')
   const plant = (dataDir: string, record: Record<string, unknown>) => writeFile(lockPath(dataDir), JSON.stringify(record), { mode: 0o600 })
+  const held = (dataDir: string) => readFile(lockPath(dataDir), 'utf8').then(text => JSON.parse(text) as Record<string, unknown>)
   /** A process of this boot that is not this one, alive until `end`. */
   async function bystander(): Promise<{ pid: number; end(): Promise<void> }> {
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
@@ -583,64 +594,127 @@ describe('the lock of the ACP store', () => {
     return { pid: child.pid!, end }
   }
   /** Loads the store over the planted lock and says who holds the lock afterwards. */
-  async function takes(dataDir: string): Promise<Record<string, unknown>> {
-    const store = createAcpStore(dataDir)
+  async function takes(dataDir: string, platform?: Platform): Promise<Record<string, unknown>> {
+    const store = createAcpStore(dataDir, platform ? { platform } : {})
     try {
       await store.load()
-      return JSON.parse(await readFile(lockPath(dataDir), 'utf8')) as Record<string, unknown>
+      return await held(dataDir)
     } finally {
       await store.close()
     }
   }
+  /** The planted lock is in use: loading is refused and the file is as it was. */
+  async function refused(record: Record<string, unknown>, platform?: Platform): Promise<void> {
+    const dataDir = await directory()
+    await plant(dataDir, record)
+    const store = createAcpStore(dataDir, platform ? { platform } : {})
+    await expect(store.load(), JSON.stringify(record)).rejects.toMatchObject({ status: 409, code: 'store-in-use' })
+    await store.close()
+    expect(await held(dataDir)).toEqual(record)
+  }
+
+  it('records what the platform says of this boot and pid namespace, and leaves out what it does not say', async () => {
+    const dataDir = await directory()
+    expect(await takes(dataDir, machine())).toEqual({ pid: process.pid, token: expect.any(String), bootId: BOOT, pidNamespace: SPACE })
+    // Pids of the whole machine, and a platform that says nothing.
+    expect(await takes(dataDir, machine({ pidNamespace: null }))).toEqual({ pid: process.pid, token: expect.any(String), bootId: BOOT })
+    expect(await takes(dataDir, machine({ bootId: undefined, pidNamespace: undefined }))).toEqual({
+      pid: process.pid,
+      token: expect.any(String),
+    })
+    // The real platform: the kernel's own identities on Linux, which no clock sets.
+    const [boot, space] = [await bootId(), await pidNamespace()]
+    if (process.platform === 'linux') {
+      expect(boot).toBe((await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim())
+      expect(space).toBe(await readlink('/proc/self/ns/pid'))
+    } else expect(space).toBeNull()
+    expect(await takes(dataDir)).toEqual({
+      pid: process.pid,
+      token: expect.any(String),
+      ...(boot !== undefined ? { bootId: boot } : {}),
+      ...(typeof space === 'string' ? { pidNamespace: space } : {}),
+    })
+    await expect(readFile(lockPath(dataDir), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+  })
 
   it('is held by a live process of this boot, and by another store of this process', async () => {
     const other = await bystander()
     try {
-      const dataDir = await directory()
-      const planted = { pid: other.pid, token: randomUUID(), bootTime: await bootTime() }
-      await plant(dataDir, planted)
-      await expect(loaded(dataDir)).rejects.toMatchObject({ status: 409, code: 'store-in-use' })
-      expect(JSON.parse(await readFile(lockPath(dataDir), 'utf8'))).toEqual(planted)
+      await refused({ pid: other.pid, token: randomUUID(), bootId: BOOT, pidNamespace: SPACE }, machine())
     } finally {
       await other.end()
     }
     const dataDir = await directory()
-    const first = createAcpStore(dataDir)
+    const first = createAcpStore(dataDir, { platform: machine() })
     try {
       await first.load()
-      await expect(loaded(dataDir)).rejects.toMatchObject({ status: 409, code: 'store-in-use' })
+      const lock = await held(dataDir)
+      const second = createAcpStore(dataDir, { platform: machine() })
+      await expect(second.load()).rejects.toMatchObject({ status: 409, code: 'store-in-use' })
+      await second.close()
       // The store that was refused left the holder's lock alone.
-      expect(JSON.parse(await readFile(lockPath(dataDir), 'utf8'))).toMatchObject({ pid: process.pid, bootTime: await bootTime() })
+      expect(await held(dataDir)).toEqual(lock)
     } finally {
       await first.close()
     }
     await expect(readFile(lockPath(dataDir), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('takes over a lock written before the last boot, though its pid is alive now', async () => {
+  it('takes over a lock written in another boot, though its pid is alive now', async () => {
     const other = await bystander()
     try {
       const dataDir = await directory()
-      await plant(dataDir, { pid: other.pid, token: randomUUID(), bootTime: (await bootTime()) - 3_600 })
-      expect(await takes(dataDir)).toMatchObject({ pid: process.pid })
+      await plant(dataDir, { pid: other.pid, token: randomUUID(), bootId: EARLIER_BOOT, pidNamespace: SPACE })
+      expect(await takes(dataDir, machine())).toMatchObject({ pid: process.pid, bootId: BOOT })
     } finally {
       await other.end()
     }
   })
 
-  it('takes over a lock that names this process with a token no store here holds', async () => {
-    // As after a container restart: the same boot time, and the Host has the pid it had before.
-    for (const record of [{ bootTime: await bootTime() }, {}]) {
+  it('never takes a live process’s lock on what a clock says: without a boot identity on both sides the pid decides', async () => {
+    const other = await bystander()
+    try {
+      const token = randomUUID()
+      // Boot times an hour apart, as after the clock was set while the holder ran, and no identity in the lock.
+      await refused({ pid: other.pid, token, bootTime: (await bootTime()) - 3_600 }, machine())
+      await refused({ pid: other.pid, token, bootTime: (await bootTime()) - 3_600 })
+      // An identity in the lock, none read here.
+      await refused({ pid: other.pid, token, bootId: EARLIER_BOOT, pidNamespace: SPACE }, machine({ bootId: undefined }))
+    } finally {
+      await other.end()
+    }
+  })
+
+  it('takes over a lock that names this process with a token no store here holds, written in this boot and pid namespace', async () => {
+    // A pid namespace on both sides, and a machine whose pids are its own (no namespace on either side).
+    for (const [record, platform] of [
+      [{ bootId: BOOT, pidNamespace: SPACE }, machine()],
+      [{ bootId: BOOT }, machine({ pidNamespace: null })],
+    ] as const) {
       const dataDir = await directory()
       const token = randomUUID()
       await plant(dataDir, { pid: process.pid, token, ...record })
-      const holder = await takes(dataDir)
+      const holder = await takes(dataDir, platform)
       expect(holder).toMatchObject({ pid: process.pid })
       expect(holder.token).not.toBe(token)
     }
   })
 
-  it('judges a lock without a boot time by its pid alone', async () => {
+  it('leaves a lock that names this pid where the pid may be another process’s: another or an unknown namespace, or an unknown boot', async () => {
+    const own = { pid: process.pid, token: randomUUID() }
+    // Two containers that share the directory are both pid 1.
+    await refused({ ...own, bootId: BOOT, pidNamespace: OTHER_SPACE }, machine())
+    // The lock does not say, or this process cannot read its own.
+    await refused({ ...own, bootId: BOOT }, machine())
+    await refused({ ...own, bootId: BOOT, pidNamespace: SPACE }, machine({ pidNamespace: undefined }))
+    // A lock that names a namespace was not written where pids are the machine's.
+    await refused({ ...own, bootId: BOOT, pidNamespace: SPACE }, machine({ pidNamespace: null }))
+    // The same namespace, but nothing says it is the same boot.
+    await refused({ ...own, pidNamespace: SPACE }, machine())
+    await refused({ ...own, bootId: BOOT, pidNamespace: SPACE }, machine({ bootId: undefined }))
+  })
+
+  it('judges a lock without the new fields by its pid alone', async () => {
     const other = await bystander()
     const dataDir = await directory()
     const legacy = { pid: other.pid, token: randomUUID() }
@@ -651,12 +725,15 @@ describe('the lock of the ACP store', () => {
       await other.end()
     }
     // The same file once its process is gone.
-    expect(JSON.parse(await readFile(lockPath(dataDir), 'utf8'))).toEqual(legacy)
+    expect(await held(dataDir)).toEqual(legacy)
     expect(await takes(dataDir)).toMatchObject({ pid: process.pid })
+    // This process's own pid is a live pid like any other.
+    await refused({ pid: process.pid, token: randomUUID() }, machine())
+    await refused({ pid: process.pid, token: randomUUID() })
   })
 
   it('refuses a lock it cannot read rather than guess', async () => {
-    for (const text of ['', '{"pid":0}', '{"pid":"7"}', JSON.stringify({ pid: process.pid, token: randomUUID(), bootTime: 'yesterday' })]) {
+    for (const text of ['', '{"pid":0}', '{"pid":"7"}', JSON.stringify({ pid: process.pid, token: randomUUID(), bootId: 7 })]) {
       const dataDir = await directory()
       await writeFile(lockPath(dataDir), text, { mode: 0o600 })
       await expect(loaded(dataDir)).rejects.toMatchObject({ status: 409, code: 'store-lock-invalid' })
