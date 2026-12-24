@@ -2594,6 +2594,17 @@ const scenarios = {
     for (let index = 0; index < Number(argument ?? 6000); index++) void request(method, { sessionId })
     await new Promise(() => {})
   },
+  // `script <base64url JSON>`: one turn that plays a list of steps in order, for a test that draws the turn at random:
+  // `{ say, messageId? }` and `{ think }` are chunks, `{ tool }` is a tool_call and `{ update }` a tool_call_update.
+  script: ({ argument, say, think, tool }) => {
+    for (const step of JSON.parse(Buffer.from(argument, 'base64url').toString('utf8'))) {
+      if (step.say !== undefined) say(step.say, step.messageId)
+      else if (step.think !== undefined) think(step.think)
+      else if (step.tool) tool(step.tool)
+      else if (step.update) tool(step.update, 'tool_call_update')
+    }
+    return END
+  },
   // `burst [n]`: n small pieces of one reply (default 10000) at once, as a fast model streams.
   burst: ({ argument, say }) => {
     for (let index = 0; index < Number(argument ?? 10_000); index++) say(`${index} `)
