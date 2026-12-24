@@ -191,13 +191,14 @@ export function harnessLogin(record: AgentRecord): HarnessLogin | undefined {
       : program
         ? preset?.login?.note
         : preset?.signIn
-  const checkable =
-    statusProgram(record, find) !== undefined
-    || requestProgram(record, find) !== undefined
-    || statusQueryProgram(record, cachedResolveCommand) !== undefined
+  // A profile's own check always has an answer. ACP's query is only announced: until a process has answered it in a
+  // state Latch can read, what sessions showed is still the login state, as for a harness with no check (it is dropped
+  // when such an answer comes, `AuthFacts.forgetObserved`).
+  const profileCheck = statusProgram(record, find) !== undefined || requestProgram(record, find) !== undefined
+  const checkable = profileCheck || statusQueryProgram(record, cachedResolveCommand) !== undefined
   const verifyByRead = !checkable && profile?.sessionAuth === true
   const facts = authFacts(record)
-  const reported = facts?.reported() ?? (!checkable ? facts?.observed() : undefined)
+  const reported = facts?.reported() ?? (!profileCheck ? facts?.observed() : undefined)
   const login: HarnessLogin = {
     ...(program ? { command: [program.command, ...program.args].join(' ') } : {}),
     ...(own ? { command: [record.command, ...own.args].map(typed).join(' ') } : {}),
@@ -437,8 +438,11 @@ export async function checkLogin(record: AgentRecord, options: RunOptions & { ve
   if (request && reqProgram) return runLoginRequest(record, reqProgram, request, options)
   // No check of a profile's: ACP's own query, when the definition's program announced it.
   const query = statusQueryProgram(record)
-  if (query) return runLoginRequest(record, query, 'status', options)
-  return { status: 'unknown' }
+  if (!query) return { status: 'unknown' }
+  const answer = await runLoginRequest(record, query, 'status', options)
+  // It announced the query and then said nothing Latch can read: what its sessions showed stands.
+  const observed = answer.status === 'unknown' ? authFacts(record)?.observed() : undefined
+  return observed ? { status: observed.status } : answer
 }
 
 /**

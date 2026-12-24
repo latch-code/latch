@@ -84,6 +84,7 @@ import {
 import { classifyMode, filterPermissionOptions, knownModes, launchHash, selectProfile, validateAgentDefinition } from '../src/permission.ts'
 import { FALLBACK_PROFILES, HARNESS_PROFILES, profileFor } from '../src/profiles/index.ts'
 import { fingerprintProjectConfig, PROJECT_CONFIG_LIMITS } from '../src/project-config.ts'
+import { harnessLogin } from '../src/login.ts'
 import { agentProbePreview } from '../src/probe.ts'
 import { initializeResult } from '../src/protocol.ts'
 import { AgentHealth } from '../src/types.ts'
@@ -9786,6 +9787,27 @@ describe('sessions on a model service through the gateway', () => {
     expect(detail.summary.status).toBe('idle')
     expect(detail.messages.find(message => message.role === 'user')?.turn?.routed?.requests).toBe(1)
     expect(turns).toEqual([])
+  })
+
+  it('neither asks a process on the gateway for its login nor keeps what it says of one: the credential there is Latch’s', async () => {
+    const { fixture, route } = await routed(
+      'qwen',
+      { ...QWEN, FAKE_ACP_STATUS_QUERY: '1' },
+      { providerId: 'svc', model: 'fake-model', wire: 'responses' },
+    )
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'echo routed', requestId: rid(), modelRoute: route })
+    await settled(bridge, sessionId)
+    // The same process then pushes a state: it speaks of the token Latch gave it.
+    await bridge.prompt(sessionId, 'auth-update unauthenticated', rid())
+    await settled(bridge, sessionId)
+    expect(received(await fixture.log(), 'auth/status')).toEqual([])
+    expect(harnessLogin(fixture.record)?.reported).toBeUndefined()
+    // A process on the definition's own login is asked, once, and its answer is the definition's login.
+    const own = await bridge.createTask({ prompt: 'echo native', requestId: rid() })
+    await settled(bridge, own.sessionId)
+    await vi.waitFor(() => expect(harnessLogin(fixture.record)?.reported).toEqual({ status: 'authenticated', label: 'Fake Pro' }))
+    expect(received(await fixture.log(), 'auth/status')).toHaveLength(1)
   })
 
   it('says so when a Qwen Code turn on a route answered without the gateway', async () => {
