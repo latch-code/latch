@@ -8157,7 +8157,68 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   private begin(run: Run): void {
-    void this.drive(run)
+    void this.drive(run).catch(error => this.abandonTurn(run, error))
+  }
+
+  /**
+   * Last resort for a turn whose end threw (`finishTurn` or what runs before it): nothing is left to resolve `run.done`,
+   * and `close()` waits for it. A turn whose end was not recorded ends as failed, with what its calls did unknown, and
+   * the run goes either way. Each step stands alone, so that one more failure here cannot stop the next.
+   */
+  private abandonTurn(run: Run, error: unknown): void {
+    const step = (action: () => void): void => {
+      try {
+        action()
+      } catch {
+        /* The steps after this one still run. */
+      }
+    }
+    step(() =>
+      this.limits.log(
+        `Harness ${this.agent.id} 会话 ${run.taskId} 结束本轮时出错，已按失败结束：${clip(this.redact(message(error)), 300)}`,
+      ),
+    )
+    // `finishTurn` takes the run away once the session is recorded: past that point only the waiters are owed.
+    if (this.runs.get(run.taskId) === run) {
+      step(() => clearTimeout(run.graceTimer))
+      step(() => this.stopInPromptSubagentPoll(run))
+      step(() => this.dropLag(run.taskId))
+      step(() => {
+        for (const permission of [...this.permissions.values()])
+          if (permission.taskId === run.taskId) this.closePermission(permission, CANCELLED_OUTCOME, this.unanswered())
+      })
+      step(() => {
+        const task = this.state.tasks[run.taskId]
+        if (!task) return
+        const at = this.now()
+        for (const [index, stored] of task.messages.entries()) {
+          if (!unsettled(stored, true)) continue
+          const row = editableRow(task.messages, index)
+          if (row.subagent) settleSubagent(row, at, true)
+          else settleToolMessage(row, at)
+        }
+        task.summary.status = 'failed'
+        // As when the process dies under a turn: what was sent may have taken effect, so nothing retries it by itself.
+        task.summary.runOutcome = run.sent ? 'interrupted' : 'failed'
+        task.messages.push({
+          id: randomUUID(),
+          role: 'system',
+          text: 'Latch 在结束这一轮时出错，没能完整记录它，已按失败结束。正在执行的工具结果未知，请核对实际副作用。',
+          state: 'failed',
+          createdAt: at,
+        })
+        this.touch(task)
+        this.mark(task.summary.id)
+      })
+      this.runs.delete(run.taskId)
+      step(() => this.notify(run.taskId))
+      step(() => this.afterRunProcess(run))
+    }
+    step(() => this.fileTracking.finish(run.id, async () => {}))
+    void Promise.resolve()
+      .then(() => this.flush(run.taskId))
+      .catch(() => {})
+      .finally(() => run.resolveDone())
   }
 
   private async drive(run: Run): Promise<void> {
@@ -8582,7 +8643,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.touch(task)
     this.mark(taskId)
     this.notify(taskId)
-    void this.driveReactiveWakeup(run)
+    void this.driveReactiveWakeup(run).catch(error => this.abandonTurn(run, error))
     return run
   }
 

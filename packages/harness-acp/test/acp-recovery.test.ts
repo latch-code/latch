@@ -1,10 +1,10 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import type { Message } from '@latch-code/protocol'
 import { sessionFileName } from '@latch-code/core/node-kit'
 import { createAcpStore } from '../src/store.ts'
-import { fakeAgent, settled, systemText } from './helpers/fake-bridge.ts'
+import { assistantText, fakeAgent, settled, systemText, until } from './helpers/fake-bridge.ts'
 
 const AT = '2026-12-01T00:00:00.000Z'
 const step = (id: string, state: Message['state']): Message => ({
@@ -88,4 +88,54 @@ it('settles the subagents an idle session still showed as working when the Host 
   expect((await again.detail(lost)).messages).toEqual(detail.messages)
   expect(await seen(lost)).toEqual(after.lost)
   expect(await seen(quiet)).toEqual(before.quiet)
+})
+
+/** Resolves to false when `promise` has not settled in time: a hang shows as a failed expectation, not as a test that never ends. */
+const within = (promise: Promise<unknown>, ms: number) =>
+  Promise.race([promise.then(() => true), new Promise<false>(resolve => setTimeout(() => resolve(false), ms))])
+
+it('ends a turn as failed when recording its end throws, and still closes', async () => {
+  const secret = 'definition-secret-4f9a1c'
+  const fixture = await fakeAgent({ FAKE_SECRET: secret, FAKE_ACP_CAPS: 'resume' })
+  const bridge = await fixture.open()
+  const sessionId = await fixture.start(bridge, 'hang')
+  await until(bridge, sessionId, detail => detail.messages.some(message => message.id === 'tool:1:call_1' && message.state === 'running'))
+  // The first thing the end of a turn does, failing once as a defect in any of its steps would.
+  const failing = vi.spyOn(bridge as unknown as { dropLag(taskId: string): void }, 'dropLag').mockImplementationOnce(() => {
+    throw new Error(`broken while ending the turn: ${secret}`)
+  })
+  await bridge.cancel(sessionId)
+  const detail = await settled(bridge, sessionId)
+  failing.mockRestore()
+  expect(detail.summary).toMatchObject({ status: 'failed', runOutcome: 'interrupted' })
+  expect(detail.messages.find(message => message.id === 'tool:1:call_1')).toMatchObject({ state: 'failed' })
+  expect(detail.messages.at(-1)).toMatchObject({ role: 'system', state: 'failed' })
+  expect(systemText(detail)).toContain('结束这一轮时出错')
+  expect(systemText(detail)).not.toContain(secret)
+  // Said once in the owner's log, without the value the error carried.
+  const logged = fixture.diagnostics.filter(line => line.includes('结束本轮时出错'))
+  expect(logged).toHaveLength(1)
+  expect(logged[0]).toContain('broken while ending the turn')
+  expect(logged[0]).not.toContain(secret)
+  // The turn is over for the session: it takes the next one, and that one ends as usual.
+  await fixture.prompt(bridge, sessionId, 'echo again')
+  const next = await settled(bridge, sessionId)
+  expect(next.summary).toMatchObject({ status: 'idle', runOutcome: 'completed' })
+  expect(assistantText(next)).toContain('again')
+  expect(await within(bridge.close(), 5_000)).toBe(true)
+})
+
+it('still closes when a turn fails to end after the session was recorded', async () => {
+  const fixture = await fakeAgent()
+  const bridge = await fixture.open()
+  const sessionId = await fixture.start(bridge, 'echo one')
+  // After the turn's result is in the session: only whoever waits for the turn is still owed its end.
+  vi.spyOn(bridge as unknown as { afterRunProcess(run: unknown): void }, 'afterRunProcess').mockImplementationOnce(() => {
+    throw new Error('broken after the turn was recorded')
+  })
+  const detail = await settled(bridge, sessionId)
+  expect(detail.summary).toMatchObject({ status: 'idle', runOutcome: 'completed' })
+  await vi.waitFor(() => expect(fixture.diagnostics.join('\n')).toContain('结束本轮时出错'), { timeout: 3_000, interval: 10 })
+  expect(systemText(detail)).not.toContain('出错')
+  expect(await within(bridge.close(), 5_000)).toBe(true)
 })
