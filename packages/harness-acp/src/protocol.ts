@@ -223,6 +223,28 @@ export const updateEnvelope = z.object({
   update: z.looseObject({ sessionUpdate: z.string() }),
 })
 export const chunkUpdate = z.object({ content: contentBlock, messageId: optionalText })
+const sessionRef = z.string().min(1).max(512).nullish().catch(undefined)
+const messageRef = z.string().min(1).max(256).nullish().catch(undefined)
+/**
+ * `session_message`: one view of a message between two sessions, in the transcript of the session the update is for,
+ * which is the sender's (outgoing) or the recipient's (incoming). Sent only to a client that advertised `subagents`.
+ * An upsert by `messageId`: an absent field leaves what is known, `null` clears it, and `content` replaces the whole
+ * text (`null` or `[]` clears it). `senderMessageId` on an incoming view and `recipientMessageId` on an outgoing one
+ * name the other session's view of the same message. A field Latch cannot read counts as absent.
+ */
+export const sessionMessage = z.object({
+  messageId: z.string().min(1).max(256),
+  senderSessionId: sessionRef,
+  recipientSessionId: sessionRef,
+  senderMessageId: messageRef,
+  recipientMessageId: messageRef,
+  content: z.array(z.unknown()).max(256).nullish().catch(undefined),
+})
+export type SessionMessage = z.infer<typeof sessionMessage>
+/** `session_message_chunk`: one content block appended to that message; who it is from and to comes in `session_message`. */
+export const sessionMessageChunk = z.object({ messageId: z.string().min(1).max(256), content: contentBlock })
+/** Tool call content `session`: a display-only reference to another session the call operates on, such as a subagent. */
+export const sessionReference = z.object({ type: z.literal('session'), sessionId: z.string().min(1).max(512) })
 export const SESSION_COMMAND_LIMIT = 200
 export const availableCommand = z.object({
   name: z

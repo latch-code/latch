@@ -4,13 +4,14 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { DriverTaskDetail } from '@latch-code/protocol'
+import type { DriverTaskDetail, Message } from '@latch-code/protocol'
 import type { Bridge, HarnessDriver, HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { statusLogin } from '../src/auth.ts'
 import { createAcpAgentPlugin, resolveCommand, setLoginPrograms, type AcpAgentOptions, type AgentRecord } from '../src/index.ts'
 import { checkLogin, harnessLogin } from '../src/login.ts'
 import { agentProbePreview, probeAgent } from '../src/probe.ts'
+import { childMessage, namedSessionReferences, type Child } from '../src/subagents.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 300, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000, log: () => {} }
 const cleanups: Array<() => Promise<void> | void> = []
@@ -122,6 +123,104 @@ const received = (log: LogEntry[], method: string) => log.filter(entry => entry.
 const capabilities = (log: LogEntry[]) => received(log, 'initialize')[0]!.params!.clientCapabilities as Record<string, unknown>
 /** A preset whose profile takes plan approval itself, on the fake agent. */
 const CURSOR = { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'agent,plan,ask', FAKE_ACP_INITIAL_MODE: 'agent' }
+
+describe('messages between sessions', () => {
+  const subagents = (detail: DriverTaskDetail) => detail.messages.filter(message => message.subagent)
+  const steps = (row: Message | undefined) => row!.subagent!.steps.filter(step => step.text).map(step => [step.role, step.text])
+
+  it('shows what a subagent was sent and what it sent on its own row, each once and by who sent it', async () => {
+    const fixture = await setup()
+    const detail = await fixture.turn('messages')
+    expect(detail.summary.status, JSON.stringify(detail.messages.at(-1))).toBe('idle')
+    const [, row] = subagents(detail)
+    expect(row!.subagent).toMatchObject({ title: 'Test investigator', status: 'done' })
+    // What its parent sent first, streamed in two chunks, is the row's brief: not a step, and not a second time.
+    expect(row!.subagent!.prompt).toBe('Find out why the tests fail.')
+    expect(steps(row)).toEqual([
+      ['assistant', 'looking'],
+      // A later message from its parent is a follow-up, as replaced whole afterwards.
+      ['user', 'Only on Windows, please.'],
+      // Nobody was named as its sender, so it is not the parent's; another subagent's is named as that one's.
+      ['system', '来自其他会话的消息：\nA note left for you.'],
+      ['system', '来自「Reviewer」的消息：\nThe parser is fine.'],
+      // Its own message back to its parent, in two chunks.
+      ['assistant', 'A path separator is hard-coded.'],
+    ])
+    // The parent's own view of the brief made no row or reply of the session's.
+    expect(detail.messages.filter(message => message.role === 'assistant').map(message => message.text)).toEqual(['the subagent found it'])
+    expect(JSON.stringify(detail.messages.filter(message => !message.subagent))).not.toContain('Find out why')
+    // The call that started it names it where the reference was; a session nobody announced is left out.
+    const call = detail.messages.find(message => message.role === 'tool' && !message.subagent)
+    expect(call?.tool?.output).toBe('started\n子 Agent：Test investigator')
+  })
+
+  it('leaves a message to a subagent’s own subagent to that one’s row when the agent linked the two views', async () => {
+    const fixture = await setup()
+    const [, row] = subagents(await fixture.turn('messages nest'))
+    const nested = row!.subagent!.steps.find(step => step.subagent)
+    expect(nested?.subagent).toMatchObject({ title: 'Path checker', prompt: 'Check the path separators.', status: 'done' })
+    expect(steps(nested)).toEqual([])
+    expect(steps(row).filter(([, text]) => text?.includes('path separators'))).toEqual([])
+  })
+
+  it('patches a message as its updates say: who sent it can come late, and an unlinked view stays where it was seen', () => {
+    const child: Child = { acpSessionId: 'child', taskId: 'task', title: 'Helper', depth: 1, tools: new Map(), loose: new Map() }
+    const row: Message = { id: 'row', role: 'tool', text: '', subagent: { title: 'Helper', steps: [] } }
+    const parties = { parent: (id: string) => id === 'root', own: (id: string) => id === 'grandchild', title: () => undefined }
+    const at = '2026-01-01T00:00:00.000Z'
+    const send = (update: Parameters<typeof childMessage>[2]) => childMessage(child, row, update, parties, text => text, at)
+    // Text before anyone is named: a note, never the parent's words.
+    expect(send({ messageId: 'm1', piece: 'Start ' })).toBe(true)
+    expect(steps(row)).toEqual([['system', '来自其他会话的消息：\nStart ']])
+    // The agent then names the parent: the same message becomes the brief, and its note is emptied.
+    send({ messageId: 'm1', senderSessionId: 'root', recipientSessionId: 'child' })
+    send({ messageId: 'm1', piece: 'here.' })
+    expect(row.subagent!.prompt).toBe('Start here.')
+    expect(steps(row)).toEqual([])
+    // The same again changes nothing.
+    expect(send({ messageId: 'm1', senderSessionId: 'root' })).toBe(false)
+    // Cleared content clears the brief; a later message from the parent is a follow-up.
+    send({ messageId: 'm1', content: [] })
+    expect(row.subagent!.prompt).toBeUndefined()
+    send({ messageId: 'm1', content: [{ type: 'text', text: 'Start over.' }, 7, { type: 'text', text: ' Now.' }] })
+    expect(row.subagent!.prompt).toBe('Start over. Now.')
+    send({ messageId: 'm2', senderSessionId: 'root', content: [{ type: 'text', text: 'And hurry.' }] })
+    expect(steps(row)).toEqual([['user', 'And hurry.']])
+    // Its message to its own subagent with no word of that one's view is shown here; once linked, it is that row's.
+    send({ messageId: 'm3', senderSessionId: 'child', recipientSessionId: 'grandchild', content: [{ type: 'text', text: 'Down.' }] })
+    expect(steps(row).at(-1)).toEqual(['assistant', 'Down.'])
+    send({ messageId: 'm3', recipientMessageId: 'theirs' })
+    expect(steps(row)).toEqual([['user', 'And hurry.']])
+  })
+
+  it('reads the row’s brief from the parent’s own call first, and does not repeat it when the subagent’s view arrives', () => {
+    const child: Child = { acpSessionId: 'child', taskId: 'task', title: 'Helper', depth: 1, tools: new Map(), loose: new Map() }
+    const row: Message = { id: 'row', role: 'tool', text: '', subagent: { title: 'Helper', prompt: 'Count the files.', steps: [] } }
+    const parties = { parent: (id: string) => id === 'root', own: () => false, title: () => undefined }
+    const send = (update: Parameters<typeof childMessage>[2]) =>
+      childMessage(child, row, update, parties, text => text, '2026-01-01T00:00:00.000Z')
+    send({ messageId: 'm1', senderSessionId: 'root' })
+    send({ messageId: 'm1', piece: 'Count the ' })
+    send({ messageId: 'm1', piece: 'files.' })
+    expect(row.subagent).toMatchObject({ prompt: 'Count the files.', steps: [] })
+    send({ messageId: 'm2', senderSessionId: 'root', content: [{ type: 'text', text: 'Under src only.' }] })
+    expect(steps(row)).toEqual([['user', 'Under src only.']])
+  })
+
+  it('names the subagents a tool call refers to in its output, and leaves the call alone when it refers to none', () => {
+    const child: Child = { acpSessionId: 'child', taskId: 'task', title: 'Helper', depth: 1, tools: new Map(), loose: new Map() }
+    const plain = { toolCallId: 'call', content: [{ type: 'content', content: { type: 'text', text: 'done' } }] }
+    expect(namedSessionReferences(plain, () => child)).toBe(plain)
+    const referring = {
+      toolCallId: 'call',
+      content: [...plain.content, { type: 'session', sessionId: 'child' }, { type: 'session', sessionId: 'x' }],
+    }
+    expect(namedSessionReferences(referring, id => (id === 'child' ? child : undefined)).content).toEqual([
+      ...plain.content,
+      { type: 'content', content: { type: 'text', text: '子 Agent：Helper' } },
+    ])
+  })
+})
 
 describe('plans named by ID', () => {
   it('are asked for, so an agent that keeps to ACP names its plans and Latch reads them into the checklist', async () => {
