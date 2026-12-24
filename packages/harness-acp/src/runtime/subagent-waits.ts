@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { RunClock } from '@latch-code/core/node-kit'
-import type { Approval, DriverTaskDetail, PlanEntry, TaskStatus } from '@latch-code/protocol'
+import type { DriverTaskDetail, PlanEntry, TaskStatus } from '@latch-code/protocol'
 import {
   readAntigravityParentSubagents,
   readAntigravityParentTurnProgress,
@@ -21,6 +21,7 @@ import { antigravityPlace } from './children.ts'
 import type { RuntimeContext } from './context.ts'
 import { activeAsyncChildren, childRow, editableChildRow } from './helpers.ts'
 import type { QuotaReads } from './quota-reads.ts'
+import type { Requests } from './requests.ts'
 import type { AcpState, AcpTask, Live, Run } from './types.ts'
 import type { UpdateAppliers } from './update-appliers.ts'
 
@@ -65,6 +66,7 @@ interface SubagentWaitsHost {
   readonly plansById: Map<string, Map<string, PlanEntry[]>>
   readonly updateAppliers: Pick<UpdateAppliers, 'settleSegment' | 'stray'>
   readonly quotaReads: Pick<QuotaReads, 'askQuota'>
+  readonly requests: Pick<Requests, 'openApprovals' | 'hasOpenInteraction'>
   now(): string
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
   mark(taskId?: string, options?: { keepCaches?: boolean }): void
@@ -73,8 +75,6 @@ interface SubagentWaitsHost {
   phase(run: Run, phase: NonNullable<DriverTaskDetail['activity']>['phase'], toolName?: string, since?: string): void
   working(run: Run): void
   runAccountName(run: Run): string
-  openApprovals(taskId: string): Approval[]
-  hasOpenInteraction(run: Run): boolean
   holdIdle(live: Live): void
   /** How a turn ends, for the turn a wakeup begins; the prompt's own turns end the same way. */
   terminatedReply(run: Run): boolean
@@ -144,7 +144,7 @@ export class SubagentWaits {
       if (!active.length) {
         if (run.awaitingSubagents !== undefined) {
           delete run.awaitingSubagents
-          if (run.activity.phase === 'tool' && run.activity.toolName === 'subagent' && !this.host.hasOpenInteraction(run)) {
+          if (run.activity.phase === 'tool' && run.activity.toolName === 'subagent' && !this.host.requests.hasOpenInteraction(run)) {
             this.host.working(run)
           }
           this.host.notify(run.taskId)
@@ -160,7 +160,7 @@ export class SubagentWaits {
           : Math.min(10_000, this.context.limits.subagentPollMs * 25)
         : Math.min(2_500, this.context.limits.subagentPollMs * 6)
       const parentQuiet = run.subagentLastParentAt === undefined || this.context.clock() - run.subagentLastParentAt >= pauseMs
-      if (parentQuiet && !this.host.hasOpenInteraction(run) && !this.hasRunningParentTool(run)) {
+      if (parentQuiet && !this.host.requests.hasOpenInteraction(run) && !this.hasRunningParentTool(run)) {
         const settledSegment = Boolean(run.segment)
         if (run.segment) this.host.updateAppliers.settleSegment(run, currentTask, 'completed')
         const changed =
@@ -195,7 +195,7 @@ export class SubagentWaits {
     if (run.awaitingSubagents === undefined) return
     delete run.awaitingSubagents
     const waitingSubagent = run.activity.phase === 'tool' && run.activity.toolName === 'subagent'
-    if ((kind !== 'tool' || waitingSubagent) && !this.host.hasOpenInteraction(run) && !this.hasRunningParentTool(run)) {
+    if ((kind !== 'tool' || waitingSubagent) && !this.host.requests.hasOpenInteraction(run) && !this.hasRunningParentTool(run)) {
       this.host.phase(run, 'model')
     }
   }
@@ -351,7 +351,7 @@ export class SubagentWaits {
     run.wakeupEventAt = this.context.clock()
     run.lastWakeupKind = kind
     delete run.wakeupTurnEnded
-    if (kind !== 'tool' && !this.host.hasOpenInteraction(run) && !this.hasRunningParentTool(run)) {
+    if (kind !== 'tool' && !this.host.requests.hasOpenInteraction(run) && !this.hasRunningParentTool(run)) {
       this.host.phase(run, 'model')
     }
     run.wakeReactiveWait?.()
@@ -500,12 +500,12 @@ export class SubagentWaits {
         const nextCount = active.length || undefined
         if (run.awaitingSubagents !== nextCount) {
           run.awaitingSubagents = nextCount
-          if (nextCount && run.wakeupEventAt === undefined && !this.host.openApprovals(run.taskId).length) {
+          if (nextCount && run.wakeupEventAt === undefined && !this.host.requests.openApprovals(run.taskId).length) {
             run.runningTool = undefined
             this.host.phase(run, 'tool', 'subagent')
           }
           this.host.notify(run.taskId)
-        } else if (hasPendingBg && !nextCount && run.wakeupEventAt === undefined && !this.host.openApprovals(run.taskId).length) {
+        } else if (hasPendingBg && !nextCount && run.wakeupEventAt === undefined && !this.host.requests.openApprovals(run.taskId).length) {
           const label = pendingBg!.values().next().value?.label
           if (label && (run.activity.phase !== 'tool' || run.activity.toolName !== label)) {
             run.runningTool = undefined
@@ -528,7 +528,7 @@ export class SubagentWaits {
                 && run.reactiveBaselineMs !== undefined
                 && parentTurn.lastAtMs >= run.reactiveBaselineMs - 2_000))
         const parentTranscriptBusy = Boolean(parentTurn?.midTurn && parentTranscriptMoved)
-        const parentBusy = this.host.hasOpenInteraction(run) || this.hasRunningParentTool(run) || parentTranscriptBusy
+        const parentBusy = this.host.requests.hasOpenInteraction(run) || this.hasRunningParentTool(run) || parentTranscriptBusy
         const now = this.context.clock()
 
         if (run.wakeupEventAt !== undefined) {

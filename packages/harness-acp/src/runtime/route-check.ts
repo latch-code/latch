@@ -14,6 +14,7 @@ import { MAX_START_CHOICES } from '../catalogue.ts'
 import { clip } from '../mapping.ts'
 import type { GatewayModelValues, HarnessProfile } from '../profiles/types.ts'
 import type { AcpRecord, StartChoice } from '../store.ts'
+import type { RuntimeContext } from './context.ts'
 import type { AcpTask } from './types.ts'
 
 /** A draft's choices as a start may carry them: each option once, IDs and values as a session's `config` bounds them. */
@@ -205,4 +206,15 @@ export function assertStart(input: CreateTaskInput): void {
     return
   }
   assertPrompt(input.prompt, input.requestId, input.attachments)
+}
+
+/** A prompt that starts with one of the harness's own mode commands is never sent (`HarnessProfile.modeCommands`). */
+export function assertNoModeCommand(ctx: RuntimeContext, prompt: string): void {
+  const named = /^\s*\/(\S+)/u.exec(prompt)?.[1]
+  if (named === undefined || !ctx.selection.profile?.modeCommands?.includes(named)) return
+  throw new AppError(
+    409,
+    'mode-command-refused',
+    `Latch 不转发 /${named}：它在 ${ctx.agent.name} 里改变权限档位，但不经 ACP 报告，Latch 记录的档位会与实际不符。`,
+  )
 }
