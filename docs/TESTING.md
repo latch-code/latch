@@ -199,6 +199,7 @@ exit "$check_rc"
 | 断流与恢复 | `streaming.test.ts`、`traffic.test.ts`、`loop-health.test.ts` 与 `apps/desktop/test/desktop-proxy.test.ts` 验证慢读、停读、Host 事件循环卡顿、会话读取挂起、权限变化和断流原因。`apps/web/test/{client-stream,session-connection-read,reconnect-timings}.test.ts` 与 `e2e/host-state.e2e.ts` 验证主动换流、连续短连接、快照合并、草稿保留与诊断复制。`stream-delta.test.ts`、Host 和 Web 的 `task-messages.test.ts` 及 `e2e/stream-delta.e2e.ts` 验证步骤增量、兼容与修复。 |
 | 助手身份、工作电脑与原回执 | `agent-routes.test.ts` 检查绑定、拒绝来源、发送前改绑、重启后重试；`automations.test.ts` 检查定时授权；`e2e/multi-host-list.e2e.ts` 用两台临时 Host 验证目标运行与失效路径；`e2e/helper-chat.e2e.ts` 核对身份草稿和技能、工具选择。原生对应 `native-swift.test.ts` 与 `e2e/ios-screens.e2e.ts`。 |
 | ACP 进程：环境白名单、启动指纹、权限模式、子 Agent | `packages/harness-acp/test/` 的 `acp.test.ts`、`subagents.test.ts`、`replay.test.ts`。长等待与同步唤醒见 `antigravity.test.ts`，成员并发核验见 `codex.test.ts`。ACP 里按能力协商的部分（按 ID 的计划、会话之间的消息、`auth/status`）见 `conformance.test.ts`。Cursor 的 SDK 路线是 `cursor-sdk.test.ts`（假 SDK 模块 `fixtures/fake-cursor-sdk.mjs`，从不连 Cursor） |
+| ACP 的运行日志、计数、写入积压与协议跟踪 | `packages/harness-acp/test/` 的 `telemetry.test.ts`（每行的事件字段、轮次记录上的时间、积压告警、计数）与 `trace.test.ts`（默认不写、0600、不含秘密与正文、大小与文件数上限、带附件不记）；计数进诊断导出与 Host 开关见 `apps/host/test/diagnostics.test.ts` |
 | ACP 记录的缓存与写入时机 | `packages/harness-acp/test/batching.test.ts` |
 | Antigravity 工具免询问 | `acp.test.ts` 在同一会话切回默认档，检查测试工具只在批准后写入文件。`e2e/harness-launch-options.e2e.ts` 在三种宽度选择档位，核对启动参数和界面标注 |
 | 模型服务、密钥与网关 | `providers.test.ts`、`config.test.ts`、`model-gateway.test.ts`、`gateway-tool-search.test.ts`（客户端工具搜索）；定义变量里的密钥是 `agent-env-secrets.test.ts` |
