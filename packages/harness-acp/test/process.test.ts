@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process'
 import { afterEach, expect, it, vi } from 'vitest'
-import { AgentProcess, setProcessLister } from '../src/wires/process.ts'
+import { AgentProcess, setProcessLister, setWriteQueueLimit } from '../src/wires/process.ts'
 
 afterEach(() => {
   setProcessLister(undefined)
+  setWriteQueueLimit(undefined)
   vi.restoreAllMocks()
 })
 
@@ -172,6 +173,25 @@ it('ends an agent whose unread messages pass the limit, under a reason of its ow
   for (let sent = 0; sent < 80 && !agent.stopping; sent++) agent.write({ megabyte })
   const info = await agent.exited
   expect(info.reason).toBe('stalled')
+})
+
+it('stops an agent that left too much unread once, however much more is sent to it meanwhile', async () => {
+  setWriteQueueLimit(64 * 1024)
+  // What a forced stop reads to find the agent's own commands: here, that it has none.
+  const listings = vi.fn(async () => '')
+  setProcessLister(listings)
+  const agent = spawnScript('setInterval(() => {}, 1000)')
+  const line = 'x'.repeat(16 * 1024)
+  // All in one go, as the answers to a burst of the agent's own requests are written: long before it can be gone.
+  for (let sent = 0; sent < 2_000; sent++) agent.write({ line })
+  const queue = agent as unknown as { queue: string[]; queued: number }
+  expect(queue.queue).toEqual([])
+  expect(queue.queued).toBe(0)
+  const info = await agent.exited
+  expect(info.reason).toBe('stalled')
+  // One stop, which looks before each of its two signals; not one for every message past the limit.
+  expect(listings.mock.calls.length).toBeGreaterThanOrEqual(1)
+  expect(listings.mock.calls.length).toBeLessThanOrEqual(2)
 })
 
 it('counts the lines on stdout that were no message, and reports them when the process ends', async () => {
