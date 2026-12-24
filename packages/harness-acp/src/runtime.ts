@@ -375,6 +375,7 @@ import {
 } from './store.ts'
 import { editableRow, editableSubagent, type RowDraft, type StoredRow } from './rows.ts'
 import type { AccountBindingRecord, AgentHealth, AgentRecord, ResolvedOptions } from './types.ts'
+import { Telemetry } from './telemetry.ts'
 import { assertVersion, compareVersions, knownVersion } from './version.ts'
 
 interface RowSnapshot {
@@ -1281,6 +1282,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readonly pendingReportSources = new Map<string, Promise<void>>()
   private readonly workspaceRoot: string
   private readonly redact: (text: string) => string
+  /** The lines for the ordinary life of this definition's processes and turns. */
+  private readonly telemetry: Telemetry
   /** Every gateway token a process of this runtime was given, so that none is repeated in what it says. */
   private readonly tokens = new Set<string>()
   private readonly permanentTokens = new Set<string>()
@@ -1440,6 +1443,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       this.resetQuota = input => this.enqueueQuotaReset(input)
     }
     this.store = createAcpStore(options.dataDir, { log: text => limits.log(text) })
+    this.telemetry = new Telemetry(agent.id, limits.log)
     this.commandCache = new CommandCache(options.dataDir)
     this.extensionReports = new CommandCache(options.dataDir, 'extensions')
     this.fileTracking = new RunFileTracking({
@@ -10153,10 +10157,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
           || this.runs.get(live.key)?.attachments?.length
           || this.runs.get(live.key)?.sensitiveOutput
           || this.state.tasks[live.key]?.messages.some(message => message.attachments?.length)
-        this.limits.log(
-          sensitive
-            ? `Harness ${this.agent.id} 会话 ${live.key} 的进程结束（${describeExit(info)}）；含附件会话的错误输出未写入日志。`
-            : `Harness ${this.agent.id} 会话 ${live.key} 的进程结束（${describeExit(info)}），stderr 末尾（已脱敏）：\n${info.stderr}`,
+        this.telemetry.processExit(
+          live.key,
+          info,
+          live.initialized,
+          describeExit(info),
+          sensitive ? '；含附件会话的错误输出未写入日志。' : `，stderr 末尾（已脱敏）：\n${info.stderr}`,
         )
       } catch {
         /* Diagnostics never block cleanup. */

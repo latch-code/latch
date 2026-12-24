@@ -54,6 +54,7 @@ export { DSH_CONSULTATION_GUARD_VERSION } from './profiles/dsh-mode.ts'
 export { commandName, isRetiredAdapterDefinition, launchHash, selectProfile, validateAgentDefinition } from './permission.ts'
 export type { AccountBindingRecord, AccountBindings, AcpAgentOptions, AgentRecord, CliStoreAccess } from './types.ts'
 export type { QuotaReport } from './quota.ts'
+export type { LogEvent } from './telemetry.ts'
 export type { ReleaseLookup } from './update-command.ts'
 export { withHarnessPromptSource, harnessPromptSource } from './prompt-source.ts'
 
