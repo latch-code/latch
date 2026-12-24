@@ -20,8 +20,6 @@ import {
   rejectionNote,
   boundSessionSkills,
   type FileMention,
-  QUOTA_RESET_OUTCOMES,
-  type QuotaResetOutcome,
   simulatorInputOptions,
 } from '@latch-code/protocol'
 import { checkedAttachments, promptBlocks } from './attachments.ts'
@@ -80,13 +78,11 @@ import type {
   DriverTaskSummary,
   HarnessCatalogue,
   HarnessCommandCatalogue,
-  HarnessMcpReport,
   HarnessPluginReport,
   ServiceModelOptions,
   HarnessOwnMcp,
   HarnessQuota,
   HarnessQuotaRead,
-  QuotaReadFailure,
   TokenUsage,
   CatalogueRead,
   ToolDecision,
@@ -166,7 +162,7 @@ import {
   withServiceOptions,
 } from './catalogue.ts'
 import { authFacts, CURSOR_SDK_SIGN_IN, reportedLogin, statusLogin, terminalLogins, type AuthFacts } from './auth.ts'
-import { QUOTA_UPDATE, QuotaFacts, quotaReport, type QuotaReport } from './quota.ts'
+import { QUOTA_UPDATE, quotaReport, type QuotaReport } from './quota.ts'
 import {
   CODEX_COLLABORATION_ID,
   CODEX_EFFORT_ID,
@@ -179,8 +175,7 @@ import {
 } from './codex-models.ts'
 import { hooksReport } from './wires/codex-hooks.ts'
 import { COMPACT as CODEX_COMPACT } from './wires/codex.ts'
-import { locateProgram, readQuotaCommand, runPresetProgram } from './login.ts'
-import type { QuotaCommandOutcome } from './profiles/index.ts'
+import { runPresetProgram } from './login.ts'
 import { commandMoved, commandUnconfirmed, harnessRetired, redactor, resolveCommand } from './command.ts'
 import { openWire, wireLaunch } from './wires/index.ts'
 import { ConnectionClosed, ConnectionStopping, isRecord, RequestTimeout, type ExitInfo } from './wires/process.ts'
@@ -283,11 +278,7 @@ import {
   CARRY_METHOD,
   FORK_METHOD,
   IMAGE_GENERATION_META,
-  MCP_STATUS_METHOD,
-  QUOTA_READ_METHOD,
-  QUOTA_RESET_METHOD,
   MCP_STATUS_UPDATE,
-  ownMcpStatus,
   STEER_METHOD,
   steerResult,
   toolContent,
@@ -420,8 +411,10 @@ import {
   withProcessMode,
   workspace,
 } from './runtime/launch.ts'
+import { OwnMcpReads } from './runtime/own-mcp.ts'
 import { boardTool, TEAM_STARTING } from './runtime/own-tools.ts'
 import { Proposals } from './runtime/proposals.ts'
+import { QuotaReads } from './runtime/quota-reads.ts'
 import {
   assertPrompt,
   assertStart,
@@ -449,7 +442,6 @@ import {
   MAX_CUSTOM_MODEL,
   MAX_CUSTOM_MODELS,
   MCP_FAILURE_TEXT,
-  MCP_READ_MS,
   OUTPUT_NOTIFY_MS,
   PENDING_IMAGE_BYTES,
   PLANS_PER_TURN,
@@ -457,13 +449,6 @@ import {
   PROCESS_POOL_TARGET,
   QUEUE_ENDS,
   QUEUE_MESSAGE_LIMIT,
-  QUOTA_ASK_FLOOR_MS,
-  QUOTA_ASK_TIMEOUT_MS,
-  QUOTA_FRESH_MS,
-  QUOTA_LOOK_FLOOR_MS,
-  QUOTA_LOOK_MS,
-  QUOTA_NONE_MS,
-  QUOTA_RETRY_FLOOR_MS,
   READ_TIMEOUT_MS,
   SESSION_OPENINGS,
   STEER_TIMEOUT_MS,
@@ -553,8 +538,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readonly inflight = new Map<string, { payloadHash: string; promise: Promise<void> }>()
   private readonly steering = new Map<string, { payloadHash: string; promise: Promise<SteerOutcome> }>()
   private readonly notifications = new SessionNotifications()
-  private readonly lifetime = new AbortController()
-  private readonly lives = new Map<string, Live>()
+  readonly lifetime = new AbortController()
+  readonly lives = new Map<string, Live>()
   /** Detached processes stopping in the background (separate-store account moves); awaited on `close()`. */
   private readonly stoppingLives = new Set<Live>()
   private readonly spawning = new Map<string, Promise<Live>>()
@@ -566,7 +551,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
    */
   private readonly terminalHandoffs = new Set<string>()
   /** Requests on a task's process outside a turn or setup, such as a config change; its process must not be stopped. */
-  private readonly holds = new Map<string, number>()
+  readonly holds = new Map<string, number>()
   /** Sessions whose agent 核对 is reading: nothing else may reach their process meanwhile. */
   private readonly checking = new Set<string>()
   /** A new turn must not use the old mode while its replacement is being prepared or applied. */
@@ -599,40 +584,16 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readingNow = false
   /** Models a read was asked for, by definition: a selection reads each once, even when that read failed. */
   private readonly modelReads = new Set<string>()
-  /** The harness's own MCP servers as it last reported them, for the definition it reported them under. Memory only. */
-  private ownMcpState?: { definitionHash: string; last?: HarnessMcpReport; failed?: { at: string; message: string } }
-  /** 读取 of the harness's own MCP servers in progress; a second request shares it. */
-  private mcpReading?: Promise<void>
-  /** The subscription's limits as this definition's processes said them. Memory only. */
-  private readonly quotaFacts = new QuotaFacts()
-  private quotaDefinition?: string
-  /** When the harness was last asked for its limits, by a request or by its command; one floor for both. */
-  private quotaAskedAt?: number
-  /** Who said what the Host's own read reported: not a process, so it never goes away with one. */
-  private readonly hostQuotaSource = {}
-  /** Who said what a read for someone looking reported; its next read replaces it. */
-  private readonly lookQuotaSource = {}
-  /** A read for someone looking in progress; a second request shares it. */
-  private quotaLooking?: Promise<void>
-  /** Serializes resetQuota calls on this runtime instance. */
-  private quotaResetQueue: Promise<unknown> = Promise.resolve()
-  /** When the last read for someone looking started. Memory only: a restarted Host may ask at once. */
-  private quotaLookedAt?: number
-  /** How the last read for someone looking ended with nothing, for the definition it was made under. Memory only. */
-  private quotaLookFailed?: { definitionHash: string; at: string; reason: QuotaReadFailure }
-  /**
-   * When a read for someone looking was answered with nothing to report outside a turn (no plan limits for this login,
-   * or a program without the request), for the definition it was made under. Memory only.
-   */
-  private quotaLookNone?: { definitionHash: string; at: number }
   private started?: Promise<void>
   private closing?: Promise<void>
   closed = false
   /** Turn records waiting on the Host's read of their tokens (`readTurnUsage`). */
   private readonly usageReads = new Set<Promise<void>>()
   loaded = false
-  private readonly writePump: WritePump
+  readonly writePump: WritePump
   private readonly proposals: Proposals
+  private readonly quotaReads: QuotaReads
+  private readonly ownMcpReads: OwnMcpReads
   /** The plans an agent named by ID in a session's current turn (`plan_update`), in the order it first sent them. */
   private plansById = new Map<string, Map<string, PlanEntry[]>>()
   /**
@@ -658,7 +619,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     private readonly onClosed?: () => void,
   ) {
     if (selectProfile(agent).profile?.wire === 'codex') {
-      this.resetQuota = input => this.enqueueQuotaReset(input)
+      this.resetQuota = input => this.quotaReads.enqueueQuotaReset(input)
     }
     this.store = createAcpStore(options.dataDir, { log: text => limits.log(text) })
     this.telemetry = new Telemetry(agent.id, limits.log, health.counters)
@@ -699,9 +660,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     this.writePump = new WritePump(this)
     this.proposals = new Proposals(this.context, this)
+    this.quotaReads = new QuotaReads(this.context, this)
+    this.ownMcpReads = new OwnMcpReads(this.context, this)
   }
 
-  private now(): string {
+  now(): string {
     return isoTime(this.clock())
   }
 
@@ -831,8 +794,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return (this.started ??= (async () => {
       this.state = await this.store.load()
       if (this.state.quota) {
-        this.quotaDefinition = this.state.quota.definitionHash
-        this.quotaFacts.restore(this.state.quota.value)
+        this.quotaReads.quotaDefinition = this.state.quota.definitionHash
+        this.quotaReads.quotaFacts.restore(this.state.quota.value)
       }
       await Promise.all([this.commandCache.load(), this.extensionReports.load()])
       this.loaded = true
@@ -1669,466 +1632,24 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return this.selection.profile?.hiddenConfig ?? []
   }
 
-  /** Whether this harness reports its own MCP servers over its protocol or a read-only CLI list (`ownMcpCommand`). */
-  private reportsOwnMcp(): boolean {
-    // Codex's app-server, Claude's SDK (`mcpServerStatus`), and CLI-listed servers (`agy mcp list`).
-    return (
-      this.selection.profile?.wire === 'codex'
-      || this.selection.profile?.wire === 'claude'
-      || this.selection.profile?.ownMcpCommand !== undefined
-    )
-  }
-
-  /** Its own MCP servers as it last reported them for its current definition; undefined when it never reports them. */
   ownMcp(): HarnessOwnMcp | undefined {
-    if (!this.reportsOwnMcp()) return undefined
-    const known = this.ownMcpState && this.ownMcpState.definitionHash === this.definitionNow() ? this.ownMcpState : undefined
-    return {
-      ...(this.mcpReading ? { running: true as const } : {}),
-      ...(known?.last ? { last: structuredClone(known.last) } : {}),
-      ...(known?.failed ? { failed: { ...known.failed } } : {}),
-    }
+    return this.ownMcpReads.ownMcp()
   }
 
-  /** The subscription's limits as the harness's own program last said them; see `HarnessInfo.quota`. */
   quota(): HarnessQuota | undefined {
-    if (this.quotaDefinition === undefined || this.quotaDefinition !== this.definitionNow()) return undefined
-    return this.quotaFacts.snapshot(this.clock())
+    return this.quotaReads.quota()
   }
 
-  /** `source`: the process that said it. Clients hear of it only when what they would be shown changes. */
-  private noteQuota(source: object, report: QuotaReport | null | undefined): void {
-    const definitionHash = this.definitionNow()
-    if (!report || !definitionHash) return
-    // A process running as another account reports that account's limits; its own driver reads them (`turnEnded`).
-    if ((source as Partial<Live>).account !== undefined) return
-    // Another command, variable or home may be another account.
-    if (this.quotaDefinition !== definitionHash) this.quotaFacts.clear()
-    this.quotaDefinition = definitionHash
-    const shown = (quota: HarnessQuota | undefined) => JSON.stringify(quota && { ...quota, observedAt: '' })
-    const now = this.clock()
-    const before = shown(this.quotaFacts.snapshot(now))
-    this.quotaFacts.note(source, report, now)
-    delete this.quotaLookFailed
-    delete this.quotaLookNone
-    const after = this.quotaFacts.snapshot(now)
-    // Kept with the sessions, so the last word and its time are there after a restart.
-    if (after) this.state.quota = { definitionHash, value: after }
-    else delete this.state.quota
-    this.writePump.markMeta()
-    if (shown(after) !== before) this.notify()
-  }
-
-  /**
-   * Asks the harness for its limits where its profile names a way that runs no turn: a request on `live`, a process that
-   * already runs a session, the program's own command, or the Host's own read. At most once in `QUOTA_ASK_FLOOR_MS`, and
-   * never on a timer: only as a session opens and as a turn ends. A failure says nothing and is not reported.
-   */
-  private askQuota(live: Live | undefined, turnEnded = false): void {
-    const quota = this.selection.profile?.quota
-    // The Host's own read (`readQuota`) is asked only as a turn ends, never as a session opens.
-    const hostRead = !quota?.request && !quota?.command && turnEnded ? this.limits.readQuota : undefined
-    if (!quota?.request && !quota?.command && !hostRead) return
-    if (!live?.initialized || live.wire.stopping || this.lives.get(live.key) !== live || this.closed) return
-    if (live.account !== undefined) return
-    // A session on a model service runs without the harness's own login: there is no subscription to ask about.
-    const task = this.state.tasks[live.key]
-    if (task?.acp.route) return
-    const now = this.clock()
-    if (this.quotaAskedAt !== undefined && now - this.quotaAskedAt < QUOTA_ASK_FLOOR_MS) return
-    this.quotaAskedAt = now
-    if (hostRead) {
-      if (!task) return
-      const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(QUOTA_ASK_TIMEOUT_MS)])
-      void hostRead({ cwd: task.acp.cwd, signal }).then(
-        report => {
-          if (this.closed) return
-          if (report === null) this.forgetQuota()
-          else this.noteQuota(this.hostQuotaSource, report)
-        },
-        () => {},
-      )
-      return
-    }
-    const { request, command } = quota!
-    const asked = request
-      ? live.wire.request(request.method, {}, QUOTA_ASK_TIMEOUT_MS, this.lifetime.signal).then(result => request.read(result, this.clock()))
-      : readQuotaCommand(this.agent, command!, this.clock(), { signal: this.lifetime.signal, version: live.agentVersion })
-    void asked.then(
-      report => {
-        if (this.closed) return
-        if (report === null && command) this.forgetQuota()
-        else if (report && report !== 'login') this.noteQuota(live, report)
-      },
-      () => {},
-    )
-  }
-
-  /**
-   * How someone looking can have the limits asked for without a model turn: `request` on a process of the harness (a
-   * session's, or one started for it), `command` its own program's command, or `host` the Host's own read. Undefined:
-   * none, so they arrive only as its turns run, or never.
-   */
-  private quotaLookRoute(): 'request' | 'command' | 'host' | undefined {
-    const profile = this.selection.profile
-    if (profile?.wire === 'codex' || (profile?.quota?.request && !profile.quota.request.openOnly)) return 'request'
-    if (profile?.quota?.command) return 'command'
-    return this.limits.readQuota ? 'host' : undefined
-  }
-
-  /** See `HarnessInfo.quotaRead`. */
   quotaRead(): HarnessQuotaRead | undefined {
-    if (!this.quotaLookRoute()) return this.selection.profile?.quota ? { afterTurn: true } : undefined
-    const definitionHash = this.definitionNow()
-    const failed = this.quotaLookFailed?.definitionHash === definitionHash ? this.quotaLookFailed : undefined
-    // Asked, and the harness has nothing to say outside a turn: as for one that is never asked.
-    const none = !failed && this.quotaLookNone?.definitionHash === definitionHash
-    if (!this.quotaLooking && !failed && !none) return undefined
-    return {
-      ...(this.quotaLooking ? { running: true as const } : {}),
-      ...(failed ? { failed: { at: failed.at, reason: failed.reason } } : {}),
-      ...(none ? { afterTurn: true as const } : {}),
-    }
+    return this.quotaReads.quotaRead()
   }
 
-  /**
-   * Someone looks at the limits: they are asked for on the cheapest way that runs no model turn, when what is known is
-   * missing or older than `QUOTA_FRESH_MS`. One read at a time, at most one start in `QUOTA_LOOK_FLOOR_MS`
-   * (`QUOTA_RETRY_FLOOR_MS` for 重试), within `QUOTA_LOOK_MS`. The Host's own read keeps its own five-minute floor.
-   * Never on a timer; a failure is kept as a fixed word, never the program's text.
-   */
   refreshQuota(options: { retry?: boolean; before?: () => Promise<void> } = {}): Promise<void> {
-    if (this.quotaLooking) return this.quotaLooking
-    const route = this.quotaLookRoute()
-    if (!route || this.closed) return Promise.resolve()
-    const now = this.clock()
-    const known = this.quota()
-    if (!options.retry && known && now - Date.parse(known.observedAt) < QUOTA_FRESH_MS) return Promise.resolve()
-    const floor = options.retry ? QUOTA_RETRY_FLOOR_MS : QUOTA_LOOK_FLOOR_MS
-    if (this.quotaLookedAt !== undefined && now - this.quotaLookedAt < floor) return Promise.resolve()
-    const none = this.quotaLookNone
-    if (!options.retry && none && none.definitionHash === this.definitionNow() && now - none.at < QUOTA_NONE_MS) return Promise.resolve()
-    // A vendor asked with a key the Host read: no more often than as turns end, whoever asks.
-    if (route === 'host' && this.quotaAskedAt !== undefined && now - this.quotaAskedAt < QUOTA_ASK_FLOOR_MS) return Promise.resolve()
-    this.quotaLookedAt = now
-    const looking = (async () => {
-      await this.ready()
-      const definitionHash = this.definitionNow()
-      if (!definitionHash) return
-      await options.before?.()
-      this.assertOpen()
-      this.quotaAskedAt = this.clock()
-      this.notify()
-      const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(this.quotaLookMs())])
-      let report: QuotaReport | null | undefined
-      let reason: QuotaReadFailure = 'failed'
-      try {
-        const outcome = await this.lookForQuota(route, definitionHash, signal)
-        if (outcome === 'login') reason = 'login'
-        else report = outcome
-      } catch (error) {
-        if (error instanceof RpcError && error.code === RPC.authRequired) reason = 'login'
-        // A program without the request has nothing to say outside a turn: not a failure.
-        else if (route === 'request' && error instanceof RpcError && error.code === RPC.methodNotFound) report = null
-      }
-      if (this.closed || this.definitionNow() !== definitionHash) return
-      if (report) return this.noteQuota(this.lookQuotaSource, report)
-      if (report === null && (route === 'request' || route === 'command')) {
-        if (route === 'command') this.forgetQuota()
-        delete this.quotaLookFailed
-        this.quotaLookNone = { definitionHash, at: this.clock() }
-        return
-      }
-      if (report === null && route === 'host') {
-        this.forgetQuota()
-        reason = 'no-key'
-      }
-      this.quotaLookFailed = { definitionHash, at: this.now(), reason }
-    })()
-      .catch(() => {})
-      .finally(() => {
-        if (this.quotaLooking === looking) this.quotaLooking = undefined
-        this.notify()
-      })
-    this.quotaLooking = looking
-    return looking
+    return this.quotaReads.refreshQuota(options)
   }
 
-  private quotaLookMs(): number {
-    return Math.min(QUOTA_LOOK_MS, this.limits.requestTimeoutMs)
-  }
-
-  private enqueueQuotaReset(input: {
-    idempotencyKey: string
-    before?: () => Promise<void>
-  }): Promise<{ outcome: QuotaResetOutcome; quota?: HarnessQuota }> {
-    const run = this.quotaResetQueue.then(() => this.performQuotaReset(input))
-    this.quotaResetQueue = run.then(
-      () => {},
-      () => {},
-    )
-    return run
-  }
-
-  private async performQuotaReset(input: {
-    idempotencyKey: string
-    before?: () => Promise<void>
-  }): Promise<{ outcome: QuotaResetOutcome; quota?: HarnessQuota }> {
-    await this.ready()
-    const definitionHash = this.definitionNow(true)
-    if (!definitionHash || this.closed) throw new AppError(409, 'harness-unavailable', 'Harness 当前不可用')
-    await input.before?.()
-    this.assertOpen()
-    if (this.definitionNow(true) !== definitionHash) throw new AppError(409, 'harness-unavailable', 'Harness 当前不可用')
-    if (this.agent.accountDirectory !== undefined) accountEnvironment(this.agent)
-    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(this.quotaLookMs())])
-    const deadline = Date.now() + this.quotaLookMs()
-    const ask = async (live: Live): Promise<unknown> => {
-      const left = deadline - Date.now()
-      if (left <= 0) throw new RequestTimeout(QUOTA_RESET_METHOD)
-      return live.wire.request(QUOTA_RESET_METHOD, { idempotencyKey: input.idempotencyKey }, left, signal)
-    }
-    const isTimeout = (error: unknown): boolean =>
-      error instanceof RequestTimeout
-      || (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
-      || (error instanceof RpcError && error.code === RPC.cancelled && signal.aborted)
-    let rawAnswer: unknown
-    let askedLive: Live | undefined
-    try {
-      const running = [...this.lives.values()].find(
-        live =>
-          live.initialized
-          && !live.wire.stopping
-          && !live.gateway
-          && live.account === undefined
-          && this.state.tasks[live.key]?.acp.route === undefined,
-      )
-      if (running) {
-        askedLive = running
-        rawAnswer = await ask(running)
-      } else {
-        const key = `quota-reset-${randomUUID()}`
-        const cwd = await makeTemporaryDirectory(this.context, 'quota-')
-        try {
-          const launch = this.currentLaunch(await projectConfig(this.context, cwd))
-          if (launch.definitionHash !== definitionHash) throw new AppError(409, 'harness-unavailable', 'Harness 当前不可用')
-          const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
-          askedLive = live
-          this.enter(this.holds, key)
-          try {
-            rawAnswer = await ask(live)
-          } finally {
-            this.leave(this.holds, key)
-          }
-        } finally {
-          await this.discardProcess(key)
-          await removeTemporaryDirectory(this.context, cwd).catch(() => {})
-        }
-      }
-    } catch (error) {
-      if (this.closed || this.lifetime.signal.aborted) throw new AppError(503, 'runtime-closed', '运行节点已关闭')
-      if (isTimeout(error)) throw new AppError(504, 'agent-timeout', 'Harness 重置额度超时，请稍后重试')
-      if (error instanceof RpcError) {
-        if (error.code === RPC.authRequired) {
-          this.forgetProcessAfterAuth(askedLive)
-          throw new AppError(409, 'agent-auth-required', 'Harness 尚未登录，请先登录后重试')
-        }
-        if (error.code === RPC.methodNotFound) {
-          throw new AppError(501, 'quota-reset-unsupported', '当前版本的 Harness 不支持重置额度')
-        }
-      }
-      throw this.publicError(error, askedLive)
-    }
-    const parsed = z.object({ outcome: z.enum(QUOTA_RESET_OUTCOMES), report: quotaReport.optional() }).safeParse(rawAnswer)
-    if (!parsed.success) throw new AppError(502, 'agent-protocol', `${this.agent.name} 返回了无效的额度重置结果`)
-    const { outcome, report } = parsed.data
-    if (report && !this.closed && this.definitionNow() === definitionHash) {
-      if (outcome === 'reset' || outcome === 'already-redeemed') this.quotaFacts.clear()
-      this.noteQuota(this.lookQuotaSource, report as QuotaReport)
-    } else if (!report && (outcome === 'reset' || outcome === 'already-redeemed')) {
-      void this.refreshQuota({ retry: true }).catch(() => {})
-    }
-    const quota = this.quota()
-    return { outcome, ...(quota ? { quota } : {}) }
-  }
-
-  /**
-   * One read for someone looking. `undefined`: it did not finish; `null`: nothing to report (the Host's read: no key it
-   * may use; a request or command: no plan limits apply to this login); `'login'`: a command refused for want of login.
-   */
-  private async lookForQuota(
-    route: 'request' | 'command' | 'host',
-    definitionHash: string,
-    signal: AbortSignal,
-  ): Promise<QuotaCommandOutcome> {
-    if (this.agent.accountDirectory !== undefined) accountEnvironment(this.agent)
-    const quota = this.selection.profile?.quota
-    if (route === 'host') return this.limits.readQuota!({ signal })
-    if (route === 'command') {
-      const running = [...this.lives.values()].find(live => live.initialized && !live.wire.stopping && live.agentVersion)
-      const presetCommand = this.selection.preset?.command
-      const located = presetCommand ? locateProgram(presetCommand) : undefined
-      const version = running?.agentVersion ?? (located ? knownVersion(this.agent, located)?.version : undefined)
-      return readQuotaCommand(this.agent, quota!.command!, this.clock(), {
-        signal,
-        ...(version ? { version } : {}),
-      })
-    }
-    const codex = this.selection.profile?.wire === 'codex'
-    const method = codex ? QUOTA_READ_METHOD : quota!.request!.method
-    const read = (answer: unknown): QuotaReport | null | undefined => {
-      if (!codex) return quota!.request!.read(answer, this.clock())
-      const parsed = quotaReport.safeParse(answer)
-      return parsed.success ? (parsed.data as QuotaReport) : undefined
-    }
-    const deadline = Date.now() + this.quotaLookMs()
-    const ask = async (live: Live) => {
-      const left = deadline - Date.now()
-      if (left <= 0) throw new RequestTimeout(method)
-      return read(await live.wire.request(method, {}, left, signal))
-    }
-    // A process already running on the harness's own login answers for the same account; one on a model service not.
-    const running = [...this.lives.values()].find(
-      live =>
-        live.initialized
-        && !live.wire.stopping
-        && !live.gateway
-        && live.account === undefined
-        && this.state.tasks[live.key]?.acp.route === undefined,
-    )
-    if (running) return ask(running)
-    const key = `quota-${randomUUID()}`
-    const cwd = await makeTemporaryDirectory(this.context, 'quota-')
-    try {
-      const launch = this.currentLaunch(await projectConfig(this.context, cwd))
-      if (launch.definitionHash !== definitionHash) return undefined
-      const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
-      this.enter(this.holds, key)
-      try {
-        return await ask(live)
-      } finally {
-        this.leave(this.holds, key)
-      }
-    } finally {
-      await this.discardProcess(key)
-      await removeTemporaryDirectory(this.context, cwd).catch(() => {})
-    }
-  }
-
-  /** Nothing more to report from the Host's own read: what was shown of it (and kept from before a restart) goes. */
-  private forgetQuota(): void {
-    if (!this.state.quota && !this.quotaFacts.snapshot(this.clock())) return
-    this.quotaFacts.clear()
-    delete this.state.quota
-    this.writePump.markMeta()
-    this.notify()
-  }
-
-  private noteOwnMcp(reported: unknown, via: HarnessMcpReport['via']): void {
-    const parsed = ownMcpStatus.safeParse(reported)
-    const definitionHash = this.definitionNow()
-    if (!parsed.success || !definitionHash) return
-    const before = this.ownMcpState?.definitionHash === definitionHash ? this.ownMcpState.last : undefined
-    // Names alone say less than a session's report: that stays, with its states, until a session reports again.
-    if (via === 'read' && parsed.data.namesOnly && before?.via === 'session') {
-      delete this.ownMcpState!.failed
-      this.notify()
-      return
-    }
-    this.ownMcpState = {
-      definitionHash,
-      last: {
-        servers: parsed.data.servers.map(server => ({ ...server, name: clip(this.redact(server.name), 128) })),
-        at: this.now(),
-        via,
-        ...(parsed.data.truncated ? { truncated: true as const } : {}),
-        ...(via === 'read' && parsed.data.namesOnly ? { namesOnly: true as const } : {}),
-        ...(parsed.data.hooks ? { hooks: parsed.data.hooks.map(hook => ({ ...hook })) } : {}),
-        ...(parsed.data.hooksTruncated ? { hooksTruncated: true as const } : {}),
-      },
-    }
-    this.notify()
-  }
-
-  /**
-   * 读取: the harness's own MCP servers from a process with no session, in a private empty folder, so that no project's
-   * configuration is read. The harness may then start the servers it has configured, which is why only a person asks.
-   */
   readOwnMcp(options: { before?: () => Promise<void> } = {}): Promise<void> {
-    if (this.mcpReading) return this.mcpReading
-    const reading = (async () => {
-      await this.ready()
-      this.assertOpen()
-      if (!this.reportsOwnMcp()) throw new AppError(409, 'mcp-not-reported', `${this.agent.name} 不报告自己的 MCP`)
-      const { definitionHash } = this.currentLaunch()
-      const ownCommand = this.selection.profile?.ownMcpCommand
-      if (ownCommand) {
-        await options.before?.()
-        this.notify()
-        try {
-          const result = await runPresetProgram(this.agent, ownCommand.args, {
-            timeoutMs: Math.min(MCP_READ_MS, ownCommand.timeoutMs),
-            maxOutput: 256 * 1024,
-            ...(ownCommand.env ? { env: ownCommand.env } : {}),
-            signal: this.lifetime.signal,
-          })
-          const parsed = result?.code === 0 ? ownCommand.read(result.stdout) : undefined
-          if (!parsed || !ownMcpStatus.safeParse(parsed).success)
-            throw new AppError(502, 'agent-protocol', `${this.agent.name} 的 MCP 状态无效`)
-          if (this.definitionNow(true) !== definitionHash) return
-          this.noteOwnMcp(parsed, 'read')
-        } catch (error) {
-          if (this.definitionNow(true) === definitionHash)
-            this.ownMcpState = {
-              ...(this.ownMcpState?.definitionHash === definitionHash ? this.ownMcpState : {}),
-              definitionHash,
-              failed: { at: this.now(), message: clip(this.publicError(error, undefined).message, 300) },
-            }
-          throw error
-        }
-        return
-      }
-      await options.before?.()
-      // One deadline for the whole read, the process's start included.
-      const deadline = Date.now() + MCP_READ_MS
-      this.notify()
-      const key = `mcp-read-${randomUUID()}`
-      const cwd = await makeTemporaryDirectory(this.context, 'mcp-')
-      let answer: unknown
-      try {
-        const launch = this.currentLaunch(await projectConfig(this.context, cwd))
-        const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
-        this.enter(this.holds, key)
-        try {
-          const left = deadline - Date.now()
-          if (left <= 0) throw new RequestTimeout(MCP_STATUS_METHOD)
-          answer = await live.wire.request(MCP_STATUS_METHOD, {}, left, this.lifetime.signal)
-        } catch (error) {
-          throw this.publicError(error, live)
-        } finally {
-          this.leave(this.holds, key)
-        }
-      } catch (error) {
-        if (this.definitionNow(true) === definitionHash)
-          this.ownMcpState = {
-            ...(this.ownMcpState?.definitionHash === definitionHash ? this.ownMcpState : {}),
-            definitionHash,
-            failed: { at: this.now(), message: clip(this.publicError(error, undefined).message, 300) },
-          }
-        throw error
-      } finally {
-        await this.discardProcess(key)
-        await removeTemporaryDirectory(this.context, cwd).catch(() => {})
-      }
-      if (this.definitionNow(true) !== definitionHash) return
-      if (!ownMcpStatus.safeParse(answer).success) throw new AppError(502, 'agent-protocol', `${this.agent.name} 的 MCP 状态无效`)
-      this.noteOwnMcp(answer, 'read')
-    })().finally(() => {
-      if (this.mcpReading === reading) this.mcpReading = undefined
-      this.notify()
-    })
-    this.mcpReading = reading
-    return reading
+    return this.ownMcpReads.readOwnMcp(options)
   }
 
   /**
@@ -2165,7 +1686,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       await removeTemporaryDirectory(this.context, cwd).catch(() => {})
     }
     this.auth.forgetReports()
-    this.quotaFacts.clear()
+    this.quotaReads.quotaFacts.clear()
     delete this.state.quota
     this.writePump.markMeta()
     // Only processes whose sessions can be restored; another keeps its session, with the login it read when it started.
@@ -2665,8 +2186,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
         }
         // Before any session: its MCP servers by name and its hooks, from the same read, starting none of them. What a
         // session or a 读取 reported stays.
-        if (own && this.reportsOwnMcp() && this.definitionNow(true) === definitionHash && !this.ownMcp()?.last)
-          this.noteOwnMcp(
+        if (own && this.ownMcpReads.reportsOwnMcp() && this.definitionNow(true) === definitionHash && !this.ownMcp()?.last)
+          this.ownMcpReads.noteOwnMcp(
             { servers: own.servers, namesOnly: true, ...(own.truncated ? { truncated: true } : {}), ...hooksReport(own.hooks) },
             'read',
           )
@@ -2859,7 +2380,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       {
         timeoutMs: this.readTimeout(),
         signal: this.lifetime.signal,
-        own: this.reportsOwnMcp(),
+        own: this.ownMcpReads.reportsOwnMcp(),
         collaboration: this.selection.profile?.wire === 'codex',
       },
     ).catch((error: unknown) => {
@@ -2901,7 +2422,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /** The current definition's fingerprint, looked up at most every few seconds: every catalog asks. */
-  private definitionNow(fresh = false): string | undefined {
+  definitionNow(fresh = false): string | undefined {
     const at = Date.now()
     if (!fresh && this.definitionLookup && at - this.definitionLookup.at < DEFINITION_LOOKUP_MS) return this.definitionLookup.hash
     let hash: string | undefined
@@ -5449,12 +4970,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   // ---- task state -------------------------------------------------------------------------------------------
 
-  private async ready(): Promise<void> {
+  async ready(): Promise<void> {
     await this.start()
     this.assertOpen()
   }
 
-  private assertOpen(): void {
+  assertOpen(): void {
     if (this.closed) throw new AppError(503, 'runtime-closed', '运行节点已关闭')
     if (this.writePump.storageFailure)
       throw new AppError(503, 'storage-unavailable', '持久化失败，运行节点已停止接收新操作。请检查数据存储。')
@@ -5546,7 +5067,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       })
   }
 
-  private notify(sessionId?: string): void {
+  notify(sessionId?: string): void {
     this.notifications.notify(sessionId)
   }
 
@@ -5558,10 +5079,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
   }
 
-  private enter(counts: Map<string, number>, key: string): void {
+  enter(counts: Map<string, number>, key: string): void {
     counts.set(key, (counts.get(key) ?? 0) + 1)
   }
-  private leave(counts: Map<string, number>, key: string): void {
+  leave(counts: Map<string, number>, key: string): void {
     const count = (counts.get(key) ?? 1) - 1
     if (count > 0) counts.set(key, count)
     else counts.delete(key)
@@ -5598,7 +5119,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
    * What a new process would launch now. The resolved path is part of the fingerprint, and so is the digest of
    * `project`; without project configuration both hashes are the definition's.
    */
-  private currentLaunch(project?: ProjectConfig, passed?: LaunchFolders, route?: ModelRoute, mode?: string, account?: string): Launch {
+  currentLaunch(project?: ProjectConfig, passed?: LaunchFolders, route?: ModelRoute, mode?: string, account?: string): Launch {
     // Before the command is even looked up: a definition of a preset Latch no longer has starts nothing.
     if (isRetiredAgentPreset(this.agent.presetId)) throw harnessRetired(this.agent.name)
     const command = resolveCommand(this.agent.command)
@@ -7143,7 +6664,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
             if (remaining.length === 0 && !remainingBg) {
               if (parentTurn) live.lastParentTurn = parentTurn
               else if (baselineParent) live.lastParentTurn = baselineParent
-              this.askQuota(live, true)
+              this.quotaReads.askQuota(live, true)
               if (this.terminatedReply(run)) {
                 notes.push(`${this.runAccountName(run)} 中止了这一轮，没有给出原因`)
                 return 'failed'
@@ -7411,7 +6932,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   private outcome(run: Run, result: unknown, notes: string[]): TaskStatus {
     const name = this.runAccountName(run)
-    this.askQuota(run.live, true)
+    this.quotaReads.askQuota(run.live, true)
     this.accountTurnEnded(run)
     const parsed = promptResult.safeParse(result)
     this.recordReportedTokens(run, addTurnTokens(run.promptTurn?.usage, this.promptAnswerTokens(result)))
@@ -7523,7 +7044,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         return 'failed'
       }
       if (run.live && !this.state.tasks[run.taskId]?.acp.route)
-        this.noteQuota(run.live, this.selection.profile?.quota?.error?.(error.data, this.clock()))
+        this.quotaReads.noteQuota(run.live, this.selection.profile?.quota?.error?.(error.data, this.clock()))
       const said = hideOutput ? `${name} 未能处理本轮附件请求。` : `${name} 返回错误：${clip(this.redact(agentErrorText(error)), 1000)}`
       // A client offers to start over with the text record (`reseed`) where an account move can do that.
       if (this.selection.profile?.accountSwitch && nativeHistoryRejected(error))
@@ -7858,7 +7379,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     await Promise.all([...all].map(live => live.wire.stop('stop', this.limits.stopGraceMs)))
   }
 
-  private async ensureProcess(key: string, cwd: string, confirmed: Confirmed): Promise<Live> {
+  async ensureProcess(key: string, cwd: string, confirmed: Confirmed): Promise<Live> {
     for (;;) {
       const account = this.envAccount(confirmed.account)
       if (account.accountDirectory !== undefined) {
@@ -8323,7 +7844,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     live.tools?.close()
     const authChanged = this.auth.forget(live)
-    this.quotaFacts.gone(live)
+    this.quotaReads.quotaFacts.gone(live)
     clearTimeout(live.idleTimer)
     live.sessions.clear()
     for (const permission of [...this.permissions.values()]) {
@@ -8753,7 +8274,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           : undefined,
       )
     }
-    this.askQuota(live)
+    this.quotaReads.askQuota(live)
     // What the process was answered for before this session was on record goes into it now.
     const heldNotes = live.heldNotes?.splice(0) ?? []
     for (const note of heldNotes)
@@ -9185,7 +8706,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.mark(taskId)
   }
 
-  private publicError(error: unknown, live: Live | undefined): AppError {
+  publicError(error: unknown, live: Live | undefined): AppError {
     const name = accountName(this.context, live?.account)
     if (error instanceof AppError) return error
     if (error instanceof ConnectionClosed)
@@ -9218,7 +8739,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /** An agent may read its login once at startup, so a retry after logging in has to reach a new process. */
-  private forgetProcessAfterAuth(live: Live | undefined): void {
+  forgetProcessAfterAuth(live: Live | undefined): void {
     if (live) void live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
   }
 
@@ -9633,7 +9154,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /** Stops the process started for a session that was never recorded, and removes its temporary directory. */
-  private async discardProcess(key: string): Promise<void> {
+  async discardProcess(key: string): Promise<void> {
     await this.spawning.get(key)?.catch(() => undefined)
     const live = this.lives.get(key)
     if (live) await live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
@@ -10061,7 +9582,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const update = normalized.sessionUpdate === 'available_commands_update' ? normalized : maskKnownSecretsIn(normalized)
     // The harness's own MCP servers starting: a report about the harness, not output of the session.
     if (update.sessionUpdate === MCP_STATUS_UPDATE) {
-      if (this.reportsOwnMcp() && live.account === undefined) this.noteOwnMcp(update, 'session')
+      if (this.ownMcpReads.reportsOwnMcp() && live.account === undefined) this.ownMcpReads.noteOwnMcp(update, 'session')
       return
     }
     // Token counts and the plan's limits as Latch's own direct wires (Codex and Claude) read them: no external ACP
@@ -10096,7 +9617,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     if (update.sessionUpdate === QUOTA_UPDATE) {
       const report = this.selection.profile?.wire === 'codex' ? quotaReport.safeParse(update) : undefined
-      if (report?.success) this.noteQuota(live, report.data as QuotaReport)
+      if (report?.success) this.quotaReads.noteQuota(live, report.data as QuotaReport)
       return
     }
     const candidate = this.runs.get(taskId)
@@ -10300,7 +9821,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
       case 'usage_update': {
         // A report about the session, not output: it does not move lastOutputAt.
-        if (!task.acp.route) this.noteQuota(live, this.selection.profile?.quota?.update?.(update, this.clock()))
+        if (!task.acp.route) this.quotaReads.noteQuota(live, this.selection.profile?.quota?.update?.(update, this.clock()))
         // Only treat `usage_update` as end of a reactive wakeup turn after final assistant text (not after a tool call or thought).
         if (
           run?.reactivePhase
