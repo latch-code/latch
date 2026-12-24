@@ -9846,6 +9846,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           }),
           maxLineBytes: this.limits.maxLineBytes,
           redact: this.redact,
+          log: this.limits.log,
         },
         {
           request: (method, params, id) => this.onRequest(live, method, params, id),

@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import type { Socket } from 'node:net'
 import type { Readable, Writable } from 'node:stream'
 import { timedSync } from '@latch-code/core/node-kit'
 
@@ -49,6 +50,8 @@ export interface SpawnSpec {
   env: NodeJS.ProcessEnv
   maxLineBytes: number
   redact(text: string): string
+  /** The owner's log, for what is said about the process outside a session. Without it nothing is said. */
+  log?(text: string): void
 }
 
 /**
@@ -137,6 +140,70 @@ export function groupAlive(pgid: number): boolean {
   }
 }
 
+/** How long the lifeline's SIGTERM has before its SIGKILL, in the whole seconds `sleep` portably takes. */
+const LIFELINE_GRACE_SECONDS = 2
+/**
+ * Ends an agent with its Host, whatever ended the Host. An agent runs in a process group of its own and only learns of
+ * the Host's death by its stdin ending; one that ignores that, or a helper it left in its group, would run on with no
+ * one to stop it. So each agent has a watcher: a POSIX `sh` in a session of its own that only reads the pipe the Host
+ * holds. `done` on it is the Host saying the agent's leader has exited, and the watcher goes. The pipe ending without
+ * it means the Host is gone: the agent's group (`$1`) gets SIGTERM and, if any of it is left after the grace, SIGKILL.
+ *
+ * While the Host lives the watcher signals nothing, so every stop keeps its own signals, order and exit reason. It is
+ * told `done` the moment the leader exits, since the group's ID may be given to another process once the group is empty.
+ * Nothing is looked up by pid: the group is the one the Host itself signals.
+ */
+const LIFELINE_SCRIPT = [
+  'IFS= read -r said',
+  '[ "$said" = done ] && exit 0',
+  'kill -s TERM -- "-$1" 2>/dev/null || exit 0',
+  'n=0',
+  `while [ "$n" -lt ${LIFELINE_GRACE_SECONDS} ]; do`,
+  '  sleep 1',
+  '  kill -s 0 -- "-$1" 2>/dev/null || exit 0',
+  '  n=$((n + 1))',
+  'done',
+  'kill -s KILL -- "-$1" 2>/dev/null',
+].join('\n')
+let lifelineFailureLogged = false
+
+/**
+ * The Host's end of a watcher for the group `pgid`, or undefined when none could be started. An agent runs without one
+ * rather than not at all; the first failure is logged, and later ones would only repeat it.
+ */
+function startLifeline(pgid: number, spec: SpawnSpec): Writable | undefined {
+  const failed = (error: unknown): void => {
+    if (lifelineFailureLogged) return
+    lifelineFailureLogged = true
+    try {
+      const reason = spec.redact(error instanceof Error ? error.message : String(error)).slice(0, 300)
+      spec.log?.(`无法启动 Agent 进程的看护进程（${reason}）；Agent 照常运行，但 Host 被强行结束时它可能留下。`)
+    } catch {
+      /* Diagnostics never stop an agent from starting. */
+    }
+  }
+  try {
+    const watcher = spawn('/bin/sh', ['-c', LIFELINE_SCRIPT, 'latch-agent-lifeline', String(pgid)], {
+      cwd: '/',
+      // Only what `sleep` is found with: nothing of the Host's or the agent's environment.
+      env: { PATH: '/usr/bin:/bin' },
+      stdio: ['pipe', 'ignore', 'ignore'],
+      // A session of its own: a signal to the Host's process group or terminal does not take it along.
+      detached: true,
+    })
+    watcher.on('error', failed)
+    // EPIPE once the watcher is gone: there is nobody left to tell.
+    watcher.stdin.on('error', () => {})
+    // The Host's exit never waits for a watcher: its pipe closing is what the watcher waits for.
+    watcher.unref()
+    ;(watcher.stdin as Socket).unref()
+    return watcher.stdin
+  } catch (error) {
+    failed(error)
+    return undefined
+  }
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -171,6 +238,8 @@ export class AgentProcess {
     private readonly events: ProcessEvents,
     /** Whether the program ends when its stdin does; one that does not is signalled at once on `stop`. */
     private readonly endsWithStdin: boolean,
+    /** The Host's end of the agent's lifeline (`startLifeline`), until the leader exits. */
+    private lifeline: Writable | undefined,
   ) {
     this.exited = new Promise(resolve => {
       this.resolveExited = resolve
@@ -196,7 +265,8 @@ export class AgentProcess {
       detached: process.platform !== 'win32',
       windowsHide: true,
     })
-    return new AgentProcess(child, spec, events, options.endsWithStdin ?? true)
+    const lifeline = child.pid === undefined || process.platform === 'win32' ? undefined : startLifeline(child.pid, spec)
+    return new AgentProcess(child, spec, events, options.endsWithStdin ?? true, lifeline)
   }
 
   get closed(): boolean {
@@ -399,6 +469,9 @@ export class AgentProcess {
     this.exitSignal = signal
     // Helpers left in the group are orphans of a dead agent.
     this.signalGroup('SIGKILL')
+    // The group is dealt with, and its ID is the agent's no longer.
+    this.lifeline?.end('done\n')
+    this.lifeline = undefined
     this.fallback = setTimeout(() => {
       this.child.stdout.destroy()
       this.child.stderr.destroy()
