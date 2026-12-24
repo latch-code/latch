@@ -351,3 +351,59 @@ it('reports a queue that has been held up for long even when little waits in it'
   expect(piles[0]!.blockedMs).toBeGreaterThanOrEqual(50)
   expect(piles[0]!.queued).toBeLessThan(1024 * 1024)
 })
+
+it('counts what its processes and turns did, for the Host to read without the log', async () => {
+  setWriteQueueLimit(32 * 1024)
+  const fixture = await fakeAgent({ FAKE_ACP_STARTUP_NOISE: '1' })
+  const counters = () => fixture.driver.counters!()
+  expect(counters()).toEqual({
+    processStarts: 0,
+    unexpectedExits: 0,
+    handshakeTimeouts: 0,
+    stalledExits: 0,
+    noiseLines: 0,
+    turns: { completed: 0, failed: 0, cancelled: 0, interrupted: 0 },
+  })
+  const bridge = await fixture.open()
+  const sessionId = await fixture.start(bridge, 'echo one')
+  await settled(bridge, sessionId)
+  expect(counters()).toMatchObject({ processStarts: 1, unexpectedExits: 0, turns: { completed: 1, interrupted: 0 } })
+
+  // It exits by itself mid-turn: an unexpected exit, an interrupted turn, and the line it wrote outside the protocol.
+  await fixture.prompt(bridge, sessionId, 'crash')
+  await settled(bridge, sessionId)
+  expect(counters()).toMatchObject({
+    processStarts: 1,
+    unexpectedExits: 1,
+    stalledExits: 0,
+    noiseLines: 1,
+    turns: { completed: 1, interrupted: 1 },
+  })
+
+  // Another session's process, ended by Latch for not reading: no unexpected exit.
+  const deaf = await fixture.start(bridge, 'deaf')
+  await settled(bridge, deaf)
+  await vi.waitFor(() => expect(counters()).toMatchObject({ processStarts: 2, unexpectedExits: 1, stalledExits: 1 }))
+  // Its own first line again, and whatever it was cut off in the middle of.
+  expect(counters().noiseLines).toBeGreaterThanOrEqual(2)
+  expect(counters().turns).toEqual({ completed: 1, failed: 0, cancelled: 0, interrupted: 2 })
+  // What a caller is handed is its own copy.
+  counters().turns.completed = 99
+  expect(counters().turns.completed).toBe(1)
+})
+
+it('counts a start refused because the agent did not answer its handshake in time', async () => {
+  const fixture = await fakeAgent({ FAKE_ACP_INIT_SILENT: '1' }, { handshakeTimeoutMs: 200 })
+  const bridge = await fixture.open()
+  const sessionId = await fixture.start(bridge, 'echo one')
+  await settled(bridge, sessionId)
+  expect(fixture.driver.counters!()).toMatchObject({
+    processStarts: 1,
+    handshakeTimeouts: 1,
+    unexpectedExits: 0,
+    turns: { completed: 0, failed: 1 },
+  })
+  // The process was started and ended, and never finished its handshake: no line says it did.
+  expect(lifecycle(fixture.events)).not.toContain('handshake')
+  await vi.waitFor(() => expect(fixture.events.find(event => event.name === 'process-exit')).toMatchObject({ initialized: false }))
+})

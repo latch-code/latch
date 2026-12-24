@@ -1,6 +1,7 @@
 export type { AgentRecord } from '@latch-code/protocol'
 import { claudeStoreAvailable } from './claude-store.ts'
 import type { HarnessCatalogue, TokenUsage } from '@latch-code/protocol'
+import type { HarnessCounters } from '@latch-code/sdk'
 import type { QuotaReport } from './quota.ts'
 import type { LogSink } from './telemetry.ts'
 
@@ -206,6 +207,15 @@ export class AgentHealth {
   private pauseEnd?: number
   /** Short description of the last failed start or crash; cleared by a successful `initialize`. */
   lastError?: string
+  /** What this definition's processes and turns have done since it was mounted (`HarnessDriver.counters`). */
+  readonly counters: HarnessCounters = {
+    processStarts: 0,
+    unexpectedExits: 0,
+    handshakeTimeouts: 0,
+    stalledExits: 0,
+    noiseLines: 0,
+    turns: { completed: 0, failed: 0, cancelled: 0, interrupted: 0 },
+  }
 
   crashed(at = Date.now()): void {
     this.crashes = [...this.recent(at), at]

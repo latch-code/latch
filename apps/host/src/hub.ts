@@ -37,6 +37,7 @@ import {
   selectRows,
   type ConversationSelection,
   type DriverTaskHead,
+  type HarnessCounters,
   type RowSelection,
   type HarnessDriver,
   type Bridge,
@@ -767,6 +768,18 @@ export class HarnessHub implements Bridge {
   /** Each Harness's ID and name, for a caller that needs no more: `drivers` copies everything each one offers. */
   labels(): Array<{ id: string; name: string }> {
     return [...this.entries.values()].map(entry => ({ id: entry.driver.id, name: entry.capabilities.display.label }))
+  }
+
+  /** The counts of each mounted harness that keeps any (`HarnessDriver.counters`), for 诊断导出. */
+  harnessCounters(): Array<{ id: string; counters: HarnessCounters }> {
+    return [...this.entries.values()].flatMap(({ driver }) => {
+      try {
+        const counters = driver.counters?.()
+        return counters ? [{ id: driver.id, counters }] : []
+      } catch {
+        return []
+      }
+    })
   }
 
   /** The Git branch a new session in `cwd` would start on, as last read. */

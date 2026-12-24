@@ -168,6 +168,63 @@ describe('诊断导出', () => {
     ])
   })
 
+  it('carries a Harness’s counts as whole numbers under its label, and nothing else its driver put beside them', () => {
+    const counters = {
+      processStarts: 7,
+      unexpectedExits: 2,
+      handshakeTimeouts: 1,
+      stalledExits: 0,
+      noiseLines: 3.6,
+      turns: { completed: 5, failed: 1, cancelled: Number.NaN, interrupted: -4, [leaky('outcome')]: 9 },
+      note: leaky('agent text'),
+    }
+    const bundle = diagnosticsBundle({
+      version: '0.1.0',
+      startedAt: '2026-11-13T00:00:00.000Z',
+      now: () => 0,
+      home: HOME,
+      harnesses: [
+        { ...harness('standard'), status: 'ready', statusMessage: undefined } as unknown as HarnessInfo,
+        {
+          ...harness('acme-payroll'),
+          editable: true,
+          capabilities: { display: { label: 'Acme 工资系统', mark: 'codex' } },
+        } as unknown as HarnessInfo,
+      ],
+      harnessCounters: [{ id: 'acme-payroll', counters }],
+      plugins: [],
+      policy: defaultPolicy('darwin'),
+      devices: { active: 1, revoked: 0 },
+      streams: {},
+      log: new DiagnosticLog(() => 0),
+      private: PRIVATE,
+    })
+    assertClean(JSON.stringify(bundle))
+    expect(JSON.stringify(bundle)).not.toMatch(/acme|agent text|outcome/u)
+    // A Harness that keeps no counts has none; the person's own is found by the label the bundle gives it.
+    expect(bundle.harnesses[0]).not.toHaveProperty('counters')
+    expect(bundle.harnesses[1]).toMatchObject({
+      id: 'harness-1',
+      counters: {
+        processStarts: 7,
+        unexpectedExits: 2,
+        handshakeTimeouts: 1,
+        stalledExits: 0,
+        noiseLines: 4,
+        turns: { completed: 5, failed: 1, cancelled: 0, interrupted: 0 },
+      },
+    })
+    expect(Object.keys(bundle.harnesses[1]!.counters!).sort()).toEqual([
+      'handshakeTimeouts',
+      'noiseLines',
+      'processStarts',
+      'stalledExits',
+      'turns',
+      'unexpectedExits',
+    ])
+    expect(Object.keys(bundle.harnesses[1]!.counters!.turns).sort()).toEqual(['cancelled', 'completed', 'failed', 'interrupted'])
+  })
+
   it("writes the home folder as ~, another user's as ~other and any other absolute path as a placeholder", () => {
     expect(diagnosticText(`${HOME}/a ${HOME} ${HOME}2/b /tmp/x.sock https://example.com/a/b`, HOME)).toBe(
       '~/a ~ ~other/b ‹路径› https://example.com/a/b',
@@ -310,6 +367,9 @@ describe('诊断导出 from a real Host', () => {
       expect(text).not.toContain('secret-host.internal')
       expect(text).not.toContain('startup diagnostics')
       expect(text).not.toContain('stderr')
+      // What the Harness counted of that start is there, under the label the export gives a person's own definition.
+      const exported = JSON.parse(text) as { harnesses: Array<{ id: string; counters?: { processStarts: number } }> }
+      expect(exported.harnesses.find(item => item.id === 'harness-1')?.counters?.processStarts).toBeGreaterThanOrEqual(1)
     } finally {
       await t.close()
     }

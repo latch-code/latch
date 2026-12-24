@@ -9,10 +9,12 @@
 // memories, device names or anything from auth/ or providers.json: the bundle is built from an explicit list of fields.
 // How each phone connection ended is kept beside the events as enumerations and durations only (`NativeCloseEvent`): which
 // path, which role, the site that closed it or what the transport showed, how long it lived and how long it had been
-// silent. No device ID, address or request path.
+// silent. No device ID, address or request path. A Harness's counts of its processes and turns (`HarnessCounters`) are
+// numbers under fixed names, each read by name and kept only when it is a whole number.
 import { arch, platform, release } from 'node:os'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { AGENT_PRESETS, type HarnessInfo, type ListenerClass, type PluginInfo } from '@latch-code/protocol'
+import type { HarnessCounters } from '@latch-code/sdk'
 import type { Policy } from './policy.ts'
 
 /** Events kept for the bundle, and failures kept apart so a busy run does not push them out. */
@@ -207,6 +209,8 @@ export interface DiagnosticsInput {
   now: () => number
   home: string
   harnesses: readonly HarnessInfo[]
+  /** What each mounted Harness counted since it was mounted; absent for one that keeps no counts. */
+  harnessCounters?: ReadonlyArray<{ id: string; counters: HarnessCounters }>
   /**
    * Every Harness definition the person saved (`settings.json`), mounted or not: each is labelled by its place here, so a
    * turned-off one or one that failed to load is never named by its ID. Absent: the mounted editable Harnesses.
@@ -234,7 +238,17 @@ export interface DiagnosticsBundle {
   createdAt: string
   host: { version: string; node: string; os: string; arch: string; startedAt: string }
   /** `id`: a built-in or plugin Harness's own; one the person defined is `harness-<n>`, with the preset it came from. */
-  harnesses: Array<{ id: string; preset?: string; status: string; level: string; modes: string[]; version?: string; message?: string }>
+  harnesses: Array<{
+    id: string
+    preset?: string
+    status: string
+    level: string
+    modes: string[]
+    version?: string
+    message?: string
+    /** Its processes and turns since it was mounted, for a Harness that counts them. */
+    counters?: HarnessCounters
+  }>
   plugins: Array<{ id: string; version: string; enabled: boolean; activeRuns: number }>
   policy: {
     presenceBackend: string
@@ -272,6 +286,27 @@ export function diagnosticText(text: string, home: string, hidden: readonly stri
   return redactKnownSecrets(out)
 }
 
+const whole = (value: unknown) =>
+  typeof value === 'number' && Number.isFinite(value) ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.round(value))) : 0
+
+/** A Harness's counts, field by field: whatever else the driver's object holds stays behind. */
+function harnessCounts(counters: HarnessCounters): HarnessCounters {
+  const turns: Partial<HarnessCounters['turns']> = counters.turns ?? {}
+  return {
+    processStarts: whole(counters.processStarts),
+    unexpectedExits: whole(counters.unexpectedExits),
+    handshakeTimeouts: whole(counters.handshakeTimeouts),
+    stalledExits: whole(counters.stalledExits),
+    noiseLines: whole(counters.noiseLines),
+    turns: {
+      completed: whole(turns.completed),
+      failed: whole(turns.failed),
+      cancelled: whole(turns.cancelled),
+      interrupted: whole(turns.interrupted),
+    },
+  }
+}
+
 /** The first line of a status message, at most `DIAGNOSTIC_STATUS_CHARS` code points. */
 const firstLine = (text: string) => [...(text.split(/\r?\n/u)[0] ?? '')].slice(0, DIAGNOSTIC_STATUS_CHARS).join('')
 
@@ -307,6 +342,7 @@ export function diagnosticsBundle(input: DiagnosticsInput): DiagnosticsBundle {
   const label = (id: string) => labels.get(id) ?? clean(id)
   const ids = (event: DiagnosticEvent): DiagnosticEvent => ({ ...event, ...(event.id ? { id: label(event.id) } : {}) })
   const policy = input.policy
+  const counted = new Map((input.harnessCounters ?? []).map(item => [item.id, item.counters]))
   return {
     format: 'latch-diagnostics',
     version: 1,
@@ -320,6 +356,7 @@ export function diagnosticsBundle(input: DiagnosticsInput): DiagnosticsBundle {
       modes: [...harness.modes],
       ...(versions.has(harness.id) ? { version: clean(versions.get(harness.id)!) } : {}),
       ...(harness.statusMessage ? { message: clean(firstLine(harness.statusMessage)) } : {}),
+      ...(counted.has(harness.id) ? { counters: harnessCounts(counted.get(harness.id)!) } : {}),
     })),
     plugins: input.plugins.map(plugin => ({
       id: label(plugin.id),

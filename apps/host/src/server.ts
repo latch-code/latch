@@ -25535,6 +25535,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           now,
           home,
           harnesses: hub!.drivers(),
+          harnessCounters: hub!.harnessCounters(),
           definitions: config.settings().agents.map(agent => ({
             id: agent.id,
             name: agent.name,
