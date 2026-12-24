@@ -130,17 +130,18 @@ const avatarUpload = z.strictObject({
 const WARM = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/warm$/u
 const MENTION_RECEIPT = /^\/link\/api\/custom-agents\/(agt_[a-f0-9-]{36}|general)\/mentions\/by-request\/([A-Za-z0-9_-]{8,128})$/u
 /**
- * The refusals a paired computer may tell apart. Two are about the words it sent itself; a busy Agent is something its
- * own list of this computer's Agents already shows. Every other failure stays one code: why this Host refused is its own.
+ * The refusal a paired computer hears for a delivery by reference. It may tell three apart: two are about the words it
+ * sent itself, and a busy Agent is something its own list of this computer's Agents already shows. Every other failure
+ * stays one code: why this Host refused is its own. Each code is written out where it is thrown, so the error-copy scan
+ * can name it.
  */
-const BUSY_REFUSAL = { code: 'agent-mention-busy', message: '这位 Agent 正在处理另一轮，请等它停下后再发。' }
-const REFERENCE_REFUSALS: Record<string, { code: string; message: string } | undefined> = {
-  'agent-mention-expired': { code: 'agent-mention-expired', message: '工作电脑未返回可用回执。' },
-  'agent-mention-secret': { code: 'agent-mention-secret', message: '这条消息含有凭据，请移除后再发送。' },
-  'agent-mention-reference': { code: 'agent-mention-reference', message: '提及只发送文字，请先移除会话引用。' },
-  'task-running': BUSY_REFUSAL,
-  'agent-chat-starting': BUSY_REFUSAL,
-  'agent-chat-move-pending': BUSY_REFUSAL,
+function referenceRefusal(status: number, code: string | undefined): AppError {
+  if (code === 'task-running' || code === 'agent-chat-starting' || code === 'agent-chat-move-pending')
+    return new AppError(status, 'agent-mention-busy', '这位 Agent 正在处理另一轮，请等它停下后再发。')
+  if (code === 'agent-mention-secret') return new AppError(status, 'agent-mention-secret', '这条消息含有凭据，请移除后再发送。')
+  if (code === 'agent-mention-reference') return new AppError(status, 'agent-mention-reference', '提及只发送文字，请先移除会话引用。')
+  if (code === 'agent-mention-expired') return new AppError(status, 'agent-mention-expired', '工作电脑未返回可用回执。')
+  return new AppError(status, 'agent-mention-unavailable', '工作电脑未返回可用回执。')
 }
 /** A paired computer follows the turn by identity. Its answer, failures and approval details stay on this Host. */
 function mentionReference(mention: AgentMention, includeReply = false, includeLive = false) {
@@ -281,8 +282,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         } catch (cause) {
           if (!reference) throw cause
           const status = cause instanceof AppError ? cause.status : cause instanceof z.ZodError ? 400 : 500
-          const refusal = cause instanceof AppError ? REFERENCE_REFUSALS[cause.code] : undefined
-          throw new AppError(status, refusal?.code ?? 'agent-mention-unavailable', refusal?.message ?? '工作电脑未返回可用回执。')
+          throw referenceRefusal(status, cause instanceof AppError ? cause.code : undefined)
         }
       }
       if (delivery) {
