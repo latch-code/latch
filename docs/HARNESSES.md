@@ -15,7 +15,7 @@ Latch 只调用用户本机已经装好的 Agent：启动它的命令，可以�
 
 | 位置 | 内容 |
 | --- | --- |
-| `packages/harness-acp/`（`@latch-code/harness-acp`，只有 Host 依赖） | 驱动：`src/runtime.ts` 是会话、指纹、模式、审批与取消的唯一实现，`src/wires/` 是与进程交谈的线 |
+| `packages/harness-acp/`（`@latch-code/harness-acp`，只有 Host 依赖） | 驱动：`src/runtime.ts` 与它拆出的 `src/runtime/` 是会话、指纹、模式、审批与取消的唯一实现，`src/wires/` 是与进程交谈的线 |
 | `packages/protocol/src/agent-presets.ts` | 浏览器可见的预设：命令、参数、许可证、安装与登录命令 |
 | `packages/harness-acp/src/profiles/` | 只在 Host 上使用的每个预设的 `HarnessProfile`（字段说明在 `profiles/types.ts`） |
 
@@ -522,7 +522,7 @@ Agent 发来的请求只处理 `session/request_permission` 与提问，其他�
 - goose 的凭据放在它规定的变量里，会读这些变量的工具可能把它发给真实厂商：在那里没有用，但离开了这台电脑。
 - 模型面板「Latch 网关」下服务组名的悬停说明为这三者多写一句（`HarnessCapabilities.models.credentialInherited`）。其余 Harness 各有清理办法（Codex 直连的线程环境过滤规则、OpenCode 的插件、DeepSeek Harness 自己清除敏感变量、Claude 的 `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`、pi 从继承的环境里删除）。
 
-**交付的规则**（`profiles/types.ts`、`runtime.ts`）：
+**交付的规则**（`profiles/types.ts`、`runtime/launch.ts`）：
 
 - 凭据只由 runtime 注入 profile 允许的环境变量；profile 写出的私有文件 0600、原子替换、不含凭据；写出没列在 `envNames` 里的变量时拒绝启动。
 - 受管的临时根、会话目录与网关子目录有链接、属主或权限不对时拒绝写入与启动；清理不沿已有的链接删到外面。
