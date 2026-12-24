@@ -184,6 +184,8 @@ interface UpdateAppliersHost {
       action: SubagentCallAction,
     ): boolean
   }
+  /** `SubagentWaits`, spelled out for the same reason. */
+  readonly subagentWaits: { noteParentPromptOutput(run: Run, kind: 'text' | 'thought' | 'tool'): void }
   now(): string
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
   mark(taskId?: string, options?: { keepCaches?: boolean }): void
@@ -193,7 +195,6 @@ interface UpdateAppliersHost {
   working(run: Run): void
   runAccountName(run: Run): string
   openApprovals(taskId: string): Approval[]
-  noteParentPromptOutput(run: Run, kind: 'text' | 'thought' | 'tool'): void
   /** Running output that only waits to be announced; `dropLag` for a caller that announces the session itself. */
   batchable(run: Run | undefined): run is Run
   lag(task: AcpTask, dirty: boolean): void
@@ -614,7 +615,7 @@ export class UpdateAppliers {
       if (!askedOnParent) state.coalescedSubagent = true
       else this.placeToolRow(task, run, toolMessage(state))
     } else if (!state.coalescedSubagent || askedOnParent) {
-      if (run && !run.reactivePhase) this.host.noteParentPromptOutput(run, 'tool')
+      if (run && !run.reactivePhase) this.host.subagentWaits.noteParentPromptOutput(run, 'tool')
       row = toolMessage(state)
       replaced = this.placeToolRow(task, run, row)
     }
