@@ -9946,6 +9946,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           maxLineBytes: this.limits.maxLineBytes,
           redact: this.redact,
           log: this.limits.log,
+          backlog: waiting => this.telemetry.writeBacklog(key, waiting),
         },
         {
           request: (method, params, id) => this.onRequest(live, method, params, id),

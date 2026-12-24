@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import type { HarnessTurnRecord } from '@latch-code/sdk'
 import type { LogEvent } from '../src/index.ts'
 import { createAcpStore } from '../src/store.ts'
+import { AgentProcess, setBacklogWarnMs, setWriteQueueLimit, type WriteBacklog } from '../src/wires/process.ts'
 import { fakeAgent, settled, until } from './helpers/fake-bridge.ts'
 
 // What the driver says in the owner's log about the ordinary life of a process and a turn: one sentence for a person,
@@ -239,4 +240,114 @@ it('leaves the time to the first output off a turn that showed nothing', async (
   expect(turns[0]).not.toHaveProperty('firstOutputMs')
   expect(fixture.events.find(event => event.name === 'turn-end')).not.toHaveProperty('firstOutputMs')
   expect(fixture.diagnostics.find(line => line.includes('一轮结束'))).toContain('没有输出')
+})
+
+afterEach(() => {
+  setWriteQueueLimit(undefined)
+  setBacklogWarnMs(undefined)
+})
+
+it('warns once that an agent reads slowly, long before the limit ends it, and says at its end how much was waiting', async () => {
+  // The real limit is 64 MiB, and the warning comes at a quarter of it; the rest is the same path.
+  setWriteQueueLimit(32 * 1024)
+  const fixture = await fakeAgent()
+  const bridge = await fixture.open()
+  const sessionId = await fixture.start(bridge, 'deaf')
+  await settled(bridge, sessionId)
+  await vi.waitFor(() => expect(fixture.events.some(event => event.name === 'process-exit')).toBe(true))
+  const about = { harness: 'fake', session: sessionId }
+  const warnings = fixture.events.filter(event => event.name === 'write-backlog')
+  expect(warnings).toEqual([
+    { name: 'write-backlog', ...about, queued: expect.any(Number), limit: 32 * 1024, blockedMs: expect.any(Number) },
+  ])
+  const [warning] = warnings as Array<Extract<LogEvent, { name: 'write-backlog' }>>
+  // Said when the pile passed a quarter of the limit, not when it was already too late.
+  expect(warning!.queued).toBeGreaterThan(8 * 1024)
+  expect(warning!.queued).toBeLessThan(16 * 1024)
+  const names = lifecycle(fixture.events)
+  expect(names.indexOf('write-backlog')).toBeLessThan(names.indexOf('process-exit'))
+  const exit = fixture.events.find(event => event.name === 'process-exit') as Extract<LogEvent, { name: 'process-exit' }>
+  expect(exit).toMatchObject({ ...about, reason: 'stalled' })
+  expect(exit.queuedMax).toBeGreaterThan(32 * 1024)
+  expect(fixture.diagnostics.find(line => line.includes('读得慢'))).toContain('上限 32768')
+  expect(fixture.diagnostics.find(line => line.includes('的进程结束'))).toContain(`当时有 ${exit.queuedMax} 个字符等它读走`)
+})
+
+/** A process that reads nothing until told to on stdout's side: it starts reading after `holdMs`, and stops again for a line that says `hold`. */
+const SLOW_READER = `
+let seen = 0
+const hold = ms => { process.stdin.pause(); setTimeout(() => process.stdin.resume(), ms) }
+process.stdin.on('data', chunk => {
+  const text = chunk.toString()
+  seen += text.length
+  if (text.includes('"hold"')) hold(Number(process.argv[1]))
+  console.log(JSON.stringify({ seen }))
+})
+hold(Number(process.argv[1]))
+`
+
+it('reports a pile once while it lasts, and a new one only after the agent has read everything', async () => {
+  setWriteQueueLimit(8 * 1024 * 1024)
+  const piles: WriteBacklog[] = []
+  let seen = 0
+  const agent = AgentProcess.spawn(
+    {
+      command: process.execPath,
+      args: ['-e', SLOW_READER, '400'],
+      cwd: process.cwd(),
+      env: {},
+      maxLineBytes: 1024 * 1024,
+      redact: text => text,
+      backlog: waiting => void piles.push(waiting),
+    },
+    { record: row => void (seen = Math.max(seen, Number(row.seen))), closed() {} },
+  )
+  onTestFinished(async () => void (await agent.stop('kill', 0)))
+  const line = { pad: 'x'.repeat(1000) }
+  const size = JSON.stringify(line).length + 1
+  // Three megabytes while it reads nothing: past a quarter of the limit, and far from the limit itself.
+  for (let index = 0; index < 3000; index++) agent.write(line)
+  expect(piles).toHaveLength(1)
+  expect(piles[0]!.queued).toBeGreaterThan(2 * 1024 * 1024)
+  expect(piles[0]!.limit).toBe(8 * 1024 * 1024)
+  await vi.waitFor(() => expect(seen).toBe(3000 * size), { timeout: 10_000, interval: 10 })
+  // Nothing more was said while that pile went down.
+  expect(piles).toHaveLength(1)
+
+  // It stops reading again, and what piles up now is a new pile.
+  const hold = { hold: true }
+  agent.write(hold)
+  await vi.waitFor(() => expect(seen).toBe(3000 * size + JSON.stringify(hold).length + 1), { timeout: 5_000, interval: 5 })
+  for (let index = 0; index < 3000; index++) agent.write(line)
+  expect(piles).toHaveLength(2)
+  await vi.waitFor(() => expect(seen).toBe(6000 * size + JSON.stringify(hold).length + 1), { timeout: 10_000, interval: 10 })
+  const exit = await agent.stop('stop', 2_000)
+  expect(exit.queuedMax).toBeGreaterThan(2 * 1024 * 1024)
+  expect(exit).not.toHaveProperty('reason', 'stalled')
+})
+
+it('reports a queue that has been held up for long even when little waits in it', async () => {
+  setBacklogWarnMs(50)
+  const piles: WriteBacklog[] = []
+  const agent = AgentProcess.spawn(
+    {
+      command: process.execPath,
+      args: ['-e', SLOW_READER, '60000'],
+      cwd: process.cwd(),
+      env: {},
+      maxLineBytes: 1024 * 1024,
+      redact: text => text,
+      backlog: waiting => void piles.push(waiting),
+    },
+    { record() {}, closed() {} },
+  )
+  onTestFinished(async () => void (await agent.stop('kill', 0)))
+  // Enough to fill the pipe and stdin's own buffer, a small part of the 64 MiB the queue may hold.
+  for (let index = 0; index < 400; index++) agent.write({ pad: 'x'.repeat(1000) })
+  expect(piles).toEqual([])
+  await new Promise(resolve => setTimeout(resolve, 80))
+  agent.write({ late: true })
+  expect(piles).toHaveLength(1)
+  expect(piles[0]!.blockedMs).toBeGreaterThanOrEqual(50)
+  expect(piles[0]!.queued).toBeLessThan(1024 * 1024)
 })

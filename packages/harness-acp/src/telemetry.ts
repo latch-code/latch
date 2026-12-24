@@ -1,5 +1,5 @@
 import type { RunEnd, ToolKind } from '@latch-code/protocol'
-import type { ExitInfo } from './wires/process.ts'
+import type { ExitInfo, WriteBacklog } from './wires/process.ts'
 
 /** Why a process was started: for a turn, ahead of one, for a session's settings, or for a read outside any session. */
 export type ProcessPurpose = 'turn' | 'warm-up' | 'session' | 'auxiliary'
@@ -36,7 +36,8 @@ type LogEventFields =
     }
   | { name: 'approval'; kind: ToolKind; result: ApprovalResult; waitMs: number }
   | { name: 'recovery'; interrupted: number; unknownTools: number; drafts: number; subagents: number }
-  | { name: 'write-backlog'; queuedBytes: number; limitBytes: number; blockedMs: number }
+  /** `queued`, `limit`: in the characters the write queue is counted in. */
+  | { name: 'write-backlog'; queued: number; limit: number; blockedMs: number }
   | {
       name: 'process-exit'
       /** `exited`: by itself. Otherwise why Latch ended it. */
@@ -45,8 +46,8 @@ type LogEventFields =
       signal?: NodeJS.Signals
       initialized: boolean
       noise: number
-      /** The most that ever waited for the agent to read, when anything did. */
-      queuedBytes?: number
+      /** The most that ever waited for the agent to read at once, when anything did. */
+      queuedMax?: number
     }
 
 export type LogSink = (text: string, event?: LogEvent) => void
@@ -157,15 +158,35 @@ export class Telemetry {
     )
   }
 
-  /** The end of a process, said once. `exit`: how it ended, in words; `detail`: what follows, such as the end of its stderr. */
+  /** What Latch sent the agent is piling up unread (`SpawnSpec.backlog`). */
+  writeBacklog(session: string, waiting: WriteBacklog): void {
+    const event = {
+      name: 'write-backlog',
+      queued: count(waiting.queued),
+      limit: count(waiting.limit),
+      blockedMs: count(waiting.blockedMs),
+    } as const
+    this.say(
+      `${this.subject(session)} 的进程读得慢：Latch 发给它的消息有 ${event.queued} 个字符还没被读走（上限 ${event.limit}，已等 ${event.blockedMs} 毫秒）；到上限会结束这个进程。`,
+      session,
+      event,
+    )
+  }
+
+  /**
+   * The end of a process, said once. `exit`: how it ended, in words; `detail`: what follows, such as the end of its
+   * stderr. One ended for not reading says how much was waiting for it.
+   */
   processExit(session: string, info: ExitInfo, initialized: boolean, exit: string, detail = '。'): void {
-    this.say(`${this.subject(session)} 的进程结束（${exit}）${detail}`, session, {
+    const waiting = info.reason === 'stalled' && info.queuedMax ? `；它不再读取，当时有 ${count(info.queuedMax)} 个字符等它读走` : ''
+    this.say(`${this.subject(session)} 的进程结束（${exit}${waiting}）${detail}`, session, {
       name: 'process-exit',
       reason: info.reason ?? 'exited',
       ...(info.code !== null ? { code: info.code } : {}),
       ...(info.signal ? { signal: info.signal } : {}),
       initialized,
       noise: count(info.noise ?? 0),
+      ...(info.queuedMax ? { queuedMax: count(info.queuedMax) } : {}),
     })
   }
 }
