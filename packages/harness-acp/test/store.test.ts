@@ -7,6 +7,7 @@ import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { bootId, bootTime, deepFreeze, pidNamespace, sessionFileName, type AtomicWriteFs } from '@latch-code/core/node-kit'
 import type { Message } from '@latch-code/protocol'
+import type { AppError } from '@latch-code/sdk'
 import { createAcpStore, emptyAcpState, type AcpState, type AcpStoreOptions, type AcpTask } from '../src/store.ts'
 
 const roots: string[] = []
@@ -712,6 +713,50 @@ describe('the lock of the ACP store', () => {
     // The same namespace, but nothing says it is the same boot.
     await refused({ ...own, pidNamespace: SPACE }, machine())
     await refused({ ...own, bootId: BOOT, pidNamespace: SPACE }, machine({ bootId: undefined }))
+  })
+
+  it('says of a lock with this process’s own number that it cannot take that an earlier run left it, and which file to delete', async () => {
+    const message = async (record: Record<string, unknown>, platform: Platform): Promise<string> => {
+      const dataDir = await directory()
+      await plant(dataDir, record)
+      const store = createAcpStore(dataDir, { platform })
+      const error = await store.load().then(
+        () => undefined,
+        (reason: unknown) => reason as AppError,
+      )
+      await store.close()
+      expect(error, JSON.stringify(record)).toMatchObject({ status: 409, code: 'store-in-use' })
+      // Read with the directory's own name taken out, so that two cases compare.
+      return error!.message.replace(lockPath(dataDir), '<lock>')
+    }
+    const other = await bystander()
+    try {
+      const inUse = await message({ pid: other.pid, token: randomUUID(), bootId: BOOT, pidNamespace: SPACE }, machine())
+      expect(inUse).not.toContain('<lock>')
+      // A Host that is pid 1 in a container made again, and a lock from before boots and namespaces were recorded.
+      const rebuilt = await message({ pid: process.pid, token: randomUUID(), bootId: BOOT, pidNamespace: OTHER_SPACE }, machine())
+      const legacy = await message({ pid: process.pid }, machine())
+      for (const said of [rebuilt, legacy]) {
+        expect(said).toContain('<lock>')
+        expect(said).not.toBe(inUse)
+      }
+      expect(legacy).toBe(rebuilt)
+    } finally {
+      await other.end()
+    }
+    // A lock another store of this very process holds is an instance that runs: the ordinary refusal.
+    const dataDir = await directory()
+    const first = createAcpStore(dataDir, { platform: machine() })
+    await first.load()
+    const second = createAcpStore(dataDir, { platform: machine() })
+    const error = await second.load().then(
+      () => undefined,
+      (reason: unknown) => reason as AppError,
+    )
+    expect(error).toMatchObject({ status: 409, code: 'store-in-use' })
+    expect(error!.message).not.toContain(lockPath(dataDir))
+    await second.close()
+    await first.close()
   })
 
   it('judges a lock without the new fields by its pid alone', async () => {

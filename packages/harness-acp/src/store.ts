@@ -955,6 +955,7 @@ async function staleLock(lock: z.infer<typeof lockSchema>, platform: LockPlatfor
   if (lock.pid === process.pid && lock.token !== undefined && heldTokens.has(lock.token)) return false
   const ours = await platform.bootId()
   const sameBootId = lock.bootId !== undefined && ours !== undefined ? lock.bootId === ours : undefined
+  // Assumes one boot identity per data directory: every Host that may write here runs on this machine's same boot.
   if (sameBootId === false) return true
   if (lock.pid === process.pid && sameBootId) {
     const namespace = await platform.pidNamespace()
@@ -1038,6 +1039,15 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
             if ((await readFile(lockFile, 'utf8').catch(() => '')) === previous) await unlink(lockFile).catch(() => {})
             continue
           }
+          // This process's own number, on a lock no store of this process wrote: nothing here is "another running
+          // instance" that could be closed. The evidence did not allow taking it (another or an unknown pid
+          // namespace or boot, or a lock from before those were recorded), so the person decides.
+          if (lock.pid === process.pid && !(lock.token !== undefined && heldTokens.has(lock.token)))
+            throw new AppError(
+              409,
+              'store-in-use',
+              `Harness 数据锁是更早一次运行留下的：那次运行的进程号与这次相同（常见于重建后的容器），Latch 无法确认它已经结束，所以没有自动接管。确认没有另一个实例（例如共用这个目录的另一个容器）在使用后，删除 ${lockFile} 再启动`,
+            )
           throw new AppError(409, 'store-in-use', '同一 Harness 数据目录已有运行实例，请关闭它或选择另一个目录')
         }
       }
