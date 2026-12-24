@@ -2,31 +2,39 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
-import { useHandNow } from '../src/agents/handNow.ts'
+import { resetHandNow, useHandNow } from '../src/agents/handNow.ts'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 
-const owner = 'agt_11111111-1111-1111-1111-111111111111'
 const chatSession = 'ses-agent-chat'
 
-function mount(chat: { state: 'ready'; sessionId: string } | { state: 'empty' }) {
+/** Rows that offer the hand-over for one Agent: each mounts the hook on its own, as a row of the Agent's page does. */
+function mount(sessionId: string | undefined, rows = 1) {
   const setToast = vi.fn()
   const refresh = vi.fn(async () => {})
-  const shell = {
-    snapshot: { catalog: { features: { singleAgentChat: true } }, agentChats: { [owner]: chat } },
-    setToast,
-    refresh,
-  } as unknown as ShellState
-  function Probe() {
-    const handing = useHandNow(shell, owner)
-    return createElement('button', { 'data-sending': handing.sending ? '' : undefined, onClick: () => void handing.hand() }, 'hand')
+  const shell = { snapshot: { device: { id: 'desktop' } }, setToast, refresh } as unknown as ShellState
+  function Row({ index }: { index: number }) {
+    const handing = useHandNow(shell, sessionId)
+    return createElement('button', {
+      'data-row': index,
+      'data-sending': handing.sending ? '' : undefined,
+      onClick: () => void handing.hand(),
+    })
   }
   const container = document.createElement('div')
   document.body.append(container)
-  const root = createRoot(container)
-  act(() => root.render(createElement(Probe)))
-  const press = () => act(async () => container.querySelector('button')!.click())
+  let root = createRoot(container)
+  const render = () => act(() => root.render(Array.from({ length: rows }, (_, index) => createElement(Row, { key: index, index }))))
+  render()
+  const button = (row: number) => container.querySelector<HTMLButtonElement>(`[data-row="${row}"]`)!
   return {
-    press,
+    press: (row = 0) => act(async () => button(row).click()),
+    sending: (row = 0) => button(row).hasAttribute('data-sending'),
+    /** Leaves the page and comes back, as switching to the chat and back does. */
+    remount() {
+      act(() => root.unmount())
+      root = createRoot(container)
+      render()
+    },
     setToast,
     refresh,
     unmount() {
@@ -36,6 +44,10 @@ function mount(chat: { state: 'ready'; sessionId: string } | { state: 'empty' })
   }
 }
 
+const ok = () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+const refusal = (status: number, error: string, message: string) =>
+  new Response(JSON.stringify({ error, message }), { status, headers: { 'content-type': 'application/json' } })
+
 /** The prompts sent so far: where they went and what they carried. */
 const prompts = () =>
   vi
@@ -44,15 +56,18 @@ const prompts = () =>
     .filter(call => call.url.endsWith('/prompt'))
     .map(call => ({ url: call.url, body: JSON.parse(String(call.init?.body)) as { prompt: string; requestId: string } }))
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  resetHandNow()
+  vi.unstubAllGlobals()
+})
 
-it('sends the person a message to the Agent chat in one press and says so', async () => {
+it('sends the person a message to the Agent chat in one press, without claiming the result arrived', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })),
+    vi.fn(async () => ok()),
   )
-  const view = mount({ state: 'ready', sessionId: chatSession })
+  const view = mount(chatSession)
   try {
     await view.press()
     const sent = prompts()
@@ -60,55 +75,78 @@ it('sends the person a message to the Agent chat in one press and says so', asyn
     expect(sent[0]!.url).toContain(`tasks/${chatSession}/prompt`)
     expect(sent[0]!.body.prompt).toBe('看看刚交回的代码会话结果。')
     expect(sent[0]!.body.requestId).toBeTruthy()
-    expect(view.setToast).toHaveBeenCalledWith({ text: '已发给 Agent，交回的结果随这条消息带过去', tone: 'ok' })
+    expect(view.setToast).toHaveBeenCalledWith({ text: '已发给 Agent。结果送到后，这一行会写「Agent 已收到」', tone: 'ok' })
     expect(view.refresh).toHaveBeenCalled()
   } finally {
     view.unmount()
   }
 })
 
-it('keeps the request ID when the outcome is unknown, and takes a new one after a refusal', async () => {
+it('repeats the same request after an unknown outcome, from another row and after leaving the page', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  const answers: Array<() => Response> = [
-    () =>
-      new Response(JSON.stringify({ error: 'bad-gateway', message: '上游没有回答' }), {
-        status: 502,
-        headers: { 'content-type': 'application/json' },
-      }),
-    () =>
-      new Response(JSON.stringify({ error: 'task-running', message: '这个对话正在运行。' }), {
-        status: 409,
-        headers: { 'content-type': 'application/json' },
-      }),
-    () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }),
+  const answers = [
+    () => refusal(502, 'bad-gateway', '上游没有回答'),
+    () => refusal(502, 'bad-gateway', '上游没有回答'),
+    () => refusal(409, 'task-running', '这个对话正在运行。'),
+    () => ok(),
   ]
   vi.stubGlobal(
     'fetch',
     vi.fn(async () => answers.shift()!()),
   )
-  const view = mount({ state: 'ready', sessionId: chatSession })
+  const view = mount(chatSession, 2)
   try {
-    await view.press()
+    await view.press(0)
     expect(view.setToast).toHaveBeenLastCalledWith({ text: '不确定这条消息有没有发出去，可以再按一次，不会重复发送', tone: 'error' })
-    await view.press()
+    // The other result of the same Agent goes to the same chat: its row repeats the request, it does not start one.
+    await view.press(1)
+    view.remount()
+    await view.press(0)
     expect(view.setToast).toHaveBeenLastCalledWith({ text: '请等这一轮结束。', tone: 'error' })
-    await view.press()
-    const [unknown, refused, sent] = prompts().map(call => call.body.requestId)
-    // The press after an unknown outcome repeats the same request; the one after a plain refusal is a new message.
-    expect(refused).toBe(unknown)
-    expect(sent).not.toBe(refused)
+    await view.press(0)
+    const [first, otherRow, afterLeaving, afterRefusal] = prompts().map(call => call.body.requestId)
+    expect(otherRow).toBe(first)
+    expect(afterLeaving).toBe(first)
+    // The Host answered the third one, so the next press is a new message.
+    expect(afterRefusal).not.toBe(first)
   } finally {
     view.unmount()
   }
 })
 
-it('sends nothing while the Agent has no chat to take it', async () => {
+it('holds every row of the Agent while one send is on its way', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  let release: (() => void) | undefined
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => {
+      await new Promise<void>(resolve => {
+        release = resolve
+      })
+      return ok()
+    }),
+  )
+  const view = mount(chatSession, 2)
+  try {
+    await view.press(0)
+    expect(view.sending(0)).toBe(true)
+    expect(view.sending(1)).toBe(true)
+    await view.press(1)
+    expect(prompts()).toHaveLength(1)
+    await act(async () => release?.())
+    expect(view.sending(1)).toBe(false)
+  } finally {
+    view.unmount()
+  }
+})
+
+it('sends nothing when no chat would carry the result', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })),
+    vi.fn(async () => ok()),
   )
-  const view = mount({ state: 'empty' })
+  const view = mount(undefined)
   try {
     await view.press()
     expect(prompts()).toHaveLength(0)

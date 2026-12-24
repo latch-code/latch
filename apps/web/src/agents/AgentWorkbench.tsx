@@ -238,9 +238,14 @@ function DelegatedRow({
   const badge = delegatedBadge(item)
   const delivery = agentDeliveryWords(handoff)
   // The safe way to hand it on now is the person's own message in the Agent's chat, which takes held results with it.
-  const handNow =
-    delivery?.carry && shell.connection === 'connected' && shell.access.scopes.has('run') && workbenchDraftState(shell, owner).available
-  const handing = useHandNow(shell, owner)
+  const draftState = workbenchDraftState(shell, owner)
+  const mayHand = delivery?.carry && shell.connection === 'connected' && shell.access.scopes.has('run') && draftState.available
+  // One press does it only where that message would carry this result: the chat the result waits in, with no turn
+  // running. Anywhere else the button opens the chat with the sentence in its draft, as before.
+  const chat = personalChat(shell.snapshot, owner)
+  const handSession =
+    mayHand && chat?.state === 'ready' && chat.sessionId === handoff.sourceSessionId && !draftState.busy ? chat.sessionId : undefined
+  const handing = useHandNow(shell, handSession)
   const title = target?.title || (handoff.status === 'starting' ? COPY.startingCode : COPY.untitled)
   const openPrimary = (control: HTMLButtonElement) => {
     if (deliver) {
@@ -286,7 +291,7 @@ function DelegatedRow({
         </Button>
       )}
       {!deliver && <UnaskedStop shell={shell} handoff={handoff} target={target} />}
-      {handNow && (
+      {handSession !== undefined ? (
         <Button
           size="xs"
           variant="ghost"
@@ -295,6 +300,12 @@ function DelegatedRow({
           onClick={() => void handing.hand()}>
           {AGENT_DELIVERY_COPY.handNow}
         </Button>
+      ) : (
+        mayHand && (
+          <Button size="xs" variant="ghost" onClick={() => shell.fillAgentDraft(owner, AGENT_DELIVERY_COPY.handNowDraft)}>
+            {AGENT_DELIVERY_COPY.handInChat}
+          </Button>
+        )
       )}
     </div>
   )

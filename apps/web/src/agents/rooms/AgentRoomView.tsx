@@ -354,8 +354,11 @@ function MembersPopoverBody({
                 type="button"
                 className="agent-room-pop-item"
                 data-remote-member-add={`${item.hostId}:${item.agent.id}`}
-                disabled={!item.deliverable || !canWrite || livingMemberCount >= AGENT_ROOM_LIMITS.members}
-                title={item.reason}
+                disabled={!item.deliverable || !canWrite || detail.members.length >= AGENT_ROOM_LIMITS.members}
+                title={
+                  item.reason
+                  ?? (detail.members.length >= AGENT_ROOM_LIMITS.members ? ROOM_COPY.roomFull(AGENT_ROOM_LIMITS.members) : undefined)
+                }
                 aria-pressed={false}
                 onClick={() => {
                   if (!item.deliverable) return
@@ -1959,6 +1962,18 @@ export function AgentRoomView({
     }
     return out
   }, [detail, snapshot.approvals, taskById])
+  // With the cards of members on other computers, which this page shows only where it can answer them.
+  const remoteWaitingCount = useMemo(() => {
+    if (!detail || !canProxyRemote) return 0
+    const waiting = new Set<string>()
+    for (const message of detail.messages) {
+      const remote = message.author.kind === 'agent' ? message.remote : undefined
+      if (remote?.status === 'waiting-approval' && remote.sessionId && isHostId(remote.hostId))
+        waiting.add(`${remote.hostId}:${remote.sessionId}`)
+    }
+    return waiting.size
+  }, [detail, canProxyRemote])
+  const waitingCount = attentionTasks.length + remoteWaitingCount
 
   /** Memoized per-message timeline derivation so React.memo(AgentRoomMessageRow) keeps stable object references across UI updates. */
   const timelineDerived = useMemo(() => {
@@ -2765,10 +2780,10 @@ export function AgentRoomView({
       </div>
 
       <div className="agent-room-header-right">
-        {!currentRoom.autoRelay && currentRoom.pausedReason !== 'relay-limit' && (
+        {((!currentRoom.autoRelay && currentRoom.pausedReason !== 'relay-limit') || currentRoom.pausedReason === 'error') && (
           <button type="button" className="agent-room-paused-pill" disabled={!canWrite} onClick={() => void runControl('resume')}>
             <Icon icon={Play} size={12} />
-            <span>{ROOM_COPY.pausedTag}</span>
+            <span>{currentRoom.autoRelay ? ROOM_COPY.heldTag : ROOM_COPY.pausedTag}</span>
           </button>
         )}
 
@@ -3138,7 +3153,7 @@ export function AgentRoomView({
                   blocks={messageCount}
                   onJump={jumpToLatest}
                   // The cards a member waits on sit at the end of the room: scrolled away from it, the pill says so.
-                  waiting={away && attentionTasks.length > 0 ? ROOM_COPY.waitingBelow(attentionTasks.length) : undefined}
+                  waiting={away && waitingCount > 0 ? ROOM_COPY.waitingBelow(waitingCount) : undefined}
                   onRevealWaiting={jumpToLatest}
                 />
               </div>
