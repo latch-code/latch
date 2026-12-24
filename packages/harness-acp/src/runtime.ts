@@ -461,6 +461,9 @@ interface Live {
   wire: AgentWire
   commandCache?: { directory: string; confirmed: Confirmed; ordinal: number; plugins?: HarnessPluginReport }
   initialized: boolean
+  /** When its start began, in clock milliseconds, and how long it took to the end of its handshake. */
+  startedAt: number
+  handshakeMs?: number
   /** Attachment input went to the wire, even if its acknowledgment was lost and no message records it. */
   receivedAttachments?: true
   /** What the agent's answer to initialize said beside ACP's fields, for a profile that reads it (Grok's models). */
@@ -8143,6 +8146,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
       startedAt: isoTime(run.clock.startedAt),
       endedAt: prompt.turn.endedAt,
       ...(prompt.turn.activeMs !== undefined ? { activeMs: prompt.turn.activeMs } : {}),
+      ...(run.firstOutputAt !== undefined ? { firstOutputMs: Math.max(0, run.firstOutputAt - run.clock.startedAt) } : {}),
+      // Only the turn that waited for the process to start: a later turn on it did not.
+      ...(run.live?.handshakeMs !== undefined && run.live.startedAt >= run.clock.startedAt ? { handshakeMs: run.live.handshakeMs } : {}),
       steps: turn.filter(message => message.role === 'tool' && !message.subagent).length,
       ...(model ? { model } : {}),
       ...(task.summary.workspaceId ? { projectId: task.summary.workspaceId } : {}),
@@ -9983,6 +9989,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       ...(confirmed.account && confirmed.account !== this.agent.id ? { account: confirmed.account } : {}),
       ...(this.warming.has(key) && !this.runs.has(key) ? { warmOnly: true as const } : {}),
       wire,
+      startedAt,
       ...(cacheDirectory ? { commandCache: { directory: cacheDirectory, confirmed: structuredClone(confirmed), ordinal: 0 } } : {}),
       ...(gateway ? { gateway } : {}),
       ...(delivered?.sessionMeta ? { gatewayMeta: delivered.sessionMeta } : {}),
@@ -10107,7 +10114,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
         await this.setProvider(wire, capabilities?.providers !== undefined, gateway)
       live.initialized = true
       this.health.lastError = undefined
-      this.telemetry.handshake(key, this.clock() - startedAt, result.data.protocolVersion, wire.noise ?? 0)
+      live.handshakeMs = Math.max(0, this.clock() - startedAt)
+      this.telemetry.handshake(key, live.handshakeMs, result.data.protocolVersion, wire.noise ?? 0)
       return live
     } catch (error) {
       const info = error instanceof ConnectionClosed ? error.info : await wire.stop('kill', this.limits.stopGraceMs)
