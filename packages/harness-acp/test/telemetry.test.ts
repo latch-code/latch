@@ -328,6 +328,10 @@ it('reports a pile once while it lasts, and a new one only after the agent has r
 
 it('reports a queue that has been held up for long even when little waits in it', async () => {
   setBacklogWarnMs(50)
+  // The time a queue is held up is read from `performance.now()`. This test moves that clock itself, so how long the
+  // writes below take on a busy machine decides nothing; the timers of the process and of the test stay real.
+  vi.useFakeTimers({ toFake: ['performance'] })
+  onTestFinished(() => void vi.useRealTimers())
   const piles: WriteBacklog[] = []
   const agent = AgentProcess.spawn(
     {
@@ -344,12 +348,20 @@ it('reports a queue that has been held up for long even when little waits in it'
   onTestFinished(async () => void (await agent.stop('kill', 0)))
   // Enough to fill the pipe and stdin's own buffer, a small part of the 64 MiB the queue may hold.
   for (let index = 0; index < 400; index++) agent.write({ pad: 'x'.repeat(1000) })
+  // Held up, for no time at all yet and with little waiting: nothing to say.
   expect(piles).toEqual([])
-  await new Promise(resolve => setTimeout(resolve, 80))
+  vi.advanceTimersByTime(49)
+  agent.write({ early: true })
+  expect(piles).toEqual([])
+  vi.advanceTimersByTime(1)
   agent.write({ late: true })
   expect(piles).toHaveLength(1)
-  expect(piles[0]!.blockedMs).toBeGreaterThanOrEqual(50)
+  expect(piles[0]!.blockedMs).toBe(50)
   expect(piles[0]!.queued).toBeLessThan(1024 * 1024)
+  // Said once for this hold-up, however much longer it lasts.
+  vi.advanceTimersByTime(10_000)
+  agent.write({ later: true })
+  expect(piles).toHaveLength(1)
 })
 
 it('counts what its processes and turns did, for the Host to read without the log', async () => {

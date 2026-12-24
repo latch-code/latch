@@ -37,6 +37,10 @@ const { LIFELINE_SCRIPT } = await import('../src/wires/process.ts')
 const TSX_LOADER = pathToFileURL(resolve('node_modules/tsx/dist/loader.mjs')).href
 const HOST = fileURLToPath(new URL('./fixtures/lifeline-host.mjs', import.meta.url))
 const posix = it.skipIf(process.platform === 'win32')
+/** How long a test waits for another process to do its part: long enough for a machine that is busy with other tests. */
+const PATIENCE = { timeout: 20_000, interval: 20 }
+/** Every test here starts programs and waits on them, so none is given the suite's ordinary limit. */
+const LIMIT = { timeout: 60_000 }
 
 /** Whether the process still runs. One that has ended and that nobody has collected yet (a container's init may not) has ended. */
 function alive(pid: number): boolean {
@@ -88,12 +92,22 @@ async function host(env: Record<string, string>) {
     }
     await rm(root, { recursive: true, force: true })
   })
+  /** The first entry of that kind in the agent's log, waited for: the agent writes it a moment after what leads to it. */
+  const logged = async (event: string) => {
+    let found: { event: string; grandchild?: number } | undefined
+    await vi.waitFor(async () => {
+      found = (await events()).find(entry => entry.event === event)
+      expect(found, `the agent never logged ${event}: ${stderr}`).toBeDefined()
+    }, PATIENCE)
+    return found!
+  }
   // The agent is up once it has logged its start, with its handlers in place.
-  await vi.waitFor(async () => expect((await events()).some(entry => entry.event === 'start')).toBe(true), { timeout: 5_000, interval: 10 })
+  await logged('start')
   return {
     child,
     agent,
     events,
+    logged,
     /** Ends the agent as a Host does, and how it ended. */
     async stop(reason: 'stop' | 'kill', graceMs: number): Promise<ExitInfo> {
       child.stdin.write(`${reason} ${graceMs}\n`)
@@ -107,30 +121,31 @@ async function host(env: Record<string, string>) {
   }
 }
 
-posix('ends an agent that ignores the end of its stdin, with the helper in its group, once its Host is killed', async () => {
+posix('ends an agent that ignores the end of its stdin, with the helper in its group, once its Host is killed', LIMIT, async () => {
   const fixture = await host({ FAKE_ACP_IGNORE_EOF: '1', FAKE_ACP_GRANDCHILD: '1' })
-  const helper = (await fixture.events()).find(entry => entry.event === 'grandchild')!.grandchild!
+  // The helper is started after the agent says it is up, so its pid is waited for, not read once.
+  const helper = (await fixture.logged('grandchild')).grandchild!
   expect(alive(fixture.agent) && alive(helper)).toBe(true)
   await fixture.killed()
-  await vi.waitFor(() => expect(alive(fixture.agent) || alive(helper)).toBe(false), { timeout: 3_000, interval: 20 })
+  await vi.waitFor(() => expect(alive(fixture.agent) || alive(helper)).toBe(false), PATIENCE)
   // A signal ended it: this agent never exits by itself once its stdin has ended.
   expect((await fixture.events()).map(entry => entry.event)).not.toContain('exit')
 })
 
-posix('kills an agent that ignores SIGTERM as well, after the grace', { timeout: 15_000 }, async () => {
+posix('kills an agent that ignores SIGTERM as well, after the grace', LIMIT, async () => {
   const fixture = await host({ FAKE_ACP_IGNORE_EOF: '1', FAKE_ACP_IGNORE_TERM: '1' })
   await fixture.killed()
-  // SIGTERM first: the agent says it got one and stays.
-  await vi.waitFor(async () => expect((await fixture.events()).map(entry => entry.event)).toContain('sigterm-ignored'), {
-    timeout: 3_000,
-    interval: 20,
-  })
-  expect(alive(fixture.agent)).toBe(true)
-  await vi.waitFor(() => expect(alive(fixture.agent)).toBe(false), { timeout: 6_000, interval: 20 })
-  expect((await fixture.events()).filter(entry => entry.event === 'sigterm-ignored')).toHaveLength(1)
+  // SIGTERM first: the agent says it got one, which only an agent that outlived it can say. Whether it is still there
+  // a moment later is not asked: on a busy machine the grace may be over by the time this test looks.
+  await fixture.logged('sigterm-ignored')
+  await vi.waitFor(() => expect(alive(fixture.agent)).toBe(false), PATIENCE)
+  // One SIGTERM, then the signal it cannot ignore: it never exited by itself.
+  const events = (await fixture.events()).map(entry => entry.event)
+  expect(events.filter(event => event === 'sigterm-ignored')).toHaveLength(1)
+  expect(events).not.toContain('exit')
 })
 
-posix('leaves every stop of a living Host as it was: its signals, its waits and its exit reason', { timeout: 15_000 }, async () => {
+posix('leaves every stop of a living Host as it was: its signals, its waits and its exit reason', LIMIT, async () => {
   // An agent that ends with its stdin: no signal at all.
   const polite = await host({})
   expect(await polite.stop('stop', 2_000)).toMatchObject({ reason: 'stop', code: 0, signal: null })
@@ -154,7 +169,7 @@ posix('leaves every stop of a living Host as it was: its signals, its waits and 
   }
 })
 
-posix('sends SIGTERM and stops there where it has no `sleep` to count the grace with', { timeout: 15_000 }, async () => {
+posix('sends SIGTERM and stops there where it has no `sleep` to count the grace with', LIMIT, async () => {
   const root = await mkdtemp(join(tmpdir(), 'latch-lifeline-'))
   // A group of its own whose leader ignores SIGTERM, as the watcher's argument names one.
   const stubborn = spawn(
@@ -178,16 +193,14 @@ posix('sends SIGTERM and stops there where it has no `sleep` to count the grace 
     env: { PATH: root },
     stdio: ['pipe', 'ignore', 'ignore'],
   })
-  const began = performance.now()
   // The Host is gone: the pipe ends with nothing said on it.
   watcher.stdin.end()
+  // It ends by itself, which a loop that cannot wait and goes on would not within this test's limit.
   const [code] = (await once(watcher, 'exit')) as [number | null]
   expect(code).toBe(0)
-  // It did not go round a loop that cannot wait.
-  expect(performance.now() - began).toBeLessThan(1_500)
   expect((await lines.next()).value).toBe('term')
-  // No SIGKILL without a grace: the group is as SIGTERM left it.
-  await new Promise(resolve => setTimeout(resolve, 300))
+  // The watcher has gone and can signal nothing more: the group is as SIGTERM left it, with no SIGKILL for a grace
+  // that was never counted. A watcher that spent the grace in an instant would have killed it before it went.
   expect(alive(stubborn.pid!)).toBe(true)
 })
 
@@ -220,11 +233,11 @@ async function withoutWatcher(how: 'missing' | 'descriptors') {
   }
   const first = start()
   const second = start()
-  for (const { records } of [first, second]) await vi.waitFor(() => expect(records).toEqual([{ up: true }]), { timeout: 5_000 })
+  for (const { records } of [first, second]) await vi.waitFor(() => expect(records).toEqual([{ up: true }]), PATIENCE)
   return { logged, first }
 }
 
-posix('starts the agent without a watcher when the watcher cannot start, and says so once', async () => {
+posix('starts the agent without a watcher when the watcher cannot start, and says so once', LIMIT, async () => {
   const { logged, first } = await withoutWatcher('missing')
   expect(logged).toHaveLength(1)
   expect(logged[0]).toContain('看护进程')
@@ -234,7 +247,7 @@ posix('starts the agent without a watcher when the watcher cannot start, and say
   expect(await first.agent.stop('stop', 2_000)).toMatchObject({ reason: 'stop', code: 0 })
 })
 
-posix('says what the system said when the watcher’s start left it without a pipe, not what Latch tripped over', async () => {
+posix('says what the system said when the watcher’s start left it without a pipe, not what Latch tripped over', LIMIT, async () => {
   const { logged, first } = await withoutWatcher('descriptors')
   expect(logged).toHaveLength(1)
   expect(logged[0]).toContain('看护进程')
