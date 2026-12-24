@@ -902,9 +902,13 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 async () => {
                   await simctl('io', udid, 'screenshot', candidate)
                   const labels = [...visible, 'file-hidden.swift']
-                  // The form sheet is centred on iPad. Give Vision its 620 × 740 pt region at the Simulator's 2× scale.
-                  const region = device.name === 'ipad' ? join(scratch, 'subagent-sheet.png') : candidate
-                  if (region !== candidate) await run('/usr/bin/sips', ['-c', '1480', '1240', candidate, '--out', region])
+                  // The form sheet is centred on iPad: give Vision its 620 × 740 pt region at the Simulator's 2× scale.
+                  // On iPhone leave out the status bar and the home indicator, beside which it misses a grey caption.
+                  const region = join(scratch, 'subagent-sheet.png')
+                  const picture = await readFile(candidate)
+                  const [width, height] = [picture.readUInt32BE(16), picture.readUInt32BE(20)]
+                  const crop = device.name === 'ipad' ? [1480, 1240] : [Math.round(height * 0.9), width]
+                  await run('/usr/bin/sips', ['-c', ...crop.map(String), candidate, '--out', region])
                   const positions = await readEither(region, labels, '--vertical')
                   expect(positions['旧请求返回时已经切换会话']![0]).toBeLessThan(positions['主 Agent 委派']![0]!)
                   for (const label of visible) expect(positions[label], label).toHaveLength(1)
