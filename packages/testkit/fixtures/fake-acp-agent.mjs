@@ -955,6 +955,8 @@ async function handle(method, params) {
               ...(caps.has('steer')
                 ? { _meta: { steering: { supported: true, ...(caps.has('steerAttachments') ? { attachments: true } : {}) } } }
                 : {}),
+              // FAKE_ACP_INIT_META: JSON it says about itself beside its capabilities, as an agent names its directories.
+              ...(env.FAKE_ACP_INIT_META ? { _meta: JSON.parse(env.FAKE_ACP_INIT_META) } : {}),
             }),
       }
     case 'session/new': {
