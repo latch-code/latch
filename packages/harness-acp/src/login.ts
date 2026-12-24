@@ -13,7 +13,7 @@ import { ALWAYS_INHERITED } from './login-shell.ts'
 import { commandName, routeCommand, selectProfile } from './permission.ts'
 import type { HarnessProfile, LoginCheck, QuotaCommand, QuotaCommandOutcome } from './profiles/index.ts'
 import { QWEN_ACCOUNT_MINIMUM } from './profiles/qwen.ts'
-import { AUTH_STATUS_REQUEST, clientCapabilities, initializeResult, PROTOCOL_VERSION, RPC, RpcError } from './protocol.ts'
+import { AUTH_STATUS_REQUEST, clientCapabilities, initializeResult, isSupportedProtocolVersion, PROTOCOL_VERSION, RPC, RpcError } from './protocol.ts'
 import { compareVersions } from './semver.ts'
 import { openWire } from './wires/index.ts'
 
@@ -376,7 +376,7 @@ async function runLoginRequest(
         options.signal,
       ),
     )
-    if (!init.success || init.data.protocolVersion !== PROTOCOL_VERSION) return { status: 'unknown' }
+    if (!init.success || !isSupportedProtocolVersion(init.data.protocolVersion)) return { status: 'unknown' }
     const left = deadline - Date.now()
     if (left <= 0 || options.signal?.aborted) return { status: 'unknown' }
     if (request === 'status') {

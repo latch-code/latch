@@ -3,6 +3,11 @@ import { z } from 'zod'
 import { contextBreakdown, contextCompactionMetrics } from './context-telemetry.ts'
 
 export const PROTOCOL_VERSION = 1
+export const ACP_V2_VERSION = 2
+
+export function isSupportedProtocolVersion(version: number): boolean {
+  return version === PROTOCOL_VERSION || version === ACP_V2_VERSION
+}
 /** Wire-to-runtime metadata; native paths never belong to this update. */
 export const SESSION_SKILLS_UPDATE = '_latch/skills_update'
 /** In `_meta` of a session's setup answer from one of Latch's own wires: short lines on what the harness's settings decide. */
@@ -22,12 +27,16 @@ export const RELEASE_CLAIM = 'latchReleaseClaim'
  * False for a harness whose profile takes plan approval itself (`HarnessProfile.readPlan`): what its agent does with the
  * capability has not been checked against the real program, so it is told what it was told before.
  */
-export function clientCapabilities(terminalLogin: boolean, questions = false, plans = false) {
+export function clientCapabilities(terminalLogin: boolean, questions = false, plans = false, booleanConfig = plans) {
   return {
     fs: { readTextFile: false, writeTextFile: false },
     terminal: false,
     ...(questions ? { elicitation: { form: {} } } : {}),
-    session: { notices: {}, compaction: {} },
+    session: {
+      notices: {},
+      compaction: {},
+      ...(booleanConfig ? { configOptions: { boolean: {} } } : {}),
+    },
     subagents: {},
     ...(plans ? { plan: {} } : {}),
     ...(terminalLogin ? { auth: { terminal: true } } : {}),
@@ -43,6 +52,7 @@ export const RPC = {
   cancelled: -32800,
   authRequired: -32000,
   notFound: -32002,
+  unsupportedVersion: -32022,
 } as const
 
 export class RpcError extends Error {
@@ -84,6 +94,8 @@ export const initializeResult = z.object({
       auth: z.object({ logout: z.unknown().optional(), status: z.unknown().optional() }).nullish().catch(undefined),
       /** Present: the agent takes `providers/list`, `providers/set` and `providers/disable`. */
       providers: z.unknown().optional(),
+      /** Present (`{}`): the agent answers `quota/status` and may send `quota/status_update`. */
+      quota: z.record(z.string(), z.unknown()).nullish().catch(undefined),
       /** `authStatus` present: the agent pushes `_auth/status_update` after initialize and on each change. */
       _meta: z.object({ authStatus: z.unknown().optional() }).nullish().catch(undefined),
     })
@@ -469,6 +481,11 @@ export const AUTH_STATUS_METHOD = '_auth/status_update'
 export const authStatusUpdate = z.object({
   authStatus: z.object({ kind: z.string().max(64), label: z.string().max(2000).optional().catch(undefined) }),
 })
+/** ACP's own query for account quota pools, asked only of an agent that announced `agentCapabilities.quota`. */
+export const QUOTA_STATUS_REQUEST = 'quota/status'
+/** The notification such an agent sends when its quota pools change: a whole snapshot, like `quota/status`. */
+export const QUOTA_STATUS_UPDATE = 'quota/status_update'
+
 /** ACP's own query for the same, asked only of an agent that announced `agentCapabilities.auth.status`. */
 export const AUTH_STATUS_REQUEST = 'auth/status'
 /** The notification such an agent sends when its status changes: a whole snapshot, as the answer to the query is. */

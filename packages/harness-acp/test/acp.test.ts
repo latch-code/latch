@@ -1081,7 +1081,7 @@ describe('ACP agent environment', () => {
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
-        session: { notices: {}, compaction: {} },
+        session: { notices: {}, compaction: {}, configOptions: { boolean: {} } },
         subagents: {},
         plan: {},
         auth: { terminal: true },

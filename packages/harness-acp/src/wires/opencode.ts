@@ -14,7 +14,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
 import { clip } from '../mapping.ts'
-import { PERMISSION_FACTS, RELEASE_CLAIM, RPC, RpcError, STEER_METHOD } from '../protocol.ts'
+import { PERMISSION_FACTS, QUOTA_READ_METHOD, RELEASE_CLAIM, RPC, RpcError, STEER_METHOD } from '../protocol.ts'
 import { OPENCODE_DIRECT_MINIMUM, OPENCODE_RULES } from '../profiles/opencode.ts'
 import { compareVersions } from '../semver.ts'
 import { eventStreamReader } from './event-stream.ts'
@@ -756,6 +756,8 @@ export class OpencodeWire implements AgentWire {
           return this.prompt(p)
         case STEER_METHOD:
           return this.steer(p, guardedOnResult, requestSignal, timeoutMs !== undefined, context?.steerDelivery)
+        case QUOTA_READ_METHOD:
+          return this.readQuota(requestSignal)
         default:
           throw new RpcError(RPC.methodNotFound, `Method not found: ${clip(method, 200)}`)
       }
@@ -1146,6 +1148,19 @@ export class OpencodeWire implements AgentWire {
   }
 
   // --- Catalog ---
+
+  private async readQuota(signal?: AbortSignal): Promise<unknown> {
+    if (this.routed) return { data: null }
+    try {
+      return await this.get('/api/experimental/usage/limits', signal)
+    } catch (error) {
+      if (error instanceof ServerAnswer) {
+        if (error.status === 404 || error.status === 501) throw new RpcError(RPC.methodNotFound, 'Usage limits unsupported')
+        if (error.status === 401 || error.status === 403) throw new RpcError(RPC.authRequired, 'Authentication required')
+      }
+      throw error
+    }
+  }
 
   private catalog(cwd: string, signal?: AbortSignal): Promise<Catalog> {
     const key = resolve(cwd)

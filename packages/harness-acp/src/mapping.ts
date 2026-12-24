@@ -609,11 +609,97 @@ function menu<T>(entries: Iterable<T>, limit: number, selected: (entry: T) => bo
   return page
 }
 
+const BLOCKED_BOOLEAN_CATEGORIES = new Set([
+  'mode',
+  'modes',
+  'permission',
+  'permissions',
+  'approval',
+  'approvals',
+  'auth',
+  'sandbox',
+  'trust',
+  'security',
+])
+
+const BLOCKED_BOOLEAN_TOKENS = new Set([
+  'mode',
+  'allow',
+  'allowed',
+  'approve',
+  'approval',
+  'approvals',
+  'yolo',
+  'bypass',
+  'skip',
+  'permission',
+  'permissions',
+  'sandbox',
+  'unsandboxed',
+  'trust',
+  'trusted',
+  'unsafe',
+  'danger',
+  'dangerous',
+  'force',
+  'unattended',
+  'network',
+  'external',
+  'persist',
+])
+
+const BLOCKED_BOOLEAN_COMPOUNDS = new Set([
+  'allowall',
+  'fullaccess',
+  'autoaccept',
+  'autoapprove',
+  'autorun',
+  'autoedit',
+  'automode',
+  'bypasspermissions',
+  'skippermissions',
+])
+
+/**
+ * Boolean config options must never silently widen tool permissions, sandbox boundaries, or default persistence
+ * outside `modeLadder` + readback. Any category or identifier naming permissions, approvals, modes, sandboxes,
+ * network/external access, or persistence is withheld from the UI and config writes.
+ */
+export function isSafeBooleanOption(id: string, category?: string | null): boolean {
+  if (category && BLOCKED_BOOLEAN_CATEGORIES.has(category.trim().toLowerCase())) return false
+  const tokens = id
+    .replace(/([a-z0-9])([A-Z])/gu, '$1_$2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/u)
+    .filter(Boolean)
+  if (!tokens.length) return false
+  if (tokens.some(token => BLOCKED_BOOLEAN_TOKENS.has(token))) return false
+  const collapsed = tokens.join('')
+  if (BLOCKED_BOOLEAN_COMPOUNDS.has(collapsed)) return false
+  return true
+}
+
 function selectConfig(item: unknown, latchMarks: boolean): SessionConfigOption[] {
   const parsed = configOption.safeParse(item)
   if (!parsed.success) return []
   const option = parsed.data
-  // Boolean options are only sent to clients that advertise them; Latch does not.
+  if (option.type === 'boolean' && typeof option.currentValue === 'boolean') {
+    if (!isSafeBooleanOption(option.id, option.category)) return []
+    return [
+      {
+        id: option.id,
+        name: clip(option.name, 200),
+        kind: 'boolean',
+        currentValue: option.currentValue ? 'true' : 'false',
+        ...(option.category ? { category: option.category } : {}),
+        ...(option.description ? { description: clip(option.description, 1000) } : {}),
+        options: [
+          { value: 'false', name: '关' },
+          { value: 'true', name: '开' },
+        ],
+      },
+    ]
+  }
   if (option.type !== 'select' || typeof option.currentValue !== 'string' || !option.options) return []
   function* choices() {
     for (const entry of option.options ?? []) {

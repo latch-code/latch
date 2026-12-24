@@ -460,10 +460,12 @@ function request(method, params) {
   send({ jsonrpc: '2.0', id, method, params })
   return new Promise(resolve => waiting.set(id, resolve))
 }
-function rpcError(code, message) {
-  return Object.assign(new Error(message), { code })
+function rpcError(code, message, data) {
+  return Object.assign(new Error(message), { code, ...(data === undefined ? {} : { data }) })
 }
 
+/** Whether this connection negotiated ACP v2 (`protocolVersion: 2`). */
+let protocolV2 = false
 /** What the client said it takes, from initialize. */
 let clientCapabilities = {}
 /** Sessions with a turn running → the text steered into it so far. */
@@ -694,6 +696,11 @@ function existing(sessionId) {
 }
 
 function configOptions(session, shape = 'full') {
+  const toWireOption = item => {
+    if (!protocolV2) return item
+    const { id, ...rest } = item
+    return { configId: id, ...rest }
+  }
   const mode = {
     id: 'mode',
     name: 'Mode',
@@ -754,7 +761,7 @@ function configOptions(session, shape = 'full') {
           },
         ]
       : []),
-  ]
+  ].map(toWireOption)
 }
 
 function ownLevels(session) {
@@ -780,7 +787,20 @@ function ownLevels(session) {
         },
       ],
     },
-    { id: 'fast', name: 'Fast', type: 'boolean', currentValue: false },
+    ...(env.FAKE_ACP_BOOLEANS === '1' && (protocolV2 || Boolean(clientCapabilities?.session?.configOptions?.boolean))
+      ? [
+          {
+            id: 'fast',
+            name: 'Fast',
+            description: 'Prefer lower latency',
+            type: 'boolean',
+            currentValue: Boolean(session.fast),
+          },
+          { id: 'allow_all_tools', name: 'Allow All', type: 'boolean', currentValue: false },
+          { id: 'yoloMode', name: 'YOLO', type: 'boolean', currentValue: false },
+          { id: 'net_switch', name: 'Network', category: 'permissions', type: 'boolean', currentValue: false },
+        ]
+      : []),
   ]
 }
 
@@ -884,9 +904,63 @@ function authStatusSnapshot(state = env.FAKE_ACP_STATUS_QUERY) {
 }
 const pushAuthStatusSnapshot = state => send({ jsonrpc: '2.0', method: 'auth/status_update', params: authStatusSnapshot(state) })
 
+function quotaStatusSnapshot(mode = env.FAKE_ACP_QUOTA_STATUS) {
+  if (mode === 'empty') return { pools: [] }
+  if (mode && mode !== '1') return JSON.parse(mode)
+  const resets5h = new Date(Date.now() + 2 * 3_600_000).toISOString()
+  const resetsWeek = new Date(Date.now() + 120 * 3_600_000).toISOString()
+  return {
+    pools: [
+      {
+        poolId: 'plan',
+        label: 'Vendor prose plan label',
+        description: 'Upgrade at vendor.example',
+        url: 'https://vendor.example/billing',
+        state: 'available',
+        meters: [
+          { meterId: 'm_5h', label: '5h window', usedPercent: 35.4, window: 'PT5H', resetsAt: resets5h, status: 'ok' },
+          { meterId: 'm_week', label: 'Weekly window', used: 82, limit: 100, unit: 'requests', window: 'P7D', resetsAt: resetsWeek, status: 'warning' },
+        ],
+      },
+      {
+        poolId: 'credits',
+        state: 'available',
+        meters: [{ meterId: 'usd_balance', remaining: 14.5, unit: 'USD' }],
+      },
+    ],
+  }
+}
+
 async function handle(method, params) {
   switch (method) {
     case 'initialize':
+      if (env.FAKE_ACP_V2 === '1') {
+        if (params.protocolVersion !== 2) {
+          throw rpcError(-32022, 'Unsupported protocol version', { requested: params.protocolVersion, supported: [2] })
+        }
+        protocolV2 = true
+        clientCapabilities = params.capabilities ?? {}
+        if (env.FAKE_ACP_INIT_AUTH === '1') throw rpcError(-32000, 'Authentication required')
+        return {
+          protocolVersion: 2,
+          info: { name: 'Fake ACP v2', ...(version === 'none' ? {} : { version }) },
+          capabilities: {
+            session: {
+              prompt: { image: caps.has('images'), embeddedContext: caps.has('embedded') },
+              ...(caps.has('delete') ? { delete: {} } : {}),
+              ...(caps.has('dirs') ? { additionalDirectories: {} } : {}),
+            },
+            ...(env.FAKE_ACP_STATUS_QUERY ? { auth: { status: {} } } : {}),
+            ...(env.FAKE_ACP_QUOTA_STATUS ? { quota: {} } : {}),
+          },
+          authMethods: [
+            ...(env.FAKE_ACP_AUTH || env.FAKE_ACP_LOGOUT === '1'
+              ? [{ id: 'fake-login', name: 'Fake login', description: 'Run `fake login` in a terminal' }]
+              : []),
+            ...(env.FAKE_ACP_TERMINAL_LOGIN && clientCapabilities.auth?.terminal != null ? terminalLogins() : []),
+          ],
+        }
+      }
       clientCapabilities = params.clientCapabilities ?? {}
       // Like an agent too old for the arguments it was given: it runs and reads stdin but never answers.
       if (env.FAKE_ACP_INIT_SILENT === '1') await new Promise(() => {})
@@ -911,6 +985,7 @@ async function handle(method, params) {
             ? { auth: { ...(env.FAKE_ACP_LOGOUT === '1' ? { logout: {} } : {}), ...(env.FAKE_ACP_STATUS_QUERY ? { status: {} } : {}) } }
             : {}),
           ...(env.FAKE_ACP_PROVIDERS === '1' ? { providers: {} } : {}),
+          ...(env.FAKE_ACP_QUOTA_STATUS ? { quota: {} } : {}),
           ...(env.FAKE_ACP_AUTH_STATUS ? { _meta: { authStatus: {} } } : {}),
           sessionCapabilities: {
             ...(caps.has('resume') ? { resume: {} } : {}),
@@ -1038,12 +1113,15 @@ async function handle(method, params) {
       return {}
     }
     case 'session/resume': {
-      if (!caps.has('resume')) throw rpcError(-32601, 'Method not found')
+      if (!protocolV2 && !caps.has('resume')) throw rpcError(-32601, 'Method not found')
       // FAKE_ACP_RESUME_DELAY: milliseconds before a resume answers.
       if (env.FAKE_ACP_RESUME_DELAY) await delay(Number(env.FAKE_ACP_RESUME_DELAY))
       const session = restored(params.sessionId)
       await mountMcp(params.sessionId, params.mcpServers ?? [], params.cwd)
       processCreated(params.sessionId, session)
+      if (protocolV2 && params.replayFrom) {
+        update(params.sessionId, { sessionUpdate: 'replay_complete' })
+      }
       return resumeSilent
         ? {}
         : {
@@ -1051,8 +1129,35 @@ async function handle(method, params) {
             ...(env.FAKE_ACP_SETUP_COMMANDS === 'response' && commandList() ? { availableCommands: commandList() } : {}),
           }
     }
-    case 'session/prompt':
-      return prompt(params)
+    case 'session/prompt': {
+      if (!protocolV2) return prompt(params)
+      existing(params.sessionId)
+      const activeTurn = running.get(params.sessionId)
+      if (activeTurn) {
+        activeTurn.push((params.prompt ?? []).map(block => block.text ?? '').join(''))
+        return { messageId: `msg_steer_${randomUUID()}` }
+      }
+      const messageId = `msg_v2_${randomUUID()}`
+      setTimeout(() => {
+        update(params.sessionId, { sessionUpdate: 'state_update', state: 'working' })
+        prompt(params).then(
+          res =>
+            update(params.sessionId, {
+              sessionUpdate: 'state_update',
+              state: 'idle',
+              stopReason: res?.stopReason ?? 'end_turn',
+            }),
+          err =>
+            update(params.sessionId, {
+              sessionUpdate: 'state_update',
+              state: 'idle',
+              stopReason: 'error',
+              message: err?.message ?? 'v2 turn failed',
+            }),
+        )
+      }, 0)
+      return { messageId }
+    }
     case 'providers/list':
       if (env.FAKE_ACP_PROVIDERS !== '1') throw rpcError(-32601, `Method not found: ${method}`)
       if (env.FAKE_ACP_PROVIDERS_SILENT === '1') await new Promise(() => {})
@@ -1097,6 +1202,12 @@ async function handle(method, params) {
       return {}
     }
     case 'session/set_config_option': {
+      if (protocolV2 && params.type !== 'id' && params.type !== 'boolean') {
+        throw rpcError(-32602, 'ACP v2 session/set_config_option requires type')
+      }
+      if (params.type === 'boolean' && typeof params.value !== 'boolean') {
+        throw rpcError(-32602, 'boolean config option requires boolean value')
+      }
       const configAnswer = configAnswerOf()
       if (configAnswer === 'unsupported') throw rpcError(-32601, `Method not found: ${method}`)
       if (configAnswer === 'exit-before-take') process.exit(3)
@@ -1136,11 +1247,17 @@ async function handle(method, params) {
       return { outcome: 'injected' }
     }
     case 'logout':
+    case 'auth/logout':
       if (env.FAKE_ACP_LOGOUT !== '1') throw rpcError(-32601, 'Method not found')
       if (env.FAKE_ACP_LOGIN_FILE) rmSync(env.FAKE_ACP_LOGIN_FILE, { force: true })
       setTimeout(pushAuthStatus, 0)
       if (env.FAKE_ACP_STATUS_QUERY) setTimeout(pushAuthStatusSnapshot, 0)
       return {}
+    case 'quota/status':
+      if (!env.FAKE_ACP_QUOTA_STATUS) throw rpcError(-32601, 'Method not found')
+      if (notLoggedIn()) throw rpcError(-32000, 'Authentication required')
+      if (env.FAKE_ACP_QUOTA_STATUS === 'error') throw rpcError(-32603, 'Internal error')
+      return quotaStatusSnapshot()
     case 'auth/status':
       if (!env.FAKE_ACP_STATUS_QUERY) throw rpcError(-32601, 'Method not found')
       if (env.FAKE_ACP_STATUS_QUERY === 'error') throw rpcError(-32603, 'Internal error')
@@ -1285,11 +1402,49 @@ async function prompt({ sessionId, prompt: blocks }) {
   const reply = []
   const say = (value, messageId) => {
     reply.push(value)
+    if (protocolV2) {
+      update(sessionId, {
+        sessionUpdate: 'agent_message',
+        content: [{ type: 'text', text: value }],
+        ...(messageId ? { messageId } : {}),
+      })
+      return
+    }
     update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value }, ...(messageId ? { messageId } : {}) })
   }
-  const think = value => update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: value } })
+  const think = value =>
+    update(
+      sessionId,
+      protocolV2
+        ? { sessionUpdate: 'agent_thought', content: [{ type: 'text', text: value }] }
+        : { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: value } },
+    )
   const tool = (value, kind = 'tool_call') => update(sessionId, { sessionUpdate: kind, ...value })
-  const permission = (toolCall, options = ALLOW_OPTIONS) => request('session/request_permission', { sessionId, toolCall, options })
+  const permission = (toolCall, options = ALLOW_OPTIONS) =>
+    request(
+      'session/request_permission',
+      protocolV2
+        ? env.FAKE_ACP_V2_PERMISSION === 'command'
+          ? {
+              sessionId,
+              title: toolCall.title ?? 'Run command',
+              description: 'Execute command in workspace',
+              subject: {
+                type: 'command',
+                command: toolCall.rawInput?.command ?? 'npm test',
+                cwd: session.cwd,
+                toolCallId: toolCall.toolCallId,
+              },
+              options,
+            }
+          : {
+              sessionId,
+              title: toolCall.title ?? 'Tool approval',
+              subject: { type: 'tool_call', toolCall },
+              options,
+            }
+        : { sessionId, toolCall, options },
+    )
   const queued = queuedReply()
   // The files the Host names by path come in a text block of their own, after the prompt's.
   const opens = blocks.length > 1 && /^read-attachments(?:\s|$)/u.test(blocks[0]?.text ?? '')
@@ -2933,6 +3088,11 @@ const scenarios = {
       await waitCancel(sessionId)
       return { stopReason: 'cancelled' }
     }
+    return END
+  },
+  'quota-push': ({ argument, say }) => {
+    send({ jsonrpc: '2.0', method: 'quota/status_update', params: quotaStatusSnapshot(argument || env.FAKE_ACP_QUOTA_STATUS || '1') })
+    say('pushed quota')
     return END
   },
 }

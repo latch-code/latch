@@ -120,7 +120,7 @@ import {
 import { errorCodeOf, interruptedNote, runEndRecord } from '@latch-code/core/run-end'
 import { declaredThinking, START_ORDER, startChoices } from './catalogue.ts'
 import { authFacts, CURSOR_SDK_SIGN_IN, reportedLogin, statusLogin, terminalLogins, type AuthFacts } from './auth.ts'
-import { QUOTA_UPDATE, quotaReport, type QuotaReport } from './quota.ts'
+import { acpQuota, QUOTA_UPDATE, quotaReport, type QuotaReport } from './quota.ts'
 import { CODEX_COLLABORATION_ID, GATEWAY_DEFAULT_EFFORT } from './codex-models.ts'
 import { commandMoved, commandUnconfirmed, harnessRetired, redactor, resolveCommand } from './command.ts'
 import { openWire, wireLaunch } from './wires/index.ts'
@@ -172,6 +172,7 @@ import {
   configUpdate,
   infoUpdate,
   initializeResult,
+  isSupportedProtocolVersion,
   modeUpdate,
   noticeUpdate,
   usageUpdate,
@@ -184,6 +185,7 @@ import {
   TOKENS_UPDATE,
   tokensUpdate,
   PROTOCOL_VERSION,
+  QUOTA_STATUS_UPDATE,
   RPC,
   RpcError,
   sessionState,
@@ -4507,6 +4509,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         steerAttachments: false,
         logout: false,
         authStatus: false,
+        quota: false,
       },
       authMethods: [],
       sessions: new Map(),
@@ -4544,8 +4547,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
         ),
       )
       if (!result.success) throw new Error('initialize 响应无效')
-      if (result.data.protocolVersion !== PROTOCOL_VERSION) {
-        throw new Error(`Harness 使用 ACP 协议版本 ${result.data.protocolVersion}，Latch 仅支持版本 ${PROTOCOL_VERSION}`)
+      if (!isSupportedProtocolVersion(result.data.protocolVersion)) {
+        throw new Error(`Harness 使用 ACP 协议版本 ${result.data.protocolVersion}，Latch 仅支持版本 1 或 2`)
       }
       const reported =
         result.data.agentInfo?.version ?? (this.selection.profile?.versionInMeta ? result.data._meta?.agentVersion : undefined) ?? undefined
@@ -4583,11 +4586,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
           (result.data._meta?.steering?.supported === true && result.data._meta.steering.attachments === true) || promptSteer,
         logout: capabilities?.auth?.logout != null,
         authStatus: capabilities?._meta?.authStatus != null,
+        quota: isObject(capabilities?.quota),
       }
       this.catalogueReads.learnPromptCapabilities(live.capabilities)
       const answersStatus = capabilities?.auth?.status != null
       if (live.account === undefined) {
         this.auth.learn(command, terminalLogins(result.data.authMethods), live.capabilities.logout, answersStatus)
+        this.quotaReads.learnAcpQuota(command, live.capabilities.quota)
         // Asked once for each process, without holding its start up; what changes later the agent sends itself. Not a
         // process on Latch's model gateway: the credential it would speak of is Latch's, not this definition's login.
         if (answersStatus && !live.gateway)
@@ -4613,6 +4618,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (gateway && this.selection.profile?.gateway?.via === 'providers')
         await setProvider(this.context, wire, capabilities?.providers !== undefined, gateway)
       live.initialized = true
+      if (live.capabilities.quota && live.account === undefined && !live.gateway && !this.selection.profile?.quota) {
+        this.quotaReads.askQuota(live)
+      }
       this.health.lastError = undefined
       live.handshakeMs = Math.max(0, this.clock() - startedAt)
       this.telemetry.handshake(key, live.handshakeMs, result.data.protocolVersion, wire.noise ?? 0)
@@ -5763,6 +5771,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
       return
     }
     if (method === 'session/update') return this.onUpdate(live, params)
+    if (method === QUOTA_STATUS_UPDATE) {
+      if (live.account !== undefined || live.gateway) return
+      const report = acpQuota(params, this.clock())
+      if (report === null) this.quotaReads.clearAcpQuota()
+      else if (report) this.quotaReads.noteQuota(live, report)
+      return
+    }
     if (method === AUTH_STATUS_METHOD || method === AUTH_STATUS_UPDATE) {
       // Another account's login is that account's to report. On Latch's model gateway the credential a process speaks
       // of is Latch's, not this definition's own login, whichever of the two ways it says it.

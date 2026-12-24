@@ -12,12 +12,13 @@ import {
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { z } from 'zod'
+import { resolveCommand } from '../command.ts'
 import { accountEnvironment } from '../environment.ts'
 import { locateProgram, readQuotaCommand } from '../login.ts'
 import type { QuotaCommandOutcome } from '../profiles/index.ts'
 import type { ProjectConfig } from '../project-config.ts'
-import { QUOTA_READ_METHOD, QUOTA_RESET_METHOD, RPC, RpcError } from '../protocol.ts'
-import { QuotaFacts, quotaReport, type QuotaReport } from '../quota.ts'
+import { QUOTA_READ_METHOD, QUOTA_RESET_METHOD, QUOTA_STATUS_REQUEST, RPC, RpcError } from '../protocol.ts'
+import { acpQuota, QuotaFacts, quotaReport, type QuotaReport } from '../quota.ts'
 import { knownVersion } from '../version.ts'
 import { RequestTimeout } from '../wires/process.ts'
 import type { RuntimeContext } from './context.ts'
@@ -84,10 +85,31 @@ export class QuotaReads {
    */
   private quotaLookNone?: { definitionHash: string; at: number }
 
+  /** Resolved command path of an ACP agent whose `initialize` advertised `agentCapabilities.quota`. Memory only. */
+  private acpQuotaCommand?: string
+
   constructor(
     private readonly context: RuntimeContext,
     private readonly host: QuotaReadsHost,
   ) {}
+
+  /** Records whether the resolved command advertised standard ACP `agentCapabilities.quota`. */
+  learnAcpQuota(command: string, supported: boolean): void {
+    if (supported) this.acpQuotaCommand = command
+    else if (this.acpQuotaCommand === command) delete this.acpQuotaCommand
+  }
+
+  /** Clears stored ACP quota when `quota/status_update` reports an empty pool list (`pools: []`). */
+  clearAcpQuota(): void {
+    this.forgetQuota()
+  }
+
+  private supportsAcpQuota(): boolean {
+    for (const live of this.host.lives.values()) {
+      if (live.initialized && !live.wire.stopping && live.capabilities.quota && !live.gateway && live.account === undefined) return true
+    }
+    return this.acpQuotaCommand !== undefined && resolveCommand(this.context.agent.command) === this.acpQuotaCommand
+  }
 
   /** The subscription's limits as the harness's own program last said them; see `HarnessInfo.quota`. */
   quota(): HarnessQuota | undefined {
@@ -125,14 +147,20 @@ export class QuotaReads {
    */
   askQuota(live: Live | undefined, turnEnded = false): void {
     const quota = this.context.selection.profile?.quota
+    const acpRequest =
+      !quota?.request && !quota?.command && live?.capabilities.quota
+        ? { method: QUOTA_STATUS_REQUEST, read: acpQuota }
+        : undefined
+    const request = quota?.request ?? acpRequest
+    const command = quota?.command
     // The Host's own read (`readQuota`) is asked only as a turn ends, never as a session opens.
-    const hostRead = !quota?.request && !quota?.command && turnEnded ? this.context.limits.readQuota : undefined
-    if (!quota?.request && !quota?.command && !hostRead) return
+    const hostRead = !request && !command && turnEnded ? this.context.limits.readQuota : undefined
+    if (!request && !command && !hostRead) return
     if (!live?.initialized || live.wire.stopping || this.host.lives.get(live.key) !== live || this.host.closed) return
     if (live.account !== undefined) return
     // A session on a model service runs without the harness's own login: there is no subscription to ask about.
     const task = this.host.state.tasks[live.key]
-    if (task?.acp.route) return
+    if (task?.acp.route || live.gateway) return
     const now = this.context.clock()
     if (this.quotaAskedAt !== undefined && now - this.quotaAskedAt < QUOTA_ASK_FLOOR_MS) return
     this.quotaAskedAt = now
@@ -149,7 +177,6 @@ export class QuotaReads {
       )
       return
     }
-    const { request, command } = quota!
     const asked = request
       ? live.wire
           .request(request.method, {}, QUOTA_ASK_TIMEOUT_MS, this.host.lifetime.signal)
@@ -161,7 +188,7 @@ export class QuotaReads {
     void asked.then(
       report => {
         if (this.host.closed) return
-        if (report === null && command) this.forgetQuota()
+        if (report === null && (command || acpRequest)) this.forgetQuota()
         else if (report && report !== 'login') this.noteQuota(live, report)
       },
       () => {},
@@ -177,6 +204,7 @@ export class QuotaReads {
     const profile = this.context.selection.profile
     if (profile?.wire === 'codex' || (profile?.quota?.request && !profile.quota.request.openOnly)) return 'request'
     if (profile?.quota?.command) return 'command'
+    if (!profile?.quota && this.supportsAcpQuota()) return 'request'
     return this.context.limits.readQuota ? 'host' : undefined
   }
 
@@ -239,7 +267,7 @@ export class QuotaReads {
       if (this.host.closed || this.host.definitionNow() !== definitionHash) return
       if (report) return this.noteQuota(this.lookQuotaSource, report)
       if (report === null && (route === 'request' || route === 'command')) {
-        if (route === 'command') this.forgetQuota()
+        if (route === 'command' || !this.context.selection.profile?.quota) this.forgetQuota()
         delete this.quotaLookFailed
         this.quotaLookNone = { definitionHash, at: this.context.clock() }
         return
@@ -380,9 +408,10 @@ export class QuotaReads {
       })
     }
     const codex = this.context.selection.profile?.wire === 'codex'
-    const method = codex ? QUOTA_READ_METHOD : quota!.request!.method
+    const requestSpec = codex ? undefined : (quota?.request ?? { method: QUOTA_STATUS_REQUEST, read: acpQuota })
+    const method = codex ? QUOTA_READ_METHOD : requestSpec!.method
     const read = (answer: unknown): QuotaReport | null | undefined => {
-      if (!codex) return quota!.request!.read(answer, this.context.clock())
+      if (!codex) return requestSpec!.read(answer, this.context.clock())
       const parsed = quotaReport.safeParse(answer)
       return parsed.success ? (parsed.data as QuotaReport) : undefined
     }

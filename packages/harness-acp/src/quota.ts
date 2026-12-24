@@ -416,6 +416,252 @@ export function grokQuota(result: unknown, now: number): QuotaReport | undefined
   }
 }
 
+// ---- Standard ACP (`quota/status` and `quota/status_update`) -----------------------------------------------------
+
+const ISO_DURATION = /^P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/iu
+
+function acpDurationWindow(
+  duration: string | null | undefined,
+  poolId: string,
+  meterId: string,
+): { kind: QuotaWindowKind; windowMinutes?: number } | undefined {
+  const idHint = `${poolId} ${meterId}`.toLowerCase()
+  if (typeof duration === 'string' && duration.length > 1 && duration.length <= 64) {
+    const match = ISO_DURATION.exec(duration.trim())
+    if (match) {
+      const years = Number(match[1] ?? 0)
+      const months = Number(match[2] ?? 0)
+      const weeks = Number(match[3] ?? 0)
+      const days = Number(match[4] ?? 0)
+      const hours = Number(match[5] ?? 0)
+      const mins = Number(match[6] ?? 0)
+      const secs = Number(match[7] ?? 0)
+      if (months === 1 && !years && !weeks && !days && !hours && !mins && !secs) return { kind: 'billing-period' }
+      if (!years && !months) {
+        const minutes = Math.round(weeks * WEEK + days * 1440 + hours * 60 + mins + secs / 60)
+        if (minutes === FIVE_HOURS) return { kind: 'five-hour' }
+        if (minutes === WEEK) {
+          if (/(?:^|[^a-z])opus(?:$|[^a-z])/u.test(idHint)) return { kind: 'weekly-opus' }
+          if (/(?:^|[^a-z])sonnet(?:$|[^a-z])/u.test(idHint)) return { kind: 'weekly-sonnet' }
+          return { kind: 'weekly' }
+        }
+        if (minutes > 0 && minutes <= 366 * 24 * 60) return { kind: 'rolling', windowMinutes: minutes }
+      }
+    }
+  }
+  if (/\b(?:five[_-]?hour|5h)\b/u.test(idHint)) return { kind: 'five-hour' }
+  if (/\b(?:weekly[_-]?opus|seven[_-]?day[_-]?opus)\b/u.test(idHint)) return { kind: 'weekly-opus' }
+  if (/\b(?:weekly[_-]?sonnet|seven[_-]?day[_-]?sonnet)\b/u.test(idHint)) return { kind: 'weekly-sonnet' }
+  if (/\b(?:weekly|seven[_-]?day|7d)\b/u.test(idHint)) return { kind: 'weekly' }
+  if (/\b(?:billing|monthly|period)\b/u.test(idHint)) return { kind: 'billing-period' }
+  return undefined
+}
+
+const acpMeterSchema = z.object({
+  meterId: z.string().min(1).max(256),
+  usedPercent: finite.nullish().catch(undefined),
+  used: finite.nullish().catch(undefined),
+  limit: finite.nullish().catch(undefined),
+  remaining: finite.nullish().catch(undefined),
+  unit: z.string().max(32).nullish().catch(undefined),
+  window: z.string().max(64).nullish().catch(undefined),
+  resetsAt: z.string().max(64).nullish().catch(undefined),
+  status: z.string().max(64).nullish().catch(undefined),
+})
+
+const acpPoolSchema = z.object({
+  poolId: z.string().min(1).max(256),
+  state: z.string().max(64).nullish().catch(undefined),
+  meters: z
+    .array(z.unknown())
+    .max(32)
+    .transform(items => items.flatMap(item => acpMeterSchema.safeParse(item).data ?? [])),
+})
+
+const acpQuotaEnvelope = z.object({
+  pools: z
+    .array(z.unknown())
+    .max(32)
+    .transform(items => items.flatMap(item => acpPoolSchema.safeParse(item).data ?? [])),
+})
+
+/**
+ * Standard ACP `quota/status` result and `quota/status_update` notification: maps numeric pool meters and balances into
+ * Latch's fixed quota vocabulary without passing through vendor labels, descriptions or URLs.
+ */
+export function acpQuota(result: unknown, now: number): QuotaReport | null | undefined {
+  const raw = record(result)
+  if (!raw || !Array.isArray(raw.pools)) return undefined
+  const parsed = acpQuotaEnvelope.safeParse(result)
+  if (!parsed.success) return undefined
+  if (!parsed.data.pools.length) return null
+  const windows: QuotaWindow[] = []
+  let balanceCents: number | undefined
+  let currency: QuotaCurrency | undefined
+  let exhausted = false
+  for (const pool of parsed.data.pools) {
+    if (pool.state === 'unavailable') continue
+    if (pool.state !== undefined && pool.state !== null && pool.state !== 'available' && pool.state !== 'exhausted') continue
+    if (pool.state === 'exhausted') exhausted = true
+    for (const meter of pool.meters) {
+      const unit = meter.unit?.trim()
+      const knownCurrency =
+        unit && (QUOTA_CURRENCIES as readonly string[]).includes(unit) ? (unit as QuotaCurrency) : undefined
+      if (
+        knownCurrency
+        && typeof meter.remaining === 'number'
+        && meter.remaining >= 0
+        && meter.window == null
+        && meter.usedPercent == null
+        && balanceCents === undefined
+      ) {
+        balanceCents = Math.min(1_000_000_000, Math.round(meter.remaining * 100))
+        currency = knownCurrency
+        if (meter.status === 'exceeded') exhausted = true
+        continue
+      }
+      const mapped = acpDurationWindow(meter.window, pool.poolId, meter.meterId)
+      if (!mapped) {
+        if (meter.status === 'exceeded') exhausted = true
+        continue
+      }
+      const usedPercent =
+        typeof meter.usedPercent === 'number'
+          ? percent(meter.usedPercent)
+          : typeof meter.used === 'number' && typeof meter.limit === 'number' && meter.limit > 0
+            ? percent((meter.used / meter.limit) * 100)
+            : typeof meter.remaining === 'number' && typeof meter.limit === 'number' && meter.limit > 0
+              ? percent(((meter.limit - meter.remaining) / meter.limit) * 100)
+              : undefined
+      const state = meter.status === 'exceeded' ? ('limited' as const) : meter.status === 'warning' ? ('near' as const) : undefined
+      if (usedPercent === undefined && state === undefined) continue
+      const resetsAt = resetTime(meter.resetsAt, now, 400)
+      windows.push({
+        kind: mapped.kind,
+        ...(mapped.windowMinutes ? { windowMinutes: mapped.windowMinutes } : {}),
+        ...(usedPercent !== undefined ? { usedPercent } : {}),
+        ...(resetsAt ? { resetsAt } : {}),
+        ...(state ? { state } : {}),
+      })
+    }
+  }
+  if (!windows.length && balanceCents === undefined) return null
+  return {
+    windows: windows.slice(0, MAX_WINDOWS),
+    whole: true,
+    ...(balanceCents !== undefined ? { balanceCents, ...(currency ? { currency } : {}) } : {}),
+    limited: exhausted,
+  }
+}
+
+// ---- OpenCode 2.6+ (`GET /api/experimental/usage/limits`, `UsageLimits.Info`) ------------------------------------
+
+const opencodeGoWindow = z
+  .object({
+    percent: finite,
+    limited: z.boolean().nullish().catch(undefined),
+    resetsAt: moment,
+    windowMinutes: finite.nullish().catch(undefined),
+  })
+  .nullish()
+  .catch(undefined)
+
+const opencodeBudget = z.object({
+  limit: finite,
+  spent: finite,
+  picked: z.boolean().nullish().catch(undefined),
+  resetsAt: moment,
+})
+
+const opencodeLimitsInfo = z.object({
+  go: z
+    .object({
+      rolling: opencodeGoWindow,
+      weekly: opencodeGoWindow,
+      monthly: opencodeGoWindow,
+    })
+    .nullish()
+    .catch(undefined),
+  budgets: z
+    .array(z.unknown())
+    .max(16)
+    .transform(items => items.flatMap(item => opencodeBudget.safeParse(item).data ?? []))
+    .nullish()
+    .catch(undefined),
+})
+
+/**
+ * OpenCode 2.6+'s `/api/experimental/usage/limits` response (`{ data: UsageLimits.Info | null }`):
+ * maps OpenCode Go windows (`rolling`, `weekly`, `monthly`) and workspace spend budgets into `QuotaReport`.
+ */
+export function opencodeQuota(result: unknown, now: number): QuotaReport | null | undefined {
+  const envelope = record(result)
+  if (!envelope) return undefined
+  const rawInfo = Object.hasOwn(envelope, 'data') ? envelope.data : result
+  if (rawInfo === null) return null
+  const parsed = opencodeLimitsInfo.safeParse(rawInfo)
+  if (!parsed.success) return undefined
+  const windows: QuotaWindow[] = []
+  let plan: QuotaPlan | undefined
+  const go = parsed.data.go
+  if (go) {
+    plan = 'go'
+    if (go.rolling) {
+      const minutes =
+        typeof go.rolling.windowMinutes === 'number' && Number.isInteger(go.rolling.windowMinutes) && go.rolling.windowMinutes > 0
+          ? go.rolling.windowMinutes
+          : FIVE_HOURS
+      const kind: QuotaWindowKind = minutes === FIVE_HOURS ? 'five-hour' : minutes === WEEK ? 'weekly' : 'rolling'
+      const resetsAt = resetTime(go.rolling.resetsAt, now, 400)
+      windows.push({
+        kind,
+        ...(kind === 'rolling' ? { windowMinutes: minutes } : {}),
+        usedPercent: percent(go.rolling.percent),
+        ...(resetsAt ? { resetsAt } : {}),
+        ...(go.rolling.limited ? { state: 'limited' as const } : {}),
+      })
+    }
+    if (go.weekly) {
+      const resetsAt = resetTime(go.weekly.resetsAt, now, 400)
+      windows.push({
+        kind: 'weekly',
+        usedPercent: percent(go.weekly.percent),
+        ...(resetsAt ? { resetsAt } : {}),
+        ...(go.weekly.limited ? { state: 'limited' as const } : {}),
+      })
+    }
+    if (go.monthly) {
+      const resetsAt = resetTime(go.monthly.resetsAt, now, 400)
+      windows.push({
+        kind: 'billing-period',
+        usedPercent: percent(go.monthly.percent),
+        ...(resetsAt ? { resetsAt } : {}),
+        ...(go.monthly.limited ? { state: 'limited' as const } : {}),
+      })
+    }
+  }
+  const activeBudgets = (parsed.data.budgets ?? []).filter(item => item.limit > 0 && item.spent >= 0)
+  if (activeBudgets.length && !windows.some(item => item.kind === 'billing-period')) {
+    const budget = activeBudgets.find(item => item.picked) ?? activeBudgets[0]!
+    const resetsAt = resetTime(budget.resetsAt, now, 400)
+    const state = budget.spent >= budget.limit ? ('limited' as const) : undefined
+    windows.push({
+      kind: 'billing-period',
+      usedPercent: percent((budget.spent / budget.limit) * 100),
+      ...(resetsAt ? { resetsAt } : {}),
+      ...(state ? { state } : {}),
+    })
+  }
+  if (!windows.length) return null
+  const limited = windows.some(item => item.state === 'limited' || (item.usedPercent ?? 0) >= 100)
+  return {
+    windows: windows.slice(0, MAX_WINDOWS),
+    whole: true,
+    ...(plan ? { plan } : {}),
+    limited,
+  }
+}
+
 // ---- What is known -------------------------------------------------------------------------------------------------
 
 interface Said {

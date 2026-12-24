@@ -595,3 +595,63 @@ it('writes through no link left where its directory should be', async () => {
   await vi.waitFor(() => expect(said).toHaveLength(1))
   expect(await readdir(elsewhere)).toEqual([])
 })
+
+it('scrubs ACP v2 state updates, permission subjects, boolean config writes and quota pools by position', () => {
+  expect(
+    scrubbed({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'session/set_config_option',
+      params: { sessionId: 'sess-1', configId: 'fast', type: 'boolean', value: true },
+    }),
+  ).toEqual({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'session/set_config_option',
+    params: { sessionId: '<id s:sess-1>', configId: '<id s:fast>', type: 'boolean', value: true },
+  })
+
+  expect(
+    scrubbed({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: 'sess-1', update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' } },
+    }),
+  ).toEqual({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: { sessionId: '<id s:sess-1>', update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' } },
+  })
+
+  expect(
+    scrubbed({
+      jsonrpc: '2.0',
+      id: 4,
+      result: {
+        pools: [
+          {
+            poolId: 'plan',
+            label: 'Private label',
+            url: 'https://vendor.example/account/secret',
+            state: 'available',
+            meters: [{ meterId: 'm_5h', usedPercent: 42.5, window: 'PT5H', status: 'warning' }],
+          },
+        ],
+      },
+    }),
+  ).toEqual({
+    jsonrpc: '2.0',
+    id: 4,
+    result: {
+      pools: [
+        {
+          poolId: '<id s:plan>',
+          label: '<13 chars>',
+          url: '<37 chars>',
+          state: 'available',
+          meters: [{ meterId: '<id s:m_5h>', usedPercent: '<number>', window: '<4 chars>', status: 'warning' }],
+        },
+      ],
+    },
+  })
+})

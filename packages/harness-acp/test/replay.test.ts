@@ -390,7 +390,7 @@ describe('replaying a handshake', () => {
     const clientCapabilities = {
       fs: { readTextFile: false, writeTextFile: false },
       terminal: false,
-      session: { notices: {}, compaction: {} },
+      session: { notices: {}, compaction: {}, configOptions: { boolean: {} } },
       subagents: {},
       plan: {},
       auth: { terminal: true },
@@ -463,8 +463,25 @@ describe('replaying a handshake', () => {
     expect(replayed.result.status).toBe('failed')
   })
 
-  it('reports an answer in a protocol version Latch does not speak as failed, not as a capable agent', async () => {
-    const replayed = await replayHandshake(await handshake({ ...ANSWER, protocolVersion: 2 }), cleanups)
+  it('accepts an ACP v2 initialize answer directly and reports an unsupported protocol version as failed', async () => {
+    const v2 = await expectHandshake(
+      await handshake({
+        protocolVersion: 2,
+        info: { name: 'Made Up v2', version: '2.0.0' },
+        capabilities: {
+          session: { prompt: { image: true, embeddedContext: true }, additionalDirectories: {} },
+        },
+        authMethods: [{ id: 'web', name: 'Sign in on the web' }],
+      }),
+    )
+    expect(v2).toMatchObject({
+      status: 'ready',
+      agent: { name: 'Made Up v2', version: '2.0.0' },
+      capabilities: { images: true, embeddedContext: true, resume: true, load: false, additionalDirectories: true },
+      authMethods: [{ name: 'Sign in on the web' }],
+    })
+
+    const replayed = await replayHandshake(await handshake({ ...ANSWER, protocolVersion: 3 }), cleanups)
     expect(replayed.status?.failure).toBeUndefined()
     expect(replayed.result).toMatchObject({ status: 'failed', capabilities: { images: false, load: false }, authMethods: [] })
   })

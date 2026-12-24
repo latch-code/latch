@@ -30,6 +30,15 @@ export function configWrite(
   option: SessionConfigOption,
   value: string,
 ): { method: string; params: Record<string, unknown> } {
+  if (option.kind === 'boolean') {
+    if (value !== 'true' && value !== 'false') throw new AppError(400, 'config-value-invalid', '布尔设置值不在可选范围内')
+    if (legacySelector(task, option))
+      throw new AppError(501, 'not-supported', `${ctx.agent.name} 的旧版会话接口不支持修改该布尔设置。`)
+    return {
+      method: 'session/set_config_option',
+      params: { sessionId: acpSessionId, configId: option.id, type: 'boolean', value: value === 'true' },
+    }
+  }
   const meta = option.category === 'model' ? ctx.selection.profile?.modelSetMeta : undefined
   if (!legacySelector(task, option))
     return {

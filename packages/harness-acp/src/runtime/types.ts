@@ -136,6 +136,8 @@ export interface Live {
     logout: boolean
     /** The agent announced that it pushes `_auth/status_update` (`_meta.authStatus`). */
     authStatus: boolean
+    /** The agent announced ACP's `agentCapabilities.quota` (`quota/status` and `quota/status_update`). */
+    quota: boolean
   }
   authMethods: Array<{ name: string; description?: string }>
   agentVersion?: string

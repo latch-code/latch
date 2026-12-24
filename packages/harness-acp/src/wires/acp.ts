@@ -1,4 +1,5 @@
-import { RPC, RpcError, type RpcId } from '../protocol.ts'
+import { ACP_V2_VERSION, RPC, RpcError, STEER_METHOD, type RpcId } from '../protocol.ts'
+import { AcpV2Adapter, offersProtocolV2, toV2InitializeParams } from './acp-v2.ts'
 import { AgentProcess, ConnectionClosed, ConnectionStopping, isRecord, RequestTimeout, type ExitInfo, type SpawnSpec } from './process.ts'
 import type { AgentWire, WireHandlers } from './types.ts'
 
@@ -24,6 +25,7 @@ export class AcpWire implements AgentWire {
   private readonly process: AgentProcess
   private nextId = 0
   private readonly pending = new Map<RpcId, Pending>()
+  private v2?: AcpV2Adapter
   beforeStop?: ((send: (method: string, params: unknown) => Promise<unknown>) => Promise<void>) | undefined
   /** A graceful stop running `beforeStop`: nothing else is taken meanwhile. */
   private draining?: Promise<ExitInfo>
@@ -61,7 +63,68 @@ export class AcpWire implements AgentWire {
   ): Promise<unknown> {
     // Once stdin ends the line would be dropped silently and the caller would wait for the exit instead.
     if (!this.process.exit && this.stopping) return Promise.reject(new ConnectionStopping())
-    return this.send(method, params, timeoutMs, signal, onResult)
+    if (method === 'initialize') return this.initialize(params, timeoutMs, signal, onResult)
+    if (!this.v2) return this.send(method, params, timeoutMs, signal, onResult)
+    if (method === 'session/prompt' || method === STEER_METHOD) {
+      return this.v2
+        .prompt(
+          method,
+          params,
+          (wireMethod, wireParams, wireTimeout, wireSignal) => this.send(wireMethod, wireParams, wireTimeout, wireSignal),
+          (wireMethod, wireParams) => this.notify(wireMethod, wireParams),
+          timeoutMs,
+          signal,
+        )
+        .then(result => {
+          this.deliverResult(onResult, result)
+          return result
+        })
+    }
+    const translated = this.v2.translateOutbound(method, params)
+    return this.send(translated.method, translated.params, timeoutMs, signal).then(raw => {
+      const result = this.v2 ? this.v2.translateResponse(translated.method, raw) : raw
+      this.deliverResult(onResult, result)
+      return result
+    })
+  }
+
+  private deliverResult(onResult: ((result: unknown) => void) | undefined, result: unknown): void {
+    if (!onResult) return
+    try {
+      onResult(result)
+    } catch {
+      this.process.noise++
+    }
+  }
+
+  private async initialize(
+    params: unknown,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+    onResult?: (result: unknown) => void,
+  ): Promise<unknown> {
+    const deadline = timeoutMs ? Date.now() + timeoutMs : undefined
+    try {
+      const raw = await this.send('initialize', params, timeoutMs, signal)
+      if (isRecord(raw) && raw.protocolVersion === ACP_V2_VERSION) {
+        const adapter = new AcpV2Adapter()
+        this.v2 = adapter
+        const result = adapter.translateResponse('initialize', raw)
+        this.deliverResult(onResult, result)
+        return result
+      }
+      this.deliverResult(onResult, raw)
+      return raw
+    } catch (error) {
+      if (!offersProtocolV2(error)) throw error
+      const remaining = deadline !== undefined ? Math.max(1, deadline - Date.now()) : undefined
+      const v2Raw = await this.send('initialize', toV2InitializeParams(params), remaining, signal)
+      const adapter = new AcpV2Adapter()
+      this.v2 = adapter
+      const result = adapter.translateResponse('initialize', v2Raw)
+      this.deliverResult(onResult, result)
+      return result
+    }
   }
 
   private send(
@@ -140,7 +203,12 @@ export class AcpWire implements AgentWire {
       const method = message.method
       if (id === undefined || id === null) {
         try {
-          this.handlers.notification(method, message.params)
+          if (this.v2) {
+            for (const item of this.v2.translateInboundNotification(method, message.params))
+              this.handlers.notification(item.method, item.params)
+          } else {
+            this.handlers.notification(method, message.params)
+          }
         } catch {
           this.process.noise++
         }
@@ -152,7 +220,8 @@ export class AcpWire implements AgentWire {
       }
       let reply: Promise<unknown>
       try {
-        reply = this.handlers.request(method, message.params, id)
+        const inbound = this.v2 ? this.v2.translateInboundRequest(method, message.params, id) : { method, params: message.params }
+        reply = this.handlers.request(inbound.method, inbound.params, id)
       } catch (error) {
         reply = Promise.reject(error)
       }
@@ -191,6 +260,7 @@ export class AcpWire implements AgentWire {
 
   private onClosed(info: ExitInfo): void {
     const closed = new ConnectionClosed(info)
+    this.v2?.close(closed)
     for (const entry of this.pending.values()) {
       entry.cleanup()
       entry.reject(closed)

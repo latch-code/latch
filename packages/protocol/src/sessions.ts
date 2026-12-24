@@ -914,6 +914,8 @@ export function currentTurnPlan(
 export interface SessionConfigOption {
   id: string
   name: string
+  /** `boolean` for an on/off toggle (`currentValue` is `'true'` or `'false'`); `'select'` when omitted. */
+  kind?: 'select' | 'boolean'
   category?: string
   description?: string
   /** A Host-owned startup setting, not an independent effective-value report from the Harness. */

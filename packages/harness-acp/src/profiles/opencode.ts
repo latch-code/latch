@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import { dirname } from 'node:path'
+import { QUOTA_READ_METHOD } from '../protocol.ts'
+import { opencodeQuota } from '../quota.ts'
 import { bareVersion } from '../version-line.ts'
 import { prefixedModels } from './gateway-model.ts'
 import type { HarnessProfile, LoginStatus, ProjectedChild, ReleaseSource } from './types.ts'
@@ -334,6 +336,12 @@ export const opencodeProfile: HarnessProfile = {
   // 2: `serve --stdio` with its warnings on stderr, leftover claims of Latch's sessions released (`wires/opencode.ts`).
   version: 2,
   wire: 'opencode',
+  quota: {
+    request: {
+      method: QUOTA_READ_METHOD,
+      read: opencodeQuota,
+    },
+  },
   minimumVersion: {
     args: ['--version'],
     read: opencodeVersion,

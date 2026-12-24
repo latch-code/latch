@@ -70,11 +70,19 @@ const TOOL_FIELDS = { toolCallId: ID, status: at(TOOL_STATUSES), kind: at(TOOL_K
 const SELECT_OPTION = object({ value: ID })
 const CONFIG_OPTION = object({
   id: ID,
+  configId: ID,
   category: at(words('mode model thought_level')),
   type: at(words('select boolean')),
   currentValue: ID,
   options: list(object({ value: ID, options: list(SELECT_OPTION) })),
 })
+const QUOTA_POOLS = list(
+  object({
+    poolId: ID,
+    state: at(words('available exhausted unavailable')),
+    meters: list(object({ meterId: ID, status: at(words('ok warning exceeded')) })),
+  }),
+)
 const TOKEN_COUNTS = {
   inputTokens: INTEGER,
   outputTokens: INTEGER,
@@ -104,14 +112,24 @@ const ACP = object({
     requestId: at('envelope'),
     modeId: ID,
     configId: ID,
+    type: at(words('id boolean')),
     value: ID,
+    replayFrom: object({ position: at(words('start end cursor')), cursor: ID }),
     prompt: list(BLOCK),
     toolCall: object(TOOL_FIELDS),
+    subject: object({
+      type: at(words('tool_call command')),
+      toolCallId: ID,
+      toolCall: object(TOOL_FIELDS),
+    }),
     options: list(object({ optionId: ID, kind: at(PERMISSION_KINDS) })),
+    pools: QUOTA_POOLS,
     update: object({
       ...TOOL_FIELDS,
       ...TOKEN_COUNTS,
       sessionUpdate: TOKEN,
+      state: at(words('working idle')),
+      stopReason: at(words('end_turn max_tokens max_turn_requests refusal cancelled error')),
       messageId: ID,
       senderSessionId: ID,
       recipientSessionId: ID,
@@ -133,12 +151,14 @@ const ACP = object({
   result: object({
     ...SESSION_STATE,
     protocolVersion: INTEGER,
+    messageId: ID,
     stopReason: at(words('end_turn max_tokens max_turn_requests refusal cancelled')),
     usage: object(TOKEN_COUNTS),
     // A permission's answer is an object; a steering request's is one of these words.
     outcome: object({ outcome: at(words('selected cancelled')), optionId: ID }, { keep: words('injected promptRequired failed unknown') }),
     authMethods: list(object({ id: ID, type: at(words('agent terminal env_var')) })),
     sessions: list(object({ sessionId: ID })),
+    pools: QUOTA_POOLS,
   }),
 })
 
@@ -204,12 +224,13 @@ const FIELD_NAMES: ReadonlySet<string> = (() => {
     ...BODY_KEYS,
     ...words(`
       message clientCapabilities clientInfo fs readTextFile writeTextFile terminal elicitation form session notices
-      compaction subagents auth agentCapabilities loadSession promptCapabilities image audio embeddedContext
-      sessionCapabilities resume list delete close fork logout providers agentInfo name version description steering
+      compaction configOptions boolean subagents plan auth agentCapabilities loadSession promptCapabilities image audio embeddedContext
+      sessionCapabilities resume list delete close fork logout providers quota info capabilities agentInfo name version description steering
       supported attachments mcpCapabilities http sse text mimeType resource annotations locations line oldText newText
       actions note hint cost amount currency severity summary totalTokens stream ms nextCursor cursor updatedAt authStatus
       state accounts label active servers tools origin login truncated namesOnly hooks source managed enabled trust
       providerId terminalId before idempotencyKey availableCommands
+      pools poolId meters meterId usedPercent used limit remaining unit window resetsAt status
       model effort approvalPolicy approvalsReviewer sandbox sandboxPolicy items delta tokenUsage total last
       success toolName partialResult isError messages contentIndex thinkingLevel provider images
       costCents fallback summarize usage

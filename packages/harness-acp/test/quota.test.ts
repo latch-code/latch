@@ -22,6 +22,7 @@ import { readQuotaCommand } from '../src/login.ts'
 import { antigravityQuotaCommand, readAntigravityUsage, readAntigravityUsageError } from '../src/profiles/antigravity-quota.ts'
 import {
   QuotaFacts,
+  acpQuota,
   claudeErrorQuota,
   claudeRateLimit,
   claudeUsageQuota,
@@ -30,6 +31,7 @@ import {
   grokQuota,
   harnessQuota,
   maskAccount,
+  opencodeQuota,
   type QuotaReport,
 } from '../src/quota.ts'
 import { storedState } from './helpers/stored.ts'
@@ -1477,4 +1479,187 @@ describe('rate-limit reset credits', () => {
       code: 'agent-timeout',
     })
   }, 15_000)
+})
+
+describe('standard ACP quota/status and OpenCode 2.6+ usage limits', () => {
+  it('maps ACP quota/status pools and balances without leaking vendor prose or URLs', () => {
+    const resets5h = iso(NOW + 2 * HOUR)
+    const resetsWeek = iso(NOW + 120 * HOUR)
+    const report = acpQuota(
+      {
+        pools: [
+          {
+            poolId: 'plan',
+            label: 'Vendor prose label',
+            description: 'Upgrade at https://vendor.example',
+            url: 'https://vendor.example/billing',
+            state: 'available',
+            meters: [
+              { meterId: 'm1', label: '5h', usedPercent: 42.64, window: 'PT5H', resetsAt: resets5h, status: 'ok' },
+              { meterId: 'm2_opus', used: 90, limit: 100, unit: 'requests', window: 'P7D', resetsAt: resetsWeek, status: 'warning' },
+              { meterId: 'm3', remaining: 25, limit: 100, window: 'PT2H', resetsAt: resets5h },
+            ],
+          },
+          {
+            poolId: 'prepaid',
+            state: 'available',
+            meters: [{ meterId: 'bal', remaining: 18.75, unit: 'USD' }],
+          },
+          {
+            poolId: 'disabled',
+            state: 'unavailable',
+            meters: [{ meterId: 'ignored', usedPercent: 100, window: 'P1M', status: 'exceeded' }],
+          },
+        ],
+      },
+      NOW,
+    )
+    expect(report).toEqual({
+      windows: [
+        { kind: 'five-hour', usedPercent: 42.6, resetsAt: resets5h },
+        { kind: 'weekly-opus', usedPercent: 90, resetsAt: resetsWeek, state: 'near' },
+        { kind: 'rolling', windowMinutes: 120, usedPercent: 75, resetsAt: resets5h },
+      ],
+      whole: true,
+      balanceCents: 1875,
+      currency: 'USD',
+      limited: false,
+    })
+    expect(JSON.stringify(report)).not.toContain('vendor.example')
+    expect(acpQuota({ pools: [] }, NOW)).toBeNull()
+    expect(acpQuota({}, NOW)).toBeUndefined()
+  })
+
+  it('maps OpenCode 2.6+ UsageLimits.Info Go windows and spend budgets, and declares quota on OpenCode direct wire', () => {
+    const resets5h = iso(NOW + 3 * HOUR)
+    const resetsWeek = iso(NOW + 96 * HOUR)
+    const resetsMonth = iso(NOW + 400 * HOUR)
+    expect(
+      opencodeQuota(
+        {
+          data: {
+            go: {
+              rolling: { percent: 24.5, limited: false, resetsAt: resets5h },
+              weekly: { percent: 81.2, limited: false, resetsAt: resetsWeek },
+              monthly: { percent: 100, limited: true, resetsAt: resetsMonth },
+            },
+            budgets: [{ limit: 50, spent: 10, picked: true, resetsAt: resetsMonth }],
+          },
+        },
+        NOW,
+      ),
+    ).toEqual({
+      windows: [
+        { kind: 'five-hour', usedPercent: 24.5, resetsAt: resets5h },
+        { kind: 'weekly', usedPercent: 81.2, resetsAt: resetsWeek },
+        { kind: 'billing-period', usedPercent: 100, resetsAt: resetsMonth, state: 'limited' },
+      ],
+      whole: true,
+      plan: 'go',
+      limited: true,
+    })
+    expect(
+      opencodeQuota(
+        {
+          data: {
+            go: null,
+            budgets: [{ limit: 200, spent: 50, picked: true, resetsAt: resetsMonth }],
+          },
+        },
+        NOW,
+      ),
+    ).toEqual({
+      windows: [{ kind: 'billing-period', usedPercent: 25, resetsAt: resetsMonth }],
+      whole: true,
+      limited: false,
+    })
+    expect(opencodeQuota({ data: null }, NOW)).toBeNull()
+
+    const opencodePreset = AGENT_PRESETS.find(item => item.id === 'opencode')!
+    expect(presetOffer(opencodePreset).capabilities.models.quota).toBe(true)
+  })
+
+  it('queries ACP quota/status and applies quota/status_update on an agent advertising agentCapabilities.quota', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'latch-acp-quota-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const ws = join(await realpath(root), 'ws')
+    await mkdir(ws)
+    const dataDir = join(root, 'data')
+    const tmpRoot = join(root, 'tmp')
+    await mkdir(tmpRoot, { mode: 0o700 })
+    const logFile = join(root, 'agent.log')
+    const record: AgentRecord = {
+      id: 'custom-acp',
+      name: 'Custom ACP',
+      command: process.execPath,
+      args: [FAKE_ACP_AGENT],
+      env: { FAKE_ACP_LOG: logFile, FAKE_ACP_QUOTA_STATUS: '1' },
+      enabled: true,
+    }
+    let driver!: HarnessDriver
+    const disposers: Array<() => void | Promise<void>> = []
+    await createAcpAgentPlugin(record, {
+      cancelGraceMs: 500,
+      stopGraceMs: 200,
+      restartDelayMs: 0,
+      requestTimeoutMs: 5_000,
+      log: () => {},
+    }).activate({
+      registerHarness: item => {
+        driver = item
+      },
+      registerProvider: () => {},
+      registerTool: () => {},
+      registerClientPanel: () => {},
+      registerSkill: () => {},
+      registerTransport: () => {},
+      registerModelService: () => {},
+      registerHarnessOffer: () => {},
+      registerMethod: () => {},
+      findCommand: () => undefined,
+      settings: { get: () => undefined, secret: () => undefined },
+      registerUiPanel: () => {},
+      onDispose: fn => void disposers.push(fn),
+    })
+    cleanups.push(async () => {
+      for (const fn of disposers.reverse()) await fn()
+    })
+    const bridge = driver.create({
+      dataDir,
+      workspaceRoot: ws,
+      tmpRoot,
+      providerId: 'unused',
+      registry: {
+        acquire() {
+          throw new Error('unused')
+        },
+      },
+      securityEvent: () => {},
+    })
+    cleanups.push(() => bridge.close())
+    await bridge.start()
+
+    const { launchHash } = await bridge.launchPreview!({ cwd: ws })
+    const { sessionId } = await bridge.createTask({ prompt: 'echo quota', requestId: 'q-1', expectedLaunchHash: launchHash })
+    await vi.waitFor(async () => {
+      expect((await bridge.detail(sessionId)).summary.status).toBe('idle')
+      expect(bridge.quota!()).toMatchObject({
+        balanceCents: 1450,
+        currency: 'USD',
+        state: 'near',
+        windows: [
+          { kind: 'five-hour', usedPercent: 35.4 },
+          { kind: 'weekly', usedPercent: 82, state: 'near' },
+        ],
+      })
+    })
+    expect(JSON.stringify(bridge.quota!())).not.toContain('vendor.example')
+
+    // Empty pools in `quota/status_update` clears stored quota.
+    await bridge.prompt(sessionId, 'quota-push empty', 'q-2')
+    await vi.waitFor(async () => {
+      expect((await bridge.detail(sessionId)).summary.status).toBe('idle')
+      expect(bridge.quota!()).toBeUndefined()
+    })
+  })
 })

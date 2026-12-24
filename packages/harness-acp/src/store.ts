@@ -67,6 +67,8 @@ interface LiveDraft {
 export interface AcpRecord {
   /** Absent until session/new succeeds. */
   acpSessionId?: string
+  /** Explicit per-session opt-in for bounded automatic continuation when a turn hits `max_tokens`. */
+  autoContinue?: boolean
   cwd: string
   /** Draft project identity for command suggestions, including profiles that do not take additional folders. */
   commandContext?: { workspaceId?: string }
@@ -512,6 +514,7 @@ const message = z.object({
 const configOption = z.object({
   id: z.string(),
   name: z.string(),
+  kind: z.enum(['select', 'boolean']).optional(),
   category: z.string().optional(),
   description: z.string().optional(),
   source: z.literal('launch').optional(),
@@ -651,6 +654,7 @@ const taskSchema = z.object({
   revision: z.number().int().nonnegative(),
   acp: z.object({
     acpSessionId: z.string().optional(),
+    autoContinue: z.boolean().optional().catch(undefined),
     cwd: z.string(),
     commandContext: z.strictObject({ workspaceId: z.string().min(1).max(256).optional() }).optional(),
     agentVersion: z.string().optional(),

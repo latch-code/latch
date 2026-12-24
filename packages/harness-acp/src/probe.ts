@@ -17,6 +17,7 @@ import {
   AUTH_STATUS_UPDATE,
   clientCapabilities,
   initializeResult,
+  isSupportedProtocolVersion,
   PROTOCOL_VERSION,
   RPC,
   RpcError,
@@ -168,7 +169,7 @@ export async function probeAgent(
         options.signal,
       ),
     )
-    if (!parsed.success || parsed.data.protocolVersion !== PROTOCOL_VERSION)
+    if (!parsed.success || !isSupportedProtocolVersion(parsed.data.protocolVersion))
       throw new Error('Agent 的 ACP initialize 响应无效或版本不兼容。')
     const data = parsed.data
     const reported = data.agentInfo?.version ?? (profile?.versionInMeta ? data._meta?.agentVersion : undefined)

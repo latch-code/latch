@@ -15,6 +15,7 @@ import {
 } from '../../src/index.ts'
 import { selectProfile } from '../../src/permission.ts'
 import { initializeResult } from '../../src/protocol.ts'
+import { fromV2InitializeResult } from '../../src/wires/acp-v2.ts'
 
 type Cleanups = Array<() => Promise<void> | void>
 
@@ -201,11 +202,14 @@ function dropped(raw: unknown, parsed: unknown, path: string): string[] {
  * not read of it, and `expected` is the launch test's report read from the frame itself, not through that schema.
  */
 function handshakeReading(transcript: Transcript, versionInMeta: boolean) {
-  const entry = transcript.entries.find(
+  const entry = transcript.entries.findLast(
     item => item.type === 'emit_inbound' && item.frame.kind === 'response' && item.frame.method === 'initialize',
   )
-  const answer = (entry?.type === 'emit_inbound' ? entry.frame.result : undefined) as InitializeAnswer | undefined
-  if (!answer) throw new Error('the transcript holds no answer to initialize')
+  const rawAnswer = entry?.type === 'emit_inbound' ? entry.frame.result : undefined
+  if (!rawAnswer) throw new Error('the transcript holds no answer to initialize')
+  const answer = (isRecord(rawAnswer) && rawAnswer.protocolVersion === 2
+    ? fromV2InitializeResult(rawAnswer)
+    : rawAnswer) as InitializeAnswer
   const parsed = initializeResult.safeParse(answer)
   const caps = answer.agentCapabilities
   const version = answer.agentInfo?.version ?? (versionInMeta ? answer._meta?.agentVersion : undefined)

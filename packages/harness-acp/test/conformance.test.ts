@@ -450,3 +450,129 @@ describe("an agent's own report of its login, as ACP defines it", () => {
     expect(asked(log)).toHaveLength(4)
   })
 })
+
+describe('boolean session configuration options', () => {
+  it('advertises boolean config options alongside named plans, exposes safe toggles, and withholds permission-like flags', async () => {
+    const fixture = await setup({ FAKE_ACP_CONFIG: 'options', FAKE_ACP_BOOLEANS: '1' })
+    const first = await fixture.turn('echo boolean check')
+    const log = await fixture.log()
+    expect(capabilities(log)).toMatchObject({
+      plan: {},
+      session: { notices: {}, compaction: {}, configOptions: { boolean: {} } },
+    })
+    const ids = (first.config ?? []).map(option => option.id)
+    expect(ids).toContain('fast')
+    expect(ids).not.toContain('allow_all_tools')
+    expect(ids).not.toContain('yoloMode')
+    expect(ids).not.toContain('net_switch')
+
+    const fast = first.config?.find(option => option.id === 'fast')
+    expect(fast).toEqual({
+      id: 'fast',
+      name: 'Fast',
+      kind: 'boolean',
+      description: 'Prefer lower latency',
+      currentValue: 'false',
+      options: [
+        { value: 'false', name: '关' },
+        { value: 'true', name: '开' },
+      ],
+    })
+
+    await fixture.bridge.setConfig!(first.summary.id, 'fast', 'true')
+    const updated = await fixture.bridge.detail(first.summary.id)
+    expect(updated.config?.find(option => option.id === 'fast')?.currentValue).toBe('true')
+    const writes = received(await fixture.log(), 'session/set_config_option')
+    expect(writes.at(-1)?.params).toMatchObject({ configId: 'fast', type: 'boolean', value: true })
+
+    await expect(fixture.bridge.setConfig!(first.summary.id, 'fast', 'invalid')).rejects.toMatchObject({
+      status: 400,
+      code: 'config-value-invalid',
+    })
+    await expect(fixture.bridge.setConfig!(first.summary.id, 'allow_all_tools', 'true')).rejects.toMatchObject({
+      status: 404,
+      code: 'config-not-found',
+    })
+  })
+
+  it('does not advertise boolean config options to profiles that take plan approval themselves', async () => {
+    const fixture = await setup({ ...CURSOR, FAKE_ACP_BOOLEANS: '1' }, { presetId: 'cursor' })
+    const first = await fixture.turn('echo cursor check')
+    const log = await fixture.log()
+    expect(capabilities(log).plan).toBeUndefined()
+    expect((capabilities(log).session as Record<string, unknown>)?.configOptions).toBeUndefined()
+    expect(first.config?.some(option => option.id === 'fast')).toBe(false)
+  })
+})
+
+describe('ACP v2 dual-stack negotiation and turns', () => {
+  it('negotiates protocolVersion 2 after -32022, translates v2 prompts, configId options, steering, permissions and probe', async () => {
+    const fixture = await setup({
+      FAKE_ACP_V2: '1',
+      FAKE_ACP_CONFIG: 'options',
+      FAKE_ACP_BOOLEANS: '1',
+      FAKE_ACP_CAPS: 'images,embedded,dirs,delete',
+      FAKE_ACP_V2_PERMISSION: 'command',
+    })
+    const preview = await agentProbePreview(fixture.record, { dataDir: fixture.dataDir, cwd: fixture.root })
+    const probed = await probeAgent(fixture.record, {
+      dataDir: fixture.dataDir,
+      cwd: fixture.root,
+      expectedLaunchHash: preview.launchHash,
+    })
+    expect(probed).toMatchObject({
+      status: 'ready',
+      agent: { name: 'Fake ACP v2' },
+      capabilities: { images: true, embeddedContext: true, resume: true, load: false, additionalDirectories: true },
+    })
+
+    const detail = await fixture.turn('echo hello from v2')
+    expect(detail.summary.status).toBe('idle')
+    expect(detail.messages.filter(message => message.role === 'assistant').map(message => message.text)).toEqual([
+      'echo: echo hello from v2',
+    ])
+    expect(detail.config?.map(option => option.id)).toEqual(['model', 'effort', 'fast'])
+
+    await fixture.bridge.setConfig!(detail.summary.id, 'model', 'large')
+    await fixture.bridge.setConfig!(detail.summary.id, 'fast', 'true')
+    const afterConfig = await fixture.bridge.detail(detail.summary.id)
+    expect(afterConfig.config?.find(option => option.id === 'model')?.currentValue).toBe('large')
+    expect(afterConfig.config?.find(option => option.id === 'fast')?.currentValue).toBe('true')
+
+    // Mid-turn steering over ACP v2 uses concurrent `session/prompt` returning `{ messageId }`.
+    await fixture.bridge.prompt(detail.summary.id, 'steerable', rid())
+    await vi.waitFor(async () => {
+      const live = await fixture.bridge.detail(detail.summary.id)
+      expect(live.liveText).toContain('working')
+    })
+    const steered = await fixture.bridge.steer!(detail.summary.id, 'follow up in v2', rid())
+    expect(steered).toBe('injected')
+    const afterSteer = await fixture.settled(detail.summary.id)
+    expect(afterSteer.messages.filter(message => message.role === 'assistant').at(-1)?.text).toContain('steered: follow up in v2')
+
+    // Command permission subject in ACP v2 maps cleanly to an execute tool approval.
+    await fixture.bridge.prompt(detail.summary.id, 'permission', rid())
+    const approval = await vi.waitFor(() => {
+      const pending = fixture.bridge.approvals().find(item => item.sessionId === detail.summary.id)
+      expect(pending).toBeDefined()
+      return pending!
+    })
+    await fixture.bridge.decide(approval.id, 'allow')
+    const afterAsk = await fixture.settled(detail.summary.id)
+    expect(afterAsk.summary.status).toBe('idle')
+    expect(afterAsk.messages.filter(message => message.role === 'assistant').at(-1)?.text).toBe('allowed')
+
+    const log = await fixture.log()
+    const inits = received(log, 'initialize')
+    // Two `initialize` calls per process: v1 rejected with -32022, then v2 accepted with `protocolVersion: 2`.
+    expect(inits[0]?.params).toMatchObject({ protocolVersion: 1 })
+    expect(inits[1]?.params).toMatchObject({ protocolVersion: 2, info: { name: 'latch' } })
+    const setWrites = received(log, 'session/set_config_option')
+    expect(setWrites).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ params: expect.objectContaining({ configId: 'model', type: 'id', value: 'large' }) }),
+        expect.objectContaining({ params: expect.objectContaining({ configId: 'fast', type: 'boolean', value: true }) }),
+      ]),
+    )
+  })
+})
