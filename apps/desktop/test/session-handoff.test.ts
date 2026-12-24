@@ -787,6 +787,7 @@ describe('Cross-computer Cloud Handoff main-process bridge', () => {
     const { tmpdir } = await import('node:os')
     const { join } = await import('node:path')
     const directory = await mkdtemp(join(tmpdir(), 'latch-handoff-verify-'))
+    const ran = ['e', 'f'].map(c => [c.repeat(8), c.repeat(4), c.repeat(4), c.repeat(4), c.repeat(12)].join('-')) as [string, string]
     const ids = {
       code: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
       agent: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
@@ -807,6 +808,18 @@ describe('Cross-computer Cloud Handoff main-process bridge', () => {
             return new Response(JSON.stringify({ requestId: ids.code, sessionId: 'sess_arrived', status: 'running' }), { status: 200 })
           if (url.pathname === `/link/api/tasks/by-request/${ids.lost}`)
             return new Response(JSON.stringify({ error: 'task-request-missing' }), { status: 404 })
+          // The turn ran in the Agent's chat and then failed: the Host names the session and the message it started from.
+          if (url.pathname === `/link/api/agent-deliveries/by-request/${ran[0]}`)
+            return new Response(
+              JSON.stringify({
+                requestId: ran[0],
+                targetAgentId: AGENT_ID,
+                status: 'interrupted',
+                targetSessionId: 'sess_agent_chat',
+                targetMessageId: ran[1],
+              }),
+              { status: 200 },
+            )
           if (url.pathname === `/link/api/agent-deliveries/by-request/${ids.agent}`)
             return new Response(JSON.stringify({ requestId: ids.agent, targetAgentId: AGENT_ID, status: 'failed', failure: '已取消' }), {
               status: 200,
@@ -845,7 +858,12 @@ describe('Cross-computer Cloud Handoff main-process bridge', () => {
       expect(await verify('sess-lost')).toEqual({ ok: true, outcome: 'absent' })
       expect(await trailOf('sess-lost')).toMatchObject({ sessionId: 'sess_before' })
 
-      // It arrived and the Agent dropped it: not running there, so not "may have started".
+      // It was taken, ran and then stopped: that is a handoff, and saying "hand off again" would run the work twice.
+      await mark('sess-ran', ran[0], { mode: 'agent', agentId: AGENT_ID })
+      expect(await verify('sess-ran')).toMatchObject({ ok: true, outcome: 'arrived', trail: { mode: 'agent', agentId: AGENT_ID } })
+      expect(await trailOf('sess-ran')).not.toHaveProperty('unconfirmed')
+
+      // It arrived and the Agent never took it (no session is named): not running there, so not "may have started".
       await mark('sess-agent', ids.agent, { mode: 'agent', agentId: AGENT_ID })
       expect(await verify('sess-agent')).toEqual({ ok: true, outcome: 'not-started' })
       expect(await trailOf('sess-agent')).toBeUndefined()

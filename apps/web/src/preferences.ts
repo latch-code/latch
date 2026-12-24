@@ -190,13 +190,18 @@ function parseComputerStays(value: unknown): Record<string, ComputerStays> | und
 }
 
 /**
- * Keeps what the list of computers says now about each one's background service, and forgets a computer that is no
- * longer listed. A computer listed without a status keeps the one seen before.
+ * Keeps what the list of computers says now about each one's background service. A computer listed without a status
+ * keeps the one seen before, and one that is no longer listed is forgotten only when the list is complete.
  */
-export function rememberComputerStays(computers: ReadonlyArray<{ hostId: string; local: boolean; systemdStatus?: ComputerStays }>): void {
+export function rememberComputerStays(view: {
+  computers: ReadonlyArray<{ hostId: string; local: boolean; systemdStatus?: ComputerStays }>
+  /** Only a list the desktop app read in full says that a computer missing from it is gone. */
+  complete?: true
+}): void {
   const before = snapshot().computerStays ?? {}
-  const next: Record<string, ComputerStays> = {}
-  for (const computer of computers) {
+  // Before the saved list is read, or while the credential store cannot be opened, the list holds this Mac alone.
+  const next: Record<string, ComputerStays> = view.complete === true ? {} : { ...before }
+  for (const computer of view.computers) {
     if (computer.local) continue
     const status = computer.systemdStatus ?? before[computer.hostId]
     if (status) next[computer.hostId] = status

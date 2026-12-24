@@ -1571,8 +1571,10 @@ function createSshTunnel({
     try {
       const ok = await masterOperation(parsed, path, 'forward', { ...options, signal, timeoutMs: readyTimeoutMs })
       const info = ok && (await lstat(socket).catch(() => undefined))
+      // Closing the tunnel aborts the start too: say that the tunnel is gone, not that somebody cancelled adding.
+      if (closed) throw fail('ssh-unreachable')
       if (signal?.aborted) throw new SshError('add-cancelled', '已取消添加', 499)
-      if (closed || !info?.isSocket() || info.mode & 0o077) throw fail('ssh-forward-failed')
+      if (!info?.isSocket() || info.mode & 0o077) throw fail('ssh-forward-failed')
       activeMaster = { path, cancel }
       activeSocket = socket
       activeDir = dir
@@ -1735,6 +1737,8 @@ function createSshTunnel({
     isOpen: () => Boolean((activeChild || activeMaster) && activeSocket && !closed),
     close() {
       closed = true
+      // A start under way is told at once: one that waits on the master's forward listens to its signal alone.
+      connecting?.abort.abort()
       void cleanupCurrent()
     },
   }

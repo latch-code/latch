@@ -809,7 +809,7 @@ export function ComputersSettings({
   const notice = removedComputer ? COPY.removeThere(removedComputer) : ''
   // Setting up the background service happens on this page: keep its outcome for the lid check after a relaunch.
   useEffect(() => {
-    if (view) rememberComputerStays(view.computers)
+    if (view) rememberComputerStays(view)
   }, [view])
   const [removing, setRemoving] = useState<ComputerView | null>(null)
   const targetReady = !!initialComputer && view?.computers.some(item => item.hostId === initialComputer)

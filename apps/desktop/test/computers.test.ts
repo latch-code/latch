@@ -39,7 +39,7 @@ type Init = {
   signal?: AbortSignal
   timeoutMs?: number
 }
-type Send = ((origin: string, init: Init) => Promise<Exchange>) & { close?: () => void }
+type Send = ((origin: string, init: Init) => Promise<Exchange>) & { close?: () => void; retire?: () => void }
 interface SshTunnel {
   connect(signal?: AbortSignal): Promise<string>
   close(): void
@@ -2569,6 +2569,8 @@ describe('what waits on other computers', () => {
     reg.refocus()
     await new Promise(resolve => setImmediate(resolve))
     expect(probe).toHaveBeenCalledTimes(asked)
+    // That computer still lists this device, and without the credential it cannot be told: the person is.
+    expect(await reg.remove(HOST_B)).toEqual({ ok: true, revokedThere: false })
   })
 
   it('looks every 15 seconds in front, every minute behind, sooner again when a window comes forward, and backs off while away', async () => {
@@ -3096,6 +3098,44 @@ describe('main’s 新会话 on a computer (latch:computers:start)', () => {
     }
     expect(later.eventNames()).toEqual([])
     expect(sent).toEqual(['now', 'later'])
+  })
+})
+
+describe('the connections kept through an SSH tunnel', () => {
+  it('are dropped when the proxy retires its pool, so a request after a silent one opens its own', async () => {
+    const { createServer } = await import('node:http')
+    const dir = await mkdtemp(join(tmpdir(), 'latch-ssh-keep-'))
+    const socketPath = join(dir, 's')
+    let opened = 0
+    let open = 0
+    const server = createServer((_req, res) => res.end('{}'))
+    server.on('connection', socket => {
+      opened += 1
+      open += 1
+      socket.on('close', () => (open -= 1))
+    })
+    await new Promise<void>(resolve => server.listen(socketPath, resolve))
+    const request = remote.createSshRequest({ connect: async () => socketPath, close: () => {} })
+    cleanups.push(async () => {
+      request.close?.()
+      await new Promise(resolve => server.close(resolve))
+      await rm(dir, { recursive: true, force: true })
+    })
+    const ask = async () => {
+      const { response } = await request('http://h.localhost:4317', { path: '/link/api/health' } as Init)
+      for await (const _chunk of response as unknown as AsyncIterable<Buffer>) void _chunk
+    }
+    await ask()
+    await ask()
+    // Kept and reused.
+    expect(opened).toBe(1)
+    await vi.waitFor(() => expect(open).toBe(1))
+
+    expect(typeof request.retire).toBe('function')
+    request.retire!()
+    await vi.waitFor(() => expect(open).toBe(0))
+    await ask()
+    expect(opened).toBe(2)
   })
 })
 

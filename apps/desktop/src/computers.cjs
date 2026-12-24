@@ -1275,7 +1275,9 @@ function createComputers(options) {
     // Latch's own public key was added to that computer's authorized_keys when it was set up over SSH. Removing the
     // computer here does not reach into that file: the person is told, since this Mac keeps the key for its other computers.
     const keyLeftThere = entry.store.binding?.()?.managedKey === true
-    const revokedThere = entry.status.state === 'revoked' ? true : await entry.proxy.revokeSelf()
+    // `revoked` because that computer removed this device: nothing is left to revoke there. `revoked` because this Mac
+    // lost the credential: that computer still lists this device, and without the credential it cannot be told.
+    const revokedThere = entry.status.state === 'revoked' ? entry.status.reason !== 'credential-missing' : await entry.proxy.revokeSelf()
     if (entries.get(hostId) !== entry) return { ok: true, revokedThere }
     await drop(entry)
     await save().catch(() => {})

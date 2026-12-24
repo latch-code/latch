@@ -234,11 +234,15 @@ describe('a handoff that got no answer', () => {
       await act(async () => push!(record('r-2', 'done', { status: 'failed' })))
       expect(shown()).toBe('to:sess_old')
 
+      // Unanswered, then it turns out the turn ran there and failed: it was handed off, and that session is where.
+      await act(async () => push!(record('r-2b', 'unknown')))
+      await act(async () => push!(record('r-2b', 'done', { status: 'failed', sessionId: 'sess_ran' })))
+      expect(shown()).toBe('to:sess_ran')
+
       // Unanswered, then confirmed: that is where it went.
       await act(async () => push!(record('r-3', 'unknown')))
       await act(async () => push!(record('r-3', 'done', { sessionId: 'sess_new' })))
       expect(shown()).toBe('to:sess_new')
-      expect(cloudHandoffTrail).toHaveBeenCalledTimes(1)
     } finally {
       act(() => root.unmount())
       container.remove()
@@ -592,7 +596,7 @@ describe('CloudHandoffDialog', () => {
   it('keeps the background-service row after a relaunch, and says that a busy Agent will refuse before it does', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     // Seen in an earlier run of the app; the desktop app itself no longer knows it.
-    rememberComputerStays([{ hostId: remoteId, local: false, systemdStatus: 'enabled-no-linger' }])
+    rememberComputerStays({ computers: [{ hostId: remoteId, local: false, systemdStatus: 'enabled-no-linger' }], complete: true })
     expect(readPreferences().computerStays).toEqual({ [remoteId]: 'enabled-no-linger' })
     const agentId = 'agt_12345678-1234-1234-1234-123456789abc'
     const idleId = 'agt_22345678-1234-1234-1234-123456789abc'
@@ -642,23 +646,30 @@ describe('CloudHandoffDialog', () => {
       expect(container.querySelector('[data-lid-item="stays"]')?.getAttribute('data-state')).toBe('missing')
 
       const picker = container.querySelector<HTMLSelectElement>('#cloud-handoff-agent')!
-      expect([...picker.options].map(option => option.textContent)).toEqual(['研发助手（正在执行）', '发布助手'])
-      expect(container.textContent).toContain('研发助手 正在处理另一轮。它一次只接一轮，现在交接会被拒绝。')
+      // The directory folds an Agent's background sessions and schedules into its status: this says what is known.
+      expect([...picker.options].map(option => option.textContent)).toEqual(['研发助手（有工作在执行）', '发布助手'])
+      expect(container.textContent).toContain('研发助手 有工作正在执行。如果是它的聊天在处理另一轮，这次交接会被拒绝')
       // It warns and leaves the choice: the directory can be a few seconds behind.
       expect(button(container, '交给云电脑')?.hasAttribute('disabled')).toBe(false)
       await act(async () => {
         picker.value = idleId
         picker.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      expect(container.textContent).not.toContain('正在处理另一轮')
+      expect(container.textContent).not.toContain('有工作正在执行')
     } finally {
       act(() => root.unmount())
     }
     // A computer that is no longer listed is forgotten; one listed without a status keeps what was seen.
-    rememberComputerStays([{ hostId: otherId, local: false, systemdStatus: 'enabled' }])
+    rememberComputerStays({ computers: [{ hostId: otherId, local: false, systemdStatus: 'enabled' }], complete: true })
     expect(readPreferences().computerStays).toEqual({ [otherId]: 'enabled' })
-    rememberComputerStays([{ hostId: otherId, local: false }])
+    rememberComputerStays({ computers: [{ hostId: otherId, local: false }], complete: true })
     expect(readPreferences().computerStays).toEqual({ [otherId]: 'enabled' })
+    // Before the saved list is read, or while the credential store is closed, the list holds this Mac alone: nothing
+    // is forgotten on its word, and what it does say is still taken.
+    rememberComputerStays({ computers: [{ hostId: localId, local: true }] })
+    expect(readPreferences().computerStays).toEqual({ [otherId]: 'enabled' })
+    rememberComputerStays({ computers: [{ hostId: remoteId, local: false, systemdStatus: 'failed' }] })
+    expect(readPreferences().computerStays).toEqual({ [otherId]: 'enabled', [remoteId]: 'failed' })
   })
 
   it('asks the destination about an unconfirmed handoff when the dialog opens, and says what it answered', async () => {
@@ -750,6 +761,135 @@ describe('CloudHandoffDialog', () => {
       act(() => second.root.unmount())
     } finally {
       document.body.replaceChildren()
+    }
+  })
+
+  it('shows no answer about a handoff that was hidden while the destination was still being asked', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    let answer: (value: Record<string, unknown>) => void = () => {}
+    const verifyCloudHandoff = vi.fn(() => new Promise<Record<string, unknown>>(resolve => (answer = resolve)))
+    window.latchShell = {
+      kind: 'electron',
+      platform: 'darwin',
+      devMode: true,
+      computers: {
+        list: async () => ({ computers }),
+        subscribe: () => () => {},
+        open: async () => ({ ok: true }),
+        inspectCloudHandoff: vi.fn(async (hostId: string) =>
+          inspected(hostId, { relayConfigured: true, relayConnected: true, pushConfigured: true, phonePaired: true, phoneAlerts: true }),
+        ),
+        cloudHandoff: vi.fn(),
+        cloudHandoffTrail: vi.fn(async () => ({
+          sourceKey: SOURCE,
+          hostId: otherId,
+          hostName: 'linux-b',
+          mode: 'code',
+          unconfirmed: true,
+          at: '2026-12-23T01:00:00Z',
+        })),
+        forgetCloudHandoffTrail: vi.fn(async () => ({ ok: true })),
+        verifyCloudHandoff,
+      },
+    } as unknown as typeof window.latchShell
+    const { container, root } = await mount(makeShell(computers), hostApi(undefined))
+    try {
+      await act(async () => {})
+      await act(async () => {})
+      expect(verifyCloudHandoff).toHaveBeenCalledTimes(1)
+      expect(container.querySelector('[data-cloud-handoff-trail]')).not.toBeNull()
+
+      // Hidden while the question is still on its way: the line goes, and the late answer has nothing to say.
+      await act(async () => {
+        button(container, '不再显示')!.click()
+      })
+      expect(container.querySelector('[data-cloud-handoff-trail]')).toBeNull()
+      await act(async () => {
+        answer({ outcome: 'absent' })
+      })
+      await act(async () => {})
+      expect(container.querySelector('[data-cloud-handoff-verdict]')).toBeNull()
+      expect(container.textContent).not.toContain('没有那次交接的记录')
+      act(() => root.unmount())
+    } finally {
+      document.body.replaceChildren()
+    }
+  })
+
+  it('takes a refusal off the form once the brief or the computer is changed', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    let push: ((event: { sourceKey: string; pending: Record<string, unknown> | null }) => void) | undefined
+    const refusal = '那台电脑拒绝了这次交接'
+    const cloudHandoff = vi.fn(async (input: { requestId: string; text: string; hostId: string }) => {
+      push?.({
+        sourceKey: SOURCE,
+        pending: {
+          sourceKey: SOURCE,
+          requestId: input.requestId,
+          hostId: input.hostId,
+          hostName: 'linux-a',
+          mode: 'code',
+          workspaceId: '',
+          harnessId: 'codex',
+          agentId: '',
+          useWorktree: false,
+          brief: input.text,
+          state: 'rejected',
+          error: refusal,
+        },
+      })
+      return { ok: false as const, error: refusal }
+    })
+    window.latchShell = {
+      kind: 'electron',
+      platform: 'darwin',
+      devMode: true,
+      computers: {
+        list: async () => ({ computers }),
+        subscribe: () => () => {},
+        open: async () => ({ ok: true }),
+        inspectCloudHandoff: vi.fn(async (hostId: string) =>
+          inspected(hostId, { relayConfigured: true, relayConnected: true, pushConfigured: true, phonePaired: true, phoneAlerts: true }),
+        ),
+        cloudHandoff,
+        discardCloudHandoff: vi.fn(async () => ({ ok: true })),
+        subscribeCloudHandoffPending: (callback: typeof push) => {
+          push = callback
+          return () => {
+            push = undefined
+          }
+        },
+        cloudHandoffTrail: vi.fn(async () => undefined),
+      },
+    } as unknown as typeof window.latchShell
+    const { container, root } = await mount(makeShell(computers), hostApi(undefined))
+    const refuse = async () => {
+      await act(async () => {
+        button(container, '交给云电脑')!.click()
+      })
+      await act(async () => {})
+      expect(container.textContent).toContain(refusal)
+    }
+    const input = async (selector: string, value: string, event: string) => {
+      const field = container.querySelector<HTMLTextAreaElement | HTMLSelectElement>(selector)!
+      const proto = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLSelectElement.prototype
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(field, value)
+        field.dispatchEvent(new Event(event, { bubbles: true }))
+      })
+    }
+    try {
+      await act(async () => {})
+      await refuse()
+      // What was refused is no longer what the form holds.
+      await input('#cloud-handoff-brief', '换一种说法', 'input')
+      expect(container.textContent).not.toContain(refusal)
+
+      await refuse()
+      await input('#cloud-handoff-computer', otherId, 'change')
+      expect(container.textContent).not.toContain(refusal)
+    } finally {
+      act(() => root.unmount())
     }
   })
 

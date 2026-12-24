@@ -559,6 +559,17 @@ function createSshRequest(tunnel) {
     }
   }
   const send = Object.assign(sendBase, {
+    /**
+     * Drops the kept connections through the tunnel, letting requests under way finish: the proxy's own pool is not
+     * used here (`pool` is ignored above), so its `retire` would leave these, quiet or not, for the next request.
+     */
+    retire: () => {
+      if (!agent) return
+      agent.keepAlive = false
+      for (const sockets of Object.values(agent.freeSockets)) for (const socket of [...(sockets ?? [])]) socket.destroy()
+      agent = undefined
+      activeSocketPath = undefined
+    },
     close: () => {
       if (agent) {
         agent.destroy()
@@ -864,6 +875,14 @@ function createRemoteProxy(options) {
   let offered
   /** This computer's kept connections: never another computer's, and only those that showed the current pin. */
   const pool = createConnectionPool()
+  // A sender with kept connections of its own (the SSH tunnel's) retires them whenever the pool is retired.
+  if (typeof Reflect.get(request, 'retire') === 'function') {
+    const retirePool = pool.retire
+    pool.retire = () => {
+      retirePool()
+      Reflect.get(request, 'retire')()
+    }
+  }
   /** This computer's immutable content-hashed assets, isolated per proxy and cleared on pin/identity changes. */
   const assets = createAssetCache({ maxBytes: REMOTE_ASSET_CACHE_BYTES })
   if (!HOST_ID.test(hostId)) throw new Error('hostId 格式不正确')
