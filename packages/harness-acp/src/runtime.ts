@@ -1318,7 +1318,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readonly clock: () => number
   private readonly runs = new Map<string, Run>()
   private readonly permissions = new Map<string, Permission>()
-  private readonly tools = new Map<string, { seq: number; calls: Map<string, ToolState> }>()
+  /**
+   * Each session's calls of its current turn (`seq`), by the agent's ID. `left`: the calls the turn before left
+   * unfinished, which Latch closed when that turn ended; a late report of one still goes to its own row (`lateToolReport`).
+   */
+  private readonly tools = new Map<string, { seq: number; calls: Map<string, ToolState>; left?: Map<string, ToolState> }>()
   /** Each session's read of its proposals file, one at a time. */
   private readonly proposalReads = new Map<string, Promise<void>>()
   private readonly roundReads = new Map<string, Promise<void>>()
@@ -4396,7 +4400,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         delete current.summary.runEnd
         this.touch(current)
         this.changeReceipt(key, { taskId: sessionId, payloadHash, kind: 'prompt' })
-        this.tools.set(sessionId, { seq: run.seq, calls: new Map() })
+        this.tools.set(sessionId, { seq: run.seq, calls: new Map(), ...this.leftTools(sessionId, run.seq) })
         this.stray.delete(sessionId)
         this.plansById.delete(sessionId)
         this.mark(sessionId, { keepCaches: true })
@@ -12113,6 +12117,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         } else if (run?.reactivePhase) {
           this.reactiveOutput(run, 'tool')
         }
+        if (parsed.success && this.lateToolReport(task, parsed.data, update.sessionUpdate === 'tool_call')) return
         if (parsed.success && this.imageTool(update) && this.applyImageTool(task, run, parsed.data, update.sessionUpdate === 'tool_call'))
           return
         if (parsed.success)
@@ -12667,10 +12672,68 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return state
   }
 
+  /**
+   * The calls of the turn that is ending its hold on `taskId`'s calls, for the turn `seq` that begins: those the agent
+   * never finished, which Latch closed with that turn. Only the turn just before, so an ID an agent uses again later is
+   * a new call's.
+   */
+  private leftTools(taskId: string, seq: number): { left?: Map<string, ToolState> } {
+    const before = this.tools.get(taskId)
+    if (!before || before.seq !== seq - 1) return {}
+    const left = new Map([...before.calls].filter(([, state]) => state.final !== undefined && !state.coalescedSubagent).slice(0, 256))
+    return left.size ? { left } : {}
+  }
+
+  /**
+   * A report of a call the turn before left unfinished, arriving in this turn: an update (never a `tool_call`, which
+   * begins a call) that names an ID this turn has not used. It describes what happened then, so it goes to that call's
+   * own row, as it does when it arrives between two turns; this turn gets no row for it and its reply is not ended.
+   * Returns whether the report was one. A `tool_call` with such an ID begins a call of this turn, and the earlier one is
+   * no longer waited for.
+   */
+  private lateToolReport(task: AcpTask, fields: ToolFields, created: boolean): boolean {
+    const tools = this.tools.get(task.summary.id)
+    const state = tools?.left?.get(fields.toolCallId)
+    if (!tools || !state || tools.calls.has(fields.toolCallId)) return false
+    if (created) {
+      tools.left!.delete(fields.toolCallId)
+      return false
+    }
+    mergeTool(state, fields, this.now())
+    // Settled by the agent itself: an ID used again from here on is another call.
+    if (state.status === 'completed' || state.status === 'failed') tools.left!.delete(fields.toolCallId)
+    const index = task.messages.findLastIndex(existing => existing.id === state.id)
+    // Its row is gone (the session was cut back): there is nothing of that turn left to bring up to date.
+    if (index < 0) return true
+    task.messages[index] = toolMessage(state)
+    this.touch(task, 'soon', { staticUnchanged: true })
+    this.mark(task.summary.id, { keepCaches: true })
+    this.notify(task.summary.id)
+    return true
+  }
+
   /** Replaces the row with the same ID (rows are appended, so it is searched from the end) and returns the one replaced. */
   private upsert(task: AcpTask, item: Message): StoredRow | undefined {
     const index = task.messages.findLastIndex(existing => existing.id === item.id)
     if (index < 0) {
+      task.messages.push(item)
+      return undefined
+    }
+    const replaced = task.messages[index]
+    task.messages[index] = item
+    return replaced
+  }
+
+  /**
+   * A call's row, made or brought up to date. A row that is new ends the reply written so far, which then stands before
+   * it: so a call first heard of through an update (or a picture's row made by one) is placed as one announced by a
+   * `tool_call` is, which `applyTool` ends the reply for itself. An update that makes no row (more of a call already
+   * shown, a subagent's call folded into the subagent's own row) leaves the reply open.
+   */
+  private placeToolRow(task: AcpTask, run: Run | undefined, item: Message): StoredRow | undefined {
+    const index = task.messages.findLastIndex(existing => existing.id === item.id)
+    if (index < 0) {
+      if (run?.segment) this.settleSegment(run, task, 'completed')
       task.messages.push(item)
       return undefined
     }
@@ -12713,6 +12776,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
    * line on the row. Returns false for an ordinary update without a picture.
    */
   private applyImageTool(task: AcpTask, run: Run | undefined, fields: ToolFields, created: boolean): boolean {
+    // Asked before the state is made below: whether this report is the first heard of the call.
+    const first = !this.tools.get(task.summary.id)?.calls.has(fields.toolCallId)
     this.toolState(task, fields.toolCallId).imageGeneration = true
     const pictureOf = (item: unknown) => {
       const parsed = toolContent.safeParse(item)
@@ -12742,9 +12807,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
       this.applyTool(task, run, noted(IMAGE_BACKLOG), created)
       return true
     }
-    // Running until its picture is kept: the update that settles it is applied with the picture.
+    // Running until its picture is kept: the update that settles it is applied with the picture. A call first heard of
+    // through that very update gets its row now too, where the picture belongs among what the turn has said.
     const { status, ...waiting } = rest
-    if (created || status === 'in_progress') this.applyTool(task, run, waiting, created)
+    if (created || first || status === 'in_progress') this.applyTool(task, run, waiting, created)
     return true
   }
 
@@ -12797,9 +12863,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
     live?: Live,
     rawUpdate?: Record<string, unknown> & { sessionUpdate: string },
   ): void {
-    // A call first heard of through an update gets its row now as well: the reply said before it ends there too.
-    const first = created || !this.tools.get(task.summary.id)?.calls.has(fields.toolCallId)
-    if (first && run?.segment) this.settleSegment(run, task, 'completed')
+    // A `tool_call` begins a step of the turn, so the reply said before it ends here, as it always has; also for a
+    // subagent's call that is shown on the subagent's row. An update ends it only by making a row (`placeToolRow`).
+    if (created && run?.segment) this.settleSegment(run, task, 'completed')
     const state = this.toolState(task, fields.toolCallId)
     // More output of a call already running, and nothing else, as a command prints: see `lag`.
     const progress = !created && this.batchable(run) && streaming(state) && outputOnly(fields, rawUpdate)
@@ -12831,11 +12897,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const askedOnParent = state.awaiting > 0 || state.decision !== undefined
     if (subCall && live && this.applySubagentCall(live, task, run, undefined, mergedFields, subCall)) {
       if (!askedOnParent) state.coalescedSubagent = true
-      else this.upsert(task, toolMessage(state))
+      else this.placeToolRow(task, run, toolMessage(state))
     } else if (!state.coalescedSubagent || askedOnParent) {
       if (run && !run.reactivePhase) this.noteParentPromptOutput(run, 'tool')
       row = toolMessage(state)
-      replaced = this.upsert(task, row)
+      replaced = this.placeToolRow(task, run, row)
     }
     if (
       this.selection.profile?.reactiveSubagentWakeup

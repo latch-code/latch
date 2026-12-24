@@ -57,13 +57,20 @@ const step: Arbitrary<Step> = gen.freq<Step>(
   ],
 )
 
+/**
+ * A call's ID in a turn. An agent may use an ID again in a later turn, and here every other turn does. Not the very
+ * next one: an update that names a call the turn before left unfinished is that call's late report, which has cases of
+ * its own below.
+ */
+const callId = (turn: number, call: number) => `call_${turn % 2 ? 'a' : 'b'}${call}`
+
 /** The script as the agent plays it. A call is reported before it is updated: an update of a call not yet made is one. */
-function wire(steps: readonly Step[]): unknown[] {
+function wire(steps: readonly Step[], turn: number): unknown[] {
   const made = new Set<number>()
   return steps.map(item => {
     if (item.kind === 'say') return { say: item.text, ...(item.messageId ? { messageId: item.messageId } : {}) }
     if (item.kind === 'think') return { think: item.text }
-    const toolCallId = `call_${item.call}`
+    const toolCallId = callId(turn, item.call)
     if (item.kind === 'call' && !made.has(item.call)) {
       made.add(item.call)
       return { tool: { toolCallId, title: item.title, kind: 'read', status: item.status } }
@@ -101,6 +108,99 @@ describe('property: the rows a turn leaves', () => {
     expect(detail.messages.slice(1).map(row => (row.role === 'tool' ? row.id : row.text))).toEqual(['before ', 'tool:1:call_1', 'after'])
   })
 
+  /** The rows after the last message a person sent: a tool's by its ID, a subagent's as `subagent`, a reply's by its text. */
+  const shape = (detail: DriverTaskDetail) =>
+    detail.messages
+      .slice(detail.messages.findLastIndex(row => row.role === 'user') + 1)
+      .map(row => (row.subagent ? 'subagent' : row.role === 'tool' ? row.id : row.text))
+  const output = (text: string) => [{ type: 'content', content: { type: 'text', text } }]
+
+  it('sends a late report of a call the turn before left unfinished to that call’s own row, and leaves this turn’s reply whole', async () => {
+    const agent = await fakeAgent()
+    const bridge = await agent.open()
+    // The turn ends while the job runs: Latch closes its row, the result unknown.
+    const sessionId = await agent.start(
+      bridge,
+      script([{ tool: { toolCallId: 'job_9', title: 'Long job', kind: 'execute', status: 'in_progress' } }, { say: 'started' }]),
+    )
+    const first = await settled(bridge, sessionId)
+    expect(first.messages.find(row => row.id === 'tool:1:job_9')).toMatchObject({ state: 'failed' })
+    // The job's end arrives in the middle of the next turn's sentence.
+    await agent.prompt(
+      bridge,
+      sessionId,
+      script([
+        { say: 'The answer ' },
+        { update: { toolCallId: 'job_9', status: 'completed', content: output('job done') } },
+        { say: 'is 42' },
+      ]),
+    )
+    const second = await settled(bridge, sessionId)
+    expect(shape(second)).toEqual(['The answer is 42'])
+    expect(second.messages.filter(row => row.role === 'tool').map(row => [row.id, row.state])).toEqual([['tool:1:job_9', 'completed']])
+    expect(second.messages.find(row => row.id === 'tool:1:job_9')?.tool?.output).toBe('job done')
+    // Settled now: the same ID in an update from here on is another call, first heard of then, with a row of its turn.
+    await agent.prompt(
+      bridge,
+      sessionId,
+      script([{ say: 'again ' }, { update: { toolCallId: 'job_9', status: 'completed' } }, { say: 'done' }]),
+    )
+    expect(shape(await settled(bridge, sessionId))).toEqual(['again ', 'tool:3:job_9', 'done'])
+  })
+
+  it('takes a tool_call that names a call the turn before left unfinished as a call of this turn', async () => {
+    const agent = await fakeAgent()
+    const bridge = await agent.open()
+    const open = { toolCallId: 'call_1', title: 'Job', kind: 'execute', status: 'in_progress' }
+    const sessionId = await agent.start(bridge, script([{ tool: open }]))
+    await settled(bridge, sessionId)
+    await agent.prompt(
+      bridge,
+      sessionId,
+      script([{ say: 'next ' }, { tool: open }, { update: { toolCallId: 'call_1', status: 'completed' } }, { say: 'done' }]),
+    )
+    const detail = await settled(bridge, sessionId)
+    expect(shape(detail)).toEqual(['next ', 'tool:2:call_1', 'done'])
+    // The earlier call stays as its turn left it.
+    expect(detail.messages.filter(row => row.role === 'tool').map(row => [row.id, row.state])).toEqual([
+      ['tool:1:call_1', 'failed'],
+      ['tool:2:call_1', 'completed'],
+    ])
+  })
+
+  it('does not end the reply for an update that makes no row: a subagent’s call first heard of in this turn, folded into its row', async () => {
+    const env = { FAKE_ACP_CONFIG: 'options', FAKE_ACP_MODES: 'plan,default,auto-edit,auto,yolo', FAKE_ACP_INITIAL_MODE: 'default' }
+    const agent = await fakeAgent(env, {}, { presetId: 'qwen' })
+    const bridge = await agent.open()
+    // A subagent begun by the session's own call, which is shown as the subagent and has no row of its own. It works on
+    // in the background when the turn ends.
+    const task = {
+      toolCallId: 'call_t',
+      name: 'Task',
+      title: 'Task',
+      kind: 'other',
+      rawInput: { description: 'helper', prompt: 'look around', run_in_background: true },
+    }
+    const sessionId = await agent.start(
+      bridge,
+      script([{ say: 'starting ' }, { tool: { ...task, status: 'in_progress' } }, { say: 'it runs' }]),
+    )
+    const first = await settled(bridge, sessionId)
+    expect(shape(first)).toEqual(['starting ', 'subagent', 'it runs'])
+    // Its end is reported in the next turn, in the middle of a sentence: this turn has not heard of the call, and the
+    // report goes to the subagent's row, which is there already.
+    await agent.prompt(
+      bridge,
+      sessionId,
+      script([{ say: 'one ' }, { update: { ...task, status: 'failed', content: output('gave up') } }, { say: 'two' }]),
+    )
+    const second = await settled(bridge, sessionId)
+    expect(shape(second)).toEqual(['one two'])
+    const rows = second.messages.filter(row => row.subagent)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.subagent).toMatchObject({ status: 'failed' })
+  })
+
   it(
     'keep the reply once and in order around every tool call, leave no call open, and read back from disk the same',
     { timeout: 60_000 },
@@ -111,10 +211,10 @@ describe('property: the rows a turn leaves', () => {
       let turn = 0
 
       const play = async (steps: Step[]): Promise<void> => {
-        const prompt = script(wire(steps))
+        turn++
+        const prompt = script(wire(steps, turn))
         if (sessionId === undefined) sessionId = await agent.start(bridge, prompt)
         else await agent.prompt(bridge, sessionId, prompt)
-        turn++
         const detail: DriverTaskDetail = await settled(bridge, sessionId)
         expect(detail.summary.status).toBe('idle')
         const from = detail.messages.findLastIndex(row => row.role === 'user')
@@ -129,9 +229,9 @@ describe('property: the rows a turn leaves', () => {
         // One row for each call, after everything said before the call was first reported and before anything said later.
         const calls = [...new Set(steps.flatMap(item => (item.kind === 'call' || item.kind === 'update' ? [item.call] : [])))]
         const tools = rows.filter(row => row.role === 'tool')
-        expect(tools.map(row => row.id).toSorted()).toEqual(calls.map(id => `tool:${turn}:call_${id}`).toSorted())
+        expect(tools.map(row => row.id).toSorted()).toEqual(calls.map(id => `tool:${turn}:${callId(turn, id)}`).toSorted())
         for (const id of calls) {
-          const at = rows.findIndex(row => row.id === `tool:${turn}:call_${id}`)
+          const at = rows.findIndex(row => row.id === `tool:${turn}:${callId(turn, id)}`)
           const first = steps.findIndex(item => (item.kind === 'call' || item.kind === 'update') && item.call === id)
           expect(said(rows.slice(0, at))).toBe(
             steps

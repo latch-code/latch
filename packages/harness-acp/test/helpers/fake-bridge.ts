@@ -45,10 +45,10 @@ async function activate(plugin: HarnessPlugin): Promise<HarnessDriver> {
 
 /**
  * The fake ACP agent behind the real driver, in fresh directories that go when the test ends. `env` are the agent's
- * `FAKE_ACP_*` switches; every bridge `open` returns is closed with the test, after which the same data can be opened
- * again as a restarted Host would.
+ * `FAKE_ACP_*` switches; `definition` makes it a preset's agent, read through that preset's profile; every bridge `open`
+ * returns is closed with the test, after which the same data can be opened again as a restarted Host would.
  */
-export async function fakeAgent(env: Record<string, string> = {}, options: AcpAgentOptions = {}) {
+export async function fakeAgent(env: Record<string, string> = {}, options: AcpAgentOptions = {}, definition: { presetId?: string } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'latch-acp-fake-'))
   onTestFinished(() => rm(root, { recursive: true, force: true }))
   const workspace = join(root, 'workspace')
@@ -70,6 +70,7 @@ export async function fakeAgent(env: Record<string, string> = {}, options: AcpAg
         args: [FAKE_ACP_AGENT],
         enabled: true,
         env: { FAKE_ACP_STATE: join(root, 'agent-state.json'), FAKE_ACP_LOG: logFile, ...env },
+        ...definition,
       },
       {
         ...FAST,
