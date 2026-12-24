@@ -45,6 +45,12 @@ export interface AcpAgentOptions {
    */
   log?: LogSink
   /**
+   * The owner's switch for the protocol trace (`wires/trace.ts`): each agent process's lines are recorded, redacted and
+   * without their content, in a file of its own under `traces/` in the driver's data directory. Off unless set: the
+   * start script sets it from `LATCH_HARNESS_TRACE=1`. Never for a session that carries attachments.
+   */
+  protocolTrace?: boolean
+  /**
    * Starts only a definition this Mac confirmed (`AgentRecord.confirmedCommand`); one saved before confirmations is
    * refused (409 `harness-unconfirmed`) until it is confirmed once. The Host sets it; drivers built in tests may not.
    */
@@ -148,6 +154,7 @@ export interface ResolvedOptions {
   restartDelayMs: number
   maxProcesses?: number
   log: LogSink
+  protocolTrace: boolean
   requireConfirmedCommand: boolean
   readQuota?: AcpAgentOptions['readQuota']
   readTurnUsage?: AcpAgentOptions['readTurnUsage']
@@ -168,6 +175,7 @@ export function resolveOptions(options: AcpAgentOptions = {}): ResolvedOptions {
   }
   return {
     requireConfirmedCommand: options.requireConfirmedCommand === true,
+    protocolTrace: options.protocolTrace === true,
     // Only where the reader can run: a packaged Host without the SDK reads nothing and advertises nothing of it.
     claudeStore: options.claudeStore === true && claudeStoreAvailable(),
     cancelGraceMs: pick(options.cancelGraceMs, 30_000),

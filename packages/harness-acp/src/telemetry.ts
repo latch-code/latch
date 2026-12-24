@@ -6,9 +6,9 @@ import type { ExitInfo, WriteBacklog } from './wires/process.ts'
 export type ProcessPurpose = 'turn' | 'warm-up' | 'session' | 'auxiliary'
 /** How an agent session came to be on a process. */
 export type SessionOpening = 'new' | 'resumed' | 'loaded' | 'forked' | 'carried'
-export type TurnOutcome = 'completed' | 'failed' | 'cancelled' | 'interrupted'
+type TurnOutcome = 'completed' | 'failed' | 'cancelled' | 'interrupted'
 /** How an ask ended: a person's answer, Latch closing it for nobody (`cancelled`), the agent taking it back, or its process ending. */
-export type ApprovalResult = 'allowed' | 'rejected' | 'expired' | 'cancelled' | 'withdrawn' | 'process-ended'
+type ApprovalResult = 'allowed' | 'rejected' | 'expired' | 'cancelled' | 'withdrawn' | 'process-ended'
 
 /**
  * What a log line is about, for a Host that indexes its log. `harness` is the definition's ID and `session` the key of

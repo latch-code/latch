@@ -376,6 +376,7 @@ import {
 import { editableRow, editableSubagent, type RowDraft, type StoredRow } from './rows.ts'
 import type { AccountBindingRecord, AgentHealth, AgentRecord, ResolvedOptions } from './types.ts'
 import { Telemetry, type ProcessPurpose, type SessionOpening } from './telemetry.ts'
+import { ProtocolTrace } from './wires/trace.ts'
 import { assertVersion, compareVersions, knownVersion } from './version.ts'
 
 interface RowSnapshot {
@@ -464,6 +465,8 @@ interface Live {
   /** When its start began, in clock milliseconds, and how long it took to the end of its handshake. */
   startedAt: number
   handshakeMs?: number
+  /** Its protocol trace, where the owner turned tracing on (`AcpAgentOptions.protocolTrace`). */
+  trace?: ProtocolTrace
   /** Attachment input went to the wire, even if its acknowledgment was lost and no message records it. */
   receivedAttachments?: true
   /** What the agent's answer to initialize said beside ACP's fields, for a profile that reads it (Grok's models). */
@@ -1301,6 +1304,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readonly redact: (text: string) => string
   /** The lines for the ordinary life of this definition's processes and turns. */
   private readonly telemetry: Telemetry
+  /** Traces still being written, for `close` to wait on. */
+  private readonly traces = new Set<ProtocolTrace>()
   /** Every gateway token a process of this runtime was given, so that none is repeated in what it says. */
   private readonly tokens = new Set<string>()
   private readonly permanentTokens = new Set<string>()
@@ -1746,6 +1751,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       await this.stopAll()
       await Promise.allSettled([...this.spawning.values()])
       await this.stopAll()
+      // What the stopped processes last said is on disk before the driver is closed.
+      await Promise.all([...this.traces].map(trace => trace.settled()))
       await Promise.allSettled([...this.creating.values()].map(entry => entry.promise))
       await Promise.allSettled([...this.forgetting.values()])
       await Promise.all(runs.map(run => run.done))
@@ -4762,7 +4769,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     try {
       if (attachments.length) {
         run.sensitiveOutput = true
-        live.receivedAttachments = true
+        this.attachmentsReach(live)
       }
       const timeoutMs = Math.min(this.limits.requestTimeoutMs, STEER_TIMEOUT_MS)
       const result = this.selection.profile?.promptSteer
@@ -8359,7 +8366,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         return
       }
       this.assertGatewayThinking(task)
-      if (run.attachments?.length) binding.live.receivedAttachments = true
+      if (run.attachments?.length) this.attachmentsReach(binding.live)
       if (binding.live.receivedAttachments) run.sensitiveOutput = true
       if (run.recordConsultationGuard) {
         this.verifyConsultation(run.taskId, binding)
@@ -9920,6 +9927,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     let live!: Live
     let wire: AgentWire
     const startedAt = this.clock()
+    const trace = this.openTrace(key)
     const selectedModel = savedModel && gateway?.models.includes(savedModel) ? savedModel : route?.model
     const savedEffort = moving
       ? undefined
@@ -9947,6 +9955,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           redact: this.redact,
           log: this.limits.log,
           backlog: waiting => this.telemetry.writeBacklog(key, waiting),
+          ...(trace ? { trace } : {}),
         },
         {
           request: (method, params, id) => this.onRequest(live, method, params, id),
@@ -9973,6 +9982,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       )
     } catch (error) {
       gateway?.close()
+      if (trace) this.endTrace(trace, { code: null, signal: null })
       const detail = clip(this.redact(message(error)), 1000)
       // A warm-up that could not start is not the Harness's status: the next turn tries again and says why.
       if (!this.warming.has(key) || this.runs.has(key)) {
@@ -9985,12 +9995,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // A token outlives neither its process nor a change to the service it names.
       void wire.exited.then(() => gateway.close())
     }
+    if (trace) void wire.exited.then(info => this.endTrace(trace, info))
     live = {
       key,
       ...(confirmed.account && confirmed.account !== this.agent.id ? { account: confirmed.account } : {}),
       ...(this.warming.has(key) && !this.runs.has(key) ? { warmOnly: true as const } : {}),
       wire,
       startedAt,
+      ...(trace ? { trace } : {}),
       ...(cacheDirectory ? { commandCache: { directory: cacheDirectory, confirmed: structuredClone(confirmed), ordinal: 0 } } : {}),
       ...(gateway ? { gateway } : {}),
       ...(delivered?.sessionMeta ? { gatewayMeta: delivered.sessionMeta } : {}),
@@ -10155,6 +10167,37 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (!info.stderr) this.limits.log(`${name} 会话 ${key} 启动失败：${clip(detail, 300)}`)
       throw new AppError(503, 'agent-start-failed', `${name} 启动失败：${detail}${info.stderr ? '。错误输出已记入日志。' : ''}`)
     }
+  }
+
+  /**
+   * The protocol trace of the process about to start for `key`, when the owner turned tracing on. None for a session
+   * that carries attachments, as its stderr is never logged; none for the wires that exchange no lines with their
+   * process (Claude's SDK holds the pipes itself, OpenCode is spoken to over HTTP).
+   */
+  private openTrace(key: string): ProtocolTrace | undefined {
+    const wire = this.selection.profile?.wire
+    if (!this.limits.protocolTrace || wire === 'claude' || wire === 'opencode') return undefined
+    const task = this.state.tasks[key]
+    if (this.runs.get(key)?.attachments?.length || task?.messages.some(message => message.attachments?.length)) return undefined
+    const trace = new ProtocolTrace({
+      directory: join(this.options.dataDir, 'traces'),
+      redact: this.redact,
+      log: this.limits.log,
+      start: { harness: this.agent.id, session: key },
+    })
+    this.traces.add(trace)
+    return trace
+  }
+
+  private endTrace(trace: ProtocolTrace, info: { code: number | null; signal: string | null }): void {
+    trace.exit(info)
+    void trace.settled().then(() => this.traces.delete(trace))
+  }
+
+  /** Attachment input is about to go to this process: its stderr is no longer logged, and its trace ends here. */
+  private attachmentsReach(live: Live): void {
+    live.receivedAttachments = true
+    live.trace?.stop('attachments')
   }
 
   private noteStartFailure(key: string, error: unknown): void {

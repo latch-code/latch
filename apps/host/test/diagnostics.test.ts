@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { readdir } from 'node:fs/promises'
+import { join } from 'node:path'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { describe, expect, it } from 'vitest'
 import type { HarnessInfo, PluginInfo } from '@latch-code/protocol'
@@ -374,4 +376,34 @@ describe('诊断导出 from a real Host', () => {
       await t.close()
     }
   }, 60_000)
+
+  it('records a Harness’s protocol trace only for the person who started the Host with the switch', async () => {
+    const run = async (harnessTrace: boolean) => {
+      const t = await startTestHost(harnessTrace ? { harnessTrace } : {})
+      try {
+        const desktop = await t.enroll({ listener: 'unix' })
+        await desktop.confirmedJson('agents', {
+          body: { id: 'traced-agent', name: 'Traced Agent', command: process.execPath, args: [FAKE_ACP_AGENT], env: {} },
+        })
+        const { sessionId } = (await (
+          await desktop.confirmed('tasks', { body: { prompt: 'echo 你好', requestId: randomUUID(), harnessId: 'traced-agent' } })
+        ).json()) as { sessionId: string }
+        await expect
+          .poll(
+            async () => ((await (await desktop.request(`tasks/${sessionId}`)).json()) as { summary: { status: string } }).summary.status,
+            {
+              timeout: 30_000,
+            },
+          )
+          .toBe('idle')
+        return await readdir(join(t.dataDir, 'harnesses', 'traced-agent', 'traces')).catch(() => undefined)
+      } finally {
+        await t.close()
+      }
+    }
+    expect(await run(false)).toBeUndefined()
+    const files = await run(true)
+    expect(files).toHaveLength(1)
+    expect(files![0]).toMatch(/\.jsonl$/u)
+  }, 90_000)
 })

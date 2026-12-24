@@ -2,6 +2,7 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child
 import type { Socket } from 'node:net'
 import type { Readable, Writable } from 'node:stream'
 import { timedSync } from '@latch-code/core/node-kit'
+import type { TraceSink } from './trace.ts'
 
 export interface ExitInfo {
   code: number | null
@@ -63,6 +64,11 @@ export interface SpawnSpec {
    * process as `stalled`, which until then gave no sign.
    */
   backlog?(waiting: WriteBacklog): void
+  /**
+   * The owner's opt-in protocol trace of this process (`trace.ts`): handed every line Latch writes to the process and
+   * every line read from it, where the wire exchanges lines at all. It keeps their structure and none of their content.
+   */
+  trace?: TraceSink
 }
 
 /** `queued` and `limit` in the characters the queue is counted in; `blockedMs` since the agent last took everything. */
@@ -352,6 +358,7 @@ export class AgentProcess {
     const line = `${JSON.stringify(message)
       .replace(/\u2028/g, '\\u2028')
       .replace(/\u2029/g, '\\u2029')}\n`
+    this.spec.trace?.line('out', line)
     if (this.blocked) {
       this.queue.push(line)
       this.queued += line.length
@@ -509,6 +516,7 @@ export class AgentProcess {
     let text = raw.toString('utf8')
     if (text.endsWith('\r')) text = text.slice(0, -1)
     if (!text.trim()) return
+    this.spec.trace?.line('in', text)
     let message: unknown
     try {
       message = timedSync('agent.line', () => JSON.parse(text) as unknown, raw.length)
