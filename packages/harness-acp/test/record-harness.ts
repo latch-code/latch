@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { AGENT_PRESETS } from '@latch-code/protocol'
-import { RECORD_SCENARIOS } from '@latch-code/testkit'
+import { RECORD_SCENARIOS, recordStderrName } from '@latch-code/testkit'
 import { personCommandDirectories, resolveCommand, setCommandSearch } from '../src/index.ts'
 import { handshakeTable, recordInstalledHandshakes, recordPreset, recordTarget } from './helpers/record.ts'
 
@@ -20,9 +20,11 @@ const USAGE = `用法：pnpm harness:record -- --harness <预设> --scenario <�
 在只能连接本地假模型服务的沙箱里启动这台电脑上安装的 Agent，按场景操作一遍并记录 ACP 帧。
 Agent 用一个临时的家目录；沙箱只放行到假模型服务端口的连接（本机其他端口可能是通往外网的代理，也挡住），并挡住你家目录里的钥匙串文件与各 Agent 的登录目录。没有沙箱，或沙箱没挡住外部连接或本机其他端口时拒绝运行。自己在本机另开端口通信的 Agent 因此无法这样录制。
 结果经过规范化与脱敏，写到 --out（默认一个新的临时目录），由人读过后再移入 packages/testkit/fixtures/replay/。
+Agent 的标准错误改写后写在同一目录的 <预设>-<场景>.stderr.local-only.txt：只供在这台电脑上阅读，不是 fixture，不要提交。
 --env 与 --home-file 告诉 Agent 去用假模型服务，值里的 {{MODEL_ORIGIN}} 换成它的地址（如 http://127.0.0.1:端口）。
 
-handshake 场景只做一次「测试启动」：不开会话、不发提示词、不登录，也不启动假模型服务，沙箱不放行任何网络连接，所以不需要 --env 与 --home-file。
+handshake 场景只做一次「测试启动」：不开会话、不发提示词、不登录，也不启动假模型服务，沙箱不放行任何网络地址（本机 unix 套接字照旧放行），所以不需要 --env 与 --home-file。
+它的答复只留 Latch 读取的字段，文字写成占位符（Agent 名字与版本、登录方式的 id 与 type 除外）。
 --all 对每个已安装的预设录一遍 handshake，没安装的跳过，写到 <目录>/<预设>/handshake.ndjson，最后列出结果。
 
 预设：${AGENT_PRESETS.map(preset => preset.id).join('、')}
@@ -75,6 +77,7 @@ async function main(): Promise<void> {
         ? `已录制 ${recorded} 个，写在 ${outDir}。逐个读过后再把 <预设>/handshake.ndjson 移入 packages/testkit/fixtures/replay/<预设>/。`
         : '没有录到任何握手。',
     )
+    console.log(`${outDir} 里的 *.stderr.local-only.txt 是各 Agent 的标准错误（已改写），只供在这台电脑上阅读，不要提交。`)
     if (rows.some(row => row.failed)) process.exitCode = 1
     return
   }
@@ -96,6 +99,7 @@ async function main(): Promise<void> {
     cleanups,
   })
   console.log(`已写入 ${path}。读过后再移入 packages/testkit/fixtures/replay/${preset.id}/${scenario}.ndjson。`)
+  console.log(`${join(outDir, recordStderrName(preset.id, scenario))} 是 Agent 的标准错误（已改写），只供在这台电脑上阅读，不要提交。`)
 }
 
 main()

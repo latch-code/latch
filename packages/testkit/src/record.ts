@@ -2,9 +2,9 @@
  * Records a scenario from a real agent, for the owner of this computer to run by hand (`pnpm harness:record`): the real
  * ACP driver plays the scenario while `fixtures/record-tee.mjs` starts the agent in a sandbox with a home of
  * its own and writes every frame. Its only network connections are to the fake model services' port on this computer, so
- * neither a host elsewhere nor a local proxy is reachable; local sockets stay open. A scenario with no model turn
- * (`handshake`) starts no model service and its sandbox allows no connection at all. The result is normalised and
- * redacted, and written to a directory for a person to read before it joins the fixtures.
+ * neither a host elsewhere nor a local proxy is reachable; local unix sockets stay open. A scenario with no model turn
+ * (`handshake`) starts no model service and its sandbox allows no network address at all, only those sockets. The result
+ * is normalised and redacted, and written to a directory for a person to read before it joins the fixtures.
  */
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
@@ -15,8 +15,11 @@ import type { AgentProbeResult } from '@latch-code/protocol'
 import { startFakeModels, type FakeReply } from './fake-models.ts'
 import {
   formatTranscript,
+  namesThisComputer,
   playScenario,
   sanitizeEntries,
+  sanitizeHandshake,
+  sanitizeText,
   type LogicalFrame,
   type ReplayEntry,
   type ScenarioBridge,
@@ -25,6 +28,8 @@ import {
 } from './replay.ts'
 
 export const RECORD_TEE: string = fileURLToPath(new URL('../fixtures/record-tee.mjs', import.meta.url))
+/** The first line of the error output a recording leaves: what the file is, in the words of the command that wrote it. */
+const STDERR_NOTE = '# Agent 的标准错误，已按录制规则改写。只供在这台电脑上阅读，不是 fixture，不要提交。'
 const SANDBOX_EXEC = '/usr/bin/sandbox-exec'
 
 /** The scenarios a recording can play, with what the fake model answers in each; none: the scenario has no model turn. */
@@ -61,7 +66,8 @@ export const RECORD_SCENARIOS: Record<string, { steps: ScenarioStep[]; replies: 
 
 /**
  * Connections only to `port` on this computer, the fake model services': any other loopback port may be a proxy off it.
- * Without a port, no connection at all. Nothing from the keychain or the real home's agent logins.
+ * Without a port, to no network address at all. Local unix sockets stay open in both. Nothing from the keychain or the
+ * real home's agent logins.
  */
 export function sandboxProfile(realHome: string, port?: number): string {
   const denied = [
@@ -180,10 +186,20 @@ export interface RecordInput {
   open: (input: RecordPlace) => Promise<ScenarioBridge>
   /** For the `handshake` scenario: runs the driver's launch test on a definition around the tee. */
   probe?: (input: RecordPlace) => Promise<AgentProbeResult>
-  /** Tests only: a sandbox-exec to use instead of the system's. */
-  sandboxExec?: string
+  /**
+   * For the `handshake` scenario: what the driver's schema reads of an answer to `initialize`, its texts as placeholders
+   * (`sanitizeHandshake`). A handshake is not recorded without it.
+   */
+  readInitialize?: (answer: unknown) => unknown
+  /**
+   * Tests only, and honoured only inside a test run: a stand-in for the system's sandbox-exec, on any system. What
+   * stands in keeps nothing off the network, so it is only ever put around the test kit's fake agents.
+   */
+  testOnlySandbox?: string
   /** Tests only: the home whose agent logins the sandbox hides; the person's own by default. */
   realHome?: string
+  /** Tests only: the names a recording must not keep; this computer's person and host by default. */
+  computer?: { user: string; host: string }
 }
 
 export interface Recording {
@@ -193,22 +209,30 @@ export interface Recording {
   probe?: AgentProbeResult
 }
 
-/** Records one scenario and returns where the transcript went. Refuses without the macOS sandbox. */
-export async function recordHarness(input: RecordInput): Promise<Recording> {
-  const sandboxExec = input.sandboxExec ?? SANDBOX_EXEC
-  if (process.platform !== 'darwin' || !existsSync(sandboxExec))
-    throw new Error('recording needs the macOS sandbox (sandbox-exec), which keeps the agent off the network; refusing without it')
-  return recordThroughTee({ ...input, sandboxExec })
-}
+/** What a recording leaves beside a transcript for its owner to read here: the agent's error output, never a fixture. */
+export const recordStderrName = (harness: string, scenario: string): string => `${harness}-${scenario}.stderr.local-only.txt`
 
 /**
- * The recording itself, once `recordHarness` has found the system's sandbox. Tests on a system without one call it with a
- * stand-in, and only ever around the fake agent: the tee still starts nothing the stand-in does not keep off the network.
+ * Records one scenario and returns where the transcript went. Refuses without the macOS sandbox: a real program is
+ * never started outside it. A test's stand-in (`testOnlySandbox`) takes the system sandbox's place only in a test run.
  */
-export async function recordThroughTee(input: RecordInput & { sandboxExec: string }): Promise<Recording> {
+export async function recordHarness(input: RecordInput): Promise<Recording> {
+  const standIn = input.testOnlySandbox
+  if (standIn !== undefined && process.env.VITEST !== 'true')
+    throw new Error('a stand-in for the sandbox is for tests around the fake agent; refusing it outside a test run')
+  if (standIn === undefined ? process.platform !== 'darwin' || !existsSync(SANDBOX_EXEC) : !existsSync(standIn))
+    throw new Error('recording needs the macOS sandbox (sandbox-exec), which keeps the agent off the network; refusing without it')
+  return recordThroughTee(input, standIn ?? SANDBOX_EXEC)
+}
+
+/** The recording itself, once `recordHarness` has settled which sandbox the tee starts the agent in. */
+async function recordThroughTee(input: RecordInput, sandboxExec: string): Promise<Recording> {
   const scenario = RECORD_SCENARIOS[input.scenario]
   if (!scenario) throw new Error(`unknown scenario ${input.scenario}; known: ${Object.keys(RECORD_SCENARIOS).join(', ')}`)
-  const sandboxExec = input.sandboxExec
+  // The launch test alone: what the agent answers is kept under the stricter rule, which needs the driver's reading.
+  const reduce = scenario.steps.some(step => step.step === 'probe') ? input.readInitialize : undefined
+  if (!reduce && scenario.steps.some(step => step.step === 'probe'))
+    throw new Error('a handshake is recorded only with the reading of its initialize answer (readInitialize)')
   const realHome = input.realHome ?? homedir()
   const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-record-')))
   const paths = {
@@ -229,6 +253,29 @@ export async function recordThroughTee(input: RecordInput & { sandboxExec: strin
   }
   await mkdir(input.outDir, { recursive: true })
   const log = join(root, 'frames.ndjson')
+  // Raw, in the run's own directory, which goes when the run ends; what is kept of it is rewritten first.
+  const rawStderr = join(root, 'agent-stderr.txt')
+  const user = input.computer?.user ?? userInfo().username
+  const host = input.computer?.host ?? hostname()
+  const shortHost = host.split('.')[0]!
+  const clean = {
+    workspace: paths.workspace,
+    home: paths.home,
+    others: {
+      [paths.dataDir]: '<data>',
+      [paths.tmpRoot]: '<tmp>',
+      [root]: '<root>',
+      ...(models ? { [models.origin]: '<model>' } : {}),
+      [realHome]: '/home/person',
+      // The system's temporary directory is the person's own on macOS; the recording's root inside it is replaced first.
+      [await realpath(tmpdir())]: '/tmp',
+      [tmpdir()]: '/tmp',
+    },
+    names: { [user]: 'person', [host]: 'host.invalid', [shortHost]: 'host' },
+    redact: input.redact,
+  }
+  /** Nothing that names this computer or its person may leave: a hit means the normalisation missed something. */
+  const local = (text: string) => namesThisComputer(text, { paths: [realHome, root], names: [user, host, shortHost] })
   const definition = {
     command: process.execPath,
     args: [RECORD_TEE],
@@ -240,7 +287,7 @@ export async function recordThroughTee(input: RecordInput & { sandboxExec: strin
       RECORD_ENV: JSON.stringify(Object.fromEntries(Object.entries(input.env ?? {}).map(([name, value]) => [name, fill(value)]))),
       RECORD_SANDBOX: sandboxExec,
       RECORD_PROFILE: sandboxProfile(realHome, models ? Number(new URL(models.origin).port) : undefined),
-      RECORD_STDERR: join(input.outDir, `${input.harness}-${input.scenario}.stderr.txt`),
+      RECORD_STDERR: rawStderr,
     },
   }
   const place: RecordPlace = { definition, dataDir: paths.dataDir, workspace: paths.workspace, tmpRoot: paths.tmpRoot }
@@ -266,6 +313,17 @@ export async function recordThroughTee(input: RecordInput & { sandboxExec: strin
       .split('\n')
       .filter(Boolean)
       .map(line => JSON.parse(line) as LogLine)
+    // The agent's error output, for the person recording to read here: rewritten as the transcript is, and not kept at
+    // all where it still names this computer. It is written whatever became of the run, since it says why one failed.
+    const raw = await readFile(rawStderr, 'utf8').catch(() => undefined)
+    if (raw !== undefined) {
+      const said = sanitizeText(raw, clean)
+      await writeFile(
+        join(input.outDir, recordStderrName(input.harness, input.scenario)),
+        `${STDERR_NOTE}\n${local(said) ? '(withheld: it still named this computer or its person after rewriting)\n' : said}`,
+        { mode: 0o600 },
+      )
+    }
     // The agent's home may hold what it wrote at startup, a login among it; only the transcript is kept.
     await rm(root, { recursive: true, force: true })
   }
@@ -287,24 +345,8 @@ export async function recordThroughTee(input: RecordInput & { sandboxExec: strin
     if (open?.type === 'expect_outbound')
       throw new Error(`the agent never answered ${open.frame.method}; such a handshake does not replay the same way twice`)
   }
-  const user = userInfo().username
-  const host = hostname()
-  const entries = sanitizeEntries(frames, {
-    workspace: paths.workspace,
-    home: paths.home,
-    others: {
-      [paths.dataDir]: '<data>',
-      [paths.tmpRoot]: '<tmp>',
-      [root]: '<root>',
-      ...(models ? { [models.origin]: '<model>' } : {}),
-      [realHome]: '/home/person',
-      // The system's temporary directory is the person's own on macOS; the recording's root inside it is replaced first.
-      [await realpath(tmpdir())]: '/tmp',
-      [tmpdir()]: '/tmp',
-    },
-    names: { [user]: 'person', [host]: 'host.invalid', [host.split('.')[0]!]: 'host' },
-    redact: input.redact,
-  })
+  const rewritten = sanitizeEntries(frames, clean)
+  const entries = reduce ? sanitizeHandshake(rewritten, reduce) : rewritten
   // Latch's own version changes with every release and says nothing of the agent; the fixtures match any.
   for (const entry of entries) {
     if (entry.type !== 'expect_outbound' || entry.frame.kind !== 'request' || entry.frame.method !== 'initialize') continue
@@ -331,17 +373,20 @@ export async function recordThroughTee(input: RecordInput & { sandboxExec: strin
       basis: [
         models
           ? `recorded on ${new Date().toISOString().slice(0, 10)} against the fake model services, in a sandbox that reaches only their port, with a home of its own`
-          : `recorded on ${new Date().toISOString().slice(0, 10)} from the launch test alone (no session, no login, no model), in a sandbox that allows no network connection, with a home of its own`,
-        'normalised: workspace, home, data and temporary paths, UUIDs in order, times from 2026-01-01, email addresses, the user and host name, account and credential fields; then redactSecrets',
+          : `recorded on ${new Date().toISOString().slice(0, 10)} from the launch test alone (no session, no login, no model), in a sandbox that allows no network address (local unix sockets only), with a home of its own`,
+        'normalised: workspace, home, data and temporary paths, UUIDs in order, times from 2026-01-01, email addresses, who an address is opened as and its query, the user and host name, account and credential fields; then redactSecrets',
+        ...(reduce
+          ? [
+              'the answer to initialize holds only the fields Latch reads, their texts as placeholders but the agent name and version and each login method id and type; every other text the agent sent is <account>',
+            ]
+          : []),
       ],
       steps: scenario.steps,
     },
     entries,
   }
   const text = formatTranscript(transcript)
-  // Nothing that names this computer's person may leave: a hit means the normalisation missed something.
-  for (const leak of [realHome, root, user.length >= 3 ? user : undefined].filter(Boolean) as string[])
-    if (text.includes(leak)) throw new Error('the transcript still holds a local path or the user name; nothing was written')
+  if (local(text)) throw new Error('the transcript still holds a local path, the user name or the host name; nothing was written')
   const path = join(input.outDir, `${input.harness}-${input.scenario}.ndjson`)
   await writeFile(path, text, { mode: 0o600 })
   if (models)

@@ -6,6 +6,7 @@ import { redactSecrets } from '@latch-code/core/node-kit'
 import { RECORD_TEE, recordHarness, type RecordInput, type Recording } from '@latch-code/testkit'
 import { createAcpAgentPlugin, type AgentRecord } from '../../src/index.ts'
 import { selectProfile } from '../../src/permission.ts'
+import { readInitializeAnswer } from './handshake-answer.ts'
 import { activate, openBridge, probeDefinition } from './replay.ts'
 
 type Cleanups = Array<() => Promise<void> | void>
@@ -64,6 +65,7 @@ export function recordPreset(input: {
     open: async ({ definition, dataDir, workspace, tmpRoot }) =>
       openBridge(await activate(createAcpAgentPlugin(around(preset, definition)), cleanups), { dataDir, workspace, tmpRoot }, cleanups),
     probe: ({ definition, dataDir, workspace }) => probeDefinition(around(preset, definition), { dataDir, workspace }),
+    readInitialize: readInitializeAnswer,
   })
 }
 
@@ -83,7 +85,7 @@ export interface HandshakeRow {
 /**
  * Records the handshake of every preset whose program `find` locates, one after another, and says what became of each.
  * Transcripts go to `<outDir>/<preset>/handshake.ndjson`, as the fixtures are laid out; the agents' error output stays
- * beside those directories.
+ * beside those directories, rewritten and named as local-only (`recordStderrName`).
  */
 export async function recordInstalledHandshakes(input: {
   presets: readonly AgentPreset[]
