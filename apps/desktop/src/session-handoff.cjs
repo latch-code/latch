@@ -385,6 +385,16 @@ function projectAgentReceipt(hostId, agentId, receipt) {
 }
 
 /**
+ * Whether the destination's Agent never took the delivery. `failed`, `cancelled` and `interrupted` are reported both for
+ * a delivery refused before it reached the Agent's chat and for a turn that ran there and then ended that way. The
+ * Host names the session only once the turn exists in the Agent's chat, so a receipt without one was never taken. One
+ * with a session ran: the work it did is there, and handing off again would do it twice.
+ */
+function neverTaken(result) {
+  return ['failed', 'cancelled', 'interrupted'].includes(result?.status) && !result.sessionId
+}
+
+/**
  * Main-process IPC handler for `latch:computers:cloud-handoff`.
  * Supports `inspect` (coalesced lightweight capability & on-demand repo key lookup) and `handoff` (explicitly
  * confirmed, idempotent creation of a Cloud Code Session or delivery to a Cloud Personal Agent).
@@ -524,7 +534,7 @@ function createSessionHandoffHandler({ senderOf, gestureOf, proxyFor, confirm, l
           if (!mark.agentId || json.targetAgentId !== mark.agentId) return { ok: true, outcome: 'unknown' }
           const receipt = projectAgentReceipt(mark.hostId, mark.agentId, json)
           if (!receipt.ok) return { ok: true, outcome: 'unknown' }
-          if (['failed', 'cancelled', 'interrupted'].includes(Reflect.get(receipt, 'status'))) {
+          if (neverTaken(receipt)) {
             await trail.unmark(sourceKey, mark.requestId).catch(() => {})
             return { ok: true, outcome: 'not-started' }
           }
@@ -666,8 +676,9 @@ function createSessionHandoffHandler({ senderOf, gestureOf, proxyFor, confirm, l
     }
     const updatePendingFromResult = (result, baselineOverride) => {
       if (!sourceKey) return result
-      // A delivery the destination refused or dropped was not handed off; one that runs, waits or finished was.
-      if (result.ok && trail && !['failed', 'cancelled', 'interrupted'].includes(result.status)) {
+      // A delivery the destination's Agent never took was not handed off; one that runs, waits, finished or failed
+      // after it started was.
+      if (result.ok && trail && !neverTaken(result)) {
         void trail
           .put({
             sourceKey,

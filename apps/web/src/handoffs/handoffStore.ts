@@ -103,7 +103,7 @@ function dropMark(sourceKey: string): boolean {
   return had
 }
 
-/** Mirrors what the desktop app writes when a destination confirms: nothing for a delivery its Agent failed or dropped. */
+/** Mirrors what the desktop app writes when a destination confirms: nothing for a delivery its Agent never took. */
 function noteHandedOff(record: PendingCloudHandoff): void {
   // No answer yet: the desktop app marks the source the same way, and that mark is what a restart still shows.
   if (record.state === 'unknown' || record.state === 'sending') {
@@ -127,7 +127,8 @@ function noteHandedOff(record: PendingCloudHandoff): void {
   if (record.state !== 'done' && record.state !== 'rejected') return
   if (marksBySource.get(record.sourceKey)?.requestId === record.requestId && dropMark(record.sourceKey)) emit()
   if (record.state !== 'done') return
-  if (record.status === 'failed' || record.status === 'cancelled' || record.status === 'interrupted') return
+  // Refused before the Agent took it: no session is named. A turn that ran there and then failed was handed off.
+  if ((record.status === 'failed' || record.status === 'cancelled' || record.status === 'interrupted') && !record.sessionId) return
   if (record.mode === 'agent' && !record.agentId) return
   const known = trailBySource.get(record.sourceKey)
   // The same handoff seen again (a reload, a late push) keeps its first time.

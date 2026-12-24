@@ -116,8 +116,8 @@ const COPY = defineCopy(
     discardRequest: '放弃',
     doneTitle: '目标云电脑已开始执行',
     doneCompletedTitle: '云端 Agent 已完成这一轮',
-    agentBusyOption: (name: string) => `${name}（正在执行）`,
-    agentBusy: (name: string) => `${name} 正在处理另一轮。它一次只接一轮，现在交接会被拒绝。等它停下，或换一位 Agent。`,
+    agentBusyOption: (name: string) => `${name}（有工作在执行）`,
+    agentBusy: (name: string) => `${name} 有工作正在执行。如果是它的聊天在处理另一轮，这次交接会被拒绝；可以等它停下，或换一位 Agent。`,
     waitingApprovalTitle: '云端 Agent 正在等待审批',
     failedTitle: '云端 Agent 执行未成功',
     doneCodeDetail: (name: string, hasSession: boolean) =>
@@ -224,9 +224,9 @@ const COPY = defineCopy(
     discardRequest: 'Discard',
     doneTitle: 'Started on cloud computer',
     doneCompletedTitle: 'The cloud Agent finished this turn',
-    agentBusyOption: (name: string) => `${name} (busy)`,
+    agentBusyOption: (name: string) => `${name} (work running)`,
     agentBusy: (name: string) =>
-      `${name} is busy with another turn. It takes one turn at a time, so a handoff now is refused. Wait for it to stop, or pick another Agent.`,
+      `${name} has work running. If its chat is in the middle of another turn, this handoff is refused; wait for it to stop, or pick another Agent.`,
     waitingApprovalTitle: 'Cloud Agent is waiting for approval',
     failedTitle: 'Cloud Agent did not succeed',
     doneCodeDetail: (name: string, hasSession: boolean) =>
@@ -622,7 +622,7 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
   // The desktop app knows a computer's background service only since it was last set up or looked at in this run.
   // What this device saw before stands in after a relaunch, so the row does not vanish and take a "not ready" with it.
   useEffect(() => {
-    if (shell.desktopComputers) rememberComputerStays(shell.desktopComputers.computers)
+    if (shell.desktopComputers) rememberComputerStays(shell.desktopComputers)
   }, [shell.desktopComputers])
   const rememberedStays = usePreferences().computerStays
   const staysStatus = selectedComputer?.systemdStatus ?? (effectiveHostId ? rememberedStays?.[effectiveHostId] : undefined)
@@ -750,12 +750,26 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
   >()
   const unconfirmedAt = trail?.unconfirmed && !locked ? trail.at : undefined
   const unconfirmedName = trail?.unconfirmed ? (trailComputer?.name ?? trail.hostName) : ''
+  // The question that may still say something: a later one, another conversation or "don't show again" retires it.
+  const asking = useRef(0)
   const verifyTrail = useCallback(() => {
+    const mine = ++asking.current
     setVerdict({ outcome: 'asking', name: unconfirmedName })
     void verifyCloudHandoff(sourceKey).then(outcome => {
+      if (asking.current !== mine) return
       setVerdict(outcome === 'arrived' || outcome === 'none' ? undefined : { outcome, name: unconfirmedName })
     })
   }, [sourceKey, unconfirmedName])
+  const dropVerdict = useCallback(() => {
+    asking.current += 1
+    setVerdict(undefined)
+  }, [])
+  const verdictOf = useRef(sourceKey)
+  useEffect(() => {
+    if (verdictOf.current === sourceKey) return
+    verdictOf.current = sourceKey
+    dropVerdict()
+  }, [sourceKey, dropVerdict])
   const verifyTrailRef = useRef(verifyTrail)
   useEffect(() => {
     verifyTrailRef.current = verifyTrail
@@ -978,7 +992,13 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
                 </Button>
               )}
               <Tooltip content={COPY.trailForgetTip}>
-                <Button size="xs" variant="ghost" onClick={() => forgetCloudHandoffTrail(sourceKey)}>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => {
+                    dropVerdict()
+                    forgetCloudHandoffTrail(sourceKey)
+                  }}>
                   {COPY.trailForget}
                 </Button>
               </Tooltip>
@@ -997,7 +1017,10 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
                 className="ui-input"
                 value={effectiveHostId}
                 disabled={locked}
-                onChange={event => setSelectedHostId(event.target.value)}>
+                onChange={event => {
+                  setSubmitError('')
+                  setSelectedHostId(event.target.value)
+                }}>
                 {locked && !remoteComputers.some(c => c.hostId === effectiveHostId) && (
                   <option value={effectiveHostId}>{record?.hostName ?? effectiveHostId}</option>
                 )}
@@ -1269,7 +1292,11 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
                   readOnly={locked}
                   placeholder={COPY.briefPlaceholder}
                   value={activeBrief}
-                  onChange={event => setBrief(event.target.value)}
+                  onChange={event => {
+                    // The refusals about the brief itself (a credential, a session reference) are answered by editing it.
+                    setSubmitError('')
+                    setBrief(event.target.value)
+                  }}
                 />
               </div>
 

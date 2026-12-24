@@ -889,6 +889,44 @@ describe('fetching an invitation over ssh', () => {
       owner.close()
     }
   })
+  it('ends a start that waits on the master’s forward as soon as the tunnel is closed', async () => {
+    const dir = await directory()
+    const master = join(dir, 'master')
+    const owner = createNetServer()
+    await new Promise<void>(resolve => owner.listen(master, resolve))
+    let asked = 0
+    // The forward never answers: only the tunnel's own signal can end the wait before its time is up.
+    const tunnel = ssh.createSshTunnel({
+      target: 'box',
+      remotePort: 4317,
+      controlPath: master,
+      readyTimeoutMs: 8_000,
+      spawnProcess: (_file: string, args: string[], options?: { signal?: AbortSignal }) => {
+        const child = new EventEmitter()
+        if (args[args.indexOf('-O') + 1] === 'cancel') {
+          queueMicrotask(() => child.emit('close', 0))
+          return child
+        }
+        asked += 1
+        // As `spawn` does with a signal: the child is killed, and its close follows.
+        options?.signal?.addEventListener('abort', () => child.emit('close', null))
+        return child
+      },
+    })
+    try {
+      const waiting = tunnel.connect()
+      waiting.catch(() => {})
+      await vi.waitFor(() => expect(asked).toBeGreaterThan(0))
+      const closedAt = Date.now()
+      tunnel.close()
+      // Told that the tunnel is gone, not that somebody cancelled adding a computer.
+      await expect(waiting).rejects.toMatchObject({ code: 'ssh-unreachable' })
+      expect(Date.now() - closedAt).toBeLessThan(2_000)
+    } finally {
+      tunnel.close()
+      owner.close()
+    }
+  })
 })
 
 describe('adding over SSH in the registry', () => {
