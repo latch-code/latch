@@ -1488,6 +1488,8 @@ Host 经 `HarnessInfo.extensionSupport` 给出当前适配器能报告的类别�
 | 「从这里编辑」原地回退 Harness 的上下文 | Codex 0.169 有 `thread/revert`，但 Latch 的会话记录是会话的权威，原地回退会让记录与 Harness 的记忆分开。编辑都从那一条之前分叉，原会话不动（[STREAMING.md](STREAMING.md#从这里编辑)） |
 | 编辑 Harness 的计划 | Claude、Cursor 的 ACP 都没有这个回答 |
 | 声明布尔型配置项；对 Claude Agent 与 Cursor 声明 ACP 的 `plan` 能力 | 布尔项可能是放宽权限的开关，权限只经档位菜单与读回。这两个定义的计划审批卡靠 profile 读的工具调用或扩展请求（`readPlan`），声明后真实 Agent 是否改变这些调用没有核对过，所以保持不声明；其他定义已声明。Markdown 计划只投影成步骤 |
+| ACP 的 `session/options`（不开会话读选项） | 读模型与设置仍开一个不带提示词的空会话：`session/options` 的应答只有 `configOptions` 与 `modes`，且不许发 `session/update`，拿不到同一次读取要记下的命令清单、旧式 `models` 选择器，也没有可以换模型读各模型选项的会话 |
+| ACP 的 `session/set_title` | Latch 没有把会话改名交给 Harness 的路径；Harness 报告的标题照读（`session_info_update` 的 `title`），它的 `updatedAt` 不读，会话时间以 Host 为准 |
 | 回答提问时附文件 | 没有哪个 Harness 的提问协议能收文件 |
 | 只有主文件夹的 Codex 会话把 `.agents/skills/` 计入启动指纹 | 原生技能目录读取已接入，指纹范围没有扩展 |
 | iOS 的原生技能选择菜单 | iOS 仍可手动输入原生调用文字 |
