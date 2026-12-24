@@ -8154,6 +8154,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const live = this.lives.get(run.taskId)
     if (live?.consultationRun === run.id) void live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
     else this.scheduleIdle(run.taskId)
+    this.releaseTools(run.taskId)
+  }
+
+  /**
+   * A session's calls stay after its turn for its process to report on. With no process and no turn nothing reads them,
+   * and they hold the turn's raw input and output: the rows are the record, and the next turn starts its own.
+   */
+  private releaseTools(taskId: string): void {
+    if (!this.lives.has(taskId) && !this.runs.has(taskId)) this.tools.delete(taskId)
   }
 
   private begin(run: Run): void {
@@ -10048,6 +10057,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           this.notify(live.key)
         }
       }
+      this.releaseTools(live.key)
     }
     live.tools?.close()
     const authChanged = this.auth.forget(live)

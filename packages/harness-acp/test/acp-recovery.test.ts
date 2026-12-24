@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest'
 import type { Message } from '@latch-code/protocol'
 import { sessionFileName } from '@latch-code/core/node-kit'
 import { createAcpStore } from '../src/store.ts'
-import { assistantText, fakeAgent, settled, systemText, until } from './helpers/fake-bridge.ts'
+import { alive, assistantText, fakeAgent, settled, systemText, until } from './helpers/fake-bridge.ts'
 
 const AT = '2026-12-01T00:00:00.000Z'
 const step = (id: string, state: Message['state']): Message => ({
@@ -138,4 +138,40 @@ it('still closes when a turn fails to end after the session was recorded', async
   await vi.waitFor(() => expect(fixture.diagnostics.join('\n')).toContain('结束本轮时出错'), { timeout: 3_000, interval: 10 })
   expect(systemText(detail)).not.toContain('出错')
   expect(await within(bridge.close(), 5_000)).toBe(true)
+})
+
+/** The sessions whose calls of their last turn, raw input and output included, the runtime still holds in memory. */
+const heldCalls = (bridge: unknown) => [...(bridge as { tools: Map<string, unknown> }).tools.keys()]
+
+it("lets go of a session's calls once its idle process is reclaimed, and the next turn works as before", async () => {
+  const fixture = await fakeAgent({ FAKE_ACP_CAPS: 'resume' }, { idleMs: 60 })
+  const bridge = await fixture.open()
+  const sessionId = await fixture.start(bridge, 'review')
+  const first = await settled(bridge, sessionId)
+  const { pid } = (await fixture.log()).find(entry => entry.event === 'start')!
+  // Between turns the process may still report on them, so they stay until it is gone.
+  expect(alive(pid)).toBe(true)
+  expect(heldCalls(bridge)).toEqual([sessionId])
+  await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 5_000, interval: 10 })
+  await vi.waitFor(() => expect(heldCalls(bridge)).toEqual([]), { timeout: 2_000, interval: 10 })
+  // The rows are the record: nothing of the turn changed when its calls went.
+  expect((await bridge.detail(sessionId)).messages).toEqual(first.messages)
+
+  await fixture.prompt(bridge, sessionId, 'review')
+  const second = await settled(bridge, sessionId)
+  expect(second.summary).toMatchObject({ status: 'idle', runOutcome: 'completed' })
+  const call = (turn: number) => second.messages.find(message => message.id === `tool:${turn}:call_1`)
+  expect(call(1)).toEqual(first.messages.find(message => message.id === 'tool:1:call_1'))
+  expect(call(2)).toMatchObject({ state: 'completed', tool: { title: 'Run ls' } })
+  expect((await fixture.log()).filter(entry => entry.event === 'start')).toHaveLength(2)
+})
+
+it("lets go of a session's calls when its process died under the turn", async () => {
+  const fixture = await fakeAgent()
+  const bridge = await fixture.open()
+  const sessionId = await fixture.start(bridge, 'crash')
+  const detail = await settled(bridge, sessionId)
+  expect(detail.summary).toMatchObject({ status: 'failed', runEnd: { reason: 'process-exited' } })
+  expect(detail.messages.find(message => message.id === 'tool:1:call_1')).toMatchObject({ state: 'failed' })
+  await vi.waitFor(() => expect(heldCalls(bridge)).toEqual([]), { timeout: 2_000, interval: 10 })
 })
