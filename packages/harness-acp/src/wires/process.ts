@@ -158,14 +158,18 @@ const LIFELINE_GRACE_SECONDS = 2
  * While the Host lives the watcher signals nothing, so every stop keeps its own signals, order and exit reason. It is
  * told `done` the moment the leader exits, since the group's ID may be given to another process once the group is empty.
  * Nothing is looked up by pid: the group is the one the Host itself signals.
+ *
+ * The grace is counted with `sleep`, the only way a POSIX `sh` has to wait. Where `sleep` cannot run (it is not in the
+ * watcher's PATH, or the system refuses to start it) a loop that went on would spend the grace in an instant and KILL
+ * at once, so the watcher stops there instead: the group has had its SIGTERM and gets no SIGKILL.
  */
-const LIFELINE_SCRIPT = [
+export const LIFELINE_SCRIPT = [
   'IFS= read -r said',
   '[ "$said" = done ] && exit 0',
   'kill -s TERM -- "-$1" 2>/dev/null || exit 0',
   'n=0',
   `while [ "$n" -lt ${LIFELINE_GRACE_SECONDS} ]; do`,
-  '  sleep 1',
+  '  sleep 1 2>/dev/null || exit 0',
   '  kill -s 0 -- "-$1" 2>/dev/null || exit 0',
   '  n=$((n + 1))',
   'done',
@@ -198,6 +202,8 @@ function startLifeline(pgid: number, spec: SpawnSpec): Writable | undefined {
       detached: true,
     })
     watcher.on('error', failed)
+    // No descriptors left for the start (EMFILE, ENFILE): the child has no pipes, and why follows as its 'error' event.
+    if (!watcher.stdin) return undefined
     // EPIPE once the watcher is gone: there is nobody left to tell.
     watcher.stdin.on('error', () => {})
     // The Host's exit never waits for a watcher: its pipe closing is what the watcher waits for.
