@@ -1,6 +1,6 @@
 {
   "name": "@latch-code/host",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Latch Host: the composition root that serves HTTP and SSE, keeps devices, keys, policy and the audit log, mounts the built-in plugins and harnesses, and the start, stop and latch commands",

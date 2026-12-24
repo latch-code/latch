@@ -405,7 +405,7 @@ pnpm desktop -- --tailnet \
 **手动安装**。Linux x64 或 arm64 需要满足本页 Node.js 版本要求，自动安装还需要可写的用户目录、GNU tar、gzip 和 sha256sum。没有 npm 仓库访问权限时也能用安装包。构建机在仓库根目录运行 `pnpm build:linux-cli`（默认生成纯无界面 Host 服务包，需在浏览器直连 Linux `/link/` 时再加 `--with-web` 并先运行 `pnpm build:web`），把 `dist/npm/latch-code-cli-<版本>.tgz` 交给 Linux 用户。用你拿到的文件路径替换下面的示例。
 
 ```sh
-npm install --global --ignore-scripts --offline --prefix "$HOME/.local" ./latch-code-cli-0.1.1.tgz
+npm install --global --ignore-scripts --offline --prefix "$HOME/.local" ./latch-code-cli-0.2.0.tgz
 export PATH="$HOME/.local/bin:$PATH"
 latch --version
 latch host serve --daemon   # 或前台运行：latch host serve --foreground
