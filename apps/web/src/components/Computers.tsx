@@ -90,6 +90,8 @@ const COPY = defineCopy(
     running: '运行中',
     failed: '失败',
     notLive: '不是实时',
+    retryNow: '重试',
+    retrying: '正在重试…',
     offlineLabel: '，不是实时',
     noSessions: '没有会话',
     recent: (count: number, value2: string) => `最近 ${formatNumber(count)} 个 · 在 ${value2} 上查看全部`,
@@ -146,6 +148,8 @@ const COPY = defineCopy(
     running: 'Running',
     failed: 'Failed',
     notLive: 'Not live',
+    retryNow: 'Retry',
+    retrying: 'Retrying…',
     offlineLabel: ', not live',
     noSessions: 'No sessions',
     recent: (count: number, value2: string) => `${formatNumber(count)} recent · See all on ${value2}`,
@@ -1333,6 +1337,17 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
       />
     </>
   )
+  // An offline computer is looked at again on its own schedule, which backs off to minutes. This asks now.
+  const [retrying, setRetrying] = useState(false)
+  const canRetry =
+    (list.state === 'offline' || list.state === 'sleeping' || list.state === 'stopping') && Boolean(shellComputers()?.retryComputer)
+  const retryNow = useCallback(() => {
+    const ask = shellComputers()?.retryComputer?.(list.hostId)
+    if (!ask) return
+    setRetrying(true)
+    const done = () => setRetrying(false)
+    ask.then(done, done)
+  }, [list.hostId])
   const flatSessions = useMemo(
     () =>
       layout === 'computer'
@@ -1370,6 +1385,16 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
           {!list.live && (
             <div className="other-computer-empty">
               <span className="other-computer-note">{list.count > 0 ? COPY.notLive : list.stateText}</span>
+              {canRetry && (
+                <button
+                  type="button"
+                  className="other-computer-empty-action"
+                  disabled={retrying}
+                  onClick={retryNow}
+                  data-other-retry={list.hostId}>
+                  {retrying ? COPY.retrying : COPY.retryNow}
+                </button>
+              )}
               {onManageComputers && (
                 <button type="button" className="other-computer-empty-action" onClick={() => onManageComputers(list.hostId)}>
                   {COPY.connectionSettings}

@@ -12,6 +12,7 @@ import type { ShellState } from '../shell/useShellLayout.tsx'
 import {
   clearPendingCloudHandoff,
   forgetCloudHandoffTrail,
+  verifyCloudHandoff,
   hydratePendingCloudHandoff,
   submitCloudHandoff,
   useCloudHandoffTrail,
@@ -141,6 +142,12 @@ const COPY = defineCopy(
       `上次交接：${when} 交给 ${name}（${agent ? '云端 Agent 接手' : '云端 Code 会话'}）${progress ? '，' + progress : ''}`,
     trailUnconfirmed: (when: string, name: string) =>
       `${when} 交给 ${name} 的那次没有收到确认，可能已经在那边开始。再次交接前先去那台电脑看一眼，以免重复。`,
+    trailVerifying: (name: string) => `正在向 ${name} 核对上次没确认的交接…`,
+    trailVerify: '核对',
+    trailAbsent: (name: string) => `已核对：${name} 上没有那次交接的记录，可以重新交接。`,
+    trailNotStarted: (name: string) => `已核对：那次交接到了 ${name}，但那位 Agent 没有接下，可以重新交接。`,
+    trailUnreachable: (name: string) => `现在联系不上 ${name}，还无法核对那次交接。`,
+    trailStillUnknown: (name: string) => `${name} 还在处理那次请求，稍后再核对。`,
     trailOpen: '打开',
     trailForget: '不再显示',
     trailForgetTip: '只清除这条记录，不影响那台电脑上的任务。',
@@ -242,6 +249,12 @@ const COPY = defineCopy(
       `Last handoff: ${when}, to ${name} (${agent ? 'cloud Agent' : 'cloud Code session'})${progress ? ': ' + progress : ''}`,
     trailUnconfirmed: (when: string, name: string) =>
       `The handoff to ${name} at ${when} was never confirmed and may have started there. Look on that computer before handing off again, so the work is not started twice.`,
+    trailVerifying: (name: string) => `Asking ${name} about the last unconfirmed handoff…`,
+    trailVerify: 'Check',
+    trailAbsent: (name: string) => `Checked: ${name} has no record of that handoff. You can hand off again.`,
+    trailNotStarted: (name: string) => `Checked: that handoff reached ${name}, but the Agent did not take it. You can hand off again.`,
+    trailUnreachable: (name: string) => `${name} cannot be reached right now, so that handoff cannot be checked yet.`,
+    trailStillUnknown: (name: string) => `${name} is still taking that request. Check again shortly.`,
     trailOpen: 'Open',
     trailForget: 'Hide',
     trailForgetTip: 'Removes this note only. The task on that computer is not affected.',
@@ -728,6 +741,35 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
   const trail = useCloudHandoffTrail(sourceKey, pairedComputerIds(shell))
   const trailComputer = trail ? computers.find(item => !item.local && item.hostId === trail.hostId) : undefined
   const trailProgress = trail ? handoffProgress(trail, trailComputer) : 'unknown'
+  // A handoff that got no answer is asked about as soon as the dialog shows it, and again on a press. The answer either
+  // turns the line into where it went, or takes it away with a sentence that says it is safe to hand off again.
+  const [verdict, setVerdict] = useState<
+    { outcome: 'asking' | 'absent' | 'not-started' | 'unknown' | 'unreachable'; name: string } | undefined
+  >()
+  const unconfirmedAt = trail?.unconfirmed && !locked ? trail.at : undefined
+  const unconfirmedName = trail?.unconfirmed ? (trailComputer?.name ?? trail.hostName) : ''
+  const verifyTrail = useCallback(() => {
+    setVerdict({ outcome: 'asking', name: unconfirmedName })
+    void verifyCloudHandoff(sourceKey).then(outcome => {
+      setVerdict(outcome === 'arrived' || outcome === 'none' ? undefined : { outcome, name: unconfirmedName })
+    })
+  }, [sourceKey, unconfirmedName])
+  const verifyTrailRef = useRef(verifyTrail)
+  useEffect(() => {
+    verifyTrailRef.current = verifyTrail
+  }, [verifyTrail])
+  // What was learned about one request says nothing once another has been sent from here.
+  const laterRequestId = record?.requestId
+  useEffect(() => {
+    if (laterRequestId) setVerdict(undefined)
+  }, [laterRequestId])
+  const askedAbout = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    // Once per unanswered request, however often the line comes and goes: its time is what tells one from the next.
+    if (!unconfirmedAt || askedAbout.current === unconfirmedAt) return
+    askedAbout.current = unconfirmedAt
+    verifyTrailRef.current()
+  }, [unconfirmedAt])
   const openTrail = useCallback(() => {
     if (!trail) return
     onClose()
@@ -889,12 +931,25 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
         <InlineNotice tone="neutral">{COPY.noComputers}</InlineNotice>
       ) : (
         <div className="cloud-handoff-body">
+          {verdict && !locked && (verdict.outcome === 'absent' || verdict.outcome === 'not-started') && (
+            <InlineNotice tone="neutral">
+              <span data-cloud-handoff-verdict={verdict.outcome}>
+                {verdict.outcome === 'absent' ? COPY.trailAbsent(verdict.name) : COPY.trailNotStarted(verdict.name)}
+              </span>
+            </InlineNotice>
+          )}
           {trail && !locked && (
             <div className="cloud-handoff-trail" data-cloud-handoff-trail={trailProgress}>
               <Icon icon={handoffNeedsLook(trailProgress) ? AlertCircle : CheckCircle2} size={14} />
               <span>
                 {trail.unconfirmed
-                  ? COPY.trailUnconfirmed(dateTime(trail.at), trailComputer?.name ?? trail.hostName)
+                  ? verdict?.outcome === 'asking'
+                    ? COPY.trailVerifying(unconfirmedName)
+                    : verdict?.outcome === 'unreachable'
+                      ? COPY.trailUnreachable(unconfirmedName) + COPY.trailUnconfirmed(dateTime(trail.at), unconfirmedName)
+                      : verdict?.outcome === 'unknown'
+                        ? COPY.trailStillUnknown(unconfirmedName)
+                        : COPY.trailUnconfirmed(dateTime(trail.at), unconfirmedName)
                   : COPY.trailLine(
                       dateTime(trail.at),
                       trailComputer?.name ?? trail.hostName,
@@ -902,6 +957,16 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
                       handoffProgressText(trailProgress, trail.mode),
                     )}
               </span>
+              {trail.unconfirmed && (
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  disabled={verdict?.outcome === 'asking'}
+                  onClick={verifyTrail}
+                  data-cloud-handoff-verify>
+                  {COPY.trailVerify}
+                </Button>
+              )}
               {trailComputer && (
                 <Button size="xs" variant={handoffNeedsLook(trailProgress) ? 'primary' : 'secondary'} onClick={openTrail}>
                   {COPY.trailOpen}

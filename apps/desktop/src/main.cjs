@@ -1705,6 +1705,14 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     if (!sender) return refused
     return sender === 'full' ? computers.view({ full: true }) : sendRemote.seen(event.sender, computers.view())
   })
+  // One look at a computer that is not answering, on a person's press. The list itself carries the result to the page.
+  ipcMain.handle('latch:computers:retry', async (event, hostId) => {
+    const frame = event.senderFrame
+    if (!frame || frame !== event.sender.mainFrame || senderOf(event) !== 'full' || !gestureOf(event)) return refused
+    if (typeof hostId !== 'string' || !/^[a-z2-7]{52}$/u.test(hostId)) return refused
+    const state = await computers.retry(hostId)
+    return state ? { ok: true, state } : refused
+  })
   ipcMain.handle('latch:computers:older', async (event, hostId, after) => {
     const frame = event.senderFrame
     if (!frame || frame !== event.sender.mainFrame || senderOf(event) !== 'full' || !gestureOf(event)) return

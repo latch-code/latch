@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { needsOwnWindow, type ComputerDestination, type ComputerPosition } from '@latch-code/protocol'
-import { useComputers } from '../core/computers.ts'
+import { needsOwnWindow, type ComputerDestination, type ComputerPosition, type ComputerSummary } from '@latch-code/protocol'
+import { computerState, useComputers } from '../core/computers.ts'
 import { useHostRegistry, type StageAnswer, type StageResult } from '../core/hostRegistry.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { shellComputers } from '../core/shell.ts'
@@ -11,6 +11,7 @@ const COPY = defineCopy(
   {
     opening: (name: string) => `正在打开 ${name}…`,
     failed: (name: string) => `未能打开 ${name}，请检查连接后重试。`,
+    failedBecause: (name: string, why: string) => `未能打开 ${name}：${why}。`,
     missing: '目标已移除或权限已变更。列表会自行更新，请重新选择。',
     update: '这台电脑的 Latch 版本与这台 Mac 不同，请更新，或在它自己的窗口中打开。',
     busy: '那台电脑的页面现在不能切换：它开着对话框、正在重启，或暂时不能新建会话。稍后再试。',
@@ -19,12 +20,22 @@ const COPY = defineCopy(
   {
     opening: (name: string) => `Opening ${name}…`,
     failed: (name: string) => `Couldn’t open ${name}. Check the connection and try again.`,
+    failedBecause: (name: string, why: string) => `Couldn’t open ${name}: ${why}.`,
     missing: 'The item was removed or permissions changed. The list updates by itself: pick again.',
     update: 'That computer runs a different Latch version. Update it, or open it in its own window.',
     busy: 'That computer’s page cannot switch now: a dialog is open there, it is restarting, or it cannot start a session yet. Try again shortly.',
     draft: 'There is a draft on the other computer. Review it before switching projects.',
   },
 )
+
+/**
+ * Why a computer could not be opened, in the words its row already uses for its state (offline since when, sleeping,
+ * restarting, credential missing, certificate changed). One that is listed as answering gets the general sentence.
+ */
+export function openFailureText(computer: Pick<ComputerSummary, 'name' | 'state' | 'reason' | 'lastSeenAt'>): string {
+  if (computer.state === 'online' || computer.state === 'connecting') return COPY.failed(computer.name)
+  return COPY.failedBecause(computer.name, computerState(computer).text)
+}
 
 interface Visit {
   hostId: string
@@ -164,7 +175,8 @@ export function useComputerNavigation({ layer = false, onSettings, onLeave }: Co
     setFeedback(null)
     if (waited && !waited.separate && registry?.pending?.hostId === waited.hostId) registry.cancelPending()
   })
-  const name = desktopComputers?.computers.find(item => item.hostId === feedback?.hostId)?.name
+  const feedbackComputer = desktopComputers?.computers.find(item => item.hostId === feedback?.hostId)
+  const name = feedbackComputer?.name
   // A computer that is no longer listed has no name to say, and that is exactly when the person needs to be told.
   const gone = feedback?.error === 'computer-not-found' || feedback?.error === 'computer-target-unavailable'
   const feedbackText =
@@ -182,7 +194,9 @@ export function useComputerNavigation({ layer = false, onSettings, onLeave }: Co
                 ? COPY.busy
                 : feedback.error === 'computer-update-required'
                   ? COPY.update
-                  : COPY.failed(name)
+                  : feedbackComputer
+                    ? openFailureText(feedbackComputer)
+                    : COPY.failed(name)
   return {
     desktopComputers,
     localHostId,

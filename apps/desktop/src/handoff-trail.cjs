@@ -190,6 +190,13 @@ function createHandoffTrail({ directory, now = () => new Date() }) {
       const found = entries.find(entry => entry.sourceKey === sourceKey)
       return found ? { ...found } : undefined
     },
+    /** The unanswered request of this source as stored, with its request id: for asking the destination about it. */
+    async markOf(sourceKey) {
+      if (!matches(SOURCE_KEY, sourceKey)) return undefined
+      await load()
+      const mark = marks.find(item => item.sourceKey === sourceKey)
+      return mark ? { ...mark } : undefined
+    },
     /** A request that left and got no answer. The entry of an earlier, confirmed handoff of this source is kept. */
     async mark(input) {
       const mark = cleanMark({
@@ -216,12 +223,15 @@ function createHandoffTrail({ directory, now = () => new Date() }) {
       void persist()
       return true
     },
+    /** `at` is when it was handed off, for a handoff confirmed later than it was sent; now when left out. */
     async put(input) {
       const entry = cleanEntry({
         ...input,
-        at: now()
-          .toISOString()
-          .replace(/\.\d+Z$/u, 'Z'),
+        at: matches(ISO_TIME, input?.at)
+          ? input.at
+          : now()
+              .toISOString()
+              .replace(/\.\d+Z$/u, 'Z'),
       })
       if (!entry) return undefined
       await load()

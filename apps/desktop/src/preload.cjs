@@ -848,6 +848,7 @@ function computerResult(value) {
       ok: true,
       ...(typeof value.hostId === 'string' && HOST_ID.test(value.hostId) ? { hostId: value.hostId } : {}),
       ...(typeof value.revokedThere === 'boolean' ? { revokedThere: value.revokedThere } : {}),
+      ...(value.keyLeftThere === true ? { keyLeftThere: true } : {}),
       ...(['current', 'installed'].includes(value.update) ? { update: value.update } : {}),
       ...(['enabled', 'enabled-no-linger', 'skipped-external', 'unavailable', 'failed'].includes(value.systemdStatus)
         ? { systemdStatus: value.systemdStatus }
@@ -996,6 +997,11 @@ function computersApi(full) {
       const items = page.items.map(sessionItem)
       if (items.every(Boolean)) return { items, hasMore: page.hasMore }
     }
+    /** Looks at a computer that is not answering now, not at its next turn. The list brings what it found. */
+    api.retryComputer = hostId =>
+      matches(hostId, HOST_ID)
+        ? ipcRenderer.invoke('latch:computers:retry', hostId).then(computerResult)
+        : Promise.resolve(computerResult(undefined))
     /** Choosing returns only the one assistant picked in the native menu. Opening never takes a free-form route. */
     api.pickWorkAgent = hostId =>
       typeof hostId === 'string' && HOST_ID.test(hostId)
@@ -1352,6 +1358,24 @@ function computersApi(full) {
       return ipcRenderer
         .invoke('latch:computers:cloud-handoff', 'trail', { sourceKey })
         .then(value => (value?.ok === true ? cloudHandoffTrailView(sourceKey, value.trail) : undefined))
+    }
+    /**
+     * Asks the destination what became of this source's unanswered handoff. `arrived` carries where it went; `absent`
+     * and `not-started` mean nothing runs there from it; `unknown` and `unreachable` leave the question open.
+     */
+    api.verifyCloudHandoff = sourceKey => {
+      if (typeof sourceKey !== 'string' || sourceKey.length === 0 || sourceKey.length > 200) return Promise.resolve(undefined)
+      return ipcRenderer.invoke('latch:computers:cloud-handoff', 'verify', { sourceKey }).then(value => {
+        // A request still held by the app is settled by its own retry: nothing here to ask about.
+        if (value?.ok === false && value.error === 'handoff-pending') return { outcome: 'none' }
+        if (value?.ok !== true) return undefined
+        const outcome = ['arrived', 'absent', 'not-started', 'unknown', 'unreachable', 'none'].includes(value.outcome)
+          ? value.outcome
+          : 'unknown'
+        if (outcome !== 'arrived') return { outcome }
+        const view = cloudHandoffTrailView(sourceKey, value.trail)
+        return view && !view.unconfirmed ? { outcome, trail: view } : { outcome: 'unknown' }
+      })
     }
     /** Forgets that record on a person's press; the work on the other computer is untouched. */
     api.forgetCloudHandoffTrail = sourceKey => {

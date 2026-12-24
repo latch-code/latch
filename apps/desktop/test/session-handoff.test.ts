@@ -776,6 +776,123 @@ describe('Cross-computer Cloud Handoff main-process bridge', () => {
     }
   })
 
+  it('asks the destination what became of an unanswered handoff after a restart, by the request id the mark holds', async () => {
+    const { createHandoffTrail } = require('../src/handoff-trail.cjs') as {
+      createHandoffTrail(options: { directory: string }): {
+        mark(input: Record<string, unknown>): Promise<unknown>
+        put(input: Record<string, unknown>): Promise<unknown>
+      }
+    }
+    const { mkdtemp, rm } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const directory = await mkdtemp(join(tmpdir(), 'latch-handoff-verify-'))
+    const ids = {
+      code: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+      agent: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+      lost: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
+    }
+    try {
+      const asked: string[] = []
+      let reachable = true
+      const proxy = {
+        handle: vi.fn(async (req: Request) => {
+          const url = new URL(req.url)
+          asked.push(`${req.method} ${url.pathname}`)
+          if (!reachable) throw new Error('offline')
+          if (url.pathname === '/link/api/handoff-target') return new Response(JSON.stringify(makeTargetPayload()), { status: 200 })
+          if (req.method === 'POST' && url.pathname === '/link/api/agent-deliveries')
+            return new Response(JSON.stringify({ error: 'agent-mention-busy' }), { status: 409 })
+          if (url.pathname === `/link/api/tasks/by-request/${ids.code}`)
+            return new Response(JSON.stringify({ requestId: ids.code, sessionId: 'sess_arrived', status: 'running' }), { status: 200 })
+          if (url.pathname === `/link/api/tasks/by-request/${ids.lost}`)
+            return new Response(JSON.stringify({ error: 'task-request-missing' }), { status: 404 })
+          if (url.pathname === `/link/api/agent-deliveries/by-request/${ids.agent}`)
+            return new Response(JSON.stringify({ requestId: ids.agent, targetAgentId: AGENT_ID, status: 'failed', failure: '已取消' }), {
+              status: 200,
+            })
+          return new Response('not found', { status: 404 })
+        }),
+      }
+      const trail = createHandoffTrail({ directory })
+      const handler = createSessionHandoffHandler({
+        senderOf: () => ({ kind: 'full' }),
+        gestureOf: () => true,
+        proxyFor: (hostId: string) => (hostId === HOST_ID ? proxy : undefined),
+        confirm: vi.fn(async () => true),
+        trail,
+      })
+      const verify = (sourceKey: string) => handler(makeEvent(), 'verify', { sourceKey })
+      const trailOf = async (sourceKey: string) => (await handler(makeEvent(), 'trail', { sourceKey })).trail
+      const mark = (sourceKey: string, requestId: string, extra: Record<string, unknown> = {}) =>
+        trail.mark({ sourceKey, hostId: HOST_ID, hostName: '云端', mode: 'code', requestId, ...extra })
+
+      // Nothing to ask about.
+      expect(await verify('sess-none')).toEqual({ ok: true, outcome: 'none' })
+      expect(asked).toEqual([])
+
+      // It did arrive: the mark becomes where it went, session and all.
+      await mark('sess-code', ids.code)
+      const arrived = await verify('sess-code')
+      expect(arrived).toMatchObject({ ok: true, outcome: 'arrived', trail: { hostId: HOST_ID, mode: 'code', sessionId: 'sess_arrived' } })
+      expect(await trailOf('sess-code')).not.toHaveProperty('unconfirmed')
+      // Only a read was made: nothing is sent again.
+      expect(asked).toEqual([`GET /link/api/tasks/by-request/${ids.code}`])
+
+      // It never arrived: the mark goes, and the handoff confirmed before it shows again.
+      await trail.put({ sourceKey: 'sess-lost', hostId: HOST_ID, hostName: '云端', mode: 'code', sessionId: 'sess_before' })
+      await mark('sess-lost', ids.lost)
+      expect(await verify('sess-lost')).toEqual({ ok: true, outcome: 'absent' })
+      expect(await trailOf('sess-lost')).toMatchObject({ sessionId: 'sess_before' })
+
+      // It arrived and the Agent dropped it: not running there, so not "may have started".
+      await mark('sess-agent', ids.agent, { mode: 'agent', agentId: AGENT_ID })
+      expect(await verify('sess-agent')).toEqual({ ok: true, outcome: 'not-started' })
+      expect(await trailOf('sess-agent')).toBeUndefined()
+
+      // A later handoff of the same source that is finished and still on screen does not stand in the way.
+      await mark('sess-later', ids.lost)
+      const refused = await handler(makeEvent(), 'handoff', {
+        hostId: HOST_ID,
+        mode: 'agent',
+        requestId: ids.agent.replaceAll('b', 'd'),
+        agentId: AGENT_ID,
+        text: '继续',
+        sourceKey: 'sess-later',
+      })
+      expect(refused.ok).toBe(false)
+      expect((await handler(makeEvent(), 'pending', { sourceKey: 'sess-later' })).pending).toMatchObject({ state: 'rejected' })
+      expect(await verify('sess-later')).toEqual({ ok: true, outcome: 'absent' })
+
+      // Two askers at once make one request.
+      await mark('sess-twice', ids.code)
+      const before = asked.filter(line => line.startsWith('GET /link/api/tasks/by-request/')).length
+      const [one, two] = await Promise.all([verify('sess-twice'), verify('sess-twice')])
+      expect(one).toMatchObject({ outcome: 'arrived' })
+      expect(two).toEqual(one)
+      expect(asked.filter(line => line.startsWith('GET /link/api/tasks/by-request/')).length).toBe(before + 1)
+      // The handoff is dated when it was sent, not when it was confirmed.
+      expect((one.trail as { at: string }).at).toBe(
+        (
+          (await trail.put({ sourceKey: 'x', hostId: HOST_ID, hostName: 'x', mode: 'code', at: (one.trail as { at: string }).at })) as {
+            at: string
+          }
+        ).at,
+      )
+
+      // No answer settles nothing: the mark stays for the next try.
+      await mark('sess-off', ids.lost)
+      reachable = false
+      expect(await verify('sess-off')).toEqual({ ok: true, outcome: 'unreachable' })
+      expect(await trailOf('sess-off')).toMatchObject({ unconfirmed: true })
+      // A computer this Mac is no longer paired with cannot be asked either.
+      await trail.mark({ sourceKey: 'sess-gone', hostId: 'c'.repeat(52), hostName: 'x', mode: 'code', requestId: ids.lost })
+      expect(await verify('sess-gone')).toEqual({ ok: true, outcome: 'unreachable' })
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it('verifies existing agent delivery by requestId before reposting on retry', async () => {
     const calls: string[] = []
     let dropFirstPost = true

@@ -665,8 +665,9 @@ span.topbar-handoff:hover {
 }
 .cloud-handoff-trail {
   display: flex;
-  align-items: center;
-  gap: var(--sp-6);
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--sp-4) var(--sp-6);
   min-width: 0;
   color: var(--ink-2);
   font-size: var(--fs-meta);
@@ -674,20 +675,21 @@ span.topbar-handoff:hover {
 }
 .cloud-handoff-trail > svg {
   flex: none;
+  margin-top: var(--sp-2);
   color: var(--green);
 }
-.cloud-handoff-trail[data-cloud-handoff-trail='waiting'] > svg {
+.cloud-handoff-trail[data-cloud-handoff-trail='waiting'] > svg,
+.cloud-handoff-trail[data-cloud-handoff-trail='unconfirmed'] > svg {
   color: var(--amber);
 }
 .cloud-handoff-trail[data-cloud-handoff-trail='failed'] > svg {
   color: var(--red);
 }
+/* Where it stands comes last in the sentence and matters most: the line wraps, it is never cut. */
 .cloud-handoff-trail > span {
-  flex: 1;
+  flex: 1 1 60%;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .cloud-handoff-matched {
   padding: var(--sp-2) var(--sp-6);

@@ -446,6 +446,9 @@ function createSessionHandoffHandler({ senderOf, gestureOf, proxyFor, confirm, l
     notifyPending(sourceKey, null)
   }
 
+  /** @type {Map<string, Promise<{ ok: boolean, outcome: string, trail?: any }>>} */
+  const inflightVerify = new Map()
+
   return async function handleCloudHandoff(event, op, raw) {
     const frame = event?.senderFrame
     const current = () => Boolean(frame && event.senderFrame === frame && senderOf(event)?.kind === 'full')
@@ -466,6 +469,74 @@ function createSessionHandoffHandler({ senderOf, gestureOf, proxyFor, confirm, l
       const entry = trail ? await trail.get(sourceKey).catch(() => undefined) : undefined
       if (!current()) return fail('forbidden', COPY.forbidden)
       return { ok: true, ...(entry ? { trail: entry } : {}) }
+    }
+
+    // Asks the destination what became of the unanswered request of this source. The mark holds its request id, and the
+    // destination keeps a receipt per request, so this needs neither the brief nor the request that is gone from memory.
+    // `arrived` replaces the mark with where it went; `absent` and `not-started` take the mark off; anything else keeps it.
+    if (op === 'verify') {
+      const sourceKey = matches(SOURCE_KEY, raw.sourceKey) ? raw.sourceKey : undefined
+      if (!sourceKey || !trail) return fail('invalid', COPY.invalid)
+      /** A request still held here is settled by its own retry, which sends again only when the destination has no receipt. */
+      const unsettledHere = () => {
+        const live = pendingBySource.get(sourceKey)
+        return Boolean(live && !settled(live))
+      }
+      if (unsettledHere()) return fail('handoff-pending', COPY.pending)
+      // One question per source at a time, whoever asks: the dialog asks on opening, and a reload opens it again.
+      let asking = inflightVerify.get(sourceKey)
+      if (!asking) {
+        asking = (async () => {
+          const mark = await trail.markOf(sourceKey).catch(() => undefined)
+          if (!mark) return { ok: true, outcome: 'none' }
+          const proxy = proxyFor(mark.hostId)
+          if (!proxy) return { ok: true, outcome: 'unreachable' }
+          const isCode = mark.mode === 'code'
+          let lookup
+          try {
+            lookup = await remoteJson(
+              proxy,
+              mark.hostId,
+              'GET',
+              `/link/api/${isCode ? 'tasks' : 'agent-deliveries'}/by-request/${mark.requestId}`,
+              undefined,
+              15_000,
+            )
+          } catch {
+            return { ok: true, outcome: 'unreachable' }
+          }
+          // Asked about again, or handed off again and not yet answered, while this was read: that is the news now.
+          const still = await trail.markOf(sourceKey).catch(() => undefined)
+          if (still?.requestId !== mark.requestId || unsettledHere()) return { ok: true, outcome: 'none' }
+          const { status, json } = lookup
+          // Where it went, at the time it was sent: the answer comes late, the handoff did not.
+          const base = { sourceKey, hostId: mark.hostId, hostName: mark.hostName, mode: mark.mode, at: mark.at }
+          if (status === 404 && json?.error === (isCode ? 'task-request-missing' : 'agent-mention-missing')) {
+            await trail.unmark(sourceKey, mark.requestId).catch(() => {})
+            return { ok: true, outcome: 'absent' }
+          }
+          if (status !== 200 || json?.requestId !== mark.requestId) return { ok: true, outcome: status === 202 ? 'unknown' : 'unreachable' }
+          if (isCode) {
+            if (!matches(SESSION_ID, json.sessionId)) return { ok: true, outcome: 'unknown' }
+            const entry = await trail.put({ ...base, sessionId: json.sessionId }).catch(() => undefined)
+            return entry ? { ok: true, outcome: 'arrived', trail: entry } : { ok: true, outcome: 'unknown' }
+          }
+          if (!mark.agentId || json.targetAgentId !== mark.agentId) return { ok: true, outcome: 'unknown' }
+          const receipt = projectAgentReceipt(mark.hostId, mark.agentId, json)
+          if (!receipt.ok) return { ok: true, outcome: 'unknown' }
+          if (['failed', 'cancelled', 'interrupted'].includes(Reflect.get(receipt, 'status'))) {
+            await trail.unmark(sourceKey, mark.requestId).catch(() => {})
+            return { ok: true, outcome: 'not-started' }
+          }
+          const entry = await trail.put({ ...base, agentId: mark.agentId }).catch(() => undefined)
+          return entry ? { ok: true, outcome: 'arrived', trail: entry } : { ok: true, outcome: 'unknown' }
+        })().finally(() => {
+          inflightVerify.delete(sourceKey)
+        })
+        inflightVerify.set(sourceKey, asking)
+      }
+      const verdict = await asking
+      return current() ? verdict : fail('forbidden', COPY.forbidden)
     }
 
     if (op === 'forget-trail') {
