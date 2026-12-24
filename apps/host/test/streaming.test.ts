@@ -1030,13 +1030,13 @@ describe('streamed task state', () => {
       const result = await originalList.call(this, scope)
       return { ...result, tasks: [...result.tasks, waiting] }
     })
-    const originalDetail = HarnessHub.prototype.detail
-    const detail = vi.spyOn(HarnessHub.prototype, 'detail').mockImplementation(async function (this: HarnessHub, id) {
-      if (id !== waiting.id) return originalDetail.call(this, id)
+    const originalHead = HarnessHub.prototype.detailHead
+    const head = vi.spyOn(HarnessHub.prototype, 'detailHead').mockImplementation(async function (this: HarnessHub, id) {
+      if (id !== waiting.id) return originalHead.call(this, id)
       // The apparent pending approval isn't in approvals(), so notification reconciliation consults its detail.
       entered.resolve()
       await release.promise
-      return { summary: waiting, messages: [], approvals: [], cursor: 1, liveText: '' }
+      return { summary: waiting, approvals: [], cursor: 1, liveText: '' }
     })
     // The change must land while the snapshot still waits for the reconciliation, however slow this machine is.
     const setTimer = globalThis.setTimeout
@@ -1063,7 +1063,7 @@ describe('streamed task state', () => {
       release.resolve()
       await pending.catch(() => undefined)
       bound.mockRestore()
-      detail.mockRestore()
+      head.mockRestore()
       list.mockRestore()
     }
   })
@@ -1084,12 +1084,12 @@ describe('streamed task state', () => {
       return { ...result, tasks: [...result.tasks, waiting] }
     })
     let hung = 0
-    const originalDetail = HarnessHub.prototype.detail
-    const detail = vi.spyOn(HarnessHub.prototype, 'detail').mockImplementation(async function (this: HarnessHub, id) {
-      if (id !== waiting.id) return originalDetail.call(this, id)
+    const originalHead = HarnessHub.prototype.detailHead
+    const head = vi.spyOn(HarnessHub.prototype, 'detailHead').mockImplementation(async function (this: HarnessHub, id) {
+      if (id !== waiting.id) return originalHead.call(this, id)
       hung++
       await release.promise
-      return { summary: waiting, messages: [], approvals: [], cursor: 1, liveText: '' }
+      return { summary: waiting, approvals: [], cursor: 1, liveText: '' }
     })
     const reconcile = vi.spyOn(HostNotificationHub.prototype, 'reconcile').mockReturnValue(true)
     const push = vi.spyOn(PushChannelDispatcher.prototype, 'schedule').mockReturnValue(undefined)
@@ -1109,7 +1109,7 @@ describe('streamed task state', () => {
       release.resolve()
       push.mockRestore()
       reconcile.mockRestore()
-      detail.mockRestore()
+      head.mockRestore()
       list.mockRestore()
     }
   })

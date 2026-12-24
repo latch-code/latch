@@ -27,6 +27,7 @@ import type { AppDiagnostics } from '../app-diagnostics.ts'
 import { json, jsonBody, KIB, safeDecode } from '../http-util.ts'
 import { installIdOf, type PluginAssets } from '../plugin-assets.ts'
 import { APP_REF, type PageOrigin } from '../session-meta.ts'
+import type { TaskHead } from '../hub.ts'
 import type { DeviceCaller, RouteContext, RouteModule } from './registry.ts'
 
 /** Starts and new input per page, per device, per minute; and diagnostics a device may report per minute. */
@@ -554,7 +555,7 @@ export function createAppRoutes(context: RouteContext, deps: AppRouteDeps): AppR
         try {
           // The baseline is what the start asked for: the Harness's level and its default mode, never a mode read back
           // after the start, which a person may already have changed. A change made before this record still counts.
-          const { level } = permissionOf(await context.hub.detail(created.sessionId))
+          const { level } = permissionOf(await context.hub.detailHead(created.sessionId))
           await context.hub.recordOrigin(
             created.sessionId,
             { app, requestId: input.requestId, install: page.data.owner, level },
@@ -580,7 +581,7 @@ export function createAppRoutes(context: RouteContext, deps: AppRouteDeps): AppR
       if (!origin) refuse(page.pluginId, page.appId, caller.device.id, 'tasks.continue:session')
       await deps.pageSession(caller, sessionId, true)
       // A person who changed the session's permissions took it over; new page code cannot drive what they widened.
-      const now = permissionOf(await context.hub.detail(sessionId))
+      const now = permissionOf(await context.hub.detailHead(sessionId))
       if (origin.changed || now.level !== origin.level || (now.mode !== undefined && now.mode !== now.defaultMode))
         throw new AppError(409, 'app-session-changed', '这个会话的权限已被人改过，页面不能再继续它。')
       if (!starts.take(`continue\n${input.via.app}\n${caller.device.id}`))
@@ -692,9 +693,9 @@ export function createAppRoutes(context: RouteContext, deps: AppRouteDeps): AppR
           const page = gate(caller, viaFromQuery(url, pluginId, appId), 'tasks.readOwn')
           if (target.length > 256 || !owned(page, target)) refuse(pluginId, appId, caller.device.id, 'tasks.readOwn:session')
           await deps.pageSession(caller, target)
-          const detail = await context.hub.detail(target)
+          const spoken = await context.hub.detailRows(target, 'spoken')
           context.recheck(caller, 'view')
-          json(res, lastReplyOf(detail))
+          json(res, lastReplyOf(spoken))
           return true
         }
         throw new AppError(404, 'not-found', '接口不存在。')
@@ -842,7 +843,7 @@ export function createAppRoutes(context: RouteContext, deps: AppRouteDeps): AppR
 }
 
 /** The permission a session runs with, as a page start records it and a page's input compares it. */
-export function permissionOf(detail: TaskDetail): { level: 'L1' | 'L3'; mode?: string; defaultMode?: string } {
+export function permissionOf(detail: TaskHead): { level: 'L1' | 'L3'; mode?: string; defaultMode?: string } {
   return {
     level: detail.permission?.level ?? detail.summary.level ?? 'L1',
     ...(detail.permission?.expectedMode !== undefined ? { mode: detail.permission.expectedMode } : {}),
@@ -851,7 +852,7 @@ export function permissionOf(detail: TaskDetail): { level: 'L1' | 'L3'; mode?: s
 }
 
 /** The last reply of a session as plain text, at most 64 KiB, with its end state. */
-function lastReplyOf(detail: Awaited<ReturnType<RouteContext['hub']['detail']>>): AppLastReply {
+function lastReplyOf(detail: Awaited<ReturnType<RouteContext['hub']['detailRows']>>): AppLastReply {
   const reply = detail.messages.findLast(message => message.role === 'assistant' && message.text.trim())
   let text = reply?.text ?? ''
   let truncated = false

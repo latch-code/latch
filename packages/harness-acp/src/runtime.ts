@@ -104,7 +104,11 @@ import type {
 import {
   AppError,
   selectConversationText,
+  selectRows,
   type ConversationSelection,
+  type DriverTaskHead,
+  type RowSelection,
+  type SelectedRows,
   type HarnessHostOptions,
   type HarnessSecurityEvent,
   type Bridge,
@@ -370,6 +374,12 @@ interface RowSnapshot {
   stopsKey: string
   shown: readonly StoredRow[]
 }
+
+/** What `detail` keeps between reads until the session's static revision moves. */
+type DetailStaticFields = Pick<
+  DriverTaskDetail,
+  'usageReport' | 'contextEvents' | 'commands' | 'skills' | 'skillsTruncated' | 'plan' | 'config' | 'startChoices' | 'contextCleared'
+>
 
 type AcpTask = AcpTaskOf<StoredRow>
 type AcpState = AcpStateOf<StoredRow>
@@ -1372,16 +1382,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readonly rowSnapshots = new RowSnapshots<RowSnapshot>()
   /** Stored rows of subagents that can be stopped, as `withRowStops` shows them. */
   private readonly markedRows = new WeakMap<StoredRow, { stopsKey: string; row: StoredRow }>()
-  private readonly detailStaticCache = new Map<
-    string,
-    {
-      staticRevision: number
-      fields: Pick<
-        DriverTaskDetail,
-        'usageReport' | 'contextEvents' | 'commands' | 'skills' | 'skillsTruncated' | 'plan' | 'config' | 'startChoices' | 'contextCleared'
-      >
-    }
-  >()
+  private readonly detailStaticCache = new Map<string, { staticRevision: number; fields: DetailStaticFields }>()
 
   readonly resetQuota?: Bridge['resetQuota']
 
@@ -1709,65 +1710,102 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return { summary: structuredClone(this.projected(task)), count, ...(message ? { message } : {}) }
   }
 
+  /** Everything `detail` says but the rows. Nothing it reads is kept, so a pass over many sessions leaves the caches alone. */
+  async taskHead(sessionId: string): Promise<DriverTaskHead> {
+    await this.ready()
+    const task = this.task(sessionId)
+    const known = this.detailStaticCache.get(sessionId)
+    const fields =
+      known?.staticRevision === (this.staticRevisions.get(sessionId) ?? 0)
+        ? known.fields
+        : this.staticFields(task, this.readRows(task) as readonly Message[])
+    return { ...this.head(task), ...fields }
+  }
+
+  /** The rows `detail` would show, one by one: what it last showed of the session stays as it is. */
+  async taskRows(sessionId: string, selection: RowSelection): Promise<{ summary: DriverTaskSummary } & SelectedRows> {
+    await this.ready()
+    const task = this.task(sessionId)
+    const rows = this.readRows(task)
+    const stopsKey = this.stopsKey(sessionId)
+    const earlier = this.rowSnapshots.get(sessionId)?.rows
+    const { firstUser, rows: selected } = selectRows(rows as readonly Message[], selection)
+    return {
+      summary: structuredClone(this.projected(task)),
+      firstUser,
+      rows: selected.map(({ index }) => {
+        const row = rows === task.messages ? this.settledRow(task.messages, index, earlier?.[index]) : rows[index]!
+        return { index, message: this.withRowStops(sessionId, row, stopsKey) as Message }
+      }),
+    }
+  }
+
+  /** Where `detail` takes the rows from: as last read until an edit is announced (`lagging`), else as they are stored. */
+  private readRows(task: AcpTask): readonly StoredRow[] {
+    const known = this.rowSnapshots.get(task.summary.id)
+    return known?.revision === (this.messagesRevisions.get(task.summary.id) ?? 0) ? known.rows : task.messages
+  }
+
   async detail(sessionId: string): Promise<DriverTaskDetail> {
     await this.ready()
     const done = blockingSection('driver.detail')
     const task = this.task(sessionId)
+    const messages = this.shownRows(task)
+    const staticRevision = this.staticRevisions.get(sessionId) ?? 0
+    let cached = this.detailStaticCache.get(sessionId)
+    if (cached?.staticRevision !== staticRevision) cached = { staticRevision, fields: this.staticFields(task, messages) }
+    this.detailStaticCache.delete(sessionId)
+    this.detailStaticCache.set(sessionId, cached)
+    while (this.detailStaticCache.size > 128) this.detailStaticCache.delete(this.detailStaticCache.keys().next().value!)
+    const detail: DriverTaskDetail = { ...this.head(task), ...cached.fields, messages }
+    done(messages.length)
+    return detail
+  }
+
+  /** The fields of `detail` that change rarely, frozen. */
+  private staticFields(task: AcpTask, rows: readonly Message[]): DetailStaticFields {
+    const plan = currentTurnPlan(rows, task.plan)
+    return deepFreeze(
+      structuredClone({
+        ...(task.usageReport ? { usageReport: task.usageReport } : {}),
+        ...(task.contextEvents?.length ? { contextEvents: task.contextEvents } : {}),
+        ...(task.commands ? { commands: task.commands } : {}),
+        ...(task.skills ? { skills: task.skills } : {}),
+        ...(task.skills && task.skillsTruncated ? { skillsTruncated: true as const } : {}),
+        ...(plan?.length ? { plan } : {}),
+        ...(task.config?.length ? { config: task.config } : {}),
+        ...(task.acp.startConfig?.length ? { startChoices: task.acp.startConfig } : {}),
+        ...(task.acp.contextCleared ? { contextCleared: true as const } : {}),
+      }),
+    )
+  }
+
+  /** The other fields of `detail`: the run, its approvals and what the session may do now. */
+  private head(task: AcpTask): DriverTaskHead {
+    const sessionId = task.summary.id
     const run = this.runs.get(sessionId)
     const active = isActive(task.summary) || (run !== undefined && this.preparing(task, run))
     const segment = active ? run?.segment : undefined
     const wire = this.lives.get(sessionId)?.wire
     const codexTeam = this.selection.profile?.wire === 'codex' && !wire?.stopping ? wire?.codexTeam : undefined
     const fileChanges = this.fileTracking.projection(sessionId, task.summary.runId)
-    const messages = this.shownRows(task)
-    let staticFields = this.detailStaticCache.get(sessionId)
-    const staticRev = this.staticRevisions.get(sessionId) ?? 0
-    if (!staticFields || staticFields.staticRevision !== staticRev) {
-      const plan = currentTurnPlan(messages, task.plan)
-      const fields = deepFreeze(
-        structuredClone({
-          ...(task.usageReport ? { usageReport: task.usageReport } : {}),
-          ...(task.contextEvents?.length ? { contextEvents: task.contextEvents } : {}),
-          ...(task.commands ? { commands: task.commands } : {}),
-          ...(task.skills ? { skills: task.skills } : {}),
-          ...(task.skills && task.skillsTruncated ? { skillsTruncated: true as const } : {}),
-          ...(plan?.length ? { plan } : {}),
-          ...(task.config?.length ? { config: task.config } : {}),
-          ...(task.acp.startConfig?.length ? { startChoices: task.acp.startConfig } : {}),
-          ...(task.acp.contextCleared ? { contextCleared: true as const } : {}),
-        }),
-      )
-      staticFields = { staticRevision: staticRev, fields }
-      this.detailStaticCache.delete(sessionId)
-      this.detailStaticCache.set(sessionId, staticFields)
-      while (this.detailStaticCache.size > 128) this.detailStaticCache.delete(this.detailStaticCache.keys().next().value!)
-    } else {
-      this.detailStaticCache.delete(sessionId)
-      this.detailStaticCache.set(sessionId, staticFields)
-    }
-    const detail: DriverTaskDetail = {
-      ...structuredClone({
-        summary: this.projected(task),
-        approvals: this.openApprovals(sessionId),
-        liveText: segment?.text ?? '',
-        cursor: task.revision,
-        ...(fileChanges ? { fileChanges } : {}),
-        ...(segment ? { liveMessageId: segment.id } : {}),
-        ...(segment?.reasoning ? { liveReasoning: segment.reasoning, ...segment.reasoningTimer.live() } : {}),
-        ...(active && run ? { activity: run.activity, ...run.clock.live() } : {}),
-        ...(active && run?.lastOutputAt !== undefined ? { lastOutputAt: isoTime(run.lastOutputAt) } : {}),
-        permission: this.permissionView(task),
-        ...(active && run && this.steerable(run)
-          ? { steer: true as const, ...(run.live?.capabilities.steerAttachments ? { steerAttachments: true as const } : {}) }
-          : {}),
-        clearContext: true,
-        ...(codexTeam ? { codexTeam } : {}),
-      }),
-      ...staticFields.fields,
-      messages,
-    }
-    done(messages.length)
-    return detail
+    return structuredClone({
+      summary: this.projected(task),
+      approvals: this.openApprovals(sessionId),
+      liveText: segment?.text ?? '',
+      cursor: task.revision,
+      ...(fileChanges ? { fileChanges } : {}),
+      ...(segment ? { liveMessageId: segment.id } : {}),
+      ...(segment?.reasoning ? { liveReasoning: segment.reasoning, ...segment.reasoningTimer.live() } : {}),
+      ...(active && run ? { activity: run.activity, ...run.clock.live() } : {}),
+      ...(active && run?.lastOutputAt !== undefined ? { lastOutputAt: isoTime(run.lastOutputAt) } : {}),
+      permission: this.permissionView(task),
+      ...(active && run && this.steerable(run)
+        ? { steer: true as const, ...(run.live?.capabilities.steerAttachments ? { steerAttachments: true as const } : {}) }
+        : {}),
+      clearContext: true,
+      ...(codexTeam ? { codexTeam } : {}),
+    })
   }
 
   /**
@@ -1791,15 +1829,17 @@ export class AgentRuntime implements Bridge, SizedBridge {
   /** The stored rows, frozen. An edit that left a row as it was gets the object back that readers already know. */
   private settledRows(stored: StoredRow[], earlier: readonly StoredRow[] | undefined): readonly StoredRow[] {
     // By index: every read of a long session passes over all its rows here.
-    for (let index = 0; index < stored.length; index++) {
-      const row = stored[index]!
-      const kept = earlier?.[index]
-      if (row === kept || Object.isFrozen(row)) continue
-      // Frozen even when it is not kept: whoever still holds it must fail to edit it, not edit what is stored nowhere.
-      deepFreeze(row)
-      if (kept?.id === row.id && isDeepStrictEqual(row, kept)) stored[index] = kept
-    }
+    for (let index = 0; index < stored.length; index++) this.settledRow(stored, index, earlier?.[index])
     return frozenRows(stored, earlier)
+  }
+
+  private settledRow(stored: StoredRow[], index: number, kept: StoredRow | undefined): StoredRow {
+    const row = stored[index]!
+    if (row === kept || Object.isFrozen(row)) return row
+    // Frozen even when it is not kept: whoever still holds it must fail to edit it, not edit what is stored nowhere.
+    deepFreeze(row)
+    if (kept?.id === row.id && isDeepStrictEqual(row, kept)) stored[index] = kept
+    return stored[index]!
   }
 
   /**

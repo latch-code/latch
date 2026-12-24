@@ -3,6 +3,7 @@ import { brotliDecompressSync, deflateSync, gunzipSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import { canCompressPath, chooseEncoding, jsonText } from '../src/http-util.ts'
 import type { TaskDetail } from '@latch-code/protocol'
+import { deepFreeze } from '@latch-code/core/node-kit'
 import { clearThumbnailCache, parseThumbnailRequest, thumbnailOf } from '../src/files/thumbnail.ts'
 import { allTaskContent, workTaskContent } from '../src/task-content.ts'
 import { taskDetailEntity, transcriptResponseEntity } from '../src/transcript-page.ts'
@@ -356,5 +357,46 @@ describe('Host reader-v1 detail ETag invariants', () => {
     expect(web1.etag).toMatch(/^"[a-f0-9]{32}"$/u)
     expect(web2.etag).toBe(web1.etag)
     expect(JSON.parse(web2.body).sync).toEqual({ instanceId: 'inst-a', revision: 42 })
+  })
+
+  it('gives each data scope its own body again after a revalidation, without keeping the text of what it sent', () => {
+    const detail = {
+      summary: { id: 's-scopes', harnessId: 'standard', title: 'T', status: 'idle', updatedAt: '2026-10-31T06:00:00.000Z' },
+      messages: Array.from({ length: 40 }, (_, index) =>
+        index % 2
+          ? {
+              id: `m${index}`,
+              role: 'tool' as const,
+              text: '',
+              state: 'completed' as const,
+              tool: {
+                kind: 'edit' as const,
+                locations: ['notes.txt'],
+                output: `private output ${index}`,
+                diffs: [{ path: 'notes.txt', oldText: '', newText: `private output ${index}` }],
+              },
+            }
+          : { id: `m${index}`, role: 'user' as const, text: `asked ${index}` },
+      ),
+      approvals: [],
+      liveText: '',
+      cursor: 1,
+    } as unknown as TaskDetail
+    deepFreeze(detail.messages)
+    const sync = { instanceId: 'inst-a', revision: 1 }
+    const scopes = { all: allTaskContent, work: workTaskContent }
+    const first = Object.entries(scopes).map(([scope, project]) => ({ scope, project, ...taskDetailEntity(project(detail), sync, scope) }))
+    expect(first[0]!.etag).not.toBe(first[1]!.etag)
+    for (let round = 0; round < 2; round++)
+      for (const { scope, project, body, etag } of first) {
+        const again = taskDetailEntity(project(detail), sync, scope)
+        expect(again.etag).toBe(etag)
+        expect(again.body).toBe(body)
+        expect(JSON.parse(again.body)).toEqual({ ...JSON.parse(JSON.stringify(project(detail))), sync })
+      }
+    expect(first[0]!.body).toContain('private output')
+    expect(first[1]!.body).not.toContain('private output')
+    // The same rows under another scope's name are never answered from what the wider one was sent.
+    expect(taskDetailEntity(workTaskContent(detail), sync, 'all').body).toBe(first[1]!.body)
   })
 })

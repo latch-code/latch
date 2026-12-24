@@ -4471,15 +4471,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (sessionId) {
         await assertSessionAccess(caller, sessionId)
         assertWritable(sessionId)
-        const detail = await hub!.detail(sessionId)
+        const summary = await hub!.detailSummary(sessionId)
         await assertSessionWorkspace(sessionId, { absentHome: true })
         selected = {
-          harnessId: detail.summary.harnessId,
-          ...(detail.summary.workspaceId ? { workspaceId: detail.summary.workspaceId } : {}),
+          harnessId: summary.harnessId,
+          ...(summary.workspaceId ? { workspaceId: summary.workspaceId } : {}),
           ...(selection.model
             ? { model: selection.model }
-            : detail.summary.providerId && detail.summary.model
-              ? { model: { providerId: detail.summary.providerId, model: detail.summary.model } }
+            : summary.providerId && summary.model
+              ? { model: { providerId: summary.providerId, model: summary.model } }
               : {}),
         }
       }
@@ -4668,28 +4668,33 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const listing = await hub!.listTasksProven()
       const { tasks } = listing
       const everyHarness = wholeListing(listing)
-      const details = new Map<string, TaskDetail | null>()
+      const inputs = new Map<string, readonly Message[] | null>()
       const read = async (id: string) => {
-        if (!details.has(id)) details.set(id, await hub!.detail(id).catch(() => null))
-        return details.get(id)!
+        if (!inputs.has(id))
+          inputs.set(
+            id,
+            await hub!.detailRows(id, 'inputs').then(
+              ({ messages }) => messages,
+              () => null,
+            ),
+          )
+        return inputs.get(id)!
       }
-      const needs = (detail: TaskDetail, item: (typeof reserved)[number]) =>
-        detail.messages.some(
-          message => message.requestId === item.requestId || message.attachments?.some(ref => ref.id === item.id) === true,
-        )
+      const needs = (messages: readonly Message[], item: (typeof reserved)[number]) =>
+        messages.some(message => message.requestId === item.requestId || message.attachments?.some(ref => ref.id === item.id) === true)
       for (const item of quiet) {
         if (item.sessionId !== undefined) {
           const task = tasks.find(task => task.id === item.sessionId)
           if (!task || task.status === 'running' || task.status === 'waiting-approval') continue
-          const detail = await read(task.id)
-          if (detail && !needs(detail, item)) unused.add(item.id)
+          const messages = await read(task.id)
+          if (messages && !needs(messages, item)) unused.add(item.id)
           continue
         }
         if (!everyHarness || tasks.some(task => task.status === 'running' || task.status === 'waiting-approval')) continue
         let named = false
         for (const task of tasks) {
-          const detail = await read(task.id)
-          if (!detail || needs(detail, item)) {
+          const messages = await read(task.id)
+          if (!messages || needs(messages, item)) {
             named = true
             break
           }
@@ -4918,7 +4923,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       templates: templateStore,
       changed: () => refresh(),
       list: async () => (await harnessHub.listTasks()).map(questionSummary),
-      detail: id => harnessHub.detail(id),
+      spoken: id => harnessHub.detailRows(id, 'spoken'),
       patch: (id, patch) => {
         if (patch.archived) {
           restrictChatRemoval(id)
@@ -5163,6 +5168,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       dataDir,
       now,
       detail: id => harnessHub.detail(id),
+      head: id => harnessHub.detailHead(id),
       check: checkQueuedPrompt,
       attachment: id => attachmentStore.get(id)?.ref,
       async holdAttachments(actor, sessionId, ids, requestId, model) {
@@ -5331,7 +5337,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // list is absent, so its reserved drafts are kept.
       const listed = new Map<string, ReadonlySet<string>>()
       for (const task of await hub!.listTasks()) {
-        const { messages } = await hub!.detail(task.id)
+        const { messages } = await hub!.detailRows(task.id, 'inputs')
         const refs = timedSync('attachments.sweep', () => messages.flatMap(message => message.attachments ?? []), messages.length)
         if (refs.length) await attachmentStore.recoverSession(task.id, refs)
         listed.set(task.id, new Set([...refs.map(ref => ref.id), ...promptQueues.heldAttachmentIds(task.id)]))
@@ -5676,7 +5682,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         access: agentAccess,
         sessions: () => hub!.listTasks(),
         plugins: enabledPluginInfo,
-        detail: id => hub!.detail(id),
+        inputs: id => hub!.detailRows(id, 'inputs'),
         sessionFiles: id => changeRoutes.sessionFiles(id),
         computer: () => computer,
         home: async owner => {
@@ -5918,7 +5924,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           await attachmentStore.removeTask(roomId).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除聊天室的附件'))
         },
         async setMemberSessionMode(caller, sessionId, harnessId, modeValue) {
-          const detail = await hub!.detail(sessionId).catch(() => undefined)
+          const detail = await hub!.detailHead(sessionId).catch(() => undefined)
           if (
             !detail
             || detail.summary.archived
@@ -5945,7 +5951,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (!configId) return false
           try {
             await hub!.setConfig(sessionId, configId, modeValue, { authorize })
-            const after = await hub!.detail(sessionId).catch(() => undefined)
+            const after = await hub!.detailHead(sessionId).catch(() => undefined)
             const verifiedMode =
               after?.permission?.expectedMode
               ?? after?.config?.find(opt => opt.id === configId || opt.category === 'mode' || opt.id === MODE_CONFIG_ID)?.currentValue
@@ -6194,7 +6200,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           while (changeRoutes.recording(sessionId) && Date.now() < settleDeadline) {
             await delay(15)
           }
-          const detail = await hub!.detail(sessionId).catch(() => undefined)
+          const summary = await hub!.detailSummary(sessionId).catch(() => undefined)
           const files = await changeRoutes.sessionFiles(sessionId).catch(() => undefined)
           if (!files?.length) return undefined
           let add = 0
@@ -6207,7 +6213,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               paths.push(file.path)
             }
           }
-          const branch = detail?.summary.worktree?.branch ?? detail?.summary.branch
+          const branch = summary?.worktree?.branch ?? summary?.branch
           return {
             ...(branch && redactKnownSecrets(branch) === branch ? { branch } : {}),
             files: files.length,
@@ -6357,7 +6363,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         async sendToMember(caller, sessionId, input, how) {
           let keepMode = false
           if (how.agent && !how.verification) {
-            const detail = await hub!.detail(sessionId).catch(() => undefined)
+            const detail = await hub!.detailHead(sessionId).catch(() => undefined)
             const expected = detail?.permission?.level === 'L1' ? builtinMode(detail.permission.expectedMode) : undefined
             keepMode = !expected || modeScopes(expected).every(scope => caller.device.scopes.includes(scope))
           }
@@ -8721,12 +8727,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      */
     async function watchUnattendedRun(id: string, requestId: string, release?: () => void): Promise<void> {
       const runId = await hub!
-        .detail(id)
-        .then(
-          ({ summary, messages }) =>
-            (ACTIVE_STATUSES.has(summary.status) ? summary.runId : undefined)
-            ?? messages.find(message => message.role === 'user' && message.requestId === requestId)?.turnId,
-        )
+        .detailRows(id, { requestId })
+        .then(({ summary, messages }) => (ACTIVE_STATUSES.has(summary.status) ? summary.runId : undefined) ?? messages[0]?.turnId)
         .catch(() => undefined)
       unattendedRuns.watch(id, release, runId)
     }
@@ -8812,7 +8814,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       ownerKey: replyOwner,
       questions: id => questions.view(id),
       questionState: id => questions.stateOf(id),
-      turn: async id => (await hub!.detail(id)).messages.findLast(row => row.role === 'user' && !row.steered)?.requestId,
+      turn: async id => (await hub!.detailRows(id, 'last-turn')).messages.findLast(row => row.role === 'user' && !row.steered)?.requestId,
       event: id => pluginReplies.latestOpen(id),
       decider: (sessionId, eventId) => pluginReplies.decider(sessionId, eventId),
       senderOf: (event, key) => pluginReplies.senderOf(event, key),
@@ -8836,7 +8838,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           await assertSessionAccess(caller, sessionId)
           assertWritable(sessionId)
           await assertSessionWorkspace(sessionId)
-          const detail = await hub!.detail(sessionId)
+          const detail = await hub!.detailHead(sessionId)
           if (detail.permission?.drift || detail.summary.permissionDrift) throw new AppError(409, 'permission-drift', '会话权限已变化')
           recheck(caller, 'run')
           authorize()
@@ -9030,8 +9032,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         // A retry may already have reached this topic before a person spoke. Never submit that turn to a second session.
-        const history = await hub!.detail(sessionId)
-        const seen = history.messages.filter(message => message.role === 'user' && message.requestId === requestId)
+        const { messages: seen } = await hub!.detailRows(sessionId, { requestId })
         if (!seen.length) return 'new-topic'
         if (seen.length !== 1 || seen[0]!.steered || seen[0]!.imported || seen[0]!.clipped?.includes('text') || seen[0]!.text !== prompt)
           throw new AppError(409, 'plugin-trigger-unconfirmed', '原话题的收件结果未能核对，没有再次投递。')
@@ -9148,7 +9149,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const agent = customAgents.record(targetAgentId)
         const remoteKey = `remote:${caller.device.id}:${roomId}`
         for (const sessionId of candidates) {
-          const detail = await hub!.detail(sessionId).catch(() => undefined)
+          const detail = await hub!.detailHead(sessionId).catch(() => undefined)
           if (
             detail
             && !detail.summary.archived
@@ -9262,8 +9263,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (item.destination) {
           if (remoteRoomKey) {
             // Re-addressing a busy remote room member interrupts its prior room turn cleanly, matching local chat rooms.
-            const priorDetail = await hub!.detail(item.destination).catch(() => undefined)
-            if (priorDetail && ACTIVE_STATUSES.has(priorDetail.summary.status) && hub!.roomOf(item.destination)?.roomId === remoteRoomKey) {
+            const prior = await hub!.detailSummary(item.destination).catch(() => undefined)
+            if (prior && ACTIVE_STATUSES.has(prior.status) && hub!.roomOf(item.destination)?.roomId === remoteRoomKey) {
               if (res) await cancelTask(caller, item.destination, {}, res).catch(() => {})
               else await hub!.cancel(item.destination).catch(() => {})
               authorizeDelivery()
@@ -9579,7 +9580,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         )
       },
       listTasks: () => hub!.listTasks(),
-      detail: id => hub!.detail(id),
+      inputs: id => hub!.detailRows(id, 'inputs'),
       changed: () => refresh(),
     })
     digestOf = owner => {
@@ -9624,7 +9625,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         batchReport(caller, owner, session, requests, {
           handoffs,
           mentions: agentMentions,
-          detail: id => hub!.detail(id),
+          inputs: id => hub!.detailRows(id, 'inputs'),
           project: id => (id === 'default' ? START_DIRECTORY : (savedProject(id)?.name ?? '')),
           peer: id => customAgents.find(id)?.name ?? '',
         }),
@@ -9655,8 +9656,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       authorize: delivery => authorizeResultTurn(delivery),
       send: (delivery, input) => sendResultTurn(delivery, input),
       async holds(id, requestId) {
-        const detail = await hub!.detail(id)
-        return detail.messages.some(message => message.role === 'user' && message.requestId === requestId)
+        return (await hub!.detailRows(id, { requestId })).messages.length > 0
       },
     })
     startupCleanup.push(() => agentCodeReturns.close())
@@ -9687,7 +9687,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       authorizeAutomation(delivery.deviceId, { customAgentId: delivery.agentId }, 'schedule')
       const reason = agentPlans.unavailable(customAgents.record(delivery.agentId))
       if (reason) throw new AppError(409, 'agent-unavailable', reason)
-      const detail = await hub!.detail(delivery.sourceSessionId)
+      const detail = await hub!.detailHead(delivery.sourceSessionId)
       const permission = detail.permission
       if (permission?.drift) throw new AppError(409, 'agent-code-result-mode', '聊天的权限模式与 Latch 的记录不一致，结果留到下一次对话。')
       if (detail.summary.harnessId === STANDARD || !permission?.expectedMode || !permission.modeTiers) return
@@ -12106,10 +12106,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         isError: true,
       })
       if (!isBrowserTool(tool)) return failed({ ok: false, error: 'invalid', dispatched: false })
-      const summary = await hub!
-        .detail(sessionId)
-        .then(detail => detail.summary)
-        .catch(() => undefined)
+      const summary = await hub!.detailSummary(sessionId).catch(() => undefined)
       const refusal = gatewayRefusal(summary, summary && hub!.trustOf(summary.harnessId), context.turn)
       if (refusal || !summary) return failed({ ok: false, error: refusal ?? 'no-project', dispatched: false })
       try {
@@ -12194,10 +12191,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         isError: true,
       })
       if (!isDeviceTool(tool)) return failed({ ok: false, error: 'invalid-input' })
-      const summary = await hub!
-        .detail(sessionId)
-        .then(detail => detail.summary)
-        .catch(() => undefined)
+      const summary = await hub!.detailSummary(sessionId).catch(() => undefined)
       const refusal = gatewayRefusal(summary, summary && hub!.trustOf(summary.harnessId), context.turn)
       if (refusal || !summary) return failed({ ok: false, error: refusal ?? 'no-project' })
       if (!context.runId || summary.runId !== context.runId) return failed({ ok: false, error: 'no-turn' })
@@ -12276,10 +12270,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       let inputArgs: DeviceInputArgs | undefined
       if (DEVICE_INPUTS.has(tool) || DEVICE_LIFECYCLE.has(tool)) {
         if (hub!.unattended(input.sessionId)) return { ok: false, error: 'unattended' }
-        const summary = await hub!
-          .detail(input.sessionId)
-          .then(detail => detail.summary)
-          .catch(() => undefined)
+        const summary = await hub!.detailSummary(input.sessionId).catch(() => undefined)
         if (summary?.runId !== input.runId || !summary || !ACTIVE_STATUSES.has(summary.status)) return { ok: false, error: 'no-turn' }
         if (summary.agent || personalSimulatorSession(input.sessionId)) return { ok: false, error: 'personal-input' }
         if (hub!.levelOf(summary.harnessId) !== 'L3') return { ok: false, error: 'not-full-access-input' }
@@ -12640,10 +12631,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (hub!.info(harnessId)?.skills !== 'server') return undefined
       const given = mcpSets.get(sessionId)
       if (given) return given
-      const summary = await hub!
-        .detail(sessionId)
-        .then(detail => detail.summary)
-        .catch(() => undefined)
+      const summary = await hub!.detailSummary(sessionId).catch(() => undefined)
       if (!summary) return undefined
       return setHash(
         mcpStore
@@ -13662,7 +13650,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const parsed = continueCodeSessionInput.parse(args)
         if (!handoffs.wasDispatchedByAgent(owner, parsed.sessionId))
           throw new AppError(403, 'agent-code-dispatch-denied', '只能追问这位 Agent 之前派出的代码会话。')
-        const target = await hub!.detail(parsed.sessionId).then(
+        const target = await hub!.detailHead(parsed.sessionId).then(
           ({ summary, permission }) => ({ summary, permission }),
           () => undefined,
         )
@@ -14054,10 +14042,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       runId,
       unattended,
     }: Parameters<NonNullable<HarnessHostOptions['mcpTools']>>[0]): Promise<ToolDefinition[]> {
-      const summary = await hub!
-        .detail(sessionId)
-        .then(detail => detail.summary)
-        .catch(() => undefined)
+      const summary = await hub!.detailSummary(sessionId).catch(() => undefined)
       if (!summary) return []
       const where = { ...(summary.agent ? { agentId: summary.agent.customAgentId } : {}), projectId: projectIdOf(summary) }
       const chosen = mcpStore
@@ -18891,7 +18876,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         for (const task of listedTasks) {
           if (task.archived || task.status !== 'waiting-approval' || reported.has(task.id) || questions.count(task.id, 'blocking')) continue
           try {
-            const detail = await harnessHub.detail(task.id)
+            const detail = await harnessHub.detailHead(task.id)
             rawApprovals.push(...detail.approvals.filter(approval => approval.sessionId === task.id))
           } catch {
             /* Driver unreadable right now; reconciled on next pass. */
@@ -18907,11 +18892,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           await Promise.all(
             excerptIds.map(async sessionId => {
               try {
-                const detail = await harnessHub.detail(sessionId)
+                const messages = (await harnessHub.detailRows(sessionId, 'last-turn')).messages
                 // Only inspect messages from the current settled turn so a failed or tool-only turn never recycles an
                 // older turn's reply text onto the new notification banner.
-                const lastUserIndex = detail.messages.findLastIndex(message => message.role === 'user')
-                const currentTurn = lastUserIndex >= 0 ? detail.messages.slice(lastUserIndex + 1) : detail.messages
+                const lastUserIndex = messages.findLastIndex(message => message.role === 'user')
+                const currentTurn = lastUserIndex >= 0 ? messages.slice(lastUserIndex + 1) : messages
                 const reply = currentTurn.findLast(message => message.role === 'assistant' && message.text.trim().length > 0)
                 if (reply) replyExcerpts.set(sessionId, reply.text)
               } catch {
@@ -18987,7 +18972,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // Some drivers publish their pending decision only in detail(), never in the global approvals list.
       for (const task of tasks) {
         if (task.archived || task.status !== 'waiting-approval' || reported.has(task.id) || questions.count(task.id, 'blocking')) continue
-        const detail = await harnessHub.detail(task.id)
+        const detail = await harnessHub.detailHead(task.id)
         listed.push(...detail.approvals.filter(approval => approval.sessionId === task.id))
       }
       const approvals = await decorateAll(listed, tasks)
@@ -19894,11 +19879,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       for (const task of listing.tasks) {
         if (task.harnessId !== harnessId) continue
         const account = task.agent?.customAgentId ?? (task.generalChat ? GENERAL_AGENT_ID : undefined)
-        const detail = await hub!.detail(task.id).catch(() => {
+        const { messages } = await hub!.detailRows(task.id, 'first-user').catch(() => {
           throw agentChatUnconfirmed()
         })
         actor.authorize()
-        const message = detail.messages.find(item => item.role === 'user')
+        const message = messages[0]
         if (message?.requestId !== input.requestId) continue
         if (account !== owner || task.automationId || task.forkOf || found) throw agentChatUnconfirmed()
         if (
@@ -20119,7 +20104,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       if (!input.prompt && !input.attachmentIds?.length) throw new AppError(400, 'invalid-prompt', '请输入任务内容或添加附件。')
       assertWritable(id)
-      if (input.freshContext && !(await hub!.detail(id)).clearContext)
+      if (input.freshContext && !(await hub!.detailHead(id)).clearContext)
         throw new AppError(409, 'clear-context-unsupported', '这个会话不能清空上下文。')
       const status = (await hub!.summary(id)).status
       if (status === 'running' || status === 'waiting-approval') throw new AppError(409, 'task-running', '任务仍在运行，请等待完成或先取消')
@@ -21112,7 +21097,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     type PromptOutcome = 'steered' | 'accepted' | 'replayed' | 'replayed-steered' | { queued: Awaited<ReturnType<PromptQueues['submit']>> }
 
     const steerRecord = async (id: string, requestId: string) =>
-      (await hub.detail(id)).messages.findLast(item => item.role === 'user' && item.steered && item.requestId === requestId)
+      (await hub.detailRows(id, { requestId })).messages.findLast(item => item.steered)
 
     /**
      * Every new input to a session, from `POST /tasks/:id/prompt` and from a handoff: access, workspace, private-context,
@@ -21239,9 +21224,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         }
         // A historical chat still answers retries from messages written before Host receipts were available.
-        const detail = await hub!.detail(id)
+        const { messages } = await hub!.detailRows(id, { requestId: input.requestId })
         agentAccess(caller, true)
-        const prior = detail.messages.find(message => message.role === 'user' && message.requestId === input.requestId)
+        const prior = messages[0]
         if (!prior) {
           if (elsewhere && alreadyInFlight) throw new AppError(503, 'agent-prompt-unconfirmed', '发送结果尚未确认，请重试同一次提交。')
           customAgents.assertWorksHere(chatOwner)
@@ -21303,7 +21288,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           || writers.agentConsultation
         )
           throw autoTeamDenied()
-        const detail = await hub!.detail(id)
+        const detail = await hub!.detailHead(id)
         const { summary } = detail
         if (
           summary.personal
@@ -21365,7 +21350,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       recheck(caller, 'run')
       checkPrivateSession(caller, id, true)
       assertWritable(id)
-      if (input.freshContext && !(await hub!.detail(id)).clearContext)
+      if (input.freshContext && !(await hub!.detailHead(id)).clearContext)
         throw new AppError(409, 'clear-context-unsupported', '这个会话不能清空上下文。')
       // A queue item keeps the devices it names (`coauthors`), not words of a device it cannot name: refused, never lost.
       if (writers.narrower && (input.queue || input.steer))
@@ -21441,22 +21426,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           id,
           input.requestId,
         )
-      const mentionTask = input.fileRefs?.length ? await hub!.detail(id) : undefined
+      const mentionTask = input.fileRefs?.length ? await hub!.detailSummary(id) : undefined
       if (
         input.fileRefs?.length
         && (!readsProjectFiles(caller.device.dataScope)
           || !hub!.info(harnessId)?.capabilities.tools.fileMentions
-          || mentionTask?.summary.mode === 'chat')
+          || mentionTask?.mode === 'chat')
       )
         throw new AppError(403, 'file-references-unavailable', '当前设备或会话不能引用项目文件。')
       const fileRefs = await checkedFileMentions(
         input.fileRefs,
-        mentionTask ? scopeFolders(mentionTask.summary, workspaceRoot) : [],
+        mentionTask ? scopeFolders(mentionTask, workspaceRoot) : [],
         guardedPaths,
         home,
         undefined,
-        mentionTask?.summary.cwd && (await managedHome?.permits(id, mentionTask.summary.cwd))
-          ? { root: mentionTask.summary.cwd, protectedAncestor: generalProtection }
+        mentionTask?.cwd && (await managedHome?.permits(id, mentionTask.cwd))
+          ? { root: mentionTask.cwd, protectedAncestor: generalProtection }
           : undefined,
       )
       recheck(caller, 'run')
@@ -21683,7 +21668,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     async function checkQueuedAgentMode(actor: QueueActor, sessionId: string): Promise<void> {
       const authorize = queuedAgentModeGuard(sessionId, [actor])
       if (!authorize) return
-      const mode = builtinMode((await harnessHub.detail(sessionId)).permission?.expectedMode)
+      const mode = builtinMode((await harnessHub.detailHead(sessionId)).permission?.expectedMode)
       if (mode) authorize(mode)
     }
 
@@ -21731,7 +21716,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         await assertSessionAccess(caller, sessionId)
         assertWritable(sessionId)
         await assertSessionWorkspace(sessionId)
-        const detail = await harnessHub.detail(sessionId)
+        const detail = await harnessHub.detailHead(sessionId)
         if (detail.permission?.drift || detail.summary.permissionDrift) throw new AppError(409, 'permission-drift', '会话权限已变化')
         if (model) {
           if (hub!.info(await hub!.harnessOf(sessionId))?.capabilities.models.owner !== 'latch')
@@ -21750,7 +21735,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     /** A command the Harness runs only between turns, such as pi's /compact, is never queued or added to a running turn. */
     async function assertQueueable(sessionId: string, text: string): Promise<void> {
       const named = /^\/(\S+)/u.exec(text)?.[1]
-      if (named && (await hub!.detail(sessionId)).commands?.some(command => command.idleOnly && command.name === named))
+      if (named && (await hub!.detailHead(sessionId)).commands?.some(command => command.idleOnly && command.name === named))
         throw new AppError(409, 'command-queued', `/${named} 不能排队或追加，请等本轮结束后发送。`)
     }
 
@@ -21868,7 +21853,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         await assertSessionAccess(caller, sessionId)
         assertWritable(sessionId)
         await assertSessionWorkspace(sessionId)
-        const detail = await harnessHub.detail(sessionId)
+        const detail = await harnessHub.detailHead(sessionId)
         if (detail.permission?.drift || detail.summary.permissionDrift) throw new AppError(409, 'permission-drift', '会话权限已变化')
         recheck(caller, 'run')
       }
@@ -22072,12 +22057,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const shown = tail
             ? timedSync('history.tail', () => historyTail(detail, project, { revision }), detail.messages.length)
             : timedSync('response.project', () => project(detail), detail.messages.length)
-          const { body, etag } = timedSync(
+          const entity = timedSync(
             'response.detail',
             () =>
               taskDetailEntity(shown, { instanceId, revision: detailRevision }, tail ? `tail:${callerScope ?? ''}` : (callerScope ?? '')),
-            entity => entity.body.length,
+            made => made.chars,
           )
+          const { etag } = entity
           recheck(caller, 'view')
           if (req.headers['if-none-match'] === etag) {
             res.writeHead(304, {
@@ -22094,6 +22080,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           noteDetailRead(id)
           const weight = tail ? tailWeight(shown) : undefined
           if (weight) traffic.tail(id, weight)
+          const body = timedSync(
+            'response.detail',
+            () => entity.body,
+            text => text.length,
+          )
           responded(
             req,
             res,
@@ -22513,7 +22504,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         await authorize()
         if (target) {
-          const owner = await hub!.detail(id)
+          const owner = await hub!.detailHead(id)
           if (hub!.levelOf(owner.summary.harnessId) === 'L1') levelScopes = modeScopes(target)
           authority()
         }
@@ -22521,7 +22512,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         let changingMode = input.configId === MODE_CONFIG_ID
         if (!changingMode) {
           // A session that cannot be read now is marked too: the driver's own answer to the change comes after this.
-          const detail = await hub!.detail(id).catch(() => undefined)
+          const detail = await hub!.detailHead(id).catch(() => undefined)
           changingMode = !detail || detail.config?.find(item => item.id === input.configId)?.category === 'mode'
         }
         if (changingMode) await hub!.markOriginChanged(id)
@@ -22538,7 +22529,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
          * Host builds the route from its own records and checks it as a start with that model does, and audits it as one.
          */
         const moveRoute = async (choice: ModelChoice, before: (context?: ConfigBegin) => Promise<void>) => {
-          const detail = await hub!.detail(id)
+          const detail = await hub!.detailHead(id)
           const option = detail.config?.find(row => row.id === input.configId)
           if (option?.category !== 'model') throw new AppError(404, 'config-not-found', '该会话没有这个设置项。')
           const harness = hub!.info(detail.summary.harnessId)
@@ -22579,7 +22570,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               ...(routeName ? { routeName } : {}),
             })
             authority()
-            const actual = await hub!.detail(id)
+            const actual = await hub!.detailHead(id)
             authority()
             const now = actual.config?.find(row => row.id === input.configId)
             if (!onModelChoice(choice, actual.summary.modelRoute, now?.currentValue))
@@ -22665,7 +22656,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               },
             })
             authority()
-            const actual = await hub!.detail(id)
+            const actual = await hub!.detailHead(id)
             authority()
             if ((actual.summary.account ?? actual.summary.harnessId) !== toId)
               throw new AppError(503, 'config-outcome-unknown', 'Agent 尚未确认换到所选账号，请查询原请求。')
@@ -22683,7 +22674,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           // The value before the change: what 核对 reads back when the change did not apply.
           let prior: string | undefined
           if (input.requestId) {
-            const current = await hub!.detail(id),
+            const current = await hub!.detailHead(id),
               selectedOption = current.config?.find(row => row.id === input.configId)
             if (!selectedOption) throw new AppError(404, 'config-not-found', '该会话没有这个设置项。')
             if (
@@ -22703,7 +22694,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             await hub!.setConfig(id, input.configId, input.value, { authorize: authority })
             if (input.requestId) {
               authority()
-              const actual = await hub!.detail(id)
+              const actual = await hub!.detailHead(id)
               authority()
               if (!actual.config?.some(row => row.id === input.configId && row.currentValue === input.value))
                 throw new AppError(503, 'config-outcome-unknown', 'Agent 尚未确认采用所选配置，请查询原请求。')
@@ -26387,7 +26378,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         })
         return { complete: wholeListing(listing), topics }
       },
-      id => harnessHub.detail(id),
+      id => harnessHub.detailRows(id, 'inputs'),
     ).catch(() => log('外部消息的原始会话暂未核实。'))
     await pluginTriggers.recoverSourceReceipts()
     recoveringTriggerReceipts = false

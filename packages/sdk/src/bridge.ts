@@ -109,6 +109,54 @@ export function selectConversationText(
   return rows
 }
 
+/** Everything a session's detail says but its rows: a reader that needs one asks for it. */
+export type DriverTaskHead = Omit<DriverTaskDetail, 'messages'>
+
+/**
+ * Which top-level rows of a session a narrow read is for:
+ * - `last-turn`: from the last message that opened a turn (a user message not steered into one) to the end; every row
+ *   when none did.
+ * - `first-user`: the first user message.
+ * - `inputs`: every user message, and every other row that carries a request ID or attachments.
+ * - `spoken`: every user and assistant message.
+ * - `requestId`: every user message sent by that request, steered ones included.
+ */
+export type RowSelection = 'last-turn' | 'first-user' | 'inputs' | 'spoken' | { requestId: string }
+
+/** Rows with their zero-based chronological positions, in order. */
+export interface SelectedRows {
+  /** Where the session's first user message is; -1 without one. */
+  firstUser: number
+  rows: Array<{ index: number; message: Message }>
+}
+
+/** The one meaning of a `RowSelection`, for drivers and for the Host reading a driver that has no `taskRows`. */
+export function selectRows(messages: readonly Message[], selection: RowSelection): SelectedRows {
+  const firstUser = messages.findIndex(message => message.role === 'user')
+  const rows: SelectedRows['rows'] = []
+  const take = (from: number, wanted: (message: Message) => boolean) => {
+    for (let index = from; index < messages.length; index++) {
+      const message = messages[index]!
+      if (wanted(message)) rows.push({ index, message })
+    }
+  }
+  if (selection === 'first-user') {
+    if (firstUser >= 0) rows.push({ index: firstUser, message: messages[firstUser]! })
+  } else if (selection === 'last-turn')
+    take(
+      Math.max(
+        0,
+        messages.findLastIndex(message => message.role === 'user' && !message.steered),
+      ),
+      () => true,
+    )
+  else if (selection === 'inputs')
+    take(0, ({ role, requestId, attachments }) => role === 'user' || requestId !== undefined || !!attachments?.length)
+  else if (selection === 'spoken') take(0, ({ role }) => role === 'user' || role === 'assistant')
+  else take(0, message => message.role === 'user' && message.requestId === selection.requestId)
+  return { firstUser, rows }
+}
+
 /** One folder of a project: its ID inside the project (stable across reorders) and its absolute path. */
 export interface ProjectFolder {
   id: string
@@ -540,6 +588,10 @@ export interface Bridge {
   ): Promise<{ summary: DriverTaskSummary; messages: ConversationText[] }>
   /** One detached row by its zero-based chronological index, read together with its current total and summary. */
   taskMessage?(sessionId: string, index: number | 'latest'): Promise<{ summary: DriverTaskSummary; count: number; message?: Message }>
+  /** `detail` without its rows, for a reader that needs none: every field as `detail` would give it now. */
+  taskHead?(sessionId: string): Promise<DriverTaskHead>
+  /** The rows `selection` names (`selectRows`), as `detail` would show them now, read together with the summary. */
+  taskRows?(sessionId: string, selection: RowSelection): Promise<{ summary: DriverTaskSummary } & SelectedRows>
   detail(sessionId: string): Promise<DriverTaskDetail>
   /**
    * Optional. The mode this harness's own CLI is configured to start a session in `cwd` in, read from that CLI's own

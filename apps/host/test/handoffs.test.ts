@@ -168,7 +168,7 @@ async function fake(): Promise<Fake> {
           if (state.startMode === 'lost' || state.startMode === 'dropped') throw new Error('socket closed')
         },
         listTasks: async () => [...sessions.values()].map(detail => detail.summary as TaskSummary),
-        detail: async id => {
+        inputs: async id => {
           const found = sessions.get(id)
           if (!found) throw new AppError(404, 'task-not-found', '找不到该任务')
           return structuredClone(found)

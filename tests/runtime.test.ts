@@ -7,6 +7,7 @@ import { z } from 'zod'
 import type { ModelRef, RiskLevel } from '@latch-code/protocol'
 import {
   AppError,
+  selectRows,
   type ModelMessage,
   type ModelProvider,
   type ToolCall,
@@ -98,6 +99,20 @@ function toolProvider(toolName: string, seen: ModelMessage[][] = []): ModelProvi
 
 function tool(execute: ToolDefinition['execute'], requiresApproval = true): ToolDefinition {
   return { name: 'write_note', description: 'Write a workspace note', parameters: { type: 'object' }, requiresApproval, execute }
+}
+
+/** The head and each selection of rows say what `detail` does, read before and after it. */
+async function expectNarrowReads(bridge: Bridge, id: string) {
+  const { messages } = await bridge.detail(id)
+  const selections = ['last-turn', 'first-user', 'inputs', 'spoken', ...messages.map(({ requestId = '' }) => ({ requestId }))] as const
+  const read = async () => [await bridge.taskHead!(id), ...(await Promise.all(selections.map(named => bridge.taskRows!(id, named))))]
+  const before = await read()
+  const detail = await bridge.detail(id)
+  const { messages: rows, ...head } = detail
+  const expected = [head, ...selections.map(named => ({ summary: detail.summary, ...selectRows(rows, named) }))]
+  expect(before).toEqual(expected)
+  expect(await read()).toEqual(expected)
+  return detail
 }
 
 async function waitStatus(bridge: Bridge, id: string, status: string) {
@@ -555,6 +570,7 @@ describe('independent harness runtime', () => {
     await expect(bridge.steerQueued!(sessionId, 'wrong turn', 'wrong-turn', { ...queued, runId: 'other' })).resolves.toBe('prompt-required')
     await expect(bridge.steerQueued!(sessionId, 'queued steer', 'queued-steer', queued)).resolves.toBe('injected')
     await expect(bridge.steer!(sessionId, 'direct steer', 'direct-steer')).resolves.toBe('injected')
+    expect((await expectNarrowReads(bridge, sessionId)).approvals).toHaveLength(1)
     expect(authorize).toHaveBeenCalledTimes(1)
     expect(beforeSteer).toHaveBeenCalledExactlyOnceWith(start.summary.runId)
     expect(finishAuthority).toHaveBeenCalledExactlyOnceWith(true)
@@ -587,6 +603,33 @@ describe('independent harness runtime', () => {
     await expect(restored.prompt(sessionId, 'direct steer', 'direct-steer')).rejects.toMatchObject({ code: 'request-conflict' })
     expect(authorize).toHaveBeenCalledTimes(1)
     expect((await restored.detail(sessionId)).messages).toEqual(detail.messages)
+  })
+
+  it('reads the head and the named rows of a session at rest as its detail shows them, and keeps nothing for it', async () => {
+    const dataDir = await directory()
+    const provider = textProvider()
+    const bridge = own(createRuntime({ dataDir, workspaceRoot: dataDir, registry: registry(provider), providerId: provider.id }))
+    const { sessionId } = await bridge.createTask({ prompt: 'one', requestId: 'one' })
+    await waitStatus(bridge, sessionId, 'idle')
+    await bridge.prompt(sessionId, 'two', 'two')
+    await waitStatus(bridge, sessionId, 'idle')
+    const { messages } = await bridge.detail(sessionId)
+    const { state, detailMessages } = bridge as unknown as { state: RuntimeState; detailMessages: { sessions(): Iterable<string> } }
+    const empty = structuredClone(state.tasks[sessionId]!)
+    empty.summary.id = 'empty'
+    empty.messages = []
+    state.tasks.empty = empty
+    await bridge.taskHead!('empty')
+    await bridge.taskRows!('empty', 'inputs')
+    expect([...detailMessages.sessions()]).toEqual([sessionId])
+    for (const id of [sessionId, 'empty']) await expectNarrowReads(bridge, id)
+    const { rows } = await bridge.taskRows!(sessionId, 'last-turn')
+    expect(rows.map(({ message }) => message.text)).toEqual(['two', '完成'])
+    for (const { index, message } of rows) expect(message).toBe(messages[index])
+    expect(() => (rows[0]!.message.text = 'changed by a reader')).toThrow(TypeError)
+    expect((await bridge.detail(sessionId)).messages).toBe(messages)
+    await expect(bridge.taskHead!('missing')).rejects.toMatchObject({ code: 'task-not-found' })
+    await expect(bridge.taskRows!('missing', 'inputs')).rejects.toMatchObject({ code: 'task-not-found' })
   })
 
   it('takes a second model step for a steer during streamed text and closes steering at the step limit', async () => {

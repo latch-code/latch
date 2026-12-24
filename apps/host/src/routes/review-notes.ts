@@ -94,8 +94,7 @@ export function createReviewNoteRoutes(context: RouteContext, deps: ReviewNoteRo
 
   /** Throws when the session cannot be read: no answer is never taken for "no message", which would free the notes. */
   async function messageFor(sessionId: string, requestId: string): Promise<string | undefined> {
-    const detail = await hub.detail(sessionId)
-    return detail.messages.find(message => message.role === 'user' && message.requestId === requestId)?.id
+    return (await hub.detailRows(sessionId, { requestId })).messages[0]?.id
   }
 
   type Outcome = { sent: string } | { queued: string } | { open: true } | { dropped: true }

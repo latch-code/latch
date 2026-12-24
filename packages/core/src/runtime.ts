@@ -70,7 +70,11 @@ import type {
 import {
   AppError,
   selectConversationText,
+  selectRows,
   type ConversationSelection,
+  type DriverTaskHead,
+  type RowSelection,
+  type SelectedRows,
   type FileTrackingInput,
   type FileTrackingHandle,
   type AttachmentContent,
@@ -1457,6 +1461,20 @@ class HarnessRuntime implements Bridge, SizedBridge {
     return { summary: structuredClone(this.projected(task)), count, ...(message ? { message } : {}) }
   }
 
+  async taskHead(sessionId: string): Promise<DriverTaskHead> {
+    await this.ready()
+    return this.head(this.task(this.state, sessionId))
+  }
+
+  /** The stored rows, as `detail` shows them; a session's rows as last read are left as they were. */
+  async taskRows(sessionId: string, selection: RowSelection): Promise<{ summary: DriverTaskSummary } & SelectedRows> {
+    await this.ready()
+    const task = this.task(this.state, sessionId)
+    const selected = selectRows(task.messages, selection)
+    for (const { message } of selected.rows) deepFreeze(message)
+    return { summary: structuredClone(this.projected(task)), ...selected }
+  }
+
   /** The stored rows themselves, in a frozen array that stays the same until one of them changes. */
   private frozenDetailMessages(sessionId: string, task: StoredTask): Message[] {
     const rows = frozenRows(task.messages, this.detailMessages.get(sessionId)?.rows)
@@ -1468,6 +1486,15 @@ class HarnessRuntime implements Bridge, SizedBridge {
     await this.ready()
     const done = blockingSection('driver.detail')
     const task = this.task(this.state, sessionId)
+    // A row in the state never changes (`editableMessage`), so it is shown as it is: the same object until it is edited.
+    const messages = this.frozenDetailMessages(sessionId, task)
+    const detail: DriverTaskDetail = { ...this.head(task), messages }
+    done(messages.length)
+    return detail
+  }
+
+  private head(task: StoredTask): DriverTaskHead {
+    const sessionId = task.summary.id
     const active = task.summary.status === 'running' || task.summary.status === 'waiting-approval'
     const live = this.live.get(sessionId)
     const visibleLive = active && live && !task.messages.some(message => message.id === live.id) ? live : undefined
@@ -1475,32 +1502,25 @@ class HarnessRuntime implements Bridge, SizedBridge {
     const requestContext = run?.contextStep ? latestRequest(run.contextStep) : task.requestContext
     const contextSteps = run?.contextStep ? withContextStep(task.contextSteps, run.contextStep) : task.contextSteps
     const fileChanges = this.fileTracking.projection(sessionId, task.summary.runId)
-    // A row in the state never changes (`editableMessage`), so it is shown as it is: the same object until it is edited.
-    const messages = this.frozenDetailMessages(sessionId, task)
     const plan = currentTurnPlan(task.messages, task.plan)
-    const detail: DriverTaskDetail = {
-      ...structuredClone({
-        ...(requestContext ? { requestContext } : {}),
-        ...(contextSteps ? { contextSteps } : {}),
-        summary: this.projected(task),
-        approvals: task.approval ? [task.approval] : [],
-        liveText: visibleLive?.text ?? '',
-        cursor: task.revision,
-        ...(fileChanges ? { fileChanges } : {}),
-        ...(visibleLive ? { liveMessageId: visibleLive.id } : {}),
-        ...(visibleLive?.reasoning ? { liveReasoning: visibleLive.reasoning, ...visibleLive.reasoningTimer.live() } : {}),
-        ...(run?.activity ? { activity: run.activity } : {}),
-        ...(run ? run.clock.live() : {}),
-        ...(run?.lastOutputAt !== undefined ? { lastOutputAt: isoTime(run.lastOutputAt) } : {}),
-        ...(plan?.length ? { plan } : {}),
-        ...(run && this.steerable(run) ? { steer: true as const } : {}),
-        clearContext: true,
-        ...this.permissionDetail(task),
-      }),
-      messages,
-    }
-    done(messages.length)
-    return detail
+    return structuredClone({
+      ...(requestContext ? { requestContext } : {}),
+      ...(contextSteps ? { contextSteps } : {}),
+      summary: this.projected(task),
+      approvals: task.approval ? [task.approval] : [],
+      liveText: visibleLive?.text ?? '',
+      cursor: task.revision,
+      ...(fileChanges ? { fileChanges } : {}),
+      ...(visibleLive ? { liveMessageId: visibleLive.id } : {}),
+      ...(visibleLive?.reasoning ? { liveReasoning: visibleLive.reasoning, ...visibleLive.reasoningTimer.live() } : {}),
+      ...(run?.activity ? { activity: run.activity } : {}),
+      ...(run ? run.clock.live() : {}),
+      ...(run?.lastOutputAt !== undefined ? { lastOutputAt: isoTime(run.lastOutputAt) } : {}),
+      ...(plan?.length ? { plan } : {}),
+      ...(run && this.steerable(run) ? { steer: true as const } : {}),
+      clearContext: true,
+      ...this.permissionDetail(task),
+    })
   }
 
   /**

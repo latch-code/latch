@@ -3,8 +3,8 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Approval, RunLive, TaskSummary } from '@latch-code/protocol'
-import { AppError, type HarnessDriver, type ModelProvider, type Bridge } from '@latch-code/sdk'
+import type { Approval, DriverTaskDetail, RunLive, TaskSummary } from '@latch-code/protocol'
+import { AppError, selectRows, type HarnessDriver, type ModelProvider, type Bridge, type RowSelection } from '@latch-code/sdk'
 import { createRuntime } from '@latch-code/core'
 import { harnessPromptSource } from '@latch-code/harness-acp'
 import { HarnessHub, type HarnessMount } from '../src/hub.ts'
@@ -119,6 +119,100 @@ it('reads one summary list per driver for a project and never reads target detai
   } finally {
     branch.mockRestore()
   }
+})
+
+describe('reads without the whole transcript', () => {
+  const selections: RowSelection[] = ['last-turn', 'first-user', 'inputs', 'spoken', { requestId: 'r2' }, { requestId: 'none' }]
+  const window = { at: '2026-10-31T06:00:00.000Z', used: 5, size: 10, epoch: 2 }
+  const content = (id: string, freshContext = false): DriverTaskDetail => ({
+    summary: summary(id, 'waiting-approval'),
+    messages: [
+      { id: 'note', role: 'system', text: 'Imported' },
+      {
+        id: 'u1',
+        role: 'user',
+        text: 'prefix words',
+        requestId: 'r1',
+        turn: { contextWindow: window },
+        ...(freshContext ? { freshContext: true as const } : {}),
+      },
+      { id: 'a1', role: 'assistant', text: 'one', state: 'completed' },
+      { id: 'u2', role: 'user', text: 'two', requestId: 'r2', turn: { contextWindow: window } },
+      { id: 't1', role: 'tool', text: '', state: 'running' },
+      { id: 'u3', role: 'user', text: 'more', requestId: 'r3', steered: true },
+    ],
+    approvals: [approval(`approval-${id}`, id)],
+    liveText: 'live',
+    cursor: 7,
+    steer: true,
+    steerAttachments: true,
+    usageReport: { at: window.at, contextUsed: 5, contextSize: 10, cost: { amount: 1, currency: 'USD' }, modelId: 'private' } as never,
+    startChoices: [{ configId: 'model', value: 'x', label: 'X' }] as never,
+    permission: { level: 'L1', expectedMode: 'plan', drift: { observed: 'yolo', at: window.at } } as never,
+  })
+
+  it.each(['builtin', 'acp', 'plugin'] as const)('gives of a session of %s exactly what its detail says', async kind => {
+    const ids = ['plain', 'fork', 'rebuilt', 'fresh']
+    const details = new Map(ids.map(id => [id, content(id, id === 'fresh')]))
+    const taskHead = vi.fn<NonNullable<Bridge['taskHead']>>(async id => {
+      const { messages: _messages, ...head } = structuredClone(details.get(id)!)
+      return head
+    })
+    const taskRows = vi.fn<NonNullable<Bridge['taskRows']>>(async (id, selection) => {
+      const { summary: listed, messages } = structuredClone(details.get(id)!)
+      return { summary: listed, ...selectRows(messages, selection) }
+    })
+    const taskSummary = vi.fn(async (id: string) => structuredClone(details.get(id)?.summary))
+    const source = external(
+      ids.map(id => summary(id, 'waiting-approval')),
+      [],
+      { taskHead, taskRows, taskSummary, detail: vi.fn(async (id: string) => structuredClone(details.get(id)!)) },
+    )
+    const { hub: value } = await hub()
+    const id = kind === 'builtin' ? 'standard' : 'one'
+    await value.attach(driver(id, { capabilities: { permission: { enforcement: 'latch' } } }), mount(source.bridge, { kind }))
+    const { meta } = value as unknown as { meta: { update(id: string, change: () => unknown): Promise<unknown> } }
+    await meta.update('fork', () => ({ forkOf: { taskId: 'plain', upToMessageId: 'u1', title: 'Plain', turn: 1, prefixLength: 7 } }))
+    const imported = { from: 'other', mode: 'text', prefixLength: 7 }
+    await meta.update('rebuilt', () => ({ imported }))
+    await meta.update('fresh', () => ({ imported }))
+    for (const id of ids) {
+      const { messages, ...head } = await value.detail(id)
+      expect(await value.detailHead(id)).toEqual(head)
+      expect(await value.detailSummary(id)).toEqual(head.summary)
+      expect(head.permission).toMatchObject(kind === 'builtin' ? { level: 'L1', expectedMode: 'plan' } : { level: 'L3' })
+      for (const selection of selections)
+        expect(await value.detailRows(id, selection)).toEqual({
+          summary: head.summary,
+          messages: selectRows(messages, selection).rows.map(row => row.message),
+        })
+    }
+    const first = async (id: string) => (await value.detailRows(id, 'first-user')).messages[0]
+    expect(await first('fork')).toMatchObject({ forkContext: { taskId: 'plain' } })
+    expect(await first('rebuilt')).toMatchObject({ importContext: { from: 'other', prefixLength: 7 } })
+    expect(await first('fresh')).not.toHaveProperty('importContext')
+    expect((await first('plain'))!.turn!.contextWindow).toEqual(kind === 'plugin' ? { at: window.at, used: 5, size: 10 } : window)
+    // A plugin's own narrow reads are not asked: its detail is what the Host already checks and rewrites.
+    expect(taskHead.mock.calls.length > 0).toBe(kind !== 'plugin')
+    expect(taskRows.mock.calls.length > 0).toBe(kind !== 'plugin')
+  })
+
+  it('reads the detail of a driver without narrow reads, and routes an approval only a head reported', async () => {
+    const waiting = summary('s1', 'waiting-approval')
+    const source = external([waiting])
+    source.bridge.detail.mockImplementation(async id => ({ ...content(id), summary: waiting }))
+    source.bridge.approvals.mockReturnValue([])
+    const { hub: value } = await hub()
+    await value.attach(driver('old'), mount(source.bridge, { kind: 'acp' }))
+    expect((await value.detailRows('s1', { requestId: 'r2' })).messages.map(message => message.id)).toEqual(['u2'])
+    source.bridge.detail.mockClear()
+    const head = await value.detailHead('s1')
+    expect(head).not.toHaveProperty('messages')
+    expect(source.bridge.detail).toHaveBeenCalledOnce()
+    expect(await value.findApproval('approval-s1')).toMatchObject({ harnessId: 'old' })
+    await expect(value.detailHead('missing')).rejects.toMatchObject({ code: 'task-not-found' })
+    await expect(value.detailRows('missing', 'inputs')).rejects.toMatchObject({ code: 'task-not-found' })
+  })
 })
 
 describe('run silence', () => {

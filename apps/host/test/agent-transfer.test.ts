@@ -446,7 +446,7 @@ test('the phone app may export by its scope but never imports: the route refuses
       access: () => ({ actor: { listener: 'native-direct', deviceId: 'dev_1' }, authorize: () => {} }) as never,
       sessions: async () => [],
       plugins: () => [],
-      detail: async () => ({}) as never,
+      inputs: async () => ({}) as never,
       sessionFiles: async () => undefined,
       computer: () => ({}) as never,
       home: async () => ({}) as never,

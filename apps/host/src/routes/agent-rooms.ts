@@ -3438,8 +3438,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         for (const agentId of localTargets) {
           const member = current.members.find(m => m.agentId === agentId)
           if (!member?.sessionId || cancelSessionIds.has(member.sessionId)) continue
-          const detail = await hub.detail(member.sessionId).catch(() => undefined)
-          if (detail && ACTIVE_TASK_STATUSES.has(detail.summary.status)) {
+          const summary = await hub.detailSummary(member.sessionId).catch(() => undefined)
+          if (summary && ACTIVE_TASK_STATUSES.has(summary.status)) {
             cancelSessionIds.add(member.sessionId)
           }
         }
@@ -3740,8 +3740,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           unregisterRun(running)
           if (running.sessionId) await deps.cancelSession(caller, running.sessionId, res).catch(() => {})
         } else if (member.sessionId) {
-          const existing = await hub.detail(member.sessionId).catch(() => undefined)
-          if (existing && ACTIVE_TASK_STATUSES.has(existing.summary.status)) {
+          const summary = await hub.detailSummary(member.sessionId).catch(() => undefined)
+          if (summary && ACTIVE_TASK_STATUSES.has(summary.status)) {
             hadActiveBackingSession = true
             await deps.cancelSession(caller, member.sessionId, res).catch(() => {})
           }
@@ -3754,8 +3754,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           && (body.model.providerId !== member.modelOverride?.providerId || body.model.model !== member.modelOverride?.model)
         let keptSessionId: string | undefined
         if (!harnessChanged && !modelChanged && body.mode !== undefined && member.sessionId && !running && !hadActiveBackingSession) {
-          const existing = await hub.detail(member.sessionId).catch(() => undefined)
-          const legacyOwnFolder = !current.workspaceId && existing?.summary.sessionFolder === true
+          const existing = await hub.detailSummary(member.sessionId).catch(() => undefined)
+          const legacyOwnFolder = !current.workspaceId && existing?.sessionFolder === true
           if (existing && !legacyOwnFolder) {
             const appliedLive = await deps.setMemberSessionMode(caller, member.sessionId, resolved.harnessId, body.mode).catch(() => false)
             if (appliedLive) keptSessionId = member.sessionId
@@ -3953,8 +3953,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           const stopMembers = body.agentId ? current.members.filter(m => m.agentId === body.agentId) : current.members
           for (const member of stopMembers) {
             if (!member.sessionId || stopSessionIds.has(member.sessionId)) continue
-            const detail = await hub.detail(member.sessionId).catch(() => undefined)
-            if (detail && ACTIVE_TASK_STATUSES.has(detail.summary.status)) {
+            const summary = await hub.detailSummary(member.sessionId).catch(() => undefined)
+            if (summary && ACTIVE_TASK_STATUSES.has(summary.status)) {
               stopSessionIds.add(member.sessionId)
             }
           }
@@ -4118,8 +4118,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           } else {
             const targetMember = current.members.find(m => m.agentId === targetAgentId)
             if (targetMember?.sessionId) {
-              const detail = await hub.detail(targetMember.sessionId).catch(() => undefined)
-              if (detail && ACTIVE_TASK_STATUSES.has(detail.summary.status)) {
+              const summary = await hub.detailSummary(targetMember.sessionId).catch(() => undefined)
+              if (summary && ACTIVE_TASK_STATUSES.has(summary.status)) {
                 await deps.cancelSession(caller, targetMember.sessionId, res).catch(() => {})
               }
             }

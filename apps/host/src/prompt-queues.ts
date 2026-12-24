@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { mentionsConversationReference } from './conversation-references.ts'
 import { modelEffort } from './config.ts'
+import type { TaskHead } from './hub.ts'
 import {
   DATA_SCOPES,
   LISTENER_CLASSES,
@@ -107,7 +108,7 @@ const recordSchema = z.strictObject({
 const fileSchema = z.strictObject({ version: z.literal(1), items: z.array(recordSchema).max(MAX_RECEIPTS) })
 type Record = z.infer<typeof recordSchema>
 
-function completedRun(detail: TaskDetail, waitRunId: string): boolean {
+function completedRun(detail: TaskHead, waitRunId: string): boolean {
   return !!waitRunId && detail.summary.runId === waitRunId && detail.summary.runOutcome === 'completed' && !detail.approvals.length
 }
 
@@ -186,6 +187,8 @@ export interface QueueOptions {
   dataDir: string
   now?: () => number
   detail(id: string): Promise<TaskDetail>
+  /** `detail` without its rows. */
+  head(id: string): Promise<TaskHead>
   /** Only a Host-derived execution hash is persisted; private context is rebuilt immediately before dispatch. */
   prepare?(actor: QueueActor, sessionId: string, model?: ModelRef): Promise<{ binding: string; model: ModelRef } | undefined>
   check(actor: QueueActor, sessionId: string, model?: ModelRef, binding?: string): Promise<void>
@@ -453,7 +456,7 @@ export class PromptQueues {
         model = prepared?.model ?? input.model,
         binding = prepared?.binding
       await this.options.check(actor, sessionId, model, binding)
-      const detail = await this.options.detail(sessionId)
+      const detail = await this.options.head(sessionId)
       const items = this.items(sessionId)
       if (this.entries.size >= MAX_RECEIPTS || (this.receiptsByDevice.get(actor.deviceId) ?? 0) >= RECEIPTS_PER_DEVICE)
         throw new AppError(409, 'queue-full', '排队回执存储已满，请等本轮结束后直接发送。')
@@ -685,7 +688,7 @@ export class PromptQueues {
       if (!VISIBLE.has(item.state) || item.state === 'dropped') throw new AppError(409, 'queue-settled', '这一项已移除或已失去发送权限')
       if (item.steerRunId) throw new AppError(409, 'steer-unknown', '追加结果未确认，请核对会话记录')
       if (this.items(sessionId)[0]?.id !== itemId) throw new AppError(409, 'queue-order', '请先发送或移除前面的内容')
-      const detail = await this.options.detail(sessionId)
+      const detail = await this.options.head(sessionId)
       if (ACTIVE.has(detail.summary.status) || detail.approvals.length) throw new AppError(409, 'task-running', '请等当前轮次结束')
       await authorize?.()
       await this.dispatch(item, { authorize, sender })
@@ -1008,7 +1011,7 @@ export class PromptQueues {
     const next = new Map(this.entries)
     next.set(item.id, { ...item, state: 'sent', text: undefined, attachmentIds: undefined, editedUploads: undefined, reason: undefined })
     if (followers.length) {
-      const runId = (await this.options.detail(item.sessionId).catch(() => undefined))?.summary.runId
+      const runId = (await this.options.head(item.sessionId).catch(() => undefined))?.summary.runId
       for (const pending of followers) {
         if (runId) next.set(pending.id, { ...pending, state: 'waiting', waitRunId: runId, reason: undefined })
         else if (pending.state === 'waiting')

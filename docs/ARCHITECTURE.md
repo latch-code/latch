@@ -771,6 +771,7 @@ Host 启动时挂载所有已启用的 Harness：`standard` 总是挂载，每�
 `HarnessHub` 实现 `Bridge`，对外表现为一个 Bridge：
 
 - **会话 ID 原样透传。** 路由表来自 `createTask` 的返回、Driver 的变化通知和 `listTasks`，只在内存中；未知 ID 会重新列出一次后再返回 404。Driver 必须生成全局唯一的会话与审批 ID：列表中 ID 冲突时先挂载者胜出并记日志，新建会话的 ID 冲突返回 502 `session-id-collision`，审批 ID 同时属于多个 Harness 时拒绝路由。超过 256 字符的会话 ID 写不进 `sessions-meta.json`。
+- **只读所需的部分。** 不需要消息的调用方用 `detailHead`，只需要几行的用 `detailRows`（选择见 [PLUGIN-DEVELOPMENT](PLUGIN-DEVELOPMENT.md)）；两者与同一时刻的 `detail` 一致。遍历会话的搜索、附件核对与资料库都不读完整详情。外部插件与没有对应方法的 Driver 仍读完整详情，由 Hub 挑选。
 - **审批按来源路由。** `approvals()` 合并所有 Driver；`decide` 找到持有该审批的 Driver。
 - **权限级别。** Hub 由 `trustOf`（`apps/host/src/harness-trust.ts`）给会话标注级别：内置且声明 Latch 把关的是 L1，ACP 与插件 Harness 是 L3，未知来源按 L3；Driver 只能往低了说。
 - **故障隔离。** 某个 Driver 列表失败不影响快照；非必需 Driver 启动失败只在目录中标为不可用。

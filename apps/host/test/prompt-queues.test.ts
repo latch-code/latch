@@ -25,6 +25,10 @@ async function fixture() {
   const options: QueueOptions = {
     dataDir,
     detail: async () => structuredClone(detail),
+    head: async () => {
+      const { messages: _messages, ...head } = await options.detail('task')
+      return head
+    },
     check: vi.fn(async () => {}),
     beforeEnqueue: vi.fn(async () => {}),
     changed: vi.fn(),

@@ -34,7 +34,10 @@ import type {
 import {
   AppError,
   selectConversationText,
+  selectRows,
   type ConversationSelection,
+  type DriverTaskHead,
+  type RowSelection,
   type HarnessDriver,
   type Bridge,
   type CancelOptions,
@@ -328,6 +331,9 @@ function decorateHubMessage(
   }
   return next
 }
+
+/** A session's detail without its rows: what a reader gets that has no use for one. */
+export type TaskHead = Omit<TaskDetail, 'messages'>
 
 const DECORATED_ROWS = new WeakMap<readonly Message[], Message[]>()
 
@@ -987,8 +993,12 @@ export class HarnessHub implements Bridge {
 
   private async driverDetail(member: Member, sessionId: string) {
     const detail = await member.bridge.detail(sessionId)
-    for (const approval of detail.approvals) this.rememberApproval(approval.id, member.driver.id)
+    this.rememberApprovals(member, detail)
     return detail
+  }
+
+  private rememberApprovals(member: Member, { approvals }: Pick<TaskHead, 'approvals'>): void {
+    for (const approval of approvals) this.rememberApproval(approval.id, member.driver.id)
   }
 
   async conversationText(sessionId: string, selection: ConversationSelection, includeToolOutputs = false) {
@@ -1028,22 +1038,70 @@ export class HarnessHub implements Bridge {
       .slice(0, limit)
   }
 
+  /** `detail` without its rows, for a reader that needs none. A plugin, or a driver that has only `detail`, is read whole. */
+  async detailHead(sessionId: string): Promise<TaskHead> {
+    const member = await this.route(sessionId)
+    if (!member.bridge.taskHead || member.trust.kind === 'plugin') {
+      const { messages: _messages, ...head } = await this.driverDetail(member, sessionId)
+      return this.shownHead(member, head)
+    }
+    const head = await member.bridge.taskHead(sessionId)
+    this.rememberApprovals(member, head)
+    return this.shownHead(member, head)
+  }
+
+  /** Only the rows `selection` names, in order and as `detail` shows them, with the summary of the same moment. */
+  async detailRows(sessionId: string, selection: RowSelection): Promise<Pick<TaskDetail, 'summary' | 'messages'>> {
+    const member = await this.route(sessionId)
+    if (!member.bridge.taskRows || member.trust.kind === 'plugin') {
+      const detail = await this.detail(sessionId)
+      return { summary: detail.summary, messages: selectRows(detail.messages, selection).rows.map(row => row.message) }
+    }
+    const { summary, firstUser, rows } = await member.bridge.taskRows(sessionId, selection)
+    return {
+      summary: this.present(member.driver.id, summary),
+      messages: rows.map(({ index, message }) => (index === firstUser ? this.shownFirst(member, sessionId, message) : message)),
+    }
+  }
+
   async detail(sessionId: string): Promise<TaskDetail> {
     const member = await this.route(sessionId)
-    const detail = await this.driverDetail(member, sessionId)
+    const { messages: rows, ...head } = await this.driverDetail(member, sessionId)
     const done = blockingSection('hub.detail')
+    const firstUser = rows.findIndex(message => message.role === 'user')
+    let messages = rows
+    if (member.trust.kind === 'plugin') {
+      messages = rows.map((message, index) =>
+        index === firstUser ? this.shownFirst(member, sessionId, message) : decorateHubMessage(message, true),
+      )
+      if (isDeepFrozen(rows)) Object.freeze(messages)
+    } else if (firstUser >= 0) {
+      const decorated = this.shownFirst(member, sessionId, rows[firstUser]!)
+      if (decorated !== rows[firstUser]) messages = decoratedRows(rows, firstUser, decorated)
+    }
+    const shown: TaskDetail = { ...this.shownHead(member, head), messages }
+    done(messages.length)
+    return shown
+  }
+
+  /** A session's first user message with what the Host knows of its start: the session it was forked or rebuilt from. */
+  private shownFirst(member: Member, sessionId: string, message: Message): Message {
     const meta = this.meta.get(sessionId)
     const fork = meta?.forkOf
-    const firstUser = detail.messages.findIndex(message => message.role === 'user')
     // A text rebuild's first message carries the rebuilt conversation before the person's words, unless it began a new context.
     const rebuilt =
-      !fork && meta?.imported?.mode === 'text' && meta.imported.prefixLength && !detail.messages[firstUser]?.freshContext
+      !fork && meta?.imported?.mode === 'text' && meta.imported.prefixLength && !message.freshContext
         ? {
             from: this.entries.get(meta.imported.from)?.capabilities.display.label ?? meta.imported.from,
             prefixLength: meta.imported.prefixLength,
             ...(meta.imported.truncated ? { truncated: true as const } : {}),
           }
         : undefined
+    if (member.trust.kind !== 'plugin' && !fork && !rebuilt) return message
+    return decorateHubMessage(message, member.trust.kind !== 'acp', fork ? { fork } : rebuilt ? { rebuilt } : undefined)
+  }
+
+  private shownHead(member: Member, head: DriverTaskHead): TaskHead {
     const acp = member.trust.kind === 'acp'
     const standard = member.trust.kind === 'builtin' && member.driver.id === 'standard'
     const {
@@ -1056,23 +1114,7 @@ export class HarnessHub implements Bridge {
       steerAttachments,
       startChoices: reportedChoices,
       ...rest
-    } = detail
-    let messages = detail.messages
-    if (member.trust.kind === 'plugin') {
-      messages = detail.messages.map((message, index) => {
-        const decorated = decorateHubMessage(
-          message,
-          !acp,
-          index === firstUser ? (fork ? { fork } : rebuilt ? { rebuilt } : undefined) : undefined,
-        )
-        return decorated
-      })
-      if (isDeepFrozen(detail.messages)) Object.freeze(messages)
-    } else if ((fork || rebuilt) && firstUser >= 0) {
-      const target = detail.messages[firstUser]!
-      const decorated = decorateHubMessage(target, !acp, fork ? { fork } : { rebuilt: rebuilt! })
-      if (decorated !== target) messages = decoratedRows(detail.messages, firstUser, decorated)
-    }
+    } = head
     const usage =
       usageReport
       && (acp
@@ -1086,21 +1128,18 @@ export class HarnessHub implements Bridge {
           })
     const skills = readSessionSkills(reportedSkills)
     const startChoices = acp && reportedChoices !== undefined ? startChoicesSchema.safeParse(reportedChoices).data : undefined
-    const shown: TaskDetail = {
+    return {
       ...rest,
-      ...(detail.steer && steerAttachments && member.bridge.steerWithAttachments ? { steerAttachments: true as const } : {}),
+      ...(head.steer && steerAttachments && member.bridge.steerWithAttachments ? { steerAttachments: true as const } : {}),
       ...(standard && requestContext ? { requestContext } : {}),
       ...(standard && contextSteps ? { contextSteps } : {}),
       ...(acp && contextEvents ? { contextEvents } : {}),
       ...(usage ? { usageReport: usage } : {}),
       ...(skills ? { skills, ...(skillsTruncated === true ? { skillsTruncated: true as const } : {}) } : {}),
       ...(startChoices ? { startChoices } : {}),
-      messages,
-      summary: this.present(member.driver.id, detail.summary),
-      permission: this.permission(member, detail.permission),
+      summary: this.present(member.driver.id, head.summary),
+      permission: this.permission(member, head.permission),
     }
-    done(messages.length)
-    return shown
   }
 
   private pendingPluginStarts = 0

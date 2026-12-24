@@ -201,7 +201,8 @@ const GROUP_ITEMS = 30
  */
 export async function libraryPage(input: {
   sessions: readonly TaskSummary[]
-  detail(sessionId: string): Promise<TaskDetail | undefined>
+  /** The session's user messages, which may come with other rows. */
+  inputs(sessionId: string): Promise<Pick<TaskDetail, 'messages'> | undefined>
   files(sessionId: string): Promise<ChangedFile[] | undefined>
   before?: string | null
 }): Promise<AgentLibraryPage> {
@@ -215,12 +216,12 @@ export async function libraryPage(input: {
   for (const row of ordered) {
     if (groups.length >= LIBRARY_PAGE || scanned >= LIBRARY_SCAN) break
     scanned++
-    const detail = await input.detail(row.id).catch(() => undefined)
-    if (!detail) continue
+    const inputs = await input.inputs(row.id).catch(() => undefined)
+    if (!inputs) continue
     const changed = await input.files(row.id)
     const items: AgentLibraryItem[] = []
     for (const file of sessionFiles(changed)) items.push({ kind: 'file', sessionId: row.id, ...file, at: row.at })
-    for (const message of detail.messages.toReversed()) {
+    for (const message of inputs.messages.toReversed()) {
       if (message.role !== 'user') continue
       for (const attachment of message.attachments ?? [])
         items.push({ kind: 'attachment', sessionId: row.id, messageId: message.id, attachment, at: message.createdAt ?? row.at })

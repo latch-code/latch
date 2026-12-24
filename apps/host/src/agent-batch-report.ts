@@ -15,7 +15,8 @@ export async function batchReport(
   deps: {
     handoffs: Handoffs
     mentions: AgentMentions
-    detail: (id: string) => Promise<TaskDetail>
+    /** The session's user messages, which may come with other rows, and its summary of the same moment. */
+    inputs: (id: string) => Promise<Pick<TaskDetail, 'summary' | 'messages'>>
     project: (id: string) => string
     peer: (id: string) => string
   },
@@ -69,9 +70,9 @@ export async function batchReport(
     else if (item.status === 'starting') status = 'starting'
     // A person can hand back a note before the worker actually finishes.
     else if ((item.status === 'started' || item.status === 'returned') && target) {
-      const detail = await deps.detail(target).catch(() => undefined)
-      const prompt = detail?.messages.find(m => m.role === 'user' && m.requestId === info.startRequestId)
-      const current = detail?.summary
+      const inputs = await deps.inputs(target).catch(() => undefined)
+      const prompt = inputs?.messages.find(m => m.role === 'user' && m.requestId === info.startRequestId)
+      const current = inputs?.summary
       runId = prompt?.turnId
       status = 'unknown'
       if (
@@ -83,7 +84,7 @@ export async function batchReport(
       ) {
         status = current.status
         cancelRunId = prompt.turnId
-      } else if (current && prompt && detail?.messages.findLast(m => m.role === 'user' && !m.steered)?.id === prompt.id) {
+      } else if (current && prompt && inputs?.messages.findLast(m => m.role === 'user' && !m.steered)?.id === prompt.id) {
         if (current.runOutcome === 'failed' || current.runOutcome === 'interrupted') status = 'failed'
         else if (current.runOutcome === 'cancelled') status = 'cancelled'
         else if (current.runOutcome === 'completed') status = item.status === 'returned' ? 'returned' : 'completed'

@@ -3,7 +3,8 @@ import type { Message, SearchResults, TaskDetail, TaskSummary } from '@latch-cod
 
 interface SearchSource {
   list(): Promise<TaskSummary[]>
-  detail(id: string): Promise<TaskDetail>
+  /** The session's user and assistant messages, which may come with other rows. */
+  spoken(id: string): Promise<Pick<TaskDetail, 'messages'>>
   /** Applied to every search, including cached text. */
   visible?(summary: TaskSummary): boolean
   now?: () => number
@@ -53,20 +54,20 @@ export class SessionSearch {
         const remaining = Math.max(1, this.budget - (this.now() - started))
         let timer: ReturnType<typeof setTimeout> | undefined
         try {
-          const detail = await Promise.race([
-            this.source.detail(summary.id),
+          const spoken = await Promise.race([
+            this.source.spoken(summary.id),
             new Promise<null>(done => {
               timer = setTimeout(() => done(null), remaining)
             }),
           ])
-          if (!detail) {
+          if (!spoken) {
             truncated = true
             break
           }
           const scanned = blockingSection('search.scan')
           cached = {
             updatedAt: summary.updatedAt,
-            messages: detail.messages
+            messages: spoken.messages
               .filter(message => message.role === 'user' || message.role === 'assistant')
               .map(({ id, text }) => ({ id, text })),
           }
@@ -79,7 +80,7 @@ export class SessionSearch {
             total -= characters(this.cache.get(oldest)!)
             this.cache.delete(oldest)
           }
-          scanned(detail.messages.length)
+          scanned(spoken.messages.length)
         } catch {
           // A removed or unavailable session must not prevent searches in the rest.
           continue

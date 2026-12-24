@@ -503,9 +503,10 @@ describe('review note routes', { timeout: 30_000 }, () => {
       503,
     )
     const [held] = (await owner.json<ReviewNoteList>(path)).openSends!
-    const reading = vi.spyOn(t.host.bridge, 'detail').mockRejectedValue(new AppError(503, 'agent-busy', 'Agent 正忙'))
+    const reading = vi.spyOn(t.host.bridge, 'detailRows').mockRejectedValue(new AppError(503, 'agent-busy', 'Agent 正忙'))
     const abandon = await owner.request(`${path}/sends/${held!.id}/abandon`, { method: 'POST', body: { requestId: randomUUID() } })
     expect(abandon.status).toBeGreaterThanOrEqual(500)
+    expect(reading).toHaveBeenCalled()
     reading.mockRestore()
     expect((await owner.json<ReviewNoteList>(path)).notes[0]).toMatchObject({ status: 'pending', sending: true })
   })

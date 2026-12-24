@@ -568,8 +568,11 @@ export interface HandoffOptions {
   ): Promise<void>
   /** Every session the Host can reach now; one missing from it is treated as unreadable. */
   listTasks(): Promise<TaskSummary[]>
-  /** The detail as the Host keeps it, without a caller: only to find a start's own message by its request ID. */
-  detail(sessionId: string): Promise<TaskDetail>
+  /**
+   * The session's user messages as the Host keeps them, which may come with other rows, without a caller: only to find a
+   * start's own message by its request ID.
+   */
+  inputs(sessionId: string): Promise<Pick<TaskDetail, 'messages'>>
   changed(sessionIds: readonly string[]): void
 }
 
@@ -1598,9 +1601,9 @@ export class Handoffs {
             .toSorted((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''))
             .slice(0, LOOKUP_CANDIDATES)
     for (const candidate of candidates) {
-      const detail = await this.options.detail(candidate.id).catch(() => undefined)
-      if (!detail) continue
-      const users = detail.messages.filter(message => message.role === 'user')
+      const inputs = await this.options.inputs(candidate.id).catch(() => undefined)
+      if (!inputs) continue
+      const users = inputs.messages.filter(message => message.role === 'user')
       const carrying = item.target.kind === 'session' ? users.find(message => message.requestId === item.startRequestId) : users[0]
       if (carrying?.requestId === item.startRequestId && carriesPrompt(carrying.text, item)) {
         await this.settle(id, { status: 'started', targetSessionId: candidate.id })

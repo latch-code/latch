@@ -1878,7 +1878,7 @@ describe('Host Agent Chat Rooms integration', () => {
     hosts.push(host)
     const viewer = await host.enroll({ listener: 'unix' })
     const base = `agent-rooms/${id}/files`
-    const read = vi.spyOn(HarnessHub.prototype, 'detail')
+    const reads = (['detail', 'detailHead', 'detailRows', 'detailSummary'] as const).map(name => vi.spyOn(HarnessHub.prototype, name))
     try {
       const first = await viewer.json<AgentRoomFiles>(base)
       expect(first.attachments).toHaveLength(64)
@@ -1894,9 +1894,9 @@ describe('Host Agent Chat Rooms integration', () => {
           .map(m => m.id),
       )
       expect((await viewer.request(`${base}?before=${newRoomMessageId()}`)).status).toBe(409)
-      expect(read).not.toHaveBeenCalled()
+      for (const read of reads) expect(read).not.toHaveBeenCalled()
     } finally {
-      read.mockRestore()
+      for (const read of reads) read.mockRestore()
     }
   })
 

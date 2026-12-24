@@ -17,7 +17,7 @@ interface Options<Caller> {
   templates: PromptTemplateStore
   changed(): void
   list(): Promise<TaskSummary[]>
-  detail(id: string): Promise<TaskDetail>
+  spoken(id: string): Promise<Pick<TaskDetail, 'messages'>>
   patch(id: string, patch: { archived: boolean }): Promise<unknown>
   remove(id: string): Promise<void>
   authorize(caller: Caller, scope: DeviceScope): void
@@ -28,7 +28,7 @@ interface Options<Caller> {
 }
 
 export function createSessionRoutes<Caller>(options: Options<Caller>) {
-  const search = new SessionSearch({ list: options.list, detail: options.detail })
+  const search = new SessionSearch({ list: options.list, spoken: options.spoken })
   let searchBusy = false
   return {
     async handle(req: IncomingMessage, res: ServerResponse, caller: Caller, path: string, method: string): Promise<boolean> {

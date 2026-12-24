@@ -297,8 +297,7 @@ export function createSessionReviewRoutes(
   }
 
   async function messageForRequest(sessionId: string, reqId: string): Promise<string | undefined> {
-    const detail = await hub.detail(sessionId).catch(() => undefined)
-    return detail?.messages.find(msg => msg.role === 'user' && msg.requestId === reqId)?.id
+    return (await hub.detailRows(sessionId, { requestId: reqId }).catch(() => undefined))?.messages[0]?.id
   }
 
   // Observe every child review session event so write approvals are declined immediately and completion settles right away.

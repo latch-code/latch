@@ -298,7 +298,7 @@ function simulatorInputApproval(approval: Approval): Approval | undefined {
 }
 
 const DEEP_FROZEN_MESSAGES = new WeakSet<object>()
-const FROZEN_JSON = new RecentTexts(64 * 1024 * 1024)
+const FROZEN_JSON = new RecentTexts(16 * 1024 * 1024)
 const ALL_MESSAGE_CACHE = new WeakMap<Message, Message>()
 const SHOWN_MESSAGE_CACHE = new WeakMap<Message, Message>()
 

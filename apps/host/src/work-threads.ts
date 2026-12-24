@@ -286,10 +286,6 @@ export function workPostTurn(detail: TaskDetail, requestId: string) {
   return { turn, current, live, replies, rows }
 }
 
-/** The session holds the message: the delivery happened, whatever its answer said. */
-export const delivered = (messages: readonly Message[], requestId: string): boolean =>
-  messages.some(message => message.role === 'user' && message.requestId === requestId)
-
 /** One part an increment quotes: a post of the person, or a session's reply to one. */
 export interface QuotedPart {
   label: string

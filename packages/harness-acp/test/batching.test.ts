@@ -12,6 +12,7 @@ import { createAcpAgentPlugin, type AcpAgentOptions } from '../src/index.ts'
 import { TOOL_TEXT_LIMIT } from '../src/mapping.ts'
 import { createAcpStore } from '../src/store.ts'
 import { CodexWire } from '../src/wires/codex.ts'
+import { narrowReads } from './helpers/narrow-reads.ts'
 import { storedText } from './helpers/stored.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 300, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000, log: () => {} }
@@ -780,4 +781,85 @@ it('marks a subagent that can be stopped on a copy: the stored row stays as it w
   expect(worker(first.messages)!.subagent).toMatchObject({ stoppable: true })
   await vi.waitFor(async () => expect(await stored()).toContain('"worker"'))
   expect(await stored()).not.toMatch(/"stoppable"|"stopping"/u)
+})
+
+it('reads the head and the named rows of a running session as its detail shows them, a stoppable subagent included', async () => {
+  const { bridge, id } = await running()
+  const lead = agentOf(bridge, id)
+  const sub = agentOf(bridge, id, ':child')
+  const { runs, state, rowSnapshots } = bridge as unknown as {
+    runs: Map<string, { acpSessionId?: string }>
+    state: { tasks: Record<string, { messages: Message[] }> }
+    rowSnapshots: { get(id: string): unknown }
+  }
+  lead({
+    sessionUpdate: 'subagent_update',
+    sessionId: `${runs.get(id)!.acpSessionId}:child`,
+    title: 'worker',
+    state: { state: 'running' },
+    capabilities: { cancel: {} },
+  })
+  sub({ sessionUpdate: 'tool_call', toolCallId: 'a', title: 'Step', kind: 'read', status: 'in_progress', content: [] })
+  lead({ sessionUpdate: 'plan', entries: [{ content: 'Look', priority: 'medium', status: 'in_progress' }] })
+  const worker = (rows: readonly Message[]) => rows.find(message => message.subagent)!
+  await until(bridge, id, ({ messages, plan }) => !!plan && worker(messages)?.subagent?.stoppable === true)
+  // Settled in the store: what the batching still holds back would announce itself between two reads.
+  await vi.waitFor(async () => {
+    const { before, after, expected } = await narrowReads(bridge, id)
+    expect(before).toEqual(expected)
+    expect(after).toEqual(expected)
+  })
+  const { detail } = await narrowReads(bridge, id)
+  expect(detail.plan).toHaveLength(1)
+  expect(worker(detail.messages).subagent).toMatchObject({ stoppable: true })
+
+  // Output that waits to be announced (`OUTPUT_NOTIFY_MS`) is in neither read yet.
+  lead(printed('first line'))
+  await until(bridge, id, item => toolRow(item)?.tool?.output === 'first line')
+  lead(printed('second line'))
+  lead(printed('third line'))
+  const lagging = await bridge.taskRows!(id, 'last-turn')
+  const whole = await bridge.detail(id)
+  expect(lagging.rows.map(({ message }) => message)).toEqual(whole.messages)
+
+  // An edited row read alone is the object the whole read then shows, and an edit that changed nothing makes no new one.
+  const snapshot = rowSnapshots.get(id)
+  const at = whole.messages.findIndex(message => message.role === 'user')
+  state.tasks[id]!.messages[at] = structuredClone(state.tasks[id]!.messages[at]!)
+  ;(bridge as unknown as { dirtyMessages(id: string): void }).dirtyMessages(id)
+  const { rows } = await bridge.taskRows!(id, 'first-user')
+  expect(rows).toEqual([{ index: at, message: whole.messages[at] }])
+  expect(rows[0]!.message).toBe(whole.messages[at])
+  expect(rowSnapshots.get(id)).toBe(snapshot)
+  expect((await bridge.detail(id)).messages[at]).toBe(whole.messages[at])
+})
+
+it('leaves what is kept of an open session alone when every other one is read narrowly', async () => {
+  const { bridge, workspace } = await open()
+  const id = await start(bridge, workspace, 'echo one')
+  const { messages } = await settled(bridge, id)
+  const { state, detailStaticCache, rowSnapshots } = bridge as unknown as {
+    state: { tasks: Record<string, { summary: { id: string }; messages: Message[] }> }
+    detailStaticCache: Map<string, unknown>
+    rowSnapshots: { sessions(): Iterable<string> }
+  }
+  for (let index = 0; index < 200; index++) {
+    const other = structuredClone(state.tasks[id]!)
+    other.summary.id = `other-${index}`
+    if (index === 0) other.messages = []
+    state.tasks[other.summary.id] = other
+  }
+  for (const other of Object.keys(state.tasks)) {
+    await bridge.taskHead!(other)
+    for (const selection of ['last-turn', 'first-user', 'inputs', 'spoken'] as const) await bridge.taskRows!(other, selection)
+  }
+  expect([...detailStaticCache.keys()]).toEqual([id])
+  expect([...rowSnapshots.sessions()]).toEqual([id])
+  expect((await bridge.detail(id)).messages).toBe(messages)
+  const empty = await narrowReads(bridge, 'other-0')
+  expect(empty.detail.messages).toEqual([])
+  expect(empty.before).toEqual(empty.expected)
+  expect(empty.after).toEqual(empty.expected)
+  await expect(bridge.taskHead!('__proto__')).rejects.toMatchObject({ code: 'task-not-found' })
+  await expect(bridge.taskRows!('missing', 'inputs')).rejects.toMatchObject({ code: 'task-not-found' })
 })

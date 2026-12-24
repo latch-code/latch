@@ -89,6 +89,7 @@ import { initializeResult } from '../src/protocol.ts'
 import { AgentHealth } from '../src/types.ts'
 import * as commandCache from '../src/command-cache.ts'
 import { withHarnessPromptSource } from '../src/prompt-source.ts'
+import { narrowReads } from './helpers/narrow-reads.ts'
 import { cliTree, fakeCli, seedCliFiles } from './helpers/cli-config.ts'
 import { storedState, storedText, writeStoredState } from './helpers/stored.ts'
 
@@ -8153,6 +8154,10 @@ describe('ACP subagents', () => {
     detail = await settled(bridge, sessionId)
     expect(detail.summary.runOutcome).toBe('cancelled')
     expect(detail.permission?.drift).toMatchObject({ observed: 'yolo' })
+    const drifted = await narrowReads(bridge, sessionId)
+    expect(drifted.before.head.permission?.drift).toMatchObject({ observed: 'yolo' })
+    expect(drifted.before).toEqual(drifted.expected)
+    expect(drifted.after).toEqual(drifted.expected)
     expect(systemText(detail)).toContain('子 Agent「Test runner」报告的权限模式比这个会话宽（default → yolo）')
     expect(wider.events).toContainEqual({ type: 'permission-drift', sessionId, observedHash: sha256Hex('yolo') })
     await expect(bridge.prompt(sessionId, 'echo again', rid())).rejects.toMatchObject({ code: 'permission-drift' })
@@ -8165,6 +8170,11 @@ describe('ACP subagents', () => {
     const { sessionId } = await bridge.createTask({ prompt: 'delegate stop', requestId: rid() })
     const working = await until(bridge, sessionId, detail => detail.approvals.length === 1 && row(detail).subagent?.stoppable === true)
     expect(row(working).subagent).toMatchObject({ status: 'waiting', stoppable: true })
+    // What a reader without the rows is told of the approval and the permissions is what the detail says.
+    const narrow = await narrowReads(bridge, sessionId)
+    expect(narrow.detail.approvals).toHaveLength(1)
+    expect(narrow.before).toEqual(narrow.expected)
+    expect(narrow.after).toEqual(narrow.expected)
     // A row that is not the session's subagent, or no row, is nothing to stop.
     expect(await bridge.cancelSubagent!(sessionId, 'subagent:unknown')).toBe(false)
 

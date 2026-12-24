@@ -26,7 +26,6 @@ import { itemIsPrivate, type WorkItemRecord, type WorkItemStore } from '../work-
 import {
   cut,
   checkedPostText,
-  delivered,
   deliveryText,
   replyTo,
   workPostTurn,
@@ -427,10 +426,10 @@ export function createWorkThreadRoutes(context: RouteContext, deps: WorkThreadRo
       let handed = false
       try {
         if (agent) deps.agentAccess(caller)
-        const detail = await context.hub.detail(sessionId)
+        const { messages } = await context.hub.detailRows(sessionId, { requestId })
         context.recheck(caller, 'run')
         visible(caller, itemId)
-        if (delivered(detail.messages, requestId)) {
+        if (messages.length) {
           // Its answer was lost: the person's 「记住…」 is made now, once (the proposal is keyed by the request).
           if (agent) await deps.remember(caller, sessionId, post.text, requestId)
           await settle(itemId, postId, { state: 'sent' })

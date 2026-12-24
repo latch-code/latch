@@ -49,8 +49,8 @@ export interface AgentRouteDeps {
   access: (caller: Caller, write?: boolean) => AgentActor
   sessions: () => Promise<TaskSummary[]>
   plugins: () => CustomAgentList['plugins']
-  /** A session's detail and the files its turns changed, for 资料库. */
-  detail: (sessionId: string) => Promise<TaskDetail>
+  /** A session's user messages and the files its turns changed, for 资料库. */
+  inputs: (sessionId: string) => Promise<Pick<TaskDetail, 'messages'>>
   sessionFiles: (sessionId: string) => Promise<ChangedFile[] | undefined>
   computer: () => HostComputer
   home: (owner: string) => Promise<AgentHome>
@@ -648,7 +648,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
               })
             : await libraryPage({
                 sessions,
-                detail: id => deps.detail(id),
+                inputs: id => deps.inputs(id),
                 files: id => deps.sessionFiles(id),
                 before: params.get('before'),
               })

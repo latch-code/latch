@@ -16,7 +16,7 @@ describe('private session search', () => {
     const task = summary('a', { archived: true })
     const search = new SessionSearch({
       list: async () => [task],
-      detail: async () =>
+      spoken: async () =>
         detail(task, [
           message('u', 'user', '查找中文 Hello'),
           message('a', 'assistant', '中文你好'),
@@ -36,7 +36,7 @@ describe('private session search', () => {
     let visible = true
     let tasks = [task]
     const load = vi.fn(async () => detail(task, [message('m', 'user', 'text')]))
-    const search = new SessionSearch({ list: async () => tasks, detail: load, visible: () => visible })
+    const search = new SessionSearch({ list: async () => tasks, spoken: load, visible: () => visible })
     await search.search('text')
     await search.search('text')
     expect(load).toHaveBeenCalledTimes(1)
@@ -62,7 +62,7 @@ describe('private session search', () => {
     const task = summary('a')
     const search = new SessionSearch({
       list: async () => [task],
-      detail: async () =>
+      spoken: async () =>
         detail(
           task,
           Array.from({ length: 31 }, (_, i) => message(String(i), 'user', 'x'.repeat(300))),
@@ -72,7 +72,7 @@ describe('private session search', () => {
     expect(result.hits).toHaveLength(30)
     expect(result.truncated).toBe(true)
     expect(result.hits[0]!.snippet).toHaveLength(160)
-    const hung = new SessionSearch({ budgetMs: 10, list: async () => [task], detail: () => new Promise(() => {}) })
+    const hung = new SessionSearch({ budgetMs: 10, list: async () => [task], spoken: () => new Promise(() => {}) })
     expect(await hung.search('x')).toEqual({ hits: [], truncated: true })
   })
 })

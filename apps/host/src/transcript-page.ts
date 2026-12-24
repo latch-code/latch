@@ -532,24 +532,38 @@ function tailWindowEntity(
   shown: TaskDetail,
   sync: { instanceId: string; revision: number; hostTime?: string },
   rows?: ShownRows,
-): { body: string; etag: string } {
+): DetailEntity {
   return appendSyncWithEtag(buildTailWindow(shown, sync, rows).parts, sync)
 }
 
 const ENTITY_CACHE_LIMIT = 96
 const ENTITY_CACHE_MAX_CHARS = 32 * 1024 * 1024
 
+/** What a detail last sent was made of, and its tag. Its text is not kept: `frozenJson` has the rows read lately. */
 interface CachedDetailEntity {
   prefix: string
   suffix: string
-  messages: readonly unknown[]
-  content: string
+  messages: readonly object[]
+  /** How long the text is: the rows held here are bounded by it. */
+  chars: number
   etag: string
   nativeWholeFits?: boolean
 }
 
 const ENTITY_CACHE = new Map<string, CachedDetailEntity>()
 let entityCacheChars = 0
+
+function cachedContent({ prefix, suffix, messages }: CachedDetailEntity): string {
+  return `${prefix}${messages.map(message => frozenJson(message)).join(',')}${suffix}`
+}
+
+/** A detail as sent. After a revalidation the text is made only if it is read: a `304` needs none. */
+interface DetailEntity {
+  readonly body: string
+  /** Its length without `sync`, known without making it. */
+  chars: number
+  etag: string
+}
 
 function sameMessageRefs(a: readonly unknown[], b: readonly unknown[]): boolean {
   if (a.length !== b.length) return false
@@ -567,7 +581,7 @@ function appendSyncWithEtag(
   payloadWithoutSync: Record<string, unknown>,
   sync: { instanceId: string; revision: number; hostTime?: string },
   variant = '',
-): { body: string; etag: string; cachedEntry?: CachedDetailEntity } {
+): DetailEntity & { cachedEntry?: CachedDetailEntity } {
   const rawMessages = payloadWithoutSync.messages
   const summary = payloadWithoutSync.summary
   const sessionId =
@@ -597,7 +611,14 @@ function appendSyncWithEtag(
       if (cached && cached.prefix === prefix && cached.suffix === suffix && sameMessageRefs(cached.messages, rawMessages)) {
         ENTITY_CACHE.delete(cacheKey)
         ENTITY_CACHE.set(cacheKey, cached)
-        return { body: appendSyncField(cached.content, sync), etag: cached.etag, cachedEntry: cached }
+        return {
+          get body() {
+            return appendSyncField(cachedContent(cached), sync)
+          },
+          chars: cached.chars,
+          etag: cached.etag,
+          cachedEntry: cached,
+        }
       }
       let allFrozen = true
       const serializedMessages = new Array<string>(rawMessages.length)
@@ -615,10 +636,10 @@ function appendSyncWithEtag(
       const etag = `"${createHash('sha256').update(sync.instanceId).update('\0').update(content).digest('hex').slice(0, 32)}"`
       let cachedEntry: CachedDetailEntity | undefined
       if (allFrozen && content.length <= ENTITY_CACHE_MAX_CHARS / 2) {
-        cachedEntry = { prefix, suffix, messages: rawMessages.slice(), content, etag }
+        cachedEntry = { prefix, suffix, messages: rawMessages.slice() as object[], chars: content.length, etag }
         const previous = ENTITY_CACHE.get(cacheKey)
         if (previous) {
-          entityCacheChars -= previous.content.length
+          entityCacheChars -= previous.chars
           ENTITY_CACHE.delete(cacheKey)
         }
         ENTITY_CACHE.set(cacheKey, cachedEntry)
@@ -628,15 +649,15 @@ function appendSyncWithEtag(
           if (oldest === undefined) break
           const removed = ENTITY_CACHE.get(oldest)
           ENTITY_CACHE.delete(oldest)
-          if (removed) entityCacheChars -= removed.content.length
+          if (removed) entityCacheChars -= removed.chars
         }
       }
-      return { body: appendSyncField(content, sync), etag, cachedEntry }
+      return { body: appendSyncField(content, sync), chars: content.length, etag, cachedEntry }
     }
   }
   const content = JSON.stringify(payloadWithoutSync)
   const etag = `"${createHash('sha256').update(sync.instanceId).update('\0').update(content).digest('hex').slice(0, 32)}"`
-  return { body: appendSyncField(content, sync), etag }
+  return { body: appendSyncField(content, sync), chars: content.length, etag }
 }
 
 /**
@@ -647,7 +668,7 @@ export function taskDetailEntity(
   shown: TaskDetail,
   sync: { instanceId: string; revision: number; hostTime?: string },
   variant?: string,
-): { body: string; etag: string } {
+): DetailEntity {
   const { sync: _ignoredSync, ...withoutSync } = shown
   return appendSyncWithEtag(withoutSync, sync, variant)
 }
@@ -998,7 +1019,7 @@ export function transcriptResponseEntity(
   query: URLSearchParams,
   match: string | undefined,
   selected?: { index: number; count: number },
-): { body: string; etag?: string } {
+): Pick<DetailEntity, 'body'> & { etag?: string } {
   const row = query.get('row')
   const fields = query.get('fields') ?? 'text'
   const part = pageNumber(query.get('part') ?? '0')
@@ -1030,7 +1051,7 @@ export function transcriptResponseEntity(
         fits = Buffer.byteLength(entity.body) + nativeJsonGrowth(whole) <= NATIVE_JSON.body - SLACK_BYTES && nativeJsonFits(whole)
         if (entity.cachedEntry) entity.cachedEntry.nativeWholeFits = fits
       }
-      if (fits) return { body: entity.body, etag: entity.etag }
+      if (fits) return entity
     }
     return tailWindowEntity(state, sync, rows)
   }

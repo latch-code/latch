@@ -436,7 +436,7 @@ describe('资料库', () => {
     const read = (before?: string) =>
       libraryPage({
         sessions: [session('a', 1), session('b', 3, { automationId: 'auto_1' }), session('c', 2)],
-        detail: async id => details[id],
+        inputs: async id => details[id],
         files: async id => files[id],
         ...(before ? { before } : {}),
       })
@@ -454,7 +454,7 @@ describe('资料库', () => {
     expect(page.next).toBeUndefined()
     const partial = await libraryPage({
       sessions: Array.from({ length: 30 }, (_, index) => session(`s${index}`, 1 + (index % 28))),
-      detail: async id => detailOf(id),
+      inputs: async id => detailOf(id),
       files: async () => [{ root: 'default', path: 'x.txt', status: 'A' }],
     })
     expect(partial.groups).toHaveLength(8)

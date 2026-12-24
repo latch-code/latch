@@ -777,8 +777,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     }
     // Not while the lead is at work or waits for the person, nor ahead of what the person queued for it.
     if (summary.status === 'running' || summary.status === 'waiting-approval' || deps.questions(lead) > 0 || deps.queued(lead) > 0) return
-    const sent = () =>
-      hub.detail(lead).then(now => now.messages.find(message => message.role === 'user' && message.requestId === team.returnRequestId))
+    const sent = () => hub.detailRows(lead, { requestId: team.returnRequestId }).then(({ messages }) => messages[0])
     // The lead's own record is read only now, when the message would go: a try whose answer was lost left it there.
     let already: Awaited<ReturnType<typeof sent>>
     try {
@@ -1347,7 +1346,8 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     }
     if (itemIds.length !== plan.length) throw new AppError(409, 'proposal-decided', '这条提议已经处理过了。')
     context.recheck(caller, 'run')
-    const messageId = automatic?.messageId ?? row?.from.messageId ?? (await hub.detail(leadId).catch(() => undefined))?.messages.at(-1)?.id
+    const messageId =
+      automatic?.messageId ?? row?.from.messageId ?? (await hub.detailRows(leadId, 'last-turn').catch(() => undefined))?.messages.at(-1)?.id
     const actor = actorOf(caller)
     // Two tasks that begin alike are told apart by name everywhere the team is shown or described.
     const names = distinctNames(

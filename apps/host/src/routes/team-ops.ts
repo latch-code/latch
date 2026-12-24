@@ -522,9 +522,7 @@ export function createTeamOps(env: TeamOpsEnv) {
         )
         await pending?.done()
       } catch (error) {
-        const taken = (await hub.detail(sessionId).catch(() => undefined))?.messages.some(
-          message => message.role === 'user' && message.requestId === sendRequestId,
-        )
+        const taken = (await hub.detailRows(sessionId, { requestId: sendRequestId }).catch(() => undefined))?.messages.length
         if (!taken) {
           const restored = await exclusive(() =>
             store.update(id, row => {
@@ -618,7 +616,7 @@ export function createTeamOps(env: TeamOpsEnv) {
     if (memberEnded(member)) throw new AppError(409, 'team-member-ended', `「${member.title}」已经结束，请用「继续」发下一轮。`)
     const sessionId = await assertMemberSession(caller, member)
     if (delivery === 'steer') {
-      const detail = await hub.detail(sessionId).catch(() => undefined)
+      const detail = await hub.detailHead(sessionId).catch(() => undefined)
       if (detail && (detail.summary.status === 'running' || detail.summary.status === 'waiting-approval') && !detail.steer)
         throw new AppError(409, 'steer-unavailable', `「${member.title}」当前不支持并入这一轮，请改用排队或打断。`)
     }
@@ -882,9 +880,8 @@ export function createTeamOps(env: TeamOpsEnv) {
             )
             await pending?.done()
           } catch (error) {
-            const taken = (await hub.detail(entry.sessionId).catch(() => undefined))?.messages.some(
-              message => message.role === 'user' && message.requestId === entry.sendRequestId,
-            )
+            const taken = (await hub.detailRows(entry.sessionId, { requestId: entry.sendRequestId }).catch(() => undefined))?.messages
+              .length
             if (!taken) failures.set(entry.member.itemId, (error instanceof AppError ? error.message : '').slice(0, 300) || '没有继续。')
           }
         }),
@@ -1025,7 +1022,7 @@ export function createTeamOps(env: TeamOpsEnv) {
         )
         itemIds.push(made.item.id)
       }
-      const messageId = opensNewRound ? (await hub.detail(leadId).catch(() => undefined))?.messages.at(-1)?.id : undefined
+      const messageId = opensNewRound ? (await hub.detailRows(leadId, 'last-turn').catch(() => undefined))?.messages.at(-1)?.id : undefined
       let before: TeamRecord | undefined
       const baseIndex = current.members.length
       const added = await exclusive(async () => {

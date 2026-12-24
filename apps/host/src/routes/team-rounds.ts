@@ -314,7 +314,7 @@ export function createTeamRounds(env: RoundEnv) {
     }
     const leadPrivate = team.private === true || hub.agentPrivate(lead)
     const outside = how.by === 'agent' || hub.outsideStartOf(lead)
-    const messageId = how.messageId ?? (await hub.detail(lead).catch(() => undefined))?.messages.at(-1)?.id
+    const messageId = how.messageId ?? (await hub.detailRows(lead, 'last-turn').catch(() => undefined))?.messages.at(-1)?.id
     starting.add(lead)
     try {
       let before: TeamRecord | undefined
@@ -414,9 +414,7 @@ export function createTeamRounds(env: RoundEnv) {
             await notes?.done()
           } catch (error) {
             // A send whose answer was lost may still have been taken: the member's own record says so.
-            const taken = (await hub.detail(sessionId).catch(() => undefined))?.messages.some(
-              message => message.role === 'user' && message.requestId === sent.sendRequestId,
-            )
+            const taken = (await hub.detailRows(sessionId, { requestId: sent.sendRequestId! }).catch(() => undefined))?.messages.length
             if (!taken) {
               refusals[index] = error
               refusal = (error instanceof AppError ? error.message : '').slice(0, 300) || '这一轮的要求没有发出。'

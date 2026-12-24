@@ -345,7 +345,7 @@ it('enforces atomic verified-head worktree commit & folder checks and resolves t
     expect((await owner.json<{ tasks: unknown[] }>('snapshot')).tasks).toHaveLength(1)
 
     const other = await host.enroll({ listener: 'loopback-tcp', scopes: ['view', 'run'], dataScope: 'all' })
-    const detailRead = vi.spyOn(HarnessHub.prototype, 'detail')
+    const reads = (['detail', 'detailHead', 'detailRows', 'detailSummary'] as const).map(name => vi.spyOn(HarnessHub.prototype, name))
     const list = vi.spyOn(HarnessHub.prototype, 'listTasksProven')
     try {
       for (const [device, requestId] of [
@@ -357,9 +357,9 @@ it('enforces atomic verified-head worktree commit & folder checks and resolves t
         expect(await absent.json()).toMatchObject({ error: 'task-request-missing' })
       }
       expect(list).not.toHaveBeenCalled()
-      expect(detailRead).not.toHaveBeenCalled()
+      for (const read of reads) expect(read).not.toHaveBeenCalled()
     } finally {
-      detailRead.mockRestore()
+      for (const read of reads) read.mockRestore()
       list.mockRestore()
     }
   } finally {
@@ -543,7 +543,7 @@ it('persists task-create-receipts at 0600 for O(1) post-restart by-request looku
     host1 = undefined
 
     host2 = await startTestHost({ demo: true, dataDir, workspaceRoot })
-    const detailSpy = vi.spyOn(HarnessHub.prototype, 'detail')
+    const reads = (['detail', 'detailHead', 'detailRows', 'detailSummary'] as const).map(name => vi.spyOn(HarnessHub.prototype, name))
     try {
       // Reuse owner1's persisted device credential against the restarted Host on the same dataDir.
       const res = await host2.raw('unix', `api/tasks/by-request/${reqId}`, {
@@ -551,9 +551,9 @@ it('persists task-create-receipts at 0600 for O(1) post-restart by-request looku
       })
       expect(res.status).toBe(200)
       expect(await res.json()).toMatchObject({ requestId: reqId, sessionId: created.sessionId })
-      expect(detailSpy).not.toHaveBeenCalled()
+      for (const read of reads) expect(read).not.toHaveBeenCalled()
     } finally {
-      detailSpy.mockRestore()
+      for (const read of reads) read.mockRestore()
     }
   } finally {
     await host1?.close()

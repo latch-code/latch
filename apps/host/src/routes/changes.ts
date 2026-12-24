@@ -231,11 +231,11 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
     run.begun = (async () => {
       await previous
       // The turn waits only for its start on disk; reading the message that opened it goes alongside.
-      const [detail] = await Promise.all([
-        hub.detail(sessionId).catch(() => undefined),
+      const [turn] = await Promise.all([
+        hub.detailRows(sessionId, 'last-turn').catch(() => undefined),
         engine().then(changes => changes.beginTurn({ session, turnId: runId })),
       ])
-      run.opener = detail?.messages.findLast(message => message.role === 'user' && !message.steered)?.id
+      run.opener = turn?.messages.findLast(message => message.role === 'user' && !message.steered)?.id
       refresh(sessionId)
     })()
     if (others.length) void noteOverlap(run, others)
