@@ -475,13 +475,19 @@ Agent 发来的请求只处理 `session/request_permission` 与提问，其他�
 **协议跟踪。** 用来查某个 Harness 为什么不对：把 Latch 与一个 Agent 进程之间的每一行记下来，只留结构，不留内容。默认关闭。
 
 - **打开。** 启动 Host 时设环境变量 `LATCH_HARNESS_TRACE=1`（启动脚本读它，交给 `ServerOptions.harnessTrace`，再到 `AcpAgentOptions.protocolTrace`）。不设就不建目录、不写任何文件。子进程环境照旧删除 `LATCH_*`，Agent 看不到这个变量。
-- **文件。** 每个 Agent 进程一个文件：`<数据目录>/harnesses/<Harness ID>/traces/<时间>-<随机>.jsonl`，文件 0600、目录 0700，只新建、不经符号链接写。单个文件到 16 MiB 停止记录（最后一行 `{"stopped":"size"}`），进程照常运行；目录里只留最新的 20 个，新文件开始时删更早的。
+- **文件。** 每个 Agent 进程一个文件：`<数据目录>/harnesses/<Harness ID>/traces/<时间>-<随机>.jsonl`，文件 0600、目录 0700，只新建、不经符号链接写。单个文件不超过 16 MiB：已接收而还没写完的行也计入，到上限就停止记录（最后一行 `{"stopped":"size"}`），进程照常运行；目录里只留最新的 20 个，新文件开始时删更早的。
 - **格式。** 每行一个 JSON：第一行 `{at, start: {harness, session}}`，其后 `{at, dir, line}`（`dir` 为 `out` 是 Latch 发给 Agent，`in` 相反；`line` 是处理后的那一行），结束时 `{at, exit: {code, signal}}`。与录制器的日志同形，`entriesFromLog`（`packages/testkit/src/record.ts`）可以直接读。
-- **留下什么。** 每行先按该进程的脱敏规则处理（定义的变量值、网关凭据、`redactSecrets`），再解析并逐层走一遍：只有下列键的字符串值保留，且不超过 128 个字符、不含换行，并各自再脱敏一次：`jsonrpc`、`method`、`id`、`requestId`、`sessionId`、`parentSessionId`、`messageId`、`toolCallId`、`threadId`、`turnId`、`itemId`、`sessionUpdate`、`type`、`role`、`kind`、`status`、`stopReason`、`optionId`、`outcome`、`modeId`、`currentModeId`、`configId`、`category`、`priority`、`mimeType`。数字、布尔值与 `null` 原样保留（错误代码、能力开关、计数）。
-- **不留什么。** 其他任何字符串都写成 `"<N chars>"`：提示词、回复与思考的文字、文件内容、图片与音频数据、标题、路径、工作目录、错误说明、模型与选项的名字。`rawInput`、`rawOutput`、`input`、`output`、`arguments`、`args`、`env`、`headers`、`mcpServers` 的值整个写成长度。不像普通名字的键（如以路径为键的表）写成 `<key n: N chars>`。解析不了的行、超过 1 MiB 的行只记长度。未列出的键下再短的字符串也不保留：流式回复是几个字符一片地到达的。
+- **留下什么。** 每行先按该进程的脱敏规则处理（定义的变量值、网关凭据、`redactSecrets`），再解析，对照该协议的位置表逐层走一遍（`wires/trace.ts` 的 `SHAPES`）；默认什么都不留，只有下面列出的位置例外：
+  - **信封。** ACP 与 Codex app-server：`jsonrpc`、`method`、`id`、`error.code`。pi 的 RPC：`type`、`command`、`method`、`id`、`assistantMessageEvent.type`。Cursor 运行器：`type`、`event`、`id`，`error.code` 与 `status` 只认运行器自己的固定词。`jsonrpc` 只认 `2.0`。方法名、事件名与 `sessionUpdate` 只在形如普通名字（字母、数字与 `_ $ . / -`，至多 64 个字符）且脱敏不改它时保留。
+  - **固定词表里的词。** ACP：`params.update` 与 `params.toolCall` 上的 `status`（`pending`、`in_progress`、`completed`、`failed`、`cancelled`）与 `kind`（ACP 的工具种类），内容块与调用内容条目的 `type`，审批选项的 `kind`，`result.stopReason`，审批与追加的 `outcome`，计划条目的 `status` 与 `priority`，配置项的 `category`（`mode`、`model`、`thought_level`）与 `type`，登录方式的 `type`，`plan.type`，`scope`。Codex：`turn.status`、`item.status`（`item.type` 按名字规则）。不在词表里的值只记长度。
+  - **ID 写成代号。** Agent 起的 ID 一律写成 `<id 8 位十六进制>`：`sessionId`、`messageId`、`toolCallId`、`optionId`、`modeId`、`currentModeId`、`configId`、配置项的 `id` 与取值、模型的 `modelId`、登录方式的 `id`、`planId`、`compactionId`、`turnId`，Codex 的 `threadId`、`turnId`、`itemId`，pi 的 `toolCallId`，Cursor 的 `runId`、`agentId`、`callId`，以及字符串形式的信封 `id`。代号是用每个文件各自的随机密钥算出的摘要：同一个文件里同一个 ID 代号相同，可以对上请求与回答、调用与结果；密钥不落盘，文件之间对不上，也推不回原值。Latch 自己的定义 ID 与会话 ID 只在第一行的 `start` 里。
+  - **数字。** 只有信封的数字 `id`、`error.code`、`protocolVersion`、token 计数（`inputTokens`、`outputTokens`、`cachedReadTokens`、`cachedWriteTokens`、`thoughtTokens`、`used`、`size`）与 `exitCode`，且须是整数。
+  - **键。** 只写协议字段名（`FIELD_NAMES`：上面各表、`protocol.ts` 的 schema 与各线请求里的字段）；其他键写成 `<key n>`（n 是它在所属对象里的序号）。
+  - 布尔值与 `null` 原样保留（能力开关、缺省字段）。
+- **不留什么。** 其他任何字符串都写成 `"<N chars>"`，其他数字写成 `"<number>"`，全是数字的数组写成 `"<N numbers>"`：提示词、回复与思考的文字、文件内容、图片与音频数据、标题、路径、行号、工作目录、错误说明、模型与选项的名字和 ID、MCP 服务器的名字、账号与套餐、Agent 的名字与版本。下列键的值不论形状整个写成其 JSON 的长度，里面的键也不留：`_meta`、`config`、`mcp_servers`、`mcpServers`、`structuredContent`、`rawInput`、`rawOutput`、`input`、`output`、`arguments`、`args`、`content`、`details`、`data`、`result`、`env`、`headers`、`cwd`、`path`、`paths`、`title`、`uri`、`url`、`command`、`additionalDirectories`、`roots`（位置表自己描述的位置除外：信封的 `result`，以及 ACP 的 `params.update.content`、`params.toolCall.content` 与 `params.prompt`，那里只留内容块的 `type`）。同一个词出现在位置表之外（如工具结果里的 `status`、`id`、`type`）按内容处理。解析不了、走不完的行与超过 1 MiB 的行只记长度。
 - **不记的进程。** 带附件的会话不记（与它的 stderr 不进日志同一规则）；记录中的进程在附件发给它之前停止记录（最后一行 `{"stopped":"attachments"}`）。Claude 的 Agent SDK 线与 OpenCode 的服务接口不经标准输入输出逐行通信，没有跟踪。
 - **不影响 Agent。** 追加在内存里缓冲后异步写入，读写 Agent 从不等磁盘；等待写入的超过 4 MiB 时丢弃新行并在之后记 `{"dropped": n}`。第一次写入失败在 Host 日志里说一次，该进程不再记录，Agent 照常运行。
-- **分享前先看。** 文件里仍有会话 ID、定义 ID、工具调用 ID、Agent 自己起的方法名与选项 ID，以及各段内容的长度和时间。交给别人前自己读一遍；用完后删掉 `traces/` 并去掉环境变量。跟踪不进诊断导出。
+- **分享前先看。** 文件里仍有 Latch 的定义 ID 与会话 ID、Agent 自己起的方法名与更新种类、各 ID 的代号，以及各段内容的长度、条数和时间。交给别人前自己读一遍；用完后删掉 `traces/` 并去掉环境变量。跟踪不进诊断导出。
 
 ## 经 Latch 使用模型服务
 
