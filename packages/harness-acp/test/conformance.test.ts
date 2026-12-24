@@ -1,18 +1,22 @@
 // Parts of ACP v1 a client opts into or an agent announces: plans named by ID, messages between sessions, and an agent's
 // own report of its login. With the fake agent only.
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DriverTaskDetail } from '@latch-code/protocol'
 import type { Bridge, HarnessDriver, HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
-import { createAcpAgentPlugin, type AcpAgentOptions, type AgentRecord } from '../src/index.ts'
+import { statusLogin } from '../src/auth.ts'
+import { createAcpAgentPlugin, resolveCommand, setLoginPrograms, type AcpAgentOptions, type AgentRecord } from '../src/index.ts'
+import { checkLogin, harnessLogin } from '../src/login.ts'
+import { agentProbePreview, probeAgent } from '../src/probe.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 300, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000, log: () => {} }
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+  setLoginPrograms(undefined)
 })
 
 let requests = 0
@@ -91,6 +95,8 @@ async function setup(env: Record<string, string> = {}, overrides: Partial<AgentR
     return bridge.detail(sessionId)
   }
   return {
+    root,
+    dataDir: join(root, 'data'),
     record,
     driver,
     bridge,
@@ -155,5 +161,99 @@ describe('plans named by ID', () => {
       { content: 'Build', status: 'completed', priority: 'medium' },
       { content: 'Release', status: 'pending', priority: 'medium' },
     ])
+  })
+})
+
+describe("an agent's own report of its login, as ACP defines it", () => {
+  const EMAIL = 'person@example.com'
+  const asked = (log: LogEntry[]) => received(log, 'auth/status')
+
+  it('reads the state and the label of the account in use, and nothing else of an account', () => {
+    const account = { label: 'Fake Pro', active: true, name: 'Person', email: EMAIL, organization: 'Example Org', description: EMAIL }
+    const read = statusLogin({ state: 'authenticated', accounts: [{ label: 'Vertex AI' }, account] })
+    expect(read).toEqual({ status: 'authenticated', label: 'Fake Pro' })
+    // One account is the one in use; of several with none marked, Latch does not pick.
+    expect(statusLogin({ state: 'authenticated', accounts: [{ label: 'OpenAI API key' }] })).toEqual({
+      status: 'authenticated',
+      label: 'OpenAI API key',
+    })
+    expect(statusLogin({ state: 'authenticated', accounts: [{ label: 'A' }, { label: 'B' }] })).toEqual({ status: 'authenticated' })
+    // An entry Latch cannot read is left out; a label that names an account or holds a key is not shown.
+    expect(statusLogin({ state: 'authenticated', accounts: [{ active: true }, 7, { label: 'Team', active: true }] })?.label).toBe('Team')
+    expect(statusLogin({ state: 'authenticated', accounts: [{ label: `Plan · ${EMAIL}`, active: true }] })).toEqual({
+      status: 'authenticated',
+    })
+    expect(statusLogin({ state: 'authenticated', accounts: [{ label: `key sk-${'a'.repeat(40)}`, active: true }] })?.label).not.toContain(
+      'a'.repeat(40),
+    )
+    expect(statusLogin({ state: 'unauthenticated', accounts: [{ label: 'Stale', active: true }] })).toEqual({ status: 'unauthenticated' })
+    // A session can start without a login: shown as logged in, and saying why.
+    expect(statusLogin({ state: 'not_required' })).toEqual({ status: 'authenticated', label: '无需登录' })
+    for (const state of ['unknown', '_vendor_expiring', 'something_new']) expect(statusLogin({ state })).toEqual({ status: 'unknown' })
+    expect(statusLogin({ accounts: [] })).toBeUndefined()
+  })
+
+  it('asks a process that announces the query once, holds its answer while it runs, and follows what it sends after', async () => {
+    const fixture = await setup({ FAKE_ACP_STATUS_QUERY: '1' })
+    const first = await fixture.turn('echo hi')
+    await vi.waitFor(() => expect(harnessLogin(fixture.record)?.reported).toEqual({ status: 'authenticated', label: 'Fake Pro' }))
+    expect(asked(await fixture.log()).map(entry => entry.params)).toEqual([{}])
+    expect(JSON.stringify(harnessLogin(fixture.record))).not.toContain(EMAIL)
+    // The same process says its login is gone, then something Latch cannot read, which says nothing.
+    await fixture.bridge.prompt(first.summary.id, 'auth-update unauthenticated', rid())
+    await fixture.settled(first.summary.id)
+    await vi.waitFor(() => expect(harnessLogin(fixture.record)?.reported).toEqual({ status: 'unauthenticated' }))
+    await fixture.bridge.prompt(first.summary.id, 'auth-update _vendor_state', rid())
+    await fixture.settled(first.summary.id)
+    await vi.waitFor(() => expect(harnessLogin(fixture.record)?.reported).toBeUndefined())
+    await fixture.bridge.prompt(first.summary.id, 'auth-update not_required', rid())
+    await fixture.settled(first.summary.id)
+    await vi.waitFor(() => expect(harnessLogin(fixture.record)?.reported).toEqual({ status: 'authenticated', label: '无需登录' }))
+    const log = await fixture.log()
+    // Still one query for the one process, and never a login on the person's behalf.
+    expect(asked(log)).toHaveLength(1)
+    expect(received(log, 'authenticate')).toEqual([])
+    await fixture.bridge.close()
+    expect(harnessLogin(fixture.record)?.reported).toBeUndefined()
+    // Nothing kept on disk holds the account.
+    for (const name of await readdir(fixture.dataDir, { recursive: true })) {
+      const path = join(fixture.dataDir, String(name))
+      if ((await stat(path)).isFile()) expect(await readFile(path, 'utf8')).not.toContain(EMAIL)
+    }
+  })
+
+  it('never asks an agent that did not announce the query', async () => {
+    const fixture = await setup()
+    await fixture.turn('echo hi')
+    expect(asked(await fixture.log())).toEqual([])
+  })
+
+  it('gives a definition with no profile a login state in a launch test and in a check of its own, without a session', async () => {
+    const loginFile = join(tmpdir(), `latch-conformance-login-${process.pid}-${++requests}`)
+    cleanups.push(() => rm(loginFile, { force: true }))
+    const fixture = await setup({ FAKE_ACP_STATUS_QUERY: '1', FAKE_ACP_LOGIN_FILE: loginFile })
+    const probe = async () => {
+      const preview = await agentProbePreview(fixture.record, { dataDir: fixture.dataDir, cwd: fixture.root })
+      return probeAgent(fixture.record, { dataDir: fixture.dataDir, cwd: fixture.root, expectedLaunchHash: preview.launchHash })
+    }
+    expect(await probe()).toMatchObject({ status: 'ready', login: 'unauthenticated' })
+    await writeFile(loginFile, 'yes')
+    const ready = await probe()
+    expect(ready).toMatchObject({ status: 'ready', login: 'authenticated' })
+    expect(JSON.stringify(ready)).not.toContain(EMAIL)
+
+    // The handshake taught Latch that this program answers the query; it is run for a check only once the start script
+    // lets login checks reach the person's programs.
+    expect(harnessLogin(fixture.record)?.checkable).toBeUndefined()
+    expect(await checkLogin(fixture.record)).toEqual({ status: 'unknown' })
+    setLoginPrograms(resolveCommand)
+    expect(harnessLogin(fixture.record)?.checkable).toBe(true)
+    expect(await checkLogin(fixture.record)).toEqual({ status: 'authenticated' })
+    await rm(loginFile)
+    expect(await checkLogin(fixture.record)).toEqual({ status: 'unauthenticated' })
+    const log = await fixture.log()
+    expect(received(log, 'session/new')).toEqual([])
+    expect(received(log, 'authenticate')).toEqual([])
+    expect(asked(log)).toHaveLength(4)
   })
 })
