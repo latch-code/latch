@@ -423,20 +423,14 @@ function LimitsView({
                       )
                     )}
                   </div>
-                  {((limits && limits.facts.length > 0) || harness.quota) && (
+                  {limits && limits.facts.length > 0 && (
                     <span className="usage-facts">
-                      {(limits?.facts ?? []).map((fact, index) => (
+                      {limits.facts.map((fact, index) => (
                         <Fragment key={fact}>
                           {index > 0 && <span aria-hidden="true">·</span>}
-                          <span className={fact === limits?.who ? 'usage-fact-who' : 'usage-fact'}>{fact}</span>
+                          <span className={fact === limits.who ? 'usage-fact-who' : 'usage-fact'}>{fact}</span>
                         </Fragment>
                       ))}
-                      {harness.quota && (
-                        <>
-                          {(limits?.facts.length ?? 0) > 0 && <span aria-hidden="true">·</span>}
-                          <span className="usage-fact">{COPY.observed(dateTime(harness.quota.observedAt))}</span>
-                        </>
-                      )}
                     </span>
                   )}
                 </header>
