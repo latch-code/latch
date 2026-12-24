@@ -666,30 +666,45 @@ span.topbar-handoff:hover {
 .cloud-handoff-trail {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  /* The sentence and the words on the buttons share a baseline, also when the sentence takes two lines. */
+  align-items: baseline;
   gap: var(--sp-4) var(--sp-6);
   min-width: 0;
   color: var(--ink-2);
   font-size: var(--fs-meta);
   line-height: var(--lh-meta);
 }
+/* Green says it is going well there. A computer that is offline, or a state nobody knows, is neither good nor bad. */
 .cloud-handoff-trail > svg {
   flex: none;
-  margin-top: var(--sp-2);
+  align-self: flex-start;
+  margin-top: var(--sp-4);
+  color: var(--muted);
+}
+.cloud-handoff-trail[data-cloud-handoff-trail='running'] > svg,
+.cloud-handoff-trail[data-cloud-handoff-trail='stopped'] > svg {
   color: var(--green);
 }
 .cloud-handoff-trail[data-cloud-handoff-trail='waiting'] > svg,
 .cloud-handoff-trail[data-cloud-handoff-trail='unconfirmed'] > svg {
-  color: var(--amber);
+  color: var(--amber-icon);
 }
 .cloud-handoff-trail[data-cloud-handoff-trail='failed'] > svg {
   color: var(--red);
 }
 /* Where it stands comes last in the sentence and matters most: the line wraps, it is never cut. */
-.cloud-handoff-trail > span {
+.cloud-handoff-trail-text {
   flex: 1 1 60%;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+/* The handoff button of a conversation that waits on the person over there, or failed there, in the tone of that state. */
+.ui-icon-button[data-cloud-handoff-progress='waiting'],
+.ui-icon-button[data-cloud-handoff-progress='unconfirmed'] {
+  color: var(--amber-icon);
+}
+.ui-icon-button[data-cloud-handoff-progress='failed'] {
+  color: var(--red);
 }
 .cloud-handoff-matched {
   padding: var(--sp-2) var(--sp-6);

@@ -76,6 +76,7 @@ const COPY = defineCopy(
     state: (name: string, status: string) => `${name}：${status}`,
     removeTitle: (name: string) => `移除 ${name}？`,
     removeThere: (name: string) => `在 ${name} 的 设置 › 设备 里移除这台设备。`,
+    listSeparator: '、',
     keyLeftThere: (name: string) =>
       `${name} 的 ~/.ssh/authorized_keys 里还留着这台 Mac 的免密公钥（以 latch-desktop 结尾的那一行）。不再用 SSH 连它时，请在那台电脑上删掉这一行。`,
     sshHosts: 'SSH 主机',
@@ -202,6 +203,7 @@ const COPY = defineCopy(
     state: (name: string, status: string) => `${name} · ${status}`,
     removeTitle: (name: string) => `Remove ${name}?`,
     removeThere: (name: string) => `On ${name}, remove this device in Settings › Devices.`,
+    listSeparator: ', ',
     keyLeftThere: (name: string) =>
       `${name} still has this Mac’s passwordless public key in ~/.ssh/authorized_keys (the line ending in latch-desktop). Delete that line on that computer if you no longer connect to it over SSH.`,
     sshHosts: 'SSH hosts',
@@ -758,7 +760,7 @@ const STATE_DETAIL: Partial<Record<ComputerView['state'], 'removed' | 'identityC
  */
 /** What removing a computer takes away, beyond the saved connection: said before the button, not found out after. */
 function removeWarnings(computer: ComputerView, bound: readonly string[]): string[] {
-  const shown = bound.slice(0, 5).join('、') + (bound.length > 5 ? '…' : '')
+  const shown = bound.slice(0, 5).join(COPY.listSeparator) + (bound.length > 5 ? '…' : '')
   return [
     bound.length > 0 ? COPY.removeBound(shown) : '',
     // Work this Mac follows there is only known while that computer runs something.
@@ -792,7 +794,8 @@ export function ComputersSettings({
   const [view, setView] = useSectionRead('computers')
   const [listFailed, setListFailed] = useState(false)
   const [removedComputer, setNotice] = useState('')
-  const [keyLeftOn, setKeyLeftOn] = useState('')
+  // One per computer removed in this visit: the second removal must not take the first one's warning away.
+  const [keyLeftOn, setKeyLeftOn] = useState<string[]>([])
   const [expanded, setExpanded] = useState(initialComputer)
   const [panel, setPanel] = useState(initialAdd)
   /** The row a link or file add started on: main's progress names an SSH alias, but not these two. */
@@ -1250,11 +1253,11 @@ export function ComputersSettings({
       {view && remote.length === 0 && !adding && api.add && <p className="settings-caption">{COPY.empty}</p>}
       {view?.problem === 'credentials' && <InlineNotice tone="error">{COPY.credentialsUnavailable}</InlineNotice>}
       {notice && <InlineNotice>{notice}</InlineNotice>}
-      {keyLeftOn && (
-        <InlineNotice tone="warn">
-          <span data-key-left-there>{COPY.keyLeftThere(keyLeftOn)}</span>
+      {keyLeftOn.map(name => (
+        <InlineNotice key={name} tone="warn" onClose={() => setKeyLeftOn(names => names.filter(item => item !== name))}>
+          <span data-key-left-there>{COPY.keyLeftThere(name)}</span>
         </InlineNotice>
-      )}
+      ))}
       {serviceComputer && api.manageSsh && (
         <ConfirmDialog
           title={COPY.systemdConfirmTitle(serviceComputer.name)}
@@ -1288,7 +1291,7 @@ export function ComputersSettings({
             const result = await api.remove!(removing.hostId)
             if (!result.ok) throw new MessageError(() => describeFailure(0, result.error))
             if (!result.revokedThere) setNotice(removing.name)
-            setKeyLeftOn(result.keyLeftThere ? removing.name : '')
+            if (result.keyLeftThere) setKeyLeftOn(names => [...names.filter(item => item !== removing.name), removing.name])
           }}
         />
       )}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ComputerSummary, GitDeliveryState, HostReachability, SessionGitReposResponse } from '@latch-code/protocol'
 import { Button, Checkbox, Dialog, Icon, InfoGlyph, InlineNotice, SegmentedControl, Spinner, Tooltip } from '@latch-code/ui'
-import { AlertCircle, CheckCircle2, CloudUpload, ShieldAlert } from 'lucide-react'
+import { AlertCircle, CheckCircle2, CloudOff, CloudUpload, ShieldAlert } from 'lucide-react'
 import { useApi } from '../core/hostScope.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { isUncertain } from '../core/api.ts'
@@ -116,7 +116,7 @@ const COPY = defineCopy(
     discardRequest: '放弃',
     doneTitle: '目标云电脑已开始执行',
     doneCompletedTitle: '云端 Agent 已完成这一轮',
-    agentBusyTag: '正在执行',
+    agentBusyOption: (name: string) => `${name}（正在执行）`,
     agentBusy: (name: string) => `${name} 正在处理另一轮。它一次只接一轮，现在交接会被拒绝。等它停下，或换一位 Agent。`,
     waitingApprovalTitle: '云端 Agent 正在等待审批',
     failedTitle: '云端 Agent 执行未成功',
@@ -146,7 +146,8 @@ const COPY = defineCopy(
     trailVerify: '核对',
     trailAbsent: (name: string) => `已核对：${name} 上没有那次交接的记录，可以重新交接。`,
     trailNotStarted: (name: string) => `已核对：那次交接到了 ${name}，但那位 Agent 没有接下，可以重新交接。`,
-    trailUnreachable: (name: string) => `现在联系不上 ${name}，还无法核对那次交接。`,
+    trailUnreachable: (when: string, name: string) =>
+      `${when} 交给 ${name} 的那次没有收到确认，现在也联系不上它，还无法核对。等它恢复后再点「核对」，先不要重新交接。`,
     trailStillUnknown: (name: string) => `${name} 还在处理那次请求，稍后再核对。`,
     trailOpen: '打开',
     trailForget: '不再显示',
@@ -223,7 +224,7 @@ const COPY = defineCopy(
     discardRequest: 'Discard',
     doneTitle: 'Started on cloud computer',
     doneCompletedTitle: 'The cloud Agent finished this turn',
-    agentBusyTag: 'busy',
+    agentBusyOption: (name: string) => `${name} (busy)`,
     agentBusy: (name: string) =>
       `${name} is busy with another turn. It takes one turn at a time, so a handoff now is refused. Wait for it to stop, or pick another Agent.`,
     waitingApprovalTitle: 'Cloud Agent is waiting for approval',
@@ -236,8 +237,8 @@ const COPY = defineCopy(
       if (status === 'waiting-approval') return `The cloud Agent on ${name} paused for your approval or input.`
       if (status === 'failed' || status === 'cancelled' || status === 'interrupted') {
         return failure
-          ? `The cloud Agent on ${name} ended with ${status}: ${failure}`
-          : `The cloud Agent on ${name} ended with ${status}. Open the destination computer for details.`
+          ? `The cloud Agent on ${name} ${status === 'failed' ? 'failed' : status === 'cancelled' ? 'was cancelled' : 'was interrupted'}: ${failure}`
+          : `The cloud Agent on ${name} ${status === 'failed' ? 'failed' : status === 'cancelled' ? 'was cancelled' : 'was interrupted'}. Open that computer for details.`
       }
       if (status === 'completed') return `The cloud Agent on ${name} completed this turn.`
       return `The cloud Agent on ${name} is now running. Approvals or questions will still pause for confirmation.`
@@ -253,7 +254,8 @@ const COPY = defineCopy(
     trailVerify: 'Check',
     trailAbsent: (name: string) => `Checked: ${name} has no record of that handoff. You can hand off again.`,
     trailNotStarted: (name: string) => `Checked: that handoff reached ${name}, but the Agent did not take it. You can hand off again.`,
-    trailUnreachable: (name: string) => `${name} cannot be reached right now, so that handoff cannot be checked yet.`,
+    trailUnreachable: (when: string, name: string) =>
+      `The handoff to ${name} at ${when} was never confirmed, and ${name} cannot be reached to check it. Check again once it is back, and do not hand off again before that.`,
     trailStillUnknown: (name: string) => `${name} is still taking that request. Check again shortly.`,
     trailOpen: 'Open',
     trailForget: 'Hide',
@@ -940,13 +942,16 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
           )}
           {trail && !locked && (
             <div className="cloud-handoff-trail" data-cloud-handoff-trail={trailProgress}>
-              <Icon icon={handoffNeedsLook(trailProgress) ? AlertCircle : CheckCircle2} size={14} />
-              <span>
+              <Icon
+                icon={handoffNeedsLook(trailProgress) ? AlertCircle : trailProgress === 'offline' ? CloudOff : CheckCircle2}
+                size={14}
+              />
+              <span className="cloud-handoff-trail-text" role="status">
                 {trail.unconfirmed
                   ? verdict?.outcome === 'asking'
                     ? COPY.trailVerifying(unconfirmedName)
                     : verdict?.outcome === 'unreachable'
-                      ? COPY.trailUnreachable(unconfirmedName) + COPY.trailUnconfirmed(dateTime(trail.at), unconfirmedName)
+                      ? COPY.trailUnreachable(dateTime(trail.at), unconfirmedName)
                       : verdict?.outcome === 'unknown'
                         ? COPY.trailStillUnknown(unconfirmedName)
                         : COPY.trailUnconfirmed(dateTime(trail.at), unconfirmedName)
@@ -961,7 +966,7 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
                 <Button
                   size="xs"
                   variant="secondary"
-                  disabled={verdict?.outcome === 'asking'}
+                  loading={verdict?.outcome === 'asking'}
                   onClick={verifyTrail}
                   data-cloud-handoff-verify>
                   {COPY.trailVerify}
@@ -1017,7 +1022,9 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
                 value={activeMode}
                 disabled={locked}
                 onValueChange={(next: HandoffMode) => {
-                  if (!locked) setMode(next)
+                  if (locked) return
+                  setSubmitError('')
+                  setMode(next)
                 }}
                 options={[
                   { value: 'code' as const, label: COPY.modeCode },
@@ -1037,7 +1044,7 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
           )}
 
           {inspecting && (
-            <div className="cloud-handoff-loading">
+            <div className="cloud-handoff-loading" role="status">
               <Spinner size={14} />
               <span>{COPY.inspecting}</span>
             </div>
@@ -1085,6 +1092,7 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
                         disabled={locked}
                         onChange={event => {
                           const nextId = event.target.value
+                          setSubmitError('')
                           setWorkspaceId(nextId)
                           const nextWs = availableWorkspaces.find(w => w.id === nextId)
                           const nextGitFolders = (nextWs?.folders ?? []).filter(isGitFolder)
@@ -1108,15 +1116,20 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
 
                     {inspected && inspected.hostId === effectiveHostId && inspected.harnesses.length > 0 && (
                       <div className="ui-field">
-                        <label className="ui-field-label" htmlFor="cloud-handoff-harness">
-                          {COPY.harness}
-                        </label>
+                        <div className="cloud-handoff-label-row">
+                          <label className="ui-field-label" htmlFor="cloud-handoff-harness">
+                            {COPY.harness}
+                          </label>
+                        </div>
                         <select
                           id="cloud-handoff-harness"
                           className="ui-input"
                           value={activeHarnessId}
                           disabled={locked}
-                          onChange={event => setHarnessId(event.target.value)}>
+                          onChange={event => {
+                            setSubmitError('')
+                            setHarnessId(event.target.value)
+                          }}>
                           {inspected.harnesses.map(item => (
                             <option key={item.id} value={item.id} disabled={!item.available}>
                               {item.name}
@@ -1138,7 +1151,10 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
                         className="ui-input"
                         value={effectiveFolderId ?? ''}
                         disabled={locked}
-                        onChange={event => setSelectedFolderId(event.target.value || undefined)}>
+                        onChange={event => {
+                          setSubmitError('')
+                          setSelectedFolderId(event.target.value || undefined)
+                        }}>
                         {folderRemoved && activeFolderId && (
                           <option value={activeFolderId} disabled>
                             {COPY.removedFolderOption}
@@ -1188,10 +1204,13 @@ export function CloudHandoffDialog({ shell, onClose }: { shell: ShellState; onCl
                       className="ui-input"
                       value={activeAgentId}
                       disabled={locked}
-                      onChange={event => setAgentId(event.target.value)}>
+                      onChange={event => {
+                        setSubmitError('')
+                        setAgentId(event.target.value)
+                      }}>
                       {availableAgents.map(agent => (
                         <option key={agent.id} value={agent.id}>
-                          {busyAgents.has(agent.id) ? `${agent.name}（${COPY.agentBusyTag}）` : agent.name}
+                          {busyAgents.has(agent.id) ? COPY.agentBusyOption(agent.name) : agent.name}
                         </option>
                       ))}
                     </select>

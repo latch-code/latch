@@ -1384,22 +1384,27 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
         <div className="device-body other-computer-body">
           {!list.live && (
             <div className="other-computer-empty">
-              <span className="other-computer-note">{list.count > 0 ? COPY.notLive : list.stateText}</span>
-              {canRetry && (
-                <button
-                  type="button"
-                  className="other-computer-empty-action"
-                  disabled={retrying}
-                  onClick={retryNow}
-                  data-other-retry={list.hostId}>
-                  {retrying ? COPY.retrying : COPY.retryNow}
-                </button>
-              )}
-              {onManageComputers && (
-                <button type="button" className="other-computer-empty-action" onClick={() => onManageComputers(list.hostId)}>
-                  {COPY.connectionSettings}
-                </button>
-              )}
+              <span className="other-computer-note" role="status">
+                {list.count > 0 ? COPY.notLive : list.stateText}
+              </span>
+              <span className="other-computer-empty-actions">
+                {canRetry && (
+                  <button
+                    type="button"
+                    className="other-computer-empty-action"
+                    disabled={retrying}
+                    aria-busy={retrying || undefined}
+                    onClick={retryNow}
+                    data-other-retry={list.hostId}>
+                    {retrying ? COPY.retrying : COPY.retryNow}
+                  </button>
+                )}
+                {onManageComputers && (
+                  <button type="button" className="other-computer-empty-action" onClick={() => onManageComputers(list.hostId)}>
+                    {COPY.connectionSettings}
+                  </button>
+                )}
+              </span>
             </div>
           )}
           {flatSessions ? (

@@ -718,8 +718,10 @@ describe('CloudHandoffDialog', () => {
       expect(verifyCloudHandoff).toHaveBeenCalledTimes(1)
       const line = first.container.querySelector('[data-cloud-handoff-trail]')!
       expect(line.getAttribute('data-cloud-handoff-trail')).toBe('unconfirmed')
-      expect(line.textContent).toContain('现在联系不上 linux-b')
-      expect(line.textContent).toContain('可能已经在那边开始')
+      // One sentence: what happened, why it is still open, and what to do.
+      expect(line.textContent).toContain('交给 linux-b 的那次没有收到确认，现在也联系不上它')
+      expect(line.textContent).toContain('先不要重新交接')
+      expect(line.querySelector('[role="status"]')).not.toBeNull()
 
       // Asked again on a press: it never arrived, so the warning goes and the dialog says handing off again is safe.
       await act(async () => {

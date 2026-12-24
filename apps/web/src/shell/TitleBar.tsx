@@ -1,6 +1,6 @@
 import { SHELL_COPY } from './copy.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
-import { ArrowLeft, CloudAlert, CloudCheck, CloudUpload, Store } from 'lucide-react'
+import { ArrowLeft, CloudAlert, CloudCheck, CloudOff, CloudUpload, Store } from 'lucide-react'
 import { useCallback, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -342,7 +342,15 @@ export function TitleBar({
                       ? COPY.cloudHandoffUnconfirmed(handedOff.hostName)
                       : COPY.cloudHandedOff(handedOff.hostName, handedOffText)
                 }
-                icon={!handedOff ? CloudUpload : handoffNeedsLook(handedOffProgress) ? CloudAlert : CloudCheck}
+                icon={
+                  !handedOff
+                    ? CloudUpload
+                    : handoffNeedsLook(handedOffProgress)
+                      ? CloudAlert
+                      : handedOffProgress === 'offline'
+                        ? CloudOff
+                        : CloudCheck
+                }
                 data-cloud-handoff={handedOff ? 'handed-off' : ''}
                 {...(handedOff ? { 'data-cloud-handoff-progress': handedOffProgress } : {})}
                 onClick={onOpenCloudHandoff}
