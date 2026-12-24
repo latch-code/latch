@@ -505,6 +505,15 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
       const textReader = join(scratch, 'read-screen-text')
       const candidate = join(scratch, 'candidate-screen.png')
       await run('/usr/bin/xcrun', ['swiftc', 'native/ios/Tools/InboxScreenshotRows.swift', '-o', textReader])
+      // Vision can miss a word that is plainly drawn and read it from the same picture reversed: either reading counts.
+      const readEither = async (file: string, words: string[], ...flags: string[]) => {
+        const [plain, inverted] = await Promise.all(
+          [[], ['--invert']].map(
+            async extra => JSON.parse((await run(textReader, [file, ...flags, ...extra, ...words])).stdout) as Record<string, number[]>,
+          ),
+        )
+        return Object.fromEntries(words.map(word => [word, plain![word]!.length ? plain![word]! : inverted![word]!]))
+      }
       const captureReadableFrame = async (udid: string, scene: string, theme: string) => {
         await simctl('io', udid, 'screenshot', candidate)
         const readable: unknown = JSON.parse((await run(textReader, [candidate, '--readable-frame'])).stdout)
@@ -881,7 +890,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                 async () => {
                   await simctl('io', udid, 'screenshot', shot)
                   const words = scene === 'terminal-draft' ? ['Build', 'Done', 'Keep'] : ['Release', 'notes', 'Keep']
-                  const positions = JSON.parse((await run(textReader, [shot, ...words, '引用原句'])).stdout) as Record<string, number[]>
+                  const positions = await readEither(shot, [...words, '引用原句'])
                   for (const word of words) expect(positions[word], word).toHaveLength(1)
                   expect(positions['引用原句']).toEqual([])
                 },
@@ -896,10 +905,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                   // The form sheet is centred on iPad. Give Vision its 620 × 740 pt region at the Simulator's 2× scale.
                   const region = device.name === 'ipad' ? join(scratch, 'subagent-sheet.png') : candidate
                   if (region !== candidate) await run('/usr/bin/sips', ['-c', '1480', '1240', candidate, '--out', region])
-                  const positions = JSON.parse((await run(textReader, [region, '--vertical', ...labels])).stdout) as Record<
-                    string,
-                    number[]
-                  >
+                  const positions = await readEither(region, labels, '--vertical')
                   expect(positions['旧请求返回时已经切换会话']![0]).toBeLessThan(positions['主 Agent 委派']![0]!)
                   for (const label of visible) expect(positions[label], label).toHaveLength(1)
                   expect(positions['file-hidden.swift']).toEqual([])
@@ -1493,15 +1499,7 @@ it.skipIf(process.platform !== 'darwin' || process.env.LATCH_IOS_SCREENS !== '1'
                         ]
                       : [selected ? '问网络诊断' : '问助手', 'PhoneAgents.swift']
                   const hidden = ['问我的 Agent', ...(inline || handoff ? ['选择 Agent'] : [selected ? '问助手' : '问网络诊断'])]
-                  const positions = JSON.parse((await run(textReader, [candidate, ...visible, ...hidden])).stdout) as Record<
-                    string,
-                    number[]
-                  >
-                  // Vision sometimes misses the disabled label on wide screens. Read the same frame with reversed contrast.
-                  if (inline && positions['提问']?.length === 0) {
-                    const inverted = JSON.parse((await run(textReader, [candidate, '--invert', '提问'])).stdout) as Record<string, number[]>
-                    positions['提问'] = inverted['提问']!
-                  }
+                  const positions = await readEither(candidate, [...visible, ...hidden])
                   for (const word of visible) expect(positions[word], `${device.name} ${theme} shows ${word}`).not.toHaveLength(0)
                   for (const word of hidden) expect(positions[word], `${device.name} ${theme} hides ${word}`).toHaveLength(0)
                 },
