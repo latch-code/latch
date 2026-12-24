@@ -55,13 +55,13 @@ import {
   type AgentAsk,
 } from './questions.ts'
 import { randomUUID } from 'node:crypto'
-import { constants, realpathSync } from 'node:fs'
+import { realpathSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { CommandCache, commandDirectory, commandDirectoryNow, commandScope, type CommandCacheEntry } from './command-cache.ts'
 import { harnessPromptSource } from './prompt-source.ts'
 import { terminalResumeCommand, terminalResumeSupported } from './terminal-resume.ts'
-import { lstat, mkdir, mkdtemp, open, realpath, rm } from 'node:fs/promises'
+import { lstat, realpath, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -153,7 +153,6 @@ import {
   RunClock,
   sha256Hex,
   timedSync,
-  writeFileAtomic,
   type SessionSize,
   type SizedBridge,
 } from '@latch-code/core/node-kit'
@@ -186,14 +185,13 @@ import {
 } from './codex-models.ts'
 import { hooksReport } from './wires/codex-hooks.ts'
 import { COMPACT as CODEX_COMPACT } from './wires/codex.ts'
-import { buildGatewayCatalog } from './gateway-catalog.ts'
 import { locateProgram, readQuotaCommand, runPresetProgram } from './login.ts'
 import type { QuotaCommandOutcome } from './profiles/index.ts'
 import { commandMoved, commandUnconfirmed, harnessRetired, redactor, resolveCommand } from './command.ts'
 import { openWire, wireLaunch } from './wires/index.ts'
 import { ConnectionClosed, ConnectionStopping, isRecord, RequestTimeout, type ExitInfo } from './wires/process.ts'
 import { ForkRefused, type AgentWire } from './wires/types.ts'
-import { accountEnvironment, agentEnvironment, assertAccountWorkspace, inheritedValues, programPaths } from './environment.ts'
+import { accountEnvironment, agentEnvironment, assertAccountWorkspace } from './environment.ts'
 import { loginShellValues } from './login-shell.ts'
 import { ClaudeStore, claudeConfigDir } from './claude-store.ts'
 import {
@@ -230,10 +228,8 @@ import {
   filterPermissionOptions,
   isVisibleOption,
   knownModes,
-  launchHash,
   selectProfile,
   type LaunchFolders,
-  type LaunchRoute,
   type ProfileSelection,
 } from './permission.ts'
 import { claudeStartMode, startModeOf } from './start-mode.ts'
@@ -252,8 +248,8 @@ import type {
   SubagentCallAction,
   ToolDenial,
 } from './profiles/index.ts'
-import type { GatewayPlace, HarnessProfile, HistoryImportRule } from './profiles/types.ts'
-import { fingerprintProjectConfig, type ProjectConfig } from './project-config.ts'
+import type { HistoryImportRule } from './profiles/types.ts'
+import type { ProjectConfig } from './project-config.ts'
 import {
   AUTH_STATUS_METHOD,
   AUTH_STATUS_REQUEST,
@@ -283,7 +279,6 @@ import {
   TOKENS_UPDATE,
   tokensUpdate,
   type TurnTokens,
-  providersList,
   PROTOCOL_VERSION,
   sessionList,
   RPC,
@@ -316,7 +311,6 @@ import { compactionStatus } from './context-telemetry.ts'
 import {
   childText,
   childMessage,
-  editableSteps,
   childCall,
   findStep,
   MAX_DEPTH,
@@ -363,11 +357,11 @@ import type { AccountBindingRecord, AgentHealth, AgentRecord, ResolvedOptions } 
 import { Telemetry, type ProcessPurpose } from './telemetry.ts'
 import { ProtocolTrace } from './wires/trace.ts'
 import { assertVersion, compareVersions, knownVersion } from './version.ts'
+import { accountName, expectedMode, harnessName, isModeOption, modeOption, modeTier, type RuntimeContext } from './runtime/context.ts'
 import {
   accountUnavailable,
   agentErrorText,
   cancelledBeforeSend,
-  codeOf,
   definitionChanged,
   describeExit,
   message,
@@ -381,8 +375,11 @@ import {
 } from './runtime/errors.ts'
 import {
   abortable,
+  activeAsyncChildren,
+  childRow,
   chosenOption,
   digest,
+  editableChildRow,
   hasUnsettledChildren,
   isActive,
   isObject,
@@ -393,8 +390,42 @@ import {
   selected,
   settleLostSubagents,
   streaming,
+  topChildIndex,
 } from './runtime/helpers.ts'
-import { confirmedLaunch, confirmedOf, foldersKey, storedFolders } from './runtime/launch.ts'
+import {
+  assertAskableMode,
+  assertConfirmed,
+  assertGatewayThinking,
+  assertLoadSafe,
+  auditCliStartMode,
+  claudeEnvironment,
+  confirmedLaunch,
+  confirmedOf,
+  deliverGateway,
+  earlierLaunch,
+  folderArgs,
+  foldersKey,
+  foldersUnsupported,
+  gatewayNames,
+  gatewayThinkingAllowed,
+  governedThinking,
+  launchOf,
+  noteGatewayThinking,
+  projectConfig,
+  projectConfigChanged,
+  resolveAccountConfig,
+  restoreLaunchFlag,
+  scopeOf,
+  setProvider,
+  startProcessMode,
+  stillListed,
+  storedFolders,
+  storeEnvironment,
+  withCliStartMode,
+  withLaunchThinking,
+  withProcessMode,
+  workspace,
+} from './runtime/launch.ts'
 import { boardTool, proposalTurn, TEAM_STARTING } from './runtime/own-tools.ts'
 import {
   assertPrompt,
@@ -409,8 +440,8 @@ import {
   listedModel,
   routedOptions,
   routeSummary,
-  tokenEnvOf,
 } from './runtime/route-check.ts'
+import { makeTemporaryDirectory, prepareTmpDir, removeTemporaryDirectory, tmpDirFor, tmpRoot } from './runtime/tmp-dirs.ts'
 import { addCallTokens, addTokens, precedesTokens, subtractTokens, tokenUsage } from './runtime/tokens.ts'
 import {
   CANCELLED_OUTCOME,
@@ -506,6 +537,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readonly auth: AuthFacts
   private readonly profile?: AcpPermissionProfile
   private readonly clock: () => number
+  /** What the code in `runtime/` that only reads this configuration takes. */
+  private readonly context: RuntimeContext
   private readonly runs = new Map<string, Run>()
   private readonly permissions = new Map<string, Permission>()
   /**
@@ -685,6 +718,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.auth = authFacts(agent, true)
     this.profile = this.selection.profile?.permission
     this.clock = options.clock ?? Date.now
+    this.context = {
+      agent,
+      options,
+      limits,
+      selection: this.selection,
+      profile: this.profile,
+      redact: this.redact,
+      workspaceRoot: this.workspaceRoot,
+    }
   }
 
   private now(): string {
@@ -827,7 +869,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const recovered = { interrupted: 0, unknownTools: 0, drafts: 0, subagents: 0 }
       for (const task of Object.values(this.state.tasks)) {
         // A restart can interrupt a flag change after ACP reported but before the chosen launch was committed.
-        if (this.restoreLaunchFlag(task)) {
+        if (restoreLaunchFlag(this.context, task)) {
           this.touch(task)
           changed.add(task.summary.id)
         }
@@ -1182,7 +1224,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (prior !== undefined) {
       const chosen = task.acp.startConfig ?? []
       const carried = (task.config ?? [])
-        .filter(option => !this.isModeOption(task, option) && !chosen.some(choice => choice.configId === option.id))
+        .filter(option => !isModeOption(task, option) && !chosen.some(choice => choice.configId === option.id))
         .map(option => ({
           configId: option.id,
           value: option.currentValue,
@@ -1229,8 +1271,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       materializedEnv,
       definitionEnv: this.agent.env,
       account: this.agent,
-      sessionTmpDir: this.tmpRoot(),
-      ...(input.modelRoute ? { gatewayEnv: this.gatewayNames(input.modelRoute.wire) } : {}),
+      sessionTmpDir: tmpRoot(this.context),
+      ...(input.modelRoute ? { gatewayEnv: gatewayNames(this.context, input.modelRoute.wire) } : {}),
     })
     return {
       launchHash: launch.hash,
@@ -1250,11 +1292,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   private async draftLaunch(input: Parameters<AgentRuntime['launchPreview']>[0]) {
     // The agent is given the registered path; configuration is looked up along it and along its real path.
-    const given = await this.workspace(input.cwd)
+    const given = await workspace(this.context, input.cwd)
     const cwd = await realpath(given)
-    const passed = (await this.scopeOf(input, given))?.passed
-    const project = await this.projectConfig(given, passed)
-    const launch = this.currentLaunch(project, passed, input.modelRoute, this.startProcessMode(input.config))
+    const passed = (await scopeOf(this.context, input, given))?.passed
+    const project = await projectConfig(this.context, given, passed)
+    const launch = this.currentLaunch(project, passed, input.modelRoute, startProcessMode(this.context, input.config))
     return { cwd, passed, launch }
   }
 
@@ -1894,9 +1936,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
         rawAnswer = await ask(running)
       } else {
         const key = `quota-reset-${randomUUID()}`
-        const cwd = await this.makeTemporaryDirectory('quota-')
+        const cwd = await makeTemporaryDirectory(this.context, 'quota-')
         try {
-          const launch = this.currentLaunch(await this.projectConfig(cwd))
+          const launch = this.currentLaunch(await projectConfig(this.context, cwd))
           if (launch.definitionHash !== definitionHash) throw new AppError(409, 'harness-unavailable', 'Harness 当前不可用')
           const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
           askedLive = live
@@ -1908,7 +1950,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           }
         } finally {
           await this.discardProcess(key)
-          await this.removeTemporaryDirectory(cwd).catch(() => {})
+          await removeTemporaryDirectory(this.context, cwd).catch(() => {})
         }
       }
     } catch (error) {
@@ -1984,9 +2026,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
     )
     if (running) return ask(running)
     const key = `quota-${randomUUID()}`
-    const cwd = await this.makeTemporaryDirectory('quota-')
+    const cwd = await makeTemporaryDirectory(this.context, 'quota-')
     try {
-      const launch = this.currentLaunch(await this.projectConfig(cwd))
+      const launch = this.currentLaunch(await projectConfig(this.context, cwd))
       if (launch.definitionHash !== definitionHash) return undefined
       const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
       this.enter(this.holds, key)
@@ -1997,7 +2039,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
     } finally {
       await this.discardProcess(key)
-      await this.removeTemporaryDirectory(cwd).catch(() => {})
+      await removeTemporaryDirectory(this.context, cwd).catch(() => {})
     }
   }
 
@@ -2079,10 +2121,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const deadline = Date.now() + MCP_READ_MS
       this.notify()
       const key = `mcp-read-${randomUUID()}`
-      const cwd = await this.makeTemporaryDirectory('mcp-')
+      const cwd = await makeTemporaryDirectory(this.context, 'mcp-')
       let answer: unknown
       try {
-        const launch = this.currentLaunch(await this.projectConfig(cwd))
+        const launch = this.currentLaunch(await projectConfig(this.context, cwd))
         const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
         this.enter(this.holds, key)
         try {
@@ -2104,7 +2146,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         throw error
       } finally {
         await this.discardProcess(key)
-        await this.removeTemporaryDirectory(cwd).catch(() => {})
+        await removeTemporaryDirectory(this.context, cwd).catch(() => {})
       }
       if (this.definitionNow(true) !== definitionHash) return
       if (!ownMcpStatus.safeParse(answer).success) throw new AppError(502, 'agent-protocol', `${this.agent.name} 的 MCP 状态无效`)
@@ -2132,9 +2174,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const running = () => [...this.runs.keys(), ...this.attaching.keys()].some(key => this.state.tasks[key] !== undefined)
     if (running()) throw new AppError(409, 'harness-busy', `${name} 有会话正在运行，等它结束后再退出登录。`)
     const key = `logout-${randomUUID()}`
-    const cwd = await this.makeTemporaryDirectory('logout-')
+    const cwd = await makeTemporaryDirectory(this.context, 'logout-')
     try {
-      const launch = this.currentLaunch(await this.projectConfig(cwd))
+      const launch = this.currentLaunch(await projectConfig(this.context, cwd))
       const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
       this.enter(this.holds, key)
       try {
@@ -2148,7 +2190,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
     } finally {
       await this.discardProcess(key)
-      await this.removeTemporaryDirectory(cwd).catch(() => {})
+      await removeTemporaryDirectory(this.context, cwd).catch(() => {})
     }
     this.auth.forgetReports()
     this.quotaFacts.clear()
@@ -2184,7 +2226,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       profile: this.profile,
       definitionEnv: this.agent.env,
       account: this.agent,
-      sessionTmpDir: this.tmpRoot(),
+      sessionTmpDir: tmpRoot(this.context),
     })
     return { env, home, uid }
   }
@@ -2218,10 +2260,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private async loadPiExternal(place: PiPlace, input: ExternalSessionPlace): Promise<ExternalSessionLoad> {
     const { real: cwd, scope } = await this.externalScope(input)
     const read = await readPiHeader(input.agentSessionId, place.uid)
-    if (!read || resolve(read.cwd) !== resolve(input.cwd)) throw sessionUnlisted(this.harnessName())
+    if (!read || resolve(read.cwd) !== resolve(input.cwd)) throw sessionUnlisted(harnessName(this.context))
     const replay = await readPiSession(input.agentSessionId, place.uid, read.cwd)
-    if (!replay) throw new AppError(409, 'history-session-changed', `${this.harnessName()} 的这个会话文件读不懂或太大，Latch 没有加载。`)
-    const launch = this.currentLaunch(await this.projectConfig(cwd, scope.passed), scope.passed)
+    if (!replay)
+      throw new AppError(409, 'history-session-changed', `${harnessName(this.context)} 的这个会话文件读不懂或太大，Latch 没有加载。`)
+    const launch = this.currentLaunch(await projectConfig(this.context, cwd, scope.passed), scope.passed)
     const capture = newCapture(input.agentSessionId)
     for (const item of replay.updates) captureUpdate(capture, item.update, item.at, this.redact)
     const loadId = `load-${randomUUID()}`
@@ -2272,14 +2315,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (!page.success) throw new AppError(502, 'agent-protocol', `${this.agent.name} 的会话列表无效`)
       const row = page.data.sessions.find(item => item.sessionId === place.agentSessionId)
       if (row) {
-        if (rowGranted(row.additionalDirectories)) throw sessionGranted(this.harnessName())
+        if (rowGranted(row.additionalDirectories)) throw sessionGranted(harnessName(this.context))
         return
       }
       seen += page.data.sessions.length
       if (!page.data.nextCursor || cursor === page.data.nextCursor) break
       cursor = page.data.nextCursor
     }
-    throw sessionUnlisted(this.harnessName())
+    throw sessionUnlisted(harnessName(this.context))
   }
 
   /** The agent's sessions with what it reports of them, from a process in a private empty folder that only lists. */
@@ -2290,9 +2333,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const pi = this.piPlace()
     if (pi) return this.listPiExternal(pi)
     const key = `history-list-${randomUUID()}`
-    const cwd = await this.makeTemporaryDirectory('history-')
+    const cwd = await makeTemporaryDirectory(this.context, 'history-')
     try {
-      const launch = this.currentLaunch(await this.projectConfig(cwd))
+      const launch = this.currentLaunch(await projectConfig(this.context, cwd))
       const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
       this.enter(this.holds, key)
       try {
@@ -2360,7 +2403,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
     } finally {
       await this.discardProcess(key)
-      await this.removeTemporaryDirectory(cwd).catch(() => {})
+      await removeTemporaryDirectory(this.context, cwd).catch(() => {})
     }
   }
 
@@ -2373,7 +2416,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const project = this.options.projects?.().find(item => item.id === place.workspaceId)
     const primary = project?.folders[0]
     if (!project || !primary) throw scopeUnavailable()
-    const scope = (await this.scopeOf(place, primary.path)) ?? {
+    const scope = (await scopeOf(this.context, place, primary.path)) ?? {
       workspaceId: project.id,
       folders: [{ id: primary.id, path: primary.path }],
     }
@@ -2396,20 +2439,20 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (pi) return this.loadPiExternal(pi, place)
     // The checked real path, never one through a link: the agent works where the check looked.
     const { real: cwd, scope } = await this.externalScope(place)
-    const launch = this.currentLaunch(await this.projectConfig(cwd, scope.passed), scope.passed)
+    const launch = this.currentLaunch(await projectConfig(this.context, cwd, scope.passed), scope.passed)
     const loadId = `load-${randomUUID()}`
     const key = `history-${loadId}`
     this.enter(this.holds, key)
     try {
       const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
       this.assertHistoryProcess(live)
-      if (scope.passed?.via === 'acp' && !live.capabilities.additionalDirectories) throw this.foldersUnsupported(true)
+      if (scope.passed?.via === 'acp' && !live.capabilities.additionalDirectories) throw foldersUnsupported(this.context, true)
       try {
         await this.assertUngranted(live, place)
       } catch (error) {
         throw this.publicError(error, live)
       }
-      await this.assertLoadSafe(place.agentSessionId)
+      await assertLoadSafe(this.context, place.agentSessionId)
       const capture = newCapture(place.agentSessionId)
       live.capture = capture
       let result: unknown
@@ -2427,7 +2470,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         )
       } catch (error) {
         if (error instanceof RpcError && error.code !== RPC.authRequired && error.code !== RPC.notFound && isBusy(error.message))
-          throw sessionBusy(this.harnessName())
+          throw sessionBusy(harnessName(this.context))
         throw this.publicError(error, live)
       } finally {
         live.capture = undefined
@@ -2554,10 +2597,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const pi = this.piPlace()
       if (pi) {
         const read = await readPiHeader(input.agentSessionId, pi.uid)
-        if (!read || (await realpath(read.cwd).catch(() => undefined)) !== cwd) throw sessionUnlisted(this.harnessName())
+        if (!read || (await realpath(read.cwd).catch(() => undefined)) !== cwd) throw sessionUnlisted(harnessName(this.context))
       }
-      const launch = this.currentLaunch(await this.projectConfig(cwd, scope.passed), scope.passed)
-      if (launch.hash !== entry.launch.hash) throw this.projectConfigChanged()
+      const launch = this.currentLaunch(await projectConfig(this.context, cwd, scope.passed), scope.passed)
+      if (launch.hash !== entry.launch.hash) throw projectConfigChanged(this.context)
       this.assertOpen()
       if (this.state.tasks[input.sessionId]) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同任务内容')
       // One Latch session per agent session: neither one Latch started nor one brought in already.
@@ -2578,7 +2621,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
               {
                 id: randomUUID(),
                 role: 'system' as const,
-                text: `更早的 ${kept.droppedBefore} 条消息只在 ${this.harnessName()} 里。`,
+                text: `更早的 ${kept.droppedBefore} 条消息只在 ${harnessName(this.context)} 里。`,
                 imported: true as const,
                 createdAt: at,
               },
@@ -2592,7 +2635,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       await this.commitImport({
         summary: {
           id: input.sessionId,
-          title: clip(input.title.replace(/\s+/gu, ' ').trim() || this.harnessName(), 80),
+          title: clip(input.title.replace(/\s+/gu, ' ').trim() || harnessName(this.context), 80),
           status: 'idle',
           updatedAt: at,
           createdAt: at,
@@ -2628,7 +2671,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   /** One read in a private empty folder that is removed afterwards, with the process started for it. */
   private async readOnce(definitionHash: string, model?: string): Promise<boolean> {
     const key = `catalogue-${randomUUID()}`
-    const cwd = await this.makeTemporaryDirectory('catalogue-')
+    const cwd = await makeTemporaryDirectory(this.context, 'catalogue-')
     let sessionId: string | undefined
     let observedAuth = false
     try {
@@ -2657,7 +2700,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           )
         return false
       }
-      const launch = this.currentLaunch(await this.projectConfig(cwd))
+      const launch = this.currentLaunch(await projectConfig(this.context, cwd))
       const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
       if (configured && 'fromInitialize' in configured) {
         // The process opened no session: its answer to initialize is the list.
@@ -2735,7 +2778,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (model !== undefined) {
         const stored = this.state.catalogue
         if (!switched || stored?.definitionHash !== launch.definitionHash) return observedAuth
-        stored.perModel = withModelOptions(stored.perModel, this.withLaunchThinking(switched))
+        stored.perModel = withModelOptions(stored.perModel, withLaunchThinking(this.context, switched))
         // What the model offers is known now, even when it offers nothing that follows it.
         if (!stored.perModel.some(entry => entry.model === model)) return observedAuth
         this.markMeta()
@@ -2764,7 +2807,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const ownStartMode = await this.cliStartMode(cwd)
       this.state.catalogue = this.withWirePerModel(
         startCatalogue(this.state.catalogue, {
-          options: this.withLaunchThinking(this.withProcessMode(live, parsed.data?.sessionId, folded.options)),
+          options: withLaunchThinking(this.context, withProcessMode(this.context, live, parsed.data?.sessionId, folded.options)),
           isMode: option => option.category === 'mode' || (folded.source === 'legacy' && option.id === 'mode'),
           startMode: this.profile?.expectedMode,
           ...(ownStartMode ? { cliStartMode: ownStartMode.mode } : {}),
@@ -2784,7 +2827,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         await this.removeOwnSessions([sessionId], cwd).catch(() => {})
         await this.deleteByCommand([sessionId], undefined, true).catch(() => {})
       }
-      await this.removeTemporaryDirectory(cwd).catch(() => {})
+      await removeTemporaryDirectory(this.context, cwd).catch(() => {})
     }
   }
 
@@ -2836,7 +2879,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       materializedEnv,
       definitionEnv: this.agent.env,
       account: this.agent,
-      sessionTmpDir: await this.prepareTmpDir(key),
+      sessionTmpDir: await prepareTmpDir(this.context, key),
     })
     this.assertOpen()
     const listed = await readCodexModels(
@@ -2914,7 +2957,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   async createTask(raw: CreateTaskInput): Promise<{ sessionId: string }> {
     await this.ready()
-    const input = this.withCliStartMode(raw)
+    const input = withCliStartMode(raw)
     assertStart(input)
     this.assertNoModeCommand(input.prompt)
     const userText = harnessPromptSource({ method: 'create', requestId: input.requestId }, input.prompt)
@@ -2952,34 +2995,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return promise
   }
 
-  /**
-   * The start's choices with the mode the Host read back from the harness's own settings (`cliStartMode`): from here it
-   * is the session's chosen mode, set and read back as a draft's own pick is. A draft that picked a mode keeps it.
-   */
-  private withCliStartMode(input: CreateTaskInput): CreateTaskInput {
-    const mode = input.cliStartMode
-    if (mode === undefined) return input
-    const picked = input.config?.find(item => item.configId === LADDER_MODE || item.configId === 'mode')
-    // A draft that picked a mode of its own outranks the harness's settings, and nothing is recorded for them. The Host
-    // carries the configured mode as that pick as well, so the same mode in both is still the harness's own.
-    if (picked && picked.value !== mode) {
-      const { cliStartMode: _configured, ...rest } = input
-      return rest
-    }
-    return picked ? input : { ...input, config: [...(input.config ?? []), { configId: LADDER_MODE, value: mode }] }
-  }
-
-  /**
-   * A start in the mode the harness's own settings name, when that is wider than the strictest mode of the profile that
-   * asks: on record with the device that started it before the session exists, as a draft's own widening is.
-   */
-  private async auditCliStartMode(input: CreateTaskInput, sessionId: string): Promise<void> {
-    const mode = input.cliStartMode
-    if (mode === undefined || classifyMode(this.profile, this.profile?.expectedMode, mode) !== 'wider') return
-    if (!this.options.modeWidened) throw new AppError(400, 'config-unsupported', '这个会话开始前只能选权限档位。')
-    await this.options.modeWidened({ sessionId, mode, requestId: input.requestId, source: 'cli-default' })
-  }
-
   private async createTaskOnce(input: CreateTaskInput, userText?: string): Promise<{ sessionId: string }> {
     await this.ready()
     assertStart(input)
@@ -2989,11 +3004,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (typeof input.expectedLaunchHash !== 'string' || !input.expectedLaunchHash) {
       throw new AppError(409, 'l3-confirmation-missing', '此会话缺少启动记录，不能启动。')
     }
-    const cwd = await this.workspace(input.cwd)
-    const scope = await this.scopeOf(input, cwd)
+    const cwd = await workspace(this.context, input.cwd)
+    const scope = await scopeOf(this.context, input, cwd)
     // Read before the receipt check: nothing may wait between that check and the reservation below, except for a start
     // that `creating` keeps to one per request.
-    const project = await this.projectConfig(cwd, scope?.passed)
+    const project = await projectConfig(this.context, cwd, scope?.passed)
     this.assertOpen()
     const attachments = checkedAttachments(input.attachments)
     const fileRefs = input.fileRefs ?? []
@@ -3044,12 +3059,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
     )
       throw this.consultationRefusal()
     const route = checkedRoute(input.modelRoute)
-    this.assertAskableMode(config)
-    const launch = this.currentLaunch(project, scope?.passed, route, this.startProcessMode(config))
+    assertAskableMode(this.context, config)
+    const launch = this.currentLaunch(project, scope?.passed, route, startProcessMode(this.context, config))
     if (launch.hash !== input.expectedLaunchHash) throw this.launchRefusal(input.expectedLaunchHash, launch, scope?.passed)
     const sessionId = `task-${randomUUID()}`
     // On record before anything starts: a session whose widening could not be written is not created.
-    await this.auditCliStartMode(input, sessionId)
+    await auditCliStartMode(this.context, input, sessionId)
     if (input.extensionReportReady) {
       this.pendingReportSources.set(sessionId, input.extensionReportReady)
       const settled = () => this.pendingReportSources.delete(sessionId)
@@ -3109,7 +3124,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       try {
         // The launch as checked above, its mode among it: a process started without that mode would not match it.
         const live = await this.ensureProcess(sessionId, cwd, confirmedLaunch(launch))
-        if (!live.capabilities.additionalDirectories) throw this.foldersUnsupported(true)
+        if (!live.capabilities.additionalDirectories) throw foldersUnsupported(this.context, true)
         return await this.record(create)
       } catch (error) {
         if (!Object.hasOwn(this.state.tasks, sessionId)) await this.discardProcess(sessionId)
@@ -3686,7 +3701,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const child = [...live.children.values()].find(item => item.taskId === sessionId && item.messageId === subagentId)
     if (!child) return false
     if (child.stopping) return true
-    const status = this.childRow(task, child)?.subagent?.status
+    const status = childRow(task, child)?.subagent?.status
     if (!child.cancellable || (status !== 'running' && status !== 'waiting')) return false
     child.stopping = true
     live.wire.notify('session/cancel', { sessionId: child.acpSessionId })
@@ -3718,7 +3733,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const shown = rows.slice()
     for (const child of this.lives.get(task.summary.id)?.children.values() ?? []) {
       if (child.taskId !== task.summary.id || (!child.cancellable && !child.stopping)) continue
-      const index = this.topChildIndex(task, child)
+      const index = topChildIndex(task, child)
       if (index !== undefined && rows[index]) shown[index] = this.withRowStops(task.summary.id, rows[index], stopsKey)
     }
     return frozenRows(shown, earlier)
@@ -4007,7 +4022,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.notify(run.taskId)
     if (outcome === 'injected') return 'injected'
     if (outcome === 'promptRequired') return 'prompt-required'
-    throw new AppError(409, 'steer-failed', `${this.accountName(live.account)} 没有接受这条追加，内容没有发出；可以等本轮结束后再发送`)
+    throw new AppError(
+      409,
+      'steer-failed',
+      `${accountName(this.context, live.account)} 没有接受这条追加，内容没有发出；可以等本轮结束后再发送`,
+    )
   }
 
   approvals(): Approval[] {
@@ -4057,7 +4076,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     )?.mode
     const task = this.state.tasks[permission.taskId]
     if (!mode || !task || task.acp.drift || !this.profile?.modeLadder?.includes(mode)) return
-    if (this.expectedMode(task) === mode) return
+    if (expectedMode(this.context, task) === mode) return
     task.acp.expectedMode = mode
     this.touch(task)
     this.mark(task.summary.id)
@@ -4143,23 +4162,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
           || this.deletesWithoutStart()
           || (original && task.acp.imported !== undefined)),
       confirmedOf(recorded.acp),
-      () => this.stillListed(recorded),
+      () => stillListed(this.context, recorded),
       privately,
       // Each native session is deleted in the store of the account it ran as.
       sessionId => (sessionId === acpSessionId ? recorded.acp.account : recorded.acp.sessionAccounts?.[sessionId]),
     )
-  }
-
-  /** The environment a Claude session of this definition gets, as far as where Claude keeps its store goes. */
-  private claudeEnvironment(key: string, account?: AccountBindingRecord): Record<string, string> {
-    const command = resolveCommand(this.agent.command) ?? this.agent.command
-    return agentEnvironment({
-      resolvedCommand: command,
-      ...(this.profile ? { profile: this.profile } : {}),
-      definitionEnv: this.agent.env,
-      account: account ?? this.agent,
-      sessionTmpDir: this.tmpDirFor(key),
-    })
   }
 
   /** Claude's direct wire, allowed to read its store: it deletes a session's record in a reader process, not in `claude`. */
@@ -4175,7 +4182,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
    */
   async cliStartMode(cwd: string): Promise<{ mode: string; wider: boolean } | undefined> {
     if (!this.deletesWithoutStart() || !cwd.startsWith('/')) return undefined
-    const store = new ClaudeStore(this.claudeEnvironment('start-mode'), CLI_START_MODE_TIMEOUT_MS)
+    const store = new ClaudeStore(claudeEnvironment(this.context, 'start-mode'), CLI_START_MODE_TIMEOUT_MS)
     const settings = await store.settings(cwd).catch(() => undefined)
     return startModeOf(claudeStartMode(settings, this.profile), this.profile)
   }
@@ -4191,8 +4198,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const task = this.task(sessionId)
     const option = task.config?.find(item => item.id === configId)
     if (!option) throw new AppError(404, 'config-not-found', '该会话没有这个设置项')
-    if (!this.isModeOption(task, option)) return 'neutral'
-    return classifyMode(this.profile, this.expectedMode(task) ?? option.currentValue, value)
+    if (!isModeOption(task, option)) return 'neutral'
+    return classifyMode(this.profile, expectedMode(this.context, task) ?? option.currentValue, value)
   }
 
   async setConfig(sessionId: string, configId: string, value: string, options: SetConfigOptions = {}): Promise<void> {
@@ -4205,7 +4212,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const task = this.task(sessionId)
       const option = task.config?.find(item => item.id === configId)
       if (!option) throw new AppError(404, 'config-not-found', '该会话没有这个设置项')
-      mode = this.isModeOption(task, option)
+      mode = isModeOption(task, option)
       if (mode) this.modeWrites.add(sessionId)
       await this.writeConfig(task, option, value, options, reach, mode)
     } catch (error) {
@@ -4237,7 +4244,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.assertUsable(task)
     const checkThinking = () => {
       if (option.category === 'model' || option.category === 'thought_level')
-        this.assertGatewayThinking(
+        assertGatewayThinking(
+          this.context,
           task,
           option.category === 'model' ? value : undefined,
           option.category === 'thought_level' ? value : undefined,
@@ -4364,7 +4372,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         if (answered === 'wider') this.unverifiedChange(current, value)
       }
       if (!mode) await apply()
-      else await this.changeMode(sessionId, [this.expectedMode(task) ?? this.modeOption(task)?.currentValue, value], apply)
+      else await this.changeMode(sessionId, [expectedMode(this.context, task) ?? modeOption(task)?.currentValue, value], apply)
     } finally {
       this.leave(this.holds, sessionId)
       this.scheduleIdle(sessionId)
@@ -4380,14 +4388,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
     // The private file records what Latch configured. It cannot prove the effective value of the agent's own overrides.
     if (task.config?.find(option => option.id === configId)?.source === 'launch') return { kind: 'unread' }
     // Opened again, the session would report the agent's defaults: neither the value asked for nor the one before it.
-    if (
-      this.selection.profile?.resumeResetsOptions
-      && task.config?.some(option => option.id === configId && !this.isModeOption(task, option))
-    )
+    if (this.selection.profile?.resumeResetsOptions && task.config?.some(option => option.id === configId && !isModeOption(task, option)))
       return { kind: 'unread' }
     if (
       this.selection.profile?.processMode?.unread
-      && task.config?.some(option => option.id === configId && this.isModeOption(task, option))
+      && task.config?.some(option => option.id === configId && isModeOption(task, option))
       && this.changesProcessMode(task, value)
     )
       return { kind: 'unread' }
@@ -4424,18 +4429,18 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if ((this.configReports.get(sessionId) ?? 0) === before) return { kind: 'unread' }
       const current = this.state.tasks[sessionId]
       const option = current?.config?.find(item => item.id === configId)
-      if (!current || !option || (this.isModeOption(current, option) && this.unconfirmed.has(sessionId))) return { kind: 'unread' }
-      if (this.isModeOption(current, option) && this.changesProcessMode(current, option.currentValue))
+      if (!current || !option || (isModeOption(current, option) && this.unconfirmed.has(sessionId))) return { kind: 'unread' }
+      if (isModeOption(current, option) && this.changesProcessMode(current, option.currentValue))
         await this.rememberProcessMode(current, option.currentValue)
       const asked =
         option.currentValue === value || this.selection.profile?.configValueMatches?.(configId, value, option.currentValue) === true
       // The person chose this mode and the agent runs in it: the next turn keeps it instead of setting the old one back.
-      const modeRead = asked && this.isModeOption(current, option) && !current.acp.drift
+      const modeRead = asked && isModeOption(current, option) && !current.acp.drift
       const thinkingRead =
         asked
         && option.category === 'thought_level'
         && current.acp.routeThinking !== undefined
-        && this.gatewayThinkingAllowed(current, undefined, value)
+        && gatewayThinkingAllowed(this.context, current, undefined, value)
       if (modeRead || thinkingRead) {
         if (modeRead) current.acp.expectedMode = value
         if (thinkingRead) current.acp.routeThinking = value
@@ -4471,24 +4476,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return !only || value === only || task.acp.launchMode === only || this.lives.get(task.summary.id)?.launchMode === only
   }
 
-  private restoreLaunchFlag(task: AcpTask): boolean {
-    const flag = this.selection.profile?.processMode?.only
-    const option = this.modeOption(task)
-    if (!flag || !option) return false
-    if (task.acp.launchMode === flag) {
-      if (option.currentValue === flag && option.source === 'launch') return false
-      option.currentValue = flag
-      option.source = 'launch'
-    } else {
-      if (option.currentValue !== flag && option.source !== 'launch') return false
-      const ordinary = this.expectedMode(task)
-      if (ordinary === undefined) return false
-      option.currentValue = ordinary
-      delete option.source
-    }
-    return true
-  }
-
   /** The process setting is changed only while idle. A flag the agent cannot attest is shown as a launch setting. */
   private async writeProcessMode(task: AcpTask, value: string, options: SetConfigOptions, reach: { sent: boolean }): Promise<void> {
     const id = task.summary.id
@@ -4507,7 +4494,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.enter(this.holds, id)
     try {
       options.authorize?.()
-      await this.dropStartChoice(id, this.modeOption(task)?.id ?? LADDER_MODE, true)
+      await this.dropStartChoice(id, modeOption(task)?.id ?? LADDER_MODE, true)
       options.authorize?.()
       if (live) await live.wire.stop('stop', this.limits.stopGraceMs)
       options.authorize?.()
@@ -4515,18 +4502,18 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const binding = await this.attach(id)
       options.authorize?.()
       const agentMode = this.selection.profile?.processMode?.agentMode
-      if (agentMode && this.modeOption(task)?.currentValue !== value) {
-        const option = this.modeOption(task)
+      if (agentMode && modeOption(task)?.currentValue !== value) {
+        const option = modeOption(task)
         if (option) await this.applyMode(id, binding, option, value, this.lifetime.signal)
       }
-      if (this.modeOption(task)?.currentValue !== value) throw new AppError(503, 'config-outcome-unknown', '没有读到所选权限档位，请核对。')
+      if (modeOption(task)?.currentValue !== value) throw new AppError(503, 'config-outcome-unknown', '没有读到所选权限档位，请核对。')
       await this.rememberProcessMode(task, value, options)
       this.notify(id)
     } catch (error) {
       // A failed restart must not leave an uncommitted flag or mutated config option running for the next prompt.
       const replacement = this.lives.get(id)
       if (replacement && replacement !== live) await replacement.wire.stop('stop', this.limits.stopGraceMs)
-      const restored = this.restoreLaunchFlag(task)
+      const restored = restoreLaunchFlag(this.context, task)
       const configChanged = !restored && !isDeepStrictEqual(task.config, beforeConfig)
       if (configChanged) task.config = beforeConfig
       if (restored || configChanged) {
@@ -4543,32 +4530,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
   }
 
-  /**
-   * A harness that never asks (`approvals: 'none'`, the Cursor SDK route) starts only in a mode of its own: a session
-   * that asks for any other (a draft or fork carrying another route's 「先问你」) is refused, never run unasked on a mode
-   * that stands in for it.
-   */
-  private assertAskableMode(config: ReadonlyArray<{ configId: string; value: string }>): void {
-    const ladder = this.profile?.modeLadder
-    if (this.profile?.approvals !== 'none' || !ladder) return
-    const asked = config.find(item => item.configId === LADDER_MODE || item.configId === 'mode')?.value
-    if (asked !== undefined && !ladder.includes(asked) && this.profile.modeTiers?.[asked]?.tier !== 'never')
-      throw new AppError(
-        409,
-        'permission-ask-unavailable',
-        `${this.agent.name} 在这条路线上不会逐次问你，没有「${clip(asked, 64)}」这一档；请从它自己的档位里选。`,
-      )
-  }
-
-  private startProcessMode(config?: ReadonlyArray<{ configId: string; value: string }>): string | undefined {
-    const processMode = this.selection.profile?.processMode
-    if (!processMode) return undefined
-    const chosen = config?.find(item => item.configId === LADDER_MODE || item.configId === 'mode')?.value ?? this.profile?.expectedMode
-    if (processMode.only && chosen !== processMode.only) return undefined
-    if (!chosen || !this.profile?.modeLadder?.includes(chosen)) throw new AppError(400, 'config-value-invalid', '权限档位不在可选范围内。')
-    return chosen
-  }
-
   private startLaunchThinking(
     config?: ReadonlyArray<{ configId: string; value: string }>,
     routedModel?: string,
@@ -4580,14 +4541,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const option = declared(model)
     const picked = option && config?.find(item => item.configId === option.id)?.value
     return model && picked && option.options.some(item => item.value === picked) ? { model, value: picked } : undefined
-  }
-
-  private withLaunchThinking(options: SessionConfigOption[], selected?: AcpRecord['launchThinking']): SessionConfigOption[] {
-    if (options.some(option => option.category === 'thought_level' && option.source !== 'launch')) return options
-    const remaining = options.filter(option => option.category !== 'thought_level' || option.source !== 'launch')
-    const model = remaining.find(option => option.category === 'model')?.currentValue
-    const thinking = this.selection.profile?.launchThinking?.(model, selected)
-    return thinking ? [...remaining, thinking] : remaining
   }
 
   private async writeLaunchThinking(
@@ -4670,7 +4623,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     await this.assertWorkspace(task)
     // What the next process launches, the new route in its fingerprint; refused here when the harness cannot take it.
     const folders = storedFolders(task.acp)
-    const project = await this.projectConfig(task.acp.cwd, folders)
+    const project = await projectConfig(this.context, task.acp.cwd, folders)
     const launch = this.currentLaunch(project, folders, target, task.acp.launchMode, task.acp.account)
     // A session running as another account keeps the owner's launch beside it (`accountBase`).
     const base = task.acp.account ? this.currentLaunch(project, folders, target, task.acp.launchMode) : undefined
@@ -4896,7 +4849,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     reach: { sent: boolean },
   ): Promise<void> {
     const id = task.summary.id
-    const name = this.accountName()
+    const name = accountName(this.context)
     const move = options.account!
     // The SDK has only an ephemeral store. Starting anew on this identity grants no account or model change.
     const recoverHere =
@@ -4946,7 +4899,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       throw new AppError(400, 'config-value-invalid', '设置值不在可选范围内')
     this.assertUsable(task)
     const folders = storedFolders(task.acp)
-    const project = await this.projectConfig(task.acp.cwd, folders)
+    const project = await projectConfig(this.context, task.acp.cwd, folders)
     try {
       await this.assertLaunch(task.acp.cwd, confirmedOf(task.acp), undefined, project)
     } catch (error) {
@@ -4954,7 +4907,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (!(error instanceof AppError && error.code === 'harness-account-unavailable') || !task.acp.accountBase) throw error
       const base = this.currentLaunch(project, folders, from, task.acp.launchMode)
       if (base.hash !== task.acp.accountBase)
-        throw base.definitionHash === (task.acp.definitionHash ?? task.acp.launchHash) ? this.projectConfigChanged() : definitionChanged()
+        throw base.definitionHash === (task.acp.definitionHash ?? task.acp.launchHash)
+          ? projectConfigChanged(this.context)
+          : definitionChanged()
     }
     await this.assertWorkspace(task)
     const route = leaving ? undefined : from
@@ -5009,7 +4964,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const targetAccount = this.accountCatalogue(toAccount)
     const deferred =
       !carry && targetAccount.catalogue
-        ? this.resolveAccountConfig(task, targetAccount.catalogue, wanted, {
+        ? resolveAccountConfig(this.context, task, targetAccount.catalogue, wanted, {
             toName,
             customModels: targetAccount.customModels,
             sameStore,
@@ -5071,7 +5026,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
             if (before.outsideRead) acp.outsideRead = true
           } else if (move.seed) {
             acp.seed = move.seed
-            acp.seedFrom = this.accountName(before.account)
+            acp.seedFrom = accountName(this.context, before.account)
             if (move.seedOutside) acp.outsideRead = true
           } else {
             delete acp.seed
@@ -5168,7 +5123,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         // A new native session gets what the person chose on the old one, as a new context does.
         const chosen = new Set(kept.map(item => item.configId))
         for (const current of task.config ?? []) {
-          if (current.category === 'model' || this.isModeOption(task, current) || chosen.has(current.id)) continue
+          if (current.category === 'model' || isModeOption(task, current) || chosen.has(current.id)) continue
           kept.push({
             configId: current.id,
             value: current.currentValue,
@@ -5197,7 +5152,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           if (before.outsideRead) acp.outsideRead = true
         } else if (move.seed) {
           acp.seed = move.seed
-          acp.seedFrom = this.accountName(before.account)
+          acp.seedFrom = accountName(this.context, before.account)
           if (move.seedOutside) acp.outsideRead = true
         } else {
           delete acp.seed
@@ -5264,12 +5219,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
   }
 
-  /** Names can change without restarting the process. Never attribute a removed account's messages to the owner. */
-  private accountName(id = this.agent.id): string {
-    const name = this.limits.accounts?.binding(id)?.name ?? (id === this.agent.id ? this.agent.name : this.harnessName())
-    return clip(this.redact(name), 80)
-  }
-
   /** Cached options and typed models of the account a session runs as (owner or peer). */
   private accountCatalogue(id: string | undefined): { catalogue?: HarnessCatalogue; customModels?: readonly string[] } {
     if (id === undefined || id === this.agent.id) {
@@ -5283,84 +5232,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /**
-   * Builds the session's next option list and `startConfig` from an account's cached catalogue for `wantedModel`,
-   * keeping the session's existing permission mode. Returns undefined when the catalogue lacks the model's dependent
-   * options (or when `wantedModel` is a typed custom model), so the caller falls back to attaching the process.
-   */
-  private resolveAccountConfig(
-    task: AcpTask,
-    catalogue: HarnessCatalogue,
-    wantedModel: string,
-    context: { toName: string; customModels?: readonly string[]; sameStore: boolean; leaving: boolean },
-  ): { config: SessionConfigOption[]; startConfig: StartChoice[] } | undefined {
-    const baseModel = catalogue.options.find(item => item.category === 'model')
-    if (!baseModel) return undefined
-    const chosenModel = wantedModel || baseModel.currentValue
-    if (!baseModel.options.some(item => item.value === chosenModel)) {
-      if (wantedModel && !context.customModels?.includes(wantedModel))
-        throw new AppError(400, 'config-value-invalid', `${context.toName} 没有这个模型。`)
-      return undefined
-    }
-    const followsModel = (opt: SessionConfigOption) => opt.category === 'thought_level' || opt.category === 'model_config'
-    const other = chosenModel !== baseModel.currentValue
-    const perEntry = catalogue.perModel.find(entry => entry.model === chosenModel)
-    let dependent: SessionConfigOption[]
-    if (!other) {
-      dependent = structuredClone(catalogue.options.filter(followsModel))
-    } else if (perEntry !== undefined) {
-      dependent = structuredClone(perEntry.options)
-    } else if (catalogue.source === 'check' && this.selection.profile?.wire === 'codex') {
-      dependent = []
-    } else {
-      return undefined
-    }
-    const priorStart = (task.acp.startConfig ?? []).filter(item => item.category !== 'model' && item.configId !== baseModel.id)
-    const priorValues = new Map<string, { value: string; explicit: boolean }>()
-    for (const current of task.config ?? []) {
-      if (current.category === 'model' || this.isModeOption(task, current)) continue
-      priorValues.set(current.id, { value: current.currentValue, explicit: !context.sameStore && !context.leaving })
-    }
-    for (const item of priorStart) {
-      if (item.category === 'mode') continue
-      priorValues.set(item.configId, { value: item.value, explicit: true })
-    }
-    const startChoices: StartChoice[] = []
-    for (const item of priorStart) {
-      if (item.category === 'mode') startChoices.push(item)
-    }
-    startChoices.push({
-      configId: baseModel.id,
-      value: chosenModel,
-      category: 'model',
-      label: baseModel.options.find(item => item.value === chosenModel)?.name ?? chosenModel,
-    })
-    for (const option of dependent) {
-      const prior = priorValues.get(option.id)
-      const offered = prior !== undefined && option.options.some(item => item.value === prior.value)
-      if (offered) option.currentValue = prior.value
-      // Keep the displayed thinking level in `startConfig` so the next turn matches what the panel shows; speed is
-      // written only when explicitly picked so unpicked turns keep the account's own thread setting.
-      const shouldCarry =
-        option.category === 'thought_level' || (offered && (prior.explicit || (option.id === CODEX_TIER_ID && prior.value !== 'default')))
-      if (shouldCarry) {
-        startChoices.push({
-          configId: option.id,
-          value: option.currentValue,
-          ...(option.category ? { category: option.category } : {}),
-          label: option.options.find(item => item.value === option.currentValue)?.name ?? option.currentValue,
-        })
-      }
-    }
-    const modeOption = this.modeOption(task)
-    const extras = catalogue.options
-      .filter(item => item !== baseModel && !followsModel(item) && item.category !== 'mode' && item.id !== 'mode')
-      .map(item => structuredClone(item))
-    const modelOption: SessionConfigOption = { ...structuredClone(baseModel), currentValue: chosenModel }
-    const config = [...(modeOption ? [structuredClone(modeOption)] : []), modelOption, ...dependent, ...extras]
-    return { config, startConfig: startChoices }
-  }
-
-  /**
    * Records a non-mode config change on a detached idle session (such as right after a deferred account move or idle
    * stop) without cold-starting the agent; `applyStart` applies and reads back every recorded choice before the next turn.
    */
@@ -5368,8 +5239,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (option.category === 'model') {
       const { catalogue, customModels } = this.accountCatalogue(task.acp.account)
       if (!catalogue) return false
-      const resolved = this.resolveAccountConfig(task, catalogue, value, {
-        toName: this.accountName(task.acp.account),
+      const resolved = resolveAccountConfig(this.context, task, catalogue, value, {
+        toName: accountName(this.context, task.acp.account),
         customModels,
         sameStore: true,
         leaving: false,
@@ -5595,7 +5466,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const confirmed = confirmedOf(task.acp)
     const launch = await this.assertLaunch(task.acp.cwd, confirmed, mode)
     const base = task.acp.account
-      ? this.currentLaunch(await this.projectConfig(task.acp.cwd, confirmed.folders), confirmed.folders, confirmed.route, mode)
+      ? this.currentLaunch(await projectConfig(this.context, task.acp.cwd, confirmed.folders), confirmed.folders, confirmed.route, mode)
       : undefined
     write?.authorize?.()
     if (write) task.acp.expectedMode = mode
@@ -5704,7 +5575,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return [...this.permissions.values()]
       .filter(item => item.taskId === taskId && !item.claimed)
       .map(({ approval, child }) => {
-        const row = task && child ? this.childRow(task, child) : undefined
+        const row = task && child ? childRow(task, child) : undefined
         // The pending request names its tracked child. Equal display names can belong to different rows.
         return row?.subagent ? { ...approval, subagent: row.subagent.title, subagentId: row.id } : approval
       })
@@ -5926,199 +5797,17 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
   }
 
-  private async workspace(input: string | undefined): Promise<string> {
-    const target = input ?? this.workspaceRoot
-    if (typeof target !== 'string' || !isAbsolute(target))
-      throw new AppError(400, 'workspace-unavailable', '工作目录必须是 已添加的项目目录')
-    const real = await realpath(target).catch(() => undefined)
-    const roots = (this.options.workspaces?.() ?? [this.workspaceRoot]).map(root => resolve(root))
-    if (real) for (const root of roots) if ((await realpath(root).catch(() => undefined)) === real) return root
-    throw new AppError(400, 'workspace-unavailable', '工作目录不是 已添加的项目目录，或目录已不存在')
-  }
-
   private async assertWorkspace(task: AcpTask): Promise<void> {
-    if (!(await this.stillListed(task))) throw workspaceChanged()
-  }
-
-  /**
-   * Whether a session may still work where it started. One that recorded folders needs its project in `projects()`
-   * with each of them (same ID and real path, and for the folders the agent receives the real path it was given); a
-   * different primary folder now does not matter. One without folders needs its directory among `workspaces()`.
-   */
-  private async matchProjectFolderPath(
-    project: { folders: ReadonlyArray<ProjectFolder>; worktreePaths?: Readonly<Record<string, readonly string[]>> },
-    listed: ProjectFolder,
-    path: string,
-  ): Promise<{ real: string; resolved: string } | undefined> {
-    const real = await realpath(path).catch(() => undefined)
-    if (!real) return undefined
-    const listedReal = await realpath(listed.path).catch(() => undefined)
-    if (listedReal && real === listedReal) return { real, resolved: resolve(listed.path) }
-    const allowed = project.worktreePaths?.[listed.id]
-    if (!allowed?.length) return undefined
-    for (const candidate of allowed) {
-      const candidateReal = await realpath(candidate).catch(() => undefined)
-      if (candidateReal && real === candidateReal) return { real, resolved: resolve(candidate) }
-    }
-    return undefined
-  }
-
-  private async stillListed(task: AcpTask): Promise<boolean> {
-    const { workspaceId, folders } = task.summary
-    // A session brought in works in a directory at or below the primary folder: it must still be the one it was then.
-    const imported = task.acp.imported
-    if (imported) {
-      const real = await realpath(task.acp.cwd).catch(() => undefined)
-      const root = folders?.[0] && (await realpath(folders[0].path).catch(() => undefined))
-      if (!real || !root || real !== imported.cwd || (real !== root && !real.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)))
-        return false
-    }
-    if (folders === undefined)
-      return this.workspace(task.acp.cwd).then(
-        () => true,
-        () => false,
-      )
-    const project = workspaceId === undefined ? undefined : this.options.projects?.().find(item => item.id === workspaceId)
-    if (!project || !folders.length) return false
-    const passed = task.acp.folders ?? []
-    for (const [index, folder] of folders.entries()) {
-      const listed = project.folders.find(item => item.id === folder.id)
-      const matched = listed && (await this.matchProjectFolderPath(project, listed, folder.path))
-      if (!matched) return false
-      if (index > 0 && task.acp.folderVia !== undefined && passed[index - 1] !== matched.real) return false
-    }
-    return true
-  }
-
-  /**
-   * The project a new session records, for a harness that takes a project's folders. `workspaceId` must name a project
-   * in `projects()` whose primary folder (or one of its Host-authorized worktree paths) is at `cwd`; `folders[0]` must
-   * be that folder and every folder one of the project's (same ID and real path or Host-authorized worktree path).
-   * Undefined when the input names no project or the profile takes no folders.
-   */
-  private async scopeOf(
-    input: { workspaceId?: unknown; folders?: unknown; startFolderId?: unknown },
-    cwd: string,
-  ): Promise<Scope | undefined> {
-    const take = this.selection.profile?.folders
-    if (!take || (input.workspaceId === undefined && input.folders === undefined)) return undefined
-    const requested = input.folders
-    if (typeof input.workspaceId !== 'string' || !Array.isArray(requested) || !requested.length || requested.length > 64)
-      throw scopeUnavailable()
-    const project = this.options.projects?.().find(item => item.id === input.workspaceId)
-    if (!project?.folders.length) throw scopeUnavailable()
-    let startListed: ProjectFolder | undefined
-    let primaryMatch: { real: string; resolved: string } | undefined
-    if (typeof input.startFolderId === 'string') {
-      const explicit = project.folders.find(item => item.id === input.startFolderId)
-      if (explicit) {
-        primaryMatch = await this.matchProjectFolderPath(project, explicit, cwd)
-        if (primaryMatch) startListed = explicit
-      }
-    } else {
-      primaryMatch = await this.matchProjectFolderPath(project, project.folders[0]!, cwd)
-      if (primaryMatch) {
-        startListed = project.folders[0]!
-      } else {
-        const firstId = isObject(requested[0]) ? (requested[0] as { id?: unknown }).id : undefined
-        const candidate = typeof firstId === 'string' ? project.folders.find(item => item.id === firstId) : undefined
-        const allowed = candidate ? project.worktreePaths?.[candidate.id] : undefined
-        if (candidate && allowed?.length) {
-          const real = await realpath(cwd).catch(() => undefined)
-          if (real) {
-            for (const path of allowed) {
-              const candidateReal = await realpath(path).catch(() => undefined)
-              if (candidateReal && real === candidateReal) {
-                primaryMatch = { real, resolved: resolve(path) }
-                startListed = candidate
-                break
-              }
-            }
-          }
-        }
-      }
-    }
-    if (!startListed || !primaryMatch) throw scopeUnavailable()
-    const primary = primaryMatch.real
-    const folders: ProjectFolder[] = []
-    const paths: string[] = []
-    for (const [index, folder] of (requested as unknown[]).entries()) {
-      const { id, path } = (isObject(folder) ? folder : {}) as { id?: unknown; path?: unknown }
-      if (typeof id !== 'string' || typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) throw scopeUnavailable()
-      const listed = project.folders.find(item => item.id === id)
-      if (!listed || folders.some(item => item.id === id) || (index === 0 && listed !== startListed)) throw scopeUnavailable()
-      const matched = await this.matchProjectFolderPath(project, listed, path)
-      if (!matched) throw scopeUnavailable()
-      if (index === 0) {
-        folders.push({ id, path: cwd })
-        continue
-      }
-      // ACP asks clients to leave out the session directory and repeats; folders of one project never are either.
-      if (matched.real === primary || paths.includes(matched.real)) throw scopeUnavailable()
-      folders.push({ id, path: matched.resolved })
-      paths.push(matched.real)
-    }
-    if (take.via === 'args') {
-      if (paths.length > take.maxExtra)
-        throw new AppError(
-          409,
-          'harness-folder-limit',
-          `${this.agent.name} 最多使用 ${take.maxExtra + 1} 个文件夹，这个项目有 ${folders.length} 个，会话没有开始`,
-        )
-      // The harness splits the value on commas, so such a path would name other directories.
-      if (paths.some(path => path.includes(',')))
-        throw new AppError(400, 'workspace-folder-chars', '文件夹路径不能包含逗号、* 或 ?：部分 Agent 会把它们当作分隔符或通配符。')
-    }
-    return { workspaceId: project.id, folders, ...(paths.length ? { passed: { via: take.via, paths } } : {}) }
+    if (!(await stillListed(this.context, task))) throw workspaceChanged()
   }
 
   // ---- permission profile ---------------------------------------------------------------------------------------
-
-  /** The name of whoever reads the profile's project configuration. */
-  private harnessName(): string {
-    return this.selection.preset?.name ?? this.agent.name
-  }
-
-  private projectConfigChanged(): AppError {
-    return new AppError(409, 'project-config-changed', `项目中的 ${this.harnessName()} 配置与会话启动时不同，该会话不能继续。请新建会话。`)
-  }
-
-  /**
-   * The configuration the profile names, found from `cwd` and from each folder in `passed` upwards; undefined when the
-   * profile names none. With other folders the profile's own folder configuration counts in all of them.
-   */
-  private async projectConfig(cwd: string, passed?: LaunchFolders): Promise<ProjectConfig | undefined> {
-    assertAccountWorkspace(this.agent, cwd, passed?.paths)
-    const profile = this.selection.profile
-    const names = new Set(profile?.projectConfigPaths ?? [])
-    if (passed && profile?.folders?.via === 'acp') for (const name of profile.folders.configPaths) names.add(name)
-    if (!names.size) return undefined
-    return fingerprintProjectConfig(passed ? [cwd, ...passed.paths] : cwd, [...names], profile?.projectConfigManaged)
-  }
 
   /** Why a new session's launch is not the previewed one: its definition, the folders it passes, or the project configuration. */
   private launchRefusal(expected: string, launch: Launch, passed: LaunchFolders | undefined): AppError {
     const previewed = this.previews.get(expected)
     if (!previewed || previewed.definitionHash !== launch.definitionHash) return definitionChanged()
-    return previewed.folders === foldersKey(passed) ? this.projectConfigChanged() : workspaceChanged()
-  }
-
-  private foldersUnsupported(starting: boolean): AppError {
-    const name = this.agent.name
-    return new AppError(
-      409,
-      'agent-folders-unsupported',
-      starting
-        ? `${name} 的当前版本没有声明支持多个文件夹，会话没有开始。请更新它，或使用只有一个文件夹的项目。`
-        : `${name} 的当前版本没有声明支持多个文件夹，本轮没有发送。请更新它，或在只有一个文件夹的项目中新建会话。`,
-    )
-  }
-
-  /** Arguments that pass the other folders, after the definition's own. */
-  private folderArgs(passed: LaunchFolders | undefined): string[] {
-    const take = this.selection.profile?.folders
-    if (passed?.via !== 'args' || take?.via !== 'args') return []
-    return passed.paths.flatMap(path => [take.flag, path])
+    return previewed.folders === foldersKey(passed) ? projectConfigChanged(this.context) : workspaceChanged()
   }
 
   /**
@@ -6138,73 +5827,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     // The program confirmed on this Mac, and no other: a command that now resolves elsewhere waits for a new confirmation.
     if (this.agent.confirmedCommand !== undefined && command !== this.agent.confirmedCommand) throw commandMoved(this.agent.name)
     if (this.agent.confirmedCommand === undefined && this.limits.requireConfirmedCommand) throw commandUnconfirmed(this.agent.name)
-    return this.launchOf(command, this.agent.args, this.selection, project, passed, route, mode, this.bindingOf(account))
-  }
-
-  /** The fingerprint of one definition's launch: the program, its arguments and variables, its profile, and the session's own parts. */
-  private launchOf(
-    command: string,
-    args: readonly string[],
-    selection: ReturnType<typeof selectProfile>,
-    project?: ProjectConfig,
-    passed?: LaunchFolders,
-    route?: ModelRoute,
-    mode?: string,
-    account?: AccountBindingRecord,
-  ): Launch {
-    const profile = selection.profile?.permission
-    const definition = {
-      resolvedCommand: command,
-      args: [...args],
-      definitionEnv: this.agent.env,
-      accountDirectory: this.agent.accountDirectory,
-      ...(this.agent.sharedSessions ? { sharedSessions: this.agent.sharedSessions } : {}),
-      ...(selection.profile ? { presetId: selection.profile.presetId } : {}),
-      profileVersion: selection.profile?.version ?? 1,
-      ...(profile?.inheritEnv ? { inheritEnv: profile.inheritEnv } : {}),
-      programs: programPaths(profile),
-      ...this.runningCode(command, selection.profile),
-    }
-    const definitionHash = launchHash(definition)
-    const routed = this.launchRoute(route, selection)
-    const processMode = selection.profile?.processMode
-    const chosen = mode ?? profile?.expectedMode
-    const launchMode = processMode && (!processMode.only || chosen === processMode.only) ? chosen : undefined
-    // Another account is the session's, not the definition's: only the launch counts it.
-    const hash =
-      project?.digest || passed || routed || launchMode || account
-        ? launchHash({
-            ...definition,
-            ...(project?.digest ? { projectConfig: project.digest } : {}),
-            ...(passed ? { folders: passed } : {}),
-            ...(routed ? { route: routed } : {}),
-            ...(launchMode ? { launchMode } : {}),
-            ...(account
-              ? {
-                  account: {
-                    id: account.id,
-                    ...(account.accountDirectory !== undefined ? { accountDirectory: account.accountDirectory } : {}),
-                    ...(account.sharedSessions ? { sharedSessions: account.sharedSessions } : {}),
-                  },
-                }
-              : {}),
-          })
-        : definitionHash
-    return {
-      command,
-      hash,
-      definitionHash,
-      ...(launchMode ? { launchMode } : {}),
-      ...(passed ? { folders: passed } : {}),
-      ...(route ? { route } : {}),
-      ...(account ? { account: account.id } : {}),
-    }
-  }
-
-  /** A Host-side record must come from the same account as the process which wrote it. */
-  private storeEnvironment(account?: AccountBindingRecord): Record<string, string> {
-    const binding = account ?? this.agent
-    return binding.accountDirectory === undefined ? inheritedValues(this.profile) : accountEnvironment(binding)
+    return launchOf(this.context, command, this.agent.args, this.selection, project, passed, route, mode, this.bindingOf(account))
   }
 
   /**
@@ -6226,47 +5849,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return this.bindingOf(id) ?? this.agent
   }
 
-  /**
-   * For a program that may run another version it downloaded itself (`selfUpdates`): the Host's digest of that, which a
-   * silent update changes. Nothing when it runs itself, so the fingerprint is the one it always was.
-   */
-  private runningCode(command: string, profile: HarnessProfile | undefined): { runningCode?: string } {
-    const read = this.limits.storeAccess?.launchCode
-    if (!profile?.selfUpdates || !read) return {}
-    let code: string | undefined
-    try {
-      code = read({ presetId: profile.presetId, command, inherited: this.storeEnvironment() })
-    } catch {
-      code = undefined
-    }
-    return code ? { runningCode: code } : {}
-  }
-
-  /**
-   * Before a profile's `session/load` that may go on with a turn stopped on a tool confirmation (`loadResumesTurn`): the
-   * Host's read of the harness's record must say nothing is left, since the harness would go on with that turn by itself,
-   * one nobody sent in this session. Without the read, or with any doubt, the session is not opened.
-   */
-  private async assertLoadSafe(sessionId: string): Promise<void> {
-    const profile = this.selection.profile
-    if (!profile?.loadResumesTurn) return
-    const read = this.limits.storeAccess?.resumeState
-    const name = this.agent.name
-    if (!read)
-      throw new AppError(
-        409,
-        'harness-resume-unchecked',
-        `Latch 读不到 ${name} 自己的会话记录，不能确认重新打开这个会话不会让它自己接着运行，所以没有打开它。清空上下文后可以在这里接着发，或新建会话。`,
-      )
-    const state = await read({ presetId: profile.presetId, sessionId, inherited: this.storeEnvironment() }).catch(() => 'blocked' as const)
-    if (state !== 'clear')
-      throw new AppError(
-        409,
-        'harness-resume-pending-tool',
-        `${name} 的这个会话停在一次工具确认上，重新打开会让它不等你发送就接着那一轮。Latch 没有打开它；清空上下文后可以在这里接着发，或在 ${name} 里结束那一轮。`,
-      )
-  }
-
   /** A token for one process of the session `key`, kept so that nothing the process says repeats it. */
   private openGateway(key: string, route: ModelRoute): ModelGatewayLease {
     const gateway = this.options.modelGateway
@@ -6274,88 +5856,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const lease = gateway.open({ sessionId: key, route })
     this.rememberToken(lease.token)
     return lease
-  }
-
-  /**
-   * What a `launch` route gives the process: its variables with the token under `tokenEnv`, its arguments, and its files
-   * written 0600 by rename into the session's private directory. The profile never sees the token, and nothing it wrote
-   * may hold one: a file, an argument or another variable that does is refused before anything starts.
-   */
-  private async deliverGateway(
-    lease: ModelGatewayLease,
-    route: ModelRoute,
-    sessionTmpDir: string,
-    thinking?: AcpRecord['launchThinking'],
-  ): Promise<{ env: Record<string, string>; args: string[]; sessionMeta?: Record<string, unknown> } | undefined> {
-    const gateway = this.selection.profile?.gateway
-    if (gateway?.via !== 'launch') return undefined
-    const directory = join(sessionTmpDir, 'gateway')
-    const budget = gateway.runtimeBudget?.(this.agent.env)
-    const place: GatewayPlace = {
-      baseURL: lease.baseURL,
-      models: lease.models.map(id => ({ id, ...(lease.modelCapabilities?.[id] ? { capabilities: lease.modelCapabilities[id] } : {}) })),
-      ...(budget ? { budget } : {}),
-      ...(thinking ? { thinking } : {}),
-      file: name => {
-        if (!/^[a-z0-9][a-z0-9.-]{0,63}$/u.test(name)) throw new Error(`invalid gateway file name ${clip(name, 64)}`)
-        return join(directory, name)
-      },
-    }
-    let catalog: string | undefined
-    if (gateway.catalog) {
-      const { build, file } = gateway.catalog
-      await this.assertPrivateDirectory(this.tmpRoot(), '会话临时根目录')
-      await this.assertPrivateDirectory(sessionTmpDir, '会话临时目录')
-      await this.makePrivateDirectory(directory, '网关配置目录')
-      catalog = await buildGatewayCatalog(this.agent, place.file(file), stdout => build(stdout, place, route))
-    }
-    const launch = gateway.deliver(place, route, catalog)
-    const env = launch.env ?? {}
-    const args = launch.args ?? []
-    const files = Object.entries(launch.files ?? {})
-    const named = new Set(gateway.envNames)
-    const holds = (text: string) => text.includes(lease.token) || text.includes('lmg1.')
-    if (
-      Object.keys(env).some(name => !named.has(name))
-      || [...Object.values(env), ...args, ...files.flatMap(([name, text]) => [name, text])].some(holds)
-      || (launch.sessionMeta !== undefined && holds(JSON.stringify(launch.sessionMeta)))
-    )
-      throw new AppError(500, 'model-route-refused', `${this.agent.name} 的转发设置会把凭据写进参数或文件，Latch 没有启动它。`)
-    if (files.length) {
-      await this.assertPrivateDirectory(this.tmpRoot(), '会话临时根目录')
-      await this.assertPrivateDirectory(sessionTmpDir, '会话临时目录')
-      await this.makePrivateDirectory(directory, '网关配置目录')
-      for (const [name, text] of files) await writeFileAtomic(join(directory, name), text)
-    }
-    return {
-      env: { ...env, [tokenEnvOf(gateway, route.wire)]: lease.token },
-      args,
-      ...(launch.sessionMeta ? { sessionMeta: launch.sessionMeta } : {}),
-    }
-  }
-
-  /**
-   * Points an agent that takes ACP `providers/*` at the gateway, the token in a header that goes nowhere else. One that
-   * does not advertise it, or lists no such provider, is refused rather than left on its own login.
-   */
-  private async setProvider(wire: AgentWire, advertised: boolean, lease: ModelGatewayLease): Promise<void> {
-    const gateway = this.selection.profile?.gateway
-    if (gateway?.via !== 'providers') return
-    const refuse = (why: string) => new AppError(409, 'model-route-refused', `${this.agent.name} ${why}，不能经 Latch 使用这个模型服务。`)
-    if (!advertised) throw refuse('这个版本不接受 Latch 设置模型服务')
-    const listed = providersList.safeParse(await wire.request('providers/list', {}, this.limits.requestTimeoutMs))
-    const slot = listed.success ? listed.data.providers.find(item => item.providerId === gateway.providerId) : undefined
-    if (!slot?.supported.includes(gateway.apiType)) throw refuse('没有可以设置的模型服务')
-    await wire.request(
-      'providers/set',
-      {
-        providerId: gateway.providerId,
-        apiType: gateway.apiType,
-        baseUrl: lease.baseURL,
-        headers: { authorization: `Bearer ${lease.token}` },
-      },
-      this.limits.requestTimeoutMs,
-    )
   }
 
   /**
@@ -6396,7 +5896,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (live.gateway.requests() > run.gatewayMark) return
     const from = task.messages.findIndex(message => message.id === run.userMessageId)
     if (!task.messages.slice(from + 1).some(message => message.role === 'assistant' && message.text.trim())) return
-    notes.push(`这一轮没有经过 Latch：${this.accountName(live.account)} 可能用了它自己的登录或配置，这一轮的内容可能发给了别的服务。`)
+    notes.push(
+      `这一轮没有经过 Latch：${accountName(this.context, live.account)} 可能用了它自己的登录或配置，这一轮的内容可能发给了别的服务。`,
+    )
     task.summary.modelRoute = { ...task.summary.modelRoute, bypassed: true }
     this.mark(run.taskId)
     void Promise.resolve(this.options.securityEvent?.({ type: 'model-route-bypassed', sessionId: run.taskId })).catch(() => {})
@@ -6429,42 +5931,44 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private offered(task: AcpTask, options: SessionConfigOption[], lease = this.lives.get(task.summary.id)?.gateway): SessionConfigOption[] {
     const gateway = this.selection.profile?.gateway
     const modelValue = options.find(option => option.category === 'model')?.currentValue
-    const allowed = this.gatewayThinkingAllowed(task, modelValue ?? null)
+    const allowed = gatewayThinkingAllowed(this.context, task, modelValue ?? null)
     const selectingInitialModel = task.acp.startConfig?.some(
       choice => choice.category === 'model' || choice.configId === options.find(option => option.category === 'model')?.id,
     )
     if (task.acp.routeModelSet && !selectingInitialModel && task.acp.route && gateway?.via === 'launch' && gateway.thinkingAllowed) {
       const reported = options.find(option => option.category === 'thought_level')
       const prior = task.acp.routeThinking ?? task.config?.find(option => option.category === 'thought_level')?.currentValue
-      if (allowed && reported && !this.gatewayThinkingAllowed(task, modelValue ?? null, reported.currentValue))
+      if (allowed && reported && !gatewayThinkingAllowed(this.context, task, modelValue ?? null, reported.currentValue))
         task.acp.routeThinking = clip(reported.currentValue, 200)
-      else if (prior && !this.gatewayThinkingAllowed(task, modelValue ?? null, prior)) task.acp.routeThinking = prior
+      else if (prior && !gatewayThinkingAllowed(this.context, task, modelValue ?? null, prior)) task.acp.routeThinking = prior
       else if (
         allowed
         && reported?.options.some(item => item.value === reported.currentValue)
-        && this.gatewayThinkingAllowed(task, modelValue ?? null, reported.currentValue)
+        && gatewayThinkingAllowed(this.context, task, modelValue ?? null, reported.currentValue)
       )
         task.acp.routeThinking = reported.currentValue
     }
     const hidden = task.acp.route && gateway?.via === 'launch' ? gateway.hiddenConfig : undefined
-    const governed = this.governedThinking(task, modelValue, lease)
-    const modes = this.withProcessMode(
+    const governed = governedThinking(this.context, task, modelValue, lease)
+    const modes = withProcessMode(
+      this.context,
       this.lives.get(task.summary.id),
       task.acp.acpSessionId,
       options.flatMap(option => {
         if (hidden?.includes(option.id)) return []
         if (option.category !== 'thought_level') return [option]
         if (!allowed) return []
-        const choices = option.options.filter(item => this.gatewayThinkingAllowed(task, modelValue ?? null, item.value))
+        const choices = option.options.filter(item => gatewayThinkingAllowed(this.context, task, modelValue ?? null, item.value))
         if (!choices.length) return []
         if (!governed) return [{ ...option, options: choices }]
         const declared = declaredThinking({ ...option, options: choices }, governed.levels, governed.fallback)
-        this.noteGatewayThinking(lease, governed, declared?.currentValue)
+        noteGatewayThinking(lease, governed, declared?.currentValue)
         return declared ? [declared] : []
       }),
     )
-    if (governed && !options.some(option => option.category === 'thought_level')) this.noteGatewayThinking(lease, governed, undefined)
-    return this.withLaunchThinking(
+    if (governed && !options.some(option => option.category === 'thought_level')) noteGatewayThinking(lease, governed, undefined)
+    return withLaunchThinking(
+      this.context,
       task.acp.route && gateway && lease
         ? routedOptions(modes, lease.models, gateway.via, gateway.via === 'launch' ? gateway.models : undefined, task.acp.route.wire)
         : modes,
@@ -6472,129 +5976,16 @@ export class AgentRuntime implements Bridge, SizedBridge {
     )
   }
 
-  /** The routed model and its levels when the gateway decides what thinking goes to it (`gatewayThinkingLevels`). */
-  private governedThinking(
-    task: AcpTask,
-    modelValue: string | undefined,
-    lease: ModelGatewayLease | undefined,
-  ): { model: string; levels: readonly string[]; fallback: string } | undefined {
-    const route = task.acp.route
-    const gateway = this.selection.profile?.gateway
-    if (!route || !lease || gateway?.via !== 'launch' || !gateway.defaultThinking) return undefined
-    const named = modelValue === undefined ? route.model : gateway.models ? gateway.models.id(modelValue, route.wire) : modelValue
-    const model = named && lease.models.includes(named) ? named : undefined
-    if (!model) return undefined
-    const levels = gatewayThinkingLevels({
-      entry: route.wire,
-      ...(route.upstream ? { upstream: route.upstream } : {}),
-      ...(lease.modelCapabilities?.[model]?.thinking ? { levels: lease.modelCapabilities[model]!.thinking } : {}),
-    })
-    return levels ? { model, levels, fallback: gateway.defaultThinking } : undefined
-  }
-
-  /**
-   * Tells the gateway what the person chose for the model, so that 默认 sends no level of the harness's own: anything
-   * else is a level the model declares. A lease that refuses (closed, or its service changed) leaves the gateway as it
-   * was; the next turn's lease is told again when the session reports.
-   */
-  private noteGatewayThinking(
-    lease: ModelGatewayLease | undefined,
-    governed: { model: string; fallback: string },
-    value: string | undefined,
-  ): void {
-    try {
-      lease?.setThinking?.(governed.model, value === undefined || value === governed.fallback ? null : value)
-    } catch {
-      // The control offers only declared levels; a lease that went away is renewed with the next process.
-    }
-  }
-
-  private gatewayThinkingAllowed(task: AcpTask, value?: string | null, level?: string): boolean {
-    const route = task.acp.route
-    const gateway = this.selection.profile?.gateway
-    if (!route || gateway?.via !== 'launch' || !gateway.thinkingAllowed) return true
-    if (value === null) return false
-    const current = value ?? task.config?.find(option => option.category === 'model')?.currentValue
-    const model = current && gateway.models ? gateway.models.id(current, route.wire) : current
-    if (current !== undefined && model === undefined) return false
-    if (!model && task.acp.routeModelSet) return false
-    return gateway.thinkingAllowed(model ?? route.model, route.wire, level)
-  }
-
-  private assertGatewayThinking(task: AcpTask, value?: string, thinking?: string): void {
-    const retained = thinking ?? task.acp.routeThinking ?? task.config?.find(option => option.category === 'thought_level')?.currentValue
-    if (this.gatewayThinkingAllowed(task, value, retained)) return
-    if (retained && retained !== 'off' && retained !== 'default')
-      throw new AppError(
-        409,
-        'gateway-thinking-unsupported',
-        `${this.agent.name} 无法把已记录的思考档位「${clip(this.redact(retained), 64)}」应用到这个服务模型。请重新选择有效档位或支持它的模型，也可新建会话。`,
-      )
-  }
-
-  private withProcessMode(live: Live | undefined, sessionId: string | undefined, options: SessionConfigOption[]): SessionConfigOption[] {
-    if (!this.selection.profile?.processMode) return options
-    const fromMode = this.selection.profile.processMode.fromMode
-    if (fromMode)
-      return options.map(option => (option.category === 'mode' || option.id === 'mode' ? fromMode(option, live?.launchMode) : option))
-    const value = sessionId && live?.processModes?.get(sessionId)
-    const other = options.filter(option => option.category !== 'mode' && option.id !== 'mode')
-    return value
-      ? [
-          ...other,
-          {
-            id: 'mode',
-            name: '权限',
-            category: 'mode',
-            currentValue: value,
-            options: (this.profile?.modeLadder ?? []).map(mode => ({ value: mode, name: mode })),
-          },
-        ]
-      : other
-  }
-
-  /** The variables a `launch` route sets, the token's among them, without their values, for what a launch shows. */
-  private gatewayNames(wire: ModelRoute['wire']): Record<string, string> {
-    const gateway = this.selection.profile?.gateway
-    return gateway?.via === 'launch' ? Object.fromEntries([tokenEnvOf(gateway, wire), ...gateway.envNames].map(name => [name, ''])) : {}
-  }
-
-  /** What a launch on `route` records of it, or a refusal when this harness cannot be pointed at the gateway that way. */
-  private launchRoute(route: ModelRoute | undefined, selection = this.selection): LaunchRoute | undefined {
-    if (!route) return undefined
-    const gateway = selection.profile?.gateway
-    if (!gateway?.wires.includes(route.wire))
-      throw new AppError(400, 'model-route-unsupported', `${this.agent.name} 不能经 Latch 使用这个模型服务`)
-    const base = {
-      providerId: route.providerId,
-      origin: route.origin,
-      wire: route.wire,
-      ...(route.upstream ? { upstream: route.upstream } : {}),
-      // Where else the session's requests may go is part of what it launches; without any the fingerprint is unchanged.
-      ...(route.fallbacks ? { fallbacks: route.fallbacks } : {}),
-    }
-    if (gateway.via === 'providers') return { ...base, via: 'providers', names: [gateway.providerId, gateway.apiType] }
-    return {
-      ...base,
-      via: 'launch',
-      names: [tokenEnvOf(gateway, route.wire), ...gateway.envNames].sort(),
-      templates: { ...gateway.templates },
-    }
-  }
-
-  private assertConfirmed(confirmed: Confirmed): asserts confirmed is Confirmed & { launchHash: string } {
-    if (!confirmed.launchHash) throw new AppError(409, 'l3-confirmation-missing', '此会话创建于安全升级之前，不能继续。请新建会话。')
-  }
-
   /** The launch of a session in `cwd` with the folders it passes, unless it is no longer the one on record. */
   private async assertLaunch(cwd: string, confirmed: Confirmed, nextMode?: string, preloaded?: ProjectConfig): Promise<Launch> {
-    this.assertConfirmed(confirmed)
-    const project = preloaded ?? (await this.projectConfig(cwd, confirmed.folders))
+    assertConfirmed(confirmed)
+    const project = preloaded ?? (await projectConfig(this.context, cwd, confirmed.folders))
     const launch = this.currentLaunch(project, confirmed.folders, confirmed.route, confirmed.launchMode, confirmed.account)
     if (launch.hash === confirmed.launchHash || (!confirmed.account && this.carryMoved(confirmed, launch, project)))
       return nextMode === undefined
         ? launch
-        : this.launchOf(
+        : launchOf(
+            this.context,
             launch.command,
             this.agent.args,
             this.selection,
@@ -6605,7 +5996,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
             this.bindingOf(confirmed.account),
           )
     // A session confirmed before project configuration counted stored only the definition's fingerprint.
-    throw launch.definitionHash === (confirmed.definitionHash ?? confirmed.launchHash) ? this.projectConfigChanged() : definitionChanged()
+    throw launch.definitionHash === (confirmed.definitionHash ?? confirmed.launchHash)
+      ? projectConfigChanged(this.context)
+      : definitionChanged()
   }
 
   /**
@@ -6614,35 +6007,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
    */
   private assertUsable(task: AcpTask): void {
     if (task.acp.drift) throw permissionDrift()
-    this.assertConfirmed(confirmedOf(task.acp))
+    assertConfirmed(confirmedOf(task.acp))
     const recorded = task.acp.definitionHash ?? task.acp.launchHash
-    if (this.currentLaunch().definitionHash !== recorded && this.earlierLaunch()?.definitionHash !== recorded) throw definitionChanged()
-  }
-
-  /**
-   * The launch of the definition this one was moved from (`AgentRecord.migratedFrom`), computed as that definition
-   * computed it: its adapter's command and arguments, its profile, and the same project configuration, folders, route
-   * and mode. Undefined when this definition was not moved, or the earlier one cannot be computed now.
-   */
-  private earlierLaunch(project?: ProjectConfig, passed?: LaunchFolders, route?: ModelRoute, mode?: string): Launch | undefined {
-    const from = this.agent.migratedFrom
-    if (!from) return undefined
-    const command = from.confirmedCommand ?? resolveCommand(from.command)
-    if (!command) return undefined
-    const { migratedFrom: _moved, confirmedCommand: _confirmed, ...rest } = this.agent
-    try {
-      return this.launchOf(
-        command,
-        from.args,
-        selectProfile({ ...rest, command: from.command, args: [...from.args] }),
-        project,
-        passed,
-        route,
-        mode,
-      )
-    } catch {
-      return undefined
-    }
+    if (this.currentLaunch().definitionHash !== recorded && earlierLaunch(this.context)?.definitionHash !== recorded)
+      throw definitionChanged()
   }
 
   /**
@@ -6653,7 +6021,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
    * definition the person changed afterwards has no `migratedFrom`, and nothing a session or a device sends reaches here.
    */
   private carryMoved(confirmed: Confirmed, launch: Launch, project: ProjectConfig | undefined): boolean {
-    const earlier = this.earlierLaunch(project, confirmed.folders, confirmed.route, confirmed.launchMode)
+    const earlier = earlierLaunch(this.context, project, confirmed.folders, confirmed.route, confirmed.launchMode)
     if (!earlier || earlier.hash !== confirmed.launchHash) return false
     for (const task of Object.values(this.state.tasks)) {
       if (task.acp.launchHash !== confirmed.launchHash) continue
@@ -6665,26 +6033,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return true
   }
 
-  private expectedMode(task: AcpTask): string | undefined {
-    return task.acp.expectedMode ?? this.profile?.expectedMode
-  }
-
-  private isModeOption(task: AcpTask, option: SessionConfigOption): boolean {
-    return option.category === 'mode' || (task.acp.configSource === 'legacy' && option.id === 'mode')
-  }
-
-  private modeOption(task: AcpTask): SessionConfigOption | undefined {
-    return task.config?.find(item => this.isModeOption(task, item))
-  }
-
   private permissionView(task: AcpTask): SessionPermission {
-    const expected = this.expectedMode(task)
+    const expected = expectedMode(this.context, task)
     const known = knownModes(this.profile)
     return {
       level: 'L3',
       enforcer: 'NONE',
       readback:
-        this.modeOption(task)?.source === 'launch'
+        modeOption(task)?.source === 'launch'
           ? 'none'
           : this.profile?.readback === 'mode' || task.acp.expectedMode !== undefined
             ? 'mode'
@@ -6761,9 +6117,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
    */
   private async verifyMode(taskId: string, binding: Binding, signal: AbortSignal): Promise<void> {
     const task = this.task(taskId)
-    const expected = this.expectedMode(task)
+    const expected = expectedMode(this.context, task)
     if (expected === undefined) return
-    const option = this.modeOption(task)
+    const option = modeOption(task)
     const flag = this.selection.profile?.processMode?.only
     const launched = !flag || (expected === flag) === (binding.live.launchMode === flag)
     // A mode the Harness's own policy forbids (a mark of Latch's own wire) is never asked for: the person sees why.
@@ -6783,7 +6139,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     const current = this.state.tasks[taskId]
     if (current?.acp.drift) throw permissionDrift()
-    if (launched && current && !this.unconfirmed.has(taskId) && this.modeOption(current)?.currentValue === expected) return
+    if (launched && current && !this.unconfirmed.has(taskId) && modeOption(current)?.currentValue === expected) return
     this.securityEvent({ type: 'permission-unverified', sessionId: taskId })
     throw new AppError(409, 'permission-unverified', `无法确认 ${this.agent.name} 已进入预期的权限模式，未发送本轮输入。`)
   }
@@ -6826,7 +6182,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const changes = this.changes.get(taskId)
     for (const change of changes ?? []) change.reported = value
     if (value === before || task.acp.drift || this.quiet.has(taskId)) return
-    const expected = this.expectedMode(task) ?? before
+    const expected = expectedMode(this.context, task) ?? before
     const allowed = changes?.size ? [...changes].flatMap(change => change.allowed) : [expected]
     // A stricter mode is kept until the next prompt sets the expected one again.
     if (allowed.some(mode => ['neutral', 'stricter'].includes(classifyMode(this.profile, mode, value)))) return
@@ -6836,7 +6192,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   /** The agent's full option list, from a notification or a set response; its mode is checked like any report. */
   private reportConfig(task: AcpTask, items: unknown[]): void {
     this.configReported(task.summary.id)
-    const prior = this.modeOption(task)
+    const prior = modeOption(task)
     // An agent may send its first configOptions after opening with only legacy selectors.
     const legacy =
       task.config?.filter(item => (item.id === 'mode' || item.id === 'model') && !item.source && this.legacySelector(task, item)) ?? []
@@ -6848,7 +6204,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     // An agent that opened on another model reports the route's once the start switches to it.
     if (task.acp.route && task.acp.startConfig) this.noteServiceOptions(task, task.config, this.lives.get(task.summary.id)?.gateway)
     // ACP makes the category optional, so an option once known as the mode keeps that role under its id.
-    if (prior && !this.modeOption(task)) {
+    if (prior && !modeOption(task)) {
       const same = task.config.find(item => item.id === prior.id)
       if (same) same.category = 'mode'
     }
@@ -6856,7 +6212,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const run = this.runs.get(task.summary.id)
     if (run?.sent) {
       try {
-        this.assertGatewayThinking(task)
+        assertGatewayThinking(this.context, task)
       } catch (error) {
         if (!(error instanceof AppError)) throw error
         if (!run.cancelRequested) {
@@ -6866,7 +6222,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         }
       }
     }
-    const mode = this.modeOption(task)
+    const mode = modeOption(task)
     // A carried legacy mode is still selectable. Only a fresh report can confirm its value or settle a change.
     if (mode && folded.legacySelectors?.includes(mode.id)) return
     const after = mode?.currentValue
@@ -7595,7 +6951,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         status = 'cancelled'
         return
       }
-      this.assertGatewayThinking(task)
+      assertGatewayThinking(this.context, task)
       if (run.attachments?.length) this.attachmentsReach(binding.live)
       if (binding.live.receivedAttachments) run.sensitiveOutput = true
       if (run.recordConsultationGuard) {
@@ -7747,7 +7103,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         return
       const currentTask = this.state.tasks[run.taskId]
       if (!currentTask) return
-      const active = this.activeAsyncChildren(currentTask, live)
+      const active = activeAsyncChildren(currentTask, live)
       if (!active.length) {
         if (run.awaitingSubagents !== undefined) {
           delete run.awaitingSubagents
@@ -7790,7 +7146,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       && !live.wire.stopping
       && this.runs.get(run.taskId) === run
       && run.live === live
-      && this.activeAsyncChildren(currentTask, live).length > 0
+      && activeAsyncChildren(currentTask, live).length > 0
     ) {
       this.startInPromptSubagentPoll(run, live)
     }
@@ -7815,11 +7171,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private async settleAntigravityPromptSubagents(task: AcpTask, live: Live, run: Run, place?: AntigravityStorePlace): Promise<void> {
     delete run.awaitingSubagents
     delete run.awaitingBackgroundTools
-    let active = this.activeAsyncChildren(task, live)
+    let active = activeAsyncChildren(task, live)
     if (!active.length) return
     if (place) {
       await this.syncAntigravitySubagents(task, live, run, place)
-      active = this.activeAsyncChildren(task, live)
+      active = activeAsyncChildren(task, live)
       const graceMs = Math.max(20, Math.min(150, this.limits.subagentPollMs))
       for (
         let attempt = 0;
@@ -7844,15 +7200,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
         const currentTask = this.state.tasks[run.taskId]
         if (!currentTask) return
         await this.syncAntigravitySubagents(currentTask, live, run, place)
-        active = this.activeAsyncChildren(currentTask, live)
+        active = activeAsyncChildren(currentTask, live)
       }
     }
     const currentTask = this.state.tasks[run.taskId]
     if (!currentTask || run.cancelRequested || this.closed || live.wire.stopping || this.lives.get(run.taskId) !== live) return
     let changed = false
     for (const child of active) {
-      if (this.childRow(currentTask, child)?.subagent?.observability === 'envelope') {
-        const row = this.editableChildRow(currentTask, child)!
+      if (childRow(currentTask, child)?.subagent?.observability === 'envelope') {
+        const row = editableChildRow(currentTask, child)!
         patchSubagent(row, { sessionId: child.acpSessionId, state: { state: 'idle', stopReason: 'end_turn' } }, this.redact, this.now())
         child.status = 'done'
         changed = true
@@ -7878,7 +7234,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (this.promptWaitsSubagents(run.live)) return
     const task = this.state.tasks[run.taskId]
     if (!task || !run.live || promptResult.safeParse(result).data?.stopReason !== 'end_turn') return
-    if (!this.activeAsyncChildren(task, run.live).length && !run.awaitingBackgroundTools?.size) return
+    if (!activeAsyncChildren(task, run.live).length && !run.awaitingBackgroundTools?.size) return
     run.reactivePhase = true
     run.reactiveBaselineMs = this.clock()
     if (run.segment) this.settleSegment(run, task, 'completed')
@@ -7978,17 +7334,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
     run.wakeReactiveWait?.()
   }
 
-  private activeAsyncChildren(task: AcpTask, live: Live): Child[] {
-    const seen = new Set<Child>()
-    for (const child of live.children.values()) {
-      if (child.taskId !== task.summary.id || child.parent || !child.async || child.ended) continue
-      const row = this.childRow(task, child)
-      const status = row ? row.subagent?.status : child.status
-      if (status === 'running' || status === 'waiting') seen.add(child)
-    }
-    return [...seen]
-  }
-
   private hasRunningParentTool(run: Run): boolean {
     const calls = this.tools.get(run.taskId)
     if (calls?.seq !== run.seq) return false
@@ -8001,7 +7346,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   /** Missing logs never turn a last-known running state into proof of completion. */
   private async syncAntigravitySubagents(task: AcpTask, live: Live, run: Run, place: AntigravityStorePlace): Promise<Set<Child>> {
     const unavailable = new Set<Child>()
-    const children = this.activeAsyncChildren(task, live)
+    const children = activeAsyncChildren(task, live)
     if (!children.length) return unavailable
 
     if (task.acp.acpSessionId && children.some(child => !child.nativeSessionId)) {
@@ -8018,7 +7363,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         if (live.children.has(ref.conversationId)) continue
         let matched: Child | undefined
         for (const child of unbound) {
-          const row = this.childRow(task, child)?.subagent
+          const row = childRow(task, child)?.subagent
           const sameRole = ref.role ? row?.title === ref.role : ref.typeName ? row?.role === ref.typeName : false
           if (sameRole && (!ref.prompt || row?.prompt === ref.prompt)) {
             matched = child
@@ -8047,14 +7392,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
     let changed = false
     for (const child of children) {
       if (!child.nativeSessionId) continue
-      if (!this.childRow(task, child)?.subagent) continue
+      if (!childRow(task, child)?.subagent) continue
       const snap = await readAntigravitySubagent(place, child.nativeSessionId)
       if (run.cancelRequested || this.closed || live.wire.stopping || this.lives.get(run.taskId) !== live) break
       if (!snap) {
         unavailable.add(child)
         continue
       }
-      const subagent = this.childRow(task, child)?.subagent
+      const subagent = childRow(task, child)?.subagent
       if (!subagent || subagent.steps === snap.steps || subagent.status === 'cancelled') continue
       // A send_message can reopen a finished child before its new USER_INPUT / SYSTEM_MESSAGE reaches the transcript.
       // Match newly written entries only: an earlier question with identical text is not the new one.
@@ -8068,7 +7413,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const steps = failed.length ? [...snap.steps, ...failed] : snap.steps
       const next = { ...subagent, ...snap, observability: 'streamed' as const, steps }
       if (isDeepStrictEqual(subagent, next)) continue
-      const row = this.editableChildRow(task, child)!
+      const row = editableChildRow(task, child)!
       row.subagent = next
       child.status = next.status
       row.state = next.status === 'done' ? 'completed' : next.status === 'failed' ? 'failed' : 'running'
@@ -8126,7 +7471,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           place && currentTask.acp.acpSessionId ? await readAntigravityParentTurnProgress(place, currentTask.acp.acpSessionId) : undefined
         if (this.closed || run.cancelRequested || this.lives.get(run.taskId) !== live || live.wire.stopping) continue
 
-        const active = this.activeAsyncChildren(currentTask, live)
+        const active = activeAsyncChildren(currentTask, live)
         const pendingBg = run.awaitingBackgroundTools
         const hasPendingBg = Boolean(pendingBg && pendingBg.size > 0)
         const nextCount = active.length || undefined
@@ -8182,8 +7527,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
             }
             let changed = false
             for (const child of active) {
-              if (!this.childRow(currentTask, child)?.subagent || (child.spawnWave ?? 0) >= wave) continue
-              const row = this.editableChildRow(currentTask, child)!
+              if (!childRow(currentTask, child)?.subagent || (child.spawnWave ?? 0) >= wave) continue
+              const row = editableChildRow(currentTask, child)!
               if (row.subagent!.observability === 'envelope') {
                 patchSubagent(
                   row,
@@ -8203,7 +7548,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
               this.touch(currentTask)
               this.mark(currentTask.summary.id)
             }
-            const remaining = this.activeAsyncChildren(currentTask, live)
+            const remaining = activeAsyncChildren(currentTask, live)
             const remainingBg = Boolean(pendingBg && pendingBg.size > 0)
             if (remaining.length === 0 && !remainingBg) {
               if (parentTurn) live.lastParentTurn = parentTurn
@@ -8471,7 +7816,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   private runAccountName(run: Run): string {
-    return this.accountName(run.live ? run.live.account : this.state.tasks[run.taskId]?.acp.account)
+    return accountName(this.context, run.live ? run.live.account : this.state.tasks[run.taskId]?.acp.account)
   }
 
   private outcome(run: Run, result: unknown, notes: string[]): TaskStatus {
@@ -8732,7 +8077,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const liveAttached = status === 'idle' && run.live !== undefined && this.lives.get(run.taskId) === run.live && !run.live.wire.stopping
       const isLiveChild = (child: Child): boolean => {
         if (!liveAttached || !run.live) return false
-        const row = this.childRow(task, child)
+        const row = childRow(task, child)
         if (!row) return false
         return (
           (Boolean(row.subagent?.team) && run.live.wire.hasActiveCodexMember?.(child.acpSessionId) === true)
@@ -8749,13 +8094,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
         if (child.taskId !== run.taskId) continue
         if (isLiveChild(child)) {
           activeChildren.add(child)
-          const row = this.childRow(task, child)
+          const row = childRow(task, child)
           if (row) stillWorking.add(row.id)
         }
       }
       for (const child of new Set(run.live?.children.values() ?? [])) {
         if (child.taskId !== run.taskId) continue
-        const row = this.childRow(task, child)
+        const row = childRow(task, child)
         if (!row) continue
         if (hasLiveAncestor(child)) {
           stillWorking.add(row.id)
@@ -8763,7 +8108,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         }
         for (const state of child.tools.values())
           if (!kept.some(permission => permission.tool === state) && settleTool(state, at))
-            upsertStep(this.editableChildRow(task, child)!, toolMessage(state))
+            upsertStep(editableChildRow(task, child)!, toolMessage(state))
       }
       for (const [index, item] of task.messages.entries()) {
         // No receipt for this turn can arrive after it has been detached from its wire.
@@ -8776,7 +8121,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         if (hasLiveAncestor(child)) continue
         // A stop it never answered is over with the turn: its row now says its state is unknown.
         delete child.stopping
-        const row = this.childRow(task, child)
+        const row = childRow(task, child)
         const childStatus = row ? row.subagent?.status : child.status
         if (childStatus === 'done' || childStatus === 'failed' || childStatus === 'cancelled') child.ended = true
         else if (childStatus === 'unknown') child.status = 'unknown'
@@ -8918,76 +8263,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   // ---- process and session lifecycle ----------------------------------------------------------------------------
 
-  private tmpRoot(): string {
-    return this.options.tmpRoot ?? join(this.options.dataDir, 'tmp')
-  }
-
-  private tmpDirFor(key: string): string {
-    return join(this.tmpRoot(), sha256Hex(key).slice(0, 16))
-  }
-
-  /**
-   * The session's own TMPDIR: created 0700, tightened back to 0700 if a child tool widened its permissions, and
-   * refused when it is a link or someone else's.
-   */
-  private async prepareTmpDir(key: string): Promise<string> {
-    await this.prepareTmpRoot()
-    const directory = this.tmpDirFor(key)
-    await this.makePrivateDirectory(directory, '会话临时目录', false, true)
-    return directory
-  }
-
-  private async prepareTmpRoot(): Promise<string> {
-    const root = this.tmpRoot()
-    await this.makePrivateDirectory(root, '会话临时根目录', true)
-    return root
-  }
-
-  private async makeTemporaryDirectory(prefix: string): Promise<string> {
-    const root = await this.prepareTmpRoot()
-    return realpath(await mkdtemp(join(root, prefix)))
-  }
-
-  private async makePrivateDirectory(directory: string, label: string, recursive = false, tighten = false): Promise<void> {
-    await mkdir(directory, { mode: 0o700, recursive }).catch(error => {
-      if (codeOf(error) !== 'EEXIST') throw error
-    })
-    if (tighten) await this.tightenPrivateDirectory(directory)
-    await this.assertPrivateDirectory(directory, label)
-  }
-
-  /** Restores 0700 on an existing owned directory through its own fd so links are never followed. */
-  private async tightenPrivateDirectory(directory: string): Promise<void> {
-    if (process.platform === 'win32') return
-    const handle = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(
-      () => undefined,
-    )
-    if (!handle) return
-    try {
-      const info = await handle.stat()
-      const uid = process.getuid?.()
-      if (info.isDirectory() && (uid === undefined || info.uid === uid) && (info.mode & 0o077) !== 0) {
-        await handle.chmod(0o700).catch(() => {})
-      }
-    } finally {
-      await handle.close()
-    }
-  }
-
-  private async assertPrivateDirectory(directory: string, label: string): Promise<void> {
-    const info = await lstat(directory)
-    const uid = process.getuid?.()
-    const insecure =
-      !info.isDirectory() || (process.platform !== 'win32' && ((info.mode & 0o077) !== 0 || (uid !== undefined && info.uid !== uid)))
-    if (insecure) throw new AppError(503, 'agent-start-failed', `${this.agent.name} 启动失败：${label}的属主或权限不安全`)
-  }
-
-  private async removeTemporaryDirectory(directory: string): Promise<void> {
-    // rm does not follow a link at its last component. A redirected parent would still lead it outside this root.
-    await this.assertPrivateDirectory(this.tmpRoot(), '会话临时根目录')
-    await rm(directory, { recursive: true, force: true })
-  }
-
   private async stopAll(): Promise<void> {
     const all = new Set([...this.lives.values(), ...this.stoppingLives])
     await Promise.all([...all].map(live => live.wire.stop('stop', this.limits.stopGraceMs)))
@@ -9054,7 +8329,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   private async spawnProcess(key: string, cwd: string, confirmed: Confirmed): Promise<Live> {
-    const name = this.accountName(confirmed.account)
+    const name = accountName(this.context, confirmed.account)
     const paused = this.health.pausedUntil()
     if (paused) throw new AppError(503, 'agent-paused', `${name} 在一分钟内连续崩溃 3 次，已暂停自动重启。请检查安装与登录状态，稍后再试。`)
     // Every start reads the project configuration again: the agent loads it now, not when the session was confirmed.
@@ -9085,7 +8360,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const wait = this.health.restartDelay(this.limits.restartDelayMs)
     if (wait) await sleep(wait, undefined, { signal: this.lifetime.signal, ref: false }).catch(() => {})
     this.assertOpen()
-    const sessionTmpDir = await this.prepareTmpDir(key).catch((error: unknown) => {
+    const sessionTmpDir = await prepareTmpDir(this.context, key).catch((error: unknown) => {
       this.noteStartFailure(key, error)
       throw error
     })
@@ -9125,7 +8400,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     let command: string
     try {
       delivered = gateway
-        ? await this.deliverGateway(
+        ? await deliverGateway(
+            this.context,
             gateway,
             route!,
             sessionTmpDir,
@@ -9156,7 +8432,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       ? undefined
       : this.state.tasks[key]?.config?.find(option => option.category === 'thought_level')?.currentValue
     try {
-      const args = [...this.agent.args, ...this.folderArgs(confirmed.folders)]
+      const args = [...this.agent.args, ...folderArgs(this.context, confirmed.folders)]
       const end = processMode?.only ? args.indexOf('--') : -1
       args.splice(end === -1 ? args.length : end, 0, ...(processSettings?.args ?? []))
       wire = openWire(
@@ -9347,7 +8623,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         }
       }
       if (gateway && this.selection.profile?.gateway?.via === 'providers')
-        await this.setProvider(wire, capabilities?.providers !== undefined, gateway)
+        await setProvider(this.context, wire, capabilities?.providers !== undefined, gateway)
       live.initialized = true
       this.health.lastError = undefined
       live.handshakeMs = Math.max(0, this.clock() - startedAt)
@@ -9822,7 +9098,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       )
     if (passed?.via === 'acp' && !live.capabilities.additionalDirectories) {
       void live.wire.stop('stop', this.limits.stopGraceMs)
-      throw this.foldersUnsupported(false)
+      throw foldersUnsupported(this.context, false)
     }
     let acpSessionId: string
     let result: unknown
@@ -9859,7 +9135,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       })
       acpSessionId = current
     } else if (live.capabilities.load) {
-      await this.assertLoadSafe(current)
+      await assertLoadSafe(this.context, current)
       // The replay arrives before the response while the session is still unbound, so it is discarded.
       result = await setup('session/load', { sessionId: current, cwd, mcpServers, ...directories })
       acpSessionId = current
@@ -9955,7 +9231,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     // A restored session can come back in another mode than the previous process last reported, so the recorded
     // mode is no evidence; unless this response reports one, the mode is set and read back before the next prompt.
-    if (target.config?.some(item => this.isModeOption(target, item)) && (folded || live.processModes?.has(acpSessionId)))
+    if (target.config?.some(item => isModeOption(target, item)) && (folded || live.processModes?.has(acpSessionId)))
       this.unconfirmed.delete(taskId)
     else if (current) this.unconfirmed.add(taskId)
     // Background warming or reattaching an idle session with no new messages must not rewrite its conversation timestamp.
@@ -10005,7 +9281,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const now = (id: string) => task.config?.find(item => item.id === id)
     const reset = earlier.filter(
       option =>
-        !this.isModeOption(task, option)
+        !isModeOption(task, option)
         && option.source !== 'launch'
         && !chosen.some(choice => choice.configId === option.id)
         && now(option.id)?.currentValue !== option.currentValue,
@@ -10164,10 +9440,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const name = this.agent.name
     // A draft that chose from the profile's ladder (`LADDER_MODE`) names the mode, not the option the agent reports it in.
     const live = (configId: string) =>
-      configId === LADDER_MODE ? this.modeOption(this.task(taskId)) : this.state.tasks[taskId]?.config?.find(item => item.id === configId)
+      configId === LADDER_MODE ? modeOption(this.task(taskId)) : this.state.tasks[taskId]?.config?.find(item => item.id === configId)
     const role = (choice: StartChoice): keyof typeof START_ORDER => {
       const option = live(choice.configId)
-      const category = option ? (this.isModeOption(task, option) ? 'mode' : option.category) : choice.category
+      const category = option ? (isModeOption(task, option) ? 'mode' : option.category) : choice.category
       return category === 'model' || category === 'mode' ? category : 'other'
     }
     const named = (choice: StartChoice) => clip(choice.label ?? choice.value, 64)
@@ -10194,7 +9470,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           refused ??= new AppError(
             409,
             'mode-unavailable',
-            `${name} 现在没有「${named(choice)}」这个权限模式，这条消息没有发出。${this.nowUsing(taskId, this.modeOption(task), '权限')}`,
+            `${name} 现在没有「${named(choice)}」这个权限模式，这条消息没有发出。${this.nowUsing(taskId, modeOption(task), '权限')}`,
           )
         else
           refused ??= new AppError(
@@ -10262,7 +9538,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   /** The sentence after a refused start: what the next send will use instead, and that it can be changed first. */
   private nowUsing(taskId: string, option: SessionConfigOption | undefined, control: '模型' | '权限' | '设置'): string {
-    const value = control === '权限' ? (this.expectedMode(this.task(taskId)) ?? option?.currentValue) : option?.currentValue
+    const value = control === '权限' ? (expectedMode(this.context, this.task(taskId)) ?? option?.currentValue) : option?.currentValue
     const shown = option?.options.find(item => item.value === value)?.name ?? value
     return shown === undefined ? `在${control}里换一个后重试。` : `再发送会用「${clip(shown, 64)}」，也可以先在${control}里换一个。`
   }
@@ -10320,7 +9596,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   private publicError(error: unknown, live: Live | undefined): AppError {
-    const name = this.accountName(live?.account)
+    const name = accountName(this.context, live?.account)
     if (error instanceof AppError) return error
     if (error instanceof ConnectionClosed)
       return new AppError(503, 'agent-exited', `${name} 进程已退出（${this.redact(describeExit(error.info))}）。`)
@@ -10358,7 +9634,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   private authMessage(live?: Live): string {
     if (this.selection.profile?.wire === 'cursor') return CURSOR_SDK_SIGN_IN
-    return `${this.accountName(live?.account)} 还没登录。${this.selection.preset?.signIn ?? '按它自己的方式登录后重试。'}`
+    return `${accountName(this.context, live?.account)} 还没登录。${this.selection.preset?.signIn ?? '按它自己的方式登录后重试。'}`
   }
 
   private holdIdle(live: Live): void {
@@ -10498,7 +9774,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     // A session on a gateway route runs in a home of its own, with nothing of the person's saved there.
     if (!read || live.gateway) return
     // Where its home is, as its own process would find it: HOME and the profile's inherited names, nothing else.
-    const env = { HOME: process.env.HOME || loginShellValues().HOME || '', ...this.storeEnvironment() }
+    const env = { HOME: process.env.HOME || loginShellValues().HOME || '', ...storeEnvironment(this.context) }
     const notes = await read(cwd, env).catch(() => [])
     if (this.closed || !this.state.tasks[taskId]) return
     const before = this.savedRules.get(taskId) ?? []
@@ -10590,7 +9866,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         // Claude's direct wire deletes in a reader process with the session's environment, nothing of the project's
         // runs: no launch fingerprint, project or command is needed for it.
         if (!live && this.deletesWithoutStart()) {
-          const store = new ClaudeStore(this.claudeEnvironment(key, this.bindingOf(own(confirmed.account))))
+          const store = new ClaudeStore(claudeEnvironment(this.context, key, this.bindingOf(own(confirmed.account))))
           for (const id of acpSessionIds) {
             if ((await store.busy(id).catch(() => ({ busy: true }))).busy) continue
             await store.delete(id, cwd).catch(() => {})
@@ -10642,7 +9918,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       } finally {
         const live = this.lives.get(key)
         if (live) await live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
-        await this.removeTemporaryDirectory(this.tmpDirFor(key)).catch(() => {})
+        await removeTemporaryDirectory(this.context, tmpDirFor(this.context, key)).catch(() => {})
         await this.removeSessionFolders(allSessionIds, cwd).catch(() => {})
         if (this.selection.profile?.removesOwnSessions) await this.removeOwnSessions(allSessionIds, cwd).catch(() => {})
       }
@@ -10677,7 +9953,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       return
     }
     if (this.deletesWithoutStart()) {
-      const store = new ClaudeStore(this.claudeEnvironment(key, binding))
+      const store = new ClaudeStore(claudeEnvironment(this.context, key, binding))
       for (const id of ids) {
         if ((await store.busy(id).catch(() => ({ busy: true }))).busy) continue
         await store.delete(id, cwd).catch(() => {})
@@ -10726,9 +10002,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
   /** The agent's sessions deleted by a process of the current definition in a private empty folder, then stopped. */
   private async deletePrivately(ids: readonly string[], account?: string): Promise<void> {
     const key = `delete-${randomUUID()}`
-    const cwd = await this.makeTemporaryDirectory('delete-')
+    const cwd = await makeTemporaryDirectory(this.context, 'delete-')
     try {
-      const launch = this.currentLaunch(await this.projectConfig(cwd), undefined, undefined, undefined, account)
+      const launch = this.currentLaunch(await projectConfig(this.context, cwd), undefined, undefined, undefined, account)
       const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
       if (!live.capabilities.delete) return
       this.enter(this.holds, key)
@@ -10739,7 +10015,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
     } finally {
       await this.discardProcess(key)
-      await this.removeTemporaryDirectory(cwd).catch(() => {})
+      await removeTemporaryDirectory(this.context, cwd).catch(() => {})
     }
   }
 
@@ -10753,7 +10029,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const profile = this.selection.profile
     const read = this.limits.storeAccess?.childSessions
     if (!profile?.childSessionsInRecord || !read || !sessionIds.length) return []
-    return read({ presetId: profile.presetId, sessionIds, inherited: this.storeEnvironment() }).catch(() => [])
+    return read({ presetId: profile.presetId, sessionIds, inherited: storeEnvironment(this.context) }).catch(() => [])
   }
 
   /** The record of sessions Latch opened, removed by the Host for a harness that cannot delete one (`removesOwnSessions`). */
@@ -10762,7 +10038,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const remove = this.limits.storeAccess?.removeSession
     const command = this.agent.confirmedCommand ?? resolveCommand(this.agent.command)
     if (!profile?.removesOwnSessions || !remove || !command) return
-    const inherited = this.storeEnvironment()
+    const inherited = storeEnvironment(this.context)
     for (const sessionId of sessionIds) await remove({ presetId: profile.presetId, sessionId, cwd, command, inherited }).catch(() => false)
   }
 
@@ -10771,7 +10047,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     await this.spawning.get(key)?.catch(() => undefined)
     const live = this.lives.get(key)
     if (live) await live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
-    await this.removeTemporaryDirectory(this.tmpDirFor(key)).catch(() => {})
+    await removeTemporaryDirectory(this.context, tmpDirFor(this.context, key)).catch(() => {})
   }
 
   private async within(promise: Promise<unknown>, ms: number): Promise<void> {
@@ -10912,7 +10188,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     // A row of its own, never the agent's call of the same ID: that call may still be running, and two asks may share it.
     const callId = `ask-${randomUUID()}`
     const state = this.toolState(task, callId)
-    const prompt = clip(this.redact(ask.prompt), 2000) || `${this.accountName(live.account)} 的提问`
+    const prompt = clip(this.redact(ask.prompt), 2000) || `${accountName(this.context, live.account)} 的提问`
     const questions = ask.questions.map(({ initialText, ...item }) => ({
       ...item,
       label: clip(this.redact(item.label), 1000),
@@ -11055,7 +10331,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       task.messages.push({
         id: messageId,
         role: 'system',
-        text: `${this.accountName(live.account)} 发来请求 ${shown}：${why}，已回复不支持；它可能因此停住，也可能换一种做法。${content}`,
+        text: `${accountName(this.context, live.account)} 发来请求 ${shown}：${why}，已回复不支持；它可能因此停住，也可能换一种做法。${content}`,
         createdAt: at,
       })
     }
@@ -11090,8 +10366,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const taskId = live.sessions.get(processMode.sessionId)
       const task = taskId && this.state.tasks[taskId]
       if (task) {
-        const before = this.modeOption(task)?.currentValue
-        task.config = this.withProcessMode(live, processMode.sessionId, task.config ?? [])
+        const before = modeOption(task)?.currentValue
+        task.config = withProcessMode(this.context, live, processMode.sessionId, task.config ?? [])
         this.configReported(task.summary.id)
         this.unconfirmed.delete(task.summary.id)
         this.observeMode(task, before, processMode.mode)
@@ -11247,7 +10523,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       case 'agent_thought_chunk': {
         const retry = this.selection.profile?.readRetry?.(update)
         if (retry && retry.kind !== 'restart') {
-          messagesUnchanged = !this.showRetry(task, run, this.accountName(live.account), retry)
+          messagesUnchanged = !this.showRetry(task, run, accountName(this.context, live.account), retry)
           staticUnchanged = true
           break
         }
@@ -11407,7 +10683,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       case 'current_mode_update': {
         const parsed = modeUpdate.safeParse(update)
         if (!parsed.success) return
-        const option = this.modeOption(task)
+        const option = modeOption(task)
         const before = option?.currentValue
         // Tracked even when the value is not one of the offered modes: an unknown mode must not read as the old one.
         let reported = parsed.data.currentModeId
@@ -11516,7 +10792,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         task.messages.push({
           id: randomUUID(),
           role: 'system',
-          text: `${this.accountName(live.account)} ${said}：${clip(this.redact(title), 300)}${description ? `\n${clip(this.redact(description), 2000)}` : ''}`,
+          text: `${accountName(this.context, live.account)} ${said}：${clip(this.redact(title), 300)}${description ? `\n${clip(this.redact(description), 2000)}` : ''}`,
           createdAt: this.now(),
         })
         staticUnchanged = true
@@ -11592,13 +10868,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
         const parsed = compactionUpdate.safeParse(update)
         if (!parsed.success) return
         this.recordCompaction(task, run, envelope.data.sessionId, parsed.data)
-        this.applyCompaction(task, run, this.accountName(live.account), parsed.data)
+        this.applyCompaction(task, run, accountName(this.context, live.account), parsed.data)
         break
       }
       case 'compaction_summary_chunk': {
         const parsed = compactionChunk.safeParse(update)
         if (!parsed.success) return
-        this.applyCompaction(task, run, this.accountName(live.account), parsed.data)
+        this.applyCompaction(task, run, accountName(this.context, live.account), parsed.data)
         staticUnchanged = true
         break
       }
@@ -12214,7 +11490,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         }
       }
       const sessionId = existing?.acpSessionId ?? expectedSessionId ?? `call:${task.acp.turnSeq}:${fields.toolCallId}`
-      const existingRow = existing ? this.childRow(task, existing) : undefined
+      const existingRow = existing ? childRow(task, existing) : undefined
       const streamedAlready = existingRow?.subagent?.observability === 'streamed'
       const cancelled = action.status === 'failed' && this.runs.get(task.summary.id)?.cancelRequested === true
       const mappedState: SubagentUpdate['state'] =
@@ -12259,7 +11535,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       )
       if (action.async && action.status === 'running' && run && !run.reactivePhase) {
         run.subagentLastParentAt = this.clock()
-        if (run.awaitingSubagents !== undefined) run.awaitingSubagents = this.activeAsyncChildren(task, live).length || undefined
+        if (run.awaitingSubagents !== undefined) run.awaitingSubagents = activeAsyncChildren(task, live).length || undefined
         this.startInPromptSubagentPoll(run, live)
       }
       return true
@@ -12269,8 +11545,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const target = childrenOfParent().find(
         item => item.nativeSessionId === action.targetId || item.acpSessionId.toLowerCase() === action.targetId,
       )
-      if (!target || !this.childRow(task, target)?.subagent) return false
-      const row = this.editableChildRow(task, target)!
+      if (!target || !childRow(task, target)?.subagent) return false
+      const row = editableChildRow(task, target)!
       target.textStep = undefined
       upsertStep(row, {
         id: `followup:${task.acp.turnSeq}:${fields.toolCallId}`,
@@ -12290,7 +11566,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         target.status = 'running'
         if (run && !run.reactivePhase) {
           run.subagentLastParentAt = this.clock()
-          if (run.awaitingSubagents !== undefined) run.awaitingSubagents = this.activeAsyncChildren(task, live).length || undefined
+          if (run.awaitingSubagents !== undefined) run.awaitingSubagents = activeAsyncChildren(task, live).length || undefined
           this.startInPromptSubagentPoll(run, live)
         }
       }
@@ -12309,14 +11585,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
         target.stopping = true
         continue
       }
-      const row = this.editableChildRow(task, target)
+      const row = editableChildRow(task, target)
       delete target.stopping
       target.ended = true
       target.status = 'cancelled'
       if (row)
         patchSubagent(row, { sessionId: target.acpSessionId, state: { state: 'idle', stopReason: 'cancelled' } }, this.redact, this.now())
     }
-    if (action.settled && run && !run.reactivePhase && run.awaitingSubagents && !this.activeAsyncChildren(task, live).length) {
+    if (action.settled && run && !run.reactivePhase && run.awaitingSubagents && !activeAsyncChildren(task, live).length) {
       delete run.awaitingSubagents
       if (run.activity.phase === 'tool' && run.activity.toolName === 'subagent' && !this.hasOpenInteraction(run)) {
         this.working(run)
@@ -12349,21 +11625,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     if (prefix !== undefined || state.judged || state.awaiting > 0 || state.decision) return
     if (state.blocked) {
-      if (state.blocked.source !== 'model' || this.modeTier(task)?.tier !== 'model') return
+      if (state.blocked.source !== 'model' || modeTier(this.context, task)?.tier !== 'model') return
       state.judged = { by, outcome: 'denied' }
       this.recordJudgement(task, state, 'denied', 'agent-report')
       return
     }
     const ran = state.status === 'completed' || (state.status === 'failed' && state.startedAt !== undefined)
-    if (!ran || this.modeTier(task)?.tier !== 'model') return
+    if (!ran || modeTier(this.context, task)?.tier !== 'model') return
     state.judged = { by, outcome: 'unasked' }
     this.recordJudgement(task, state, 'ran-unasked', 'no-ask-seen')
-  }
-
-  /** The tier of the mode the session is in now, when Latch knows it. */
-  private modeTier(task: AcpTask) {
-    const mode = this.modeOption(task)?.currentValue ?? this.expectedMode(task)
-    return mode === undefined ? undefined : this.profile?.modeTiers?.[mode]
   }
 
   /** The record of one judged call. The turn stops when it cannot be written: such a call never goes unrecorded. */
@@ -12379,7 +11649,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       type: 'tool-judged',
       sessionId: taskId,
       callHash: sha256Hex(state.id),
-      modeHash: sha256Hex(this.modeOption(task)?.currentValue ?? this.expectedMode(task) ?? ''),
+      modeHash: sha256Hex(modeOption(task)?.currentValue ?? expectedMode(this.context, task) ?? ''),
       kind: toolKind(state.kind) ?? 'other',
       outcome,
       source,
@@ -12430,12 +11700,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const memberId = codexRoot ? sha256Hex(JSON.stringify([task.summary.id, codexRoot, update.sessionId])) : undefined
     const rowId = memberId ? `subagent:${memberId}` : undefined
     // Keep the true parent for routing, even when a deep delegation is displayed at the top level.
-    const holder = parent && parent.depth < MAX_DEPTH ? this.childRow(task, parent) : undefined
+    const holder = parent && parent.depth < MAX_DEPTH ? childRow(task, parent) : undefined
     const siblings = holder?.subagent?.steps ?? task.messages
     let child = live.children.get(update.sessionId)
     const existingRow = memberId
       ? child
-        ? this.childRow(task, child)
+        ? childRow(task, child)
         : siblings.find(item => item.id === rowId || item.subagent?.team?.memberId === memberId)
       : undefined
     if (evidence && !existingRow && !evidence.parentTurnId && (!evidence.childTurnId || evidence.recovered)) return
@@ -12480,7 +11750,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (update.capabilities !== undefined) child.cancellable = !!update.capabilities?.cancel
       if (child.stopping && (update.state?.state === 'idle' || update.state?.state === 'unknown'))
         this.childStopped(task, child, update.state.state === 'idle')
-      const shown = this.editableChildRow(task, child)
+      const shown = editableChildRow(task, child)
       if (shown) {
         if (evidence?.recovered && shown.subagent?.status && shown.subagent.status !== 'unknown') delete update.state
         const effectiveUpdate = update.observability === undefined ? { ...update, observability: 'streamed' as const } : update
@@ -12515,7 +11785,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       live.children.set(update.sessionId, child)
     }
     if (existingRow) {
-      const row = this.editableChildRow(task, child)!
+      const row = editableChildRow(task, child)!
       if (evidence?.recovered && row.subagent?.status && row.subagent.status !== 'unknown') delete update.state
       patchSubagent(row, update, this.redact, this.now())
       this.addTeamEvidence(row, evidence, memberId, task, run)
@@ -12537,7 +11807,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     child.messageId = row.id
     if (holder) {
       parent!.textStep = undefined
-      upsertStep(this.editableChildRow(task, parent!)!, row)
+      upsertStep(editableChildRow(task, parent!)!, row)
     } else {
       if (run?.segment) this.settleSegment(run, task, 'completed')
       task.messages.push(row)
@@ -12647,7 +11917,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     delete child.stopping
     if (!idle) return
     const at = this.now()
-    const row = this.editableChildRow(task, child)
+    const row = editableChildRow(task, child)
     for (const state of child.tools.values()) if (!state.awaiting && settleTool(state, at) && row) upsertStep(row, toolMessage(state))
     for (const state of child.loose.values()) if (!state.awaiting) settleTool(state, at)
   }
@@ -12659,7 +11929,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private childMode(task: AcpTask, child: Child, value: string): void {
     const taskId = task.summary.id
     if (task.acp.drift || this.quiet.has(taskId)) return
-    const expected = this.expectedMode(task) ?? this.modeOption(task)?.currentValue
+    const expected = expectedMode(this.context, task) ?? modeOption(task)?.currentValue
     const changes = this.changes.get(taskId)
     const allowed = changes?.size ? [expected, ...[...changes].flatMap(change => change.allowed)] : [expected]
     if (allowed.some(mode => ['neutral', 'stricter'].includes(classifyMode(this.profile, mode, value)))) return
@@ -12671,7 +11941,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
    * than the session has. A mode switch is judged by the mode it switches to (`childOffer`).
    */
   private childBlockedByPlan(task: AcpTask, kind: string | undefined): boolean {
-    const expected = this.expectedMode(task)
+    const expected = expectedMode(this.context, task)
     if (expected === undefined || this.profile?.modeTiers?.[expected]?.tier !== 'plan') return false
     return kind !== 'switch_mode' && !LOOKING_KINDS.has(kind ?? '')
   }
@@ -12683,7 +11953,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
    */
   private childOffer(task: AcpTask, kind: string | undefined, visible: PermissionOption[]): PermissionOption[] {
     const blocked = this.childBlockedByPlan(task, kind)
-    const expected = this.expectedMode(task)
+    const expected = expectedMode(this.context, task)
     return visible.filter(option => {
       if (option.kind !== 'allow_once') return true
       if (blocked) return false
@@ -12695,36 +11965,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
     })
   }
 
-  private childRow(task: AcpTask, child: Child): StoredRow | undefined {
-    if (!child.messageId) return undefined
-    const rows = child.parent && child.depth <= MAX_DEPTH ? this.childRow(task, child.parent)?.subagent?.steps : task.messages
-    if (!rows) return undefined
-    const cached = child.rowIndex === undefined ? undefined : rows[child.rowIndex]
-    if (cached?.id === child.messageId) return cached
-    child.rowIndex = rows.findLastIndex(item => item.id === child.messageId)
-    return rows[child.rowIndex]
-  }
-
-  /** `childRow` to edit now: a nested row is copied with the rows that hold it, and the steps beside it stay the same objects. */
-  private editableChildRow(task: AcpTask, child: Child): RowDraft | undefined {
-    if (!this.childRow(task, child)) return undefined
-    const holder = child.parent && child.depth <= MAX_DEPTH ? this.editableChildRow(task, child.parent)! : undefined
-    return editableRow(holder ? editableSteps(holder) : task.messages, child.rowIndex!)
-  }
-
-  /** Top-level index in `task.messages` containing `child`'s subagent tree, or undefined if not resolved. */
-  private topChildIndex(task: AcpTask, child: Child): number | undefined {
-    let top = child
-    while (top.parent && top.depth <= MAX_DEPTH) top = top.parent
-    const row = this.childRow(task, top)
-    return row && top.rowIndex !== undefined && task.messages[top.rowIndex] === row ? top.rowIndex : undefined
-  }
-
   /** What a subagent reports on its own session: its reply, its calls and its own subagents. Its reasoning is not kept. */
   private onChildUpdate(live: Live, child: Child, raw: { sessionUpdate: string }): void {
     const task = this.state.tasks[child.taskId]
     if (!task) return
-    const row = this.editableChildRow(task, child)
+    const row = editableChildRow(task, child)
     // Masked as the session's own updates are (`onUpdate`): a subagent may echo a Latch MCP server's secret too.
     const update = maskKnownSecretsIn(this.selection.profile?.normalizeUpdate?.(raw) ?? raw)
     const candidate = this.runs.get(child.taskId)
@@ -12881,7 +12126,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       run.lastEventAt = this.clock()
       if (run.segment) this.settleSegment(run, task, 'completed')
     }
-    const row = child && this.editableChildRow(task, child)
+    const row = child && editableChildRow(task, child)
     const now = this.now()
     toolCall = reportedToolFields(toolCall, this.selection.profile?.wire)
     const state = child ? childCall(child, row, toolCall, now) : this.toolState(task, toolCall.toolCallId)
@@ -12928,7 +12173,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       task.messages.push({
         id: randomUUID(),
         role: 'system',
-        text: `已自动拒绝：${this.accountName(live.account)} 只提供会持久保存的选项或未知选项，Latch 不提供。`,
+        text: `已自动拒绝：${accountName(this.context, live.account)} 只提供会持久保存的选项或未知选项，Latch 不提供。`,
         createdAt: this.now(),
       })
       this.touch(task)
@@ -12949,7 +12194,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       toolName: toolLabel(state),
       // A subagent's call is no row of the session's own, so nothing links to it there.
       ...(child ? { subagent: row?.subagent?.title ?? child.title } : { toolCallId: state.id.slice('tool:'.length) }),
-      reason: clip(toolTitle || `${this.accountName(live.account)} 请求执行一项操作`, 1000),
+      reason: clip(toolTitle || `${accountName(this.context, live.account)} 请求执行一项操作`, 1000),
       ...(detail.input !== undefined ? { arguments: detail.input } : {}),
       requestedAt: this.now(),
       options: state.simulatorInput ? simulatorInputOptions(options) : options,
@@ -13015,7 +12260,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const task = this.state.tasks[permission.taskId]
     this.runs.get(permission.taskId)?.clock.closeWait(permission.approval.id)
     if (task) {
-      const row = permission.child ? this.editableChildRow(task, permission.child) : undefined
+      const row = permission.child ? editableChildRow(task, permission.child) : undefined
       if (row) upsertStep(row, toolMessage(permission.tool))
       else if (!permission.child) this.upsert(task, toolMessage(permission.tool))
       const run = this.runs.get(permission.taskId)
@@ -13201,7 +12446,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.state.catalogue = this.withWirePerModel(
       startCatalogue(this.state.catalogue, {
         options,
-        isMode: option => this.isModeOption(task, option),
+        isMode: option => isModeOption(task, option),
         startMode: this.profile?.expectedMode,
         definitionHash,
         launchHash: task.acp.launchHash,
@@ -13239,7 +12484,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         currentValue: entry.model,
         options: [{ value: entry.model, name: entry.model }],
       }
-      perModel = withModelOptions(perModel, [modelOption, ...this.withLaunchThinking(configFromOptions(entry.options))])
+      perModel = withModelOptions(perModel, [modelOption, ...withLaunchThinking(this.context, configFromOptions(entry.options))])
     }
     return { ...catalogue, perModel }
   }

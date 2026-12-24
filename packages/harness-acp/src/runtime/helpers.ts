@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto'
 import type { DriverTaskSummary, PlanEntry } from '@latch-code/protocol'
 import type { ToolState } from '../mapping.ts'
 import type { ToolFields } from '../protocol.ts'
-import { editableRow, type StoredRow } from '../rows.ts'
-import { settleSubagent, unsettled } from '../subagents.ts'
+import { editableRow, type RowDraft, type StoredRow } from '../rows.ts'
+import { editableSteps, MAX_DEPTH, settleSubagent, unsettled, type Child } from '../subagents.ts'
 import { OUTPUT_FIELDS, type AcpTask, type Live } from './types.ts'
 
 export function digest(value: unknown): string {
@@ -114,4 +114,40 @@ export function previousTurnPlan(messages: readonly StoredRow[], beforeMessageId
     if (message.role === 'user' && !message.steered && message.turn?.plan?.length) return message.turn.plan
   }
   return undefined
+}
+
+export function childRow(task: AcpTask, child: Child): StoredRow | undefined {
+  if (!child.messageId) return undefined
+  const rows = child.parent && child.depth <= MAX_DEPTH ? childRow(task, child.parent)?.subagent?.steps : task.messages
+  if (!rows) return undefined
+  const cached = child.rowIndex === undefined ? undefined : rows[child.rowIndex]
+  if (cached?.id === child.messageId) return cached
+  child.rowIndex = rows.findLastIndex(item => item.id === child.messageId)
+  return rows[child.rowIndex]
+}
+
+/** `childRow` to edit now: a nested row is copied with the rows that hold it, and the steps beside it stay the same objects. */
+export function editableChildRow(task: AcpTask, child: Child): RowDraft | undefined {
+  if (!childRow(task, child)) return undefined
+  const holder = child.parent && child.depth <= MAX_DEPTH ? editableChildRow(task, child.parent)! : undefined
+  return editableRow(holder ? editableSteps(holder) : task.messages, child.rowIndex!)
+}
+
+/** Top-level index in `task.messages` containing `child`'s subagent tree, or undefined if not resolved. */
+export function topChildIndex(task: AcpTask, child: Child): number | undefined {
+  let top = child
+  while (top.parent && top.depth <= MAX_DEPTH) top = top.parent
+  const row = childRow(task, top)
+  return row && top.rowIndex !== undefined && task.messages[top.rowIndex] === row ? top.rowIndex : undefined
+}
+
+export function activeAsyncChildren(task: AcpTask, live: Live): Child[] {
+  const seen = new Set<Child>()
+  for (const child of live.children.values()) {
+    if (child.taskId !== task.summary.id || child.parent || !child.async || child.ended) continue
+    const row = childRow(task, child)
+    const status = row ? row.subagent?.status : child.status
+    if (status === 'running' || status === 'waiting') seen.add(child)
+  }
+  return [...seen]
 }

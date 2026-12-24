@@ -1,6 +1,6 @@
 # @latch-code/harness-acp
 
-`createAcpAgentPlugin` 注册 Driver。`src/runtime.ts` 管会话/指纹/权限，`wires/` 进程，`protocol.ts` ACP v1。
+`createAcpAgentPlugin` 注册 Driver。`src/runtime*` 管会话/指纹/权限，`wires/` 进程，`protocol.ts` ACP v1。
 
 Node，依赖 `@latch-code/{protocol,sdk,core}`（core 限 `./node-kit`、`./file-tracking`、`./run-end`）、`zod`。`@cursor/sdk` 限运行器进程。仅 Host 经 `src/index.ts` 引用。
 
