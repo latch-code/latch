@@ -1,8 +1,10 @@
 import type {
   AttachmentCapabilities,
   ChangeList,
+  ChangeTotals,
   FileDirectoryListing,
   GitDeliveryState,
+  GitPrFollow,
   GitPrState,
   ProjectFolderBranches,
   ReviewNoteList,
@@ -102,6 +104,9 @@ export interface CachedFileTree {
 
 export const workbenchDeliveryCache = new SessionLru<WorkbenchDeliveryEntry>(64, { sessionKey: secondSegment })
 export const changeListCache = new SessionLru<ChangeList>(64, { sessionKey: firstSegment })
+/** What the changes panel last counted, and what the followed PR last told: a session opened again is drawn with them. */
+export const changesTotalsCache = new SessionLru<ChangeTotals>(64, { sessionKey: firstSegment })
+export const prNoticeCache = new SessionLru<NonNullable<GitPrFollow['notice']>>(32, { sessionKey: firstSegment })
 export const turnListCache = new SessionLru<TurnChanges[]>(48, { sessionKey: firstSegment })
 export const deliveryStateCache = new SessionLru<GitDeliveryState>(32, { sessionKey: firstSegment })
 export const prStateCache = new SessionLru<GitPrState>(32, { sessionKey: firstSegment })
@@ -153,6 +158,7 @@ export function forgetSessionCache(sessionId: string): void {
 export function forgetSessionChangesCache(sessionId: string): void {
   changesWrites.set(sessionId, writesOf(sessionId) + 1)
   changeListCache.deleteByPrefix(`${sessionId}\0`)
+  changesTotalsCache.forgetSession(sessionId)
   turnListCache.delete(sessionId)
   deliveryStateCache.delete(sessionId)
   workbenchDeliveryCache.forgetSession(sessionId)

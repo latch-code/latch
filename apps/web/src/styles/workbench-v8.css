@@ -90,7 +90,8 @@
   padding: var(--sp-4) var(--sp-12) var(--sp-12);
 }
 @media (max-width: 1023.98px) {
-  .sidebar.is-open .sidebar-body {
+  /* Shut or open alike: it slides away as it stood. */
+  .sidebar .sidebar-body {
     padding-top: 0;
   }
 }
@@ -359,6 +360,10 @@
 .sidebar .session-item-main {
   height: max(var(--touch), calc(2 * var(--density-row) + var(--sp-10)));
   padding: var(--sp-4) var(--sp-8);
+}
+/* The place of a row not laid out yet, so the list does not settle once it is. */
+.sidebar .session-entry:not([data-leaving], .other-computers *) {
+  contain-intrinsic-block-size: auto max(var(--touch), calc(2 * var(--density-row) + var(--sp-10)));
 }
 .sidebar .session-meta {
   display: none;

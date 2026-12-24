@@ -25,13 +25,15 @@ export function workbenchPanes(shell: ShellState) {
   // `.titlebar-lead` right above the sidebar it controls; `WorkbenchPanes` holds only bottom/right workspace panes.
   const code = shell.route.entry === 'sessions' && !shell.board
   const right = code && !shell.phone && (shell.route.start ? shell.homeInspector : Boolean(shell.summary || shell.canBrowseFiles))
-  return { terminal: shell.canTerminal, right }
+  // The start page without a panel of its own keeps the toggle's place: a session opened from it moves nothing beside it.
+  const rightPlace = !right && code && !shell.phone && shell.route.start
+  return { terminal: shell.canTerminal, right, rightPlace }
 }
 
 export function WorkbenchPanes({ shell }: { shell: ShellState }) {
   useShortcutBindings()
   const panes = workbenchPanes(shell)
-  if (!panes.terminal && !panes.right) return null
+  if (!panes.terminal && !panes.right && !panes.rightPlace) return null
   const desktop = currentShell() !== null
   const panelOpen = (shell.columnOpen && !shell.profileColumn) || (shell.pageMode && shell.infoPage && !shell.route.start)
   return (
@@ -65,6 +67,7 @@ export function WorkbenchPanes({ shell }: { shell: ShellState }) {
           onClick={event => shell.togglePanel(event.detail === 0)}
         />
       )}
+      {panes.rightPlace && <span className="workbench-pane-place" aria-hidden="true" />}
     </div>
   )
 }

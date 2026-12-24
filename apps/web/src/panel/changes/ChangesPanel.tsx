@@ -960,8 +960,9 @@ function ReadableChanges({
     if (list?.base) setBase(list.base)
   }, [list?.base])
   useEffect(() => {
-    onTotals?.(list?.totals)
-  }, [list?.totals, onTotals])
+    // While a list is read its last totals stand; one that cannot be read has none.
+    if (list || failure) onTotals?.(list?.totals)
+  }, [list, failure, onTotals])
   // A link from the conversation goes to its turn and file, and the file opens.
   useLasting(() => {
     if (!target) return

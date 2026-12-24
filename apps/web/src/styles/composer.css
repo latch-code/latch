@@ -728,6 +728,9 @@ button.prompt-chip {
 .composer-permission:not([data-amber]) {
   padding: 0 var(--sp-6);
 }
+.composer-permission[data-awaited] {
+  visibility: hidden;
+}
 .composer-permission > svg,
 .composer-permission > .ui-spinner {
   color: var(--muted);

@@ -46,12 +46,16 @@ export function ComposerPermission({
   permission,
   submitted,
   named = false,
+  awaited = false,
 }: {
   permission: ComposerPermissionState | undefined
   submitted?: { view: PermissionView; hint: string } | undefined
   /** A session not started yet: the mode is named beside its glyph whatever it is. */
   named?: boolean
+  /** The session's detail, which tells its mode, is still being read: the control keeps its place, empty. */
+  awaited?: boolean
 }) {
+  if (awaited) return <span className="chip composer-permission" data-awaited="" aria-hidden="true" />
   const view = submitted?.view ?? permission?.view
   if (!view)
     return (

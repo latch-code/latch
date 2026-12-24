@@ -111,7 +111,14 @@ function fillsPane(scroller: HTMLElement): boolean {
  * (docs/STREAMING.md#分段读取历史). A slow first page fills in above an already readable tail. Once the pane is full,
  * at most three more pages are read before the next gesture. A failed read reveals the rows held and offers a retry.
  */
-export function useOlderHistory(detail: TaskDetail | null, reading: Reading, visible: boolean, authority: string) {
+export function useOlderHistory(
+  detail: TaskDetail | null,
+  reading: Reading,
+  visible: boolean,
+  authority: string,
+  /** The rows were here when the session was opened: they are drawn with the click, and what precedes them fills in above. */
+  held = false,
+) {
   const sessionId = detail?.summary.id ?? null
   const older = holdsOlder(detail)
   const start = detail?.history?.start
@@ -142,13 +149,18 @@ export function useOlderHistory(detail: TaskDetail | null, reading: Reading, vis
     if (!preparing || sessionId === null) return undefined
     // One deadline per opening, independent of how many pages or stream updates arrive meanwhile. Keep this alignment
     // for the visit even if the last page is still short: jumping to the top would move the words under the reader.
-    const timer = setTimeout(() => {
+    const present = () => {
       if (waits.current !== sessionId) return
       presented.current = sessionId
       setAligned(sessionId)
-    }, FIRST_FILL_MS)
+    }
+    if (held) {
+      present()
+      return undefined
+    }
+    const timer = setTimeout(present, FIRST_FILL_MS)
     return () => clearTimeout(timer)
-  }, [preparing, sessionId])
+  }, [preparing, sessionId, held])
 
   useLayoutEffect(() => {
     if (!visible || !refreshing || sessionId === null || load.loading) return
@@ -276,14 +288,31 @@ export function usePrintWholeHistory(detail: Held | null, onFailed: (text: strin
   }, [sessionId, older])
 }
 
-/** The top of a transcript that holds only its newest pages: the same height whether it waits, reads or failed. */
-const OLDER_SKELETON_TURNS: ReadonlyArray<{ bubble: string; lines: readonly string[] }> = [
+const SKELETON_TURNS: ReadonlyArray<{ bubble: string; lines: readonly string[] }> = [
   { bubble: '44%', lines: ['78%', '54%'] },
   { bubble: '30%', lines: ['86%', '68%', '42%'] },
   { bubble: '36%', lines: ['84%', '62%'] },
   { bubble: '52%', lines: ['90%', '74%', '48%'] },
 ]
 
+/** Turns not read yet, in the column the read ones stand in. */
+export function SkeletonTurns() {
+  return SKELETON_TURNS.map((turn, index) => (
+    <div key={index} className="older-history-turn">
+      <div className="older-history-bubble">
+        <Skeleton width={turn.bubble} height={36} />
+      </div>
+      <div className="older-history-lines">
+        <Skeleton width={88} height={16} />
+        {turn.lines.map((width, line) => (
+          <Skeleton key={line} width={width} height={18} />
+        ))}
+      </div>
+    </div>
+  ))
+}
+
+/** The top of a transcript that holds only its newest pages: the same height whether it waits, reads or failed. */
 export function OlderHistoryRow({ detail, reserved = false }: { detail: Held; reserved?: boolean }) {
   const load = useHistoryLoad(detail.summary.id)
   if (!holdsOlder(detail)) return null
@@ -292,19 +321,7 @@ export function OlderHistoryRow({ detail, reserved = false }: { detail: Held; re
     <>
       {reserved && load.loading && (
         <div className="older-history-fill" aria-hidden="true">
-          {OLDER_SKELETON_TURNS.map((turn, index) => (
-            <div key={index} className="older-history-turn">
-              <div className="older-history-bubble">
-                <Skeleton width={turn.bubble} height={36} />
-              </div>
-              <div className="older-history-lines">
-                <Skeleton width={88} height={16} />
-                {turn.lines.map((width, line) => (
-                  <Skeleton key={line} width={width} height={18} />
-                ))}
-              </div>
-            </div>
-          ))}
+          <SkeletonTurns />
         </div>
       )}
       <div className="older-history" data-older-history="" role="status" aria-live="polite">

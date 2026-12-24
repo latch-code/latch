@@ -37,7 +37,10 @@ export interface PerfAgent {
 export type HostCommand =
   /** Before the measured run: registers the agent, has it create one session, and closes the Host. */
   | { type: 'prepare'; directories: HostDirectories; agent: PerfAgent; draft: boolean }
-  | { type: 'start'; directories: HostDirectories; dataScope: DataScope; profile: ProfileOptions }
+  /** `uiDir`: the built page it serves, for a browser; none otherwise. */
+  | { type: 'start'; directories: HostDirectories; dataScope: DataScope; profile: ProfileOptions; uiDir?: string }
+  /** A one-time invitation for a browser on loopback, as `latch pair` makes one. */
+  | { type: 'invite' }
   /** A window opened while another is open is one step of it, measured alone; only the outer one has a profile. */
   | { type: 'open-window'; name?: string }
   | { type: 'close-window' }
@@ -199,14 +202,15 @@ async function prepare(directories: HostDirectories, agent: PerfAgent, draft: bo
   }
 }
 
-async function start(directories: HostDirectories, dataScope: DataScope, profile: ProfileOptions): Promise<StartResult> {
+async function start(directories: HostDirectories, dataScope: DataScope, profile: ProfileOptions, uiDir?: string): Promise<StartResult> {
   profiling = profile
   const memoryBeforeStart = memory()
   let startedAt = 0
   testHost = await startTestHost({
     ...directories,
-    // Never a page this checkout happens to have built, and no catalog written on the clock: `prepare` left one here.
-    uiDir: undefined,
+    // Never a page this checkout happens to have built unless it was asked for, and no catalog written on the clock:
+    // `prepare` left one here.
+    uiDir,
     officialCatalog: false,
     // The fixture calls this last before it starts the Host.
     seed: async () => {
@@ -325,7 +329,9 @@ async function run(command: HostCommand): Promise<unknown> {
         await close()
       }
     case 'start':
-      return start(command.directories, command.dataScope, command.profile)
+      return start(command.directories, command.dataScope, command.profile, command.uiDir)
+    case 'invite':
+      return testHost!.invite(undefined, 'loopback-tcp')
     case 'open-window':
       return openWindow(command.name)
     case 'close-window':

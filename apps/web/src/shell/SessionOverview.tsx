@@ -1,10 +1,10 @@
-import { useMemo, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { currentTurnPlan, earlierFacts, readsProjectFiles, type TaskSummary } from '@latch-code/protocol'
 import { useWholeHistory } from '../core/sessionHistory.ts'
 import { Button, Icon, BranchGlyph, PullRequestGlyph, LockGlyph, WarningGlyph, Tooltip, type IconComponent } from '@latch-code/ui'
 import { overviewAgents } from './overviewAgents.ts'
 import { OverviewChangesSection } from './OverviewChangesSection.tsx'
-import { OverviewAgentSection } from './OverviewAgentSection.tsx'
+import { AGENT_PREVIEW_ROWS, OverviewAgentSection } from './OverviewAgentSection.tsx'
 import { OverviewPendingSection, OverviewPlanSection, OverviewProjectSection, OverviewSessionSection } from './SessionOverviewMeta.tsx'
 import { BranchName } from '../components/MiddleEllipsis.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -118,12 +118,22 @@ export function SessionOverview({ shell, summary }: { shell: ShellState; summary
     && !shell.route.start
     && !shell.board
     && (shell.pageMode ? shell.infoPage : shell.columnOpen)
-  // The roster is every agent the session ever started: with the panel shown, older turns are read for it, unless the
-  // Host says none of them started one.
-  useWholeHistory(detail, panelActive && earlierFacts(detail).subagents !== 0)
+  const earlierAgents = earlierFacts(detail).subagents
   const roster = useMemo(
     () => overviewAgents(summary.id, shell.snapshot.teams, detail?.messages ?? [], detail?.approvals ?? []),
     [summary.id, shell.snapshot.teams, detail?.messages, detail?.approvals],
+  )
+  // The roster is every agent the session ever started, and the newest stand first. Older turns are read for it only for
+  // what the newest cannot tell: all of them once asked for, too few to fill the short list, or one that may still run.
+  const [allAgents, setAllAgents] = useState(false)
+  useWholeHistory(
+    detail,
+    panelActive
+      && earlierAgents !== 0
+      && (allAgents
+        || roster.children.length < AGENT_PREVIEW_ROWS
+        || summary.status === 'running'
+        || summary.status === 'waiting-approval'),
   )
   const showConversation = () => {
     shell.showView('chat')
@@ -177,9 +187,13 @@ export function SessionOverview({ shell, summary }: { shell: ShellState; summary
       {label}
     </Button>
   )
-  // A folder without Git has nothing to deliver, and what this device may not read is already said once above.
+  // A folder without Git has nothing to deliver, and what this device may not read is already said once above. Until the
+  // first read says which it is, the branch the session list names does.
   const showDelivery =
-    readsProjectFiles(shell.snapshot.device.dataScope) && (!shell.canDeliver || !!failure || entry?.notApplicable !== 'not-repository')
+    readsProjectFiles(shell.snapshot.device.dataScope)
+    && (!shell.canDeliver
+      || !!failure
+      || (entry ? entry.notApplicable !== 'not-repository' : (summary.branch ?? summary.worktree?.branch) !== undefined))
   const project = shell.catalog ? projectOf(summary, shell.catalog.workspaces) : undefined
   const canReadBranches =
     connected
@@ -188,10 +202,13 @@ export function SessionOverview({ shell, summary }: { shell: ShellState; summary
     && readsProjectFiles(shell.snapshot.device.dataScope)
   const activeRun = connected && (summary.status === 'running' || summary.status === 'waiting-approval')
   const overviewPlan = useMemo(() => (detail ? currentTurnPlan(detail.messages, detail.plan) : undefined), [detail])
+  // The agents, the plan and the changes come with the detail and stand first: drawn without them, the rest would be
+  // pushed down a moment later.
+  if (!detail && !shell.sessionError) return <div className="session-overview" aria-busy="true" />
   return (
     <div className="session-overview">
       <OverviewAgentSection team rows={roster.members} {...agentSection} />
-      <OverviewAgentSection rows={roster.children} {...agentSection} />
+      <OverviewAgentSection rows={roster.children} unread={earlierAgents} onShowAll={() => setAllAgents(true)} {...agentSection} />
       <OverviewPendingSection
         approvals={approvals}
         questions={detail?.questions ?? []}

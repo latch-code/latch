@@ -41,13 +41,6 @@
 .message-user + :is(.turn-reply, .code-side-answer) {
   margin-top: var(--sp-32);
 }
-.transcript-skeleton .turn-reply {
-  display: grid;
-  gap: var(--sp-8);
-}
-.transcript-skeleton .message-user > .ui-skeleton {
-  border-radius: var(--r-16) var(--r-16) var(--r-4) var(--r-16);
-}
 
 /*
  * Arrival, only for what the page saw appear (never on a load, a reconnect or a session switch): the person's bubble
@@ -1404,6 +1397,9 @@
   padding: var(--sp-6) var(--sp-8) var(--sp-6) var(--sp-12);
   font-size: var(--fs-ui);
   line-height: var(--lh-ui);
+}
+.changed-files-head[data-counting] > :is(.changed-files-inline, .changed-files-toggle, .changed-files-why, .ui-button) {
+  visibility: hidden;
 }
 .changed-files-title {
   color: var(--ink);

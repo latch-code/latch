@@ -16,7 +16,7 @@ import { FORK_CONTINUATION_PROMPT, forkSource } from '../forkChoice.ts'
 import { APPROVAL_COPY, RECOVERY_COPY } from '../core/securityCopy.ts'
 import { FindBar } from '../components/FindBar.tsx'
 import { OPENING_HOLD_MS, useOpeningReferences } from '../components/FileReferences.tsx'
-import { OlderHistoryRow, useFindWholeHistory, useOlderHistory, usePrintWholeHistory } from './OlderHistory.tsx'
+import { OlderHistoryRow, SkeletonTurns, useFindWholeHistory, useOlderHistory, usePrintWholeHistory } from './OlderHistory.tsx'
 import { RebuildLostDialog } from '../history/RebuildLost.tsx'
 import { Banner } from '../components/Banner.tsx'
 import { JumpLatest } from '../components/JumpLatest.tsx'
@@ -34,13 +34,12 @@ import {
   FolderGlyph,
   Hint,
   InlineNotice,
-  Skeleton,
   HistoryGlyph,
   ShieldAlertGlyph,
   type BackdropKind,
   type BackdropLevel,
 } from '@latch-code/ui'
-import { PrFollowNotice } from '../panel/delivery/PrFollow.tsx'
+import { PrFollowNotice, usePrFollowNotice } from '../panel/delivery/PrFollow.tsx'
 import { ConnectionBanners } from './ConnectionBanners.tsx'
 import { DEVICE_FAILURE_STEPS, OWNER_FAILURE_STEPS, SendingBubble, SessionComposer, takeFailureStep } from './SessionComposers.tsx'
 import type { FailureStep } from '../conversation/failureAction.ts'
@@ -112,7 +111,7 @@ const COPY = defineCopy(
   },
 )
 
-/** A typical first turn's bubble and reply in the same content column as the loaded transcript. */
+/** A newest page not here yet: whole turns down to where the latest reply ends, which is where one just opened lands. */
 function TranscriptSkeleton({ loading }: { loading: boolean }) {
   // The detail can arrive before we know whether its rows fill the pane. Retire the skeleton in the same
   // pre-paint pass that measures them, so a short tail keeps the existing announcement and fade.
@@ -123,14 +122,8 @@ function TranscriptSkeleton({ loading }: { loading: boolean }) {
   return (
     <div className="transcript-loading">
       <div className="transcript-skeleton" role="status" aria-label={SHELL_COPY.loadingTranscript}>
-        <div className="message-user">
-          <Skeleton width="48%" height={40} />
-        </div>
-        <div className="turn-reply">
-          <Skeleton width={88} height={16} />
-          <Skeleton width="89%" height={18} />
-          <Skeleton width="72%" height={18} />
-        </div>
+        <SkeletonTurns />
+        <SkeletonTurns />
       </div>
     </div>
   )
@@ -139,8 +132,11 @@ function TranscriptSkeleton({ loading }: { loading: boolean }) {
 /** Only an update the listing actually reports warrants waiting longer than the first quick check. */
 const CHANGED_SESSION_MS = 400
 
-/** A running turn can change before even the list hears about it. Let a fresh listing confirm a matching cache
- * while the detail is still in flight. Once drawn, the conversation stays visible through all later updates. */
+/**
+ * A session held from before that has moved on: drawn as it was, it would jump by what is new a moment later. A running
+ * turn can change before even the list hears about it, so a fresh listing confirms that one first. Every other session
+ * held is drawn with the click, and stays visible through all later updates.
+ */
 function useOpeningUpdate({ current, summary, harness, connection, snapshot, sessionError }: ShellState) {
   const held = current?.summary
   const id = held?.id
@@ -168,6 +164,13 @@ function useOpeningUpdate({ current, summary, harness, connection, snapshot, ses
     }
   }, [opening, hasChanged])
   return opening.before !== null
+}
+
+/** Whether the open session's detail was already here when it was opened: it is then drawn with the click, as it is. */
+function useHeldAtOpening(sessionId: string | null, held: boolean): boolean {
+  const [opened, setOpened] = useState({ sessionId, held })
+  if (opened.sessionId !== sessionId) setOpened({ sessionId, held })
+  return opened.sessionId === sessionId ? opened.held : held
 }
 
 /** Keep the document listener in a scope that has no reference to the transcript. */
@@ -286,6 +289,10 @@ export function ConversationView({
   const sideQuestionPage = visible && phone && sideQuestion !== undefined && !sideQuestion.minimized
   const showTranscript = (visible || (Boolean(starting) && !shell.settings)) && !sideQuestionPage
   const showBackdrop = showTranscript && backdrop !== 'off'
+  const { notice: prNotice, dismiss: dismissPrNotice } = usePrFollowNotice(
+    selectedId,
+    !starting && visible && !frozenAt && shell.canDeliver && readsProjectFiles(snapshot.device.dataScope),
+  )
   // Only a conversation in view marks a failed run opened: not under the start page, settings, a page or the board.
   const source = shell.itemReturn?.target
   const canMarkOpened = !source || (!source.messageId && !source.userMessageId) || (source.runId && current?.summary.runId === source.runId)
@@ -293,13 +300,15 @@ export function ConversationView({
   // Only the newest whole turns are read on opening; older ones as the reader nears the top, and all of them to find or print.
   // Rows read earlier stay while they are read again across a Host restart: the scope, not the instance, bounds them.
   // Resolve file chips and measure the tail in parallel. Neither should delay the other or blank the composer.
-  const preparingPaths = useOpeningReferences(selectedId, current, catalog?.features?.filePreview === true)
+  const heldAtOpening = useHeldAtOpening(selectedId, current !== null && current.summary.id === selectedId)
+  const awaitingPaths = useOpeningReferences(selectedId, current, catalog?.features?.filePreview === true)
+  const preparingPaths = awaitingPaths && !heldAtOpening
   const updating = useOpeningUpdate(shell)
   const {
     preparing: preparingHistory,
     refresh: historyRefresh,
     alignLatest,
-  } = useOlderHistory(current, reading, showTranscript && !starting, snapshotScope(snapshot))
+  } = useOlderHistory(current, reading, showTranscript && !starting, snapshotScope(snapshot), heldAtOpening)
   const projection = useTranscriptProjection(current, historyRefresh?.messages)
   const displayedHistory = historyRefresh ? historyRefresh.history : current?.history
   const delegationAccepted = selectedId !== null ? shell.delegation.acceptedForSession(selectedId) : undefined
@@ -1002,7 +1011,11 @@ export function ConversationView({
             <div className="genui-stage-layout">
               <div className="conversation">
                 {!starting && selectedId && !sideQuestionPage && <ExternalConversationHeader shell={shell} sessionId={selectedId} />}
-                <div className="transcript-shell" data-preparing={preparing || undefined} inert={sideQuestionPage || undefined}>
+                <div
+                  className="transcript-shell"
+                  data-preparing={preparing || undefined}
+                  data-pr-notice={prNotice ? '' : undefined}
+                  inert={sideQuestionPage || undefined}>
                   {!starting && visible && current && access.scopes.has('run') && !current.summary.archived && !submission.pending && (
                     <ReplyQuoteControl key={current.summary.id} sessionId={current.summary.id} insert={handleInsertReplyQuote} />
                   )}
@@ -1294,8 +1307,14 @@ export function ConversationView({
                       onOpen={id => choose(id)}
                     />
                   )}
-                  {!starting && selectedId && visible && !frozenAt && shell.canDeliver && readsProjectFiles(snapshot.device.dataScope) && (
-                    <PrFollowNotice key={selectedId} sessionId={selectedId} open={() => shell.showSurface({ kind: 'delivery' })} />
+                  {prNotice && (
+                    <PrFollowNotice
+                      notice={prNotice}
+                      onOpen={() => {
+                        dismissPrNotice()
+                        shell.showSurface({ kind: 'delivery' })
+                      }}
+                    />
                   )}
                   <div inert={sideQuestionPage || undefined}>
                     {!starting

@@ -2221,7 +2221,8 @@ export function useSessionController({
           : request && path && catalog?.features?.configReceipts === true
             ? await api<{ state: string; reason?: string }>(path)
             : undefined
-      const next = await api<TaskDetail>(`tasks/${encodeURIComponent(id)}`)
+      // Only its options are read, and every page of a session carries them.
+      const next = await api<TaskDetail>(`tasks/${encodeURIComponent(id)}?history=tail`)
       if (!request) setConfigFeedback(previous => (previous.has(id) ? new Map([...previous].filter(([key]) => key !== id)) : previous))
       else if (!settleShown(id, request, receipt?.state, next.config ?? [])) {
         // A turn that is running ends on its own; anything else may never settle, so the person may set it down.

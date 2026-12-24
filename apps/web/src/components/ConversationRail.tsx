@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { FocusEvent, KeyboardEvent, PointerEvent } from 'react'
+import type { CSSProperties, FocusEvent, KeyboardEvent, PointerEvent } from 'react'
 import { splitChangeNote, type Message } from '@latch-code/protocol'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { ownTextStart, type Turn } from '../conversation.ts'
@@ -310,7 +310,11 @@ export const ConversationRail = memo(function ConversationRail({
         keepCurrentInView()
       }}
       onKeyDown={keyDown}>
-      <div className="conversation-rail-track" ref={track} onWheel={dismiss}>
+      <div
+        className="conversation-rail-track"
+        ref={track}
+        style={earlierTurns > 0 ? ({ '--rail-earlier': earlierTurns } as CSSProperties) : undefined}
+        onWheel={dismiss}>
         {markers.map((marker, index) => (
           <button
             type="button"

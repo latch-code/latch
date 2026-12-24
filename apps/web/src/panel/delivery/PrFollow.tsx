@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { GitPrFollow, PrFollowRestriction } from '@latch-code/protocol'
 import { Button, SegmentedControl, WaitingGlyph } from '@latch-code/ui'
+import { prNoticeCache } from '../../core/sessionCache.ts'
 import { errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
 import { useApi } from '../../core/hostScope.tsx'
 import { defineCopy, formatNumber } from '../../core/i18n.ts'
@@ -148,25 +149,36 @@ export function noticeWords(notice: { comments: number; failures: number }): { c
   }
 }
 
-export function PrFollowNotice({ sessionId, open }: { sessionId: string; open: () => void }) {
+type Notice = NonNullable<GitPrFollow['notice']>
+
+/** What the followed PR of the session in view has to tell, and the press that puts it away for this visit. */
+export function usePrFollowNotice(sessionId: string | null, enabled: boolean): { notice?: Notice; dismiss: () => void } {
   const api = useApi()
-  const [notice, setNotice] = useState<GitPrFollow['notice']>()
-  const [dismissed, setDismissed] = useState('')
-  const controller = useRef<AbortController | undefined>(undefined)
+  const key = `${sessionId}\0${api.scope}`
+  const [held, setHeld] = useState(() => ({ key, notice: prNoticeCache.get(key), dismissed: '' }))
+  if (held.key !== key) setHeld({ key, notice: prNoticeCache.get(key), dismissed: '' })
   useEffect(() => {
+    if (!enabled || sessionId === null) return undefined
+    let controller: AbortController | undefined
+    const tell = (notice: Notice | undefined) => {
+      if (notice) prNoticeCache.set(key, notice)
+      else prNoticeCache.delete(key)
+      setHeld(before => (before.key === key ? { ...before, notice } : before))
+    }
     const load = async () => {
-      if (document.visibilityState !== 'visible' || controller.current) return
+      if (document.visibilityState !== 'visible' || controller) return
       const request = new AbortController()
-      controller.current = request
+      controller = request
       try {
-        const result = await api<{ follow: GitPrFollow | null }>(`tasks/${encodeURIComponent(sessionId)}/git/pr/follow`, {
+        const { follow } = await api<{ follow: GitPrFollow | null }>(`tasks/${encodeURIComponent(sessionId)}/git/pr/follow`, {
           signal: request.signal,
         })
-        if (!request.signal.aborted) setNotice(result.follow?.notice)
-      } catch {
-        if (!request.signal.aborted) setNotice(undefined)
+        if (!request.signal.aborted) tell(follow?.notice)
+      } catch (cause) {
+        // A read that did not get through says nothing new; one the Host refused takes back what it told.
+        if (!request.signal.aborted && !isUncertain(cause)) tell(undefined)
       } finally {
-        if (controller.current === request) controller.current = undefined
+        if (controller === request) controller = undefined
       }
     }
     void load()
@@ -175,16 +187,23 @@ export function PrFollowNotice({ sessionId, open }: { sessionId: string; open: (
     document.addEventListener('visibilitychange', visible)
     return () => {
       clearInterval(timer)
-      controller.current?.abort()
-      controller.current = undefined
+      controller?.abort()
       document.removeEventListener('visibilitychange', visible)
     }
-  }, [api, sessionId])
-  if (!notice || dismissed === notice.at) return null
+  }, [api, enabled, sessionId, key])
+  const dismiss = () => setHeld(before => ({ ...before, dismissed: before.notice?.at ?? '' }))
+  const notice = enabled && held.key === key && held.notice?.at !== held.dismissed ? held.notice : undefined
+  return { ...(notice ? { notice } : {}), dismiss }
+}
+
+/**
+ * Over the end of the conversation, above the input: it is read after the session is drawn, and moves nothing. The
+ * conversation takes `data-pr-notice` with it and scrolls that much further (layout.css).
+ */
+export function PrFollowNotice({ notice, onOpen }: { notice: Notice; onOpen: () => void }) {
   const words = noticeWords(notice)
   return (
-    // A pending notice above the input, in the composer's column like the other stops there.
-    <div className="composer-stop" data-tone="warn" role="status">
+    <div className="composer-stop pr-follow-notice" data-tone="warn" role="status">
       <WaitingGlyph size={14} aria-hidden="true" />
       <span>
         {COPY.notice}
@@ -197,12 +216,7 @@ export function PrFollowNotice({ sessionId, open }: { sessionId: string; open: (
         )}
         {notice.outcome && ` · ${COPY[notice.outcome]}`}
       </span>
-      <Button
-        size="xs"
-        onClick={() => {
-          setDismissed(notice.at)
-          open()
-        }}>
+      <Button size="xs" onClick={onOpen}>
         {COPY.open}
       </Button>
     </div>

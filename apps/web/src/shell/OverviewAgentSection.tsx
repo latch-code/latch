@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { HarnessInfo } from '@latch-code/protocol'
-import { Button, ChevronRightGlyph, Count, Icon, StatusWord } from '@latch-code/ui'
+import { Button, ChevronRightGlyph, Count, Icon, Skeleton, StatusWord } from '@latch-code/ui'
 import { SUBAGENT_STATUS } from '../components/SubagentRow.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { subagentTicker } from '../conversation.ts'
@@ -101,24 +101,31 @@ function AgentRow({
   )
 }
 
-const PREVIEW_ROWS = 4
+/** How many agents stand there before the rest is asked for. */
+export const AGENT_PREVIEW_ROWS = 4
 
 export function OverviewAgentSection({
   team,
   rows,
+  unread = 0,
+  onShowAll,
   harnesses,
   connected,
   actions,
 }: {
   team?: boolean
   rows: readonly OverviewAgent[]
+  /** Agents of older turns not read yet: counted, and their rows' places kept, so nothing below moves as they come. */
+  unread?: number
+  onShowAll?: () => void
   harnesses: readonly HarnessInfo[]
   connected: boolean
   actions: AgentActions
 }) {
   const [open, setOpen] = useState(true)
   const [showAll, setShowAll] = useState(false)
-  if (!rows.length) return null
+  const total = rows.length + unread
+  if (total === 0) return null
   const waiting = rows.filter(row => agentState(row) === 'waiting').length
   const active = rows.filter(row => ['starting', 'running'].includes(agentState(row) ?? '')).length
   const activity = waiting ? COPY.waiting(waiting) : active ? COPY.active(active) : undefined
@@ -128,7 +135,7 @@ export function OverviewAgentSection({
       <h3>
         <button type="button" className="overview-agents-heading" aria-expanded={open} onClick={() => setOpen(!open)}>
           {title}
-          <Count value={rows.length} />
+          <Count value={total} />
           <span className="overview-agents-activity">{connected && activity}</span>
           <Icon icon={ChevronRightGlyph} size={12} />
         </button>
@@ -136,13 +143,29 @@ export function OverviewAgentSection({
       {open && (
         <>
           <ul>
-            {(showAll ? rows : rows.slice(0, PREVIEW_ROWS)).map(row => (
+            {(showAll ? rows : rows.slice(0, AGENT_PREVIEW_ROWS)).map(row => (
               <AgentRow key={row.id} row={row} connected={connected} harnesses={harnesses} actions={actions} />
             ))}
+            {Array.from({ length: Math.min(AGENT_PREVIEW_ROWS, total) - rows.length }, (_, index) => (
+              <li key={index} className="overview-agent" aria-hidden="true">
+                <div className="overview-agent-line">
+                  <Skeleton width={14} height={14} />
+                  <span className="overview-agent-name">{'\u00A0'}</span>
+                  <span className="overview-agent-task">{'\u00A0'}</span>
+                </div>
+              </li>
+            ))}
           </ul>
-          {rows.length > PREVIEW_ROWS && (
-            <Button variant="ghost" size="xs" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
-              {showAll ? COPY.less : COPY.more(rows.length - PREVIEW_ROWS)}
+          {total > AGENT_PREVIEW_ROWS && (
+            <Button
+              variant="ghost"
+              size="xs"
+              aria-expanded={showAll}
+              onClick={() => {
+                if (!showAll) onShowAll?.()
+                setShowAll(!showAll)
+              }}>
+              {showAll ? COPY.less : COPY.more(total - AGENT_PREVIEW_ROWS)}
             </Button>
           )}
         </>

@@ -5,6 +5,8 @@ export interface TurnSummaryOptionsValue {
   undo: 'open' | 'read-only'
   /** No connection to the Host: nothing can be written, as the 改动 tab says too. */
   offline?: boolean
+  /** The session's records are still being read: which turns changed what is not known yet. */
+  unread?: boolean
   /** Reads the session's records and lists again: an undo changes what every turn can do. */
   refresh: () => void
 }

@@ -37,6 +37,18 @@
   align-items: center;
   gap: var(--sp-4);
 }
+/* An icon button's place (button.css), empty. */
+.workbench-pane-place {
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+@media (pointer: coarse) {
+  .workbench-pane-place {
+    width: 44px;
+    height: 44px;
+  }
+}
 .workbench-home {
   position: relative;
   grid-area: 2 / 2 / 3 / -1;

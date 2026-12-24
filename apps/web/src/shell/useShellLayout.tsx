@@ -1,5 +1,6 @@
 import { openControlWhenShown } from '../composer/ComposerControl.tsx'
 import { SessionDrafts } from '../core/sessionDrafts.ts'
+import { changesTotalsCache } from '../core/sessionCache.ts'
 import { appendCodeQuestion } from '../core/draftHandoff.ts'
 import { requestLeave } from '../preview/editDrafts.ts'
 import { codeSession } from '../board/items.ts'
@@ -1062,7 +1063,19 @@ export function useShellLayout({
   const [changesTarget, setChangesTarget] = useState<ChangesPanelTarget>()
   const [folderNavigation, setFolderNavigation] = useState(0)
   const [outputsTarget, setOutputsTarget] = useState<OutputsPanelTarget>()
-  const [changesTotals, setChangesTotals] = useState<ChangeTotals>()
+  // A session gone back to writes what the panel last counted in its first frame.
+  const totalsKey = `${selectedId}\0${contextKey}\0${fileAuthority}`
+  const [readTotals, setReadTotals] = useState(() => ({ key: totalsKey, totals: changesTotalsCache.get(totalsKey) }))
+  if (readTotals.key !== totalsKey) setReadTotals({ key: totalsKey, totals: changesTotalsCache.get(totalsKey) })
+  const changesTotals = readTotals.key === totalsKey ? readTotals.totals : undefined
+  const setChangesTotals = useCallback(
+    (totals: ChangeTotals | undefined) => {
+      if (totals) changesTotalsCache.set(totalsKey, totals)
+      else changesTotalsCache.delete(totalsKey)
+      setReadTotals({ key: totalsKey, totals })
+    },
+    [totalsKey],
+  )
   /**
    * The profile of the Agent in view, opened from its face or name (or a link to one of its sections): on wide windows
    * in the right panel's place, in turn with the panel's surfaces; on phones in a bottom sheet.
@@ -1097,7 +1110,6 @@ export function useShellLayout({
     setBrowserRequest(undefined)
     setChangesTarget(undefined)
     setOutputsTarget(undefined)
-    setChangesTotals(undefined)
   }, [contextKey, fileAuthority])
   const storedSidebar = preferences.sidebar.width ?? SIDEBAR_DEFAULT
   const sidebarWidth = clampSidebar(storedSidebar, windowWidth)

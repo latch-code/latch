@@ -121,19 +121,22 @@ function RecordedChanges({
   summary,
   choice,
   hasEarlier,
+  watched,
   fallback,
   onOpen,
 }: {
   summary: TaskSummary
   choice: Choice
   hasEarlier: boolean
+  /** What the session's own rows name: the list stands on it until the Host's record is read. */
+  watched: Pick<ReturnType<typeof observedTurn>, 'files' | 'choice'>
   fallback: ReactNode
   onOpen: Open
 }) {
   const { list, turns, failure } = useChanges(summary, choice)
   if (failure?.kind === 'turn-gone' || (!failure && list?.unavailable === 'no-turns')) return fallback
-  if (failure || !list)
-    return <FileList choice={choice} notice={failure?.kind === 'denied' ? 'denied' : failure ? 'unavailable' : 'loading'} onOpen={onOpen} />
+  if (!failure && !list) return <FileList files={watched.files} choice={watched.choice} onOpen={onOpen} />
+  if (failure || !list) return <FileList choice={choice} notice={failure?.kind === 'denied' ? 'denied' : 'unavailable'} onOpen={onOpen} />
   if (
     choice.kind === 'turn'
     && !list.running
@@ -141,7 +144,16 @@ function RecordedChanges({
     && !list.files.length
     && (hasEarlier || turns.some(turn => turn.turnId !== choice.turnId && turn.files))
   ) {
-    return <RecordedChanges summary={summary} choice={{ kind: 'session' }} hasEarlier={false} fallback={null} onOpen={onOpen} />
+    return (
+      <RecordedChanges
+        summary={summary}
+        choice={{ kind: 'session' }}
+        hasEarlier={false}
+        watched={watched}
+        fallback={null}
+        onOpen={onOpen}
+      />
+    )
   }
   return (
     <FileList
@@ -226,6 +238,7 @@ export function OverviewChangesSection({
       summary={summary}
       choice={{ kind: 'turn', turnId: watched.turnId }}
       hasEarlier={watched.hasEarlier}
+      watched={watched}
       fallback={fallback}
       onOpen={onOpen}
     />

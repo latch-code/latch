@@ -230,20 +230,23 @@ function VitalsStrip({
 
 /**
  * The line for one open session, read from its summary and detail on each change. The line keeps its height while
- * nothing is reported yet.
+ * nothing is reported yet, and stays empty while the detail is `awaited`: the summary's part alone would be pushed aside
+ * by the rest a moment later.
  */
 export const SessionVitalsLine = memo(function SessionVitalsLine({
   summary,
   detail,
+  awaited = false,
   harness,
   phone,
 }: {
   summary: Pick<TaskSummary, 'id' | 'usage' | 'status' | 'harnessId'>
   detail: Pick<TaskDetail, 'summary' | 'messages' | 'usageReport'> | null | undefined
+  awaited?: boolean
   harness: Pick<HarnessInfo, 'capabilities'> | undefined
   phone: boolean
 }) {
   const vitals = useMemo(() => sessionVitals(summary, detail), [summary, detail])
-  if (!hasVitals(vitals)) return <div className="vitals-strip" aria-hidden="true" />
+  if (awaited || !hasVitals(vitals)) return <div className="vitals-strip" aria-hidden="true" />
   return <VitalsStrip vitals={vitals} by={harness ? harnessName(harness) : 'Harness'} phone={phone} />
 })

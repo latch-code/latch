@@ -59,7 +59,6 @@ import {
   ChevronRightGlyph,
   Collapse,
   ICON_STROKE,
-  motionAllowed,
   Icon,
   IconButton,
   Tooltip,
@@ -1238,48 +1237,38 @@ const CodeList = memo(function CodeList({
     },
     [onOpenRemoteSession],
   )
-  // A session opened from elsewhere (the palette, a key, a notification) scrolls its row into view, unless it is
-  // already in view or its shelf is folded.
-  useEffect(() => {
+  // A session opened from elsewhere (the palette, a key, a notification) has its row in view from its first frame,
+  // unless it is there already or its shelf is folded.
+  useLayoutEffect(() => {
     const from = picked.current
     picked.current = null
     const element = list.current
-    if (selectedId === null || from === selectedId || !element) return undefined
-    const frame = requestAnimationFrame(() => {
-      const view = element.getBoundingClientRect()
-      if (view.height === 0) return
-      const rows = reachableRows(element)
-        .filter(row => row.dataset.taskId === selectedId)
-        .map(revealBox)
-      const top = revealScroll(view, rows, element.scrollTop)
-      if (top !== null) element.scrollTo({ top, behavior: motionAllowed() ? 'smooth' : 'auto' })
-    })
-    return () => {
-      cancelAnimationFrame(frame)
-    }
+    if (selectedId === null || from === selectedId || !element) return
+    const view = element.getBoundingClientRect()
+    if (view.height === 0) return
+    const rows = reachableRows(element)
+      .filter(row => row.dataset.taskId === selectedId)
+      .map(revealBox)
+    const top = revealScroll(view, rows, element.scrollTop)
+    if (top !== null) element.scrollTop = top
   }, [selectedId])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const key = activeRemoteSession ? `${activeRemoteSession.hostId}:${activeRemoteSession.taskId}` : null
     const from = pickedRemote.current
     pickedRemote.current = null
     const element = list.current
-    if (!activeRemoteSession || key === from || !element) return undefined
-    const frame = requestAnimationFrame(() => {
-      const view = element.getBoundingClientRect()
-      if (view.height === 0) return
-      const rows = [
-        ...element.querySelectorAll<HTMLElement>(
-          `[data-other-computer="${CSS.escape(activeRemoteSession.hostId)}"] .session-item-main[data-other-task="${CSS.escape(activeRemoteSession.taskId)}"]`,
-        ),
-      ]
-        .filter(reachable)
-        .map(revealBox)
-      const top = revealScroll(view, rows, element.scrollTop)
-      if (top !== null) element.scrollTo({ top, behavior: motionAllowed() ? 'smooth' : 'auto' })
-    })
-    return () => {
-      cancelAnimationFrame(frame)
-    }
+    if (!activeRemoteSession || key === from || !element) return
+    const view = element.getBoundingClientRect()
+    if (view.height === 0) return
+    const rows = [
+      ...element.querySelectorAll<HTMLElement>(
+        `[data-other-computer="${CSS.escape(activeRemoteSession.hostId)}"] .session-item-main[data-other-task="${CSS.escape(activeRemoteSession.taskId)}"]`,
+      ),
+    ]
+      .filter(reachable)
+      .map(revealBox)
+    const top = revealScroll(view, rows, element.scrollTop)
+    if (top !== null) element.scrollTop = top
   }, [activeRemoteSession])
   const [folded, toggleShelf] = useFoldedShelves(shelvesKey(useApi(), snapshot.device.id))
   const preferences = usePreferences()

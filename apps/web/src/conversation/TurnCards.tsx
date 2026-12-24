@@ -286,7 +286,7 @@ export function TurnCards({
   onError?: ((error: unknown) => void) | undefined
 }) {
   const api = useApi()
-  const { undo: undoGate, offline = false, refresh } = useContext(TurnSummaryOptions)
+  const { undo: undoGate, offline = false, unread = false, refresh } = useContext(TurnSummaryOptions)
   const link = useChangesLink()
   const usable = enabled ? record : undefined
   const { list, cardRef, awaited } = useTurnList(sessionId, usable, revision)
@@ -438,6 +438,8 @@ export function TurnCards({
     )
   const canUndo = decision.kind === 'undo'
   const count = list?.totals.files ?? summary.files.length
+  // The lines changed go before the rest of the row: it stands empty until they are read, or cannot be.
+  const counting = (unread || awaited) && summary.add === undefined && summary.del === undefined
   const undoControl = (
     <>
       {why && <span className="changed-files-why">{why}</span>}
@@ -512,7 +514,7 @@ export function TurnCards({
   return (
     <div className="turn-cards">
       <section ref={cardRef} className="changed-files" aria-label={COPY.changedFiles} data-open={open ? '' : undefined}>
-        <div className="changed-files-head">
+        <div className="changed-files-head" data-counting={counting ? '' : undefined}>
           <span className="changed-files-title">{COPY.changed(count)}</span>
           <Stat add={summary.add} del={summary.del} />
           {inlineFiles && (

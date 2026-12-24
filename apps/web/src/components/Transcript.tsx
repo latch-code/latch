@@ -73,7 +73,7 @@ import {
 } from '../conversation/ProjectSessionSources.tsx'
 import { PlanRow } from '../conversation/PlanRow.tsx'
 import { TurnSummaryOptions, type TurnSummaryOptionsValue } from '../conversation/summaryOptions.ts'
-import { announceChangesWrite, useChangesRevision, useTurnChanges } from '../conversation/useTurnChanges.ts'
+import { announceChangesWrite, UNREAD_TURN_CHANGES, useChangesRevision, useTurnChanges } from '../conversation/useTurnChanges.ts'
 import { isActive, messageTime } from '../format.ts'
 import { FileSession } from './FileChip.tsx'
 import { FileReferences } from './FileReferences.tsx'
@@ -1586,12 +1586,13 @@ export const Transcript = memo(function Transcript({
     () => ({
       undo: changes?.undo ?? 'read-only',
       offline: changes?.offline === true,
+      unread: changes?.enabled === true && !active && records === UNREAD_TURN_CHANGES,
       refresh: () => {
         refreshChanges()
         announceChangesWrite(sessionId, 'conversation')
       },
     }),
-    [changes?.undo, changes?.offline, refreshChanges, sessionId],
+    [changes?.undo, changes?.offline, changes?.enabled, active, records, refreshChanges, sessionId],
   )
   const frozen = frozenAt !== undefined
   const engine = demo ? COPY.demo : undefined

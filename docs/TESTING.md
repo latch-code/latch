@@ -466,6 +466,22 @@ Android 的 `question` 场景检查非阻塞的纯选项题，`question-form` �
 
 `host.profile` 是同一时段的 CPU profile 汇总：按自身时间（`topSelf`）、按本仓库函数及其调用的外部代码（`topOwn`）、按包含时间（`topTotal`），空闲与 GC 单列，`busyRuns` 是最长的连续忙碌段。行号已按源码映射换算。`--profile-dir <目录>` 另存 `.cpuprofile`；采样会抬高 `loopUtilization`，只比较 `meta.profiled` 相同的两次，或用 `--no-profile`。前后对比看 `meta.shape` 与 `meta.sizes` 相同、`meta.loadAverage` 相近的两次；macOS 会压缩闲置内存，`rss` 起伏很大，留存内存看 `memoryAfterGc.heapUsed`。
 
+#### 打开会话的画面
+
+`pnpm --silent perf:open --frames <目录>` 量打开会话时屏幕上发生了什么：用 `--shape dense` 的合成会话启动同一个测试 Host，再由浏览器按人的操作逐个打开，先 `pnpm build`。每种宽度与深浅各用一个新 Host（会话只有首次读取是冷的）。同样只在测量失败时以非零退出，不对结果下结论。
+
+| 情形 | 内容 |
+| --- | --- |
+| `first`、`cold` | 从起始页打开一个小会话；打开一个没读过的长会话 |
+| `ahead` | 指针停在行上读完后再按下（手机没有） |
+| `return`、`coldAgain`、`hugeAgain` | 回到本页打开过的会话 |
+| `huge` | 最大的会话 |
+| `load` | 停在最大的会话上重新载入页面 |
+
+每项给出从点击算起的毫秒数：读取发出与收到（`request`）、第一帧正文及它是第几帧（`content`）、此前各帧画的是骨架、空白还是旧会话（`waiting`）、最后一次变化（`settledAt`），以及浏览器报告的布局偏移（`layoutShifts`）、逐帧比较得到的移动与增减（`moves`、`changes`）、长任务和没带 `history=tail` 的整份读取。元素被换成另一个时不算移动，要看画面：`--frames` 下每项一组有变化的帧，和标出变化区域的缩略图表 `<情形>.jpg`。手机上 `waiting.empty` 含会话页滑入之前的列表。
+
+`--store <目录>` 留下合成会话供下次使用，`--ui-dir <目录>` 换一份构建好的网页作对照，`--viewports`、`--schemes`、`--repeat` 选择范围，`--hold-ms` 让会话读取晚到（看骨架），`--cpu` 降速，`--quick` 用小会话。
+
 ## 测试辅助
 
 测试辅助在 `packages/testkit`（`@latch-code/testkit`，只供测试，见[构建产物检查](#构建产物检查)）。它不导入 Host：Host 夹具经参数拿到启动函数。夹具默认把 `examples/` 生成的官方仓库归档放进数据目录（`keepOfficialCatalog`），测试 Host 因此像读过一次官方仓库，市场与 `catalog/*` 不需要用例提供 GitHub；`officialCatalog: false` 得到从未读过目录的 Host。

@@ -798,6 +798,8 @@ export function SessionComposer({
   const composerAccounts = filteredAccounts.length > 1 ? filteredAccounts : []
   // After the start receipt the first summary can still be in flight. Only the submitted controls may be drawn then.
   const awaitingSummary = (!!startingChoice || !!delegationStart) && !summary && gate.kind === 'open'
+  // What only the session's detail tells (its mode, what it used) is drawn with the conversation, never guessed before it.
+  const awaitingDetail = selectedId !== null && !!summary && !current && !shownStart && !shell.sessionError
   const permissionChange = selectedId !== null ? configFeedback.get(selectedId) : undefined
   // The permission is a control of its own, right after the Harness: its glyph on the line, its modes in its popover.
   const configRequest = selectedId === null ? undefined : shell.configRequests.current.get(selectedId)
@@ -1552,7 +1554,14 @@ export function SessionComposer({
         status={home ? undefined : status}
         vitals={
           !home && selectedId !== null && summary && !speaker && !summary.personal ? (
-            <SessionVitalsLine summary={summary} detail={current} harness={activeRunning} phone={phone} />
+            <SessionVitalsLine
+              key={`vitals:${summary.id}`}
+              summary={summary}
+              detail={current}
+              awaited={awaitingDetail}
+              harness={activeRunning}
+              phone={phone}
+            />
           ) : undefined
         }
         below={
@@ -1763,6 +1772,7 @@ export function SessionComposer({
               <ComposerControl name="permission">
                 <ComposerPermission
                   permission={composerPermission}
+                  awaited={awaitingDetail}
                   submitted={shownStart && draftMode ? { view: draftMode, hint: shownStartHint } : undefined}
                   named={selectedId === null || personalAgentChat}
                 />

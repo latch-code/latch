@@ -8,7 +8,8 @@ import { registerAuthorityHandler } from '../core/authorityRegistry.ts'
 import { takeReadAhead } from '../core/readAheadBudget.ts'
 import { matchTurnChanges, turnListSearch } from './turnChanges.ts'
 
-const NONE: ReadonlyMap<string, TurnChanges> = new Map()
+/** What a session's records are until the Host has answered for them, told from an answer that holds none by identity. */
+export const UNREAD_TURN_CHANGES: ReadonlyMap<string, TurnChanges> = new Map()
 /** A run just settled may take a while to be recorded: the Host snapshots its folders first, up to its own time limit per folder. */
 const SETTLE_RETRY = 1500
 const SETTLE_RETRIES = 40
@@ -190,7 +191,9 @@ export function useTurnChanges(
             timer = setTimeout(read, SETTLE_RETRY)
           }
         })
-        .catch(() => undefined)
+        .catch(() => {
+          if (!controller.signal.aborted) setRecords(current => (current?.sessionId === sessionId ? current : { sessionId, turns: [] }))
+        })
     }
     retries.current = 0
     read()
@@ -204,7 +207,7 @@ export function useTurnChanges(
   const stable = useRef(turns)
   stable.current = turns
   return useMemo(
-    () => (list ? matchTurnChanges(stable.current, list, latestRunId) : NONE),
+    () => (list ? matchTurnChanges(stable.current, list, latestRunId) : UNREAD_TURN_CHANGES),
     // The match reads the keys and start times of the turns, not their content.
     [list, turnKeys, latestRunId],
   )

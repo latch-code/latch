@@ -8,19 +8,30 @@
  * after the other, since only the first read of a session in a Host's life is a cold one: the first is asked to open
  * sessions as a person does and changes nothing, the second serves the reads, the turn and the idle time.
  */
-import { execFileSync, fork, type ChildProcess } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, open, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { arch, cpus, loadavg, platform, release, tmpdir, totalmem } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import type { DataScope, TaskDetail } from '@latch-code/protocol'
-import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { connect, type Frame, type PerfClient, type PerfStream } from './client.ts'
 import type { HostCommand, HostDirectories, HostTraffic, ProfileOptions, StartResult, WindowResult } from './host-process.ts'
+import {
+  Child,
+  DENSE_FULL,
+  DENSE_QUICK,
+  FULL,
+  generateStore,
+  harnessDirectory,
+  hostScript,
+  KB,
+  MB,
+  QUICK,
+  type GeneratedStore,
+} from './store.ts'
 
 const USAGE = `用法：pnpm --silent perf:host [--quick] [--out <文件>] [--small <个数>] [--medium <个数>] [--large <个数>] [--huge-mb <MB>] [--idle-seconds <秒>]
       [--shape plain|dense] [--density <倍数>] [--data-scope files|all] [--draft] [--profile-dir <目录> | --no-profile]
@@ -31,9 +42,6 @@ const USAGE = `用法：pnpm --silent perf:host [--quick] [--out <文件>] [--sm
 --data-scope 是读取设备的数据范围：files 同浏览器，all 同桌面端。--draft 在启动前留一个没有发出的附件。
 每段都采 CPU profile 并汇总；--profile-dir 另存原始 .cpuprofile，--no-profile 不采样。`
 
-const KB = 1024
-const MB = 1024 * KB
-const HARNESS_ID = 'acp-perf-fixture'
 /** The measured turn: text chunks, and tool calls of 32 KB output each among them (stream-agent.mjs). */
 const TURN = { chunks: 500, toolCalls: 4 }
 /** The Host does some work once, 2 s after it starts (`BOARD_WARM_DELAY_MS`); the reads begin after it. */
@@ -43,98 +51,12 @@ const QUIET_MS = 1_000
 /** Between the measured turn and the idle window, so that nothing the turn or its checks started runs into it. */
 const BEFORE_IDLE_MS = 5_000
 
-const FULL = {
-  small: { count: 180, bytes: 50 * KB },
-  medium: { count: 15, bytes: 2 * MB },
-  large: { count: 4, bytes: 10 * MB },
-  huge: { bytes: 50 * MB, newestTurnBytes: 1.25 * MB, toolOutputs: 4, toolOutputBytes: 300 * KB, subagentSteps: 200 },
-}
-const QUICK: typeof FULL = {
-  small: { count: 32, bytes: 50 * KB },
-  medium: { count: 5, bytes: 2 * MB },
-  large: { count: 2, bytes: 4 * MB },
-  huge: { ...FULL.huge, bytes: 10 * MB },
-}
-
-/** Object-dense sessions, whose newest turn alone is larger than a page of history (generate-store.ts). */
-const DENSE_FULL = {
-  small: { count: 120, bytes: 250 * KB },
-  medium: { count: 24, bytes: 4 * MB },
-  large: { count: 6, bytes: 30 * MB, maxBytes: 80 * MB },
-  huge: { bytes: 200 * MB, newestTurnBytes: 5 * MB },
-}
-const DENSE_QUICK: typeof DENSE_FULL = {
-  small: { count: 20, bytes: 250 * KB },
-  medium: { count: 6, bytes: 3 * MB },
-  large: { count: 4, bytes: 6 * MB, maxBytes: 15 * MB },
-  huge: { bytes: 40 * MB, newestTurnBytes: 5 * MB },
-}
 /** How many of the largest sessions are opened cold, and how many of the next ones are clicked through. */
 const COLD_OPENS = 5
 const CLICKS = 6
 const BETWEEN_CLICKS_MS = 500
 
-interface StoreCounts {
-  messages: number
-  toolCalls: number
-  subagentSteps: number
-  diffs: number
-  objects: number
-  nodes: number
-}
-
-/** What generate-store.ts answers. */
-interface GeneratedStore {
-  sessions: number
-  small: string
-  large: string
-  huge: string
-  hugeFile: string
-  hugeFileBytes: number
-  hugeMessages: number
-  hugeNewestTurnBytes: number
-  largest: Array<{ id: string; bytes: number } & StoreCounts>
-  counts: StoreCounts
-}
-
 const round = (value: number) => Math.round(value * 100) / 100
-
-/** A child that answers one message at a time. Its output goes to this process's stderr: stdout holds only the JSON. */
-class Child {
-  private readonly process: ChildProcess
-  private readonly exited: Promise<void>
-
-  constructor(script: string, home: string) {
-    this.process = fork(script, [], {
-      execArgv: ['--disable-sigusr1', '--expose-gc', '--import', 'tsx'],
-      // Neither this shell's Latch settings nor the person's home and programs reach a measured Host.
-      env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, TMPDIR: tmpdir(), LANG: 'en_US.UTF-8' },
-      stdio: ['ignore', 2, 2, 'ipc'],
-    })
-    this.exited = new Promise(resolve => this.process.once('exit', () => resolve()))
-  }
-
-  ask<T>(message: unknown): Promise<T> {
-    return new Promise((resolve, reject) => {
-      const onExit = (code: number | null) => reject(new Error(`a child process ended early (${code})`))
-      this.process.once('exit', onExit)
-      this.process.once('message', (answer: { result?: T; error?: string }) => {
-        this.process.off('exit', onExit)
-        if (answer.error === undefined) resolve(answer.result as T)
-        else reject(new Error(answer.error))
-      })
-      this.process.send(message as object, error => error && reject(error))
-    })
-  }
-
-  /** Disconnecting makes the child close what it runs and exit. */
-  async stop(): Promise<void> {
-    if (this.process.connected) this.process.disconnect()
-    const late = setTimeout(() => this.process.kill('SIGKILL'), 60_000)
-    await this.exited
-    clearTimeout(late)
-  }
-}
 
 async function treeSize(directory: string): Promise<{ files: number; bytes: number }> {
   const entries = (await readdir(directory, { recursive: true, withFileTypes: true })).filter(entry => entry.isFile())
@@ -521,7 +443,6 @@ async function main(): Promise<void> {
   const home = join(root, 'home')
   await mkdir(home, { mode: 0o700 })
   const directories: HostDirectories = { dataDir: join(root, 'data'), workspaceRoot: join(root, 'workspace') }
-  const hostScript = fileURLToPath(new URL('./host-process.ts', import.meta.url))
   const childFor = (script: string): Child => {
     const child = new Child(script, home)
     cleanups.push(() => child.stop())
@@ -529,25 +450,8 @@ async function main(): Promise<void> {
   }
 
   note('generating the sessions')
-  const preparing = childFor(hostScript)
-  await preparing.ask({
-    type: 'prepare',
-    directories,
-    draft: meta.draft,
-    agent: {
-      id: HARNESS_ID,
-      name: 'Perf fixture',
-      command: process.execPath,
-      args: [fileURLToPath(new URL('./stream-agent.mjs', import.meta.url)), FAKE_ACP_AGENT],
-      env: { FAKE_ACP_CAPS: values.draft ? 'load,embedded' : 'load', FAKE_ACP_STATE: join(root, 'fake-agent.json') },
-    },
-  } satisfies HostCommand)
-  await preparing.stop()
-  const harnessDirectory = join(directories.dataDir, 'harnesses', HARNESS_ID)
-  const generating = childFor(fileURLToPath(new URL('../../../../packages/harness-acp/test/perf/generate-store.ts', import.meta.url)))
-  const store = await generating.ask<GeneratedStore>({ directory: harnessDirectory, store: { shape, sizes } })
-  await generating.stop()
-  const onDisk = await treeSize(join(harnessDirectory, 'acp-store'))
+  const store = await generateStore(root, directories, { draft: meta.draft, store: { shape, sizes } }, childFor)
+  const onDisk = await treeSize(join(harnessDirectory(directories), 'acp-store'))
 
   /** A Host started cold on the store, once what it does by itself after its start is over. */
   const startHost = async (name: string) => {

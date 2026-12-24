@@ -24,7 +24,8 @@
 
     showStatus(browserLanguage)
     reload.addEventListener('click', () => location.reload())
-    instructions.hidden = true
+    // Not `hidden`: the page's own styles take such an element out of the layout, and the words above it would move.
+    instructions.dataset.unneeded = ''
 
     // Browser events cover a missing entry, a missing static dependency and startup before React can handle errors.
     window.addEventListener(

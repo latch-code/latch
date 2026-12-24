@@ -93,4 +93,11 @@
   .workspace.has-task .transcript-content {
     padding-top: var(--sp-16);
   }
+  /* The conversation ends closer to the input here, and the line is narrower. */
+  .workspace .transcript-shell[data-pr-notice] > .transcript::after {
+    height: var(--sp-48);
+  }
+  .workspace .pr-follow-notice.composer-stop {
+    font-size: var(--fs-caption);
+  }
 }

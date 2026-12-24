@@ -790,7 +790,7 @@ body {
 }
 /* The column: its first line 16 under the top bar, clear of the 16px fade; turns space themselves (messages.css). */
 .transcript-content,
-.transcript-loading {
+.transcript-skeleton {
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -813,9 +813,19 @@ body {
   overflow: hidden;
   pointer-events: none;
 }
+/* Fills the pane and ends where the latest reply will: turns that do not fit are cut at the top, as read ones are. */
+.transcript-skeleton {
+  justify-content: flex-end;
+  gap: var(--sp-32);
+  height: 100%;
+}
+.transcript-skeleton > .older-history-turn {
+  flex: none;
+}
+/* Later than a read usually takes, so that it does not show for a frame before the content does. */
 @media (prefers-reduced-motion: no-preference) {
   .transcript-loading {
-    animation: ui-fade-in var(--m-micro) var(--e-enter) var(--m-micro) backwards;
+    animation: ui-fade-in var(--m-micro) var(--e-enter) calc(2 * var(--m-micro)) backwards;
   }
 }
 /* Reserve the missing history's space above a short tail. The newest rows stay put when it arrives. */
@@ -839,6 +849,8 @@ body {
   );
 }
 .conversation-rail {
+  --rail-mark: 24px;
+  --rail-mark-inset: var(--sp-4);
   position: absolute;
   inset-block: 0;
   inset-inline-start: 0;
@@ -853,6 +865,7 @@ body {
   padding-block-start: calc(36px + var(--sp-16));
 }
 .conversation-rail-track {
+  --rail-earlier: 0;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -860,12 +873,26 @@ body {
   touch-action: pan-y;
   pointer-events: auto;
 }
+/* The turns not read yet hold their marks' places, so the marks read stand where they will once all are in. */
+.conversation-rail-track::before {
+  content: '';
+  display: block;
+  width: 6px;
+  height: calc(var(--rail-earlier) * var(--rail-mark));
+  margin-inline-start: var(--rail-mark-inset);
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0 calc(var(--rail-mark) / 2 - 1px),
+    color-mix(in srgb, var(--muted) 60%, var(--canvas)) calc(var(--rail-mark) / 2 - 1px) calc(var(--rail-mark) / 2 + 1px),
+    transparent calc(var(--rail-mark) / 2 + 1px) var(--rail-mark)
+  );
+}
 .conversation-rail-track > button {
   display: flex;
   align-items: center;
   width: 100%;
-  height: 24px;
-  padding: 0 var(--sp-4);
+  height: var(--rail-mark);
+  padding: 0 var(--rail-mark-inset);
   border: 0;
   border-radius: var(--r-4);
   background: transparent;
@@ -919,9 +946,9 @@ body {
   .transcript-shell:has(> .conversation-rail) {
     --conversation-rail-width: 44px;
   }
-  .conversation-rail-track > button {
-    height: 44px;
-    padding-inline: var(--sp-12);
+  .conversation-rail {
+    --rail-mark: 44px;
+    --rail-mark-inset: var(--sp-12);
   }
 }
 @media print {
@@ -1092,6 +1119,43 @@ body {
     opacity: 0;
     translate: 0 8px;
   }
+}
+/*
+ * Read after its session is drawn, so it stands over the conversation's end instead of pushing it up, and the
+ * conversation scrolls that much further: what lies under it is a scroll away.
+ */
+.transcript-shell[data-pr-notice] > .transcript::after {
+  content: '';
+  display: block;
+  height: calc(var(--sp-24) + var(--sp-4));
+}
+.pr-follow-notice.composer-stop {
+  position: absolute;
+  inset-inline: var(--gutter);
+  inset-block-end: calc(100% + var(--sp-4));
+  z-index: 2;
+  flex-wrap: nowrap;
+  margin-block: 0;
+}
+.pr-follow-notice > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pr-follow-notice > .ui-button {
+  flex: none;
+}
+.workspace .transcript-shell[data-pr-notice] > .transcript {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 44px), transparent calc(100% - 28px));
+  mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 44px), transparent calc(100% - 28px));
+}
+.workspace .transcript-shell[data-pr-notice] > .transcript:has(~ .jump-latest) {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 88px), transparent calc(100% - 52px));
+  mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 88px), transparent calc(100% - 52px));
+}
+.transcript-shell[data-pr-notice] > .jump-latest {
+  bottom: 36px;
 }
 .composer-dock {
   flex-shrink: 0;

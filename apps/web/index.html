@@ -37,6 +37,19 @@
       #latch-recovery p {
         margin: 0 0 0.75rem;
       }
+      /* Told only once the page has not opened for a while. It keeps its place hidden, so nothing moves around it. */
+      #latch-recovery-instructions {
+        visibility: hidden;
+        animation: latch-recovery-late 0s 4s forwards;
+      }
+      #latch-recovery-instructions[data-unneeded] {
+        animation: none;
+      }
+      @keyframes latch-recovery-late {
+        to {
+          visibility: visible;
+        }
+      }
       #latch-recovery button {
         min-height: 44px;
         padding: 0.5rem 1rem;
