@@ -963,7 +963,7 @@ Latch 内置的档位由 Latch 自己执行：它不改调用的风险等级，�
 | --- | --- |
 | `agent_message_chunk` | 流式正文与 `liveMessageId`；消息 ID 为 `msg:<messageId>` 或首个片段时生成的 UUID，结算后不变 |
 | `agent_thought_chunk` | `liveReasoning`，结算到消息的 `reasoning` |
-| `tool_call` / `tool_call_update` | 工具消息 `tool:<轮次>:<toolCallId>`，状态 pending/in_progress/completed/failed → queued/running/completed/failed。diff 的 `oldText` 为 `null` 记 `previous: 'none'`（新文件），为字符串记 `'text'`，缺少时不设（原内容未知）。运行中的调用只带输出（`content`、`rawOutput`）的更新立即写进这一行，会话的 revision 与通知每 125 ms 至多一次；子 Agent 接着写的回复和它运行中调用的输出相同。状态变化、结算、审批、新的一步与这一轮结束立即通知 |
+| `tool_call` / `tool_call_update` | 工具消息 `tool:<轮次>:<toolCallId>`，状态 pending/in_progress/completed/failed → queued/running/completed/failed。diff 的 `oldText` 为 `null` 记 `previous: 'none'`（新文件），为字符串记 `'text'`，缺少时不设（原内容未知）。运行中的调用只带输出（`content`、`rawOutput`）的更新立即写进这一行，会话的 revision 与通知每 125 ms 至多一次；子 Agent 接着写的回复和它运行中调用的输出相同。状态变化、结算、审批、新的一步与这一轮结束立即通知。一次调用第一次上报时（没有先发 `tool_call` 的 `tool_call_update` 也算），它之前的正文先结算成一行，工具行排在其后 |
 | `session/request_permission` | 审批（`advisory: true`、`risk: 'R2'`），只含过滤后的选项；`toolCallId` 为 `<轮次>:<toolCallId>` |
 | `plan` | `TaskDetail.plan`（整体替换） |
 | `configOptions`、旧式 `models` / `modes` | `TaskDetail.config`（按选择器分别判断来源，只保留下拉选项）；`setConfig` 调用 `session/set_config_option`、`set_model` 或 `set_mode` |
