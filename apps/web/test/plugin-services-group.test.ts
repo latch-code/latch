@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react'
-import { createRoot } from 'react-dom/client'
+import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PluginServiceView } from '@latch-code/protocol'
 import { setLocale } from '../src/core/i18n.ts'
@@ -12,7 +12,18 @@ const SERVICES: PluginServiceView[] = [
   { id: 'broken', title: 'Broken', state: 'failed', restarts: 3, error: 'health-timeout' },
 ]
 
-afterEach(() => {
+const roots: Root[] = []
+function rootOn(host: HTMLElement): Root {
+  const root = createRoot(host)
+  roots.push(root)
+  return root
+}
+
+afterEach(async () => {
+  // A fold that just opened still has a timer to run; left mounted, it can fire after the page is gone.
+  await act(async () => {
+    for (const root of roots.splice(0)) root.unmount()
+  })
   vi.unstubAllGlobals()
   document.body.replaceChildren()
 })
@@ -23,7 +34,7 @@ async function mount(props: { local: boolean; logs: boolean }, fetch: (url: stri
   setLocale('zh-CN')
   const host = document.createElement('div')
   document.body.append(host)
-  const root = createRoot(host)
+  const root = rootOn(host)
   await act(async () =>
     root.render(createElement(PluginServicesGroup, { pluginId: 'local-gateway', revision: 1, disabled: false, ...props })),
   )
@@ -90,7 +101,7 @@ describe('plugin services group', () => {
     setLocale('zh-CN')
     const foldedHost = document.createElement('div')
     document.body.append(foldedHost)
-    const foldedRoot = createRoot(foldedHost)
+    const foldedRoot = rootOn(foldedHost)
     await act(async () =>
       foldedRoot.render(
         createElement(PluginServicesGroup, {
@@ -113,7 +124,7 @@ describe('plugin services group', () => {
     )
     const openHost = document.createElement('div')
     document.body.append(openHost)
-    const openRoot = createRoot(openHost)
+    const openRoot = rootOn(openHost)
     await act(async () =>
       openRoot.render(
         createElement(PluginServicesGroup, {
