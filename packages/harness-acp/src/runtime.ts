@@ -11996,14 +11996,17 @@ export class AgentRuntime implements Bridge, SizedBridge {
           const parsed = planIdUpdate.safeParse(update)
           if (!parsed.success) return
           const { plan } = parsed.data
-          if (!plans) this.plansById.set(task.summary.id, (plans = new Map()))
-          if (!plans.has(plan.planId) && plans.size >= PLANS_PER_TURN) return
-          plans.set(
-            plan.planId,
+          const entries =
             plan.type === 'markdown'
               ? markdownPlanEntries(plan.content)
-              : planEntries(plan.entries.flatMap(entry => planIdEntry.safeParse(entry).data ?? [])),
-          )
+              : planEntries(plan.entries.flatMap(entry => planIdEntry.safeParse(entry).data ?? []))
+          // A Markdown plan with no list in it is prose, not an emptied plan: it says nothing of steps, so the checklist
+          // (an earlier whole `plan`'s or a todo tool's too) stays as it is. Only `plan_removed` or an `items` plan with
+          // no entries takes steps away.
+          if (plan.type === 'markdown' && !entries.length) return
+          if (!plans) this.plansById.set(task.summary.id, (plans = new Map()))
+          if (!plans.has(plan.planId) && plans.size >= PLANS_PER_TURN) return
+          plans.set(plan.planId, entries)
         }
         const planResult = this.recordPlan(task, run, [...plans.values()].flat())
         if (!planResult.changed) return

@@ -3301,6 +3301,23 @@ describe('ACP turn mapping', () => {
     ])
   })
 
+  it('keeps the checklist when an agent sends a Markdown plan that has no list in it', async () => {
+    const fixture = await setup()
+    const bridge = await fixture.open()
+    // A whole checklist, then a plan by ID that is a heading and a paragraph: it names no steps and takes none away.
+    const { sessionId } = await bridge.createTask({ prompt: 'plans prose', requestId: rid() })
+    const outline = [{ content: 'Outline', status: 'in_progress', priority: 'medium' }]
+    const detail = await settled(bridge, sessionId)
+    expect(detail.plan).toEqual(outline)
+    expect(detail.messages.find(message => message.role === 'user')?.turn?.plan).toEqual(outline)
+    // The prose was not kept as an empty plan either: the plans named next are the whole checklist, in their own order.
+    await bridge.prompt(sessionId, 'plans drop', rid())
+    expect((await settled(bridge, sessionId)).plan).toEqual([
+      { content: 'Build', status: 'completed' },
+      { content: 'Release', status: 'pending' },
+    ])
+  })
+
   it('reports each own-login turn to the Host with the usage its prompt carries, a session total as the turn’s part', async () => {
     const turns: HarnessTurnRecord[] = []
     const fixture = await setup({ FAKE_ACP_CONFIG: 'legacy' }, {}, {}, { turnEnded: turn => void turns.push(turn) })

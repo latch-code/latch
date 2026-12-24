@@ -2491,11 +2491,21 @@ const scenarios = {
       usage: env.FAKE_ACP_USAGE ? JSON.parse(env.FAKE_ACP_USAGE) : { totalTokens: 30, inputTokens: 10, outputTokens: 20 },
     }
   },
-  // `plans [drop|whole]`: plans named by ID, as `plan_update` carries them: entries with one a client cannot read, a
+  // `plans [drop|whole|prose]`: plans named by ID, as `plan_update` carries them: entries with one a client cannot read, a
   // Markdown plan, the removal of a plan nobody named and, with `drop`, of the first. With `whole`, a whole `plan`
   // comes between the two, which replaces what was named before it. A client that did not advertise `plan` is sent
   // none of that: the same steps as one whole `plan`, and with `drop` or `whole` a second without the first plan's.
+  // With `prose`, a whole `plan` and then a Markdown plan that has a heading and a paragraph but no list.
   plans: ({ sessionId, argument, say }) => {
+    if (argument === 'prose') {
+      update(sessionId, { sessionUpdate: 'plan', entries: [{ content: 'Outline', priority: 'medium', status: 'in_progress' }] })
+      update(sessionId, {
+        sessionUpdate: 'plan_update',
+        plan: { type: 'markdown', planId: 'notes', content: '# Approach\n\nStart from the parser, then the store.\n' },
+      })
+      say('planned')
+      return END
+    }
     if (!clientCapabilities.plan) {
       const research = [
         { content: 'Read', priority: 'high', status: 'completed' },
