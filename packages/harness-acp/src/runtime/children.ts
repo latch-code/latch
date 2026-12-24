@@ -149,6 +149,8 @@ interface SubagentRowsHost {
   readonly changes: ReadonlyMap<string, ReadonlySet<ModeChange>>
   readonly writePump: Pick<WritePump, 'markProgress'>
   readonly updateAppliers: Pick<UpdateAppliers, 'settleSegment'>
+  /** `SubagentWaits`, spelled out: `subagent-waits.ts` imports this file. */
+  readonly subagentWaits: { startInPromptSubagentPoll(run: Run, live: Live): void }
   now(): string
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
   mark(taskId?: string, options?: { keepCaches?: boolean }): void
@@ -156,7 +158,6 @@ interface SubagentRowsHost {
   recordOutput(run: Run): void
   working(run: Run): void
   hasOpenInteraction(run: Run): boolean
-  startInPromptSubagentPoll(run: Run, live: Live): void
   requestCancel(run: Run, withGrace: boolean): void
   /** Wider than the session's mode: the session takes no more input. */
   drift(task: AcpTask, expected: string | undefined, observed: string, subagent?: string): void
@@ -254,7 +255,7 @@ export class SubagentRows {
       if (action.async && action.status === 'running' && run && !run.reactivePhase) {
         run.subagentLastParentAt = this.context.clock()
         if (run.awaitingSubagents !== undefined) run.awaitingSubagents = activeAsyncChildren(task, live).length || undefined
-        this.host.startInPromptSubagentPoll(run, live)
+        this.host.subagentWaits.startInPromptSubagentPoll(run, live)
       }
       return true
     }
@@ -290,7 +291,7 @@ export class SubagentRows {
         if (run && !run.reactivePhase) {
           run.subagentLastParentAt = this.context.clock()
           if (run.awaitingSubagents !== undefined) run.awaitingSubagents = activeAsyncChildren(task, live).length || undefined
-          this.host.startInPromptSubagentPoll(run, live)
+          this.host.subagentWaits.startInPromptSubagentPoll(run, live)
         }
       }
       return true
