@@ -1,16 +1,24 @@
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readdir, stat, unlink, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 
 // The protocol trace: an owner's opt-in record of the lines Latch and one agent process exchanged, for finding out why a
-// Harness misbehaves. It keeps the shape of the conversation and none of its content. A line is redacted as every
-// diagnostic of the process is, then parsed and walked: a string stays only under one of the keys listed here (method
-// names, IDs, kinds, statuses, option IDs, stop reasons), short and on one line, and redacted again by itself; every
-// other string becomes its length, and the values that are content by nature (a call's raw input and output, a
-// server's arguments, environment and headers) become their length whole. Numbers, booleans and null stay: error codes,
-// capability flags, counts. A line that does not parse is recorded as its length.
+// Harness misbehaves. It keeps the shape of the conversation and none of its content, by position and denying by
+// default. A line is redacted as every diagnostic of the process is, parsed, and walked beside a table of the positions
+// its protocol defines (`SHAPES`):
+// - a string stays only at a listed position, and only as a word of that position's fixed vocabulary, as a method or
+//   event name of plain form, or as a pseudonym of the ID it is (the same ID reads the same within one file, and
+//   nothing in the file leads back to it); every other string becomes its length;
+// - a number stays only at a listed numeric position (the envelope's ID, an error's code, the protocol version, token
+//   counts, an exit code) and only as an integer; every other number becomes `<number>`, a list of numbers its length;
+// - an object's key is written only when it is one of the protocol field names in `FIELD_NAMES`; any other becomes
+//   `<key n>`;
+// - what is content by nature (`BODY_KEYS`: metadata, configuration, a call's input and output, content, paths, titles)
+//   becomes the length of its JSON whole, nested keys included, wherever the table does not place it;
+// - booleans and null stay: they are capability flags and absent fields.
+// A line that does not parse, or cannot be walked, is recorded as its length.
 
-/** A trace file stops growing here; the process goes on untraced. */
+/** A trace file never grows past this; the process goes on untraced. */
 const TRACE_FILE_BYTES = 16 * 1024 * 1024
 /** Trace files kept in a directory, the newest first; older ones are removed when a new one starts. */
 const TRACE_FILES_KEPT = 20
@@ -18,85 +26,272 @@ const TRACE_FILES_KEPT = 20
 const TRACE_LINE_CHARS = 1024 * 1024
 /** What may wait for the disk; past it lines are dropped and counted, never held. */
 const TRACE_PENDING_BYTES = 4 * 1024 * 1024
-const KEPT_CHARS = 128
 const DEPTH = 48
 
-/** The keys whose string values a trace keeps. */
-const KEPT_KEYS: ReadonlySet<string> = new Set([
-  'jsonrpc',
-  'method',
-  'id',
-  'requestId',
-  'sessionId',
-  'parentSessionId',
-  'messageId',
-  'toolCallId',
-  'threadId',
-  'turnId',
-  'itemId',
-  'sessionUpdate',
-  'type',
-  'role',
-  'kind',
-  'status',
-  'stopReason',
-  'optionId',
-  'outcome',
-  'modeId',
-  'currentModeId',
-  'configId',
-  'category',
-  'priority',
-  'mimeType',
-])
-/** The keys whose value is content whatever its shape: recorded as the length of its JSON. */
-const BODY_KEYS: ReadonlySet<string> = new Set([
-  'rawInput',
-  'rawOutput',
-  'input',
-  'output',
-  'arguments',
-  'args',
-  'env',
-  'headers',
-  'mcpServers',
-])
-const PLAIN_KEY = /^[A-Za-z_$][A-Za-z0-9_$-]{0,63}$/u
+/** The protocols a trace knows the positions of; an agent's process speaks one of them over its pipes. */
+export type TraceWire = 'acp' | 'codex' | 'pi' | 'cursor'
+
+/**
+ * What stays at one position. `words`: the string, when it is one of these. `token`: a name the program chose (a method,
+ * an event, a kind of update), when it has a name's form. `id`: a pseudonym of a string or number an agent minted.
+ * `envelope`: a request's own ID, a number as it is and a string as a pseudonym. `integer`: the number, when it is one.
+ */
+type Leaf = ReadonlySet<string> | 'token' | 'id' | 'envelope' | 'integer'
+interface Shape {
+  keep?: Leaf
+  fields?: ReadonlyMap<string, Shape>
+  items?: Shape
+}
+
+const words = (text: string): ReadonlySet<string> => new Set(text.split(/\s+/u).filter(Boolean))
+const at = (keep: Leaf): Shape => ({ keep })
+const object = (fields: Record<string, Shape>, more: Omit<Shape, 'fields'> = {}): Shape => ({
+  ...more,
+  fields: new Map(Object.entries(fields)),
+})
+const list = (items: Shape): Shape => ({ items })
+const ID = at('id')
+const TOKEN = at('token')
+const INTEGER = at('integer')
+const NOTHING: Shape = {}
+
+const BLOCK_TYPES = words('text image audio resource resource_link')
+const TOOL_CONTENT_TYPES = words('content diff terminal session')
+const TOOL_STATUSES = words('pending in_progress completed failed cancelled')
+const TOOL_KINDS = words('read edit delete move search execute think fetch switch_mode other')
+const PERMISSION_KINDS = words('allow_once allow_always reject_once reject_always')
+
+/** A content block: what kind it is, nothing of what it holds. */
+const BLOCK = object({ type: at(BLOCK_TYPES) })
+/** A block, or one entry of a call's content, which wraps a block or names a session. */
+const CONTENT_ENTRY = object({ type: at(new Set([...BLOCK_TYPES, ...TOOL_CONTENT_TYPES])), content: BLOCK, sessionId: ID })
+const CONTENT: Shape = { ...CONTENT_ENTRY, items: CONTENT_ENTRY }
+const TOOL_FIELDS = { toolCallId: ID, status: at(TOOL_STATUSES), kind: at(TOOL_KINDS), content: CONTENT, exitCode: INTEGER }
+const SELECT_OPTION = object({ value: ID })
+const CONFIG_OPTION = object({
+  id: ID,
+  category: at(words('mode model thought_level')),
+  type: at(words('select boolean')),
+  currentValue: ID,
+  options: list(object({ value: ID, options: list(SELECT_OPTION) })),
+})
+const TOKEN_COUNTS = {
+  inputTokens: INTEGER,
+  outputTokens: INTEGER,
+  cachedReadTokens: INTEGER,
+  cachedWriteTokens: INTEGER,
+  thoughtTokens: INTEGER,
+}
+const PLAN_ENTRIES = list(object({ status: at(TOOL_STATUSES), priority: at(words('high medium low')) }))
+const SESSION_STATE = {
+  sessionId: ID,
+  modes: object({ currentModeId: ID, availableModes: list(object({ id: ID })) }),
+  models: object({ currentModelId: ID, availableModels: list(object({ modelId: ID })) }),
+  configOptions: list(CONFIG_OPTION),
+}
+const RPC_ERROR = object({ code: INTEGER })
+
+/** ACP v1 as `protocol.ts` reads it and the runtime writes it: the same table for every method, by where a field sits. */
+const ACP = object({
+  jsonrpc: at(words('2.0')),
+  id: at('envelope'),
+  method: TOKEN,
+  error: RPC_ERROR,
+  params: object({
+    protocolVersion: INTEGER,
+    sessionId: ID,
+    messageId: ID,
+    requestId: at('envelope'),
+    modeId: ID,
+    configId: ID,
+    value: ID,
+    prompt: list(BLOCK),
+    toolCall: object(TOOL_FIELDS),
+    options: list(object({ optionId: ID, kind: at(PERMISSION_KINDS) })),
+    update: object({
+      ...TOOL_FIELDS,
+      ...TOKEN_COUNTS,
+      sessionUpdate: TOKEN,
+      messageId: ID,
+      senderSessionId: ID,
+      recipientSessionId: ID,
+      senderMessageId: ID,
+      recipientMessageId: ID,
+      entries: PLAN_ENTRIES,
+      plan: object({ type: at(words('items markdown')), planId: ID, entries: PLAN_ENTRIES }),
+      planId: ID,
+      compactionId: ID,
+      currentModeId: ID,
+      configOptions: list(CONFIG_OPTION),
+      used: INTEGER,
+      size: INTEGER,
+      scope: at(words('session turn')),
+      turnId: ID,
+      beforeTurnId: ID,
+    }),
+  }),
+  result: object({
+    ...SESSION_STATE,
+    protocolVersion: INTEGER,
+    stopReason: at(words('end_turn max_tokens max_turn_requests refusal cancelled')),
+    usage: object(TOKEN_COUNTS),
+    // A permission's answer is an object; a steering request's is one of these words.
+    outcome: object({ outcome: at(words('selected cancelled')), optionId: ID }, { keep: words('injected promptRequired failed unknown') }),
+    authMethods: list(object({ id: ID, type: at(words('agent terminal env_var')) })),
+    sessions: list(object({ sessionId: ID })),
+  }),
+})
+
+const CODEX_STATUSES = words('inProgress completed failed declined interrupted')
+const CODEX_REFS = {
+  threadId: ID,
+  turnId: ID,
+  itemId: ID,
+  thread: object({ id: ID }),
+  turn: object({ id: ID, status: at(CODEX_STATUSES) }),
+  item: object({ id: ID, type: TOKEN, status: at(CODEX_STATUSES) }),
+}
+/** Codex's app-server: the envelope, and which thread, turn and item a message is about. */
+const CODEX = object({
+  id: at('envelope'),
+  method: TOKEN,
+  error: RPC_ERROR,
+  params: object(CODEX_REFS),
+  result: object(CODEX_REFS),
+})
+
+/** pi's RPC: commands and their answers by `type`, `command` and `id`; events by `type`. */
+const PI = object({
+  type: TOKEN,
+  id: at('envelope'),
+  command: TOKEN,
+  method: TOKEN,
+  toolCallId: ID,
+  assistantMessageEvent: object({ type: TOKEN }),
+})
+
+/** Latch's own runner for the Cursor SDK: requests by `type` and `id`, events by `event`. */
+const CURSOR = object({
+  type: TOKEN,
+  event: TOKEN,
+  id: at('envelope'),
+  error: object({ code: at(words('not-found auth configuration busy failed')) }),
+  status: at(words('running completed error finished cancelled expired')),
+  runId: ID,
+  agentId: ID,
+  callId: ID,
+  parent: ID,
+})
+
+const SHAPES: Readonly<Record<TraceWire, Shape>> = { acp: ACP, codex: CODEX, pi: PI, cursor: CURSOR }
+
+/**
+ * The keys whose value is content whatever its shape: recorded as the length of its JSON, nested keys included, at
+ * every position the tables above do not themselves describe.
+ */
+const BODY_KEYS = words(`
+  _meta config mcp_servers mcpServers structuredContent rawInput rawOutput input output arguments args content details
+  data result env headers cwd path paths title uri url command additionalDirectories roots
+`)
+
+/**
+ * The protocol field names a trace writes as keys: those of the tables above and of `BODY_KEYS`, and the other fields
+ * of `protocol.ts`'s schemas and of the requests the wires build. A key outside it may be content (a server's name, a
+ * model's, a path a map is keyed by) and is never written.
+ */
+const FIELD_NAMES: ReadonlySet<string> = (() => {
+  const names = new Set<string>([
+    ...BODY_KEYS,
+    ...words(`
+      message clientCapabilities clientInfo fs readTextFile writeTextFile terminal elicitation form session notices
+      compaction subagents auth agentCapabilities loadSession promptCapabilities image audio embeddedContext
+      sessionCapabilities resume list delete close fork logout providers agentInfo name version description steering
+      supported attachments mcpCapabilities http sse text mimeType resource annotations locations line oldText newText
+      actions note hint cost amount currency severity summary totalTokens stream ms nextCursor cursor updatedAt authStatus
+      state accounts label active servers tools origin login truncated namesOnly hooks source managed enabled trust
+      providerId terminalId before idempotencyKey availableCommands
+      model effort approvalPolicy approvalsReviewer sandbox sandboxPolicy items delta tokenUsage total last
+      success toolName partialResult isError messages contentIndex thinkingLevel provider images
+      costCents fallback summarize usage
+    `),
+  ])
+  const collect = (shape: Shape): void => {
+    for (const [name, field] of shape.fields ?? []) {
+      names.add(name)
+      collect(field)
+    }
+    if (shape.items) collect(shape.items)
+  }
+  for (const shape of Object.values(SHAPES)) collect(shape)
+  return names
+})()
+
+const TOKEN_FORM = /^[A-Za-z_$][A-Za-z0-9_$./-]{0,63}$/u
 
 const length = (chars: number): string => `<${chars} chars>`
 
-function scrub(value: unknown, key: string, redact: (text: string) => string, depth: number): unknown {
-  if (typeof value === 'string') {
-    if (!KEPT_KEYS.has(key) || value.length > KEPT_CHARS || /[\r\n]/u.test(value)) return length(value.length)
-    return redact(value)
+interface Walk {
+  redact: (text: string) => string
+  /** The pseudonym of an ID: the same for the same ID wherever this walk's owner is asked, and not to be led back. */
+  pseudonym: (id: string) => string
+}
+
+function leaf(value: string | number, keep: Leaf | undefined, walk: Walk): unknown {
+  if (typeof value === 'number') {
+    if (keep === 'id') return walk.pseudonym(`n:${value}`)
+    return (keep === 'integer' || keep === 'envelope') && Number.isSafeInteger(value) ? value : '<number>'
   }
+  if (keep === 'id' || keep === 'envelope') return walk.pseudonym(`s:${value}`)
+  if (keep === 'token') return TOKEN_FORM.test(value) && walk.redact(value) === value ? value : length(value.length)
+  return typeof keep === 'object' && keep.has(value) ? value : length(value.length)
+}
+
+function scrub(value: unknown, shape: Shape, walk: Walk, depth: number): unknown {
+  if (typeof value === 'string' || typeof value === 'number') return leaf(value, shape.keep, walk)
   if (value === null || typeof value !== 'object') return value
-  if (BODY_KEYS.has(key) || depth >= DEPTH) return length(JSON.stringify(value).length)
-  if (Array.isArray(value)) return value.map(item => scrub(item, key, redact, depth + 1))
-  const kept: Record<string, unknown> = {}
-  let odd = 0
+  if (depth >= DEPTH) return length(JSON.stringify(value).length)
+  if (Array.isArray(value)) {
+    if (value.length && value.every(item => typeof item === 'number')) return `<${value.length} numbers>`
+    return value.map(item => scrub(item, shape.items ?? NOTHING, walk, depth + 1))
+  }
+  // No prototype: a key such as `__proto__` is a key like any other.
+  const kept: Record<string, unknown> = Object.create(null) as Record<string, unknown>
+  let unnamed = 0
   for (const [name, item] of Object.entries(value)) {
-    // A key that is not a plain name may itself be content (a path a map is keyed by).
-    if (PLAIN_KEY.test(name)) kept[name] = scrub(item, name, redact, depth + 1)
-    else kept[`<key ${++odd}: ${name.length} chars>`] = scrub(item, '', redact, depth + 1)
+    const placed = shape.fields?.get(name)
+    if (placed) kept[name] = scrub(item, placed, walk, depth + 1)
+    else if (BODY_KEYS.has(name)) kept[name] = length(typeof item === 'string' ? item.length : JSON.stringify(item).length)
+    else kept[FIELD_NAMES.has(name) ? name : `<key ${++unnamed}>`] = scrub(item, NOTHING, walk, depth + 1)
   }
   return kept
 }
 
+/** Pseudonyms under one key nobody is told: `<id 1a2b3c4d>`, the same for the same ID while the key lasts. */
+export function tracePseudonyms(): (id: string) => string {
+  const key = randomBytes(32)
+  return id => `<id ${createHmac('sha256', key).update(id).digest('hex').slice(0, 8)}>`
+}
+
 /**
  * One line as a trace keeps it: JSON text with the same structure and no content, or the line's length when it is too
- * long or is not a JSON object or array.
+ * long, is not a JSON object or array, or cannot be walked.
  */
-export function traceLine(line: string, redact: (text: string) => string): string {
+export function traceLine(
+  line: string,
+  redact: (text: string) => string,
+  wire: TraceWire = 'acp',
+  pseudonym: (id: string) => string = tracePseudonyms(),
+): string {
   if (line.length > TRACE_LINE_CHARS) return length(line.length)
-  let parsed: unknown
   try {
-    parsed = JSON.parse(redact(line))
+    const parsed = JSON.parse(redact(line)) as unknown
+    if (parsed === null || typeof parsed !== 'object') return length(line.length)
+    const shape = SHAPES[wire]
+    // A batch is a list of messages, each read as one.
+    return JSON.stringify(scrub(parsed, Array.isArray(parsed) ? { items: shape } : shape, { redact, pseudonym }, 0))
   } catch {
     return length(line.length)
   }
-  if (parsed === null || typeof parsed !== 'object') return length(line.length)
-  return JSON.stringify(scrub(parsed, '', redact, 0))
 }
 
 /** What a process's wire is handed: each line as it is written or read. */
@@ -108,6 +303,8 @@ interface TraceOptions {
   directory: string
   /** The process's own redaction (`SpawnSpec.redact`). */
   redact: (text: string) => string
+  /** The protocol the process speaks; ACP when left out. */
+  wire?: TraceWire
   /** The owner's log, for the one line that says a trace could not be written. */
   log?: (text: string) => void
   /** What the first line says the trace is of: IDs of Latch's own. */
@@ -125,9 +322,12 @@ interface TraceOptions {
 export class ProtocolTrace implements TraceSink {
   private handle?: FileHandle
   private pending: string[] = []
-  private pendingBytes = 0
-  private written = 0
+  /** Every byte taken for the file so far: on disk, being written, or waiting. The file's size once all is written. */
+  private taken = 0
+  /** Taken and not yet on disk, what is being written included. */
+  private waiting = 0
   private dropped = 0
+  private readonly pseudonym = tracePseudonyms()
   /** No more lines are taken: it failed, was stopped, reached its size or its process ended. */
   private off = false
   private failed = false
@@ -152,7 +352,7 @@ export class ProtocolTrace implements TraceSink {
     if (this.off) return
     try {
       const body = text.endsWith('\n') ? text.slice(0, -1) : text
-      this.add({ dir, line: traceLine(body, this.options.redact) })
+      this.add({ dir, line: traceLine(body, this.options.redact, this.options.wire, this.pseudonym) })
     } catch (error) {
       this.fail(error)
     }
@@ -175,7 +375,7 @@ export class ProtocolTrace implements TraceSink {
   }
 
   private add(record: Record<string, unknown>, last = false): void {
-    if (this.dropped && this.pendingBytes < TRACE_PENDING_BYTES) {
+    if (this.dropped && this.waiting < TRACE_PENDING_BYTES) {
       const dropped = this.dropped
       this.dropped = 0
       this.add({ dropped })
@@ -184,16 +384,17 @@ export class ProtocolTrace implements TraceSink {
     const size = Buffer.byteLength(text)
     // Room is left for the mark that says why a trace ends.
     const room = this.maxBytes - (last ? 0 : 256)
-    if (this.written + this.pendingBytes + size > room) {
+    if (this.taken + size > room) {
       if (!last && !this.off) this.end({ stopped: 'size' })
       return
     }
-    if (this.pendingBytes + size > TRACE_PENDING_BYTES && !last) {
+    if (this.waiting + size > TRACE_PENDING_BYTES && !last) {
       this.dropped++
       return
     }
     this.pending.push(text)
-    this.pendingBytes += size
+    this.taken += size
+    this.waiting += size
     this.schedule()
   }
 
@@ -228,9 +429,8 @@ export class ProtocolTrace implements TraceSink {
     while (this.pending.length) {
       const chunk = this.pending.join('')
       this.pending = []
-      this.pendingBytes = 0
       await handle.appendFile(chunk)
-      this.written += Buffer.byteLength(chunk)
+      this.waiting -= Buffer.byteLength(chunk)
     }
     if (this.off && this.handle === handle) {
       this.handle = undefined
@@ -241,7 +441,7 @@ export class ProtocolTrace implements TraceSink {
   private fail(error: unknown): void {
     this.off = true
     this.pending = []
-    this.pendingBytes = 0
+    this.waiting = 0
     const handle = this.handle
     this.handle = undefined
     void handle?.close().catch(() => {})

@@ -10184,6 +10184,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       redact: this.redact,
       log: this.limits.log,
       start: { harness: this.agent.id, session: key },
+      ...(wire ? { wire } : {}),
     })
     this.traces.add(trace)
     return trace

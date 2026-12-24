@@ -1,10 +1,12 @@
-import { mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { entriesFromLog } from '@latch-code/testkit'
-import { ProtocolTrace, traceLine } from '../src/wires/trace.ts'
+import { entriesFromLog, FAKE_PI_AGENT, forAll, gen, type Arbitrary } from '@latch-code/testkit'
+import { ProtocolTrace, traceLine, tracePseudonyms, type TraceWire } from '../src/wires/trace.ts'
+import { createAcpAgentPlugin } from '../src/index.ts'
 import { assistantText, fakeAgent, settled } from './helpers/fake-bridge.ts'
+import { activate, openBridge } from './helpers/replay.ts'
 
 // The protocol trace: off unless the owner turns it on, one 0600 file per agent process, the conversation's shape and
 // none of its content.
@@ -144,11 +146,15 @@ it('says once that a trace cannot be written, and runs the agent as if tracing w
 
 const same = (text: string) => text
 
-it('keeps a string only under a listed key, short and on one line, and everything else as its length', () => {
-  const scrubbed = (message: unknown) => JSON.parse(traceLine(JSON.stringify(message), same)) as unknown
-  const whole = (value: unknown) => `<${JSON.stringify(value).length} chars>`
+/** Pseudonyms a test can read: the ID itself, marked. A real trace's are keyed hashes. */
+const named = (id: string) => `<id ${id}>`
+const scrubbed = (message: unknown, wire: TraceWire = 'acp') => JSON.parse(traceLine(JSON.stringify(message), same, wire, named)) as unknown
+const whole = (value: unknown) => `<${JSON.stringify(value).length} chars>`
+
+it('keeps a string only at a position its protocol defines, as a listed word, a plain name or a pseudonym', () => {
   const rawInput = { command: 'rm -rf /', pin: 1234 }
   const mcpServers = [{ name: 'files', command: '/bin/x', env: [{ name: 'TOKEN', value: 'abc' }] }]
+  const meta = { 'src/private/file.ts': { delta: 'Hel' }, flag: true }
   expect(
     scrubbed({
       jsonrpc: '2.0',
@@ -168,7 +174,7 @@ it('keeps a string only under a listed key, short and on one line, and everythin
           content: [{ type: 'diff', path: '/w/a.txt', oldText: 'a', newText: 'b' }],
         },
         mcpServers,
-        _meta: { 'src/private/file.ts': { delta: 'Hel' }, flag: true },
+        _meta: meta,
       },
     }),
   ).toEqual({
@@ -176,40 +182,273 @@ it('keeps a string only under a listed key, short and on one line, and everythin
     id: 7,
     method: 'session/update',
     params: {
-      sessionId: 'sess-1',
+      sessionId: '<id s:sess-1>',
       cwd: '<27 chars>',
       update: {
         sessionUpdate: 'tool_call',
-        toolCallId: 'call_1',
+        toolCallId: '<id s:call_1>',
         title: '<10 chars>',
         kind: 'execute',
         status: 'pending',
         rawInput: whole(rawInput),
-        locations: [{ path: '<8 chars>', line: 3 }],
+        locations: [{ path: '<8 chars>', line: '<number>' }],
         content: [{ type: 'diff', path: '<8 chars>', oldText: '<1 chars>', newText: '<1 chars>' }],
       },
       mcpServers: whole(mcpServers),
-      _meta: { '<key 1: 19 chars>': { delta: '<3 chars>' }, flag: true },
+      _meta: whole(meta),
     },
   })
-  // An error keeps its code and loses what it says; a listed key keeps no long or many-lined value.
+  // An error keeps its code and loses what it says.
   expect(scrubbed({ id: 'a', error: { code: -32601, message: 'Method not found: /Users/alice', data: { path: '/x' } } })).toEqual({
-    id: 'a',
-    error: { code: -32601, message: '<30 chars>', data: { path: '<2 chars>' } },
+    id: '<id s:a>',
+    error: { code: -32601, message: '<30 chars>', data: whole({ path: '/x' }) },
   })
-  expect(scrubbed({ method: 'x'.repeat(129), kind: 'two\nlines' })).toEqual({ method: '<129 chars>', kind: '<9 chars>' })
+  // A word outside its position's vocabulary, a name that is no plain name: their lengths.
+  expect(
+    scrubbed({
+      method: 'two words',
+      params: { update: { sessionUpdate: 'x'.repeat(65), kind: 'Blocked on review', status: 'two\nlines' } },
+    }),
+  ).toEqual({ method: '<9 chars>', params: { update: { sessionUpdate: '<65 chars>', kind: '<17 chars>', status: '<9 chars>' } } })
+  // The same word where the protocol has no such field is content like any other.
+  expect(scrubbed({ kind: 'execute', status: 'pending', params: { stopReason: 'end_turn', type: 'text' } })).toEqual({
+    kind: '<7 chars>',
+    status: '<7 chars>',
+    params: { stopReason: '<8 chars>', type: '<4 chars>' },
+  })
 })
 
-it('redacts a line before it reads it and each kept value by itself, and keeps only the length of what is no message', () => {
+it('writes a pseudonym for an ID an agent minted: the same within one trace, another in the next, never the ID', () => {
+  const first = tracePseudonyms()
+  const line = (sessionId: string, pseudonym: (id: string) => string) =>
+    (JSON.parse(traceLine(JSON.stringify({ params: { sessionId } }), same, 'acp', pseudonym)) as { params: { sessionId: string } }).params
+      .sessionId
+  const id = 'fix-the-login-bug-for-acme'
+  expect(line(id, first)).toMatch(/^<id [0-9a-f]{8}>$/u)
+  expect(line(id, first)).toBe(line(id, first))
+  expect(line('another-session', first)).not.toBe(line(id, first))
+  expect(line(id, tracePseudonyms())).not.toBe(line(id, first))
+  // A number where an ID belongs is an ID too; the envelope's own number is the one that stays.
+  expect(scrubbed({ id: 12, params: { sessionId: 4111111111111111, requestId: 12 } })).toEqual({
+    id: 12,
+    params: { sessionId: '<id n:4111111111111111>', requestId: 12 },
+  })
+})
+
+const PERSON = 'acme-payroll'
+const TICKET = 'PROJ-123'
+const BLOCKED = 'Blocked on Acme contract review'
+const MODEL = 'vendor-large-2026'
+const TITLE = 'Quarterly layoffs plan'
+const HOME = '/Users/alice/clients/acme'
+const ENV_VALUE = 'sk-live-0123456789abcdef'
+const HEADER = 'Bearer abcdef0123456789'
+const NOTE = 'hi there'
+/** Every string and number of a person, an agent or this computer the lines below carry. */
+const PRIVATE: readonly string[] = [
+  PERSON,
+  TICKET,
+  'Blocked',
+  'Acme',
+  MODEL,
+  'vendor',
+  TITLE,
+  'layoffs',
+  HOME,
+  'alice',
+  ENV_VALUE,
+  HEADER,
+  NOTE,
+  '104,105',
+  '9007199254',
+  'work@',
+]
+
+function expectNothingPrivate(text: string): void {
+  for (const secret of PRIVATE) expect(text).not.toContain(secret)
+}
+
+it('keeps no name a person gave a server, no result of a tool, no metadata, bytes, model, title, path or value', () => {
+  const buffer = { type: 'Buffer', data: [...Buffer.from(NOTE)] }
+  const lines: Array<[TraceWire, unknown]> = [
+    // Latch's own `thread/start` to Codex: the servers a person named are the keys of a map.
+    [
+      'codex',
+      {
+        id: 3,
+        method: 'thread/start',
+        params: {
+          cwd: HOME,
+          model: MODEL,
+          config: { mcp_servers: { [PERSON]: { command: 'npx', args: ['-y', TICKET], env: { API_KEY: ENV_VALUE } } } },
+        },
+      },
+    ],
+    // A map keyed by a person's names outside any body key.
+    [
+      'acp',
+      { jsonrpc: '2.0', method: 'x/servers', params: { servers: { [PERSON]: { state: 'ready' } }, accounts: { 'work@example.com': 1 } } },
+    ],
+    // A tool's structured result, in a call's update and in an answer.
+    [
+      'acp',
+      {
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 's1',
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 't1',
+            status: 'completed',
+            title: TITLE,
+            locations: [{ path: `${HOME}/notes.md`, line: 9007199254 }],
+            structuredContent: { id: TICKET, status: BLOCKED },
+            rawOutput: { id: TICKET, status: BLOCKED },
+            content: [{ type: 'content', content: { type: 'text', text: BLOCKED, id: TICKET, status: BLOCKED } }],
+            extra: { id: TICKET, type: PERSON, status: BLOCKED, kind: PERSON, category: PERSON, priority: PERSON, role: PERSON },
+          },
+        },
+      },
+    ],
+    ['acp', { jsonrpc: '2.0', id: 9, result: { id: TICKET, status: BLOCKED, type: PERSON, kind: PERSON, role: PERSON, isError: false } }],
+    // Metadata of any shape, a model listed by its ID, a serialised Buffer, a number that is an account.
+    [
+      'acp',
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        result: {
+          sessionId: 's1',
+          _meta: { account: { id: TICKET, plan: PERSON }, [MODEL]: { type: 'chat' } },
+          models: { currentModelId: MODEL, availableModels: [{ modelId: MODEL, name: MODEL }] },
+          configOptions: [
+            { id: 'model', category: 'model', type: 'select', currentValue: MODEL, options: [{ value: MODEL, name: MODEL }] },
+          ],
+          blob: buffer,
+          accountId: 9007199254,
+          byModel: { [MODEL]: { inputTokens: 9007199254 } },
+        },
+      },
+    ],
+    [
+      'acp',
+      {
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: 's1', update: { sessionUpdate: 'session_info_update', title: TITLE } },
+      },
+    ],
+    // What Latch itself sends to start a session: where, and the servers with their environment and headers.
+    [
+      'acp',
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'session/new',
+        params: {
+          cwd: HOME,
+          additionalDirectories: [`${HOME}/other`],
+          mcpServers: [{ name: PERSON, command: 'npx', args: [TICKET], env: [{ name: 'API_KEY', value: ENV_VALUE }] }],
+          servers: [{ name: PERSON, type: 'http', url: `https://${PERSON}.example`, headers: [{ name: 'Authorization', value: HEADER }] }],
+          env: { API_KEY: ENV_VALUE },
+          headers: { Authorization: HEADER },
+        },
+      },
+    ],
+    // The other wires' own shapes.
+    ['pi', { type: 'response', command: 'get_state', success: true, id: 4, data: { model: { id: MODEL }, sessionName: TITLE, cwd: HOME } }],
+    ['pi', { type: 'tool_execution_end', toolCallId: `call-${PERSON}`, toolName: PERSON, result: { id: TICKET, status: BLOCKED } }],
+    ['cursor', { id: 5, result: { title: TITLE, model: MODEL, cwd: HOME } }],
+    ['cursor', { event: 'output', callId: `shell-${PERSON}`, text: BLOCKED, status: BLOCKED }],
+    [
+      'codex',
+      {
+        method: 'item/completed',
+        params: { threadId: TICKET, item: { id: TICKET, type: 'mcpToolCall', server: PERSON, result: { content: [BLOCKED] } } },
+      },
+    ],
+  ]
+  const pseudonym = tracePseudonyms()
+  const text = lines.map(([wire, message]) => traceLine(JSON.stringify(message), same, wire, pseudonym)).join('\n')
+  expectNothingPrivate(text)
+  // The shape is still there to read: which method, which kind of update, how it ended.
+  expect(text).toContain('"method":"thread/start"')
+  expect(text).toContain('"sessionUpdate":"tool_call_update"')
+  expect(text).toContain('"status":"completed"')
+  expect(text).toContain('"command":"get_state"')
+  // A list of numbers is its length, wherever it sits; a number alone is a number and no more.
+  expect(scrubbed({ params: { bytes: buffer.data, update: { used: 1.5, size: 200000 } } })).toEqual({
+    params: { '<key 1>': `<${buffer.data.length} numbers>`, update: { used: '<number>', size: 200000 } },
+  })
+  // A key that is no protocol field is counted, not written.
+  expect(scrubbed({ params: { [PERSON]: 1, [MODEL]: true, servers: { [PERSON]: {} } } })).toEqual({
+    params: { '<key 1>': '<number>', '<key 2>': true, servers: { '<key 1>': {} } },
+  })
+})
+
+/** A word no protocol table or field list holds, and a number none would write. */
+const MARK = 'zqmark'
+const MARK_NUMBER = 7_919_000
+const markOf = (index: number) => `${MARK}${index}x`
+const numberOf = (index: number) => MARK_NUMBER + index
+
+type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
+
+/**
+ * Random nested JSON where every string, every number and every key it makes up is a marker, hung under keys of every
+ * kind: protocol fields (where the table may or may not place them), body keys, and made-up names.
+ */
+const markedJson: Arbitrary<Json> = {
+  generate(rng) {
+    let made = 0
+    const known = ['params', 'result', 'update', 'toolCall', 'options', 'content', 'status', 'kind', 'type', 'id', 'role', 'category']
+    const more = ['_meta', 'config', 'rawOutput', 'data', 'details', 'name', 'title', 'model', 'servers', 'priority', 'sessionId', 'usage']
+    const key = () => (rng.bool(0.6) ? rng.pick([...known, ...more]) : markOf(made++))
+    const build = (depth: number): Json => {
+      const choice = depth > 5 ? rng.int(0, 2) : rng.int(0, 5)
+      if (choice === 0) return markOf(made++)
+      if (choice === 1) return numberOf(made++)
+      if (choice === 2) return rng.pick([true, false, null])
+      if (choice === 3) return Array.from({ length: rng.int(0, 4) }, () => build(depth + 1))
+      return Object.fromEntries(Array.from({ length: rng.int(0, 5) }, () => [key(), build(depth + 1)]))
+    }
+    // Under a made-up key at the root, and as params and result of a message: no marker sits at a kept position, since
+    // no marker is a word of any vocabulary, a plain integer at a counted field's place aside, which the keys avoid.
+    return { jsonrpc: '2.0', method: 'session/update', [markOf(made++)]: build(0), params: build(1), result: build(1) }
+  },
+}
+
+it('writes no marker string, number or key of random JSON, whichever wire the line is read as', () => {
+  // Not a keyed hash here: its eight digits could, once in many runs, read as a marker number.
+  const pseudonym = () => '<id>'
+  forAll(
+    gen.tuple(markedJson, gen.constantFrom<TraceWire>('acp', 'codex', 'pi', 'cursor')),
+    ([message, wire]) => {
+      const line = traceLine(JSON.stringify(message), same, wire, pseudonym)
+      expect(line).not.toContain(MARK)
+      // No marker number: neither as a number nor inside a list's digits.
+      expect(line).not.toMatch(/7919\d{3}/u)
+      // It is still one line of JSON, with the message's method where the wire's messages have one.
+      expect((JSON.parse(line) as { method?: string }).method).toBe(wire === 'cursor' ? '<14 chars>' : 'session/update')
+    },
+    { runs: 1500, seed: 0x7ace_0001 },
+  )
+})
+
+it('redacts a line before it reads it, drops a name its redaction would change, and keeps only the length of what is no message', () => {
   const redact = (text: string) => text.replaceAll(SECRET, '[redacted]')
-  // The value a listed key holds is redacted as the process's diagnostics are.
-  expect(traceLine(JSON.stringify({ method: 'auth', id: `key-${SECRET}` }), redact)).toBe('{"method":"auth","id":"key-[redacted]"}')
-  // Escaped in the line and plain once parsed: the raw line's redaction misses it, the value's does not.
-  const quoted = 'se"cret-with-a-quote'
-  expect(traceLine(JSON.stringify({ id: quoted }), text => text.replaceAll(quoted, '[redacted]'))).toBe('{"id":"[redacted]"}')
+  const hidden = (text: string) => text.replaceAll('has-secret', '[redacted]')
+  expect(traceLine(JSON.stringify({ method: 'ok/name' }), hidden)).toBe('{"method":"ok/name"}')
+  expect(traceLine(JSON.stringify({ method: 'has-secret' }), hidden)).toBe('{"method":"<10 chars>"}')
+  // Escaped in the line and plain once parsed: the raw line's redaction misses it, and the name is still not written.
+  expect(traceLine('{"method":"\\u0068as-secret"}', hidden)).toBe('{"method":"<10 chars>"}')
   expect(traceLine(`not json ${SECRET}`, redact)).toBe(`<${9 + SECRET.length} chars>`)
   expect(traceLine('"just a string"', redact)).toBe('<15 chars>')
   expect(traceLine(JSON.stringify({ text: 'x'.repeat(2 * 1024 * 1024) }), redact)).toMatch(/^<\d+ chars>$/u)
+  // Nested past what can be walked: its length, and the trace goes on.
+  const deep = `${'['.repeat(20_000)}${']'.repeat(20_000)}`
+  expect(traceLine(deep, redact)).toMatch(/<\d+ chars>/u)
 })
 
 async function traceDirectory(): Promise<string> {
@@ -231,6 +470,70 @@ it('stops at its size, says so in its last line, and takes nothing after', async
   const lines = linesOf(text)
   expect(lines.at(-1)).toEqual({ at: expect.any(Number), stopped: 'size' })
   expect(lines.filter(line => line.dir)).toHaveLength(lines.length - 2)
+})
+
+it('counts what is still being written toward its size, so the file never passes it', async () => {
+  const directory = await traceDirectory()
+  const trace = new ProtocolTrace({ directory, redact: same, start: { harness: 'fake', session: 'task-1' }, maxBytes: 4096 })
+  await trace.settled()
+  // Each about 1400 bytes in the file (the keys stay, each value is a word): two fit beside the first line, three do not.
+  const big = JSON.stringify({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: { options: Array.from({ length: 50 }, () => ({ kind: 'allow_once' })) },
+  })
+  const size = Buffer.byteLength(JSON.stringify({ at: Date.now(), dir: 'in', line: traceLine(big, same) })) + 1
+  expect(size).toBeGreaterThan(1300)
+  expect(size).toBeLessThan(1800)
+  trace.line('in', big)
+  // The append has begun and cannot end before the event loop turns: these arrive while it is in flight.
+  for (let turn = 0; turn < 10; turn++) await Promise.resolve()
+  trace.line('in', big)
+  trace.line('in', big)
+  trace.exit({ code: 0, signal: null })
+  await trace.settled()
+  const [name] = await readdir(directory)
+  const text = await readFile(join(directory, name!), 'utf8')
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(4096)
+  const lines = linesOf(text)
+  expect(lines.filter(line => line.dir)).toHaveLength(2)
+  expect(lines.at(-1)).toEqual({ at: expect.any(Number), stopped: 'size' })
+})
+
+it('reads a pi process’s lines by pi’s own positions', async () => {
+  const cleanups: Array<() => Promise<void> | void> = []
+  onTestFinished(async () => {
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+  })
+  const root = await mkdtemp(join(tmpdir(), 'latch-trace-pi-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const paths = { dataDir: join(root, 'data'), workspace: join(root, 'workspace'), tmpRoot: join(root, 'run-tmp') }
+  await mkdir(paths.workspace)
+  await mkdir(paths.tmpRoot, { mode: 0o700 })
+  const driver = await activate(
+    createAcpAgentPlugin(
+      { id: 'pi', name: 'pi', presetId: 'pi', command: process.execPath, args: [FAKE_PI_AGENT], enabled: true, env: {} },
+      { cancelGraceMs: 300, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000, protocolTrace: true },
+    ),
+    cleanups,
+  )
+  const bridge = await openBridge(driver, paths, cleanups)
+  const { sessionId } = await bridge.createTask({
+    prompt: 'the-prompt-words-nobody-else-may-read',
+    requestId: 'trace-pi',
+    cwd: paths.workspace,
+  })
+  await settled(bridge, sessionId)
+  await bridge.close()
+  const [file] = await traceFiles(paths.dataDir)
+  const text = await readFile(file!, 'utf8')
+  expect(text).not.toContain('the-prompt-words')
+  expect(text).not.toContain(paths.workspace)
+  const sent = linesOf(text)
+    .filter(line => line.dir === 'out')
+    .map(line => (JSON.parse(line.line!) as { type?: string }).type)
+  expect(sent).toContain('get_state')
+  expect(sent).toContain('prompt')
 })
 
 it('keeps the newest files of a directory and removes the oldest when another starts', async () => {
