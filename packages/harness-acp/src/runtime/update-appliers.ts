@@ -172,7 +172,7 @@ interface UpdateAppliersHost {
   readonly writePump: Pick<WritePump, 'markDraft'>
   readonly proposals: Pick<Proposals, 'collectProposals' | 'collectRounds' | 'watchProposals'>
   readonly notifications: Pick<SessionNotifications, 'stream'>
-  /** `SubagentRows`, spelled out: `children.ts` imports this file. */
+  /** `SubagentRows`, `SubagentWaits` and `Requests`, spelled out: their files import this one. */
   readonly subagentRows: {
     judge(task: AcpTask, state: ToolState, toolCallId: string, denial?: ToolDenial): void
     applySubagentCall(
@@ -184,8 +184,8 @@ interface UpdateAppliersHost {
       action: SubagentCallAction,
     ): boolean
   }
-  /** `SubagentWaits`, spelled out for the same reason. */
   readonly subagentWaits: { noteParentPromptOutput(run: Run, kind: 'text' | 'thought' | 'tool'): void }
+  readonly requests: { openApprovals(taskId: string): Approval[] }
   now(): string
   touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
   mark(taskId?: string, options?: { keepCaches?: boolean }): void
@@ -194,7 +194,6 @@ interface UpdateAppliersHost {
   phase(run: Run, phase: NonNullable<DriverTaskDetail['activity']>['phase'], toolName?: string, since?: string): void
   working(run: Run): void
   runAccountName(run: Run): string
-  openApprovals(taskId: string): Approval[]
   /** Running output that only waits to be announced; `dropLag` for a caller that announces the session itself. */
   batchable(run: Run | undefined): run is Run
   lag(task: AcpTask, dirty: boolean): void
@@ -640,7 +639,7 @@ export class UpdateAppliers {
     else if (task.acp.workProposals && !state.coalescedSubagent && boardTool(toolMessage(state)))
       this.host.proposals.watchProposals(task.summary.id)
     if (run) this.host.recordOutput(run)
-    const asked = run !== undefined && this.host.openApprovals(task.summary.id).length > 0
+    const asked = run !== undefined && this.host.requests.openApprovals(task.summary.id).length > 0
     if (run && !run.cancelRequested && !asked) {
       // Output of one of several running calls says nothing new of what the turn does: the call shown stays, or two
       // printing in turn would move the phase, and announce the session, with every chunk (see `lag`).
