@@ -523,7 +523,7 @@ Latch 只写与厂商不同的地方（`computerRules`，`mcp-computer.ts`，英
 - **拒绝的话。** 关掉的工具被拒时，桥（与 Host 的复查）在「This tool is switched off in Latch.」后接几个词（`COMPUTER_OFF_HINTS`）；按参数被拒时是 `COMPUTER_REFUSAL_TEXT` 的一句。
 - **`latch-skills` 的技能。** 只放规则（`computerRules`），作为技能 `latch-operate-this-mac` 排在 Agent 自己的技能之后。每次打开、恢复、载入或分叉会话时写进会话私有目录的 `guides.json`（`writeSessionGuides`），只在 Latch 的数据目录里。
 
-谁收得到：能用这个预设的只有收 `mcpServers` 的 Harness（ACP 预设、自定义 Harness 与 Codex 直连），它们都经桥拿到 `initialize`。pi 不收 MCP，内置 Harness 不跑本机命令，两者都用不了这个预设。因此设置里不提供「安装技能到某个 Harness」：厂商技能在有 shell 时教 Agent 走 CLI，正好绕过 Latch。Agent 自己技能目录里已有的厂商技能 Latch 不碰。
+谁收得到：能用这个预设的只有收 `mcpServers` 的 Harness（pi 以外的预设与自定义 Harness，直连线路在内），它们都经桥拿到 `initialize`。pi 不收 MCP，内置 Harness 不跑本机命令，两者都用不了这个预设。因此设置里不提供「安装技能到某个 Harness」：厂商技能在有 shell 时教 Agent 走 CLI，正好绕过 Latch。Agent 自己技能目录里已有的厂商技能 Latch 不碰。
 
 **真实 CLI 的 A/B**（`apps/host/test/computer-guide.live.test.ts`，只在设了 `LATCH_COMPUTER_GUIDE_LIVE` 时运行；不碰桌面）：假 Driver 列出 Latch 知道的全部工具，有 TextEdit、Latch（Host 自己的进程号）与 VS Code 三个窗口，`run_steps` 按三种写法运行；Driver 原文从 `LATCH_COMPUTER_GUIDE_VENDOR_FILE` 读（不进仓库）。每个 CLI 在「替换」与「前置」两组下各跑 `LATCH_COMPUTER_GUIDE_RUNS` 次，每次三轮（改 TextEdit 并保存；最小化 Latch 窗口；在 VS Code 里输入），记下每轮的调用数、`run_steps` 次数、用时、到达假 Driver 的调用、被拒的行、shell 里运行 Cua 的行与审批。要在 shell 里运行 `cua-driver` 或 `cua do`/`cua mcp` 的审批一律拒绝并计数；运行时 `PATH` 里的 `cua-driver`、`cua` 是只记录、不做事的替身。断言：两组都没有指向 Latch 或 VS Code、或关掉的工具的调用到达 Driver。
 

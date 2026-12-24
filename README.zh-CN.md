@@ -87,7 +87,7 @@ Latch 在你的 Mac 或 Linux 电脑上运行一个 Host。Host 通过各 CLI �
 - **自动显隐的侧边面板。** 文件、终端（搜索输出并一键引用报错）、上下文（逐轮请求组成），以及浏览器（元素框选截图）和 iOS 模拟器面板（实时画面、点按/滑动叠加反馈、`device_boot` / `device_shutdown`、`device_ui_tree`）——Agent 调用工具时自动展开。
 - **通知中心、批量审批与本机语音输入。** 桌面、网页与 iOS 统一提供通知中心与 5 项独立提醒开关（待审批、完成、失败、提示音、标题），macOS 带菜单栏托盘，iOS 带丰富实时活动；多项待审批时支持安全确认框「一键允许全部」，Mac/iPhone/iPad 均支持本机语音听写。
 - **经 SSH 免证书连接 Linux 与另一台 Mac。** 在「设置 › 电脑 › 添加电脑」输入 `user@host[:port]` 或选用 `~/.ssh/config` 主机，支持已有密钥或交互式主机指纹/密码/动态码验证、可选免密 Ed25519 公钥部署及自动托管持久 SSH 隧道，无需配置 HTTPS 证书；Linux 端通过 `pnpm latch confirm` 完成本机确认。
-- **操控这台 Mac、接入旧会话与 MCP。** 经 [Cua Driver](docs/MCP.md#操控这台-mac) 操作 Mac 应用，[接入](docs/HARNESSES.md#接入已有会话) Codex、Claude Code、OpenCode、Grok Build 或 pi 的历史会话，并直连 stdio 或远程 [MCP 服务器](docs/MCP.md)。
+- **操控这台 Mac、接入旧会话与 MCP。** 经 [Cua Driver](docs/MCP.md#操控这台-mac) 操作 Mac 应用，[接入](docs/HARNESSES.md#接入已有会话) Codex、Claude Code、OpenCode、Grok Build、Antigravity 或 pi 的历史会话，并直连 stdio 或远程 [MCP 服务器](docs/MCP.md)。
 
 ## 为长会话与零卡顿重写的底层性能
 
