@@ -47,3 +47,13 @@ export function modeTier(ctx: RuntimeContext, task: AcpTask) {
   const mode = modeOption(task)?.currentValue ?? expectedMode(ctx, task)
   return mode === undefined ? undefined : ctx.profile?.modeTiers?.[mode]
 }
+
+/** Its options come from a wire of Latch's own, whose `latch/…` marks (a greyed mode) Latch shows. */
+export function latchMarks(ctx: RuntimeContext): boolean {
+  return ctx.selection.profile?.wire === 'codex'
+}
+
+/** Options of the harness's own that Latch never reads, offers or sets (`HarnessProfile.hiddenConfig`). */
+export function hiddenConfig(ctx: RuntimeContext): readonly string[] {
+  return ctx.selection.profile?.hiddenConfig ?? []
+}
