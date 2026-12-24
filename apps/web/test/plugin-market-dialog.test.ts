@@ -1594,8 +1594,13 @@ it('shows external update failures and up-to-date status inline on each Add-tab 
     } as AppSnapshot,
     access: { legacy: false, local: true, admin: true, scopes: new Set(['view', 'admin'] as const), device },
   }
+  await render({ ...owner, source: 'bundled', managingPluginId: null, onManagingPluginChange })
+  await settle()
+  expect([...element.querySelectorAll<HTMLElement>('.plugin-market-scroll')].map(scroller => scroller.tabIndex)).toEqual([-1, -1])
+
   await render({ ...owner, source: 'add', managingPluginId: null, onManagingPluginChange })
   await settle()
+  expect([...element.querySelectorAll<HTMLElement>('.plugin-market-scroll')].map(scroller => scroller.tabIndex)).toEqual([-1, -1])
 
   const panel = () => element.querySelector('[role="tabpanel"]:not([hidden])')!
   const rowFor = (title: string) =>
@@ -1622,6 +1627,7 @@ it('shows external update failures and up-to-date status inline on each Add-tab 
   // Inside the detail view, checking updates displays up-to-date and error notices in place.
   await render({ ...owner, source: 'add', managingPluginId: traeId, onManagingPluginChange })
   await settle()
+  expect(element.querySelector<HTMLElement>('.plugin-market-detail-scroll')?.tabIndex).toBe(-1)
   expect(element.querySelector('.plugin-market-detail')?.textContent).toContain('已是最新版本。')
   traeMissing = true
   await act(async () => buttons(element.querySelector('.plugin-market-detail')!, '检查更新')[0]!.click())

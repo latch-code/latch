@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { AppSnapshot, PluginInfo, PluginPackageDetail, PluginPackageSummary } from '@latch-code/protocol'
-import { Button, ChevronLeftGlyph, EmptyState, InlineNotice, Switch } from '@latch-code/ui'
+import { Button, ChevronLeftGlyph, EmptyState, Switch } from '@latch-code/ui'
 import { errorMessage } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, useLocale } from '../core/i18n.ts'
@@ -248,7 +248,7 @@ export function MarketplacePluginDetail({
           {backLabel}
         </Button>
       </div>
-      <div className="plugin-market-detail-scroll" ref={scroller}>
+      <div className="plugin-market-detail-scroll" ref={scroller} tabIndex={-1}>
         <div className="plugin-market-detail-body">
           {waiting ? (
             <Loading label={COPY.loading} />

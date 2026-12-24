@@ -1209,7 +1209,7 @@ export function PluginMarketplace({
               className="plugin-market-list plugin-market-scroll"
               aria-labelledby={titleId + '-featured'}
               ref={bundledResults}
-              tabIndex={0}
+              tabIndex={-1}
               onScroll={event => {
                 bundledPosition.current = event.currentTarget.scrollTop
               }}>
@@ -1317,7 +1317,7 @@ export function PluginMarketplace({
             className="plugin-market-scroll"
             role="region"
             aria-labelledby={installedId + '-tab'}
-            tabIndex={0}
+            tabIndex={-1}
             ref={installedResults}
             onScroll={event => {
               if (showInstalled && addView.browsing) installedPosition.current = event.currentTarget.scrollTop
@@ -1367,7 +1367,7 @@ export function PluginMarketplace({
                 ref={addResults}
                 role="region"
                 aria-label={COPY.addResults}
-                tabIndex={0}
+                tabIndex={-1}
                 onScroll={event => {
                   if (addView.browsing) addPosition.current = event.currentTarget.scrollTop
                 }}>

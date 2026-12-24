@@ -94,8 +94,10 @@
     scroll-padding-block: var(--sp-8);
   }
 
-  .plugin-market-scroll:focus-visible {
-    outline-offset: -2px;
+  .plugin-market-scroll:focus,
+  .plugin-market-detail-scroll:focus,
+  .plugin-market-section-title:focus {
+    outline: none;
   }
 
   .plugin-market-source .ui-tab-list {
@@ -205,6 +207,10 @@
     border-color: var(--ink);
     background: var(--ink);
     color: var(--canvas);
+  }
+
+  .plugin-market-filter[aria-pressed='true']:focus-visible {
+    outline-offset: 2px;
   }
 
   .plugin-market-list-heading {

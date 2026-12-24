@@ -240,6 +240,8 @@ async function scrollBelowControls(results: Locator, controls: Locator[]) {
   const tops = () => Promise.all(controls.map(control => control.evaluate(element => Math.round(element.getBoundingClientRect().top))))
   const before = await tops()
   await results.focus()
+  await results.press('Space')
+  expect(await results.evaluate(element => getComputedStyle(element).outlineStyle)).toBe('none')
   await results.press('End')
   await expect.poll(position).toBeGreaterThan(0)
   await expect

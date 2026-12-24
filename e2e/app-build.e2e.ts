@@ -284,8 +284,24 @@ describe('page drafts from a session, built by the Host (browser)', () => {
         expect(await catalog.getByText('添加插件', { exact: true }).count()).toBe(0)
         expect(await catalog.getByRole('button', { name: '创建插件', exact: true }).count()).toBe(0)
         await noHorizontalOverflow(page, catalog)
-        await search.fill('交接')
         const categories = catalog.getByRole('group', { name: '贡献类型', exact: true })
+        if (!mobile) {
+          const featuredRegion = catalog.getByRole('region', { name: '精选插件', exact: true })
+          await featuredRegion.getByRole('heading', { name: '精选插件', exact: true }).click()
+          await page.keyboard.press('Space')
+          expect(
+            await featuredRegion.evaluate(region => ({
+              focused: region === document.activeElement,
+              outline: getComputedStyle(region).outlineStyle,
+            })),
+          ).toEqual({ focused: true, outline: 'none' })
+          await categories.getByRole('button', { name: '工具', exact: true }).focus()
+          await page.keyboard.press('Tab')
+          await expect
+            .poll(() => catalog.getByRole('button', { name: '交接清单', exact: true }).evaluate(card => card === document.activeElement))
+            .toBe(true)
+        }
+        await search.fill('交接')
         const skills = categories.getByRole('button', { name: '技能', exact: true })
         await skills.click()
         const handoff = catalog.getByRole('button', { name: '交接清单', exact: true })

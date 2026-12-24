@@ -14,6 +14,9 @@
   max-height: none;
   overflow: visible;
 }
+.ui-modal:focus-visible {
+  outline: none;
+}
 .ui-modal::backdrop {
   background: var(--scrim);
   -webkit-backdrop-filter: blur(var(--scrim-blur));
