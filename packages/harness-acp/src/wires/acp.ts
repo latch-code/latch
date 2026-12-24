@@ -174,6 +174,11 @@ export class AcpWire implements AgentWire {
       const code = typeof message.error.code === 'number' ? message.error.code : RPC.internal
       const text = typeof message.error.message === 'string' ? message.error.message : 'Agent error'
       entry.reject(new RpcError(code, text.slice(0, 4000), message.error.data))
+    } else if (message.result === undefined) {
+      // JSON-RPC 2.0 requires one of the two. The agent has answered this ID and sends no second reply, so the request
+      // ends here as failed and its outcome unknown, rather than as a success with no result or a wait without end.
+      this.process.noise++
+      entry.reject(new RpcError(RPC.internal, 'Agent sent a response with neither a result nor an error'))
     } else {
       try {
         entry.onResult?.(message.result)
