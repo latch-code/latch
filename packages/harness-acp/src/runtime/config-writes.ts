@@ -274,10 +274,11 @@ interface ConfigReadsHost {
   readonly unconfirmed: ReadonlySet<string>
   readonly requests: Pick<Requests, 'openApprovals'>
   readonly configWrites: Pick<ConfigWrites, 'changesProcessMode' | 'rememberProcessMode'>
+  /** `RouteMoves`, spelled out: `route-move.ts` imports this file. */
+  readonly routeMoves: { readRoute(task: AcpTask, option: SessionConfigOption, choice: ModelChoice): ConfigReading }
   ready(): Promise<void>
   task(id: string): AcpTask
   busy(key: string, ownsModeWrite?: boolean): boolean
-  readRoute(task: AcpTask, option: SessionConfigOption, choice: ModelChoice): ConfigReading
   assertUsable(task: AcpTask): void
   assertLaunch(cwd: string, confirmed: Confirmed, nextMode?: string): Promise<Launch>
   attach(taskId: string): Promise<Binding>
@@ -301,7 +302,7 @@ export class ConfigReads {
     const task = this.host.task(sessionId)
     const choice = parseModelChoice(value)
     const chosen = choice && task.config?.find(option => option.id === configId && option.category === 'model')
-    if (choice && chosen) return this.host.readRoute(task, chosen, choice)
+    if (choice && chosen) return this.host.routeMoves.readRoute(task, chosen, choice)
     // The private file records what Latch configured. It cannot prove the effective value of the agent's own overrides.
     if (task.config?.find(option => option.id === configId)?.source === 'launch') return { kind: 'unread' }
     // Opened again, the session would report the agent's defaults: neither the value asked for nor the one before it.
