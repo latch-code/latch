@@ -187,6 +187,14 @@ export function readReplayStatus(path: string): ReplayStatus | undefined {
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu
 const ISO_TIME = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\b/gu
 const EMAIL = /\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/gu
+/** A key whose text is a credential whatever its shape, as an agent may name one in what it says about itself. */
+const CREDENTIAL_KEY = /(?:token|secret|password|passwd|api[-_]?key|credential|authorization|cookie)s?$/iu
+/** A key whose text names an account or its owner. */
+const ACCOUNT_KEY =
+  /^(?:e-?mail|user(?:[-_]?(?:name|id))?|org(?:ani[sz]ation)?(?:[-_]?(?:name|id))?|account(?:[-_]?(?:name|id|label))?|tenant(?:[-_]?id)?)$/iu
+/** Keys an agent describes a login under (`_auth/status_update`, `auth/status`): every text below them names the account, but these. */
+const ACCOUNT_OBJECT = new Set(['account', 'accounts', 'authStatus'])
+const ACCOUNT_KEPT = new Set(['kind', 'state'])
 
 function escaped(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
@@ -195,12 +203,24 @@ function escaped(text: string): string {
 /**
  * Makes a recording safe to keep and stable to replay: the workspace becomes `<workspace>`, the home directory `/home/replay`,
  * UUIDs are numbered in order of appearance, times move to 2026-01-01 keeping their spacing, email addresses become
- * `person@example.invalid`, and `redact` (the Host's `redactSecrets`) runs over every string last. Both directions are
- * rewritten alike, so an ID the agent sends and the client echoes still matches.
+ * `person@example.invalid`, and `redact` (the Host's `redactSecrets`) runs over every string last. What an agent says of
+ * an account goes too, whatever it looks like: text under a key that names an account or its owner, and all text of a
+ * login report but its kind, becomes `<account>`; text under a key that names a credential becomes `[redacted]`. Both
+ * directions are rewritten alike, so an ID the agent sends and the client echoes still matches.
  */
 export function sanitizeEntries(
   entries: ReplayEntry[],
-  input: { workspace: string; home: string; others?: Record<string, string>; redact: (text: string) => string },
+  input: {
+    workspace: string
+    home: string
+    others?: Record<string, string>
+    /**
+     * Names of this computer and its person with what replaces each, such as the user name: replaced where no letter or
+     * digit adjoins them, in any case. Names under three characters are left, since they cannot be told from other text.
+     */
+    names?: Record<string, string>
+    redact: (text: string) => string
+  },
 ): ReplayEntry[] {
   const uuids = new Map<string, string>()
   let anchor: number | undefined
@@ -210,6 +230,10 @@ export function sanitizeEntries(
     .filter(([path]) => path && path.length > 1)
     .sort((a, b) => b[0]!.length - a[0]!.length)
     .map(([path, placeholder]) => [new RegExp(escaped(path!), 'gu'), placeholder!] as const)
+  const names = Object.entries(input.names ?? {})
+    .filter(([name]) => name.length >= 3)
+    // Not inside a placeholder a path has just become, such as `<root>`.
+    .map(([name, placeholder]) => [new RegExp(`(?<![<\\p{L}\\p{N}])${escaped(name)}(?![>\\p{L}\\p{N}])`, 'giu'), placeholder] as const)
   const text = (value: string): string => {
     let next = value
     for (const [pattern, placeholder] of paths) next = next.replace(pattern, placeholder)
@@ -226,13 +250,22 @@ export function sanitizeEntries(
         return new Date(base + (ms - anchor)).toISOString()
       })
       .replace(EMAIL, 'person@example.invalid')
+    for (const [pattern, placeholder] of names) next = next.replace(pattern, placeholder)
     return input.redact(next)
   }
-  const value = (item: unknown): unknown => {
-    if (typeof item === 'string') return text(item)
-    if (Array.isArray(item)) return item.map(value)
-    if (isRecord(item)) return Object.fromEntries(Object.entries(item).map(([key, entry]) => [text(key), value(entry)]))
-    return item
+  /** `account`: the value is part of a login report. */
+  const value = (item: unknown, account = false): unknown => {
+    if (typeof item === 'string') return account ? '<account>' : text(item)
+    if (Array.isArray(item)) return item.map(entry => value(entry, account))
+    if (!isRecord(item)) return item
+    return Object.fromEntries(
+      Object.entries(item).map(([key, entry]) => {
+        // An empty text says only that there is none.
+        if (typeof entry === 'string' && entry && CREDENTIAL_KEY.test(key)) return [text(key), '[redacted]']
+        if (typeof entry === 'string' && entry && ACCOUNT_KEY.test(key)) return [text(key), '<account>']
+        return [text(key), value(entry, account ? !ACCOUNT_KEPT.has(key) : ACCOUNT_OBJECT.has(key))]
+      }),
+    )
   }
   return entries.map(entry => (entry.type === 'runtime_exit' ? entry : { ...entry, frame: value(entry.frame) as LogicalFrame }))
 }

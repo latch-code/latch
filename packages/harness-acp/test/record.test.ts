@@ -5,7 +5,7 @@ import net from 'node:net'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { redactSecrets } from '@latch-code/core/node-kit'
-import { FAKE_ACP_AGENT, recordHarness, type RecordInput } from '@latch-code/testkit'
+import { entriesFromLog, FAKE_ACP_AGENT, recordHarness, sanitizeEntries, type RecordInput } from '@latch-code/testkit'
 import { createAcpAgentPlugin, forgetCommandLookups, setCommandSearch } from '../src/index.ts'
 import { activate, openBridge, replayTranscript } from './helpers/replay.ts'
 
@@ -154,5 +154,105 @@ const server = net.createServer(socket => socket.end()).listen(0, '127.0.0.1', a
     await expect(record('simple', { sandboxExec: join(bin, 'loopback-sandbox') })).rejects.toThrow(
       /the agent was not started: the sandbox did not block a connection to another port on this computer/u,
     )
+  })
+})
+
+describe('what a recording keeps of what an agent says', () => {
+  it("takes this computer's paths and names, accounts and credentials out of what an agent says about itself", () => {
+    const user = 'alice'
+    const key = `sk-proj-${'A1b2C3d4'.repeat(4)}`
+    const answer = {
+      protocolVersion: 1,
+      agentInfo: { name: 'Some Agent', version: '9.9.9' },
+      agentCapabilities: {
+        loadSession: true,
+        promptCapabilities: { image: true, embeddedContext: false },
+        sessionCapabilities: { resume: {} },
+        _meta: {
+          configDir: '/Users/alice/.agent',
+          cacheDir: '/private/var/folders/zz/abc123/T/agent-cache',
+          workspace: '/private/var/folders/zz/abc123/T/latch-record-1/workspace/src',
+          installId: '6f1d2c3b-4a5e-4f60-8123-456789abcdef',
+          device: 'Alices-Laptop.local',
+          greeting: 'Welcome back, Alice! No malice intended.',
+          frames: '/private/var/folders/zz/abc123/T/latch-record-1/frames.ndjson',
+          runsAs: 'started by root',
+          user: 'Alice Example',
+          account: { email: 'alice@corp.example', organization: 'Corp Ltd', plan: 'team', active: true },
+          session: { accessToken: 'opaque-access-0001', refresh_token: 'opaque-refresh-0002', expiresAt: '2026-12-24T10:00:00.000Z' },
+        },
+      },
+      authMethods: [
+        { id: 'oauth', name: 'Sign in', description: `Signed in as alice@corp.example with ${key}` },
+        // A variable a login asks the client to set, with no value yet.
+        { id: 'key', name: 'Use a key', type: 'terminal', args: ['login'], env: { AGENT_API_KEY: '' } },
+      ],
+    }
+    const pushed = { authStatus: { kind: 'account', label: "Alice's team", account: { name: 'Alice Example', id: 'acct_42' } } }
+    const lines = [
+      { at: 1, start: { program: '/opt/agent', args: [] } },
+      {
+        at: 2,
+        dir: 'out' as const,
+        line: JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: 1 } }),
+      },
+      { at: 3, dir: 'in' as const, line: JSON.stringify({ jsonrpc: '2.0', id: 0, result: answer }) },
+      { at: 4, dir: 'in' as const, line: JSON.stringify({ jsonrpc: '2.0', method: '_auth/status_update', params: pushed }) },
+      { at: 5, exit: { code: null, signal: 'SIGKILL' } },
+    ]
+    const entries = sanitizeEntries(entriesFromLog(lines), {
+      workspace: '/private/var/folders/zz/abc123/T/latch-record-1/workspace',
+      home: '/private/var/folders/zz/abc123/T/latch-record-1/home',
+      others: {
+        '/Users/alice': '/home/person',
+        '/private/var/folders/zz/abc123/T': '/tmp',
+        '/private/var/folders/zz/abc123/T/latch-record-1': '<root>',
+      },
+      // A name that is also a placeholder's is replaced in text and left in the placeholder.
+      names: { [user]: 'person', root: 'person', 'Alices-Laptop.local': 'host.invalid', 'Alices-Laptop': 'host' },
+      redact: redactSecrets,
+    })
+    const text = JSON.stringify(entries)
+    for (const leak of ['Alice', '/alice', 'alice@', 'corp.example', 'Corp Ltd', 'Laptop', 'abc123', 'opaque-', 'acct_42', key, '6f1d2c3b'])
+      expect(text, leak).not.toContain(leak)
+    // The handshake itself is untouched: what Latch reads of it says what the agent said.
+    const [, response, push] = entries
+    expect(response).toMatchObject({
+      type: 'emit_inbound',
+      frame: {
+        kind: 'response',
+        method: 'initialize',
+        result: {
+          protocolVersion: 1,
+          agentInfo: answer.agentInfo,
+          agentCapabilities: {
+            loadSession: true,
+            promptCapabilities: answer.agentCapabilities.promptCapabilities,
+            sessionCapabilities: { resume: {} },
+            _meta: {
+              configDir: '/home/person/.agent',
+              cacheDir: '/tmp/agent-cache',
+              workspace: '<workspace>/src',
+              installId: '00000000-0000-4000-8000-000000000001',
+              device: 'host.invalid',
+              greeting: 'Welcome back, person! No malice intended.',
+              frames: '<root>/frames.ndjson',
+              runsAs: 'started by person',
+              user: '<account>',
+              account: { email: '<account>', organization: '<account>', plan: '<account>', active: true },
+              session: { accessToken: '[redacted]', refresh_token: '[redacted]', expiresAt: '2026-01-01T00:00:00.000Z' },
+            },
+          },
+          authMethods: [
+            { id: 'oauth', name: 'Sign in', description: 'Signed in as person@example.invalid with [redacted]' },
+            answer.authMethods[1],
+          ],
+        },
+      },
+    })
+    // Of a login report only its kind stays.
+    expect(push).toMatchObject({
+      frame: { params: { authStatus: { kind: 'account', label: '<account>', account: { name: '<account>', id: '<account>' } } } },
+    })
   })
 })
