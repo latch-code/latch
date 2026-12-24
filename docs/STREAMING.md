@@ -828,9 +828,9 @@ Codex 的原生委派在同一会话的详情里沿用 `Message.subagent`。
 - 客户端用 `lastEventAt` 与 Host 时钟自己算分钟数，不需要 Host 持续推送。
 - `lastEventAt` 的变化本身不让其他设备重读列表，只有活动、阈值、沉默或 `unrecognized` 计数的变化才会。所以列表里的 `lastEventAt` 可以落后于详情：判断沉默以 `silent` 为准，比较 `unrecognized.at` 与 `lastEventAt` 只在详情里做。
 
-新客户端自动等待。仅仅没有输出的会话留在「运行中」，详情显示已等待的时间。人可以从输入框主动停止，等待本身不产生写请求。
+仅仅没有输出的会话留在「运行中」，详情显示已等待的时间并提供「继续等」推迟当前沉默提示；人只能从输入框主动停止，被动等待本身不产生写请求。
 
-**兼容旧客户端的「继续等」。** `POST /link/api/tasks/:id/keep-waiting`，权限 `view`，请求体 `{ runId, thresholdMs }`，`thresholdMs` 是页面看到的阈值。回答 `{ accepted: true, outcome, thresholdMs? }`：
+**「继续等」。** `POST /link/api/tasks/:id/keep-waiting`，权限 `view`，请求体 `{ runId, thresholdMs }`，`thresholdMs` 是页面看到的阈值。回答 `{ accepted: true, outcome, thresholdMs? }`：
 
 | `outcome` | 含义 |
 | --- | --- |

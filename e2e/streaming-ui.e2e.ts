@@ -275,7 +275,7 @@ describe('streamed messages in the real workspace', () => {
         await connected(page)
         await openSession(page, id)
         await quiet.waitFor()
-        expect(await quiet.getByRole('button').count()).toBe(0)
+        expect(await quiet.getByRole('button').allTextContents()).toEqual(['继续等'])
       }
       await goQuiet()
       reply.append('模型自行继续输出')
@@ -302,7 +302,7 @@ describe('streamed messages in the real workspace', () => {
         await draft.fill('核对这段未发送的草稿')
         await send.waitFor()
         expect(await stop.count()).toBe(0)
-        expect(await quiet.getByRole('button').count()).toBe(0)
+        expect(await quiet.getByRole('button').allTextContents()).toEqual(['继续等'])
         await composer.screenshot({ path: `test-results/streaming/quiet-draft-${width}-${theme}.png`, animations: 'disabled' })
         await draft.fill('')
         await stop.waitFor()

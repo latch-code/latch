@@ -297,15 +297,20 @@ describe('a run that has gone quiet', () => {
     )
   const base = { runId: 'r', activity: 'model' as const, since: localIso(0), lastEventAt: localIso(0) }
 
-  it('reports silence without controls and still lets a user inspect an unsupported request', () => {
+  it('offers 继续等 on a silent run without a second stop control and still lets a user inspect an unsupported request', () => {
     const silent = quiet({ ...base, silent: true, silenceThresholdMs: 120_000 })
     expect(silent).toContain('status-line is-plain')
     expect(silent).toContain('没有新内容')
-    expect(silent).not.toContain('继续等')
-    expect(silent).not.toContain('<button')
-    const unknown = quiet({ ...base, silent: true, unrecognized: { count: 1, at: localIso(0), messageId: 'n' } }, true)
+    expect(silent).toContain('继续等')
+    expect(silent).not.toContain('停止')
+    expect(silent.match(/<button/g)).toHaveLength(1)
+    const unknown = quiet(
+      { ...base, silent: true, silenceThresholdMs: 120_000, unrecognized: { count: 1, at: localIso(0), messageId: 'n' } },
+      true,
+    )
     expect(unknown).toContain('Codex 发来不支持的请求')
     expect(unknown).toContain('查看')
+    expect(unknown).not.toContain('继续等')
     expect(unknown.match(/<button/g)).toHaveLength(1)
   })
 })
