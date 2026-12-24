@@ -31,7 +31,7 @@ import { suggestedQuestions } from './questions.ts'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import { CommandCache, commandDirectory, commandScope, type CommandCacheEntry } from './command-cache.ts'
+import { CommandCache, commandDirectory } from './command-cache.ts'
 import { harnessPromptSource } from './prompt-source.ts'
 import { terminalResumeCommand, terminalResumeSupported } from './terminal-resume.ts'
 import { lstat, realpath } from 'node:fs/promises'
@@ -122,7 +122,6 @@ import { declaredThinking, START_ORDER, startChoices } from './catalogue.ts'
 import { authFacts, CURSOR_SDK_SIGN_IN, reportedLogin, statusLogin, terminalLogins, type AuthFacts } from './auth.ts'
 import { QUOTA_UPDATE, quotaReport, type QuotaReport } from './quota.ts'
 import { CODEX_COLLABORATION_ID, GATEWAY_DEFAULT_EFFORT } from './codex-models.ts'
-import { runPresetProgram } from './login.ts'
 import { commandMoved, commandUnconfirmed, harnessRetired, redactor, resolveCommand } from './command.ts'
 import { openWire, wireLaunch } from './wires/index.ts'
 import { ConnectionClosed, ConnectionStopping, isRecord, RequestTimeout, type ExitInfo } from './wires/process.ts'
@@ -369,7 +368,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   /** `HarnessProfile.savedRules` notes per session, read when it binds. */
   private readonly savedRules = new Map<string, string[]>()
   readonly extensionReports: CommandCache
-  private readonly pendingReportSources = new Map<string, Promise<void>>()
+  readonly pendingReportSources = new Map<string, Promise<void>>()
   private readonly workspaceRoot: string
   private readonly redact: (text: string) => string
   /** The lines for the ordinary life of this definition's processes and turns. */
@@ -6267,92 +6266,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   private noteCommandCatalogue(live: Live, task: AcpTask): Promise<void> | undefined {
-    const cache = live.commandCache
-    const context = task.acp.commandContext
-    if (!cache || !context || !task.commands) return
-    const ordinal = ++cache.ordinal
-    const order = this.commandCache.nextOrder()
-    const reportOrder = this.extensionReports.nextOrder()
-    const commands = structuredClone(task.commands)
-    const skills = task.skills ? structuredClone(task.skills) : undefined
-    const skillsTruncated = skills && task.skillsTruncated
-    const plugins = cache.plugins
-    const reportedAt = this.now()
-    return (async () => {
-      const ready = this.pendingReportSources.get(task.summary.id)
-      if (ready) await ready
-      const launch = await this.assertLaunch(task.acp.cwd, cache.confirmed)
-      const directory = await commandDirectory(task.acp.cwd)
-      await this.assertLaunch(task.acp.cwd, cache.confirmed)
-      const currentDirectory = await commandDirectory(task.acp.cwd)
-      if (
-        this.closed
-        || this.lives.get(live.key) !== live
-        || live.wire.stopping
-        || cache.ordinal !== ordinal
-        || this.state.tasks[task.summary.id] !== task
-        || directory !== cache.directory
-        || currentDirectory !== directory
-        || this.definitionNow(true) !== launch.definitionHash
-      )
-        return
-      const record: CommandCacheEntry = {
-        scope: commandScope(cache.directory, context.workspaceId),
-        launchHash: launch.hash,
-        definitionHash: launch.definitionHash,
-        sourceSessionId: task.summary.id,
-        reportedAt,
-        order,
-        commands,
-        ...(skills ? { skills } : {}),
-        ...(skillsTruncated ? { skillsTruncated: true } : {}),
-      }
-      this.commandCache.remember(record)
-      const project = this.options.extensionReportProject?.(task.summary.id)
-      if (project !== undefined) {
-        let reportedPlugins = plugins
-        const pluginCommand = this.selection.profile?.pluginCommand
-        if (!reportedPlugins && pluginCommand) {
-          const result = await runPresetProgram(this.agent, pluginCommand.args, {
-            timeoutMs: pluginCommand.timeoutMs,
-            maxOutput: 256 * 1024,
-            cwd: task.acp.cwd,
-            ...(pluginCommand.env ? { env: pluginCommand.env } : {}),
-            signal: this.lifetime.signal,
-          })
-          if (result?.code === 0) reportedPlugins = pluginCommand.read(result.stdout)
-          if (
-            this.closed
-            || this.lives.get(live.key) !== live
-            || live.wire.stopping
-            || cache.ordinal !== ordinal
-            || this.state.tasks[task.summary.id] !== task
-            || (await commandDirectory(task.acp.cwd)) !== directory
-            || this.definitionNow(true) !== launch.definitionHash
-          )
-            return
-          if (reportedPlugins) cache.plugins = reportedPlugins
-        }
-        this.extensionReports.retainDefinition(launch.definitionHash)
-        this.extensionReports.remember({
-          ...record,
-          scope: commandScope(cache.directory, project),
-          order: reportOrder,
-          ...(reportedPlugins ? { plugins: reportedPlugins } : {}),
-        })
-      }
-    })()
-      .catch(() => {
-        /* A suggestion cannot make a real turn fail, or revive a changed launch. */
-      })
-      .finally(() => {
-        if (this.closed || this.lives.get(live.key) !== live || cache.ordinal !== ordinal || this.state.tasks[task.summary.id] !== task)
-          return
-        // Publish after the asynchronous cache check: a draft must read the new entry, or the verified miss.
-        task.summary.commandsVersion = randomUUID()
-        this.mark(task.summary.id)
-        this.notify(task.summary.id)
-      })
+    return this.commandReads.noteCommandCatalogue(live, task)
   }
 }
 
