@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, onTestFinished, vi } from 'vitest'
 import type { DriverTaskDetail } from '@latch-code/protocol'
-import type { Bridge, HarnessDriver, HarnessPlugin } from '@latch-code/sdk'
+import type { Bridge, HarnessDriver, HarnessHostOptions, HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
-import { createAcpAgentPlugin, type AcpAgentOptions } from '../../src/index.ts'
+import { createAcpAgentPlugin, type AcpAgentOptions, type LogEvent } from '../../src/index.ts'
 
 const FAST: AcpAgentOptions = { cancelGraceMs: 300, stopGraceMs: 200, restartDelayMs: 0, requestTimeoutMs: 5_000 }
 
@@ -59,6 +59,8 @@ export async function fakeAgent(env: Record<string, string> = {}, options: AcpAg
   await mkdir(tmpRoot, { mode: 0o700 })
   /** What the driver wrote to the owner-only Host log. */
   const diagnostics: string[] = []
+  /** The events those lines carried, in order. */
+  const events: LogEvent[] = []
   const driver = await activate(
     createAcpAgentPlugin(
       {
@@ -69,7 +71,14 @@ export async function fakeAgent(env: Record<string, string> = {}, options: AcpAg
         enabled: true,
         env: { FAKE_ACP_STATE: join(root, 'agent-state.json'), FAKE_ACP_LOG: logFile, ...env },
       },
-      { ...FAST, log: text => void diagnostics.push(text), ...options },
+      {
+        ...FAST,
+        log: (text, event) => {
+          diagnostics.push(text)
+          if (event) events.push(event)
+        },
+        ...options,
+      },
     ),
   )
   return {
@@ -77,7 +86,10 @@ export async function fakeAgent(env: Record<string, string> = {}, options: AcpAg
     workspace,
     dataDir,
     diagnostics,
-    async open(): Promise<Bridge> {
+    events,
+    driver,
+    /** `host`: what a test sets of the Host's side, such as its clock. */
+    async open(host: Partial<HarnessHostOptions> = {}): Promise<Bridge> {
       const bridge = driver.create({
         dataDir,
         workspaceRoot: workspace,
@@ -89,6 +101,7 @@ export async function fakeAgent(env: Record<string, string> = {}, options: AcpAg
           },
         },
         securityEvent: () => {},
+        ...host,
       })
       onTestFinished(() => bridge.close())
       await bridge.start()

@@ -2,6 +2,7 @@ export type { AgentRecord } from '@latch-code/protocol'
 import { claudeStoreAvailable } from './claude-store.ts'
 import type { HarnessCatalogue, TokenUsage } from '@latch-code/protocol'
 import type { QuotaReport } from './quota.ts'
+import type { LogSink } from './telemetry.ts'
 
 /** Timing and size limits and the diagnostics sink. The defaults suit production; tests shorten them. */
 export interface AcpAgentOptions {
@@ -36,8 +37,12 @@ export interface AcpAgentOptions {
   restartDelayMs?: number
   /** Optional hard limit per definition. By default only idle retention and speculative warm-up are bounded. */
   maxProcesses?: number
-  /** Owner-only diagnostics such as an agent's redacted stderr, kept out of task messages. Default: the Host log. */
-  log?: (text: string) => void
+  /**
+   * Owner-only diagnostics such as an agent's redacted stderr, kept out of task messages. Default: the Host log. A line
+   * about the ordinary life of a process or a turn also names what it is about (`LogEvent`): the sentence is for a
+   * person, the event for a Host that indexes its log, and one that only takes the text loses nothing it had.
+   */
+  log?: LogSink
   /**
    * Starts only a definition this Mac confirmed (`AgentRecord.confirmedCommand`); one saved before confirmations is
    * refused (409 `harness-unconfirmed`) until it is confirmed once. The Host sets it; drivers built in tests may not.
@@ -141,7 +146,7 @@ export interface ResolvedOptions {
   maxLineBytes: number
   restartDelayMs: number
   maxProcesses?: number
-  log(text: string): void
+  log: LogSink
   requireConfirmedCommand: boolean
   readQuota?: AcpAgentOptions['readQuota']
   readTurnUsage?: AcpAgentOptions['readTurnUsage']
