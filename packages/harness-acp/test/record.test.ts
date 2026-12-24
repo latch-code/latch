@@ -17,7 +17,7 @@ import {
   type Transcript,
 } from '@latch-code/testkit'
 import { agentProbePreview, createAcpAgentPlugin, forgetCommandLookups, probeAgent, setCommandSearch } from '../src/index.ts'
-import { recordPreset, recordTarget } from './helpers/record.ts'
+import { handshakeTable, recordInstalledHandshakes, recordPreset, recordTarget } from './helpers/record.ts'
 import { activate, openBridge, replayHandshake, replayTranscript } from './helpers/replay.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -400,6 +400,60 @@ describe('recording a handshake', () => {
       if (preset.id === 'pi') expect(target).toHaveProperty('skip')
       else expect(target).toMatchObject({ command: (preset.fallback ?? preset).command, args: (preset.fallback ?? preset).args })
     }
+  })
+
+  it('records every installed preset, skips the others, and says what became of each', async () => {
+    const { root, outDir, record } = await recorder()
+    const bin = join(root, 'bin')
+    await mkdir(bin)
+    const install = async (name: string, env: string) => {
+      await writeFile(join(bin, name), `#!/bin/sh\n${env} exec "${process.execPath}" "${FAKE_ACP_AGENT}" "$@"\n`)
+      await chmod(join(bin, name), 0o755)
+    }
+    await install('qwen', 'FAKE_ACP_VERSION=0.27.4 FAKE_ACP_CAPS=images,load')
+    // Codex is recorded through its adapter, which is the program that answers ACP.
+    await install('codex-acp', 'FAKE_ACP_VERSION=2.5.0')
+    await install('codex', 'FAKE_ACP_VERSION=0.0.0')
+    // Installed, and silent when asked what it is.
+    await install('goose', 'FAKE_ACP_INIT_ERROR=1')
+    const said: string[] = []
+    const rows = await recordInstalledHandshakes({
+      presets: AGENT_PRESETS,
+      outDir,
+      find: command => (existsSync(join(bin, command)) ? join(bin, command) : undefined),
+      say: line => said.push(line),
+      record,
+    })
+    expect(rows.map(row => row.preset)).toEqual(AGENT_PRESETS.map(preset => preset.id))
+    expect(said).toHaveLength(rows.length)
+    const by = (id: string) => rows.find(row => row.preset === id)!
+    expect(by('qwen')).toEqual({
+      preset: 'qwen',
+      command: 'qwen --acp',
+      version: '0.27.4',
+      result: expect.any(String),
+      path: join(outDir, 'qwen', 'handshake.ndjson'),
+    })
+    expect(by('codex')).toMatchObject({ command: 'codex-acp', version: '2.5.0', path: join(outDir, 'codex', 'handshake.ndjson') })
+    expect(by('goose')).toMatchObject({ failed: true })
+    expect(by('goose').path).toBeUndefined()
+    // Not installed, or no ACP to record: neither recorded nor a failure.
+    for (const row of rows.filter(item => !['qwen', 'codex', 'goose'].includes(item.preset)))
+      expect(row, row.preset).toEqual({ preset: row.preset, command: expect.any(String), result: expect.any(String) })
+    // One transcript per recorded preset, laid out as the fixtures are, each of which replays.
+    expect((await readdir(outDir, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name)).toEqual([
+      'codex',
+      'qwen',
+    ])
+    for (const id of ['qwen', 'codex']) {
+      const replayed = await replayHandshake(by(id).path!, cleanups)
+      expect(replayed.status?.failure).toBeUndefined()
+      expect(replayed.lost).toEqual([])
+      expect(replayed.result).toMatchObject(replayed.expected)
+    }
+    const table = handshakeTable(rows).split('\n')
+    expect(table).toHaveLength(rows.length + 1)
+    for (const row of rows) expect(table.some(line => line.startsWith(`${row.preset} `) && line.includes(row.version ?? '-'))).toBe(true)
   })
 
   it('keeps what an agent says of this computer and its person out of the recording it leaves', async () => {

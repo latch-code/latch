@@ -1,5 +1,6 @@
 /** What `pnpm harness:record` does once it has read its arguments, kept apart from the command so tests run it around the fake agent. */
-import { basename } from 'node:path'
+import { mkdir, rename } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { runsPresetFallback, type AgentPreset } from '@latch-code/protocol'
 import { redactSecrets } from '@latch-code/core/node-kit'
 import { RECORD_TEE, recordHarness, type RecordInput, type Recording } from '@latch-code/testkit'
@@ -64,4 +65,83 @@ export function recordPreset(input: {
       openBridge(await activate(createAcpAgentPlugin(around(preset, definition)), cleanups), { dataDir, workspace, tmpRoot }, cleanups),
     probe: ({ definition, dataDir, workspace }) => probeDefinition(around(preset, definition), { dataDir, workspace }),
   })
+}
+
+export interface HandshakeRow {
+  preset: string
+  /** The program as a person would type it. */
+  command: string
+  /** As the agent's `initialize` answer said it. */
+  version?: string
+  result: string
+  /** Where the transcript went. */
+  path?: string
+  /** The program is installed and its handshake could not be recorded. */
+  failed?: true
+}
+
+/**
+ * Records the handshake of every preset whose program `find` locates, one after another, and says what became of each.
+ * Transcripts go to `<outDir>/<preset>/handshake.ndjson`, as the fixtures are laid out; the agents' error output stays
+ * beside those directories.
+ */
+export async function recordInstalledHandshakes(input: {
+  presets: readonly AgentPreset[]
+  outDir: string
+  find: (command: string) => string | undefined
+  say: (line: string) => void
+  record?: (input: RecordInput) => Promise<Recording>
+}): Promise<HandshakeRow[]> {
+  const rows: HandshakeRow[] = []
+  const note = (row: HandshakeRow) => {
+    rows.push(row)
+    input.say(`${row.preset}：${row.result}`)
+  }
+  for (const preset of input.presets) {
+    const target = recordTarget(preset)
+    if ('skip' in target) {
+      note({ preset: preset.id, command: preset.command, result: `跳过：${target.skip}` })
+      continue
+    }
+    const typed = [target.command, ...target.args].join(' ')
+    const command = input.find(target.command)
+    if (!command) {
+      note({ preset: preset.id, command: typed, result: `跳过：这台电脑上没有找到 ${target.command}` })
+      continue
+    }
+    const cleanups: Cleanups = []
+    try {
+      const recorded = await recordPreset({
+        preset,
+        scenario: 'handshake',
+        command,
+        target,
+        outDir: input.outDir,
+        cleanups,
+        ...(input.record ? { record: input.record } : {}),
+      })
+      const path = join(input.outDir, preset.id, 'handshake.ndjson')
+      await mkdir(join(input.outDir, preset.id), { recursive: true })
+      await rename(recorded.path, path)
+      note({ preset: preset.id, command: typed, version: recorded.transcript.header.agent.version, result: '已录制', path })
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      note({ preset: preset.id, command: typed, result: `失败：${reason.split('\n')[0]}`, failed: true })
+    } finally {
+      for (const cleanup of cleanups.reverse()) await cleanup()
+    }
+  }
+  return rows
+}
+
+/** Columns a terminal shows a character in: two for CJK and full-width forms. */
+const width = (text: string) => [...text].reduce((sum, char) => sum + (char.codePointAt(0)! >= 0x2e80 ? 2 : 1), 0)
+
+/** The rows as a table for a terminal: preset, command, the version the agent reported, and the result. */
+export function handshakeTable(rows: readonly HandshakeRow[]): string {
+  const cells = [['预设', '命令', '版本', '结果'], ...rows.map(row => [row.preset, row.command, row.version ?? '-', row.result])]
+  const widths = [0, 1, 2].map(column => Math.max(...cells.map(row => width(row[column]!))))
+  return cells
+    .map(row => row.map((cell, column) => (column < 3 ? cell + ' '.repeat(widths[column]! - width(cell) + 2) : cell)).join(''))
+    .join('\n')
 }
