@@ -1334,6 +1334,18 @@ describe('Host Agent Chat Rooms integration', () => {
     expect(unseenRoomFailures(seen)).toEqual([])
     expect(projectRoomSummary(seen).attention).toBeUndefined()
 
+    // The hold stays after the look that marked the failure seen, and later messages of the round do not raise it again.
+    const heldAfterLook: AgentRoomRecord = {
+      ...base,
+      seenFailureIds: ['rmsg_0000000000000002'],
+      messages: [
+        ...base.messages,
+        { id: 'rmsg_0000000000000009', at: '2026-12-18T10:00:05.000Z', author: { kind: 'system' }, text: '系统说明' },
+      ],
+    }
+    expect(unseenRoomFailures(heldAfterLook)).toEqual([])
+    expect(projectRoomSummary(heldAfterLook).attention).toBeUndefined()
+
     // Retrying the same member in the same round supersedes its earlier failed turn.
     const retried: AgentRoomRecord = {
       ...base,
@@ -1459,12 +1471,13 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(failedSnap.attention?.kind).toBe('failed')
       expect(failedSnap.attention?.messageId).toBeDefined()
 
-      // A `view`-only device opening the room clears the failed attention across every device while preserving the failed message.
+      // A `view`-only device opening the room clears the failed attention across every device while preserving the failed
+      // message. It lifts nothing: the hold the failure put on relays stays for someone who may run Agents.
       const attendRes = await viewer.request(`agent-rooms/${roomId}/attend`, { method: 'POST', body: {} })
       expect(attendRes.status).toBe(200)
       const attendedBody = (await attendRes.json()) as { room: AgentRoomSummary }
       expect(attendedBody.room.attention).toBeUndefined()
-      expect(attendedBody.room.pausedReason).toBeUndefined()
+      expect(attendedBody.room.pausedReason).toBe('error')
 
       const afterAttendSnap = await owner.json<AppSnapshot>('snapshot')
       expect(afterAttendSnap.agentRooms?.find(r => r.id === roomId)?.attention).toBeUndefined()
@@ -3032,7 +3045,8 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(withMsgId.status).toBe(200)
       const afterB3 = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
       expect(afterB3.messages.find(m => m.id === m2.id)?.text).toBe('远端结论已全部完成，请 @本地故障成员 接手！')
-      expect(afterB3.room.autoRelay).toBe(false)
+      // Held with the reason; auto-reply itself stays as the person left it, so their next message lifts the hold.
+      expect(afterB3.room.autoRelay).toBe(true)
       expect(afterB3.room.pausedReason).toBe('error')
       expect(afterB3.messages.some(m => m.author.kind === 'system' && m.text.includes('远端回复已保存，但未能自动接力本机成员'))).toBe(true)
     },
@@ -3988,6 +4002,7 @@ describe('Host Agent Chat Rooms integration', () => {
     const memberIds: string[] = []
     for (const name of names) memberIds.push(await createAgent(name))
     await createAgent('候补')
+    await createAgent('替补')
     const created = await owner.request('agent-rooms', {
       method: 'POST',
       body: { requestId: randomUUID(), title: '满员房', memberIds, autoRelay: true, relayLimit: 4 },
@@ -4003,7 +4018,16 @@ describe('Host Agent Chat Rooms integration', () => {
     expect(refused.status).toBe(409)
     expect(await refused.json()).toMatchObject({
       error: 'room-members-full',
-      message: '聊天室最多 8 位成员，@候补 进不来。先移出一位成员，再 @ 它。',
+      message: '聊天室最多 8 位成员，@候补 进不来。先移出 1 位成员，再 @ 它。',
+    })
+    const refusedTwo = await owner.request(`agent-rooms/${roomId}/messages`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), text: '@候补 @替补 各自看一下' },
+    })
+    expect(refusedTwo.status).toBe(409)
+    expect(await refusedTwo.json()).toMatchObject({
+      error: 'room-members-full',
+      message: '聊天室最多 8 位成员，@候补、@替补 进不来。先移出 2 位成员，再 @ 它们。',
     })
     const untouched = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
     expect(untouched.messages.filter(m => m.author.kind === 'person')).toHaveLength(0)
@@ -4024,5 +4048,124 @@ describe('Host Agent Chat Rooms integration', () => {
     expect(after.members).toHaveLength(8)
     expect(after.messages.filter(m => m.author.kind === 'system').map(m => m.text)).toContain('聊天室已满 8 位成员，@候补 没有加入')
     expect(after.messages.filter(m => m.author.kind === 'agent').map(m => m.text)).toEqual(['成员一收到。'])
+  })
+
+  it('keeps relays held after a look from a view-only device, and says so for a hand-off that was waiting', SLOW, async () => {
+    const host = await startTestHost({ demo: false })
+    hosts.push(host)
+    const owner = await host.enroll({ listener: 'unix' })
+    const viewer = await host.enroll({ listener: 'unix', scopes: ['view'], name: 'Held Room Viewer' })
+    const viewerDev = host.host.security.devices.list().find(d => d.name === 'Held Room Viewer')!
+    expect((await owner.confirmed(`devices/${viewerDev.id}`, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
+
+    const gateOne = join(host.root, 'held-gate-1')
+    const gateTwo = join(host.root, 'held-gate-2')
+    const coderReplies = join(host.root, 'held-coder.json')
+    await writeFile(coderReplies, JSON.stringify([{ error: 'upstream temporary failure' }, '小满的方案写好了，@老周 请复核这一版。']))
+    const reviewerReplies = join(host.root, 'held-reviewer.json')
+    await writeFile(
+      reviewerReplies,
+      JSON.stringify([
+        { text: '老周看完了，@小满 你再确认一下结论。', until: gateOne },
+        { text: '老周第二轮：先看了接口层。', until: gateTwo },
+      ]),
+    )
+    for (const [id, name, queue] of [
+      ['held-coder-acp', 'Held Coder ACP', coderReplies],
+      ['held-reviewer-acp', 'Held Reviewer ACP', reviewerReplies],
+    ] as const) {
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: { id, name, command: process.execPath, args: [FAKE_ACP_AGENT], env: { FAKE_ACP_REPLY_QUEUE: queue } },
+          })
+        ).status,
+      ).toBe(201)
+    }
+    const createAgent = async (name: string, harnessId: string) => {
+      const res = await owner.request('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name,
+          description: `${name}的职责`,
+          harnessId,
+          mode: 'agent',
+          instructions: `你是${name}。`,
+          skills: [],
+        },
+      })
+      expect(res.status).toBeLessThan(300)
+      const body = (await res.json()) as { id?: string; agent?: { id: string } }
+      return body.id ?? body.agent!.id
+    }
+    const xiaomanId = await createAgent('小满', 'held-coder-acp')
+    const laozhouId = await createAgent('老周', 'held-reviewer-acp')
+    const created = await owner.request('agent-rooms', {
+      method: 'POST',
+      body: { requestId: randomUUID(), title: '失败后停住的房间', memberIds: [xiaomanId, laozhouId], autoRelay: true, relayLimit: 4 },
+    })
+    expect(created.status).toBe(201)
+    const roomId = ((await created.json()) as { room: AgentRoomDetail }).room.room.id
+    const post = async (text: string) => {
+      const res = await owner.request(`agent-rooms/${roomId}/messages`, { method: 'POST', body: { requestId: randomUUID(), text } })
+      expect(res.status).toBe(201)
+    }
+    const room = () => owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+    const by = (detail: AgentRoomDetail, agentId: string) =>
+      detail.messages.filter(m => m.author.kind === 'agent' && m.author.agentId === agentId)
+    const systemLines = (detail: AgentRoomDetail) => detail.messages.filter(m => m.author.kind === 'system').map(m => m.text)
+
+    // 1. 小满 fails while 老周 is still answering. A device that may only view opens the room: the failure is marked
+    // seen, and the hold on relays stays.
+    await post('@小满 @老周 各自先看一下')
+    await waitFor<AgentRoomDetail>(async () => {
+      const d = await room()
+      return by(d, xiaomanId).some(m => m.status === 'failed') && by(d, laozhouId).some(m => m.status === 'running') ? d : undefined
+    })
+    const attended = await viewer.request(`agent-rooms/${roomId}/attend`, { method: 'POST', body: {} })
+    expect(attended.status).toBe(200)
+    expect(((await attended.json()) as { room: AgentRoomSummary }).room).toMatchObject({ autoRelay: true, pausedReason: 'error' })
+
+    // 老周 settles with an `@`: nobody is woken, and the room says why.
+    await writeFile(gateOne, '')
+    const held = await waitFor<AgentRoomDetail>(async () => {
+      const d = await room()
+      return (d.room.activeSpeakers?.length ?? 0) === 0 && by(d, laozhouId).some(m => m.status === 'completed') ? d : undefined
+    })
+    await new Promise(resolve => setTimeout(resolve, 600))
+    const afterHeld = await room()
+    expect(by(afterHeld, xiaomanId)).toHaveLength(1)
+    expect(systemLines(afterHeld)).toContain('老周 @ 了 小满，但本轮有成员没有完成，没有唤起对方。需要的话直接 @ 小满。')
+    expect(held.room.pausedReason).toBe('error')
+
+    // 2. The person speaks: the hold is lifted. 小满 hands over while 老周 is answering, so the hand-off waits; the person
+    // pauses auto-reply before 老周 settles, and the waiting hand-off is said in the room when it is not delivered.
+    await post('@小满 @老周 再来一轮')
+    await waitFor<AgentRoomDetail>(async () => {
+      const d = await room()
+      return by(d, xiaomanId).some(m => m.status === 'completed') && by(d, laozhouId).filter(m => m.status === 'running').length === 1
+        ? d
+        : undefined
+    })
+    const paused = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}/control`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), action: 'pause' },
+    })
+    expect(paused.room.autoRelay).toBe(false)
+    await writeFile(gateTwo, '')
+    await waitFor<AgentRoomDetail>(async () => {
+      const d = await room()
+      return (d.room.activeSpeakers?.length ?? 0) === 0 && by(d, laozhouId).filter(m => m.status === 'completed').length === 2
+        ? d
+        : undefined
+    })
+    const settled = await waitFor<AgentRoomDetail>(async () => {
+      const d = await room()
+      return systemLines(d).some(text => text.startsWith('小满 @ 了 老周')) ? d : undefined
+    })
+    expect(systemLines(settled)).toContain('小满 @ 了 老周，但自动回应已暂停，没有唤起对方。需要的话直接 @ 老周。')
+    expect(by(settled, laozhouId)).toHaveLength(2)
   })
 })

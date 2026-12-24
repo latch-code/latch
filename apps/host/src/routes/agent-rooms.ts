@@ -546,6 +546,7 @@ function turnTrigger(
  */
 /** Why a relay could not go on once the device that started the round may no longer run Agents. */
 const RELAY_NO_ACCESS = '发起这一轮的设备已不能运行 Agent'
+const RELAY_FAILED_LEAD = '自动接力未能唤醒下位成员：'
 
 function failurePause(current: Pick<AgentRoomRecord, 'autoRelay' | 'pausedReason'>): { pausedReason?: 'error' } {
   return current.autoRelay === false && !current.pausedReason ? {} : { pausedReason: 'error' }
@@ -1407,13 +1408,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         // Relays are held: the `@` wakes nobody. Said in the room, so the hand-off is not lost without a trace.
         const held = relayHeldLine(updated, run.agentId, mentions)
         if (held) {
-          await store.update(run.roomId, current => ({
-            ...current,
-            messages: [
-              ...current.messages,
-              { id: newRoomMessageId(), at: new Date(now()).toISOString(), author: { kind: 'system' }, text: held },
-            ],
-          }))
+          await store.update(run.roomId, current => withSystemLine(current, held))
           deps.notifyChanged()
         }
         return
@@ -1585,10 +1580,38 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     const triggerIdx = room.messages.findIndex(m => m.id === next.triggerMessageId)
     if (triggerIdx < 0) return
     if (room.messages.slice(triggerIdx + 1).some(m => m.author.kind === 'person')) return
+    const say = (change: (current: AgentRoomRecord) => AgentRoomRecord): void => {
+      trackBackground(
+        deps
+          .store()
+          .update(run.roomId, change)
+          .then(() => deps.notifyChanged())
+          .catch(() => {}),
+      )
+    }
+    if (!room.autoRelay || room.pausedReason) {
+      // Relays were paused or held while this member was answering. A reached limit keeps the hand-off for
+      // 「继续」; any other hold is said in the room, as for a hand-off that arrives during it.
+      if (room.pausedReason === 'relay-limit') {
+        const pending = pendingRelays.get(run.roomId) ?? []
+        if (!pending.some(item => item.agentId === run.agentId)) {
+          pendingRelays.set(run.roomId, [
+            ...pending,
+            { agentId: run.agentId, relayDepth: next.relayDepth, triggerMessageId: next.triggerMessageId },
+          ])
+        }
+        return
+      }
+      const trigger = room.messages[triggerIdx]!
+      const held = trigger.author.kind === 'agent' ? relayHeldLine(room, trigger.author.agentId, [run.agentId]) : undefined
+      if (held) say(current => withSystemLine(current, held))
+      return
+    }
     try {
       recheck(next.caller, 'run')
       deps.agentAccess(next.caller, true)
     } catch {
+      say(current => relayFailed(current, new Error(RELAY_NO_ACCESS)))
       return
     }
     trackBackground(
@@ -1624,20 +1647,18 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     return `${author} @ 了 ${names.join('、')}，但${why}，没有唤起对方。需要的话直接 @ ${names.join('、')}。`
   }
 
+  function withSystemLine(current: AgentRoomRecord, text: string): AgentRoomRecord {
+    return {
+      ...current,
+      messages: [...current.messages, { id: newRoomMessageId(), at: new Date(now()).toISOString(), author: { kind: 'system' }, text }],
+    }
+  }
+
   /** The room after a hand-off that could not start its member: the reason as a system line, and relays held. */
   function relayFailed(current: AgentRoomRecord, error: unknown): AgentRoomRecord {
     return {
-      ...current,
+      ...withSystemLine(current, `${RELAY_FAILED_LEAD}${error instanceof Error ? error.message : String(error)}`),
       ...failurePause(current),
-      messages: [
-        ...current.messages,
-        {
-          id: newRoomMessageId(),
-          at: new Date(now()).toISOString(),
-          author: { kind: 'system' },
-          text: `自动接力未能唤醒下位成员：${error instanceof Error ? error.message : String(error)}`,
-        },
-      ],
     }
   }
 
@@ -2601,18 +2622,21 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             // Atomically check membership, project scope, paused/limit/active slots, and reserve relay slots inside
             // this single serialized room update. Late replies from removed members or after switching projects still
             // save as history (`200 OK`) but MUST NOT start new local auto-relay turns.
-            if (
+            const mayRelay =
               !wasCompletedWithText
               && nowCompletedWithText
               && syncAllowed
               && senderStillMember
               && sameProjectScope
-              && record.autoRelay
-              && !record.pausedReason
               && !record.archived
               && !closed
               && nextMentions.length > 0
-            ) {
+            if (mayRelay && (!record.autoRelay || record.pausedReason)) {
+              // Relays are held: the remote member's `@` wakes nobody, and the room says so as for a local member.
+              const memberMentions = nextMentions.filter(id => record.members.some(m => m.agentId === id))
+              const held = msg.author.kind === 'agent' ? relayHeldLine(record, msg.author.agentId, memberMentions) : undefined
+              if (held) appendedRelayMessages.push({ id: newRoomMessageId(), at, author: { kind: 'system' }, text: held })
+            } else if (mayRelay) {
               const activeSet = activeRuns.get(roomId)
               const localTargets = nextMentions.filter(
                 id =>
@@ -2639,8 +2663,14 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                     canRelay = false
                   }
                   if (!canRelay) {
-                    nextAutoRelay = false
+                    // Held with its reason in the room; auto-reply itself stays as the person left it.
                     nextPausedReason = 'error'
+                    appendedRelayMessages.push({
+                      id: newRoomMessageId(),
+                      at,
+                      author: { kind: 'system' },
+                      text: `${RELAY_FAILED_LEAD}${RELAY_NO_ACCESS}`,
+                    })
                   } else {
                     const toDispatch = localTargets.slice(0, remaining)
                     const overflow = localTargets.slice(remaining)
@@ -2651,7 +2681,6 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                       // record the local relay failure separately so polling never loops on 409 or drops the reply.
                       reservedRelayPlans = []
                       const reason = error instanceof AppError ? error.message : '本机接力成员暂不可用，请检查 Harness 配置。'
-                      nextAutoRelay = false
                       nextPausedReason = 'error'
                       appendedRelayMessages.push({
                         id: newRoomMessageId(),
@@ -3306,10 +3335,11 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         const newcomers = targetAgentIds.filter(id => !current.members.some(m => m.agentId === id) && deps.findAgent(id))
         if (newcomers.length && current.members.length + newcomers.length > AGENT_ROOM_LIMITS.members) {
           const names = newcomers.map(id => `@${deps.findAgent(id)!.name}`).join('、')
+          const over = current.members.length + newcomers.length - AGENT_ROOM_LIMITS.members
           throw new AppError(
             409,
             'room-members-full',
-            `聊天室最多 ${AGENT_ROOM_LIMITS.members} 位成员，${names} 进不来。先移出一位成员，再 @ 它。`,
+            `聊天室最多 ${AGENT_ROOM_LIMITS.members} 位成员，${names} 进不来。先移出 ${over} 位成员，再 @ ${newcomers.length > 1 ? '它们' : '它'}。`,
           )
         }
 
@@ -3441,7 +3471,13 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         // Freeze exact sanitized outbound room prompt & sync scope per remote target at prepare time so subsequent
         // room/member renames or sync toggle changes never alter what is sent or retroactively widen older dispatches.
         const agentNamesForRemote = new Map<string, string>()
-        const roomMemberIdsForRemote = new Set([...current.members.map(m => m.agentId), ...targetAgentIds, ...mentions])
+        // Who will be in the room once this message is stored: its members, the targets (checked above to fit), then
+        // the Agents only mentioned, for as long as there is room. One that stays out is not named as a member.
+        const roomMemberIdsForRemote = new Set([...current.members.map(m => m.agentId), ...targetAgentIds])
+        for (const id of mentions) {
+          if (roomMemberIdsForRemote.size >= AGENT_ROOM_LIMITS.members) break
+          if (deps.findAgent(id)) roomMemberIdsForRemote.add(id)
+        }
         const memberNamesForRemote: string[] = []
         for (const id of roomMemberIdsForRemote) {
           const info = deps.findAgent(id)
@@ -3841,17 +3877,15 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         if (attendPromises.length) await Promise.all(attendPromises)
 
         let latest = current
-        if (unseen.length > 0 || current.pausedReason === 'error') {
+        if (unseen.length > 0) {
+          // Opening the room marks its failures seen and nothing else. `view` is enough to open it, so the hold a
+          // failure put on relays stays until someone who may run Agents speaks, retries or resumes.
           const liveIds = new Set(current.messages.map(m => m.id))
-          latest = await store.update(roomId, ({ pausedReason, seenFailureIds, ...record }) => {
+          latest = await store.update(roomId, ({ seenFailureIds, ...record }) => {
             const merged = [...new Set([...(seenFailureIds ?? []).filter(id => liveIds.has(id)), ...unseen.map(f => f.messageId)])].slice(
               -(AGENT_ROOM_LIMITS.members + 1),
             )
-            return {
-              ...record,
-              ...(pausedReason && pausedReason !== 'error' ? { pausedReason } : {}),
-              ...(merged.length ? { seenFailureIds: merged } : {}),
-            }
+            return { ...record, ...(merged.length ? { seenFailureIds: merged } : {}) }
           })
           deps.notifyChanged()
         } else if (attendPromises.length) {

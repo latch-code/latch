@@ -569,7 +569,10 @@ export function unseenRoomFailures(record: AgentRoomRecord, tasks?: readonly Tas
     }
   }
 
-  if (out.length === 0 && record.pausedReason === 'error') {
+  // The hold outlives the look that marked it seen (only someone who may run Agents lifts it), so it raises attention
+  // once: not again for every later message of the round.
+  const opened = record.messages.some((message, index) => index > lastPersonIdx && seen.has(message.id))
+  if (out.length === 0 && record.pausedReason === 'error' && !opened) {
     const lastIdx = record.messages.length - 1
     if (lastIdx > lastPersonIdx) {
       const fallback = record.messages[lastIdx]!
