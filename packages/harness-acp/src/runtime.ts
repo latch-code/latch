@@ -1,6 +1,5 @@
 import { RunFileTracking, recordFileOutputs } from '@latch-code/core/file-tracking'
 import {
-  CONTEXT_EVENT_LIMIT,
   CONTEXT_WINDOW_HISTORY_LIMIT,
   currentTurnPlan,
   fileMentionContext,
@@ -58,7 +57,6 @@ import type {
   AgentExecutionContext,
   Approval,
   ApprovalOptionKind,
-  ContextCompactionEvent,
   Message,
   MessageOrigin,
   SessionConfigOption,
@@ -75,7 +73,6 @@ import type {
   HarnessOwnMcp,
   HarnessQuota,
   HarnessQuotaRead,
-  TokenUsage,
   CatalogueRead,
   ToolDecision,
   UnknownResult,
@@ -102,7 +99,6 @@ import {
   type ExternalSessionLoad,
   type ExternalSessionPlace,
   type FileTrackingResult,
-  type HarnessTurnRecord,
   type LaunchPreview,
   type ModelGatewayLease,
   type ToolGatewayCallContext,
@@ -128,7 +124,6 @@ import {
   largestSessions,
   maskKnownSecrets,
   maskKnownSecretsIn,
-  ReasoningTimer,
   RowSnapshots,
   SessionNotifications,
   redactKnownSecrets,
@@ -165,14 +160,12 @@ import {
   thinkingName,
   markdownPlanEntries,
   planEntries,
-  toolPlanEntries,
   pretty,
   mayHaveRun,
   settleAskedTool,
   settleTool,
   settleToolMessage,
   toolRowMayHaveRun,
-  TOOL_TEXT_LIMIT,
   toolDetail,
   commandName,
   toolKind,
@@ -197,14 +190,7 @@ import {
   DSH_MODES,
   guardedDshSession,
 } from './profiles/dsh-mode.ts'
-import type {
-  AcpPermissionProfile,
-  ExtensionRequest,
-  ProjectedChild,
-  RetryReport,
-  SubagentCallAction,
-  ToolDenial,
-} from './profiles/index.ts'
+import type { AcpPermissionProfile, ExtensionRequest, ProjectedChild, SubagentCallAction, ToolDenial } from './profiles/index.ts'
 import type { ProjectConfig } from './project-config.ts'
 import {
   AUTH_STATUS_METHOD,
@@ -216,8 +202,6 @@ import {
   compactionChunk,
   compactionUpdate,
   configUpdate,
-  contentBlock,
-  harnessQueueStatus,
   infoUpdate,
   initializeResult,
   modeUpdate,
@@ -232,7 +216,6 @@ import {
   addTurnTokens,
   TOKENS_UPDATE,
   tokensUpdate,
-  type TurnTokens,
   PROTOCOL_VERSION,
   RPC,
   RpcError,
@@ -241,29 +224,24 @@ import {
   sessionState,
   CARRY_METHOD,
   FORK_METHOD,
-  IMAGE_GENERATION_META,
   MCP_STATUS_UPDATE,
   STEER_METHOD,
   steerResult,
-  toolContent,
   toolFields,
   updateEnvelope,
   SESSION_SKILLS_UPDATE,
   PERMISSION_FACTS,
   RELEASE_CLAIM,
-  type ContentBlock,
   type PermissionOption,
   type RpcId,
   type ToolFields,
 } from './protocol.ts'
-import { compactionStatus } from './context-telemetry.ts'
 import {
   childText,
   childMessage,
   childCall,
   findStep,
   MAX_DEPTH,
-  namedSessionReferences,
   patchSubagent,
   settleSubagent,
   unsettled,
@@ -284,7 +262,6 @@ import {
   type AntigravityParentTurnProgress,
   type AntigravityStorePlace,
 } from './antigravity-store.ts'
-import { isAntigravityBackgroundToolCall } from './profiles/subagent-calls.ts'
 import { createAcpStore, emptyAcpState, type AcpRecord, type AcpStore, type StartChoice } from './store.ts'
 import { editableRow, editableSubagent, type RowDraft, type StoredRow } from './rows.ts'
 import type { AccountBindingRecord, AgentHealth, AgentRecord, ResolvedOptions } from './types.ts'
@@ -328,9 +305,7 @@ import {
   hasUnsettledChildren,
   isActive,
   isObject,
-  isSettledPlanStep,
   outputOnly,
-  previousTurnPlan,
   reviewVerdict,
   selected,
   settleLostSubagents,
@@ -372,7 +347,7 @@ import {
   workspace,
 } from './runtime/launch.ts'
 import { OwnMcpReads } from './runtime/own-mcp.ts'
-import { boardTool, TEAM_STARTING } from './runtime/own-tools.ts'
+import { TEAM_STARTING } from './runtime/own-tools.ts'
 import { Proposals } from './runtime/proposals.ts'
 import { QuotaReads } from './runtime/quota-reads.ts'
 import {
@@ -390,7 +365,7 @@ import {
   routeSummary,
 } from './runtime/route-check.ts'
 import { makeTemporaryDirectory, prepareTmpDir, removeTemporaryDirectory, tmpDirFor, tmpRoot } from './runtime/tmp-dirs.ts'
-import { addCallTokens, addTokens, precedesTokens, subtractTokens, tokenUsage } from './runtime/tokens.ts'
+import { addCallTokens, tokenUsage } from './runtime/tokens.ts'
 import {
   CANCELLED_OUTCOME,
   CLI_START_MODE_TIMEOUT_MS,
@@ -401,12 +376,10 @@ import {
   LOOKING_KINDS,
   MCP_FAILURE_TEXT,
   OUTPUT_NOTIFY_MS,
-  PENDING_IMAGE_BYTES,
   PLANS_PER_TURN,
   PREVIEWS,
   PROCESS_POOL_TARGET,
   QUEUE_ENDS,
-  QUEUE_MESSAGE_LIMIT,
   SESSION_OPENINGS,
   STEER_TIMEOUT_MS,
   TOOL_SETTLE_MS,
@@ -431,6 +404,24 @@ import {
   type Scope,
   type Settled,
 } from './runtime/types.ts'
+import {
+  imageTool,
+  preserveLegacyPlan,
+  queueImage,
+  readQueue,
+  sessionReferences,
+  UpdateAppliers,
+  upsert,
+} from './runtime/update-appliers.ts'
+import {
+  effectiveSessionUsage,
+  noteTokens,
+  prepareTurnUsage,
+  promptAnswerTokens,
+  promptErrorTokens,
+  rebaseCodexTokens,
+  UsageAccounting,
+} from './runtime/usage.ts'
 import { WritePump } from './runtime/write-pump.ts'
 
 export { ownTool, proposalTurn } from './runtime/own-tools.ts'
@@ -475,16 +466,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
    * Each session's calls of its current turn (`seq`), by the agent's ID. `left`: the calls the turn before left
    * unfinished, which Latch closed when that turn ended; a late report of one still goes to its own row (`lateToolReport`).
    */
-  private readonly tools = new Map<string, { seq: number; calls: Map<string, ToolState>; left?: Map<string, ToolState> }>()
-  /** Assistant text that arrived outside a turn and is being appended to a settled message. */
-  private readonly stray = new Map<string, { id: string; acpMessageId?: string }>()
-  /** What each compaction row says so far, by session and compaction ID; the row itself is the record. */
-  private readonly compactions = new Map<string, { status: string; summary: string; error?: string }>()
+  readonly tools = new Map<string, { seq: number; calls: Map<string, ToolState>; left?: Map<string, ToolState> }>()
   /** Setup of a task's ACP session; a cancel before session/prompt aborts it instead of killing the process. */
   private readonly attaching = new Map<string, { promise: Promise<Binding>; controller: AbortController }>()
   private readonly inflight = new Map<string, { payloadHash: string; promise: Promise<void> }>()
   private readonly steering = new Map<string, { payloadHash: string; promise: Promise<SteerOutcome> }>()
-  private readonly notifications = new SessionNotifications()
+  readonly notifications = new SessionNotifications()
   readonly lifetime = new AbortController()
   readonly lives = new Map<string, Live>()
   /** Detached processes stopping in the background (separate-store account moves); awaited on `close()`. */
@@ -528,17 +515,17 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private started?: Promise<void>
   private closing?: Promise<void>
   closed = false
-  /** Turn records waiting on the Host's read of their tokens (`readTurnUsage`). */
-  private readonly usageReads = new Set<Promise<void>>()
   loaded = false
   readonly writePump: WritePump
-  private readonly proposals: Proposals
+  readonly proposals: Proposals
   private readonly quotaReads: QuotaReads
   readonly ownMcpReads: OwnMcpReads
   private readonly externalSessions: ExternalSessions
   readonly commandReads: CommandReads
   private readonly catalogueReads: CatalogueReads
   readonly sessionCleanup: SessionCleanup
+  private readonly usageAccounting: UsageAccounting
+  private readonly updateAppliers: UpdateAppliers
   /** The plans an agent named by ID in a session's current turn (`plan_update`), in the order it first sent them. */
   private plansById = new Map<string, Map<string, PlanEntry[]>>()
   /**
@@ -611,27 +598,29 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.commandReads = new CommandReads(this.context, this)
     this.catalogueReads = new CatalogueReads(this.context, this)
     this.sessionCleanup = new SessionCleanup(this.context, this)
+    this.usageAccounting = new UsageAccounting(this.context, this)
+    this.updateAppliers = new UpdateAppliers(this.context, this)
   }
 
   now(): string {
     return isoTime(this.clock())
   }
 
-  private recordOutput(run: Run): void {
+  recordOutput(run: Run): void {
     run.lastOutputAt = this.clock()
     run.firstOutputAt ??= run.lastOutputAt
     run.steersSinceOutput?.clear()
   }
 
   /** Moves a turn to a phase; `since` changes only when the phase or its tool does. */
-  private phase(run: Run, phase: NonNullable<DriverTaskDetail['activity']>['phase'], toolName?: string, since?: string): void {
+  phase(run: Run, phase: NonNullable<DriverTaskDetail['activity']>['phase'], toolName?: string, since?: string): void {
     if (run.activity.phase === phase && run.activity.toolName === toolName && run.activity.since) return
     run.activity = { phase, ...(toolName !== undefined ? { toolName } : {}), since: since ?? this.now() }
     run.lastEventAt = this.clock()
   }
 
   /** Back to work after a call, a reply or an answer: a call still running is what the turn is doing. */
-  private working(run: Run): void {
+  working(run: Run): void {
     const calls = this.tools.get(run.taskId)
     // The last one still running, read in place: this runs for every chunk of a reply.
     let running: ToolState | undefined
@@ -880,7 +869,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       await Promise.all([...this.runs.values()].map(run => run.done))
       await this.fileTracking.close()
       // Turns whose tokens the Host is still reading are recorded before the driver is gone.
-      await Promise.allSettled([...this.usageReads])
+      await Promise.allSettled([...this.usageAccounting.usageReads])
       for (const taskId of [...this.lagging.keys()]) this.catchUp(taskId)
       if (this.writePump.writeTimer !== undefined) {
         clearTimeout(this.writePump.writeTimer)
@@ -1118,7 +1107,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (carried.length) task.acp.startConfig = [...chosen, ...carried]
       delete task.acp.acpSessionId
       this.retireSession(task.acp, prior, task.acp.account)
-      this.preserveLegacyPlan(task)
+      preserveLegacyPlan(task)
       delete task.plan
       const brief = task.messages.find(message => message.role === 'user' && message.agentBrief)?.agentBrief
       if (brief && !task.acp.brief) task.acp.brief = brief as AgentBrief
@@ -1977,7 +1966,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         // With the turn's own record: nothing between can clear it, and it marks no other turn.
         if (options.outsideContent) current.acp.outsideRead = true
         // Each turn owns its own checklist: preserve any legacy session-only plan on the prior turn, then clear `task.plan`.
-        this.preserveLegacyPlan(current)
+        preserveLegacyPlan(current)
         delete current.plan
         current.messages.push({
           id: run.userMessageId,
@@ -2009,8 +1998,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
         delete current.summary.runEnd
         this.touch(current)
         this.writePump.changeReceipt(key, { taskId: sessionId, payloadHash, kind: 'prompt' })
-        this.tools.set(sessionId, { seq: run.seq, calls: new Map(), ...this.leftTools(sessionId, run.seq) })
-        this.stray.delete(sessionId)
+        this.tools.set(sessionId, { seq: run.seq, calls: new Map(), ...this.updateAppliers.leftTools(sessionId, run.seq) })
+        this.updateAppliers.stray.delete(sessionId)
         this.plansById.delete(sessionId)
         this.mark(sessionId, { keepCaches: true })
         this.notify(sessionId)
@@ -2345,7 +2334,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const task = this.state.tasks[run.taskId]
       if (!task) return
       const active = this.runs.get(run.taskId) === run
-      if (active && run.segment) this.settleSegment(run, task, 'completed')
+      if (active && run.segment) this.updateAppliers.settleSegment(run, task, 'completed')
       if (!active && delivery === 'pending') delivery = 'unknown'
       rowIndex = task.messages.length
       task.messages.push({
@@ -2514,13 +2503,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
       else this.writePump.changeReceipt(key)
     }
     this.tools.delete(sessionId)
-    this.stray.delete(sessionId)
+    this.updateAppliers.stray.delete(sessionId)
     this.plansById.delete(sessionId)
     this.unconfirmed.delete(sessionId)
     this.configReports.delete(sessionId)
     this.settingsNotes.delete(sessionId)
     const compactionPrefix = `${sessionId}\0`
-    for (const key of this.compactions.keys()) if (key.startsWith(compactionPrefix)) this.compactions.delete(key)
+    for (const key of this.updateAppliers.compactions.keys())
+      if (key.startsWith(compactionPrefix)) this.updateAppliers.compactions.delete(key)
     this.rowSnapshots.delete(sessionId)
     this.detailStaticCache.delete(sessionId)
     this.messagesRevisions.delete(sessionId)
@@ -3902,7 +3892,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.detailStaticCache.delete(taskId)
   }
 
-  private touch(
+  touch(
     task: AcpTask,
     write: 'soon' | 'progress' = 'soon',
     options?: {
@@ -3920,7 +3910,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /** A turn whose running output may wait for `lag`: nothing about it is being stopped, woken or queued. */
-  private batchable(run: Run | undefined): run is Run {
+  batchable(run: Run | undefined): run is Run {
     return run !== undefined && !run.cancelRequested && !run.reactivePhase && !run.queue
   }
 
@@ -3928,7 +3918,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
    * Running output reached the session's rows in place, so whatever reads or settles them next sees it; the session's
    * revision, snapshot and notice follow within `OUTPUT_NOTIFY_MS`. `dirty` is false when the output changed nothing.
    */
-  private lag(task: AcpTask, dirty: boolean): void {
+  lag(task: AcpTask, dirty: boolean): void {
     const taskId = task.summary.id
     const pending = this.lagging.get(taskId)
     if (pending) {
@@ -3954,7 +3944,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /** For a caller that records and announces the session itself. The rows it changed show from here on. */
-  private dropLag(taskId: string): void {
+  dropLag(taskId: string): void {
     const pending = this.lagging.get(taskId)
     if (!pending) return
     clearTimeout(pending.timer)
@@ -3962,7 +3952,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (pending.dirty) this.dirtyMessages(taskId)
   }
 
-  private openApprovals(taskId: string): Approval[] {
+  openApprovals(taskId: string): Approval[] {
     const task = this.state.tasks[taskId]
     return [...this.permissions.values()]
       .filter(item => item.taskId === taskId && !item.claimed)
@@ -4563,185 +4553,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return run
   }
 
-  private effectiveSessionUsage(task: AcpTask): TokenUsage | undefined {
-    if (task.acp.sessionUsage) return task.acp.sessionUsage
-    // Sessions saved before `sessionUsage` existed kept a single fresh context's cumulative count in `summary.usage`.
-    if (
-      task.summary.usage
-      && !task.acp.contextCleared
-      && !task.acp.earlierSessionIds?.length
-      && !task.acp.imported
-      && !task.acp.fork?.native
-    )
-      return task.summary.usage
-    return undefined
-  }
-
-  private hasUnmeasuredOrigin(task: AcpTask): boolean {
-    if (task.acp.sessionUnmeasuredOrigin) return true
-    if (
-      !task.acp.contextCleared
-      && !task.acp.earlierSessionIds?.length
-      && (task.acp.imported !== undefined || task.acp.fork?.native === true)
-      && task.acp.sessionUsage === undefined
-      && task.acp.sessionOriginUsage === undefined
-    )
-      return true
-    return false
-  }
-
-  /** Baselines from the bound agent session right before `session/prompt` goes out (after `clearContext` and `ownFork`). */
-  private prepareTurnUsage(task: AcpTask, run: Run): void {
-    const index = run.userMessageId === undefined ? -1 : task.messages.findIndex(item => item.id === run.userMessageId)
-    const freshAt =
-      index < 0 ? -1 : task.messages.slice(0, index + 1).findLastIndex(item => item.role === 'user' && item.freshContext === true)
-    const contextStartedFresh =
-      freshAt >= 0
-      || (!task.acp.imported
-        && (!task.acp.fork?.native || (task.acp.sessionOriginUsage === undefined && !task.acp.sessionUnmeasuredOrigin)))
-    const firstInContext =
-      index >= 0 && !task.messages.slice(Math.max(0, freshAt), index).some(item => item.role === 'user' && !item.steered && !item.imported)
-    const sessionBase = this.effectiveSessionUsage(task)
-    const startedAtZero = contextStartedFresh && firstInContext && sessionBase === undefined && !this.hasUnmeasuredOrigin(task)
-    run.tokens = {
-      ...(task.summary.usage ? { base: structuredClone(task.summary.usage) } : {}),
-      ...(sessionBase ? { sessionBase: structuredClone(sessionBase) } : {}),
-      ...(startedAtZero ? { startedAtZero: true } : {}),
-    }
-    const cost = task.usageReport?.cost ?? task.acp.sessionCost
-    if (cost) run.costBase = { ...cost }
-    else delete run.costBase
-  }
-
-  /**
-   * Tokens the Harness reported, for the whole session or for this turn (`scope`): the session's total and this turn's
-   * part, each derived from the other with the count from before the turn. Never estimated: what was not reported stays
-   * out.
-   */
-  private noteTokens(
-    task: AcpTask,
-    run: Run | undefined,
-    reported: TurnTokens,
-    scope: 'session' | 'turn',
-    stream?: { outputTokens: number; ms: number },
-  ): boolean {
-    const usage = tokenUsage(reported)
-    if (scope === 'session') {
-      const unmeasuredOrigin = this.hasUnmeasuredOrigin(task)
-      task.acp.sessionUsage = usage
-      if (unmeasuredOrigin) {
-        task.acp.sessionOriginUsage = usage
-        delete task.acp.sessionUnmeasuredOrigin
-      } else {
-        const contextUsage = subtractTokens(usage, task.acp.sessionOriginUsage)
-        task.summary.usage = addTokens(task.acp.priorContextsUsage, contextUsage)
-      }
-      if (run) {
-        const hasBase = run.tokens?.sessionBase !== undefined || run.tokens?.startedAtZero === true
-        const turn = hasBase ? subtractTokens(usage, run.tokens?.sessionBase) : undefined
-        run.tokens = { ...run.tokens, total: usage, ...(turn ? { turn } : {}), scope }
-      }
-    } else {
-      const base = run ? run.tokens?.base : task.summary.usage
-      task.summary.usage = addTokens(base, usage)
-      if (run) run.tokens = { ...run.tokens, turn: usage, scope }
-    }
-    if (run && stream) run.tokens = { ...run.tokens, stream }
-    return this.showTurnTokens(task, run)
-  }
-
-  private showTurnTokens(task: AcpTask, run: Run | undefined): boolean {
-    const index = run?.userMessageId === undefined ? -1 : task.messages.findIndex(item => item.id === run.userMessageId)
-    if (task.messages[index]?.role === 'user' && run?.tokens?.turn) {
-      const prompt = editableRow(task.messages, index)
-      prompt.turn = { ...prompt.turn, usage: run.tokens.turn, ...(run.tokens.stream ? { stream: run.tokens.stream } : {}) }
-      return true
-    }
-    return false
-  }
-
-  /** An identified previous turn may refine the baseline independently of the session's newer cumulative sample. */
-  private rebaseCodexTokens(task: AcpTask, run: Run, previous: TokenUsage): { rebased: boolean; shown?: boolean } {
-    const { sessionBase, total } = run.tokens ?? {}
-    if ((sessionBase && !precedesTokens(sessionBase, previous)) || (total && !precedesTokens(previous, total))) return { rebased: false }
-    run.tokens = { ...run.tokens, sessionBase: previous, ...(total ? { turn: subtractTokens(total, previous) } : {}) }
-    const index = run.userMessageId === undefined ? -1 : task.messages.findIndex(item => item.id === run.userMessageId)
-    const earlier = index > 0 ? task.messages.slice(0, index).findLast(item => item.role === 'user' && !item.steered) : undefined
-    if (earlier && task.acp.turnSessionTotals?.[earlier.id])
-      task.acp.turnSessionTotals[earlier.id] = { ...task.acp.turnSessionTotals[earlier.id], usage: structuredClone(previous) }
-    return { rebased: true, shown: this.showTurnTokens(task, run) }
-  }
-
-  /**
-   * A settled turn on the Harness's own login, for the Host's usage record: the same turn usage the prompt now carries.
-   * A session total with nothing reported before this turn includes what the session used before Latch ran it (a
-   * session brought in, a native fork without a measured baseline, or a Harness that began reporting late): unless the
-   * agent session started empty on this turn, its tokens and cost are left out rather than counted as this turn's.
-   */
-  private reportTurn(task: AcpTask, run: Run, prompt: StoredRow): void {
-    if (!this.options.turnEnded || !prompt.turn?.endedAt) return
-    const index = task.messages.indexOf(prompt)
-    const turn = index >= 0 ? task.messages.slice(index + 1) : []
-    const startedAtZero = Boolean(run.tokens?.startedAtZero)
-    const usage =
-      run.tokens?.turn && (run.tokens.scope !== 'session' || run.tokens.sessionBase !== undefined || startedAtZero)
-        ? run.tokens.turn
-        : undefined
-    const now = task.usageReport?.cost
-    const base = run.costBase
-    const cost =
-      now && (base ? base.currency === now.currency : startedAtZero) && now.amount - (base?.amount ?? 0) >= 0
-        ? { amount: now.amount - (base?.amount ?? 0), currency: now.currency }
-        : undefined
-    const model =
-      turn.findLast(message => message.role === 'assistant' && message.model)?.model ?? modelName(task.config) ?? task.summary.model
-    const record: HarnessTurnRecord = {
-      sessionId: task.summary.id,
-      startedAt: isoTime(run.clock.startedAt),
-      endedAt: prompt.turn.endedAt,
-      ...(prompt.turn.activeMs !== undefined ? { activeMs: prompt.turn.activeMs } : {}),
-      ...(run.firstOutputAt !== undefined ? { firstOutputMs: Math.max(0, run.firstOutputAt - run.clock.startedAt) } : {}),
-      // Only the turn that waited for the process to start: a later turn on it did not.
-      ...(run.live?.handshakeMs !== undefined && run.live.startedAt >= run.clock.startedAt ? { handshakeMs: run.live.handshakeMs } : {}),
-      steps: turn.filter(message => message.role === 'tool' && !message.subagent).length,
-      ...(model ? { model } : {}),
-      ...(task.summary.workspaceId ? { projectId: task.summary.workspaceId } : {}),
-      ...(run.live?.account ? { account: run.live.account } : {}),
-      ...(usage ? { usage } : {}),
-      ...(cost && cost.amount > 0 ? { cost } : {}),
-    }
-    const read = this.limits.readTurnUsage
-    const agentSessionId = run.acpSessionId
-    const from = run.clock.startedAt
-    const to = Date.parse(prompt.turn.endedAt)
-    // The agent said nothing about this turn's tokens: the Host may read them from the CLI's record of this session, one
-    // Latch started (not one brought in), and the line waits for that read.
-    if (read && !run.tokens?.turn && agentSessionId && task.acp.imported?.agentSessionId !== agentSessionId && Number.isFinite(to)) {
-      const signal = AbortSignal.timeout(this.limits.turnUsageReadMs)
-      // The hook is the Host's, but a read that never settles must neither hold the driver's close nor lose the turn: past
-      // its time the line is written without tokens, whatever the hook does later.
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const late = new Promise<undefined>(resolve => {
-        timer = setTimeout(() => resolve(undefined), this.limits.turnUsageReadMs + 1_000)
-      })
-      const pending = Promise.race([read({ sessionId: agentSessionId, cwd: task.acp.cwd, from, to, signal }).catch(() => undefined), late])
-        .then(found => this.sendTurn(found ? { ...record, usage: found } : record))
-        .finally(() => clearTimeout(timer))
-      this.usageReads.add(pending)
-      void pending.finally(() => this.usageReads.delete(pending))
-      return
-    }
-    this.sendTurn(record)
-  }
-
-  private sendTurn(record: HarnessTurnRecord): void {
-    try {
-      this.options.turnEnded?.(record)
-    } catch {
-      // The record is the Host's; a failure there never touches the session.
-    }
-  }
-
   private release(run: Run): void {
     clearTimeout(run.graceTimer)
     this.stopInPromptSubagentPoll(run)
@@ -4961,7 +4772,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       run.authorizeConsultation?.()
       if (run.needsToolGateway && !binding.live.tools?.active())
         throw new AppError(409, 'conversation-reference-unavailable', '会话引用工具不可用，未发送首条消息。')
-      this.prepareTurnUsage(task, run)
+      prepareTurnUsage(task, run)
       if (this.selection.profile?.reactiveSubagentWakeup) {
         const place = this.ensureSubagentPlace(task, run)
         if (place && binding.acpSessionId && (hadAcpSession || task.acp.turnSeq > 1)) {
@@ -5122,7 +4933,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const parentQuiet = run.subagentLastParentAt === undefined || this.clock() - run.subagentLastParentAt >= pauseMs
       if (parentQuiet && !this.hasOpenInteraction(run) && !this.hasRunningParentTool(run)) {
         const settledSegment = Boolean(run.segment)
-        if (run.segment) this.settleSegment(run, currentTask, 'completed')
+        if (run.segment) this.updateAppliers.settleSegment(run, currentTask, 'completed')
         const changed =
           settledSegment || run.awaitingSubagents !== active.length || run.activity.phase !== 'tool' || run.activity.toolName !== 'subagent'
         run.awaitingSubagents = active.length
@@ -5149,7 +4960,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
   }
 
-  private noteParentPromptOutput(run: Run, kind: 'text' | 'thought' | 'tool'): void {
+  noteParentPromptOutput(run: Run, kind: 'text' | 'thought' | 'tool'): void {
     if (!this.selection.profile?.reactiveSubagentWakeup || run.reactivePhase) return
     run.subagentLastParentAt = this.clock()
     if (run.awaitingSubagents === undefined) return
@@ -5234,7 +5045,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (!activeAsyncChildren(task, run.live).length && !run.awaitingBackgroundTools?.size) return
     run.reactivePhase = true
     run.reactiveBaselineMs = this.clock()
-    if (run.segment) this.settleSegment(run, task, 'completed')
+    if (run.segment) this.updateAppliers.settleSegment(run, task, 'completed')
   }
 
   private canBeginReactiveWakeup(task: AcpTask, live: Live): boolean {
@@ -5259,7 +5070,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private beginReactiveWakeup(task: AcpTask, live: Live, kind: 'thought' | 'tool' | 'text'): Run {
     const taskId = task.summary.id
     this.holdIdle(live)
-    this.stray.delete(taskId)
+    this.updateAppliers.stray.delete(taskId)
     const now = this.clock()
     const seq = ++task.acp.turnSeq
     let resolveDone!: () => void
@@ -5515,7 +5326,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           // Time spent waiting for a tool, a person, or an unfinished parent wakeup step on disk is not end-of-turn silence.
           if (parentBusy) run.wakeupEventAt = now
           else if (now - run.wakeupEventAt >= quietNeededMs) {
-            if (run.segment) this.settleSegment(run, currentTask, 'completed')
+            if (run.segment) this.updateAppliers.settleSegment(run, currentTask, 'completed')
             const wave = run.wakeupWave ?? 1
             if (pendingBg) {
               for (const [id, entry] of pendingBg) {
@@ -5632,32 +5443,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.mark(run.taskId)
   }
 
-  private recordReportedTokens(run: Run, fromWire: TurnTokens | undefined): void {
-    const task = this.state.tasks[run.taskId]
-    const said = fromWire ?? (run.calls === 'unknown' ? undefined : run.calls)
-    const reported =
-      said && this.selection.profile?.inputExcludesCache
-        ? { ...said, inputTokens: said.inputTokens + (said.cachedReadTokens ?? 0) + (said.cachedWriteTokens ?? 0) }
-        : said
-    // Agents disagree on whether this counts the turn or the session; the profile says which, and the session otherwise.
-    const scope = this.selection.profile?.usageScope ?? 'session'
-    // Direct Codex already sent its total as a live update. Its prompt answer can precede a newer session-wide total.
-    const countedLive = this.selection.profile?.wire === 'codex' && !task?.acp.route
-    if (reported && task && scope !== 'none' && !countedLive) this.noteTokens(task, run, reported, scope)
-  }
-
-  private promptAnswerTokens(result: unknown): TurnTokens | undefined {
-    const parsed = promptResult.safeParse(result)
-    return parsed.success ? (parsed.data.usage ?? this.selection.profile?.turnUsage?.(result)) : undefined
-  }
-
-  private promptErrorTokens(error: unknown): TurnTokens | undefined {
-    const rawUsage = error instanceof RpcError && isObject(error.data) ? (error.data as { usage?: unknown }).usage : undefined
-    return rawUsage !== undefined
-      ? (promptResult.safeParse({ stopReason: 'end_turn', usage: rawUsage }).data?.usage ?? undefined)
-      : undefined
-  }
-
   private async awaitPromptTurn(state: PromptTurn): Promise<unknown> {
     for (;;) {
       const active = state.current
@@ -5751,7 +5536,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         state.superseded = undefined
         // The process went away: whether agy took the addition, nobody can say.
         if (!prior.ok && (prior.error instanceof ConnectionClosed || prior.error instanceof ConnectionStopping)) throw prior.error
-        state.usage = addTurnTokens(state.usage, prior.ok ? this.promptAnswerTokens(prior.value) : this.promptErrorTokens(prior.error))
+        state.usage = addTurnTokens(state.usage, prior.ok ? promptAnswerTokens(this.context, prior.value) : promptErrorTokens(prior.error))
         const priorCancelled = run.cancelRequested && (!prior.ok || promptResult.safeParse(prior.value).data?.stopReason === 'cancelled')
         if (!priorCancelled) take(prior)
         state.current = next
@@ -5791,7 +5576,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const stopReason = prior.ok ? promptResult.safeParse(prior.value).data?.stopReason : undefined
     if (stopReason === 'end_turn') return
     const task = this.state.tasks[run.taskId]
-    if (task && this.runs.get(run.taskId) === run && run.segment) this.settleSegment(run, task, 'failed')
+    if (task && this.runs.get(run.taskId) === run && run.segment) this.updateAppliers.settleSegment(run, task, 'failed')
     const hideOutput = run.sensitiveOutput || run.attachments?.length
     const said = (reason: string): string => `${this.runAccountName(run)} 接上追加之前的那段回复${reason}。`
     if (!prior.ok)
@@ -5812,7 +5597,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
   }
 
-  private runAccountName(run: Run): string {
+  runAccountName(run: Run): string {
     return accountName(this.context, run.live ? run.live.account : this.state.tasks[run.taskId]?.acp.account)
   }
 
@@ -5821,7 +5606,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.quotaReads.askQuota(run.live, true)
     this.accountTurnEnded(run)
     const parsed = promptResult.safeParse(result)
-    this.recordReportedTokens(run, addTurnTokens(run.promptTurn?.usage, this.promptAnswerTokens(result)))
+    this.usageAccounting.recordReportedTokens(run, addTurnTokens(run.promptTurn?.usage, promptAnswerTokens(this.context, result)))
     const stopReason = parsed.success ? parsed.data.stopReason : undefined
     // The Host's own stop is no cancel by anyone: the turn was interrupted, whatever the agent answered.
     if (run.cancelRequested && (this.closed || run.hostStopped) && run.sent) {
@@ -5882,7 +5667,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private failure(run: Run, error: unknown, notes: string[]): TaskStatus {
     const name = this.runAccountName(run)
     if (run.sent) {
-      this.recordReportedTokens(run, addTurnTokens(run.promptTurn?.usage, this.promptErrorTokens(error)))
+      this.usageAccounting.recordReportedTokens(run, addTurnTokens(run.promptTurn?.usage, promptErrorTokens(error)))
       this.accountTurnEnded(run)
     }
     const hideOutput = run.sensitiveOutput || run.attachments?.length
@@ -6055,7 +5840,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (task?.acp.workProposals) this.proposals.collectRounds(run.taskId)
     if (task) {
       const at = this.now()
-      if (run.segment) this.settleSegment(run, task, status === 'idle' ? 'completed' : status === 'cancelled' ? 'cancelled' : 'failed')
+      if (run.segment)
+        this.updateAppliers.settleSegment(run, task, status === 'idle' ? 'completed' : status === 'cancelled' ? 'cancelled' : 'failed')
       if (status === 'idle' && run.live) this.checkRoute(run, run.live, notes)
       const tools = this.tools.get(run.taskId)
       const unknown: UnknownResult[] = []
@@ -6066,7 +5852,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           if (state.coalescedSubagent) continue
           if (mayHaveRun(state) && !state.final && state.status !== 'completed' && state.status !== 'failed')
             unknown.push({ messageId: state.id, name: clip(this.redact(commandName(state)), COMMAND_NAME_LIMIT) })
-          if (settleTool(state, at)) this.upsert(task, stopped ? { ...toolMessage(state), interrupted: true } : toolMessage(state))
+          if (settleTool(state, at)) upsert(task, stopped ? { ...toolMessage(state), interrupted: true } : toolMessage(state))
         }
       }
       const stillWorking = new Set<string>()
@@ -6174,7 +5960,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           ...(run.tokens?.turn ? { usage: run.tokens.turn } : {}),
           ...(run.tokens?.stream ? { stream: run.tokens.stream } : {}),
         }
-        const sessionUsage = this.effectiveSessionUsage(task)
+        const sessionUsage = effectiveSessionUsage(task)
         if (sessionUsage || task.usageReport?.cost) {
           const totals = (task.acp.turnSessionTotals ??= {})
           totals[prompt.id] = {
@@ -6184,7 +5970,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           const ids = Object.keys(totals)
           if (ids.length > 256) for (const old of ids.slice(0, ids.length - 256)) delete totals[old]
         }
-        if (!task.acp.route && run.sent) this.reportTurn(task, run, prompt)
+        if (!task.acp.route && run.sent) this.usageAccounting.reportTurn(task, run, prompt)
       }
       const result = this.fileTracking.capture(run.id)
       if (result) {
@@ -7337,7 +7123,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           const first = forked.messages.findIndex(message => message.role === 'user')
           if (first >= 0) editableRow(forked.messages, first).nativeFork = true
           if (point.through) {
-            const preFork = this.forkSessionBaseline(fork, point.through)
+            const preFork = this.usageAccounting.forkSessionBaseline(fork, point.through)
             if (preFork.usage) {
               forked.acp.sessionOriginUsage = structuredClone(preFork.usage)
               forked.acp.sessionUsage = structuredClone(preFork.usage)
@@ -7393,34 +7179,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
     // The message that opened the last turn kept: a wire that marked its turns with Latch's messages forks after it.
     const through = source.messages.slice(0, end + 1).findLast(message => message.role === 'user' && !message.steered)?.id
     return { source: source.acp.acpSessionId, before: next?.createdAt ?? this.now(), ...(through ? { through } : {}) }
-  }
-
-  /** The source session's cumulative session-scoped tokens and cost at `through`, when Latch observed them. */
-  private forkSessionBaseline(
-    fork: NonNullable<AcpRecord['fork']>,
-    through: string,
-  ): { usage?: TokenUsage; cost?: { amount: number; currency: string } } {
-    const source = this.state.tasks[fork.taskId]
-    if (!source) return {}
-    const recorded = source.acp.turnSessionTotals?.[through]
-    if (recorded?.usage || recorded?.cost) return recorded
-    const end = source.messages.findIndex(message => message.id === fork.upToMessageId)
-    if (end < 0) return {}
-    const later = source.messages.slice(end + 1)
-    if (!later.some(message => message.role === 'user' && !message.steered)) {
-      const usage = this.effectiveSessionUsage(source)
-      const cost = source.usageReport?.cost ?? source.acp.sessionCost
-      return { ...(usage ? { usage } : {}), ...(cost ? { cost } : {}) }
-    }
-    if (this.hasUnmeasuredOrigin(source)) return {}
-    const freshAt = source.messages.slice(0, end + 1).findLastIndex(message => message.role === 'user' && message.freshContext === true)
-    const users = source.messages
-      .slice(Math.max(0, freshAt), end + 1)
-      .filter(message => message.role === 'user' && !message.steered && !message.imported)
-    if (!users.length || users.some(message => !message.turn?.usage)) return {}
-    let sum = source.acp.sessionOriginUsage ? structuredClone(source.acp.sessionOriginUsage) : undefined
-    for (const user of users) sum = addTokens(sum, user.turn!.usage!)
-    return sum ? { usage: sum } : {}
   }
 
   /**
@@ -7877,7 +7635,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (!task) (live.heldNotes ??= []).push(declined.note)
       if (task) {
         const run = this.runs.get(live.key)
-        if (run?.segment && run.live === live) this.settleSegment(run, task, 'completed')
+        if (run?.segment && run.live === live) this.updateAppliers.settleSegment(run, task, 'completed')
         task.messages.push({ id: randomUUID(), role: 'system', text: clip(this.redact(declined.note), 4000), createdAt: this.now() })
         this.touch(task)
         this.mark(task.summary.id)
@@ -7896,9 +7654,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
         const current = this.state.tasks[live.key]
         const kind = ask.options.find(option => option.optionId === chosen)?.kind
         if (current && kind && this.runs.get(live.key)?.live === live) {
-          const state = this.toolState(current, ask.toolCall.toolCallId)
+          const state = this.updateAppliers.toolState(current, ask.toolCall.toolCallId)
           mergeTool(state, { toolCallId: ask.toolCall.toolCallId, status: kind === 'allow_once' ? 'completed' : 'failed' }, this.now())
-          this.upsert(current, toolMessage(state))
+          upsert(current, toolMessage(state))
           this.touch(current)
           this.mark(current.summary.id)
           this.notify(live.key)
@@ -7913,7 +7671,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const task = this.state.tasks[live.key]
     if (task) {
       const run = this.runs.get(live.key)
-      if (run?.segment && run.live === live) this.settleSegment(run, task, 'completed')
+      if (run?.segment && run.live === live) this.updateAppliers.settleSegment(run, task, 'completed')
       task.messages.push({ id: randomUUID(), role: 'system', text: clip(this.redact(note), 4000), createdAt: this.now() })
       this.touch(task)
       this.mark(task.summary.id)
@@ -7933,10 +7691,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const run = this.runs.get(taskId)
     const askUser = this.options.askUser
     if (!task || !run || !askUser || run.live !== live || !run.sent || run.cancelRequested || this.closed) return ask.reply(undefined)
-    if (!ask.nonBlocking && run.segment) this.settleSegment(run, task, 'completed')
+    if (!ask.nonBlocking && run.segment) this.updateAppliers.settleSegment(run, task, 'completed')
     // A row of its own, never the agent's call of the same ID: that call may still be running, and two asks may share it.
     const callId = `ask-${randomUUID()}`
-    const state = this.toolState(task, callId)
+    const state = this.updateAppliers.toolState(task, callId)
     const prompt = clip(this.redact(ask.prompt), 2000) || `${accountName(this.context, live.account)} 的提问`
     const questions = ask.questions.map(({ initialText, ...item }) => ({
       ...item,
@@ -7961,7 +7719,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       },
       this.now(),
     )
-    this.upsert(task, toolMessage(state))
+    upsert(task, toolMessage(state))
     const controller = new AbortController()
     const entry = { controller, nonBlocking: ask.nonBlocking, ...(rpcId !== undefined ? { rpcId } : {}) }
     ;(run.asking ??= new Set()).add(entry)
@@ -8017,7 +7775,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         state.final = { state: 'cancelled', note: `QUESTION_CLOSED: ${this.closed ? 'Latch 重启时中断，' : '提问已结束，'}没有回答。` }
         state.completedAt ??= this.now()
       }
-      this.upsert(current, this.closed && !result ? { ...toolMessage(state), interrupted: true } : toolMessage(state))
+      upsert(current, this.closed && !result ? { ...toolMessage(state), interrupted: true } : toolMessage(state))
       if (!ask.nonBlocking && this.runs.get(taskId) === run) {
         run.clock.closeWait(state.id)
         if (!this.openApprovals(taskId).length && !this.waitingForAnswer(run)) {
@@ -8060,7 +7818,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const run = candidate && (!candidate.live || candidate.live === live) ? candidate : undefined
     const seen = ((run ?? live).unrecognizedMethods ??= new Set())
     const newMethod = !seen.has(shown) && seen.size < UNRECOGNIZED_METHODS
-    if (newMethod && run?.segment) this.settleSegment(run, task, 'completed')
+    if (newMethod && run?.segment) this.updateAppliers.settleSegment(run, task, 'completed')
     // The request is the latest event. Give the client one time for both fields, without going behind known output.
     const eventMs = this.clock()
     const nowMs = run ? Math.max(eventMs, run.lastEventAt, run.lastOutputAt ?? eventMs) : eventMs
@@ -8239,15 +7997,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const current = this.runs.get(taskId)
       const active = current?.sent && current.live === live ? current : undefined
       const owner = turnId && active?.userMessageId === turnId ? active : undefined
-      const total = this.effectiveSessionUsage(task)
+      const total = effectiveSessionUsage(task)
       const rebase =
         beforeTurnId && active?.userMessageId === beforeTurnId
-          ? this.rebaseCodexTokens(task, active, tokenUsage(reported))
+          ? rebaseCodexTokens(task, active, tokenUsage(reported))
           : { rebased: false, shown: false }
       const olderTotal =
         !owner && scope === 'session' && total && (reported.inputTokens < total.inputTokens || reported.outputTokens < total.outputTokens)
       if (olderTotal && !rebase.rebased) return
-      const noted = !olderTotal && this.noteTokens(task, owner, reported, scope, stream)
+      const noted = !olderTotal && noteTokens(task, owner, reported, scope, stream)
       this.touch(task, 'soon', { messagesUnchanged: !noted && !rebase.shown, staticUnchanged: true })
       this.mark(task.summary.id, { keepCaches: true })
       this.notify(taskId)
@@ -8272,7 +8030,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       case 'agent_thought_chunk': {
         const retry = this.selection.profile?.readRetry?.(update)
         if (retry && retry.kind !== 'restart') {
-          messagesUnchanged = !this.showRetry(task, run, accountName(this.context, live.account), retry)
+          messagesUnchanged = !this.updateAppliers.showRetry(task, run, accountName(this.context, live.account), retry)
           staticUnchanged = true
           break
         }
@@ -8301,7 +8059,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           }
           const createdAt = this.now(),
             id = randomUUID()
-          const queued = this.queueImage(run, data, mime, ref => {
+          const queued = queueImage(this.context, run, data, mime, ref => {
             if (!ref) {
               run!.notes.push('一张 Agent 图片未保存：图片类型、大小或附件存储不可用。')
               return
@@ -8341,8 +8099,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
             return
           }
         }
-        if (run) this.appendLive(run, task, kind, piece, acpMessageId)
-        else this.appendStray(task, kind, piece, acpMessageId)
+        if (run) this.updateAppliers.appendLive(run, task, kind, piece, acpMessageId)
+        else this.updateAppliers.appendStray(task, kind, piece, acpMessageId)
         return
       }
       case 'tool_call':
@@ -8358,14 +8116,18 @@ export class AgentRuntime implements Bridge, SizedBridge {
         } else if (run?.reactivePhase) {
           this.reactiveOutput(run, 'tool')
         }
-        if (parsed.success && this.lateToolReport(task, parsed.data, update.sessionUpdate === 'tool_call')) return
-        if (parsed.success && this.imageTool(update) && this.applyImageTool(task, run, parsed.data, update.sessionUpdate === 'tool_call'))
+        if (parsed.success && this.updateAppliers.lateToolReport(task, parsed.data, update.sessionUpdate === 'tool_call')) return
+        if (
+          parsed.success
+          && imageTool(this.context, update)
+          && this.updateAppliers.applyImageTool(task, run, parsed.data, update.sessionUpdate === 'tool_call')
+        )
           return
         if (parsed.success)
-          this.applyTool(
+          this.updateAppliers.applyTool(
             task,
             run,
-            this.sessionReferences(live, task, undefined, reportedToolFields(parsed.data, this.selection.profile?.wire)),
+            sessionReferences(live, task, undefined, reportedToolFields(parsed.data, this.selection.profile?.wire)),
             update.sessionUpdate === 'tool_call',
             this.selection.profile?.readDenial?.(update),
             live,
@@ -8380,7 +8142,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         if (!parsed.success) return
         // The whole checklist, so the plans an agent named one by one are replaced with it.
         this.plansById.delete(task.summary.id)
-        const planResult = this.recordPlan(task, run, planEntries(parsed.data.entries))
+        const planResult = this.updateAppliers.recordPlan(task, run, planEntries(parsed.data.entries))
         if (!planResult.changed) return
         messagesUnchanged = !planResult.shown
         if (run) this.recordOutput(run)
@@ -8409,7 +8171,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           if (!plans.has(plan.planId) && plans.size >= PLANS_PER_TURN) return
           plans.set(plan.planId, entries)
         }
-        const planResult = this.recordPlan(task, run, [...plans.values()].flat())
+        const planResult = this.updateAppliers.recordPlan(task, run, [...plans.values()].flat())
         if (!planResult.changed) return
         messagesUnchanged = !planResult.shown
         if (run) this.recordOutput(run)
@@ -8417,7 +8179,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
       case 'session_info_update': {
         // Sent many times a turn: only a change of what the turn shows is announced, and nothing of it is stored.
-        const queueChanged = this.readQueue(run, envelope.data.sessionId, update)
+        const queueChanged = readQueue(this.context, run, envelope.data.sessionId, update)
         const parsed = infoUpdate.safeParse(update)
         const title = parsed.success ? parsed.data.title?.trim().replace(/\s+/g, ' ') : undefined
         if (!title) {
@@ -8535,7 +8297,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       case 'notice': {
         const parsed = noticeUpdate.safeParse(update)
         if (!parsed.success) return
-        if (run?.segment) this.settleSegment(run, task, 'completed')
+        if (run?.segment) this.updateAppliers.settleSegment(run, task, 'completed')
         const { severity, title, description } = parsed.data
         const said = severity === 'error' ? '报告错误' : severity === 'warning' ? '警告' : '提示'
         task.messages.push({
@@ -8581,7 +8343,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         const index = segment ? task.messages.length : prior!.index
         if (segment) {
           segment.codexPhase = 'commentary'
-          this.settleSegment(run, task, 'completed')
+          this.updateAppliers.settleSegment(run, task, 'completed')
         }
         const stored = task.messages[index]
         if (!stored || stored.role !== 'assistant' || (segment && stored.id !== segment.id)) return
@@ -8604,7 +8366,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }
       case 'latch/codex-team-root-completed':
         if (this.selection.profile?.wire !== 'codex' || !run?.segment) return
-        this.settleSegment(run, task, 'completed')
+        this.updateAppliers.settleSegment(run, task, 'completed')
         messagesUnchanged = true
         staticUnchanged = true
         break
@@ -8616,14 +8378,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
       case 'compaction_update': {
         const parsed = compactionUpdate.safeParse(update)
         if (!parsed.success) return
-        this.recordCompaction(task, run, envelope.data.sessionId, parsed.data)
-        this.applyCompaction(task, run, accountName(this.context, live.account), parsed.data)
+        this.updateAppliers.recordCompaction(task, run, envelope.data.sessionId, parsed.data)
+        this.updateAppliers.applyCompaction(task, run, accountName(this.context, live.account), parsed.data)
         break
       }
       case 'compaction_summary_chunk': {
         const parsed = compactionChunk.safeParse(update)
         if (!parsed.success) return
-        this.applyCompaction(task, run, accountName(this.context, live.account), parsed.data)
+        this.updateAppliers.applyCompaction(task, run, accountName(this.context, live.account), parsed.data)
         staticUnchanged = true
         break
       }
@@ -8639,577 +8401,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /**
-   * The queue the Harness reports at the path its plugin's offer declares, for the turn's own session only; whether what
-   * the turn shows changed. A report without that path, or with no string `state`, leaves it as it was.
-   */
-  private readQueue(run: Run | undefined, sessionId: string, update: object): boolean {
-    const path = this.agent.queue?.meta
-    if (!path || !run || run.cancelRequested || run.acpSessionId !== sessionId) return false
-    let value: unknown = Reflect.get(update, '_meta')
-    for (const key of path.split('.')) {
-      if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, key)) return false
-      value = Reflect.get(value, key)
-    }
-    const status = harnessQueueStatus.safeParse(value)
-    if (!status.success) return false
-    const { state, position, message } = status.data
-    // The program's own words: plain text on one line, masked, never markup.
-    const words = message
-      ? truncateUnits(
-          this.redact(message.slice(0, 2000))
-            .replace(/[\p{C}\p{Zl}\p{Zp}]/gu, ' ')
-            .replace(/\s+/gu, ' ')
-            .trim(),
-          QUEUE_MESSAGE_LIMIT,
-        )
-      : ''
-    const next =
-      state === 'queued' || state === 'waiting'
-        ? { ...(typeof position === 'number' ? { position } : {}), ...(words ? { message: words } : {}) }
-        : undefined
-    if (isDeepStrictEqual(run.queue, next)) return false
-    run.queue = next
-    return true
-  }
-
-  /**
-   * One row for a run of retries, patched in place while nothing follows it. A reply that broke off loses the text that
-   * arrived of it, since it is generated again from the start under the same ID; its thinking stays, as it happened.
-   */
-  private showRetry(task: AcpTask, run: Run | undefined, accountName: string, report: Exclude<RetryReport, { kind: 'restart' }>): boolean {
-    const last = task.messages.at(-1)
-    const state: NonNullable<Run['retry']> =
-      run?.retry && (run.retry.pending || last?.id === run.retry.id)
-        ? run.retry
-        : { id: randomUUID(), interrupted: false, ...(run?.segment?.text ? { pending: true } : {}) }
-    if (report.kind === 'interrupted') {
-      state.interrupted = true
-      state.pending = false
-      if (run?.segment) {
-        run.segment.text = ''
-        this.writePump.markDraft(task.summary.id)
-      }
-    } else {
-      state.interrupted = false
-      // The service's error can echo part of a key.
-      state.reason = clip(this.redact(report.reason).replace(/\s+/gu, ' ').trim(), 300) || undefined
-      state.attempt = { attempt: report.attempt, of: report.of }
-    }
-    if (run) run.retry = state
-    if (state.pending) return false
-    const text = this.retryText(state, accountName)
-    if (last?.id === state.id) editableRow(task.messages, task.messages.length - 1).text = text
-    else task.messages.push({ id: state.id, role: 'system', text, createdAt: this.now() })
-    return true
-  }
-
-  private retryText(state: NonNullable<Run['retry']>, accountName: string): string {
-    const title = state.interrupted
-      ? `回复中途中断${state.reason ? `（${state.reason}）` : ''}，从头重新生成`
-      : (state.reason ?? '请求失败')
-    // A record that stays true after the turn: the agent never says whether a retry worked, and output that follows may
-    // come after a retry of one of its own helper calls.
-    return `${accountName} 重试：${title}${state.attempt ? `\n第 ${state.attempt.attempt} 次重试，最多 ${state.attempt.of} 次` : ''}`
-  }
-
-  /** A bounded history of explicit evidence, independent of the transcript and its arbitrary summaries. */
-  private recordCompaction(task: AcpTask, run: Run | undefined, sessionId: string, report: z.infer<typeof compactionUpdate>): void {
-    const id = digest([task.summary.id, sessionId, report.compactionId])
-    const status = compactionStatus.safeParse(report.status).data ?? 'unknown'
-    const native = this.selection.profile?.wire === 'claude' ? report.latchClaudeCompaction : undefined
-    const { turnId: nativeTurn, ...metrics } = native ?? {}
-    const events = (task.contextEvents ??= [])
-    const current = events.find(event => event.id === id)
-    if (current && current.status !== status && current.status !== 'in_progress' && current.status !== 'unknown') return
-    if (status === 'completed' && current?.status !== 'completed') task.acp.contextEpoch = (task.acp.contextEpoch ?? 0) + 1
-    if (current) {
-      Object.assign(current, metrics, { status })
-      return
-    }
-    const turnId = run?.userMessageId
-    const event: ContextCompactionEvent = {
-      id,
-      at: this.now(),
-      source: native ? 'claude-sdk' : 'acp',
-      status,
-      ...(turnId && (!native || nativeTurn === turnId) ? { turnId } : {}),
-      ...metrics,
-    }
-    events.push(event)
-    if (events.length > CONTEXT_EVENT_LIMIT) events.shift()
-  }
-
-  /**
-   * One row per compaction, placed where its first report arrived and patched in place by later ones: its state, and the
-   * summary the agent keeps, sent whole or in pieces. Not a failure of the turn when it fails.
-   */
-  private applyCompaction(
-    task: AcpTask,
-    run: Run | undefined,
-    name: string,
-    report: { compactionId: string; status?: string; summary?: unknown[] | null; error?: string | null; content?: ContentBlock },
-  ): void {
-    const id = `compaction:${report.compactionId}`
-    let index = task.messages.findIndex(item => item.id === id)
-    if (index < 0) {
-      if (run?.segment) this.settleSegment(run, task, 'completed')
-      index = task.messages.length
-      task.messages.push({ id, role: 'system', text: '', createdAt: this.now() })
-    }
-    const key = `${task.summary.id}\0${id}`
-    const state = this.compactions.get(key) ?? { status: 'in_progress', summary: '' }
-    this.compactions.set(key, state)
-    if (report.status !== undefined) state.status = report.status
-    if (report.error !== undefined) state.error = report.error ?? undefined
-    if (report.summary === null) state.summary = ''
-    else if (report.summary)
-      state.summary = report.summary
-        .flatMap(item => {
-          const block = contentBlock.safeParse(item)
-          return block.success ? [blockText(block.data)] : []
-        })
-        .join('')
-    if (report.content) state.summary = append(state.summary, blockText(report.content), TOOL_TEXT_LIMIT)
-    const head =
-      state.status === 'completed'
-        ? `${name} 已压缩上下文`
-        : state.status === 'failed'
-          ? `${name} 压缩上下文失败${state.error ? `：${clip(this.redact(state.error), 500)}` : ''}`
-          : state.status === 'cancelled'
-            ? `${name} 已取消压缩上下文`
-            : state.status === 'unknown'
-              ? `${name} 压缩上下文结果未知`
-              : state.status === 'in_progress'
-                ? `${name} 正在压缩上下文…`
-                : `${name} 压缩上下文：${clip(this.redact(state.status), 64)}`
-    // What a failed compaction sends may be the service's error rather than a summary.
-    const summary = state.status === 'failed' ? this.redact(state.summary) : state.summary
-    editableRow(task.messages, index).text = summary ? `${head}\n${clip(summary, TOOL_TEXT_LIMIT)}` : head
-    if (state.status !== 'in_progress') this.compactions.delete(key)
-  }
-
-  private messageId(task: AcpTask, acpMessageId: string | undefined): string {
-    if (acpMessageId) {
-      const id = `msg:${acpMessageId}`
-      if (!task.messages.some(item => item.id === id)) return id
-    }
-    return randomUUID()
-  }
-
-  private appendLive(run: Run, task: AcpTask, kind: 'text' | 'reasoning', piece: string, acpMessageId: string | undefined): void {
-    let segment = run.segment
-    // A new message, or output after a retry that left the reply before it standing: that reply settles, the retry after it.
-    if (segment && (run.retry?.pending || (acpMessageId && segment.acpMessageId && segment.acpMessageId !== acpMessageId))) {
-      this.settleSegment(run, task, 'completed')
-      segment = undefined
-    }
-    if (!segment)
-      segment = run.segment = {
-        id: this.messageId(task, acpMessageId),
-        text: '',
-        reasoning: '',
-        ...(acpMessageId ? { acpMessageId } : {}),
-        createdAt: this.clock(),
-        reasoningTimer: new ReasoningTimer(this.clock),
-      }
-    else if (acpMessageId && !segment.acpMessageId) segment.acpMessageId = acpMessageId
-    if (kind === 'text') {
-      // Only a matching completed native item can establish the phase of the whole streamed text.
-      if (this.selection.profile?.wire === 'codex') segment.codexPhase = 'unconfirmed'
-      // A retry after this text is another one, with its own row.
-      run.retry = undefined
-      segment.text = append(segment.text, piece)
-      segment.reasoningTimer.text()
-    } else {
-      segment.reasoning = append(segment.reasoning, piece)
-      segment.reasoningTimer.reasoning()
-    }
-    this.recordOutput(run)
-    // The open reply is saved with the session, so a Host that dies mid-stream keeps what it had shown.
-    this.writePump.markDraft(task.summary.id)
-    // Tool transitions already update the activity. Consecutive model chunks need no scan of previous calls.
-    if (
-      !run.cancelRequested
-      && run.activity.phase !== 'approval'
-      && run.activity.phase !== 'model'
-      && !(run.activity.phase === 'tool' && run.runningTool && streaming(run.runningTool))
-    )
-      this.working(run)
-    this.notifications.stream(task.summary.id)
-  }
-
-  private settleSegment(run: Run, task: AcpTask, state: NonNullable<Message['state']>): void {
-    const segment = run.segment
-    run.segment = undefined
-    if (segment && (segment.text || segment.reasoning)) {
-      const reasoningMs = segment.reasoningTimer.end()
-      const model = modelName(task.config)
-      const thinking = thinkingName(task.config)
-      task.messages.push({
-        id: segment.id,
-        role: 'assistant',
-        text: segment.text,
-        state,
-        ...(segment.codexPhase ? { codexPhase: segment.codexPhase } : {}),
-        ...(segment.reasoning ? { reasoning: segment.reasoning } : {}),
-        createdAt: isoTime(segment.createdAt),
-        completedAt: this.now(),
-        ...(reasoningMs !== undefined ? { reasoningMs } : {}),
-        ...(model ? { model: clip(model, 200) } : {}),
-        ...(thinking ? { thinking: clip(thinking, 200) } : {}),
-      })
-      if (segment.acpMessageId && segment.codexPhase === 'unconfirmed' && state === 'completed') {
-        run.openCodexRows ??= new Map()
-        run.openCodexRows.set(segment.acpMessageId, { index: task.messages.length - 1, id: segment.id })
-      }
-    } else if (!run.retry?.pending) return
-    if (run.retry?.pending) {
-      run.retry.pending = false
-      task.messages.push({
-        id: run.retry.id,
-        role: 'system',
-        text: this.retryText(run.retry, this.runAccountName(run)),
-        createdAt: this.now(),
-      })
-    }
-    this.touch(task, 'soon', { staticUnchanged: true })
-    this.mark(task.summary.id, { keepCaches: true })
-  }
-
-  /** Text outside a turn is settled at once, extending the previous stray message while it stays last. */
-  private appendStray(task: AcpTask, kind: 'text' | 'reasoning', piece: string, acpMessageId: string | undefined): void {
-    const taskId = task.summary.id
-    const open = this.stray.get(taskId)
-    const last = task.messages.at(-1)
-    let target: RowDraft
-    if (open && last?.id === open.id && (!acpMessageId || !open.acpMessageId || open.acpMessageId === acpMessageId))
-      target = editableRow(task.messages, task.messages.length - 1)
-    else {
-      target = { id: this.messageId(task, acpMessageId), role: 'assistant', text: '', state: 'completed', createdAt: this.now() }
-      if (this.selection.profile?.wire === 'codex') target.codexPhase = 'unconfirmed'
-      task.messages.push(target)
-      this.stray.set(taskId, { id: target.id, ...(acpMessageId ? { acpMessageId } : {}) })
-    }
-    if (kind === 'text') target.text = append(target.text, piece)
-    else target.reasoning = append(target.reasoning ?? '', piece)
-    this.touch(task, 'soon', { staticUnchanged: true })
-    this.mark(task.summary.id, { keepCaches: true })
-    this.notify(taskId)
-  }
-
-  private toolState(task: AcpTask, toolCallId: string): ToolState {
-    const taskId = task.summary.id
-    let tools = this.tools.get(taskId)
-    if (!tools) {
-      tools = { seq: task.acp.turnSeq, calls: new Map() }
-      this.tools.set(taskId, tools)
-    }
-    let state = tools.calls.get(toolCallId)
-    if (!state) {
-      // Agents reuse IDs such as `call_1` in every turn, so the turn number scopes them.
-      state = { id: `tool:${tools.seq}:${toolCallId}`, content: [], locations: [], awaiting: 0 }
-      tools.calls.set(toolCallId, state)
-    }
-    return state
-  }
-
-  /**
-   * The calls of the turn that is ending its hold on `taskId`'s calls, for the turn `seq` that begins: those the agent
-   * never finished, which Latch closed with that turn. Only the turn just before, so an ID an agent uses again later is
-   * a new call's.
-   */
-  private leftTools(taskId: string, seq: number): { left?: Map<string, ToolState> } {
-    const before = this.tools.get(taskId)
-    if (!before || before.seq !== seq - 1) return {}
-    const left = new Map([...before.calls].filter(([, state]) => state.final !== undefined && !state.coalescedSubagent).slice(0, 256))
-    return left.size ? { left } : {}
-  }
-
-  /**
-   * A report of a call the turn before left unfinished, arriving in this turn: an update (never a `tool_call`, which
-   * begins a call) that names an ID this turn has not used. It describes what happened then, so it goes to that call's
-   * own row, as it does when it arrives between two turns; this turn gets no row for it and its reply is not ended.
-   * Returns whether the report was one. A `tool_call` with such an ID begins a call of this turn, and the earlier one is
-   * no longer waited for.
-   */
-  private lateToolReport(task: AcpTask, fields: ToolFields, created: boolean): boolean {
-    const tools = this.tools.get(task.summary.id)
-    const state = tools?.left?.get(fields.toolCallId)
-    if (!tools || !state || tools.calls.has(fields.toolCallId)) return false
-    if (created) {
-      tools.left!.delete(fields.toolCallId)
-      return false
-    }
-    mergeTool(state, fields, this.now())
-    // Settled by the agent itself: an ID used again from here on is another call.
-    if (state.status === 'completed' || state.status === 'failed') tools.left!.delete(fields.toolCallId)
-    const index = task.messages.findLastIndex(existing => existing.id === state.id)
-    // Its row is gone (the session was cut back): there is nothing of that turn left to bring up to date.
-    if (index < 0) return true
-    task.messages[index] = toolMessage(state)
-    this.touch(task, 'soon', { staticUnchanged: true })
-    this.mark(task.summary.id, { keepCaches: true })
-    this.notify(task.summary.id)
-    return true
-  }
-
-  /** Replaces the row with the same ID (rows are appended, so it is searched from the end) and returns the one replaced. */
-  private upsert(task: AcpTask, item: Message): StoredRow | undefined {
-    const index = task.messages.findLastIndex(existing => existing.id === item.id)
-    if (index < 0) {
-      task.messages.push(item)
-      return undefined
-    }
-    const replaced = task.messages[index]
-    task.messages[index] = item
-    return replaced
-  }
-
-  /**
-   * A call's row, made or brought up to date. A row that is new ends the reply written so far, which then stands before
-   * it: so a call first heard of through an update (or a picture's row made by one) is placed as one announced by a
-   * `tool_call` is, which `applyTool` ends the reply for itself. An update that makes no row (more of a call already
-   * shown, a subagent's call folded into the subagent's own row) leaves the reply open.
-   */
-  private placeToolRow(task: AcpTask, run: Run | undefined, item: Message): StoredRow | undefined {
-    const index = task.messages.findLastIndex(existing => existing.id === item.id)
-    if (index < 0) {
-      if (run?.segment) this.settleSegment(run, task, 'completed')
-      task.messages.push(item)
-      return undefined
-    }
-    const replaced = task.messages[index]
-    task.messages[index] = item
-    return replaced
-  }
-
-  /** ACP replies and Codex image rows share the same pending bytes and write order. */
-  private queueImage(run: Run, data: string, mime: string, publish: (ref?: AttachmentRef) => void): boolean {
-    const bytes = Buffer.byteLength(data)
-    const pending = (run.pendingImageBytes ?? 0) + bytes
-    if (pending > PENDING_IMAGE_BYTES) return false
-    run.pendingImageBytes = pending
-    run.imageChain = (run.imageChain ?? Promise.resolve()).then(async () => {
-      let ref: AttachmentRef | undefined
-      try {
-        ref = await this.options.saveAttachment!({ sessionId: run.taskId, mime, data })
-      } catch {
-        // Only a generic failure is shown. The storage error may contain private data.
-      } finally {
-        run.pendingImageBytes! -= bytes
-      }
-      publish(ref)
-    })
-    return true
-  }
-
-  /** A row Latch's own Codex wire marks as its image tool's (`IMAGE_GENERATION_META`); any other agent's mark is ignored. */
-  private imageTool(update: Record<string, unknown>): boolean {
-    if (this.selection.profile?.wire !== 'codex') return false
-    const meta = update._meta
-    return typeof meta === 'object' && meta !== null && Reflect.get(meta, IMAGE_GENERATION_META) === true
-  }
-
-  /**
-   * The image tool's row. It is the picture's place: an image block in its content is the picture, kept by the Host as
-   * the row's attachment, never in the row's content. The row stays running until the picture is stored, then settles
-   * with it, so a client never sees it finished without its picture. A picture that cannot be kept leaves a short
-   * line on the row. Returns false for an ordinary update without a picture.
-   */
-  private applyImageTool(task: AcpTask, run: Run | undefined, fields: ToolFields, created: boolean): boolean {
-    // Asked before the state is made below: whether this report is the first heard of the call.
-    const first = !this.tools.get(task.summary.id)?.calls.has(fields.toolCallId)
-    this.toolState(task, fields.toolCallId).imageGeneration = true
-    const pictureOf = (item: unknown) => {
-      const parsed = toolContent.safeParse(item)
-      return parsed.success && parsed.data.type === 'content' && parsed.data.content?.type === 'image' ? parsed.data.content : undefined
-    }
-    const image = fields.content?.map(pictureOf).find(Boolean)
-    if (!image) return false
-    const rest: ToolFields = { ...fields, content: fields.content!.filter(item => !pictureOf(item)) }
-    const noted = (note: string) => ({
-      ...rest,
-      content: [...(rest.content ?? []), { type: 'content', content: { type: 'text', text: note } }],
-    })
-    if (run) run.sensitiveOutput = true
-    const { data, mimeType: mime } = image
-    if (!run || !this.options.saveAttachment || !data || !mime) {
-      this.applyTool(task, run, noted('图片未保存：内容无效或附件存储不可用'), created)
-      return true
-    }
-    const taskId = task.summary.id
-    const state = this.toolState(task, fields.toolCallId)
-    const queued = this.queueImage(run, data, mime, ref => {
-      if (this.state.tasks[taskId] !== task) return
-      if (ref) state.attachments = [ref]
-      this.applyTool(task, run, ref ? rest : noted('图片未保存：图片类型、大小或附件存储不可用'), false)
-    })
-    if (!queued) {
-      this.applyTool(task, run, noted(IMAGE_BACKLOG), created)
-      return true
-    }
-    // Running until its picture is kept: the update that settles it is applied with the picture. A call first heard of
-    // through that very update gets its row now too, where the picture belongs among what the turn has said.
-    const { status, ...waiting } = rest
-    if (created || first || status === 'in_progress') this.applyTool(task, run, waiting, created)
-    return true
-  }
-
-  /** Moves a legacy session-only `task.plan` onto the previous turn before a new turn clears `task.plan`. */
-  private preserveLegacyPlan(task: AcpTask): void {
-    if (!task.plan?.length) return
-    if (task.messages.some(row => row.role === 'user' && !row.steered && row.turn?.plan?.length)) return
-    const index = task.messages.findLastIndex(row => row.role === 'user' && !row.steered)
-    if (index < 0) return
-    const previous = editableRow(task.messages, index)
-    previous.turn = { ...previous.turn, plan: structuredClone(task.plan) }
-  }
-
-  private recordPlan(task: AcpTask, run: Run | undefined, entries: PlanEntry[]): { changed: boolean; shown?: true } {
-    if (!run) {
-      // A stray plan update while the next turn is being attached or flushed must never attach to the unsent turn.
-      const pending = this.runs.get(task.summary.id)
-      if (pending && !pending.sent) return { changed: false }
-    }
-    const promptIndex = run?.userMessageId
-      ? task.messages.findLastIndex(message => message.id === run.userMessageId)
-      : task.messages.findLastIndex(message => message.role === 'user' && !message.steered)
-    const prompt = promptIndex >= 0 ? task.messages[promptIndex] : undefined
-    if (prompt && !prompt.turn?.plan?.length && entries.length && entries.every(isSettledPlanStep)) {
-      const priorPlan = previousTurnPlan(task.messages, prompt.id)
-      if (priorPlan && isDeepStrictEqual(entries, priorPlan)) return { changed: false }
-    }
-    const sameTask = entries.length ? isDeepStrictEqual(task.plan, entries) : task.plan === undefined
-    const sameTurn = !prompt || (entries.length ? isDeepStrictEqual(prompt.turn?.plan, entries) : prompt.turn?.plan === undefined)
-    if (sameTask && sameTurn) return { changed: false }
-    if (entries.length) task.plan = entries
-    else delete task.plan
-    if (!prompt) return { changed: true }
-    const row = editableRow(task.messages, promptIndex)
-    if (entries.length) row.turn = { ...row.turn, plan: structuredClone(entries) }
-    else if (row.turn?.plan) {
-      const { plan: _removed, ...rest } = row.turn
-      if (Object.keys(rest).length) row.turn = rest
-      else delete row.turn
-    }
-    return { changed: true, shown: true }
-  }
-
-  private applyTool(
-    task: AcpTask,
-    run: Run | undefined,
-    fields: ToolFields,
-    created: boolean,
-    denial?: ToolDenial,
-    live?: Live,
-    rawUpdate?: Record<string, unknown> & { sessionUpdate: string },
-  ): void {
-    // A `tool_call` begins a step of the turn, so the reply said before it ends here, as it always has; also for a
-    // subagent's call that is shown on the subagent's row. An update ends it only by making a row (`placeToolRow`).
-    if (created && run?.segment) this.settleSegment(run, task, 'completed')
-    const state = this.toolState(task, fields.toolCallId)
-    // More output of a call already running, and nothing else, as a command prints: see `lag`.
-    const progress = !created && this.batchable(run) && streaming(state) && outputOnly(fields, rawUpdate)
-    const activity = run?.activity
-    let replaced: StoredRow | undefined
-    let row: Message | undefined
-    let staticUnchanged = true
-    mergeTool(state, fields, this.now())
-    this.judge(task, state, fields.toolCallId, denial)
-    if (!state.checklistReported && !state.blocked && state.status !== 'failed' && state.awaiting === 0) {
-      const plan = toolPlanEntries(state.name, state.rawInput)
-      if (plan !== undefined) {
-        const planResult = this.recordPlan(task, run, plan)
-        if (planResult.changed) staticUnchanged = false
-        state.checklistReported = true
-      }
-    }
-    const mergedFields: ToolFields = {
-      ...fields,
-      ...(state.title !== undefined ? { title: state.title } : {}),
-      ...(state.name !== undefined ? { name: state.name } : {}),
-      ...(state.kind !== undefined ? { kind: state.kind } : {}),
-      ...(state.status !== undefined ? { status: state.status } : {}),
-      ...(state.rawInput !== undefined ? { rawInput: state.rawInput } : {}),
-      ...(state.rawOutput !== undefined ? { rawOutput: state.rawOutput } : {}),
-      ...(state.content.length ? { content: state.content } : {}),
-    }
-    const subCall = !state.blocked && live && rawUpdate ? this.selection.profile?.readSubagentCall?.(mergedFields, rawUpdate) : undefined
-    const askedOnParent = state.awaiting > 0 || state.decision !== undefined
-    if (subCall && live && this.applySubagentCall(live, task, run, undefined, mergedFields, subCall)) {
-      if (!askedOnParent) state.coalescedSubagent = true
-      else this.placeToolRow(task, run, toolMessage(state))
-    } else if (!state.coalescedSubagent || askedOnParent) {
-      if (run && !run.reactivePhase) this.noteParentPromptOutput(run, 'tool')
-      row = toolMessage(state)
-      replaced = this.placeToolRow(task, run, row)
-    }
-    if (
-      this.selection.profile?.reactiveSubagentWakeup
-      && run
-      && !state.blocked
-      && !subCall
-      && state.status === 'completed'
-      && isAntigravityBackgroundToolCall(mergedFields)
-    ) {
-      ;(run.awaitingBackgroundTools ??= new Map()).set(fields.toolCallId, {
-        wave: run.wakeupWave ?? 0,
-        label: toolLabel(state),
-      })
-    }
-    if ((task.acp.proposals || task.acp.workProposals) && (state.status === 'completed' || state.status === 'failed')) {
-      this.proposals.collectProposals(task.summary.id)
-      if (task.acp.workProposals) this.proposals.collectRounds(task.summary.id)
-    }
-    // A board proposal in flight waits for the Host's answer: read its lines while it runs, not only when it ends.
-    else if (task.acp.workProposals && !state.coalescedSubagent && boardTool(toolMessage(state)))
-      this.proposals.watchProposals(task.summary.id)
-    if (run) this.recordOutput(run)
-    const asked = run !== undefined && this.openApprovals(task.summary.id).length > 0
-    if (run && !run.cancelRequested && !asked) {
-      // Output of one of several running calls says nothing new of what the turn does: the call shown stays, or two
-      // printing in turn would move the phase, and announce the session, with every chunk (see `lag`).
-      const shown = run.activity.phase === 'tool' ? run.runningTool : undefined
-      const another = progress && shown !== undefined && shown !== state && streaming(shown)
-      if (state.status === 'in_progress' && !state.coalescedSubagent) {
-        if (!another) {
-          run.runningTool = state
-          this.phase(run, 'tool', toolLabel(state))
-        }
-      } else if ((state.status === 'completed' || state.status === 'failed') && !(state.coalescedSubagent && run.awaitingSubagents)) {
-        this.working(run)
-      }
-    }
-    // Still running, still the turn's phase, nobody asked: the row is current, the notice waits.
-    if (progress && row && !subCall && !denial && !asked && streaming(state) && run?.activity === activity) {
-      this.lag(task, !isDeepStrictEqual(replaced, row))
-      return
-    }
-    // Recorded and announced now, with any output that was waiting.
-    this.dropLag(task.summary.id)
-    this.touch(task, 'soon', { staticUnchanged })
-    this.mark(task.summary.id, { keepCaches: true })
-    this.notify(task.summary.id)
-  }
-
-  /**
-   * A tool call's references to other sessions (`session` content), named in its output for the subagents of `parent`
-   * (the session itself when undefined) that it points at, and remembered as the call each of those was first tied to.
-   */
-  private sessionReferences(live: Live, task: AcpTask, parent: Child | undefined, fields: ToolFields): ToolFields {
-    return namedSessionReferences(fields, sessionId => {
-      const child = live.children.get(sessionId)
-      if (!child || child.taskId !== task.summary.id) return undefined
-      if (child.parent === parent) child.parentCallId ??= fields.toolCallId
-      return child
-    })
-  }
-
-  /**
    * Coalesces a parent session's (or subagent's) delegation, follow-up message or termination tool call into its
    * `Subagent` row. Returns false when a message/manage call names no tracked subagent, leaving it as a normal tool row.
    */
-  private applySubagentCall(
+  applySubagentCall(
     live: Live,
     task: AcpTask,
     run: Run | undefined,
@@ -9357,7 +8552,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
    * no verdicts, each call that ran in such a mode with no ask. One audit row per call, once it settled. A call the
    * harness says it refused itself is marked so in any mode; only its model's refusals in such a mode are recorded.
    */
-  private judge(task: AcpTask, state: ToolState, toolCallId: string, denial?: ToolDenial): void {
+  judge(task: AcpTask, state: ToolState, toolCallId: string, denial?: ToolDenial): void {
     const by = this.agent.name
     // A call a person was asked about is theirs, and one that started ran: what the harness says after either is no
     // refusal of its own.
@@ -9559,7 +8754,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       parent!.textStep = undefined
       upsertStep(editableChildRow(task, parent!)!, row)
     } else {
-      if (run?.segment) this.settleSegment(run, task, 'completed')
+      if (run?.segment) this.updateAppliers.settleSegment(run, task, 'completed')
       task.messages.push(row)
     }
     if (run) this.recordOutput(run)
@@ -9749,7 +8944,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       case 'tool_call_update': {
         const parsed = toolFields.safeParse(update)
         if (!parsed.success) return
-        const own = this.sessionReferences(live, task, child, reportedToolFields(parsed.data, this.selection.profile?.wire))
+        const own = sessionReferences(live, task, child, reportedToolFields(parsed.data, this.selection.profile?.wire))
         const denial = this.selection.profile?.readDenial?.(update)
         const nestedCall = !denial ? this.selection.profile?.readSubagentCall?.(own, update) : undefined
         if (nestedCall && this.applySubagentCall(live, task, run, child, own, nestedCall)) {
@@ -9876,12 +9071,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (child?.stopping) return Promise.resolve(CANCELLED_OUTCOME)
     if (run) {
       run.lastEventAt = this.clock()
-      if (run.segment) this.settleSegment(run, task, 'completed')
+      if (run.segment) this.updateAppliers.settleSegment(run, task, 'completed')
     }
     const row = child && editableChildRow(task, child)
     const now = this.now()
     toolCall = reportedToolFields(toolCall, this.selection.profile?.wire)
-    const state = child ? childCall(child, row, toolCall, now) : this.toolState(task, toolCall.toolCallId)
+    const state = child ? childCall(child, row, toolCall, now) : this.updateAppliers.toolState(task, toolCall.toolCallId)
     if (!child) mergeTool(state, toolCall, now)
     // A plan the harness asks to go on with is shown as a plan, answered with the harness's own options.
     const plan = this.selection.profile?.readPlan?.(toolCall, parsed.data.options)
@@ -9892,7 +9087,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       filtered.visible = filtered.visible.filter(option => option.kind !== 'allow_once' || this.planAnswer(option.optionId, state.kind))
     }
     const record = (item: Message) => {
-      if (!child) this.upsert(task, item)
+      if (!child) upsert(task, item)
       else if (row) upsertStep(row, item)
     }
     const detail = toolDetail(state)
@@ -10014,7 +9209,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (task) {
       const row = permission.child ? editableChildRow(task, permission.child) : undefined
       if (row) upsertStep(row, toolMessage(permission.tool))
-      else if (!permission.child) this.upsert(task, toolMessage(permission.tool))
+      else if (!permission.child) upsert(task, toolMessage(permission.tool))
       const run = this.runs.get(permission.taskId)
       if (!this.openApprovals(permission.taskId).length && !(run && this.waitingForAnswer(run))) {
         if (task.summary.status === 'waiting-approval') task.summary.status = run ? 'running' : (permission.statusAfter ?? 'idle')
