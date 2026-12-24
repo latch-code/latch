@@ -414,7 +414,7 @@ latch host logs --lines 100 # 查看已脱敏的最近 Host 日志
 latch status
 ```
 
-包名为 `@latch-code/cli`。`latch host serve`、`latch host stop`、`latch host doctor`、`latch host logs` 提供完整的无界面服务运维入口（`--json` 输出机器可读结构，不含秘密；`host logs` 使用 `O_NOFOLLOW` 并对已知凭据模式脱敏）。`latch --version` 显示已安装的版本，`latch status --json` 的 `version` 显示当前运行的 Host 启动时读到的版本（运行中另含 `apiVersion`、`uiMode` 与 `timezone`）。安装更新后尚未重启时，两者可能不同。发布到可访问的 npm 仓库后，可把上面的本地文件路径替换为带版本号的包名并去掉 `--offline`。手动安装由用户管理，桌面端不会覆盖。更新前先让工作结束，装好新版本后执行 `latch host restart`。使用非默认数据目录时，确保 SSH 非交互环境与手动命令使用同一 `LATCH_DATA_DIR`。桌面自动安装的命令入口是 `~/.local/bin/latch`，程序在 `~/.local/share/latch/ssh/`。SSH 使用系统客户端，Agent 与项目仍按登录账号的权限执行。
+包名为 `@latch-code/cli`。`latch host serve`、`latch host stop`、`latch host doctor`、`latch host logs` 提供完整的无界面服务运维入口（`--json` 输出机器可读结构，不含秘密；`host logs` 使用 `O_NOFOLLOW` 并对已知凭据模式脱敏）。`latch --version` 显示已安装的版本，`latch status --json` 的 `version` 显示当前运行的 Host 启动时读到的版本（运行中另含 `apiVersion`、`uiMode` 与 `timezone`）。安装更新后尚未重启时，两者可能不同。能访问 npm 时不需要安装包，直接运行 `npm install --global --ignore-scripts @latch-code/cli@0.2.0`。手动安装由用户管理，桌面端不会覆盖。更新前先让工作结束，装好新版本后执行 `latch host restart`。使用非默认数据目录时，确保 SSH 非交互环境与手动命令使用同一 `LATCH_DATA_DIR`。桌面自动安装的命令入口是 `~/.local/bin/latch`，程序在 `~/.local/share/latch/ssh/`。SSH 使用系统客户端，Agent 与项目仍按登录账号的权限执行。
 
 ## 启动参数与环境变量
 
@@ -527,7 +527,7 @@ pnpm stop -- --reason restart           # 告诉手机与浏览器原因：resta
 
 - **Linux**：默认以无界面模式运行（启动时自动绑定 `PATH` 上的官方 Harness 预设），使用命令行本机确认（`pnpm latch confirm`，旧数据目录可在停止 Host 后运行 `pnpm latch presence enable` 启用），尚未提供 polkit 图形确认弹窗；Mac 桌面端可直接经 SSH 免证书连接 Linux Host，并在界面内经 SSH 控制面浏览/克隆远端项目、启用官方 CLI、添加只写模型服务与启停远端 Host，也可部署和使用「我的 Agent」、安装飞书等插件（涉及本机确认的操作在 Linux 的独立 SSH 终端运行 `latch confirm` 批准）。
 - **Windows**：Host 依赖的每用户运行目录（`host.sock`）尚未实现，Host 无法启动。
-- **安装包与自动更新**：安装包只有 Apple 芯片版本，需要 macOS 15 或更新版本，自带 Node.js。Developer ID 签名、公证与应用内更新的代码和发布步骤已有（见「正式签名与公证」），签名版本已发布在 GitHub Releases；从一个签名版本更新到下一个尚未验证。
+- **安装包与自动更新**：安装包只有 Apple 芯片版本，需要 macOS 15 或更新版本，自带 Node.js。Developer ID 签名、公证与应用内更新的代码和发布步骤已有（见「正式签名与公证」），签名版本已发布在 GitHub Releases；从 0.1.1 在应用内更新到 0.2.0 尚未验证。
 - **中继**：没有官方中继，用[自己的中继](RELAY.md)（Linux 服务器或自己的 Cloudflare 账户）。
 - **插件**：市场默认从官方仓库 `latch-code/plugin-market` 动态获取全部官方插件（当前含 5 个，包括飞书 / Lark），读到的目录保存在这台 Mac 上，离线时照常可用；从未读到时市场为空。添加第三方插件支持 npm 包名、HTTPS 或 SSH Git 仓库地址、本机目录或 `.latch-plugin.json` 插件包（见「插件市场」）。
 - **iPhone 与 iPad**：从源码签名安装。Host 能发 Apple 推送后（在这台 Mac 的「设置 › 通用 › 手机推送」填 Apple 密钥，或在自己的中继上启用推送桥，Host 自动发现），可在已配对设备上开启待处理、完成与异常提醒及灵动岛实时活动。签名真机的投递、撤回、锁屏与灵动岛交互待验收。[配置和验收步骤](IOS-NOTIFICATIONS.md)

@@ -135,7 +135,7 @@ const en = {
       'Run Personal Agents, reusable Agent Teams, and 24+ coding agents on Mac or Linux, extended by reviewed plugins and iPhone or iPad.',
     dlTitle: 'Download Latch for Mac, Linux, iPhone and iPad',
     dlDescription:
-      'Get Latch for Mac, iPhone and iPad, or run the Host from source on Linux with SSH pairing. Windows and Android are coming later.',
+      'Get Latch for Mac, iPhone and iPad, or install the headless Host on Linux and pair it over SSH. Windows and Android are coming later.',
     notFoundTitle: 'Page not found | Latch',
     ogAlt: 'Latch on a Mac and an iPhone: a team of three agents, and the phone asking to allow a test command.',
   },
@@ -350,7 +350,7 @@ const en = {
   film: { play: 'Play the film', pause: 'Pause the film' },
   close: {
     title: 'Run your agents on every device.',
-    note: 'Open source under the MIT License. Mac app for Apple silicon, Linux Host from source; Windows and Android are coming.',
+    note: 'Open source under the MIT License. Mac app for Apple silicon, Linux Host on npm; Windows and Android are coming.',
   },
   foot: {
     line: 'Agents on your Mac and Linux hosts, in reach of every device you own.',
@@ -386,7 +386,7 @@ const en = {
     pending: 'Download link coming soon',
     laterTitle: 'Linux & other platforms',
     soon: 'Coming soon',
-    linuxSource: 'Host from source · SSH pairing',
+    linuxSource: 'Host on npm · SSH pairing',
     stepsTitle: 'Up and running in three steps',
     s1t: 'Install an agent',
     s1: 'On your Mac or Linux host, install any supported agent and sign in. With Codex:',
@@ -398,9 +398,9 @@ const en = {
     srcBody:
       'You’ll need Node.js 24.22.1, pnpm 11.28.6, Go 1.26.10, and Xcode Command Line Tools on macOS. Run pnpm desktop on Mac or pnpm start on Linux:',
     note: {
-      win: 'You’re on Windows. Latch runs on Mac, Linux (Host from source), iPhone and iPad for now.',
+      win: 'You’re on Windows. Latch runs on Mac, Linux (headless Host), iPhone and iPad for now.',
       linux:
-        'You’re on Linux. The Latch Host runs from source with CLI confirmation (pnpm latch confirm) and pairs with Mac Desktop over SSH.',
+        'You’re on Linux. Add this computer from the Mac app over SSH, or install the headless Host with npm install --global --ignore-scripts @latch-code/cli.',
       android: 'You’re on Android. Latch has an iPhone and iPad app for now; Android phones can connect via browser over HTTPS.',
     },
   },
@@ -525,7 +525,7 @@ const zh: Copy = {
     homeTitle: 'Latch | 把电脑上的 Agent 放进同一个工作台',
     homeDescription: '在 Mac 与 Linux 运行个人 Agent、可复用团队与 24+ 编程 Agent，支持先审后用的插件与 iPhone、iPad 随时跟进。',
     dlTitle: '下载 Latch：Mac、Linux 与 iPhone/iPad',
-    dlDescription: '获取 Latch Mac、iPhone 与 iPad 版，或在 Linux 源码运行 Host 并经 SSH 免证书配对。Windows 与 Android 稍后推出。',
+    dlDescription: '获取 Latch Mac、iPhone 与 iPad 版，或在 Linux 安装无界面 Host 并经 SSH 免证书配对。Windows 与 Android 稍后推出。',
     notFoundTitle: '找不到这个页面 | Latch',
     ogAlt: 'Mac 与 iPhone 上的 Latch：三个 Agent 组成的团队，手机上正在请求允许运行一条测试命令。',
   },
@@ -740,7 +740,7 @@ const zh: Copy = {
   film: { play: '播放影片', pause: '暂停影片' },
   close: {
     title: '让 Agent 在你的\u200b每台设备上运行。',
-    note: '以 MIT 许可证开源。Mac 版支持 Apple 芯片，Linux Host 从源码运行；Windows 与 Android 版即将推出。',
+    note: '以 MIT 许可证开源。Mac 版支持 Apple 芯片，Linux Host 从 npm 安装；Windows 与 Android 版即将推出。',
   },
   foot: {
     line: 'Agent 在你的 Mac 与 Linux 主机上运行，每台设备都能接上。',
@@ -775,7 +775,7 @@ const zh: Copy = {
     pending: '下载链接即将开放',
     laterTitle: 'Linux 与其他平台',
     soon: '即将推出',
-    linuxSource: 'Host 源码运行 · 支持 SSH 配对',
+    linuxSource: 'Host 从 npm 安装 · 支持 SSH 配对',
     stepsTitle: '三步开始使用',
     s1t: '装好一个 Agent',
     s1: '在 Mac 或 Linux 主机上装好任意支持的 Agent 并登录。以 Codex 为例：',
@@ -787,8 +787,9 @@ const zh: Copy = {
     srcBody:
       '需要 Node.js 24.22.1、pnpm 11.28.6、Go 1.26.10，macOS 上还需 Xcode 命令行工具。Mac 运行 pnpm desktop，Linux 运行 pnpm start：',
     note: {
-      win: '你在用 Windows。Latch 目前支持 Mac、Linux（Host 源码运行）、iPhone 与 iPad。',
-      linux: '你在用 Linux。Latch Host 已支持在 Linux 源码运行，使用命令行本机确认（pnpm latch confirm）并支持 Mac 桌面端经 SSH 一键配对。',
+      win: '你在用 Windows。Latch 目前支持 Mac、Linux（无界面 Host）、iPhone 与 iPad。',
+      linux:
+        '你在用 Linux。在 Mac 应用里经 SSH 添加这台电脑，或运行 npm install --global --ignore-scripts @latch-code/cli 安装无界面 Host。',
       android: '你在用 Android。目前先提供 iPhone 与 iPad App；Android 手机可经浏览器通过 HTTPS 连接。',
     },
   },

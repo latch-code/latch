@@ -113,6 +113,14 @@ codex login
 **2. Get Latch.**
 
 - **Mac app** (Apple silicon, macOS 15 or later). [Download `Latch-arm64.dmg`](https://github.com/latch-code/latch/releases/latest/download/Latch-arm64.dmg), drag Latch to Applications, and open it. The app brings its own Node.js and starts the Host for you, so there is nothing else to install. To run the `pnpm latch …` and `pnpm stop` commands in this README, link the command in **Settings → General → Command line** and use `latch …` and `latch stop`.
+- **Linux server** (x64 or arm64, with Node.js 24.22.1 or a later 24.x). Add the server from your Mac over SSH and Latch installs itself there once you confirm, or install the package from npm. It runs without a window; you work in it from the Mac app.
+
+  ```sh
+  npm install --global --ignore-scripts @latch-code/cli
+  latch host serve --daemon
+  latch host doctor
+  ```
+
 - **From source** (Mac or Linux). You’ll need Node.js 24.22.1, pnpm (any recent version; inside this repository it switches to the pinned 11.28.6), Go 1.26.10, and on macOS the Xcode Command Line Tools. From the root of this repository:
 
   ```sh
@@ -150,8 +158,8 @@ More in [Security boundary](docs/USAGE.md#安全边界) and [Security model](doc
 
 | | Status |
 | --- | --- |
-| Mac | Signed, notarized app for Apple silicon (macOS 15 or later) on [Releases](https://github.com/latch-code/latch/releases), with in-app updates; updating from one release to the next is unverified until the second release. Also runs from source. |
-| Linux | Runs the full Host from source with CLI local confirmation (`pnpm latch confirm`). Mac Desktop pairs directly over SSH with automatic managed SSH tunnels (no HTTPS certificate required); browsers and phones connect over HTTPS with `pnpm latch confirm`. Polkit GUI prompts are not yet implemented. |
+| Mac | Signed, notarized app for Apple silicon (macOS 15 or later) on [Releases](https://github.com/latch-code/latch/releases), with in-app updates and release notes; 0.2.0 is the first update between releases, and installing it from inside the app is not verified yet. Also runs from source. |
+| Linux | Headless Host and CLI for x64 and arm64 on npm (`@latch-code/cli`), or installed for you when you add the server from the Mac app. The Mac app pairs over SSH with a managed tunnel (no HTTPS certificate required); browsers and phones connect over HTTPS. Local confirmation happens in a terminal with `latch confirm`. Also runs from source. Polkit GUI prompts are not yet implemented. |
 | iPhone and iPad | Builds from source and pairs with your Mac. Includes the unified Kanban board (`Sessions \| Board`), read-only subagent view, video attachments with metadata stripping, Notification Center, on-device dictation, and [lock screen alerts and rich Live Activities](docs/IOS-NOTIFICATIONS.md) when Apple push credentials are configured. App Store distribution and physical-device verification are pending. |
 | Other devices | Any browser, over HTTPS with a certificate you provide. Latch doesn’t create certificates or offer plain-HTTP access. |
 | Windows | Not yet. The Host needs a per-user runtime directory for its socket, which isn’t implemented on Windows. |

@@ -113,6 +113,14 @@ codex login
 **2. 获取 Latch。**
 
 - **Mac 应用**（Apple 芯片，macOS 15 及以上）。[下载 `Latch-arm64.dmg`](https://github.com/latch-code/latch/releases/latest/download/Latch-arm64.dmg)，把 Latch 拖入「应用程序」后打开。应用自带 Node.js，并自动启动 Host，不需要另外安装任何东西。要运行本文的 `pnpm latch …` 与 `pnpm stop`，先在「设置 › 通用 › 命令行」链接命令，再改用 `latch …` 与 `latch stop`。
+- **Linux 服务器**（x64 或 arm64，Node.js 24.22.1 或更新的 24.x）。在 Mac 上经 SSH 添加这台服务器，确认后 Latch 会自动装好；也可以自己从 npm 安装。它在后台运行、没有窗口，在 Mac 应用里使用。
+
+  ```sh
+  npm install --global --ignore-scripts @latch-code/cli
+  latch host serve --daemon
+  latch host doctor
+  ```
+
 - **从源码**（Mac 或 Linux）。需要 Node.js 24.22.1、pnpm（已装较新版本即可，在仓库里会自动切换到固定的 11.28.6）、Go 1.26.10，macOS 上还需 Xcode 命令行工具。在本仓库根目录运行：
 
   ```sh
@@ -150,8 +158,8 @@ pnpm desktop -- --demo
 
 | | 现状 |
 | --- | --- |
-| Mac | 签名并公证的应用（Apple 芯片，macOS 15 及以上）在 [Releases](https://github.com/latch-code/latch/releases) 下载，带应用内更新；从一个版本更新到下一个要到第二个版本才能验证。也可从源码运行。 |
-| Linux | 从源码完整运行 Host，默认启用命令行本机确认（`pnpm latch confirm`）。Mac 桌面端可直接经 SSH 一键配对并自动建立托管 SSH 隧道（无需 HTTPS 证书）；浏览器与手机经 HTTPS 配合 `pnpm latch confirm` 接入。暂未提供 polkit 图形确认弹窗。 |
+| Mac | 签名并公证的应用（Apple 芯片，macOS 15 及以上）在 [Releases](https://github.com/latch-code/latch/releases) 下载，带应用内更新与更新日志；0.2.0 是第一次跨版本更新，在应用内装上它尚未验证。也可从源码运行。 |
+| Linux | 无界面 Host 与 CLI 在 npm 上提供（`@latch-code/cli`，x64 与 arm64），从 Mac 应用添加服务器时也会自动安装。Mac 应用经 SSH 配对并自动建立托管隧道（无需 HTTPS 证书），浏览器与手机经 HTTPS 接入；本机确认在终端运行 `latch confirm`。也可从源码运行。暂未提供 polkit 图形确认弹窗。 |
 | iPhone 与 iPad | 从源码构建并与 Mac 配对。已支持统一原生看板（「会话 \| 看板」）、子 Agent 只读会话、视频附件（自动去除共享元数据）、通知中心、本机语音听写，以及配置 Apple 推送凭据后的[锁屏提醒和实时活动](docs/IOS-NOTIFICATIONS.md)。尚未上架，真机投递与交互待验收。 |
 | 其他设备 | 任何浏览器，经你自己提供证书的 HTTPS。Latch 不生成证书，也没有明文 HTTP 接入。 |
 | Windows | 尚未实现：Host 需要放 `host.sock` 的每用户运行目录，Windows 上还没有实现。 |
