@@ -439,6 +439,7 @@ latch status
 | `--demo` | — | 关 |
 | `--headless` | `LATCH_HEADLESS` | Linux 默认开，macOS 默认关；开启时启动自动绑定 `PATH` 上已安装的官方 Harness 预设 |
 | — | `LATCH_BASE_URL`、`LATCH_MODEL`、`LATCH_API_KEY` | 见「模型服务」 |
+| — | `LATCH_HARNESS_TRACE` | 不设；设为 `1` 时为外部 Harness 的每个 Agent 进程记录脱敏的协议跟踪，见 [HARNESSES.md](HARNESSES.md#运行日志计数与协议跟踪) |
 
 - 同时运行多个 Host 时，为每个 Host 使用不同的 `--data-dir` 与 `--port`。
 - `--plugin` 加载含 `latch-plugin.json` 的插件包目录或单个模块（如 `./examples/release-review`、`./examples/text-statistics.mjs`）。该参数只读取本机文件。Host 模块具有 Host 权限，请先核实代码来源。编写方式见 [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md)。`--plugin-watch` 在插件包目录改动后重新检查并加载，失败时保留正在运行的版本（[插件工程](PLUGIN-DEVELOPMENT.md#插件工程)）。

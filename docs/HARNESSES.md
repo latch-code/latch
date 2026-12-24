@@ -448,6 +448,41 @@ Agent 发来的请求只处理 `session/request_permission` 与提问，其他�
 
 个人 Agent 接单沿用自己聊天的模型。人给该目标开启「允许按自身权限接单」后，外部 Harness 使用正常的聊天回合与权限。默认的文字委托要求驱动能核验这一轮已禁用工具。目前接入此能力的外部适配是已确认的官方 DSH 0.2.2-rc.5 或更高版本。DSH 驱动为这个回合启动专用进程，复用目标聊天，通过 DSH 的工具服务禁止本轮的工具执行。驱动在 `session/prompt` 前核对进程、会话、权限模式、工具限制和发起方的授权。该进程不接收 Latch 工具桥，也不接受 ACP 工具审批，结算后退出。人的下一轮使用该聊天原先的权限设置。DSH 仍是以本机账户执行的 L3 程序。授权范围见[个人 Agent 主动协作](ARCHITECTURE.md#个人-agent-主动协作)。
 
+## 运行日志、计数与协议跟踪
+
+驱动只有一个日志出口（`AcpAgentOptions.log`，Host 把它接到自己的日志，每行再经 `redactKnownSecrets`）。除了失败与清理，它也记进程与每一轮的正常经过；每行是一句话，旁边带一个事件对象（`LogEvent`，`src/telemetry.ts`），供 Host 按字段索引。只收文字的出口照旧可用，Host 目前不读事件。
+
+**每行记什么。** 一轮最多几行，不按分片、不按工具更新记。
+
+| 事件 `name` | 什么时候 | 字段 |
+| --- | --- | --- |
+| `process-start` | 开始启动一个进程 | `purpose`：`turn`（为一轮）、`warm-up`（预热）、`session`（会话的设置或核对）、`auxiliary`（会话之外的读取，如额度、历史、可选项） |
+| `handshake` | `initialize` 与随后的启动设置完成 | `ms`（从开始启动算起）、`protocolVersion`、`noise`（此前标准输出里没按协议消息处理的行数） |
+| `session-open` | Agent 会话绑定到进程上 | `how`：`new`、`resumed`、`loaded`、`forked`、`carried`；`ms` |
+| `turn-end` | 一轮的结果写进会话时 | `outcome`（即 `runOutcome`）、`end`（`RunEnd.reason`，没有就不带）、`totalMs`、`activeMs`、`waitMs`、`firstOutputMs`（到 Agent 第一次有可见输出；没有输出就不带）、`toolCalls`、`approvals`、`noise`（该进程累计） |
+| `approval` | 一次审批关闭时（提出时不记） | `kind`（`ToolKind`，不认识的记 `other`）、`result`：`allowed`、`rejected`、`expired`、`cancelled`（没人回答，Latch 关闭）、`withdrawn`（Agent 撤回）、`process-ended`；`waitMs` |
+| `write-backlog` | Latch 发给进程的消息积压 | `queued`、`limit`（字符数）、`blockedMs` |
+| `process-exit` | 进程结束，每个进程一行 | `reason`：`exited`（自己退出）或 `stop`、`kill`、`overflow`、`stalled`、`spawn`；`code`、`signal`、`initialized`、`noise`、`queuedMax` |
+| `recovery` | 启动时恢复了上次被打断的状态，每次启动至多一行，没有可恢复的就不记 | `interrupted`（标为中断的会话）、`unknownTools`（结果未知的调用）、`drafts`（恢复的未写完回复）、`subagents`（结算的子 Agent 行） |
+
+- 每个事件另有 `harness`（定义 ID）与 `session`（进程的键：会话 ID，或 Latch 给会话之外的读取起的 ID）。两者都是 Latch 自己的标识，形状不对就不带。其余字段只有数字、布尔值与上表列出的词：没有 Agent 写的文字、路径、模型名、账号名与环境变量的值。
+- 句子里除这些字段只有定义 ID 与会话 ID。进程结束那一行另写退出码、信号或系统报告的启动错误（经该进程的脱敏），在意外退出或启动没完成时照旧附上脱敏后的 stderr 结尾，含附件的会话不附。
+- 时间都取运行节点注入的时钟（`HarnessHostOptions.clock`）。`HarnessTurnRecord` 另带 `firstOutputMs` 与 `handshakeMs`（只有等了进程启动的那一轮才带），Host 的用量记录目前不保存这两项。
+- **写入积压。** Agent 不读标准输入时，Latch 的消息排在写队列里，到 64 MiB 结束进程（`stalled`）。队列超过上限的四分之一，或被堵住满 30 秒后又有消息要写时，记一行 `write-backlog`；同一次积压只记一次，队列清空后才会再记。检查只在消息需要排队时做，不设定时器。`ExitInfo.queuedMax` 是队列到过的最大长度，`stalled` 的结束行写明当时积压多少。
+
+**计数。** 每个定义的 `AgentHealth.counters` 从挂载起累计，重启 Host 归零，经 `HarnessDriver.counters()` 给出副本：`processStarts`、`unexpectedExits`（自己退出或单行超限）、`handshakeTimeouts`、`stalledExits`、`noiseLines`（进程结束时计入）与 `turns`（按 `completed`、`failed`、`cancelled`、`interrupted`）。诊断导出在各 Harness 下列出它们（`counters`），逐项按名读取，只留整数（见 [ARCHITECTURE.md](ARCHITECTURE.md#会话文件)）。
+
+**协议跟踪。** 用来查某个 Harness 为什么不对：把 Latch 与一个 Agent 进程之间的每一行记下来，只留结构，不留内容。默认关闭。
+
+- **打开。** 启动 Host 时设环境变量 `LATCH_HARNESS_TRACE=1`（启动脚本读它，交给 `ServerOptions.harnessTrace`，再到 `AcpAgentOptions.protocolTrace`）。不设就不建目录、不写任何文件。子进程环境照旧删除 `LATCH_*`，Agent 看不到这个变量。
+- **文件。** 每个 Agent 进程一个文件：`<数据目录>/harnesses/<Harness ID>/traces/<时间>-<随机>.jsonl`，文件 0600、目录 0700，只新建、不经符号链接写。单个文件到 16 MiB 停止记录（最后一行 `{"stopped":"size"}`），进程照常运行；目录里只留最新的 20 个，新文件开始时删更早的。
+- **格式。** 每行一个 JSON：第一行 `{at, start: {harness, session}}`，其后 `{at, dir, line}`（`dir` 为 `out` 是 Latch 发给 Agent，`in` 相反；`line` 是处理后的那一行），结束时 `{at, exit: {code, signal}}`。与录制器的日志同形，`entriesFromLog`（`packages/testkit/src/record.ts`）可以直接读。
+- **留下什么。** 每行先按该进程的脱敏规则处理（定义的变量值、网关凭据、`redactSecrets`），再解析并逐层走一遍：只有下列键的字符串值保留，且不超过 128 个字符、不含换行，并各自再脱敏一次：`jsonrpc`、`method`、`id`、`requestId`、`sessionId`、`parentSessionId`、`messageId`、`toolCallId`、`threadId`、`turnId`、`itemId`、`sessionUpdate`、`type`、`role`、`kind`、`status`、`stopReason`、`optionId`、`outcome`、`modeId`、`currentModeId`、`configId`、`category`、`priority`、`mimeType`。数字、布尔值与 `null` 原样保留（错误代码、能力开关、计数）。
+- **不留什么。** 其他任何字符串都写成 `"<N chars>"`：提示词、回复与思考的文字、文件内容、图片与音频数据、标题、路径、工作目录、错误说明、模型与选项的名字。`rawInput`、`rawOutput`、`input`、`output`、`arguments`、`args`、`env`、`headers`、`mcpServers` 的值整个写成长度。不像普通名字的键（如以路径为键的表）写成 `<key n: N chars>`。解析不了的行、超过 1 MiB 的行只记长度。未列出的键下再短的字符串也不保留：流式回复是几个字符一片地到达的。
+- **不记的进程。** 带附件的会话不记（与它的 stderr 不进日志同一规则）；记录中的进程在附件发给它之前停止记录（最后一行 `{"stopped":"attachments"}`）。Claude 的 Agent SDK 线与 OpenCode 的服务接口不经标准输入输出逐行通信，没有跟踪。
+- **不影响 Agent。** 追加在内存里缓冲后异步写入，读写 Agent 从不等磁盘；等待写入的超过 4 MiB 时丢弃新行并在之后记 `{"dropped": n}`。第一次写入失败在 Host 日志里说一次，该进程不再记录，Agent 照常运行。
+- **分享前先看。** 文件里仍有会话 ID、定义 ID、工具调用 ID、Agent 自己起的方法名与选项 ID，以及各段内容的长度和时间。交给别人前自己读一遍；用完后删掉 `traces/` 并去掉环境变量。跟踪不进诊断导出。
+
 ## 经 Latch 使用模型服务
 
 模型菜单同时列 Harness 自己的模型与设置里保存的服务。两组前提不同：自己的模型要它自己的登录；服务的模型由 Latch 转发、用设置里的密钥，**不需要这个 Harness 登录**。

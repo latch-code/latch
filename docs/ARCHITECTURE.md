@@ -758,7 +758,7 @@ Host 分别保存最多 2,000 个外部路径和 10,000 个文件夹内的路径
 
 **诊断导出。** `POST /link/api/diagnostics` 只回答 `host.sock`：命令行（`pnpm latch diagnostics --out <文件>`，写入新建的 0600 文件，已存在时拒绝）或桌面端主进程（保存面板；桌面代理拒绝页面自己请求这条路由）。设备调用另需 `admin`；其他入口 403 `local-only`。
 
-- 内容按固定字段生成（`apps/host/src/diagnostics.ts`）：版本、各 Harness 的状态、插件列表、策略的形状（条数，不含主机与密钥）、设备与连接计数，以及内存中最近 400 个事件与其中最近 100 个失败。
+- 内容按固定字段生成（`apps/host/src/diagnostics.ts`）：版本、各 Harness 的状态与计数（`counters`：进程启动、意外退出、握手超时、因不读取被结束、协议之外的输出行数、各结果的轮数，只有整数，见 [HARNESSES.md](HARNESSES.md#运行日志计数与协议跟踪)）、插件列表、策略的形状（条数，不含主机与密钥）、设备与连接计数，以及内存中最近 400 个事件与其中最近 100 个失败。
 - 事件不是日志行：Host 只在固定的一组日志处（`DIAGNOSTIC_CATEGORIES`）记下类别、按形状检查过的 ID 与错误代码。Agent 的 stderr、Agent 写的文字、提示词与出站主机从不进入。
 - 手机连接怎样结束另记一份（`NativeCloseLog`，写在 `connections.native`）：`closed` 是 Host 启动以来按「路径/角色/原因」的计数，`recent` 是最近 200 条已认证连接的结束。每条只有时间、路径（`direct`、`relay`、`carrier`）、角色（`session`、`bulk`、`pairing`）、原因、存活秒数、静默秒数、握手毫秒数与系统错误代码。原因取自固定列表（`NATIVE_CLOSE_REASONS`）：Host 主动关闭的每一处各有一个，如 `window-expired`（正文窗口到期）、`window-replaced`（同一设备新的 App 打开替换了窗口）、`idle-timeout`（45 秒没有请求或 PING）、`superseded`（同一设备的新连接顶替）、`revoked`、`address-changed`、`relay-removed`；Host 没有主动关闭时是 `peer-closed`，传输层报了系统错误时是 `transport-error`。没有完成握手的连接只计数，不进 `recent`。不含设备 ID、地址与请求路径。
 - 人自己定义的 Harness 不写 ID，写序号与预设（如 `harness-2`）。文字再经 `redactKnownSecrets`；设备名、项目名与文件夹、会话标题、数据目录与出站主机替换为「‹已隐去›」，主目录写作 `~`，其他绝对路径写作「‹路径›」。
@@ -1008,7 +1008,7 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 | `general-home.json` | macOS 通用固定家的目录身份与未完成迁移记录（0600） |
 | `project-context.json` | 上次成功启动时用于离线项目校验的目录与 TLS 私钥路径（0600，不含密钥内容） |
 | `sessions/runtime-store/`、`runtime.lock` | Standard 的会话、请求回执与删除记录：`index.json` 记会话顺序、删除记录、尚未确认删掉文件的会话（`removed`）、每个会话的建会话回执和不属于现存会话的回执，`sessions/` 下每个会话一个文件（含它的其余回执）。会话文件读不出时这个会话暂不载入、文件原样保留，建会话回执仍在索引里，重试同一请求得到原会话而不再运行；Harness 列表因此不算完整（`heldTaskIds`），Host 不凭它移除待办等关联。启动时先把索引、回执与会话文件一起核对完，有不一致（如回执指向索引没列出的会话）就拒绝并不改任何文件；之后才清理：删自己的临时文件和已记为删除的会话文件，其余没登记的会话文件移到 `unlisted/`，不删除。旧版的 `runtime.json` 首次启动时迁移，布局读回与迁移结果逐字节一致后删除原文件，不留备份（备份会留下之后删除的会话）；早先版本留下的 `runtime.json.migrated` 一并删除 |
-| `harnesses/<id>/`、`harnesses/quota-resets.json` | 外部 Harness 的私有数据与重置卡幂等回执；ACP 为 `acp-store/`（同样是 `index.json` 加每会话一个文件，核对、清理与迁移同上；旧 `acp.json` 迁移核对后删除）、`acp.lock`、命令目录缓存与每会话的 `skills/`；`harnesses/quota-resets.json`（0600，strict）按 `requestId` 持久化 `pending`/`done` 回执（最多 512 条） |
+| `harnesses/<id>/`、`harnesses/quota-resets.json` | 外部 Harness 的私有数据与重置卡幂等回执；ACP 为 `acp-store/`（同样是 `index.json` 加每会话一个文件，核对、清理与迁移同上；旧 `acp.json` 迁移核对后删除）、`acp.lock`、命令目录缓存、每会话的 `skills/`，以及打开协议跟踪时的 `traces/`（见 [HARNESSES.md](HARNESSES.md#运行日志计数与协议跟踪)）；`harnesses/quota-resets.json`（0600，strict）按 `requestId` 持久化 `pending`/`done` 回执（最多 512 条） |
 | `queues.json`、`questions.json`、`prompt-templates.json` | 排队输入、Agent 提问、提示模板（见本文同名各节） |
 | `history-imports.json` | [接入已有会话](HARNESSES.md#接入已有会话)的回执。Host 结合 `sessions-meta.json` 与 Driver 已保存的会话恢复未结算的请求。挂载时复用 Driver 的任务列表，剔除只写了元数据、没有实际会话的接入索引，保留暂时无法读取的会话 |
 | `agents/custom.json`、`agents/computer.json`、`agents/plugin-triggers.json`、`agents/avatars/` | 我的 Agent 与「通用」的定义与记忆、电脑的睡眠与停止时段、插件触发的话题会话与回执（含名单外留给所有者决定的事件）、图片头像 |

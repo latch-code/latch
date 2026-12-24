@@ -767,6 +767,7 @@ ctx.registerHarness({
 - 所有已启用的 Harness 都被挂载并出现在新会话的选择器里。
 - `create(options)` 同步返回尚未启动的 Bridge，异步初始化放进 `start()`。
 - `status()` 返回 `ready` 或 `unavailable` 与说明；命令已知太旧时带 `statusReason: 'outdated'`。
+- `counters()`（可选）返回挂载以来的计数（`HarnessCounters`，只有数字），Host 把它列进诊断导出。
 
 - 个人 Agent 接受前台委托时沿用自己的模型。Host 向 `CreateTaskInput` 或 `PromptOptions` 提供 `authorizeConsultation`，驱动须在实际投递前复核。默认的文字回合另带 `consultation: true`，Standard 禁用全部工具。Host 自带的 ACP 适配器通过 `canReceiveConsultation(sessionId?)` 报告文字接单能力，逐轮核验工具限制并等待 `recordConsultationGuard` 写入审计。第三方驱动按自身权限接单需要人对目标 Agent 的单独授权。若驱动无法记录外部内容来源，Host 在投递前将该聊天持久标记为含外部内容，之后的提议与分叉继承这项标记。
 
@@ -820,7 +821,7 @@ Driver 上的其他声明：
 | `mcpTools({ sessionId, signal, runId, unattended })` | Standard 在每轮开始时提供当前轮次 ID 与无人值守状态。Host 据此选择本轮可用的会话工具，并在会话引用读取前和返回前核对轮次 |
 | `securityEvent(event)` | 上报 `permission-drift`、`permission-unverified`、`model-route-bypassed`、`approval-auto-rejected`、`tool-judged`，只带哈希与枚举。Host 写审计（`task.permission-drift`、`task.model.bypassed`、`task.approval-auto-rejected`、`task.tool.judged`；`permission-unverified` 只写日志）并刷新会话，不向 Driver 抛错。只有 `tool-judged` 返回 Promise：审计写不进去时它被拒绝，Driver 应取消这一轮 |
 | `modelGateway` | 给声明了 `models.wires` 的 Driver：按进程 `open` 一个凭据，进程结束时 `close`，`active()` 为假后换进程；一轮发出时与结束时各调用一次 `takeTurn()`，把结果记进 `TurnStats.routed`。凭据不进参数、URL、日志与消息（网关的规则见 [ARCHITECTURE.md](ARCHITECTURE.md#模型网关)） |
-| `turnEnded(turn)` | 每轮结束时调用一次：ACP Driver 只在不走模型路由时调用，带与 `TurnStats.usage` 相同的用量、步数、用时与 Harness 报告的花费差值；内置 Harness 带这一轮的 `providerId` 与各步用量之和，Host 只留插件服务的轮次。Host 只追加到自己登录轮次的记录，不向 Driver 抛错 |
+| `turnEnded(turn)` | 每轮结束时调用一次：ACP Driver 只在不走模型路由时调用，带与 `TurnStats.usage` 相同的用量、步数、用时与 Harness 报告的花费差值，另有到第一次可见输出的毫秒数与进程握手的毫秒数（`firstOutputMs`、`handshakeMs`，有才带）；内置 Harness 带这一轮的 `providerId` 与各步用量之和，Host 只留插件服务的轮次。Host 只追加到自己登录轮次的记录，不向 Driver 抛错 |
 | `askUser`、`questionSettled` | 给内置以外的 Driver：把 Harness 的提问放进会话行 `tool:<callId>`，用户回答后得到 `latch.question-result` 的 JSON；提问结束或 `signal` 中止时拒绝。Driver 把结果写进那一行并落盘后调用 `questionSettled`，回答的设备才拿到回执 。`canDecline` 允许整组跳过，结果带 `declined: true` 和空 `answers`。`nonBlocking` 只用于执行不会因提问暂停的请求。每题可声明 `optional`、`input`（`options`、`note`、`integer` 或 `number`）、`minimum`、`maximum` 和 `initialText` |
 | `teamRoster`、`dispatchTeam` | 同样的会话：带队会话的 Agent 在人打开开关时读团队名单、给已有成员派一轮（[规则](ARCHITECTURE.md#团队与交接)）。Host 也可为自动组队的首轮结果限定一次验收派活；由 Host 自己复核名单和权限。名单变了 Host 调 `Bridge.teamChanged`。拒绝用英文原因 |
 | `teamMember`、`noteTeam` | 同样的会话：团队成员的 Agent 读团队约定（`team_contract`）、写一条说明（`team_note`）。建会话带 `CreateTaskInput.teamMember` 时第一轮就列出这两个工具；约定变了 Host 调 `Bridge.teamChanged`。拒绝用英文原因 |
