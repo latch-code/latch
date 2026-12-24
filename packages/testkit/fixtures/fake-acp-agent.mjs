@@ -526,6 +526,8 @@ function receive(message) {
           }
         }
         process.stdout.write([{ jsonrpc: '2.0', id: message.id, result }, ...trailing].map(item => `${JSON.stringify(item)}\n`).join(''))
+        // FAKE_ACP_DUPLICATE_REPLY=<method>: answers that method a second time, after whatever followed the first answer.
+        if (env.FAKE_ACP_DUPLICATE_REPLY === message.method) send({ jsonrpc: '2.0', id: message.id, result })
         delayedReport?.()
         // As the adapters do: the first push comes after the answer to initialize.
         if (message.method === 'initialize') setTimeout(pushAuthStatus, Number(env.FAKE_ACP_AUTH_STATUS_DELAY ?? 0))
@@ -2494,6 +2496,55 @@ const scenarios = {
   },
   big: ({ argument, say }) => {
     say('x'.repeat(Number(argument)))
+    return END
+  },
+  // Exits in the middle of the turn with its last message written but its line never ended.
+  partial: async ({ sessionId, say }) => {
+    say('head ')
+    const last = updateMessage(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'tail' } })
+    process.stdout.write(JSON.stringify(last), () => process.exit(0))
+    await new Promise(() => {})
+  },
+  // Bytes that are no UTF-8, as a line of their own and inside the text of a reply, then goes on.
+  garbage: ({ sessionId, say }) => {
+    process.stdout.write(Buffer.from([0xff, 0xfe, 0xfd, 0x0a]))
+    const [before, after] = JSON.stringify(
+      updateMessage(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'bad <> bytes' } }),
+    ).split('<>')
+    process.stdout.write(Buffer.concat([Buffer.from(before), Buffer.from([0xc3, 0x28]), Buffer.from(`${after}\n`)]))
+    say(' still fine')
+    return END
+  },
+  // Asks for approval and dies before any answer.
+  'ask-die': async ({ tool, permission }) => {
+    const call = { toolCallId: 'call_1', title: 'Write file', kind: 'edit', status: 'pending', rawInput: { path: 'a.txt' } }
+    tool(call)
+    void permission(call)
+    process.stdout.write('', () => process.exit(3))
+    await new Promise(() => {})
+  },
+  // `deaf [n]`: stops reading its stdin and asks n things (default 6000) the client has to answer, so the answers pile up unread.
+  deaf: async ({ sessionId, argument, say }) => {
+    say('not listening')
+    process.stdin.pause()
+    const method = `fake/${'unread'.repeat(30)}`
+    for (let index = 0; index < Number(argument ?? 6000); index++) void request(method, { sessionId })
+    await new Promise(() => {})
+  },
+  // `burst [n]`: n small pieces of one reply (default 10000) at once, as a fast model streams.
+  burst: ({ argument, say }) => {
+    for (let index = 0; index < Number(argument ?? 10_000); index++) say(`${index} `)
+    return END
+  },
+  // `config-storm [n]`: reports its options n times (default 2001) while it works, the model changing every time.
+  'config-storm': ({ sessionId, session, argument, say }) => {
+    const [first, second] = models()
+    for (let index = 0; index < Number(argument ?? 2001); index++) {
+      session.model = index % 2 ? first : second
+      update(sessionId, { sessionUpdate: 'config_option_update', configOptions: configOptions(session) })
+    }
+    save()
+    say(`settled on ${session.model}`)
     return END
   },
   // Opens every file the prompt names by its path, as an agent's own read tool would, and says each one's size and hash.
