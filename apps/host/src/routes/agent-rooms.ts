@@ -544,6 +544,9 @@ function turnTrigger(
  * them and carries no reason; writing one here would let their next message end the pause they asked for. The failed
  * message itself still raises the room's attention (`unseenRoomFailures`).
  */
+/** Why a relay could not go on once the device that started the round may no longer run Agents. */
+const RELAY_NO_ACCESS = '发起这一轮的设备已不能运行 Agent'
+
 function failurePause(current: Pick<AgentRoomRecord, 'autoRelay' | 'pausedReason'>): { pausedReason?: 'error' } {
   return current.autoRelay === false && !current.pausedReason ? {} : { pausedReason: 'error' }
 }
@@ -1399,7 +1402,22 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       // - Local Agents trigger immediately (subject to `relayLimit` and device scope checks).
       // - Remote work-computer Agents NEVER execute silently; instead, prepare an audited handoff card so the person
       //   can confirm and dispatch it to the target computer with one click.
-      if (msgStatus !== 'completed' || !mentions.length || !updated.autoRelay || updated.archived || closed) return
+      if (msgStatus !== 'completed' || !mentions.length || updated.archived || closed) return
+      if (!updated.autoRelay || updated.pausedReason) {
+        // Relays are held: the `@` wakes nobody. Said in the room, so the hand-off is not lost without a trace.
+        const held = relayHeldLine(updated, run.agentId, mentions)
+        if (held) {
+          await store.update(run.roomId, current => ({
+            ...current,
+            messages: [
+              ...current.messages,
+              { id: newRoomMessageId(), at: new Date(now()).toISOString(), author: { kind: 'system' }, text: held },
+            ],
+          }))
+          deps.notifyChanged()
+        }
+        return
+      }
       const activeSet = activeRuns.get(run.roomId)
       // A member counts as answering from its placeholder on, before its run is registered: the dispatch below skips
       // both, so a hand-off to either would otherwise be lost.
@@ -1428,7 +1446,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         recheck(run.caller, 'run')
         deps.agentAccess(run.caller, true)
       } catch {
-        await store.update(run.roomId, current => ({ ...current, autoRelay: false, ...failurePause(current) }))
+        await store.update(run.roomId, current => relayFailed(current, new Error(RELAY_NO_ACCESS)))
         deps.notifyChanged()
         return
       }
@@ -1590,6 +1608,20 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         deps.notifyChanged()
       }),
     )
+  }
+
+  /**
+   * The line for a member's `@` that woke nobody because relays are held, or undefined when the limit banner already
+   * says so (the hand-offs past the limit are kept and offered there).
+   */
+  function relayHeldLine(room: AgentRoomRecord, authorId: string, targets: readonly string[]): string | undefined {
+    if (room.pausedReason === 'relay-limit') return undefined
+    const names = targets.map(id => deps.findAgent(id)?.name).filter((name): name is string => Boolean(name))
+    if (!names.length) return undefined
+    const author = deps.findAgent(authorId)?.name ?? 'Agent'
+    const why =
+      room.pausedReason === 'error' ? '本轮有成员没有完成' : room.pausedReason === 'manual' ? '你停止了全部回应' : '自动回应已暂停'
+    return `${author} @ 了 ${names.join('、')}，但${why}，没有唤起对方。需要的话直接 @ ${names.join('、')}。`
   }
 
   /** The room after a hand-off that could not start its member: the reason as a system line, and relays held. */
@@ -3269,6 +3301,17 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           }
           targetAgentIds = [defaultTarget]
         }
+        // A full room cannot take the Agent this message is addressed to. Refused before anything is stopped or
+        // stored, with the reason; otherwise its turn would fail later as "not in this room".
+        const newcomers = targetAgentIds.filter(id => !current.members.some(m => m.agentId === id) && deps.findAgent(id))
+        if (newcomers.length && current.members.length + newcomers.length > AGENT_ROOM_LIMITS.members) {
+          const names = newcomers.map(id => `@${deps.findAgent(id)!.name}`).join('、')
+          throw new AppError(
+            409,
+            'room-members-full',
+            `聊天室最多 ${AGENT_ROOM_LIMITS.members} 位成员，${names} 进不来。先移出一位成员，再 @ 它。`,
+          )
+        }
 
         const localTargets: string[] = []
         const localTargetSelections: Array<{ harnessId: string; model?: ModelRef; sessionId?: string }> = []
@@ -3470,17 +3513,25 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           const autoInviteMsgs: AgentRoomMessage[] = []
           const toJoin = [...new Set([...targetAgentIds, ...mentions])]
           for (const id of toJoin) {
-            if (!members.some(m => m.agentId === id) && members.length < AGENT_ROOM_LIMITS.members) {
-              const info = deps.findAgent(id)
-              if (info) {
-                members.push({ agentId: id, addedAt: at })
-                autoInviteMsgs.push({
-                  id: newRoomMessageId(),
-                  at,
-                  author: { kind: 'system' },
-                  text: `因 @提及，已自动拉 @${info.name} 进入房间`,
-                })
-              }
+            if (members.some(m => m.agentId === id)) continue
+            const info = deps.findAgent(id)
+            if (!info) continue
+            if (members.length < AGENT_ROOM_LIMITS.members) {
+              members.push({ agentId: id, addedAt: at })
+              autoInviteMsgs.push({
+                id: newRoomMessageId(),
+                at,
+                author: { kind: 'system' },
+                text: `因 @提及，已自动拉 @${info.name} 进入房间`,
+              })
+            } else {
+              // Mentioned without being asked to answer: the message still goes, and the room says who stayed out.
+              autoInviteMsgs.push({
+                id: newRoomMessageId(),
+                at,
+                author: { kind: 'system' },
+                text: `聊天室已满 ${AGENT_ROOM_LIMITS.members} 位成员，@${info.name} 没有加入`,
+              })
             }
           }
           personMsg = {
