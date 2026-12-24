@@ -176,7 +176,7 @@ export function AgentRoomCreateDialog({
                     data-remote-pick={`${item.hostId}:${item.agent.id}`}
                     data-hue={item.agent.avatar?.hue ?? 'slate'}
                     aria-pressed={picked}
-                    disabled={inputsLocked || !item.deliverable}
+                    disabled={inputsLocked || !item.deliverable || (!picked && effectiveSelected.length >= AGENT_ROOM_LIMITS.members)}
                     title={item.reason}
                     onClick={() => {
                       if (!inputsLocked && item.deliverable) togglePick(item.key)
