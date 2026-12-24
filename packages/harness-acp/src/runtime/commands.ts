@@ -1,4 +1,5 @@
 /** The commands and skills a harness reports: what a draft is shown before its session, and what a session's report says. */
+import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import {
   boundSessionSkills,
@@ -10,11 +11,12 @@ import {
   type SessionSkill,
 } from '@latch-code/protocol'
 import type { Bridge } from '@latch-code/sdk'
-import { commandDirectory, commandDirectoryNow, commandScope, type CommandCache } from '../command-cache.ts'
+import { commandDirectory, commandDirectoryNow, commandScope, type CommandCache, type CommandCacheEntry } from '../command-cache.ts'
+import { runPresetProgram } from '../login.ts'
 import { truncateUnits } from '../mapping.ts'
 import { availableCommand, SESSION_COMMAND_LIMIT } from '../protocol.ts'
 import type { RuntimeContext } from './context.ts'
-import type { AcpState, AcpTask, Launch, Live } from './types.ts'
+import type { AcpState, AcpTask, Confirmed, Launch, Live } from './types.ts'
 
 /** What reading them uses of the runtime. `state` is replaced while the runtime starts, so it is read each time. */
 interface CommandReadsHost {
@@ -24,9 +26,16 @@ interface CommandReadsHost {
   readonly lives: ReadonlyMap<string, Live>
   readonly commandCache: CommandCache
   readonly extensionReports: CommandCache
+  readonly lifetime: AbortController
+  /** New sessions whose Host metadata has not settled (`extensionReportReady`): a report of one waits for it. */
+  readonly pendingReportSources: ReadonlyMap<string, Promise<void>>
+  now(): string
+  mark(taskId?: string, options?: { keepCaches?: boolean }): void
+  notify(sessionId?: string): void
   ready(): Promise<void>
   assertOpen(): void
   definitionNow(fresh?: boolean): string | undefined
+  assertLaunch(cwd: string, confirmed: Confirmed): Promise<Launch>
   draftLaunch(input: Parameters<NonNullable<Bridge['launchPreview']>>[0]): Promise<{ cwd: string; launch: Launch }>
 }
 
@@ -222,5 +231,99 @@ export class CommandReads {
       if (parsed.plugins) live.commandCache.plugins = parsed.plugins
       else delete live.commandCache.plugins
     }
+  }
+
+  noteCommandCatalogue(live: Live, task: AcpTask): Promise<void> | undefined {
+    const cache = live.commandCache
+    const context = task.acp.commandContext
+    if (!cache || !context || !task.commands) return
+    const ordinal = ++cache.ordinal
+    const order = this.host.commandCache.nextOrder()
+    const reportOrder = this.host.extensionReports.nextOrder()
+    const commands = structuredClone(task.commands)
+    const skills = task.skills ? structuredClone(task.skills) : undefined
+    const skillsTruncated = skills && task.skillsTruncated
+    const plugins = cache.plugins
+    const reportedAt = this.host.now()
+    return (async () => {
+      const ready = this.host.pendingReportSources.get(task.summary.id)
+      if (ready) await ready
+      const launch = await this.host.assertLaunch(task.acp.cwd, cache.confirmed)
+      const directory = await commandDirectory(task.acp.cwd)
+      await this.host.assertLaunch(task.acp.cwd, cache.confirmed)
+      const currentDirectory = await commandDirectory(task.acp.cwd)
+      if (
+        this.host.closed
+        || this.host.lives.get(live.key) !== live
+        || live.wire.stopping
+        || cache.ordinal !== ordinal
+        || this.host.state.tasks[task.summary.id] !== task
+        || directory !== cache.directory
+        || currentDirectory !== directory
+        || this.host.definitionNow(true) !== launch.definitionHash
+      )
+        return
+      const record: CommandCacheEntry = {
+        scope: commandScope(cache.directory, context.workspaceId),
+        launchHash: launch.hash,
+        definitionHash: launch.definitionHash,
+        sourceSessionId: task.summary.id,
+        reportedAt,
+        order,
+        commands,
+        ...(skills ? { skills } : {}),
+        ...(skillsTruncated ? { skillsTruncated: true } : {}),
+      }
+      this.host.commandCache.remember(record)
+      const project = this.context.options.extensionReportProject?.(task.summary.id)
+      if (project !== undefined) {
+        let reportedPlugins = plugins
+        const pluginCommand = this.context.selection.profile?.pluginCommand
+        if (!reportedPlugins && pluginCommand) {
+          const result = await runPresetProgram(this.context.agent, pluginCommand.args, {
+            timeoutMs: pluginCommand.timeoutMs,
+            maxOutput: 256 * 1024,
+            cwd: task.acp.cwd,
+            ...(pluginCommand.env ? { env: pluginCommand.env } : {}),
+            signal: this.host.lifetime.signal,
+          })
+          if (result?.code === 0) reportedPlugins = pluginCommand.read(result.stdout)
+          if (
+            this.host.closed
+            || this.host.lives.get(live.key) !== live
+            || live.wire.stopping
+            || cache.ordinal !== ordinal
+            || this.host.state.tasks[task.summary.id] !== task
+            || (await commandDirectory(task.acp.cwd)) !== directory
+            || this.host.definitionNow(true) !== launch.definitionHash
+          )
+            return
+          if (reportedPlugins) cache.plugins = reportedPlugins
+        }
+        this.host.extensionReports.retainDefinition(launch.definitionHash)
+        this.host.extensionReports.remember({
+          ...record,
+          scope: commandScope(cache.directory, project),
+          order: reportOrder,
+          ...(reportedPlugins ? { plugins: reportedPlugins } : {}),
+        })
+      }
+    })()
+      .catch(() => {
+        /* A suggestion cannot make a real turn fail, or revive a changed launch. */
+      })
+      .finally(() => {
+        if (
+          this.host.closed
+          || this.host.lives.get(live.key) !== live
+          || cache.ordinal !== ordinal
+          || this.host.state.tasks[task.summary.id] !== task
+        )
+          return
+        // Publish after the asynchronous cache check: a draft must read the new entry, or the verified miss.
+        task.summary.commandsVersion = randomUUID()
+        this.host.mark(task.summary.id)
+        this.host.notify(task.summary.id)
+      })
   }
 }
