@@ -44,6 +44,7 @@ import { COMPACT as CODEX_COMPACT } from '../wires/codex.ts'
 import { isRecord } from '../wires/process.ts'
 import type { CommandReads } from './commands.ts'
 import { hiddenConfig, isModeOption, latchMarks, type RuntimeContext } from './context.ts'
+import { deleteMethod, deleteParams, removeOwnSessions, type SessionCleanup } from './forget.ts'
 import { confirmedLaunch, projectConfig, withLaunchThinking, withProcessMode } from './launch.ts'
 import type { OwnMcpReads } from './own-mcp.ts'
 import { listedModel } from './route-check.ts'
@@ -69,6 +70,7 @@ interface CatalogueReadsHost {
   readonly writePump: Pick<WritePump, 'markMeta' | 'headerUnwritten'>
   readonly ownMcpReads: Pick<OwnMcpReads, 'reportsOwnMcp' | 'noteOwnMcp'>
   readonly commandReads: Pick<CommandReads, 'readCommands'>
+  readonly sessionCleanup: Pick<SessionCleanup, 'deleteByCommand'>
   now(): string
   ready(): Promise<void>
   assertOpen(): void
@@ -86,10 +88,6 @@ interface CatalogueReadsHost {
   cliStartMode(cwd: string): Promise<{ mode: string; wider: boolean } | undefined>
   ownMcp(): HarnessOwnMcp | undefined
   commandCatalogueState(): { checked?: true; reportedAt?: string } | undefined
-  deleteMethod(): string
-  deleteParams(method: string, sessionId: string, cwd: string | undefined): Record<string, string>
-  deleteByCommand(ids: readonly string[], accountId?: string, quiet?: boolean): Promise<void>
-  removeOwnSessions(sessionIds: readonly string[], cwd: string): Promise<void>
 }
 
 export class CatalogueReads {
@@ -475,9 +473,11 @@ export class CatalogueReads {
           }
         } finally {
           delete live.openingCommands
-          const end = live.capabilities.delete ? this.host.deleteMethod() : live.capabilities.close ? 'session/close' : undefined
+          const end = live.capabilities.delete ? deleteMethod(this.context) : live.capabilities.close ? 'session/close' : undefined
           if (sessionId && end)
-            await live.wire.request(end, this.host.deleteParams(end, sessionId, cwd), Math.min(this.readTimeout(), 10_000)).catch(() => {})
+            await live.wire
+              .request(end, deleteParams(this.context, end, sessionId, cwd), Math.min(this.readTimeout(), 10_000))
+              .catch(() => {})
         }
       } catch (error) {
         throw this.host.publicError(error, live)
@@ -534,8 +534,8 @@ export class CatalogueReads {
       await this.host.discardProcess(key)
       // A harness that cannot delete one over ACP keeps even this empty session in its history: remove it after exit.
       if (sessionId) {
-        await this.host.removeOwnSessions([sessionId], cwd).catch(() => {})
-        await this.host.deleteByCommand([sessionId], undefined, true).catch(() => {})
+        await removeOwnSessions(this.context, [sessionId], cwd).catch(() => {})
+        await this.host.sessionCleanup.deleteByCommand([sessionId], undefined, true).catch(() => {})
       }
       await removeTemporaryDirectory(this.context, cwd).catch(() => {})
     }
