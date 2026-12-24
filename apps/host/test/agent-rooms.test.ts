@@ -3942,5 +3942,87 @@ describe('Host Agent Chat Rooms integration', () => {
     expect(settled.room.autoRelay).toBe(false)
     expect(settled.room.pausedReason).toBeUndefined()
     expect(by(settled, laozhouId)).toHaveLength(2)
+    // The `@` that woke nobody is said in the room, with how to hand over by hand.
+    const heldLine = settled.messages.filter(m => m.author.kind === 'system').at(-1)!
+    expect(heldLine.text).toBe('小满 @ 了 老周，但自动回应已暂停，没有唤起对方。需要的话直接 @ 老周。')
+  })
+
+  it('refuses a message addressed to an Agent a full room cannot take, and says when a mentioned one stayed out', SLOW, async () => {
+    const host = await startTestHost({ demo: false })
+    hosts.push(host)
+    const owner = await host.enroll({ listener: 'unix' })
+    const replies = join(host.root, 'full-room-replies.json')
+    await writeFile(replies, JSON.stringify(['成员一收到。']))
+    expect(
+      (
+        await owner.confirmed('agents', {
+          method: 'POST',
+          body: {
+            id: 'full-room-acp',
+            name: 'Full Room ACP',
+            command: process.execPath,
+            args: [FAKE_ACP_AGENT],
+            env: { FAKE_ACP_REPLY_QUEUE: replies },
+          },
+        })
+      ).status,
+    ).toBe(201)
+    const createAgent = async (name: string) => {
+      const res = await owner.request('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name,
+          description: `${name}的职责`,
+          harnessId: 'full-room-acp',
+          mode: 'agent',
+          instructions: `你是${name}。`,
+          skills: [],
+        },
+      })
+      expect(res.status).toBeLessThan(300)
+      const body = (await res.json()) as { id?: string; agent?: { id: string } }
+      return body.id ?? body.agent!.id
+    }
+    const names = ['成员一', '成员二', '成员三', '成员四', '成员五', '成员六', '成员七', '成员八']
+    const memberIds: string[] = []
+    for (const name of names) memberIds.push(await createAgent(name))
+    await createAgent('候补')
+    const created = await owner.request('agent-rooms', {
+      method: 'POST',
+      body: { requestId: randomUUID(), title: '满员房', memberIds, autoRelay: true, relayLimit: 4 },
+    })
+    expect(created.status).toBe(201)
+    const roomId = ((await created.json()) as { room: AgentRoomDetail }).room.room.id
+
+    // Addressed to the ninth Agent: nothing is stored and the reason names it.
+    const refused = await owner.request(`agent-rooms/${roomId}/messages`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), text: '@候补 看一下这个问题' },
+    })
+    expect(refused.status).toBe(409)
+    expect(await refused.json()).toMatchObject({
+      error: 'room-members-full',
+      message: '聊天室最多 8 位成员，@候补 进不来。先移出一位成员，再 @ 它。',
+    })
+    const untouched = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+    expect(untouched.messages.filter(m => m.author.kind === 'person')).toHaveLength(0)
+    expect(untouched.members).toHaveLength(8)
+
+    // Mentioned for later, not asked to answer: the message goes to the first member and the room says who stayed out.
+    const sent = await owner.request(`agent-rooms/${roomId}/messages`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), text: '@成员一 先看一下，然后交给 @候补 复核' },
+    })
+    expect(sent.status).toBe(201)
+    const after = await waitFor<AgentRoomDetail>(async () => {
+      const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+      return (d.room.activeSpeakers?.length ?? 0) === 0 && d.messages.some(m => m.author.kind === 'agent' && m.status === 'completed')
+        ? d
+        : undefined
+    })
+    expect(after.members).toHaveLength(8)
+    expect(after.messages.filter(m => m.author.kind === 'system').map(m => m.text)).toContain('聊天室已满 8 位成员，@候补 没有加入')
+    expect(after.messages.filter(m => m.author.kind === 'agent').map(m => m.text)).toEqual(['成员一收到。'])
   })
 })
