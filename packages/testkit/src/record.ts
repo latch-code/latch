@@ -114,7 +114,12 @@ function executableReadAllowances(realHome: string, executablePaths: readonly st
 
   const lines: string[] = []
   if (metadataDirs.size) {
-    lines.push(`(allow file-read-metadata ${[...metadataDirs].sort().map(dir => `(literal ${quote(dir)})`).join(' ')})`)
+    lines.push(
+      `(allow file-read-metadata ${[...metadataDirs]
+        .sort()
+        .map(dir => `(literal ${quote(dir)})`)
+        .join(' ')})`,
+    )
   }
   const readTargets = [
     ...[...subpaths].sort().map(dir => `(subpath ${quote(dir)})`),

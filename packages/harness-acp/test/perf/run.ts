@@ -221,10 +221,7 @@ function benchmarkToolAndSubagentMapping(quick: boolean) {
         ? {
             toolCallId: 'call_heavy',
             status: i === updates - 1 ? 'completed' : 'in_progress',
-            content: [
-              ...fixedContent,
-              { type: 'content', content: { type: 'text', text: `progress line ${i}` } },
-            ],
+            content: [...fixedContent, { type: 'content', content: { type: 'text', text: `progress line ${i}` } }],
           }
         : {
             toolCallId: 'call_heavy',
@@ -241,12 +238,7 @@ function benchmarkToolAndSubagentMapping(quick: boolean) {
 
   const stepCount = quick ? 100 : 200
   const passes = quick ? 6 : 12
-  let row: StoredRow = subagentRow(
-    'subagent:1',
-    { sessionUpdate: 'subagent_update', sessionId: 'child_1', title: 'Researcher', state: { state: 'running' } },
-    t => t,
-    at,
-  )
+  let row: StoredRow = subagentRow('subagent:1', { sessionId: 'child_1', title: 'Researcher', state: { state: 'running' } }, t => t, at)
   const subStart = performance.now()
   let ops = 0
   for (let pass = 0; pass < passes; pass++) {

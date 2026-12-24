@@ -13,7 +13,15 @@ import { ALWAYS_INHERITED } from './login-shell.ts'
 import { commandName, routeCommand, selectProfile } from './permission.ts'
 import type { HarnessProfile, LoginCheck, QuotaCommand, QuotaCommandOutcome } from './profiles/index.ts'
 import { QWEN_ACCOUNT_MINIMUM } from './profiles/qwen.ts'
-import { AUTH_STATUS_REQUEST, clientCapabilities, initializeResult, isSupportedProtocolVersion, PROTOCOL_VERSION, RPC, RpcError } from './protocol.ts'
+import {
+  AUTH_STATUS_REQUEST,
+  clientCapabilities,
+  initializeResult,
+  isSupportedProtocolVersion,
+  PROTOCOL_VERSION,
+  RPC,
+  RpcError,
+} from './protocol.ts'
 import { compareVersions } from './semver.ts'
 import { openWire } from './wires/index.ts'
 

@@ -919,7 +919,16 @@ function quotaStatusSnapshot(mode = env.FAKE_ACP_QUOTA_STATUS) {
         state: 'available',
         meters: [
           { meterId: 'm_5h', label: '5h window', usedPercent: 35.4, window: 'PT5H', resetsAt: resets5h, status: 'ok' },
-          { meterId: 'm_week', label: 'Weekly window', used: 82, limit: 100, unit: 'requests', window: 'P7D', resetsAt: resetsWeek, status: 'warning' },
+          {
+            meterId: 'm_week',
+            label: 'Weekly window',
+            used: 82,
+            limit: 100,
+            unit: 'requests',
+            window: 'P7D',
+            resetsAt: resetsWeek,
+            status: 'warning',
+          },
         ],
       },
       {

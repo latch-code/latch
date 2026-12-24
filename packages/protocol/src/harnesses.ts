@@ -531,3 +531,39 @@ export interface AgentSettings {
   /** The plugin offer it was added from; `pluginName` while that plugin is installed. */
   offer?: HarnessOfferRef & { pluginName?: string }
 }
+
+export type AcpRegistryDistributionKind = 'npx' | 'uvx' | 'binary'
+
+export interface AcpRegistryEntry {
+  id: string
+  name: string
+  version: string
+  description: string
+  license: string
+  homepage?: string
+  repository?: string
+  /** Linked active Latch `AgentPreset.id` when Latch ships a verified profile for this agent. */
+  presetId?: string
+  distribution: AcpRegistryDistributionKind[]
+  /** Bare local executable name (never `npx`/`uvx` or a path). */
+  command: string
+  args: string[]
+  env: Record<string, string>
+  /** Copyable install hint shown when the binary is not found on PATH; never executed automatically. */
+  install?: string
+}
+
+export interface AcpRegistryItem extends AcpRegistryEntry {
+  detected: { found: boolean }
+  /** Configured `AgentRecord.id` when an enabled or saved definition on this Host already matches this entry. */
+  configuredAgentId?: string
+}
+
+export interface AcpRegistryResponse {
+  version: string
+  source: 'bundled' | 'remote'
+  updatedAt?: string
+  refreshAvailable: boolean
+  refreshError?: string
+  agents: AcpRegistryItem[]
+}

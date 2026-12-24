@@ -505,8 +505,7 @@ export function acpQuota(result: unknown, now: number): QuotaReport | null | und
     if (pool.state === 'exhausted') exhausted = true
     for (const meter of pool.meters) {
       const unit = meter.unit?.trim()
-      const knownCurrency =
-        unit && (QUOTA_CURRENCIES as readonly string[]).includes(unit) ? (unit as QuotaCurrency) : undefined
+      const knownCurrency = unit && (QUOTA_CURRENCIES as readonly string[]).includes(unit) ? (unit as QuotaCurrency) : undefined
       if (
         knownCurrency
         && typeof meter.remaining === 'number'

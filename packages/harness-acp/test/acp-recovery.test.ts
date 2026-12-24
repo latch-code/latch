@@ -272,7 +272,7 @@ it('tags max_tokens with model-incomplete by default and runs bounded 3-step aut
   expect(assistantText(manual)).toBe('partial-1')
 
   // Opt-in via ~auto_continue: automatically sends CONTINUATION_PROMPT and settles idle when completed within 3 steps.
-  await bridge.setConfig(manualId, AUTO_CONTINUE_CONFIG_ID, 'true')
+  await bridge.setConfig!(manualId, AUTO_CONTINUE_CONFIG_ID, 'true')
   expect((await bridge.detail(manualId)).autoContinue).toBe(true)
   expect(await bridge.readConfig!(manualId, AUTO_CONTINUE_CONFIG_ID, 'true')).toEqual({
     kind: 'read',
@@ -287,7 +287,10 @@ it('tags max_tokens with model-incomplete by default and runs bounded 3-step aut
   expect(systemText(recovered)).toContain('正在自动续写（1/3）')
   expect(systemText(recovered)).toContain('正在自动续写（2/3）')
   const prompts = (await fixture.log()).filter(
-    entry => entry.event === 'prompt-blocks' && Array.isArray(entry.blocks) && entry.blocks.some((b: { text?: string }) => b.text === CONTINUATION_PROMPT),
+    entry =>
+      entry.event === 'prompt-blocks'
+      && Array.isArray(entry.blocks)
+      && entry.blocks.some((b: { text?: string }) => b.text === CONTINUATION_PROMPT),
   )
   expect(prompts.length).toBe(2)
 
@@ -307,7 +310,7 @@ it('tags max_tokens with model-incomplete by default and runs bounded 3-step aut
   await bridge.close()
   const reopened = await fixture.open()
   expect((await reopened.detail(manualId)).autoContinue).toBe(true)
-  await reopened.setConfig(manualId, AUTO_CONTINUE_CONFIG_ID, 'false')
+  await reopened.setConfig!(manualId, AUTO_CONTINUE_CONFIG_ID, 'false')
   expect((await reopened.detail(manualId)).autoContinue).toBeUndefined()
   await reopened.close()
 })
@@ -315,8 +318,8 @@ it('tags max_tokens with model-incomplete by default and runs bounded 3-step aut
 it('supports universal in-place text recovery (~reseed) on non-accountSwitch ACP Harnesses without a model selector', async () => {
   const fixture = await fakeAgent({ FAKE_ACP_CAPS: 'resume', FAKE_ACP_MODES: 'build' })
   const bridge = await fixture.open()
-  expect(fixture.driver.capabilities.models.textRecovery).toBe(true)
-  expect(fixture.driver.capabilities.models.accountSwitch).toBeUndefined()
+  expect(fixture.driver.capabilities?.models?.textRecovery).toBe(true)
+  expect(fixture.driver.capabilities?.models?.accountSwitch).toBeUndefined()
 
   const sessionId = await fixture.start(bridge, 'echo first turn')
   const first = await settled(bridge, sessionId)
@@ -332,7 +335,7 @@ it('supports universal in-place text recovery (~reseed) on non-accountSwitch ACP
   })
 
   // Reseed in-place via RESEED_CONFIG_ID carries the text seed into a fresh native session on the next prompt.
-  await bridge.setConfig(sessionId, RESEED_CONFIG_ID, 'reseed', {
+  await bridge.setConfig!(sessionId, RESEED_CONFIG_ID, 'reseed', {
     account: {
       id: 'fake',
       sameStore: false,

@@ -207,9 +207,9 @@ function handshakeReading(transcript: Transcript, versionInMeta: boolean) {
   )
   const rawAnswer = entry?.type === 'emit_inbound' ? entry.frame.result : undefined
   if (!rawAnswer) throw new Error('the transcript holds no answer to initialize')
-  const answer = (isRecord(rawAnswer) && rawAnswer.protocolVersion === 2
-    ? fromV2InitializeResult(rawAnswer)
-    : rawAnswer) as InitializeAnswer
+  const answer = (
+    isRecord(rawAnswer) && rawAnswer.protocolVersion === 2 ? fromV2InitializeResult(rawAnswer) : rawAnswer
+  ) as InitializeAnswer
   const parsed = initializeResult.safeParse(answer)
   const caps = answer.agentCapabilities
   const version = answer.agentInfo?.version ?? (versionInMeta ? answer._meta?.agentVersion : undefined)

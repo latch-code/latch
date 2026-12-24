@@ -1,6 +1,6 @@
 # @latch-code/harness-acp
 
-`createAcpAgentPlugin` 注册 Driver。`src/runtime*` 管会话/指纹/权限，`wires/` 进程，`protocol.ts` ACP v1。
+`createAcpAgentPlugin` 注册 Driver。`src/runtime*` 管会话/指纹/权限，`wires/` 进程与 v2，`protocol.ts` ACP v1。
 
 Node，依赖 `@latch-code/{protocol,sdk,core}`（core 限 `./node-kit`、`./file-tracking`、`./run-end`）、`zod`。`@cursor/sdk` 限运行器进程。仅 Host 经 `src/index.ts` 引用。
 
@@ -24,7 +24,7 @@ Node，依赖 `@latch-code/{protocol,sdk,core}`（core 限 `./node-kit`、`./fil
 - 审批 `since` 沿用 RunClock 等待起点（`test/acp.test.ts`）。
 - 不支持的请求共用事件时间，不早于已知输出（HARNESSES）。
 - 只测假 Agent、回放与假 SDK。清单防回滚。
-- 活跃轮与子 Agent 等待不限时。默认进程池只管预热和空闲回收。
+- 活跃轮与子 Agent 等待不限时；进程池只管预热与空闲回收。
 - Cursor SDK 只用运行器环境的密钥登录（`test/cursor-sdk.test.ts`）。
 - 追加未确认不重发。支持原生回执则逐条核实，其他才看输出顺序。附件按协商发内容或路径；追加附件须有 `_meta.steering.attachments` 或 `promptSteer`。Agent 图片存 Host 私有目录，只传引用，字节不进消息、快照或 stderr。
 - 文件产物只是运行期间的观察（[文档](../../docs/ARCHITECTURE.md#改动与文件编辑)）。

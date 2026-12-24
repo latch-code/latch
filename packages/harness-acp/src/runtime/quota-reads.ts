@@ -148,9 +148,7 @@ export class QuotaReads {
   askQuota(live: Live | undefined, turnEnded = false): void {
     const quota = this.context.selection.profile?.quota
     const acpRequest =
-      !quota?.request && !quota?.command && live?.capabilities.quota
-        ? { method: QUOTA_STATUS_REQUEST, read: acpQuota }
-        : undefined
+      !quota?.request && !quota?.command && live?.capabilities.quota ? { method: QUOTA_STATUS_REQUEST, read: acpQuota } : undefined
     const request = quota?.request ?? acpRequest
     const command = quota?.command
     // The Host's own read (`readQuota`) is asked only as a turn ends, never as a session opens.

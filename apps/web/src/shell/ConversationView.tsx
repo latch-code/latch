@@ -437,10 +437,7 @@ export function ConversationView({
   const canContinueTurn = Boolean(retry) && !active && current !== null
   const baseSteps = owner ? OWNER_FAILURE_STEPS : access.scopes.has('run') ? DEVICE_FAILURE_STEPS : undefined
   const failureSteps = useMemo((): readonly FailureStep[] | undefined => {
-    const extra: FailureStep[] = [
-      ...(canReseed ? (['reseed'] as const) : []),
-      ...(canContinueTurn ? (['continue-turn'] as const) : []),
-    ]
+    const extra: FailureStep[] = [...(canReseed ? (['reseed'] as const) : []), ...(canContinueTurn ? (['continue-turn'] as const) : [])]
     return extra.length ? [...(baseSteps ?? []), ...extra] : baseSteps
   }, [canReseed, canContinueTurn, baseSteps])
   const placeOwnTeams = useMemo(

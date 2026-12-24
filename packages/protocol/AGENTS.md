@@ -1,6 +1,6 @@
 # @latch-code/protocol
 
-共用 DTO。飞书分组 ID 仅展示。会话与审批见 `src/sessions.ts`，看板分组与等待见 `src/board.ts`，标签规范见 `src/board-tags.ts`，待办见 `src/work-items.ts`，快照与事件见 `src/snapshot.ts`，正文增量见 `src/task-delta.ts`，设备、登记与本机确认见 `src/devices.ts`。Harness 与 Agent 见 `src/harnesses.ts`（`AgentRecord` 限 Host），模型服务和设置见 `src/settings.ts`，能力、交接、导入与审查见 `src/{features,handoffs,history,session-reviews}.ts`，改动与行级反馈见 `src/{changes,review-notes}.ts`。预设及安全文字见 `src/{presets,agent-presets,text,listeners,decision,risk}.ts`，审批卡与本机确认共用 `RISK_REASON_TEXT`。`src/ui.ts` 定义插件面板、技能与有限数据文档，`src/files.ts` 定义预览元数据与目标，`src/{computers,remote-control}.ts` 定义跨机目录、导航与 SSH 控制。无 I/O。
+共用 DTO。飞书分组 ID 仅展示。会话与审批见 `src/sessions.ts`，看板与等待见 `src/board.ts`，标签见 `src/board-tags.ts`，待办见 `src/work-items.ts`，快照与事件见 `src/snapshot.ts`，正文增量见 `src/task-delta.ts`，设备、登记与确认见 `src/devices.ts`。Harness 与 Agent 见 `src/harnesses.ts`（`AgentRecord` 限 Host），模型服务和设置见 `src/settings.ts`，能力、交接、导入与审查见 `src/{features,handoffs,history,session-reviews}.ts`，改动与行级反馈见 `src/{changes,review-notes}.ts`。预设、注册表及安全文字见 `src/{presets,agent-presets,acp-registry,text,listeners,decision,risk}.ts`，审批卡与本机确认共用 `RISK_REASON_TEXT`。`src/ui.ts` 定义插件面板、技能与有限数据文档，`src/files.ts` 定义预览元数据与目标，`src/{computers,remote-control}.ts` 定义跨机目录、导航与 SSH 控制。无 I/O。
 
 isomorphic：用 ECMAScript 标准库，禁用 `node:*`、DOM 与 Node 全局变量（`tsconfig.isomorphic.json`、`.oxlintrc.json`）。零依赖，不用其他 workspace 包；模块没有副作用。入口 `.` 导出类型与值，`./types`（`src/types.ts`）只有类型。
 

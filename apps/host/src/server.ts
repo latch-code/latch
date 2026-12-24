@@ -2746,9 +2746,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       ...(options.egressLookup ? { lookup: options.egressLookup } : {}),
     })
     const acpRegistry = new AcpRegistryService({
-      ...(options.acpRegistry?.enabled !== false && options.acpRegistry
-        ? { fetch: options.acpRegistry.fetch ?? egressFetch }
-        : {}),
+      ...(options.acpRegistry?.enabled !== false && options.acpRegistry ? { fetch: options.acpRegistry.fetch ?? egressFetch } : {}),
       now,
     })
     const harnessUpdates = options.harnessUpdates
@@ -22731,8 +22729,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               const landed = isAutoContinue
                 ? (actual.autoContinue === true ? 'true' : 'false') === input.value
                 : actual.config?.some(row => row.id === input.configId && row.currentValue === input.value) === true
-              if (!landed)
-                throw new AppError(503, 'config-outcome-unknown', 'Agent 尚未确认采用所选配置，请查询原请求。')
+              if (!landed) throw new AppError(503, 'config-outcome-unknown', 'Agent 尚未确认采用所选配置，请查询原请求。')
             }
           }
           if (change !== 'wider') {

@@ -6095,8 +6095,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
         } else if (run?.reactivePhase) {
           this.subagentWaits.reactiveOutput(run, 'tool')
         }
-        const reported =
-          parsed.success ? sessionReferences(live, task, undefined, reportedToolFields(parsed.data, this.selection.profile?.wire)) : undefined
+        const reported = parsed.success
+          ? sessionReferences(live, task, undefined, reportedToolFields(parsed.data, this.selection.profile?.wire))
+          : undefined
         if (reported && this.updateAppliers.lateToolReport(task, reported, update.sessionUpdate === 'tool_call')) return
         if (
           parsed.success
