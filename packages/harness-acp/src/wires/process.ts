@@ -19,6 +19,11 @@ export interface ExitInfo {
   stderr: string
   /** Lines on its stdout that were not handled as a message of the protocol, when there were any. */
   noise?: number
+  /**
+   * The most that ever waited for it to read at once, in the characters the write queue's limit is counted in, when
+   * anything waited: for `stalled`, what had piled up when it was ended.
+   */
+  queuedMax?: number
 }
 
 export class ConnectionClosed extends Error {
@@ -52,6 +57,19 @@ export interface SpawnSpec {
   redact(text: string): string
   /** The owner's log, for what is said about the process outside a session. Without it nothing is said. */
   log?(text: string): void
+  /**
+   * What Latch sent is piling up unread: called once when the queue passes a quarter of its limit or has been held up
+   * for half a minute, and again only for a pile that builds after the queue emptied. Long before the limit ends the
+   * process as `stalled`, which until then gave no sign.
+   */
+  backlog?(waiting: WriteBacklog): void
+}
+
+/** `queued` and `limit` in the characters the queue is counted in; `blockedMs` since the agent last took everything. */
+export interface WriteBacklog {
+  queued: number
+  limit: number
+  blockedMs: number
 }
 
 /**
@@ -70,6 +88,15 @@ const STDERR_LIMIT = 64 * 1024
 const STDERR_TAIL = 600
 const WRITE_QUEUE_LIMIT = 64 * 1024 * 1024
 let writeQueueLimit = WRITE_QUEUE_LIMIT
+/** The share of the limit, and the time held up, from which a backlog is worth a line in the log. */
+const BACKLOG_WARN_SHARE = 0.25
+const BACKLOG_WARN_MS = 30_000
+let backlogWarnMs = BACKLOG_WARN_MS
+
+/** Tests only: how long a queue may be held up before it is reported (`undefined` restores the default). */
+export function setBacklogWarnMs(next: number | undefined): void {
+  backlogWarnMs = next ?? BACKLOG_WARN_MS
+}
 
 /** Tests only: how much an agent may leave unread before it is ended (`undefined` restores the limit). */
 export function setWriteQueueLimit(next: number | undefined): void {
@@ -233,7 +260,13 @@ export class AgentProcess {
   private stderrDiagnostic?: string
   private queue: string[] = []
   private queued = 0
+  /** The most `queued` has been. */
+  private queuedMax = 0
   private blocked = false
+  /** When stdin first refused more, since the queue was last empty. */
+  private blockedSince?: number
+  /** This pile was reported; cleared once the queue has emptied. */
+  private backlogSaid = false
   /** What it left unread passed the limit: it is being ended, and nothing more is written to it. */
   private stalled = false
   private exitCode: number | null = null
@@ -322,6 +355,8 @@ export class AgentProcess {
     if (this.blocked) {
       this.queue.push(line)
       this.queued += line.length
+      if (this.queued > this.queuedMax) this.queuedMax = this.queued
+      if (!this.backlogSaid) this.checkBacklog()
       if (this.queued > writeQueueLimit) {
         // Told apart from a kill someone asked for: the turn's note names what happened.
         this.reason ??= 'stalled'
@@ -333,7 +368,24 @@ export class AgentProcess {
       }
       return
     }
-    this.blocked = !this.child.stdin.write(line)
+    if (!this.child.stdin.write(line)) this.block()
+  }
+
+  private block(): void {
+    this.blocked = true
+    this.blockedSince ??= performance.now()
+  }
+
+  /** Only reached while a write waits in the queue, so a process that reads as fast as Latch writes pays nothing for it. */
+  private checkBacklog(): void {
+    const blockedMs = performance.now() - (this.blockedSince ?? performance.now())
+    if (this.queued <= writeQueueLimit * BACKLOG_WARN_SHARE && blockedMs < backlogWarnMs) return
+    this.backlogSaid = true
+    try {
+      this.spec.backlog?.({ queued: this.queued, limit: writeQueueLimit, blockedMs: Math.round(blockedMs) })
+    } catch {
+      /* Diagnostics never stop a write. */
+    }
   }
 
   /** `stop`: end stdin, then SIGTERM, then SIGKILL the group. `kill` skips stdin. Resolves once the process is gone. */
@@ -416,7 +468,12 @@ export class AgentProcess {
     while (!this.blocked && this.queue.length) {
       const line = this.queue.shift()!
       this.queued -= line.length
-      this.blocked = !this.child.stdin.write(line)
+      if (!this.child.stdin.write(line)) this.block()
+    }
+    // It took everything: a pile that builds from here is a new one, and is reported again.
+    if (!this.blocked) {
+      this.blockedSince = undefined
+      this.backlogSaid = false
     }
   }
 
@@ -516,6 +573,7 @@ export class AgentProcess {
       ...(this.cause ? { cause: this.cause } : {}),
       ...(this.spawnError ? { error: this.spawnError } : {}),
       ...(this.noise ? { noise: this.noise } : {}),
+      ...(this.queuedMax ? { queuedMax: this.queuedMax } : {}),
     }
     this.queue = []
     this.queued = 0
