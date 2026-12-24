@@ -9,8 +9,6 @@ import {
   GENERATIVE_UI_GUIDE,
   PLUGIN_CREATION_GUIDE,
   LADDER_MODE,
-  MAX_MODEL_FALLBACKS,
-  MODEL_WIRES,
   isRetiredAgentPreset,
   modelIdKey,
   onModelChoice,
@@ -56,7 +54,7 @@ import {
   suggestedQuestions,
   type AgentAsk,
 } from './questions.ts'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { constants, realpathSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
@@ -65,7 +63,7 @@ import { harnessPromptSource } from './prompt-source.ts'
 import { terminalResumeCommand, terminalResumeSupported } from './terminal-resume.ts'
 import { lstat, mkdir, mkdtemp, open, realpath, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { isAbsolute, join, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type {
   AgentBrief,
@@ -99,7 +97,6 @@ import type {
   CatalogueRead,
   ToolDecision,
   UnknownResult,
-  UnrecognizedRequests,
 } from '@latch-code/protocol'
 import {
   AppError,
@@ -165,7 +162,6 @@ import {
   catalogueReadOf,
   declaredThinking,
   gatewayThinkingLevels,
-  MAX_START_CHOICES,
   modelListCatalogue,
   serviceDeclarationHash,
   shownCatalogue,
@@ -189,7 +185,6 @@ import {
   type CodexModels,
 } from './codex-models.ts'
 import { hooksReport } from './wires/codex-hooks.ts'
-import { GENERATED_IMAGE_BYTES } from './wires/codex-images.ts'
 import { COMPACT as CODEX_COMPACT } from './wires/codex.ts'
 import { buildGatewayCatalog } from './gateway-catalog.ts'
 import { locateProgram, readQuotaCommand, runPresetProgram } from './login.ts'
@@ -257,7 +252,7 @@ import type {
   SubagentCallAction,
   ToolDenial,
 } from './profiles/index.ts'
-import type { GatewayModelValues, GatewayPlace, HarnessProfile, HistoryImportRule } from './profiles/types.ts'
+import type { GatewayPlace, HarnessProfile, HistoryImportRule } from './profiles/types.ts'
 import { fingerprintProjectConfig, type ProjectConfig } from './project-config.ts'
 import {
   AUTH_STATUS_METHOD,
@@ -351,7 +346,6 @@ import {
   LOAD_MS,
   newCapture,
   sessionBusy,
-  type Capture,
 } from './history.ts'
 import { listPiSessions, piProjectTrust, readPiHeader, readPiSession, type PiPlace } from './pi-store.ts'
 import {
@@ -363,933 +357,127 @@ import {
   type AntigravityStorePlace,
 } from './antigravity-store.ts'
 import { isAntigravityBackgroundToolCall } from './profiles/subagent-calls.ts'
-import {
-  createAcpStore,
-  emptyAcpState,
-  type AcpReceipt,
-  type AcpRecord,
-  type AcpState as AcpStateOf,
-  type AcpStore,
-  type AcpTask as AcpTaskOf,
-  type StartChoice,
-} from './store.ts'
+import { createAcpStore, emptyAcpState, type AcpReceipt, type AcpRecord, type AcpStore, type StartChoice } from './store.ts'
 import { editableRow, editableSubagent, type RowDraft, type StoredRow } from './rows.ts'
 import type { AccountBindingRecord, AgentHealth, AgentRecord, ResolvedOptions } from './types.ts'
-import { Telemetry, type ProcessPurpose, type SessionOpening } from './telemetry.ts'
+import { Telemetry, type ProcessPurpose } from './telemetry.ts'
 import { ProtocolTrace } from './wires/trace.ts'
 import { assertVersion, compareVersions, knownVersion } from './version.ts'
-
-interface RowSnapshot {
-  revision: number
-  /** The stored rows, and as readers see them: the same array unless a live subagent can be stopped (`stopsKey`). */
-  rows: readonly StoredRow[]
-  stopsKey: string
-  shown: readonly StoredRow[]
-}
-
-/** What `detail` keeps between reads until the session's static revision moves. */
-type DetailStaticFields = Pick<
-  DriverTaskDetail,
-  'usageReport' | 'contextEvents' | 'commands' | 'skills' | 'skillsTruncated' | 'plan' | 'config' | 'startChoices' | 'contextCleared'
->
-
-type AcpTask = AcpTaskOf<StoredRow>
-type AcpState = AcpStateOf<StoredRow>
-
-export const CLIENT_VERSION = '0.1.0'
-const CANCELLED_OUTCOME = { outcome: { outcome: 'cancelled' } }
-/** The requests that put an agent session on a process, as the log names them. */
-const SESSION_OPENINGS: Readonly<Record<string, SessionOpening>> = {
-  'session/new': 'new',
-  'session/resume': 'resumed',
-  'session/load': 'loaded',
-  [FORK_METHOD]: 'forked',
-  [CARRY_METHOD]: 'carried',
-}
-/** A read of the catalogue says nothing worth a long wait: it fails as 「没查到」 and the draft can still start. */
-const READ_TIMEOUT_MS = 20_000
-/** Adding to a turn is answered at once or not at all: past this its result is unknown. */
-const STEER_TIMEOUT_MS = 30_000
-/** A read of the harness's own configured start mode holds up a start: past this the start keeps the strictest mode. */
-const CLI_START_MODE_TIMEOUT_MS = 5_000
-// An idle pool target, never a reason to reject or interrupt a turn.
-const PROCESS_POOL_TARGET = 8
-const MAX_CUSTOM_MODELS = 32
-const MAX_CUSTOM_MODEL = 256
-const COMMAND_NAME_LIMIT = 200
-const QUEUE_MESSAGE_LIMIT = 200
-/** Updates that are the turn's output: the request they answer has left the Harness's queue. */
-const QUEUE_ENDS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan', 'plan_update'])
-const UNRECOGNIZED_METHOD_LIMIT = 200
-/** Snapshot delay after any change other than a running call's output. */
-const WRITE_DELAY_MS = 150
-/** Snapshot delay while only running calls' output changed: a restart marks such a call's result unknown either way. */
-const PROGRESS_WRITE_DELAY_MS = 2_000
-/**
- * How long an open reply may wait for the write that saves it, at least: longer when the last write was slow, so
- * saving a reply never takes more than about a twentieth of the time it streams, and never longer than the most.
- */
-const DRAFT_WRITE_DELAY_MS = 2_000
-const DRAFT_WRITE_DELAY_MOST_MS = 30_000
-/** Plans an agent may name by ID in one turn (`plan_update`); one past them is not taken. */
-const PLANS_PER_TURN = 16
-/** How often a running call's output alone moves the session's revision and notifies the Host. */
-const OUTPUT_NOTIFY_MS = 125
-/** Fields of a tool update that only carry its output (and its running status). */
-const OUTPUT_FIELDS: ReadonlySet<string> = new Set(['sessionUpdate', 'toolCallId', 'status', 'content', 'rawOutput'])
-const UNRECOGNIZED_METHODS = 8
-const UNRECOGNIZED_PARAMS_LIMIT = 2000
-
-/** The agent process of one session (or of a removed session being deleted) and what `initialize` reported. */
-interface Live {
-  /** Latch task this process serves; also names its private temporary directory. */
-  key: string
-  /**
-   * The definition this process runs as when it is not this one (`AcpRecord.account`): what it reports of a login or
-   * limits is that account's, never this definition's.
-   */
-  account?: string
-  /** Started by `warm` and not yet used by a turn: its failures do not count toward the Harness's crash pause. */
-  warmOnly?: true
-  /**
-   * It has said how its own login stands in ACP's way, in a state Latch can read (an answer to `auth/status` or an
-   * `auth/status_update`): from then on nothing is inferred from what its sessions do. Announcing the query is not
-   * that, since the answer may be a state Latch does not know, an error or nothing.
-   */
-  statedLogin?: true
-  /** The ACP session that actually received render_ui when it bound on this process. */
-  uiSession?: string
-  wire: AgentWire
-  commandCache?: { directory: string; confirmed: Confirmed; ordinal: number; plugins?: HarnessPluginReport }
-  initialized: boolean
-  /** When its start began, in clock milliseconds, and how long it took to the end of its handshake. */
-  startedAt: number
-  handshakeMs?: number
-  /** Its protocol trace, where the owner turned tracing on (`AcpAgentOptions.protocolTrace`). */
-  trace?: ProtocolTrace
-  /** Attachment input went to the wire, even if its acknowledgment was lost and no message records it. */
-  receivedAttachments?: true
-  /** What the agent's answer to initialize said beside ACP's fields, for a profile that reads it (Grok's models). */
-  startMeta?: unknown
-  capabilities: {
-    resume: boolean
-    /** `session/list`, which only bringing in an earlier session uses. */
-    list: boolean
-    load: boolean
-    delete: boolean
-    close: boolean
-    additionalDirectories: boolean
-    images: boolean
-    embeddedContext: boolean
-    /** `_session/steering` adds text to a running turn. */
-    steer: boolean
-    steerAttachments: boolean
-    /** The agent logs out when asked. */
-    logout: boolean
-    /** The agent announced that it pushes `_auth/status_update` (`_meta.authStatus`). */
-    authStatus: boolean
-  }
-  authMethods: Array<{ name: string; description?: string }>
-  agentVersion?: string
-  /**
-   * ACP session → Latch task. Updates for unbound sessions, including the replay of a session's own load, are discarded,
-   * except an in-flight bind's command report and the replay of an earlier session being brought in (`capture`).
-   */
-  sessions: Map<string, string>
-  /** Only during a bind. A new session's ACP ID is known only when its setup request answers. */
-  openingCommands?: {
-    sessionId?: string
-    reports: Map<string, SessionCommand[]>
-    skills?: Map<string, { skills?: SessionSkill[]; skillsTruncated?: true; plugins?: HarnessPluginReport }>
-    onReport?: (sessionId: string) => void
-  }
-  /** Reports from the process-local permission service, including sessions not yet bound by their ACP response. */
-  processModes?: Map<string, string>
-  /** Dedicated to exactly one text-only consultation; its successor must spawn again. */
-  consultationRun?: string
-  consultationExecution?: string
-  consultationSessions?: Set<string>
-  launchMode?: string
-  /** The `session/load` of an agent's earlier session, whose replay is kept while it runs. */
-  capture?: Capture
-  /** Subagent sessions the agent announced on a bound session, by their ACP session. */
-  children: Map<string, Child>
-  /** The MCP servers of Latch's each session was given, by ACP session, for a profile that removes them (`mcpRemoval`). */
-  latchMcp?: Map<string, string[]>
-  idleTimer?: NodeJS.Timeout
-  /** For choosing which idle process to stop when the process limit is reached. */
-  lastUsed: number
-  /** Methods already recorded in the transcript while no turn was running. */
-  unrecognizedMethods?: Set<string>
-  /** Lines of requests the profile answered before the process's session was recorded, written in once it is. */
-  heldNotes?: string[]
-  /** The process's token to the Host's gateway, for a session on a route; revoked when the process ends. */
-  gateway?: ModelGatewayLease
-  gatewayMeta?: Record<string, unknown>
-  /**
-   * The token of the session's `latch-browser` server to the Host's tool gateway: a fresh one each time the session is
-   * opened, resumed, loaded or forked on a process; revoked when the next is issued, when the process ends and when the
-   * turn is stopped its calls end.
-   */
-  tools?: ToolGatewayLease
-  /** The tokens of the session's own MCP servers' `latch-mcp` bridges on this process, renewed as `tools` is. */
-  mcp?: McpServerLease[]
-  /** Last parent transcript progress observed at turn settlement (`reactiveSubagentWakeup`), used as baseline for late wakeups. */
-  lastParentTurn?: AntigravityParentTurnProgress
-}
-
-/** How long 读取 of a harness's own MCP servers waits: the harness starts each one, `npx` downloads included. */
-const MCP_READ_MS = 60_000
-/** A harness is asked for its limits no more often than this, however many sessions open or turns end. */
-const QUOTA_ASK_FLOOR_MS = 5 * 60_000
-const QUOTA_ASK_TIMEOUT_MS = 15_000
-/** What someone looking finds known this recently is not asked again. */
-const QUOTA_FRESH_MS = 5 * 60_000
-/** Reads for someone looking start no more often than this; a person's 重试 no more often than the second. */
-const QUOTA_LOOK_FLOOR_MS = 60_000
-const QUOTA_RETRY_FLOOR_MS = 10_000
-/** One read for someone looking, a process's start included. */
-const QUOTA_LOOK_MS = 30_000
-/** After the harness said no plan limits apply (or that it cannot say), someone looking does not ask again this soon. */
-const QUOTA_NONE_MS = 30 * 60_000
-
-/** Why a Latch MCP server did not start, as the session says it. */
-const MCP_FAILURE_TEXT: Readonly<Record<McpStartFailure, string>> = {
-  'spawn-failed': '命令无法启动',
-  exited: '进程已退出',
-  timeout: '30 秒内没有完成初始化',
-  protocol: '它的回答不是 MCP',
-  'list-failed': '没有列出工具',
-  'output-too-large': '输出过大',
-  'auth-required': '需要登录（尚未实现）',
-  unreachable: '无法连接',
-  refused: 'Latch 没有连接这个地址',
-}
-
-interface Segment {
-  codexPhase?: Message['codexPhase']
-  id: string
-  text: string
-  reasoning: string
-  acpMessageId?: string
-  /** When its first chunk arrived, in clock milliseconds. */
-  createdAt: number
-  reasoningTimer: ReasoningTimer
-}
-
-/** Keep at most the base64 payload of eight full-size pictures awaiting the Host's serial writer. */
-const PENDING_IMAGE_BYTES = 8 * Math.ceil(GENERATED_IMAGE_BYTES / 3) * 4
-const IMAGE_BACKLOG = '图片未保存：等待写入的图片过多，请稍后重试'
-
-interface Run {
-  /** This first prompt depends on the Host's conversation reference tool. */
-  needsToolGateway?: true
-  /** Host reauthorization for this one delegated turn. Never saved or inherited by the next prompt. */
-  authorizeConsultation?: () => void
-  recordConsultationGuard?: CreateTaskInput['recordConsultationGuard']
-  /** `TaskSummary.runId` once the turn is recorded; a cancel naming another run leaves this one alone. */
-  id: string
-  /** `finishTurn` has written how this turn ended into the session (status, outcome and notes): nothing may end it again. */
-  outcomeRecorded?: true
-  /** The turn's end has been counted and given its `turn-end` line, by `finishTurn` or by the guard: never twice. */
-  endReported?: true
-  taskId: string
-  seq: number
-  prompt: string
-  /** Host-proven current user text, before file references, seed and brief; absent after unproven SDK input. */
-  userText?: string
-  /** Host execution-side guide for this turn only. */
-  turnGuide?: string
-  attachments?: AttachmentRef[]
-  attachmentController?: AbortController
-  sensitiveOutput?: boolean
-  pendingImageBytes?: number
-  imageChain?: Promise<void>
-  live?: Live
-  acpSessionId?: string
-  /** session/prompt was written; updates from now on belong to this turn. */
-  sent: boolean
-  cancelRequested: boolean
-  activity: NonNullable<DriverTaskDetail['activity']>
-  /** From the prompt to the turn's end, with the approval wait. */
-  clock: RunClock
-  /** The user message of this turn, once recorded; it carries the turn's times when the turn ends. */
-  userMessageId?: string
-  /** The last change of visible output, in clock milliseconds. */
-  lastOutputAt?: number
-  /** The first one. */
-  firstOutputAt?: number
-  /** Asks this turn has put to the person. */
-  approvalsAsked?: number
-  /** The last sign of life: anything the agent sent about this session, or the start of a phase. */
-  lastEventAt: number
-  /** The call the `tool` phase names. */
-  runningTool?: ToolState
-  /** Why the turn ended, when its process did. */
-  end?: RunEnd['reason']
-  /** Questions this turn has put to the person and still waits on: a stop, cancel_request, or the turn's end withdraws them. */
-  asking?: Set<{ controller: AbortController; rpcId?: RpcId; nonBlocking?: boolean }>
-  /** The note that says why the turn failed, and the error's code, so a client offers the next step that fits. */
-  failure?: { note: string; code: string }
-  unrecognized?: UnrecognizedRequests
-  /** Methods already recorded in the transcript for this turn. */
-  unrecognizedMethods?: Set<string>
-  segment?: Segment
-  /** A tool or another item can settle the visible row before Codex finishes that item. Scoped to this turn. */
-  openCodexRows?: Map<string, { index: number; id: string }>
-  graceTimer?: NodeJS.Timeout
-  /** System notes appended once the turn settles, after its last reply. */
-  notes: string[]
-  /** Background subagents still running while `session/prompt` waits or after `end_turn` (`reactiveSubagentWakeup`). */
-  awaitingSubagents?: number
-  /** Non-subagent background tools (`run_workflow`, backgrounded `run_command`, `swarm add`) launched per wakeup wave. */
-  awaitingBackgroundTools?: Map<string, { wave: number; label: string }>
-  /** Byte size of the parent Antigravity transcript before this turn, scoping `invoke_subagent` recovery to this turn. */
-  parentLogStartOffset?: number
-  /** Per-run Antigravity store cache shared across in-prompt polling, settlement and reactive waits. */
-  subagentPlace?: AntigravityStorePlace
-  /** Active in-prompt poller syncing Antigravity subagent transcripts while `session/prompt` stays open. */
-  subagentPollTimer?: NodeJS.Timeout
-  subagentPollInFlight?: boolean
-  /** Last time the parent emitted visible output or a non-subagent tool call while `session/prompt` was open. */
-  subagentLastParentAt?: number
-  /** True once the turn's `session/prompt` request has resolved, stopping in-prompt subagent polling. */
-  promptSettled?: boolean
-  reactivePhase?: boolean
-  /** True when this run was re-entered automatically from an unsolicited reactive wakeup after an idle gap. */
-  reactiveOnly?: boolean
-  reactiveBaselineMs?: number
-  wakeupEventAt?: number
-  wakeupWave?: number
-  lastWakeupKind?: 'thought' | 'tool' | 'text'
-  wakeupTurnEnded?: boolean
-  wakeReactiveWait?: () => void
-  /** In-flight or accepted additions sent since the last visible output. A definite refusal removes only its own ID. */
-  steersSinceOutput?: Set<string>
-  /** Active `session/prompt` handoff state for harnesses whose concurrent `session/prompt` steers the turn (`promptSteer`). */
-  promptTurn?: PromptTurn
-  /** Gateway requests of the process when the prompt was sent, for a session on a route. */
-  gatewayMark?: number
-  /**
-   * The row that reports the agent retrying a model call, and what it says. `pending` while the reply it cut off is still
-   * live: the row goes after that reply, once the agent drops it to generate it again or it settles.
-   */
-  retry?: { id: string; interrupted: boolean; pending?: boolean; reason?: string; attempt?: { attempt: number; of: number } }
-  /** The Harness says the person waits in its service's queue (`RunLive.harnessQueue`); gone at the turn's first output. */
-  queue?: { position?: number; message?: string }
-  /** The session's tokens before this turn, and this turn's as the Harness reported them (`TurnStats.usage`). */
-  tokens?: {
-    base?: TokenUsage
-    sessionBase?: TokenUsage
-    startedAtZero?: boolean
-    total?: TokenUsage
-    turn?: TokenUsage
-    stream?: { outputTokens: number; ms: number }
-    scope?: 'session' | 'turn'
-  }
-  /** The model calls of this turn that the agent reported one by one (`HarnessProfile.callUsage`), summed; `unknown` once a sum is not exact. */
-  calls?: TurnTokens | 'unknown'
-  /** What the Harness said the session's login had cost when the turn began, for the turn's own part. */
-  costBase?: { amount: number; currency: string }
-  /** Ended because the Host itself is stopping (before `close()` runs), never a person's cancel. */
-  hostStopped?: true
-  done: Promise<void>
-  resolveDone(): void
-}
-
-interface Permission {
-  approval: Approval
-  /** When it was asked, in clock milliseconds. */
-  askedAt: number
-  live: Live
-  rpcId: RpcId
-  taskId: string
-  tool: ToolState
-  /** Asked by this subagent: its call is a step of the subagent's row. */
-  child?: Child
-  /** Asked after its turn ended: the session's status once nothing waits. */
-  statusAfter?: TaskStatus
-  /** Everything the agent offered; only `visible` options can be chosen. */
-  options: PermissionOption[]
-  visible: PermissionOption[]
-  claimed: boolean
-  answer(result: unknown): void
-  fail(error: Error): void
-}
-
-/**
- * A turn of a harness whose concurrent `session/prompt` steers it (`promptSteer`): the request that owns the rest of the
- * turn, and the handoff to the next one while it is pending.
- */
-interface PromptTurn {
-  current: Promise<unknown>
-  /** Called by the wire with an owning request's answer, before it handles anything the agent wrote after it. */
-  superseded?: (result: unknown) => void
-  /** Settles once a pending handoff decided which request owns the turn; a later addition waits for it. */
-  handoff?: Promise<void>
-  /** What the superseded requests reported, counted with the turn's own answer. */
-  usage?: TurnTokens
-  settled?: boolean
-}
-
-type Settled = { ok: true; value: unknown } | { ok: false; error: unknown }
-
-interface Binding {
-  live: Live
-  acpSessionId: string
-}
-
-/**
- * What a new process would launch: `hash` covers the project configuration, `definitionHash` only the definition. The
- * session's own parts the hash also covers come with it, so a process started from it is checked against all of them.
- */
-interface Launch {
-  command: string
-  hash: string
-  definitionHash: string
-  launchMode?: string
-  folders?: LaunchFolders
-  route?: ModelRoute
-  /** The other account's ID; absent for this definition. */
-  account?: string
-}
-
-/** The launch on record for a session, stored with it when it started. */
-interface Confirmed {
-  launchHash?: string
-  definitionHash?: string
-  launchMode?: string
-  /** The definition the session runs as when it is not the owner (`AcpRecord.account`), which the launch covers. */
-  account?: string
-  /** The other folders the agent receives, which the launch covers. */
-  folders?: LaunchFolders
-  /** The gateway route the launch covers. */
-  route?: ModelRoute
-}
-
-/** A previewed launch: its definition part, and the folders it passes (`''` for none). */
-interface Previewed {
-  definitionHash: string
-  folders: string
-}
-
-/** The project a new session works in, as it records it. */
-interface Scope {
-  workspaceId: string
-  /** Every folder of the session in order, as the Host registered them; `[0]` is at `cwd`. */
-  folders: ProjectFolder[]
-  /** The folders the agent receives besides `cwd`; absent when there are none. */
-  passed?: LaunchFolders
-}
-
-/** A mode change Latch requested and is waiting on; the agent's reports meanwhile are measured against `allowed`. */
-interface ModeChange {
-  /** The mode being left and the one requested. */
-  allowed: Array<string | undefined>
-  /** Last mode the agent reported while the change was open, including in its response. */
-  reported?: string
-}
-
-/** An earlier session of the agent, loaded on a process of its own for a preview or an adoption. */
-interface ExternalLoad {
-  /** The process's key. */
-  key: string
-  place: ExternalSessionPlace
-  scope: Scope
-  launch: Launch
-  load: ExternalSessionLoad
-}
-
-interface Adopted {
-  sessionId: string
-  launchHash: string
-  messageCount: number
-  droppedBefore: number
-}
-
-const TASK_ID = /^task-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
-
-/** Recorded, and shown, as the observed mode when the agent stops reporting a mode it reported before. */
-const UNREPORTED_MODE = '未报告'
-/**
- * The ACP tool kinds that only look: in 只看不改 these are all a subagent may be allowed. Any other kind, `other`, a
- * missing one or one Latch does not know may change something, so it is refused as edits and commands are.
- */
-const LOOKING_KINDS = new Set(['read', 'search', 'think', 'fetch'])
-
-/** ACP's names for the parts as `TokenUsage` names them; a part that was not reported stays out. */
-function tokenUsage(reported: TurnTokens): TokenUsage {
-  return {
-    inputTokens: reported.inputTokens,
-    outputTokens: reported.outputTokens,
-    ...(typeof reported.cachedReadTokens === 'number' ? { cacheReadTokens: reported.cachedReadTokens } : {}),
-    ...(typeof reported.cachedWriteTokens === 'number' ? { cacheWriteTokens: reported.cachedWriteTokens } : {}),
-    ...(typeof reported.thoughtTokens === 'number' ? { reasoningTokens: reported.thoughtTokens } : {}),
-  }
-}
-
-/** Two model calls' counts as one: a part is kept only when both reported it. Undefined when a sum is not exact. */
-function addCallTokens(a: TurnTokens | undefined, b: TurnTokens): TurnTokens | undefined {
-  if (!a) return exactTokens(b) ? b : undefined
-  const both = (x: number | null | undefined, y: number | null | undefined) =>
-    typeof x === 'number' && typeof y === 'number' ? { value: x + y } : undefined
-  const read = both(a.cachedReadTokens, b.cachedReadTokens)
-  const write = both(a.cachedWriteTokens, b.cachedWriteTokens)
-  const thought = both(a.thoughtTokens, b.thoughtTokens)
-  const sum: TurnTokens = {
-    inputTokens: a.inputTokens + b.inputTokens,
-    outputTokens: a.outputTokens + b.outputTokens,
-    ...(read ? { cachedReadTokens: read.value } : {}),
-    ...(write ? { cachedWriteTokens: write.value } : {}),
-    ...(thought ? { thoughtTokens: thought.value } : {}),
-  }
-  return exactTokens(sum) ? sum : undefined
-}
-
-/** Every count whole and within what a number holds exactly, so a sum of them survives the store's schema. */
-function exactTokens(tokens: TurnTokens): boolean {
-  const parts = [tokens.inputTokens, tokens.outputTokens, tokens.cachedReadTokens, tokens.cachedWriteTokens, tokens.thoughtTokens]
-  return parts.every(value => value == null || (Number.isSafeInteger(value) && value >= 0))
-}
-
-const TOKEN_PARTS = ['cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens'] as const
-
-function precedesTokens(earlier: TokenUsage, later: TokenUsage): boolean {
-  return (
-    earlier.inputTokens <= later.inputTokens
-    && earlier.outputTokens <= later.outputTokens
-    && TOKEN_PARTS.every(part => earlier[part] === undefined || later[part] === undefined || earlier[part] <= later[part])
-  )
-}
-
-function combineTokens(a: TokenUsage, b: TokenUsage | undefined, sign: 1 | -1): TokenUsage {
-  // Counts stay whole and finite whatever an agent said: a session total of Infinity would be stored as null, which the
-  // store's schema then refuses, and the Harness's sessions would no longer open.
-  const at = (value: number) => (Number.isFinite(value) ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.round(value))) : 0)
-  const usage: TokenUsage = {
-    inputTokens: at(a.inputTokens + sign * (b?.inputTokens ?? 0)),
-    outputTokens: at(a.outputTokens + sign * (b?.outputTokens ?? 0)),
-  }
-  // A part is known only when both sides reported it (or there is no other side).
-  for (const part of TOKEN_PARTS)
-    if (a[part] !== undefined && (!b || b[part] !== undefined)) usage[part] = at(a[part] + sign * (b?.[part] ?? 0))
-  return usage
-}
-
-const addTokens = (base: TokenUsage | undefined, turn: TokenUsage) => combineTokens(turn, base, 1)
-const subtractTokens = (total: TokenUsage, base: TokenUsage | undefined) => combineTokens(total, base, -1)
-
-function digest(value: unknown): string {
-  return createHash('sha256').update(JSON.stringify(value)).digest('hex')
-}
-/** How long a turn waits for its browser calls to settle: the broker's 5 s for the desktop app, and a margin. */
-const TOOL_SETTLE_MS = 7_000
-
-function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-/** An agent's error as it said it, without the JSON-RPC class every internal error starts with: 「Internal error: …」. */
-function agentErrorText(error: RpcError): string {
-  if (error.code !== RPC.internal) return error.message
-  const rest = /^Internal error:\s*(\S[\s\S]*)$/u.exec(error.message)?.[1]
-  return rest ?? error.message
-}
-
-/**
- * The agent's service refused the session's own record, as it does for one written under another login: Codex's
- * encrypted reasoning (`invalid_encrypted_content`), Claude's thinking signatures. Read from the raw error, before
- * redaction or clipping.
- */
-const NATIVE_HISTORY_REJECTED = /invalid_encrypted_content|invalid [`'"]?signature[`'"]? in [`'"]?thinking[`'"]? block/iu
-
-function nativeHistoryRejected(error: RpcError): boolean {
-  const data = isObject(error.data) ? (error.data as Record<string, unknown>) : undefined
-  return [error.message, data?.message, data?.details].some(
-    text => typeof text === 'string' && NATIVE_HISTORY_REJECTED.test(text.slice(0, 20_000)),
-  )
-}
-
-function codeOf(error: unknown): string | undefined {
-  return error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined
-}
-
-const REVIEW_STATUS: Record<string, 'approved' | 'denied' | 'timed-out' | 'aborted'> = {
-  approved: 'approved',
-  denied: 'denied',
-  timedOut: 'timed-out',
-  aborted: 'aborted',
-}
-
-/**
- * The verdict of a review the harness reported: the status in the event it attached, else what a completed report says
- * (failed says only that it was not approved). Undefined while it runs.
- */
-function reviewVerdict(state: ToolState): 'approved' | 'denied' | 'timed-out' | 'aborted' | 'unknown' | undefined {
-  for (const raw of [state.rawOutput, state.rawInput]) {
-    const review = typeof raw === 'object' && raw !== null ? (raw as { review?: unknown }).review : undefined
-    const status = typeof review === 'object' && review !== null ? (review as { status?: unknown }).status : undefined
-    if (typeof status === 'string' && Object.hasOwn(REVIEW_STATUS, status)) return REVIEW_STATUS[status]
-  }
-  if (state.status === 'completed') return 'approved'
-  return state.status === 'failed' ? 'unknown' : undefined
-}
-
-/** A draft's choices as a start may carry them: each option once, IDs and values as a session's `config` bounds them. */
-function checkedStartConfig(config: unknown): Array<{ configId: string; value: string }> {
-  if (config === undefined) return []
-  const invalid = () => new AppError(400, 'config-value-invalid', '开始前选的设置无效')
-  if (!Array.isArray(config) || config.length > MAX_START_CHOICES) throw invalid()
-  const seen = new Set<string>()
-  return config.map((entry: unknown) => {
-    const { configId, value } = (entry ?? {}) as Record<string, unknown>
-    if (typeof configId !== 'string' || !configId || configId.length > 128 || typeof value !== 'string' || value.length > 1024)
-      throw invalid()
-    if (seen.has(configId)) throw invalid()
-    seen.add(configId)
-    return { configId, value }
-  })
-}
-
-const WIRES = new Set<unknown>(MODEL_WIRES)
-/** How many of a service's models may each name what they fall back to in one session's route. */
-const MAX_ROUTE_FALLBACK_MODELS = 64
-
-/** The value of `option` that is `model`: the same ID, else the same model under the agent's spelling of it. */
-function listedModel(option: SessionConfigOption, model: string): string | undefined {
-  return (
-    option.options.find(item => item.value === model)?.value
-    ?? option.options.find(item => modelIdKey(item.value) === modelIdKey(model) || modelIdKey(item.name) === modelIdKey(model))?.value
-  )
-}
-
-/**
- * The model choices of a session on a route: only models the gateway forwards. An agent given its model by name at
- * launch (`launch`) takes any of the service's models, whatever it lists itself; one that narrows its own list to the
- * gateway's (`providers`) keeps those of its options the service has, under its own values.
- */
-function routedOptions(
-  options: SessionConfigOption[],
-  served: readonly string[],
-  via: 'launch' | 'providers',
-  values?: GatewayModelValues,
-  wire?: ModelRoute['wire'],
-): SessionConfigOption[] {
-  const keys = new Set(served.map(modelIdKey))
-  return options.map(option => {
-    if (option.category !== 'model') return option
-    const kept =
-      via === 'launch'
-        ? served.slice(0, 500).flatMap(id => {
-            const value = values?.value(id, wire) ?? id
-            const reported = option.options.find(item => item.value === value)
-            return values?.reportedOnly && !reported ? [] : [{ ...reported, value, name: clip(id, 200) }]
-          })
-        : option.options.filter(item => keys.has(modelIdKey(item.value)) || keys.has(modelIdKey(item.name)))
-    return { ...option, options: kept }
-  })
-}
-
-/** The variable a `launch` route's token goes in for a session speaking `wire`. */
-function tokenEnvOf(gateway: Extract<NonNullable<HarnessProfile['gateway']>, { via: 'launch' }>, wire: ModelRoute['wire']): string {
-  return gateway.tokenEnvByWire?.[wire] ?? gateway.tokenEnv
-}
-
-/** The Host's route as a driver keeps it: only routing fields, each bounded. */
-function checkedRoute(route: unknown): ModelRoute | undefined {
-  if (route === undefined) return undefined
-  const { providerId, model, wire, upstream, origin, fallbacks } = (route ?? {}) as Record<string, unknown>
-  const text = (value: unknown, max: number): value is string => typeof value === 'string' && value.length > 0 && value.length <= max
-  const invalid = () => new AppError(400, 'model-route-invalid', '模型服务的转发设置无效')
-  if (
-    !text(providerId, 128)
-    || !text(model, 200)
-    || !WIRES.has(wire)
-    || (upstream !== undefined && !WIRES.has(upstream))
-    || !text(origin, 300)
-  )
-    throw invalid()
-  // 「出错时改用」 as the Host fixed it for this session: bounded, and only routing fields.
-  let checked: NonNullable<ModelRoute['fallbacks']> | undefined
-  if (fallbacks !== undefined) {
-    if (typeof fallbacks !== 'object' || fallbacks === null || Array.isArray(fallbacks)) throw invalid()
-    const entries = Object.entries(fallbacks as Record<string, unknown>)
-    if (entries.length > MAX_ROUTE_FALLBACK_MODELS) throw invalid()
-    checked = {}
-    for (const [name, list] of entries) {
-      if (!text(name, 200) || !Array.isArray(list) || list.length === 0 || list.length > MAX_MODEL_FALLBACKS) throw invalid()
-      checked[name] = list.map(item => {
-        const candidate = (item ?? {}) as Record<string, unknown>
-        if (
-          !text(candidate.providerId, 128)
-          || !text(candidate.model, 200)
-          || !WIRES.has(candidate.upstream)
-          || !text(candidate.origin, 300)
-        )
-          throw invalid()
-        return {
-          providerId: candidate.providerId,
-          model: candidate.model,
-          upstream: candidate.upstream as ModelRoute['wire'],
-          origin: candidate.origin,
-        }
-      })
-    }
-  }
-  return {
-    providerId,
-    model,
-    wire: wire as ModelRoute['wire'],
-    origin,
-    ...(upstream !== undefined ? { upstream: upstream as ModelRoute['wire'] } : {}),
-    ...(checked && Object.keys(checked).length ? { fallbacks: checked } : {}),
-  }
-}
-
-/** A session's route as its summary shows it: the service and model chosen, and what that model falls back to. */
-function routeSummary(route: ModelRoute): NonNullable<DriverTaskSummary['modelRoute']> {
-  const fallbacks = route.fallbacks?.[route.model]
-  return {
-    providerId: route.providerId,
-    model: route.model,
-    ...(fallbacks?.length ? { fallbacks: fallbacks.map(item => ({ providerId: item.providerId, model: item.model })) } : {}),
-  }
-}
-
-/** A fork's position, as a creation's payload names it. */
-function codexMemberTurnHash(memberId: string, childTurnId: string): string {
-  return sha256Hex(JSON.stringify([memberId, childTurnId]))
-}
-
-/** The Host's name for a new session, when it gives one (`CreateTaskInput.title`), at most as long as its own record keeps. */
-function hostTitle(input: { title?: unknown }): string | undefined {
-  return typeof input.title === 'string' && input.title.trim() ? input.title.slice(0, 120) : undefined
-}
-
-function forkKey(fork: unknown): { taskId: unknown; upToMessageId: unknown } {
-  const { taskId, upToMessageId } = (fork ?? {}) as Record<string, unknown>
-  return { taskId, upToMessageId }
-}
-
-/** What is sent in place of the text record is a text record of fewer turns; twice the Host's cap on one. */
-const MAX_FORK_INSTEAD = 400_000
-
-/** The Host's fork as a driver keeps it: the source and position bounded, the text record a part of the prompt. */
-function checkedFork(fork: unknown, prompt: string): NonNullable<AcpRecord['fork']> {
-  const { taskId, upToMessageId, prefixLength, instead } = (fork ?? {}) as Record<string, unknown>
-  const id = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 128
-  if (
-    !id(taskId)
-    || !id(upToMessageId)
-    || !Number.isSafeInteger(prefixLength)
-    || (prefixLength as number) < 0
-    || (prefixLength as number) > prompt.length
-    || (instead !== undefined && (typeof instead !== 'string' || instead.length > MAX_FORK_INSTEAD))
-  )
-    throw new AppError(400, 'fork-invalid', '分叉的位置无效')
-  return { taskId, upToMessageId, prefixLength: prefixLength as number, ...(typeof instead === 'string' ? { instead } : {}) }
-}
-
-/** A choice made in the session replaces what the draft chose for that option. True when there was one. */
-function forgetStartChoice(task: AcpTask, configId: string, mode = false): boolean {
-  const chosen = task.acp.startConfig
-  const matches = (choice: StartChoice) => choice.configId === configId || (mode && choice.configId === LADDER_MODE)
-  if (!chosen?.some(matches)) return false
-  const left = chosen.filter(choice => !matches(choice))
-  if (left.length) task.acp.startConfig = left
-  else delete task.acp.startConfig
-  return true
-}
-
-function assertPrompt(prompt: unknown, requestId: unknown, attachments?: AttachmentRef[]): void {
-  if (typeof prompt !== 'string' || (!prompt.trim() && !attachments?.length) || prompt.length > 1_000_000)
-    throw new AppError(400, 'invalid-prompt', '请输入不超过 1 MB 的任务内容')
-  if (typeof requestId !== 'string' || !requestId || requestId.length > 256)
-    throw new AppError(400, 'invalid-request-id', '缺少有效的请求标识')
-}
-
-/** A start's prompt, or with a seed an empty one: the seed waits for the first message. */
-function assertStart(input: CreateTaskInput): void {
-  if (input.seed !== undefined) {
-    if (
-      typeof input.seed !== 'string'
-      || !input.seed.trim()
-      || input.seed.length > 1_000_000
-      || input.prompt !== ''
-      || input.attachments?.length
-      || input.fork
-    )
-      throw new AppError(400, 'invalid-prompt', '请输入不超过 1 MB 的任务内容')
-    assertPrompt(input.seed, input.requestId)
-    return
-  }
-  assertPrompt(input.prompt, input.requestId, input.attachments)
-}
-
-function steerUnknown(): AppError {
-  return new AppError(409, 'steer-unknown', '这条追加是否送达无法确认，没有重发；本轮结束后看回复再决定是否重发')
-}
-
-function cancelledBeforeSend(): AppError {
-  return new AppError(409, 'cancelled-before-send', '已在发送给 Harness 之前取消')
-}
-
-function definitionChanged(): AppError {
-  return new AppError(409, 'agent-definition-changed', 'Agent 定义已变化，该会话不能继续。请新建会话。')
-}
-
-function accountUnavailable(): AppError {
-  return new AppError(409, 'harness-account-unavailable', '这个会话所用的账号已移除或停用，请在模型菜单里换一个账号后再发送。')
-}
-
-function permissionDrift(): AppError {
-  return new AppError(409, 'permission-drift', '该会话检测到权限模式漂移，已停止接收输入。请新建会话。')
-}
-
-function outsideProject(): AppError {
-  return new AppError(409, 'history-outside-project', '这个会话不在所选项目的主文件夹里。')
-}
-
-function workspaceChanged(): AppError {
-  return new AppError(409, 'workspace-changed', '这个会话使用的文件夹已不在项目中或找不到了，不能继续。请新建会话。')
-}
-
-function scopeUnavailable(): AppError {
-  return new AppError(400, 'workspace-unavailable', '所选项目的文件夹与这台电脑记录的不一致')
-}
-
-/** How the folders a launch passes are compared: in order, with how they are passed. */
-function foldersKey(folders: LaunchFolders | undefined): string {
-  return folders?.paths.length ? JSON.stringify([folders.via, folders.paths]) : ''
-}
-
-/** The folders a session's stored launch passes, as `Confirmed` carries them. */
-function storedFolders(acp: AcpRecord): LaunchFolders | undefined {
-  return acp.folderVia && acp.folders?.length ? { via: acp.folderVia, paths: [...acp.folders] } : undefined
-}
-
-/**
- * The record a process started from `launch` is checked against. Taken whole from the launch: a part left out is
- * computed again without it, and the fingerprint no longer matches.
- */
-function confirmedLaunch(launch: Launch): Confirmed {
-  return {
-    launchHash: launch.hash,
-    definitionHash: launch.definitionHash,
-    ...(launch.launchMode ? { launchMode: launch.launchMode } : {}),
-    ...(launch.folders ? { folders: launch.folders } : {}),
-    ...(launch.route ? { route: launch.route } : {}),
-    ...(launch.account ? { account: launch.account } : {}),
-  }
-}
-
-/** The launch on record for a session, from its stored record. */
-function confirmedOf(acp: AcpRecord): Confirmed {
-  const folders = storedFolders(acp)
-  return {
-    launchHash: acp.launchHash,
-    definitionHash: acp.definitionHash,
-    ...(acp.launchMode ? { launchMode: acp.launchMode } : {}),
-    ...(folders ? { folders } : {}),
-    ...(acp.route ? { route: acp.route } : {}),
-    ...(acp.account ? { account: acp.account } : {}),
-  }
-}
-
-/** A call reported running that nothing else holds: no ask, no result, no refusal, no row of another kind. */
-function streaming(state: ToolState): boolean {
-  return (
-    state.status === 'in_progress'
-    && !state.final
-    && state.awaiting === 0
-    && !state.blocked
-    && !state.coalescedSubagent
-    && !state.imageGeneration
-  )
-}
-
-/** An update that carries only a call's output, and at most that it is running. */
-function outputOnly(fields: ToolFields, raw: Record<string, unknown> | undefined): boolean {
-  if (!raw || (fields.status != null && fields.status !== 'in_progress')) return false
-  for (const key of Object.keys(raw)) if (!OUTPUT_FIELDS.has(key)) return false
-  for (const [key, value] of Object.entries(fields)) if (value !== undefined && !OUTPUT_FIELDS.has(key)) return false
-  return true
-}
-
-function isActive(summary: DriverTaskSummary): boolean {
-  return summary.status === 'running' || summary.status === 'waiting-approval'
-}
-function isObject(value: unknown): boolean {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-/** Stops waiting on `promise` once `signal` aborts; the work itself continues for other waiters. */
-function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason)
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = (): void => reject(signal.reason)
-    signal.addEventListener('abort', onAbort, { once: true })
-    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
-  })
-}
-
-function describeExit(info: ExitInfo): string {
-  if (info.error) return info.error
-  if (info.signal) return `信号 ${info.signal}`
-  return `退出码 ${info.code ?? '未知'}`
-}
-
-/** Recently previewed launch fingerprints kept to tell, at start, which part of a refused one changed. */
-const PREVIEWS = 64
-const DEFINITION_LOOKUP_MS = 5_000
-
-function selected(optionId: string, note?: string): unknown {
-  return { outcome: { outcome: 'selected', optionId, ...(note ? { note } : {}) } }
-}
-
-/** The option a permission answer selected; undefined when it was cancelled. */
-function chosenOption(result: unknown): string | undefined {
-  const outcome = isObject(result) ? (result as { outcome?: unknown }).outcome : undefined
-  if (!isObject(outcome)) return undefined
-  const { outcome: kind, optionId } = outcome as { outcome?: unknown; optionId?: unknown }
-  return kind === 'selected' && typeof optionId === 'string' ? optionId : undefined
-}
+import {
+  accountUnavailable,
+  agentErrorText,
+  cancelledBeforeSend,
+  codeOf,
+  definitionChanged,
+  describeExit,
+  message,
+  nativeHistoryRejected,
+  notAccepted,
+  outsideProject,
+  permissionDrift,
+  scopeUnavailable,
+  steerUnknown,
+  workspaceChanged,
+} from './runtime/errors.ts'
+import {
+  abortable,
+  chosenOption,
+  digest,
+  hasUnsettledChildren,
+  isActive,
+  isObject,
+  isSettledPlanStep,
+  outputOnly,
+  previousTurnPlan,
+  reviewVerdict,
+  selected,
+  settleLostSubagents,
+  streaming,
+} from './runtime/helpers.ts'
+import { confirmedLaunch, confirmedOf, foldersKey, storedFolders } from './runtime/launch.ts'
+import { boardTool, proposalTurn, TEAM_STARTING } from './runtime/own-tools.ts'
+import {
+  assertPrompt,
+  assertStart,
+  checkedFork,
+  checkedRoute,
+  checkedStartConfig,
+  codexMemberTurnHash,
+  forgetStartChoice,
+  forkKey,
+  hostTitle,
+  listedModel,
+  routedOptions,
+  routeSummary,
+  tokenEnvOf,
+} from './runtime/route-check.ts'
+import { addCallTokens, addTokens, precedesTokens, subtractTokens, tokenUsage } from './runtime/tokens.ts'
+import {
+  CANCELLED_OUTCOME,
+  CLI_START_MODE_TIMEOUT_MS,
+  CLIENT_VERSION,
+  COMMAND_NAME_LIMIT,
+  DEFINITION_LOOKUP_MS,
+  DRAFT_WRITE_DELAY_MOST_MS,
+  DRAFT_WRITE_DELAY_MS,
+  IMAGE_BACKLOG,
+  LOOKING_KINDS,
+  MAX_CUSTOM_MODEL,
+  MAX_CUSTOM_MODELS,
+  MCP_FAILURE_TEXT,
+  MCP_READ_MS,
+  OUTPUT_NOTIFY_MS,
+  PENDING_IMAGE_BYTES,
+  PLANS_PER_TURN,
+  PREVIEWS,
+  PROCESS_POOL_TARGET,
+  PROGRESS_WRITE_DELAY_MS,
+  QUEUE_ENDS,
+  QUEUE_MESSAGE_LIMIT,
+  QUOTA_ASK_FLOOR_MS,
+  QUOTA_ASK_TIMEOUT_MS,
+  QUOTA_FRESH_MS,
+  QUOTA_LOOK_FLOOR_MS,
+  QUOTA_LOOK_MS,
+  QUOTA_NONE_MS,
+  QUOTA_RETRY_FLOOR_MS,
+  READ_TIMEOUT_MS,
+  SESSION_OPENINGS,
+  STEER_TIMEOUT_MS,
+  TASK_ID,
+  TOOL_SETTLE_MS,
+  UNRECOGNIZED_METHOD_LIMIT,
+  UNRECOGNIZED_METHODS,
+  UNRECOGNIZED_PARAMS_LIMIT,
+  UNREPORTED_MODE,
+  WRITE_DELAY_MS,
+  type AcpState,
+  type AcpTask,
+  type Adopted,
+  type Binding,
+  type Confirmed,
+  type DetailStaticFields,
+  type ExternalLoad,
+  type Launch,
+  type Live,
+  type ModeChange,
+  type Permission,
+  type Previewed,
+  type PromptTurn,
+  type RowSnapshot,
+  type Run,
+  type Scope,
+  type Settled,
+} from './runtime/types.ts'
+
+export { ownTool, proposalTurn } from './runtime/own-tools.ts'
+export { CLIENT_VERSION } from './runtime/types.ts'
 
 /**
  * One agent process per Latch task, each with its own working directory, environment and temporary directory;
  * Latch task ↔ ACP session is 1:1. Every session is full access (L3): the agent's own permission mode and questions
  * are advisory, and Latch only refuses to continue when it cannot confirm that mode.
  */
-/** The process went away or stopped answering while the session was being reattached, before a turn existed. */
-const START_ERRORS = new Set(['agent-exited', 'agent-timeout'])
-/** The agent answered with an error then (a thread in use elsewhere, a malformed answer). */
-const REFUSED_ERRORS = new Set(['agent-error', 'agent-protocol'])
-
-/**
- * A prompt refused while its session was being reattached: nothing was recorded, so the answer says so with a code of
- * `NOT_ACCEPTED_5XX` (`agent-start-failed`, `agent-refused`) instead of a 5xx a client must treat as result unknown.
- */
-function notAccepted(error: unknown): unknown {
-  if (!(error instanceof AppError)) return error
-  if (START_ERRORS.has(error.code)) return new AppError(503, 'agent-start-failed', error.message)
-  return REFUSED_ERRORS.has(error.code) ? new AppError(502, 'agent-refused', error.message) : error
-}
-
-/** An unanswered child may still be working even if its parent already finished. */
-function hasUnsettledChildren(live: Live | undefined, taskId: string): boolean {
-  if (live) for (const child of live.children.values()) if (child.taskId === taskId && !child.ended) return true
-  return false
-}
-
-/**
- * Settles every subagent row that still says it is working, with its unfinished calls, once the process that ran it is
- * gone: nobody can say what it did. Returns how many rows it settled.
- */
-function settleLostSubagents(task: AcpTask, at: string): number {
-  let changed = 0
-  for (const [index, message] of task.messages.entries())
-    if (message.subagent && unsettled(message, true) && settleSubagent(editableRow(task.messages, index), at, true)) changed++
-  return changed
-}
 
 export class AgentRuntime implements Bridge, SizedBridge {
   /** Sessions whose options on a service model were kept already (`noteServiceOptions`). */
@@ -14088,122 +13276,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 }
 
-/** The server's own tools: calling them reads nothing from outside. Compared by exact name, after the server's prefix. */
-/** One of the skills server's board tools, by the same exact-name rule as `ownTool`. */
-/** A tool that waits for the Host's answer: a board proposal, a round sent to the team (`send_to_members`), or a note (`team_note`). */
-function boardTool(message: Pick<StoredRow, 'toolName' | 'tool'>): boolean {
-  if (!ownTool(message)) return false
-  const own = (message.toolName ?? message.tool?.title)?.trim().replace(SERVER_PREFIX, '')
-  return own === 'propose_todo' || own === 'propose_todos' || own === 'propose_card' || own === 'send_to_members' || own === 'team_note'
-}
-
-const OWN_TOOLS: ReadonlySet<string> = new Set([
-  'propose_memory',
-  'propose_schedule',
-  'propose_todo',
-  'propose_todos',
-  'propose_card',
-  'list_skills',
-  'read_skill',
-  // The team's titles, Harnesses and states, which the person started; and a round, whose prompts reach only members.
-  'list_members',
-  'send_to_members',
-  // A note it writes; `team_contract` is not here: it reads other agents' words.
-  'team_note',
-  // Read-only inline UI rendering tool.
-  'render_ui',
-])
-/** How agents name an MCP tool of `latch-skills`: Claude Code's `mcp__latch-skills__x`, OpenCode's `latch-skills_x`, others' `latch-skills: x` and similar. */
-const SERVER_PREFIX = /^(?:mcp__latch[-_]skills__|latch[-_]skills(?:\s*[:/.]\s*|__|_(?=[a-z])))/u
-
-/** What a member's `team_contract` says before the Host has the session on record as the member. */
-const TEAM_STARTING = '团队正在开始，Latch 还没有记下你是哪个成员：过几秒再读一次。'
-/** Kinds that name what they touch in `locations`; any other kind (fetch, search, execute, think, other) may read anything. */
-const LOCAL_KINDS: ReadonlySet<string> = new Set(['read', 'edit', 'delete', 'move'])
-
-/**
- * Whether a tool row is one of the skills server's own tools. Only a row of no particular kind can be (an MCP tool is
- * `other`), and only by its name field (`toolName`, which falls back to the title when an agent sends none), compared
- * exactly after the server's prefix. A title that merely mentions the name, or a fetch titled like it, is not.
- */
-export function ownTool(message: Pick<StoredRow, 'toolName' | 'tool'>): boolean {
-  const kind = message.tool?.kind
-  if (kind !== undefined && kind !== 'other') return false
-  const named = (message.toolName ?? message.tool?.title)?.trim()
-  if (named === undefined) return false
-  const own = named.replace(SERVER_PREFIX, '')
-  // A tool that proposes is Latch's only with the Latch server's prefix: another server's tool of that name is not.
-  return OWN_TOOLS.has(own) && (own !== named || !own.startsWith('propose_'))
-}
-
-/** A path as the file system resolves it: `..` collapsed, and symlinks followed as far as the path exists. */
-function canonical(path: string): string {
-  let head = resolve(path)
-  const rest: string[] = []
-  for (;;) {
-    try {
-      return join(realpathSync.native(head), ...rest.toReversed())
-    } catch {
-      const parent = dirname(head)
-      if (parent === head) return resolve(path)
-      rest.push(basename(head))
-      head = parent
-    }
-  }
-}
-
-/**
- * The turn a proposal came from (its user message) and whether, since the context last started over, a tool may have read
- * outside content: a fetch, search, command, thought or tool of unknown kind, a subagent, or a read or edit whose
- * locations are absent or outside the session's folders after resolving them. Material in a delivered brief also
- * stays in the context even after the stored memory changes. An agent reports its calls in its own words, so this errs
- * toward external.
- */
-export function proposalTurn(task: { messages: readonly StoredRow[]; acp: { cwd: string; folders?: string[]; outsideRead?: true } }): {
-  messageId?: string
-  external: boolean
-} {
-  const start = task.messages.findLastIndex(message => message.role === 'user')
-  const fresh = task.messages.findLastIndex(message => message.role === 'user' && message.freshContext === true)
-  const roots = [task.acp.cwd, ...(task.acp.folders ?? [])].map(root => canonical(root))
-  const inside = (path: string) =>
-    isAbsolute(path) && roots.some(root => (canonical(path) + sep).startsWith(root.endsWith(sep) ? root : root + sep))
-  const external = task.messages.slice(Math.max(fresh, 0)).some(message => {
-    if (message.role === 'user' && message.agentBrief?.segments.some(segment => segment.source === 'material')) return true
-    // An MCP prompt or a referenced conversation was allowed into this turn (`markOutsideContent`).
-    if (message.origin !== undefined) return true
-    if (message.subagent) return true
-    if (message.role !== 'tool') return false
-    const tool = message.tool
-    if (ownTool(message)) return false
-    if (!tool?.kind || !LOCAL_KINDS.has(tool.kind)) return true
-    return !tool.locations?.length || !tool.locations.every(inside)
-  })
-  // Or the Host said so: a prompt fetched through a bridge, which no tool row shows.
-  return { ...(start >= 0 ? { messageId: task.messages[start]!.id } : {}), external: external || task.acp.outsideRead === true }
-}
-
 /** The same refusal, marked as one that certainly did not apply (`Bridge.setConfig`). */
 function refusedConfig(error: unknown, outcome: ConfigRefusal): unknown {
   if (!(error instanceof AppError)) return error
   if (error.details?.configOutcome !== undefined) return error
   return new AppError(error.status, error.code, error.message, { ...error.details, configOutcome: outcome })
-}
-
-function isSettledPlanStep(entry: PlanEntry): boolean {
-  return entry.status === 'completed' || entry.status === 'skipped'
-}
-
-/** Most recent checklist recorded on a turn strictly before `beforeMessageId`. */
-function previousTurnPlan(messages: readonly StoredRow[], beforeMessageId: string): NonNullable<StoredRow['turn']>['plan'] {
-  let seenCurrent = false
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]!
-    if (!seenCurrent) {
-      if (message.id === beforeMessageId) seenCurrent = true
-      continue
-    }
-    if (message.role === 'user' && !message.steered && message.turn?.plan?.length) return message.turn.plan
-  }
-  return undefined
 }

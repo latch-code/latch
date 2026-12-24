@@ -88,7 +88,7 @@ Provider 负责模型协议转换；Tool 执行一种操作；HarnessDriver 提�
 | Cordis 生命周期、能力冲突、租约、分阶段替换 | `packages/core/src/registry.ts` |
 | Standard 的模型循环、审批、取消与快照存储 | `packages/core/src/runtime.ts`、`store.ts` |
 | `canonicalJson`、`sha256Hex`、原子写入、日志脱敏 | `packages/core/src/node-kit/` |
-| ACP Driver：会话、进程与协议、权限配置 | `packages/harness-acp/src/runtime.ts`、`wires/`、`profiles/` |
+| ACP Driver：会话、进程与协议、权限配置 | `packages/harness-acp/src/runtime.ts`、`runtime/`、`wires/`、`profiles/` |
 | 桌面端：窗口与协议、经 `host.sock` 转发并附加凭据 | `apps/desktop/src/main.cjs`、`proxy.cjs`、`preload.cjs` |
 | 桌面端：设备密钥与凭据、Host 核对 | `apps/desktop/src/credentials.cjs`、`host.cjs` |
 | 桌面端：其他电脑 | `apps/desktop/src/computers.cjs`、`remote-proxy.cjs` |

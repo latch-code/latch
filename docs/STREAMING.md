@@ -10,6 +10,7 @@ sources:
   - packages/protocol/src/task-history.ts
   - packages/harness-acp/src/mapping.ts
   - packages/harness-acp/src/runtime.ts
+  - packages/harness-acp/src/runtime
   - packages/core/src/node-kit/timing.ts
   - apps/host/src/server.ts
   - apps/host/src/hub.ts
