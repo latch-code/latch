@@ -12680,7 +12680,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
     live?: Live,
     rawUpdate?: Record<string, unknown> & { sessionUpdate: string },
   ): void {
-    if (created && run?.segment) this.settleSegment(run, task, 'completed')
+    // A call first heard of through an update gets its row now as well: the reply said before it ends there too.
+    const first = created || !this.tools.get(task.summary.id)?.calls.has(fields.toolCallId)
+    if (first && run?.segment) this.settleSegment(run, task, 'completed')
     const state = this.toolState(task, fields.toolCallId)
     // More output of a call already running, and nothing else, as a command prints: see `lag`.
     const progress = !created && this.batchable(run) && streaming(state) && outputOnly(fields, rawUpdate)
