@@ -1,13 +1,24 @@
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
-import { homedir, tmpdir } from 'node:os'
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { homedir, hostname, tmpdir, userInfo } from 'node:os'
 import net from 'node:net'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { AGENT_PRESETS } from '@latch-code/protocol'
 import { redactSecrets } from '@latch-code/core/node-kit'
-import { entriesFromLog, FAKE_ACP_AGENT, recordHarness, sanitizeEntries, type RecordInput } from '@latch-code/testkit'
-import { createAcpAgentPlugin, forgetCommandLookups, setCommandSearch } from '../src/index.ts'
-import { activate, openBridge, replayTranscript } from './helpers/replay.ts'
+import {
+  entriesFromLog,
+  FAKE_ACP_AGENT,
+  recordHarness,
+  recordThroughTee,
+  sandboxProfile,
+  sanitizeEntries,
+  type RecordInput,
+  type Transcript,
+} from '@latch-code/testkit'
+import { agentProbePreview, createAcpAgentPlugin, forgetCommandLookups, probeAgent, setCommandSearch } from '../src/index.ts'
+import { recordPreset, recordTarget } from './helpers/record.ts'
+import { activate, openBridge, replayHandshake, replayTranscript } from './helpers/replay.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -99,7 +110,6 @@ describe.runIf(sandboxed)('recording a harness', () => {
   it("keeps the agent off the network and away from the person's keychain files, and refuses without that", async () => {
     const probe = join(tmpdir(), `latch-record-probe-${process.pid}.mjs`)
     cleanups.push(() => rm(probe, { force: true }))
-    const { sandboxProfile } = await import('@latch-code/testkit')
     const home = await realpath(await mkdtemp(join(tmpdir(), 'latch-record-home-')))
     cleanups.push(() => rm(home, { recursive: true, force: true }))
     await mkdir(join(home, 'Library/Keychains'), { recursive: true })
@@ -135,6 +145,13 @@ const server = net.createServer(socket => socket.end()).listen(0, '127.0.0.1', a
       away: 'EPERM',
       read: 'EPERM',
     })
+    // A scenario with no model turn: no port is let through, the one a model service would have included.
+    const closed = spawnSync(
+      '/usr/bin/sandbox-exec',
+      ['-p', sandboxProfile(home), process.execPath, probe, join(home, 'Library/Keychains/login.keychain-db'), String(port)],
+      { encoding: 'utf8' },
+    )
+    expect(JSON.parse(closed.stdout)).toEqual({ model: 'EPERM', modelByName: 'EPERM', otherPort: 'EPERM', away: 'EPERM', read: 'EPERM' })
 
     // A "sandbox" that lets the connection through: the agent is never started.
     const bin = await realpath(await mkdtemp(join(tmpdir(), 'latch-record-bin-')))
@@ -154,6 +171,267 @@ const server = net.createServer(socket => socket.end()).listen(0, '127.0.0.1', a
     await expect(record('simple', { sandboxExec: join(bin, 'loopback-sandbox') })).rejects.toThrow(
       /the agent was not started: the sandbox did not block a connection to another port on this computer/u,
     )
+  })
+})
+
+/**
+ * A recording as far as this system can run one. With the macOS sandbox: all of it. Without: everything but the system's
+ * sandbox, through a stand-in that answers the tee's two connection checks as a sandbox that blocks them does and starts
+ * anything else as given; only the fake agent is ever started through it.
+ */
+async function recorder() {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-record-test-')))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const realHome = join(root, 'person')
+  await mkdir(realHome)
+  const sandboxExec = join(root, 'sandbox-exec')
+  // It also keeps the profile it was last given, for a test to read.
+  const profile = join(root, 'profile.sb')
+  await writeFile(
+    sandboxExec,
+    `#!/bin/sh\nprintf '%s' "$2" > "${profile}"\nshift 2\nif [ "$2" = "-e" ]; then echo EPERM; exit 0; fi\nexec "$@"\n`,
+  )
+  await chmod(sandboxExec, 0o755)
+  const record = (input: RecordInput) =>
+    sandboxed ? recordHarness({ ...input, realHome }) : recordThroughTee({ ...input, realHome, sandboxExec })
+  return { root, realHome, outDir: join(root, 'out'), record, profile }
+}
+
+/** The addresses a sandbox profile lets a process connect to. */
+const connections = (profile: string) => profile.split('\n').filter(line => line.startsWith('(allow network-outbound'))
+
+/** The handshake of a preset recorded from the fake agent, which `env` shapes. */
+async function recordHandshake(presetId: string, env: Record<string, string> | ((place: { realHome: string }) => Record<string, string>)) {
+  const { root, realHome, outDir, record, profile } = await recorder()
+  const agentLog = join(root, 'agent.log')
+  const preset = AGENT_PRESETS.find(item => item.id === presetId)!
+  const target = recordTarget(preset)
+  if ('skip' in target) throw new Error(target.skip)
+  const recorded = await recordPreset({
+    preset,
+    scenario: 'handshake',
+    command: process.execPath,
+    target: { args: [FAKE_ACP_AGENT], keep: target.keep },
+    outDir,
+    env: { FAKE_ACP_LOG: agentLog, ...(typeof env === 'function' ? env({ realHome }) : env) },
+    cleanups,
+    record,
+  })
+  const received = (await readFile(agentLog, 'utf8'))
+    .split('\n')
+    .filter(Boolean)
+    .map(line => JSON.parse(line) as { event: string; method?: string })
+    .filter(line => line.event === 'recv')
+    .map(line => line.method)
+  return { ...recorded, root, outDir, received, profile, text: await readFile(recorded.path, 'utf8') }
+}
+
+const labels = (transcript: Transcript) => transcript.entries.map(entry => (entry.type === 'runtime_exit' ? entry.type : entry.label))
+
+describe('recording a handshake', () => {
+  it.runIf(!sandboxed)('refuses to record on a system without the sandbox', async () => {
+    const { outDir } = await recorder()
+    const refused = recordHarness({
+      harness: 'dsh',
+      scenario: 'handshake',
+      command: process.execPath,
+      args: [FAKE_ACP_AGENT],
+      outDir,
+      redact: redactSecrets,
+      open: () => Promise.reject(new Error('no driver is opened')),
+    })
+    await expect(refused).rejects.toThrow(/needs the macOS sandbox/u)
+    expect(existsSync(outDir)).toBe(false)
+  })
+
+  it('lets the agent of a scenario with a model reach that port alone, and of one without a model no address', () => {
+    expect(connections(sandboxProfile('/Users/someone', 4321))).toEqual([
+      '(allow network-outbound (remote ip "localhost:4321"))',
+      '(allow network-outbound (remote unix-socket))',
+    ])
+    expect(connections(sandboxProfile('/Users/someone'))).toEqual(['(allow network-outbound (remote unix-socket))'])
+    // Allowances follow the denial of every connection, in both.
+    for (const profile of [sandboxProfile('/Users/someone', 4321), sandboxProfile('/Users/someone')])
+      expect(profile.indexOf('(deny network-outbound)')).toBeLessThan(profile.indexOf('(allow network-outbound'))
+  })
+
+  it('does not start the agent behind a sandbox that lets a connection through', async () => {
+    const { root, outDir } = await recorder()
+    const open = join(root, 'open-sandbox')
+    await writeFile(open, '#!/bin/sh\nshift 2\nexec "$@"\n')
+    await chmod(open, 0o755)
+    const agentLog = join(root, 'agent.log')
+    const preset = AGENT_PRESETS.find(item => item.id === 'dsh')!
+    const refused = recordPreset({
+      preset,
+      scenario: 'handshake',
+      command: process.execPath,
+      target: { args: [FAKE_ACP_AGENT], keep: [] },
+      outDir,
+      env: { FAKE_ACP_LOG: agentLog },
+      cleanups,
+      record: input => recordThroughTee({ ...input, sandboxExec: open, realHome: join(root, 'person') }),
+    })
+    await expect(refused).rejects.toThrow(/the agent was not started: the sandbox did not block/u)
+    expect(existsSync(agentLog)).toBe(false)
+    expect(await readdir(outDir)).toEqual([])
+  })
+
+  it('records what the agent answers to the launch test and nothing else, and the result replays as a launch test', async () => {
+    const recorded = await recordHandshake('dsh', {
+      FAKE_ACP_CAPS: 'images,embedded,resume,load,list,dirs,steer',
+      FAKE_ACP_VERSION: '4.5.6',
+      FAKE_ACP_AUTH: '1',
+      FAKE_ACP_TERMINAL_LOGIN: '1',
+      FAKE_ACP_LOGOUT: '1',
+      FAKE_ACP_PROVIDERS: '1',
+      // Pushes its login after the answer, with an account's email and organization.
+      FAKE_ACP_AUTH_STATUS: '1',
+    })
+    // No session, no login, no prompt.
+    expect(recorded.received).toEqual(['initialize'])
+    // The agent's sandbox let it connect nowhere but local sockets: no model service was there to reach.
+    if (!sandboxed) expect(connections(await readFile(recorded.profile, 'utf8'))).toEqual(['(allow network-outbound (remote unix-socket))'])
+    expect(recorded.transcript.header).toMatchObject({
+      harness: 'dsh',
+      protocol: 'acp',
+      scenario: 'handshake',
+      source: 'recorded',
+      agent: { name: 'Fake ACP', version: '4.5.6' },
+      steps: [{ step: 'probe' }],
+    })
+    expect(labels(recorded.transcript)).toEqual(['request:initialize', 'response:initialize', 'notification:_auth/status_update'])
+    // Latch's own version is not pinned: the recording still replays after a release.
+    expect(recorded.transcript.entries[0]).toMatchObject({ frame: { params: { protocolVersion: 1, clientInfo: { version: '<any>' } } } })
+    expect(recorded.probe).toMatchObject({ status: 'ready', login: 'authenticated' })
+    // No model service was started for it, and nothing of the account or this run's directories is kept.
+    expect((await readdir(recorded.outDir)).sort()).toEqual(['dsh-handshake.ndjson', 'dsh-handshake.stderr.txt'])
+    expect(recorded.text).not.toContain(recorded.root)
+    expect(recorded.text).not.toContain('person@example.com')
+    expect(recorded.text).not.toContain('Example Org')
+    expect(recorded.text).not.toContain('ChatGPT Plus')
+
+    const replayed = await replayHandshake(recorded.path, cleanups)
+    expect(replayed.status?.failure).toBeUndefined()
+    expect(replayed.status).toMatchObject({ cursor: replayed.status?.total, starts: [{ argv: [], at: 0 }] })
+    expect(replayed.marks).toEqual([])
+    // What the launch test reports is what the recorded answer says, and the driver's schema read all of it.
+    expect(replayed.lost).toEqual([])
+    expect(replayed.result).toMatchObject(replayed.expected)
+    expect(replayed.result).toMatchObject({
+      status: 'ready',
+      agent: { name: 'Fake ACP', version: '4.5.6' },
+      capabilities: { images: true, embeddedContext: true, resume: true, load: true, additionalDirectories: true },
+      authMethods: [{ name: 'Fake login', description: 'Run `fake login` in a terminal' }, { name: 'Fake terminal login' }],
+      login: 'authenticated',
+    })
+    expect(replayed.result.diagnostic).toBeUndefined()
+  })
+
+  it('records what the launch test asks about the login after the handshake, and a version said beside agentInfo', async () => {
+    // Grok Build's shape: its version in `_meta`, and a billing request that a logged-out agent refuses.
+    const recorded = await recordHandshake('grok', {
+      FAKE_ACP_GROK_INIT: '1',
+      FAKE_ACP_VERSION: '1.0.89',
+      FAKE_ACP_LOGIN_FILE: '/nonexistent/latch-record-test-login',
+    })
+    expect(recorded.received).toEqual(['initialize', '_x.ai/billing'])
+    expect(recorded.transcript.header.agent).toEqual({ name: 'Fake ACP', version: '1.0.89' })
+    expect(labels(recorded.transcript)).toEqual([
+      'request:initialize',
+      'response:initialize',
+      'request:_x.ai/billing',
+      'response:_x.ai/billing',
+    ])
+    const replayed = await replayHandshake(recorded.path, cleanups)
+    expect(replayed.status?.failure).toBeUndefined()
+    expect(replayed.status).toMatchObject({ cursor: replayed.status?.total })
+    expect(replayed.lost).toEqual([])
+    expect(replayed.result).toMatchObject(replayed.expected)
+    expect(replayed.result).toMatchObject({ agent: { version: '1.0.89' }, login: 'unauthenticated' })
+  })
+
+  it('writes nothing when the agent does not complete the handshake', async () => {
+    const { outDir, record } = await recorder()
+    const preset = AGENT_PRESETS.find(item => item.id === 'dsh')!
+    const refused = recordPreset({
+      preset,
+      scenario: 'handshake',
+      command: process.execPath,
+      target: { args: [FAKE_ACP_AGENT], keep: [] },
+      outDir,
+      env: { FAKE_ACP_INIT_AUTH: '1' },
+      cleanups,
+      record,
+    })
+    await expect(refused).rejects.toThrow(/did not complete the handshake \(authentication-required\)/u)
+    expect(await readdir(outDir)).toEqual(['dsh-handshake.stderr.txt'])
+  })
+
+  it('writes nothing when the agent leaves a question of the launch test unanswered', async () => {
+    const { root, outDir, record } = await recorder()
+    const agentLog = join(root, 'agent.log')
+    // Grok Build's shape, with a billing request that never answers; the launch test gives up within its own limit.
+    const refused = record({
+      harness: 'grok',
+      scenario: 'handshake',
+      command: process.execPath,
+      args: [FAKE_ACP_AGENT],
+      env: { FAKE_ACP_LOG: agentLog, FAKE_ACP_GROK_INIT: '1', FAKE_ACP_BILLING: 'hang' },
+      outDir,
+      redact: redactSecrets,
+      open: () => Promise.reject(new Error('no driver is opened')),
+      probe: async ({ definition, dataDir, workspace }) => {
+        const agent = { id: 'grok', name: 'Grok', presetId: 'grok', enabled: true, ...definition }
+        const options = { dataDir, cwd: workspace }
+        const { launchHash } = await agentProbePreview(agent, options)
+        return probeAgent(agent, { ...options, expectedLaunchHash: launchHash, timeoutMs: 1_500 })
+      },
+    })
+    await expect(refused).rejects.toThrow(/never answered _x\.ai\/billing/u)
+    expect(await readFile(agentLog, 'utf8')).toContain('_x.ai/billing')
+    expect(await readdir(outDir)).toEqual(['grok-handshake.stderr.txt'])
+  })
+
+  it('starts the program whose protocol the driver speaks to the tee: the ACP adapter where a preset has one', () => {
+    for (const preset of AGENT_PRESETS) {
+      const target = recordTarget(preset)
+      // pi answers only its own RPC, which has no handshake.
+      if (preset.id === 'pi') expect(target).toHaveProperty('skip')
+      else expect(target).toMatchObject({ command: (preset.fallback ?? preset).command, args: (preset.fallback ?? preset).args })
+    }
+  })
+
+  it('keeps what an agent says of this computer and its person out of the recording it leaves', async () => {
+    const user = userInfo().username
+    const host = hostname()
+    const recorded = await recordHandshake('dsh', ({ realHome }) => ({
+      FAKE_ACP_INIT_META: JSON.stringify({
+        configFile: join(realHome, '.agent', 'config.json'),
+        cacheDir: join(tmpdir(), 'agent-cache'),
+        note: `installed for ${user} on ${host}`,
+        account: { email: 'someone@corp.example', organization: 'Corp Ltd' },
+        apiKey: 'opaque-key-0001',
+      }),
+    }))
+    const answer = recorded.transcript.entries[1]
+    expect(answer).toMatchObject({
+      frame: {
+        result: {
+          _meta: {
+            configFile: '/home/person/.agent/config.json',
+            cacheDir: '/tmp/agent-cache',
+            account: { email: '<account>', organization: '<account>' },
+            apiKey: '[redacted]',
+          },
+        },
+      },
+    })
+    const note = (answer as { frame: { result: { _meta: { note: string } } } }).frame.result._meta.note
+    // Names under three characters cannot be told from other text and stay.
+    const said = (name: string, placeholder: string) => (name.length >= 3 ? placeholder : name)
+    expect(note).toBe(`installed for ${said(user, 'person')} on ${said(host, host.includes('.') ? 'host.invalid' : 'host')}`)
+    for (const leak of [recorded.root, 'corp.example', 'Corp Ltd', 'opaque-key']) expect(recorded.text, leak).not.toContain(leak)
   })
 })
 
