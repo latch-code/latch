@@ -132,7 +132,11 @@ export function AgentRoomCreateDialog({
           )}
           <div className="ui-field">
             <span className="ui-field-label">{ROOM_COPY.members}</span>
-            <p className="ui-field-hint">{ROOM_COPY.membersHint}</p>
+            <p className="ui-field-hint">
+              {effectiveSelected.length >= AGENT_ROOM_LIMITS.members
+                ? ROOM_COPY.roomFull(AGENT_ROOM_LIMITS.members)
+                : ROOM_COPY.membersHint}
+            </p>
             <div className="agent-room-member-grid">
               {agents.map(agent => {
                 const picked = effectiveSelected.includes(agent.id)
@@ -145,7 +149,7 @@ export function AgentRoomCreateDialog({
                     className="agent-room-member-pick"
                     data-hue={agent.avatar.hue}
                     aria-pressed={picked}
-                    disabled={inputsLocked}
+                    disabled={inputsLocked || (!picked && effectiveSelected.length >= AGENT_ROOM_LIMITS.members)}
                     onClick={() => togglePick(agent.id)}>
                     <AgentAvatar avatar={agent.avatar} size={24} />
                     <span className="agent-room-member-pick-text">

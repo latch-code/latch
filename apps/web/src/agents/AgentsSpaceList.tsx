@@ -10,7 +10,6 @@ import {
   BlockedGlyph,
   Button,
   CodeGlyph,
-  ConfirmDialog,
   Count,
   EditGlyph,
   ICON_STROKE,
@@ -50,15 +49,8 @@ import { reachesHost } from './connection.ts'
 import { listedAgentMap, readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { AgentRoomCreateDialog } from './rooms/AgentRoomCreateDialog.tsx'
-import {
-  deleteAgentRoom,
-  prefetchAgentRoom,
-  renameAgentRoom,
-  ROOM_COPY,
-  roomAgentsOf,
-  roomInboxItems,
-  roomsEnabled,
-} from './rooms/roomsModel.ts'
+import { AgentRoomDeleteDialog } from './rooms/AgentRoomDeleteDialog.tsx'
+import { prefetchAgentRoom, renameAgentRoom, ROOM_COPY, roomAgentsOf, roomInboxItems, roomsEnabled } from './rooms/roomsModel.ts'
 import { rosterRows, waitingTopic, type RosterRow, type RosterState } from './roster.ts'
 import { whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -1097,22 +1089,15 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   const handleRequestDeleteRoomItem = useStableCallback((item: UnifiedChatItem) => {
     if (item.room) setDeletingRoom(item.room)
   })
-  const confirmDeleteRoom = useStableCallback(async () => {
-    if (!deletingRoom) return
-    const target = deletingRoom
-    try {
-      discardAttachmentTray(api, `room:${target.id}`)
-      forgetRoomDraft(storageScope(api), target.id)
-      await deleteAgentRoom(api, target.id)
-      setDeletingRoom(null)
-      shell.setToast({ text: ROOM_COPY.roomDeleted, tone: 'ok' })
-      if (shell.route.entry === 'agents' && shell.route.roomId === target.id) {
-        shell.setRoute({ entry: 'agents', myAgent: undefined, roomId: undefined })
-      }
-      void shell.refresh()
-    } catch (cause) {
-      shell.setToast({ text: errorMessage(cause), tone: 'error' })
+  /** After the dialog deleted the room: its tray and draft go only now, so a refused delete loses nothing. */
+  const roomDeleted = useStableCallback(async (target: AgentRoomSummary, summaryText?: string) => {
+    discardAttachmentTray(api, `room:${target.id}`)
+    forgetRoomDraft(storageScope(api), target.id)
+    shell.setToast({ text: summaryText ?? ROOM_COPY.roomDeleted, tone: 'ok' })
+    if (shell.route.entry === 'agents' && shell.route.roomId === target.id) {
+      shell.setRoute({ entry: 'agents', myAgent: undefined, roomId: undefined })
     }
+    await shell.refresh()
   })
 
   const storageKey = `latch.agent-tasks.${snapshot.host?.hostId ?? ''}.${snapshot.device.id}`
@@ -1380,13 +1365,13 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
         />
       )}
       {deletingRoom && (
-        <ConfirmDialog
-          danger
-          title={ROOM_COPY.deleteRoomTitle(deletingRoom.title)}
-          message={ROOM_COPY.deleteRoomMessage}
-          confirmLabel={ROOM_COPY.deleteRoom}
+        <AgentRoomDeleteDialog
+          roomId={deletingRoom.id}
+          roomTitle={deletingRoom.title}
+          phone={shell.phone}
+          defaultClean={shell.catalog?.worktreeCleanup?.autoCleanPristineOnDelete !== false}
+          onDeleted={summaryText => roomDeleted(deletingRoom, summaryText)}
           onClose={() => setDeletingRoom(null)}
-          onConfirm={confirmDeleteRoom}
         />
       )}
     </nav>

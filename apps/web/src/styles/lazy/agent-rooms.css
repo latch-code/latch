@@ -1294,6 +1294,13 @@
     font-size: var(--fs-meta);
     line-height: var(--lh-meta);
   }
+  .agent-room-pop-note {
+    margin: 0;
+    padding: var(--sp-4) var(--sp-8);
+    color: var(--muted);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+  }
   .agent-room-pop-tag {
     color: var(--muted);
     font-size: var(--fs-meta);
