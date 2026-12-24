@@ -63,7 +63,7 @@ struct PhoneStateView: View {
                             : PhoneTheme.line
                         ZStack {
                             Circle().fill(fill)
-                            Circle().strokeBorder(ring, lineWidth: 0.75)
+                            Circle().strokeBorder(ring, lineWidth: PhoneSurface.border)
                             Image(systemName: symbol)
                                 .font(.system(size: symbolSize, weight: .medium))
                                 .imageScale(.medium)
@@ -173,7 +173,7 @@ struct PendingWriteCard<Actions: View>: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous)
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
                 header
@@ -195,49 +195,15 @@ struct PendingWriteCard<Actions: View>: View {
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            ZStack {
+            let surface = ZStack {
                 shape.fill(PhoneTheme.pop)
                 shape.fill(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.12 : 0.06))
             }
-            .shadow(
-                color: elevated ? .black.opacity(colorScheme == .dark ? 0.48 : 0.11) : .clear,
-                radius: elevated ? 12 : 0,
-                y: elevated ? 4 : 0
-            )
+            if elevated { surface.phoneLift(.control) } else { surface }
         }
         .overlay(
-            shape.strokeBorder(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.40 : 0.28), lineWidth: 0.85)
+            shape.strokeBorder(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.40 : 0.28), lineWidth: PhoneSurface.border)
         )
-    }
-}
-
-/** Tactile pill button style for pending-write retry and abandon actions inside `PendingWriteCard`. */
-struct PendingWritePillButtonStyle: ButtonStyle {
-    enum Emphasis { case primary, secondary }
-    let emphasis: Emphasis
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        let fill: Color = emphasis == .primary
-            ? PhoneTheme.amber.opacity(colorScheme == .dark ? 0.22 : 0.16)
-            : PhoneTheme.raised
-        let border: Color = emphasis == .primary
-            ? PhoneTheme.amber.opacity(colorScheme == .dark ? 0.45 : 0.34)
-            : PhoneTheme.lineStrong
-        let ink: Color = emphasis == .primary ? PhoneTheme.amber : PhoneTheme.ink2
-        configuration.label
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(ink)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 11)
-            .frame(height: 30)
-            .background(fill, in: Capsule())
-            .overlay(Capsule().strokeBorder(border, lineWidth: 0.75))
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-            .opacity(isEnabled ? (configuration.isPressed ? 0.65 : 1) : 0.45)
     }
 }
 
@@ -369,23 +335,11 @@ struct PhoneLoadingSkeleton: View {
                                 Text(label).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
                                 Spacer(minLength: 8)
                                 if let slowAction {
-                                    Button(action: slowAction.run) {
-                                        Text(slowAction.title)
-                                            .font(.footnote.weight(.semibold))
-                                            .foregroundStyle(PhoneTheme.ink)
-                                            .lineLimit(1)
-                                            .fixedSize(horizontal: true, vertical: false)
-                                            .padding(.horizontal, 10)
-                                            .frame(height: 30)
-                                            .background(PhoneTheme.raised, in: Capsule())
-                                            .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
-                                            .frame(minWidth: 44, minHeight: 44)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .opacity(slowed ? 1 : 0)
-                                    .allowsHitTesting(slowed)
-                                    .accessibilityHidden(!slowed)
+                                    Button(slowAction.title, action: slowAction.run)
+                                        .buttonStyle(PhoneChipStyle())
+                                        .opacity(slowed ? 1 : 0)
+                                        .allowsHitTesting(slowed)
+                                        .accessibilityHidden(!slowed)
                                 }
                             }
                             .frame(minHeight: 44)

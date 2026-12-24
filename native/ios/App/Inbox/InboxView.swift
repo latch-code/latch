@@ -912,7 +912,7 @@ private struct ArchivedLine: View {
 
     private var label: some View {
         HStack(spacing: 8) {
-            Image(systemName: back ? "chevron.backward" : "archivebox").font(.subheadline).foregroundStyle(PhoneTheme.muted)
+            Image(systemName: back ? "chevron.backward" : "archivebox").font(PhoneIcon.leading).foregroundStyle(PhoneTheme.muted)
             Text("已归档").font(.subheadline).foregroundStyle(back ? PhoneTheme.ink : PhoneTheme.ink2)
             Text("\(count)").font(.caption).foregroundStyle(PhoneTheme.faint)
         }
@@ -939,7 +939,7 @@ struct FoldableListHeading: View {
         // A group's title is a quiet line, not a card: the rows are what is read.
         let summaryPart = collapsed ? collapsedSummary.map { "，\($0.words)" } ?? "" : ""
         let label = HStack(spacing: 7) {
-            if let symbol { Image(systemName: symbol).font(.footnote.weight(.medium)).foregroundStyle(PhoneTheme.muted) }
+            if let symbol { Image(systemName: symbol).font(PhoneIcon.leading).foregroundStyle(PhoneTheme.muted) }
             Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(titleColor).lineLimit(2)
             if collapsed, let summary = collapsedSummary {
                 collapsedMarkView(summary.mark)
@@ -949,7 +949,7 @@ struct FoldableListHeading: View {
             Spacer(minLength: 4)
             if !filtering {
                 Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.semibold)).foregroundStyle(PhoneTheme.faint).frame(width: 12)
+                    .font(PhoneIcon.disclosure).foregroundStyle(PhoneTheme.muted).frame(width: 12)
                     .rotationEffect(.degrees(collapsed ? (layoutDirection == .rightToLeft ? 90 : -90) : 0))
             }
         }.padding(.horizontal, 4).frame(minHeight: 44).contentShape(Rectangle())
@@ -972,7 +972,7 @@ struct FoldableListHeading: View {
         }
         .overlay(alignment: .bottom) {
             if bottomDivider {
-                Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider)
             }
         }
         .listRowInsets(EdgeInsets(top: topInset, leading: 16, bottom: 0, trailing: 16))
@@ -1134,18 +1134,18 @@ struct HomeConnectionDock: View {
     }
 
     private func cardSurface(amberTint: Bool, amberBorder: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous)
         let border: Color = amberBorder
             ? PhoneTheme.amber.opacity(colorScheme == .dark ? (amberTint ? 0.36 : 0.28) : (amberTint ? 0.24 : 0.20))
-            : (colorScheme == .dark ? Color.white.opacity(0.16) : PhoneTheme.lineStrong)
+            : PhoneTheme.floatLine
         return ZStack {
             shape.fill(opaqueSurface)
             if amberTint {
                 shape.fill(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.06 : 0.04))
             }
         }
-        .shadow(color: .black.opacity(colorScheme == .dark ? 0.46 : 0.10), radius: 12, y: 4)
-        .overlay { shape.strokeBorder(border, lineWidth: 0.75) }
+        .phoneLift(.control)
+        .overlay { shape.strokeBorder(border, lineWidth: PhoneSurface.border) }
     }
 
     private func leadingBadge(amber: Bool, spinning: Bool, symbol: String? = nil) -> some View {
@@ -1166,22 +1166,9 @@ struct HomeConnectionDock: View {
     }
 
     private func dockRetryButton(title: String, disabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(PhoneTheme.ink)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 12)
-                .frame(height: 30)
-                .background(PhoneTheme.raised, in: Capsule())
-                .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.45 : 1)
+        Button(title, action: action)
+            .buttonStyle(PhoneChipStyle())
+            .disabled(disabled)
     }
 
     private func offlineCard(retrying: Bool) -> some View {
@@ -1601,7 +1588,6 @@ struct TightLabel: LabelStyle {
  */
 struct PendingWritesBar: View {
     @EnvironmentObject private var model: PhoneModel
-    @Environment(\.colorScheme) private var colorScheme
     @State private var checked: String?
     @State private var abandoningWork: NativePendingWrite?
     @State private var abandoningUnknown: NativePendingWrite?
@@ -1622,23 +1608,28 @@ struct PendingWritesBar: View {
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
                         Button { self.checked = nil } label: {
-                            Image(systemName: "xmark")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(PhoneTheme.muted)
-                                .frame(width: 28, height: 28)
-                                .contentShape(Rectangle())
+                            ZStack {
+                                Circle().fill(PhoneTheme.sunken)
+                                Image(systemName: "xmark")
+                                    .scaledFont(10, weight: .bold, relativeTo: .caption2)
+                                    .foregroundStyle(PhoneTheme.muted)
+                            }
+                            .frame(width: 24, height: 24)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                            // The target reaches into the card's padding, so the row keeps its height.
+                            .padding(-8)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("关闭提示")
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(PhoneTheme.pop, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.14) : PhoneTheme.lineStrong, lineWidth: 0.75)
-                    )
-                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.42 : 0.08), radius: 10, y: 3)
+                    .background {
+                        let shape = RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous)
+                        shape.fill(PhoneTheme.pop).phoneLift(.control)
+                            .overlay { shape.strokeBorder(PhoneTheme.floatLine, lineWidth: PhoneSurface.border) }
+                    }
                     .task(id: checked) {
                         try? await Task.sleep(for: .seconds(6))
                         if !Task.isCancelled { self.checked = nil }
@@ -1725,30 +1716,30 @@ struct PendingWritesBar: View {
                     } else { await model.retryPending(pending) }
                 }
             }
-            .buttonStyle(PendingWritePillButtonStyle(emphasis: .primary))
+            .buttonStyle(PhoneChipStyle(.amber))
             .disabled(model.busy || !model.transportReady)
         }
         if model.sessionId == nil, case let .session(sid) = PhonePending.kind(pending),
            PhoneSessions.mayReadBody(snapshot: model.snapshot, sessionId: sid) {
             Button("打开会话") { Task { await model.openSession(sid) } }
-                .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+                .buttonStyle(PhoneChipStyle())
                 .disabled(model.busy)
         }
         if PhoneWorkChange(pending) != nil {
             Button("放弃重试") { abandoningWork = pending }
-                .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+                .buttonStyle(PhoneChipStyle())
                 .disabled(model.busy)
         } else if PhoneHistory.isImport(pending) {
             Button("核对并放下") { Task { checked = await model.checkImportFromList(pending) ?? "没能核对，稍后再试" } }
-                .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+                .buttonStyle(PhoneChipStyle())
                 .disabled(model.busy || !model.transportReady)
         } else if PhoneAgentWrites.handles(pending) && !PhoneHelperCreate.isCreation(pending) {
             Button("核对并放下") { Task { checked = await model.checkAgentWrite(pending) ?? "没能核对，稍后再试" } }
-                .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+                .buttonStyle(PhoneChipStyle())
                 .disabled(model.busy || !model.transportReady)
         } else if PhoneDelivery.isStage(pending) || PhoneFileEdit.pendingSave(pending) != nil {
             Button("核对并放下") { Task { checked = await model.checkAndDrop(pending) ?? "没能核对，稍后再试" } }
-                .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+                .buttonStyle(PhoneChipStyle())
                 .disabled(model.busy || !model.transportReady)
         }
         if pending.teamRound != nil || PhoneQueueControl(pending) != nil || PhoneTeamControl(pending) != nil {
@@ -1766,12 +1757,12 @@ struct PendingWritesBar: View {
                     }
                 }
             }
-            .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+            .buttonStyle(PhoneChipStyle())
             .disabled(model.busy)
             InfoHint(text: PromptComposer.abandonHint)
         } else if !hasDedicatedAbandon(pending) {
             Button("放弃等待") { abandoningUnknown = pending }
-                .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+                .buttonStyle(PhoneChipStyle())
                 .disabled(model.busy)
         }
     }
@@ -1808,7 +1799,7 @@ struct ComputerMenu: View {
                 if rows.contains(where: { !$0.selected && $0.state == .online && $0.waiting > 0 }) {
                     Circle().fill(PhoneTheme.amberIcon).frame(width: 6, height: 6).accessibilityLabel("其他电脑有等你处理")
                 }
-                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                Image(systemName: "chevron.down").font(PhoneIcon.mark)
             }
         }
     }

@@ -1455,7 +1455,7 @@ struct MarkdownCode: View {
                     withAnimation(PhoneMotion.fading(.micro, reduce: reduceMotion)) { copied = true }
                     Task { try? await Task.sleep(for: .seconds(2.5)); withAnimation(PhoneMotion.fading(.micro, reduce: reduceMotion)) { copied = false } }
                 } label: {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.footnote).foregroundStyle(copied ? PhoneTheme.accent : PhoneTheme.muted)
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc").font(PhoneIcon.action).foregroundStyle(copied ? PhoneTheme.accent : PhoneTheme.muted)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }.buttonStyle(PhonePressStyle()).disabled(code.isEmpty).accessibilityLabel(copied ? "已复制" : "复制代码")
                     .sensoryFeedback(.success, trigger: copied) { _, now in now }
@@ -1645,7 +1645,7 @@ struct MarkdownPicture: View {
                     }
                     .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
                     .padding(.horizontal, 10).frame(minHeight: 32)
-                    .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().stroke(PhoneTheme.line))
+                    .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
                     .frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(open == nil).accessibilityLabel("图片：" + caption)
             }

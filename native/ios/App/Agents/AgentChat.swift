@@ -114,7 +114,7 @@ private struct AgentFrameTitle: View {
                             .font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                     }
                 }
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted).fixedSize().accessibilityHidden(true)
             }
         }
@@ -242,7 +242,7 @@ struct AgentChat: View {
                         AgentWorkComputer(entry: entry)
                             .padding(.horizontal, 16).padding(.vertical, 7)
                             .background(PhoneTheme.canvas)
-                            .overlay(alignment: .bottom) { Rectangle().fill(PhoneTheme.line).frame(height: 0.5) }
+                            .overlay(alignment: .bottom) { Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider) }
                     } else if let entry, model.agentAccess == .ready {
                         let detail = shown != nil && model.detail["summary"]["id"].string == shown ? model.detail : .null
                         // The list already names the chat's own Harness, which its Agent may have left since.
@@ -252,7 +252,7 @@ struct AgentChat: View {
                             HelperPermissionLine(name: entry.name, note: PhoneHelperSpeech.permission(detail, harness: harness))
                                 .padding(.horizontal, 16).padding(.vertical, 5)
                                 .background(PhoneTheme.canvas)
-                                .overlay(alignment: .bottom) { Rectangle().fill(PhoneTheme.line).frame(height: 0.5) }
+                                .overlay(alignment: .bottom) { Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider) }
                         } else if PhoneAgentChat.isCurrent(model.snapshot, task: detail == .null ? listed : detail["summary"]) {
                             let controls = PhoneSessionConfig.controls(detail, harness: harness).filter { $0.kind == .permission }
                             // Every built-in session with tools has a level, so its row keeps its place while the body is read.
@@ -270,7 +270,7 @@ struct AgentChat: View {
                                 .frame(minHeight: 44)
                                 .padding(.horizontal, 16)
                                 .background(PhoneTheme.canvas)
-                                .overlay(alignment: .bottom) { Rectangle().fill(PhoneTheme.line).frame(height: 0.5) }
+                                .overlay(alignment: .bottom) { Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider) }
                             }
                         }
                     }
@@ -278,7 +278,7 @@ struct AgentChat: View {
                        let slice = workbenchSlice,
                        slice.personalSessionId != shown {
                         nonPrimaryTopicBar(currentId: shown, slice: slice)
-                            .overlay(alignment: .bottom) { Rectangle().fill(PhoneTheme.line).frame(height: 0.5) }
+                            .overlay(alignment: .bottom) { Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider) }
                     }
                 }
             }
@@ -454,7 +454,7 @@ struct AgentChat: View {
                 } label: {
                     HStack(spacing: 4) {
                         Text("切换话题")
-                        Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                        Image(systemName: "chevron.up.chevron.down").font(PhoneIcon.mark)
                     }
                     .font(PhoneTheme.caption.weight(.medium))
                     .foregroundStyle(PhoneTheme.ink2)
@@ -468,29 +468,15 @@ struct AgentChat: View {
                     if model.needsOpenSession(personal) { Task { await model.openSession(personal) } }
                 } label: {
                     Text("回固定聊天")
-                        .font(PhoneTheme.caption.weight(.semibold))
-                        .foregroundStyle(PhoneTheme.ink)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(PhoneTheme.bubble, in: Capsule())
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PhoneChipStyle())
             } else if slice.entry.destination == .local && slice.entry.available && model.canRun {
                 Button {
                     picked = nil; firstPage = true
                 } label: {
                     Text("开始固定聊天")
-                        .font(PhoneTheme.caption.weight(.semibold))
-                        .foregroundStyle(PhoneTheme.ink)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(PhoneTheme.bubble, in: Capsule())
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PhoneChipStyle())
             }
         }
         .padding(.horizontal, 16)
@@ -762,7 +748,7 @@ private struct NewTopicView: View {
                                             .multilineTextAlignment(.leading)
                                         Spacer(minLength: 4)
                                         Image(systemName: "arrow.up.left")
-                                            .font(.caption.weight(.semibold))
+                                            .font(PhoneIcon.disclosure)
                                             .foregroundStyle(PhoneTheme.muted)
                                             .accessibilityHidden(true)
                                     }
@@ -772,7 +758,7 @@ private struct NewTopicView: View {
                                     .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .stroke(PhoneTheme.line, lineWidth: 0.75)
+                                            .stroke(PhoneTheme.line, lineWidth: PhoneSurface.border)
                                     )
                                 }
                                 .buttonStyle(.plain)
@@ -1122,7 +1108,7 @@ private struct HelperPermissionLine: View {
             HStack(spacing: 4) {
                 if warn {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(PhoneIcon.mark)
                         .foregroundStyle(PhoneTheme.amberIcon)
                         .accessibilityHidden(true)
                 }

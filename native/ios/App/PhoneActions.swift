@@ -65,7 +65,7 @@ struct PhoneActionStyle: ButtonStyle {
         let primary = emphasis == .primary
         let quiet = emphasis == .quiet
         let ink = configuration.role == .destructive ? PhoneTheme.red : PhoneTheme.ink
-        let shape = RoundedRectangle(cornerRadius: capsule ? 999 : 10, style: .continuous)
+        let shape = Capsule(style: .continuous)
         let visualHeight: CGFloat = capsule ? 36 : 44
         let pressMotion = PhoneMotion.fading(.micro, reduce: reduceMotion)
         configuration.label
@@ -74,7 +74,7 @@ struct PhoneActionStyle: ButtonStyle {
             .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             .minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.92)
             .foregroundStyle(primary ? PhoneTheme.canvas : ink)
-            .padding(.horizontal, quiet ? 6 : 12)
+            .padding(.horizontal, quiet ? 6 : 16)
             // Text taller than the minimum height still keeps room above and below inside the button's shape.
             .padding(.vertical, typeSize.isAccessibilitySize ? 8 : 0)
             .frame(minWidth: visualHeight, minHeight: visualHeight)
@@ -86,7 +86,7 @@ struct PhoneActionStyle: ButtonStyle {
                     }
                     .allowsHitTesting(false)
             }
-            .overlay { if emphasis == .secondary { shape.strokeBorder(PhoneTheme.lineStrong).allowsHitTesting(false) } }
+            .overlay { if emphasis == .secondary { shape.strokeBorder(PhoneTheme.controlLine, lineWidth: PhoneSurface.border).allowsHitTesting(false) } }
             .contentShape(.hoverEffect, shape)
             .hoverEffect(.highlight)
             .padding(.vertical, capsule ? 4 : 0)
@@ -101,6 +101,53 @@ struct PhoneActionStyle: ButtonStyle {
             }
             .stripButtonReleaseTransaction(isPressed: configuration.isPressed)
             .layoutPriority(1)
+    }
+}
+
+/**
+ * A small action inside a banner, a card's footer or a row: a 30-point capsule in a 44-point target. `neutral` is a
+ * wash and ring of the ink, which reads on any surface; a tone is that colour's wash, ring and ink, for the one action
+ * its surface is about.
+ */
+struct PhoneChipStyle: ButtonStyle {
+    enum Tone { case neutral, accent, amber, red }
+    let tone: Tone
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    init(_ tone: Tone = .neutral) { self.tone = tone }
+
+    func makeBody(configuration: Configuration) -> some View {
+        let dark = colorScheme == .dark
+        let hue: Color? = switch tone {
+        case .neutral: nil
+        case .accent: PhoneTheme.accent
+        case .amber: PhoneTheme.amber
+        case .red: PhoneTheme.red
+        }
+        let ink: Color = switch tone {
+        case .neutral: PhoneTheme.ink
+        case .accent: PhoneTheme.accentText
+        case .amber: PhoneTheme.amber
+        case .red: PhoneTheme.red
+        }
+        configuration.label
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(ink)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 12)
+            // Larger text keeps room above and below inside the capsule.
+            .padding(.vertical, typeSize.isAccessibilitySize ? 6 : 0)
+            .frame(minHeight: 30)
+            .background((hue ?? PhoneTheme.ink).opacity(hue == nil ? (dark ? 0.10 : 0.05) : (dark ? 0.22 : 0.14)), in: Capsule())
+            .overlay {
+                Capsule().strokeBorder((hue ?? PhoneTheme.ink).opacity(hue == nil ? (dark ? 0.18 : 0.14) : (dark ? 0.45 : 0.34)), lineWidth: PhoneSurface.border)
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+            .opacity(enabled ? (configuration.isPressed ? 0.65 : 1) : 0.45)
     }
 }
 

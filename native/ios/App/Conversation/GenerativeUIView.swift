@@ -49,8 +49,8 @@ struct GenerativeUIFenceView: View {
                 RoundedRectangle(cornerRadius: 6).fill(PhoneTheme.sunken).frame(width: 160, height: 16)
             }
             .padding(12)
-            .background(PhoneTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(PhoneTheme.line, lineWidth: 0.75))
+            .background(PhoneTheme.card, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 Text("交互视图格式无效，已显示原始源码。")
@@ -143,7 +143,7 @@ private struct GenerativeUICardView: View {
                         }
                     } label: {
                         Image(systemName: "ellipsis")
-                            .font(.subheadline)
+                            .font(PhoneIcon.action)
                             .foregroundStyle(PhoneTheme.muted)
                             .frame(width: 32, height: 32)
                             .contentShape(Rectangle())
@@ -154,7 +154,7 @@ private struct GenerativeUICardView: View {
             .padding(.horizontal, 12).padding(.vertical, 10)
             .background(PhoneTheme.sunken)
 
-            Rectangle().fill(PhoneTheme.line).frame(height: 0.75)
+            Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider)
 
             Group {
                 if showSource, let rawSource {
@@ -189,9 +189,9 @@ private struct GenerativeUICardView: View {
                     .padding(.horizontal, 12).padding(.bottom, 8)
             }
         }
-        .background(PhoneTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(PhoneTheme.line, lineWidth: 0.75))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(PhoneTheme.card, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
+        .clipShape(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
     }
 }
 
@@ -215,12 +215,9 @@ private struct WidgetFallbackView: View {
             if !rawHTML.isEmpty {
                 HStack(spacing: 10) {
                     Button(showCode ? "收起源码" : "查看源码") { showCode.toggle() }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(PhoneTheme.accentText)
                     Button("复制源码") { LocalClipboard.copy(rawHTML) }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(PhoneTheme.accentText)
                 }
+                .buttonStyle(PhoneChipStyle())
                 if showCode {
                     ScrollView(.horizontal, showsIndicators: false) {
                         Text(rawHTML)
@@ -267,7 +264,7 @@ private struct DeclarativeUIView: View {
                         .foregroundStyle(PhoneTheme.ink)
                         .padding(8)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(PhoneTheme.canvas, in: RoundedRectangle(cornerRadius: 6))
+                        .background(PhoneTheme.canvas, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.tag))
                     HStack(spacing: 8) {
                         if !inert, actions.canWrite, let fill = actions.fillPrompt {
                             Button("填入输入框") {
@@ -284,13 +281,12 @@ private struct DeclarativeUIView: View {
                         }
                         .buttonStyle(PhoneActionStyle(.secondary))
                         Button("取消") { self.pendingPrompt = nil }
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(PhoneTheme.muted)
+                            .buttonStyle(PhoneActionStyle(.quiet))
                     }
                 }
                 .padding(10)
                 .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(PhoneTheme.lineStrong, lineWidth: 0.75))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border))
             }
 
             if let feedback {
@@ -384,7 +380,7 @@ private struct DeclarativeUIView: View {
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(toneColor(tone).opacity(0.35), lineWidth: 0.75))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(toneColor(tone).opacity(0.35), lineWidth: PhoneSurface.border))
 
         case let .metrics(items, _):
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 8)], spacing: 8) {
@@ -430,7 +426,7 @@ private struct DeclarativeUIView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .padding(.horizontal, 10).padding(.vertical, 7)
-                    if idx < items.count - 1 { Rectangle().fill(PhoneTheme.line).frame(height: 0.5) }
+                    if idx < items.count - 1 { Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider) }
                 }
             }
             .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
@@ -505,7 +501,7 @@ private struct DeclarativeUIView: View {
                         }
                     }
                     .padding(.horizontal, 10).padding(.vertical, 8)
-                    if idx < items.count - 1 { Rectangle().fill(PhoneTheme.line).frame(height: 0.5) }
+                    if idx < items.count - 1 { Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider) }
                 }
             }
             .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))

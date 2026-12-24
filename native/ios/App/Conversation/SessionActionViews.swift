@@ -81,17 +81,19 @@ struct SubagentLeadingMark: View {
             if connected && (stopping || rawStatus == "running") {
                 ProgressView().controlSize(.mini).tint(PhoneTheme.accent)
             } else if waiting && connected {
-                Image(systemName: "exclamationmark.circle.fill").font(.system(size: 13)).foregroundStyle(PhoneTheme.amber)
+                Image(systemName: "exclamationmark.circle.fill").font(PhoneIcon.leading).foregroundStyle(PhoneTheme.amber)
             } else if rawStatus == "failed" {
-                Image(systemName: "xmark.circle.fill").font(.system(size: 13)).foregroundStyle(PhoneTheme.red)
+                Image(systemName: "xmark.circle.fill").font(PhoneIcon.leading).foregroundStyle(PhoneTheme.red)
             } else if rawStatus == "done" {
-                Image(systemName: "checkmark.circle.fill").font(.system(size: 13)).foregroundStyle(PhoneTheme.muted)
+                Image(systemName: "checkmark.circle.fill").font(PhoneIcon.leading).foregroundStyle(PhoneTheme.muted)
             } else if rawStatus == "cancelled" {
-                Image(systemName: "stop.circle").font(.system(size: 13)).foregroundStyle(PhoneTheme.muted)
+                Image(systemName: "stop.circle").font(PhoneIcon.leading).foregroundStyle(PhoneTheme.muted)
             } else {
-                Image(systemName: "person.2").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted)
+                Image(systemName: "person.2").font(PhoneIcon.leading).foregroundStyle(PhoneTheme.muted)
             }
         }
+        // The column keeps its width, so its symbol stops growing before it reaches the title.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .frame(width: 18, height: 18)
         .accessibilityHidden(true)
     }
@@ -124,9 +126,9 @@ struct SubagentGroupView: View {
                         if activeRunning {
                             ProgressView().controlSize(.mini).tint(PhoneTheme.accent)
                         } else {
-                            Image(systemName: "person.2").font(.system(size: 12, weight: .medium)).foregroundStyle(PhoneTheme.muted)
+                            Image(systemName: "person.2").font(PhoneIcon.leading).foregroundStyle(PhoneTheme.muted)
                         }
-                    }.frame(width: 18).accessibilityHidden(true)
+                    }.dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width: 18).accessibilityHidden(true)
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) {
                             Text("\(messages.count) 个子 Agent").scaledFont(14, weight: .semibold)
@@ -151,7 +153,7 @@ struct SubagentGroupView: View {
                     }
                     .foregroundStyle(PhoneTheme.ink)
                     Spacer(minLength: 4)
-                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                    Image(systemName: open ? "chevron.down" : "chevron.forward")
                         .scaledFont(10, weight: .semibold, relativeTo: .caption2)
                         .foregroundStyle(PhoneTheme.faint)
                         .frame(width: 12)
@@ -175,8 +177,8 @@ struct SubagentGroupView: View {
                 }
             }
         }
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PhoneTheme.line))
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
         .padding(.vertical, 4)
     }
 }
@@ -214,7 +216,7 @@ struct SubagentRowView: View {
                                     .font(.caption2.weight(.medium))
                                     .foregroundStyle(PhoneTheme.muted)
                                     .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                    .background(PhoneTheme.sunken, in: Capsule())
                                     .lineLimit(1)
                             }
                             if let ws = row.workspaceMode {
@@ -222,7 +224,7 @@ struct SubagentRowView: View {
                                     .font(.caption2)
                                     .foregroundStyle(PhoneTheme.muted)
                                     .padding(.horizontal, 5).padding(.vertical, 2)
-                                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                    .background(PhoneTheme.sunken, in: Capsule())
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 4)
@@ -237,7 +239,7 @@ struct SubagentRowView: View {
                             if let status = row.status {
                                 SubagentStatusBadge(status: status, rawStatus: row.rawStatus, waiting: row.waiting, stopping: row.stopping, connected: state.connected, compact: true)
                             }
-                            Image(systemName: "chevron.right").scaledFont(9, weight: .semibold, relativeTo: .caption2).foregroundStyle(PhoneTheme.faint)
+                            Image(systemName: "chevron.forward").scaledFont(9, weight: .semibold, relativeTo: .caption2).foregroundStyle(PhoneTheme.faint)
                         }
                         .frame(minHeight: 38)
                         .contentShape(Rectangle())
@@ -246,18 +248,8 @@ struct SubagentRowView: View {
                     if row.canStop {
                         Button {
                             Task { await phone.model?.stopSubagent(row.id) }
-                        } label: {
-                            Text("停止")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(PhoneTheme.ink)
-                                .padding(.horizontal, 10)
-                                .frame(height: 28)
-                                .background(PhoneTheme.canvas, in: Capsule())
-                                .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong))
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+                        } label: { Text("停止") }
+                        .buttonStyle(PhoneChipStyle())
                         .accessibilityLabel("停止子 Agent " + row.title)
                     }
                 }
@@ -276,8 +268,8 @@ struct SubagentRowView: View {
                 content
             } else {
                 content
-                    .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PhoneTheme.line))
+                    .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
                     .padding(.vertical, 4)
             }
         }
@@ -343,7 +335,7 @@ struct TurnActionBar: View {
                     }
                 } label: {
                     PhoneActionLabel("更多回复操作", systemImage: "ellipsis", iconOnly: true)
-                        .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
+                        .font(PhoneIcon.action).foregroundStyle(PhoneTheme.ink2)
                 }.buttonStyle(.plain)
             }
         }
@@ -360,7 +352,7 @@ struct TurnActionBar: View {
     private func icon(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             PhoneActionLabel(label, systemImage: symbol, iconOnly: true)
-                .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
+                .font(PhoneIcon.action).foregroundStyle(PhoneTheme.ink2)
         }.buttonStyle(PhonePressStyle())
     }
 }
@@ -873,7 +865,7 @@ struct ClearingDrawer: View {
     var body: some View {
         let hostCleared = PhoneConversation.clearedNote(model.detail, engine: engine)
         if model.clearing.contains(sessionId) || hostCleared != nil {
-            HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: hostCleared == nil ? .center : .top, spacing: 10) {
                 Image(systemName: "eraser").foregroundStyle(PhoneTheme.muted).scaledFont(14)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("下一条消息开始新的上下文").foregroundStyle(PhoneTheme.ink).scaledFont(14, weight: .medium)
@@ -882,7 +874,7 @@ struct ClearingDrawer: View {
                 Spacer(minLength: 0)
                 if hostCleared == nil {
                     Button("保留上下文") { model.toggleClearing(sessionId) }
-                        .buttonStyle(PhoneActionStyle(.secondary))
+                        .buttonStyle(PhoneChipStyle())
                 }
             }.padding(.horizontal, 16).accessibilityElement(children: .contain)
         }

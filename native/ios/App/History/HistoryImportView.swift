@@ -14,7 +14,7 @@ struct HistoryEntryRow: View {
         case .hidden: EmptyView()
         case .locked:
             HStack(spacing: 6) {
-                Image(systemName: "lock").font(.system(size: 12))
+                Image(systemName: "lock").font(PhoneIcon.leading)
                 Text(PhoneHistory.entryWords).font(PhoneTheme.caption)
                 HintButton(label: "为什么不能接入", text: PhoneHistory.lockedWords(computer: model.currentComputerName))
                 Spacer()
@@ -131,7 +131,7 @@ struct HistoryImportView: View {
         HStack(spacing: 5) {
             EngineTile(mark: item.mark, size: 16)
             Text(item.label).font(PhoneTheme.caption).lineLimit(1)
-            if sources.count > 1 { Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .medium)).foregroundStyle(PhoneTheme.faint) }
+            if sources.count > 1 { Image(systemName: "chevron.up.chevron.down").font(PhoneIcon.mark).foregroundStyle(PhoneTheme.muted) }
         }
     }
     @ViewBuilder private var content: some View {
@@ -282,7 +282,7 @@ struct HistoryPreviewView: View {
         VStack(spacing: 10) {
             switch failure {
             case .busy:
-                Image(systemName: "exclamationmark.triangle").font(.system(size: 22)).foregroundStyle(PhoneTheme.amberIcon)
+                Image(systemName: "exclamationmark.triangle").scaledFont(22, relativeTo: .title2).foregroundStyle(PhoneTheme.amberIcon)
                 Text(PhoneHistory.busyWords).font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
                 Text(PhoneHistory.busyDetail(source.label)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).multilineTextAlignment(.center)
                 Button("再看一次", systemImage: "arrow.clockwise") { nonce += 1 }.buttonStyle(PhoneActionStyle(.quiet))
@@ -456,7 +456,7 @@ struct ImportTargetChoice: View {
         HStack(spacing: 5) {
             EngineTile(mark: target?.mark, size: 16)
             Text(target?.label ?? (targets.isEmpty ? "没有可用的 Harness" : "选择 Harness")).font(.system(size: 14, weight: .medium)).foregroundStyle(PhoneTheme.ink)
-            if chevron { Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .medium)).foregroundStyle(PhoneTheme.faint) }
+            if chevron { Image(systemName: "chevron.up.chevron.down").font(PhoneIcon.mark).foregroundStyle(PhoneTheme.muted) }
         }
     }
 }

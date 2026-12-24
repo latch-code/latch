@@ -118,7 +118,7 @@ struct Unavailable: View {
     let reason: String?
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: "exclamationmark.triangle").font(.caption).imageScale(.small).foregroundStyle(PhoneTheme.amberIcon).accessibilityHidden(true)
+            Image(systemName: "exclamationmark.triangle").font(PhoneIcon.mark).foregroundStyle(PhoneTheme.amberIcon).accessibilityHidden(true)
             Text("不可用").font(.caption).foregroundStyle(PhoneTheme.amber)
             if let reason { HintButton(label: "为什么不可用", text: reason) }
         }
@@ -966,7 +966,7 @@ private struct AgentList: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: pinsExpanded ? "chevron.up" : "chevron.down")
-                                    .font(.caption2.weight(.semibold))
+                                    .font(PhoneIcon.mark)
                                 Text(pinsExpanded ? "收起" : "展开全部 \(items.count) 个置顶")
                                     .font(.caption)
                             }
@@ -982,7 +982,7 @@ private struct AgentList: View {
                 .padding(.top, 0)
                 .padding(.bottom, 10)
                 .overlay(alignment: .bottom) {
-                    Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                    Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider)
                 }
                 .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 2, trailing: 16))
                 .listRowSeparator(.hidden)
@@ -1018,7 +1018,7 @@ private struct AgentList: View {
                             } label: {
                                 Label("新建聊天室", systemImage: "plus.bubble")
                                     .labelStyle(.iconOnly)
-                                    .font(.subheadline.weight(.medium))
+                                    .font(PhoneIcon.action)
                                     .foregroundStyle(PhoneTheme.muted)
                                     .frame(width: 44, height: 44, alignment: .trailing)
                                     .contentShape(Rectangle())
@@ -1095,7 +1095,7 @@ private struct AgentList: View {
                 isSelected: isSelected,
                 coordinator: selectionCoordinator,
                 insets: UIEdgeInsets(top: 2, left: 8, bottom: 2, right: 8),
-                cornerRadius: 14
+                cornerRadius: PhoneSurface.Radius.card
             )
         )
         .listRowSeparator(.hidden, edges: .top)
@@ -1243,7 +1243,7 @@ private struct AgentList: View {
                     PhoneNavigationLabel {
                         HStack(spacing: 10) {
                             Image(systemName: "clock.arrow.circlepath")
-                                .font(.subheadline)
+                                .font(PhoneIcon.leading)
                                 .foregroundStyle(PhoneTheme.muted)
                                 .frame(width: 20)
                                 .accessibilityHidden(true)
@@ -1278,7 +1278,7 @@ private struct AgentList: View {
                     PhoneNavigationLabel {
                         HStack(spacing: 10) {
                             Image(systemName: "alarm")
-                                .font(.subheadline)
+                                .font(PhoneIcon.leading)
                                 .foregroundStyle(PhoneTheme.muted)
                                 .frame(width: 20)
                                 .accessibilityHidden(true)
@@ -1625,7 +1625,7 @@ private struct UnifiedPinnedTileView: View, @MainActor Equatable {
         .padding(.vertical, 4)
         .padding(.horizontal, 2)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous)
                 .fill(active ? PhoneTheme.selectedRow : Color.clear)
         )
         .contentShape(Rectangle())
@@ -1943,7 +1943,7 @@ extension View {
                     isSelected: selected,
                     coordinator: coordinator,
                     insets: UIEdgeInsets(top: 2.5, left: 8, bottom: 2.5, right: 8),
-                    cornerRadius: 14
+                    cornerRadius: PhoneSurface.Radius.card
                 )
             )
             .listRowSeparator(.hidden, edges: .top)
@@ -2111,7 +2111,7 @@ struct NotYet: View {
         HStack(spacing: 6) {
             Text(text).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             Text("尚未实现").font(.system(size: 11, weight: .medium)).foregroundStyle(PhoneTheme.muted)
-                .padding(.horizontal, 6).padding(.vertical, 2).overlay(Capsule().stroke(PhoneTheme.lineStrong))
+                .padding(.horizontal, 6).padding(.vertical, 2).overlay(Capsule().stroke(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border))
             HintButton(label: "在哪里修改", text: "在网页或桌面端修改。")
         }.padding(.top, 8)
     }
@@ -2120,14 +2120,20 @@ struct NotYet: View {
 struct ScheduleRow: View {
     @EnvironmentObject private var model: PhoneModel
     let item: NativeJSON
+    /** Beside a switch only a run or a pause is worth words: the switch already says on and off. */
+    var besideSwitch = false
     var body: some View {
         let now = model.hostNow()
+        let paused = item["state"].string == "paused"
+        let running = item["state"].string == "running"
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(item["name"].string ?? "定时任务").font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink).lineLimit(1)
                 Spacer()
-                Text(PhoneAgents.automationState(item)).font(PhoneTheme.caption)
-                    .foregroundStyle(item["state"].string == "paused" ? PhoneTheme.amber : PhoneTheme.muted)
+                if !besideSwitch || paused || running {
+                    Text(PhoneAgents.automationState(item)).font(PhoneTheme.caption)
+                        .foregroundStyle(paused ? PhoneTheme.amber : PhoneTheme.muted)
+                }
             }
             Text(([PhoneAgents.scheduleWords(item["schedule"])] + [item["lastRun"] == .null ? "还没有运行" : PhoneAgents.runWords(item["lastRun"]["state"].string)
                 + (PhoneTime.parse(item["lastRun"]["at"]).map { " " + PhoneTime.relative($0, now: now) } ?? "")]).joined(separator: " · "))

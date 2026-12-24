@@ -179,6 +179,7 @@ struct PhoneQuestionReminders: ViewModifier {
             icon: words.icon,
             tint: words.tint,
             borderTint: borderTint(for: head, isElevated: isElevated),
+            actionTone: actionTone(for: head, isElevated: isElevated),
             badgeTag: words.badgeTag,
             title: words.title,
             subtitle: words.subtitle,
@@ -430,6 +431,15 @@ struct PhoneQuestionReminders: ViewModifier {
                 actionLabel: "查看",
                 closeLabel: "关闭异常提醒"
             )
+        }
+    }
+
+    private func actionTone(for target: PhoneForegroundFeed.Banner, isElevated: Bool) -> PhoneChipStyle.Tone {
+        switch target.kind {
+        case .approval: isElevated ? .red : .amber
+        case .question: .amber
+        case .failed: .red
+        case .completed: .neutral
         }
     }
 

@@ -220,7 +220,7 @@ private struct WorkItemRoot: View {
         .toolbar {
             if usesSplitBack && width == .compact {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("待办列表", systemImage: "chevron.left") { model.selectWorkItem(nil) }
+                    Button("待办列表", systemImage: "chevron.backward") { model.selectWorkItem(nil) }
                 }
             }
         }
@@ -348,7 +348,7 @@ private struct WorkAttentionLabel<Content: View>: View {
     private var disclosure: some View {
         HStack(spacing: 5) {
             Text(action.title).font(.footnote.weight(.medium))
-            Image(systemName: action.symbol).font(.caption2.weight(.semibold)).accessibilityHidden(true)
+            Image(systemName: action.symbol).font(PhoneIcon.disclosure).foregroundStyle(PhoneTheme.muted).accessibilityHidden(true)
         }.foregroundStyle(PhoneTheme.ink2).fixedSize(horizontal: true, vertical: false)
     }
 }
@@ -590,8 +590,8 @@ private struct WorkItemContents: View {
                 content.padding(14).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(PhoneTheme.line).allowsHitTesting(false))
+            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border).allowsHitTesting(false))
     }
 
     private func attentionAction(_ item: PhoneWorkItemSummary, reason: PhoneWorkReason, post: PhoneWorkPost?,
@@ -879,7 +879,7 @@ private struct WorkLinkedSession: View {
                         Button("移出待办", systemImage: "minus.circle", role: .destructive, action: onRemove)
                     } label: {
                         Image(systemName: "ellipsis")
-                            .font(.caption).foregroundStyle(PhoneTheme.muted)
+                            .font(PhoneIcon.action).foregroundStyle(PhoneTheme.muted)
                             .frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .padding(.horizontal, -5)
@@ -892,7 +892,7 @@ private struct WorkLinkedSession: View {
                 VStack(alignment: .leading, spacing: 0) { evidenceLinks }.padding(.leading, 6)
             }
         }.padding(.vertical, 6).padding(.horizontal, 12)
-            .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12))
+            .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
             .disabled(!model.connected)
     }
 
@@ -935,7 +935,7 @@ private struct WorkPostRow: View {
                         WorkRouteLink(title: "完整回复", icon: "text.alignleft", destination: .reply(post: post.id, message: reply.id, source: source), subrow: true)
                             .disabled(!model.connected)
                     }
-                }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
+                }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
             }
             if let source = visible.source {
                 WorkRouteLink(title: "查看原回合", icon: "arrow.turn.down.right", destination: .source(source), subrow: true)
@@ -943,7 +943,7 @@ private struct WorkPostRow: View {
             } else if let id = post.sourceSessionId, let notice = model.workSourceVisibility(id).notice {
                 Text(notice).font(.caption).foregroundStyle(PhoneTheme.muted)
             }
-        }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12))
+        }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
     }
 }
 

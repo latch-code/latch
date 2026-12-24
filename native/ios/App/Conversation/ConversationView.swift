@@ -203,7 +203,7 @@ struct ConversationView: View {
     private var filesInTopicMenu: Bool { width == .compact && showsTopicActions && canOpenFiles }
 
     @ToolbarContentBuilder private var header: some ToolbarContent {
-        if let back { ToolbarItem(placement: .topBarLeading) { Button(backLabel, systemImage: "chevron.left", action: back).labelStyle(.iconOnly) } }
+        if let back { ToolbarItem(placement: .topBarLeading) { Button(backLabel, systemImage: "chevron.backward", action: back).labelStyle(.iconOnly) } }
         let placement: ToolbarItemPlacement = width == .compact ? .principal : .topBarLeading
         if let frame {
             AgentFrameItems(frame: frame, topic: topic, compact: width == .compact)
@@ -656,7 +656,7 @@ struct ConversationView: View {
                         } else {
                             Text("这条审批或提问已经处理。").font(PhoneTheme.caption)
                         }
-                        Button("查看会话中的其他事项") { model.decisionFocus = nil }.buttonStyle(PhoneActionStyle(.quiet))
+                        Button("查看会话中的其他事项") { model.decisionFocus = nil }.buttonStyle(PhoneChipStyle())
                     } else if PhoneSessions.presentsApprovalFirst(summary, detail: model.detail), let approval = model.detail["approvals"].array.first {
                         // A security surface appears and leaves where it stands: no slide, no fade (DESIGN.md).
                         ApprovalDrawer(approval: approval, total: model.detail["approvals"].array.count, noteHarness: noteHarness(rebuilt: rebuiltInto)).transition(.identity)
@@ -729,7 +729,7 @@ struct ConversationView: View {
                     }
                 }
                 .padding(.leading, 16).padding(.trailing, 8).frame(minHeight: 52)
-                .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().strokeBorder(PhoneTheme.lineStrong))
+                .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border))
                 .padding(.horizontal, 12).padding(.bottom, 8)
             } else {
                 // An empty quota timeline must not add a second stack gap between the queue and the input.
@@ -1265,7 +1265,7 @@ private struct QuotaLimitLine: View {
                         Image(systemName: "gauge.with.dots.needle.100percent").font(.caption)
                         Text(words).lineLimit(2).multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").scaledFont(10, weight: .semibold, relativeTo: .footnote).foregroundStyle(PhoneTheme.faint)
+                        Image(systemName: "chevron.forward").scaledFont(10, weight: .semibold, relativeTo: .footnote).foregroundStyle(PhoneTheme.faint)
                     }
                     .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
                     .padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
@@ -1293,36 +1293,23 @@ struct ConversationReconnectingBanner: View {
                 .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 6)
-            Button { model.retryConnection() } label: {
-                Text("重试")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(PhoneTheme.ink)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 10)
-                    .frame(height: 26)
-                    .background(PhoneTheme.raised, in: Capsule())
-                    .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
-                    .frame(minWidth: 44, minHeight: 38)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(model.busy)
-            .opacity(model.busy ? 0.45 : 1)
-            .accessibilityLabel("重试连接")
+            Button("重试") { model.retryConnection() }
+                .buttonStyle(PhoneChipStyle())
+                .disabled(model.busy)
+                .accessibilityLabel("重试连接")
         }
         .padding(.leading, 12)
         .padding(.trailing, 6)
         .background {
-            let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous)
             ZStack {
                 shape.fill(PhoneTheme.pop)
                 shape.fill(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.10 : 0.06))
             }
         }
         .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.28 : 0.20), lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous)
+                .strokeBorder(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.28 : 0.20), lineWidth: PhoneSurface.border)
         )
         .padding(.horizontal, 12)
     }

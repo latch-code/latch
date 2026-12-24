@@ -38,6 +38,10 @@ enum PhoneTheme {
     static let rowSelectedFill = uiDynamic(0x18181B, 0xFFFFFF, alpha: (0.045, 0.075))
     static let rowSelectedBorder = uiDynamic(0x18181B, 0xFFFFFF, alpha: (0.075, 0.11))
     static let lineStrong = Color(uiLineStrong)
+    /** The edge of an opaque surface that floats over the page: a strong line by day, a light rim at night. */
+    static let floatLine = Color(uiDynamic(0xDCDCE0, 0xFFFFFF, alpha: (1, 0.14)))
+    /** The ring of an outlined control. At night it is a wash of white, so it shows on a card or a bar as well as on the page. */
+    static let controlLine = Color(uiDynamic(0xDCDCE0, 0xFFFFFF, alpha: (1, 0.18)))
     static let accent = dynamic(0x2461E0, 0x2F6FEB)
     /** Accessible blue ink for text buttons, links, and inline accents (6.9:1 light & dark, matching web --accent-ink). */
     static let accentText = dynamic(0x1D52C4, 0x6B9BFA)

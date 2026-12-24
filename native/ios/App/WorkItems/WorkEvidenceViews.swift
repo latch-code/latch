@@ -367,6 +367,6 @@ private struct WorkCheckSummary: View {
 
 private extension View {
     func workEvidenceCard() -> some View {
-        padding(12).frame(maxWidth: .infinity, alignment: .leading).background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12))
+        padding(12).frame(maxWidth: .infinity, alignment: .leading).background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
     }
 }

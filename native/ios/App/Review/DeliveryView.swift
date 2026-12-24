@@ -184,7 +184,8 @@ struct DeliveryView: View {
                     model.addToDraft(PhoneDelivery.hookExcerpt(hook: hook, exitCode: exit, tail: tail, push: push), session: sessionId); composed = true
                 }.buttonStyle(PhoneActionStyle(.secondary)).disabled(composed)
             }
-        }.padding(12).background(PhoneTheme.red.opacity(0.06), in: RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.red.opacity(0.35)))
+        }.padding(12).background(PhoneTheme.red.opacity(0.06), in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).strokeBorder(PhoneTheme.red.opacity(0.35), lineWidth: PhoneSurface.border))
     }
 
     // MARK: groups
@@ -265,7 +266,7 @@ struct DeliveryView: View {
             else if let remote = state.remote, let branch = state.branch {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.up.circle").scaledFont(13, relativeTo: .footnote)
-                    Text(PhoneConversation.visible(remote)).scaledFont(13, design: .monospaced, relativeTo: .footnote); Image(systemName: "chevron.right").scaledFont(10, relativeTo: .caption2)
+                    Text(PhoneConversation.visible(remote)).scaledFont(13, design: .monospaced, relativeTo: .footnote); Image(systemName: "chevron.forward").scaledFont(10, relativeTo: .caption2)
                     Text(PhoneConversation.visible(branch)).scaledFont(13, design: .monospaced, relativeTo: .footnote).lineLimit(1)
                     Spacer()
                     Text(state.aheadBehind)

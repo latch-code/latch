@@ -523,7 +523,7 @@ struct DictationControl: View {
             Text("完成").font(.footnote.weight(.semibold)).foregroundStyle(PhoneTheme.canvas)
                 .fixedSize().padding(.horizontal, 10).padding(.vertical, 5)
                 .frame(minWidth: 52, minHeight: 30)
-                .background(PhoneTheme.ink, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(PhoneTheme.ink, in: Capsule(style: .continuous))
                 .opacity(state.phase == .listening ? 1 : 0.38)
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 3)))
         } else {

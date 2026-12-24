@@ -297,7 +297,7 @@ struct AgentMentionField<Content: View>: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(plate, in: Capsule())
-                    .overlay(Capsule().stroke(hue.opacity(0.28), lineWidth: 0.75))
+                    .overlay(Capsule().stroke(hue.opacity(0.28), lineWidth: PhoneSurface.border))
 
                     Text("协作提问")
                         .font(.caption2)
@@ -379,7 +379,7 @@ struct AgentMentionField<Content: View>: View {
                 Text("选择协作 Agent").font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
                 Spacer()
                 Button { dismissed = token.range } label: { PhoneActionLabel("关闭", systemImage: "xmark", iconOnly: true) }
-                    .buttonStyle(.plain).foregroundStyle(PhoneTheme.ink)
+                    .font(PhoneIcon.action).buttonStyle(.plain).foregroundStyle(PhoneTheme.ink)
             }.padding(.horizontal, 12)
             if blockingMaterial {
                 Text(materialNotice).font(.caption).foregroundStyle(PhoneTheme.amber).padding([.horizontal, .bottom], 12)
@@ -411,8 +411,8 @@ struct AgentMentionField<Content: View>: View {
                 }.frame(height: min(144, CGFloat(options.count) * 48))
             }
         }.padding(.bottom, 3)
-            .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(PhoneTheme.lineStrong).allowsHitTesting(false)).padding(.horizontal, 12)
+            .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).strokeBorder(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border).allowsHitTesting(false)).padding(.horizontal, 12)
     }
     private func choose(_ entry: PhoneAgentEntry, using token: NSRange) {
         guard !editor.composing, !blockingMaterial, held == nil, let range = Range(token, in: text) else { return }

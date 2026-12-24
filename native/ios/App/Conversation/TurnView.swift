@@ -128,7 +128,7 @@ struct TurnView: View, Equatable {
                 } label: {
                     HStack(spacing: 4) {
                         Text(PhoneConversation.foldWords(turn))
-                        Image(systemName: unfolded ? "chevron.down" : "chevron.right").scaledFont(10, weight: .semibold).frame(width: 12)
+                        Image(systemName: unfolded ? "chevron.down" : "chevron.forward").scaledFont(10, weight: .semibold).frame(width: 12)
                     }.font(.subheadline).foregroundStyle(PhoneTheme.ink2)
                         .frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(PhonePressStyle())
@@ -369,7 +369,7 @@ struct UserBubble: View {
                             HStack(spacing: 5) {
                                 Image(systemName: "clock.arrow.circlepath").font(.caption)
                                 Text(PhoneConversation.visible(fold.summary))
-                                Image(systemName: unfolded ? "chevron.down" : "chevron.right").scaledFont(10, weight: .semibold).frame(width: 12)
+                                Image(systemName: unfolded ? "chevron.down" : "chevron.forward").scaledFont(10, weight: .semibold).frame(width: 12)
                             }.font(.subheadline).foregroundStyle(PhoneTheme.ink2)
                                 .frame(minHeight: 44).contentShape(Rectangle())
                         }.buttonStyle(PhonePressStyle()).accessibilityValue(unfolded ? "已展开" : "已折叠")
@@ -735,12 +735,12 @@ private struct WorkRow: View {
         let heading = HStack(spacing: 8) {
             Group {
                 if running { ProgressView().controlSize(.mini).tint(PhoneTheme.accent) }
-                else { Image(systemName: icon).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+                else { Image(systemName: icon).font(PhoneIcon.leading).foregroundStyle(PhoneTheme.muted) }
             }.frame(width: Self.icon).accessibilityHidden(true)
             words.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).lineLimit(expanded ? nil : 1)
             if let stat { DiffStatText(add: stat.add, del: stat.del) }
             if expandable {
-                Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.footnote).foregroundStyle(PhoneTheme.muted)
+                Image(systemName: expanded ? "chevron.down" : "chevron.forward").font(PhoneIcon.disclosure).foregroundStyle(PhoneTheme.muted)
                     .accessibilityHidden(true)
             }
             Spacer(minLength: 0)
@@ -779,8 +779,8 @@ private struct WorkRow: View {
                 MarkdownView(text: toolPlan, size: 14, inert: true, cacheParsedText: false)
                     .padding(10).frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(PhoneTheme.line, lineWidth: 0.5))
+            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: 0.5))
             .padding(.leading, Self.indent)
         }
         if !diff.isEmpty { ForEach(Array(diff.enumerated()), id: \.offset) { index, entry in
@@ -804,13 +804,13 @@ private struct WorkRow: View {
                     ConversationText(rich: CodeHighlight.attributed(PhoneConversation.visible(detail), language: codeLang, size: 13), wraps: false)
                         .padding(10)
                 }
-                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(PhoneTheme.line, lineWidth: 0.5))
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: 0.5))
                 .padding(.leading, Self.indent)
             } else {
                 PagedConversationText(text: detail, initial: .last, thought: thought, selection: toolSelection(message))
                     .padding(thought ? 0 : 10)
-                    .background { if !thought { RoundedRectangle(cornerRadius: 10).fill(PhoneTheme.sunken) } }
+                    .background { if !thought { RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).fill(PhoneTheme.sunken) } }
                     .padding(.leading, Self.indent)
             }
         }
@@ -858,7 +858,7 @@ struct PlanCardView: View, Equatable {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "checklist")
-                        .font(.footnote.weight(.medium))
+                        .font(PhoneIcon.leading)
                         .foregroundStyle(active ? PhoneTheme.accent : PhoneTheme.muted)
                     Text("计划")
                         .font(.subheadline.weight(.semibold))
@@ -869,7 +869,7 @@ struct PlanCardView: View, Equatable {
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(PhoneTheme.bubble, in: Capsule())
                     Spacer(minLength: 4)
-                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                    Image(systemName: open ? "chevron.down" : "chevron.forward")
                         .scaledFont(10, weight: .semibold)
                         .foregroundStyle(PhoneTheme.muted)
                 }
@@ -879,7 +879,7 @@ struct PlanCardView: View, Equatable {
             .buttonStyle(.plain)
             .accessibilityValue(open ? "已展开" : "已收起")
             if open {
-                Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider)
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(plan.prefix(visibleSteps)) { entry in
                         HStack(alignment: .top, spacing: 8) {
@@ -928,8 +928,8 @@ struct PlanCardView: View, Equatable {
                 .padding(12)
             }
         }
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line, lineWidth: 1))
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
     }
 
     static func statusWords(_ status: PhonePlanEntry.Status) -> String {
@@ -1005,7 +1005,7 @@ private struct ThinkingRowView: View {
                         if live && !frozen {
                             ProgressView().controlSize(.mini).tint(PhoneTheme.accent)
                         } else {
-                            Image(systemName: "brain").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                            Image(systemName: "brain").font(PhoneIcon.leading).foregroundStyle(PhoneTheme.muted)
                         }
                     }
                     .frame(width: WorkRow.icon)
@@ -1033,8 +1033,8 @@ private struct ThinkingRowView: View {
                         }
                     }
 
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .scaledFont(10, weight: .semibold)
+                    Image(systemName: expanded ? "chevron.down" : "chevron.forward")
+                        .font(PhoneIcon.disclosure)
                         .foregroundStyle(PhoneTheme.muted)
                         .frame(width: 12)
                         .accessibilityHidden(true)
@@ -1274,7 +1274,7 @@ private struct CommandRowView: View {
                         if running { ProgressView().controlSize(.mini).tint(PhoneTheme.accent) }
                         else {
                             Image(systemName: "terminal")
-                                .font(PhoneTheme.caption)
+                                .font(PhoneIcon.leading)
                                 .foregroundStyle(failed ? PhoneTheme.red : PhoneTheme.muted)
                         }
                     }
@@ -1305,8 +1305,8 @@ private struct CommandRowView: View {
                         Text(duration).font(.caption2.monospacedDigit()).foregroundStyle(PhoneTheme.faint)
                     }
 
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .scaledFont(10, weight: .semibold)
+                    Image(systemName: expanded ? "chevron.down" : "chevron.forward")
+                        .font(PhoneIcon.disclosure)
                         .foregroundStyle(PhoneTheme.muted)
                         .frame(width: 12)
                         .accessibilityHidden(true)
@@ -1366,7 +1366,7 @@ private struct CommandRowView: View {
                     .frame(minHeight: 40)
                     .background(PhoneTheme.bubble.opacity(0.6))
 
-                    Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                    Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider)
 
                     // Highlighted full command
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -1378,7 +1378,7 @@ private struct CommandRowView: View {
                     }
 
                     if hasOutput {
-                        Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                        Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider)
                         if output.utf16.count <= 48_000 {
                             BoundedScroll(limit: 320) {
                                 ScrollView(.horizontal, showsIndicators: false) {
@@ -1393,9 +1393,9 @@ private struct CommandRowView: View {
                         }
                     }
                 }
-                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(PhoneTheme.line, lineWidth: 0.75))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
+                .clipShape(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
                 .padding(.leading, WorkRow.indent)
                 .padding(.bottom, 8)
                 if message["clipped"] != .null {
@@ -1633,7 +1633,7 @@ private struct DiffLinesPage: View {
                     && $0["anchor"]["diffIndex"].integer == UInt64(diffIndex) }
                 if !rows.isEmpty { CodeSideQuestionTurns(rows: rows, session: side.session) }
             }
-        }.padding(10).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
+        }.padding(10).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
     }
     @ViewBuilder private func line(_ row: DiffRow) -> some View {
         switch row.kind {
@@ -1709,8 +1709,8 @@ private struct TurnFileCards: View, Equatable {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line))
+                        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+                        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                 }
             }
         }
@@ -1807,8 +1807,8 @@ private struct ChangedFilesCard: View {
                 }
             }
         }
-        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line))
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
     }
 }
 
@@ -1927,8 +1927,8 @@ private struct ProducedFilesCard: View {
                 }
             }
         }
-        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line))
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
     }
 }
 

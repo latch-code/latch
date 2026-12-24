@@ -50,14 +50,14 @@ struct CodexTeamView: View {
                         .foregroundStyle(status == "waiting" ? PhoneTheme.amber
                             : status == "failed" ? PhoneTheme.red
                             : status == "running" ? PhoneTheme.accent : PhoneTheme.muted)
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.forward")
                         .scaledFont(9, weight: .semibold, relativeTo: .caption2)
                         .foregroundStyle(PhoneTheme.faint)
                 }
                 .padding(.horizontal, 12)
                 .frame(minHeight: 32)
                 .background(PhoneTheme.raised, in: Capsule())
-                .overlay(Capsule().strokeBorder(status == "waiting" ? PhoneTheme.amber.opacity(0.45) : PhoneTheme.line))
+                .overlay(Capsule().strokeBorder(status == "waiting" ? PhoneTheme.amber.opacity(0.45) : PhoneTheme.line, lineWidth: PhoneSurface.border))
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
@@ -121,11 +121,11 @@ struct CodexTeamView: View {
             } label: {
                 HStack(spacing: 8) {
                     PhoneActionLabel("委派记录", systemImage: "clock.arrow.circlepath")
-                    Image(systemName: "chevron.down").font(.caption.weight(.semibold)).accessibilityHidden(true)
+                    Image(systemName: "chevron.down").font(PhoneIcon.disclosure).foregroundStyle(PhoneTheme.muted).accessibilityHidden(true)
                 }
                 .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
                 .padding(.horizontal, 12)
-                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(PhoneTheme.lineStrong).allowsHitTesting(false) }
+                .overlay { Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border).allowsHitTesting(false) }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -194,8 +194,8 @@ struct CodexTeamView: View {
                         }
                     }
                     .padding(12)
-                    .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PhoneTheme.line))
+                    .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
                 }.buttonStyle(.plain)
             }
         }

@@ -395,8 +395,8 @@ private struct SideQuestionEditor: View {
         }
         .padding(.horizontal, 12).padding(.top, 2).padding(.bottom, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(PhoneTheme.line))
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
         .disabled(context.busy)
         .accessibilityIdentifier("code.side-question.inline")
         .task {

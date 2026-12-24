@@ -101,7 +101,7 @@ private struct WorkBoardSurface: View {
                     Spacer(minLength: 4)
                     Button { showActionError(nil) } label: {
                         let reach = EdgeInsets(top: 18, leading: 21, bottom: 18, trailing: 14)
-                        Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
+                        Image(systemName: "xmark").font(PhoneIcon.mark).foregroundStyle(PhoneTheme.muted)
                             .padding(reach).contentShape(Rectangle())
                             .padding(EdgeInsets(top: -reach.top, leading: -reach.leading, bottom: -reach.bottom, trailing: -reach.trailing))
                     }.buttonStyle(.plain)
@@ -246,7 +246,7 @@ private struct WorkBoardSurface: View {
                             }
                         } label: {
                             Image(systemName: mode == .columns ? "list.bullet" : "rectangle.split.3x1")
-                                .font(.subheadline.weight(.medium))
+                                .font(PhoneIcon.action)
                                 .foregroundStyle(PhoneTheme.ink)
                                 .frame(minWidth: 44, minHeight: 44)
                                 .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 12))
@@ -430,7 +430,7 @@ private struct WorkBoardSurface: View {
         Button(action: remove) {
             HStack(spacing: 4) {
                 Text(PhoneConversation.visible(label)).lineLimit(1)
-                Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                Image(systemName: "xmark").font(PhoneIcon.mark)
             }
             .font(.caption).foregroundStyle(PhoneTheme.ink2)
             .padding(.horizontal, 9).padding(.vertical, 5)
@@ -621,7 +621,7 @@ private struct WorkBoardSurface: View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
                 Image(systemName: customTitle == nil ? col.group.symbol : "questionmark.circle")
-                    .font(.footnote.weight(.semibold))
+                    .font(PhoneIcon.leading)
                     .foregroundStyle(isAttentionHot ? PhoneTheme.amber : PhoneTheme.muted)
                 Text(customTitle ?? col.group.label)
                     .font(.subheadline.weight(.semibold))
@@ -665,7 +665,7 @@ private struct WorkBoardSurface: View {
         .frame(width: colWidth)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(PhoneTheme.sunken.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(PhoneTheme.line).allowsHitTesting(false))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border).allowsHitTesting(false))
     }
 
     // MARK: - Card Rendering
@@ -732,38 +732,24 @@ private struct WorkBoardSurface: View {
                     Spacer(minLength: 0)
                     Button {
                         Task { await quickDismissProposal(proposal) }
-                    } label: {
-                        Text("不要")
-                            .font(.caption.weight(.medium)).foregroundStyle(PhoneTheme.muted)
-                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 12).frame(minHeight: 32)
-                            .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 8))
-                            .frame(minWidth: 44, minHeight: 40).contentShape(Rectangle())
-                    }
-                    .buttonStyle(PhonePressStyle())
+                    } label: { Text("不要") }
+                    .buttonStyle(PhoneActionStyle(.secondary, capsule: true))
                     .disabled(model.busy || !model.pending.isEmpty || !model.connected)
 
                     Button {
                         openProposalReview(proposal)
-                    } label: {
-                        Text("审阅")
-                            .font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.canvas)
-                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 12).frame(minHeight: 32)
-                            .background(PhoneTheme.ink, in: RoundedRectangle(cornerRadius: 8))
-                            .frame(minWidth: 44, minHeight: 40).contentShape(Rectangle())
-                    }
-                    .buttonStyle(PhonePressStyle())
+                    } label: { Text("审阅") }
+                    .buttonStyle(PhoneActionStyle(.primary, capsule: true))
                     .disabled(!model.connected)
                 }
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PhoneTheme.canvas, in: RoundedRectangle(cornerRadius: 14))
+        .background(PhoneTheme.canvas, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
         .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(proposal.external ? PhoneTheme.amber.opacity(0.6) : PhoneTheme.lineStrong, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+            RoundedRectangle(cornerRadius: PhoneSurface.Radius.card)
+                .strokeBorder(proposal.external ? PhoneTheme.amber.opacity(0.6) : PhoneTheme.lineStrong, style: StrokeStyle(lineWidth: PhoneSurface.border, dash: [5, 4]))
                 .allowsHitTesting(false)
         )
     }
@@ -876,33 +862,15 @@ private struct WorkBoardSurface: View {
                     if isTodo && model.canRun {
                         Button {
                             openStartSheet(item)
-                        } label: {
-                            Label("开始", systemImage: "play.fill")
-                                .labelStyle(TightLabel())
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(PhoneTheme.canvas)
-                                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 12).frame(minHeight: 32)
-                                .background(PhoneTheme.ink, in: Capsule())
-                                .frame(minWidth: 44, minHeight: 40).contentShape(Rectangle())
-                        }
-                        .buttonStyle(PhonePressStyle())
+                        } label: { Label("开始", systemImage: "play.fill").labelStyle(TightLabel()) }
+                        .buttonStyle(PhoneActionStyle(.primary, capsule: true))
                         .disabled(model.busy || !model.pending.isEmpty)
                     }
                     if canFinish {
                         Button {
                             Task { await quickComplete(item, closed: true) }
-                        } label: {
-                            Label("完成", systemImage: "checkmark")
-                                .labelStyle(TightLabel())
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(PhoneTheme.ink)
-                                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 12).frame(minHeight: 32)
-                                .background(PhoneTheme.bubble, in: Capsule())
-                                .frame(minWidth: 44, minHeight: 40).contentShape(Rectangle())
-                        }
-                        .buttonStyle(PhonePressStyle())
+                        } label: { Label("完成", systemImage: "checkmark").labelStyle(TightLabel()) }
+                        .buttonStyle(PhoneActionStyle(.secondary, capsule: true))
                         .disabled(model.busy || !model.pending.isEmpty)
                     }
                 }
@@ -910,10 +878,10 @@ private struct WorkBoardSurface: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(selected ? PhoneTheme.rowSelectedSurface : PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14))
+        .background(selected ? PhoneTheme.rowSelectedSurface : PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
         .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(selected ? PhoneTheme.ink.opacity(0.22) : PhoneTheme.line)
+            RoundedRectangle(cornerRadius: PhoneSurface.Radius.card)
+                .strokeBorder(selected ? PhoneTheme.ink.opacity(0.22) : PhoneTheme.line, lineWidth: PhoneSurface.border)
                 .allowsHitTesting(false)
         )
         .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: selected)
@@ -956,7 +924,7 @@ private struct WorkBoardSurface: View {
                         .lineLimit(1).truncationMode(.middle)
                 }
                 Spacer(minLength: 2)
-                Image(systemName: "chevron.forward").font(.system(size: 9, weight: .semibold)).foregroundStyle(PhoneTheme.faint)
+                Image(systemName: "chevron.forward").font(PhoneIcon.disclosure).foregroundStyle(PhoneTheme.muted)
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
             .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 8))
@@ -1052,24 +1020,17 @@ private struct WorkBoardSurface: View {
                     Spacer(minLength: 0)
                     Button {
                         Task { await model.attendSessionChecked(session) }
-                    } label: {
-                        Text("标为已核对")
-                            .font(.caption.weight(.medium)).foregroundStyle(PhoneTheme.ink)
-                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 12).frame(minHeight: 32)
-                            .background(PhoneTheme.bubble, in: Capsule())
-                            .frame(minWidth: 44, minHeight: 40).contentShape(Rectangle())
-                    }
-                    .buttonStyle(PhonePressStyle())
+                    } label: { Text("标为已核对") }
+                    .buttonStyle(PhoneActionStyle(.secondary, capsule: true))
                 }
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(selected ? PhoneTheme.rowSelectedSurface : PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14))
+        .background(selected ? PhoneTheme.rowSelectedSurface : PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
         .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(selected ? PhoneTheme.ink.opacity(0.22) : PhoneTheme.line)
+            RoundedRectangle(cornerRadius: PhoneSurface.Radius.card)
+                .strokeBorder(selected ? PhoneTheme.ink.opacity(0.22) : PhoneTheme.line, lineWidth: PhoneSurface.border)
                 .allowsHitTesting(false)
         )
         .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: selected)
@@ -1097,35 +1058,21 @@ private struct WorkBoardSurface: View {
                     Spacer(minLength: 0)
                     Button {
                         Task { await quickDismissProposal(suggestion) }
-                    } label: {
-                        Text("不要")
-                            .font(.caption2.weight(.medium)).foregroundStyle(PhoneTheme.muted)
-                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 10).frame(minHeight: 28)
-                            .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 7))
-                            .frame(minWidth: 44, minHeight: 38).contentShape(Rectangle())
-                    }
-                    .buttonStyle(PhonePressStyle())
+                    } label: { Text("不要") }
+                    .buttonStyle(PhoneActionStyle(.secondary, capsule: true))
                     Button {
                         Task { await quickAcceptSuggestion(suggestion) }
-                    } label: {
-                        Text("接受")
-                            .font(.caption2.weight(.semibold)).foregroundStyle(PhoneTheme.canvas)
-                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 12).frame(minHeight: 28)
-                            .background(PhoneTheme.ink, in: RoundedRectangle(cornerRadius: 7))
-                            .frame(minWidth: 44, minHeight: 38).contentShape(Rectangle())
-                    }
-                    .buttonStyle(PhonePressStyle())
+                    } label: { Text("接受") }
+                    .buttonStyle(PhoneActionStyle(.primary, capsule: true))
                 }
             }
         }
         .padding(9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(PhoneTheme.lineStrong, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            RoundedRectangle(cornerRadius: PhoneSurface.Radius.control)
+                .strokeBorder(PhoneTheme.lineStrong, style: StrokeStyle(lineWidth: PhoneSurface.border, dash: [4, 3]))
                 .allowsHitTesting(false)
         )
     }
@@ -1153,7 +1100,7 @@ private struct WorkBoardSurface: View {
                     .font(.caption2).foregroundStyle(PhoneTheme.ink2)
                     .lineLimit(1)
                     .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 6))
+                    .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.tag))
             }
             if tags.count > 3 {
                 Text("+\(tags.count - 3)").font(.caption2).foregroundStyle(PhoneTheme.muted)

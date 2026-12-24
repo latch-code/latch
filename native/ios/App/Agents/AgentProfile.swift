@@ -138,7 +138,7 @@ struct AgentProfileSheet: View {
                     ProgressView().controlSize(.mini)
                     Text("正在保存…")
                 } else {
-                    Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
+                    Image(systemName: "checkmark").font(PhoneIcon.mark)
                     Text("已自动保存")
                 }
             }
@@ -241,7 +241,7 @@ struct AgentProfileSheet: View {
                                 .foregroundStyle(PhoneTheme.ink2)
                                 .frame(width: 22, height: 22)
                                 .background(PhoneTheme.raised, in: Circle())
-                                .overlay(Circle().stroke(PhoneTheme.lineStrong, lineWidth: 0.75))
+                                .overlay(Circle().stroke(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border))
                                 .offset(x: 3, y: 3)
                         }
                     }
@@ -358,12 +358,13 @@ struct ProposalRow: View {
         VStack(alignment: .leading, spacing: 8) {
             (compact ? Text(proposal.content) : Text("想记住：").foregroundColor(PhoneTheme.muted) + Text(proposal.content))
                 .font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink).textSelection(.disabled)
-            HStack(spacing: 8) {
-                Text(PhoneProposals.originWords(proposal.origin)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                if proposal.external { ExternalMark() }
-                if let reason = proposal.reason { HintButton(label: "理由", text: reason) }
-                Spacer(minLength: 4)
-                outcome
+            // One row where the origin, the amber mark and both answers fit whole; otherwise the answers take their own row.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { origin.fixedSize(); Spacer(minLength: 4); outcome }
+                VStack(alignment: .trailing, spacing: 4) {
+                    HStack(spacing: 8) { origin; Spacer(minLength: 0) }
+                    outcome
+                }
             }
             if let held, working == nil {
                 VStack(alignment: .leading, spacing: 4) {
@@ -379,9 +380,16 @@ struct ProposalRow: View {
             if let failure { Label(failure, systemImage: "exclamationmark.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red) }
         }
         .padding(12)
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(proposal.state == .pending ? PhoneTheme.lineStrong : PhoneTheme.line))
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).stroke(proposal.state == .pending ? PhoneTheme.lineStrong : PhoneTheme.line, lineWidth: PhoneSurface.border))
         .accessibilityElement(children: .contain).accessibilityLabel("记忆提议")
+    }
+    private var origin: some View {
+        HStack(spacing: 8) {
+            Text(PhoneProposals.originWords(proposal.origin)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            if proposal.external { ExternalMark() }
+            if let reason = proposal.reason { HintButton(label: "理由", text: reason) }
+        }
     }
     @ViewBuilder private var outcome: some View {
         switch proposal.state {
@@ -398,6 +406,8 @@ struct ProposalRow: View {
                 Button { decide(saving: true) } label: { busyLabel("保存", on: working == true) }
                     .buttonStyle(PhoneActionStyle(compact ? .secondary : .primary))
             }
+            // The two answers keep their words; the origin beside them gives way.
+            .fixedSize(horizontal: true, vertical: false)
             .disabled(locked || held != nil)
         }
     }
@@ -429,8 +439,8 @@ struct ProposalRow: View {
 struct ExternalMark: View {
     var body: some View {
         HStack(spacing: 3) {
-            Image(systemName: "exclamationmark.triangle").font(.system(size: 10)).foregroundStyle(PhoneTheme.amberIcon)
-            Text("来自外部内容").font(.system(size: 12, weight: .medium)).foregroundStyle(PhoneTheme.amber)
+            Image(systemName: "exclamationmark.triangle").font(PhoneIcon.mark).foregroundStyle(PhoneTheme.amberIcon)
+            Text("来自外部内容").font(.caption.weight(.medium)).foregroundStyle(PhoneTheme.amber)
         }
     }
 }

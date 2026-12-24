@@ -227,7 +227,7 @@ private struct MermaidPreview: View {
 private struct DiagramGlyph: View {
     let name: String
     var body: some View {
-        Image(systemName: name).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
+        Image(systemName: name).font(PhoneIcon.action).foregroundStyle(PhoneTheme.ink2)
             .dynamicTypeSize(...DynamicTypeSize.accessibility2).frame(width: 44, height: 44).contentShape(Rectangle())
     }
 }

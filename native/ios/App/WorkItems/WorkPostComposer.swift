@@ -63,7 +63,7 @@ struct WorkPostComposer: View {
                                 Spacer()
                                 Text(chosen.map { label($0, in: rows) } ?? (recipient == nil ? "只记在待办" : "已不可用"))
                                     .lineLimit(1).foregroundStyle(.secondary)
-                                Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
+                                Image(systemName: "chevron.up.chevron.down").font(PhoneIcon.mark).foregroundStyle(PhoneTheme.muted)
                             }.frame(minHeight: 44).contentShape(Rectangle())
                         }
                         if recipient != nil {

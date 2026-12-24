@@ -4,11 +4,12 @@ import SwiftUI
 private struct DrawerCard<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
+        // The card stands on the input dock and takes its corner.
+        let shape = RoundedRectangle(cornerRadius: PhoneSurface.Radius.dock, style: .continuous)
         VStack(alignment: .leading, spacing: 10) { content }
-            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-            .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 22))
-            .overlay(RoundedRectangle(cornerRadius: 22).stroke(PhoneTheme.lineStrong))
-            .shadow(color: .black.opacity(0.08), radius: 16, y: 4)
+            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            .background { shape.fill(PhoneTheme.raised).phoneLift(.control) }
+            .overlay { shape.strokeBorder(PhoneTheme.floatLine, lineWidth: PhoneSurface.border).allowsHitTesting(false) }
             .padding(.horizontal, 12)
     }
 }
@@ -144,7 +145,7 @@ struct ApprovalDrawer: View {
                 if hasDetails {
                     Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { details.toggle() } } label: {
                         Label(details ? "收起详情" : "查看详情", systemImage: details ? "chevron.up" : "chevron.down")
-                            .labelStyle(.iconOnly).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
+                            .labelStyle(.iconOnly).font(PhoneIcon.action).foregroundStyle(PhoneTheme.ink2)
                             .frame(width: 44, height: 44).contentShape(Rectangle())
                     }.buttonStyle(PhonePressStyle())
                 }
@@ -164,12 +165,12 @@ struct ApprovalDrawer: View {
                 // What is being allowed is never cut by the drawer: a command's tail is where it does its damage.
                 BoundedScroll(limit: 124) {
                     ConversationText(text: mark(command.text), monospaced: true, size: 15).padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                }.background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
+                }.background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
                 if command.grant == .outsideSandbox {
-                    Label("Agent 请求在沙箱外运行", systemImage: "shield.lefthalf.filled").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
+                    Label("Agent 请求在沙箱外运行", systemImage: "shield.lefthalf.filled").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).fixedSize(horizontal: false, vertical: true)
                 } else if command.grant == .review {
                     if details {
-                        Label("请核对权限请求", systemImage: "shield").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
+                        Label("请核对权限请求", systemImage: "shield").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).fixedSize(horizontal: false, vertical: true)
                     } else {
                         Button { details = true } label: {
                             Label("核对权限请求", systemImage: "shield").font(.subheadline.weight(.medium))
@@ -203,13 +204,13 @@ struct ApprovalDrawer: View {
                                 Text(PhoneConversation.visible(path, preservingLayout: false)).font(.system(.footnote, design: .monospaced)).foregroundStyle(PhoneTheme.ink2)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                    }.background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
+                    }.background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
                 }
             } else {
                 BoundedScroll(limit: 124) { Text(mark(gate.heading)).font(.subheadline).foregroundStyle(PhoneTheme.ink).frame(maxWidth: .infinity, alignment: .leading) }
             }
             if let clause = gate.riskClause { Text(clause).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red) }
-            if gate.hidden { Label(PhoneConversation.hiddenNote, systemImage: "exclamationmark.triangle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
+            if gate.hidden { Label(PhoneConversation.hiddenNote, systemImage: "exclamationmark.triangle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).fixedSize(horizontal: false, vertical: true) }
             if details && hasDetails {
                 BoundedScroll(limit: fileEdit || command != nil ? 156 : 220) {
                     VStack(alignment: .leading, spacing: 8) {
@@ -262,8 +263,8 @@ struct ApprovalDrawer: View {
                 }
                 if let emphasis, planText == nil, emphasis == .reject || gate.canAllow && !gate.hidden {
                     Label(emphasis == .reject ? "你在通知里选了拒绝，核对后点下方「拒绝」。" : "你在通知里选了批准，核对后点下方「\(gate.allowLabel)」。",
-                          systemImage: "hand.point.down")
-                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).fixedSize(horizontal: false, vertical: true)
+                          systemImage: "bell")
+                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).fixedSize(horizontal: false, vertical: true)
                 }
                 let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                     : AnyLayout(HStackLayout(spacing: 8))
@@ -284,7 +285,8 @@ struct ApprovalDrawer: View {
                             Label("更多审批选项", systemImage: "ellipsis").labelStyle(.iconOnly)
                                 .font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink)
                                 .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-                                .frame(width: 44, height: 44).background(PhoneTheme.bubble, in: Circle())
+                                .frame(width: 44, height: 44)
+                                .overlay { Circle().strokeBorder(PhoneTheme.controlLine, lineWidth: PhoneSurface.border) }
                                 .contentShape(Rectangle())
                         }.buttonStyle(PhonePressStyle()).disabled(rejecting || stopping || (!model.transportReady && !notable))
                     }
@@ -335,8 +337,12 @@ struct ApprovalDrawer: View {
     }
     private func button(_ title: String, prominent: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
+            // A long scope such as 「这个会话都允许这类操作」 wraps; a decision's words are never cut.
+            Text(title).lineLimit(typeSize.isAccessibilitySize ? nil : 2).multilineTextAlignment(.center).minimumScaleFactor(1)
+                .fixedSize(horizontal: false, vertical: true).padding(.vertical, 5).frame(maxWidth: .infinity)
         }.buttonStyle(PhoneActionStyle(prominent ? .primary : .secondary))
+        // A card squeezed by large text keeps each decision's full height; the buttons never overlap.
+        .fixedSize(horizontal: false, vertical: true)
     }
     /** A note written for this approval before, kept with the drafts, opens again as it was left. */
     private func restoreNote(_ id: String?, offered: Bool) {
@@ -413,7 +419,7 @@ struct QuestionDrawer: View {
                 if page > 0 {
                     Button { page -= 1; persistDraft() } label: {
                         Label("上一题", systemImage: "chevron.backward").labelStyle(.iconOnly)
-                            .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
+                            .font(PhoneIcon.action).foregroundStyle(PhoneTheme.ink2)
                             .frame(width: 44, height: 44).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
@@ -632,7 +638,7 @@ struct QueueChips: View {
         VStack(alignment: .leading, spacing: 0) {
             disclosure(alert)
             if expanded {
-                Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider)
                 if let feedback, !items.contains(where: { $0["reason"].string == feedback }) {
                     Text(feedback).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
                         .fixedSize(horizontal: false, vertical: true)
@@ -641,8 +647,8 @@ struct QueueChips: View {
                 queueRows
             }
         }
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(border, lineWidth: 0.75).allowsHitTesting(false))
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(border, lineWidth: PhoneSurface.border).allowsHitTesting(false))
         #if LATCH_SCREENS
         .onGeometryChange(for: CGSize.self) { $0.size } action: { if model.staged { ScreensStage.queueSize = $0 } }
         #endif
@@ -669,7 +675,7 @@ struct QueueChips: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "list.bullet")
-                    .font(.footnote.weight(.medium))
+                    .font(PhoneIcon.leading)
                     .foregroundStyle(PhoneTheme.muted)
                     .accessibilityHidden(true)
                 Text("接下来")
@@ -694,7 +700,7 @@ struct QueueChips: View {
                     Text("上下滑动查看全部").font(.caption2).foregroundStyle(PhoneTheme.muted)
                 }
                 Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                    .font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
+                    .font(PhoneIcon.disclosure).foregroundStyle(PhoneTheme.muted)
                     .frame(width: 18).accessibilityHidden(true)
             }
             .lineLimit(1).minimumScaleFactor(0.8)
@@ -721,7 +727,7 @@ struct QueueChips: View {
                     if let id = item["id"].string {
                         row(item, id: id, index: index, base: base, revision: revision, reorderable: reorderable)
                         if index + 1 < items.count {
-                            Rectangle().fill(PhoneTheme.line).frame(height: 0.5).padding(.leading, 42)
+                            Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider).padding(.leading, 42)
                         }
                     }
                 }
@@ -788,8 +794,8 @@ struct QueueChips: View {
             if canAct {
                 HStack(spacing: 2) {
                     if let action {
-                        Button { deliver(action, id: id) } label: { actionLabel(action.label) }
-                            .buttonStyle(.plain)
+                        Button(action.label) { deliver(action, id: id) }
+                            .buttonStyle(PhoneChipStyle())
                             .disabled(writing)
                             .accessibilityLabel(action.label)
                             .accessibilityHint(action.hint)
@@ -811,7 +817,7 @@ struct QueueChips: View {
                         }
                     } label: {
                         Image(systemName: "ellipsis")
-                            .font(.subheadline)
+                            .font(PhoneIcon.action)
                             .foregroundStyle(PhoneTheme.ink2)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
@@ -824,19 +830,6 @@ struct QueueChips: View {
         }
         .padding(.leading, 12).padding(.trailing, 4)
         .frame(minHeight: minimumRowHeight)
-    }
-
-    private func actionLabel(_ title: String) -> some View {
-        Text(title)
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(PhoneTheme.ink)
-            .padding(.horizontal, 12)
-            .frame(height: 30)
-            .background(PhoneTheme.canvas, in: Capsule())
-            .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-            .fixedSize()
     }
 
     private func deliver(_ action: PhoneQueueDelivery, id: String) {
@@ -1049,12 +1042,12 @@ struct AbandonSessionWrite: View {
     var body: some View {
         if let receipt = pending.teamRound, PhoneSessions.mayReadBody(snapshot: model.snapshot, sessionId: receipt.session) {
             Button("查看带队会话") { Task { await model.openSession(receipt.session) } }
-                .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+                .buttonStyle(PhoneChipStyle())
                 .disabled(model.busy || !model.transportReady)
         }
         let abandon = pending.teamRound == nil ? "放弃重试" : "结束等待"
         Button(abandon) { confirming = true }
-            .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+            .buttonStyle(PhoneChipStyle())
             .disabled(model.busy || !model.hasContentWindow)
             .confirmationDialog(pending.teamRound == nil ? "放弃重试这次队列操作？" : "结束等待这次派活？", isPresented: $confirming) {
                 Button(abandon, role: .destructive) { Task { await model.abandonSessionWrite(pending) } }

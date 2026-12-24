@@ -239,13 +239,13 @@ private struct PushOpeningBanner: View {
         }
         .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 4)
         .background {
-            let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: PhoneSurface.Radius.panel, style: .continuous)
             ZStack {
                 shape.fill(.regularMaterial)
                 shape.fill(PhoneTheme.pop.opacity(colorScheme == .dark ? 0.86 : 0.90))
             }
-            .shadow(color: .black.opacity(colorScheme == .dark ? 0.44 : 0.13), radius: 14, y: 6)
-            .overlay { shape.strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75) }
+            .phoneLift(.panel)
+            .overlay { shape.strokeBorder(PhoneTheme.floatLine, lineWidth: PhoneSurface.border) }
         }
         .frame(maxWidth: 460).padding(.horizontal, 12).padding(.top, 8)
         .opacity(waitedLong ? 0.92 : 1)
@@ -288,10 +288,10 @@ struct ControlPendingBar: View {
         if model.controlPending != .null && model.controlsInFlight.isEmpty {
             PendingWriteCard(title: title, detail: detail) {
                 Button("重试这次操作") { Task { await model.retryControl() } }
-                    .buttonStyle(PendingWritePillButtonStyle(emphasis: .primary))
+                    .buttonStyle(PhoneChipStyle(.amber))
                     .disabled(model.busy || !model.transportReady)
                 Button("放弃等待") { confirmingAbandon = true }
-                    .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+                    .buttonStyle(PhoneChipStyle())
                     .disabled(model.busy)
             }
             .frame(maxWidth: 460)

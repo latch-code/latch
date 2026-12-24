@@ -10,7 +10,6 @@ import SwiftUI
 struct AgentRoomView: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.horizontalSizeClass) private var width
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let roomId: String
 
@@ -455,7 +454,7 @@ struct AgentRoomView: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(PhoneTheme.line, lineWidth: 0.75))
+                        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                         .padding(.horizontal, 12)
                         .padding(.top, 6)
                         .padding(.bottom, 8)
@@ -935,8 +934,8 @@ struct AgentRoomView: View {
                                 .disabled(!canWrite)
                         }
                         .padding(12)
-                        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(PhoneTheme.amber.opacity(0.4)))
+                        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).stroke(PhoneTheme.amber.opacity(0.4), lineWidth: PhoneSurface.border))
                     }
 
                     Color.clear
@@ -965,32 +964,20 @@ struct AgentRoomView: View {
                     withAnimation(PhoneMotion.fading(.micro, reduce: reduceMotion)) { offersLatest = true }
                 }
             }
-            .overlay(alignment: .bottomTrailing) {
+            .overlay(alignment: .bottom) {
                 if offersLatest && !nearBottom && !blocks.isEmpty {
-                    Button {
-                        nearBottom = true
-                        let lastBlockId = blocks.last?.id
-                        withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) {
-                            if let lastBlockId { proxy.scrollTo(lastBlockId, anchor: .bottom) }
-                            proxy.scrollTo("room-bottom", anchor: .bottom)
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.down").font(.caption2.weight(.semibold)).accessibilityHidden(true)
-                            Text("回到最新").font(.caption.weight(.medium))
-                        }
-                        .foregroundStyle(PhoneTheme.ink)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 44)
-                        .background(PhoneTheme.pop, in: Capsule())
-                        .overlay(Capsule().stroke(PhoneTheme.lineStrong, lineWidth: 0.75))
-                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.10), radius: 6, y: 2)
-                        .contentShape(Rectangle())
+                    PhoneFloatingPill {
+                        Button {
+                            nearBottom = true
+                            let lastBlockId = blocks.last?.id
+                            withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) {
+                                if let lastBlockId { proxy.scrollTo(lastBlockId, anchor: .bottom) }
+                                proxy.scrollTo("room-bottom", anchor: .bottom)
+                            }
+                        } label: { PhoneFloatingPillLabel(title: "回到最新", systemImage: "arrow.down") }
                     }
-                    .buttonStyle(.plain)
                     .background(KeyboardDismissExclusion())
-                    .padding(.trailing, 16)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, 6)
                     .transition(.opacity)
                 }
             }
@@ -1335,7 +1322,7 @@ private struct RoomFrameTitle: View {
                         .foregroundStyle(PhoneTheme.muted)
                         .lineLimit(1)
                 }
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(PhoneTheme.muted)
                     .fixedSize()
@@ -1357,7 +1344,6 @@ private struct RoomFrameTitle: View {
  */
 private struct AgentRoomComposerView: View {
     @EnvironmentObject private var model: PhoneModel
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let roomId: String
@@ -1584,7 +1570,7 @@ private struct AgentRoomComposerView: View {
                         pendingSendRequestId = nil
                         externalError = nil
                     }
-                    .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+                    .buttonStyle(PhoneChipStyle())
                     .disabled(sending)
                     Button("重试同一请求") {
                         Task {
@@ -1596,7 +1582,7 @@ private struct AgentRoomComposerView: View {
                             await sendMessage()
                         }
                     }
-                    .buttonStyle(PendingWritePillButtonStyle(emphasis: .primary))
+                    .buttonStyle(PhoneChipStyle(.amber))
                     .disabled(sending || !canWrite)
                 }
                 .padding(.horizontal, 12)
@@ -1618,7 +1604,7 @@ private struct AgentRoomComposerView: View {
                     }
                     Button { externalError = nil } label: {
                         Image(systemName: "xmark")
-                            .font(.caption)
+                            .font(PhoneIcon.action)
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                     }
@@ -1645,16 +1631,10 @@ private struct AgentRoomComposerView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "stop.fill").scaledFont(9, weight: .bold).accessibilityHidden(true)
-                            Text("停止").font(.caption.weight(.semibold))
+                            Text("停止")
                         }
-                        .foregroundStyle(PhoneTheme.ink)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(PhoneTheme.bubble, in: Capsule())
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PhoneChipStyle())
                     .disabled(sending)
                 }
                 .padding(.horizontal, 16)
@@ -1694,8 +1674,8 @@ private struct AgentRoomComposerView: View {
                     }
                     Spacer(minLength: 6)
                     Button { self.replyTo = nil } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.subheadline)
+                        Image(systemName: "xmark")
+                            .font(PhoneIcon.action)
                             .foregroundStyle(PhoneTheme.muted)
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
@@ -1707,7 +1687,7 @@ private struct AgentRoomComposerView: View {
                 .padding(.trailing, 6)
                 .padding(.vertical, 5)
                 .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(PhoneTheme.line))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                 .padding(.horizontal, 12)
             }
 
@@ -1938,7 +1918,7 @@ private struct AgentRoomComposerView: View {
                 Spacer()
                 Button { dismissedQueryRange = hit.range } label: {
                     Image(systemName: "xmark")
-                        .font(.caption2.weight(.semibold))
+                        .font(PhoneIcon.action)
                         .foregroundStyle(PhoneTheme.muted)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
@@ -2005,9 +1985,8 @@ private struct AgentRoomComposerView: View {
             .frame(height: min(192, CGFloat(items.count) * 48))
         }
         .padding(.bottom, 4)
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75).allowsHitTesting(false))
-        .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.08), radius: 10, y: 3)
+        .background { RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).fill(PhoneTheme.raised).phoneLift(.control) }
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.floatLine, lineWidth: PhoneSurface.border).allowsHitTesting(false))
         .padding(.horizontal, 12)
     }
 
@@ -2022,7 +2001,7 @@ private struct AgentRoomComposerView: View {
                 Spacer()
                 Button { dismissedQueryRange = hit.range } label: {
                     Image(systemName: "xmark")
-                        .font(.caption2.weight(.semibold))
+                        .font(PhoneIcon.action)
                         .foregroundStyle(PhoneTheme.muted)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
@@ -2103,9 +2082,8 @@ private struct AgentRoomComposerView: View {
             }
         }
         .padding(.bottom, 4)
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75).allowsHitTesting(false))
-        .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.08), radius: 10, y: 3)
+        .background { RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).fill(PhoneTheme.raised).phoneLift(.control) }
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.floatLine, lineWidth: PhoneSurface.border).allowsHitTesting(false))
         .padding(.horizontal, 12)
     }
 
@@ -2247,7 +2225,7 @@ private struct FlowChipsView: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(plate, in: Capsule())
-                        .overlay(Capsule().stroke(hue.opacity(0.28), lineWidth: 0.75))
+                        .overlay(Capsule().stroke(hue.opacity(0.28), lineWidth: PhoneSurface.border))
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }
@@ -2609,20 +2587,12 @@ private struct AgentRoomMessageRowView: View, Equatable {
                                         .scaledFont(11, weight: .medium)
                                         .accessibilityHidden(true)
                                     Text(message.toolCount > 0 ? "已执行 \(message.toolCount) 步" : "查看过程")
-                                    Image(systemName: "chevron.right")
+                                    Image(systemName: "chevron.forward")
                                         .scaledFont(9, weight: .semibold)
                                         .accessibilityHidden(true)
                                 }
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(PhoneTheme.ink2)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 6)
-                                .background(PhoneTheme.sunken, in: Capsule())
-                                .overlay(Capsule().stroke(PhoneTheme.line, lineWidth: 0.5))
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(PhoneChipStyle())
                         }
                         if showFullActions && !running && hasBody {
                             Button {
@@ -2773,16 +2743,8 @@ private struct AgentRoomSessionRefCardsView: View {
                             onOpenDiff(item.id)
                         } label: {
                             Text("查看改动")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(PhoneTheme.ink)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(PhoneTheme.sunken, in: Capsule())
-                                .overlay(Capsule().stroke(PhoneTheme.line))
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PhoneChipStyle())
 
                         Button {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -2790,26 +2752,18 @@ private struct AgentRoomSessionRefCardsView: View {
                         } label: {
                             HStack(spacing: 3) {
                                 Text("在 Code 打开")
-                                Image(systemName: "chevron.right").scaledFont(9, weight: .semibold).accessibilityHidden(true)
+                                Image(systemName: "chevron.forward").scaledFont(9, weight: .semibold).accessibilityHidden(true)
                             }
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(PhoneTheme.accentText)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(PhoneTheme.accent.opacity(0.10), in: Capsule())
-                            .overlay(Capsule().stroke(PhoneTheme.accent.opacity(0.28)))
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PhoneChipStyle(.accent))
                     }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(waiting ? PhoneTheme.amber.opacity(0.45) : PhoneTheme.line)
+                    RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous)
+                        .stroke(waiting ? PhoneTheme.amber.opacity(0.45) : PhoneTheme.line, lineWidth: PhoneSurface.border)
                 )
             }
         }
@@ -2935,7 +2889,7 @@ private struct RoomPersonBodyView: View {
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(PhoneTheme.line))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                 }
             }
 
@@ -2947,7 +2901,7 @@ private struct RoomPersonBodyView: View {
                         Text(expanded ? "收起长消息" : "展开全文（共 \(text.count) 字）")
                             .font(PhoneTheme.caption.weight(.medium))
                         Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(PhoneIcon.mark)
                     }
                     .foregroundStyle(PhoneTheme.ink2)
                     .frame(minWidth: 44, minHeight: 44)
@@ -3023,16 +2977,16 @@ private struct AgentRoomDeliveryCardView: View {
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(PhoneTheme.ink2)
                                 .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 6))
-                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(PhoneTheme.line))
+                                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.tag))
+                                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.tag).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                         }
                     }
                 }
             }
         }
         .padding(10)
-        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(PhoneTheme.line))
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
     }
 }
 
@@ -3228,8 +3182,8 @@ private struct AgentRoomDispatchCardView: View, Equatable {
             }
         }
         .padding(12)
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line))
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
     }
 }
 
@@ -3258,7 +3212,7 @@ private struct AgentRoomMembersSheet: View {
                             Text(toggleError).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
                             Spacer()
                             Button { self.toggleError = nil } label: {
-                                Image(systemName: "xmark").font(.caption).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                                Image(systemName: "xmark").font(PhoneIcon.action).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                             }
                             .foregroundStyle(PhoneTheme.muted)
                             .buttonStyle(.plain)
@@ -3314,15 +3268,8 @@ private struct AgentRoomMembersSheet: View {
                                     if let err { toggleError = err }
                                 }
                             }
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(inRoom ? PhoneTheme.muted : PhoneTheme.accentText)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(inRoom ? PhoneTheme.sunken : PhoneTheme.accent.opacity(0.10), in: Capsule())
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
                             .disabled(!canWrite || onlyOne || togglingId != nil)
-                            .buttonStyle(.plain)
+                            .buttonStyle(PhoneChipStyle(inRoom ? .neutral : .accent))
                         }
                     }
                 }
@@ -3568,7 +3515,7 @@ private struct AgentRoomDrawerSheet: View {
                                 }
                             } label: {
                                 HStack(spacing: 8) {
-                                    Image(systemName: isOpen ? "chevron.down" : "chevron.right").font(.caption2).foregroundStyle(PhoneTheme.muted)
+                                    Image(systemName: isOpen ? "chevron.down" : "chevron.forward").font(PhoneIcon.disclosure).foregroundStyle(PhoneTheme.muted)
                                     Text(PhoneConversation.visible(path)).font(.footnote.monospaced()).foregroundStyle(PhoneTheme.ink).lineLimit(1)
                                     Spacer()
                                     if let add = file["add"].integer, add > 0 {
@@ -3579,8 +3526,8 @@ private struct AgentRoomDrawerSheet: View {
                                     }
                                 }
                                 .padding(10)
-                                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 10))
-                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(PhoneTheme.line))
+                                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+                                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                             }
                             .buttonStyle(.plain)
 

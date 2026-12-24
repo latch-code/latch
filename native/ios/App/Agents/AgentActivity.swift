@@ -65,7 +65,7 @@ struct ResultCard: View {
         let outcome = PhoneResults.outcomeWords(result.outcome)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Image(systemName: "alarm").font(.system(size: 12)).foregroundStyle(PhoneTheme.muted)
+                Image(systemName: "alarm").font(PhoneIcon.leading).foregroundStyle(PhoneTheme.muted)
                 Text("定时").font(.system(size: 13, weight: .semibold)).foregroundStyle(PhoneTheme.ink)
                 Text(result.name).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).lineLimit(1)
                 Spacer(minLength: 4)
@@ -91,8 +91,8 @@ struct ResultCard: View {
             actions
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(PhoneTheme.line))
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
         .accessibilityElement(children: .contain).accessibilityLabel("定时结果：" + result.name)
     }
     private var files: some View {
@@ -154,12 +154,18 @@ struct ScheduleProposalRow: View {
             (Text("想定时：").foregroundColor(PhoneTheme.muted) + Text(PhoneScheduleProposals.line(proposal)))
                 .font(PhoneTheme.body).foregroundStyle(PhoneTheme.ink).textSelection(.disabled)
             Text(PhoneScheduleProposals.inputLine(proposal.content)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).lineLimit(2)
-            HStack(spacing: 8) {
+            let origin = HStack(spacing: 8) {
                 Text(PhoneProposals.originWords(proposal.origin)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                 if proposal.external { ExternalMark() }
                 if let reason = proposal.reason { HintButton(label: "理由", text: reason) }
-                Spacer(minLength: 4)
-                outcome
+            }
+            // One row where the origin, the amber mark and both answers fit whole; otherwise the answers take their own row.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { origin.fixedSize(); Spacer(minLength: 4); outcome.fixedSize() }
+                VStack(alignment: .trailing, spacing: 4) {
+                    HStack(spacing: 8) { origin; Spacer(minLength: 0) }
+                    outcome
+                }
             }
             if let held, !working {
                 HStack {
@@ -179,8 +185,8 @@ struct ScheduleProposalRow: View {
             if let failure { Label(failure, systemImage: "exclamationmark.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red) }
         }
         .padding(12)
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(proposal.state == .pending ? PhoneTheme.lineStrong : PhoneTheme.line))
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).stroke(proposal.state == .pending ? PhoneTheme.lineStrong : PhoneTheme.line, lineWidth: PhoneSurface.border))
         .accessibilityElement(children: .contain).accessibilityLabel("定时提议")
         .sheet(isPresented: $form) { ScheduleProposalForm(owner: owner, proposal: proposal).presentationCornerRadius(28) }
         .onChange(of: model.verifiedUntil == nil) { _, closed in if closed { form = false } }
@@ -258,7 +264,7 @@ struct ScheduleProposalForm: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Text(places.first { $0.id == location }?.name ?? "选择").foregroundStyle(location == nil ? PhoneTheme.muted : PhoneTheme.ink)
-                                Image(systemName: "chevron.up.chevron.down").font(.system(size: 11)).foregroundStyle(PhoneTheme.muted)
+                                Image(systemName: "chevron.up.chevron.down").font(PhoneIcon.mark).foregroundStyle(PhoneTheme.muted)
                             }
                         }.accessibilityLabel("工作位置")
                     }
@@ -457,7 +463,7 @@ struct LibrarySection: View {
         let listed = model.snapshot["tasks"].array.contains { $0["id"].string == group.sessionId }
         return VStack(alignment: .leading, spacing: 6) {
             let heading = HStack(spacing: 6) {
-                if group.run { Image(systemName: "alarm").font(.caption2).foregroundStyle(PhoneTheme.muted).accessibilityHidden(true) }
+                if group.run { Image(systemName: "alarm").font(PhoneIcon.leading).foregroundStyle(PhoneTheme.muted).accessibilityHidden(true) }
                 Text(group.title).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink).lineLimit(2)
                 Spacer(minLength: 4)
                 if let at = PhoneTime.parse(.string(group.at)) { Text(PhoneTime.relative(at)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }

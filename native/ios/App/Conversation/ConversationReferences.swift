@@ -131,7 +131,7 @@ private struct ConversationReferenceSources: View {
         HStack(spacing: 8) {
             if managing {
                 Button { managing = false; errorText = nil } label: {
-                    Image(systemName: "chevron.backward").frame(width: 44, height: 44)
+                    Image(systemName: "chevron.backward").font(PhoneIcon.action).frame(width: 44, height: 44)
                 }.buttonStyle(.plain).accessibilityLabel("返回")
             }
             Text(managing ? "已授权的引用" : "引用会话")
@@ -226,7 +226,7 @@ private struct ConversationReferenceSources: View {
                 }
             }
             .padding(.horizontal, 10).padding(.vertical, 8).frame(minHeight: 58)
-            .background(selected ? Color(uiColor: PhoneTheme.contentChipWash) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+            .background(selected ? Color(uiColor: PhoneTheme.contentChipWash) : Color.clear, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).disabled(choosing)

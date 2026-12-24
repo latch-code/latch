@@ -192,8 +192,8 @@ struct NewSessionSheet: View {
                     Divider().overlay(PhoneTheme.line)
                     permissionRow
                 }
-                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 16))
-                .overlay(RoundedRectangle(cornerRadius: 16).stroke(PhoneTheme.line))
+                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                 if let note = blocker ?? fork?.origin {
                     Text(note).font(PhoneTheme.caption).foregroundStyle(blocker == nil ? PhoneTheme.muted : PhoneTheme.amber)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
@@ -488,7 +488,7 @@ struct NewSessionSheet: View {
             value().font(.subheadline).lineLimit(2)
         }.padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 50).contentShape(Rectangle())
     }
-    private var updown: some View { Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .medium)).foregroundStyle(PhoneTheme.faint) }
+    private var updown: some View { Image(systemName: "chevron.up.chevron.down").font(PhoneIcon.disclosure).foregroundStyle(PhoneTheme.muted) }
     private var projectName: String {
         guard let id = choice.workspaceId else { return "不用项目" }
         return catalog["workspaces"].array.first { $0["id"].string == id }?["name"].string ?? id
@@ -501,7 +501,7 @@ struct NewSessionSheet: View {
             if PhoneStart.acceptsChat(catalog, harnessId: choice.harnessId) {
                 Button { choice.workspaceId = nil } label: { menuLabel("不用项目", line: "只对话", on: choice.workspaceId == nil) }
             }
-        } label: { row("项目") { HStack(spacing: 6) { Image(systemName: "folder").font(.system(size: 13)).foregroundStyle(PhoneTheme.muted); Text(projectName).foregroundStyle(PhoneTheme.ink2); updown } } }
+        } label: { row("项目") { HStack(spacing: 6) { Image(systemName: "folder").font(PhoneIcon.leading).foregroundStyle(PhoneTheme.muted); Text(projectName).foregroundStyle(PhoneTheme.ink2); updown } } }
     }
     private func changeHarness(_ id: String?) {
         guard choice.harnessId != id else { return }
@@ -554,7 +554,7 @@ struct NewSessionSheet: View {
                 row("模型") {
                     HStack(spacing: 6) {
                         Text(name).foregroundStyle(PhoneTheme.ink2)
-                        Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(PhoneTheme.faint)
+                        Image(systemName: "chevron.forward").font(PhoneIcon.disclosure).foregroundStyle(PhoneTheme.muted)
                     }
                 }
             }.buttonStyle(.plain)
@@ -622,7 +622,7 @@ struct NewSessionSheet: View {
     @ViewBuilder private var permissionRow: some View {
         let view = permission
         let face = HStack(spacing: 6) {
-            Image(systemName: view.amber ? "exclamationmark.shield" : "shield").font(.system(size: 13))
+            Image(systemName: view.amber ? "exclamationmark.shield" : "shield").font(PhoneIcon.leading)
             Text(view.label)
         }.foregroundStyle(view.amber ? PhoneTheme.amber : view.control == nil ? PhoneTheme.muted : PhoneTheme.ink2)
         if let control = view.control {
@@ -660,12 +660,12 @@ struct NewSessionSheet: View {
                     }
                 }
             }
-            .buttonStyle(PendingWritePillButtonStyle(emphasis: .primary)).disabled(model.busy || !model.transportReady)
+            .buttonStyle(PhoneChipStyle(.amber)).disabled(model.busy || !model.transportReady)
         }
         if PhonePending.prompt(pending) != nil, PhonePending.kind(pending) == .start {
             Button("放弃这次提交") {
                 Task { if case let .text(back, _) = await model.abandonPrompt(pending) { prompt = PhonePending.joined(prompt, back) } }
-            }.buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary)).disabled(model.busy)
+            }.buttonStyle(PhoneChipStyle()).disabled(model.busy)
             InfoHint(text: PromptComposer.abandonStartHint)
         }
     }
@@ -820,7 +820,7 @@ struct ModelGroupHeading: View {
             Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink).lineLimit(2)
             if folded {
                 Text(count, format: .number).font(.caption.monospacedDigit()).foregroundStyle(PhoneTheme.faint)
-                if holdsChoice { Image(systemName: "checkmark").font(.caption2.weight(.semibold)).foregroundStyle(PhoneTheme.ink).accessibilityHidden(true) }
+                if holdsChoice { Image(systemName: "checkmark").font(PhoneIcon.mark).foregroundStyle(PhoneTheme.ink).accessibilityHidden(true) }
             }
             Spacer(minLength: 4)
             if !filtering {

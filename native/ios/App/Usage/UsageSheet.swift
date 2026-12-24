@@ -177,7 +177,7 @@ private struct QuotaTab: View {
                     .font(PhoneTheme.caption)
                     .padding(.top, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .overlay(alignment: .top) { Rectangle().fill(PhoneTheme.line).frame(height: 0.5) }
+                    .overlay(alignment: .top) { Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider) }
                 }
             }
         }
@@ -207,8 +207,8 @@ private struct QuotaBalanceRow: View {
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 11)
-        .background(scheme == .dark ? PhoneTheme.raised : PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(PhoneTheme.line, lineWidth: 0.5))
+        .background(scheme == .dark ? PhoneTheme.raised : PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
         .accessibilityElement(children: .combine)
     }
 }
@@ -304,7 +304,7 @@ private struct QuotaCard: View {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(Array(windowSections.enumerated()), id: \.offset) { sectionIndex, section in
                         if sectionIndex > 0 {
-                            Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                            Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider)
                         }
                         VStack(alignment: .leading, spacing: 7) {
                             if let group = section.group {
@@ -348,8 +348,8 @@ private struct QuotaCard: View {
         }
         .padding(compact ? 12 : 14)
         .frame(maxWidth: .infinity, maxHeight: compact ? .infinity : nil, alignment: .topLeading)
-        .background(scheme == .dark ? PhoneTheme.raised : PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(PhoneTheme.line, lineWidth: 0.5))
+        .background(scheme == .dark ? PhoneTheme.raised : PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
         .accessibilityElement(children: .contain)
     }
 }
@@ -368,7 +368,7 @@ private struct QuotaWindowGrid: View {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(0..<pairCount, id: \.self) { pairIndex in
                     if pairIndex > 0 {
-                        Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                        Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider)
                     }
                     HStack(alignment: .top, spacing: 14) {
                         CompactLimitColumn(window: windows[pairIndex * 2], inlineGroup: inlineGroup)
@@ -376,7 +376,7 @@ private struct QuotaWindowGrid: View {
                     }
                 }
                 if hasTrailing, let trailing = windows.last {
-                    Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                    Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider)
                     WideLimitRow(window: trailing, inlineGroup: inlineGroup)
                 }
             }
@@ -591,7 +591,7 @@ private struct SpendSummary: View {
                         if summary.estimated {
                             Text("估算").scaledFont(11, weight: .medium, relativeTo: .caption2).foregroundStyle(PhoneTheme.muted)
                                 .padding(.horizontal, 5).padding(.vertical, 1)
-                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(PhoneTheme.lineStrong, lineWidth: 0.5))
+                                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border))
                         }
                         Text(summary.costs.joined(separator: " + ")).monospacedDigit().scaledFont(15, weight: .medium, relativeTo: .subheadline).foregroundStyle(PhoneTheme.ink2)
                     }
@@ -608,7 +608,7 @@ private struct SpendSummary: View {
                 .pickerStyle(.segmented)
                 VStack(spacing: 0) {
                     ForEach(Array(summary.rows.enumerated()), id: \.element.id) { index, row in
-                        if index > 0 { Rectangle().fill(PhoneTheme.line).frame(height: 0.5) }
+                        if index > 0 { Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider) }
                         SpendRow(row: row)
                     }
                 }

@@ -65,8 +65,8 @@ struct HelperCreateSheet: View {
                             Button("刷新并打开") { openCreated() }.buttonStyle(PhoneActionStyle(.secondary)).disabled(saving || !model.connected)
                         }
                         .padding(12)
-                        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(PhoneTheme.line))
+                        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                     }
                     if let outcome {
                         WriteNotice(state: outcome, held: write, settled: {
@@ -129,7 +129,7 @@ struct HelperCreateSheet: View {
         }
         .padding(4)
         .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(PhoneTheme.line))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
     }
 
     private func stepTab(_ target: Step, number: String, title: String, enabled: Bool) -> some View {
@@ -155,7 +155,7 @@ struct HelperCreateSheet: View {
             .background(activeStep ? PhoneTheme.raised : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(activeStep ? PhoneTheme.line : Color.clear, lineWidth: 0.75)
+                    .stroke(activeStep ? PhoneTheme.line : Color.clear, lineWidth: PhoneSurface.border)
             )
             .contentShape(Rectangle())
         }
@@ -176,7 +176,7 @@ struct HelperCreateSheet: View {
                             .foregroundStyle(PhoneTheme.ink2)
                             .frame(width: 20, height: 20)
                             .background(PhoneTheme.raised, in: Circle())
-                            .overlay(Circle().stroke(PhoneTheme.lineStrong, lineWidth: 0.75))
+                            .overlay(Circle().stroke(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border))
                             .offset(x: 3, y: 3)
                     }
                     .padding(.top, 20)
@@ -224,7 +224,7 @@ struct HelperCreateSheet: View {
                 } label: {
                     HStack(spacing: 4) {
                         Text("下一步 · 能力与配置")
-                        Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -279,8 +279,8 @@ struct HelperCreateSheet: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
-                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(PhoneTheme.line))
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                 .disabled(locked)
             }
 
@@ -330,7 +330,7 @@ struct HelperCreateSheet: View {
                             HStack(spacing: 4) {
                                 Text(harnessesExpanded ? "收起列表" : "展开其余 \(filteredReady.count - shownCandidates.count) 个 Harness")
                                 Image(systemName: harnessesExpanded ? "chevron.up" : "chevron.down")
-                                    .font(.caption2.weight(.semibold))
+                                    .font(PhoneIcon.mark)
                             }
                             .font(.caption.weight(.medium))
                             .foregroundStyle(PhoneTheme.ink2)
@@ -342,8 +342,8 @@ struct HelperCreateSheet: View {
                     }
                 }
                 .padding(8)
-                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(PhoneTheme.line))
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
             }
 
             if !candidates.waiting.isEmpty {
@@ -371,7 +371,7 @@ struct HelperCreateSheet: View {
                 .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke(selected ? PhoneTheme.lineStrong : PhoneTheme.line, lineWidth: 0.75)
+                        .stroke(selected ? PhoneTheme.lineStrong : PhoneTheme.line, lineWidth: PhoneSurface.border)
                 )
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .center, spacing: 6) {
@@ -390,7 +390,7 @@ struct HelperCreateSheet: View {
                     Spacer(minLength: 4)
                     if selected {
                         Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 16, weight: .semibold))
+                            .scaledFont(16, weight: .semibold)
                             .foregroundStyle(PhoneTheme.ink)
                             .accessibilityHidden(true)
                     }
@@ -412,10 +412,10 @@ struct HelperCreateSheet: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(selected ? PhoneTheme.raised : PhoneTheme.canvas.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(selected ? PhoneTheme.raised : PhoneTheme.canvas.opacity(0.65), in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(selected ? PhoneTheme.ink : PhoneTheme.line, lineWidth: selected ? 1.25 : 0.75)
+            RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous)
+                .stroke(selected ? PhoneTheme.ink : PhoneTheme.line, lineWidth: selected ? 1.25 : PhoneSurface.border)
         )
         .contentShape(Rectangle())
     }
@@ -450,8 +450,8 @@ struct HelperCreateSheet: View {
                     .disabled(locked)
             }
             .padding(12)
-            .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(PhoneTheme.line))
+            .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
 
             VStack(alignment: .leading, spacing: 10) {
                 Text("运行与权限")
@@ -460,8 +460,8 @@ struct HelperCreateSheet: View {
                 HelperDefaultFields(draft: $draft, catalog: catalog)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(PhoneTheme.line))
+                    .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
             }
             .disabled(locked)
 
@@ -478,7 +478,7 @@ struct HelperCreateSheet: View {
                     step = .basic
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "chevron.left").font(.caption.weight(.semibold))
+                        Image(systemName: "chevron.backward").font(.caption.weight(.semibold))
                         Text("上一步")
                     }
                 }
@@ -508,7 +508,7 @@ struct HelperCreateSheet: View {
             value()
                 .padding(12)
                 .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(PhoneTheme.line))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                 .accessibilityLabel(title)
         }
     }
@@ -740,19 +740,13 @@ struct HelperAvatarPickerSheet: View {
             Spacer(minLength: 8)
             Button { shuffle() } label: {
                 Label("随机", systemImage: "die.face.5")
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(PhoneTheme.raised, in: Capsule())
-                    .overlay(Capsule().stroke(PhoneTheme.line, lineWidth: 0.75))
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(PhoneTheme.ink2)
+            .buttonStyle(PhoneChipStyle())
             .disabled(controlsLocked)
         }
         .padding(12)
-        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(PhoneTheme.line, lineWidth: 0.75))
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
     }
 
     private var matrixSection: some View {
@@ -827,7 +821,7 @@ struct HelperAvatarPickerSheet: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(active ? PhoneTheme.bubble : Color.clear, in: Capsule())
-                .overlay(Capsule().stroke(active ? PhoneTheme.lineStrong : PhoneTheme.line, lineWidth: 0.75))
+                .overlay(Capsule().stroke(active ? PhoneTheme.lineStrong : PhoneTheme.line, lineWidth: PhoneSurface.border))
         }
         .buttonStyle(.plain)
     }
@@ -849,7 +843,7 @@ struct HelperAvatarPickerSheet: View {
                         Circle()
                             .fill(PhoneTheme.agentHue(hue))
                             .frame(width: 22, height: 22)
-                            .overlay(Circle().stroke(PhoneTheme.line, lineWidth: 0.75))
+                            .overlay(Circle().stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
                             .padding(4)
                             .overlay(Circle().stroke(selected ? PhoneTheme.ink : Color.clear, lineWidth: 2))
                     }
@@ -1006,7 +1000,7 @@ struct HelperDefaultFields: View {
     private func value(_ text: String, warning: Bool = false) -> some View {
         HStack(spacing: 5) {
             Text(PhoneConversation.visible(text)).lineLimit(2)
-            Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).accessibilityHidden(true)
+            Image(systemName: "chevron.down").font(PhoneIcon.mark).accessibilityHidden(true)
         }
         .foregroundStyle(warning ? PhoneTheme.amber : PhoneTheme.ink)
         .frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(Rectangle())
@@ -1040,7 +1034,7 @@ struct HelperPermissionPicker: View {
                 } label: {
                     HStack(spacing: 5) {
                         Text(PhoneConversation.visible(current.map(name) ?? "默认")).lineLimit(2)
-                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).accessibilityHidden(true)
+                        Image(systemName: "chevron.down").font(PhoneIcon.mark).accessibilityHidden(true)
                     }.foregroundStyle(current.map { tier($0)["tier"].string == "never" } == true ? PhoneTheme.amber : PhoneTheme.ink)
                         .frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(Rectangle())
                 }.accessibilityLabel("\(title) · \(current.map(name) ?? "默认")")

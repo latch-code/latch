@@ -23,7 +23,7 @@ struct DictationInputSurface<Menu: View, Editor: View, Microphone: View, Action:
         let active = dictation.isActive
         let twoRow = !active && !inSheet && expandedLayout
         let showsDismissButton = focused && !active
-        let cornerRadius: CGFloat = active ? 18 : inSheet ? 16 : twoRow ? 22 : 26
+        let cornerRadius: CGFloat = active ? PhoneSurface.Radius.panel : inSheet ? 16 : twoRow ? 22 : PhoneSurface.Radius.dock
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         return DictationInputLayout(active: active, inSheet: inSheet, twoRow: twoRow, showsDismissButton: showsDismissButton) {
             ZStack { if !active { menu() } }.transaction { if !active { $0.animation = nil } }
@@ -52,7 +52,7 @@ struct DictationInputSurface<Menu: View, Editor: View, Microphone: View, Action:
                 .shadow(color: inSheet || colorScheme == .dark ? .clear : .black.opacity(0.06), radius: 8, y: 2)
         }
         .overlay {
-            if active || !inSheet { shape.strokeBorder(PhoneTheme.lineStrong).allowsHitTesting(false) }
+            if active || !inSheet { shape.strokeBorder(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border).allowsHitTesting(false) }
         }
         .padding(.horizontal, inSheet ? 0 : 12)
     }

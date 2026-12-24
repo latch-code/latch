@@ -167,8 +167,8 @@ private struct DispatchSheet: View {
                     .font(.caption).foregroundStyle(review.blocked(row) ? PhoneTheme.amber : PhoneTheme.muted)
             }
             if on { body() }
-        }.padding(14).background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(PhoneTheme.lineStrong).allowsHitTesting(false))
+        }.padding(14).background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).stroke(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border).allowsHitTesting(false))
     }
     @ViewBuilder private func taskDetails(_ task: NativeJSON) -> some View {
         if let team = task["team"].string { Text("团队 · " + PhoneConversation.visible(team)).font(.subheadline.weight(.medium)) }

@@ -1873,51 +1873,21 @@ private struct ReadingControlsOverlay: View {
     let reduceMotion: Bool
     let openIndex: () -> Void
     let toLatest: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let fresh = max(0, messageCount - (countAtDeparture ?? messageCount))
         ZStack {
             if away {
-                HStack(spacing: 0) {
+                PhoneFloatingPill {
                     if offersTurnIndex {
-                        Button(action: openIndex) {
-                            Image(systemName: "list.bullet")
-                                .font(.footnote.weight(.semibold))
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel("定位提问")
-                        Rectangle().fill(PhoneTheme.lineStrong).frame(width: 0.75, height: 15).accessibilityHidden(true)
+                        Button(action: openIndex) { PhoneFloatingPillLabel(systemImage: "list.bullet") }
+                            .accessibilityLabel("定位提问")
+                        PhoneFloatingPillRule()
                     }
                     Button(action: toLatest) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.down")
-                                .font(.caption.weight(.bold))
-                                .accessibilityHidden(true)
-                            Text(fresh > 0 ? "\(fresh) 条新内容" : "回到最新")
-                                .font(.footnote.weight(.semibold))
-                                .monospacedDigit().lineLimit(1)
-                        }
-                        .padding(.horizontal, 14)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                        PhoneFloatingPillLabel(title: fresh > 0 ? "\(fresh) 条新内容" : "回到最新", systemImage: "arrow.down")
                     }
                     .accessibilityLabel(fresh > 0 ? "回到最新，\(fresh) 条新内容" : "回到最新")
-                }
-                .foregroundStyle(PhoneTheme.ink)
-                .buttonStyle(ReadingPillButtonStyle())
-                .background {
-                    ZStack {
-                        Capsule().fill(.ultraThinMaterial)
-                        Capsule().fill(colorScheme == .dark ? Color(white: 0.16).opacity(0.92) : Color.white.opacity(0.95))
-                    }
-                    .overlay {
-                        Capsule().strokeBorder(colorScheme == .dark ? Color.white.opacity(0.16) : PhoneTheme.lineStrong, lineWidth: 0.75)
-                    }
-                    .padding(.vertical, 5)
-                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.50 : 0.14), radius: 10, y: 4)
-                    .allowsHitTesting(false)
                 }
                 .background(KeyboardDismissExclusion())
                 .frame(maxWidth: .infinity)
@@ -1938,12 +1908,6 @@ private struct ReadingControlsOverlay: View {
         .onChange(of: away, initial: true) { _, reading in
             countAtDeparture = reading ? messageCount : nil
         }
-    }
-}
-
-private struct ReadingPillButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.opacity(configuration.isPressed ? 0.55 : 1)
     }
 }
 

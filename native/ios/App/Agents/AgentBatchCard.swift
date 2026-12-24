@@ -135,8 +135,8 @@ struct AgentBatchCard: View {
             }
             if let state, state != .unknown { WriteNotice(state: state, reload: refresh) }
         }
-        .padding(14).background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(PhoneTheme.lineStrong))
+        .padding(14).background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.panel))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.panel).stroke(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border))
         .confirmationDialog("停止这次分工？", isPresented: $confirmingStop, titleVisibility: .visible) {
             Button("停止分工", role: .destructive) { submit(.stop) }
             Button("取消", role: .cancel) {}
@@ -188,7 +188,7 @@ private struct AgentBatchRow: View {
             HStack(spacing: 6) {
                 Button { expanded.toggle() } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: item.consult ? "bubble.left" : "terminal").font(.caption).foregroundStyle(PhoneTheme.muted)
+                        Image(systemName: item.consult ? "bubble.left" : "terminal").font(PhoneIcon.leading).foregroundStyle(PhoneTheme.muted)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(PhoneConversation.visible(item.name)).font(.subheadline.weight(.medium))
                             if !item.consult && !item.goal.isEmpty && item.summary == nil && !expanded {
@@ -199,7 +199,7 @@ private struct AgentBatchRow: View {
                         if item.status != "waiting-approval" || (target == nil && route == nil) {
                             Text(item.words).font(.caption).foregroundStyle(tint)
                         }
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption2).foregroundStyle(PhoneTheme.muted)
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down").font(PhoneIcon.disclosure).foregroundStyle(PhoneTheme.muted)
                     }.contentShape(Rectangle()).frame(minHeight: 44)
                 }.buttonStyle(.plain).accessibilityValue(expanded ? "已展开" : "已收起")
                 if item.status == "waiting-approval", target != nil || route != nil {

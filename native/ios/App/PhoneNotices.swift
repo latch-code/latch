@@ -25,6 +25,7 @@ struct PhoneReminderBanner: Identifiable, Equatable {
     let icon: String
     let tint: Color
     let borderTint: Color
+    let actionTone: PhoneChipStyle.Tone
     let badgeTag: String?
     let title: String
     let subtitle: String
@@ -240,73 +241,64 @@ private struct PhoneReminderCard: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Button {
-                banner.open()
-            } label: {
-                HStack(spacing: 10) {
-                    ZStack {
-                        Circle().fill(banner.tint.opacity(colorScheme == .dark ? 0.20 : 0.13))
-                        Image(systemName: banner.icon)
-                            .scaledFont(14, weight: .semibold, relativeTo: .subheadline)
-                            .foregroundStyle(banner.tint)
-                    }
-                    .frame(width: 32, height: 32)
-                    .accessibilityHidden(true)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(banner.title)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(PhoneTheme.ink)
-                                .lineLimit(1)
-                            if let tag = banner.badgeTag {
-                                Text(tag)
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(PhoneTheme.red)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(PhoneTheme.red.opacity(colorScheme == .dark ? 0.20 : 0.12), in: Capsule())
-                                    .fixedSize()
-                            }
+            HStack(spacing: 0) {
+                Button { banner.open() } label: {
+                    HStack(spacing: 10) {
+                        ZStack {
+                            Circle().fill(banner.tint.opacity(colorScheme == .dark ? 0.20 : 0.13))
+                            Image(systemName: banner.icon)
+                                .scaledFont(14, weight: .semibold, relativeTo: .subheadline)
+                                .foregroundStyle(banner.tint)
                         }
-                        Text(banner.subtitle)
-                            .font(.caption)
-                            .foregroundStyle(PhoneTheme.muted)
-                            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(width: 32, height: 32)
+                        .accessibilityHidden(true)
 
-                    Text(banner.actionLabel)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(banner.tint)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 9)
-                        .frame(height: 26)
-                        .background(banner.tint.opacity(colorScheme == .dark ? 0.18 : 0.11), in: Capsule())
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(banner.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(PhoneTheme.ink)
+                                    .lineLimit(1)
+                                if let tag = banner.badgeTag {
+                                    Text(tag)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(PhoneTheme.red)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(PhoneTheme.red.opacity(colorScheme == .dark ? 0.20 : 0.12), in: Capsule())
+                                        .fixedSize()
+                                }
+                            }
+                            Text(banner.subtitle)
+                                .font(.caption)
+                                .foregroundStyle(PhoneTheme.muted)
+                                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.leading, 12)
+                    // The gap before the action belongs to the card, so a touch there still opens it.
+                    .padding(.trailing, 10)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 52)
+                    .contentShape(Rectangle())
                 }
-                .padding(.leading, 12)
-                .padding(.vertical, 8)
-                .frame(minHeight: 52)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(banner.title)，\(banner.subtitle)，\(banner.actionLabel)")
+
+                // The card's own button already says the action, so a screen reader meets one element, not two.
+                Button(banner.actionLabel) { banner.open() }
+                    .buttonStyle(PhoneChipStyle(banner.actionTone))
+                    .accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(banner.title)，\(banner.subtitle)，\(banner.actionLabel)")
 
             if banner.remainingCount > 0 {
                 Button {
                     banner.openCenter()
                 } label: {
-                    Text("+\(banner.remainingCount)")
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(PhoneTheme.ink)
-                        .padding(.horizontal, 7)
-                        .frame(height: 24)
-                        .background(PhoneTheme.bubble, in: Capsule())
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                    Text("+\(banner.remainingCount)").monospacedDigit()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PhoneChipStyle())
                 .accessibilityLabel("还有 \(banner.remainingCount) 条通知，打开通知中心")
             }
 
@@ -326,12 +318,12 @@ private struct PhoneReminderCard: View {
         }
         .padding(.trailing, 6)
         .background {
-            let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: PhoneSurface.Radius.panel, style: .continuous)
             shape
                 .fill(PhoneTheme.pop)
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.58 : 0.16), radius: 18, y: 8)
+                .phoneLift(.panel)
                 .overlay {
-                    shape.strokeBorder(banner.borderTint, lineWidth: 0.85)
+                    shape.strokeBorder(banner.borderTint, lineWidth: PhoneSurface.border)
                 }
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { notices.place(banner.id, $0) }
@@ -422,19 +414,8 @@ private struct PhoneNoticeCard: View {
                 Button {
                     notices.dismiss(notice.id)
                     Task { await action.run() }
-                } label: {
-                    Text(action.title)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(PhoneTheme.accentText)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 10)
-                        .frame(height: 28)
-                        .background(PhoneTheme.accent.opacity(colorScheme == .dark ? 0.20 : 0.11), in: Capsule())
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                } label: { Text(action.title) }
+                .buttonStyle(PhoneChipStyle(.accent))
             }
 
             Button { notices.dismiss(notice.id) } label: {
@@ -455,16 +436,16 @@ private struct PhoneNoticeCard: View {
         .padding(.trailing, 6)
         .padding(.vertical, 8)
         .background {
-            let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: PhoneSurface.Radius.panel, style: .continuous)
             shape
                 .fill(PhoneTheme.pop)
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.58 : 0.15), radius: 18, y: 8)
+                .phoneLift(.panel)
                 .overlay {
                     shape.strokeBorder(
                         notice.kind == .failure ? PhoneTheme.red.opacity(colorScheme == .dark ? 0.42 : 0.28)
                             : notice.kind == .warning ? PhoneTheme.amber.opacity(colorScheme == .dark ? 0.44 : 0.30)
-                            : (colorScheme == .dark ? Color.white.opacity(0.16) : PhoneTheme.lineStrong),
-                        lineWidth: 0.85
+                            : PhoneTheme.floatLine,
+                        lineWidth: PhoneSurface.border
                     )
                 }
         }

@@ -465,7 +465,7 @@ struct WorkProposalReviewSheet: View {
                                         Text(PhoneConversation.visible(tag))
                                             .font(.caption).foregroundStyle(PhoneTheme.ink2)
                                             .padding(.horizontal, 7).padding(.vertical, 3)
-                                            .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 6))
+                                            .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.tag))
                                     }
                                 }
                             }
@@ -808,13 +808,13 @@ struct TagEditorSection: View {
                                 Button {
                                     tags.removeAll { $0 == tag }
                                 } label: {
-                                    Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(PhoneTheme.muted)
+                                    Image(systemName: "xmark").font(PhoneIcon.mark).foregroundStyle(PhoneTheme.muted)
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("移除标签 \(tag)")
                             }
                             .padding(.horizontal, 8).padding(.vertical, 5)
-                            .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 7))
+                            .background(PhoneTheme.bubble, in: Capsule())
                         }
                     }
                 }
@@ -838,11 +838,8 @@ struct TagEditorSection: View {
                             } label: {
                                 Label(PhoneConversation.visible(suggestion), systemImage: "plus")
                                     .labelStyle(TightLabel())
-                                    .font(.caption).foregroundStyle(PhoneTheme.ink2)
-                                    .padding(.horizontal, 8).padding(.vertical, 4)
-                                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 6))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(PhoneChipStyle())
                         }
                     }
                 }

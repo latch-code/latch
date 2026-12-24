@@ -642,7 +642,8 @@ struct ReviewView: View {
                 case let .lines(shown): runs(shown, placed: placed, fileNotes: fileNotes)
                 }
             }
-        }.background(PhoneTheme.raised).clipShape(RoundedRectangle(cornerRadius: 10)).overlay(RoundedRectangle(cornerRadius: 10).stroke(PhoneTheme.line))
+        }.background(PhoneTheme.raised).clipShape(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
     }
     /** Lines up to each one a card sits under, then the card. */
     @ViewBuilder private func runs(_ lines: [PhoneReviewLine], placed: PhonePlacedNotes, fileNotes: [PhoneReviewNote]) -> some View {
@@ -684,8 +685,10 @@ struct ReviewView: View {
         let open = PhoneReview.openSend(store.noteList)
         let action = PhoneReview.foot(tally: tally, selection: selection, running: running, canQueue: model.snapshot["catalog"]["features"]["queue"].bool,
             offline: !model.connected, unknownSend: open != nil && !model.busy, canWrite: canWrite, canDeliver: !target.taskReview && model.snapshot["catalog"]["features"]["gitDelivery"].bool)
+        // The question sits beside 取消 and 写反馈 where the row has room for it; otherwise, and at large text, it keeps its own row.
+        let inlineAsk: Bool = { if case .note = action, canSelectForQuestion, side != nil, selectedQuestionAnchor != nil { return !textSize.isAccessibilitySize }; return false }()
         VStack(spacing: 6) {
-            askAboutSelection
+            if !inlineAsk { askAboutSelection }
             if canSelectForQuestion, !canWrite, selection != nil {
                 Button("取消选行") { selection = nil }.buttonStyle(PhoneActionStyle(.quiet))
             }
@@ -706,9 +709,29 @@ struct ReviewView: View {
             row {
                 switch action {
                 case let .note(label):
-                    Text(label).font(.subheadline.monospacedDigit()); if !textSize.isAccessibilitySize { Spacer() }
-                    Button("取消") { selection = nil }.buttonStyle(PhoneActionStyle(.quiet))
-                    primary("写反馈") { writing = true }
+                    if inlineAsk, let side, let anchor = selectedQuestionAnchor {
+                        let ask = Button(side.askLabel) { side.ask(anchor, nil) }.buttonStyle(PhoneActionStyle(.secondary))
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 10) {
+                                Text(label).font(.subheadline.monospacedDigit()).lineLimit(1).fixedSize(); Spacer(minLength: 0)
+                                Button("取消") { selection = nil }.buttonStyle(PhoneActionStyle(.quiet)).fixedSize()
+                                ask.fixedSize()
+                                primary("写反馈") { writing = true }.fixedSize()
+                            }
+                            VStack(alignment: .trailing, spacing: 6) {
+                                ask
+                                HStack(spacing: 10) {
+                                    Text(label).font(.subheadline.monospacedDigit()).lineLimit(1); Spacer(minLength: 0)
+                                    Button("取消") { selection = nil }.buttonStyle(PhoneActionStyle(.quiet))
+                                    primary("写反馈") { writing = true }
+                                }
+                            }
+                        }
+                    } else {
+                        Text(label).font(.subheadline.monospacedDigit()); if !textSize.isAccessibilitySize { Spacer() }
+                        Button("取消") { selection = nil }.buttonStyle(PhoneActionStyle(.quiet))
+                        primary("写反馈") { writing = true }
+                    }
                 case .unknown:
                     Label("发送结果未知", systemImage: "questionmark.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber); if !textSize.isAccessibilitySize { Spacer() }
                     Button("放弃这次发送") { if let open { Task { await making(try PhoneReview.abandonSend(sessionId: target.sessionId, sendId: open.id)) } } }
@@ -886,7 +909,7 @@ struct NoteCard: View {
                 }.font(PhoneTheme.caption).disabled(model.busy)
             }
         }
-        .padding(10).background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 10))
+        .padding(10).background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
         .accessibilityElement(children: .contain)
     }
 }

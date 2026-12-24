@@ -65,7 +65,7 @@ struct SourceReplyTopicEntry: ViewModifier {
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         .background(PhoneTheme.canvas)
                         .overlay(alignment: .bottom) {
-                            Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                            Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider)
                         }
                 }
             }
@@ -284,7 +284,7 @@ struct SourceReplySheet: View {
                             if let editing = edit, reply.status.editable {
                                 Text("将发送的完整正文").font(.subheadline.weight(.semibold))
                                 LocalTextEditor(text: Binding(get: { edit ?? "" }, set: { edit = $0 }), placeholder: "回复正文", maximumLines: 10, minimumLines: 3)
-                                    .padding(8).background(PhoneTheme.selectedRow, in: RoundedRectangle(cornerRadius: 10))
+                                    .padding(8).background(PhoneTheme.selectedRow, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
                                 if editRevision != reply.revision {
                                     Text("草稿已在其他设备修改，请核对新版本。").foregroundStyle(PhoneTheme.amber)
                                     HStack(spacing: 10) {

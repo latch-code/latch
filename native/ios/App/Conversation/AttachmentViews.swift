@@ -17,7 +17,7 @@ struct SentAttachmentChip: View {
             }
             .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
             .padding(.horizontal, 10).frame(minHeight: 32)
-            .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().stroke(PhoneTheme.line))
+            .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
             .frame(minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(PhonePressStyle()).disabled(!chip.opens)
@@ -77,7 +77,7 @@ struct AttachmentPicture: View {
                 else { Image(systemName: "photo").font(.system(size: 20)).foregroundStyle(PhoneTheme.faint) }
             }
             .frame(width: size.width, height: size.height).clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
             .contentShape(RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
@@ -316,8 +316,8 @@ struct AttachmentRows: View {
                 }
             }
             .frame(width: 64, height: 64)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
+            .clipShape(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(mediaAccessibilityLabel(item))
 
@@ -363,10 +363,10 @@ struct AttachmentRows: View {
 
     private func preparingTile(index: Int) -> some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous)
                 .fill(PhoneTheme.raised)
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(PhoneTheme.line, lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous)
+                .strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border)
             ProgressView().controlSize(.small).tint(PhoneTheme.muted)
         }
         .frame(width: 64, height: 64)
@@ -384,8 +384,8 @@ struct AttachmentRows: View {
             trailing(item)
         }
         .padding(.leading, 8).padding(.trailing, 4).frame(minHeight: 56)
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(borderColor(item), lineWidth: 0.75))
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(borderColor(item), lineWidth: PhoneSurface.border))
     }
     @ViewBuilder private func thumbnail(_ item: PhoneAttachDraft) -> some View {
         if let preview = item.thumbnail, let image = PhonePictures.draftThumbnail(id: item.id, data: preview) {
@@ -450,7 +450,7 @@ struct AttachmentRows: View {
     }
     private func isUploading(_ item: PhoneAttachDraft) -> Bool { if case .uploading = item.status { true } else { false } }
     private func icon(_ name: String) -> some View {
-        Image(systemName: name).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
+        Image(systemName: name).font(PhoneIcon.action).foregroundStyle(PhoneTheme.ink2)
             .frame(width: 44, height: 44).contentShape(Rectangle())
     }
     private func borderColor(_ item: PhoneAttachDraft) -> Color {
@@ -510,8 +510,8 @@ struct AttachPicker: View {
                         }
                     }
                     .padding(.horizontal, 24).padding(.vertical, 16)
-                    .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(PhoneTheme.line))
+                    .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+                    .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
                 }
                 .overlay(alignment: .topLeading) {
                     if source != .files {

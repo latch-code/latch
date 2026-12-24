@@ -47,7 +47,7 @@ struct ReturnedResultCard: View {
                     Button("带入输入框") { model.addToDraft(PhoneHandoffs.quoted("", summary: summary), session: sessionId) }
                 }
             }.buttonStyle(PhoneActionStyle(.secondary))
-        }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 12))
+        }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
     }
 }
 

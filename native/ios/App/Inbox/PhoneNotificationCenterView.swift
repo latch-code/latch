@@ -428,8 +428,8 @@ struct PhoneNotificationCenterSheet: View {
                                                     }
                                                     Spacer(minLength: 4)
                                                     Image(systemName: "chevron.forward")
-                                                        .font(.caption2.weight(.semibold))
-                                                        .foregroundStyle(PhoneTheme.faint)
+                                                        .font(PhoneIcon.disclosure)
+                                                        .foregroundStyle(PhoneTheme.muted)
                                                 }
                                                 .contentShape(Rectangle())
                                             }
@@ -649,8 +649,8 @@ struct PhoneNotificationCenterSheet: View {
                 }
 
                 Image(systemName: "chevron.forward")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(PhoneTheme.faint)
+                    .font(PhoneIcon.disclosure)
+                    .foregroundStyle(PhoneTheme.muted)
                     .accessibilityHidden(true)
             }
             .padding(.vertical, 2)

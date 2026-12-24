@@ -617,7 +617,7 @@ struct NewSessionConversationView: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: choice.workspaceId == nil ? "bubble.left" : "folder")
-                                    .font(.footnote.weight(.medium)).foregroundStyle(PhoneTheme.muted)
+                                    .font(PhoneIcon.leading).foregroundStyle(PhoneTheme.muted)
                                 Text(projectName)
                                     .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
                                     .lineLimit(1)
@@ -628,7 +628,7 @@ struct NewSessionConversationView: View {
                             .padding(.horizontal, 14)
                             .frame(minHeight: 36)
                             .background(PhoneTheme.raised, in: Capsule())
-                            .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong))
+                            .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border))
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                         }
@@ -646,7 +646,7 @@ struct NewSessionConversationView: View {
                     if let blocker {
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: model.connected ? "exclamationmark.triangle" : "wifi.slash")
-                                .font(.footnote.weight(.medium)).foregroundStyle(PhoneTheme.amber)
+                                .font(PhoneIcon.leading).foregroundStyle(PhoneTheme.amber)
                                 .padding(.top, 2)
                             Text(blocker)
                                 .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
@@ -654,7 +654,7 @@ struct NewSessionConversationView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
-                        .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
                     }
 
                     HistoryEntryRow(entry: PhoneHistory.entry(model.snapshot, workspaceId: choice.workspaceId)) {
@@ -721,7 +721,7 @@ struct NewSessionConversationView: View {
                     else { _ = await model.submit(pending) }
                 }
             }
-            .buttonStyle(PendingWritePillButtonStyle(emphasis: .primary))
+            .buttonStyle(PhoneChipStyle(.amber))
             .disabled(model.busy || !model.transportReady)
         }
         if PhonePending.prompt(pending) != nil, PhonePending.kind(pending) == .start {
@@ -733,7 +733,7 @@ struct NewSessionConversationView: View {
                     }
                 }
             }
-            .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary)).disabled(model.busy)
+            .buttonStyle(PhoneChipStyle()).disabled(model.busy)
             InfoHint(text: PromptComposer.abandonStartHint)
         }
     }
@@ -901,7 +901,7 @@ struct NewSessionConversationView: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .frame(maxWidth: 168, alignment: .leading)
-                        Image(systemName: "chevron.right").scaledFont(9, weight: .semibold, relativeTo: .caption2)
+                        Image(systemName: "chevron.forward").scaledFont(9, weight: .semibold, relativeTo: .caption2)
                             .foregroundStyle(PhoneTheme.faint)
                     }
                 }
@@ -1077,7 +1077,7 @@ struct NewSessionConversationView: View {
             .padding(.horizontal, 10)
             .frame(height: 32)
             .background(PhoneTheme.raised, in: Capsule())
-            .overlay(Capsule().strokeBorder(border))
+            .overlay(Capsule().strokeBorder(border, lineWidth: PhoneSurface.border))
             .frame(minHeight: 44)
             .contentShape(Rectangle())
             .transaction { $0.animation = nil }

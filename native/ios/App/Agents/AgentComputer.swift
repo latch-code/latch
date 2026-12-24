@@ -265,7 +265,7 @@ struct ComputerSection: View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    Image(systemName: "laptopcomputer").font(.system(size: 14)).foregroundStyle(PhoneTheme.muted)
+                    Image(systemName: "laptopcomputer").font(PhoneIcon.leading).foregroundStyle(PhoneTheme.muted)
                     Text(model.selectedHost.map(model.computerName) ?? "Mac").font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink).lineLimit(1)
                     Spacer(minLength: 4)
                     ToneWord(word: view.status, tone: view.tone)
@@ -287,8 +287,8 @@ struct ComputerSection: View {
                 if view.missedTotal > 0 { missed(view) }
             }
             .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-            .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(PhoneTheme.line))
+            .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
             .accessibilityElement(children: .contain).accessibilityLabel("电脑")
             if agent != .null && schedulesOn { keepAwake(note: view.keepAwakeNote) }
         }
@@ -312,7 +312,7 @@ struct ComputerSection: View {
     private func missed(_ view: PhoneComputerView) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 4) {
-                Image(systemName: "exclamationmark.triangle").font(.system(size: 11)).foregroundStyle(PhoneTheme.amberIcon)
+                Image(systemName: "exclamationmark.triangle").font(PhoneIcon.mark).foregroundStyle(PhoneTheme.amberIcon)
                 Text("错过 \(view.missedTotal) 次").font(.system(size: 13, weight: .medium)).foregroundStyle(PhoneTheme.amber)
                 HintButton(label: "错过的时间", text: "Mac 睡眠、关机或 Latch 没有运行时，定时任务不会运行，醒来后也不补跑。")
             }

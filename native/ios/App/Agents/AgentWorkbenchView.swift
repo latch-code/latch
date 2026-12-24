@@ -27,7 +27,7 @@ struct AgentsSectionHeader<Trailing: View>: View {
         HStack(spacing: 7) {
             if let symbol {
                 Image(systemName: symbol)
-                    .font(.footnote.weight(.medium))
+                    .font(PhoneIcon.leading)
                     .foregroundStyle(symbolTint)
                     .accessibilityHidden(true)
             }
@@ -70,7 +70,7 @@ struct AgentAutomationControlRow: View {
                 NavigationLink {
                     AutomationRuns(id: automationId, name: item["name"].string ?? "定时任务", openTopic: openTopic)
                 } label: {
-                    ScheduleRow(item: item)
+                    ScheduleRow(item: item, besideSwitch: !readOnly)
                 }
                 .buttonStyle(.plain)
                 if working { ProgressView().controlSize(.small) }
@@ -247,47 +247,33 @@ struct AgentWorkbenchView: View {
                     }
                 }
             }
+            // One main action, then the Agent's three pages as quiet links: in a row where it fits, else under it.
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { heroButtons(slice) }
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        Button { switchToChat(slice.personalSessionId) } label: {
-                            Label("去对话", systemImage: "bubble.left")
-                        }
-                        .buttonStyle(PhoneActionStyle(slice.needsYouCount == 0 ? .primary : .secondary, capsule: true))
-                        Button { openProfilePart(.memory) } label: {
-                            Label("记忆", systemImage: "bookmark")
-                        }
-                        .buttonStyle(PhoneActionStyle(.secondary, capsule: true))
-                    }
-                    HStack(spacing: 8) {
-                        Button { openProfilePart(.library) } label: {
-                            Label("资料库", systemImage: "folder")
-                        }
-                        .buttonStyle(PhoneActionStyle(.quiet, capsule: true))
-                        Button { openProfilePart(.runSettings) } label: {
-                            Label("设置", systemImage: "gearshape")
-                        }
-                        .buttonStyle(PhoneActionStyle(.quiet, capsule: true))
-                    }
+                HStack(spacing: 2) { heroChat(slice); Spacer(minLength: 6); heroLinks }
+                VStack(alignment: .leading, spacing: 4) {
+                    heroChat(slice)
+                    HStack(spacing: 2) { heroLinks }.padding(.leading, -6)
                 }
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(PhoneTheme.line))
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
     }
 
-    @ViewBuilder private func heroButtons(_ slice: PhoneAgentWorkbenchSlice) -> some View {
+    private func heroChat(_ slice: PhoneAgentWorkbenchSlice) -> some View {
         Button { switchToChat(slice.personalSessionId) } label: {
             Label("去对话", systemImage: "bubble.left")
         }
         .buttonStyle(PhoneActionStyle(slice.needsYouCount == 0 ? .primary : .secondary, capsule: true))
+    }
+
+    @ViewBuilder private var heroLinks: some View {
         Button { openProfilePart(.memory) } label: {
             Label("记忆", systemImage: "bookmark")
         }
-        .buttonStyle(PhoneActionStyle(.secondary, capsule: true))
+        .buttonStyle(PhoneActionStyle(.quiet, capsule: true))
         Button { openProfilePart(.library) } label: {
             Label("资料库", systemImage: "folder")
         }
@@ -296,7 +282,6 @@ struct AgentWorkbenchView: View {
             Label("设置", systemImage: "gearshape")
         }
         .buttonStyle(PhoneActionStyle(.quiet, capsule: true))
-        Spacer(minLength: 0)
     }
 
     private func capabilityChip(icon: String?, text: String, amber: Bool = false, muted: Bool = false) -> some View {
@@ -333,7 +318,7 @@ struct AgentWorkbenchView: View {
                     } content: {
                         HStack(spacing: 10) {
                             Image(systemName: "exclamationmark.circle")
-                                .font(.subheadline)
+                                .font(PhoneIcon.leading)
                                 .foregroundStyle(topic.tone == .failed ? PhoneTheme.red : PhoneTheme.amberIcon)
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 3) {
@@ -364,7 +349,7 @@ struct AgentWorkbenchView: View {
                     } content: {
                         HStack(spacing: 10) {
                             Image(systemName: "arrowshape.turn.up.left")
-                                .font(.subheadline)
+                                .font(PhoneIcon.leading)
                                 .foregroundStyle(PhoneTheme.amberIcon)
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 3) {
@@ -387,8 +372,8 @@ struct AgentWorkbenchView: View {
                     DelegatedTaskRow(task: delegated)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PhoneTheme.line))
+                        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
                 }
                 ForEach(slice.handoffAttention + slice.readyDeliveries) { handoff in
                     handoffRow(handoff, deliver: handoff.bucket == .delivery)
@@ -524,8 +509,8 @@ struct AgentWorkbenchView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
-            .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(PhoneTheme.line))
+            .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
         }
     }
 
@@ -557,7 +542,7 @@ struct AgentWorkbenchView: View {
                         if let sid = run.sessionId { frame.openTopic(sid) }
                     } content: {
                         HStack(spacing: 10) {
-                            Image(systemName: "alarm").font(.footnote).foregroundStyle(PhoneTheme.muted).accessibilityHidden(true)
+                            Image(systemName: "alarm").font(PhoneIcon.leading).foregroundStyle(PhoneTheme.muted).accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(PhoneConversation.visible(run.name))
                                     .font(PhoneTheme.row)
@@ -610,7 +595,7 @@ struct AgentWorkbenchView: View {
                                     .multilineTextAlignment(.leading)
                                 Spacer(minLength: 4)
                                 Image(systemName: "arrow.up.left")
-                                    .font(.caption.weight(.semibold))
+                                    .font(PhoneIcon.disclosure)
                                     .foregroundStyle(PhoneTheme.muted)
                                     .accessibilityHidden(true)
                             }
@@ -626,8 +611,8 @@ struct AgentWorkbenchView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(PhoneTheme.line))
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
     }
 
     private func workbenchTopicRow(_ topic: PhoneAgentTopicItem) -> some View {
@@ -675,7 +660,7 @@ struct AgentWorkbenchView: View {
             } content: {
                 HStack(spacing: 10) {
                     Image(systemName: deliver ? "arrow.turn.down.right" : "chevron.left.forwardslash.chevron.right")
-                        .font(.footnote.weight(.medium))
+                        .font(PhoneIcon.leading)
                         .foregroundStyle(PhoneTheme.muted)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
@@ -732,8 +717,8 @@ struct AgentWorkbenchView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PhoneTheme.line))
+            .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
         }
         .buttonStyle(.plain)
         .disabled(disabled)

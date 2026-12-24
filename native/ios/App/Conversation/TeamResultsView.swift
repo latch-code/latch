@@ -8,6 +8,7 @@ import SwiftUI
  */
 struct TeamResultsView: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.layoutDirection) private var layoutDirection
     let message: NativeJSON
     let card: PhoneTeamReturn.Card
     @State private var opened: Set<String> = []
@@ -37,17 +38,19 @@ struct TeamResultsView: View {
             if source {
                 ConversationText(text: PhoneConversation.visible(message["text"].string ?? ""), size: 14)
                     .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
+                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
                     .padding(.horizontal, 12).padding(.bottom, 12)
             }
         }
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(PhoneTheme.line))
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).stroke(PhoneTheme.line, lineWidth: PhoneSurface.border))
     }
     private func toggle(_ id: String) { if opened.contains(id) { opened.remove(id) } else { opened.insert(id) } }
     private func chevron(_ open: Bool) -> some View {
-        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(PhoneTheme.faint)
-            .rotationEffect(.degrees(open ? 90 : 0)).frame(width: 12)
+        Image(systemName: "chevron.forward").font(PhoneIcon.disclosure).foregroundStyle(PhoneTheme.muted)
+            // The words beside it have a fixed size and its column a fixed width.
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .rotationEffect(.degrees(open ? (layoutDirection == .rightToLeft ? -90 : 90) : 0)).frame(width: 12)
     }
     private func head(_ row: PhoneTeamReturn.Row) -> some View {
         let open = opened.contains(row.itemId)
@@ -89,8 +92,8 @@ struct MemberStateWord: View {
         HStack(spacing: 4) {
             switch state {
             case "running", "starting": ProgressView().controlSize(.mini).tint(PhoneTheme.accent)
-            case "done": Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
-            case "failed": Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+            case "done": Image(systemName: "checkmark").font(PhoneIcon.mark).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            case "failed": Image(systemName: "xmark").font(PhoneIcon.mark).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             default: EmptyView()
             }
             Text(PhoneTeamReturn.words(state))
@@ -126,7 +129,7 @@ private struct MemberReplyView: View {
                 .buttonStyle(PhoneActionStyle(.secondary))
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
         .task(id: sessionId + (requestId ?? "")) { reply = await model.memberReply(session: sessionId, requestId: requestId) }
     }
 }

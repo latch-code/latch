@@ -45,7 +45,7 @@ struct TeamGraphView: View {
         VStack(alignment: .leading, spacing: 0) {
             head
             if open {
-                Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider)
                 VStack(alignment: .leading, spacing: 10) {
                     if card.dispatch || card.acceptance != nil || ((card.canHoldAll || card.canResumeAll) && card.byWords != nil) {
                         HStack(spacing: 6) {
@@ -85,8 +85,8 @@ struct TeamGraphView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(PhoneTheme.line))
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("团队分工，\(card.members.count) 个成员")
         .onChange(of: card.isOpen) { previous, next in
@@ -178,13 +178,13 @@ struct TeamGraphView: View {
                         Text([round, inlineBy].compactMap { $0 }.joined(separator: " · "))
                             .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).monospacedDigit().lineLimit(1).fixedSize()
                             .padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 4))
+                            .background(PhoneTheme.bubble, in: Capsule())
                     }
                     Spacer(minLength: 4)
                     if !open {
                         collapsedStatus
                     }
-                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                    Image(systemName: open ? "chevron.down" : "chevron.forward")
                         .scaledFont(10, weight: .semibold)
                         .foregroundStyle(PhoneTheme.muted)
                 }
@@ -534,8 +534,8 @@ private struct TeamAcceptanceSheet: View {
                     .scrollContentBackground(.hidden)
                     .padding(8)
                     .frame(minHeight: 120, maxHeight: 220)
-                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(PhoneTheme.lineStrong))
+                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+                    .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).strokeBorder(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border))
                 if text.utf16.count > 4_000 {
                     Text("最多 4,000 个字符").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
                 }
@@ -599,8 +599,8 @@ private struct TeamMemberPromptSheet: View {
                         .padding(8)
                 }
                 .frame(minHeight: 110, maxHeight: 200)
-                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(PhoneTheme.lineStrong))
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).strokeBorder(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border))
                 if trimmed.utf16.count > 4_000 {
                     Text("最多 4,000 个字符").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
                 }
@@ -666,8 +666,8 @@ private struct TeamMemberSpeakSheet: View {
                         .padding(8)
                 }
                 .frame(minHeight: 110, maxHeight: 200)
-                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(PhoneTheme.lineStrong))
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).strokeBorder(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border))
                 Spacer(minLength: 0)
             }
             .padding(16)
@@ -738,8 +738,8 @@ private struct TeamAddMemberSheet: View {
                         .padding(8)
                 }
                 .frame(minHeight: 110, maxHeight: 200)
-                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(PhoneTheme.lineStrong))
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
+                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.control).strokeBorder(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border))
                 Spacer(minLength: 0)
             }
             .padding(16)

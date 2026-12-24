@@ -463,26 +463,15 @@ struct PromptComposer: View {
             Text(words == "Mac 不在线" ? "\(model.currentComputerName) 不在线" : words).font(.subheadline).foregroundStyle(PhoneTheme.muted).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             if gate == "Mac 不在线", model.selectedHost != nil {
-                Button { model.retryConnection() } label: {
-                    Text("重试")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(PhoneTheme.ink)
-                        .padding(.horizontal, 12)
-                        .frame(height: 32)
-                        .background(PhoneTheme.canvas, in: Capsule())
-                        .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(model.busy)
-                .opacity(model.busy ? 0.45 : 1)
+                Button("重试") { model.retryConnection() }
+                    .buttonStyle(PhoneChipStyle())
+                    .disabled(model.busy)
             } else if running && gate != "Mac 不在线" && model.detail["approvals"].array.isEmpty {
                 stopButton(quiet: false)
             }
         }
         .padding(.leading, 16).padding(.trailing, 8).frame(minHeight: 52)
-        .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().strokeBorder(PhoneTheme.lineStrong))
+        .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border))
         .padding(.horizontal, 12)
     }
     static let closedWindow = "查看内容后可以回复"
@@ -912,13 +901,14 @@ struct PromptComposer: View {
                 Image(systemName: symbol).scaledFont(10.5, weight: .semibold, relativeTo: .caption2)
                 Text(title).font(.caption.weight(.semibold)).multilineTextAlignment(.center)
             }
-            .foregroundStyle(active ? PhoneTheme.canvas : PhoneTheme.ink2)
-            .padding(.horizontal, 10)
+            // The chosen way to send reads as selected, like a segment; the other stays a quiet label.
+            .foregroundStyle(active ? PhoneTheme.ink : PhoneTheme.muted)
+            .padding(.horizontal, 12)
             .padding(.vertical, 5)
             .frame(minHeight: 30)
             .fixedSize(horizontal: false, vertical: true)
-            .background(active ? PhoneTheme.ink : PhoneTheme.raised, in: Capsule())
-            .overlay(Capsule().strokeBorder(active ? Color.clear : PhoneTheme.line))
+            .background(active ? PhoneTheme.selectedRow : Color.clear, in: Capsule())
+            .overlay(Capsule().strokeBorder(active ? PhoneTheme.lineStrong : Color.clear, lineWidth: PhoneSurface.border))
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
@@ -930,7 +920,7 @@ struct PromptComposer: View {
         content().font(.subheadline).foregroundStyle(PhoneTheme.ink2).lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 12).frame(height: 32)
-            .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().strokeBorder(PhoneTheme.line))
+            .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
             .frame(minHeight: Self.chipRow).contentShape(Rectangle())
             .transaction { $0.animation = nil }
     }
@@ -974,11 +964,11 @@ struct ConversationInputBar<Menu: View, Editor: View, Action: View>: View {
         .padding(4)
         .fixedSize(horizontal: false, vertical: true)
         .background {
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
+            RoundedRectangle(cornerRadius: PhoneSurface.Radius.dock, style: .continuous)
                 .fill(PhoneTheme.raised)
                 .shadow(color: colorScheme == .dark ? .clear : .black.opacity(0.06), radius: 8, y: 2)
         }
-        .overlay { RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(PhoneTheme.lineStrong).allowsHitTesting(false) }
+        .overlay { RoundedRectangle(cornerRadius: PhoneSurface.Radius.dock, style: .continuous).strokeBorder(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border).allowsHitTesting(false) }
         .padding(.horizontal, 12)
     }
 }
@@ -1032,18 +1022,18 @@ extension PromptComposer {
         // A new topic's start is retried on its own page or the list, never into this conversation.
         if canRetry {
             Button("重试这次提交") { Task { if PhoneHistory.isImport(pending) { await model.retryPending(pending) } else { await model.submit(pending) } } }
-                .buttonStyle(PendingWritePillButtonStyle(emphasis: .primary)).disabled(model.busy || !model.transportReady)
+                .buttonStyle(PhoneChipStyle(.amber)).disabled(model.busy || !model.transportReady)
         }
         if showsAbandonWrite {
             AbandonSessionWrite(pending: pending)
         }
         if showsAbandonPrompt {
             Button("放弃这次提交") { Task { await abandon(pending) } }
-                .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary)).disabled(model.busy)
+                .buttonStyle(PhoneChipStyle()).disabled(model.busy)
             InfoHint(text: PromptComposer.abandonHint)
         } else if !showsAbandonWrite && !hasOtherAbandon {
             Button("放弃等待") { abandoningUnknown = pending }
-                .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+                .buttonStyle(PhoneChipStyle())
                 .disabled(model.busy)
         }
     }

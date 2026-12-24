@@ -400,7 +400,7 @@ private struct AppsListView: View {
                 isSelected: isSelected,
                 coordinator: selectionCoordinator,
                 insets: UIEdgeInsets(top: 2.5, left: 8, bottom: 2.5, right: 8),
-                cornerRadius: 14
+                cornerRadius: PhoneSurface.Radius.card
             )
         )
         .listRowSeparator(.hidden, edges: .top)
@@ -625,7 +625,7 @@ private struct AppPageView: View {
 
             Rectangle()
                 .fill(PhoneTheme.line)
-                .frame(height: 0.5)
+                .frame(height: PhoneSurface.divider)
 
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "desktopcomputer")
@@ -649,10 +649,10 @@ private struct AppPageView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(PhoneTheme.line, lineWidth: 1)
+            RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous)
+                .strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border)
         )
     }
 
@@ -702,10 +702,10 @@ private struct AppPageView: View {
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(PhoneTheme.line, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous)
+                        .strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border)
                 )
             } else {
                 let shown = allSessionsExpanded ? sessions : Array(sessions.prefix(5))
@@ -749,8 +749,8 @@ private struct AppPageView: View {
                                         ToneWord(word: words, tone: session.tone)
                                     }
                                 }
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
+                                Image(systemName: "chevron.forward")
+                                    .font(PhoneIcon.disclosure)
                                     .foregroundStyle(PhoneTheme.muted)
                                     .accessibilityHidden(true)
                             }
@@ -763,15 +763,15 @@ private struct AppPageView: View {
                         if index < shown.count - 1 {
                             Rectangle()
                                 .fill(PhoneTheme.line)
-                                .frame(height: 0.5)
+                                .frame(height: PhoneSurface.divider)
                                 .padding(.leading, 48)
                         }
                     }
                 }
-                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(PhoneTheme.line, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous)
+                        .strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border)
                 )
 
                 if sessions.count > 5 {
@@ -805,8 +805,8 @@ private struct AppPageView: View {
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: 1))
+                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
             } else if !model.hasContentWindow {
                 HStack(spacing: 12) {
                     Image(systemName: "lock")
@@ -823,23 +823,23 @@ private struct AppPageView: View {
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: 1))
+                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
             } else {
                 VStack(spacing: 0) {
                     if page.hasStorage {
                         storageSummaryBlock
                         Rectangle()
                             .fill(PhoneTheme.line)
-                            .frame(height: 0.5)
+                            .frame(height: PhoneSurface.divider)
                             .padding(.leading, 14)
                     }
                     diagnosticsSummaryButton(now: now)
                 }
-                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(PhoneTheme.line, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous)
+                        .strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border)
                 )
             }
         }
@@ -879,7 +879,7 @@ private struct AppPageView: View {
             .foregroundStyle(PhoneTheme.muted)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .overlay(Capsule().stroke(PhoneTheme.lineStrong, lineWidth: 0.75))
+            .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: PhoneSurface.border))
     }
 
     /** The same block while its read runs, with the values drawn as placeholders, so the sections below keep their place. */
@@ -932,7 +932,7 @@ private struct AppPageView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control, style: .continuous))
     }
 
     private func diagnosticsSummaryButton(now: Date) -> some View {
@@ -978,8 +978,8 @@ private struct AppPageView: View {
                             .font(PhoneTheme.caption)
                             .foregroundStyle(PhoneTheme.muted)
                     }
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
+                    Image(systemName: "chevron.forward")
+                        .font(PhoneIcon.disclosure)
                         .foregroundStyle(PhoneTheme.muted)
                         .accessibilityHidden(true)
                 }
@@ -1034,8 +1034,8 @@ private struct AppPageView: View {
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: 1))
+                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(row.capabilities.enumerated()), id: \.element.id) { index, cap in
@@ -1062,13 +1062,13 @@ private struct AppPageView: View {
                         if index < row.capabilities.count - 1 {
                             Rectangle()
                                 .fill(PhoneTheme.line)
-                                .frame(height: 0.5)
+                                .frame(height: PhoneSurface.divider)
                                 .padding(.leading, 48)
                         }
                     }
                 }
-                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: 1))
+                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
             }
         }
     }
@@ -1093,8 +1093,8 @@ private struct AppPageView: View {
                                     .foregroundStyle(PhoneTheme.muted)
                             }
                             Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
+                            Image(systemName: "chevron.forward")
+                                .font(PhoneIcon.disclosure)
                                 .foregroundStyle(PhoneTheme.muted)
                                 .accessibilityHidden(true)
                         }
@@ -1106,7 +1106,7 @@ private struct AppPageView: View {
                     if index < row.siblingPages.count - 1 || !row.pluginSkills.isEmpty {
                         Rectangle()
                             .fill(PhoneTheme.line)
-                            .frame(height: 0.5)
+                            .frame(height: PhoneSurface.divider)
                             .padding(.leading, 48)
                     }
                 }
@@ -1133,8 +1133,8 @@ private struct AppPageView: View {
                     .padding(14)
                 }
             }
-            .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: 1))
+            .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
         }
     }
 
@@ -1318,7 +1318,7 @@ private extension View {
                     isSelected: false,
                     coordinator: coordinator,
                     insets: UIEdgeInsets(top: 2.5, left: 8, bottom: 2.5, right: 8),
-                    cornerRadius: 14
+                    cornerRadius: PhoneSurface.Radius.card
                 )
             )
             .listRowSeparator(.hidden, edges: .top)

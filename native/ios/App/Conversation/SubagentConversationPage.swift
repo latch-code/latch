@@ -127,8 +127,8 @@ private struct SubagentDetail: View {
                                         }
                                         .tint(PhoneTheme.ink2)
                                         .padding(.horizontal, 12).padding(.vertical, 10)
-                                        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PhoneTheme.line))
+                                        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
                                     }
                                 }
                             }
@@ -169,22 +169,15 @@ private struct SubagentDetail: View {
         .safeAreaInset(edge: .bottom) {
             if row != nil, let followUp {
                 VStack(spacing: 0) {
-                    Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                    Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider)
                     Button(action: followUp) {
                         HStack(spacing: 7) {
                             Image(systemName: "arrow.uturn.backward")
-                                .font(.subheadline.weight(.semibold))
                             Text("回主对话追问")
-                                .font(.subheadline.weight(.semibold))
                         }
-                        .foregroundStyle(PhoneTheme.ink)
                         .frame(maxWidth: .infinity)
-                        .frame(minHeight: 46)
-                        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(PhonePressStyle())
+                    .buttonStyle(PhoneActionStyle(.secondary))
                     .frame(maxWidth: 680)
                     .padding(.horizontal, 16)
                     .padding(.top, 10)
@@ -201,7 +194,7 @@ private struct SubagentDetail: View {
                         Button {
                             if siblingIndex > 0 { onSelect(siblings[siblingIndex - 1]) }
                         } label: {
-                            Image(systemName: "chevron.left").font(.caption.weight(.semibold))
+                            Image(systemName: "chevron.backward").font(.caption.weight(.semibold))
                                 .frame(width: 44, height: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -216,7 +209,7 @@ private struct SubagentDetail: View {
                         Button {
                             if siblingIndex + 1 < siblings.count { onSelect(siblings[siblingIndex + 1]) }
                         } label: {
-                            Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                            Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
                                 .frame(width: 44, height: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -283,7 +276,7 @@ private struct SubagentDetail: View {
                 HStack(spacing: 12) {
                     if row.stepCount > 0 {
                         HStack(spacing: 4) {
-                            Image(systemName: "list.bullet").font(.system(size: 10, weight: .semibold)).accessibilityHidden(true)
+                            Image(systemName: "list.bullet").font(PhoneIcon.mark).accessibilityHidden(true)
                             Text("\(row.stepCount) 步").monospacedDigit()
                         }
                         .font(.caption2.weight(.medium))
@@ -291,20 +284,20 @@ private struct SubagentDetail: View {
                     }
                     if let ms = row.durationMs, let duration = PhoneSubagents.formatDuration(seconds: Double(ms) / 1000) {
                         HStack(spacing: 4) {
-                            Image(systemName: "clock").font(.system(size: 10, weight: .semibold)).accessibilityHidden(true)
+                            Image(systemName: "clock").font(PhoneIcon.mark).accessibilityHidden(true)
                             Text(duration).monospacedDigit()
                         }
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(PhoneTheme.muted)
                     } else if live, let startedAt = row.startedAt {
                         HStack(spacing: 4) {
-                            Image(systemName: "clock").font(.system(size: 10, weight: .semibold)).foregroundStyle(PhoneTheme.muted).accessibilityHidden(true)
+                            Image(systemName: "clock").font(PhoneIcon.mark).foregroundStyle(PhoneTheme.muted).accessibilityHidden(true)
                             SubagentElapsedText(since: startedAt, clockOffset: model.hostClockOffset)
                         }
                     }
                     if let tokens = row.tokens, let formatted = PhoneSubagents.formatTokens(tokens) {
                         HStack(spacing: 4) {
-                            Image(systemName: "sparkles").font(.system(size: 10, weight: .semibold)).accessibilityHidden(true)
+                            Image(systemName: "sparkles").font(PhoneIcon.mark).accessibilityHidden(true)
                             Text(formatted + " tokens").monospacedDigit()
                         }
                         .font(.caption2.weight(.medium))
@@ -316,8 +309,8 @@ private struct SubagentDetail: View {
         }
         .padding(.horizontal, 13).padding(.vertical, 11)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(borderColor, lineWidth: 0.75))
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(borderColor, lineWidth: PhoneSurface.border))
     }
 
     private func errorCard(_ error: String) -> some View {
@@ -329,8 +322,8 @@ private struct SubagentDetail: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PhoneTheme.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PhoneTheme.red.opacity(0.35)))
+        .background(PhoneTheme.red.opacity(0.08), in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.red.opacity(0.35), lineWidth: PhoneSurface.border))
     }
 
     private func resultCard(title: String, result: String) -> some View {
@@ -342,8 +335,8 @@ private struct SubagentDetail: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PhoneTheme.line))
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
     }
 
     private func infoBanner(_ text: String, active: Bool = false) -> some View {
@@ -361,8 +354,8 @@ private struct SubagentDetail: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: 0.5))
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: 0.5))
     }
 
     private func author(_ title: String) -> some View {
@@ -414,8 +407,8 @@ private struct SubagentDetail: View {
                     }
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PhoneTheme.line))
+                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
             }.buttonStyle(.plain)
         } else if step["role"].string == "tool" {
             SubagentToolStep(step: step)
@@ -427,8 +420,8 @@ private struct SubagentDetail: View {
                 VStack(alignment: .leading, spacing: 6) { author(title); MarkdownView(text: words, size: 15) }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(PhoneTheme.line))
+                    .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(PhoneTheme.line, lineWidth: PhoneSurface.border))
             } else {
                 Text(PhoneConversation.visible(words)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             }
@@ -476,7 +469,7 @@ private struct DelegationCard: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
     }
 }
 
@@ -530,10 +523,11 @@ private struct SubagentToolStep: View {
                         ProgressView().controlSize(.mini).tint(PhoneTheme.accent)
                     } else {
                         Image(systemName: symbol)
-                            .font(.system(size: 12, weight: .medium))
+                            .font(PhoneIcon.leading)
                             .foregroundStyle(state == "failed" ? PhoneTheme.red : PhoneTheme.muted)
                     }
                 }
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .frame(width: 18, height: 18)
                 .padding(.top, 1)
                 .accessibilityHidden(true)
@@ -561,7 +555,7 @@ private struct SubagentToolStep: View {
                             .fixedSize()
                     }
                     if expandable {
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        Image(systemName: expanded ? "chevron.down" : "chevron.forward")
                             .scaledFont(9, weight: .semibold, relativeTo: .caption2)
                             .foregroundStyle(PhoneTheme.faint)
                             .frame(width: 12, height: 18)
@@ -583,7 +577,7 @@ private struct SubagentToolStep: View {
             }
 
             if expanded && expandable {
-                Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                Rectangle().fill(PhoneTheme.line).frame(height: PhoneSurface.divider)
                 VStack(alignment: .leading, spacing: 8) {
                     if isExecute && !label.object.isEmpty && !hasBody {
                         ConversationText(text: PhoneConversation.visible("$ " + label.object), monospaced: true, size: 12.5)
@@ -609,7 +603,7 @@ private struct SubagentToolStep: View {
                 .padding(10)
             }
         }
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(borderColor, lineWidth: 0.75))
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card, style: .continuous).strokeBorder(borderColor, lineWidth: PhoneSurface.border))
     }
 }

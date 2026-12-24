@@ -198,13 +198,13 @@ struct SlashSuggestions: View {
             .frame(height: height)
             .onChange(of: active) { _, index in if let index, menu.options.indices.contains(index) { proxy.scrollTo(menu.options[index].id, anchor: .center) } }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: PhoneSurface.Radius.card))
         .background {
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: PhoneSurface.Radius.card)
                 .fill(PhoneTheme.raised)
-                .shadow(color: .black.opacity(0.1), radius: 8, y: 2)
+                .phoneLift(.control)
         }
-        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(PhoneTheme.line).allowsHitTesting(false) }
+        .overlay { RoundedRectangle(cornerRadius: PhoneSurface.Radius.card).strokeBorder(PhoneTheme.floatLine, lineWidth: PhoneSurface.border).allowsHitTesting(false) }
         .accessibilityElement(children: .contain).accessibilityLabel("命令与提示模板")
     }
     private func row(_ option: PhoneSlashOption, searching: Bool) -> some View {
@@ -218,7 +218,7 @@ struct SlashSuggestions: View {
                 Spacer(minLength: 0)
                 if searching { Text(source(option.kind)).font(.caption2).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
             }.padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle()).background(selected ? PhoneTheme.bubble : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle()).background(selected ? PhoneTheme.bubble : .clear, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.tag))
         }.buttonStyle(.plain).disabled(option.unavailable != nil).id(option.id)
     }
 }
