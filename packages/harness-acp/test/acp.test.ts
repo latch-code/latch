@@ -3274,6 +3274,32 @@ describe('ACP turn mapping', () => {
     expect(tool(await reopened.detail(sessionId), 'tool:1:call_1')?.tool?.diffs).toEqual(expected)
   })
 
+  it('reads the plans an agent names by ID into the turn’s checklist, and takes out one it gives up', async () => {
+    const fixture = await setup()
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'plans', requestId: rid() })
+    const both = await settled(bridge, sessionId)
+    // The entry it could not read is left out; the Markdown plan gives its task lines, not its heading or prose.
+    expect(both.plan).toEqual([
+      { content: 'Read', status: 'completed', priority: 'high' },
+      { content: 'Compare', status: 'in_progress', priority: 'low' },
+      { content: 'Build', status: 'completed' },
+      { content: 'Release', status: 'pending' },
+    ])
+    await bridge.prompt(sessionId, 'plans drop', rid())
+    const dropped = await settled(bridge, sessionId)
+    expect(dropped.plan).toEqual([
+      { content: 'Build', status: 'completed' },
+      { content: 'Release', status: 'pending' },
+    ])
+    // A whole checklist in the same turn replaces the plan named before it, and the one named after replaces that.
+    await bridge.prompt(sessionId, 'plans whole', rid())
+    expect((await settled(bridge, sessionId)).plan).toEqual([
+      { content: 'Build', status: 'completed' },
+      { content: 'Release', status: 'pending' },
+    ])
+  })
+
   it('reports each own-login turn to the Host with the usage its prompt carries, a session total as the turn’s part', async () => {
     const turns: HarnessTurnRecord[] = []
     const fixture = await setup({ FAKE_ACP_CONFIG: 'legacy' }, {}, {}, { turnEnded: turn => void turns.push(turn) })
@@ -4789,6 +4815,78 @@ describe('ACP sessions across processes', () => {
     expect(tool(detail, 'tool:1:call_2')).toMatchObject({ state: 'cancelled', interrupted: true })
     expect(systemText(detail)).toContain('Latch 重启时中断')
     expect(systemText(detail)).not.toContain('已按取消处理')
+  })
+
+  it('writes the reply being streamed with the session, and drops that copy once it settles', { timeout: 30_000 }, async () => {
+    const fixture = await setup()
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'steerable', requestId: rid() })
+    const live = await until(bridge, sessionId, detail => detail.liveText === 'working')
+    await vi.waitFor(
+      async () =>
+        expect((await storedState(fixture.dataDir)).tasks[sessionId].acp.liveDraft).toMatchObject({
+          id: live.liveMessageId,
+          text: 'working',
+        }),
+      // The write waits out its own delay, on the real clock.
+      { timeout: 20_000, interval: 50 },
+    )
+    expect(
+      (await storedState(fixture.dataDir)).tasks[sessionId].messages.some((row: { id: string }) => row.id === live.liveMessageId),
+    ).toBe(false)
+    await bridge.cancel(sessionId)
+    const detail = await settled(bridge, sessionId)
+    expect(assistants(detail)).toMatchObject([{ id: live.liveMessageId, text: 'working' }])
+    await bridge.close()
+    const stored = (await storedState(fixture.dataDir)).tasks[sessionId]
+    expect(stored.acp.liveDraft).toBeUndefined()
+    expect(stored.messages.filter((row: { id: string }) => row.id === live.liveMessageId)).toHaveLength(1)
+  })
+
+  it('keeps the reply a stopped Host was streaming, under its ID, as the interrupted turn’s last message', async () => {
+    const fixture = await setup()
+    await mkdir(fixture.dataDir, { recursive: true })
+    const updatedAt = new Date(0).toISOString()
+    const task = (id: string, messages: unknown[], status = 'running') => ({
+      summary: { id, title: id, status, updatedAt, cwd: fixture.workspace, mode: 'agent' },
+      messages: [{ id: `${id}-u`, role: 'user', text: 'go' }, ...messages],
+      revision: 2,
+      acp: {
+        acpSessionId: `sess-${id}`,
+        cwd: fixture.workspace,
+        turnSeq: 1,
+        liveDraft: { id: `${id}-reply`, text: 'half an answer', reasoning: 'thinking', createdAt: updatedAt },
+      },
+    })
+    await writeFile(
+      join(fixture.dataDir, 'acp.json'),
+      JSON.stringify({
+        version: 1,
+        tasks: {
+          open: task('open', []),
+          // A row and its draft are written together, so this pairing only comes from a damaged file: the row stands.
+          settled: task('settled', [{ id: 'settled-reply', role: 'assistant', text: 'the whole answer', state: 'completed' }]),
+          // No turn was under way, so there is no interrupted turn for the draft to belong to.
+          idle: task('idle', [], 'idle'),
+        },
+        receipts: {},
+      }),
+    )
+    const bridge = await fixture.open()
+    const detail = await bridge.detail('open')
+    expect(detail.summary.status).toBe('interrupted')
+    expect(detail.liveText).toBe('')
+    expect(assistants(detail)).toMatchObject([{ id: 'open-reply', text: 'half an answer', reasoning: 'thinking', state: 'failed' }])
+    expect(assistants(detail)[0]).not.toHaveProperty('completedAt')
+    expect(detail.messages.at(-1)).toMatchObject({ role: 'system', interrupted: true })
+    expect(assistants(await bridge.detail('settled'))).toMatchObject([
+      { id: 'settled-reply', text: 'the whole answer', state: 'completed' },
+    ])
+    const stored = await storedState(fixture.dataDir)
+    expect(stored.tasks.open.acp.liveDraft).toBeUndefined()
+    expect(stored.tasks.settled.acp.liveDraft).toBeUndefined()
+    expect(assistants(await bridge.detail('idle'))).toEqual([])
+    expect(stored.tasks.idle.acp.liveDraft).toBeUndefined()
   })
 
   it('recovers tasks that were running when the Host stopped abruptly', async () => {

@@ -67,6 +67,8 @@ export interface AgentWire {
    * leaves the property alone.
    */
   beforeStop?: ((send: (method: string, params: unknown) => Promise<unknown>) => Promise<void>) | undefined
+  /** Lines on the agent's stdout that were not handled as a message of its protocol, where the wire counts them. */
+  readonly noise?: number
   stderrTail(limit?: number): string
   /** Commands the wire runs itself when a prompt is one of them, never sent as text, and only between turns. */
   readonly idleCommands?: ReadonlySet<string>

@@ -213,6 +213,7 @@ import {
   reportedToolFields,
   modelName,
   thinkingName,
+  markdownPlanEntries,
   planEntries,
   toolPlanEntries,
   pretty,
@@ -276,6 +277,9 @@ import {
   noticeUpdate,
   usageUpdate,
   permissionRequest,
+  planIdEntry,
+  planIdUpdate,
+  planRemoved,
   planUpdate,
   promptResult,
   addTurnTokens,
@@ -399,12 +403,20 @@ const MAX_CUSTOM_MODEL = 256
 const COMMAND_NAME_LIMIT = 200
 const QUEUE_MESSAGE_LIMIT = 200
 /** Updates that are the turn's output: the request they answer has left the Harness's queue. */
-const QUEUE_ENDS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan'])
+const QUEUE_ENDS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan', 'plan_update'])
 const UNRECOGNIZED_METHOD_LIMIT = 200
 /** Snapshot delay after any change other than a running call's output. */
 const WRITE_DELAY_MS = 150
 /** Snapshot delay while only running calls' output changed: a restart marks such a call's result unknown either way. */
 const PROGRESS_WRITE_DELAY_MS = 2_000
+/**
+ * How long an open reply may wait for the write that saves it, at least: longer when the last write was slow, so
+ * saving a reply never takes more than about a twentieth of the time it streams, and never longer than the most.
+ */
+const DRAFT_WRITE_DELAY_MS = 2_000
+const DRAFT_WRITE_DELAY_MOST_MS = 30_000
+/** Plans an agent may name by ID in one turn (`plan_update`); one past them is not taken. */
+const PLANS_PER_TURN = 16
 /** How often a running call's output alone moves the session's revision and notifies the Host. */
 const OUTPUT_NOTIFY_MS = 125
 /** Fields of a tool update that only carry its output (and its running status). */
@@ -1356,6 +1368,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readonly usageReads = new Set<Promise<void>>()
   private loaded = false
   private storageFailure?: unknown
+  /** Sessions whose open reply waits for a write of its own (`markDraft`). */
+  private draftWrites = new Map<string, NodeJS.Timeout>()
+  /** How long the last write to the store took, serialising included. */
+  private lastWriteMs = 0
+  /** The plans an agent named by ID in a session's current turn (`plan_update`), in the order it first sent them. */
+  private plansById = new Map<string, Map<string, PlanEntry[]>>()
   private writing?: Promise<void>
   private writeTimer?: ReturnType<typeof setTimeout>
   /** Pending output-only changes enter the write queue at their deadline or when that session is flushed. */
@@ -1595,6 +1613,29 @@ export class AgentRuntime implements Bridge, SizedBridge {
           event.status = 'unknown'
           task.revision++
           changed.add(task.summary.id)
+        }
+        const draft = task.acp.liveDraft
+        if (draft) {
+          delete task.acp.liveDraft
+          changed.add(task.summary.id)
+          const interrupted = task.summary.status === 'running' || task.summary.status === 'waiting-approval'
+          // The reply a stopped Host was still streaming keeps its ID; one that settled meanwhile is already a row. The
+          // turn did not settle, so the row gets no end time, as its user message gets none below.
+          if (interrupted && (draft.text || draft.reasoning) && !task.messages.some(item => item.id === draft.id)) {
+            const model = modelName(task.config)
+            const thinking = thinkingName(task.config)
+            task.messages.push({
+              id: draft.id,
+              role: 'assistant',
+              text: draft.text,
+              state: 'failed',
+              ...(draft.codexPhase ? { codexPhase: draft.codexPhase } : {}),
+              ...(draft.reasoning ? { reasoning: draft.reasoning } : {}),
+              createdAt: draft.createdAt,
+              ...(model ? { model: clip(model, 200) } : {}),
+              ...(thinking ? { thinking: clip(thinking, 200) } : {}),
+            })
+          }
         }
         if (task.summary.status !== 'running' && task.summary.status !== 'waiting-approval') continue
         const at = this.now()
@@ -4287,6 +4328,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.changeReceipt(key, { taskId: sessionId, payloadHash, kind: 'prompt' })
         this.tools.set(sessionId, { seq: run.seq, calls: new Map() })
         this.stray.delete(sessionId)
+        this.plansById.delete(sessionId)
         this.mark(sessionId, { keepCaches: true })
         this.notify(sessionId)
         await this.flush(sessionId)
@@ -4794,6 +4836,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     this.tools.delete(sessionId)
     this.stray.delete(sessionId)
+    this.plansById.delete(sessionId)
     this.unconfirmed.delete(sessionId)
     this.configReports.delete(sessionId)
     this.settingsNotes.delete(sessionId)
@@ -7734,6 +7777,32 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.progressWrites.set(taskId, timer)
   }
 
+  /**
+   * The session's open reply changed: it is written with the session's next write, and by one of its own when none
+   * comes. A deferred write already waiting for the session carries it.
+   */
+  private markDraft(taskId: string): void {
+    if (this.storageFailure || this.draftWrites.has(taskId) || this.progressWrites.has(taskId)) return
+    const timer = setTimeout(
+      () => {
+        this.draftWrites.delete(taskId)
+        this.unwritten.add(taskId)
+        this.version++
+        this.pump()
+      },
+      Math.min(DRAFT_WRITE_DELAY_MOST_MS, Math.max(DRAFT_WRITE_DELAY_MS, this.lastWriteMs * 20)),
+    )
+    timer.unref()
+    this.draftWrites.set(taskId, timer)
+  }
+
+  private clearDraftWrite(taskId: string): void {
+    const timer = this.draftWrites.get(taskId)
+    if (timer === undefined) return
+    clearTimeout(timer)
+    this.draftWrites.delete(taskId)
+  }
+
   private clearProgressWrite(taskId: string): boolean {
     const timer = this.progressWrites.get(taskId)
     if (timer === undefined) return false
@@ -7742,11 +7811,35 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return true
   }
 
+  /**
+   * Copies each written session's open reply into its record, and drops the copy of one that settled or was withdrawn:
+   * the record then holds the row or the draft, never both.
+   */
+  private syncLiveDrafts(sessions: 'all' | ReadonlySet<string>): void {
+    const ids = sessions === 'all' ? Object.keys(this.state.tasks) : sessions
+    for (const id of ids) {
+      const task = this.state.tasks[id]
+      if (!task) continue
+      const segment = this.runs.get(id)?.segment
+      if (segment && (segment.text || segment.reasoning))
+        task.acp.liveDraft = {
+          id: segment.id,
+          text: segment.text,
+          ...(segment.reasoning ? { reasoning: segment.reasoning } : {}),
+          createdAt: isoTime(segment.createdAt),
+          ...(segment.codexPhase ? { codexPhase: segment.codexPhase } : {}),
+        }
+      else if (task.acp.liveDraft) delete task.acp.liveDraft
+    }
+  }
+
   /** Writes what changed since the last write began; the store serializes it before its first await. */
   private writeChanges(): Promise<void> {
     const sessions = this.allUnwritten ? ('all' as const) : new Set(this.unwritten)
     const progress = sessions === 'all' ? this.progressWrites.keys() : sessions
     for (const id of progress) this.clearProgressWrite(id)
+    for (const id of sessions === 'all' ? [...this.draftWrites.keys()] : sessions) this.clearDraftWrite(id)
+    this.syncLiveDrafts(sessions)
     const header = this.headerUnwritten
     const receipts = new Map(this.receiptsUnwritten)
     this.receiptsUnwritten.clear()
@@ -7793,7 +7886,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.writing = (async () => {
       while (this.durable < this.version) {
         const version = this.version
+        const began = performance.now()
         await this.writeChanges()
+        this.lastWriteMs = performance.now() - began
         this.durable = version
         const ready = this.waiters.filter(waiter => waiter.version <= version)
         this.waiters = this.waiters.filter(waiter => waiter.version > version)
@@ -7805,6 +7900,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       .catch(error => {
         this.storageFailure = error
         for (const id of this.progressWrites.keys()) this.clearProgressWrite(id)
+        for (const id of [...this.draftWrites.keys()]) this.clearDraftWrite(id)
         for (const waiter of this.waiters.splice(0))
           waiter.reject(new AppError(503, 'storage-unavailable', '持久化失败，运行节点已停止接收新操作。请检查数据存储。'))
         for (const run of this.runs.values()) this.requestCancel(run, true)
@@ -8461,6 +8557,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     delete task.summary.runOutcome
     delete task.summary.runEnd
     this.tools.set(taskId, { seq: run.seq, calls: new Map() })
+    this.plansById.delete(taskId)
     this.runs.set(taskId, run)
     this.touch(task)
     this.mark(taskId)
@@ -9154,6 +9251,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     if (info.reason === 'stop') return status === 'interrupted' ? '' : `${name} 进程已随 Latch 关闭而结束；${turn}。请核对工具副作用。`
     if (info.reason === 'overflow') return `${name} 输出了超过限制的单行消息，进程已被结束；${turn}。请核对工具副作用。`
+    if (info.reason === 'stalled') return `${name} 不再读取 Latch 发给它的消息，进程已被结束；${turn}。请核对工具副作用。`
     return `${name} 进程意外退出（${describeExit(info)}）；${turn}。正在执行的工具结果未知，请核对实际副作用。${info.stderr ? '错误输出已记入日志。' : ''}`
   }
 
@@ -9899,9 +9997,16 @@ export class AgentRuntime implements Bridge, SizedBridge {
           || this.state.tasks[live.key]?.messages.some(message => message.attachments?.length)
         this.limits.log(
           sensitive
-            ? `Harness ${this.agent.id} 进程结束（${describeExit(info)}）；含附件会话的错误输出未写入日志。`
-            : `Harness ${this.agent.id} 进程结束（${describeExit(info)}），stderr 末尾（已脱敏）：\n${info.stderr}`,
+            ? `Harness ${this.agent.id} 会话 ${live.key} 的进程结束（${describeExit(info)}）；含附件会话的错误输出未写入日志。`
+            : `Harness ${this.agent.id} 会话 ${live.key} 的进程结束（${describeExit(info)}），stderr 末尾（已脱敏）：\n${info.stderr}`,
         )
+      } catch {
+        /* Diagnostics never block cleanup. */
+      }
+    }
+    if (info.noise && (unexpected || info.reason === 'stalled' || !live.initialized)) {
+      try {
+        this.limits.log(`Harness ${this.agent.id} 会话 ${live.key} 的标准输出里有 ${info.noise} 行没能按协议消息处理，已忽略。`)
       } catch {
         /* Diagnostics never block cleanup. */
       }
@@ -11662,6 +11767,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
         if (!parsed.success) return
         if (retry && run?.segment?.text) {
           run.segment.text = ''
+          // What was withdrawn must not come back from the saved copy.
+          this.markDraft(taskId)
           this.notify(taskId)
         }
         if (parsed.data.content.type === 'image' && update.sessionUpdate === 'agent_message_chunk') {
@@ -11755,7 +11862,35 @@ export class AgentRuntime implements Bridge, SizedBridge {
       case 'plan': {
         const parsed = planUpdate.safeParse(update)
         if (!parsed.success) return
+        // The whole checklist, so the plans an agent named one by one are replaced with it.
+        this.plansById.delete(task.summary.id)
         const planResult = this.recordPlan(task, run, planEntries(parsed.data.entries))
+        if (!planResult.changed) return
+        messagesUnchanged = !planResult.shown
+        if (run) this.recordOutput(run)
+        break
+      }
+      case 'plan_update':
+      case 'plan_removed': {
+        // One checklist a turn is what Latch shows, so an agent's plans follow one another in it, in the order they came.
+        let plans = this.plansById.get(task.summary.id)
+        if (update.sessionUpdate === 'plan_removed') {
+          const parsed = planRemoved.safeParse(update)
+          if (!parsed.success || !plans?.delete(parsed.data.planId)) return
+        } else {
+          const parsed = planIdUpdate.safeParse(update)
+          if (!parsed.success) return
+          const { plan } = parsed.data
+          if (!plans) this.plansById.set(task.summary.id, (plans = new Map()))
+          if (!plans.has(plan.planId) && plans.size >= PLANS_PER_TURN) return
+          plans.set(
+            plan.planId,
+            plan.type === 'markdown'
+              ? markdownPlanEntries(plan.content)
+              : planEntries(plan.entries.flatMap(entry => planIdEntry.safeParse(entry).data ?? [])),
+          )
+        }
+        const planResult = this.recordPlan(task, run, [...plans.values()].flat())
         if (!planResult.changed) return
         messagesUnchanged = !planResult.shown
         if (run) this.recordOutput(run)
@@ -12029,7 +12164,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (report.kind === 'interrupted') {
       state.interrupted = true
       state.pending = false
-      if (run?.segment) run.segment.text = ''
+      if (run?.segment) {
+        run.segment.text = ''
+        this.markDraft(task.summary.id)
+      }
     } else {
       state.interrupted = false
       // The service's error can echo part of a key.
@@ -12166,6 +12304,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       segment.reasoningTimer.reasoning()
     }
     this.recordOutput(run)
+    // The open reply is saved with the session, so a Host that dies mid-stream keeps what it had shown.
+    this.markDraft(task.summary.id)
     // Tool transitions already update the activity. Consecutive model chunks need no scan of previous calls.
     if (
       !run.cancelRequested

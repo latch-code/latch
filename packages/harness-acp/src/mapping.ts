@@ -504,6 +504,35 @@ export function planEntries(entries: PlanInput[]): PlanEntry[] {
   return entries.map(planEntry)
 }
 
+const PLAN_TASK_LINE = /^\s*(?:[-*+]|\d+[.)])\s+\[(.)\]\s+(\S.*)$/u
+const PLAN_LIST_LINE = /^\s*(?:[-*+]|\d+[.)])\s+(\S.*)$/u
+const PLAN_FENCE = /^\s*(?:```|~~~)/u
+
+/**
+ * The steps of a plan an agent sent as Markdown, for the checklist: its task-list lines with their ticks (a mark other
+ * than a tick or a blank is a step not yet done), or, when it has none, its list lines as steps not yet begun.
+ * Headings, prose and fenced code are left out; a plan with no list has no steps.
+ */
+export function markdownPlanEntries(content: string): PlanEntry[] {
+  const tasks: PlanEntry[] = []
+  const items: PlanEntry[] = []
+  let fenced = false
+  for (const line of clip(content, TEXT_LIMIT).split(/\r?\n/u)) {
+    if (PLAN_FENCE.test(line)) {
+      fenced = !fenced
+      continue
+    }
+    if (fenced) continue
+    const task = PLAN_TASK_LINE.exec(line)
+    if (task) tasks.push(planEntry({ content: task[2].trim(), status: task[1] === 'x' || task[1] === 'X' ? 'completed' : 'pending' }))
+    else if (!tasks.length) {
+      const item = PLAN_LIST_LINE.exec(line)
+      if (item) items.push(planEntry({ content: item[1].trim() }))
+    }
+  }
+  return tasks.length ? tasks : items
+}
+
 const CHECKLIST_TOOLS = new Set(['update_steps', 'update_plan', 'todo_write', 'write_todos', 'todowrite', 'TodoWrite', 'updateTodos'])
 
 /** Extracts checklist entries from a harness's own step/todo tool input (`steps` or `todos`), when present. */

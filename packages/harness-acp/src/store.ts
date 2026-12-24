@@ -45,6 +45,15 @@ import { harnessQuota } from './quota.ts'
 import { contextBreakdown, contextCompaction, contextEpoch, contextSource } from './context-telemetry.ts'
 import { suggestedQuestions } from './questions.ts'
 
+interface LiveDraft {
+  id: string
+  text: string
+  reasoning?: string
+  createdAt: string
+  /** As on the row it would have settled into (`Message.codexPhase`). */
+  codexPhase?: Message['codexPhase']
+}
+
 export interface AcpRecord {
   /** Absent until session/new succeeds. */
   acpSessionId?: string
@@ -54,6 +63,11 @@ export interface AcpRecord {
   agentVersion?: string
   /** Number of prompts sent in this task; scopes tool message IDs. */
   turnSeq: number
+  /**
+   * The reply being streamed when this file was written, before it settled into a row: what a restart turns into the
+   * interrupted turn's last message, under the same ID. Storage only; readers get the live text from the run.
+   */
+  liveDraft?: LiveDraft
   /** Advances on an explicit successful compaction or when Latch starts a fresh context. */
   contextEpoch?: number
   /** The agent's first-turn block until a turn has actually carried it to the engine. */
@@ -631,6 +645,17 @@ const taskSchema = z.object({
     commandContext: z.strictObject({ workspaceId: z.string().min(1).max(256).optional() }).optional(),
     agentVersion: z.string().optional(),
     turnSeq: z.number().int().nonnegative(),
+    liveDraft: z
+      .object({
+        id: z.string().min(1),
+        text: z.string(),
+        reasoning: z.string().optional(),
+        createdAt: z.string(),
+        codexPhase: z.enum(['commentary', 'partial_answer', 'final_answer', 'unknown', 'unconfirmed']).optional(),
+      })
+      .optional()
+      // An aid to recovery: one that cannot be read is left out, never a reason to hold the session's file.
+      .catch(undefined),
     contextEpoch: contextEpoch.optional(),
     brief: agentBrief.optional(),
     note: z.object({ key: z.string().regex(/^[0-9a-f]{64}$/u), segments: agentBrief.shape.segments }).optional(),

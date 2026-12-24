@@ -370,7 +370,7 @@ Agent 详情页的「测试启动」：`POST /link/api/agents/:id/probe { reques
 - 握手最多 15 秒，随后停止进程组并等真实退出。宣告登录状态推送的 Agent 握手后最多等 5 秒。登录检查与版本读取在剩下的时间里并行，每项最多 10 秒；整次最多 20 秒（`AGENT_PROBE_MAX_MS`），页面等 25 秒。Host 关闭会取消并等待探测。
 - `authMethods` 只说明程序提供哪些登录方法，不证明没登录：握手成功只是 `ready`，模型访问未验证。只有明确的 `auth_required` RPC 错误是 `authentication-required`，其他失败是 `failed`。
 - 会话启动与读取可选项的握手也记下 `initialize` 报告的图片与 embeddedContext 能力（`promptCapabilities`，按定义哈希）。
-- 结果带 `checkedAt`、`launchHash` 与最多 4 KiB 的诊断：先按定义变量与秘密格式脱敏，再截取结尾。保存为 `AgentRecord.lastProbe` 与 `probedDefinitionHash`；改启动内容会清除它。
+- 结果带 `checkedAt`、`launchHash` 与最多 4 KiB 的诊断：先按定义变量与秘密格式脱敏，再截取结尾。握手失败且标准输出里有没能按 ACP 消息处理的行时，诊断在 stderr 结尾之前写明行数，不会被长 stderr 挤掉（把日志或横幅打到标准输出是握手完不成的常见原因）；会话进程意外退出时 Host 日志也记这个行数。保存为 `AgentRecord.lastProbe` 与 `probedDefinitionHash`；改启动内容会清除它。
 - 探测通过不等于会话已启动，不改 `startedHash`，不授予以后启动的信任。
 - 审计：运行前 `agent.probe.requested`，结束后 `agent.probed`，只含 ID、哈希与状态。
 - 同设备同 `requestId` 在当前 Host 生命周期内共享整次探测，重试不再执行程序；记录只在内存，Host 重启后会再执行一次。
@@ -970,7 +970,7 @@ Latch 内置的档位由 Latch 自己执行：它不改调用的风险等级，�
 | `usage_update` | `TaskDetail.usageReport`：上下文已用、窗口大小与费用，整体替换；不算可见输出，不计入 tokens。经网关的会话没报窗口大小时，用服务为当前模型声明的上下文长度。能归属某轮的已用量、来源与窗口分段标记另记入该轮的 `turn.contextWindow`，供逐轮窗口趋势使用 |
 
 - 未知的更新类型被忽略。
-- 上限：单条工具文本 64 KiB；每个工具最多 32 个 diff，原内容与新内容各截到 128 KiB；单行协议消息超过 64 MiB 终止进程。
+- 上限：单条工具文本 64 KiB；每个工具最多 32 个 diff，原内容与新内容各截到 128 KiB；单行协议消息超过 64 MiB 终止进程（计入崩溃暂停）；Latch 发给 Agent、它还没读走的消息积到 64 MiB 时同样终止进程（不计入）。回合的说明分别写明是哪一种（`ExitInfo.reason` 为 `overflow` 或 `stalled`）。
 - 时间都由 Host 的时钟（`HarnessHostOptions.clock`）记录，含义见 [STREAMING.md](./STREAMING.md)「时间与用量」。一轮从 Latch 接受提示开始：记录项目目录时 `activity` 是 `tracking`，之后到提示发出前是 `starting`，发出后是 `model`。一轮结束时由 Latch 替它结算的工具，只有运行过的才写 `completedAt`。
 - 每一步助手消息记下当时的模型 `Message.model` 与思考深度 `Message.thinking`（`thought_level` 选项的当前值）。
 
@@ -1068,7 +1068,7 @@ Harness 先给出计划、等人同意再动手时，profile 的 `readPlan` 认�
 
 ## 步骤清单
 
-内置 `update_plan`、ACP `plan`、Antigravity `update_steps`、Codex 计划和 Cursor 待办按收到的有效条目投影并保存在所属回合。保留各字段和传输体积的校验，映射和持久化不再按条数截取前缀。工具调用已经报告清单后，迟到的状态或相同输入不重写后续计划。输入确实改变才重新投影。Cursor 的合并更新按 ID 保留原顺序，匿名条目独立追加。
+内置 `update_plan`、ACP `plan`、Antigravity `update_steps`、Codex 计划和 Cursor 待办按收到的有效条目投影并保存在所属回合。ACP 按 ID 报告的计划（`plan_update`、`plan_removed`）也读进同一份清单：一轮里各个计划按首次出现的顺序相接（最多 16 个计划，多出的不收），`items` 取能读懂的条目，`markdown` 只取任务列表行及其勾选（没有任务列表时取列表行，都算未开始），标题、正文和代码块不进清单；`plan_removed` 只移除已知 ID 的计划，随后收到的整份 `plan` 取代它们。Latch 不在 `initialize` 里声明 `plan` 能力，守协议的 Agent 不会发这两种更新，这里只保证发来时不被丢弃。保留各字段和传输体积的校验，映射和持久化不再按条数截取前缀。工具调用已经报告清单后，迟到的状态或相同输入不重写后续计划。输入确实改变才重新投影。Cursor 的合并更新按 ID 保留原顺序，匿名条目独立追加。
 
 ## 运行中追加
 
@@ -1218,7 +1218,7 @@ Latch 只处理 Agent 发来的 `session/request_permission` 与上一节的提�
 ## 持久化与恢复
 
 - 数据在 `<数据目录>/harnesses/<agent-id>/acp-store/`：`index.json` 记会话顺序、目录与额度等缓存和建会话的回执，`sessions/` 下每个会话一个文件；布局、提交顺序、迁移与损坏处理与 Standard 相同（见 `docs/ARCHITECTURE.md` 的数据目录一节），共用 `@latch-code/core/node-kit` 的 `sessionFiles`，锁文件仍是 `acp.lock`。旧版的 `acp.json` 首次启动时迁移，布局读回一致后删除，不留备份。字段由 `packages/harness-acp/src/store.ts` 的 zod schema 按文件校验。用户消息与它的请求回执写在同一个会话文件里，在发送 `session/prompt` 之前落盘；用户消息保留 `requestId`。
-- 普通变化按 150 ms 合并写入。仅运行中的工具输出变化时（含子 Agent 接着写的回复），该会话按 2 秒合并；本会话的紧急写入可提前带上这些输出。其他会话发送普通消息时沿用各自的计时，已在进行的磁盘写入仍按顺序完成。关闭时刷新所有会话。崩溃可能丢失尚未写完的输出，未结算的调用恢复为结果未知。
+- 普通变化按 150 ms 合并写入。仅运行中的工具输出变化时（含子 Agent 接着写的回复），该会话按 2 秒合并；本会话的紧急写入可提前带上这些输出。其他会话发送普通消息时沿用各自的计时，已在进行的磁盘写入仍按顺序完成。关闭时刷新所有会话。正在流式输出、还没成为一行的回复随会话的每次写入存进会话文件（`acp.liveDraft`，只是存储，读者仍从运行中的轮次取实时文字），没有别的写入时最迟 2 秒后自己写一次；上一次写盘慢时这个间隔拉长到它耗时的 20 倍，最多 30 秒，所以保存回复占不到流式时间的二十分之一。它成行时这份副本随同一次写入删除，文件里不会两者并存；Harness 撤回重发时副本一并清空。Host 被强行结束后重启，这段回复沿用同一个 ID 成为被中断那一轮的最后一条回复（状态 `failed`，没有结束时间）；读不懂的副本直接丢弃，不影响会话文件。崩溃丢失的是最后这一个间隔里的输出，未结算的调用恢复为结果未知。
 - 内存里的消息行与读者共用同一对象，读到即冻结，启动载入后也先冻结一遍。改一行先经 [rows.ts](../packages/harness-acp/src/rows.ts) 的 `editableRow` 换成副本（子 Agent 的行经 `editableChildRow`），所以行对象换了就是这一行变了，读者手里的不变。「可单停」之类只在本进程成立的标记写在给读者的副本上，不进存储。`taskHead` 与 `taskRows` 给出的字段和行与 `detail` 相同，不写入也不重排 `detail` 的缓存，所以遍历全部会话不会挤掉打开着的会话。
 - Host 重启后，运行中或待审批的会话转为 `interrupted`，不自动重发输入。
 - **继续进程已退出的会话。** 先核对启动指纹（含项目配置），再依次尝试 `session/resume`、`session/load`（丢弃重放的历史，Latch 已保存），然后读回权限模式；都不支持时 409 `harness-session-lost`。没有启动指纹记录的会话是 409 `l3-confirmation-missing`。
@@ -1481,6 +1481,7 @@ Host 经 `HarnessInfo.extensionSupport` 给出当前适配器能报告的类别�
 | ACP 的原生分叉（`session/fork`） | `session/fork` 只能分叉整个会话；Claude 适配器按某一条分叉只认另一个客户端的私有 `_meta`，`resumeSessionAt` 也不对客户端开放。pi、Codex 与 Claude 直连线以外的分叉都用背景文本 |
 | 「从这里编辑」原地回退 Harness 的上下文 | Codex 0.169 有 `thread/revert`，但 Latch 的会话记录是会话的权威，原地回退会让记录与 Harness 的记忆分开。编辑都从那一条之前分叉，原会话不动（[STREAMING.md](STREAMING.md#从这里编辑)） |
 | 编辑 Harness 的计划 | Claude、Cursor 的 ACP 都没有这个回答 |
+| 声明 ACP 的 `plan` 能力与布尔型配置项 | 声明后 Agent 可以改发 `plan_update`，计划审批卡今天靠的工具调用是否随之变化没有对着真实 Agent 核对；Markdown 计划也只能投影成步骤。布尔项可能是放宽权限的开关，权限只经档位菜单与读回 |
 | 回答提问时附文件 | 没有哪个 Harness 的提问协议能收文件 |
 | 只有主文件夹的 Codex 会话把 `.agents/skills/` 计入启动指纹 | 原生技能目录读取已接入，指纹范围没有扩展 |
 | iOS 的原生技能选择菜单 | iOS 仍可手动输入原生调用文字 |

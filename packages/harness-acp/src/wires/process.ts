@@ -5,14 +5,19 @@ import { timedSync } from '@latch-code/core/node-kit'
 export interface ExitInfo {
   code: number | null
   signal: NodeJS.Signals | null
-  /** Why Latch ended the process. Absent when the agent exited by itself. */
-  reason?: 'stop' | 'kill' | 'overflow' | 'spawn'
+  /**
+   * Why Latch ended the process. Absent when the agent exited by itself. `overflow`: it wrote a line past the limit;
+   * `stalled`: what Latch sent and it had not read yet passed the limit of the write queue.
+   */
+  reason?: 'stop' | 'kill' | 'overflow' | 'stalled' | 'spawn'
   /** Task whose unsettled cancel forced the kill. */
   cause?: string
   /** Spawn failure, when the process never started. */
   error?: string
   /** Redacted end of the agent's stderr. */
   stderr: string
+  /** Lines on its stdout that were not handled as a message of the protocol, when there were any. */
+  noise?: number
 }
 
 export class ConnectionClosed extends Error {
@@ -233,7 +238,11 @@ export class AgentProcess {
     if (this.blocked) {
       this.queue.push(line)
       this.queued += line.length
-      if (this.queued > WRITE_QUEUE_LIMIT) void this.stop('kill', 0)
+      if (this.queued > WRITE_QUEUE_LIMIT) {
+        // Told apart from a kill someone asked for: the turn's note names what happened.
+        this.reason ??= 'stalled'
+        void this.stop('kill', 0)
+      }
       return
     }
     this.blocked = !this.child.stdin.write(line)
@@ -415,6 +424,7 @@ export class AgentProcess {
       ...(this.reason ? { reason: this.reason } : {}),
       ...(this.cause ? { cause: this.cause } : {}),
       ...(this.spawnError ? { error: this.spawnError } : {}),
+      ...(this.noise ? { noise: this.noise } : {}),
     }
     this.queue = []
     this.queued = 0

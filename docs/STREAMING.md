@@ -534,6 +534,7 @@ iOS 在团队关系到达前展示可读的会话摘要。点选缓存行时，�
 
 - 每次模型调用在收到文字前创建 `liveMessageId`。文字只更新内存里的累计 `liveText`，思考更新 `liveReasoning`。正常完成或异常保留部分内容时，最终的 assistant 消息沿用这个 ID，思考存在它的 `reasoning` 里。
 - detail 不同时给出同 ID 的 live 消息与已提交消息。
+- ACP 会话把还没成行的回复随会话文件保存（最迟约 2 秒一次，写盘慢时更久）；Host 被强行结束后重启，它沿用这个 ID 成为被中断那一轮的回复，不再是 live 消息（见 [HARNESSES.md](HARNESSES.md#持久化与恢复)）。
 - Harness 说这条回复中途断开、从头重新生成时（profile 的 `readRetry`，见 [HARNESSES.md](HARNESSES.md#通知与压缩)），`liveText` 清空后重新累计，ID 不变。
 - 页面按 `message.id` 渲染并给每行 `data-message-id`。按回合分组、把过程折叠成一行都只是排列方式：被折叠的行仍挂在 `hidden="until-found"` 的容器里，文档里行的顺序与身份不变。
 - 流式帧不重绘历史行；尾轮转为历史或完整快照补入较早的轮次时，原轮次沿用原来的 key，保留展开、选择、复制与查找锚点。
