@@ -59,7 +59,8 @@ export function truncateUnits(text: string, limit: number): string {
 
 /** Appends streamed text; once the limit is reached the marker is added once and further text is dropped. */
 export function append(current: string, piece: string, limit = TEXT_LIMIT): string {
-  if (current.length >= limit) return current
+  // Text exactly as long as the limit has dropped nothing yet: only the piece after it is cut, and brings the marker.
+  if (current.length > limit) return current
   const next = current + piece
   return next.length > limit ? `${next.slice(0, limit)}${TRUNCATED}` : next
 }
