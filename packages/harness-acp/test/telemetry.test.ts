@@ -1,4 +1,7 @@
-import { expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { expect, it, vi } from 'vitest'
+import type { HarnessTurnRecord } from '@latch-code/sdk'
 import type { LogEvent } from '../src/index.ts'
 import { createAcpStore } from '../src/store.ts'
 import { fakeAgent, settled, until } from './helpers/fake-bridge.ts'
@@ -194,4 +197,46 @@ it('sums up once what a start recovered from a Host that stopped mid-turn, and s
   // What was recovered is on record: the next start finds nothing to say.
   await fixture.open()
   expect(fixture.events.filter(event => event.name === 'recovery')).toHaveLength(1)
+})
+
+it('puts the handshake’s time and the time to the first output on the record of the turn that waited for them', async () => {
+  const fixture = await fakeAgent()
+  // A clock that moves only with what the agent has been sent, as its own log shows it: 250 ms once it has `initialize`,
+  // 400 more once it has the prompt. Nothing of the computer's real time is in what the driver then reports.
+  const base = Date.parse('2026-12-01T00:00:00.000Z')
+  const got = (method: string) => {
+    try {
+      return readFileSync(join(fixture.root, 'agent.log'), 'utf8').includes(`"method":"${method}"`)
+    } catch {
+      return false
+    }
+  }
+  const clock = () => base + (got('initialize') ? 250 : 0) + (got('session/prompt') ? 400 : 0)
+  const turns: HarnessTurnRecord[] = []
+  const bridge = await fixture.open({ clock, turnEnded: turn => void turns.push(turn) })
+  const sessionId = await fixture.start(bridge, 'echo hello')
+  await settled(bridge, sessionId)
+  await vi.waitFor(() => expect(turns).toHaveLength(1))
+  expect(turns[0]).toMatchObject({ sessionId, handshakeMs: 250, firstOutputMs: 650, activeMs: 650 })
+  expect(fixture.events.find(event => event.name === 'handshake')).toMatchObject({ ms: 250 })
+  expect(fixture.events.find(event => event.name === 'turn-end')).toMatchObject({ firstOutputMs: 650, totalMs: 650 })
+
+  // The next turn finds the process running: it waited for no handshake, and its first output is its own.
+  await fixture.prompt(bridge, sessionId, 'echo again')
+  await settled(bridge, sessionId)
+  await vi.waitFor(() => expect(turns).toHaveLength(2))
+  expect(turns[1]).toMatchObject({ sessionId, firstOutputMs: 0 })
+  expect(turns[1]).not.toHaveProperty('handshakeMs')
+})
+
+it('leaves the time to the first output off a turn that showed nothing', async () => {
+  const fixture = await fakeAgent()
+  const turns: HarnessTurnRecord[] = []
+  const bridge = await fixture.open({ turnEnded: turn => void turns.push(turn) })
+  const sessionId = await fixture.start(bridge, 'refuse')
+  await settled(bridge, sessionId)
+  await vi.waitFor(() => expect(turns).toHaveLength(1))
+  expect(turns[0]).not.toHaveProperty('firstOutputMs')
+  expect(fixture.events.find(event => event.name === 'turn-end')).not.toHaveProperty('firstOutputMs')
+  expect(fixture.diagnostics.find(line => line.includes('一轮结束'))).toContain('没有输出')
 })

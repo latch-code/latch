@@ -370,6 +370,10 @@ export interface HarnessTurnRecord {
   startedAt: string
   endedAt: string
   activeMs?: number
+  /** From the turn's start to the first thing the agent showed, on the Host's clock; absent when it showed nothing. */
+  firstOutputMs?: number
+  /** How long the agent's process took from its start to the end of its handshake, when it was started for this turn. */
+  handshakeMs?: number
   /** Tool calls the agent made in the turn. */
   steps: number
   /** The model as the Harness named it. */
