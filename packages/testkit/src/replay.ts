@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Approval, DriverTaskDetail } from '@latch-code/protocol'
+import type { AgentProbeResult, Approval, DriverTaskDetail } from '@latch-code/protocol'
 
 /** The replay agent; run it as `process.execPath` with this argument and `replayEnv`. */
 export const REPLAY_AGENT: string = fileURLToPath(new URL('../fixtures/replay-agent.mjs', import.meta.url))
@@ -54,6 +54,11 @@ export type ScenarioStep =
    * session, as 接入已有会话 does; the steps after it continue that session.
    */
   | { step: 'adopt'; agentSessionId: string }
+  /**
+   * Presses 测试启动: the agent is started, asked what it is and stopped. No session, no prompt and no login; a scenario
+   * of this step alone needs no model.
+   */
+  | { step: 'probe' }
 
 export interface ReplayHeader {
   type: 'transcript_start'
@@ -318,6 +323,14 @@ async function waitFor<T>(
 
 const busy = (detail: DriverTaskDetail) => detail.summary.status === 'running' || detail.summary.status === 'waiting-approval'
 
+/** What a scenario left: its driver and session when a step needed one, and what its last launch test reported. */
+export interface ScenarioResult {
+  bridge?: ScenarioBridge
+  sessionId?: string
+  listed?: string[]
+  probe?: AgentProbeResult
+}
+
 /**
  * Plays `steps` against the bridges `open` returns, the way a person would, and returns the session. Every wait ends after
  * `timeoutMs` with an error that names it.
@@ -331,19 +344,29 @@ export async function playScenario(input: {
   timeoutMs?: number
   /** Says why waiting is pointless, such as the replay agent's mismatch, so a step fails at once. */
   stopped?: () => string | undefined
-}): Promise<{ bridge: ScenarioBridge; sessionId: string; listed?: string[] }> {
+  /** For a `probe` step: the driver's launch test of the same agent, which takes no bridge. */
+  probe?: () => Promise<AgentProbeResult>
+}): Promise<ScenarioResult> {
   const timeout = input.timeoutMs ?? 10_000
   const stopped = input.stopped
-  let bridge = await input.open()
+  // Opened by the first step that needs it: a launch test alone starts no driver, whose warm-up would start the agent too.
+  let opened: ScenarioBridge | undefined
   let sessionId: string | undefined
   let requests = 0
   let listed: string[] | undefined
+  let probe: AgentProbeResult | undefined
   const id = () => `replay-${++requests}`
   const session = () => {
     if (!sessionId) throw new Error('a step before the first prompt needs a session')
     return sessionId
   }
   for (const step of input.steps) {
+    if (step.step === 'probe') {
+      if (!input.probe) throw new Error('the scenario has a launch test, and nothing here runs one')
+      probe = await input.probe()
+      continue
+    }
+    const bridge = (opened ??= await input.open())
     switch (step.step) {
       case 'prompt':
         if (sessionId) await bridge.prompt(sessionId, step.text, id(), step.fresh ? { freshContext: true } : {})
@@ -382,7 +405,7 @@ export async function playScenario(input: {
       }
       case 'reopen':
         await bridge.close()
-        bridge = await input.open()
+        opened = await input.open()
         break
       case 'adopt': {
         const project = input.project
@@ -405,5 +428,10 @@ export async function playScenario(input: {
       }
     }
   }
-  return { bridge, sessionId: session(), ...(listed ? { listed } : {}) }
+  return {
+    ...(opened ? { bridge: opened } : {}),
+    ...(sessionId ? { sessionId } : {}),
+    ...(listed ? { listed } : {}),
+    ...(probe ? { probe } : {}),
+  }
 }

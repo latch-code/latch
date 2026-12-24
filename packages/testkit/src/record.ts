@@ -226,7 +226,7 @@ export async function recordHarness(input: RecordInput): Promise<{ path: string;
       cwd: paths.workspace,
       timeoutMs: 120_000,
     })
-    await played.bridge.close()
+    await played.bridge?.close()
   } catch (error) {
     failure = error
   } finally {

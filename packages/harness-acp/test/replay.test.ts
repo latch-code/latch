@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AGENT_PRESETS, type DriverTaskDetail, type Message } from '@latch-code/protocol'
-import { readTranscript, replayFixtures, type ReplayEntry, type Transcript } from '@latch-code/testkit'
+import { formatTranscript, readTranscript, replayFixtures, type ReplayEntry, type Transcript } from '@latch-code/testkit'
 import { forgetCommandLookups, setCommandSearch } from '../src/index.ts'
-import { replayTranscript } from './helpers/replay.ts'
+import { replayHandshake, replayTranscript } from './helpers/replay.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -308,6 +308,26 @@ const SCENARIOS: Record<string, (detail: DriverTaskDetail, transcript: Transcrip
   },
 }
 
+/** The scenario `pnpm harness:record` records with no model: the launch test, which opens no session. */
+const HANDSHAKE = 'handshake'
+
+/**
+ * Plays a handshake through the real launch test: the agent's recorded answer is accepted, the driver's schema reads
+ * everything of it that it has a key for, and the report says what the answer says.
+ */
+async function expectHandshake(path: string) {
+  const { result, expected, lost, status, marks } = await replayHandshake(path, cleanups)
+  expect(status?.failure).toBeUndefined()
+  expect(status).toMatchObject({ cursor: status?.total, starts: [{ argv: [], at: 0 }] })
+  // Only the replay agent ran: no version or login command of the preset's.
+  expect(marks).toEqual([])
+  expect(result.diagnostic).toBeUndefined()
+  expect(lost).toEqual([])
+  expect(result).toMatchObject(expected)
+  expect(result.authMethods).toEqual(expected.authMethods)
+  return result
+}
+
 describe('replaying each harness', () => {
   const fixtures = replayFixtures()
 
@@ -324,7 +344,9 @@ describe('replaying each harness', () => {
       })
       expect(['hand-written', 'recorded']).toContain(header.source)
       expect(header.basis.length).toBeGreaterThan(0)
-      expect(SCENARIOS[fixture.scenario], `no expectations for ${fixture.scenario}`).toBeDefined()
+      // A handshake is worth keeping only as the real agent said it: nobody writes one from a protocol description.
+      if (fixture.scenario === HANDSHAKE) expect(header, fixture.path).toMatchObject({ source: 'recorded', steps: [{ step: 'probe' }] })
+      else expect(SCENARIOS[fixture.scenario], `no expectations for ${fixture.scenario}`).toBeDefined()
       // A version line's directory holds frames of that major version only.
       if (fixture.line) expect(header.agent.version.split('.')[0], fixture.path).toBe(fixture.line.split('.')[0])
     }
@@ -332,6 +354,7 @@ describe('replaying each harness', () => {
 
   for (const fixture of fixtures) {
     it([fixture.harness, fixture.line, fixture.scenario].filter(Boolean).join('/'), async () => {
+      if (fixture.scenario === HANDSHAKE) return void (await expectHandshake(fixture.path))
       const { transcript, detail, pending, status, bin, marks, listed } = await replayTranscript(fixture.path, cleanups)
       expect(status?.failure).toBeUndefined()
       expect(status).toMatchObject({ cursor: status?.total })
@@ -356,6 +379,101 @@ describe('replaying each harness', () => {
       SCENARIOS[fixture.scenario]!(detail, transcript, listed)
     })
   }
+})
+
+describe('replaying a handshake', () => {
+  /** A handshake as a recording writes it, with this answer to `initialize`, where the replay agent reads it. */
+  async function handshake(answer: unknown, capabilities: Record<string, unknown> = {}): Promise<string> {
+    const root = await mkdtemp(join(tmpdir(), 'latch-replay-handshake-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const path = join(root, `${HANDSHAKE}.ndjson`)
+    const clientCapabilities = {
+      fs: { readTextFile: false, writeTextFile: false },
+      terminal: false,
+      session: { notices: {}, compaction: {} },
+      subagents: {},
+      plan: {},
+      auth: { terminal: true },
+      ...capabilities,
+    }
+    const params = { protocolVersion: 1, clientCapabilities, clientInfo: { name: 'latch', title: 'Latch', version: '<any>' } }
+    await writeFile(
+      path,
+      formatTranscript({
+        header: {
+          type: 'transcript_start',
+          harness: 'qwen',
+          protocol: 'acp',
+          version: 1,
+          scenario: HANDSHAKE,
+          source: 'hand-written',
+          agent: { name: 'made up', version: '0.0.0' },
+          basis: ['made up for this test; no agent said it'],
+          steps: [{ step: 'probe' }],
+        },
+        entries: [
+          { type: 'expect_outbound', frame: { kind: 'request', method: 'initialize', params } },
+          { type: 'emit_inbound', frame: { kind: 'response', method: 'initialize', result: answer } },
+        ],
+      }),
+    )
+    return path
+  }
+  const ANSWER = {
+    protocolVersion: 1,
+    agentInfo: { name: 'Made Up', title: 'Made Up Agent', version: '3.1.4' },
+    agentCapabilities: {
+      loadSession: true,
+      promptCapabilities: { image: true, audio: true, embeddedContext: true },
+      sessionCapabilities: { list: {}, resume: {}, additionalDirectories: {} },
+      mcpCapabilities: { http: true, sse: false },
+      auth: { logout: {} },
+    },
+    authMethods: [
+      { id: 'key', name: 'Use an API key', description: 'Set `MADE_UP_KEY`', _meta: { hint: 'env' } },
+      { id: 'web', name: 'Sign in on the web', type: 'terminal', args: ['login'], env: {} },
+    ],
+  }
+
+  it('runs the launch test against the transcript, opens no session, and reports what the answer says', async () => {
+    const result = await expectHandshake(await handshake(ANSWER))
+    expect(result).toMatchObject({
+      status: 'ready',
+      agent: { name: 'Made Up', version: '3.1.4' },
+      capabilities: { images: true, embeddedContext: true, resume: true, load: true, additionalDirectories: true },
+      authMethods: [{ name: 'Use an API key', description: 'Set `MADE_UP_KEY`' }, { name: 'Sign in on the web' }],
+    })
+  })
+
+  it('names what the schema could not read of an answer, which the launch test then reports as absent', async () => {
+    // A shape of its own for what ACP defines as booleans, and a login method with no name.
+    const capabilities = { ...ANSWER.agentCapabilities, promptCapabilities: { image: 'png,jpeg' } }
+    const replayed = await replayHandshake(
+      await handshake({ ...ANSWER, agentCapabilities: capabilities, authMethods: [{ id: 'web' }] }),
+      cleanups,
+    )
+    expect(replayed.status?.failure).toBeUndefined()
+    expect(replayed.lost).toEqual(['agentCapabilities.promptCapabilities', 'authMethods'])
+    expect(replayed.result).toMatchObject({ status: 'ready', capabilities: { images: false, load: true }, authMethods: [] })
+  })
+
+  it('reports the launch test as failed where the transcript expects another request than Latch sends', async () => {
+    const replayed = await replayHandshake(await handshake(ANSWER, { terminal: true }), cleanups)
+    expect(replayed.status?.failure).toMatchObject({ detail: 'unexpected frame from the client', cursor: 0 })
+    expect(replayed.result.status).toBe('failed')
+  })
+
+  it('reports an answer in a protocol version Latch does not speak as failed, not as a capable agent', async () => {
+    const replayed = await replayHandshake(await handshake({ ...ANSWER, protocolVersion: 2 }), cleanups)
+    expect(replayed.status?.failure).toBeUndefined()
+    expect(replayed.result).toMatchObject({ status: 'failed', capabilities: { images: false, load: false }, authMethods: [] })
+  })
+
+  it('refuses to play a launch test as a session, and a session as a launch test', async () => {
+    await expect(replayTranscript(await handshake(ANSWER), cleanups)).rejects.toThrow(/has a launch test/u)
+    const session = replayFixtures().find(item => item.harness === 'qwen' && item.scenario === 'simple')!
+    await expect(replayHandshake(session.path, cleanups)).rejects.toThrow(/need a session/u)
+  })
 })
 
 describe('what an agent reports about its model service', () => {
