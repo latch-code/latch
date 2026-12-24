@@ -293,6 +293,8 @@ import {
   sessionList,
   RPC,
   RpcError,
+  sessionMessage,
+  sessionMessageChunk,
   sessionState,
   CARRY_METHOD,
   FORK_METHOD,
@@ -318,10 +320,12 @@ import {
 import { compactionStatus } from './context-telemetry.ts'
 import {
   childText,
+  childMessage,
   editableSteps,
   childCall,
   findStep,
   MAX_DEPTH,
+  namedSessionReferences,
   patchSubagent,
   settleSubagent,
   unsettled,
@@ -11960,7 +11964,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           this.applyTool(
             task,
             run,
-            reportedToolFields(parsed.data, this.selection.profile?.wire),
+            this.sessionReferences(live, task, undefined, reportedToolFields(parsed.data, this.selection.profile?.wire)),
             update.sessionUpdate === 'tool_call',
             this.selection.profile?.readDenial?.(update),
             live,
@@ -12219,7 +12223,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
         staticUnchanged = true
         break
       }
-      // user_message_chunk and unknown kinds carry nothing Latch shows.
+      // user_message_chunk and unknown kinds carry nothing Latch shows. A message between sessions in the session's own
+      // transcript is not shown from here either: the subagent's row shows that subagent's view of it (`onChildUpdate`),
+      // and ACP has a client make no incoming entry out of an outgoing one.
       default:
         return
     }
@@ -12716,6 +12722,19 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.touch(task, 'soon', { staticUnchanged })
     this.mark(task.summary.id, { keepCaches: true })
     this.notify(task.summary.id)
+  }
+
+  /**
+   * A tool call's references to other sessions (`session` content), named in its output for the subagents of `parent`
+   * (the session itself when undefined) that it points at, and remembered as the call each of those was first tied to.
+   */
+  private sessionReferences(live: Live, task: AcpTask, parent: Child | undefined, fields: ToolFields): ToolFields {
+    return namedSessionReferences(fields, sessionId => {
+      const child = live.children.get(sessionId)
+      if (!child || child.taskId !== task.summary.id) return undefined
+      if (child.parent === parent) child.parentCallId ??= fields.toolCallId
+      return child
+    })
   }
 
   /**
@@ -13293,7 +13312,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       case 'tool_call_update': {
         const parsed = toolFields.safeParse(update)
         if (!parsed.success) return
-        const own = reportedToolFields(parsed.data, this.selection.profile?.wire)
+        const own = this.sessionReferences(live, task, child, reportedToolFields(parsed.data, this.selection.profile?.wire))
         const denial = this.selection.profile?.readDenial?.(update)
         const nestedCall = !denial ? this.selection.profile?.readSubagentCall?.(own, update) : undefined
         if (nestedCall && this.applySubagentCall(live, task, run, child, own, nestedCall)) {
@@ -13323,6 +13342,29 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.announceChild(live, task, run, child, parsed.data)
         if (!run) this.scheduleIdle(child.taskId)
         urgentWrite = true
+        break
+      }
+      case 'session_message':
+      case 'session_message_chunk': {
+        // A message between sessions, as this subagent's own transcript has it: on its row, never the session's own reply.
+        if (!row?.subagent) return
+        let patch: Parameters<typeof childMessage>[2] | undefined
+        if (update.sessionUpdate === 'session_message') patch = sessionMessage.safeParse(update).data
+        else {
+          const chunk = sessionMessageChunk.safeParse(update).data
+          const piece = chunk && blockText(chunk.content)
+          if (chunk && piece) patch = { messageId: chunk.messageId, piece }
+        }
+        const parties = {
+          parent: (id: string) => (child.parent ? live.children.get(id) === child.parent : live.sessions.get(id) === child.taskId),
+          own: (id: string) => live.children.get(id)?.parent === child,
+          title: (id: string) => {
+            const other = live.children.get(id)
+            return other?.taskId === child.taskId ? other.title : undefined
+          },
+        }
+        if (!patch || !childMessage(child, row, patch, parties, this.redact, this.now())) return
+        if (backgroundBatch) progress = true
         break
       }
       case 'current_mode_update': {

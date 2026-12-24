@@ -2824,6 +2824,74 @@ const scenarios = {
     say('the subagent says the tests pass')
     return END
   },
+  // `messages [nest]`: a subagent on its own session and what passes between sessions, as ACP reports it only to a client
+  // that advertised `subagents` (`session_message`, `session_message_chunk`, `session` tool content). The call that
+  // started the subagent refers to it and to a session nobody announced; the brief the parent sent is in the parent's
+  // transcript (outgoing, linked) and in the subagent's (incoming, its participants first and its text in chunks);
+  // then a follow-up, later replaced whole; a message nobody is named as sending; one from another subagent; and the
+  // subagent's own message back to its parent. `nest`: the subagent starts one of its own, and its message to that
+  // one is in both transcripts, linked.
+  messages: ({ sessionId, argument, say, tool }) => {
+    if (!clientCapabilities.subagents) {
+      say('worked alone')
+      return END
+    }
+    const child = `${sessionId}:child`
+    const sibling = `${sessionId}:sibling`
+    const words = value => [{ type: 'text', text: value }]
+    const message = (session, fields) => update(session, { sessionUpdate: 'session_message', ...fields })
+    const chunk = (session, messageId, value) =>
+      update(session, { sessionUpdate: 'session_message_chunk', messageId, content: { type: 'text', text: value } })
+    update(sessionId, { sessionUpdate: 'subagent_update', sessionId: sibling, title: 'Reviewer', state: { state: 'idle' } })
+    update(sessionId, { sessionUpdate: 'subagent_update', sessionId: child, title: 'Test investigator', state: { state: 'running' } })
+    tool({
+      toolCallId: 'call_spawn',
+      title: 'Start a subagent',
+      kind: 'other',
+      status: 'completed',
+      content: [text('started'), { type: 'session', sessionId: child }, { type: 'session', sessionId: `${sessionId}:gone` }],
+    })
+    message(sessionId, {
+      messageId: 'sent_1',
+      senderSessionId: sessionId,
+      recipientSessionId: child,
+      recipientMessageId: 'received_1',
+      content: words('Find out why the tests fail.'),
+    })
+    message(child, { messageId: 'received_1', senderSessionId: sessionId, recipientSessionId: child, senderMessageId: 'sent_1' })
+    chunk(child, 'received_1', 'Find out why ')
+    chunk(child, 'received_1', 'the tests fail.')
+    update(child, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'looking' } })
+    message(child, { messageId: 'received_2', senderSessionId: sessionId, recipientSessionId: child, content: words('Only on Windows.') })
+    message(child, { messageId: 'received_3', content: words('A note left for you.') })
+    message(child, { messageId: 'received_4', senderSessionId: sibling, recipientSessionId: child, content: words('The parser is fine.') })
+    message(child, { messageId: 'received_2', content: words('Only on Windows, please.') })
+    if (argument === 'nest') {
+      const grandchild = `${child}:child`
+      update(child, { sessionUpdate: 'subagent_update', sessionId: grandchild, title: 'Path checker', state: { state: 'running' } })
+      message(child, {
+        messageId: 'sent_down_1',
+        senderSessionId: child,
+        recipientSessionId: grandchild,
+        recipientMessageId: 'received_down_1',
+        content: words('Check the path separators.'),
+      })
+      message(grandchild, {
+        messageId: 'received_down_1',
+        senderSessionId: child,
+        recipientSessionId: grandchild,
+        senderMessageId: 'sent_down_1',
+        content: words('Check the path separators.'),
+      })
+      update(child, { sessionUpdate: 'subagent_update', sessionId: grandchild, state: { state: 'idle', stopReason: 'end_turn' } })
+    }
+    message(child, { messageId: 'sent_back_1', senderSessionId: child, recipientSessionId: sessionId })
+    chunk(child, 'sent_back_1', 'A path separator ')
+    chunk(child, 'sent_back_1', 'is hard-coded.')
+    update(sessionId, { sessionUpdate: 'subagent_update', sessionId: child, state: { state: 'idle', stopReason: 'end_turn' } })
+    say('the subagent found it')
+    return END
+  },
   // Works until text is steered into the turn, then answers it; `drop` ends the turn without reading it, `hold` goes on
   // working until cancelled. Stops on cancel.
   steerable: async ({ sessionId, argument, steers, say }) => {

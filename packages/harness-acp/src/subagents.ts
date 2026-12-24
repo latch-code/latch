@@ -2,14 +2,16 @@ import { randomUUID } from 'node:crypto'
 import { sha256Hex } from '@latch-code/core/node-kit'
 import { z } from 'zod'
 import type { Message, Subagent } from '@latch-code/protocol'
-import { append, clip, mergeTool, settleToolMessage, TOOL_TEXT_LIMIT, type ToolState } from './mapping.ts'
-import type { ToolFields } from './protocol.ts'
+import { append, blockText, clip, mergeTool, settleToolMessage, TOOL_TEXT_LIMIT, type ToolState } from './mapping.ts'
+import { contentBlock, sessionReference, type SessionMessage, type ToolFields } from './protocol.ts'
 import { editableRow, editableSubagent, type RowDraft, type StoredRow, type SubagentDraft } from './rows.ts'
 
 /** How deeply to nest rows in the transcript. */
 export const MAX_DEPTH = 4
 /** Calls with no step one subagent keeps; past this the oldest that settled is forgotten, else the oldest not asked about. */
 const MAX_LOOSE = 200
+/** Messages between sessions one subagent's process keeps to patch; past this the oldest is forgotten, its step kept. */
+const MAX_MESSAGES = 200
 
 /**
  * `subagent_update` on the session that owns the child (ACP subagents RFD). Each field is a patch: absent leaves it,
@@ -105,6 +107,32 @@ export interface Child {
   cancellable?: boolean
   /** Latch sent it a stop, and it has not yet said it stopped. */
   stopping?: boolean
+  /** The views of messages between sessions in its transcript (`session_message`), by their ID there. */
+  messages?: Map<string, DirectedMessage>
+  /** The message from its parent that is its row's brief (`Subagent.prompt`); `owned` when the brief was written from it. */
+  brief?: { messageId: string; owned: boolean }
+}
+
+/** One view of a message between sessions, as its updates left it. */
+interface DirectedMessage {
+  sender?: string
+  recipient?: string
+  /** The other session's view of it exists, by the agent's own word (`senderMessageId` or `recipientMessageId`). */
+  linked?: boolean
+  text: string
+  at: string
+  /** Its step in the row, once it had one. */
+  step?: string
+}
+
+/** Who the sessions a message names are to the subagent whose transcript it is in. */
+export interface MessageParties {
+  /** The session that started the subagent. */
+  parent(sessionId: string): boolean
+  /** A subagent it started itself. */
+  own(sessionId: string): boolean
+  /** The name of another subagent of the same Latch session. */
+  title(sessionId: string): string | undefined
 }
 
 /** What a reported work state means to the row. Unknown states and stop reasons say nothing settled. */
@@ -311,6 +339,108 @@ export function childText(child: Child, row: RowDraft, piece: string, at: string
   const id = randomUUID()
   upsertStep(row, { id, role: 'assistant', text: append('', piece, TOOL_TEXT_LIMIT), state: 'completed', createdAt: at })
   child.textStep = id
+}
+
+/**
+ * A `session_message` or one chunk of it (`piece`) in a subagent's own transcript, shown on its row once. What its
+ * parent sent it is the row's brief when the row has none, and a follow-up after that, as a parent's delegation calls
+ * are shown; what it sent is its own words; what came from any other session, or from nobody the agent named, is a note
+ * and never the parent's words. A view the agent linked to the transcript of one of the subagent's own subagents is left
+ * to that one's row. Whether the row changed.
+ */
+export function childMessage(
+  child: Child,
+  row: RowDraft,
+  update: SessionMessage | { messageId: string; piece: string },
+  parties: MessageParties,
+  redact: (text: string) => string,
+  at: string,
+): boolean {
+  const messages = (child.messages ??= new Map())
+  let message = messages.get(update.messageId)
+  if (!message) {
+    if (messages.size >= MAX_MESSAGES) messages.delete(messages.keys().next().value!)
+    message = { text: '', at }
+    messages.set(update.messageId, message)
+  }
+  if ('piece' in update) message.text = append(message.text, update.piece, TOOL_TEXT_LIMIT)
+  else {
+    if (update.senderSessionId !== undefined) message.sender = update.senderSessionId ?? undefined
+    if (update.recipientSessionId !== undefined) message.recipient = update.recipientSessionId ?? undefined
+    const outgoing = message.sender === child.acpSessionId
+    const link = outgoing ? update.recipientMessageId : update.senderMessageId
+    if (link !== undefined) message.linked = link !== null
+    if (update.content !== undefined)
+      message.text = (update.content ?? []).reduce<string>((text, item) => {
+        const block = contentBlock.safeParse(item)
+        return block.success ? append(text, blockText(block.data), TOOL_TEXT_LIMIT) : text
+      }, '')
+  }
+  const { sender, recipient } = message
+  const outgoing = sender === child.acpSessionId
+  const other = outgoing ? recipient : sender
+  const text = message.text.trim() ? redact(message.text) : ''
+  const asBrief = clip(text.trim(), 16_000)
+  const place = ((): 'brief' | 'user' | 'assistant' | 'system' | 'elsewhere' => {
+    if (other !== undefined && message.linked && parties.own(other)) return 'elsewhere'
+    if (outgoing) return 'assistant'
+    if (sender === undefined || !parties.parent(sender)) return 'system'
+    // The first message from its parent is the brief; a row that has one already (from the parent's own call) keeps it.
+    const slot = (child.brief ??= { messageId: update.messageId, owned: row.subagent!.prompt === undefined })
+    if (slot.messageId !== update.messageId) return 'user'
+    if (slot.owned) return 'brief'
+    return asBrief && row.subagent!.prompt?.startsWith(asBrief) ? 'elsewhere' : 'user'
+  })()
+  let changed = false
+  if (child.brief?.messageId === update.messageId) {
+    if (child.brief.owned) {
+      const subagent = editableSubagent(row)
+      const prompt = place === 'brief' ? asBrief : ''
+      changed = (subagent.prompt ?? '') !== prompt
+      if (prompt) subagent.prompt = prompt
+      else delete subagent.prompt
+    }
+    // Not from its parent after all, by a later word of the agent's: the brief is free for a message that is.
+    if (place === 'assistant' || place === 'system' || (place === 'elsewhere' && message.linked)) delete child.brief
+  }
+  const role = place === 'brief' || place === 'elsewhere' ? undefined : place
+  const body = !role || !text ? '' : role === 'user' ? clip(text.trim(), 8_000) : text
+  if (!body && !message.step) return changed
+  const from = role === 'system' && sender !== undefined ? parties.title(sender) : undefined
+  const step: StoredRow = {
+    id: (message.step ??= `message:${sha256Hex(JSON.stringify([child.taskId, child.acpSessionId, update.messageId]))}`),
+    // A view that turned out to be shown elsewhere keeps its place with nothing in it, which no client draws.
+    role: role ?? 'system',
+    text: role === 'system' && body ? `${from ? `来自「${from}」的消息` : '来自其他会话的消息'}：\n${body}` : body,
+    ...(role === 'assistant' ? { state: 'completed' as const } : {}),
+    createdAt: message.at,
+  }
+  const before = findStep(row, step.id)
+  if (before?.role === step.role && before.text === step.text) return changed
+  child.textStep = undefined
+  upsertStep(row, step)
+  return true
+}
+
+/**
+ * A tool call's `session` content items (ACP: a display-only reference to a session the call operates on) as a line
+ * naming each subagent `known` finds, in the call's output where the reference was; one that names no subagent Latch was
+ * told of is left out. The fields themselves when there is none.
+ */
+export function namedSessionReferences(fields: ToolFields, known: (sessionId: string) => Child | undefined): ToolFields {
+  // Asked of every tool update, so the common case reads one property of each item and parses nothing.
+  const refers = (item: unknown) => typeof item === 'object' && item !== null && Reflect.get(item, 'type') === 'session'
+  if (!fields.content?.some(refers)) return fields
+  return {
+    ...fields,
+    content: fields.content.flatMap(item => {
+      if (!refers(item)) return [item]
+      const reference = sessionReference.safeParse(item)
+      if (!reference.success) return []
+      const child = known(reference.data.sessionId)
+      return child ? [{ type: 'content', content: { type: 'text', text: `子 Agent：${child.title}` } }] : []
+    }),
+  }
 }
 
 /** The caller writes the step once, after applying the verdict or approval. */
