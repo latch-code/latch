@@ -1751,8 +1751,18 @@ button.update-check-item-main:focus-visible {
   opacity: 0.45;
   cursor: default;
 }
+/* The note takes the room there is; the actions stay together at the end, on the next line when the row is narrow. */
+.other-computer-empty > .other-computer-note {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.other-computer-empty-actions {
+  display: flex;
+  gap: var(--sp-4);
+  margin-inline-start: auto;
+}
 @media (hover: hover) {
-  .other-computer-empty-action:hover {
+  .other-computer-empty-action:hover:not(:disabled) {
     background: var(--hover);
     color: var(--ink);
   }

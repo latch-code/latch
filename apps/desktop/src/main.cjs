@@ -39,6 +39,7 @@ const { lstat, open: openFile, readdir, readFile, realpath, rm, stat } = require
 const { homedir, hostname } = require('node:os')
 const { dirname, join, resolve } = require('node:path')
 const { readHostStateFile, inspectHostState: inspectHostRecord, readBody, resetSocketPool, socketRequest } = require('./host.cjs')
+const { coalesceChanges } = require('./coalesce-changes.cjs')
 const { generateDeviceKey, openCredentialStore, secureStorageProblem } = require('./credentials.cjs')
 // Through the module objects, so the multi-computer end-to-end test's bootstrap can trust its test certificate.
 const remotes = require('./remote-proxy.cjs')
@@ -1453,7 +1454,8 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
   const notFound = { ok: false, error: 'computer-not-found', message: '找不到这台电脑。' }
   /** Each other computer's window hears of a change only when its own view changed (never what waits elsewhere). */
   const sendRemote = createViewSender((contents, view) => contents.send(COMPUTER_CHANNELS.changed, view))
-  function broadcast(kind) {
+  // Several changes in one turn (a computer coming online, an upload's progress) are one push of the view after them.
+  const broadcast = coalesceChanges(kind => {
     // Before the saved list is read only this Mac is known, and a page would take the others to be gone.
     if (!computers.isListed()) return
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(COMPUTER_CHANNELS.changed, computers.view({ full: true }))
@@ -1461,7 +1463,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     if (kind === 'attention') return
     const view = computers.view()
     for (const window of remoteWindows.values()) if (!window.isDestroyed()) sendRemote(window.webContents, view)
-  }
+  })
 
   /** @typedef {import('./computer-navigation.cjs').Place} Place */
 

@@ -17,9 +17,16 @@ const MAC = 'a'.repeat(52)
 const [B, C, D] = ['b', 'c', 'd'].map(letter => letter.repeat(52)) as [string, string, string]
 
 /** Hosts that have answered, and every connection the registry holds with whether it is in use. */
-const net = vi.hoisted(() => ({ answered: new Set<string>(), failed: new Map<string, object>(), held: new Map<string, boolean>() }))
+const net = vi.hoisted(() => ({
+  answered: new Set<string>(),
+  failed: new Map<string, object>(),
+  held: new Map<string, boolean>(),
+  /** As the real connection does, each one tells its own component when its Host has answered. */
+  version: 0,
+  listeners: new Set<() => void>(),
+}))
 vi.mock('../src/core/useHarness.ts', async original => {
-  const { useEffect } = await import('react')
+  const { useEffect, useSyncExternalStore } = await import('react')
   return {
     ...(await original<typeof import('../src/core/useHarness.ts')>()),
     useHarness: (_enabled: boolean, { api, active }: { api: { hostId: string }; active: boolean }) => {
@@ -27,6 +34,13 @@ vi.mock('../src/core/useHarness.ts', async original => {
         net.held.set(api.hostId, active)
         return () => void net.held.delete(api.hostId)
       }, [api, active])
+      useSyncExternalStore(
+        tell => {
+          net.listeners.add(tell)
+          return () => void net.listeners.delete(tell)
+        },
+        () => net.version,
+      )
       const answered = net.answered.has(api.hostId)
       const failure = net.failed.get(api.hostId)
       return { snapshot: answered ? snapshots(api.hostId) : null, loading: !answered && !failure, failure: failure ?? null }
@@ -69,7 +83,11 @@ const draw = () =>
 /** The Host answers; the page hears of it on its next render. */
 const answer = async (...hostIds: string[]) => {
   for (const id of hostIds) net.answered.add(id)
-  await act(async () => push({ computers: all.map(item => ({ ...item })), complete: true }))
+  // The connection itself says so. A pushed list that says the same as the last one redraws nothing.
+  await act(async () => {
+    net.version += 1
+    for (const tell of net.listeners) tell()
+  })
 }
 const mounted = () => registry.layers.map(entry => entry.hostId)
 

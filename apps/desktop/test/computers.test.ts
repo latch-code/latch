@@ -2261,7 +2261,8 @@ describe('what waits on other computers', () => {
     expect(shown().generation).toBe(generation)
     expect(reg.waits(HOST_B, 'four')).toBe(true)
     expect(reg.waits(HOST_B, 'six')).toBe(true)
-    first.device.dataScope = 'work'
+    // A changed answer is a new object: the proxy parses each one that is not a 304.
+    response = { ...first, device: { ...first.device, dataScope: 'work' } }
     await reg.probe(HOST_B)
     expect(shown().generation).not.toBe(generation)
     expect(reg.waits(HOST_B, 'four')).toBe(false)
@@ -2304,7 +2305,8 @@ describe('what waits on other computers', () => {
     expect(JSON.stringify(shown())).not.toContain('secret')
     expect(reg.view().computers.every(item => !item.agents && !item.rooms && !item.projects)).toBe(true)
     expect(reg.view({ full: true }).computers.find(item => item.hostId === HOST_C)?.agents).toBeUndefined()
-    snapshot.device.dataScope = 'work'
+    const narrowed = { ...snapshot, device: { ...snapshot.device, dataScope: 'work' } }
+    answers.set(HOST_B, () => ({ state: 'online', snapshot: narrowed }))
     await reg.probe(HOST_B)
     expect(shown().agents).toBeUndefined()
     expect(shown().rooms).toBeUndefined()
@@ -2394,6 +2396,68 @@ describe('what waits on other computers', () => {
     const seen = (pushes[0]![1] as { computers: Array<Record<string, unknown>> }).computers.find(item => item.hostId === HOST_B)!
     expect(Date.parse(String(seen.lastSeenAt)) % 60_000).toBe(0)
     expect(reg.view().computers.find(item => item.hostId === HOST_C)!.lastSeenAt).toBeUndefined()
+  })
+
+  it('does not read an answer again that the proxy hands back unchanged, and reads a new one', async () => {
+    const userData = await directory()
+    await computers.writeComputers(userData, [record(HOST_B)])
+    let reads = 0
+    const answer = (title: string) => {
+      const snapshot = { host: { hostId: HOST_B }, hostName: 'build-mini', approvals: [] } as Record<string, unknown>
+      Object.defineProperty(snapshot, 'tasks', {
+        enumerable: true,
+        get() {
+          reads += 1
+          return [{ id: 't1', title, status: 'waiting-approval', updatedAt: '2026-12-24T01:00:00.000Z' }]
+        },
+      })
+      return snapshot
+    }
+    let snapshot = answer('第一版')
+    const seen: unknown[] = []
+    const changes: string[] = []
+    const reg = computers.createComputers({
+      directory: userData,
+      localHostId: HOST_A,
+      local: () => ({ state: 'online' }),
+      openStore: async (hostId: string) => ({
+        hostId,
+        current: () => ({ credential: 'c', deviceId: 'dev_1' }),
+        binding: () => undefined,
+        clear: async () => {},
+      }),
+      makeProxy: () => ({ probe: async () => ({ state: 'online', name: 'build-mini', snapshot }), revokeSelf: async () => true }),
+      enroll: () => Promise.reject(new Error('not reached')),
+      parseLink: () => undefined,
+      focused: () => true,
+      onSnapshot: (_hostId: string, value: unknown) => seen.push(value),
+      onChange: (kind: string) => changes.push(kind),
+      setTimer: () => ({}),
+      clearTimer: () => {},
+    })
+    cleanups.push(async () => {
+      reg.stop()
+      await reg.settled()
+    })
+    await reg.start()
+    await vi.waitFor(() => expect(reg.view().computers.find(item => item.hostId === HOST_B)).toMatchObject({ state: 'online' }))
+    const firstReads = reads
+    expect(firstReads).toBeGreaterThan(0)
+    const firstChanges = changes.length
+
+    // The same object again: nothing of it is read, nothing is told to the page, and notifications still hear of the look.
+    await reg.probe(HOST_B)
+    await reg.probe(HOST_B)
+    expect(reads).toBe(firstReads)
+    expect(changes.length).toBe(firstChanges)
+    expect(seen.length).toBeGreaterThanOrEqual(3)
+    expect(seen.at(-1)).toBe(snapshot)
+
+    // A new answer is read, and what changed in it reaches the page.
+    snapshot = answer('第二版')
+    await reg.probe(HOST_B)
+    expect(reads).toBeGreaterThan(firstReads)
+    expect(changes.length).toBeGreaterThan(firstChanges)
   })
 
   it('looks at a silent computer at once on a person’s retry, and asks nothing of one that answers or is not listed', async () => {

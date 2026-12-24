@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ComputerSession, ComputerSummary } from '@latch-code/protocol'
-import { computerState, lastSeenTime, otherComputerLists, startComputers } from '../src/core/computers.ts'
+import { computerState, lastSeenTime, otherComputerLists, shareComputersView, startComputers } from '../src/core/computers.ts'
 import { openFailureText } from '../src/shell/useComputerNavigation.ts'
 
 const A = 'a'.repeat(52),
@@ -150,5 +150,52 @@ describe('why a computer could not be opened', () => {
     expect(openFailureText({ ...base, state: 'offline' })).not.toContain('请检查连接')
     expect(openFailureText({ ...base, state: 'online' })).toBe('未能打开 build-mini，请检查连接后重试。')
     expect(openFailureText({ ...base, state: 'connecting' })).toBe('未能打开 build-mini，请检查连接后重试。')
+  })
+})
+
+describe('a pushed list of computers', () => {
+  const a = 'a'.repeat(52)
+  const b = 'b'.repeat(52)
+  const view = (overrides: Record<string, Partial<ComputerSummary>> = {}, extra: Record<string, unknown> = {}) =>
+    ({
+      computers: [
+        { hostId: a, name: 'mini', local: false, state: 'online', lastSeenAt: '2026-12-24T01:00:00.000Z', ...overrides[a] },
+        { hostId: b, name: 'box', local: false, state: 'offline', lastSeenAt: '2026-12-23T01:00:00.000Z', ...overrides[b] },
+      ],
+      ...extra,
+    }) as unknown as Parameters<typeof shareComputersView>[1]
+
+  it('keeps the view the page holds when nothing changed but when an answering computer was last seen', () => {
+    const first = shareComputersView(undefined, view())
+    expect(shareComputersView(first, view())).toBe(first)
+    expect(shareComputersView(first, view({ [a]: { lastSeenAt: '2026-12-24T01:00:15.000Z' } }))).toBe(first)
+  })
+
+  it('keeps the computers that did not change and takes the one that did', () => {
+    const first = shareComputersView(undefined, view())
+    const next = shareComputersView(first, view({ [a]: { running: 1 } as Partial<ComputerSummary> }))
+    expect(next).not.toBe(first)
+    expect(next.computers[0]).not.toBe(first.computers[0])
+    expect(next.computers[0]).toMatchObject({ running: 1 })
+    expect(next.computers[1]).toBe(first.computers[1])
+    // Offline, "last seen" is what its row says: a change of it is a change.
+    const seen = shareComputersView(first, view({ [b]: { lastSeenAt: '2026-12-23T02:00:00.000Z' } }))
+    expect(seen.computers[1]).not.toBe(first.computers[1])
+    expect(seen.computers[0]).toBe(first.computers[0])
+  })
+
+  it('takes a change of order, of the list’s own fields, and a computer that came or went', () => {
+    const first = shareComputersView(undefined, view())
+    const reordered = { ...view(), computers: view().computers.toReversed() }
+    const swapped = shareComputersView(first, reordered)
+    expect(swapped).not.toBe(first)
+    expect(swapped.computers[0]).toBe(first.computers[1])
+    const completed = shareComputersView(first, view({}, { complete: true }))
+    expect(completed).not.toBe(first)
+    // The list's own fields changed, no computer did: what is drawn from the computers has nothing to redo.
+    expect(completed.computers).toBe(first.computers)
+    const fewer = shareComputersView(first, { ...view(), computers: view().computers.slice(0, 1) })
+    expect(fewer.computers).toHaveLength(1)
+    expect(fewer.computers[0]).toBe(first.computers[0])
   })
 })

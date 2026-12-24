@@ -222,6 +222,37 @@ interface ComputersFeed {
 }
 const feeds = new WeakMap<ShellComputers, ComputersFeed>()
 
+/** A computer as compared between two pushes. While it answers, when it was last seen moves with every look. */
+function comparable(computer: ComputerSummary): string {
+  if (computer.state !== 'online') return JSON.stringify(computer)
+  const { lastSeenAt: _lastSeenAt, ...rest } = computer
+  return JSON.stringify(rest)
+}
+
+/**
+ * The pushed view with every computer that did not change kept as the object the page already holds, and the view
+ * itself kept when nothing in it changed. The desktop app pushes the whole list whenever one computer changes; without
+ * this each push is a new tree, and every list, row and menu drawn from it is drawn again.
+ */
+export function shareComputersView(previous: ComputersView | undefined, next: ComputersView): ComputersView {
+  if (!previous) return next
+  const held = new Map(previous.computers.map(computer => [computer.hostId, computer]))
+  let same = previous.computers.length === next.computers.length
+  const computers = next.computers.map((computer, index) => {
+    const before = held.get(computer.hostId)
+    if (before && comparable(before) === comparable(computer)) {
+      if (previous.computers[index] !== before) same = false
+      return before
+    }
+    same = false
+    return computer
+  })
+  const rest = (view: ComputersView) => JSON.stringify({ ...view, computers: undefined })
+  if (same && rest(previous) === rest(next)) return previous
+  // Only the list's own fields changed (the progress of adding a computer): what is drawn from the computers stands.
+  return { ...next, computers: same ? previous.computers : computers }
+}
+
 function follow(api: ShellComputers, listener: () => void): () => void {
   const feed: ComputersFeed = feeds.get(api) ?? { view: undefined, listeners: new Set(), stop: undefined }
   feeds.set(api, feed)
@@ -231,7 +262,9 @@ function follow(api: ShellComputers, listener: () => void): () => void {
     let pushed = false
     const take = (next: ComputersView) => {
       if (!active) return
-      feed.view = next
+      const shared = shareComputersView(feed.view, next)
+      if (shared === feed.view) return
+      feed.view = shared
       for (const tell of feed.listeners) tell()
     }
     void api

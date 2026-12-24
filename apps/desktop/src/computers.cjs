@@ -527,7 +527,7 @@ function createComputers(options) {
    * so the page can say what waited before it went, and dropped when it removes this device.
    * `sessions`: that computer's Code sessions at its last authenticated snapshot (sessionsOf), for this Mac's unified
    * list; in memory only, kept while it is away and dropped when it removes this device.
-   * @type {Map<string, { record: any, store: any, proxy: any, status: any, failures: number, timer?: any, seenWritten: number, stopRenewal?: () => void, dueAt?: number, probing?: Promise<void>, attention?: { count: number, items: any[], running: number }, attentionKey?: string, sessions?: any[], sessionsKey?: string, directory?: any, watcher?: ReturnType<typeof watchDirectory>, page?: any, authority?: string, pagedSessionIds?: Set<string>, systemdStatus?: string }>}
+   * @type {Map<string, { record: any, store: any, proxy: any, status: any, failures: number, timer?: any, seenWritten: number, stopRenewal?: () => void, dueAt?: number, probing?: Promise<void>, attention?: { count: number, items: any[], running: number }, attentionKey?: string, sessions?: any[], sessionsKey?: string, directory?: any, watcher?: ReturnType<typeof watchDirectory>, page?: any, authority?: string, pagedSessionIds?: Set<string>, systemdStatus?: string, lastSnapshot?: any }>}
    */
   const entries = new Map()
   // Passwords and OTPs never survive the prompt. A session that needed one may keep its authenticated
@@ -627,6 +627,7 @@ function createComputers(options) {
     if (after.state === 'online' || after.state === 'connecting') entry.failures = 0
     // A computer that removed this device: nothing it said before stands.
     if (after.state === 'revoked' || after.state === 'wrong-host') {
+      entry.lastSnapshot = undefined
       entry.attention = undefined
       entry.attentionKey = undefined
       entry.sessions = undefined
@@ -680,9 +681,25 @@ function createComputers(options) {
 
   function observe(hostId, entry, result) {
     if (result.state !== 'online') entry.failures += 1
-    if (result.state === 'online' && result.snapshot) {
+    // The proxy hands back the very object of its last look while that computer says nothing changed. What was read
+    // from it stands, so it is not read, compared and serialised again at every look.
+    const unchanged =
+      result.state === 'online' && result.snapshot && entry.lastSnapshot === result.snapshot && entry.sessionsKey !== undefined
+    if (unchanged) {
+      // Leaving `online` closes the watcher; coming back with the same answer opens it again.
+      if (entry.directory && !entry.watcher && entry.proxy.handle) {
+        entry.watcher = watchDirectory(entry.proxy, () => (entries.get(hostId) === entry && !stopped ? probe(hostId) : Promise.resolve()))
+      }
+      try {
+        onSnapshot(hostId, result.snapshot)
+      } catch {
+        /* Notifications cannot stop the list. */
+      }
+    } else if (result.state === 'online' && result.snapshot) {
+      entry.lastSnapshot = undefined
       const directory = directoryOf(result.snapshot, hostId, entry.proxy.deviceId?.())
       if (result.snapshot.directory !== undefined && !directory) {
+        const held = entry.attention !== undefined || entry.sessions !== undefined || entry.directory !== undefined
         entry.attention =
           entry.attentionKey =
           entry.sessions =
@@ -693,7 +710,8 @@ function createComputers(options) {
             undefined
         entry.watcher?.close()
         entry.watcher = undefined
-        changed('attention')
+        // Looked at again every few seconds while it stays this way: only the first look has anything to tell the page.
+        if (held) changed('attention')
         apply(entry, { kind: result.snapshot.host?.hostId !== hostId ? 'wrong-host' : 'offline' })
         return
       }
@@ -736,6 +754,7 @@ function createComputers(options) {
         // Both are this Mac's page's alone: no other computer's window hears of the change.
         changed('attention')
       }
+      entry.lastSnapshot = result.snapshot
       try {
         onSnapshot(hostId, result.snapshot)
       } catch {
@@ -853,9 +872,11 @@ function createComputers(options) {
       }
     } finally {
       listed = true
+      // Told before anything that waited for the list goes on: a place opened on a computer the moment the list is read
+      // must find that computer already on the page. (The push leaves in a microtask; those waiters resume in later ones.)
+      changed()
       markListed()
     }
-    changed()
   }
 
   /**
