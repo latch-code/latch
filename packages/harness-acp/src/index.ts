@@ -480,6 +480,7 @@ export function createAcpAgentPlugin(agent: AgentRecord, options: AcpAgentOption
             return { status: 'unavailable', statusMessage: `${record.name} 在一分钟内连续崩溃 3 次，已暂停自动重启，请稍后再试` }
           return health.lastError ? { status: 'ready', statusMessage: `上次运行异常：${health.lastError}` } : { status: 'ready' }
         },
+        counters: () => structuredClone(health.counters),
         create(hostOptions) {
           const bridge: AgentRuntime = new AgentRuntime(record, hostOptions, health, limits, () => bridges.delete(bridge))
           bridges.add(bridge)

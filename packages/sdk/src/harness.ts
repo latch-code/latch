@@ -364,6 +364,22 @@ export interface HarnessHostOptions {
   questionSettled?(context: { sessionId: string; callId: string; state: 'completed' | 'failed' | 'cancelled' | 'unknown' }): Promise<void>
 }
 
+/** A harness's counts since it was mounted: numbers only, nothing an agent or a person wrote. */
+export interface HarnessCounters {
+  /** Agent processes started, whatever for. */
+  processStarts: number
+  /** Processes that ended by themselves or by breaking the limit of a line, not because Latch stopped them. */
+  unexpectedExits: number
+  /** Starts and session setups refused because the agent did not answer in time. */
+  handshakeTimeouts: number
+  /** Processes ended because they stopped reading what Latch sent. */
+  stalledExits: number
+  /** Lines on the processes' output that were not messages of the protocol, counted as each process ends. */
+  noiseLines: number
+  /** Settled turns by how they ended (`TaskSummary.runOutcome`). */
+  turns: { completed: number; failed: number; cancelled: number; interrupted: number }
+}
+
 /** One settled own-login turn, for the Host's usage record. Times are ISO strings. */
 export interface HarnessTurnRecord {
   sessionId: string
@@ -569,6 +585,8 @@ export interface HarnessDriver {
   login?(): HarnessInfo['login']
   /** Optional readiness probe, e.g. whether an agent binary is installed. */
   status?(): { status: HarnessInfo['status']; statusMessage?: string; statusReason?: HarnessInfo['statusReason'] }
+  /** What its processes and turns have done since it was mounted, as plain counts, for the Host's 诊断导出. */
+  counters?(): HarnessCounters
   /**
    * The Host may offer to bring in sessions this harness had before Latch, through the Bridge's `listExternalSessions`,
    * `loadExternalSession` and `adoptExternalSession`. Whether the running harness can list and load is learned at runtime.

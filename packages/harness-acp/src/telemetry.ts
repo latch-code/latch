@@ -1,4 +1,5 @@
 import type { RunEnd, ToolKind } from '@latch-code/protocol'
+import type { HarnessCounters } from '@latch-code/sdk'
 import type { ExitInfo, WriteBacklog } from './wires/process.ts'
 
 /** Why a process was started: for a turn, ahead of one, for a session's settings, or for a read outside any session. */
@@ -80,11 +81,15 @@ const APPROVAL_TEXT: Readonly<Record<ApprovalResult, string>> = {
   'process-ended': '进程已结束',
 }
 
-/** One definition's lines for the ordinary life of its processes and turns, each with its event. */
+/**
+ * One definition's lines for the ordinary life of its processes and turns, each with its event, and its counts of
+ * them, which do not depend on anyone reading the log.
+ */
 export class Telemetry {
   constructor(
     private readonly harness: string,
     private readonly sink: LogSink,
+    private readonly counters: HarnessCounters,
   ) {}
 
   private say(text: string, session: string | undefined, event: LogEventFields): void {
@@ -103,6 +108,7 @@ export class Telemetry {
 
   /** A process is being started. Whether the program could run at all is only known from what follows. */
   processStart(session: string, purpose: ProcessPurpose): void {
+    this.counters.processStarts++
     this.say(`${this.subject(session)} 启动进程（${PURPOSE_TEXT[purpose]}）。`, session, { name: 'process-start', purpose })
   }
 
@@ -122,6 +128,7 @@ export class Telemetry {
   }
 
   turnEnd(session: string, turn: Omit<Extract<LogEvent, { name: 'turn-end' }>, 'name' | 'harness' | 'session'>): void {
+    this.counters.turns[turn.outcome]++
     const event = {
       name: 'turn-end',
       outcome: turn.outcome,
@@ -178,6 +185,9 @@ export class Telemetry {
    * stderr. One ended for not reading says how much was waiting for it.
    */
   processExit(session: string, info: ExitInfo, initialized: boolean, exit: string, detail = '。'): void {
+    if (!info.reason || info.reason === 'overflow') this.counters.unexpectedExits++
+    if (info.reason === 'stalled') this.counters.stalledExits++
+    this.counters.noiseLines += count(info.noise ?? 0)
     const waiting = info.reason === 'stalled' && info.queuedMax ? `；它不再读取，当时有 ${count(info.queuedMax)} 个字符等它读走` : ''
     this.say(`${this.subject(session)} 的进程结束（${exit}${waiting}）${detail}`, session, {
       name: 'process-exit',

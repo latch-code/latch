@@ -1460,7 +1460,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       this.resetQuota = input => this.enqueueQuotaReset(input)
     }
     this.store = createAcpStore(options.dataDir, { log: text => limits.log(text) })
-    this.telemetry = new Telemetry(agent.id, limits.log)
+    this.telemetry = new Telemetry(agent.id, limits.log, health.counters)
     this.commandCache = new CommandCache(options.dataDir)
     this.extensionReports = new CommandCache(options.dataDir, 'extensions')
     this.fileTracking = new RunFileTracking({
@@ -11075,6 +11075,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
    * being stopped. Often a version too old for the arguments the preset passes, so the line says where to look.
    */
   private handshakeTimeout(method: string, ms: number): AppError {
+    this.health.counters.handshakeTimeouts++
     const seconds = Math.max(1, Math.round(ms / 1000))
     const step =
       method === 'initialize' ? '启动握手' : method.startsWith('session/') || method.startsWith('_latch/') ? '建立会话' : '启动设置'
