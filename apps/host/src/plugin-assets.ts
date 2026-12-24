@@ -13,7 +13,7 @@ import type {
 } from '@latch-code/protocol'
 import { OFFICIAL_PLUGIN_CATALOG_REPOSITORY } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { canonicalJson, sha256Hex, syncDirectory, writeFileAtomic, type AtomicWriteFs } from '@latch-code/core/node-kit'
+import { canonicalJson, deepFreeze, sha256Hex, syncDirectory, writeFileAtomic, type AtomicWriteFs } from '@latch-code/core/node-kit'
 import type { AuditActor, AuditLog } from './audit.ts'
 import { checkedPluginBundle } from './plugin-package-bundle.ts'
 import { appCapabilitiesSchema, capabilitySet, withinApproved, type AppSet } from './app-capabilities.ts'
@@ -297,11 +297,19 @@ export class PluginAssets {
   private pending?: Pending
   private importedBytes = 0
   private readonly contextPanelHashes = new WeakMap<PluginPackageBundle, string>()
+  /**
+   * The published state is immutable: a change edits a copy and replaces it whole, and what is published is frozen
+   * throughout. So a read hands out the stored records themselves. A record holds every file of its draft, its applied
+   * snapshot and the earlier ones, and one request asks about a plugin many times: copying it per read cost megabytes each.
+   */
+  private state: State
   private constructor(
     readonly directory: string,
-    private state: State,
+    state: State,
     private readonly options: PluginAssetOptions,
-  ) {}
+  ) {
+    this.state = deepFreeze(state)
+  }
   static async open(dataDir: string, options: PluginAssetOptions): Promise<PluginAssets> {
     const directory = join(dataDir, 'plugin-packages'),
       path = join(directory, 'assets.json'),
@@ -391,9 +399,10 @@ export class PluginAssets {
   private certain(): void {
     if (this.pending) throw new AppError(503, 'plugin-package-write-unknown', '插件修改结果尚未确认，请重试原来的修改。')
   }
-  list(): PluginAssetRecord[] {
+  /** Every record as stored: frozen, never to be edited. */
+  list(): readonly PluginAssetRecord[] {
     this.certain()
-    return structuredClone(this.state.packages)
+    return this.state.packages
   }
   descriptors(): PluginAssetDescriptor[] {
     this.certain()
@@ -435,9 +444,10 @@ export class PluginAssets {
   has(id: string): boolean {
     return this.state.packages.some(record => record.id === id)
   }
+  /** The record as stored: frozen, never to be edited. */
   get(id: string): PluginAssetRecord {
     this.certain()
-    return structuredClone(this.find(this.state, id))
+    return this.find(this.state, id)
   }
   replay(id: string, operation: Operation, requestId: string, payload: unknown, actor: PluginAssetActor): PluginAssetMutation | undefined {
     actor.authorize()
@@ -504,7 +514,7 @@ export class PluginAssets {
       this.pending = pending
       throw new AppError(503, 'plugin-package-write-unknown', '插件修改结果尚未确认，请重试同一次修改。')
     }
-    this.state = pending.state
+    this.state = deepFreeze(pending.state)
     this.pending = undefined
   }
   private change(

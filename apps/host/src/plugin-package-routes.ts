@@ -276,12 +276,12 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
   })
   const installedIds = options.installedIds ?? new Set<string>()
   const namespace = (id: string) => {
-    if (!installedIds.has(id) && registry.list().some(plugin => plugin.id === id))
+    if (!installedIds.has(id) && registry.state(id))
       throw new AppError(409, 'plugin-package-id-in-use', '这个标识已由启动参数或内置插件占用，请换一个插件标识。')
   }
   function summary(record: PluginAssetDescriptor): PluginPackageSummary {
     const catalog = officialCatalog.get(record.id)?.checked
-    const info = installedIds.has(record.id) ? registry.list().find(plugin => plugin.id === record.id) : undefined
+    const info = installedIds.has(record.id) ? registry.info(record.id) : undefined
     const unavailableReason = options.held?.isHeld(record.id)
       ? '这个插件与更新后的 Latch 不兼容，已停用；资产仍保留，更新插件后可重新启用。'
       : record.enabled && info?.enabled !== true
@@ -1132,7 +1132,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
                   }
                   await options.mount(id)
                 } else {
-                  if (installedIds.has(id) && registry.list().some(plugin => plugin.id === id)) registry.retire(id)
+                  if (installedIds.has(id) && registry.state(id)) registry.retire(id)
                   await commit()
                 }
               },
@@ -1153,7 +1153,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
               await options.wiring?.assertIdle(id)
               if (installedIds.has(id)) await options.unmount(id)
               actor.authorize()
-              if (installedIds.has(id) && registry.list().some(plugin => plugin.id === id)) registry.retire(id, true)
+              if (installedIds.has(id) && registry.state(id)) registry.retire(id, true)
               installedIds.delete(id)
               await commit()
             })

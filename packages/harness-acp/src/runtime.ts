@@ -2048,6 +2048,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
             const capabilities = service.modelCapabilities?.[model]
             const declared = this.declaredServiceOptions(service, model)
             if (declared) return [{ providerId: service.providerId, model, options: declared, source: 'declared' }]
+            // Nothing kept for this definition: no model of any service has options to show, so none is hashed.
+            if (!kept.length) return []
             const declarationHash = serviceDeclarationHash({
               entry: service.entry,
               upstream: service.upstream,

@@ -327,6 +327,7 @@ import { MODE_CONFIG_ID, PluginRegistry, modeChange, type RegisteredHarnessOffer
 import {
   blockingSection,
   canonicalJson,
+  deepFreeze,
   isFrozenRows,
   sha256Hex,
   redactKnownSecrets,
@@ -2449,6 +2450,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!parsed.success) throw new AppError(400, 'plugin-settings-invalid', '插件声明的设置无效。')
       return parsed.data
     }
+    /**
+     * A stored manifest's declared settings, checked once: stored manifests are frozen throughout (`PluginAssets`), so
+     * one declaration always reads the same, and a request asks for a plugin's settings many times.
+     */
+    const storedDeclarations = new WeakMap<object, ReturnType<typeof declaredSettings>>()
+    const storedSettings = (fields: object | undefined) => {
+      if (!fields) return declaredSettings(fields)
+      let parsed = storedDeclarations.get(fields)
+      if (!parsed) {
+        parsed = deepFreeze(declaredSettings(fields))
+        storedDeclarations.set(fields, parsed)
+      }
+      return parsed
+    }
     registry.useSettings(plugin =>
       pluginSettings.settingsFor(plugin.id, pluginSettingsOwner(plugin.id) ?? 'none', declaredSettings(plugin.settings)),
     )
@@ -2485,7 +2500,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       dataDir,
       tmpRoot: runtime.tmpRoot,
       owner: pluginSettingsOwner,
-      enabled: id => registry.list().some(plugin => plugin.id === id && plugin.enabled),
+      enabled: id => registry.state(id)?.enabled === true,
       audit: event => audit.append(event),
       log,
       changed: () => {
@@ -2502,7 +2517,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     /** After a plugin's declarations may have changed: values no longer declared as they were are dropped. */
     const reconcileSettings = async (id: string) => {
       const owner = pluginSettingsOwner(id)
-      if (owner === undefined || !registry.list().some(plugin => plugin.id === id)) return
+      if (owner === undefined || !registry.state(id)) return
       try {
         await pluginSettings.reconcile(id, owner, declaredSettings(registry.declaredSettings(id)))
       } catch (error) {
@@ -4279,20 +4294,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return record && { name: record.name, enabled: record.enabled }
       },
       // Settings only, never a key: a draft's options for a service's model follow from what was declared for it.
-      services: () =>
-        usableProviders().flatMap(provider => {
-          const service = gatewayService(provider.id)
-          return service
-            ? [
-                {
-                  providerId: provider.id,
-                  kind: service.kind,
-                  models: service.models,
-                  ...(service.modelCapabilities ? { modelCapabilities: service.modelCapabilities } : {}),
-                },
-              ]
-            : []
-        }),
+      services: () => describedServices(),
       queueOf: sessionId => {
         const waiting = modelScheduler.queueOf(sessionId)
         if (!waiting) return undefined
@@ -7058,7 +7060,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       apps: {
         assets: () => pluginAssets,
         builtModule: (pluginId, revision, appId) => appBuilds.module(pluginId, revision, appId),
-        pluginEnabled: id => registry.list().some(plugin => plugin.id === id && plugin.enabled),
+        pluginEnabled: id => registry.state(id)?.enabled === true,
         data: appData,
         diagnostics: appDiagnostics,
         async pageSession(caller, sessionId, write = false) {
@@ -8755,7 +8757,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     startupCleanup.push(() => pluginReplies.close())
     recoveringTriggerReceipts = pluginReplies.hasPendingTriggerReceipts()
     const replyOwner = (id: string): string | undefined => {
-      if (!registry.list().some(plugin => plugin.id === id && plugin.enabled)) return undefined
+      if (!registry.state(id)?.enabled) return undefined
       if (pluginAssets.has(id) && (!pluginAssets.get(id).enabled || heldPlugins.isHeld(id))) return undefined
       return pluginSettingsOwner(id)
     }
@@ -10397,7 +10399,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     function pluginInfo(id: string): PluginInfo | undefined {
-      return registry.list().find(plugin => plugin.id === id)
+      return registry.info(id)
     }
 
     function isBuiltInOrManagedPlugin(id: string): boolean {
@@ -10487,7 +10489,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     function providerView(record: ProviderRecord): ProviderSettings {
       const health = modelScheduler.health(record.id)
       const settings = providerSettings(record)
-      const pluginName = settings.offer && registry.list().find(plugin => plugin.id === settings.offer!.pluginId)?.name
+      const pluginName = settings.offer && registry.info(settings.offer.pluginId)?.name
       const unusable = ownedUnusable(record)
       return {
         ...settings,
@@ -10757,9 +10759,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     /** An installed plugin that is enabled and runs: only then do the records it owns count. */
     function wiringActive(pluginId: string): boolean {
       const assets = settingsAssets
-      return (
-        !!assets?.has(pluginId) && assets.get(pluginId).enabled && registry.list().some(plugin => plugin.id === pluginId && plugin.enabled)
-      )
+      return !!assets?.has(pluginId) && assets.get(pluginId).enabled && registry.state(pluginId)?.enabled === true
     }
     function appliedWiring(pluginId: string): AppliedWiring | undefined {
       const assets = settingsAssets
@@ -10817,7 +10817,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return pluginSettings.settingsFor(
         pluginId,
         pluginSettingsOwner(pluginId) ?? 'none',
-        declaredSettings(appliedManifest(pluginId)?.settings),
+        storedSettings(appliedManifest(pluginId)?.settings),
       )
     }
     /** Where an external model service's port setting points now. */
@@ -11187,8 +11187,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     /** The model services and Harnesses a plugin offers, as its detail lists them; no addresses, paths or commands. */
     async function pluginProvides(pluginId: string): Promise<PluginProvidesView> {
-      if (!registry.list().some(plugin => plugin.id === pluginId) && !settingsAssets?.has(pluginId))
-        throw new AppError(404, 'plugin-not-found', '找不到该插件')
+      if (!registry.state(pluginId) && !settingsAssets?.has(pluginId)) throw new AppError(404, 'plugin-not-found', '找不到该插件')
       const manifest = appliedManifest(pluginId)
       const wiring = appliedWiring(pluginId)
       const declared = manifest
@@ -11298,14 +11297,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * address are refused.
      */
     function usableProviders(): ReturnType<PluginRegistry['providers']> {
-      const managed = new Set(
-        registry
-          .list()
-          .filter(plugin => plugin.managed === 'provider')
-          .map(plugin => plugin.id),
-      )
       return registry.providers().filter(provider => {
-        const record = managed.has(provider.id) ? effectiveProvider(provider.id) : undefined
+        const record = registry.state(provider.id)?.managed === 'provider' ? effectiveProvider(provider.id) : undefined
         return !record || unusableReason(record) === undefined
       })
     }
@@ -11333,6 +11326,34 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      */
     function keyFor(record: ProviderRecord): string {
       return tokenFor(pluginServices, record) ?? recordKey(record)
+    }
+
+    /**
+     * The services `gatewayService` would forward to now, as a Harness description lists them: the same conditions, from
+     * the records themselves. A description is asked for far more often than a request is forwarded and needs neither the
+     * key nor the fingerprint, so this reads no key, hashes nothing and copies nothing (saved records are frozen).
+     */
+    function describedServices(): Array<{
+      providerId: string
+      kind: ProviderKind
+      models: string[]
+      modelCapabilities?: ProviderRecord['modelCapabilities']
+    }> {
+      const records = new Map(effectiveProviders().map(record => [record.id, record]))
+      return registry.providers().flatMap(provider => {
+        const plugin = registry.state(provider.id)
+        const record = records.get(provider.id)
+        if (!record?.enabled || plugin?.managed !== 'provider' || !plugin.enabled) return []
+        if (!isProviderKind(record.kind) || unusableReason(record) !== undefined) return []
+        return [
+          {
+            providerId: provider.id,
+            kind: record.kind,
+            models: record.models.length ? record.models : [record.defaultModel],
+            ...(record.modelCapabilities ? { modelCapabilities: record.modelCapabilities } : {}),
+          },
+        ]
+      })
     }
 
     function gatewayService(id: string): GatewayService | undefined {

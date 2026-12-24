@@ -420,6 +420,25 @@ describe('editable local plugin assets', () => {
     expect(store.get(original.id).bundle.files[0]!.content).toBe('updated')
     expect(store.get(original.id).appliedBundle!.files[0]!.content).toBe(bundle.files[0]!.content)
   })
+  it('hands out the stored record itself, frozen, and replaces it whole on a change', async () => {
+    const { store, actor } = await fixture(),
+      bundle = createPluginPackageTemplate('skill')
+    await store.save(bundle, rid(), actor)
+    const read = store.get(bundle.manifest.id)
+    // One request asks about a plugin many times: no read copies its files.
+    expect(store.get(bundle.manifest.id)).toBe(read)
+    expect(store.list()[0]).toBe(read)
+    expect(Object.isFrozen(read) && Object.isFrozen(read.bundle.files) && Object.isFrozen(read.bundle.files[0])).toBe(true)
+    expect(() => {
+      read.bundle.files[0]!.content = 'edited outside the store'
+    }).toThrow(TypeError)
+    const changed = structuredClone(bundle)
+    changed.files[0]!.content = 'updated'
+    await store.save(changed, rid(), actor, read.revision)
+    // What was read earlier still says what was stored then.
+    expect(read.bundle.files[0]!.content).toBe(bundle.files[0]!.content)
+    expect(store.get(bundle.manifest.id).bundle.files[0]!.content).toBe('updated')
+  })
   it('requires an approved executable digest before activating a real module, and preserves it across a restart', async () => {
     const { store, path, actor } = await fixture(),
       bundle = createPluginPackageTemplate('tool', 'upper')

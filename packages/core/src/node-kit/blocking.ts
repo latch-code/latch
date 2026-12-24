@@ -50,8 +50,13 @@ export const BLOCKING_UNITS = {
   // One question the pass asks about one session.
   'notifications.lookup': 'bytes',
   'notifications.reconcile': 'sessions',
-  // One Harness described whole, with copies of what it offers.
+  // One Harness described whole, with copies of what it offers; its parts, so a slow one names itself: the driver's
+  // state and sign-in, the Host's list of saved services, the options kept for them, and the driver's other reads.
   'hub.describe': 'bytes',
+  'hub.describe.status': 'bytes',
+  'hub.describe.services': 'bytes',
+  'hub.describe.options': 'bytes',
+  'hub.describe.reads': 'bytes',
   'push.list': 'sessions',
   'attachments.sweep': 'rows',
   'search.scan': 'rows',

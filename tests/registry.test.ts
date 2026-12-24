@@ -108,6 +108,17 @@ describe('plugin lifecycle', () => {
     expect(dispose).toHaveBeenCalledOnce()
   })
 
+  it('answers about one plugin as the list does, without describing the others', async () => {
+    const registry = new PluginRegistry()
+    registry.register(plugin(vi.fn()))
+    expect(registry.state('example')).toEqual({ enabled: false })
+    await registry.enable('example')
+    expect(registry.info('example')).toEqual(registry.list().find(item => item.id === 'example'))
+    expect(registry.state('example')).toEqual({ enabled: true })
+    expect(registry.info('missing')).toBeUndefined()
+    expect(registry.state('missing')).toBeUndefined()
+  })
+
   it('keeps the existing provider when replacement activation fails', async () => {
     const registry = new PluginRegistry()
     const previousDispose = vi.fn()

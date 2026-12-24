@@ -2551,6 +2551,7 @@ export class HarnessHub implements Bridge {
       status = 'unavailable'
       statusMessage = '正在启动'
     } else {
+      const read = blockingSection('hub.describe.status')
       try {
         const reported = driver.status?.()
         if (reported) {
@@ -2563,8 +2564,11 @@ export class HarnessHub implements Bridge {
         status = 'unavailable'
         statusMessage = message(error)
       }
+      read()
     }
+    const signIn = blockingSection('hub.describe.status')
     const login = driver.login?.()
+    signIn()
     let catalogue: HarnessInfo['catalogue']
     let serviceOptions: HarnessInfo['serviceOptions']
     let catalogueRead: HarnessInfo['catalogueRead']
@@ -2574,15 +2578,19 @@ export class HarnessHub implements Bridge {
     let quota: HarnessInfo['quota']
     let quotaRead: HarnessInfo['quotaRead']
     try {
+      const reads = blockingSection('hub.describe.reads')
       ownMcp = entry.bridge?.ownMcp?.()
       quota = entry.bridge?.quota?.()
       quotaRead = entry.bridge?.quotaRead?.()
       reported = entry.bridge?.promptCapabilities?.()
       catalogue = entry.bridge?.catalogue?.()
-      const declarations = entry.bridge?.serviceOptions ? this.serviceDeclarations(capabilities) : []
-      if (declarations.length) serviceOptions = entry.bridge!.serviceOptions!(declarations)
       catalogueRead = entry.bridge?.readCatalogue ? entry.bridge.catalogueRead?.() : undefined
       customModels = entry.bridge?.customModels?.()
+      reads()
+      const declarations = entry.bridge?.serviceOptions
+        ? timedSync('hub.describe.services', () => this.serviceDeclarations(capabilities))
+        : []
+      if (declarations.length) serviceOptions = timedSync('hub.describe.options', () => entry.bridge!.serviceOptions!(declarations))
     } catch (error) {
       this.log(`Harness ${driver.id} 的可选项读取失败：${message(error)}`)
     }

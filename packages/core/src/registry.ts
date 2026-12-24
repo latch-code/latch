@@ -976,7 +976,26 @@ export class PluginRegistry implements RuntimeRegistry {
   }
 
   list(): PluginInfo[] {
-    return [...this.entries.values()].map(e => ({
+    return [...this.entries.values()].map(entry => this.describe(entry))
+  }
+
+  /** One plugin as `list` gives it. A caller that asks about one plugin does not have every plugin described for it. */
+  info(id: string): PluginInfo | undefined {
+    const entry = this.entries.get(id)
+    return entry && this.describe(entry)
+  }
+
+  /**
+   * Whether a plugin is registered, and then whether it is enabled and what the Host manages it as: the questions asked
+   * most, many times in one request, answered without listing what any plugin offers.
+   */
+  state(id: string): { enabled: boolean; managed?: PluginInfo['managed'] } | undefined {
+    const entry = this.entries.get(id)
+    return entry && { enabled: entry.enabled, ...(entry.managed ? { managed: entry.managed } : {}) }
+  }
+
+  private describe(e: Entry): PluginInfo {
+    return {
       id: e.plugin.id,
       name: e.plugin.name,
       version: e.plugin.version,
@@ -997,7 +1016,7 @@ export class PluginRegistry implements RuntimeRegistry {
       ],
       ...(e.managed ? { managed: e.managed } : {}),
       ...(e.plugin.settings?.length ? { settings: true as const } : {}),
-    }))
+    }
   }
 
   transports(): Array<{
