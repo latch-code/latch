@@ -49,8 +49,8 @@ import { z } from 'zod'
 import { CommandCache, commandDirectory, commandScope, type CommandCacheEntry } from './command-cache.ts'
 import { harnessPromptSource } from './prompt-source.ts'
 import { terminalResumeCommand, terminalResumeSupported } from './terminal-resume.ts'
-import { lstat, realpath, rm } from 'node:fs/promises'
-import { isAbsolute, join, resolve } from 'node:path'
+import { lstat, realpath } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type {
   AgentBrief,
@@ -317,6 +317,7 @@ import {
   workspaceChanged,
 } from './runtime/errors.ts'
 import { ExternalSessions } from './runtime/external-sessions.ts'
+import { deletesWithoutStart, SessionCleanup } from './runtime/forget.ts'
 import {
   abortable,
   activeAsyncChildren,
@@ -481,8 +482,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readonly compactions = new Map<string, { status: string; summary: string; error?: string }>()
   /** Setup of a task's ACP session; a cancel before session/prompt aborts it instead of killing the process. */
   private readonly attaching = new Map<string, { promise: Promise<Binding>; controller: AbortController }>()
-  /** Background cleanup of removed tasks: session/delete, process stop, temporary directory. */
-  private readonly forgetting = new Map<string, Promise<void>>()
   private readonly inflight = new Map<string, { payloadHash: string; promise: Promise<void> }>()
   private readonly steering = new Map<string, { payloadHash: string; promise: Promise<SteerOutcome> }>()
   private readonly notifications = new SessionNotifications()
@@ -490,7 +489,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   readonly lives = new Map<string, Live>()
   /** Detached processes stopping in the background (separate-store account moves); awaited on `close()`. */
   private readonly stoppingLives = new Set<Live>()
-  private readonly spawning = new Map<string, Promise<Live>>()
+  readonly spawning = new Map<string, Promise<Live>>()
   /** Sessions whose process `warm` is starting: they take no other session's place. */
   private readonly warming = new Set<string>()
   /**
@@ -539,6 +538,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readonly externalSessions: ExternalSessions
   readonly commandReads: CommandReads
   private readonly catalogueReads: CatalogueReads
+  readonly sessionCleanup: SessionCleanup
   /** The plans an agent named by ID in a session's current turn (`plan_update`), in the order it first sent them. */
   private plansById = new Map<string, Map<string, PlanEntry[]>>()
   /**
@@ -610,6 +610,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.externalSessions = new ExternalSessions(this.context, this)
     this.commandReads = new CommandReads(this.context, this)
     this.catalogueReads = new CatalogueReads(this.context, this)
+    this.sessionCleanup = new SessionCleanup(this.context, this)
   }
 
   now(): string {
@@ -873,7 +874,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // What the stopped processes last said is on disk before the driver is closed.
       await Promise.all([...this.traces].map(trace => trace.settled()))
       await Promise.allSettled([...this.creating.values()].map(entry => entry.promise))
-      await Promise.allSettled([...this.forgetting.values()])
+      await Promise.allSettled([...this.sessionCleanup.forgetting.values()])
       await Promise.all(runs.map(run => run.done))
       await Promise.allSettled([...this.inflight.values()].map(entry => entry.promise))
       await Promise.all([...this.runs.values()].map(run => run.done))
@@ -2546,7 +2547,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     // private home of its gateway route goes with that home: nothing is started for it.
     const profile = this.selection.profile
     const privateHome = task.acp.route !== undefined && profile?.gateway?.recordInPrivateHome === true
-    this.forget(
+    this.sessionCleanup.forget(
       sessionId,
       agentSessionIds,
       cwd,
@@ -2554,7 +2555,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         && (deletable === true
           || profile?.deleteMethod !== undefined
           || profile?.deleteCommand !== undefined
-          || this.deletesWithoutStart()
+          || deletesWithoutStart(this.context)
           || (original && task.acp.imported !== undefined)),
       confirmedOf(recorded.acp),
       () => stillListed(this.context, recorded),
@@ -2564,11 +2565,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
     )
   }
 
-  /** Claude's direct wire, allowed to read its store: it deletes a session's record in a reader process, not in `claude`. */
-  private deletesWithoutStart(): boolean {
-    return this.selection.profile?.wire === 'claude' && this.limits.claudeStore
-  }
-
   /**
    * The mode this harness's own CLI is configured to start a session in `cwd` in, read from that CLI's own settings in a
    * reader process that starts no session. Undefined when Latch has no reader for this harness, the read fails or takes
@@ -2576,7 +2572,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
    * that asks. Claude's own settings are the only ones read today (docs/HARNESSES.md#起始档).
    */
   async cliStartMode(cwd: string): Promise<{ mode: string; wider: boolean } | undefined> {
-    if (!this.deletesWithoutStart() || !cwd.startsWith('/')) return undefined
+    if (!deletesWithoutStart(this.context) || !cwd.startsWith('/')) return undefined
     const store = new ClaudeStore(claudeEnvironment(this.context, 'start-mode'), CLI_START_MODE_TIMEOUT_MS)
     const settings = await store.settings(cwd).catch(() => undefined)
     return startModeOf(claudeStartMode(settings, this.profile), this.profile)
@@ -4049,7 +4045,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
    * The binding of the account `id` a session runs as; undefined for this definition itself. One the Host no longer
    * offers (removed, turned off, another preset) refuses, so nothing runs as an account the person took away.
    */
-  private bindingOf(id: string | undefined): AccountBindingRecord | undefined {
+  bindingOf(id: string | undefined): AccountBindingRecord | undefined {
     if (id === undefined || id === this.agent.id) return undefined
     const binding = this.limits.accounts?.binding(id)
     if (!binding || binding.id !== id || binding.presetId !== this.agent.presetId) throw accountUnavailable()
@@ -4192,7 +4188,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /** The launch of a session in `cwd` with the folders it passes, unless it is no longer the one on record. */
-  private async assertLaunch(cwd: string, confirmed: Confirmed, nextMode?: string, preloaded?: ProjectConfig): Promise<Launch> {
+  async assertLaunch(cwd: string, confirmed: Confirmed, nextMode?: string, preloaded?: ProjectConfig): Promise<Launch> {
     assertConfirmed(confirmed)
     const project = preloaded ?? (await projectConfig(this.context, cwd, confirmed.folders))
     const launch = this.currentLaunch(project, confirmed.folders, confirmed.route, confirmed.launchMode, confirmed.account)
@@ -7638,7 +7634,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return `${accountName(this.context, live?.account)} 还没登录。${this.selection.preset?.signIn ?? '按它自己的方式登录后重试。'}`
   }
 
-  private holdIdle(live: Live): void {
+  holdIdle(live: Live): void {
     clearTimeout(live.idleTimer)
     live.idleTimer = undefined
     live.lastUsed = Date.now()
@@ -7753,7 +7749,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (
       this.runs.has(key)
       || this.attaching.has(key)
-      || this.forgetting.has(key)
+      || this.sessionCleanup.forgetting.has(key)
       || this.spawning.has(key)
       || this.holds.has(key)
       || this.checking.has(key)
@@ -7784,29 +7780,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (!isDeepStrictEqual(before, this.savedRules.get(taskId) ?? [])) this.notify(taskId)
   }
 
-  /**
-   * The harness's own folder of each of these sessions, once its process is gone (`HarnessProfile.sessionFolders`): only a
-   * plain directory named by the ID right below the root, whose record names the session's folder.
-   */
-  private async removeSessionFolders(ids: readonly string[], cwd: string): Promise<void> {
-    const folders = this.selection.profile?.sessionFolders
-    if (!folders || !ids.length) return
-    const home = process.env.HOME || loginShellValues().HOME
-    const root = folders.root({ ...(home ? { HOME: home } : {}), ...this.agent.env, ...accountEnvironment(this.agent) })
-    if (!root || !isAbsolute(root)) return
-    const realRoot = await realpath(root).catch(() => undefined)
-    if (!realRoot) return
-    for (const id of ids) {
-      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/u.test(id)) continue
-      const folder = join(realRoot, id)
-      const stats = await lstat(folder).catch(() => undefined)
-      if (!stats?.isDirectory() || (await realpath(folder).catch(() => undefined)) !== folder) continue
-      if (!(await folders.owns(folder, cwd).catch(() => false))) continue
-      await rm(folder, { recursive: true, force: true })
-      this.limits.log(`已删除 ${this.agent.name} 为这个 Latch 会话保存的会话文件夹。`)
-    }
-  }
-
   /** A prompt that starts with one of the harness's own mode commands is never sent (`HarnessProfile.modeCommands`). */
   private assertNoModeCommand(prompt: string): void {
     const named = /^\s*\/(\S+)/u.exec(prompt)?.[1]
@@ -7816,231 +7789,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
       'mode-command-refused',
       `Latch 不转发 /${named}：它在 ${this.agent.name} 里改变权限档位，但不经 ACP 报告，Latch 记录的档位会与实际不符。`,
     )
-  }
-
-  /** ACP's delete, or the harness's own where it offers that instead (`HarnessProfile.deleteMethod`). */
-  deleteMethod(): string {
-    return this.selection.profile?.deleteMethod ?? 'session/delete'
-  }
-
-  /**
-   * Cleans up after a removed task in the background: asks the agent to delete its sessions when it offers that,
-   * starting a process only for the launch on record and only in a project the Host still lists, then stops
-   * the process and removes its TMPDIR. Otherwise, or after a failure, only the agent's own copy is left behind.
-   */
-  private forget(
-    key: string,
-    allSessionIds: readonly string[],
-    cwd: string,
-    deletable: boolean,
-    confirmed: Confirmed,
-    listed: () => Promise<boolean>,
-    privately = false,
-    accountOf: (sessionId: string) => string | undefined = () => confirmed.account,
-  ): void {
-    const profile = this.selection.profile
-    const own = (id: string | undefined) => (id === this.agent.id ? undefined : id)
-    let acpSessionIds = allSessionIds
-    const elsewhere = new Map<string, string[]>()
-    for (const id of allSessionIds) {
-      const account = own(accountOf(id))
-      if (account === own(confirmed.account)) continue
-      // The owner's sessions in a task now running as another account: deleted as the owner, not by its process.
-      const group = account ?? this.agent.id
-      elsewhere.set(group, [...(elsewhere.get(group) ?? []), id])
-    }
-    const work: Promise<void> = (async () => {
-      try {
-        await this.spawning.get(key)?.catch(() => undefined)
-        let live = this.lives.get(key)
-        if (live && (!live.initialized || live.wire.stopping)) {
-          await live.wire.exited
-          live = undefined
-        }
-        for (const [account, ids] of elsewhere) await this.forgetIn(key, account, ids, cwd, privately).catch(() => {})
-        acpSessionIds = acpSessionIds.filter(id => own(accountOf(id)) === own(confirmed.account))
-        if (!acpSessionIds.length) return
-        for (const id of acpSessionIds) {
-          live?.sessions.delete(id)
-          live?.latchMcp?.delete(id)
-        }
-        // Claude's direct wire deletes in a reader process with the session's environment, nothing of the project's
-        // runs: no launch fingerprint, project or command is needed for it.
-        if (!live && this.deletesWithoutStart()) {
-          const store = new ClaudeStore(claudeEnvironment(this.context, key, this.bindingOf(own(confirmed.account))))
-          for (const id of acpSessionIds) {
-            if ((await store.busy(id).catch(() => ({ busy: true }))).busy) continue
-            await store.delete(id, cwd).catch(() => {})
-          }
-          return
-        }
-        if (!live?.capabilities.delete && privately) {
-          if (live) await live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
-          await this.deletePrivately(acpSessionIds, own(confirmed.account))
-          return
-        }
-        if (this.selection.profile?.deleteCommand) {
-          if (live) await live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
-          if (deletable) await this.deleteByCommand(acpSessionIds, own(confirmed.account))
-          return
-        }
-        // Removed from the record after the process is gone, below; no process is started for it.
-        if (this.selection.profile?.removesOwnSessions) return
-        if (
-          live
-            ? !live.capabilities.delete
-            : !deletable
-              || !(await this.assertLaunch(cwd, confirmed).then(
-                () => true,
-                () => false,
-              ))
-        )
-          return
-        // Agents can run code from their working directory, and the other folders they receive, at start-up; a project
-        // the owner removed, or one that lost a session's folder, gets none. Claude's direct wire starts nothing to delete.
-        if (!live && !this.deletesWithoutStart() && !(await listed())) {
-          this.limits.log(
-            `已删除 ${this.agent.name} 会话在 Latch 中的记录。该会话使用的文件夹已不在 Host 的项目列表中，未启动 ${this.agent.name} 删除它自己保存的会话副本。`,
-          )
-          return
-        }
-        const target = live ?? (await this.ensureProcess(key, cwd, confirmed))
-        for (const id of acpSessionIds) {
-          target.sessions.delete(id)
-          target.latchMcp?.delete(id)
-        }
-        if (!target.capabilities.delete) return
-        this.holdIdle(target)
-        // Its subagents' sessions, which deleting the parent leaves, first: the parent is what links them.
-        const children = await this.childSessions(acpSessionIds)
-        await this.deleteAgentSessions(target, [...children, ...acpSessionIds], cwd)
-      } catch {
-        /* Best effort. */
-      } finally {
-        const live = this.lives.get(key)
-        if (live) await live.wire.stop('stop', this.limits.stopGraceMs).catch(() => {})
-        await removeTemporaryDirectory(this.context, tmpDirFor(this.context, key)).catch(() => {})
-        await this.removeSessionFolders(allSessionIds, cwd).catch(() => {})
-        if (this.selection.profile?.removesOwnSessions) await this.removeOwnSessions(allSessionIds, cwd).catch(() => {})
-      }
-    })().finally(() => {
-      if (this.forgetting.get(key) === work) this.forgetting.delete(key)
-    })
-    this.forgetting.set(key, work)
-  }
-
-  /** `session/delete` for each, in the order given; one the agent refuses is said in the Host's log, the rest go on. */
-  private async deleteAgentSessions(target: Live, ids: readonly string[], cwd?: string): Promise<void> {
-    for (const id of ids)
-      await target.wire
-        .request(this.deleteMethod(), this.deleteParams(this.deleteMethod(), id, cwd), Math.min(this.limits.requestTimeoutMs, 10_000))
-        .catch((error: unknown) => {
-          const said = clip(this.redact(message(error)), 300)
-          this.limits.log(`已删除 ${this.agent.name} 会话在 Latch 中的记录；${this.agent.name} 自己保存的一份会话副本没有删除：${said}`)
-        })
-  }
-
-  /**
-   * Native sessions of a removed task kept in another account's store (`AcpRecord.sessionAccounts`), deleted there as
-   * that account: by Claude's store reader, or by a Codex process of that account in a private empty folder. An account
-   * the Host no longer offers keeps them.
-   */
-  private async forgetIn(key: string, account: string, ids: readonly string[], cwd: string, privately: boolean): Promise<void> {
-    let binding: AccountBindingRecord | undefined
-    try {
-      binding = this.bindingOf(account)
-    } catch {
-      this.limits.log(`已删除 ${this.agent.name} 会话在 Latch 中的记录；它在另一个账号里的会话副本没有删除，因为那个账号已不可用。`)
-      return
-    }
-    if (this.deletesWithoutStart()) {
-      const store = new ClaudeStore(claudeEnvironment(this.context, key, binding))
-      for (const id of ids) {
-        if ((await store.busy(id).catch(() => ({ busy: true }))).busy) continue
-        await store.delete(id, cwd).catch(() => {})
-      }
-      return
-    }
-    if (this.selection.profile?.deleteCommand) {
-      await this.deleteByCommand(ids, binding?.id)
-      return
-    }
-    if (privately) await this.deletePrivately(ids, binding?.id)
-  }
-
-  private recordForAccount(binding: AccountBindingRecord | undefined): AgentRecord {
-    if (!binding) return this.agent
-    const { accountDirectory: _dir, sharedSessions: _shared, ...rest } = this.agent
-    return {
-      ...rest,
-      id: binding.id,
-      name: binding.name,
-      presetId: binding.presetId,
-      ...(binding.accountDirectory !== undefined ? { accountDirectory: binding.accountDirectory } : {}),
-      ...(binding.sharedSessions !== undefined ? { sharedSessions: binding.sharedSessions } : {}),
-    }
-  }
-
-  /** Deletes sessions through `HarnessProfile.deleteCommand` in `tmpdir()`, without starting an ACP process in `cwd`. */
-  async deleteByCommand(ids: readonly string[], accountId?: string, quiet = false): Promise<void> {
-    const command = this.selection.profile?.deleteCommand
-    if (!command || !ids.length) return
-    const record = this.recordForAccount(this.bindingOf(accountId))
-    for (const id of ids) {
-      const args = command.args(id)
-      if (!args) continue
-      const result = await runPresetProgram(record, args, {
-        timeoutMs: command.timeoutMs,
-        maxOutput: 16 * 1024,
-        ...(command.env ? { env: command.env } : {}),
-      })
-      if (!quiet && result && result.code !== 0) {
-        this.limits.log(`已删除 ${this.agent.name} 会话在 Latch 中的记录；${this.agent.name} 自己保存的一份会话副本没有删除。`)
-      }
-    }
-  }
-
-  /** The agent's sessions deleted by a process of the current definition in a private empty folder, then stopped. */
-  private async deletePrivately(ids: readonly string[], account?: string): Promise<void> {
-    const key = `delete-${randomUUID()}`
-    const cwd = await makeTemporaryDirectory(this.context, 'delete-')
-    try {
-      const launch = this.currentLaunch(await projectConfig(this.context, cwd), undefined, undefined, undefined, account)
-      const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
-      if (!live.capabilities.delete) return
-      this.enter(this.holds, key)
-      try {
-        await this.deleteAgentSessions(live, ids)
-      } finally {
-        this.leave(this.holds, key)
-      }
-    } finally {
-      await this.discardProcess(key)
-      await removeTemporaryDirectory(this.context, cwd).catch(() => {})
-    }
-  }
-
-  /** What a delete request carries: the session, and the folder it was opened in for a harness that wants it (Qwen Code). */
-  deleteParams(method: string, sessionId: string, cwd: string | undefined): Record<string, string> {
-    return method !== 'session/delete' && this.selection.profile?.deleteWithFolder && cwd !== undefined ? { sessionId, cwd } : { sessionId }
-  }
-
-  /** The subagent sessions of these, from the harness's record (`childSessionsInRecord`); none without the Host's read. */
-  private async childSessions(sessionIds: readonly string[]): Promise<string[]> {
-    const profile = this.selection.profile
-    const read = this.limits.storeAccess?.childSessions
-    if (!profile?.childSessionsInRecord || !read || !sessionIds.length) return []
-    return read({ presetId: profile.presetId, sessionIds, inherited: storeEnvironment(this.context) }).catch(() => [])
-  }
-
-  /** The record of sessions Latch opened, removed by the Host for a harness that cannot delete one (`removesOwnSessions`). */
-  async removeOwnSessions(sessionIds: readonly string[], cwd: string): Promise<void> {
-    const profile = this.selection.profile
-    const remove = this.limits.storeAccess?.removeSession
-    const command = this.agent.confirmedCommand ?? resolveCommand(this.agent.command)
-    if (!profile?.removesOwnSessions || !remove || !command) return
-    const inherited = storeEnvironment(this.context)
-    for (const sessionId of sessionIds) await remove({ presetId: profile.presetId, sessionId, cwd, command, inherited }).catch(() => false)
   }
 
   /** Stops the process started for a session that was never recorded, and removes its temporary directory. */
