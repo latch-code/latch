@@ -2231,9 +2231,13 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(lightTaskA.summary.worktrees).toBeUndefined()
 
       // 2. Entering a coding scenario: Agents emit `[[LATCH_ENTER_WORKTREE]]`, seamlessly provisioning isolated 2-repo worktrees!
+      // The request is longer than the clip earlier history gets: the session that restarts in the worktree is the one
+      // that writes the code, so it has to read all of it too.
+      const longSpec = `${'评测算法的改动细则：逐项对齐新的评分口径。'.repeat(80)}最后一条：结果写回 summary.json。`
+      expect(longSpec.length).toBeGreaterThan(1_200)
       const postRes = await owner.request(`agent-rooms/${roomId}/messages`, {
         method: 'POST',
-        body: { requestId: randomUUID(), text: '@专业 Reviewer @专业架构师 请在各自独立工作树里修改评测算法' },
+        body: { requestId: randomUUID(), text: `@专业 Reviewer @专业架构师 请在各自独立工作树里修改评测算法。${longSpec}` },
       })
       expect(postRes.status).toBe(201)
 
@@ -2263,6 +2267,8 @@ describe('Host Agent Chat Rooms integration', () => {
       // 3. Subsequent follow-up turn reuses the member's active isolated worktree session without creating extra worktrees.
       const sidA = settled.members.find(m => m.agentId === reviewerId)!.sessionId!
       expect(sidA).not.toBe(lightSidA)
+      const worktreePrompt = (await owner.json<TaskDetail>(`tasks/${sidA}`)).messages.find(m => m.role === 'user')!.text
+      expect(worktreePrompt).toContain('最后一条：结果写回 summary.json。')
       const followRes = await owner.request(`agent-rooms/${roomId}/messages`, {
         method: 'POST',
         body: { requestId: randomUUID(), text: '@专业 Reviewer 再确认一下边界条件' },
@@ -3813,4 +3819,128 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(quiet.room.consecutiveBotTurns).toBe(0)
     },
   )
+
+  it('shows a member what its peers said beside it, and keeps a chosen pause when a turn fails', SLOW, async () => {
+    const host = await startTestHost({ demo: false })
+    hosts.push(host)
+    const owner = await host.enroll({ listener: 'unix' })
+
+    const coderGate = join(host.root, 'coder-gate')
+    const coderReplies = join(host.root, 'coder-replies.json')
+    await writeFile(
+      coderReplies,
+      JSON.stringify([
+        // Settles after 老周, whose message sits later in the room.
+        { text: '小满的排查结论：问题出在缓存失效的顺序。', until: coderGate },
+        { error: 'upstream temporary failure' },
+        '小满重试成功，@老周 请接着复核。',
+      ]),
+    )
+    const reviewerReplies = join(host.root, 'reviewer-replies.json')
+    await writeFile(reviewerReplies, JSON.stringify(['老周第一轮：先看了接口层。', '老周第二轮：结合小满的结论看完了。']))
+    for (const [id, name, queue] of [
+      ['coder-acp', 'Coder ACP', coderReplies],
+      ['reviewer-acp', 'Reviewer ACP', reviewerReplies],
+    ] as const) {
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: { id, name, command: process.execPath, args: [FAKE_ACP_AGENT], env: { FAKE_ACP_REPLY_QUEUE: queue } },
+          })
+        ).status,
+      ).toBe(201)
+    }
+    const createAgent = async (name: string, harnessId: string) => {
+      const res = await owner.request('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name,
+          description: `${name}的职责`,
+          harnessId,
+          mode: 'agent',
+          instructions: `你是${name}。`,
+          skills: [],
+        },
+      })
+      expect(res.status).toBeLessThan(300)
+      const body = (await res.json()) as { id?: string; agent?: { id: string } }
+      return body.id ?? body.agent!.id
+    }
+    const xiaomanId = await createAgent('小满', 'coder-acp')
+    const laozhouId = await createAgent('老周', 'reviewer-acp')
+    const created = await owner.request('agent-rooms', {
+      method: 'POST',
+      body: { requestId: randomUUID(), title: '并行阅读房', memberIds: [xiaomanId, laozhouId], autoRelay: true, relayLimit: 4 },
+    })
+    expect(created.status).toBe(201)
+    const roomId = ((await created.json()) as { room: AgentRoomDetail }).room.room.id
+    const post = async (text: string) => {
+      const res = await owner.request(`agent-rooms/${roomId}/messages`, { method: 'POST', body: { requestId: randomUUID(), text } })
+      expect(res.status).toBe(201)
+    }
+    const room = () => owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+    const by = (detail: AgentRoomDetail, agentId: string) =>
+      detail.messages.filter(m => m.author.kind === 'agent' && m.author.agentId === agentId)
+    const idle = (detail: AgentRoomDetail) => (detail.room.activeSpeakers?.length ?? 0) === 0
+
+    // 1. Both start on the person's message. 老周 settles first; 小满, whose message sits before 老周's, settles after.
+    await post('@小满 @老周 各自先看一下')
+    await waitFor<AgentRoomDetail>(async () => {
+      const d = await room()
+      return by(d, laozhouId).some(m => m.status === 'completed') && by(d, xiaomanId).some(m => m.status === 'running') ? d : undefined
+    })
+    await writeFile(coderGate, '')
+    const firstRound = await waitFor<AgentRoomDetail>(async () => {
+      const d = await room()
+      return idle(d) && by(d, xiaomanId).some(m => m.status === 'completed') ? d : undefined
+    })
+    const order = firstRound.messages.filter(m => m.author.kind === 'agent').map(m => (m.author.kind === 'agent' ? m.author.agentId : ''))
+    expect(order).toEqual([xiaomanId, laozhouId])
+
+    // 老周's next turn is sent what it has not read: 小满's conclusion and the new message, not its own reply again.
+    await post('@老周 结合小满的结论继续')
+    const secondRound = await waitFor<AgentRoomDetail>(async () => {
+      const d = await room()
+      return idle(d) && by(d, laozhouId).filter(m => m.status === 'completed').length === 2 ? d : undefined
+    })
+    const laozhouSession = secondRound.members.find(m => m.agentId === laozhouId)!.sessionId!
+    const prompts = (await owner.json<TaskDetail>(`tasks/${laozhouSession}`)).messages.filter(m => m.role === 'user').map(m => m.text)
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1]).toContain('新消息')
+    expect(prompts[1]).toContain('小满的排查结论：问题出在缓存失效的顺序。')
+    expect(prompts[1]).toContain('结合小满的结论继续')
+    expect(prompts[1]).not.toContain('老周第一轮：先看了接口层。')
+
+    // 2. The person pauses auto-reply, then a turn fails: the failure is raised, and the pause is still theirs.
+    const paused = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}/control`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), action: 'pause' },
+    })
+    expect(paused.room).toMatchObject({ autoRelay: false })
+    expect(paused.room.pausedReason).toBeUndefined()
+    await post('@小满 暂停期间再跑一次')
+    const failed = await waitFor<AgentRoomDetail>(async () => {
+      const d = await room()
+      return idle(d) && by(d, xiaomanId).some(m => m.status === 'failed') ? d : undefined
+    })
+    expect(failed.room.autoRelay).toBe(false)
+    expect(failed.room.pausedReason).toBeUndefined()
+    const snapshot = await owner.json<AppSnapshot>('snapshot')
+    expect(snapshot.agentRooms?.find(r => r.id === roomId)?.attention?.kind).toBe('failed')
+
+    // Their next message, sent before the failure is opened anywhere, does not switch relays back on.
+    await post('@小满 再试一次')
+    const retried = await waitFor<AgentRoomDetail>(async () => {
+      const d = await room()
+      return idle(d) && by(d, xiaomanId).filter(m => m.status === 'completed').length === 2 ? d : undefined
+    })
+    expect(by(retried, xiaomanId).at(-1)!.mentions).toEqual([laozhouId])
+    await new Promise(resolve => setTimeout(resolve, 800))
+    const settled = await room()
+    expect(settled.room.autoRelay).toBe(false)
+    expect(settled.room.pausedReason).toBeUndefined()
+    expect(by(settled, laozhouId)).toHaveLength(2)
+  })
 })

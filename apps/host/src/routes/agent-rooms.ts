@@ -522,6 +522,32 @@ interface DeferredRelay {
   caller: DeviceCaller
 }
 
+/**
+ * The message that started a turn, which the prompt sends whole: a hand-off, a retried message, or the person's newest
+ * message. One rule for a first start and for the restart in a worktree, so neither clips what the other sent whole.
+ */
+function turnTrigger(
+  room: AgentRoomRecord,
+  messageId: string,
+  history: readonly AgentRoomMessage[],
+  turn: { isRelay: boolean; forceFullPrompt?: boolean | undefined },
+): { trigger: AgentRoomMessage; triggerKind: 'relay' | 'retry' | 'latest' } | undefined {
+  const triggerKind = turn.isRelay ? 'relay' : turn.forceFullPrompt ? 'retry' : 'latest'
+  const triggerId = room.messages.find(m => m.id === messageId)?.triggerMessageId
+  const trigger = triggerId ? history.find(m => m.id === triggerId) : undefined
+  if (!trigger || (triggerKind === 'latest' && trigger.author.kind !== 'person')) return undefined
+  return { trigger, triggerKind }
+}
+
+/**
+ * What a failure adds to the room: relays wait until the person has looked. A pause the person chose already holds
+ * them and carries no reason; writing one here would let their next message end the pause they asked for. The failed
+ * message itself still raises the room's attention (`unseenRoomFailures`).
+ */
+function failurePause(current: Pick<AgentRoomRecord, 'autoRelay' | 'pausedReason'>): { pausedReason?: 'error' } {
+  return current.autoRelay === false && !current.pausedReason ? {} : { pausedReason: 'error' }
+}
+
 export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRouteDeps): AgentRoomRoutes {
   const { recheck, limits, audited, actorOf, hub, now } = context
   /** Concurrent active runs per room (`roomId -> agentId -> ActiveRun`) for true parallel execution. */
@@ -1067,10 +1093,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       })
       const { recipient, roster, names } = resolveRosterForPrompt(run.caller, room, run.agentId)
       const historyWithoutPlaceholders = room.messages.filter(m => !ctx.placeholderIds.has(m.id))
-      const triggerId = ctx.isRelay || ctx.forceFullPrompt ? room.messages.find(m => m.id === run.messageId)?.triggerMessageId : undefined
-      const trigger = triggerId ? historyWithoutPlaceholders.find(m => m.id === triggerId) : undefined
       const prompt = buildRoomTurnPrompt({
-        ...(trigger ? { trigger } : {}),
+        ...turnTrigger(room, run.messageId, historyWithoutPlaceholders, ctx),
         room,
         ...(projectName ? { projectName } : {}),
         worktreeState: 'active',
@@ -1198,7 +1222,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             const inCurrentRound = msgIdx > lastPersonIdx
             return {
               ...current,
-              ...(inCurrentRound ? { pausedReason: 'error' as const } : {}),
+              ...(inCurrentRound ? failurePause(current) : {}),
               messages: current.messages.map(msg =>
                 msg.id === run.messageId
                   ? {
@@ -1333,10 +1357,12 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           const inCurrentRound = msgIdx > lastPersonIdx
           return {
             ...current,
-            ...(msgStatus === 'failed' && inCurrentRound ? { pausedReason: 'error' as const } : {}),
+            ...(msgStatus === 'failed' && inCurrentRound ? failurePause(current) : {}),
             // Staying silent on a hand-off gives its relay slot back, so "nothing to add" never eats the limit.
             ...(silent && run.relayDepth > 0 ? { consecutiveBotTurns: Math.max(0, current.consecutiveBotTurns - 1) } : {}),
-            members: current.members.map(m => (m.agentId === run.agentId ? { ...m, lastSeenMessageId: run.messageId } : m)),
+            // The member's cursor stays where its launch put it: the last message it was sent. Moving it to its own
+            // reply would skip what peers that started beside it settled in the meantime, since their messages sit
+            // before this one in the room.
             messages: current.messages.map(msg =>
               msg.id === run.messageId
                 ? {
@@ -1402,7 +1428,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         recheck(run.caller, 'run')
         deps.agentAccess(run.caller, true)
       } catch {
-        await store.update(run.roomId, current => ({ ...current, autoRelay: false, pausedReason: 'error' }))
+        await store.update(run.roomId, current => ({ ...current, autoRelay: false, ...failurePause(current) }))
         deps.notifyChanged()
         return
       }
@@ -1521,21 +1547,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         isRelay: true,
         relayDepth: run.relayDepth + 1,
       }).catch(async error => {
-        await store
-          .update(run.roomId, current => ({
-            ...current,
-            pausedReason: 'error',
-            messages: [
-              ...current.messages,
-              {
-                id: newRoomMessageId(),
-                at: new Date(now()).toISOString(),
-                author: { kind: 'system' },
-                text: `自动接力未能唤醒下位成员：${error instanceof Error ? error.message : String(error)}`,
-              },
-            ],
-          }))
-          .catch(() => {})
+        await store.update(run.roomId, current => relayFailed(current, error)).catch(() => {})
         deps.notifyChanged()
       })
     } finally {
@@ -1569,8 +1581,32 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         caller: next.caller,
         isRelay: true,
         relayDepth: next.relayDepth,
-      }).catch(() => {}),
+      }).catch(async error => {
+        // Said in the room like a hand-off that failed at once: a member that cannot start must not fail silently.
+        await deps
+          .store()
+          .update(run.roomId, current => relayFailed(current, error))
+          .catch(() => {})
+        deps.notifyChanged()
+      }),
     )
+  }
+
+  /** The room after a hand-off that could not start its member: the reason as a system line, and relays held. */
+  function relayFailed(current: AgentRoomRecord, error: unknown): AgentRoomRecord {
+    return {
+      ...current,
+      ...failurePause(current),
+      messages: [
+        ...current.messages,
+        {
+          id: newRoomMessageId(),
+          at: new Date(now()).toISOString(),
+          author: { kind: 'system' },
+          text: `自动接力未能唤醒下位成员：${error instanceof Error ? error.message : String(error)}`,
+        },
+      ],
+    }
   }
 
   interface LocalPlaceholderPlan {
@@ -1752,8 +1788,10 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         if (sessionId && member.lastSeenMessageId && !input.forceFullPrompt) {
           const seenIdx = historyWithoutPlaceholders.findIndex(m => m.id === member.lastSeenMessageId)
           if (seenIdx >= 0) {
+            // Everything after what this member was last sent, without its own replies, which its session wrote.
             const delta = historyWithoutPlaceholders
               .slice(seenIdx + 1)
+              .filter(m => !(m.author.kind === 'agent' && m.author.agentId === plan.agentId))
               .filter(m => m.text.trim().length > 0 || (m.attachments?.length ?? 0) > 0)
             if (delta.length > 0) {
               promptMode = 'delta'
@@ -1765,14 +1803,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         const worktreeState: 'none' | 'deferred' | 'active' = sessionInWorktree ? 'active' : worktreeCapable ? 'deferred' : 'none'
         run.canUpgradeWorktree = worktreeState === 'deferred'
 
-        // The message that started this turn is always sent whole: a hand-off, a retried message, or the person's
-        // newest message. Earlier history stays clipped per message.
-        const triggerKind: 'relay' | 'retry' | 'latest' = input.isRelay ? 'relay' : input.forceFullPrompt ? 'retry' : 'latest'
-        const triggerId = room.messages.find(m => m.id === plan.msgId)?.triggerMessageId
-        const triggerCandidate = triggerId ? historyWithoutPlaceholders.find(m => m.id === triggerId) : undefined
-        const trigger = triggerKind === 'latest' && triggerCandidate?.author.kind !== 'person' ? undefined : triggerCandidate
+        // The message that started this turn is always sent whole. Earlier history stays clipped per message.
         const prompt = buildRoomTurnPrompt({
-          ...(trigger ? { trigger, triggerKind } : {}),
+          ...turnTrigger(room, plan.msgId, historyWithoutPlaceholders, input),
           room,
           ...(projectName ? { projectName } : {}),
           worktreeState,
@@ -1923,7 +1956,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               const inCurrentRound = msgIdx > lastPersonIdx
               return {
                 ...current,
-                ...(inCurrentRound ? { pausedReason: 'error' as const } : {}),
+                ...(inCurrentRound ? failurePause(current) : {}),
                 members: lost
                   ? current.members.map(member => {
                       if (member.agentId !== plan.agentId || member.sessionId !== plan.existingSessionId) return member
@@ -2669,7 +2702,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               await store
                 .update(roomId, current => ({
                   ...current,
-                  pausedReason: 'error',
+                  ...failurePause(current),
                   messages: [
                     ...current.messages,
                     {
@@ -2965,6 +2998,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             await Promise.allSettled(stopIds.map(sid => deps.cancelSession(caller, sid, res)))
           }
           const stoppedMsgIds = new Set(runsToStop.map(r => r.messageId))
+          const stoppedText = new Map(runsToStop.map(r => [r.messageId, r.liveText?.trim() ?? '']))
 
           const updated = await store.update(roomId, (record, at) => {
             let members = [...record.members]
@@ -3030,7 +3064,12 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                   ? record.messages.map(m => {
                       let next = m
                       if (stoppedMsgIds.has(next.id)) {
-                        next = { ...next, status: 'cancelled' as const, text: next.text || '（已停止）' }
+                        const written = stoppedText.get(next.id)
+                        next = {
+                          ...next,
+                          status: 'cancelled' as const,
+                          text: next.text || (written ? `${written}\n\n（已停止）` : '（已停止）'),
+                        }
                       }
                       if (
                         next.remoteDispatch
@@ -3645,6 +3684,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             ? `已将 @${info.name} 的权限调整为 ${resolved.modeLabel ?? body.mode}`
             : `已更新 @${info.name} 的 Harness 配置`
         const cancelledNote = harnessChanged ? '（已更换 Harness，请重试）' : '（已调整权限，请重试）'
+        // What the member had written before the switch stopped it stays readable, as on a stop or an interruption.
+        const runningText = running?.liveText?.trim() ?? ''
 
         const updated = await store.update(roomId, (record, at) => ({
           ...record,
@@ -3664,7 +3705,13 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           messages: [
             ...(running
               ? record.messages.map(m =>
-                  m.id === running.messageId ? { ...m, status: 'cancelled' as const, text: m.text || cancelledNote } : m,
+                  m.id === running.messageId
+                    ? {
+                        ...m,
+                        status: 'cancelled' as const,
+                        text: m.text || (runningText ? `${runningText}\n\n${cancelledNote}` : cancelledNote),
+                      }
+                    : m,
                 )
               : record.messages),
             {
