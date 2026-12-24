@@ -47,15 +47,13 @@ import {
   type AgentAsk,
 } from './questions.ts'
 import { randomUUID } from 'node:crypto'
-import { realpathSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { CommandCache, commandDirectory, commandDirectoryNow, commandScope, type CommandCacheEntry } from './command-cache.ts'
 import { harnessPromptSource } from './prompt-source.ts'
 import { terminalResumeCommand, terminalResumeSupported } from './terminal-resume.ts'
 import { lstat, realpath, rm } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { isAbsolute, join, resolve, sep } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type {
   AgentBrief,
@@ -182,7 +180,7 @@ import { ConnectionClosed, ConnectionStopping, isRecord, RequestTimeout, type Ex
 import { ForkRefused, type AgentWire } from './wires/types.ts'
 import { accountEnvironment, agentEnvironment, assertAccountWorkspace } from './environment.ts'
 import { loginShellValues } from './login-shell.ts'
-import { ClaudeStore, claudeConfigDir } from './claude-store.ts'
+import { ClaudeStore } from './claude-store.ts'
 import {
   append,
   blockText,
@@ -237,7 +235,6 @@ import type {
   SubagentCallAction,
   ToolDenial,
 } from './profiles/index.ts'
-import type { HistoryImportRule } from './profiles/types.ts'
 import type { ProjectConfig } from './project-config.ts'
 import {
   AUTH_STATUS_METHOD,
@@ -269,7 +266,6 @@ import {
   tokensUpdate,
   type TurnTokens,
   PROTOCOL_VERSION,
-  sessionList,
   RPC,
   RpcError,
   sessionMessage,
@@ -310,23 +306,8 @@ import {
   type Child,
   type SubagentUpdate,
 } from './subagents.ts'
-import {
-  adoptedMessages,
-  captured,
-  captureUpdate,
-  historyNotSupported,
-  historyVersionUnchecked,
-  rowGranted,
-  sessionGranted,
-  sessionUnlisted,
-  isBusy,
-  LIST_MAX,
-  LIST_MS,
-  LOAD_MS,
-  newCapture,
-  sessionBusy,
-} from './history.ts'
-import { listPiSessions, piProjectTrust, readPiHeader, readPiSession, type PiPlace } from './pi-store.ts'
+import { captureUpdate } from './history.ts'
+import { piProjectTrust } from './pi-store.ts'
 import {
   readAntigravityParentSize,
   readAntigravityParentSubagents,
@@ -342,7 +323,7 @@ import type { AccountBindingRecord, AgentHealth, AgentRecord, ResolvedOptions } 
 import { Telemetry, type ProcessPurpose } from './telemetry.ts'
 import { ProtocolTrace } from './wires/trace.ts'
 import { assertVersion, compareVersions, knownVersion } from './version.ts'
-import { accountName, expectedMode, harnessName, isModeOption, modeOption, modeTier, type RuntimeContext } from './runtime/context.ts'
+import { accountName, expectedMode, isModeOption, modeOption, modeTier, type RuntimeContext } from './runtime/context.ts'
 import {
   accountUnavailable,
   agentErrorText,
@@ -352,12 +333,11 @@ import {
   message,
   nativeHistoryRejected,
   notAccepted,
-  outsideProject,
   permissionDrift,
-  scopeUnavailable,
   steerUnknown,
   workspaceChanged,
 } from './runtime/errors.ts'
+import { ExternalSessions } from './runtime/external-sessions.ts'
 import {
   abortable,
   activeAsyncChildren,
@@ -452,7 +432,6 @@ import {
   READ_TIMEOUT_MS,
   SESSION_OPENINGS,
   STEER_TIMEOUT_MS,
-  TASK_ID,
   TOOL_SETTLE_MS,
   UNRECOGNIZED_METHOD_LIMIT,
   UNRECOGNIZED_METHODS,
@@ -464,7 +443,6 @@ import {
   type Binding,
   type Confirmed,
   type DetailStaticFields,
-  type ExternalLoad,
   type Launch,
   type Live,
   type ModeChange,
@@ -529,10 +507,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readonly compactions = new Map<string, { status: string; summary: string; error?: string }>()
   /** Setup of a task's ACP session; a cancel before session/prompt aborts it instead of killing the process. */
   private readonly attaching = new Map<string, { promise: Promise<Binding>; controller: AbortController }>()
-  /** Earlier agent sessions loaded for a preview, by load ID, each on a process held for it. */
-  private readonly external = new Map<string, ExternalLoad>()
-  /** Adoptions in progress, by the session ID the Host chose. */
-  private readonly adopting = new Map<string, { agentSessionId: string; promise: Promise<Adopted> }>()
   /** Background cleanup of removed tasks: session/delete, process stop, temporary directory. */
   private readonly forgetting = new Map<string, Promise<void>>()
   private readonly inflight = new Map<string, { payloadHash: string; promise: Promise<void> }>()
@@ -594,6 +568,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readonly proposals: Proposals
   private readonly quotaReads: QuotaReads
   private readonly ownMcpReads: OwnMcpReads
+  private readonly externalSessions: ExternalSessions
   /** The plans an agent named by ID in a session's current turn (`plan_update`), in the order it first sent them. */
   private plansById = new Map<string, Map<string, PlanEntry[]>>()
   /**
@@ -662,6 +637,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.proposals = new Proposals(this.context, this)
     this.quotaReads = new QuotaReads(this.context, this)
     this.ownMcpReads = new OwnMcpReads(this.context, this)
+    this.externalSessions = new ExternalSessions(this.context, this)
   }
 
   now(): string {
@@ -1623,12 +1599,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /** Its options come from a wire of Latch's own, whose `latch/…` marks (a greyed mode) Latch shows. */
-  private latchMarks(): boolean {
+  latchMarks(): boolean {
     return this.selection.profile?.wire === 'codex'
   }
 
   /** Options of the harness's own that Latch never reads, offers or sets (`HarnessProfile.hiddenConfig`). */
-  private hiddenConfig(): readonly string[] {
+  hiddenConfig(): readonly string[] {
     return this.selection.profile?.hiddenConfig ?? []
   }
 
@@ -1698,32 +1674,6 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   // ---- earlier sessions of the agent ------------------------------------------------------------------------------
 
-  private assertHistoryImport(): void {
-    const profile = this.selection.profile
-    // pi's wire answers no session/list or session/load: Latch reads pi's files, only where the Host lets it. Claude's
-    // direct wire reads Claude's store only where the Host lets it.
-    if (!profile?.historyImport || (profile.wire === 'pi' && !this.piPlace()) || (profile.wire === 'claude' && !this.limits.claudeStore))
-      throw historyNotSupported(this.agent.name)
-  }
-
-  /**
-   * What pi reads its agent directory and session store from in a process Latch starts (`agentEnvironment`), with the
-   * home the start script named; undefined in a Host that may not read CLI stores, or for another wire.
-   */
-  private piPlace(): PiPlace | undefined {
-    const home = this.limits.cliStore?.home
-    const uid = process.getuid?.()
-    if (this.selection.profile?.wire !== 'pi' || !home || uid === undefined) return undefined
-    const env = agentEnvironment({
-      resolvedCommand: resolveCommand(this.agent.command) ?? this.agent.command,
-      profile: this.profile,
-      definitionEnv: this.agent.env,
-      account: this.agent,
-      sessionTmpDir: tmpRoot(this.context),
-    })
-    return { env, home, uid }
-  }
-
   private antigravityPlace(task: AcpTask): AntigravityStorePlace | undefined {
     const home = this.limits.cliStore?.home
     const uid = process.getuid?.()
@@ -1731,434 +1681,28 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return { home, uid, args: this.agent.args, redact: this.redact }
   }
 
-  /** pi's sessions in the projects the Host lists, from Latch's own reads of pi's files: no pi process runs. */
-  private async listPiExternal(place: PiPlace): Promise<ExternalSessionList> {
-    const roots = (this.options.projects?.() ?? []).flatMap(project => (project.folders[0] ? [project.folders[0].path] : []))
-    const listed = await listPiSessions(place, roots, LIST_MAX)
-    return {
-      sessions: listed.sessions.map(row => ({
-        agentSessionId: row.path,
-        cwd: row.cwd,
-        ...(row.title ? { title: clip(this.redact(row.title.replace(/\s+/gu, ' ').trim()), 200) } : {}),
-        updatedAt: row.updatedAt,
-      })),
-      truncated: listed.truncated,
-    }
+  listExternalSessions(): Promise<ExternalSessionList> {
+    return this.externalSessions.listExternalSessions()
   }
 
-  /**
-   * One pi session read from its file for its preview, without pi: the file must be pi's, of this folder, and the
-   * replay is what pi's branch holds. Opening it in pi waits for the session's first turn, after its adoption.
-   */
-  private async loadPiExternal(place: PiPlace, input: ExternalSessionPlace): Promise<ExternalSessionLoad> {
-    const { real: cwd, scope } = await this.externalScope(input)
-    const read = await readPiHeader(input.agentSessionId, place.uid)
-    if (!read || resolve(read.cwd) !== resolve(input.cwd)) throw sessionUnlisted(harnessName(this.context))
-    const replay = await readPiSession(input.agentSessionId, place.uid, read.cwd)
-    if (!replay)
-      throw new AppError(409, 'history-session-changed', `${harnessName(this.context)} 的这个会话文件读不懂或太大，Latch 没有加载。`)
-    const launch = this.currentLaunch(await projectConfig(this.context, cwd, scope.passed), scope.passed)
-    const capture = newCapture(input.agentSessionId)
-    for (const item of replay.updates) captureUpdate(capture, item.update, item.at, this.redact)
-    const loadId = `load-${randomUUID()}`
-    const load: ExternalSessionLoad = {
-      loadId,
-      ...captured(capture, this.now(), this.redact),
-      ...(replay.model ? { model: clip(this.redact(replay.model), 200) } : {}),
-      useUnknown: true,
-    }
-    this.external.set(loadId, { key: `history-${loadId}`, place: structuredClone(input), scope, launch, load })
-    return structuredClone(load)
+  loadExternalSession(place: ExternalSessionPlace): Promise<ExternalSessionLoad> {
+    return this.externalSessions.loadExternalSession(place)
   }
 
-  /** The profile's own conditions on bringing sessions in, when it has any. */
-  private historyRule(): HistoryImportRule | undefined {
-    const rule = this.selection.profile?.historyImport
-    return typeof rule === 'object' ? rule : undefined
+  closeExternalSession(loadId: string): Promise<void> {
+    return this.externalSessions.closeExternalSession(loadId)
   }
 
-  /** A process that may list and load: it advertises both, in a version the profile's rule covers. */
-  private assertHistoryProcess(live: Live): void {
-    if (!live.capabilities.list || !live.capabilities.load) throw historyNotSupported(this.agent.name)
-    const rule = this.historyRule()
-    if (rule?.version !== undefined && !(live.agentVersion && new RegExp(rule.version, 'u').test(live.agentVersion)))
-      throw historyVersionUnchecked(this.agent.name, live.agentVersion && clip(this.redact(live.agentVersion), 64))
-  }
-
-  /**
-   * For a harness whose load stores the folders it is given as the session's own grants: the session's row read again,
-   * by its directory, on the process about to load it. Refused when it holds grants or is not listed any more, so the
-   * load that follows changes nothing the session stores.
-   */
-  private async assertUngranted(live: Live, place: ExternalSessionPlace): Promise<void> {
-    if (this.historyRule()?.grants !== 'refuse') return
-    const deadline = Date.now() + LIST_MS
-    let cursor: string | undefined
-    for (let seen = 0, pages = 0; seen < LIST_MAX && pages < LIST_MAX; pages++) {
-      const left = deadline - Date.now()
-      if (left <= 0) break
-      const page = sessionList.safeParse(
-        await live.wire.request(
-          'session/list',
-          { cwd: place.cwd, ...(cursor ? { cursor } : {}) },
-          Math.min(left, this.limits.requestTimeoutMs),
-          this.lifetime.signal,
-        ),
-      )
-      if (!page.success) throw new AppError(502, 'agent-protocol', `${this.agent.name} 的会话列表无效`)
-      const row = page.data.sessions.find(item => item.sessionId === place.agentSessionId)
-      if (row) {
-        if (rowGranted(row.additionalDirectories)) throw sessionGranted(harnessName(this.context))
-        return
-      }
-      seen += page.data.sessions.length
-      if (!page.data.nextCursor || cursor === page.data.nextCursor) break
-      cursor = page.data.nextCursor
-    }
-    throw sessionUnlisted(harnessName(this.context))
-  }
-
-  /** The agent's sessions with what it reports of them, from a process in a private empty folder that only lists. */
-  async listExternalSessions(): Promise<ExternalSessionList> {
-    await this.ready()
-    this.assertOpen()
-    this.assertHistoryImport()
-    const pi = this.piPlace()
-    if (pi) return this.listPiExternal(pi)
-    const key = `history-list-${randomUUID()}`
-    const cwd = await makeTemporaryDirectory(this.context, 'history-')
-    try {
-      const launch = this.currentLaunch(await projectConfig(this.context, cwd))
-      const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
-      this.enter(this.holds, key)
-      try {
-        this.assertHistoryProcess(live)
-        const skipGranted = this.historyRule()?.grants === 'refuse'
-        const deadline = Date.now() + LIST_MS
-        const sessions: ExternalSessionList['sessions'] = []
-        const withheld: NonNullable<ExternalSessionList['withheld']> = []
-        let cursor: string | undefined
-        let truncated = false
-        // Even pages containing only unreadable rows must not let a broken cursor spin until the deadline.
-        for (let pages = 1; ; pages++) {
-          const left = deadline - Date.now()
-          if (left <= 0) {
-            truncated = true
-            break
-          }
-          let result: unknown
-          try {
-            // No `cwd`: an agent may match it exactly, and the Host filters by the project's folders itself.
-            result = await live.wire.request(
-              'session/list',
-              cursor ? { cursor } : {},
-              Math.min(left, this.limits.requestTimeoutMs),
-              this.lifetime.signal,
-            )
-          } catch (error) {
-            if (error instanceof RequestTimeout && sessions.length) {
-              truncated = true
-              break
-            }
-            throw error
-          }
-          const page = sessionList.safeParse(result)
-          if (!page.success) throw new AppError(502, 'agent-protocol', `${this.agent.name} 的会话列表无效`)
-          for (const row of page.data.sessions) {
-            if (sessions.length >= LIST_MAX) {
-              truncated = true
-              break
-            }
-            // Not offered: loading it would rewrite the grants it stores.
-            if (skipGranted && rowGranted(row.additionalDirectories)) {
-              if (withheld.length < LIST_MAX) withheld.push({ cwd: row.cwd })
-              continue
-            }
-            sessions.push({
-              agentSessionId: row.sessionId,
-              cwd: row.cwd,
-              ...(row.title ? { title: clip(this.redact(row.title), 200) } : {}),
-              ...(row.updatedAt ? { updatedAt: row.updatedAt } : {}),
-            })
-          }
-          if (!page.data.nextCursor) break
-          if (sessions.length >= LIST_MAX || pages >= LIST_MAX || page.data.nextCursor === cursor) {
-            truncated = true
-            break
-          }
-          cursor = page.data.nextCursor
-        }
-        return { sessions, truncated, ...(withheld.length ? { withheld } : {}) }
-      } catch (error) {
-        throw this.publicError(error, live)
-      } finally {
-        this.leave(this.holds, key)
-      }
-    } finally {
-      await this.discardProcess(key)
-      await removeTemporaryDirectory(this.context, cwd).catch(() => {})
-    }
-  }
-
-  /**
-   * Where an earlier session may be loaded: its directory at or below the primary folder of a project the Host lists,
-   * with the project's other folders as a new session of that project would pass them.
-   */
-  private async externalScope(place: ExternalSessionPlace): Promise<{ cwd: string; real: string; scope: Scope }> {
-    if (typeof place.cwd !== 'string' || !isAbsolute(place.cwd) || place.cwd.includes('\0')) throw outsideProject()
-    const project = this.options.projects?.().find(item => item.id === place.workspaceId)
-    const primary = project?.folders[0]
-    if (!project || !primary) throw scopeUnavailable()
-    const scope = (await scopeOf(this.context, place, primary.path)) ?? {
-      workspaceId: project.id,
-      folders: [{ id: primary.id, path: primary.path }],
-    }
-    const root = await realpath(primary.path).catch(() => undefined)
-    const real = await realpath(place.cwd).catch(() => undefined)
-    if (!root || !real || (real !== root && !real.startsWith(root.endsWith(sep) ? root : `${root}${sep}`))) throw outsideProject()
-    return { cwd: place.cwd, real, scope }
-  }
-
-  /**
-   * Loads an earlier session of the agent and keeps its replay, on a process of its own in the session's directory. The
-   * project configuration there is checked as for any start; nothing is prompted, so no tool runs. A refusal because the
-   * session is open elsewhere is `history-session-busy`, never retried and never taken over.
-   */
-  async loadExternalSession(place: ExternalSessionPlace): Promise<ExternalSessionLoad> {
-    await this.ready()
-    this.assertOpen()
-    this.assertHistoryImport()
-    const pi = this.piPlace()
-    if (pi) return this.loadPiExternal(pi, place)
-    // The checked real path, never one through a link: the agent works where the check looked.
-    const { real: cwd, scope } = await this.externalScope(place)
-    const launch = this.currentLaunch(await projectConfig(this.context, cwd, scope.passed), scope.passed)
-    const loadId = `load-${randomUUID()}`
-    const key = `history-${loadId}`
-    this.enter(this.holds, key)
-    try {
-      const live = await this.ensureProcess(key, cwd, confirmedLaunch(launch))
-      this.assertHistoryProcess(live)
-      if (scope.passed?.via === 'acp' && !live.capabilities.additionalDirectories) throw foldersUnsupported(this.context, true)
-      try {
-        await this.assertUngranted(live, place)
-      } catch (error) {
-        throw this.publicError(error, live)
-      }
-      await assertLoadSafe(this.context, place.agentSessionId)
-      const capture = newCapture(place.agentSessionId)
-      live.capture = capture
-      let result: unknown
-      try {
-        result = await live.wire.request(
-          'session/load',
-          {
-            sessionId: place.agentSessionId,
-            cwd,
-            mcpServers: [],
-            ...(scope.passed?.via === 'acp' ? { additionalDirectories: [...scope.passed.paths] } : {}),
-          },
-          LOAD_MS,
-          this.lifetime.signal,
-        )
-      } catch (error) {
-        if (error instanceof RpcError && error.code !== RPC.authRequired && error.code !== RPC.notFound && isBusy(error.message))
-          throw sessionBusy(harnessName(this.context))
-        throw this.publicError(error, live)
-      } finally {
-        live.capture = undefined
-      }
-      const state = sessionState.safeParse(result)
-      const folded = state.success ? foldConfig(state.data, this.latchMarks(), this.hiddenConfig()) : undefined
-      const model = modelName(folded?.options)
-      const load: ExternalSessionLoad = {
-        loadId,
-        ...captured(capture, this.now(), this.redact),
-        ...(model ? { model: clip(this.redact(model), 200) } : {}),
-        ...(this.historyRule()?.useUnknown ? { useUnknown: true as const } : {}),
-      }
-      this.external.set(loadId, { key, place: structuredClone(place), scope, launch, load })
-      return structuredClone(load)
-    } catch (error) {
-      this.leave(this.holds, key)
-      await this.discardProcess(key)
-      throw error
-    }
-  }
-
-  /** Closes a load: `session/close` when the agent offers it, then its process stops. */
-  async closeExternalSession(loadId: string): Promise<void> {
-    const entry = this.external.get(loadId)
-    if (!entry) return
-    this.external.delete(loadId)
-    const live = this.lives.get(entry.key)
-    if (live?.initialized && !live.wire.stopping && live.capabilities.close)
-      await live.wire
-        .request('session/close', { sessionId: entry.place.agentSessionId }, Math.min(this.limits.requestTimeoutMs, 10_000))
-        .catch(() => {})
-    this.leave(this.holds, entry.key)
-    await this.discardProcess(entry.key)
-  }
-
-  /**
-   * The store the adapter lists from. ACP does not name it, so definitions running the same command (by its real path,
-   * through links) count as one: they read the same store unless their environment points elsewhere, and then a second
-   * import is refused, never doubled. A reinstall to another path is another key.
-   */
   historyStore(): string {
-    // Claude keeps its sessions in its configuration directory, which the adapter and the direct wire read alike: one
-    // store for both routes, wherever the variable that names it comes from (as `agentEnvironment` takes it).
-    // An account that keeps its history in the default account's home reads that store: one key with it, so a session
-    // of either is never listed as the other's, nor brought in twice.
-    const shared = this.agent.sharedSessions
-    if (this.selection.profile?.presetId === 'claude-agent') {
-      if (shared) return `claude-config:${sha256Hex(shared.home)}`
-      if (this.agent.accountDirectory !== undefined) return `claude-config:${sha256Hex(this.agent.accountDirectory)}`
-      let place = claudeConfigDir(homedir())
-      try {
-        place = realpathSync(place)
-      } catch {
-        /* A directory not made yet keeps its name. */
-      }
-      return `claude-config:${sha256Hex(place)}`
-    }
-    if (this.agent.accountDirectory !== undefined && !shared)
-      return `acp-account:${sha256Hex(canonicalJson([this.agent.presetId, this.agent.accountDirectory]))}`
-    const command = resolveCommand(this.agent.command) ?? this.agent.command
-    let resolved = command
-    try {
-      resolved = realpathSync(command)
-    } catch {
-      /* A command not found now keeps its name. */
-    }
-    return `acp-command:${sha256Hex(resolved)}`
+    return this.externalSessions.historyStore()
   }
 
-  /** The agent's sessions behind this driver's own sessions, past and present; not those brought in. */
   agentSessionIds(): string[] {
-    return Object.values(this.state.tasks).flatMap(task =>
-      [...(task.acp.earlierSessionIds ?? []), ...(task.acp.acpSessionId ? [task.acp.acpSessionId] : [])].filter(
-        id => id !== task.acp.imported?.agentSessionId,
-      ),
-    )
+    return this.externalSessions.agentSessionIds()
   }
 
-  /**
-   * Records a session bound to the agent's earlier session, with the replay as its history. Its next turn resumes that
-   * session (or loads it, discarding the replay) as for any session whose process ended, and sets Latch's expected mode
-   * and reads it back before the prompt: the session's own mode is not carried over.
-   */
-  async adoptExternalSession(input: ExternalSessionAdopt): Promise<Adopted> {
-    await this.ready()
-    this.assertHistoryImport()
-    if (typeof input.sessionId !== 'string' || !TASK_ID.test(input.sessionId)) throw new AppError(400, 'invalid-input', '会话标识无效。')
-    const pending = this.adopting.get(input.sessionId)
-    if (pending) {
-      if (pending.agentSessionId !== input.agentSessionId) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同任务内容')
-      return pending.promise
-    }
-    const existing = this.state.tasks[input.sessionId]
-    if (existing) {
-      if (existing.acp.imported?.agentSessionId !== input.agentSessionId)
-        throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同任务内容')
-      return {
-        sessionId: input.sessionId,
-        launchHash: existing.acp.launchHash!,
-        messageCount: existing.messages.filter(message => message.imported).length,
-        droppedBefore: 0,
-      }
-    }
-    const promise = this.adoptOnce(input).finally(() => this.adopting.delete(input.sessionId))
-    this.adopting.set(input.sessionId, { agentSessionId: input.agentSessionId, promise })
-    return promise
-  }
-
-  private async adoptOnce(input: ExternalSessionAdopt): Promise<Adopted> {
-    this.assertOpen()
-    let entry = input.loadId ? this.external.get(input.loadId) : undefined
-    if (entry && (entry.place.agentSessionId !== input.agentSessionId || entry.place.cwd !== input.cwd)) entry = undefined
-    if (!entry) {
-      const load = await this.loadExternalSession(input)
-      entry = this.external.get(load.loadId)!
-    }
-    try {
-      // Checked again now: a preview's folders and configuration say nothing about this moment.
-      // The session works in the checked real path from now on, so a link swapped later cannot move it.
-      const { real, scope } = await this.externalScope(input)
-      const cwd = real
-      // pi runs a session in the folder its file names, whatever folder it was started in: they must be the same.
-      const pi = this.piPlace()
-      if (pi) {
-        const read = await readPiHeader(input.agentSessionId, pi.uid)
-        if (!read || (await realpath(read.cwd).catch(() => undefined)) !== cwd) throw sessionUnlisted(harnessName(this.context))
-      }
-      const launch = this.currentLaunch(await projectConfig(this.context, cwd, scope.passed), scope.passed)
-      if (launch.hash !== entry.launch.hash) throw projectConfigChanged(this.context)
-      this.assertOpen()
-      if (this.state.tasks[input.sessionId]) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同任务内容')
-      // One Latch session per agent session: neither one Latch started nor one brought in already.
-      if (
-        Object.values(this.state.tasks).some(
-          task =>
-            task.acp.acpSessionId === input.agentSessionId
-            || task.acp.earlierSessionIds?.includes(input.agentSessionId)
-            || task.acp.imported?.agentSessionId === input.agentSessionId,
-        )
-      )
-        throw new AppError(409, 'history-already-imported', '这个会话已经在 Latch 里了。')
-      const kept = adoptedMessages(entry.load.messages, entry.load.droppedBefore)
-      const at = this.now()
-      const messages: Message[] = [
-        ...(kept.droppedBefore
-          ? [
-              {
-                id: randomUUID(),
-                role: 'system' as const,
-                text: `更早的 ${kept.droppedBefore} 条消息只在 ${harnessName(this.context)} 里。`,
-                imported: true as const,
-                createdAt: at,
-              },
-            ]
-          : []),
-        ...kept.messages,
-      ]
-      // The agent holds the session while a load has it open: its own process lets go before the session is recorded.
-      await this.closeExternalSession(entry.load.loadId)
-      this.assertOpen()
-      await this.commitImport({
-        summary: {
-          id: input.sessionId,
-          title: clip(input.title.replace(/\s+/gu, ' ').trim() || harnessName(this.context), 80),
-          status: 'idle',
-          updatedAt: at,
-          createdAt: at,
-          cwd,
-          mode: 'agent',
-          workspaceId: scope.workspaceId,
-          folders: scope.folders.map(({ id, path }) => ({ id, path })),
-          ...(scope.passed ? { folderAccess: 'all' as const } : {}),
-          // The model the agent's session reports on load (Codex's thread), shown before the first turn.
-          ...(entry.load.model ? { model: entry.load.model } : {}),
-        },
-        messages,
-        revision: 1,
-        acp: {
-          acpSessionId: input.agentSessionId,
-          cwd,
-          turnSeq: 0,
-          launchHash: launch.hash,
-          definitionHash: launch.definitionHash,
-          deletable: false,
-          ...(this.selection.profile ? { profilePresetId: this.selection.profile.presetId } : {}),
-          ...(scope.passed ? { folders: [...scope.passed.paths], folderVia: scope.passed.via } : {}),
-          imported: { agentSessionId: input.agentSessionId, cwd: real },
-          sessionUnmeasuredOrigin: true,
-        },
-      })
-      return { sessionId: input.sessionId, launchHash: launch.hash, messageCount: kept.messages.length, droppedBefore: kept.droppedBefore }
-    } finally {
-      await this.closeExternalSession(entry.load.loadId)
-    }
+  adoptExternalSession(input: ExternalSessionAdopt): Promise<Adopted> {
+    return this.externalSessions.adoptExternalSession(input)
   }
 
   /** One read in a private empty folder that is removed afterwards, with the process started for it. */
@@ -2918,7 +2462,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /** Both kinds of import first become visible with a durable session. */
-  private async commitImport(task: AcpTask, create?: { key: string; payloadHash: string }): Promise<void> {
+  async commitImport(task: AcpTask, create?: { key: string; payloadHash: string }): Promise<void> {
     const id = task.summary.id
     this.unpublishedImports.add(id)
     this.state.tasks[id] = task
@@ -3674,7 +3218,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   /** An imported session's original can be deleted with it, on request (`HistoryImportRule.deletes`). */
   deletesOriginal(): boolean {
-    const rule = this.historyRule()
+    const rule = this.externalSessions.historyRule()
     return rule?.deletes === true && (this.selection.profile?.wire !== 'claude' || this.limits.claudeStore)
   }
 
@@ -5374,7 +4918,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const facts = Array.isArray(reported)
       ? reported.filter((line): line is string => typeof line === 'string' && line.trim() !== '').map(line => clip(this.redact(line), 300))
       : []
-    const pi = this.piPlace()
+    const pi = this.externalSessions.piPlace()
     if (
       pi
       && (await lstat(join(cwd, '.pi')).then(
