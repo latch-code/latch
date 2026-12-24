@@ -1,0 +1,386 @@
+/**
+ * One setting of a session, written and read back: how each configuration style takes it, the modes and thinking that
+ * only a new process can take, the start choice a write replaces, and 核对, which asks the agent again after a write it
+ * never answered. `AgentRuntime.setConfig` decides which way a write goes.
+ */
+import { isDeepStrictEqual } from 'node:util'
+import { LADDER_MODE, modelIdKey, parseModelChoice, type ModelChoice, type SessionConfigOption } from '@latch-code/protocol'
+import { AppError, type ConfigReading, type ModelRoute, type SetConfigOptions } from '@latch-code/sdk'
+import { clip, modelName } from '../mapping.ts'
+import type { LaunchFolders } from '../permission.ts'
+import type { ProjectConfig } from '../project-config.ts'
+import type { AcpRecord } from '../store.ts'
+import { isModeOption, modeOption, type RuntimeContext } from './context.ts'
+import { message } from './errors.ts'
+import { hasUnsettledChildren } from './helpers.ts'
+import { confirmedOf, gatewayThinkingAllowed, projectConfig, restoreLaunchFlag } from './launch.ts'
+import type { Requests } from './requests.ts'
+import { forgetStartChoice, routeSummary } from './route-check.ts'
+import type { AcpState, AcpTask, Binding, Confirmed, Launch, Live } from './types.ts'
+
+/**
+ * One option's write as the session's configuration style takes it. A model choice carries the profile's
+ * `modelSetMeta`. A profile that requires session-only writes must not use `session/set_model`, which may store
+ * the choice in the person's own settings.
+ */
+export function configWrite(
+  ctx: RuntimeContext,
+  task: AcpTask,
+  acpSessionId: string,
+  option: SessionConfigOption,
+  value: string,
+): { method: string; params: Record<string, unknown> } {
+  const meta = option.category === 'model' ? ctx.selection.profile?.modelSetMeta : undefined
+  if (!legacySelector(task, option))
+    return {
+      method: 'session/set_config_option',
+      params: { sessionId: acpSessionId, configId: option.id, value, ...(meta ? { _meta: { ...meta } } : {}) },
+    }
+  if (meta) throw new AppError(501, 'not-supported', `${ctx.agent.name} 的旧版会话接口可能改写原来的模型默认值，不能在 Latch 中切换。`)
+  return { method: 'session/set_model', params: { sessionId: acpSessionId, modelId: value } }
+}
+
+export function legacySelector(task: AcpTask, option: SessionConfigOption): boolean {
+  return task.acp.configSource === 'legacy' || task.acp.legacySelectors?.includes(option.id) === true
+}
+
+/** What writing a setting uses of the runtime. `state` is replaced while the runtime starts, so it is read each time. */
+interface ConfigWritesHost {
+  readonly state: AcpState
+  readonly lives: ReadonlyMap<string, Live>
+  readonly lifetime: AbortController
+  readonly holds: Map<string, number>
+  /** A write that needs a new process owns its session through these; starting, binding and every other write read them. */
+  readonly processModeChanges: Map<string, { value: string; authorize?: () => void }>
+  readonly launchThinkingChanges: Map<string, { selected: { model: string; value: string }; authorize?: () => void }>
+  task(id: string): AcpTask
+  busy(key: string, ownsModeWrite?: boolean): boolean
+  touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
+  mark(taskId?: string, options?: { keepCaches?: boolean }): void
+  notify(sessionId?: string): void
+  flush(taskId?: string): Promise<void>
+  enter(counts: Map<string, number>, key: string): void
+  leave(counts: Map<string, number>, key: string): void
+  scheduleIdle(key: string): void
+  currentLaunch(project?: ProjectConfig, passed?: LaunchFolders, route?: ModelRoute, mode?: string, account?: string): Launch
+  assertLaunch(cwd: string, confirmed: Confirmed, nextMode?: string): Promise<Launch>
+  attach(taskId: string): Promise<Binding>
+  applyMode(taskId: string, binding: Binding, option: SessionConfigOption, value: string, signal: AbortSignal): Promise<void>
+  verifyMode(taskId: string, binding: Binding, signal: AbortSignal): Promise<void>
+}
+
+export class ConfigWrites {
+  constructor(
+    private readonly context: RuntimeContext,
+    private readonly host: ConfigWritesHost,
+  ) {}
+
+  changesProcessMode(task: AcpTask, value: string): boolean {
+    const processMode = this.context.selection.profile?.processMode
+    if (!processMode) return false
+    const only = processMode.only
+    return !only || value === only || task.acp.launchMode === only || this.host.lives.get(task.summary.id)?.launchMode === only
+  }
+
+  /** The process setting is changed only while idle. A flag the agent cannot attest is shown as a launch setting. */
+  async writeProcessMode(task: AcpTask, value: string, options: SetConfigOptions, reach: { sent: boolean }): Promise<void> {
+    const id = task.summary.id
+    const live = this.host.lives.get(id)
+    if (
+      this.host.busy(id, true)
+      || task.summary.status === 'running'
+      || task.summary.status === 'waiting-approval'
+      || hasUnsettledChildren(live, id)
+    )
+      throw new AppError(409, 'task-running', '会话空闲后才能切换这个权限档位。')
+    if (live?.initialized && !live.capabilities.resume && !live.capabilities.load)
+      throw new AppError(409, 'harness-session-lost', '这个 Harness 不能恢复会话，请在新会话中选择权限。')
+    const beforeConfig = structuredClone(task.config)
+    this.host.processModeChanges.set(id, { value, ...(options.authorize ? { authorize: options.authorize } : {}) })
+    this.host.enter(this.host.holds, id)
+    try {
+      options.authorize?.()
+      await this.dropStartChoice(id, modeOption(task)?.id ?? LADDER_MODE, true)
+      options.authorize?.()
+      if (live) await live.wire.stop('stop', this.context.limits.stopGraceMs)
+      options.authorize?.()
+      reach.sent = true
+      const binding = await this.host.attach(id)
+      options.authorize?.()
+      const agentMode = this.context.selection.profile?.processMode?.agentMode
+      if (agentMode && modeOption(task)?.currentValue !== value) {
+        const option = modeOption(task)
+        if (option) await this.host.applyMode(id, binding, option, value, this.host.lifetime.signal)
+      }
+      if (modeOption(task)?.currentValue !== value) throw new AppError(503, 'config-outcome-unknown', '没有读到所选权限档位，请核对。')
+      await this.rememberProcessMode(task, value, options)
+      this.host.notify(id)
+    } catch (error) {
+      // A failed restart must not leave an uncommitted flag or mutated config option running for the next prompt.
+      const replacement = this.host.lives.get(id)
+      if (replacement && replacement !== live) await replacement.wire.stop('stop', this.context.limits.stopGraceMs)
+      const restored = restoreLaunchFlag(this.context, task)
+      const configChanged = !restored && !isDeepStrictEqual(task.config, beforeConfig)
+      if (configChanged) task.config = beforeConfig
+      if (restored || configChanged) {
+        this.host.touch(task)
+        this.host.mark(task.summary.id)
+        this.host.notify(id)
+        await this.host.flush()
+      }
+      throw error
+    } finally {
+      this.host.processModeChanges.delete(id)
+      this.host.leave(this.host.holds, id)
+      this.host.scheduleIdle(id)
+    }
+  }
+
+  startLaunchThinking(config?: ReadonlyArray<{ configId: string; value: string }>, routedModel?: string): AcpRecord['launchThinking'] {
+    const declared = this.context.selection.profile?.launchThinking
+    if (!declared) return undefined
+    const known = this.host.state.catalogue?.options.find(option => option.category === 'model')
+    const model = routedModel ?? config?.find(item => item.configId === (known?.id ?? 'model'))?.value ?? known?.currentValue
+    const option = declared(model)
+    const picked = option && config?.find(item => item.configId === option.id)?.value
+    return model && picked && option.options.some(item => item.value === picked) ? { model, value: picked } : undefined
+  }
+
+  async writeLaunchThinking(
+    task: AcpTask,
+    option: SessionConfigOption,
+    value: string,
+    options: SetConfigOptions,
+    reach: { sent: boolean },
+  ): Promise<void> {
+    const id = task.summary.id
+    const live = this.host.lives.get(id)
+    if (
+      this.host.busy(id)
+      || task.summary.status === 'running'
+      || task.summary.status === 'waiting-approval'
+      || hasUnsettledChildren(live, id)
+    )
+      throw new AppError(409, 'task-running', '会话空闲后才能修改这个启动设置。')
+    if (live?.initialized && !live.capabilities.resume && !live.capabilities.load)
+      throw new AppError(409, 'harness-session-lost', '这个 Harness 不能恢复会话，请在新会话中选择思考。')
+    const model = task.config?.find(item => item.category === 'model')?.currentValue
+    if (!model || !this.context.selection.profile?.launchThinking?.(model)?.options.some(item => item.value === value))
+      throw new AppError(400, 'config-value-invalid', '这个模型不支持所选思考设置。')
+    const selected = { model, value }
+    this.host.launchThinkingChanges.set(id, { selected, ...(options.authorize ? { authorize: options.authorize } : {}) })
+    this.host.enter(this.host.holds, id)
+    try {
+      options.authorize?.()
+      await this.dropStartChoice(id, option.id)
+      options.authorize?.()
+      if (live) await live.wire.stop('stop', this.context.limits.stopGraceMs)
+      options.authorize?.()
+      reach.sent = true
+      const binding = await this.host.attach(id)
+      options.authorize?.()
+      await this.host.verifyMode(id, binding, this.host.lifetime.signal)
+      if (task.config?.find(item => item.id === option.id)?.currentValue !== value)
+        throw new AppError(503, 'config-outcome-unknown', '启动设置没有完成，请核对。')
+      task.acp.launchThinking = selected
+      this.host.touch(task)
+      this.host.mark(task.summary.id)
+      await this.host.flush()
+      this.host.notify(id)
+    } finally {
+      this.host.launchThinkingChanges.delete(id)
+      this.host.leave(this.host.holds, id)
+      this.host.scheduleIdle(id)
+    }
+  }
+
+  /** The service's ID of the session's model `value` on its route: the profile's encoding read back, else the value. */
+  serviceModelOf(task: AcpTask, value: string): string | undefined {
+    const route = task.acp.route
+    if (!route) return undefined
+    const gateway = this.context.selection.profile?.gateway
+    if (gateway?.via === 'launch' && gateway.models) return gateway.models.id(value, route.wire)
+    if (gateway?.via === 'providers') {
+      const lease = this.host.lives.get(task.summary.id)?.gateway
+      const key = modelIdKey(value)
+      return lease?.models.find(model => modelIdKey(model) === key)
+    }
+    return value
+  }
+
+  async rememberProcessMode(task: AcpTask, mode: string, write?: SetConfigOptions): Promise<void> {
+    const confirmed = confirmedOf(task.acp)
+    const launch = await this.host.assertLaunch(task.acp.cwd, confirmed, mode)
+    const base = task.acp.account
+      ? this.host.currentLaunch(
+          await projectConfig(this.context, task.acp.cwd, confirmed.folders),
+          confirmed.folders,
+          confirmed.route,
+          mode,
+        )
+      : undefined
+    write?.authorize?.()
+    if (write) task.acp.expectedMode = mode
+    if (launch.launchMode) task.acp.launchMode = launch.launchMode
+    else delete task.acp.launchMode
+    task.acp.launchHash = launch.hash
+    if (base) task.acp.accountBase = base.hash
+    this.host.touch(task)
+    this.host.mark(task.summary.id)
+    await this.host.flush()
+  }
+
+  /**
+   * A choice the agent no longer offers or does not take refuses the turn once and is dropped at once,
+   * so that it is not tried again even when setting the rest of the draft fails; the session then shows what it runs on.
+   */
+  async dropStartChoice(taskId: string, configId: string, mode = false): Promise<void> {
+    const task = this.host.task(taskId)
+    if (!forgetStartChoice(task, configId, mode)) return
+    this.host.touch(task)
+    this.host.mark(task.summary.id)
+    this.host.notify(taskId)
+    await this.host.flush(taskId)
+  }
+
+  applyModel(task: AcpTask): void {
+    const model = modelName(task.config)
+    if (model) task.summary.model = clip(model, 200)
+    // The route's summary and stored target name the model the session runs on now, which a change within the service moves.
+    const route = task.acp.route
+    const gateway = this.context.selection.profile?.gateway
+    const value = task.config?.find(option => option.category === 'model')?.currentValue
+    const lease = this.host.lives.get(task.summary.id)?.gateway
+    const id = route && value !== undefined && lease ? this.serviceModelOf(task, value) : undefined
+    const initialPending =
+      (gateway?.via === 'providers' || gateway?.models !== undefined)
+      && (!task.acp.routeModelSet || task.acp.startConfig?.some(choice => choice.category === 'model') === true)
+    if (route && id !== undefined && lease?.models.includes(id) && !initialPending) {
+      if (route.model !== id) route.model = id
+      if (task.summary.modelRoute && task.summary.modelRoute.model !== id) {
+        const bypassed = task.summary.modelRoute.bypassed
+        task.summary.modelRoute = { ...routeSummary(route), ...(bypassed ? { bypassed } : {}) }
+      }
+    }
+  }
+}
+
+/** What reading a setting back uses of the runtime. `state` is replaced while the runtime starts, so it is read each time. */
+interface ConfigReadsHost {
+  readonly state: AcpState
+  readonly lives: ReadonlyMap<string, Live>
+  /** Sessions being read here: nothing else may reach their process meanwhile. */
+  readonly checking: Set<string>
+  readonly unconfirmed: ReadonlySet<string>
+  readonly requests: Pick<Requests, 'openApprovals'>
+  readonly configWrites: Pick<ConfigWrites, 'changesProcessMode' | 'rememberProcessMode'>
+  ready(): Promise<void>
+  task(id: string): AcpTask
+  busy(key: string, ownsModeWrite?: boolean): boolean
+  readRoute(task: AcpTask, option: SessionConfigOption, choice: ModelChoice): ConfigReading
+  assertUsable(task: AcpTask): void
+  assertLaunch(cwd: string, confirmed: Confirmed, nextMode?: string): Promise<Launch>
+  attach(taskId: string): Promise<Binding>
+  touch(task: AcpTask, write?: 'soon' | 'progress', options?: { messagesUnchanged?: boolean; staticUnchanged?: boolean }): void
+  mark(taskId?: string, options?: { keepCaches?: boolean }): void
+  flush(taskId?: string): Promise<void>
+  scheduleIdle(key: string): void
+}
+
+export class ConfigReads {
+  /** How many times each session's agent has reported its options, from a response or a notification. */
+  readonly configReports = new Map<string, number>()
+
+  constructor(
+    private readonly context: RuntimeContext,
+    private readonly host: ConfigReadsHost,
+  ) {}
+
+  async readConfig(sessionId: string, configId: string, value: string): Promise<ConfigReading> {
+    await this.host.ready()
+    const task = this.host.task(sessionId)
+    const choice = parseModelChoice(value)
+    const chosen = choice && task.config?.find(option => option.id === configId && option.category === 'model')
+    if (choice && chosen) return this.host.readRoute(task, chosen, choice)
+    // The private file records what Latch configured. It cannot prove the effective value of the agent's own overrides.
+    if (task.config?.find(option => option.id === configId)?.source === 'launch') return { kind: 'unread' }
+    // Opened again, the session would report the agent's defaults: neither the value asked for nor the one before it.
+    if (
+      this.context.selection.profile?.resumeResetsOptions
+      && task.config?.some(option => option.id === configId && !isModeOption(task, option))
+    )
+      return { kind: 'unread' }
+    if (
+      this.context.selection.profile?.processMode?.unread
+      && task.config?.some(option => option.id === configId && isModeOption(task, option))
+      && this.host.configWrites.changesProcessMode(task, value)
+    )
+      return { kind: 'unread' }
+    const busy = (): ConfigReading | undefined => {
+      const current = this.host.state.tasks[sessionId]
+      if (!current || this.host.checking.has(sessionId) || this.host.busy(sessionId) || this.host.requests.openApprovals(sessionId).length)
+        return { kind: 'busy', reason: 'running' }
+      if (current.summary.status === 'running' || current.summary.status === 'waiting-approval') return { kind: 'busy', reason: 'running' }
+      // A subagent that went on after its turn would end with the process.
+      if (hasUnsettledChildren(this.host.lives.get(sessionId), sessionId)) return { kind: 'busy', reason: 'subagents' }
+      return undefined
+    }
+    const refused = busy()
+    if (refused) return refused
+    if (!task.acp.acpSessionId) return { kind: 'unread' }
+    this.host.checking.add(sessionId)
+    try {
+      this.host.assertUsable(task)
+      await this.host.assertLaunch(task.acp.cwd, confirmedOf(task.acp))
+      // Again after the wait, in the same step as the stop: a turn reserved meanwhile keeps its process.
+      this.host.checking.delete(sessionId)
+      const late = busy()
+      this.host.checking.add(sessionId)
+      if (late) return late
+      const live = this.host.lives.get(sessionId)
+      if (live) {
+        if (live.initialized && !live.capabilities.resume && !live.capabilities.load) return { kind: 'unread' }
+        // The process an unanswered change went to ends first: that change can no longer land after this reading, and
+        // the next process reports what the session really runs on when it opens the session again.
+        await live.wire.stop('stop', this.context.limits.stopGraceMs)
+      }
+      const before = this.configReports.get(sessionId) ?? 0
+      await this.host.attach(sessionId)
+      if ((this.configReports.get(sessionId) ?? 0) === before) return { kind: 'unread' }
+      const current = this.host.state.tasks[sessionId]
+      const option = current?.config?.find(item => item.id === configId)
+      if (!current || !option || (isModeOption(current, option) && this.host.unconfirmed.has(sessionId))) return { kind: 'unread' }
+      if (isModeOption(current, option) && this.host.configWrites.changesProcessMode(current, option.currentValue))
+        await this.host.configWrites.rememberProcessMode(current, option.currentValue)
+      const asked =
+        option.currentValue === value || this.context.selection.profile?.configValueMatches?.(configId, value, option.currentValue) === true
+      // The person chose this mode and the agent runs in it: the next turn keeps it instead of setting the old one back.
+      const modeRead = asked && isModeOption(current, option) && !current.acp.drift
+      const thinkingRead =
+        asked
+        && option.category === 'thought_level'
+        && current.acp.routeThinking !== undefined
+        && gatewayThinkingAllowed(this.context, current, undefined, value)
+      if (modeRead || thinkingRead) {
+        if (modeRead) current.acp.expectedMode = value
+        if (thinkingRead) current.acp.routeThinking = value
+        this.host.touch(current)
+        this.host.mark(current.summary.id)
+        await this.host.flush()
+      }
+      return { kind: 'read', currentValue: option.currentValue, asked }
+    } catch (error) {
+      this.context.limits.log(
+        `${this.context.agent.name} 会话 ${sessionId} 读取设置失败：${clip(this.context.redact(message(error)), 200)}`,
+      )
+      return { kind: 'unread' }
+    } finally {
+      this.host.checking.delete(sessionId)
+      this.host.scheduleIdle(sessionId)
+    }
+  }
+
+  configReported(taskId: string): void {
+    this.configReports.set(taskId, (this.configReports.get(taskId) ?? 0) + 1)
+  }
+}
