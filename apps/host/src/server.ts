@@ -1590,6 +1590,12 @@ export interface ServerOptions {
    */
   cliStore?: { home: string }
   /**
+   * ACP Harnesses record a protocol trace of each agent process (`AcpAgentOptions.protocolTrace`): redacted lines
+   * without their content, under `traces/` in the Harness's own data directory. The start script sets it from
+   * `LATCH_HARNESS_TRACE=1`; left out, as in tests and by default, nothing is recorded.
+   */
+  harnessTrace?: boolean
+  /**
    * Where a bare command name is looked for: an agent's command, its adapter, the programs a preset points it at. The
    * start script passes `personCommandDirectories`; left out, as in tests, only absolute commands are found, so no real
    * agent on this computer can be described, offered or started. Tests name their own directories.
@@ -2717,6 +2723,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         accounts: accountBindings(agent.id),
         log,
         requireConfirmedCommand: true,
+        ...(options.harnessTrace ? { protocolTrace: true } : {}),
         ...(options.cliStore ? { claudeStore: true } : {}),
         ...(readCliQuota && confirmedDshPreset(agent) ? { readQuota: input => readCliQuota(agent.id, input) } : {}),
         ...(readCliUsage && confirmedDshPreset(agent) ? { readTurnUsage: input => readCliUsage(agent.id, input) } : {}),
