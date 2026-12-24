@@ -332,6 +332,31 @@ describe("an agent's own report of its login, as ACP defines it", () => {
     }
   })
 
+  it.each(['_vendor_state', 'error', 'silent'])(
+    'keeps reading the login from what sessions do while an agent that announced the query has said nothing readable (%s)',
+    async answer => {
+      const fixture = await setup({ FAKE_ACP_STATUS_QUERY: answer })
+      const first = await fixture.turn('echo hi')
+      expect(asked(await fixture.log())).toHaveLength(1)
+      // As before the query was read at all: a turn that answered on the definition's own login shows it logged in.
+      expect(harnessLogin(fixture.record)?.reported).toEqual({ status: 'authenticated', observed: true })
+      // Once it does say something readable, that is its login, and nothing is inferred beside it or after it.
+      await fixture.bridge.prompt(first.summary.id, 'auth-update unauthenticated', rid())
+      await fixture.settled(first.summary.id)
+      expect(harnessLogin(fixture.record)?.reported).toEqual({ status: 'unauthenticated' })
+      await fixture.bridge.close()
+      expect(harnessLogin(fixture.record)?.reported).toBeUndefined()
+    },
+  )
+
+  it('keeps that login state where the start script lets Latch run the query by itself, and the answer is still unreadable', async () => {
+    const fixture = await setup({ FAKE_ACP_STATUS_QUERY: '_vendor_state' })
+    await fixture.turn('echo hi')
+    setLoginPrograms(resolveCommand)
+    expect(harnessLogin(fixture.record)).toMatchObject({ checkable: true, reported: { status: 'authenticated', observed: true } })
+    expect(await checkLogin(fixture.record)).toEqual({ status: 'authenticated' })
+  })
+
   it('never asks an agent that did not announce the query', async () => {
     const fixture = await setup()
     await fixture.turn('echo hi')

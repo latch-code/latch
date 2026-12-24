@@ -441,6 +441,12 @@ interface Live {
   account?: string
   /** Started by `warm` and not yet used by a turn: its failures do not count toward the Harness's crash pause. */
   warmOnly?: true
+  /**
+   * It has said how its own login stands in ACP's way, in a state Latch can read (an answer to `auth/status` or an
+   * `auth/status_update`): from then on nothing is inferred from what its sessions do. Announcing the query is not
+   * that, since the answer may be a state Latch does not know, an error or nothing.
+   */
+  statedLogin?: true
   /** The ACP session that actually received render_ui when it bound on this process. */
   uiSession?: string
   wire: AgentWire
@@ -465,7 +471,7 @@ interface Live {
     steerAttachments: boolean
     /** The agent logs out when asked. */
     logout: boolean
-    /** The agent pushes `_auth/status_update`. */
+    /** The agent announced that it pushes `_auth/status_update` (`_meta.authStatus`). */
     authStatus: boolean
   }
   authMethods: Array<{ name: string; description?: string }>
@@ -3453,7 +3459,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         result = await live.wire.request('session/new', { cwd, mcpServers: [] }, this.readTimeout(), this.lifetime.signal)
         const created = sessionState.safeParse(result)
         sessionId = created.data?.sessionId
-        observedAuth = Boolean(sessionId && this.selection.profile?.sessionAuth && !live.capabilities.authStatus)
+        observedAuth = Boolean(sessionId && this.selection.profile?.sessionAuth && !this.reportsLogin(live))
         try {
           if (model !== undefined) switched = await this.switchReadModel(live, sessionId, result, model)
           else if (
@@ -9339,20 +9345,33 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   /** What a process said of its own login, pushed or answered: kept while that process runs. */
-  private noteLogin(live: Live, report: ReturnType<typeof reportedLogin>): void {
+  private noteLogin(live: Live, report: ReturnType<typeof reportedLogin>, own = false): void {
     if (!report) return
     // A kind Latch cannot read says nothing, so it does not stand in for one it could.
     if (report.status === 'unknown') {
       if (this.auth.forget(live)) this.notify()
       return
     }
+    if (own && !live.statedLogin) {
+      live.statedLogin = true
+      // What its sessions suggested until now gives way to what it says itself, also once this process is gone.
+      this.auth.forgetObserved()
+    }
     this.auth.report(live, report)
     this.notify()
   }
 
+  /**
+   * Whether the process speaks for its own login, so that nothing is inferred from what its sessions do: it announced
+   * the older push, or it has stated its login in ACP's way (`Live.statedLogin`).
+   */
+  private reportsLogin(live: Live): boolean {
+    return live.capabilities.authStatus || live.statedLogin === true
+  }
+
   /** Records login evidence from this definition's own login (never gateway routes or another account's process). */
   private observeOwnLogin(live: Live | undefined, status: 'authenticated' | 'unauthenticated', notify = true): void {
-    if (live && (live.gateway || live.account !== undefined || live.capabilities.authStatus)) return
+    if (live && (live.gateway || live.account !== undefined || this.reportsLogin(live))) return
     if (this.auth.observe(status) && notify) this.notify()
   }
 
@@ -10008,17 +10027,18 @@ export class AgentRuntime implements Bridge, SizedBridge {
         steerAttachments:
           (result.data._meta?.steering?.supported === true && result.data._meta.steering.attachments === true) || promptSteer,
         logout: capabilities?.auth?.logout != null,
-        authStatus: capabilities?._meta?.authStatus != null || capabilities?.auth?.status != null,
+        authStatus: capabilities?._meta?.authStatus != null,
       }
       this.learnPromptCapabilities(live.capabilities)
       const answersStatus = capabilities?.auth?.status != null
       if (live.account === undefined) {
         this.auth.learn(command, terminalLogins(result.data.authMethods), live.capabilities.logout, answersStatus)
-        // Asked once for each process, without holding its start up; what changes later the agent sends itself.
-        if (answersStatus)
+        // Asked once for each process, without holding its start up; what changes later the agent sends itself. Not a
+        // process on Latch's model gateway: the credential it would speak of is Latch's, not this definition's login.
+        if (answersStatus && !live.gateway)
           void wire.request(AUTH_STATUS_REQUEST, {}, this.limits.requestTimeoutMs).then(
             answer => {
-              if (this.lives.get(key) === live) this.noteLogin(live, statusLogin(answer))
+              if (this.lives.get(key) === live) this.noteLogin(live, statusLogin(answer), true)
             },
             // An agent that does not answer has said nothing about its login.
             () => {},
@@ -11758,7 +11778,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // Another account's login is that account's to report.
       if (live.account !== undefined) return
       // Latch's older extension, or ACP's own notification: both end as the same three states and a label.
-      this.noteLogin(live, method === AUTH_STATUS_METHOD ? reportedLogin(params) : statusLogin(params))
+      if (method === AUTH_STATUS_METHOD) this.noteLogin(live, reportedLogin(params))
+      // As with the query: on the gateway it would be Latch's credential it speaks of.
+      else if (!live.gateway) this.noteLogin(live, statusLogin(params), true)
       return
     }
     const notifications = this.selection.profile?.extensions?.notifications

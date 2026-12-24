@@ -861,7 +861,8 @@ function pushAuthStatus() {
  * FAKE_ACP_STATUS_QUERY announces ACP's own `agentCapabilities.auth.status`: the agent answers `auth/status`, and sends
  * `auth/status_update` after a logout and in an `auth-update` turn. `1` says `authenticated`, with an account not in
  * use and the one in use (whose name, email and organization a client must not keep), or `unauthenticated`, from
- * FAKE_ACP_LOGIN_FILE; any other value is the state it says, with no accounts.
+ * FAKE_ACP_LOGIN_FILE; `error` answers the query with an error and `silent` never answers it; any other value is the
+ * state it says, with no accounts.
  */
 function authStatusSnapshot(state = env.FAKE_ACP_STATUS_QUERY) {
   if (state !== '1') return { state }
@@ -1140,6 +1141,8 @@ async function handle(method, params) {
       return {}
     case 'auth/status':
       if (!env.FAKE_ACP_STATUS_QUERY) throw rpcError(-32601, 'Method not found')
+      if (env.FAKE_ACP_STATUS_QUERY === 'error') throw rpcError(-32603, 'Internal error')
+      if (env.FAKE_ACP_STATUS_QUERY === 'silent') return new Promise(() => {})
       return authStatusSnapshot()
     case 'session/delete':
       existing(params.sessionId)
