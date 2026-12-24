@@ -351,7 +351,7 @@ import {
   type AntigravityStorePlace,
 } from './antigravity-store.ts'
 import { isAntigravityBackgroundToolCall } from './profiles/subagent-calls.ts'
-import { createAcpStore, emptyAcpState, type AcpReceipt, type AcpRecord, type AcpStore, type StartChoice } from './store.ts'
+import { createAcpStore, emptyAcpState, type AcpRecord, type AcpStore, type StartChoice } from './store.ts'
 import { editableRow, editableSubagent, type RowDraft, type StoredRow } from './rows.ts'
 import type { AccountBindingRecord, AgentHealth, AgentRecord, ResolvedOptions } from './types.ts'
 import { Telemetry, type ProcessPurpose } from './telemetry.ts'
@@ -449,8 +449,6 @@ import {
   CLIENT_VERSION,
   COMMAND_NAME_LIMIT,
   DEFINITION_LOOKUP_MS,
-  DRAFT_WRITE_DELAY_MOST_MS,
-  DRAFT_WRITE_DELAY_MS,
   IMAGE_BACKLOG,
   LOOKING_KINDS,
   MAX_CUSTOM_MODEL,
@@ -462,7 +460,6 @@ import {
   PLANS_PER_TURN,
   PREVIEWS,
   PROCESS_POOL_TARGET,
-  PROGRESS_WRITE_DELAY_MS,
   QUEUE_ENDS,
   QUEUE_MESSAGE_LIMIT,
   QUOTA_ASK_FLOOR_MS,
@@ -481,7 +478,6 @@ import {
   UNRECOGNIZED_METHODS,
   UNRECOGNIZED_PARAMS_LIMIT,
   UNREPORTED_MODE,
-  WRITE_DELAY_MS,
   type AcpState,
   type AcpTask,
   type Adopted,
@@ -500,6 +496,7 @@ import {
   type Scope,
   type Settled,
 } from './runtime/types.ts'
+import { WritePump } from './runtime/write-pump.ts'
 
 export { ownTool, proposalTurn } from './runtime/own-tools.ts'
 export { CLIENT_VERSION } from './runtime/types.ts'
@@ -513,9 +510,9 @@ export { CLIENT_VERSION } from './runtime/types.ts'
 export class AgentRuntime implements Bridge, SizedBridge {
   /** Sessions whose options on a service model were kept already (`noteServiceOptions`). */
   private readonly servicesNoted = new WeakSet<AcpTask>()
-  private state: AcpState = emptyAcpState()
+  state: AcpState = emptyAcpState()
   private readonly fileTracking: RunFileTracking
-  private readonly store: AcpStore
+  readonly store: AcpStore
   private readonly commandCache: CommandCache
   /** `HarnessProfile.savedRules` notes per session, read when it binds. */
   private readonly savedRules = new Map<string, string[]>()
@@ -539,7 +536,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readonly clock: () => number
   /** What the code in `runtime/` that only reads this configuration takes. */
   private readonly context: RuntimeContext
-  private readonly runs = new Map<string, Run>()
+  readonly runs = new Map<string, Run>()
   private readonly permissions = new Map<string, Permission>()
   /**
    * Each session's calls of its current turn (`seq`), by the agent's ID. `left`: the calls the turn before left
@@ -643,41 +640,22 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private closed = false
   /** Turn records waiting on the Host's read of their tokens (`readTurnUsage`). */
   private readonly usageReads = new Set<Promise<void>>()
-  private loaded = false
-  private storageFailure?: unknown
-  /** Sessions whose open reply waits for a write of its own (`markDraft`). */
-  private draftWrites = new Map<string, NodeJS.Timeout>()
-  /** How long the last write to the store took, serialising included. */
-  private lastWriteMs = 0
+  loaded = false
+  private readonly writePump: WritePump
   /** The plans an agent named by ID in a session's current turn (`plan_update`), in the order it first sent them. */
   private plansById = new Map<string, Map<string, PlanEntry[]>>()
-  private writing?: Promise<void>
-  private writeTimer?: ReturnType<typeof setTimeout>
-  /** Pending output-only changes enter the write queue at their deadline or when that session is flushed. */
-  private readonly progressWrites = new Map<string, ReturnType<typeof setTimeout>>()
-  private version = 0
-  private durable = 0
-  private waiters: Array<{ version: number; resolve(): void; reject(error: unknown): void }> = []
-  /** Sessions changed since the last write began; each has its own file (`createAcpStore`). */
-  private readonly unwritten = new Set<string>()
-  /** A change that names no session (`mark()`): every session is compared with its file at the next write. */
-  private allUnwritten = false
-  /** Top-level catalogue, quota, or other metadata changed. */
-  private headerUnwritten = false
-  /** Receipt key to task ID, including receipts removed since the last write began. */
-  private readonly receiptsUnwritten = new Map<string, string>()
   /**
    * Sessions whose rows took running output in place: their revision, snapshot and notice wait for `OUTPUT_NOTIFY_MS`.
    * `dirty` is false when the output changed nothing (the notice still reports the session alive).
    */
   private readonly lagging = new Map<string, { task: AcpTask; timer: ReturnType<typeof setTimeout>; dirty: boolean }>()
   /** Per-session message and static revisions, so an update that says so leaves the rows or the other fields as last read. */
-  private readonly messagesRevisions = new Map<string, number>()
-  private readonly staticRevisions = new Map<string, number>()
-  private readonly rowSnapshots = new RowSnapshots<RowSnapshot>()
+  readonly messagesRevisions = new Map<string, number>()
+  readonly staticRevisions = new Map<string, number>()
+  readonly rowSnapshots = new RowSnapshots<RowSnapshot>()
   /** Stored rows of subagents that can be stopped, as `withRowStops` shows them. */
   private readonly markedRows = new WeakMap<StoredRow, { stopsKey: string; row: StoredRow }>()
-  private readonly detailStaticCache = new Map<string, { staticRevision: number; fields: DetailStaticFields }>()
+  readonly detailStaticCache = new Map<string, { staticRevision: number; fields: DetailStaticFields }>()
 
   readonly resetQuota?: Bridge['resetQuota']
 
@@ -727,6 +705,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       redact: this.redact,
       workspaceRoot: this.workspaceRoot,
     }
+    this.writePump = new WritePump(this)
   }
 
   private now(): string {
@@ -963,8 +942,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       this.telemetry.recovery(recovered)
       if (changed.size) {
         // Only the sessions recovery changed are written again.
-        for (const id of changed) this.invalidateCaches(id)
-        this.markWrite()
+        for (const id of changed) this.writePump.invalidateCaches(id)
+        this.writePump.markWrite()
         await this.flush()
       }
       await freezeLoadedRows(Object.values(this.state.tasks))
@@ -998,9 +977,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // Turns whose tokens the Host is still reading are recorded before the driver is gone.
       await Promise.allSettled([...this.usageReads])
       for (const taskId of [...this.lagging.keys()]) this.catchUp(taskId)
-      if (this.writeTimer !== undefined) {
-        clearTimeout(this.writeTimer)
-        this.writeTimer = undefined
+      if (this.writePump.writeTimer !== undefined) {
+        clearTimeout(this.writePump.writeTimer)
+        this.writePump.writeTimer = undefined
       }
       if (this.loaded) await this.flush().catch(() => {})
       await Promise.all([this.commandCache.close(), this.extensionReports.close()])
@@ -1541,7 +1520,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       options,
       reportedAt: this.now(),
     })
-    this.headerUnwritten = true
+    this.writePump.headerUnwritten = true
   }
 
   promptCapabilities(): { images: boolean; text: boolean } | undefined {
@@ -1619,7 +1598,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         this.state.catalogueRead = { definitionHash, at: this.now(), ok: !failure, ...failure }
         if (failure?.code === 'agent-auth-required') this.observeOwnLogin(undefined, 'unauthenticated', false)
         else if (!failure && observedAuth) this.observeOwnLogin(undefined, 'authenticated', false)
-        this.markMeta()
+        this.writePump.markMeta()
         await this.flush()
       }
       return { ran: true }
@@ -1743,7 +1722,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     // Kept with the sessions, so the last word and its time are there after a restart.
     if (after) this.state.quota = { definitionHash, value: after }
     else delete this.state.quota
-    this.markMeta()
+    this.writePump.markMeta()
     if (shown(after) !== before) this.notify()
   }
 
@@ -2048,7 +2027,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (!this.state.quota && !this.quotaFacts.snapshot(this.clock())) return
     this.quotaFacts.clear()
     delete this.state.quota
-    this.markMeta()
+    this.writePump.markMeta()
     this.notify()
   }
 
@@ -2195,7 +2174,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.auth.forgetReports()
     this.quotaFacts.clear()
     delete this.state.quota
-    this.markMeta()
+    this.writePump.markMeta()
     // Only processes whose sessions can be restored; another keeps its session, with the login it read when it started.
     for (const live of [...this.lives.values()])
       if (live.initialized && (live.capabilities.resume || live.capabilities.load) && !this.busy(live.key) && !live.wire.stopping)
@@ -2781,7 +2760,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         stored.perModel = withModelOptions(stored.perModel, withLaunchThinking(this.context, switched))
         // What the model offers is known now, even when it offers nothing that follows it.
         if (!stored.perModel.some(entry => entry.model === model)) return observedAuth
-        this.markMeta()
+        this.writePump.markMeta()
         await this.flush()
         return observedAuth
       }
@@ -2917,7 +2896,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (kept.length > MAX_CUSTOM_MODELS) throw new AppError(400, 'model-id-invalid', `最多填写 ${MAX_CUSTOM_MODELS} 个模型 ID。`)
     if (kept.length) this.state.customModels = kept
     else delete this.state.customModels
-    this.markMeta()
+    this.writePump.markMeta()
     await this.flush()
     this.notify()
   }
@@ -3252,7 +3231,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
           ...(attachments?.length ? { leadAttachments: attachments } : {}),
         },
       }
-      this.changeReceipt(create.key, { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' })
+      this.writePump.changeReceipt(create.key, { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' })
       this.tools.set(sessionId, { seq: 0, calls: new Map() })
       this.mark(sessionId)
       this.notify(sessionId)
@@ -3260,7 +3239,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         await this.flush()
       } catch (error) {
         delete this.state.tasks[sessionId]
-        this.changeReceipt(create.key)
+        this.writePump.changeReceipt(create.key)
         this.tools.delete(sessionId)
         this.mark(sessionId)
         throw error
@@ -3338,7 +3317,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         ...(fork ? { fork } : {}),
       },
     }
-    this.changeReceipt(create.key, { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' })
+    this.writePump.changeReceipt(create.key, { taskId: sessionId, payloadHash: create.payloadHash, kind: 'create' })
     this.tools.set(sessionId, { seq: 1, calls: new Map() })
     this.mark(sessionId)
     this.notify(sessionId)
@@ -3429,13 +3408,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const id = task.summary.id
     this.unpublishedImports.add(id)
     this.state.tasks[id] = task
-    if (create) this.changeReceipt(create.key, { taskId: id, payloadHash: create.payloadHash, kind: 'create' })
+    if (create) this.writePump.changeReceipt(create.key, { taskId: id, payloadHash: create.payloadHash, kind: 'create' })
     this.mark(id)
     try {
       await this.flush(id)
     } catch (error) {
       delete this.state.tasks[id]
-      if (create) this.changeReceipt(create.key)
+      if (create) this.writePump.changeReceipt(create.key)
       this.mark(id)
       throw error
     } finally {
@@ -3604,7 +3583,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         delete current.summary.runOutcome
         delete current.summary.runEnd
         this.touch(current)
-        this.changeReceipt(key, { taskId: sessionId, payloadHash, kind: 'prompt' })
+        this.writePump.changeReceipt(key, { taskId: sessionId, payloadHash, kind: 'prompt' })
         this.tools.set(sessionId, { seq: run.seq, calls: new Map(), ...this.leftTools(sessionId, run.seq) })
         this.stray.delete(sessionId)
         this.plansById.delete(sessionId)
@@ -3674,7 +3653,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (!asked.length || (options.runId !== undefined && task.summary.runId !== options.runId)) return false
       for (const permission of asked) this.closePermission(permission, CANCELLED_OUTCOME, this.unanswered())
       await this.flush(sessionId).catch(() => {})
-      if (this.storageFailure) throw new AppError(503, 'storage-unavailable', '执行已停止，但取消状态未能持久化')
+      if (this.writePump.storageFailure) throw new AppError(503, 'storage-unavailable', '执行已停止，但取消状态未能持久化')
       return true
     }
     // Checked before anything awaits, so a turn that starts after this point is never the one cancelled.
@@ -3684,7 +3663,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.requestCancel(run, !hostStopping)
     // Acknowledged only once the agent settled the turn, or its process was stopped.
     await run.done
-    if (this.storageFailure) throw new AppError(503, 'storage-unavailable', '执行已停止，但取消状态未能持久化')
+    if (this.writePump.storageFailure) throw new AppError(503, 'storage-unavailable', '执行已停止，但取消状态未能持久化')
     return true
   }
 
@@ -3828,8 +3807,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       || (queued && run.id !== queued.runId)
     ) {
       // The caller now sends or queues the text as a turn; a retry must get that answer, not steer it into the turn.
-      this.changeReceipt(key, { taskId: sessionId, payloadHash, kind: 'steer', steer: 'prompt-required' })
-      this.markWrite()
+      this.writePump.changeReceipt(key, { taskId: sessionId, payloadHash, kind: 'steer', steer: 'prompt-required' })
+      this.writePump.markWrite()
       await this.flush(sessionId)
       return 'prompt-required'
     }
@@ -3894,8 +3873,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
   ): Promise<SteerOutcome> {
     const live = run.live!
     const queued = options && 'runId' in options ? options : undefined
-    this.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'sending' })
-    this.markWrite()
+    this.writePump.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'sending' })
+    this.writePump.markWrite()
     await this.flush(run.taskId)
     let blocks: unknown[] | undefined
     try {
@@ -3907,15 +3886,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
       await options?.authorize?.()
       this.assertNotChecking(run.taskId)
     } catch (error) {
-      this.changeReceipt(key)
-      this.markWrite()
+      this.writePump.changeReceipt(key)
+      this.writePump.markWrite()
       await this.flush(run.taskId)
       throw error
     }
     // Writing the receipt and rechecking the devices may outlast the turn the person saw.
     if (!blocks || this.runs.get(run.taskId) !== run || !this.steerable(run)) {
-      this.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' })
-      this.markWrite()
+      this.writePump.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' })
+      this.writePump.markWrite()
       await this.flush(run.taskId)
       return 'prompt-required'
     }
@@ -3963,16 +3942,16 @@ export class AgentRuntime implements Bridge, SizedBridge {
         createdAt: this.now(),
         ...(queued ? { queuedAt: queued.queuedAt } : {}),
       })
-      this.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'injected' })
+      this.writePump.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'injected' })
       this.touch(task, 'soon', { staticUnchanged: true })
       this.mark(task.summary.id, { keepCaches: true })
     }
     // A refusal known only after the answer timed out: nothing reached the turn, so the same request may send it again.
     const refused = (): void => {
       if (added || this.state.receipts[key]?.steer !== 'sending') return
-      this.changeReceipt(key)
+      this.writePump.changeReceipt(key)
       steersSinceOutput.delete(requestId)
-      this.markWrite()
+      this.writePump.markWrite()
       void this.flush(run.taskId).catch(() => {})
     }
     try {
@@ -4014,10 +3993,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (outcome !== 'injected') {
       steersSinceOutput.delete(requestId)
       if (outcome === 'promptRequired')
-        this.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' })
-      else this.changeReceipt(key)
+        this.writePump.changeReceipt(key, { taskId: run.taskId, payloadHash, kind: 'steer', steer: 'prompt-required' })
+      else this.writePump.changeReceipt(key)
     }
-    this.markWrite()
+    this.writePump.markWrite()
     await this.flush(run.taskId)
     this.notify(run.taskId)
     if (outcome === 'injected') return 'injected'
@@ -4114,8 +4093,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     this.extensionReports.forget(sessionId)
     for (const [key, receipt] of Object.entries(this.state.receipts)) {
       if (receipt.taskId !== sessionId) continue
-      if (receipt.kind === 'create') this.changeReceipt(key, { ...receipt, deleted: true })
-      else this.changeReceipt(key)
+      if (receipt.kind === 'create') this.writePump.changeReceipt(key, { ...receipt, deleted: true })
+      else this.writePump.changeReceipt(key)
     }
     this.tools.delete(sessionId)
     this.stray.delete(sessionId)
@@ -5492,7 +5471,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
 
   private assertOpen(): void {
     if (this.closed) throw new AppError(503, 'runtime-closed', '运行节点已关闭')
-    if (this.storageFailure) throw new AppError(503, 'storage-unavailable', '持久化失败，运行节点已停止接收新操作。请检查数据存储。')
+    if (this.writePump.storageFailure)
+      throw new AppError(503, 'storage-unavailable', '持久化失败，运行节点已停止接收新操作。请检查数据存储。')
   }
 
   private task(id: string): AcpTask {
@@ -5501,11 +5481,11 @@ export class AgentRuntime implements Bridge, SizedBridge {
     return task
   }
 
-  private dirtyMessages(taskId: string): void {
+  dirtyMessages(taskId: string): void {
     this.messagesRevisions.set(taskId, (this.messagesRevisions.get(taskId) ?? 0) + 1)
   }
 
-  private dirtyStatic(taskId: string): void {
+  dirtyStatic(taskId: string): void {
     this.staticRevisions.set(taskId, (this.staticRevisions.get(taskId) ?? 0) + 1)
     this.detailStaticCache.delete(taskId)
   }
@@ -5522,7 +5502,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   ): void {
     task.revision++
     if (!options?.preserveUpdatedAt) task.summary.updatedAt = this.now()
-    if (write === 'soon') this.unwritten.add(task.summary.id)
+    if (write === 'soon') this.writePump.unwritten.add(task.summary.id)
     if (!options?.messagesUnchanged) this.dirtyMessages(task.summary.id)
     if (!options?.staticUnchanged) this.dirtyStatic(task.summary.id)
   }
@@ -5556,7 +5536,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (this.state.tasks[taskId] !== pending.task) return
     if (pending.dirty) {
       this.touch(pending.task, 'progress', { staticUnchanged: true })
-      this.markProgress(taskId)
+      this.writePump.markProgress(taskId)
     }
     this.notify(taskId)
   }
@@ -6324,212 +6304,18 @@ export class AgentRuntime implements Bridge, SizedBridge {
       embeddedContext: capabilities.embeddedContext,
       at: this.now(),
     }
-    this.markMeta()
+    this.writePump.markMeta()
     this.notify()
   }
 
   // ---- persistence: memory is authoritative, snapshots are written in order and coalesced -------------------
 
-  private invalidateCaches(taskId?: string): void {
-    if (taskId !== undefined) {
-      this.unwritten.add(taskId)
-      this.dirtyMessages(taskId)
-      this.dirtyStatic(taskId)
-    } else {
-      this.allUnwritten = true
-      this.rowSnapshots.clear()
-      this.detailStaticCache.clear()
-      this.messagesRevisions.clear()
-      this.staticRevisions.clear()
-    }
-  }
-
-  private schedulePump(): void {
-    if (this.writing || this.storageFailure || !this.loaded || this.durable >= this.version) return
-    if (this.waiters.length > 0) {
-      this.pump()
-      return
-    }
-    if (this.writeTimer !== undefined) return
-    this.writeTimer = setTimeout(() => {
-      this.writeTimer = undefined
-      this.pump()
-    }, WRITE_DELAY_MS)
-    this.writeTimer.unref()
-  }
-
-  /** One task's record changed (`taskId`), or, without one, any task's: only those caches are dropped unless `keepCaches` is set. */
   private mark(taskId?: string, options?: { keepCaches?: boolean }): void {
-    if (taskId !== undefined && options?.keepCaches) this.unwritten.add(taskId)
-    else this.invalidateCaches(taskId)
-    this.markWrite()
+    this.writePump.mark(taskId, options)
   }
 
-  /** Records a receipt's new value before the caller marks the write, together with any accompanying task changes. */
-  private changeReceipt(key: string, receipt?: AcpReceipt): void {
-    const id = receipt?.taskId ?? this.state.receipts[key]?.taskId
-    if (id === undefined) return
-    if (receipt === undefined) delete this.state.receipts[key]
-    else this.state.receipts[key] = receipt
-    this.receiptsUnwritten.set(key, id)
-  }
-
-  private markWrite(): void {
-    this.version++
-    this.schedulePump()
-  }
-
-  /** Marks top-level metadata dirty without marking a session. */
-  private markMeta(): void {
-    this.headerUnwritten = true
-    this.markWrite()
-  }
-
-  private markProgress(taskId: string): void {
-    if (this.storageFailure || this.progressWrites.has(taskId)) return
-    const timer = setTimeout(() => {
-      this.progressWrites.delete(taskId)
-      this.unwritten.add(taskId)
-      this.version++
-      this.pump()
-    }, PROGRESS_WRITE_DELAY_MS)
-    timer.unref()
-    this.progressWrites.set(taskId, timer)
-  }
-
-  /**
-   * The session's open reply changed: it is written with the session's next write, and by one of its own when none
-   * comes. A deferred write already waiting for the session carries it.
-   */
-  private markDraft(taskId: string): void {
-    if (this.storageFailure || this.draftWrites.has(taskId) || this.progressWrites.has(taskId)) return
-    const timer = setTimeout(
-      () => {
-        this.draftWrites.delete(taskId)
-        this.unwritten.add(taskId)
-        this.version++
-        this.pump()
-      },
-      Math.min(DRAFT_WRITE_DELAY_MOST_MS, Math.max(DRAFT_WRITE_DELAY_MS, this.lastWriteMs * 20)),
-    )
-    timer.unref()
-    this.draftWrites.set(taskId, timer)
-  }
-
-  private clearDraftWrite(taskId: string): void {
-    const timer = this.draftWrites.get(taskId)
-    if (timer === undefined) return
-    clearTimeout(timer)
-    this.draftWrites.delete(taskId)
-  }
-
-  private clearProgressWrite(taskId: string): boolean {
-    const timer = this.progressWrites.get(taskId)
-    if (timer === undefined) return false
-    clearTimeout(timer)
-    this.progressWrites.delete(taskId)
-    return true
-  }
-
-  /**
-   * Copies each written session's open reply into its record, and drops the copy of one that settled or was withdrawn:
-   * the record then holds the row or the draft, never both.
-   */
-  private syncLiveDrafts(sessions: 'all' | ReadonlySet<string>): void {
-    const ids = sessions === 'all' ? Object.keys(this.state.tasks) : sessions
-    for (const id of ids) {
-      const task = this.state.tasks[id]
-      if (!task) continue
-      const segment = this.runs.get(id)?.segment
-      if (segment && (segment.text || segment.reasoning))
-        task.acp.liveDraft = {
-          id: segment.id,
-          text: segment.text,
-          ...(segment.reasoning ? { reasoning: segment.reasoning } : {}),
-          createdAt: isoTime(segment.createdAt),
-          ...(segment.codexPhase ? { codexPhase: segment.codexPhase } : {}),
-        }
-      else if (task.acp.liveDraft) delete task.acp.liveDraft
-    }
-  }
-
-  /** Writes what changed since the last write began; the store serializes it before its first await. */
-  private writeChanges(): Promise<void> {
-    const sessions = this.allUnwritten ? ('all' as const) : new Set(this.unwritten)
-    const progress = sessions === 'all' ? this.progressWrites.keys() : sessions
-    for (const id of progress) this.clearProgressWrite(id)
-    for (const id of sessions === 'all' ? [...this.draftWrites.keys()] : sessions) this.clearDraftWrite(id)
-    this.syncLiveDrafts(sessions)
-    const header = this.headerUnwritten
-    const receipts = new Map(this.receiptsUnwritten)
-    this.receiptsUnwritten.clear()
-    this.unwritten.clear()
-    this.allUnwritten = false
-    this.headerUnwritten = false
-    for (const id of this.rowSnapshots.sessions()) {
-      if (Object.hasOwn(this.state.tasks, id)) continue
-      this.rowSnapshots.delete(id)
-      this.detailStaticCache.delete(id)
-      this.messagesRevisions.delete(id)
-      this.staticRevisions.delete(id)
-    }
-    return this.store.write(this.state, { sessions, header, receipts })
-  }
-
-  /** Waits for queued changes and the deferred output of this session, or all deferred output on a full flush. */
   private flush(taskId?: string): Promise<void> {
-    if (this.storageFailure)
-      return Promise.reject(new AppError(503, 'storage-unavailable', '持久化失败，运行节点已停止接收新操作。请检查数据存储。'))
-    const progress = taskId === undefined ? this.progressWrites.keys() : [taskId]
-    for (const id of progress) {
-      if (!this.clearProgressWrite(id)) continue
-      this.unwritten.add(id)
-      this.version++
-    }
-    if (this.durable >= this.version) return Promise.resolve()
-    if (this.writeTimer !== undefined) {
-      clearTimeout(this.writeTimer)
-      this.writeTimer = undefined
-    }
-    return new Promise((resolve, reject) => {
-      this.waiters.push({ version: this.version, resolve, reject })
-      this.pump()
-    })
-  }
-
-  private pump(): void {
-    if (this.writing || this.storageFailure || !this.loaded || this.durable >= this.version) return
-    if (this.writeTimer !== undefined) {
-      clearTimeout(this.writeTimer)
-      this.writeTimer = undefined
-    }
-    this.writing = (async () => {
-      while (this.durable < this.version) {
-        const version = this.version
-        const began = performance.now()
-        await this.writeChanges()
-        this.lastWriteMs = performance.now() - began
-        this.durable = version
-        const ready = this.waiters.filter(waiter => waiter.version <= version)
-        this.waiters = this.waiters.filter(waiter => waiter.version > version)
-        for (const waiter of ready) waiter.resolve()
-        // If no durability waiter is pending and another fire-and-forget mark arrived mid-write, let it coalesce.
-        if (this.durable < this.version && this.waiters.length === 0) break
-      }
-    })()
-      .catch(error => {
-        this.storageFailure = error
-        for (const id of this.progressWrites.keys()) this.clearProgressWrite(id)
-        for (const id of [...this.draftWrites.keys()]) this.clearDraftWrite(id)
-        for (const waiter of this.waiters.splice(0))
-          waiter.reject(new AppError(503, 'storage-unavailable', '持久化失败，运行节点已停止接收新操作。请检查数据存储。'))
-        for (const run of this.runs.values()) this.requestCancel(run, true)
-      })
-      .finally(() => {
-        this.writing = undefined
-        // A change marked after the last write but before this ran found a write still under way and left it to that one.
-        if (this.durable < this.version) this.schedulePump()
-      })
+    return this.writePump.flush(taskId)
   }
 
   // ---- turns --------------------------------------------------------------------------------------------------
@@ -8226,7 +8012,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     recordFileOutputs(editableRow(task.messages, index) as Message, result, pending)
   }
 
-  private requestCancel(run: Run, withGrace: boolean): void {
+  requestCancel(run: Run, withGrace: boolean): void {
     if (!run.cancelRequested) {
       run.cancelRequested = true
       run.attachmentController?.abort(cancelledBeforeSend())
@@ -10534,7 +10320,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         if (retry && run?.segment?.text) {
           run.segment.text = ''
           // What was withdrawn must not come back from the saved copy.
-          this.markDraft(taskId)
+          this.writePump.markDraft(taskId)
           this.notify(taskId)
         }
         if (parsed.data.content.type === 'image' && update.sessionUpdate === 'agent_message_chunk') {
@@ -10938,7 +10724,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       state.pending = false
       if (run?.segment) {
         run.segment.text = ''
-        this.markDraft(task.summary.id)
+        this.writePump.markDraft(task.summary.id)
       }
     } else {
       state.interrupted = false
@@ -11077,7 +10863,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     this.recordOutput(run)
     // The open reply is saved with the session, so a Host that dies mid-stream keeps what it had shown.
-    this.markDraft(task.summary.id)
+    this.writePump.markDraft(task.summary.id)
     // Tool transitions already update the activity. Consecutive model chunks need no scan of previous calls.
     if (
       !run.cancelRequested
@@ -12081,7 +11867,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       this.mark(task.summary.id, { keepCaches: true })
     } else {
       this.touch(task, 'progress', { staticUnchanged: true })
-      this.markProgress(task.summary.id)
+      this.writePump.markProgress(task.summary.id)
     }
     this.notify(task.summary.id)
   }
@@ -12456,7 +12242,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
       }),
       result,
     )
-    this.headerUnwritten = true
+    this.writePump.headerUnwritten = true
   }
 
   /** Per-model options reported up front by Latch's own wires, so switching models or accounts needs no extra process. */
@@ -12496,7 +12282,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const perModel = withModelOptions(stored.perModel, options)
     if (perModel === stored.perModel) return
     stored.perModel = perModel
-    this.headerUnwritten = true
+    this.writePump.headerUnwritten = true
   }
 
   private applyModel(task: AcpTask): void {
