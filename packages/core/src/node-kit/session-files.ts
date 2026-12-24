@@ -47,8 +47,22 @@ export const UNLISTED_SESSIONS = 'unlisted'
 const SESSION_FILE = /^(?:[a-z0-9][a-z0-9_-]{7,127}|=[0-9a-f]{64})\.json$/u
 /** Sessions read or written at once. */
 const PARALLEL = 8
-/** UTF-16 code units. Reading the length avoids encoding or counting the small files twice. */
+/**
+ * UTF-16 code units of a text, bytes of a state that comes encoded. Reading the length avoids encoding or counting the
+ * small files twice.
+ */
 const LARGE_SESSION_LENGTH = 8 * 1024 * 1024
+/**
+ * Bytes of small sessions kept encoded for their write in one commit. A session past it is encoded again when its file
+ * is written, so a commit of many sessions holds no more at once than the writes in flight.
+ */
+const ENCODED_AHEAD = 64 * 1024 * 1024
+
+/**
+ * A session's state, serialized: its JSON text, or the UTF-8 bytes of that text in pieces, which are joined as they are.
+ * A caller that keeps the bytes of what did not change passes pieces, and nothing is encoded again.
+ */
+export type SessionState = string | readonly Uint8Array[]
 
 export interface SessionFilesOptions {
   /** The layout's own directory, created 0700. */
@@ -100,8 +114,8 @@ export interface SessionFilesLoaded<H, S> {
 }
 
 export interface SessionFilesCommit {
-  /** Sessions that may have changed, serialized: a session whose file already holds this text is not written again. */
-  sessions: ReadonlyArray<readonly [id: string, state: string]>
+  /** Sessions that may have changed, serialized: a session whose file already holds this state is not written again. */
+  sessions: ReadonlyArray<readonly [id: string, state: SessionState]>
   /** Every session's ID, in order. A session it leaves out is removed after the index, which names it as removed. */
   order: readonly string[]
   /** The header state, when it may have changed; the last one written stays otherwise. */
@@ -204,6 +218,22 @@ function sessionText(id: string, state: string): string {
   return `{"id":${JSON.stringify(id)},"state":${state}}\n`
 }
 
+const SESSION_END = Buffer.from('}\n')
+
+/** A session's file: a text for a state that is one, the pieces of the same file for a state in pieces. */
+function sessionData(id: string, state: SessionState): SessionState {
+  if (typeof state === 'string') return sessionText(id, state)
+  return [Buffer.from(`{"id":${JSON.stringify(id)},"state":`, 'utf8'), ...state, SESSION_END]
+}
+
+/** What `LARGE_SESSION_LENGTH` is compared with. */
+function lengthOf(data: SessionState): number {
+  if (typeof data === 'string') return data.length
+  let bytes = 0
+  for (const piece of data) bytes += piece.length
+  return bytes
+}
+
 export function sessionFiles(options: SessionFilesOptions): SessionFiles {
   const { directory, legacyFile, prefix = '.session-', emptyHeader, fs } = options
   const indexFile = join(directory, INDEX)
@@ -259,56 +289,63 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
     sessionsDirReady = true
   }
 
-  /** SHA-256 of a session's file text, whose size is noted on the way. */
-  function digestOf(id: string, text: string, label: 'store.load.hash' | 'store.write.hash'): string {
+  /** A session's file as bytes, whose size is noted on the way, and their SHA-256. */
+  function hashed(id: string, data: SessionState, label: 'store.load.hash' | 'store.write.hash'): { bytes: Buffer; digest: string } {
     const done = blockingSection(label)
-    const bytes = Buffer.from(text, 'utf8')
+    const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.concat(data)
     const digest = sha256Hex(bytes)
     sizes.set(id, bytes.length)
     done(bytes.length)
-    return digest
+    return { bytes, digest }
   }
 
-  function encoded(id: string, text: string): Buffer<ArrayBuffer> {
+  function encoded(id: string, data: SessionState): Buffer<ArrayBuffer> {
     const bytes = timedSync(
       'store.write.encode',
-      () => Buffer.from(text, 'utf8'),
+      () => (typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.concat(data)),
       result => result.length,
     )
     sizes.set(id, bytes.length)
     return bytes
   }
 
-  function replaceSession(id: string, data: string | Uint8Array): Promise<void> {
+  function replaceSession(id: string, data: SessionState | Uint8Array): Promise<void> {
     // A later file or the directory sync can fail after this rename. A retry must recheck the attempted file.
     digests.delete(id)
-    return writeFileAtomic(pathOf(id), data, { prefix, syncParent: false, ...(fs ? { fs } : {}) })
+    const content = typeof data === 'string' || data instanceof Uint8Array ? data : Buffer.concat(data)
+    return writeFileAtomic(pathOf(id), content, { prefix, syncParent: false, ...(fs ? { fs } : {}) })
   }
 
-  async function writeSessions(entries: ReadonlyArray<readonly [string, string]>, changedOnly: boolean): Promise<Map<string, string>> {
-    const small: Array<readonly [string, string]> = []
-    const large: Array<readonly [string, string]> = []
+  async function writeSessions(
+    entries: ReadonlyArray<readonly [string, SessionState]>,
+    changedOnly: boolean,
+  ): Promise<Map<string, string>> {
+    const small: Array<readonly [string, SessionState | Uint8Array]> = []
+    const large: Array<readonly [string, SessionState]> = []
     const written = new Map<string, string>()
+    let ahead = 0
     for (const entry of entries) {
-      const [id, text] = entry
+      const [id, data] = entry
       if (!changedOnly) {
         small.push(entry)
-      } else if (text.length >= LARGE_SESSION_LENGTH) {
+      } else if (lengthOf(data) >= LARGE_SESSION_LENGTH) {
         large.push(entry)
       } else {
-        const digest = digestOf(id, text, 'store.write.hash')
+        const { bytes, digest } = hashed(id, data, 'store.write.hash')
         if (digests.get(id) === digest) continue
-        small.push(entry)
+        // The bytes that were hashed are the ones written, so the file's text is encoded once.
+        ahead += bytes.length
+        small.push(ahead <= ENCODED_AHEAD ? [id, bytes] : entry)
         written.set(id, digest)
       }
     }
     if (small.length) {
       await ensureSessionsDir()
-      await inBatches(small, ([id, text]) => replaceSession(id, text))
+      await inBatches(small, ([id, data]) => replaceSession(id, data))
     }
     // Encode each large session once. Hash and write it before allocating bytes for the next one.
-    for (const [id, text] of large) {
-      const bytes = encoded(id, text)
+    for (const [id, data] of large) {
+      const bytes = encoded(id, data)
       const digest = Buffer.from(await webcrypto.subtle.digest('SHA-256', bytes)).toString('hex')
       if (digests.get(id) === digest) continue
       await ensureSessionsDir()
@@ -481,7 +518,7 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
           heldBack.push({ id, reason: 'invalid' })
           return
         }
-        fileDigests.set(id, digestOf(id, text, 'store.load.hash'))
+        fileDigests.set(id, hashed(id, text, 'store.load.hash').digest)
       })
       const loaded = {
         header,
@@ -515,7 +552,7 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
       const sessions = commit.sessions.map(([id, state]) => {
         if (held.has(id)) throw new Error('A held session is never written')
         if (!members.has(id)) throw new Error('A written session must be listed')
-        return [id, sessionText(id, state)] as const
+        return [id, sessionData(id, state)] as const
       })
       const reordered = order.length !== listed.length || order.some((id, i) => listed[i] !== id)
       const removed = reordered ? listed.filter(id => !members.has(id)) : []
@@ -581,10 +618,10 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
         digests.set(id, digest)
         return
       }
-      const digest = digestOf(id, text, 'store.write.hash')
+      const { bytes, digest } = hashed(id, text, 'store.write.hash')
       if (digests.get(id) === digest) return
       await ensureSessionsDir()
-      await replaceSession(id, text)
+      await replaceSession(id, bytes)
       await syncSessionsDir()
       digests.set(id, digest)
     },
