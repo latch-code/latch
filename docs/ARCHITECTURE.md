@@ -780,6 +780,7 @@ Host 启动时挂载所有已启用的 Harness：`standard` 总是挂载，每�
 - **浏览器工具的令牌。** Driver 每次打开、恢复、载入或分叉 Agent 的会话时换一个 `lbt1.` 令牌，写进新建的 0600 文件，`mcpServers` 只拿到文件路径，读出后即删；Host 只存哈希，令牌绑定会话与进程的生命期。它不是 API 的入口类别：持有令牌的进程不能当设备用。调用只在会话正在运行的一轮里执行，完全访问的会话里 R2 一律拒绝（见「设备与浏览器」）。
 - **远程 MCP。** 远程 MCP 服务器只由 Host 连接（`mcp-remote.ts`、`mcp-oauth.ts`）：请求只经出站策略发往本机确认时绑定的源与路径，不跟随重定向，请求头的值与令牌从不离开 Host。见 [MCP.md](./MCP.md#远程地址)。
 - **新版本提示。** Host 只向四个固定源发 GET：`https://registry.npmjs.org` 的 `/-/package/<包>/dist-tags`、`https://formulae.brew.sh` 的 `/api/<formula|cask>/<名称>.json`（名称取自 profile）、pi 官方安装器用的 `https://pi.dev/api/latest-version` 与 Antigravity 独立安装器用的 `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<平台>.json`，按安装路径选源，经注入的出站 `fetch`，只带 `accept`，不跟随重定向，5 秒上限（设置的读取最多等 2 秒，晚到的结果给下次读取）；不带设备、Host 或人的标识。只在启动脚本传入 `harnessUpdates` 时开启，测试 Host 不发。见 [HARNESSES](HARNESSES.md#新版本提示)。
+- **官方 ACP 注册表。** `GET /link/api/acp-registry`（`admin`）默认返回内置离线快照（`packages/protocol/src/acp-registry.ts`），无出站请求；启动脚本传入 `acpRegistry` 且请求带 `?refresh=1` 时，只向固定 HTTPS 地址 `https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json` 发 GET（经出站策略，不跟随重定向、不带凭据、8 秒超时、512 KiB 上限、内存缓存 6 小时、刷新间隔下限 60 秒）。条目清洗后只保留本机裸命令名与仅供复制的安装命令，绝不自动执行 `npx`、`uvx` 或下载二进制，不保留任何非 HTTPS 链接或敏感/保留环境变量名；测试 Host 不注入时不发任何请求。
 - **官方插件目录。** 本机管理端在市场中检查固定仓库的 `refs/heads/main`。Host 通过公开 Git HTTPS 读提交，再读 codeload 上该提交的归档并从中取文件，两个来源都受出站策略约束。检查无需 GitHub 凭据。核对过的归档保存在数据目录，重启后不出站即可列出；`GET /plugin-catalog` 以 `view` 权限只读这份目录，不含安装状态。只有用户审阅的修订可以暂存，应用沿用原有确认。见[插件开发](PLUGIN-DEVELOPMENT.md#创造模式与插件市场)。
 - **npm 插件仓库。** `policy.json` 存经本机确认的仓库 URL，现有管理设备的策略读取也能看到该字段。插件包 API 仅限本机管理端与完整数据范围，经相同出站策略下载并校验精确版本，结果只进私有插件草稿。仓库 URL、包内容与下载回执不进 SSE。见 [插件开发](PLUGIN-DEVELOPMENT.md#从-npm-仓库下载)。
 - **第三方插件工具权限。** 第三方插件工具默认一律按 R2（每次确认）兜底；`policy.json` 的可选 `pluginToolTrust` 保存人在本机经 `PresenceService` 确认后为单个第三方插件工具设置的放宽项（`session` 按会话 / R1，`auto` 不再询问 / R0），内置与受管插件、Host 工具及远程 MCP 始终忽略该表。放宽经 `policy.change` 确认并先审计 `policy.changed`，收紧与全部恢复无需确认且可从远程 `admin` 设备执行；放宽后的调用仍保留工具预览并标记会话已读外部内容（`outsideRead` 与 `githubRuns.outside`）；卸载插件包时自动清除其已保存条目。见 [插件开发](PLUGIN-DEVELOPMENT.md#风险分级与审批)。
@@ -1584,7 +1585,7 @@ Host 用所选 Standard Agent 的模型、名称和工作指令单独回答。�
 - Driver 说是所选值记 `applied`；会话空闲且读到修改之前的值（回执另存它的哈希 `priorHash`）记 `failed`。
 - 读到第三个值、忙或读不到保持 `unknown`，并回答原因（`running`、`subagents`、`neither`、`unread`）。
 - 结算时写审计 `task.config.checked`（字段与目标值的哈希、结果，`refSeq` 指向这次修改自己的审计条目）。
-- `models.textRecovery` 只支持同账号、同模型按文字记录重新开始。Host 从本会话生成记录，拒绝借此改用其他账号、模型或服务，沿用启动权限检查和账号操作的审计与回执。
+- `models.textRecovery` 只支持同身份（原定义或当前绑定的同账号）、原模型（无模型选择器的 ACP 会话用 `~reseed`）按文字记录重新开始。Host 从本会话生成记录，拒绝借此改用其他账号、模型或服务，沿用启动权限检查和账号操作的审计与回执。
 - 换账号（请求体带 `account`，或带 `reseed` 重新开始）的回执连同账号计入内容；核对读到的是模型与执行账号，执行账号是目标才记 `applied`。`reseed` 读不出新旧原生会话的区别，核对保持 `unknown`。
 
 **存储与上限。** Host 在 `sessions-meta.json` 保存设备、编号、请求体 SHA-256、时间与状态，不保存配置的值或字段名。

@@ -468,6 +468,18 @@ Android 的 `question` 场景检查非阻塞的纯选项题，`question-form` �
 
 `host.profile` 是同一时段的 CPU profile 汇总：按自身时间（`topSelf`）、按本仓库函数及其调用的外部代码（`topOwn`）、按包含时间（`topTotal`），空闲与 GC 单列，`busyRuns` 是最长的连续忙碌段。行号已按源码映射换算。`--profile-dir <目录>` 另存 `.cpuprofile`；采样会抬高 `loopUtilization`，只比较 `meta.profiled` 相同的两次，或用 `--no-profile`。前后对比看 `meta.shape` 与 `meta.sizes` 相同、`meta.loadAverage` 相近的两次；macOS 会压缩闲置内存，`rss` 起伏很大，留存内存看 `memoryAfterGc.heapUsed`。
 
+#### Harness 驱动性能基线
+
+`pnpm --silent perf:harness` 在隔离临时目录里测量 `@latch-code/harness-acp` 的五条进程内热路径（零网络、不调真实 CLI），把一份 JSON 写到标准输出（`--quick` 用缩小数据供开发迭代，`--out <文件>` 写入文件）：
+
+| 块 | 内容 |
+| --- | --- |
+| `eventStream` | `wires/event-stream.ts` 流式分帧吞吐（事件数/秒、MB/s） |
+| `protocolTrace` | `wires/trace.ts` 协议轨迹位置脱敏与 HMAC 假名缓存吞吐（行/秒、p50/p95 微秒） |
+| `toolAndSubagentMapping` | 1 MiB `rawInput` 工具流式更新（`mergeTool` + `toolMessage`）与 200 步子 Agent 快照更新（`upsertStep` / `findStep`） |
+| `acpStore` | 2,000 行会话冷加载、全量写入，以及 `RowBytesBySession` 暖缓存下单行修改的 CPU 序列化（`sessionJson`）与落盘耗时 |
+| `projectConfigFingerprint` | 8 层嵌套目录 × 8 个候选配置名的 `fingerprintProjectConfig` 向上指纹扫描耗时（avg/p50/p95 毫秒） |
+
 #### 打开会话的画面
 
 `pnpm --silent perf:open --frames <目录>` 量打开会话、切换页面与载入页面时屏幕上发生了什么：用 `--shape dense` 的合成会话启动同一个测试 Host，再由浏览器按人的操作逐步进行，先 `pnpm build`。每种宽度与深浅各用一个新 Host（会话只有首次读取是冷的）。同样只在测量失败时以非零退出，不对结果下结论。

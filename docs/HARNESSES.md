@@ -11,7 +11,7 @@ sources:
 
 支持 `pluginCreation` 的 Driver 在专用创造会话把作者引导交给执行端。内置 Harness 用模型系统段落，ACP 在普通提示中另加文本块；厂商原生命令仍按原格式传递。使用者的消息保留原文，创建与审批权限由 Host 负责。见[创造模式](PLUGIN-DEVELOPMENT.md#创造模式与插件市场)。
 
-Latch 只调用用户本机已经装好的 Agent：启动它的命令，可以交给它一个模型服务，并把它的协议对齐成 Latch 的会话。多数 Agent 经 [Agent Client Protocol](https://agentclientprotocol.com)（ACP v1）驱动；Agent 有自己的官方机器协议时直连（见「直连优先」）。每个启用的 Agent 定义是一个 HarnessDriver，与内置 `standard` 并列。
+Latch 只调用用户本机已经装好的 Agent：启动它的命令，可以交给它一个模型服务，并把它的协议对齐成 Latch 的会话。多数 Agent 经 [Agent Client Protocol](https://agentclientprotocol.com)（ACP v1 / v2 双栈：默认发 v1 `initialize`，对方以 `-32022` 声明支持协议版本 `2` 或直接应答 `protocolVersion: 2` 时自动切换至 v2 适配器）驱动；Agent 有自己的官方机器协议时直连（见「直连优先」）。每个启用的 Agent 定义是一个 HarnessDriver，与内置 `standard` 并列。
 
 | 位置 | 内容 |
 | --- | --- |
@@ -67,6 +67,7 @@ ACP Agent 是本机可信代码，Latch 不给它加操作系统沙箱，也不�
 - 其他都要本机确认 `harness.command.apply`：自定义命令、绝对路径、多出或改过的参数、任何环境变量（新增、修改、移除都算），确认绑定名称与命令解析出的路径。
 - 保存时记下解析出的路径 `confirmedCommand`。之后同一命令解析到别的程序时会话不启动（409 `harness-command-moved`），在这台 Mac 上再保存一次即确认新路径，预设也一样。这时 Harness 带 `statusReason: 'moved'`。这台 Mac 的桌面端可以在「设置 › Harness」的列表或详情按「确认新程序」，原样保存定义并经本机确认。按钮会转圈，详情里确认失败或被挡住时在「检测」里显示原因，可以在原处重试。保存成功后，按钮转到 Agent 设置与快照里的 Harness 状态都重新读回才停（快照最多等 5 秒），所以不会在它还标着 `moved` 时恢复可点。其他设备显示「需要确认」。
 - **插件提供的 Harness。** 插件可以把一个说 ACP 的程序名、参数与登录参数交给人（[提供 Harness](PLUGIN-DEVELOPMENT.md#提供-harness)）。「设置 → Harness」的「插件提供」里按「添加」就是新增自定义定义：命令与参数必须和提供的一致，照常本机确认 `harness.command.apply`，确认单多一行登录命令。保存的定义带 Host 设的 `offer` 与 `login`，之后与其他自定义定义一样可改名、开关、删除；改命令或参数即解除关联、丢掉登录参数。没有预设登录的定义，登录终端运行 `<确认的路径> <login.args>`。
+- **官方 ACP 注册表。** 「设置 › Harness › ACP 官方注册表」通过 `GET /link/api/acp-registry`（`admin`）列出官方 ACP Registry 中的 Agent：默认使用 `packages/protocol/src/acp-registry.ts` 的离线快照，按「同步最新清单」（`?refresh=1`）时经 Host 出站策略更新内存缓存。`npx`、`uvx` 与二进制条目一律折算为本机裸命令名与仅供复制的全局安装提示，从不自动下载或运行包管理器；关联到已有 `AgentPreset` 的条目沿用预设校验，其余条目明确标注为「未经预设验证」的外部 L3 Agent，添加时仍须在本机经 `host.sock` 与 `PresenceService` 确认。
 - 没有 `confirmedCommand` 的定义：在这台 Mac 上第一次用它开始会话时绑定（预设不确认）；此前其他设备开始它被拒（409 `harness-unconfirmed`），版本也不读。
 - 改名、开关、删除、模型与权限预设，有 `admin` 的设备都能改。每次改动写 `agent.defined`（确认过的带 `lpc-local`，预设带 `preset`），变量的值不返回。
 - Host 只为确认过、且仍解析到同一路径的定义运行 `--version`。
@@ -1007,7 +1008,8 @@ Latch 内置的档位由 Latch 自己执行：它不改调用的风险等级，�
 | `tool_call` / `tool_call_update` | 工具消息 `tool:<轮次>:<toolCallId>`，状态 pending/in_progress/completed/failed → queued/running/completed/failed。diff 的 `oldText` 为 `null` 记 `previous: 'none'`（新文件），为字符串记 `'text'`，缺少时不设（原内容未知）。运行中的调用只带输出（`content`、`rawOutput`）的更新立即写进这一行，会话的 revision 与通知每 125 ms 至多一次；子 Agent 接着写的回复和它运行中调用的输出相同。状态变化、结算、审批、新的一步与这一轮结束立即通知。正文在两种情况下为一次调用结算：收到 `tool_call` 时（它宣告这一轮新的一步，一向如此，包括并入子 Agent 那一行、自己不占行的调用）；以及 `tool_call_update` 为本轮新建工具行时（没有先发 `tool_call` 的调用，图片工具第一次上报时也立刻建行），此前的正文先结算成一行，工具行排在其后。不新建行的更新不打断正文：已有行的调用继续上报，或子 Agent 的调用并入它已有的那一行。上一轮结束时还没完成、由 Latch 结算的调用，若在下一轮里才等到 `tool_call_update`，这次上报写回它原来那一行（与两轮之间到达时相同），本轮不为它新建行，正文也不被打断；只认紧邻的上一轮，带同一 ID 的 `tool_call` 则是本轮的新调用 |
 | `session/request_permission` | 审批（`advisory: true`、`risk: 'R2'`），只含过滤后的选项；`toolCallId` 为 `<轮次>:<toolCallId>` |
 | `plan` | `TaskDetail.plan`（整体替换） |
-| `configOptions`、旧式 `models` / `modes` | `TaskDetail.config`（按选择器分别判断来源，只保留下拉选项）；`setConfig` 调用 `session/set_config_option`、`set_model` 或 `set_mode` |
+| `configOptions`、旧式 `models` / `modes` | `TaskDetail.config`（按选择器分别判断来源，保留下拉选项与通过 `isSafeBooleanOption` 安全过滤的布尔开关；任何含权限、模式、免询问、沙箱、持久化字样的布尔项一律剔除）；`setConfig` 调用 `session/set_config_option`（v1 字符串值、v2 `type: 'id' \| 'boolean'`）、`set_model` 或 `set_mode` |
+| `quota/status` / `quota/status_update` | Agent 声明 `agentCapabilities.quota` 时读取并接收额度池更新（`acpQuota`），OpenCode 直连 2.6+ 另读 `/api/experimental/usage/limits` |
 | `current_mode_update` / `config_option_update` | 更新记录的模式；被放宽时见「权限模式」 |
 | `session_info_update.title` | 会话标题（用户重命名优先） |
 | `session_info_update._meta.<queue.meta>` | 定义来自声明了 `queue` 的插件 Harness 提供时（[PLUGIN-DEVELOPMENT](PLUGIN-DEVELOPMENT.md#提供-harness)），本会话这一轮的 `live.harnessQueue`：只在内存，值变了才通知，有输出、结束或停止时清掉；子会话与其他路径不读 |
@@ -1077,6 +1079,8 @@ ACP 没有会话之外的模型接口，模型、思考与模式随 `session/new
 - 修改在异步的启动指纹与项目目录检查之后同步复查核对锁，再保留写入占用；改成当前值的请求也不能绕过。`SetConfigOptions.authorize` 在准备连接前与实际发送 RPC 前复查 Host 授权。
 - 核对只读：不设开始前的选择，也不把模式设回去；读到的模式就是所选的那一档时，它成为预期模式。Agent 不能恢复会话、没有报告或打开失败时不算读到。
 - **OpenCode。** 2.x 与 1.15 起的 1.x 实现 `session/set_config_option`（`model`、`effort`、`mode` 三项）；1.4 之前没有。1.4 到 1.14 读回的模型带档位后缀，profile 的 `configValueMatches` 把它算作所选的值；Latch 不支持这些版本的思考档位。2.x 先记下选择再切换，切换失败时它已经用上所选值，所以错误回答是结果未知。
+- **原地文字回退（`models.textRecovery` / `~reseed`）。** 所有 ACP Harness 会话均声明 `textRecovery: true`：原生会话丢失（`harness-session-lost`）或原生历史被服务拒绝（`native-session-rejected`）时，可在原身份与当前模型（未报告模型选择器的会话用 `~reseed`）上新开原生会话，并把本会话既有文字记录作为下一条消息的前置上下文发出。
+- **输出截断续写与有界自动续跑（`~auto_continue`）。** `stopReason` 为 `max_tokens` 或 `max_turn_requests` 时记 `errorCode: 'model-incomplete'`，最新一轮提供「继续生成」；会话在「更多选项」里开启「截断时自动续写」（`~auto_continue`）后，遇到 `max_tokens` 且未取消、无未决审批、无模式漂移时自动追加续写请求，每轮最多自动续写 3 次。
 
 ## 审批
 
@@ -1531,7 +1535,7 @@ Host 经 `HarnessInfo.extensionSupport` 给出当前适配器能报告的类别�
 | ACP 的原生分叉（`session/fork`） | `session/fork` 只能分叉整个会话；Claude 适配器按某一条分叉只认另一个客户端的私有 `_meta`，`resumeSessionAt` 也不对客户端开放。pi、Codex 与 Claude 直连线以外的分叉都用背景文本 |
 | 「从这里编辑」原地回退 Harness 的上下文 | Codex 0.169 有 `thread/revert`，但 Latch 的会话记录是会话的权威，原地回退会让记录与 Harness 的记忆分开。编辑都从那一条之前分叉，原会话不动（[STREAMING.md](STREAMING.md#从这里编辑)） |
 | 编辑 Harness 的计划 | Claude、Cursor 的 ACP 都没有这个回答 |
-| 声明布尔型配置项；对 Claude Agent 与 Cursor 声明 ACP 的 `plan` 能力 | 布尔项可能是放宽权限的开关，权限只经档位菜单与读回。这两个定义的计划审批卡靠 profile 读的工具调用或扩展请求（`readPlan`），声明后真实 Agent 是否改变这些调用没有核对过，所以保持不声明；其他定义已声明。Markdown 计划只投影成步骤 |
+| 对 Claude Agent 与 Cursor 声明 ACP 的 `plan` 能力 | 这两个定义的计划审批卡靠 profile 读的工具调用或扩展请求（`readPlan`），声明后真实 Agent 是否改变这些调用没有核对过，所以保持不声明；其他定义已声明 `plan` 与经安全过滤的布尔配置项。Markdown 计划只投影成步骤 |
 | ACP 的 `session/options`（不开会话读选项） | 读模型与设置仍开一个不带提示词的空会话：`session/options` 的应答只有 `configOptions` 与 `modes`，且不许发 `session/update`，拿不到同一次读取要记下的命令清单、旧式 `models` 选择器，也没有可以换模型读各模型选项的会话 |
 | ACP 的 `session/set_title` | Latch 没有把会话改名交给 Harness 的路径；Harness 报告的标题照读（`session_info_update` 的 `title`），它的 `updatedAt` 不读，会话时间以 Host 为准 |
 | 回答提问时附文件 | 没有哪个 Harness 的提问协议能收文件 |
@@ -1557,7 +1561,7 @@ Host 经 `HarnessInfo.extensionSupport` 给出当前适配器能报告的类别�
 | Claude 适配器路线第一轮前的额度 | 适配器只在每轮模型回答后的限额事件里报告；它的 `/usage` 要开一个 Claude 会话并发提示，Latch 不发。直连线见「Claude 的 Agent SDK 线」 |
 | Codex 按模型的额度桶 | 只显示套餐自己的桶 |
 | Antigravity 额度重置卡（`BankedQuotaReset`） | 仅在交互式 TUI 内提供，`agy acp` 与无头 `/usage` 尚未暴露非交互核销入口 |
-| Cursor、OpenCode、Qwen Code、goose、pi 的额度 | 程序不报告；没有可用的官方接口与凭据，见「DeepSeek Harness 的余额」。OpenCode 2.x 有 `GET /api/experimental/usage/limits`，只覆盖 OpenCode Console/Go 账号，登录后的形状没有核对 |
+| Cursor、Qwen Code、goose、pi 未声明 ACP `quota` 时的额度 | 程序未声明 ACP `agentCapabilities.quota` 时没有可用的官方额度接口与凭据，见「DeepSeek Harness 的余额」。OpenCode 直连 2.6+ 已接入 `GET /api/experimental/usage/limits`（仅覆盖 OpenCode Console/Go 账号，真实付费账号返回形状尚未在生产账号上核对） |
 | pi 接收 Latch 的 MCP 与技能 | pi 0.99 起内置 MCP，Latch 的私有扩展可用 `pi.registerMcpServer` 只为当前会话登记；需要 0.99 的单独门槛，没有用真实 pi 核对 |
 | OpenCode 删除后的核对 | `DELETE /api/session/:id` 失败时仍不提示；进程不在时为删除起一个服务 |
 | DeepSeek Harness 用 DeepSeek 账号登录时的余额 | 没有文档化的余额接口 |
