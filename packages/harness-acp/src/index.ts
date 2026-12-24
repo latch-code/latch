@@ -410,7 +410,15 @@ export function createAcpAgentPlugin(agent: AgentRecord, options: AcpAgentOption
   const wire = selection.profile?.wire
   const { reports, plugins } = extensionProfile(wire ?? extensionPresetOf(selection.preset?.id))
   const protocol =
-    wire === 'pi' ? 'pi 的 RPC 模式' : wire === 'codex' ? 'Codex 的 app-server' : wire === 'claude' ? 'Claude Agent SDK' : 'ACP'
+    wire === 'pi'
+      ? 'pi 的 RPC 模式'
+      : wire === 'codex'
+        ? 'Codex 的 app-server'
+        : wire === 'claude'
+          ? 'Claude Agent SDK'
+          : wire === 'opencode'
+            ? 'OpenCode 的服务接口'
+            : 'ACP'
   const description =
     wire === 'cursor'
       ? '通过 Cursor 官方 SDK（@cursor/sdk）在 Latch 的独立进程里运行 Cursor，用定义里的 CURSOR_API_KEY；不逐次询问。'

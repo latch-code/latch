@@ -87,7 +87,7 @@ In the picture above, Codex has reviewed draft storage and the built-in agent ha
 - **Auto-revealing panels.** Files, Terminal (search output and quote the latest error in one click), Context (turn-by-turn request composition), plus Browser (element screenshots) and iOS Simulator panels (live stream, tap/swipe overlays, `device_boot` / `device_shutdown`, `device_ui_tree`) that automatically reveal when an agent acts on them.
 - **Notification center, batch approvals & dictation.** Unified bell popover/sheet across Desktop, Web, and iOS with five independent alert switches (approval, completion, failure, sound, title), macOS menu bar tray, rich iOS Live Activities, secure **Approve all** review dialogs for multiple pending requests, and on-device voice dictation.
 - **Linux & Mac work computers over SSH.** Connect a Linux server or second Mac from **Settings → Computers → Add computer** by entering `user@host[:port]` or picking an `~/.ssh/config` host — supporting existing SSH keys or interactive host-key/password/OTP prompts, optional passwordless Ed25519 key bootstrap, and automatic persistent managed SSH tunnels without needing HTTPS certificates.
-- **Control this Mac, earlier sessions & MCP.** Operate Mac apps through [Cua Driver](docs/MCP.md#操控这台-mac), [import](docs/HARNESSES.md#接入已有会话) sessions from Codex, Claude Code, OpenCode, Grok Build, or pi, and connect stdio or remote [MCP servers](docs/MCP.md).
+- **Control this Mac, earlier sessions & MCP.** Operate Mac apps through [Cua Driver](docs/MCP.md#操控这台-mac), [import](docs/HARNESSES.md#接入已有会话) sessions from Codex, Claude Code, OpenCode, Grok Build, Antigravity, or pi, and connect stdio or remote [MCP servers](docs/MCP.md).
 
 ## Engineered for long sessions and zero stalls
 

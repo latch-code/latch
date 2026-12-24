@@ -1056,7 +1056,7 @@ Harness 先给出计划、等人同意再动手时，profile 的 `readPlan` 认�
 - 计划按 Markdown 显示全文，不渲染链接、图片与 HTML；回答按钮写「按计划执行」「继续规划」，Harness 自己的选项文字在悬停提示里。
 - Claude 的其他选项（清空上下文后执行、自动接受编辑、自动模式、绕过权限）照「预设的权限配置」隐藏：前者让适配器在 Latch 不知道时换掉上下文，后几个会放宽模式。
 - 「编辑计划」两边的 ACP 都没有提供（Claude 的允许原样回传输入），所以不提供；要改计划就选「继续规划」再写。
-- Codex 的 app-server 没有计划审批的请求，`turn/start` 也没有协作模式字段：Codex 没有新的计划界面。Qwen Code、OpenCode、pi 的计划模式只限制工具，没有经 ACP 发来的计划审批；未经真实核对的 Harness 不认作计划。
+- Codex 的 app-server 没有计划审批的请求：直连的「协作模式」（见「Codex 的 app-server」的「规划」）经 `turn/start.collaborationMode` 让它先规划，草稿照常展示，但没有要人批准的计划卡。Qwen Code、OpenCode、pi 的计划模式只限制工具，没有经 ACP 发来的计划审批；未经真实核对的 Harness 不认作计划。
 
 ## 取消
 
