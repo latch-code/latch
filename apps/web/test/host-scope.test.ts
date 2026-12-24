@@ -85,6 +85,41 @@ it('never imports another computer’s panel module, and says where its view is'
   }
 })
 
+it('lets a panel read in its first effect when its module is already loaded', async () => {
+  const api = fakeHostApi()
+  api.mockResolvedValue({})
+  const address = api.url(`ui-modules/checks/${HASH}.mjs`)
+  const reads: string[] = []
+  type Props = { react: typeof import('react'); readData: (id: string) => Promise<unknown> }
+  vi.doMock(address, () => ({
+    default: ({ react, readData }: Props) => {
+      react.useEffect(() => {
+        void readData('criteria').then(
+          () => reads.push('read'),
+          () => reads.push('refused'),
+        )
+      }, [])
+      return null
+    },
+  }))
+  const panel = { id: 'checks', pluginId: 'checks', pluginName: 'Checks', title: 'Checks', moduleHash: HASH } as UiPanelInfo
+  const summary: TaskSummary = { harnessId: 'standard', id: 's1', title: 's1', status: 'idle', updatedAt: '' }
+  const draw = (key: string) =>
+    render({ own: api }, () => createElement(ClientPluginPanel, { key, panel, summary, canCompose: true, onCompose: () => {} }))
+  try {
+    await draw('first')
+    await act(async () => vi.dynamicImportSettled())
+    expect(reads).toEqual(['read'])
+    // The module is held now, so the panel is drawn in the same commit as the component around it.
+    await draw('again')
+    expect(reads).toEqual(['read', 'read'])
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(api.mock.lastCall?.[0]).toBe('tasks/s1/ui-panels/checks%3Acriteria')
+  } finally {
+    vi.doUnmock(address)
+  }
+})
+
 it('shows 额度与用量 only on the Host it was opened for, and only that Host shuts it', async () => {
   const seen: Record<string, UsageRequest | null> = {}
   function Probe({ name }: { name: string }) {

@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Component, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Component, useEffect, useInsertionEffect, useRef, useState, type ReactNode } from 'react'
 import {
   BarChart,
   Button,
@@ -19,7 +19,7 @@ import { MessageError, type HostApi } from '../core/api.ts'
 import { registerAuthorityCleanup } from '../core/authorityRegistry.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, useLocale } from '../core/i18n.ts'
-import { useLasting } from '../hooks/useMounted.ts'
+import { useMounted } from '../hooks/useMounted.ts'
 import { useSessionContext } from '../panel/sessionContext.ts'
 
 const COPY = defineCopy(
@@ -134,15 +134,14 @@ export function ClientPluginPanel({
   const [loaded, setLoaded] = useState<{ key: string; component?: Panel; failed?: boolean } | null>(() =>
     cachedPanel ? { key, component: cachedPanel } : null,
   )
-  const mounted = useRef(false)
+  const mounted = useMounted()
   const lifetime = useRef<AbortController | null>(null)
-  useLasting(() => {
-    mounted.current = true
-    lifetime.current = new AbortController()
-    return () => {
-      mounted.current = false
-      lifetime.current?.abort()
-    }
+  // An insertion effect: a module held from an earlier visit is drawn in the commit that mounts this component, and its
+  // first effect, which may read, runs before any other effect here. It is undone only when the component is gone.
+  useInsertionEffect(() => {
+    const own = new AbortController()
+    lifetime.current = own
+    return () => own.abort()
   }, [])
   useEffect(() => {
     let current = true
