@@ -82,6 +82,10 @@ extension PhoneModel {
     func openSession(_ id: String, resuming retained: BodyLease? = nil, fromInbox: Bool = false, continuing tapped: UUID? = nil) async {
         if let row = snapshot["tasks"].array.first(where: { $0["id"].string == id }), openRoomMember(row) { return }
         cancelInboxPrefetch(except: id)
+        #if LATCH_SCREENS
+        // A staged page has no stream to be live on, so it asks to open what it already shows.
+        if staged, sessionId == id, detail["summary"]["id"].string == id { return }
+        #endif
         guard let workspace else { sessionId = id; detail = .null; return }
         let current = generation
         let goesOn = continues(tapped, session: id)
