@@ -52,7 +52,7 @@ import {
   useStreamingLayer,
 } from '@latch-code/ui'
 import { projectGitFolderCount } from '../../composerChoice.ts'
-import { errorMessage, hostApi } from '../../core/api.ts'
+import { errorMessage, hostApi, MessageError, storageScope } from '../../core/api.ts'
 import { isHostId } from '../../core/apiHost.ts'
 import { useRoomOpenedMark } from '../../core/attend.ts'
 import { useComputers } from '../../core/computers.ts'
@@ -2210,7 +2210,9 @@ export function AgentRoomView({
     else void toggleWorktree(next)
   }
 
-  const switchProject = async (workspaceId: string | null) => {
+  // `confirmed`: asked from the confirmation dialog, which shows a refusal itself and stays open for another try, so
+  // the failure goes back to it and no toast is raised behind it.
+  const switchProject = async (workspaceId: string | null, confirmed = false) => {
     if (!detail || !canWrite) return
     try {
       const updated = await patchAgentRoom(api, detail.room.id, { baseRevision: detail.room.revision, workspaceId })
@@ -2218,11 +2220,12 @@ export function AgentRoomView({
       shell.setToast({ text: ROOM_COPY.projectSwitched, tone: 'ok' })
       void shell.refresh()
     } catch (cause) {
+      if (confirmed) throw new MessageError(errorMessage(cause), { cause })
       shell.setToast({ text: errorMessage(cause), tone: 'error' })
     }
   }
 
-  const toggleWorktree = async (next: boolean) => {
+  const toggleWorktree = async (next: boolean, confirmed = false) => {
     if (!detail || !canWrite || next === detail.room.worktree) return
     try {
       const updated = await patchAgentRoom(api, detail.room.id, { baseRevision: detail.room.revision, worktree: next })
@@ -2230,6 +2233,7 @@ export function AgentRoomView({
       shell.setToast({ text: next ? ROOM_COPY.worktreeSwitchedOn : ROOM_COPY.worktreeSwitchedOff, tone: 'ok' })
       void shell.refresh()
     } catch (cause) {
+      if (confirmed) throw new MessageError(errorMessage(cause), { cause })
       shell.setToast({ text: errorMessage(cause), tone: 'error' })
     }
   }
@@ -2347,7 +2351,7 @@ export function AgentRoomView({
     void toggleMember(agentId, inRoom)
   }
 
-  const toggleMember = async (agentId: string, inRoom: boolean) => {
+  const toggleMember = async (agentId: string, inRoom: boolean, confirmed = false) => {
     if (!detail || !canWrite) return
     try {
       const updated = await patchAgentRoom(api, detail.room.id, {
@@ -2357,6 +2361,7 @@ export function AgentRoomView({
       setDetail(updated)
       void shell.refresh()
     } catch (cause) {
+      if (confirmed) throw new MessageError(errorMessage(cause), { cause })
       shell.setToast({ text: errorMessage(cause), tone: 'error' })
     }
   }
@@ -3140,6 +3145,7 @@ export function AgentRoomView({
                 members={detail.members}
                 activeSpeakerCount={activeSpeakers.length}
                 speakingLocalIds={speakingLocalIds}
+                relayPaused={!currentRoom.autoRelay && !currentRoom.pausedReason}
                 allRoomAgents={allRoomAgents}
                 directRemotes={directRemotes}
                 agentSnapshot={agentSnapshot}
@@ -3230,9 +3236,9 @@ export function AgentRoomView({
               confirmLabel={pendingChange.kind === 'remove' ? ROOM_COPY.confirmRemoveAction : ROOM_COPY.confirmResetAction}
               onClose={() => setPendingChange(null)}
               onConfirm={async () => {
-                if (pendingChange.kind === 'remove') await toggleMember(pendingChange.agentId, true)
-                else if (pendingChange.kind === 'project') await switchProject(pendingChange.workspaceId)
-                else await toggleWorktree(pendingChange.next)
+                if (pendingChange.kind === 'remove') await toggleMember(pendingChange.agentId, true, true)
+                else if (pendingChange.kind === 'project') await switchProject(pendingChange.workspaceId, true)
+                else await toggleWorktree(pendingChange.next, true)
               }}
             />
           )}
@@ -3245,7 +3251,7 @@ export function AgentRoomView({
               defaultClean={catalog?.worktreeCleanup?.autoCleanPristineOnDelete !== false}
               onDeleted={async summaryText => {
                 discardAttachmentTray(api, `room:${currentRoom.id}`)
-                forgetRoomDraft(api.scope, currentRoom.id)
+                forgetRoomDraft(storageScope(api), currentRoom.id)
                 await shell.refresh()
                 shell.setToast({ text: summaryText ?? ROOM_COPY.roomDeleted, tone: 'ok' })
                 onBack()

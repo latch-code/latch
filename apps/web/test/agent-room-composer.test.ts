@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { AgentRoomComposer } from '../src/agents/rooms/AgentRoomComposer.tsx'
-import { forgetRoomDrafts } from '../src/core/roomDrafts.ts'
+import { forgetRoomDrafts, rememberRoomDraft, roomDraft } from '../src/core/roomDrafts.ts'
 import { forgetStoredDrafts } from '../src/core/sessionDrafts.ts'
 
 const stamp = '2026-12-23T00:00:00.000Z'
@@ -26,8 +26,10 @@ const laozhou = agent('agt_22222222-2222-2222-2222-222222222222', '老周')
 const roomId = 'rm_' + 'A'.repeat(22)
 
 type Handle = { setDraftText(text: string, append?: boolean): void }
+/** Another computer's storage name, as `storageScope` gives it. */
+const otherComputer = 'latch://h-0123456789abcdef'
 
-function mount(options: { speakingLocalIds?: string; room?: string } = {}) {
+function mount(options: { speakingLocalIds?: string; room?: string; deviceId?: string; relayPaused?: boolean } = {}) {
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
@@ -37,7 +39,7 @@ function mount(options: { speakingLocalIds?: string; room?: string } = {}) {
       root.render(
         createElement(AgentRoomComposer, {
           composerRef: composerRef as never,
-          deviceId: 'desktop',
+          deviceId: options.deviceId ?? 'desktop',
           tasks: [],
           sendKey: 'enter',
           connectionReported: false,
@@ -49,6 +51,7 @@ function mount(options: { speakingLocalIds?: string; room?: string } = {}) {
           ],
           activeSpeakerCount: speakingLocalIds ? speakingLocalIds.split(',').length : 0,
           speakingLocalIds,
+          relayPaused: options.relayPaused ?? false,
           allRoomAgents: [xiaoman, laozhou],
           directRemotes: [],
           agentSnapshot: { customAgents: [xiaoman, laozhou] },
@@ -96,7 +99,7 @@ function quietPage() {
 }
 
 afterEach(() => {
-  forgetRoomDrafts()
+  for (const origin of [location.origin, otherComputer]) forgetRoomDrafts(origin)
   vi.unstubAllGlobals()
 })
 
@@ -190,5 +193,105 @@ it('keeps an unsent draft when the room is left and reopened, and forgets it wit
     expect(cleared.container.textContent).not.toContain('写到一半的想法')
   } finally {
     cleared.unmount()
+  }
+})
+
+it('keeps room drafts apart by computer and by device, and clears only what was asked', async () => {
+  quietPage()
+  const first = mount()
+  try {
+    await first.start()
+    await first.type('这台电脑上写到一半')
+  } finally {
+    first.unmount()
+  }
+  // Another device signed in on this page does not inherit the text.
+  const phone = mount({ deviceId: 'phone' })
+  try {
+    await phone.start()
+    expect(phone.container.textContent).not.toContain('这台电脑上写到一半')
+  } finally {
+    phone.unmount()
+  }
+  // The same room id on another computer is another room.
+  rememberRoomDraft(otherComputer, 'desktop', roomId, '另一台电脑上的草稿')
+  expect(roomDraft(location.origin, 'desktop', roomId)).toBe('这台电脑上写到一半')
+
+  // That computer's device list changing leaves this computer's draft alone, and keeps its own current device's.
+  rememberRoomDraft(otherComputer, 'tablet', roomId, '平板上的草稿')
+  forgetStoredDrafts(otherComputer, 'desktop')
+  expect(roomDraft(otherComputer, 'desktop', roomId)).toBe('另一台电脑上的草稿')
+  expect(roomDraft(otherComputer, 'tablet', roomId)).toBe('')
+  expect(roomDraft(location.origin, 'desktop', roomId)).toBe('这台电脑上写到一半')
+
+  // Losing sight of private content clears one computer's room drafts, every device's.
+  forgetRoomDrafts(otherComputer)
+  expect(roomDraft(otherComputer, 'desktop', roomId)).toBe('')
+  expect(roomDraft(location.origin, 'desktop', roomId)).toBe('这台电脑上写到一半')
+})
+
+it('says only the first member answers when auto-reply is paused, since nothing is handed on', async () => {
+  quietPage()
+  const view = mount({ relayPaused: true })
+  try {
+    await view.start()
+    await view.type('@小满 先写方案，然后交给 @老周 复核')
+    expect(view.hint()?.textContent).toBe('只有 小满 会回应：自动回应已暂停，它写完后不会交给 老周')
+    // Asking both at once is not a hand-off, so a pause changes nothing.
+    await view.type('@小满 @老周 各自给一个方案')
+    expect(view.hint()?.textContent).toBe('小满、老周 同时回应')
+  } finally {
+    view.unmount()
+  }
+})
+
+it('holds the composer while an addition to a running turn is on its way, so it is neither sent twice nor posted', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  let release: (() => void) | undefined
+  const steers: string[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input)
+      if (url.includes('/steer')) {
+        steers.push(url)
+        await new Promise<void>(resolve => {
+          release = resolve
+        })
+        return new Response(JSON.stringify({ ok: true, sessionId: 'ses-xiaoman' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+    }),
+  )
+  const view = mount({ speakingLocalIds: xiaoman.id })
+  try {
+    await view.start()
+    await view.type('@小满 补充一点：只改接口层')
+    const steer = () => view.hint()?.querySelector('button')
+    // happy-dom fires `selectionchange` synchronously while CodeMirror is mid-update, so nothing here keeps focus.
+    const calm = () => (document.activeElement as HTMLElement | null)?.blur?.()
+    calm()
+    await act(async () => steer()?.click())
+    expect(steers).toHaveLength(1)
+    // A second press and a send both wait for the first to come back.
+    calm()
+    await act(async () => steer()?.click())
+    calm()
+    await act(async () => view.container.querySelector('form')?.requestSubmit())
+    expect(steers).toHaveLength(1)
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input instanceof Request ? input.url : input).endsWith('/messages'))).toBe(
+      false,
+    )
+    expect(view.container.querySelector('.cm-content')?.getAttribute('contenteditable')).toBe('false')
+
+    calm()
+    await act(async () => release?.())
+    expect(view.container.textContent).not.toContain('补充一点')
+    expect(view.container.querySelector('.cm-content')?.getAttribute('contenteditable')).toBe('true')
+  } finally {
+    view.unmount()
   }
 })

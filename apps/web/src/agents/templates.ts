@@ -297,7 +297,7 @@ const COPY = defineCopy(
     levels: { always: '先给我看', smart: '熟活直接做', defaults: '放手做' } satisfies Record<DispatchMode, string>,
     levelNotes: {
       always: '每次派活前都先给你看，你点头才开始。',
-      smart: '第一次、换了项目或配置时先问你；同样的活直接做。',
+      smart: '第一次、换了项目或配置时先问你；之后在同一个项目、用同一套配置派活时直接做，任务内容不同也一样。',
     },
     rows: { duty: '职责', can: '能做', when: '建议什么时候跑', level: '放手程度' },
     can: {
@@ -465,7 +465,8 @@ const COPY = defineCopy(
     levels: { always: 'Show me first', smart: 'Familiar work runs', defaults: 'Just do it' } satisfies Record<DispatchMode, string>,
     levelNotes: {
       always: 'Every dispatch is shown to you first and starts only when you confirm.',
-      smart: 'It asks the first time and when the project or settings change; the same kind of work then runs directly.',
+      smart:
+        'It asks the first time and when the project or settings change; later work in the same project with the same settings then runs directly, whatever the task.',
     },
     rows: { duty: 'Role', can: 'Can do', when: 'Suggested schedule', level: 'How much it asks' },
     can: {

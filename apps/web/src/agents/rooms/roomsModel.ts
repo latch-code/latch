@@ -134,6 +134,8 @@ export const ROOM_COPY = defineCopy(
     responderOne: (name: string) => `由 ${name} 回应`,
     responderParallel: (names: readonly string[]) => `${names.join('、')} 同时回应`,
     responderSequential: (first: string, rest: readonly string[]) => `${first} 先回应，写完后由它 @ ${rest.join('、')} 接手`,
+    responderSequentialPaused: (first: string, rest: readonly string[]) =>
+      `只有 ${first} 会回应：自动回应已暂停，它写完后不会交给 ${rest.join('、')}`,
     responderInterrupts: (names: readonly string[]) => `会打断 ${names.join('、')} 当前的回应，已写出的内容会保留`,
     steerInstead: '补充，不打断',
     speaking: (name: string) => `${name} 正在回应…`,
@@ -349,6 +351,8 @@ export const ROOM_COPY = defineCopy(
     responderOne: (name: string) => `${name} will answer`,
     responderParallel: (names: readonly string[]) => `${names.join(', ')} will answer at the same time`,
     responderSequential: (first: string, rest: readonly string[]) => `${first} answers first, then hands off to ${rest.join(', ')}`,
+    responderSequentialPaused: (first: string, rest: readonly string[]) =>
+      `Only ${first} will answer: auto-reply is paused, so nothing is handed to ${rest.join(', ')}`,
     responderInterrupts: (names: readonly string[]) => `Interrupts ${names.join(', ')}; what they have written so far is kept`,
     steerInstead: 'Add without interrupting',
     speaking: (name: string) => `${name} is responding…`,
