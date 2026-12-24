@@ -38,12 +38,20 @@ import type {
   UsageReport,
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
-import { blockingSection, SessionFilesError, sessionFiles, timedSync, type AtomicWriteFs } from '@latch-code/core/node-kit'
+import {
+  blockingSection,
+  SessionFilesError,
+  sessionFiles,
+  timedSync,
+  type AtomicWriteFs,
+  type SessionState,
+} from '@latch-code/core/node-kit'
 import { ERROR_CODE, runEndSchema } from '@latch-code/core/run-end'
 import type { ConfigSource } from './mapping.ts'
 import { harnessQuota } from './quota.ts'
 import { contextBreakdown, contextCompaction, contextEpoch, contextSource } from './context-telemetry.ts'
 import { suggestedQuestions } from './questions.ts'
+import { RowBytesBySession, sessionJson, type RowBytes } from './row-json.ts'
 
 interface LiveDraft {
   id: string
@@ -867,6 +875,19 @@ function sessionStateText(task: AcpTask<unknown>, receipts: string | undefined):
   return `{"task":${json}${receipts === undefined ? '' : `,"receipts":${receipts}`}}`
 }
 
+/** The bytes of `sessionStateText`, in pieces: the rows remembered in `rows` are not serialized again (row-json.ts). */
+function sessionStatePieces(
+  task: AcpTask<unknown>,
+  receipts: string | undefined,
+  rows: RowBytes,
+): { pieces: Uint8Array[]; remembered: number } {
+  return timedSync(
+    'store.write.stringify',
+    () => sessionJson(task, rows, '{"task":', receipts === undefined ? '}' : `,"receipts":${receipts}}`),
+    json => json.chars,
+  )
+}
+
 /** Each session's own receipts and those the index keeps (`inIndex`). */
 interface ReceiptGroups {
   index: Record<string, AcpReceipt>
@@ -916,6 +937,7 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
   let closed = false
   let groups: ReceiptGroups = { index: {}, sessions: new Map() }
   const receiptTexts = new Map<string, string>()
+  const rowBytes = new RowBytesBySession()
   /** The receipt cache advances before disk I/O. Retry those session files if the commit fails. */
   let uncommittedSessions: ReadonlySet<string> | undefined
   /** A previous layout placed a receipt in a different file than the current grouping rules would. */
@@ -1096,10 +1118,20 @@ export function createAcpStore(dataDir: string, options: AcpStoreOptions = {}): 
         candidates.add(id)
       }
       const header = headerChanged ? headerText(state, groups.index) : undefined
-      const sessions: Array<readonly [string, string]> = []
+      if (reordered) for (const id of rowBytes.sessions()) if (!Object.hasOwn(state.tasks, id)) rowBytes.forget(id)
+      const sessions: Array<readonly [string, SessionState]> = []
       for (const id of candidates) {
         const task = Object.hasOwn(state.tasks, id) ? state.tasks[id] : undefined
-        if (task) sessions.push([id, sessionStateText(task, receiptTexts.get(id))])
+        if (!task) continue
+        // A write of every session passes over sessions nobody is working in: their rows are not worth remembering.
+        const rows = rowBytes.rows(id, changes.sessions !== 'all')
+        if (!rows) {
+          sessions.push([id, sessionStateText(task, receiptTexts.get(id))])
+          continue
+        }
+        const { pieces, remembered } = sessionStatePieces(task, receiptTexts.get(id), rows)
+        rowBytes.weigh(id, remembered)
+        sessions.push([id, pieces])
       }
       order = ids
       uncommittedSessions = candidates
