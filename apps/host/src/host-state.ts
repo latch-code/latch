@@ -1,15 +1,12 @@
-import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { constants, readFileSync, unlinkSync } from 'node:fs'
 import { request } from 'node:http'
 import { link, lstat, mkdir, open, readFile, readdir, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
-import { uptime } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { promisify } from 'node:util'
 import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
-import { writeFileAtomic } from '@latch-code/core/node-kit'
+import { bootTime, sameBoot, writeFileAtomic } from '@latch-code/core/node-kit'
 import { cliStopCommand } from './distribution.ts'
 
 /** `<data>/host.json`: how local tools find a running Host. It holds no credential. */
@@ -94,37 +91,10 @@ function codeOf(error: unknown): string | undefined {
   return error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined
 }
 
-const run = promisify(execFile)
-/** Two reads of the boot time in one boot can differ when the clock is set; a reboot moves it by far more. */
-const BOOT_TIME_TOLERANCE_SECONDS = 30
-let bootTimeRead: Promise<number> | undefined
-
-async function readBootTime(): Promise<number> {
-  try {
-    if (process.platform === 'darwin') {
-      const { stdout } = await run('/usr/sbin/sysctl', ['-n', 'kern.boottime'], { env: {}, timeout: 2_000 })
-      const seconds = /\bsec = (\d+)/u.exec(stdout)?.[1]
-      if (seconds) return Number(seconds)
-    } else if (process.platform === 'linux') {
-      const seconds = /^btime (\d+)$/mu.exec(await readFile('/proc/stat', 'utf8'))?.[1]
-      if (seconds) return Number(seconds)
-    }
-  } catch {
-    /* fall back to the uptime */
-  }
-  return Math.round(Date.now() / 1000 - uptime())
-}
-
-/** Seconds since the epoch at which this machine booted: kern.boottime on macOS, btime on Linux, else from the uptime. */
-export function bootTime(): Promise<number> {
-  bootTimeRead ??= readBootTime()
-  return bootTimeRead
-}
-
 /** A lock is held while its pid is alive and it was written in this boot: after a reboot the pid may belong to another process. */
 async function holds(holder: DataDirLockHolder): Promise<boolean> {
   if (!processAlive(holder.pid)) return false
-  return holder.bootTime === undefined || Math.abs(holder.bootTime - (await bootTime())) <= BOOT_TIME_TOLERANCE_SECONDS
+  return holder.bootTime === undefined || (await sameBoot(holder.bootTime))
 }
 
 /** undefined: no lock file. `holder` is missing when the file cannot be trusted (partly written, corrupt or not a regular file). */
