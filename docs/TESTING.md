@@ -619,14 +619,33 @@ testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`
 
 `fixtures/replay-agent.mjs`（`REPLAY_AGENT`）代替真实 Agent 逐帧比对，把进度与第一处不符写进 `REPLAY_STATUS`。`packages/harness-acp/test/replay.test.ts` 用真实的驱动按 `steps` 走每个文件；新增场景要在它的 `SCENARIOS` 里写明检查。按名字找命令只指向临时目录里的假程序。
 
+`handshake` 文件不开会话：`steps` 只有 `probe`（测试启动），`replay.test.ts` 用真实的 `probeAgent` 对回放 Agent 走一遍，把录下的握手变成 Latch 解析这个 CLI 的回归测试。它检查：
+
+- Latch 发出的帧与录到的一致，回放走完，预设的版本与登录命令一个都没运行。
+- 协议版本被接受，结果是 `ready`。
+- `src/protocol.ts` 的 `initializeResult` 没有丢掉答复里它认识的字段：形状不符的值会被 `.catch` 静默丢弃，这里按字段路径报出来；Latch 不读的字段不算。
+- 能力、Agent 名字与版本、登录方式与答复本身一致（登录方式只留前 16 个）。
+
+Latch 发出的 `initialize` 变了以后，这些文件在第一帧就不符：照新的请求改 `expect_outbound`，或重录。`handshake` 只收真实录到的文件（`source: recorded`），不手写。
+
 `pnpm harness:record -- --harness <预设> --scenario <场景>` 录制已安装的真实 Agent，只由这台电脑的所有者手动运行，只支持 macOS：
 
 - Agent 在 `sandbox-exec` 中启动：网络只放行到假模型服务的端口，挡住钥匙串文件与各 Agent 的登录目录；`HOME` 与 `XDG_*` 是新的临时目录，环境只留白名单与 `--env` 给的变量。
 - 每次启动前先确认沙箱挡住了一次对外连接和一次到本机另一个端口的连接，否则不启动 Agent。
 - Agent 经 `--env` 或 `--home-file` 配置成使用假模型服务（`{{MODEL_ORIGIN}}`）。
-- 结果规范化路径、UUID、时间与邮箱并脱敏，仍含本机家目录或用户名时不写出；写到临时目录，由人读过后移入 fixtures。
-- 尚未验证：拒绝钥匙串服务查找这一项没有对真实钥匙串验证过；各家 Agent 指向假模型服务的配置方式没有用真实 Agent 验证过。
-- `record.test.ts` 只用假 ACP Agent 运行它；测试从不运行真实 Agent。
+- 启动的是驱动经 ACP 对话的那个程序：有 ACP 适配器的预设（Codex、Claude Code、OpenCode）录适配器，其余录预设自己的命令；pi 只说自己的 RPC，不录。预设的版本与登录命令不运行，它们不在沙箱里。
+- 结果规范化路径（工作区、家目录、临时目录）、UUID、时间与邮箱，换掉用户名与主机名，把名字指向账号的字段（`email`、`organization`、`account` 等）和登录状态里除 `kind` 外的文字写成 `<account>`，把名字指向凭据的字段（`token`、`apiKey` 等）写成 `[redacted]`，Latch 自己的版本写成 `<any>`，再脱敏；仍含本机家目录或用户名时不写出。写到临时目录，由人读过后移入 fixtures。
+- 尚未验证：拒绝钥匙串服务查找这一项没有对真实钥匙串验证过；各家 Agent 指向假模型服务的配置方式没有用真实 Agent 验证过；`handshake` 场景没有对任何真实 Agent 跑过。Node 或 Agent 装在被挡住的目录（如 `~/.config`、`~/.local/share`）里时沙箱读不到它，按规则应当录不了，同样没有试过。
+- `record.test.ts` 只用假 ACP Agent 运行它；测试从不运行真实 Agent。没有 `sandbox-exec` 的系统上 `recordHarness` 拒绝运行，测试用一个替身沙箱跑其余部分：录制器、日志、规范化、写出与回放。
+
+`handshake` 场景录的是「测试启动」：驱动的 `probeAgent` 经录制器启动 Agent，发 `initialize`，按预设再问一次登录状态（Antigravity 的 `session/list`、Grok 的 `_x.ai/billing`、Agent 声明了才问的 `auth/status`），等一下它自己推送的登录状态，然后结束进程。不开会话、不发提示词、不调用 `authenticate`，所以不需要模型、登录和网络，没有付费模型也能把「未验证」的预设变成「握手录自某个版本」：
+
+- 不启动假模型服务，沙箱不放行任何网络连接（本机套接字照旧），不需要 `--env` 与 `--home-file`；启动前的两次连接检查不变。
+- 一个预设：`pnpm harness:record -- --harness qwen --scenario handshake`，写到 `--out`（默认一个新的临时目录）里的 `qwen-handshake.ndjson`。
+- 所有已安装的预设：`pnpm harness:record -- --all`（可加 `--out <目录>`）。逐个录制，没安装的跳过并说明，写到 `<目录>/<预设>/handshake.ndjson`，最后列出预设、命令、Agent 报告的版本与结果；有录制失败的以非零状态退出。
+- 握手没有完成（没有回答、协议版本不符、版本不在预设支持的范围、在 `initialize` 就要求登录），或 Agent 没有回答登录状态的询问（那样的结尾每次回放的先后不一样）时不写文件，原因在输出里，Agent 的标准错误在 `<预设>-handshake.stderr.txt`。
+- 提交前逐个读一遍：文件里是 Agent 对自己说的全部内容。看头部的 `agent`（它自己报的名字与版本）、`authMethods` 的名字与说明、能力与 `_meta` 里的每个字符串，不应有账号、组织、设备名、路径或密钥；规范化认不出没见过的字段。临时家目录里没有登录，答复里出现已登录的账号就不要提交。只移入 `<预设>/handshake.ndjson` 或它的 `<大版本>.x/`，不改 `source`，标准错误文件不提交。
+- 读过后跑 `pnpm exec vitest run --config vitest.config.ts packages/harness-acp/test/replay.test.ts -t handshake`。
 
 ## 启动脚本的子进程用例
 
