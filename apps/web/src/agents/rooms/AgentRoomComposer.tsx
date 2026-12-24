@@ -26,7 +26,7 @@ import {
 import { PromptEditor, type PromptInput } from '../../composer/PromptEditor.tsx'
 import type { PromptCatalogue } from '../../composer/prompt-tokens.ts'
 import { joinDraft } from '../../core/draftHandoff.ts'
-import { errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import { errorMessage, isUncertain, newRequestId, storageScope } from '../../core/api.ts'
 import { rememberRoomDraft, roomDraft } from '../../core/roomDrafts.ts'
 import { useApi } from '../../core/hostScope.tsx'
 import type { SendKey } from '../../preferences.ts'
@@ -116,6 +116,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   members,
   activeSpeakerCount,
   speakingLocalIds,
+  relayPaused,
   allRoomAgents,
   directRemotes,
   agentSnapshot,
@@ -150,6 +151,8 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   activeSpeakerCount: number
   /** Comma-joined ids of local members answering right now. A string so streaming updates never re-render the composer. */
   speakingLocalIds: string
+  /** The person paused auto-reply: a member's @ wakes nobody, so a hand-off written into the draft will not happen. */
+  relayPaused: boolean
   allRoomAgents: readonly CustomAgentSummary[]
   directRemotes: readonly DirectRemoteRoomAgent[]
   agentSnapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>
@@ -177,7 +180,8 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   const computersBridge = shellComputers()
 
   // Text typed in this room before it was last left, so switching rooms does not lose it.
-  const [draft, setDraft] = useState(() => roomDraft(api.scope, roomId))
+  const draftOrigin = storageScope(api)
+  const [draft, setDraft] = useState(() => roomDraft(draftOrigin, deviceId, roomId))
   const [steering, setSteering] = useState(false)
   const [sessionRefs, setSessionRefs] = useState<Array<{ id: string; title: string }>>([])
   const [fileRefs, setFileRefs] = useState<AgentRoomFileRef[]>([])
@@ -204,8 +208,8 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   const draftRef = useRef(draft)
   useEffect(() => {
     draftRef.current = draft
-    rememberRoomDraft(api.scope, roomId, draft)
-  }, [draft, api.scope, roomId])
+    rememberRoomDraft(draftOrigin, deviceId, roomId, draft)
+  }, [draft, draftOrigin, deviceId, roomId])
 
   const attachmentTarget = useMemo(() => {
     const defaultLocal =
@@ -491,9 +495,12 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     const speaking = new Set(speakingLocalIds ? speakingLocalIds.split(',') : [])
     const interrupted = targets.filter(id => speaking.has(id))
     const names = targets.map(nameOf)
+    const later = resolved.mentions.slice(1).map(nameOf)
     const line =
       resolved.mentions.length > 1 && !resolved.parallel
-        ? ROOM_COPY.responderSequential(names[0]!, resolved.mentions.slice(1).map(nameOf))
+        ? relayPaused
+          ? ROOM_COPY.responderSequentialPaused(names[0]!, later)
+          : ROOM_COPY.responderSequential(names[0]!, later)
         : names.length > 1
           ? ROOM_COPY.responderParallel(names)
           : ROOM_COPY.responderOne(names[0]!)
@@ -505,7 +512,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
       interrupts: interrupted.length ? ROOM_COPY.responderInterrupts(interrupted.map(nameOf)) : undefined,
       steer: steerSessionId ? { sessionId: steerSessionId, name: nameOf(interrupted[0]!) } : undefined,
     }
-  }, [canWrite, members, draft, directRemotes, allRoomAgents, defaultResponder, speakingLocalIds])
+  }, [canWrite, members, draft, directRemotes, allRoomAgents, defaultResponder, speakingLocalIds, relayPaused])
   const canSteer = Boolean(responder?.steer) && sendable && attachments.items.length === 0 && sessionRefs.length === 0 && !replyTarget
 
   /** Sends the draft into the running member's own turn, so what it has done so far is kept. */
@@ -513,6 +520,9 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     const target = responder?.steer
     const clean = draft.trim()
     if (!target || !clean || !canSteer || sendingRef.current) return
+    // Held like a send: a second press or Enter while this is on its way must not steer twice, or post the same text
+    // as a message and interrupt the member this was meant to spare.
+    sendingRef.current = true
     setSteering(true)
     try {
       await steerAgentRoomSession(api, roomId, target.sessionId, clean)
@@ -524,6 +534,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     } catch (cause) {
       onToast({ text: errorMessage(cause), tone: 'error' })
     } finally {
+      sendingRef.current = false
       setSteering(false)
     }
   }
@@ -1101,7 +1112,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
                 autocomplete: showSuggestPopover && mentionCount > 0 ? 'list' : undefined,
               }}
               placeholder={placeholderText}
-              disabled={!canWrite || sending || attachments.preparing}
+              disabled={!canWrite || sending || steering || attachments.preparing}
               onKeyDown={onComposerKeyDown}
               onPaste={event => {
                 if (!attachments.canAdd || !event.clipboardData) return false

@@ -75,6 +75,7 @@ import {
   SessionDrafts,
   PLUGIN_CREATION_DRAFT,
 } from '../core/sessionDrafts.ts'
+import { forgetRoomDrafts } from '../core/roomDrafts.ts'
 import { forgetPrivateAgentCreation } from '../core/agentCreation.ts'
 import { joinDraft, takeHandedDraft } from '../core/draftHandoff.ts'
 import type { SessionConfigFeedback } from '../composer/modelReasoning.ts'
@@ -759,7 +760,11 @@ export function useSessionController({
     submission.setError('', draftKeyToTarget(previous))
   }, [inputKey])
   useLayoutEffect(() => {
-    if (!privateVisible || !access.scopes.has('view')) forgetRoomCreate(origin, snapshot.device.id)
+    if (!privateVisible || !access.scopes.has('view')) {
+      forgetRoomCreate(origin, snapshot.device.id)
+      // Rooms are private content: a device that may no longer read it keeps no unsent room text in memory either.
+      forgetRoomDrafts(origin)
+    }
     if (!privateVisible || !access.scopes.has('run')) forgetPrivateAgentCreation(origin, snapshot.device.id)
     if (!creatorAllowed) {
       setCreator(false)

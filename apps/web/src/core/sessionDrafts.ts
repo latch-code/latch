@@ -98,7 +98,7 @@ export function forgetStoredDrafts(origin: string, keep?: string): void {
   forgetSlashHistory(origin, keep)
   forgetAgentCreations(origin, keep)
   forgetProjectReadingMarks(origin, keep)
-  forgetRoomDrafts()
+  forgetRoomDrafts(origin, keep)
   if (keep === undefined) forgotten.set(origin, (forgotten.get(origin) ?? 0) + 1)
   try {
     if (keep === undefined) localStorage.setItem(forgottenKey(origin), `${Date.now()}.${Math.random().toString(36).slice(2)}`)
