@@ -76,7 +76,7 @@
 }
 .titlebar[data-shut] .titlebar-lead {
   padding-right: var(--sp-8);
-  background: var(--canvas);
+  background: transparent;
   color: var(--ink);
 }
 .titlebar-views {
@@ -1692,11 +1692,25 @@ button.overview-agent-line:hover {
   .app-shell > .sidebar {
     background: var(--sidebar);
   }
-  .app-shell :is(.workspace, .workbench-home) {
+  .app-shell > :is(.workspace, .workbench-home) {
     grid-row: 1 / 3;
+    margin-top: 0;
   }
-  .app-shell[data-sidebar='collapsed'] :is(.workspace, .workbench-home) {
-    grid-row: 2 / 3;
+  .app-shell[data-sidebar='collapsed'] > :is(.workspace, .workbench-home) {
+    margin-top: var(--title-row);
+  }
+  .app-shell[data-sidebar-toggled] > :is(.workspace, .workbench-home) {
+    transition: margin-top var(--m-panel) var(--e-panel);
+  }
+  .app-shell[data-sidebar-toggled][data-folding] > :is(.workspace, .workbench-home) {
+    transition-duration: calc(var(--m-panel) * 0.7);
+    transition-timing-function: var(--e-exit);
+  }
+  .app-shell:is([data-resizing], [data-placed], [data-layout-changing]) > :is(.workspace, .workbench-home) {
+    transition: none;
+  }
+  :root[data-motion='reduce'] .app-shell[data-sidebar-toggled] > :is(.workspace, .workbench-home) {
+    transition: none;
   }
   /* The window's controls stand over the head's end, unless the right panel holds that end of the title row. */
   .app-shell:not([data-inspector='open']) .workspace .topbar {
@@ -1741,6 +1755,11 @@ button.overview-agent-line:hover {
   }
   .app-shell .titlebar-page {
     flex: 0;
+  }
+}
+@media (min-width: 1024px) and (prefers-reduced-motion: reduce) {
+  .app-shell[data-sidebar-toggled] > :is(.workspace, .workbench-home) {
+    transition: none;
   }
 }
 @media (max-width: 1279.98px) {

@@ -585,6 +585,7 @@ export function AppShell({
               data-embedded-stage={shell.layer ? '' : undefined}
               data-remote-stage={shell.remoteStageActive ? '' : undefined}
               data-folding={folding ? '' : undefined}
+              data-sidebar-toggled={shell.sidebarToggled ? '' : undefined}
               data-placed={columnPlaced ? '' : undefined}
               data-sidebar={sidebarColumn || layer ? (sidebarCollapsed ? 'collapsed' : 'open') : undefined}
               data-inspector={columnOpen && !shell.marketplace ? (placement?.kind === 'sheet' ? 'sheet' : 'open') : undefined}

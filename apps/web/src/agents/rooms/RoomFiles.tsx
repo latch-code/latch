@@ -184,12 +184,13 @@ function Generated({ sources, active, ...actions }: { sources: AgentRoomFiles['s
 }
 
 export const RoomFiles = memo(function RoomFiles({
+  open = true,
   roomId,
   revision,
   connected,
   canReadOutputs,
   ...actions
-}: { roomId: string; revision: number; connected: boolean; canReadOutputs: boolean } & FileActions) {
+}: { open?: boolean; roomId: string; revision: number; connected: boolean; canReadOutputs: boolean } & FileActions) {
   const api = useApi()
   const [category, setCategory] = useState<'attachments' | 'generated'>('attachments')
   const [index, setIndex] = useState<AgentRoomFiles>()
@@ -236,27 +237,36 @@ export const RoomFiles = memo(function RoomFiles({
       }
     }
   }
+  const readKeyRef = useRef('')
+  const wasOpenRef = useRef(false)
   useEffect(
     () => () => {
       controller.current?.abort()
       controller.current = undefined
       queued.current = false
+      readKeyRef.current = ''
     },
     [roomId, connected],
   )
   useEffect(() => {
-    if (!connected) return
-    // Coalesce member starts and settlements. Live tokens never change the room revision.
+    const justOpened = open && !wasOpenRef.current
+    wasOpenRef.current = open
+    if (!open || !connected) return
+    const key = `${roomId}:${revision}:${refresh}`
+    if (readKeyRef.current === key) return
+    // Coalesce member starts and settlements while open; read at once on first open, reopen after a change, or manual refresh.
     const run = () => {
+      readKeyRef.current = key
       lastRead.current = refresh
       void read(roomId)
     }
-    const timer = lastRead.current === refresh ? window.setTimeout(run, 250) : undefined
+    const immediate = justOpened || lastRead.current !== refresh || readKeyRef.current === ''
+    const timer = immediate ? undefined : window.setTimeout(run, 250)
     if (timer === undefined) run()
     return () => {
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [api, roomId, revision, connected, refresh])
+  }, [api, open, roomId, revision, connected, refresh])
 
   const attachments = useMemo(
     () =>

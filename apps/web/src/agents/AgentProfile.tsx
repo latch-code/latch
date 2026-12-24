@@ -781,7 +781,8 @@ export { ProfileSlot }
  * container moves, so forms, pending writes, scroll and focused controls keep their React and DOM identities.
  */
 export function ProfileLayer({ shell }: { shell: ShellState }) {
-  const shown = shell.profileShown
+  const liveShown = shell.profileShown
+  const shown = shell.phone ? liveShown : shell.profileRetained
   const [container] = useState(() => {
     if (typeof document === 'undefined') return null
     const element = document.createElement('div')
@@ -821,18 +822,20 @@ export function ProfileLayer({ shell }: { shell: ShellState }) {
     if (target instanceof HTMLElement && target.isConnected && !target.closest('[inert]') && target.checkVisibility())
       target.focus({ preventScroll: true })
   })
-  const name = !shown ? '' : (findAgent(shell.snapshot, shown.owner)?.name ?? 'Agent')
+  const name = !(shell.phone ? liveShown : shown)
+    ? ''
+    : (findAgent(shell.snapshot, (shell.phone ? liveShown : shown)!.owner)?.name ?? 'Agent')
   return (
     <>
       <Sheet
-        open={shell.phone && shown !== null && readable}
+        open={shell.phone && liveShown !== null && readable}
         title={name}
         detent="large"
         className="agent-profile-sheet"
         onClose={() => {
           if (shell.phone) shell.closeProfile()
         }}>
-        {shown && <ProfileSlot owner={shown.owner} phone />}
+        {liveShown && <ProfileSlot owner={liveShown.owner} phone />}
       </Sheet>
       {container
         && shown

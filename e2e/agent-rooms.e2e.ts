@@ -261,6 +261,8 @@ it(
       await ui.getByText('18 / 18', { exact: true }).waitFor({ state: 'visible' })
       // Pure dark chat (close panel).
       await page.getByRole('button', { name: '关闭', exact: true }).click()
+      await drawer.waitFor({ state: 'hidden', timeout: 5_000 })
+      await motionEnded(page)
       await noHorizontalOverflow(page)
       await page.screenshot({ path: join(OUT, 'desktop-dark-chat.png') })
 
@@ -333,6 +335,7 @@ it(
       await roomRightPanel.click()
       await drawer.waitFor({ state: 'visible', timeout: 5_000 })
       await drawer.getByRole('button', { name: /^room-sample.png/u }).waitFor({ state: 'visible', timeout: 5000 })
+      await motionEnded(page)
       expect(await drawer.getByText('完整会话', { exact: true }).count()).toBe(0)
       // Verify the right drawer can be dragged wider via its ResizeHandle, persists across reopen, and resets on double-click.
       const handle = drawer.getByRole('separator', { name: '调整右侧面板宽度', exact: true })
@@ -350,12 +353,62 @@ it(
       await page.emulateMedia({ colorScheme: 'light' })
       await page.screenshot({ path: join(OUT, 'desktop-light-drawer-resized.png') })
       await page.emulateMedia({ colorScheme: 'dark' })
-      // Close and reopen: custom width is persisted.
-      await page.getByRole('button', { name: '收起侧边面板', exact: true }).click()
-      await drawer.waitFor({ state: 'hidden', timeout: 5_000 })
-      await roomRightPanel.click()
-      await drawer.waitFor({ state: 'visible', timeout: 5_000 })
-      expect(Math.round((await drawer.boundingBox())!.width)).toBe(widenedWidth)
+      // Close and reopen: smooth track slide + fade without inner reflow, warm cache (zero duplicate /files fetch), and persisted width.
+      let roomFilesReads = 0
+      const countFilesRead = (req: { url(): string }) => {
+        if (new URL(req.url()).pathname.endsWith('/files')) roomFilesReads += 1
+      }
+      page.on('request', countFilesRead)
+      try {
+        const closeSamples = await page.getByRole('button', { name: '收起侧边面板', exact: true }).evaluate(
+          toggle =>
+            new Promise<Array<{ slotWidth: number; drawerWidth: number; opacity: number }>>(done => {
+              const slot = document.querySelector<HTMLElement>('.agent-room-drawer-slot')!
+              const panel = slot.querySelector<HTMLElement>('.agent-room-drawer')!
+              const frames: Array<{ slotWidth: number; drawerWidth: number; opacity: number }> = []
+              const record = () => {
+                frames.push({
+                  slotWidth: Math.round(slot.getBoundingClientRect().width),
+                  drawerWidth: Math.round(panel.getBoundingClientRect().width),
+                  opacity: Number(getComputedStyle(panel).opacity),
+                })
+              }
+              record()
+              const end = performance.now() + 260
+              const tick = () => {
+                record()
+                if (performance.now() < end) requestAnimationFrame(tick)
+                else done(frames)
+              }
+              ;(toggle as HTMLElement).click()
+              requestAnimationFrame(tick)
+            }),
+        )
+        await drawer.waitFor({ state: 'hidden', timeout: 5_000 })
+        expect(closeSamples[0]?.slotWidth).toBe(widenedWidth)
+        expect(closeSamples.at(-1)?.slotWidth).toBe(0)
+        expect(closeSamples.some(frame => frame.slotWidth > 0 && frame.slotWidth < widenedWidth)).toBe(true)
+        expect(closeSamples.some(frame => frame.opacity > 0 && frame.opacity < 1)).toBe(true)
+        expect(closeSamples.every(frame => frame.drawerWidth === widenedWidth)).toBe(true)
+        const closedDrawerState = await page.evaluate(() => {
+          const slot = document.querySelector<HTMLElement>('.agent-room-drawer-slot')!
+          const panel = slot.querySelector<HTMLElement>('.agent-room-drawer')!
+          return {
+            inert: slot.inert,
+            slotWidth: Math.round(slot.getBoundingClientRect().width),
+            contentVisibility: getComputedStyle(panel).contentVisibility,
+          }
+        })
+        expect(closedDrawerState).toEqual({ inert: true, slotWidth: 0, contentVisibility: 'hidden' })
+        await roomRightPanel.click()
+        await drawer.waitFor({ state: 'visible', timeout: 5_000 })
+        await drawer.getByRole('button', { name: /^room-sample.png/u }).waitFor({ state: 'visible', timeout: 5_000 })
+        await motionEnded(page)
+        expect(roomFilesReads).toBe(0)
+        expect(Math.round((await drawer.boundingBox())!.width)).toBe(widenedWidth)
+      } finally {
+        page.off('request', countFilesRead)
+      }
       // Double-clicking the handle resets back to the default width.
       await handle.dblclick()
       expect(Math.round((await drawer.boundingBox())!.width)).toBe(initialWidth)
@@ -488,6 +541,52 @@ it(
       expect(agentHeaderMetrics.titleSize).toBe(roomHeaderMetrics.titleSize)
       expect(Math.abs(agentHeaderMetrics.tabsMidY - agentHeaderMetrics.viewsMidY)).toBeLessThanOrEqual(3)
       expect(agentHeaderMetrics.tabsRight).toBeLessThan(agentHeaderMetrics.viewsLeft)
+
+      // Single Agent profile right drawer: smooth slide/fade enter & exit while holding inner layout width constant
+      // across both active 1:1 DM (`.inspector-column > ... > .agent-profile-slot`) and Agent home (`.agent-chat-profile-slot`).
+      const verifyProfileDrawerExit = async (slotSelector: string, panelSelector: string) => {
+        await page.locator('.topbar-frame').getByRole('button', { name: '小满 的资料', exact: true }).click()
+        const dmProfile = page.getByRole('region', { name: '小满 的资料', exact: true })
+        await dmProfile.waitFor({ state: 'visible', timeout: 5_000 })
+        await motionEnded(page)
+        const expectedPanelWidth = await page.locator(panelSelector).evaluate(el => Math.round(el.getBoundingClientRect().width))
+        const expectedSlotWidth = await page.locator(slotSelector).evaluate(el => Math.round(el.getBoundingClientRect().width))
+        expect(expectedPanelWidth).toBeGreaterThan(280)
+        const samples = await dmProfile.getByRole('button', { name: '关闭资料', exact: true }).evaluate(
+          (closeBtn, { slotSel, panelSel }) =>
+            new Promise<Array<{ slotWidth: number; panelWidth: number; opacity: number }>>(done => {
+              const slot = document.querySelector<HTMLElement>(slotSel)!
+              const panel = document.querySelector<HTMLElement>(panelSel)!
+              const frames: Array<{ slotWidth: number; panelWidth: number; opacity: number }> = []
+              const record = () => {
+                if (!slot.isConnected || !panel.isConnected) return
+                frames.push({
+                  slotWidth: Math.round(slot.getBoundingClientRect().width),
+                  panelWidth: Math.round(panel.getBoundingClientRect().width),
+                  opacity: Number(getComputedStyle(panel).opacity),
+                })
+              }
+              record()
+              const end = performance.now() + 260
+              const tick = () => {
+                record()
+                if (performance.now() < end && panel.isConnected) requestAnimationFrame(tick)
+                else done(frames)
+              }
+              ;(closeBtn as HTMLElement).click()
+              requestAnimationFrame(tick)
+            }),
+          { slotSel: slotSelector, panelSel: panelSelector },
+        )
+        await dmProfile.waitFor({ state: 'detached', timeout: 5_000 })
+        expect(samples[0]?.slotWidth).toBe(expectedSlotWidth)
+        expect(samples.some(frame => frame.slotWidth > 0 && frame.slotWidth < expectedSlotWidth)).toBe(true)
+        expect(samples.some(frame => frame.opacity > 0 && frame.opacity < 1)).toBe(true)
+        expect(samples.every(frame => frame.panelWidth === expectedPanelWidth)).toBe(true)
+      }
+      await verifyProfileDrawerExit('.inspector-column', '.inspector-column .agent-profile-slot')
+      await page.locator('.topbar-frame').getByRole('radio', { name: '主页', exact: true }).click()
+      await verifyProfileDrawerExit('.agent-chat-profile-slot', '.agent-chat-profile-slot > .agent-chat-profile')
 
       // Return to the room for rename + responsive checks.
       await page

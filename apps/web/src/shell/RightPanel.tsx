@@ -182,7 +182,9 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
     [snapshot, offline, access, choose, shell.frameShortcut, onPanelEscape, shell.refresh],
   )
   if (!(summary || filesVisible)) return null
+  const retainedProfile = !shell.phone && shell.route.entry === 'sessions' ? shell.profileRetained : null
   if (shell.profileColumn && shell.profileShown) return <ProfileSlot owner={shell.profileShown.owner} />
+  if (!shell.workspacePanelOpen && retainedProfile) return <ProfileSlot owner={retainedProfile.owner} leaving />
   const folderShell = access.local && access.admin ? shellFolders(shell.api) : null
   const project = summary ? (catalog ? projectOf(summary, catalog.workspaces) : undefined) : workspaceForFiles
   // The title row's crumb holds these facts; a session without one keeps them under the launcher.

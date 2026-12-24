@@ -1540,6 +1540,13 @@ export function AgentRoomView({
 
   const [drawerTarget, setDrawerTarget] = useState<RoomInspectTarget | undefined>(undefined)
   const [drawerTab, setDrawerTab] = useState<RoomDrawerMode>()
+  const [drawerMountedRoomId, setDrawerMountedRoomId] = useState<string | null>(null)
+  const lastDrawerTabRef = useRef<RoomDrawerMode>('files')
+  const lastDrawerTargetRef = useRef<RoomInspectTarget | undefined>(undefined)
+  if (drawerTab !== undefined) {
+    lastDrawerTabRef.current = drawerTab
+    lastDrawerTargetRef.current = drawerTarget
+  }
   const closeDrawer = useCallback(() => {
     setDrawerTab(undefined)
     setDrawerTarget(undefined)
@@ -2683,20 +2690,44 @@ export function AgentRoomView({
     .map(s => s.agentId)
     .toSorted()
     .join(',')
-  const drawerOpen = active && drawerTab !== undefined
-  const panel = drawerOpen && (
-    <AgentRoomDrawer
-      shell={shell}
-      detail={detail}
-      computers={computersView?.computers}
-      selectedTarget={drawerTarget}
-      viewMode={drawerTab}
-      setViewMode={setDrawerTab}
-      onSelectTarget={setDrawerTarget}
-      onPreview={handleOpenAttachment}
-      onLocate={handleLocateFile}
-      onClose={closeDrawer}
-    />
+  const drawerWanted = drawerTab !== undefined
+  const drawerOpen = active && drawerWanted
+  const inlineDrawer = !phone && !shell.drawerMode
+  if (drawerOpen && inlineDrawer && drawerMountedRoomId !== roomId) setDrawerMountedRoomId(roomId)
+  const panel = inlineDrawer ? (
+    drawerMountedRoomId === roomId || drawerWanted ? (
+      <AgentRoomDrawer
+        key={roomId}
+        inline
+        open={drawerWanted}
+        active={drawerOpen}
+        shell={shell}
+        detail={detail}
+        computers={computersView?.computers}
+        selectedTarget={drawerWanted ? drawerTarget : lastDrawerTargetRef.current}
+        viewMode={drawerTab ?? lastDrawerTabRef.current}
+        setViewMode={setDrawerTab}
+        onSelectTarget={setDrawerTarget}
+        onPreview={handleOpenAttachment}
+        onLocate={handleLocateFile}
+        onClose={closeDrawer}
+      />
+    ) : null
+  ) : (
+    drawerOpen && (
+      <AgentRoomDrawer
+        shell={shell}
+        detail={detail}
+        computers={computersView?.computers}
+        selectedTarget={drawerTarget}
+        viewMode={drawerTab}
+        setViewMode={setDrawerTab}
+        onSelectTarget={setDrawerTarget}
+        onPreview={handleOpenAttachment}
+        onLocate={handleLocateFile}
+        onClose={closeDrawer}
+      />
+    )
   )
   const backdrop = backdropLevel(shell.preferences, phone)
   const showBackdrop = backdrop !== 'off'

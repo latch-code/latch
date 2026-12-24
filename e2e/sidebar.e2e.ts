@@ -224,6 +224,83 @@ describe('resizable sidebar', () => {
     expect(await page.getByRole('button', { name: '展开侧栏', exact: true }).count()).toBe(0)
   })
 
+  it('slides and fades the sidebar body out without a first-frame vertical jump, and loads a shut sidebar still', async () => {
+    const sampleFold = (label: string) =>
+      page.evaluate(
+        name =>
+          new Promise<{ bodyLefts: number[]; opacities: number[]; workspaceTops: number[] }>(done => {
+            const body = document.querySelector<HTMLElement>('#session-navigation > .sidebar-body')!
+            const workspace = document.querySelector<HTMLElement>('main.workspace')!
+            const bodyLefts: number[] = []
+            const opacities: number[] = []
+            const workspaceTops: number[] = []
+            const record = () => {
+              bodyLefts.push(Math.round(body.getBoundingClientRect().left))
+              opacities.push(Number(getComputedStyle(body).opacity))
+              workspaceTops.push(Math.round(workspace.getBoundingClientRect().top))
+            }
+            record()
+            const end = performance.now() + 500
+            const tick = () => {
+              record()
+              if (performance.now() < end) requestAnimationFrame(tick)
+              else done({ bodyLefts, opacities, workspaceTops })
+            }
+            document.querySelector<HTMLElement>(`[aria-label="${name}"]`)!.click()
+            requestAnimationFrame(tick)
+          }),
+        label,
+      )
+
+    const shutting = await sampleFold('收起侧栏')
+    await page.locator('.app-shell[data-sidebar="collapsed"]').waitFor()
+    await expect.poll(sidebarWidth).toBe(SHUT)
+    expect(shutting.bodyLefts.some(left => left < 0)).toBe(true)
+    expect(shutting.opacities.some(opacity => opacity > 0 && opacity < 1)).toBe(true)
+    expect(shutting.workspaceTops[0]).toBe(0)
+    expect(shutting.workspaceTops.at(-1)).toBe(52)
+    expect(shutting.workspaceTops.some(top => top > 0 && top < 52)).toBe(true)
+    expect(shutting.workspaceTops.every((top, index) => index === 0 || top >= shutting.workspaceTops[index - 1] - 1)).toBe(true)
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const sidebar = document.querySelector<HTMLElement>('#session-navigation')!
+          const body = sidebar.querySelector<HTMLElement>(':scope > .sidebar-body')!
+          return {
+            visibility: getComputedStyle(sidebar).visibility,
+            contentVisibility: getComputedStyle(body).contentVisibility,
+          }
+        }),
+      )
+      .toEqual({ visibility: 'hidden', contentVisibility: 'hidden' })
+
+    // Reloading while shut renders the top-bar actions at rest without replaying the fold entrance.
+    await reload()
+    await page.locator('.app-shell[data-sidebar="collapsed"]').waitFor()
+    expect(
+      await page.evaluate(() => ({
+        toggled: document.querySelector('.app-shell')?.hasAttribute('data-sidebar-toggled') ?? false,
+        animations: [...document.querySelectorAll('.titlebar-shut-actions, .titlebar-foot')].flatMap(el => el.getAnimations()).length,
+      })),
+    ).toEqual({ toggled: false, animations: 0 })
+
+    const opening = await sampleFold('展开侧栏')
+    await page.locator('.app-shell[data-sidebar="open"]').waitFor()
+    await expect.poll(sidebarWidth).toBe(264)
+    expect(opening.workspaceTops[0]).toBe(52)
+    expect(opening.workspaceTops.at(-1)).toBe(0)
+    expect(opening.workspaceTops.every((top, index) => index === 0 || top <= opening.workspaceTops[index - 1] + 1)).toBe(true)
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const body = document.querySelector<HTMLElement>('#session-navigation > .sidebar-body')!
+          const style = getComputedStyle(body)
+          return { opacity: style.opacity, transform: style.transform, left: Math.round(body.getBoundingClientRect().left) }
+        }),
+      )
+      .toEqual({ opacity: '1', transform: 'none', left: 0 })
+  })
+
   it('keeps one remembered width and the conversation at least 480 wide', async () => {
     await drag(80)
     await expect.poll(sidebarWidth).toBe(344)

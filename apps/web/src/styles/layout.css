@@ -165,6 +165,11 @@ body {
   align-self: flex-start;
   height: 52px;
 }
+.titlebar-shut-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+}
 @media (pointer: coarse) {
   .titlebar {
     --lead-button-width: 44px;
@@ -278,13 +283,42 @@ body {
   .sidebar {
     overflow: hidden;
   }
+  .sidebar > .sidebar-body {
+    opacity: 1;
+    transform: none;
+    transition:
+      transform var(--m-panel) var(--e-panel),
+      opacity var(--m-panel) var(--e-panel);
+  }
   .app-shell[data-sidebar='collapsed'] .sidebar {
     visibility: hidden;
     transition: visibility 0s linear calc(var(--m-panel) * 0.7);
   }
   .app-shell[data-sidebar='collapsed'] .sidebar > .sidebar-body {
+    opacity: 0;
+    transform: translateX(calc(-1 * var(--sp-24)));
     content-visibility: hidden;
-    transition: content-visibility 0s linear calc(var(--m-panel) * 0.7) allow-discrete;
+    transition:
+      transform calc(var(--m-panel) * 0.7) var(--e-exit),
+      opacity calc(var(--m-panel) * 0.7) var(--e-exit),
+      content-visibility 0s linear calc(var(--m-panel) * 0.7) allow-discrete;
+  }
+  .app-shell[data-resizing] .sidebar > .sidebar-body {
+    transition: none;
+  }
+  :root[data-motion='reduce'] .sidebar > .sidebar-body,
+  :root[data-motion='reduce'] .app-shell[data-sidebar='collapsed'] .sidebar,
+  :root[data-motion='reduce'] .app-shell[data-sidebar='collapsed'] .sidebar > .sidebar-body {
+    transform: none;
+    transition: none;
+  }
+}
+@media (min-width: 1024px) and (prefers-reduced-motion: reduce) {
+  .sidebar > .sidebar-body,
+  .app-shell[data-sidebar='collapsed'] .sidebar,
+  .app-shell[data-sidebar='collapsed'] .sidebar > .sidebar-body {
+    transform: none;
+    transition: none;
   }
 }
 

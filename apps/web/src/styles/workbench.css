@@ -26,6 +26,22 @@
 .titlebar-foot + .titlebar-views {
   margin-left: 0;
 }
+.app-shell[data-sidebar-toggled] > .titlebar > .titlebar-lead > .titlebar-shut-actions,
+.app-shell[data-sidebar-toggled] > .titlebar > .titlebar-foot {
+  animation: ui-fade-in calc(var(--m-panel) * 0.7) var(--e-enter);
+}
+:root[data-motion='reduce'] .app-shell[data-sidebar-toggled] > .titlebar > .titlebar-lead > .titlebar-shut-actions,
+:root[data-motion='reduce'] .app-shell[data-sidebar-toggled] > .titlebar > .titlebar-foot {
+  animation-duration: var(--m-micro);
+  animation-timing-function: var(--e-micro);
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell[data-sidebar-toggled] > .titlebar > .titlebar-lead > .titlebar-shut-actions,
+  .app-shell[data-sidebar-toggled] > .titlebar > .titlebar-foot {
+    animation-duration: var(--m-micro);
+    animation-timing-function: var(--e-micro);
+  }
+}
 @media (min-width: 1024px) {
   .app-shell:not([data-inspector='sheet'], [data-view='board']) .titlebar-foot {
     margin-inline-end: max(0px, calc(var(--inspector-width) - var(--window-controls) + var(--sp-8)));

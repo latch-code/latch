@@ -50,7 +50,7 @@ import { ExternalMessages } from './ExternalMessages.tsx'
 import { agentOpening } from './AgentChat.tsx'
 import { SourceReplyDialog, type SourceReplyTarget } from './SourceReplies.tsx'
 import { BatchApprovalAction } from './BatchApprovalAction.tsx'
-import { ProfileSlot } from './ProfileSlot.tsx'
+import { AgentProfileAside } from './ProfileSlot.tsx'
 import { RosterMark } from './AgentsSpaceList.tsx'
 import { WriteNotice } from './AgentForm.tsx'
 import { ProposalRow } from './ProposalRow.tsx'
@@ -1037,10 +1037,8 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
           onClose={() => setReplyTarget(undefined)}
         />
       )}
-      {!phone && shell.profileShown && (
-        <aside className="agent-chat-profile">
-          <ProfileSlot owner={owner} />
-        </aside>
+      {!phone && shell.profileRetained?.owner === owner && (
+        <AgentProfileAside owner={owner} leaving={shell.profileShown?.owner !== owner} />
       )}
     </div>
   )

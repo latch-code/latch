@@ -1433,16 +1433,85 @@
   }
 
   /* ---- Contextual Activity Timeline Drawer (2-tier compact header + hairline step rail) ---- */
-  .agent-room-drawer {
+  .agent-room-drawer-slot {
     --room-drawer-width: 360px;
+    position: relative;
+    flex-shrink: 0;
+    width: 0px;
+    max-width: 100%;
+    min-height: 0;
+    visibility: hidden;
+    clip-path: inset(0 0 0 -4px);
+    transition:
+      width calc(var(--m-panel) * 0.7) var(--e-exit),
+      visibility 0s linear calc(var(--m-panel) * 0.7);
+  }
+  .agent-room-drawer-slot[data-open] {
+    width: var(--room-drawer-width);
+    visibility: visible;
+    transition:
+      width var(--m-panel) var(--e-panel),
+      visibility 0s;
+  }
+  .agent-room-drawer-slot[data-resizing] {
+    transition: none;
+  }
+  .agent-room-drawer {
     position: relative;
     display: flex;
     flex-direction: column;
-    width: var(--room-drawer-width);
+    width: var(--room-drawer-width, 360px);
     max-width: 100%;
+    height: 100%;
     border-left: 1px solid var(--line);
     background: var(--canvas);
     flex-shrink: 0;
+  }
+  .agent-room-drawer-slot > .agent-room-drawer {
+    width: var(--room-drawer-width, 360px);
+    max-width: none;
+    opacity: 0;
+    transform: translateX(var(--sp-24));
+    content-visibility: hidden;
+    transition:
+      transform calc(var(--m-panel) * 0.7) var(--e-exit),
+      opacity calc(var(--m-panel) * 0.7) var(--e-exit),
+      content-visibility 0s linear calc(var(--m-panel) * 0.7) allow-discrete;
+  }
+  .agent-room-drawer-slot[data-open] > .agent-room-drawer {
+    opacity: 1;
+    transform: none;
+    content-visibility: visible;
+    transition:
+      transform var(--m-panel) var(--e-panel),
+      opacity var(--m-panel) var(--e-panel);
+  }
+  .agent-room-drawer-slot[data-resizing] > .agent-room-drawer {
+    transition: none;
+  }
+  .agent-room-drawer-head,
+  .agent-room-drawer-body {
+    --room-drawer-width: initial;
+  }
+  :root[data-motion='reduce'] .agent-room-drawer-slot,
+  :root[data-motion='reduce'] .agent-room-drawer-slot[data-open] {
+    transition: none;
+  }
+  :root[data-motion='reduce'] .agent-room-drawer-slot > .agent-room-drawer,
+  :root[data-motion='reduce'] .agent-room-drawer-slot[data-open] > .agent-room-drawer {
+    transform: none;
+    transition: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .agent-room-drawer-slot,
+    .agent-room-drawer-slot[data-open] {
+      transition: none;
+    }
+    .agent-room-drawer-slot > .agent-room-drawer,
+    .agent-room-drawer-slot[data-open] > .agent-room-drawer {
+      transform: none;
+      transition: none;
+    }
   }
   .agent-room-drawer-resize {
     top: 0;

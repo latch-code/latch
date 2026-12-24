@@ -15,7 +15,7 @@ import { personalChat } from './chat.ts'
 import { helperAbilities } from './helpers.ts'
 import { fillDraft, firstSteps, openingActions, reachRows, type FirstStep, type OpeningAction } from './opening.ts'
 import { OpeningReach, OpeningSteps } from './OpeningFirstDay.tsx'
-import { ProfileSlot } from './ProfileSlot.tsx'
+import { AgentProfileAside } from './ProfileSlot.tsx'
 import { takeDelegateFocus } from './delegateFocus.ts'
 import { NewTopic } from './NewTopic.tsx'
 import { agentHarnesses, findAgent, readsAgents } from './model.ts'
@@ -335,10 +335,8 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
           </div>
         )}
       </div>
-      {!phone && shell.profileShown && (
-        <aside className="agent-chat-profile">
-          <ProfileSlot owner={owner} />
-        </aside>
+      {!phone && shell.profileRetained?.owner === owner && (
+        <AgentProfileAside owner={owner} leaving={shell.profileShown?.owner !== owner} />
       )}
     </div>
   )

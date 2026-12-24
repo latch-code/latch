@@ -20,9 +20,29 @@
      Chat Rooms, spanning row 1 on desktop for zero vertical jump across 对话 / 主页 / 代码会话 / 协作 and room
      switching. Keep z-index below `.titlebar-views` (z-index: 3) so top-right window controls remain clickable; the
      room the head leaves them is in workbench-v8.css with its other padding, whose layer wins over this one. */
-    .app-shell:not([data-sidebar='collapsed']) > .agents-page[data-view='chat'] {
+    .app-shell > .agents-page[data-view='chat'] {
       grid-row: 1 / 3;
+      margin-top: 0;
+    }
+    .app-shell:not([data-sidebar='collapsed']) > .agents-page[data-view='chat'] {
       z-index: 2;
+    }
+    .app-shell[data-sidebar='collapsed'] > .agents-page[data-view='chat'] {
+      margin-top: var(--title-row);
+    }
+    .app-shell[data-sidebar-toggled] > .agents-page[data-view='chat'] {
+      transition: margin-top var(--m-panel) var(--e-panel);
+    }
+    .app-shell[data-sidebar-toggled][data-folding] > .agents-page[data-view='chat'] {
+      z-index: 2;
+      transition-duration: calc(var(--m-panel) * 0.7);
+      transition-timing-function: var(--e-exit);
+    }
+    .app-shell:is([data-resizing], [data-placed], [data-layout-changing]) > .agents-page[data-view='chat'] {
+      transition: none;
+    }
+    :root[data-motion='reduce'] .app-shell[data-sidebar-toggled] > .agents-page[data-view='chat'] {
+      transition: none;
     }
     .app-shell:not([data-sidebar='collapsed']) > .agents-page[data-view='chat'] .agent-chat-main > .topbar-frame:not([data-phone]) {
       -webkit-app-region: drag;
@@ -39,6 +59,11 @@
     }
     .app-shell > .agents-page > .settings-layout {
       grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (min-width: 1024px) and (prefers-reduced-motion: reduce) {
+    .app-shell[data-sidebar-toggled] > .agents-page[data-view='chat'] {
+      transition: none;
     }
   }
   @media (min-width: 1280px) {
@@ -1056,10 +1081,13 @@
     min-height: 0;
   }
   .agent-chat {
+    position: relative;
     display: flex;
     flex: 1;
     min-width: 0;
     min-height: 0;
+    overflow: hidden;
+    container-type: inline-size;
   }
   .agent-chat-main {
     display: flex;
@@ -1086,20 +1114,74 @@
     margin-block-start: auto;
     padding: var(--sp-16) var(--gutter);
   }
+  .agent-chat-profile-slot {
+    --agent-profile-width: min(400px, 45cqi);
+    flex-shrink: 0;
+    width: 0px;
+    min-height: 0;
+    overflow: hidden;
+    transition: width calc(var(--m-panel) * 0.7) var(--e-exit);
+  }
+  .agent-chat-profile-slot[data-open] {
+    width: var(--agent-profile-width);
+    transition: width var(--m-panel) var(--e-panel);
+  }
   .agent-chat-profile {
     flex-shrink: 0;
-    width: min(400px, 45%);
+    width: var(--agent-profile-width, 400px);
+    height: 100%;
     min-height: 0;
     border-left: 1px solid var(--line);
     background: var(--canvas);
+    opacity: 0;
+    transform: translateX(var(--sp-24));
+    transition:
+      transform calc(var(--m-panel) * 0.7) var(--e-exit),
+      opacity calc(var(--m-panel) * 0.7) var(--e-exit);
+  }
+  .agent-chat-profile-slot[data-open] > .agent-chat-profile {
+    opacity: 1;
+    transform: none;
+    transition:
+      transform var(--m-panel) var(--e-panel),
+      opacity var(--m-panel) var(--e-panel);
+  }
+  .agent-chat-profile > .agent-profile-slot {
+    --agent-profile-width: initial;
   }
   @media (max-width: 1023.98px) {
-    .agent-chat-profile {
+    .agent-chat-profile-slot,
+    .agent-chat-profile-slot[data-open] {
       position: absolute;
       inset: 0 0 0 auto;
       z-index: 2;
       width: min(400px, 100%);
+      overflow: visible;
+      transition: none;
+    }
+    .agent-chat-profile {
+      width: 100%;
       box-shadow: var(--sh-pop);
+    }
+  }
+  :root[data-motion='reduce'] .agent-chat-profile-slot,
+  :root[data-motion='reduce'] .agent-chat-profile-slot[data-open] {
+    transition: none;
+  }
+  :root[data-motion='reduce'] .agent-chat-profile,
+  :root[data-motion='reduce'] .agent-chat-profile-slot[data-open] > .agent-chat-profile {
+    transform: none;
+    transition: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .agent-chat-profile-slot,
+    .agent-chat-profile-slot[data-open] {
+      transition: none;
+    }
+    .agent-chat-profile,
+    .agent-chat-profile-slot[data-open] > .agent-chat-profile {
+      transform: none;
+      transition: none;
     }
   }
 
@@ -1110,6 +1192,35 @@
     height: 100%;
     min-width: 0;
     min-height: 0;
+  }
+  .app-shell:not([data-inspector='sheet']) .inspector-column:not([data-leaving]) .agent-profile-slot {
+    opacity: 1;
+    transform: none;
+    transition:
+      transform var(--m-panel) var(--e-panel),
+      opacity var(--m-panel) var(--e-panel);
+  }
+  .app-shell:not([data-inspector='sheet']) .inspector-column:not([data-leaving]) .agent-profile-slot[data-leaving] {
+    opacity: 0;
+    transform: translateX(var(--sp-24));
+    transition:
+      transform calc(var(--m-panel) * 0.7) var(--e-exit),
+      opacity calc(var(--m-panel) * 0.7) var(--e-exit);
+  }
+  :root[data-motion='reduce'] .app-shell:not([data-inspector='sheet']) .inspector-column:not([data-leaving]) .agent-profile-slot,
+  :root[data-motion='reduce']
+    .app-shell:not([data-inspector='sheet'])
+    .inspector-column:not([data-leaving])
+    .agent-profile-slot[data-leaving] {
+    transform: none;
+    transition: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .app-shell:not([data-inspector='sheet']) .inspector-column:not([data-leaving]) .agent-profile-slot,
+    .app-shell:not([data-inspector='sheet']) .inspector-column:not([data-leaving]) .agent-profile-slot[data-leaving] {
+      transform: none;
+      transition: none;
+    }
   }
   .agent-profile {
     display: flex;

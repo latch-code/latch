@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import { ExternalLink, FileDiff, FolderGit2, GitBranch, Hash, Terminal } from 'lucide-react'
 import type {
   AgentRoomDetail,
@@ -28,6 +28,7 @@ import { isHostId } from '../../core/apiHost.ts'
 import { HostScope, useApi } from '../../core/hostScope.tsx'
 import { hostNow } from '../../core/hostClock.ts'
 import { onAgentRoomLive } from '../../core/roomEvents.ts'
+import { primePanelEnter } from '../ProfileSlot.tsx'
 import { currentShell, shellComputers } from '../../core/shell.ts'
 import { useLasting } from '../../hooks/useMounted.ts'
 import { storageGet, storageSet } from '../../preferences.ts'
@@ -94,11 +95,13 @@ export function parseRoomPromptTrigger(rawText: string): { speaker: string; body
 
 /** Inline workspace diff viewer for a room member's backing session or a referenced Code session. */
 function RoomChangesTab({
+  active,
   sessionId,
   syncStamp,
   connected,
   emptyText,
 }: {
+  active: boolean
   sessionId: string
   syncStamp: string
   connected: boolean
@@ -111,6 +114,8 @@ function RoomChangesTab({
   const [openFileKey, setOpenFileKey] = useState<string | null>(null)
   const [fileDetails, setFileDetails] = useState<Record<string, FileChangeDetail>>({})
   const [loadingFileKey, setLoadingFileKey] = useState<string | null>(null)
+  const fetchedStampRef = useRef('')
+  const wasActiveRef = useRef(false)
 
   useLasting(() => {
     setList(undefined)
@@ -118,13 +123,17 @@ function RoomChangesTab({
     setOpenFileKey(null)
     setFileDetails({})
     setLoadingFileKey(null)
+    fetchedStampRef.current = ''
   }, [sessionId])
 
   const hasListRef = useRef(false)
   hasListRef.current = list !== undefined
 
   useEffect(() => {
-    if (!connected) return
+    const justOpened = active && !wasActiveRef.current
+    wasActiveRef.current = active
+    if (!active || !connected) return
+    if (fetchedStampRef.current === syncStamp && hasListRef.current) return
     const controller = new AbortController()
     const run = () => {
       setLoading(prev => (hasListRef.current ? prev : true))
@@ -138,6 +147,7 @@ function RoomChangesTab({
         })
         .then(res => {
           if (controller.signal.aborted) return
+          fetchedStampRef.current = syncStamp
           setList(res)
           setError('')
           setLoading(false)
@@ -148,8 +158,8 @@ function RoomChangesTab({
           setLoading(false)
         })
     }
-    // Load immediately on initial open; debounce subsequent diff refreshes while the agent actively writes files.
-    if (!hasListRef.current) {
+    // Load immediately on initial open or reopen after background activity; debounce live refreshes while open.
+    if (!hasListRef.current || justOpened) {
       run()
       return () => {
         controller.abort()
@@ -160,7 +170,7 @@ function RoomChangesTab({
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [api, sessionId, syncStamp, connected])
+  }, [active, api, sessionId, syncStamp, connected])
 
   const toggleFile = (file: ChangedFile) => {
     const key = `${file.root}:${file.path}`
@@ -297,6 +307,9 @@ interface BoundRoomSession {
 
 /** A room-wide file index, with member activity and changes fetched only when selected (unified across local and Cloud Agents). */
 export function AgentRoomDrawer({
+  open = true,
+  active = open,
+  inline = false,
   shell,
   detail,
   computers,
@@ -308,6 +321,9 @@ export function AgentRoomDrawer({
   onSelectTarget,
   onClose,
 }: {
+  open?: boolean
+  active?: boolean
+  inline?: boolean
   shell: ShellState
   detail: AgentRoomDetail
   computers?: readonly ComputerSummary[] | undefined
@@ -322,9 +338,11 @@ export function AgentRoomDrawer({
   const api = useApi()
   const { snapshot, catalog, phone } = shell
   const room = detail.room
+  const slotRef = useRef<HTMLDivElement>(null)
   const asideRef = useRef<HTMLElement>(null)
   const dragWidthRef = useRef<number | null>(null)
   const dragRafRef = useRef(0)
+  const primedInlineRef = useRef(false)
   const [storedWidth, setStoredWidth] = useState<number | undefined>(() => readRoomDrawerWidth())
   const [shellWidth, setShellWidth] = useState<number>(() => (typeof window === 'undefined' ? 1200 : window.innerWidth))
   const filesOpen = viewMode === 'files'
@@ -339,7 +357,7 @@ export function AgentRoomDrawer({
   )
 
   useEffect(() => {
-    const parent = asideRef.current?.parentElement
+    const parent = asideRef.current?.closest<HTMLElement>('.agent-room-shell') ?? asideRef.current?.parentElement
     if (!parent) return undefined
     const apply = (rawWidth: number) => {
       const next = Math.round(rawWidth)
@@ -358,20 +376,23 @@ export function AgentRoomDrawer({
   const drawerMax = computeRoomDrawerMax(shellWidth)
   const drawerWidth = Math.round(Math.min(Math.max(storedWidth ?? ROOM_DRAWER_DEFAULT, ROOM_DRAWER_MIN), drawerMax))
   const liveDrawerWidth = dragWidthRef.current ?? drawerWidth
+  const widthHost = () => slotRef.current ?? asideRef.current
 
   const handleDragStart = () => {
     dragWidthRef.current = drawerWidth
+    slotRef.current?.setAttribute('data-resizing', '')
   }
 
   const handleResize = (raw: number, phase: ResizePhase) => {
     const next = Math.round(Math.min(Math.max(raw, ROOM_DRAWER_MIN), drawerMax))
     if (phase === 'drag') {
       dragWidthRef.current = next
+      slotRef.current?.setAttribute('data-resizing', '')
       if (!dragRafRef.current) {
         dragRafRef.current = requestAnimationFrame(() => {
           dragRafRef.current = 0
           const live = dragWidthRef.current
-          if (live !== null) asideRef.current?.style.setProperty('--room-drawer-width', `${live}px`)
+          if (live !== null) widthHost()?.style.setProperty('--room-drawer-width', `${live}px`)
         })
       }
       return
@@ -379,7 +400,8 @@ export function AgentRoomDrawer({
     cancelAnimationFrame(dragRafRef.current)
     dragRafRef.current = 0
     dragWidthRef.current = null
-    asideRef.current?.style.setProperty('--room-drawer-width', `${next}px`)
+    slotRef.current?.removeAttribute('data-resizing')
+    widthHost()?.style.setProperty('--room-drawer-width', `${next}px`)
     setStoredWidth(next)
     storageSet(ROOM_DRAWER_WIDTH_KEY, String(next))
   }
@@ -388,7 +410,9 @@ export function AgentRoomDrawer({
     cancelAnimationFrame(dragRafRef.current)
     dragRafRef.current = 0
     dragWidthRef.current = null
-    asideRef.current?.style.removeProperty('--room-drawer-width')
+    slotRef.current?.removeAttribute('data-resizing')
+    if (slotRef.current) slotRef.current.style.setProperty('--room-drawer-width', `${ROOM_DRAWER_DEFAULT}px`)
+    else asideRef.current?.style.removeProperty('--room-drawer-width')
     setStoredWidth(undefined)
     storageSet(ROOM_DRAWER_WIDTH_KEY, null)
   }
@@ -553,6 +577,7 @@ export function AgentRoomDrawer({
 
   const [liveTick, setLiveTick] = useState(0)
   const sideEtagRef = useRef<{ key: string; etag?: string }>({ key: '' })
+  const fetchedStampRef = useRef('')
 
   useLasting(() => {
     setSideDetail(undefined)
@@ -560,6 +585,7 @@ export function AgentRoomDrawer({
     setLoadingSide(false)
     setSteerText('')
     sideEtagRef.current = { key: activeKey ?? '' }
+    fetchedStampRef.current = ''
   }, [activeKey])
 
   const remoteMessageIds = useMemo(() => {
@@ -569,7 +595,7 @@ export function AgentRoomDrawer({
 
   // Refresh the open drawer when `agent-room.live` reports tool-step progress on the inspected local or Cloud session (debounced 400ms).
   useEffect(() => {
-    if (filesOpen || !activeSid || isCodeSession || shell.connection !== 'connected') return
+    if (!active || filesOpen || !activeSid || isCodeSession || shell.connection !== 'connected') return
     let lastCount = -1
     let timer: number | undefined
     const unsub = onAgentRoomLive(api, room.id, event => {
@@ -592,10 +618,12 @@ export function AgentRoomDrawer({
       unsub()
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [api, filesOpen, activeSid, activeHostId, remoteMessageIds, isCodeSession, room.id, shell.connection])
+  }, [active, api, filesOpen, activeSid, activeHostId, remoteMessageIds, isCodeSession, room.id, shell.connection])
 
   useEffect(() => {
-    if (!activeSid || !activeKey || !showSteps || !targetConnected) return
+    if (!active || !activeSid || !activeKey || !showSteps || !targetConnected) return
+    const stamp = `${activeKey}\0${syncStamp}\0${liveTick}`
+    if (fetchedStampRef.current === stamp && sideDetail?.summary.id === activeSid) return
     const controller = new AbortController()
     setLoadingSide(prev => (sideDetail?.summary.id === activeSid ? prev : true))
     const ifNoneMatch = sideEtagRef.current.key === activeKey ? sideEtagRef.current.etag : undefined
@@ -611,6 +639,7 @@ export function AgentRoomDrawer({
     })
       .then(data => {
         if (controller.signal.aborted) return
+        fetchedStampRef.current = stamp
         if (etag) sideEtagRef.current = { key: activeKey, etag }
         if (status !== 304 && data) setSideDetail({ key: activeKey, detail: data })
         setSideError('')
@@ -624,7 +653,7 @@ export function AgentRoomDrawer({
     return () => {
       controller.abort()
     }
-  }, [targetApi, activeSid, activeKey, syncStamp, liveTick, targetConnected, showSteps])
+  }, [active, targetApi, activeSid, activeKey, syncStamp, liveTick, targetConnected, showSteps, sideDetail?.summary.id])
 
   const submitSteer = async (event: FormEvent) => {
     event.preventDefault()
@@ -685,12 +714,12 @@ export function AgentRoomDrawer({
           : `${statusInfo ? `${statusInfo.words} · ` : ''}${activeEntry.harnessLabel}`
         : ''
 
-  return (
+  const drawerNode = (
     <aside
       ref={asideRef}
       className="agent-room-drawer"
       data-hue={activeHue}
-      style={!phone ? ({ '--room-drawer-width': `${liveDrawerWidth}px` } as CSSProperties) : undefined}
+      style={!phone && !inline ? ({ '--room-drawer-width': `${liveDrawerWidth}px` } as CSSProperties) : undefined}
       onKeyDown={event => {
         if (event.key === 'Escape' && !event.defaultPrevented && !phone && !shell.drawerMode) {
           event.stopPropagation()
@@ -745,6 +774,7 @@ export function AgentRoomDrawer({
       <div className="agent-room-drawer-body">
         {filesOpen ? (
           <RoomFiles
+            open={active}
             roomId={room.id}
             revision={room.revision}
             connected={shell.connection === 'connected'}
@@ -820,6 +850,7 @@ export function AgentRoomDrawer({
               <HostScope api={targetApi}>
                 <RoomChangesTab
                   key={activeKey ?? activeSid}
+                  active={active}
                   sessionId={activeSid}
                   syncStamp={syncStamp}
                   connected={targetConnected}
@@ -965,5 +996,25 @@ export function AgentRoomDrawer({
         />
       )}
     </aside>
+  )
+  useLayoutEffect(() => {
+    if (!inline || !open || primedInlineRef.current) return
+    const slot = slotRef.current
+    const panel = asideRef.current
+    if (!slot || !panel) return
+    primedInlineRef.current = true
+    primePanelEnter(slot, panel)
+  }, [inline, open])
+
+  if (!inline) return drawerNode
+  return (
+    <div
+      ref={slotRef}
+      className="agent-room-drawer-slot"
+      data-open={open ? '' : undefined}
+      inert={!open || undefined}
+      style={{ '--room-drawer-width': `${liveDrawerWidth}px` } as CSSProperties}>
+      {drawerNode}
+    </div>
   )
 }

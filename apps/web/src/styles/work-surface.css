@@ -83,14 +83,14 @@
     --session-head: 100px;
     background: var(--sidebar);
   }
-  .app-shell[data-sidebar='open'] .sidebar,
-  .app-shell > .titlebar:not([data-shut]) .titlebar-lead {
+  .app-shell[data-sidebar] .sidebar,
+  .app-shell:not([data-sidebar]) > .titlebar:not([data-shut]) .titlebar-lead {
     box-shadow: inset -1px 0 var(--line);
   }
   .app-shell > .titlebar {
     background: var(--canvas);
   }
-  .app-shell > .titlebar:not([data-shut]) .titlebar-lead {
+  .app-shell:not([data-sidebar]) > .titlebar:not([data-shut]) .titlebar-lead {
     background: var(--sidebar);
   }
   /* This Mac's row over the stage of another computer: only its lead is drawn, the rest is that computer's row. */
@@ -124,8 +124,82 @@
 }
 /* The collapsed sidebar puts the conversation head below the title row at this breakpoint. */
 @media (min-width: 1024px) {
+  .app-shell > .titlebar {
+    position: relative;
+  }
+  /* Keep the sidebar's ground and hairline unbroken from the window's top edge while its track slides shut or open. */
+  .app-shell[data-sidebar]:not([data-view='board']) > .titlebar:not([data-embedded])::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: var(--sidebar-width);
+    background: var(--sidebar);
+    box-shadow: inset -1px 0 var(--line);
+    pointer-events: none;
+    transition: width var(--m-panel) var(--e-panel);
+  }
+  .app-shell[data-folding][data-sidebar]:not([data-view='board']) > .titlebar:not([data-embedded])::before {
+    transition:
+      width calc(var(--m-panel) * 0.7) var(--e-exit),
+      visibility 0s linear calc(var(--m-panel) * 0.7);
+  }
+  .app-shell[data-sidebar='collapsed']:not([data-view='board']) > .titlebar:not([data-embedded])::before {
+    visibility: hidden;
+  }
+  .app-shell[data-resizing][data-sidebar]:not([data-view='board']) > .titlebar:not([data-embedded])::before {
+    transition: none;
+  }
+  .app-shell[data-sidebar-toggled] > .workspace > .workspace-view > .topbar:not(.topbar-frame) {
+    transition:
+      min-height var(--m-panel) var(--e-panel),
+      padding-block-start var(--m-panel) var(--e-panel);
+  }
+  .app-shell[data-sidebar-toggled][data-folding] > .workspace > .workspace-view > .topbar:not(.topbar-frame) {
+    transition-duration: calc(var(--m-panel) * 0.7);
+    transition-timing-function: var(--e-exit);
+  }
+  .app-shell:is([data-resizing], [data-placed], [data-layout-changing]) > .workspace > .workspace-view > .topbar:not(.topbar-frame) {
+    transition: none;
+  }
   .app-shell[data-sidebar='collapsed']:not([data-start]) {
     --panel-top: calc(var(--title-row) + max(var(--title-row), var(--session-head)) - 1px);
+  }
+  :root[data-motion='reduce'] .app-shell[data-sidebar]:not([data-view='board']) > .titlebar:not([data-embedded])::before,
+  :root[data-motion='reduce'] .app-shell[data-sidebar-toggled] > .workspace > .workspace-view > .topbar:not(.topbar-frame) {
+    transition: none;
+  }
+}
+@media (min-width: 1024px) and (prefers-reduced-motion: reduce) {
+  .app-shell[data-sidebar]:not([data-view='board']) > .titlebar:not([data-embedded])::before,
+  .app-shell[data-sidebar-toggled] > .workspace > .workspace-view > .topbar:not(.topbar-frame) {
+    transition: none;
+  }
+}
+@media (min-width: 1024px) and (max-width: 1279.98px) {
+  .app-shell[data-sidebar-toggled]:not([data-inspector='sheet']) .inspector-column:not([data-leaving]) {
+    transition: padding-top var(--m-panel) var(--e-panel);
+  }
+  .app-shell[data-sidebar-toggled]:not([data-inspector='sheet']) .inspector-resize {
+    transition: top var(--m-panel) var(--e-panel);
+  }
+  .app-shell[data-sidebar-toggled][data-folding]:not([data-inspector='sheet']) .inspector-column:not([data-leaving]),
+  .app-shell[data-sidebar-toggled][data-folding]:not([data-inspector='sheet']) .inspector-resize {
+    transition-duration: calc(var(--m-panel) * 0.7);
+    transition-timing-function: var(--e-exit);
+  }
+  .app-shell:is([data-resizing], [data-placed], [data-layout-changing]):not([data-inspector='sheet']) .inspector-column:not([data-leaving]),
+  .app-shell:is([data-resizing], [data-placed], [data-layout-changing]):not([data-inspector='sheet']) .inspector-resize {
+    transition: none;
+  }
+  :root[data-motion='reduce'] .app-shell[data-sidebar-toggled]:not([data-inspector='sheet']) .inspector-column:not([data-leaving]),
+  :root[data-motion='reduce'] .app-shell[data-sidebar-toggled]:not([data-inspector='sheet']) .inspector-resize {
+    transition: none;
+  }
+}
+@media (min-width: 1024px) and (max-width: 1279.98px) and (prefers-reduced-motion: reduce) {
+  .app-shell[data-sidebar-toggled]:not([data-inspector='sheet']) .inspector-column:not([data-leaving]),
+  .app-shell[data-sidebar-toggled]:not([data-inspector='sheet']) .inspector-resize {
+    transition: none;
   }
 }
 /*

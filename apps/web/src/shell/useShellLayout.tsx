@@ -1093,6 +1093,23 @@ export function useShellLayout({
         ? topicOwner(summary)
         : undefined
   const profileShown = !board && profile !== null && profile.owner === profileOwner ? profile : null
+  const profileReadable = snapshot.device.dataScope === 'all' && access.scopes.has('view')
+  const profilePresence = usePresence(profileShown !== null && profileReadable && !phone, MOTION.panelExit)
+  const lastProfileRef = useRef<typeof profileShown>(null)
+  if (profileShown && profileReadable && !phone) {
+    lastProfileRef.current = profileShown
+  } else if (
+    !profileReadable
+    || phone
+    || board
+    || (lastProfileRef.current
+      && (lastProfileRef.current.owner !== profileOwner
+        || (snapshot.customAgents !== undefined && !findAgent(snapshot, lastProfileRef.current.owner))))
+  ) {
+    lastProfileRef.current = null
+  }
+  const profileRetained =
+    profileShown && profileReadable ? profileShown : profilePresence.leaving && profileReadable && !phone ? lastProfileRef.current : null
   // Another Agent in view lets the profile go: it opens again only when asked for.
   useEffect(() => {
     if (profile && profileOwner !== undefined && profile.owner !== profileOwner) setProfile(null)
@@ -4058,18 +4075,33 @@ export function useShellLayout({
   // Which way the columns last moved: a fold takes the exit timing. Unchanged state keeps the last direction.
   // `placed`: the right column changed because another page or session was opened, not because it was toggled where the
   // person is. It then takes its place at once: sliding would wrap the conversation anew on every frame of the way.
+  const [sidebarAnimating, setSidebarAnimating] = useState(false)
   const scene = `${route.entry}:${hasStart ? '' : (selectedId ?? '')}`
-  const columns = useRef({ right: columnOpen, left: sidebarCollapsed, folding: false, placed: false, scene })
-  if (columns.current.right !== columnOpen || columns.current.left !== sidebarCollapsed)
+  const columns = useRef({ right: columnOpen, left: sidebarCollapsed, folding: false, leftJustChanged: false, placed: false, scene })
+  const leftChangedNow = columns.current.left !== sidebarCollapsed
+  if (columns.current.right !== columnOpen || leftChangedNow)
     columns.current = {
       right: columnOpen,
       left: sidebarCollapsed,
       folding: (columns.current.right && !columnOpen) || (!columns.current.left && sidebarCollapsed),
-      placed: columns.current.left === sidebarCollapsed && columns.current.scene !== scene,
+      leftJustChanged: leftChangedNow,
+      placed: !leftChangedNow && columns.current.scene !== scene,
       scene,
     }
-  else columns.current.scene = scene
+  else {
+    columns.current.scene = scene
+    columns.current.leftJustChanged = false
+  }
+  if (leftChangedNow && !sidebarAnimating) setSidebarAnimating(true)
+  useEffect(() => {
+    if (!sidebarAnimating) return undefined
+    const timer = setTimeout(() => {
+      setSidebarAnimating(false)
+    }, MOTION.panel + 40)
+    return () => clearTimeout(timer)
+  }, [sidebarAnimating, sidebarCollapsed])
   const { folding, placed: columnPlaced } = columns.current
+  const sidebarToggled = leftChangedNow || sidebarAnimating
   const page = usePresence(pageMode && infoPage, MOTION.pushExit)
   const closeInfoPage = () => {
     setSubagentView(null)
@@ -4126,6 +4158,7 @@ export function useShellLayout({
     switchStartComputer,
     external,
     folding,
+    sidebarToggled,
     columnPlaced,
     route,
     setRoute,
@@ -4366,6 +4399,7 @@ export function useShellLayout({
     returnToProjectWork,
     profileOwner,
     profileShown,
+    profileRetained,
     profileColumn,
     openProfile,
     closeProfile,

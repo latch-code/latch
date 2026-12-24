@@ -215,7 +215,7 @@ export function TitleBar({
               )
             ))}
           {offers && (
-            <>
+            <div className="titlebar-shut-actions">
               {placed && <SpaceButtons {...spaces} />}
               {placed && shell.space === 'agents' ? (
                 <ShellNewAgent shell={shell} compact />
@@ -244,7 +244,7 @@ export function TitleBar({
                   onClick={openApprovals}
                 />
               )}
-            </>
+            </div>
           )}
         </div>
       )}
