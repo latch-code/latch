@@ -158,6 +158,7 @@ const computers = require('../src/computers.cjs') as {
     waitingTotal(): number
     waits(hostId: string, taskId: string): boolean
     refocus(): void
+    retry(hostId: string): Promise<string | undefined>
     nameOf(hostId: string): string | undefined
     view(options?: { full?: boolean }): { computers: Array<Record<string, unknown>> }
     stop(): void
@@ -2393,6 +2394,84 @@ describe('what waits on other computers', () => {
     const seen = (pushes[0]![1] as { computers: Array<Record<string, unknown>> }).computers.find(item => item.hostId === HOST_B)!
     expect(Date.parse(String(seen.lastSeenAt)) % 60_000).toBe(0)
     expect(reg.view().computers.find(item => item.hostId === HOST_C)!.lastSeenAt).toBeUndefined()
+  })
+
+  it('looks at a silent computer at once on a person’s retry, and asks nothing of one that answers or is not listed', async () => {
+    const userData = await directory()
+    await computers.writeComputers(userData, [record(HOST_B)])
+    let answer = 'offline'
+    const probe = vi.fn(async () => ({ state: answer }))
+    const reg = computers.createComputers({
+      directory: userData,
+      localHostId: HOST_A,
+      local: () => ({ state: 'online' }),
+      openStore: async (hostId: string) => ({
+        hostId,
+        current: () => ({ credential: 'c', deviceId: 'dev_1' }),
+        binding: () => undefined,
+        clear: async () => {},
+      }),
+      makeProxy: () => ({ probe, revokeSelf: async () => true }),
+      enroll: () => Promise.reject(new Error('not reached')),
+      parseLink: () => undefined,
+      focused: () => true,
+      onSnapshot: () => {},
+      onChange: () => {},
+      setTimer: () => ({}),
+      clearTimer: () => {},
+    })
+    cleanups.push(async () => {
+      reg.stop()
+      await reg.settled()
+    })
+    await reg.start()
+    await vi.waitFor(() => expect(reg.view().computers.find(item => item.hostId === HOST_B)).toMatchObject({ state: 'offline' }))
+    const asked = probe.mock.calls.length
+
+    // Still silent: one look, and the answer says so.
+    expect(await reg.retry(HOST_B)).toBe('offline')
+    expect(probe).toHaveBeenCalledTimes(asked + 1)
+    // Back: the same press finds it.
+    answer = 'online'
+    expect(await reg.retry(HOST_B)).toBe('online')
+    expect(probe).toHaveBeenCalledTimes(asked + 2)
+    // Answering already: nothing more is asked of it.
+    expect(await reg.retry(HOST_B)).toBe('online')
+    expect(probe).toHaveBeenCalledTimes(asked + 2)
+    expect(await reg.retry(HOST_C)).toBeUndefined()
+  })
+
+  it('says on removal that a computer set up with Latch’s SSH key still has that key, and nothing of the kind for others', async () => {
+    const userData = await directory()
+    // Reached over its HTTPS link and managed over SSH: the key was installed there all the same.
+    const managed = record(HOST_B)
+    await computers.writeComputers(userData, [managed, record(HOST_C)])
+    const reg = computers.createComputers({
+      directory: userData,
+      localHostId: HOST_A,
+      local: () => ({ state: 'online' }),
+      openStore: async (hostId: string) => ({
+        hostId,
+        current: () => ({ credential: 'c', deviceId: 'dev_1' }),
+        binding: () => (hostId === HOST_B ? { origin: managed.origin, sshTarget: 'dev@box', managedKey: true } : { sshTarget: 'dev@c' }),
+        clear: async () => {},
+      }),
+      makeProxy: () => ({ probe: async () => ({ state: 'online' }), revokeSelf: async () => true, close: () => {} }),
+      enroll: () => Promise.reject(new Error('not reached')),
+      parseLink: () => undefined,
+      focused: () => true,
+      onSnapshot: () => {},
+      onChange: () => {},
+      setTimer: () => ({}),
+      clearTimer: () => {},
+    })
+    cleanups.push(async () => {
+      reg.stop()
+      await reg.settled()
+    })
+    await reg.start()
+    expect(await reg.remove(HOST_B)).toEqual({ ok: true, revokedThere: true, keyLeftThere: true })
+    expect(await reg.remove(HOST_C)).toEqual({ ok: true, revokedThere: true })
   })
 
   it('says that this Mac lost a computer’s credential instead of calling it removed over there', async () => {

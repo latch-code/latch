@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ComputerSession, ComputerSummary } from '@latch-code/protocol'
 import { computerState, lastSeenTime, otherComputerLists, startComputers } from '../src/core/computers.ts'
+import { openFailureText } from '../src/shell/useComputerNavigation.ts'
 
 const A = 'a'.repeat(52),
   B = 'b'.repeat(52),
@@ -136,5 +137,18 @@ describe('the unified list across computers', () => {
         { current },
       ),
     ).toHaveLength(3)
+  })
+})
+
+describe('why a computer could not be opened', () => {
+  it('uses the state its row shows, and the general sentence only for one that is listed as answering', () => {
+    const base = { name: 'build-mini' }
+    expect(openFailureText({ ...base, state: 'sleeping' })).toBe(`未能打开 build-mini：${computerState({ state: 'sleeping' }).text}。`)
+    expect(openFailureText({ ...base, state: 'revoked', reason: 'credential-missing' })).toContain(
+      computerState({ state: 'revoked', reason: 'credential-missing' }).text,
+    )
+    expect(openFailureText({ ...base, state: 'offline' })).not.toContain('请检查连接')
+    expect(openFailureText({ ...base, state: 'online' })).toBe('未能打开 build-mini，请检查连接后重试。')
+    expect(openFailureText({ ...base, state: 'connecting' })).toBe('未能打开 build-mini，请检查连接后重试。')
   })
 })

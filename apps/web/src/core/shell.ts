@@ -325,6 +325,8 @@ export type ComputerResult =
       ok: true
       hostId?: string
       revokedThere?: boolean
+      /** Removing an SSH computer left Latch's public key in that computer's authorized_keys. */
+      keyLeftThere?: true
       update?: 'current' | 'installed'
       systemdStatus?: SystemdInstallStatus
       uiReloadRequired?: true
@@ -457,6 +459,15 @@ export interface SshTools {
     port?: number,
   ): Promise<{ ok: true; ports: SshPort[] } | { ok: false; error: string }>
 }
+/**
+ * What the destination says of an unanswered handoff. `arrived`: it is there, and `trail` says where. `absent`: it has
+ * no receipt of the request. `not-started`: its Agent refused or dropped it. `unknown`: still being taken, or an answer
+ * that settles nothing. `unreachable`: it could not be asked now. `none`: there was nothing to ask about.
+ */
+export type CloudHandoffVerdict =
+  | { outcome: 'arrived'; trail: CloudHandoffTrail }
+  | { outcome: 'absent' | 'not-started' | 'unknown' | 'unreachable' | 'none' }
+
 /** The last successful handoff of one local session or Agent chat: enough to say where it went and to open it there. */
 export interface CloudHandoffTrail {
   sourceKey: string
@@ -501,6 +512,8 @@ export interface ShellComputers {
   list(): Promise<ComputersView | undefined>
   subscribe(callback: (view: ComputersView) => void): () => void
   olderSessions?(hostId: string, after: string): Promise<{ items: ComputerSession[]; hasMore: boolean } | undefined>
+  /** Looks at a computer that is not answering now instead of at its next turn. The list brings what it found. */
+  retryComputer?(hostId: string): Promise<ComputerResult>
   /** On this Mac's page `taskId` opens a session that waits on that computer (an item of its `waiting`). */
   open(hostId: string, taskId?: string): Promise<ComputerResult>
   /** Another computer's page: a session of its own Host that main was asked to open. */
@@ -581,6 +594,8 @@ export interface ShellComputers {
   discardCloudHandoff?(sourceKey: string, requestId: string): Promise<ComputerResult>
   /** Where this source was last handed off. Kept by the desktop app across restarts, without the brief. */
   cloudHandoffTrail?(sourceKey: string): Promise<CloudHandoffTrail | undefined>
+  /** Asks the destination what became of this source's unanswered handoff. Undefined when it could not be asked. */
+  verifyCloudHandoff?(sourceKey: string): Promise<CloudHandoffVerdict | undefined>
   /** Forgets that record on a person's press. The work on the other computer is untouched. */
   forgetCloudHandoffTrail?(sourceKey: string): Promise<ComputerResult>
   delegateWorkPost?(

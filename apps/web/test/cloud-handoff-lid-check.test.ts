@@ -661,6 +661,96 @@ describe('CloudHandoffDialog', () => {
     expect(readPreferences().computerStays).toEqual({ [otherId]: 'enabled' })
   })
 
+  it('asks the destination about an unconfirmed handoff when the dialog opens, and says what it answered', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const unconfirmed = {
+      sourceKey: SOURCE,
+      hostId: otherId,
+      hostName: 'linux-b',
+      mode: 'code',
+      unconfirmed: true,
+      at: '2026-12-23T01:00:00Z',
+    }
+    const answers: Array<Record<string, unknown>> = [
+      { outcome: 'unreachable' },
+      { outcome: 'absent' },
+      {
+        outcome: 'arrived',
+        trail: {
+          sourceKey: SOURCE,
+          hostId: otherId,
+          hostName: 'linux-b',
+          mode: 'code',
+          sessionId: 'sess_there',
+          at: '2026-12-23T01:00:05Z',
+        },
+      },
+    ]
+    let stored: Record<string, unknown> | undefined = unconfirmed
+    const verifyCloudHandoff = vi.fn(async () => {
+      const answer = answers.shift()!
+      // As the desktop app does: an answer that settles it takes the mark off before it is given.
+      if (answer.outcome === 'absent') stored = undefined
+      return answer
+    })
+    window.latchShell = {
+      kind: 'electron',
+      platform: 'darwin',
+      devMode: true,
+      computers: {
+        list: async () => ({ computers }),
+        subscribe: () => () => {},
+        open: async () => ({ ok: true }),
+        inspectCloudHandoff: vi.fn(async (hostId: string) =>
+          inspected(hostId, { relayConfigured: true, relayConnected: true, pushConfigured: true, phonePaired: true, phoneAlerts: true }),
+        ),
+        cloudHandoff: vi.fn(),
+        cloudHandoffTrail: vi.fn(async () => stored),
+        verifyCloudHandoff,
+      },
+    } as unknown as typeof window.latchShell
+    const shell = makeShell(computers)
+    const first = await mount(shell, hostApi(undefined))
+    try {
+      await act(async () => {})
+      await act(async () => {})
+      // Asked without a press. It could not be reached: the warning stays, with why it is still open.
+      expect(verifyCloudHandoff).toHaveBeenCalledTimes(1)
+      const line = first.container.querySelector('[data-cloud-handoff-trail]')!
+      expect(line.getAttribute('data-cloud-handoff-trail')).toBe('unconfirmed')
+      expect(line.textContent).toContain('现在联系不上 linux-b')
+      expect(line.textContent).toContain('可能已经在那边开始')
+
+      // Asked again on a press: it never arrived, so the warning goes and the dialog says handing off again is safe.
+      await act(async () => {
+        first.container.querySelector<HTMLButtonElement>('[data-cloud-handoff-verify]')!.click()
+      })
+      await act(async () => {})
+      expect(verifyCloudHandoff).toHaveBeenCalledTimes(2)
+      expect(first.container.querySelector('[data-cloud-handoff-trail]')).toBeNull()
+      expect(first.container.querySelector('[data-cloud-handoff-verdict="absent"]')?.textContent).toContain('没有那次交接的记录')
+      act(() => first.root.unmount())
+
+      // Another unanswered handoff, and this one did arrive: the line turns into where it went.
+      resetCloudHandoffTrails()
+      stored = { ...unconfirmed, at: '2026-12-23T02:00:00Z' }
+      const second = await mount(shell, hostApi(undefined))
+      await act(async () => {})
+      await act(async () => {})
+      expect(verifyCloudHandoff).toHaveBeenCalledTimes(3)
+      const arrived = second.container.querySelector('[data-cloud-handoff-trail]')!
+      expect(arrived.textContent).toContain('交给 linux-b（云端 Code 会话）')
+      expect(second.container.querySelector('[data-cloud-handoff-verify]')).toBeNull()
+      await act(async () => {
+        button(second.container, '打开')!.click()
+      })
+      expect(shell.navigateComputer).toHaveBeenCalledWith(otherId, { kind: 'session', taskId: 'sess_there' })
+      act(() => second.root.unmount())
+    } finally {
+      document.body.replaceChildren()
+    }
+  })
+
   it('starts from the last destination, records the handoff on the source and offers to stop the local turn', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     setPreference('handoffTarget', { hostId: otherId, mode: 'agent', worktree: true })

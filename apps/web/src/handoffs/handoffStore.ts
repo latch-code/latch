@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react'
-import { shellComputers, type CloudHandoffTrail, type PendingCloudHandoffSnapshot } from '../core/shell.ts'
+import { shellComputers, type CloudHandoffTrail, type CloudHandoffVerdict, type PendingCloudHandoffSnapshot } from '../core/shell.ts'
 
 export type PendingCloudHandoff = PendingCloudHandoffSnapshot
 export type HandoffMode = PendingCloudHandoff['mode']
@@ -229,11 +229,49 @@ export function forgetCloudHandoffTrail(sourceKey: string): void {
   }, restore)
 }
 
+const verifying = new Map<string, Promise<CloudHandoffVerdict['outcome']>>()
+
+/**
+ * Asks the destination about this source's unanswered handoff and takes the answer into what the page shows: where it
+ * went, or nothing when the destination never got it. One question at a time per source.
+ */
+export function verifyCloudHandoff(sourceKey: string): Promise<CloudHandoffVerdict['outcome']> {
+  const running = verifying.get(sourceKey)
+  if (running) return running
+  const ask = shellComputers()?.verifyCloudHandoff?.(sourceKey)
+  if (!ask) return Promise.resolve('unreachable')
+  const settledAsk = ask
+    .then(
+      (verdict): CloudHandoffVerdict['outcome'] => {
+        if (!verdict) return 'unreachable'
+        if (verdict.outcome === 'arrived') {
+          marksBySource.delete(sourceKey)
+          trailBySource.delete(sourceKey)
+          setTrail(sourceKey, verdict.trail)
+        } else if (verdict.outcome === 'absent' || verdict.outcome === 'not-started') {
+          // The mark is off in the desktop app; what shows now is whatever was confirmed before it.
+          marksBySource.delete(sourceKey)
+          trailBySource.delete(sourceKey)
+          readTrail(sourceKey)
+          emit()
+        }
+        return verdict.outcome
+      },
+      (): CloudHandoffVerdict['outcome'] => 'unreachable',
+    )
+    .finally(() => {
+      verifying.delete(sourceKey)
+    })
+  verifying.set(sourceKey, settledAsk)
+  return settledAsk
+}
+
 /** Tests start from an empty page. */
 export function resetCloudHandoffTrails(): void {
   trailBySource.clear()
   trailReads.clear()
   marksBySource.clear()
+  verifying.clear()
 }
 
 export function getPendingCloudHandoff(sourceKey: string): PendingCloudHandoff | undefined {

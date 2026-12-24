@@ -1251,12 +1251,15 @@ function createComputers(options) {
     if (readOnly()) return refusal(409, 'computers-read-only', READ_ONLY)
     const entry = typeof hostId === 'string' ? entries.get(hostId) : undefined
     if (!entry) return refusal(404, 'computer-not-found', '找不到这台电脑。')
+    // Latch's own public key was added to that computer's authorized_keys when it was set up over SSH. Removing the
+    // computer here does not reach into that file: the person is told, since this Mac keeps the key for its other computers.
+    const keyLeftThere = entry.store.binding?.()?.managedKey === true
     const revokedThere = entry.status.state === 'revoked' ? true : await entry.proxy.revokeSelf()
     if (entries.get(hostId) !== entry) return { ok: true, revokedThere }
     await drop(entry)
     await save().catch(() => {})
     changed()
-    return { ok: true, revokedThere }
+    return { ok: true, revokedThere, ...(keyLeftThere ? { keyLeftThere: true } : {}) }
   }
 
   /**
@@ -1428,6 +1431,20 @@ function createComputers(options) {
     }
   }
 
+  /**
+   * The person asked for a look at one computer that is not answering. The backoff is dropped; a look already under way
+   * is the one that answers. Resolves the state after it, or undefined for a computer that is not listed or was removed.
+   */
+  async function retry(hostId) {
+    const entry = entries.get(hostId)
+    if (stopped || !entry || entry.status.state === 'revoked') return undefined
+    if (entry.status.state !== 'online') {
+      entry.failures = 0
+      await probe(hostId, { force: true })
+    }
+    return entries.get(hostId) === entry ? entry.status.state : undefined
+  }
+
   /** The Mac woke from sleep: drop offline backoff on every non-revoked computer and probe at once. */
   function resume() {
     if (stopped) return
@@ -1462,6 +1479,7 @@ function createComputers(options) {
     verifyTask,
     refocus,
     resume,
+    retry,
     /** The name the list shows for a computer (two that share one get part of their hostId). */
     nameOf: hostId => view().computers.find(item => item.hostId === hostId)?.name,
     /** Whether `start` has read the saved list; until then only this Mac is known. */

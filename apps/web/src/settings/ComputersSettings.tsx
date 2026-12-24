@@ -76,6 +76,8 @@ const COPY = defineCopy(
     state: (name: string, status: string) => `${name}：${status}`,
     removeTitle: (name: string) => `移除 ${name}？`,
     removeThere: (name: string) => `在 ${name} 的 设置 › 设备 里移除这台设备。`,
+    keyLeftThere: (name: string) =>
+      `${name} 的 ~/.ssh/authorized_keys 里还留着这台 Mac 的免密公钥（以 latch-desktop 结尾的那一行）。不再用 SSH 连它时，请在那台电脑上删掉这一行。`,
     sshHosts: 'SSH 主机',
     sshCustomTitle: 'SSH 地址',
     sshCustomPlaceholder: 'user@host 或别名（可选 :端口）',
@@ -200,6 +202,8 @@ const COPY = defineCopy(
     state: (name: string, status: string) => `${name} · ${status}`,
     removeTitle: (name: string) => `Remove ${name}?`,
     removeThere: (name: string) => `On ${name}, remove this device in Settings › Devices.`,
+    keyLeftThere: (name: string) =>
+      `${name} still has this Mac’s passwordless public key in ~/.ssh/authorized_keys (the line ending in latch-desktop). Delete that line on that computer if you no longer connect to it over SSH.`,
     sshHosts: 'SSH hosts',
     sshCustomTitle: 'SSH address',
     sshCustomPlaceholder: 'user@host or alias (optional :port)',
@@ -788,6 +792,7 @@ export function ComputersSettings({
   const [view, setView] = useSectionRead('computers')
   const [listFailed, setListFailed] = useState(false)
   const [removedComputer, setNotice] = useState('')
+  const [keyLeftOn, setKeyLeftOn] = useState('')
   const [expanded, setExpanded] = useState(initialComputer)
   const [panel, setPanel] = useState(initialAdd)
   /** The row a link or file add started on: main's progress names an SSH alias, but not these two. */
@@ -1245,6 +1250,11 @@ export function ComputersSettings({
       {view && remote.length === 0 && !adding && api.add && <p className="settings-caption">{COPY.empty}</p>}
       {view?.problem === 'credentials' && <InlineNotice tone="error">{COPY.credentialsUnavailable}</InlineNotice>}
       {notice && <InlineNotice>{notice}</InlineNotice>}
+      {keyLeftOn && (
+        <InlineNotice tone="warn">
+          <span data-key-left-there>{COPY.keyLeftThere(keyLeftOn)}</span>
+        </InlineNotice>
+      )}
       {serviceComputer && api.manageSsh && (
         <ConfirmDialog
           title={COPY.systemdConfirmTitle(serviceComputer.name)}
@@ -1278,6 +1288,7 @@ export function ComputersSettings({
             const result = await api.remove!(removing.hostId)
             if (!result.ok) throw new MessageError(() => describeFailure(0, result.error))
             if (!result.revokedThere) setNotice(removing.name)
+            setKeyLeftOn(result.keyLeftThere ? removing.name : '')
           }}
         />
       )}

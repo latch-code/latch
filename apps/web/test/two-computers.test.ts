@@ -497,6 +497,36 @@ it('works with a computer of another version only in its own window, and tries o
   expect(feedback()).toBeNull()
 })
 
+it('offers a retry on a computer that stopped answering, which asks the desktop app to look now', async () => {
+  let answered: (() => void) | undefined
+  const retryComputer = vi.fn(
+    () =>
+      new Promise<{ ok: boolean }>(resolve => {
+        answered = () => resolve({ ok: true })
+      }),
+  )
+  Object.assign(window.latchShell!.computers!, { retryComputer })
+  const retry = () => container.querySelector<HTMLButtonElement>(`[data-other-retry="${SILENT}"]`)
+  try {
+    // Connecting is already a look under way: nothing to ask for.
+    expect(retry()).toBeNull()
+    await act(async () => list!(computers.map(item => (item.hostId === SILENT ? { ...item, state: 'offline' } : item))))
+    expect(retry()?.textContent).toBe('重试')
+    await press(retry())
+    expect(retryComputer).toHaveBeenCalledExactlyOnceWith(SILENT)
+    expect(retry()?.textContent).toBe('正在重试…')
+    expect(retry()?.disabled).toBe(true)
+    await act(async () => answered!())
+    // Still silent: the button is back for another try. The list, not this answer, says when it returns.
+    expect(retry()?.disabled).toBe(false)
+    await act(async () => list!(computers.map(item => (item.hostId === SILENT ? { ...item, state: 'online' } : item))))
+    expect(retry()).toBeNull()
+  } finally {
+    Reflect.deleteProperty(window.latchShell!.computers!, 'retryComputer')
+    await act(async () => list!(computers))
+  }
+})
+
 it('opens a session at the turn it was asked for, and says when that turn is gone', async () => {
   await act(async () => navigate(B, { kind: 'session', taskId: 'b1', messageId: 'b1-m1' }))
   await settle()
