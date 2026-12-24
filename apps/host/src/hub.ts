@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
-import { blockingSection, frozenRows, isFrozenRows, isSizedBridge, type SessionSize } from '@latch-code/core/node-kit'
+import { blockingSection, timedSync, frozenRows, isFrozenRows, isSizedBridge, type SessionSize } from '@latch-code/core/node-kit'
 import { withHarnessPromptSource } from '@latch-code/harness-acp'
 import { githubWakeUrl, pairRoute, PROVIDER_WIRES, readSessionSkills } from '@latch-code/protocol'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -352,6 +352,8 @@ const compareIsoDesc = (a: { updatedAt: string }, b: { updatedAt: string }): num
  */
 export class HarnessHub implements Bridge {
   private readonly entries = new Map<string, Entry>()
+  /** The saved services while `drivers` describes every Harness, and at no other time. */
+  private servicesRead: ReturnType<NonNullable<HubOptions['services']>> | undefined
   private readonly routes = new Map<string, string>()
   /**
    * The project of the session being created. A driver starts the first run before `createTask` returns and the session's
@@ -747,7 +749,18 @@ export class HarnessHub implements Bridge {
 
   /** Mounted drivers and drivers that failed to start, in mount order. */
   drivers(): HarnessInfo[] {
-    return [...this.entries.values()].map(entry => this.describe(entry))
+    // The saved services are the same for every Harness of one read: built once, not once for each.
+    this.servicesRead = this.options.services?.() ?? []
+    try {
+      return [...this.entries.values()].map(entry => this.describe(entry))
+    } finally {
+      this.servicesRead = undefined
+    }
+  }
+
+  /** Each Harness's ID and name, for a caller that needs no more: `drivers` copies everything each one offers. */
+  labels(): Array<{ id: string; name: string }> {
+    return [...this.entries.values()].map(entry => ({ id: entry.driver.id, name: entry.capabilities.display.label }))
   }
 
   /** The Git branch a new session in `cwd` would start on, as last read. */
@@ -2521,6 +2534,10 @@ export class HarnessHub implements Bridge {
   }
 
   private describe(entry: Entry): HarnessInfo {
+    return timedSync('hub.describe', () => this.described(entry))
+  }
+
+  private described(entry: Entry): HarnessInfo {
     const { driver } = entry
     const declared = driver.capabilities
     const { capabilities } = entry
@@ -2617,7 +2634,7 @@ export class HarnessHub implements Bridge {
   /** The saved services this harness can reach through the gateway, with the protocols on both sides as a route has them. */
   private serviceDeclarations(capabilities: HarnessCapabilities): ServiceDeclaration[] {
     if (capabilities.models.owner === 'latch') return []
-    return (this.options.services?.() ?? []).flatMap(service => {
+    return (this.servicesRead ?? this.options.services?.() ?? []).flatMap(service => {
       const route = pairRoute(capabilities, { kind: service.kind })
       if (route.kind !== 'passthrough' && route.kind !== 'translate') return []
       return [

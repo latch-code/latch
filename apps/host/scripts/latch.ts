@@ -311,8 +311,13 @@ async function compatibleHost(dataDir: string): Promise<{ state: HostState; info
 
 async function runningHost(dataDir: string): Promise<{ state: HostState; info: HostInfo }> {
   const host = await compatibleHost(dataDir)
-  if (!host) throw new CliError(`没有可确认的运行中 Host（${dataDir}）。请先启动 Host。`)
-  return host
+  if (host) return host
+  // Something still accepts connections on the recorded socket but did not answer as this Host in time: starting
+  // another would not help. A record whose process is gone, or whose pid another program now has, accepts none.
+  const recorded = await readHostState(dataDir)
+  if (recorded && processAlive(recorded.pid) && (await connectable(recorded.socketPath)))
+    throw new CliError(`Host 进程 ${recorded.pid} 仍在运行，但没有应答，可能正忙。请稍后重试。`)
+  throw new CliError(`没有可确认的运行中 Host（${dataDir}）。请先启动 Host。`)
 }
 
 /**
@@ -775,7 +780,7 @@ function offCpuText(stalls: LoopStall[]): string[] {
 }
 
 /** What held the event loop, and the sessions whose size may explain it. */
-function blockingText({ blockers, stalls, stalled, largest, kinds }: TrafficReport): string[] {
+function blockingText({ blockers, brief, stalls, stalled, largest, kinds }: TrafficReport): string[] {
   const lines = [
     ...responseText('快照响应', kinds.snapshot),
     ...responseText('会话详情响应', kinds.detail),
@@ -801,6 +806,14 @@ function blockingText({ blockers, stalls, stalled, largest, kinds }: TrafficRepo
               ]),
           ])
         : '（没有）\n',
+    )
+  if (brief?.length)
+    lines.push(
+      `单次不足 5 ms 的同步工作合计（按总时间，最多 ${SHOWN_BLOCKERS} 项）`,
+      table([
+        ['标签', '次数', '总计'],
+        ...brief.slice(0, SHOWN_BLOCKERS).map(({ label, count, totalMs }) => [label, String(count), `${totalMs} ms`]),
+      ]),
     )
   if (stalls)
     lines.push(

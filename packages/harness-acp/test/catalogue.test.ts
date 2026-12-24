@@ -71,6 +71,10 @@ describe('the catalogue a phone receives with every snapshot', () => {
     expect(new TextEncoder().encode(JSON.stringify(shown)).length).toBeLessThanOrEqual(64 * 1024)
     expect(shown.perModel.length).toBeLessThan(stored.perModel.length)
     expect(shown.perModel[0]!.model).toBe('m31')
+    // As many models as fit and no fewer: one more would be past the size.
+    const oneMore = { ...shown, perModel: stored.perModel.slice(0, shown.perModel.length + 1) }
+    expect(shown.perModel).toEqual(stored.perModel.slice(0, shown.perModel.length))
+    expect(new TextEncoder().encode(JSON.stringify(oneMore)).length).toBeGreaterThan(64 * 1024)
     const huge = Array.from({ length: 200 }, (_, index) => `${'n'.repeat(200)}${index}`)
     expect(shownCatalogue(built([select('model', 'model', huge, value => value), select('other', 'model_config', huge)]))).toBeUndefined()
   })
@@ -178,6 +182,40 @@ describe('options remembered for a model of a service', () => {
       source: 'declared' as const,
     }))
     expect(shownServiceOptions(many)).toHaveLength(40)
+  })
+
+  it('shows the first pairs that fit in 64 KiB, the same ones as measuring the whole list would', () => {
+    const pairs = (count: number, name: (index: number) => string) =>
+      Array.from({ length: count }, (_, index) => ({
+        providerId: 'svc',
+        model: name(index),
+        options: [select('effort', 'thought_level', ['~default', 'low', 'high'])],
+        source: 'declared' as const,
+      }))
+    const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value))
+    // A model name of several bytes a character, and of a length that differs from pair to pair.
+    for (const name of [(index: number) => `m-${index}`, (index: number) => `模型-${'长'.repeat(index % 7)}-${index}`]) {
+      const many = pairs(3_000, name)
+      const shown = shownServiceOptions(many)!
+      expect(shown).toEqual(many.slice(0, shown.length))
+      expect(shown.length).toBeLessThan(many.length)
+      expect(bytes(shown)).toBeLessThanOrEqual(64 * 1024)
+      expect(bytes(many.slice(0, shown.length + 1))).toBeGreaterThan(64 * 1024)
+    }
+    // A single pair too large to send leaves nothing.
+    const huge = [
+      {
+        ...pairs(1, () => 'm')[0]!,
+        options: [
+          select(
+            'effort',
+            'thought_level',
+            Array.from({ length: 4_000 }, (_, i) => `level-${i}`),
+          ),
+        ],
+      },
+    ]
+    expect(shownServiceOptions(huge)).toBeUndefined()
   })
 })
 

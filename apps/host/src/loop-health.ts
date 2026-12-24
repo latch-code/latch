@@ -1,6 +1,6 @@
 import { cpus, loadavg } from 'node:os'
 import { constants, createHistogram, monitorEventLoopDelay, performance, PerformanceObserver, type Histogram } from 'node:perf_hooks'
-import { onBlocking, type BlockingLabel, type BlockingSection } from '@latch-code/core/node-kit'
+import { briefBlocking, onBlocking, type BlockingLabel, type BlockingSection } from '@latch-code/core/node-kit'
 
 const RESOLUTION_MS = 20
 const TICK_MS = 50
@@ -98,6 +98,8 @@ export interface HostHealth {
   }
   /** Most time first. */
   blockers: Blocker[]
+  /** Sections shorter than 5 ms, summed by label, most time first: their time is inside the blocker around them, or in none. */
+  brief: Array<{ label: BlockingLabel; count: number; totalMs: number }>
   /** The last 64, oldest first. */
   stalls: LoopStall[]
   /** All of them, also those no longer in `stalls`. */
@@ -185,6 +187,8 @@ export class LoopHealth {
   private startupLoop?: LoopDelay
   private readonly gc = { minor: emptyCount(), major: emptyCount() }
   private readonly blockers = new Map<BlockingLabel, Blocker>()
+  /** The process-wide sums when this Host began: a test process holds several Hosts one after another. */
+  private readonly briefAtStart = briefBlocking()
   private readonly stalls: LoopStall[] = []
   private readonly stalled = { all: emptyTotals(), startup: emptyTotals(), serving: emptyTotals() }
   /** Of the last tick. One call of less than a microsecond, so every tick makes it. */
@@ -252,6 +256,13 @@ export class LoopHealth {
       blockers: [...this.blockers.values()]
         .toSorted((a, b) => b.totalMs - a.totalMs)
         .map(blocker => ({ ...rounded(blocker), startup: rounded(blocker.startup), serving: rounded(blocker.serving) })),
+      brief: [...briefBlocking()]
+        .map(([label, sum]) => {
+          const before = this.briefAtStart.get(label)
+          return { label, count: sum.count - (before?.count ?? 0), totalMs: round(sum.ms - (before?.ms ?? 0)) }
+        })
+        .filter(item => item.totalMs >= 1)
+        .toSorted((a, b) => b.totalMs - a.totalMs),
       stalls: this.stalls.map(stall => ({ ...stall, during: stall.during.map(item => ({ ...item })) })),
       stalled: {
         ...roundedTotals(this.stalled.all),

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
 import type { Bridge } from '@latch-code/sdk'
 import type { TestDevice } from '@latch-code/testkit'
+import { briefBlocking, onBlocking } from '@latch-code/core/node-kit'
 import { createOfflineTicket } from '../src/auth.ts'
 import { startTestHost } from './helpers/host.ts'
 
@@ -233,6 +234,31 @@ describe('the attention part of a snapshot', () => {
     })
     for (const key of ['execution', 'harness', 'customization', 'apps', 'items', 'agentChats', 'workProposals', 'teams'])
       expect(part).not.toHaveProperty(key)
+  })
+
+  it('reconciles the notifications once for snapshots that arrive together', async () => {
+    const { heldSnapshot, device } = await fixture()
+    const passes = () => {
+      const brief = briefBlocking().get('notifications.reconcile')?.count ?? 0
+      return brief + long
+    }
+    let long = 0
+    const off = onBlocking(section => {
+      if (section.label === 'notifications.reconcile') long++
+    })
+    try {
+      const first = await heldSnapshot()
+      const before = passes()
+      const others = Array.from({ length: 7 }, () => device.json<AppSnapshot>('snapshot'))
+      // All of them have reached the Host and wait for the listing the first one holds.
+      await delay(200)
+      first.release()
+      const snapshots = await Promise.all([first.pending, ...others])
+      expect(snapshots.map(snapshot => snapshot.tasks.map(task => task.id))).toEqual(Array.from({ length: 8 }, () => ['one', 'two']))
+      expect(passes() - before).toBe(1)
+    } finally {
+      off()
+    }
   })
 
   it('refuses a part it does not know', async () => {

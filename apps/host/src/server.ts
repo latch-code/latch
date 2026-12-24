@@ -5146,6 +5146,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const detailsRead = new Map<string, number>()
     /** A snapshot's reconciliation of the notifications still runs after the snapshot was sent. */
     let snapshotReconcileOverdue = false
+    /** Snapshot requests so far, and the latest notification pass one of them began, with how many had arrived by then. */
+    let snapshotArrivals = 0
+    let snapshotReconcile: { arrivals: number; pass: Promise<void> } | undefined
     /** Independent per-domain serialization queues so unrelated settings and plugin writes never block each other. */
     const domainQueues = new Map<SerialDomain, Promise<void>>()
     const agentProbes = new AgentProbes({ root: runtime.tmpRoot, dataDir, now })
@@ -18896,35 +18899,50 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             }),
           )
         }
+        const read = blockingSection('notifications.inputs')
+        const inputs = {
+          workProposals: workProposalRoutes.summaries('all'),
+          automations: automations.hasPending() ? [] : automations.list().map(automationSummary),
+          customAgents: customAgents.hasPending() ? undefined : customAgents.notificationSettings(),
+          workspaces: config.settings().workspaces.map(item => ({ id: item.id, name: item.name })),
+          harnesses: harnessHub.labels(),
+          remoteWork: remoteWorkNotices(),
+        }
+        read(listedTasks.length)
+        // Asked once or more for every session: timed apart from the pass, whose own work is comparing.
+        const looked =
+          <Args extends unknown[], Result>(lookup: (...args: Args) => Result) =>
+          (...args: Args): Result =>
+            timedSync('notifications.lookup', () => lookup(...args))
         const reconciled = blockingSection('notifications.reconcile')
         const changed = notifications.reconcile({
           tasks: listedTasks,
           approvals,
-          questions: id => questions.waiting(id),
-          hasQueuedNext,
-          workProposals: workProposalRoutes.summaries('all'),
-          isProposalPrivate: id => {
+          questions: looked(id => questions.waiting(id)),
+          hasQueuedNext: looked(hasQueuedNext),
+          workProposals: inputs.workProposals,
+          isProposalPrivate: looked(id => {
             const row = proposalRows.get(id)
             return row ? workProposalRoutes.isPrivate(row) : false
-          },
+          }),
           teams: teamSummaries,
-          isTeamPrivate: id => {
+          isTeamPrivate: looked(id => {
             const record = teams.get(id)
             return record ? teamRoutes.isPrivate(record) : false
-          },
-          automations: automations.hasPending() ? [] : automations.list().map(automationSummary),
-          customAgents: customAgents.hasPending() ? undefined : customAgents.notificationSettings(),
-          workspaces: config.settings().workspaces.map(item => ({ id: item.id, name: item.name })),
-          harnesses: harnessHub.drivers().map(item => ({ id: item.id, name: item.capabilities.display.label })),
+          }),
+          automations: inputs.automations,
+          customAgents: inputs.customAgents,
+          workspaces: inputs.workspaces,
+          harnesses: inputs.harnesses,
           prNotices,
-          remoteWork: remoteWorkNotices(),
+          remoteWork: inputs.remoteWork,
           ...(replyExcerpts.size > 0 ? { replyExcerpts } : {}),
-          isAttendedOpened: (sessionId, settle) => {
+          isAttendedOpened: looked((sessionId, settle) => {
             const mark = harnessHub.attendedOf(sessionId)
             return mark?.settle === settle && mark.opened === true
-          },
-          isPrivateSession: task => privateSession(task) || harnessHub.agentPrivate(task.id),
-          settledApproval: id => harnessHub.receipts.approval(id) !== undefined,
+          }),
+          isPrivateSession: looked(task => privateSession(task) || harnessHub.agentPrivate(task.id)),
+          settledApproval: looked(id => harnessHub.receipts.approval(id) !== undefined),
           nowIso: hostTime,
         })
         reconciled(listedTasks.length)
@@ -24994,6 +25012,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const hasBodyWindow = () =>
           !nativeOpening || (!!windowHash && nativeOpening.windowHash === windowHash && nativeRoutes.verifiedUntil(nativeOpening) > now())
         const canReadAgents = () => hasBodyWindow() && fullData(caller)
+        const arrival = ++snapshotArrivals
         const [
           {
             reads: [listing, hostInfo, appSummaries],
@@ -25194,15 +25213,24 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (snapshotReconcileOverdue) scheduleNotificationReconcile()
         else {
           let settled = false
-          const reconcile = reconcileNotifications(listing.tasks.map(questionSummary))
-            .then(changed => {
-              if (changed && !closing) schedulePush()
-            })
-            .catch(() => {})
-            .finally(() => {
-              settled = true
-              snapshotReconcileOverdue = false
-            })
+          // A pass that began after this request arrived answers it too, finished or not: requests that arrive together
+          // share one, where a pass for each would hold the loop as long again for the same answer.
+          if (!snapshotReconcile || snapshotReconcile.arrivals < arrival) {
+            snapshotReconcile = {
+              arrivals: snapshotArrivals,
+              pass: reconcileNotifications(listing.tasks.map(questionSummary))
+                .then(changed => {
+                  if (changed && !closing) schedulePush()
+                })
+                .catch(() => {})
+                .finally(() => {
+                  snapshotReconcileOverdue = false
+                }),
+            }
+          }
+          const reconcile = snapshotReconcile.pass.finally(() => {
+            settled = true
+          })
           await settledWithin(reconcile, SNAPSHOT_RECONCILE_MS, () => performance.now())
           if (!settled) snapshotReconcileOverdue = true
         }

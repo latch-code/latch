@@ -152,9 +152,14 @@ export function shownCatalogue(stored: AcpCatalogue): HarnessCatalogue | undefin
     source: stored.source,
     ...(stored.cliStartMode ? { cliStartMode: stored.cliStartMode } : {}),
   })
-  while (new TextEncoder().encode(JSON.stringify(shown)).length > MAX_BYTES) {
+  // Measured once: the catalogue without its models, each model's options, and the commas between them.
+  const sizes = shown.perModel.map(entry => Buffer.byteLength(JSON.stringify(entry)))
+  let bytes = Buffer.byteLength(JSON.stringify({ ...shown, perModel: [] })) + sizes.reduce((sum, size) => sum + size, 0)
+  bytes += Math.max(0, sizes.length - 1)
+  while (bytes > MAX_BYTES) {
     if (!shown.perModel.length) return undefined
     shown.perModel.pop()
+    bytes -= sizes.pop()! + (sizes.length ? 1 : 0)
   }
   return shown
 }
@@ -224,9 +229,18 @@ export function withServiceOptions(prior: readonly AcpServiceOptions[] | undefin
 export function shownServiceOptions(entries: readonly ServiceModelOptions[]): ServiceModelOptions[] | undefined {
   const shown = entries.filter(entry => entry.options.some(option => option.options.length > 1))
   if (!shown.length) return undefined
-  // Every catalog goes whole to a phone: drop the last pairs until the list fits beside the catalogue.
-  while (shown.length && new TextEncoder().encode(JSON.stringify(shown)).length > MAX_BYTES) shown.pop()
-  return shown.length ? structuredClone(shown) : undefined
+  // Every catalog goes whole to a phone: only the first pairs that fit beside the catalogue. The list's size is its
+  // brackets, its pairs and the commas between them, so each pair is measured once: measuring the whole list again
+  // for every pair dropped took a second on a Host with a thousand models, on every read of its Harnesses.
+  let bytes = 2
+  let fit = 0
+  for (const entry of shown) {
+    const next = bytes + Buffer.byteLength(JSON.stringify(entry)) + (fit ? 1 : 0)
+    if (next > MAX_BYTES) break
+    bytes = next
+    fit++
+  }
+  return fit ? structuredClone(shown.slice(0, fit)) : undefined
 }
 
 /** A draft's choices as a session keeps them until they are set, with what the catalogue calls each. */

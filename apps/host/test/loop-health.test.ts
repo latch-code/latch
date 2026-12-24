@@ -208,6 +208,27 @@ describe('stall attribution', () => {
     expect(lines[1]).toMatch(/^事件循环停顿 9000 ms.+；此前另有 2 次 1 秒以上的停顿$/u)
   })
 
+  it('sums the sections shorter than 5 ms by label, since this Host began', () => {
+    timedSync('journal.clone', spend(3))
+    const later = new LoopHealth()
+    for (let index = 0; index < 400; index++) timedSync('journal.clone', spend(2))
+    timedSync('hub.describe', spend(4))
+    timedSync('hub.describe', spend(0.2))
+    timedSync('hub.list', spend(40))
+    const brief = (summary: ReturnType<LoopHealth['summary']>) =>
+      summary.brief.filter(item => item.label === 'journal.clone' || item.label === 'hub.describe')
+    // Most time first; a label whose short sections come to less than 1 ms is left out.
+    expect(brief(later.summary())).toEqual([
+      { label: 'journal.clone', count: 400, totalMs: 800 },
+      { label: 'hub.describe', count: 2, totalMs: 4.2 },
+    ])
+    expect(brief(health.summary())[0]).toEqual({ label: 'journal.clone', count: 401, totalMs: 803 })
+    // A reported section is a blocker, not part of the sum.
+    expect(later.summary().brief.some(item => item.label === 'hub.list')).toBe(false)
+    expect(later.summary().blockers.map(blocker => blocker.label)).toEqual(['hub.list'])
+    later.close()
+  })
+
   it('hears nothing once closed', () => {
     const other = new LoopHealth()
     health.close()

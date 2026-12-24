@@ -45,7 +45,13 @@ export const BLOCKING_UNITS = {
   'events.delta': 'rows',
   'events.json': 'chars',
   'events.write': 'bytes',
+  // What a notification pass reads before it compares, and the pass.
+  'notifications.inputs': 'sessions',
+  // One question the pass asks about one session.
+  'notifications.lookup': 'bytes',
   'notifications.reconcile': 'sessions',
+  // One Harness described whole, with copies of what it offers.
+  'hub.describe': 'bytes',
   'push.list': 'sessions',
   'attachments.sweep': 'rows',
   'search.scan': 'rows',
@@ -74,6 +80,14 @@ const listeners = new Set<Listener>()
 /** Milliseconds covered by reported sections so far: how far it moves during a section is what was reported inside it. */
 let covered = 0
 
+/** Sections too short to report one by one, summed by label: many of them hold the loop as one long section does. */
+const brief = new Map<BlockingLabel, { count: number; ms: number }>()
+
+/** The sum so far of this process's sections shorter than the reporting threshold, by label. */
+export function briefBlocking(): Map<BlockingLabel, { count: number; ms: number }> {
+  return new Map([...brief].map(([label, sum]) => [label, { ...sum }]))
+}
+
 /** Hears every reported section of this process, until the returned function is called. */
 export function onBlocking(listener: Listener): () => void {
   listeners.add(listener)
@@ -84,7 +98,14 @@ function report(label: BlockingLabel, startedAt: number, before: number, units: 
   const endedAt = performance.now()
   const elapsed = endedAt - startedAt
   const ms = elapsed - (covered - before)
-  if (ms < REPORT_MS) return
+  if (ms < REPORT_MS) {
+    const sum = brief.get(label)
+    if (sum) {
+      sum.count++
+      sum.ms += ms
+    } else brief.set(label, { count: 1, ms })
+    return
+  }
   covered = before + elapsed
   if (!listeners.size) return
   const count = typeof units === 'function' ? units() : units

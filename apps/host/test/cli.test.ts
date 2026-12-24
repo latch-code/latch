@@ -3,6 +3,7 @@ import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir, uptime } from 'node:os'
+import { createServer, type Socket } from 'node:net'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -411,6 +412,40 @@ describe('latch CLI', () => {
     expect(await missing.latch('traffic', '--data-dir', await temporaryDirectory())).toBe(1)
     expect(missing.output.stderr).toContain('没有可确认的运行中 Host')
   })
+
+  it('says that a Host is running only when its socket still accepts a connection and nothing answers', async () => {
+    const dataDir = await temporaryDirectory()
+    const socketPath = join(dataDir, 'host.sock')
+    const record = {
+      version: 2 as const,
+      pid: process.pid,
+      hostId: 'a'.repeat(52),
+      instanceId: randomUUID(),
+      socketPath,
+      loopbackOrigin: 'http://127.0.0.1:1',
+      tlsOrigin: null,
+      startedAt: new Date().toISOString(),
+      dataDir,
+    }
+    await writeHostState(dataDir, record)
+    // A stale record whose pid another program now has: nothing listens, so the Host is not running.
+    const stale = cli()
+    expect(await stale.latch('traffic', '--data-dir', dataDir)).toBe(1)
+    expect(stale.output.stderr).toContain('没有可确认的运行中 Host')
+    // A Host too busy to answer: the connection is accepted and the request gets no reply.
+    const held: Socket[] = []
+    const busy = createServer(socket => held.push(socket))
+    await new Promise<void>(resolve => busy.listen(socketPath, resolve))
+    try {
+      const { output, latch } = cli()
+      expect(await latch('traffic', '--data-dir', dataDir)).toBe(1)
+      expect(output.stderr).toContain(`Host 进程 ${process.pid} 仍在运行，但没有应答`)
+      expect(output.stderr).not.toContain('请先启动 Host')
+    } finally {
+      for (const socket of held) socket.destroy()
+      await new Promise(resolve => busy.close(resolve))
+    }
+  }, 20_000)
 
   it('prints what blocked the event loop, and still prints a summary that does not tell', () => {
     const health = new LoopHealth()
