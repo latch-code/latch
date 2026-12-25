@@ -618,6 +618,26 @@ describe('the notice of a launch that reused the running Host', () => {
     expect(stopCommand(undefined)).toBe('pnpm stop')
   })
 
+  it('guides installed Latch.app windows to latch stop instead of pnpm stop', () => {
+    vi.stubGlobal('document', { documentElement: { dataset: { latchDistribution: 'installed' } } })
+    vi.stubGlobal('window', {
+      latchShell: {
+        kind: 'electron',
+        platform: 'darwin',
+        cli: { executable: '/Applications/My Latch.app/Contents/Resources/bin/latch' },
+      },
+    })
+    expect(stopCommand(undefined)).toBe("'/Applications/My Latch.app/Contents/Resources/bin/latch' stop")
+    expect(stopCommand('/Users/me/My Latch')).toBe(
+      "'/Applications/My Latch.app/Contents/Resources/bin/latch' stop --data-dir '/Users/me/My Latch'",
+    )
+    const text = launchNoticeText({ at: 'a', flags: ['--port'] })
+    expect(text).toBe(
+      "这次启动的 --port 没有生效，因为 Latch 服务已经在运行。先在终端运行 '/Applications/My Latch.app/Contents/Resources/bin/latch' stop，再重新打开 Latch，新的设置才会生效。",
+    )
+    expect(text).not.toContain('pnpm stop')
+  })
+
   it('shows on this computer only, until closed for that launch', () => {
     const values = new Map<string, string>()
     vi.stubGlobal('location', { origin: 'http://127.0.0.1:4317' })

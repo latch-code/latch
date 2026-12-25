@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { redactSecrets, writeFileAtomic } from '@latch-code/core/node-kit'
 import { z } from 'zod'
 import { developmentEnvironment, HOST_ENV_NAMES, latchEnv } from '../src/env.ts'
-import { developmentProfile, PACKAGED, RELEASE } from '../src/distribution.ts'
+import { CLI_PROGRAM, cliStopCommand, developmentProfile, PACKAGED, RELEASE } from '../src/distribution.ts'
 import { processAlive, readHostState, unixRequest, verifyHostState, type HostInfo, type HostState } from '../src/host-state.ts'
 import { settleDataHome } from '../src/data-home.ts'
 import { resolveLatchPaths } from '../src/paths.ts'
@@ -195,6 +195,15 @@ async function readLaunchRecord(dataDir: string) {
   }
 }
 
+/** One word for a POSIX shell: as it is when it holds nothing the shell reads, otherwise in single quotes. */
+const shellWord = (value: string) => (/^[\w@%+=:,./-]+$/u.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`)
+
+/** The command that stops the Host in `dataDir`, matching whether this launcher runs from an installed package or source. */
+export function desktopStopCommand(dataDir?: string, packaged = PACKAGED): string {
+  if (packaged || CLI_PROGRAM === 'latch') return dataDir ? `latch stop --data-dir ${shellWord(dataDir)}` : 'latch stop'
+  return dataDir ? `pnpm stop -- --data-dir ${shellWord(dataDir)}` : cliStopCommand()
+}
+
 export const REBUILT_NOTICE = '检测到新的构建，已重启 Host。'
 /** How long a Host asked to stop for a rebuild may take to exit (it ends its sessions' processes first). */
 const STOP_TIMEOUT_MS = 30_000
@@ -221,7 +230,9 @@ async function rebuildDecision(
   if (record.launch === null)
     return {
       action: 'keep',
-      reason: `检测到新的构建，但这个 Host 的设置来自环境变量，未重启。请先运行 pnpm stop -- --data-dir ${options.dataDir}，再带上这些环境变量，在终端中直接运行 pnpm desktop。`,
+      reason: PACKAGED
+        ? `检测到新的构建，但这个 Host 的设置来自环境变量，未重启。请先运行 ${desktopStopCommand(options.dataDir)}，再重新打开 Latch。`
+        : `检测到新的构建，但这个 Host 的设置来自环境变量，未重启。请先运行 ${desktopStopCommand(options.dataDir)}，再带上这些环境变量，在终端中直接运行 pnpm desktop。`,
     }
   const activity = host.info.activity ?? { running: host.info.activeSessions, waiting: 0 }
   if (activity.running + activity.waiting > 0)
@@ -231,14 +242,55 @@ async function rebuildDecision(
   return { action: 'stop' }
 }
 
+function runningLoopbackPort(host: { loopbackOrigin?: string; info?: Pick<HostInfo, 'loopbackOrigin'> }): string | undefined {
+  const origin = host.info?.loopbackOrigin ?? host.loopbackOrigin
+  if (!origin) return undefined
+  try {
+    return new URL(origin).port || undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Whether `--port` in `args` is already satisfied by a reused Host: `--port 0` asks for any automatic port (including
+ * `startPackagedHost`'s internal bootstrap default), and a fixed port is satisfied when the running Host already
+ * listens on that exact loopback port. Multiple or malformed `--port` flags stay unsatisfied so they are reported.
+ */
+function portSatisfiedOnReuse(
+  args: readonly string[],
+  host: { loopbackOrigin?: string; info?: Pick<HostInfo, 'loopbackOrigin'> },
+): boolean {
+  let requested: string | undefined
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!
+    let value: string | undefined
+    if (arg === '--port') {
+      value = args[index + 1]
+      if (value === undefined || value.startsWith('--')) return false
+      index++
+    } else if (arg.startsWith('--port=')) {
+      value = arg.slice('--port='.length)
+    } else {
+      continue
+    }
+    if (requested !== undefined) return false
+    if (!/^(?:0|[1-9]\d{0,4})$/u.test(value) || Number(value) > 65535) return false
+    requested = value
+  }
+  if (requested === undefined || requested === '0') return true
+  return runningLoopbackPort(host) === requested
+}
+
 /**
  * What of this launch a reused Host does not take: the names of its own flags (never their values, which may be paths
  * or names the person typed), and whether Host settings came from the environment. Nothing when the running Host was
- * started by this launcher with exactly these arguments (desktop-launch.json names its pid, hostId and arguments).
+ * started by this launcher with exactly these arguments (desktop-launch.json names its pid, hostId and arguments), or
+ * when the only flags are profile selection (`--dev`) and an already-satisfied `--port` (such as automatic `--port 0`).
  */
 export function ignoredLaunch(
   record: { pid: number; hostId: string; launch: { args?: string[] | undefined } | null } | undefined,
-  host: Pick<DesktopHost, 'pid' | 'hostId'>,
+  host: Pick<DesktopHost, 'pid' | 'hostId'> & { loopbackOrigin?: string; info?: Pick<HostInfo, 'loopbackOrigin'> },
   options: Pick<DesktopLaunchOptions, 'args' | 'repeatable'>,
 ): { flags: string[]; environment: boolean } | undefined {
   // --dev already selected this Host's data directory and the shell's profile, even on reuse.
@@ -250,18 +302,28 @@ export function ignoredLaunch(
     && record.launch?.args !== undefined
     && record.launch.args.length === options.args.length
     && record.launch.args.every((arg, index) => arg === options.args[index])
-  const flags = same ? [] : [...new Set(own.filter(arg => /^--[a-z]/u.test(arg)).map(arg => arg.split('=', 1)[0]!))]
+  const ignorePort = !same && portSatisfiedOnReuse(own, host)
+  const flags = same
+    ? []
+    : [
+        ...new Set(
+          own
+            .filter(arg => /^--[a-z]/u.test(arg))
+            .map(arg => arg.split('=', 1)[0]!)
+            .filter(flag => !(ignorePort && flag === '--port')),
+        ),
+      ]
   const environment = !options.repeatable
   return flags.length || environment ? { flags, environment } : undefined
 }
 
 /** The one line a reused Host's launcher prints about what it did not apply. */
-export function reuseNotice(dataDir: string, ignored: { flags: string[]; environment: boolean }): string {
+export function reuseNotice(dataDir: string, ignored: { flags: string[]; environment: boolean }, packaged = PACKAGED): string {
   const parts = [
     ...(ignored.flags.length ? [`这次传的 ${ignored.flags.join('、')} 没有应用`] : []),
     ...(ignored.environment ? ['环境变量里的 Host 设置没有应用'] : []),
   ]
-  return `复用已在运行的 Latch 服务（${dataDir}），${parts.join('，')}。要改启动配置，请先运行 pnpm stop -- --data-dir ${dataDir} 停止这个 Latch 服务，或换一个 --data-dir。`
+  return `复用已在运行的 Latch 服务（${dataDir}），${parts.join('，')}。要改启动配置，请先运行 ${desktopStopCommand(dataDir, packaged)} 停止这个 Latch 服务，或换一个 --data-dir。`
 }
 
 /** Announces a restart, then SIGTERM to the Host just verified over host.sock, and waits for it to exit; never SIGKILL. */
