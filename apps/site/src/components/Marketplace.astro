@@ -65,9 +65,9 @@ const WAY_ICONS = [
         <p class="visually-hidden" role="status" data-filter-status></p>
       </div>
 
-      <div class="details">
+      <div class="details" data-reveal>
         {downloads.map(({ entry, version, facets: provides, access }) => (
-          <article id={entry.id} class="plugin" data-facets={provides.join(' ')}>
+          <article id={entry.id} class="plugin" data-facets={provides.join(' ')} data-spotlight>
             <div class="plugin__cover"><MarketplaceCover id={entry.id} lang={lang} /></div>
             <div class="plugin__body">
               <h3 class="plugin__name"><a class="plugin__link" href={href(lang, `/plugins/${entry.id}/`)}>{entry[lang].name}</a></h3>
@@ -85,12 +85,12 @@ const WAY_ICONS = [
     </div>
   </section>
 
-  <section class="band ways" aria-labelledby="ways-title">
+  <section class="band ways" aria-labelledby="ways-title" data-reveal>
     <div class="wrap">
       <h2 id="ways-title" class="section-title">{t.ways.title}</h2>
       <ol class="ways__list">
         {t.ways.items.map((w, i) => (
-          <li>
+          <li data-spotlight>
             <span class="ways__icon"><svg class="i" viewBox="0 0 16 16" aria-hidden="true" set:html={WAY_ICONS[i]} /></span>
             <h3>{w.title}</h3>
             <p>{w.body}</p>
@@ -101,9 +101,9 @@ const WAY_ICONS = [
     </div>
   </section>
 
-  <section class="band create" aria-labelledby="create-title">
+  <section class="band create" aria-labelledby="create-title" data-reveal>
     <div class="wrap">
-      <div class="create__tile">
+      <div class="create__tile" data-spotlight>
         <div class="create__head">
           <h2 id="create-title" class="section-title">{t.create.title}</h2>
           <p class="body">{t.create.body}</p>
@@ -178,10 +178,23 @@ const WAY_ICONS = [
     background: var(--color-paper-2);
     box-shadow: 0 0 0 1px var(--color-rule);
     scroll-margin-top: calc(var(--nav-height) + var(--space-md));
-    transition: box-shadow var(--dur-short) var(--ease-out);
+    transition:
+      box-shadow var(--dur-short) var(--ease-out),
+      transform var(--dur-short) var(--ease-out);
   }
-  .plugin:hover, .plugin:target { box-shadow: 0 0 0 1px var(--color-rule-strong); }
-  .plugin__cover { container-type: inline-size; border-bottom: 1px solid var(--color-rule); }
+  .plugin:hover, .plugin:target {
+    box-shadow: 0 0 0 1px var(--color-rule-strong), 0 24px 50px -28px var(--color-shot-shadow);
+    transform: translateY(-3px);
+  }
+  .plugin__cover { container-type: inline-size; border-bottom: 1px solid var(--color-rule); overflow: hidden; }
+  .plugin__cover :global(.market-feature),
+  .plugin__cover :global(.market-pattern-cover) {
+    transition: transform var(--dur-long) var(--ease-out);
+  }
+  .plugin:hover .plugin__cover :global(.market-feature),
+  .plugin:hover .plugin__cover :global(.market-pattern-cover) {
+    transform: scale(1.025);
+  }
   .plugin__cover :global(.market-feature) { aspect-ratio: 16 / 9; min-block-size: 0; }
   .plugin__cover :global(.market-pattern-cover) { aspect-ratio: 16 / 9; }
   .plugin__body { display: grid; gap: var(--space-xs); align-content: start; padding: var(--space-md); }

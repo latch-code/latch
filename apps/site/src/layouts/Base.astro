@@ -21,6 +21,7 @@ const url = (l: Lang) => new URL(href(l, path), site).href
 const canonical = url(lang)
 const other: Lang = lang === 'en' ? 'zh' : 'en'
 const ogImage = new URL(`${base}og/${lang}.jpg`, site).href
+const onHome = path === '/'
 const onDownload = path.startsWith('/download')
 const onPlugins = path.startsWith('/plugins')
 const switchHref = href(other, noindex ? '/' : path)
@@ -107,6 +108,13 @@ const redirect = `(function(){try{var s=localStorage.getItem('latch-lang');if(!s
         <img src={`${base}icon-64.png`} width="28" height="28" alt="" />
         <span>Latch</span>
       </a>
+      {onHome && (
+        <nav class="nav__anchors" aria-label="Sections">
+          <a class="lang nav__anchor" href="#teammates">{t.nav.teammates}</a>
+          <a class="lang nav__anchor" href="#workbench">{t.nav.workbench}</a>
+          <a class="lang nav__anchor" href="#engine">{t.nav.engine}</a>
+        </nav>
+      )}
       <div class="nav__end">
         <a class="lang nav__link" href={href(lang, '/plugins/')} aria-current={onPlugins ? 'page' : undefined}>{t.nav.plugins}</a>
         <a class="lang" href={switchHref} hreflang={LANGS[other].tag} lang={LANGS[other].tag} aria-label={t.nav.switchLabel} data-lang-link={other}>{t.nav.switchTo}</a>

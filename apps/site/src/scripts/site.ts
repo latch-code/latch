@@ -520,6 +520,236 @@ if (filter) {
   window.addEventListener('hashchange', follow)
 }
 
+/* ---------- Scroll-reveal choreography & nav section spy ---------- */
+const reveals = $$<HTMLElement>('[data-reveal]')
+if (reveals.length) {
+  if (!motionOK()) {
+    reveals.forEach(el => el.classList.add('is-visible'))
+  } else {
+    const io = new IntersectionObserver(
+      entries => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('is-visible')
+            io.unobserve(entry.target)
+          }
+        }
+      },
+      { threshold: 0.1, rootMargin: '0px 0px -36px 0px' },
+    )
+    reveals.forEach(el => io.observe(el))
+  }
+}
+
+const navAnchors = $$<HTMLAnchorElement>('.nav__anchor[href^="#"]')
+if (navAnchors.length) {
+  const targets = navAnchors.map(a => document.getElementById(a.getAttribute('href')!.slice(1))).filter(Boolean) as HTMLElement[]
+  const spy = new IntersectionObserver(
+    entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue
+        const id = `#${entry.target.id}`
+        navAnchors.forEach(a => a.classList.toggle('is-active', a.getAttribute('href') === id))
+      }
+    },
+    { rootMargin: '-28% 0px -55% 0px' },
+  )
+  targets.forEach(t => spy.observe(t))
+}
+
+/* ---------- Pointer-tracking obsidian glass spotlight ---------- */
+if (motionOK() && window.matchMedia('(pointer: fine)').matches) {
+  document.addEventListener(
+    'pointermove',
+    e => {
+      const card = (e.target as Element | null)?.closest<HTMLElement>('[data-spotlight]')
+      if (!card) return
+      const r = card.getBoundingClientRect()
+      card.style.setProperty('--mx', `${Math.round(e.clientX - r.left)}px`)
+      card.style.setProperty('--my', `${Math.round(e.clientY - r.top)}px`)
+    },
+    { passive: true },
+  )
+}
+
+/* ---------- Interactive 24+ Agents Inspector Dock ---------- */
+const agentDock = $('[data-agent-dock]')
+if (agentDock) {
+  const chips = $$<HTMLButtonElement>('[data-agent-chip]', agentDock)
+  const inspector = $<HTMLElement>('[data-agent-inspector]', agentDock)
+  const nameEl = $<HTMLElement>('[data-agent-name]', agentDock)
+  const runsEl = $<HTMLElement>('[data-agent-runs]', agentDock)
+  const installEl = $<HTMLElement>('[data-agent-install]', agentDock)
+  const cmdWrap = $<HTMLElement>('[data-agent-cmd-wrap]', agentDock)
+  const noteEl = $<HTMLElement>('[data-agent-note]', agentDock)
+
+  const pickAgent = (chip: HTMLButtonElement) => {
+    chips.forEach(c => c.setAttribute('aria-pressed', String(c === chip)))
+    if (nameEl) nameEl.textContent = chip.dataset.name || ''
+    if (runsEl) runsEl.textContent = chip.dataset.runs || 'ACP'
+    const install = chip.dataset.install || ''
+    if (cmdWrap && installEl && noteEl) {
+      if (install) {
+        installEl.textContent = install
+        cmdWrap.hidden = false
+        noteEl.hidden = true
+      } else {
+        cmdWrap.hidden = true
+        noteEl.hidden = false
+      }
+    }
+    if (inspector && motionOK()) restart(inspector, 'is-pulsing')
+  }
+  chips.forEach(chip => {
+    chip.addEventListener('click', () => pickAgent(chip))
+  })
+}
+
+/* ---------- Interactive 3-iPhone Spotlight Stage ---------- */
+const phoneShowcase = $('[data-phone-showcase]')
+if (phoneShowcase) {
+  const triggers = $$<HTMLElement>('[data-phone-trigger]', phoneShowcase)
+  const phoneCards = $$<HTMLElement>('[data-phone-card]', phoneShowcase)
+  const focusPhone = (idx: number) => {
+    triggers.forEach((t, i) => t.toggleAttribute('data-active', i === idx))
+    phoneCards.forEach((p, i) => p.toggleAttribute('data-active', i === idx))
+  }
+  triggers.forEach((t, i) => {
+    t.addEventListener('pointerenter', () => focusPhone(i))
+    t.addEventListener('click', () => focusPhone(i))
+    t.addEventListener('focus', () => focusPhone(i))
+  })
+  phoneCards.forEach((p, i) => {
+    p.addEventListener('pointerenter', () => focusPhone(i))
+    p.addEventListener('click', () => focusPhone(i))
+  })
+}
+
+/* ---------- Interactive Personal Agents & Rooms theater (with gentle auto-cycle) ---------- */
+const teammates = $('[data-teammates]')
+if (teammates) {
+  const modeList = $('.tm-modes', teammates)!
+  const modeTabs = $$<HTMLButtonElement>('.tm-mode[role="tab"]', modeList)
+  const modePanels = modeTabs.map(b => document.getElementById(b.getAttribute('aria-controls')!)!)
+  const peekers = $$<HTMLElement>('[data-peek-companion]')
+  let activeMode = 0
+  let pausedByUser = false
+  let inViewport = false
+  let cycleStart = performance.now()
+  const CYCLE_MS = 6800
+
+  const selectMode = (idx: number, focus = false) => {
+    activeMode = idx
+    cycleStart = performance.now()
+    modeTabs.forEach((b, j) => {
+      const on = j === idx
+      b.setAttribute('aria-selected', String(on))
+      b.tabIndex = on ? 0 : -1
+      b.style.setProperty('--tm-p', on ? '0' : '0')
+      modePanels[j]!.toggleAttribute('data-inactive', !on)
+    })
+    if (motionOK()) restart(modePanels[idx]!, 'is-entering')
+    if (focus) modeTabs[idx]!.focus({ preventScroll: true })
+  }
+  modeTabs.forEach((b, i) =>
+    b.addEventListener('click', () => {
+      pausedByUser = true
+      selectMode(i)
+      b.style.setProperty('--tm-p', '1')
+    }),
+  )
+  teammates.addEventListener('pointerenter', () => {
+    pausedByUser = true
+    modeTabs[activeMode]?.style.setProperty('--tm-p', '1')
+  })
+  modeList.addEventListener('keydown', e => {
+    const i = modeTabs.findIndex(b => b.getAttribute('aria-selected') === 'true')
+    const next =
+      e.key === 'ArrowDown' || e.key === 'ArrowRight'
+        ? (i + 1) % modeTabs.length
+        : e.key === 'ArrowUp' || e.key === 'ArrowLeft'
+          ? (i - 1 + modeTabs.length) % modeTabs.length
+          : e.key === 'Home'
+            ? 0
+            : e.key === 'End'
+              ? modeTabs.length - 1
+              : -1
+    if (next < 0) return
+    e.preventDefault()
+    pausedByUser = true
+    selectMode(next, true)
+  })
+
+  if (motionOK()) {
+    new IntersectionObserver(
+      entries => {
+        inViewport = entries[0]?.isIntersecting ?? false
+        if (inViewport) cycleStart = performance.now()
+      },
+      { threshold: 0.25 },
+    ).observe(teammates)
+
+    const stepCycle = (now: number) => {
+      if (inViewport && !pausedByUser && !document.hidden) {
+        const p = Math.min(1, (now - cycleStart) / CYCLE_MS)
+        modeTabs[activeMode]?.style.setProperty('--tm-p', p.toFixed(3))
+        if (p >= 1) selectMode((activeMode + 1) % modeTabs.length)
+      }
+      requestAnimationFrame(stepCycle)
+    }
+    requestAnimationFrame(stepCycle)
+  }
+
+  const studio = $('[data-companion-studio]', teammates)
+  if (studio) {
+    const compBtns = $$<HTMLButtonElement>('[data-companion-btn]', studio)
+    const compCards = $$<HTMLElement>('[data-companion-card]', studio)
+    const selectCompanion = (idx: number, focus = false) => {
+      compBtns.forEach((b, j) => {
+        const on = j === idx
+        b.setAttribute('aria-selected', String(on))
+        b.tabIndex = on ? 0 : -1
+        compCards[j]?.toggleAttribute('data-inactive', !on)
+      })
+      peekers.forEach((p, j) => p.classList.toggle('is-awake', j === idx))
+      if (motionOK() && compCards[idx]) restart(compCards[idx]!, 'is-entering')
+      if (focus) compBtns[idx]?.focus({ preventScroll: true })
+    }
+    peekers[0]?.classList.add('is-awake')
+    compBtns.forEach((b, i) =>
+      b.addEventListener('click', () => {
+        pausedByUser = true
+        selectCompanion(i)
+      }),
+    )
+    studio.addEventListener('keydown', e => {
+      if (!(e.target as Element).closest('[data-companion-btn]')) return
+      const i = compBtns.findIndex(b => b.getAttribute('aria-selected') === 'true')
+      const next =
+        e.key === 'ArrowRight'
+          ? (i + 1) % compBtns.length
+          : e.key === 'ArrowLeft'
+            ? (i - 1 + compBtns.length) % compBtns.length
+            : e.key === 'Home'
+              ? 0
+              : e.key === 'End'
+                ? compBtns.length - 1
+                : -1
+      if (next < 0) return
+      e.preventDefault()
+      pausedByUser = true
+      selectCompanion(next, true)
+    })
+    peekers.forEach((p, i) => {
+      p.addEventListener('click', () => {
+        pausedByUser = true
+        selectMode(0)
+        selectCompanion(i)
+      })
+    })
+  }
+}
+
 /* ---------- Feature tabs ---------- */
 const tabs = $('[data-tabs]')
 if (tabs) {

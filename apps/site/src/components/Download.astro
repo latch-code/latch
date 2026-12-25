@@ -17,8 +17,8 @@ const cmd = (code: string) => `<div class="cmd__row cmd__row--bare"><code class=
   <p class="dl__note" data-platform-note hidden></p>
 </section>
 
-<section class="wrap dl__cards" aria-label={t.dl.cards}>
-  <article class="dl-card dl-card--mac" id="mac" data-platform="mac" aria-labelledby="mac-title">
+<section class="wrap dl__cards" aria-label={t.dl.cards} data-reveal>
+  <article class="dl-card dl-card--mac" id="mac" data-platform="mac" data-spotlight aria-labelledby="mac-title">
     <div class="dl-card__body">
       <div class="dl-card__top">
         <svg class="i dl-card__glyph" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.25" y="3" width="11.5" height="7.75" rx="1.25" /><path d="M1 13h14" /></svg>
@@ -36,7 +36,7 @@ const cmd = (code: string) => `<div class="cmd__row cmd__row--bare"><code class=
     </div>
   </article>
 
-  <article class="dl-card dl-card--ios" id="ios" data-platform="ios" aria-labelledby="ios-title">
+  <article class="dl-card dl-card--ios" id="ios" data-platform="ios" data-spotlight aria-labelledby="ios-title">
     <div class="dl-card__body">
       <div class="dl-card__top">
         <svg class="i dl-card__glyph" viewBox="0 0 16 16" aria-hidden="true"><rect x="4.25" y="1.75" width="7.5" height="12.5" rx="1.75" /><path d="M7 11.75h2" /></svg>
@@ -55,7 +55,7 @@ const cmd = (code: string) => `<div class="cmd__row cmd__row--bare"><code class=
   </article>
 </section>
 
-<section class="wrap later" id="later" aria-labelledby="later-title">
+<section class="wrap later" id="later" aria-labelledby="later-title" data-reveal>
   <h2 id="later-title" class="later__title">{t.dl.laterTitle}</h2>
   <ul class="later__list">
     <li data-platform="win">
@@ -79,7 +79,7 @@ const cmd = (code: string) => `<div class="cmd__row cmd__row--bare"><code class=
   </ul>
 </section>
 
-<section class="wrap steps" aria-labelledby="steps-title">
+<section class="wrap steps" aria-labelledby="steps-title" data-reveal>
   <h2 id="steps-title">{t.dl.stepsTitle}</h2>
   <ol class="steps__list">
     <li>
@@ -101,7 +101,7 @@ const cmd = (code: string) => `<div class="cmd__row cmd__row--bare"><code class=
   </ol>
 </section>
 
-<section class="wrap source" id="source">
+<section class="wrap source" id="source" data-reveal>
   <details class="source__box" data-source>
     <summary>
       <h2 class="source__title">{t.dl.srcTitle}</h2>

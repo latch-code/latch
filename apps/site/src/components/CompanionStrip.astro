@@ -1,0 +1,540 @@
+---
+// Interactive Personal Agents & Multi-Agent Rooms theater.
+// Compiles authentic 11x11 4-layer dot-matrix companions at build time (zero runtime framework, zero duplicate IDs,
+// complete HTML readable without scripting, progressive interactive switching when html.js is active).
+import type { Copy } from '../i18n'
+
+interface Props {
+  orchestra: Copy['orchestra']
+}
+
+type MatrixId = 'cat' | 'shiba' | 'astro' | 'owl' | 'orca' | 'panda' | 'fox' | 'rocket'
+type HueId = 'teal' | 'coral' | 'pine' | 'wisteria' | 'cobalt' | 'moss' | 'rose' | 'sand'
+type Rows = readonly [string, string, string, string, string, string, string, string, string, string, string]
+
+const GRIDS: Record<MatrixId, Rows> = {
+  cat: [
+    '...........',
+    '.##.....##.',
+    '.#+#...#+#.',
+    '.##+###+##.',
+    '###########',
+    '##*#####*##',
+    '#~##+*+##~#',
+    '.#########.',
+    '..#######..',
+    '...+++++...',
+    '...........',
+  ],
+  shiba: [
+    '...........',
+    '.##.....##.',
+    '###.....###',
+    '##+#####+##',
+    '##~#####~##',
+    '##*#####*##',
+    '#~++#*#++~#',
+    '.##+++++##.',
+    '..#+++++#..',
+    '...#####...',
+    '...........',
+  ],
+  astro: [
+    '...........',
+    '...#####...',
+    '..#######..',
+    '.#########.',
+    '##.++++*.##',
+    '##.+++*+.##',
+    '##.+++++.##',
+    '.#########.',
+    '..##+++##..',
+    '...#####...',
+    '...........',
+  ],
+  owl: [
+    '...........',
+    '.##.....##.',
+    '..#######..',
+    '##..###..##',
+    '#.*.#*#.*.#',
+    '##..#*#..##',
+    '.##+++++##.',
+    '.#+#+#+#+#.',
+    '..#+++++#..',
+    '...##.##...',
+    '...........',
+  ],
+  orca: [
+    '..~........',
+    '.~.~..##...',
+    '.....###...',
+    '...######..',
+    '.#########.',
+    '##*###+###.',
+    '#####++++##',
+    '.###++++++#',
+    '..#####..##',
+    '.........#.',
+    '...........',
+  ],
+  panda: [
+    '...........',
+    '.++.....++.',
+    '+++.###.+++',
+    '.########+.',
+    '##..###..##',
+    '#.*.###.*.#',
+    '##..#*#..##',
+    '#~#######~#',
+    '.#########.',
+    '..#######..',
+    '...........',
+  ],
+  fox: [
+    '...........',
+    '##.......##',
+    '##+.....+##',
+    '###+###+###',
+    '###########',
+    '##*#####*##',
+    '#~++###++~#',
+    '.#+++#+++#.',
+    '..+++#+++..',
+    '...++*++...',
+    '...........',
+  ],
+  rocket: [
+    '.....#.....',
+    '....###....',
+    '...#####...',
+    '..###*###..',
+    '..##***##..',
+    '..###*###..',
+    '.#########.',
+    '##.#####.##',
+    '#...###...#',
+    '....*~*....',
+    '.....*.....',
+  ],
+}
+
+const HUES: Record<HueId, string> = {
+  teal: '#6ac1d4',
+  coral: '#e08d72',
+  pine: '#6fa18b',
+  wisteria: '#9d96d9',
+  cobalt: '#7ba6ee',
+  moss: '#a0b07e',
+  rose: '#d98ca8',
+  sand: '#c6aa7a',
+}
+
+const PAD = 7.4
+const STEP = 2.52
+const r2 = (n: number) => Math.round(n * 100) / 100
+
+function circlesPath(pts: Array<{ cx: number; cy: number }>, radius: number): string {
+  if (!pts.length) return ''
+  const d = r2(radius * 2)
+  const r = r2(radius)
+  return pts.map(({ cx, cy }) => `M${r2(cx - radius)} ${r2(cy)}a${r} ${r} 0 1 0 ${d} 0a${r} ${r} 0 1 0 ${-d} 0`).join('')
+}
+
+function pillDotsPath(pts: Array<{ cx: number; cy: number }>, half: number, rx: number): string {
+  if (!pts.length) return ''
+  const s = r2((half - rx) * 2)
+  const rad = r2(rx)
+  return pts
+    .map(
+      ({ cx, cy }) =>
+        `M${r2(cx - half + rx)} ${r2(cy - half)}h${s}a${rad} ${rad} 0 0 1 ${rad} ${rad}v${s}a${rad} ${rad} 0 0 1 ${-rad} ${rad}h${-s}a${rad} ${rad} 0 0 1 ${-rad} ${-rad}v${-s}a${rad} ${rad} 0 0 1 ${rad} ${-rad}z`,
+    )
+    .join('')
+}
+
+function compile(icon: MatrixId) {
+  const rows = GRIDS[icon]
+  const cell = (r: number, c: number) => (r < 0 || r >= 11 || c < 0 || c >= 11 ? '.' : (rows[r]?.[c] ?? '.'))
+  const body: Array<{ cx: number; cy: number }> = []
+  const shade: Array<{ cx: number; cy: number }> = []
+  const cheeks: Array<{ cx: number; cy: number }> = []
+  const sparks: Array<{ cx: number; cy: number; row: number; col: number; isolated: boolean; embedded: boolean }> = []
+  for (let row = 0; row < 11; row++) {
+    const cy = r2(PAD + row * STEP)
+    for (let col = 0; col < 11; col++) {
+      const ch = rows[row]![col]
+      if (!ch || ch === '.') continue
+      const cx = r2(PAD + col * STEP)
+      if (ch === '#') body.push({ cx, cy })
+      else if (ch === '+') shade.push({ cx, cy })
+      else if (ch === '~') cheeks.push({ cx, cy })
+      else if (ch === '*') {
+        const nb = [cell(row - 1, col), cell(row + 1, col), cell(row, col - 1), cell(row, col - 1)]
+        sparks.push({
+          cx,
+          cy,
+          row,
+          col,
+          isolated: nb.every(n => n !== '*'),
+          embedded: nb.every(n => n !== '*') && nb.filter(n => n === '#' || n === '+').length >= 2,
+        })
+      }
+    }
+  }
+  const expressive = icon !== 'rocket'
+  const byRow = new Map<number, typeof sparks>()
+  if (expressive) {
+    for (const pt of sparks) {
+      if (!pt.isolated || pt.row < 2 || pt.row > 7) continue
+      const list = byRow.get(pt.row) ?? []
+      list.push(pt)
+      byRow.set(pt.row, list)
+    }
+  }
+  let eyes: typeof sparks = []
+  for (const [, list] of [...byRow.entries()].toSorted((a, b) => a[0] - b[0])) {
+    if (list.length === 2) {
+      eyes = list
+      break
+    }
+    if (list.length >= 3) {
+      const sorted = [...list].toSorted((a, b) => a.col - b.col)
+      eyes = [sorted[0]!, sorted[sorted.length - 1]!]
+      break
+    }
+  }
+  if (!eyes.length && expressive) {
+    const first = [...byRow.entries()].toSorted((a, b) => a[0] - b[0])[0]?.[1]?.[0]
+    if (first) eyes = [first]
+  }
+  const eyeSet = new Set(eyes)
+  const accents = sparks.filter(s => !eyeSet.has(s))
+  const happy = eyes.map(({ cx, cy }) => `M${r2(cx - 1.5)} ${r2(cy + 0.6)} Q${cx} ${r2(cy - 1.7)} ${r2(cx + 1.5)} ${r2(cy + 0.6)}`).join(' ')
+  return {
+    bodyPath: pillDotsPath(body, 1.03, 0.82),
+    shadePath: pillDotsPath(shade, 0.94, 0.82),
+    cheekPath: circlesPath(cheeks, 0.98),
+    accentPath: circlesPath(accents, 1.12),
+    haloPath: circlesPath(
+      eyes.filter(e => e.embedded),
+      1.48,
+    ),
+    eyes,
+    happy,
+  }
+}
+
+const { orchestra } = Astro.props
+const companions = orchestra.companions.map((item, idx) => ({
+  ...item,
+  compiled: compile(item.icon),
+  hex: HUES[item.hue],
+  delay: `${(idx * 0.63).toFixed(2)}s`,
+}))
+const mochi = companions[0]!
+const shiba = companions[1]!
+const orca = companions[4]!
+const peekers = [companions[0]!, companions[1]!, companions[2]!, companions[3]!, companions[4]!]
+---
+
+<section class="band teammates" id="teammates" aria-labelledby="teammates-title" data-reveal>
+  <div class="wrap">
+    <div class="tm-peek" aria-hidden="true">
+      {
+        peekers.map((p, idx) => (
+          <div class="tm-peek__item" data-peek-companion={idx} style={`--c-hue: ${p.hex}; --c-delay: ${p.delay}`}>
+            <svg class="companion__svg" width="52" height="52" viewBox="0 0 40 40">
+              <rect class="companion__plate" x="0.5" y="0.5" width="39" height="39" rx="13" />
+              <g class="companion__stage">
+                {p.compiled.bodyPath && <path d={p.compiled.bodyPath} class="companion__body" />}
+                {p.compiled.shadePath && <path d={p.compiled.shadePath} class="companion__shade" />}
+                {p.compiled.cheekPath && <path d={p.compiled.cheekPath} class="companion__cheek" />}
+                {p.compiled.haloPath && <path d={p.compiled.haloPath} class="companion__halo" />}
+                {p.compiled.accentPath && <path d={p.compiled.accentPath} class="companion__spark" />}
+                {p.compiled.eyes.length > 0 && (
+                  <g class="companion__eyes">
+                    {p.compiled.eyes.map(pt => (
+                      <circle cx={pt.cx} cy={pt.cy} r="1.22" class="companion__eye companion__spark" />
+                    ))}
+                    {p.compiled.happy && <path d={p.compiled.happy} stroke-width="1.65" class="companion__happy" />}
+                  </g>
+                )}
+              </g>
+            </svg>
+          </div>
+        ))
+      }
+    </div>
+
+    <div class="tm-shell" data-teammates data-spotlight>
+      <div class="tm-lead">
+        <p class="eyebrow">{orchestra.eyebrow}</p>
+        <h2 id="teammates-title" class="tm-lead__title">{orchestra.title}</h2>
+        <p class="tm-lead__body">{orchestra.body}</p>
+
+        <div class="tm-modes" role="tablist" aria-label={orchestra.modesLabel}>
+          {
+            orchestra.modes.map((m, i) => (
+              <button
+                type="button"
+                class="tm-mode"
+                role="tab"
+                id={`tm-tab-${m.id}`}
+                aria-controls={`tm-panel-${m.id}`}
+                aria-selected={i === 0 ? 'true' : 'false'}
+                tabindex={i === 0 ? 0 : -1}
+              >
+                <span class="tm-mode__badge">{m.badge}</span>
+                <span class="tm-mode__title">{m.title}</span>
+                <span class="tm-mode__desc">{m.body}</span>
+                <span class="tm-mode__bar" aria-hidden="true"><span /></span>
+              </button>
+            ))
+          }
+        </div>
+      </div>
+
+      <div class="tm-stage">
+        {/* Panel 1: Interactive Companion & Template Studio */}
+        <div class="tm-panel" role="tabpanel" id="tm-panel-studio" aria-labelledby="tm-tab-studio" tabindex="0">
+          <div class="tm-win">
+            <div class="tm-win__bar">
+              <span class="tm-win__dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="tm-win__name">{orchestra.studio.windowTitle}</span>
+              <span class="tm-win__pill">{orchestra.studio.windowBadge}</span>
+            </div>
+
+            <div class="tm-studio" data-companion-studio>
+              <div class="tm-roster" role="tablist" aria-label={orchestra.studio.pickLabel}>
+                {
+                  companions.map((c, idx) => (
+                    <button
+                      type="button"
+                      class="tm-avatar-btn"
+                      role="tab"
+                      id={`tm-comp-tab-${c.icon}`}
+                      aria-controls={`tm-comp-card-${c.icon}`}
+                      aria-selected={idx === 0 ? 'true' : 'false'}
+                      tabindex={idx === 0 ? 0 : -1}
+                      data-companion-btn={idx}
+                      style={`--c-hue: ${c.hex}; --c-delay: ${c.delay}`}
+                    >
+                      <svg class="companion__svg" width="38" height="38" viewBox="0 0 40 40" aria-hidden="true">
+                        <rect class="companion__plate" x="0.5" y="0.5" width="39" height="39" rx="13" />
+                        <g class="companion__stage">
+                          {c.compiled.bodyPath && <path d={c.compiled.bodyPath} class="companion__body" />}
+                          {c.compiled.shadePath && <path d={c.compiled.shadePath} class="companion__shade" />}
+                          {c.compiled.cheekPath && <path d={c.compiled.cheekPath} class="companion__cheek" />}
+                          {c.compiled.haloPath && <path d={c.compiled.haloPath} class="companion__halo" />}
+                          {c.compiled.accentPath && <path d={c.compiled.accentPath} class="companion__spark" />}
+                          {c.compiled.eyes.length > 0 && (
+                            <g class="companion__eyes">
+                              {c.compiled.eyes.map(pt => (
+                                <circle cx={pt.cx} cy={pt.cy} r="1.22" class="companion__eye companion__spark" />
+                              ))}
+                              {c.compiled.happy && <path d={c.compiled.happy} stroke-width="1.65" class="companion__happy" />}
+                            </g>
+                          )}
+                        </g>
+                      </svg>
+                      <span>{c.name}</span>
+                    </button>
+                  ))
+                }
+              </div>
+
+              {
+                companions.map((c, idx) => (
+                  <div
+                    class="tm-persona"
+                    role="tabpanel"
+                    id={`tm-comp-card-${c.icon}`}
+                    aria-labelledby={`tm-comp-tab-${c.icon}`}
+                    data-companion-card={idx}
+                    data-inactive={idx === 0 ? undefined : ''}
+                    style={`--c-hue: ${c.hex}`}
+                  >
+                    <div class="tm-persona__top">
+                      <div class="tm-persona__avatar">
+                        <svg class="companion__svg" width="58" height="58" viewBox="0 0 40 40" aria-hidden="true">
+                          <rect class="companion__plate" x="0.5" y="0.5" width="39" height="39" rx="13" />
+                          <g class="companion__stage">
+                            {c.compiled.bodyPath && <path d={c.compiled.bodyPath} class="companion__body" />}
+                            {c.compiled.shadePath && <path d={c.compiled.shadePath} class="companion__shade" />}
+                            {c.compiled.cheekPath && <path d={c.compiled.cheekPath} class="companion__cheek" />}
+                            {c.compiled.haloPath && <path d={c.compiled.haloPath} class="companion__halo" />}
+                            {c.compiled.accentPath && <path d={c.compiled.accentPath} class="companion__spark" />}
+                            {c.compiled.eyes.length > 0 && (
+                              <g class="companion__eyes">
+                                {c.compiled.eyes.map(pt => (
+                                  <circle cx={pt.cx} cy={pt.cy} r="1.22" class="companion__eye companion__spark" />
+                                ))}
+                                {c.compiled.happy && <path d={c.compiled.happy} stroke-width="1.65" class="companion__happy" />}
+                              </g>
+                            )}
+                          </g>
+                        </svg>
+                      </div>
+                      <div class="tm-persona__meta">
+                        <div class="tm-persona__title">
+                          <h3>{c.name}</h3>
+                          <span class="tm-persona__role">{c.role}</span>
+                        </div>
+                        <p class="tm-persona__harness">{c.harness}</p>
+                      </div>
+                      <span class="tm-persona__sched">{c.schedule}</span>
+                    </div>
+                    <p class="tm-persona__sum">{c.summary}</p>
+                    <div class="tm-persona__skills" aria-label={orchestra.studio.memoryLabel}>
+                      {c.skills.map(sk => (
+                        <span>{sk}</span>
+                      ))}
+                    </div>
+                  </div>
+                ))
+              }
+
+              <div class="tm-tpls" aria-label={orchestra.studio.templatesLabel}>
+                <span class="tm-tpls__label">{orchestra.studio.templatesLabel}</span>
+                <ul class="tm-tpls__list">
+                  {orchestra.templates.map(tpl => <li>{tpl}</li>)}
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Panel 2: Authentic Multi-Agent Room (Relay Provenance + Interactive View + Parallel Multi-Host Dispatch Card) */}
+        <div class="tm-panel" role="tabpanel" id="tm-panel-room" aria-labelledby="tm-tab-room" tabindex="0" data-inactive="">
+          <div class="tm-win">
+            <div class="tm-win__bar">
+              <span class="tm-win__dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="tm-win__name">{orchestra.room.title}</span>
+              <span class="tm-room-tag">{orchestra.room.groupTag}</span>
+              <span class="tm-win__pill tm-win__pill--teal">{orchestra.room.badge}</span>
+            </div>
+
+            <div class="tm-room">
+              <div class="tm-msg tm-msg--you">
+                <span class="tm-msg__hint">{orchestra.room.askAuthor}</span>
+                <p>
+                  <span class="tm-mention" style={`--m-hue: ${mochi.hex}`}>@{mochi.name}</span>{' '}
+                  <span class="tm-mention" style={`--m-hue: ${companions[3]!.hex}`}>@{companions[3]!.name}</span>{' '}
+                  {orchestra.room.askText}
+                </p>
+              </div>
+
+              <div class="tm-msg" style={`--c-hue: ${mochi.hex}`}>
+                <div class="tm-msg__head">
+                  <svg class="companion__svg" width="26" height="26" viewBox="0 0 40 40" aria-hidden="true">
+                    <rect class="companion__plate" x="0.5" y="0.5" width="39" height="39" rx="13" />
+                    <path d={mochi.compiled.bodyPath} class="companion__body" />
+                    <path d={mochi.compiled.shadePath} class="companion__shade" />
+                    <path d={mochi.compiled.cheekPath} class="companion__cheek" />
+                    <path d={mochi.compiled.haloPath} class="companion__halo" />
+                    {mochi.compiled.eyes.map(pt => <circle cx={pt.cx} cy={pt.cy} r="1.22" class="companion__spark" />)}
+                  </svg>
+                  <span class="tm-msg__who">{orchestra.room.m1Author}</span>
+                  <span class="tm-msg__relay">{orchestra.room.m1Relay}</span>
+                </div>
+                <p>{orchestra.room.m1Text}</p>
+                <div class="tm-genui">
+                  <div class="tm-genui__top">
+                    <span class="tm-genui__title">{orchestra.room.cardTitle}</span>
+                    <span class="tm-genui__badge">{orchestra.room.cardTag}</span>
+                  </div>
+                  <div class="tm-genui__grid">
+                    {
+                      orchestra.room.metrics.map(m => (
+                        <div class="tm-genui__cell">
+                          <span class="tm-genui__lbl">{m.label}</span>
+                          <strong class="tm-genui__val">{m.value}</strong>
+                          <span class="tm-genui__note">{m.note}</span>
+                        </div>
+                      ))
+                    }
+                  </div>
+                </div>
+              </div>
+
+              <div class="tm-dispatch">
+                <div class="tm-dispatch__head">
+                  <span class="tm-dispatch__title">{orchestra.room.dispatchTitle}</span>
+                  <span class="tm-dispatch__btn">{orchestra.room.dispatchAction}</span>
+                </div>
+                <ul class="tm-dispatch__rows">
+                  {
+                    orchestra.room.dispatchRows.map((row, idx) => {
+                      const av = idx === 0 ? mochi : orca
+                      return (
+                        <li class="tm-dispatch__row" style={`--c-hue: ${av.hex}`}>
+                          <div class="tm-dispatch__who">
+                            <svg class="companion__svg" width="22" height="22" viewBox="0 0 40 40" aria-hidden="true">
+                              <rect class="companion__plate" x="0.5" y="0.5" width="39" height="39" rx="13" />
+                              <path d={av.compiled.bodyPath} class="companion__body" />
+                              <path d={av.compiled.shadePath} class="companion__shade" />
+                              {av.compiled.eyes.map(pt => <circle cx={pt.cx} cy={pt.cy} r="1.22" class="companion__spark" />)}
+                            </svg>
+                            <strong>{row.who}</strong>
+                            <span class="tm-dispatch__host">{row.host}</span>
+                          </div>
+                          <div class="tm-dispatch__meta">
+                            <code class="tm-dispatch__diff">{row.diff}</code>
+                            <span class="tm-dispatch__state">{row.state}</span>
+                          </div>
+                        </li>
+                      )
+                    })
+                  }
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Panel 3: All Computers in One Prompt + Lid-Close Phone Check */}
+        <div class="tm-panel" role="tabpanel" id="tm-panel-computers" aria-labelledby="tm-tab-computers" tabindex="0" data-inactive="">
+          <div class="tm-win">
+            <div class="tm-win__bar">
+              <span class="tm-win__dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="tm-win__name">{orchestra.computers.windowTitle}</span>
+              <span class="tm-win__pill">{orchestra.computers.windowBadge}</span>
+            </div>
+
+            <div class="tm-fleet">
+              <div class="tm-composer">
+                <p class="tm-composer__line">
+                  {orchestra.computers.promptPre}{' '}
+                  <span class="tm-token" style={`--t-hue: ${mochi.hex}`}>@{mochi.name}</span>{' '}
+                  {orchestra.computers.promptMid1}{' '}
+                  <span class="tm-token tm-token--host">Studio Mac</span>
+                  {orchestra.computers.promptMid2}{' '}
+                  <span class="tm-token" style={`--t-hue: ${orca.hex}`}>@{orca.name}</span>{' '}
+                  {orchestra.computers.promptMid3}{' '}
+                  <span class="tm-token tm-token--host">Linux · gpu-build-01</span>
+                  {orchestra.computers.promptMid4}{' '}
+                  <span class="tm-token tm-token--phone">iPhone 16 Pro</span>
+                </p>
+              </div>
+
+              <ul class="tm-nodes">
+                {
+                  orchestra.computers.nodes.map(node => (
+                    <li class={`tm-node tm-node--${node.tone}`}>
+                      <div class="tm-node__main">
+                        <strong>{node.host}</strong>
+                        <span>{node.meta}</span>
+                      </div>
+                      <span class="tm-node__state">{node.state}</span>
+                    </li>
+                  ))
+                }
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
