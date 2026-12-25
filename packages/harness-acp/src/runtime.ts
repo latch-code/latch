@@ -966,8 +966,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
   }
 
   private catalogueStamp(task: AcpTask): string {
-    if (task.acp.route || !task.config?.length) return ''
     const sessionId = task.summary.id
+    if (!task.config?.length || task.acp.route || task.summary.modelRoute || this.routeChanges.has(sessionId)) return ''
     const live = this.lives.get(sessionId)
     const liveBound =
       live?.initialized === true
@@ -1003,7 +1003,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
    */
   private projectedConfig(task: AcpTask): SessionConfigOption[] | undefined {
     const base = task.config
-    if (!base?.length || task.acp.route) return base
+    if (!base?.length || task.acp.route || task.summary.modelRoute || this.routeChanges.has(task.summary.id)) return base
     const modelIndex = base.findIndex(option => option.category === 'model')
     if (modelIndex < 0) return base
     const taskModel = base[modelIndex]!
@@ -1035,6 +1035,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const catModel = catalogue?.options.find(option => option.category === 'model')
     if (!catModel?.options.length) return base
     const wantedValue = pendingModel?.value ?? taskModel.currentValue
+    if (!wantedValue) return base
     const wantedName = pendingModel?.label ?? taskModel.options.find(item => item.value === wantedValue)?.name ?? wantedValue
     const inCatalogue = catModel.options.some(item => item.value === wantedValue)
     const isCustom = !inCatalogue && customModels?.includes(wantedValue) === true
@@ -5574,10 +5575,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
    * refuses the prompt before sending rather than silently switching models.
    */
   private carryUnavailableModel(task: AcpTask, earlier: NonNullable<AcpTask['config']>): void {
-    if (task.acp.route) return
+    if (task.acp.route || task.summary.modelRoute || this.routeChanges.has(task.summary.id)) return
     const changing = this.changingConfigs.get(task.summary.id)
     const earlierModel = earlier.find(option => option.category === 'model')
-    if (!earlierModel || earlierModel.id === changing) return
+    if (!earlierModel || !earlierModel.currentValue || earlierModel.id === changing) return
     const chosen = task.acp.startConfig ?? []
     if (chosen.some(choice => choice.configId === earlierModel.id || choice.category === 'model')) return
     const nowModel = task.config?.find(option => option.id === earlierModel.id || option.category === 'model')
