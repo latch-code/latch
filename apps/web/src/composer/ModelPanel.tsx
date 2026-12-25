@@ -17,6 +17,7 @@ import {
   hasOtherBoardLevels,
   SegmentedControl,
   ValuePicker,
+  AlertGlyph,
   HistoryGlyph,
   Icon,
   ModelGlyph,
@@ -116,6 +117,8 @@ const COPY = defineCopy(
     entryThinking: (value1: string) => `思考：${value1}`,
     entryFast: '速度：快速',
     nextMessage: (value1: string) => `下一条：${value1}`,
+    modelUnavailableNote: (model: string, harness: string) =>
+      `当前会话原选模型「${model}」已不在 ${harness} 的可选列表中，请重新选择模型。`,
     sharedStore: '共用会话记录',
     ownStore: '独立 · 带文字记录',
   },
@@ -142,6 +145,8 @@ const COPY = defineCopy(
     entryThinking: (value1: string) => `Thinking: ${value1}`,
     entryFast: 'Speed: fast',
     nextMessage: (value1: string) => `Next message: ${value1}`,
+    modelUnavailableNote: (model: string, harness: string) =>
+      `The session’s previous model “${model}” is no longer in ${harness}’s model list. Choose another model.`,
     sharedStore: 'Shares session history',
     ownStore: 'Separate · carries a text record',
   },
@@ -686,16 +691,21 @@ function harnessBoard({
   const shown = busy !== null && !calm
   const writing = shown && busy === modelOption?.id
   const ownFeedback = feedbackFor(feedback, [modelOption?.id, ...others.map(option => option.id)])
+  const currentUnavailable =
+    !picked && session ? modelOption?.options.find(item => item.value === modelOption.currentValue)?.unavailable : undefined
   const groups = ownModelGroups(
     catalog,
     harness,
     modelOption
-      ? agentConfigValues(modelOption).map(item => ({
-          value: item.value,
-          label: escapeHiddenCharacters(item.name),
-          ...defaultTag(item.value, defaultModel),
-          ...(rowsReason ? { disabledReason: rowsReason } : {}),
-        }))
+      ? agentConfigValues(modelOption).map(item => {
+          const itemReason = item.unavailable ? escapeHiddenCharacters(item.unavailable) : rowsReason
+          return {
+            value: item.value,
+            label: escapeHiddenCharacters(item.name),
+            ...defaultTag(item.value, defaultModel),
+            ...(itemReason ? { disabledReason: itemReason } : {}),
+          }
+        })
       : [{ value: OWN_MODEL, label: reportedOr ?? REASONING_COPY.defaultModel }],
     session,
     computer,
@@ -781,12 +791,19 @@ function harnessBoard({
   return {
     model: {
       valueText: escapeHiddenCharacters(feedback?.kind === 'unknown' && ownFeedback ? COPY.outcomeUnknown(text) : text),
-      ...(pickedProvider ? { leading: <ProviderTile provider={pickedProvider} size={14} /> } : {}),
-      className: picked || reportedOr !== undefined ? 'model-picker is-id' : 'model-picker',
+      ...(pickedProvider
+        ? { leading: <ProviderTile provider={pickedProvider} size={14} /> }
+        : currentUnavailable
+          ? { leading: <Icon icon={AlertGlyph} size={14} /> }
+          : {}),
+      className: [picked || reportedOr !== undefined ? 'model-picker is-id' : 'model-picker', currentUnavailable ? 'is-warn' : '']
+        .filter(Boolean)
+        .join(' '),
       pending: writing || reading,
       pendingLabel: reading ? COPY.reading : slow ? COPY.waitingFor(waitingFor) : COPY.switching,
       disabled: locked !== undefined || disabled === true,
       disabledReason: locked,
+      ...(currentUnavailable ? { hint: escapeHiddenCharacters(currentUnavailable) } : {}),
     },
     thinking: {
       valueText: escapeHiddenCharacters(
@@ -840,6 +857,12 @@ function harnessBoard({
         {failure && (
           <p className="model-note" data-tone="error">
             {failure}
+          </p>
+        )}
+        {!failure && currentUnavailable && (
+          <p className="model-note" data-tone="warn">
+            <Icon icon={AlertGlyph} size={12} />
+            <span>{COPY.modelUnavailableNote(escapeHiddenCharacters(text), name)}</span>
           </p>
         )}
         {bypassed && (
@@ -1260,6 +1283,7 @@ function useDraftBoard({
       onOpenChange: open => {
         setPanelOpen(open)
         if (!open) setTyping(false)
+        else if (harness.catalogue && !reading) void onRead?.()
       },
       service: { picked: service, onPick: pickService },
       computer,

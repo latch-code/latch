@@ -387,7 +387,7 @@ import { AcpRegistryService } from './acp-registry.ts'
 import { createEgressFetch, createEgressInspector, type EgressReason, type FetchLike, type LookupFunction } from './egress.ts'
 import { DEEPSEEK_ORIGIN, DSH_KEY_PLUGINS, fetchDeepSeekBalance, readDshKey } from './cli-quota.ts'
 import { HarnessUpdates, type UpdateSource } from './harness-updates.ts'
-import { gooseChildSessions, gooseResumeState, gooseTurnUsage, qwenRunningCode, removeDshSession } from './cli-stores.ts'
+import { cliConfigDigest, gooseChildSessions, gooseResumeState, gooseTurnUsage, qwenRunningCode, removeDshSession } from './cli-stores.ts'
 import { DSH_STORE_PLUGINS, readDshTurnUsage } from './cli-usage.ts'
 import { dshConfigCheck } from './dsh-config.ts'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -2676,6 +2676,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             : false,
         launchCode: ({ presetId, command, inherited }) =>
           presetId === 'qwen' ? qwenRunningCode({ home, env: inherited, command }) : undefined,
+        configDigest: ({ presetId, accountDirectory, inherited }) => cliConfigDigest({ presetId, home, accountDirectory, env: inherited }),
       }
     }
     /**

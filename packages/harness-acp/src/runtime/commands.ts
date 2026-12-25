@@ -35,6 +35,7 @@ interface CommandReadsHost {
   ready(): Promise<void>
   assertOpen(): void
   definitionNow(fresh?: boolean): string | undefined
+  configHashNow(fresh?: boolean): string | undefined
   assertLaunch(cwd: string, confirmed: Confirmed): Promise<Launch>
   draftLaunch(input: Parameters<NonNullable<Bridge['launchPreview']>>[0]): Promise<{ cwd: string; launch: Launch }>
 }
@@ -49,13 +50,26 @@ export class CommandReads {
     if (!this.host.loaded) return undefined
     const stored = this.host.state.ownCommands
     const definitionHash = this.host.definitionNow()
-    if (!stored || !definitionHash || stored.definitionHash !== definitionHash) return undefined
+    if (
+      !stored
+      || !definitionHash
+      || stored.definitionHash !== definitionHash
+      || (stored.configHash ?? undefined) !== this.host.configHashNow()
+    )
+      return undefined
     return { checked: true, ...(stored.commands !== null ? { reportedAt: stored.reportedAt } : {}) }
   }
 
   private ownCommandCatalogue(definitionHash = this.host.definitionNow(true)): { catalogue: HarnessCommandCatalogue } | undefined {
     const stored = this.host.state.ownCommands
-    if (!stored || !definitionHash || stored.definitionHash !== definitionHash || stored.commands === null) return undefined
+    if (
+      !stored
+      || !definitionHash
+      || stored.definitionHash !== definitionHash
+      || (stored.configHash ?? undefined) !== this.host.configHashNow(true)
+      || stored.commands === null
+    )
+      return undefined
     return {
       catalogue: {
         commands: structuredClone(stored.commands),

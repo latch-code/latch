@@ -693,6 +693,19 @@ button.prompt-chip {
 .composer-control .model-picker {
   color: var(--ink);
 }
+.composer-control .model-picker.is-warn,
+.composer-meta .model-picker.is-warn {
+  color: var(--amber);
+}
+.composer-control .model-picker.is-warn .ui-value-picker-lead,
+.composer-meta .model-picker.is-warn .ui-value-picker-lead {
+  color: var(--amber-icon);
+}
+.composer-control .model-picker.is-warn:hover:not(:disabled),
+.composer-meta .model-picker.is-warn:hover:not(:disabled) {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
 /* A row whose model names no maker Latch draws: the mark's 16px stays, so every name starts at one edge. */
 .model-tile-blank {
   display: inline-block;
@@ -1112,15 +1125,16 @@ button.prompt-chip {
 .model-note[data-tone='error'] {
   color: var(--red);
 }
-/* A state that waits on the person, such as a login: the alert mark and a short word, in amber. */
+/* A state that waits on the person, such as a login or a disappeared model: the alert mark and a short word, in amber. */
 .model-note[data-tone='warn'] {
   display: flex;
-  align-items: center;
-  gap: var(--sp-4);
+  align-items: flex-start;
+  gap: var(--sp-6);
   color: var(--amber);
 }
 .model-note[data-tone='warn'] > svg {
   flex: none;
+  margin-top: 3px;
   color: var(--amber-icon);
 }
 /* A short label that waits on the person or warns (a turn that did not go through Latch): amber, glyph and words. */

@@ -521,4 +521,100 @@ describe('session model panel transitions', () => {
       container.remove()
     }
   })
+
+  it('flags an unavailable current model in a session, disables it in the list, and triggers a freshness check when opening a draft panel', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const layer = HTMLElement.prototype as unknown as { showPopover?: () => void; hidePopover?: () => void }
+    layer.showPopover ??= () => {}
+    layer.hidePopover ??= () => {}
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.startsWith('(max-width:'),
+      addEventListener() {},
+      removeEventListener() {},
+    }))
+    const staleConfig: SessionConfigOption[] = [
+      {
+        id: 'model',
+        name: '模型',
+        category: 'model',
+        currentValue: 'proxy-a-opus',
+        options: [
+          { value: 'proxy-a-opus', name: 'Proxy A Opus', unavailable: 'Claude 当前没有这个模型，请重新选择' },
+          { value: 'proxy-b-sonnet', name: 'Proxy B Sonnet' },
+        ],
+      },
+    ]
+    const draftHarness: HarnessInfo = {
+      ...harness,
+      capabilities: { ...harness.capabilities, tools: { shell: true, mcp: false } },
+    } as unknown as HarnessInfo
+    const draftCatalog: HostCatalog = { ...catalog, harnesses: [draftHarness] }
+    const picks: Array<[string, string]> = []
+    const onDraftRead = vi.fn()
+    const draftChoice: ComposerChoice = { harnessId: draftHarness.id, mode: 'agent', model: undefined, config: {} }
+    const access = { device: null, local: true, legacy: false, admin: true, scopes: new Set(['view', 'run', 'admin'] as const) }
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    try {
+      act(() => {
+        root.render(
+          createElement(
+            'div',
+            null,
+            createElement(
+              'div',
+              { id: 'session-box' },
+              createElement(SessionModelControl, {
+                withLevel: true,
+                catalog,
+                harness,
+                model: undefined,
+                current: undefined,
+                onModel() {},
+                config: staleConfig,
+                busy: null,
+                onConfig: async (configId, value) => {
+                  picks.push([configId, value])
+                  return true
+                },
+              }),
+            ),
+            createElement(
+              'div',
+              { id: 'draft-box' },
+              createElement(DraftModelControl, {
+                withLevel: true,
+                catalog: draftCatalog,
+                choice: draftChoice,
+                access,
+                disabled: false,
+                onRead: onDraftRead,
+                onChoice() {},
+              }),
+            ),
+          ),
+        )
+      })
+      const sessionTrigger = container.querySelector<HTMLButtonElement>('#session-box button.model-picker')!
+      expect(sessionTrigger.querySelector('.latch-glyph-alert')).not.toBeNull()
+      expect(sessionTrigger.textContent).toContain('Proxy A Opus')
+
+      act(() => sessionTrigger.click())
+      expect(document.body.querySelector('.model-note[data-tone="warn"]')?.textContent).toBe(
+        '当前会话原选模型「Proxy A Opus」已不在 Antigravity 的可选列表中，请重新选择模型。',
+      )
+      const staleRow = document.body.querySelector<HTMLButtonElement>('.ui-board-item[data-label="Proxy A Opus"]')!
+      expect(staleRow.disabled || staleRow.getAttribute('aria-disabled') === 'true').toBe(true)
+      const freshRow = document.body.querySelector<HTMLButtonElement>('.ui-board-item[data-label="Proxy B Sonnet"]')!
+      act(() => freshRow.click())
+      expect(picks).toEqual([['model', 'proxy-b-sonnet']])
+
+      const draftTrigger = container.querySelector<HTMLButtonElement>('#draft-box button.model-picker')!
+      act(() => draftTrigger.click())
+      expect(onDraftRead).toHaveBeenCalledTimes(1)
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+    }
+  })
 })

@@ -946,4 +946,143 @@ describe('Claude’s own store under the runtime (a configuration directory of t
     expect(direct.historyStore!()).toBe(adapter.historyStore!())
     expect(direct.historyStore!()).toMatch(/^claude-config:[0-9a-f]{64}$/u)
   })
+
+  it('auto-invalidates cached models on CLI proxy change, recycles idle processes, flags unavailable session models and preserves history', async () => {
+    let activeModels = [
+      {
+        value: 'proxy-a-sonnet',
+        displayName: 'Proxy A Sonnet',
+        resolvedModel: 'proxy-a-sonnet',
+        supportsEffort: true,
+        supportedEffortLevels: ['low', 'high'],
+      },
+      {
+        value: 'proxy-a-opus',
+        displayName: 'Proxy A Opus',
+        resolvedModel: 'proxy-a-opus',
+        supportsEffort: true,
+        supportedEffortLevels: ['low', 'high'],
+      },
+    ]
+    let currentDigest = 'a'.repeat(64)
+    const t = await computer(
+      async (query, promptMsg) => query.reply(promptMsg, `answered-on-${activeModels[0]!.value}`),
+      {},
+      {
+        options: {
+          storeAccess: {
+            configDigest: () => currentDigest,
+          },
+        },
+      },
+    )
+    setClaudeQuery(({ prompt: promptStream, options }) => {
+      const snapshot = activeModels
+      const made = new ScriptedQuery(options, promptStream, async (query, promptMsg) =>
+        query.reply(promptMsg, `answered:${snapshot.map(item => item.value).join(',')}`),
+      )
+      made.context = { totalTokens: 10, maxTokens: 1000, model: snapshot[0]!.value }
+      made.initializationResult = async () => ({ models: snapshot, commands: [] })
+      t.queries.push(made)
+      return made
+    })
+
+    const bridge = await t.open()
+    expect((await bridge.readCatalogue!({ auto: true })).ran).toBe(true)
+    expect(
+      bridge.catalogue!()
+        ?.options.find(item => item.category === 'model')
+        ?.options.map(item => item.value),
+    ).toEqual(['proxy-a-sonnet', 'proxy-a-opus'])
+    expect(bridge.catalogueRead!()?.last?.ok).toBe(true)
+
+    const { launchHash } = await bridge.launchPreview!({ cwd: t.main })
+    const first = await bridge.createTask({
+      prompt: 'turn one on proxy A',
+      requestId: rid(),
+      cwd: t.main,
+      expectedLaunchHash: launchHash,
+      config: [{ configId: 'model', value: 'proxy-a-opus' }],
+    })
+    const second = await bridge.createTask({
+      prompt: 'session two on proxy A',
+      requestId: rid(),
+      cwd: t.main,
+      expectedLaunchHash: launchHash,
+      config: [{ configId: 'model', value: 'proxy-a-opus' }],
+    })
+    expect((await settled(bridge, first.sessionId)).summary.status).toBe('idle')
+    expect((await settled(bridge, second.sessionId)).summary.status).toBe('idle')
+
+    // User switches Claude CLI from Proxy A to Proxy B outside Latch.
+    currentDigest = 'b'.repeat(64)
+    activeModels = [
+      {
+        value: 'proxy-b-glm',
+        displayName: 'Proxy B GLM',
+        resolvedModel: 'proxy-b-glm',
+        supportsEffort: true,
+        supportedEffortLevels: ['low', 'high'],
+      },
+      {
+        value: 'proxy-b-deepseek',
+        displayName: 'Proxy B DeepSeek',
+        resolvedModel: 'proxy-b-deepseek',
+        supportsEffort: true,
+        supportedEffortLevels: ['low', 'high'],
+      },
+    ]
+
+    // Cached catalogue and catalogueRead invalidate immediately without invalidating launchHash.
+    expect(bridge.catalogue!()).toBeUndefined()
+    expect(bridge.catalogueRead!()?.last).toBeUndefined()
+    expect((await bridge.launchPreview!({ cwd: t.main })).launchHash).toBe(launchHash)
+
+    // Auto-prefetch runs again without manual refresh and learns Proxy B's models (without fabricating 'default').
+    expect((await bridge.readCatalogue!({ auto: true })).ran).toBe(true)
+    expect(
+      bridge.catalogue!()
+        ?.options.find(item => item.category === 'model')
+        ?.options.map(item => item.value),
+    ).toEqual(['proxy-b-glm', 'proxy-b-deepseek'])
+
+    // Existing session projects the disappeared Proxy A model as unavailable alongside Proxy B's models, keeping history.
+    const projected = await bridge.detail(first.sessionId)
+    expect(said(projected)).toContain('answered:proxy-a-sonnet,proxy-a-opus')
+    const modelOption = projected.config?.find(item => item.category === 'model')
+    expect(modelOption?.currentValue).toBe('proxy-a-opus')
+    expect(modelOption?.options).toEqual([
+      { value: 'proxy-a-opus', name: 'Proxy A Opus', unavailable: 'Claude Agent 当前没有这个模型，请重新选择' },
+      { value: 'proxy-b-glm', name: 'Proxy B GLM' },
+      { value: 'proxy-b-deepseek', name: 'Proxy B DeepSeek' },
+    ])
+
+    // Sending without re-selecting recycles the idle Proxy A process and refuses before sending with 409 model-unavailable.
+    const queriesBeforeSend = t.queries.length
+    await expect(bridge.prompt(first.sessionId, 'turn two without switching', rid())).rejects.toMatchObject({
+      status: 409,
+      code: 'model-unavailable',
+    })
+    expect(t.queries.length).toBeGreaterThan(queriesBeforeSend)
+    expect(t.queries.at(-1)!.prompts).toHaveLength(0)
+    expect((await bridge.detail(first.sessionId)).messages.filter(item => item.role === 'user').map(item => item.text)).toEqual([
+      'turn one on proxy A',
+    ])
+
+    // Re-selecting a Proxy B model in an existing session recycles the stale Proxy A process and continues with full history.
+    await expect(bridge.setConfig!(second.sessionId, 'model', 'proxy-a-opus')).rejects.toMatchObject({
+      status: 400,
+      code: 'config-value-invalid',
+    })
+    await bridge.setConfig!(second.sessionId, 'model', 'proxy-b-deepseek')
+    await bridge.prompt(second.sessionId, 'turn two on proxy B', rid())
+    const continued = await settled(bridge, second.sessionId)
+    expect(continued.summary.status).toBe('idle')
+    expect(continued.config?.find(item => item.category === 'model')?.currentValue).toBe('proxy-b-deepseek')
+    expect(continued.messages.filter(item => item.role === 'user').map(item => item.text)).toEqual([
+      'session two on proxy A',
+      'turn two on proxy B',
+    ])
+    expect(said(continued)).toContain('answered:proxy-b-glm,proxy-b-deepseek')
+  })
 })

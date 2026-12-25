@@ -75,13 +75,14 @@ export function startCatalogue(
     /** The mode the harness's own CLI is configured to start in, when this read learned it; see `HarnessCatalogue`. */
     cliStartMode?: string | undefined
     definitionHash: string
+    configHash?: string | undefined
     launchHash: string
     agentVersion?: string
     at: string
     source: AcpCatalogue['source']
   },
 ): AcpCatalogue {
-  const sameDefinition = prior?.definitionHash === input.definitionHash
+  const sameDefinition = prior?.definitionHash === input.definitionHash && prior?.configHash === input.configHash
   const kept = sameDefinition ? prior.perModel : []
   // A start reports no settings of the harness's own: what the last read of this definition learned still stands.
   const cliStartMode = input.cliStartMode ?? (sameDefinition ? prior.cliStartMode : undefined)
@@ -94,6 +95,7 @@ export function startCatalogue(
   })
   return {
     definitionHash: input.definitionHash,
+    ...(input.configHash ? { configHash: input.configHash } : {}),
     launchHash: input.launchHash,
     ...(cliStartMode ? { cliStartMode } : {}),
     ...(input.agentVersion ? { agentVersion: input.agentVersion } : {}),
@@ -115,17 +117,20 @@ export function modelListCatalogue(
     perModel: AcpCatalogue['perModel']
     replaces?: readonly string[]
     definitionHash: string
+    configHash?: string | undefined
     at: string
   },
 ): AcpCatalogue {
   const listedIds = new Set([...input.options.map(option => option.id), ...(input.replaces ?? [])])
   const listed = (option: SessionConfigOption) =>
     option.category === 'model' || option.category === 'thought_level' || listedIds.has(option.id)
-  const kept = prior?.definitionHash === input.definitionHash ? prior.options.filter(option => !listed(option)) : []
+  const sameDefinition = prior?.definitionHash === input.definitionHash && prior?.configHash === input.configHash
+  const kept = sameDefinition ? prior.options.filter(option => !listed(option)) : []
   return {
     definitionHash: input.definitionHash,
+    ...(input.configHash ? { configHash: input.configHash } : {}),
     launchHash: input.definitionHash,
-    ...(prior?.definitionHash === input.definitionHash && prior.agentVersion ? { agentVersion: prior.agentVersion } : {}),
+    ...(sameDefinition && prior.agentVersion ? { agentVersion: prior.agentVersion } : {}),
     options: bounded([...input.options, ...kept]),
     perModel: input.perModel.slice(0, MAX_MODELS).map(entry => ({ model: entry.model, options: bounded(entry.options) })),
     reportedAt: input.at,
