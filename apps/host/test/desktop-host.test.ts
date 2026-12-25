@@ -609,6 +609,41 @@ process.exit(3)`,
     expect(words).not.toContain('/secret')
   })
 
+  it('treats --port 0 and a matching listening port as satisfied on reuse, and names latch stop in packaged builds', () => {
+    const running = {
+      pid: 99,
+      hostId: 'h1',
+      loopbackOrigin: 'http://127.0.0.1:4317',
+      info: { loopbackOrigin: 'http://h-test.localhost:4317' },
+    }
+    const staleRecord = { pid: 41, hostId: 'h1', launch: { args: ['--data-dir', '/d', '--port', '0'] } }
+    // Packaged Latch.app internally passes --port 0; reopening after an independent Host restart must not warn on --port.
+    expect(ignoredLaunch(staleRecord, running, { args: ['--data-dir', '/d', '--port', '0'], repeatable: true })).toBeUndefined()
+    expect(ignoredLaunch(undefined, running, { args: ['--data-dir', '/d', '--port=0'], repeatable: true })).toBeUndefined()
+    // An explicit port matching the reused Host's actual loopback port is already satisfied; a different port is reported.
+    expect(ignoredLaunch(undefined, running, { args: ['--data-dir', '/d', '--port', '4317'], repeatable: true })).toBeUndefined()
+    expect(ignoredLaunch(undefined, running, { args: ['--data-dir', '/d', '--port=4317'], repeatable: true })).toBeUndefined()
+    expect(ignoredLaunch(undefined, running, { args: ['--data-dir', '/d', '--port', '8080'], repeatable: true })).toEqual({
+      flags: ['--port'],
+      environment: false,
+    })
+    // Other unapplied flags alongside --port 0 are still reported, and malformed or duplicate --port flags are not silently dropped.
+    expect(ignoredLaunch(staleRecord, running, { args: ['--data-dir', '/d', '--port', '0', '--demo'], repeatable: true })).toEqual({
+      flags: ['--demo'],
+      environment: false,
+    })
+    expect(ignoredLaunch(undefined, running, { args: ['--data-dir', '/d', '--port', 'abc'], repeatable: true })).toEqual({
+      flags: ['--port'],
+      environment: false,
+    })
+    expect(ignoredLaunch(undefined, running, { args: ['--data-dir', '/d', '--port', '0', '--port', '4317'], repeatable: true })).toEqual({
+      flags: ['--port'],
+      environment: false,
+    })
+    expect(reuseNotice('/d', { flags: ['--port'], environment: false }, true)).toContain('请先运行 latch stop --data-dir /d')
+    expect(reuseNotice('/d', { flags: ['--port'], environment: false }, true)).not.toContain('pnpm stop')
+  })
+
   it('gives the shell no Host settings, model keys or debugging hooks', () => {
     expect(
       desktopShellEnvironment({
