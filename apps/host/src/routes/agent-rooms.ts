@@ -129,6 +129,7 @@ export interface AgentRoomRouteDeps {
     input: {
       requestId: string
       prompt: string
+      model?: ModelRef
       attachmentIds?: string[]
       outsideContent?: boolean
       steer?: boolean
@@ -155,6 +156,17 @@ export interface AgentRoomRouteDeps {
   releaseTurnAttachments?: (caller: DeviceCaller, ids: readonly string[]) => Promise<void>
   removeRoomAttachments?: (roomId: string) => Promise<void>
   setMemberSessionMode: (caller: DeviceCaller, sessionId: string, harnessId: string, mode: string) => Promise<boolean>
+  syncMemberSession: (
+    caller: DeviceCaller,
+    sessionId: string,
+    resolved: {
+      harnessId: string
+      model?: ModelRef
+      mode?: string
+      config?: Array<{ configId: string; value: string }>
+    },
+    options?: { keepClampedPlan?: boolean; current?: Omit<TaskDetail, 'messages'> },
+  ) => Promise<boolean>
   retireSession: (sessionId: string, options?: { reason?: 'room-delete' | 'room-retire'; releasePristine?: boolean }) => Promise<void>
   roomWorktreesSummary?: (
     caller: DeviceCaller,
@@ -2047,6 +2059,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               ? await deps.canCreateWorktree(room.workspaceId!)
               : true
             : false
+        let hasPriorAssistantTurn = false
         if (sessionId) {
           const existing = await hub.detail(sessionId).catch(() => undefined)
           const legacyOwnFolder = !room.workspaceId && existing?.summary.sessionFolder === true
@@ -2056,10 +2069,23 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           const existingMode =
             existing?.permission?.expectedMode ?? existing?.config?.find(opt => opt.category === 'mode' || opt.id === 'mode')?.currentValue
           const clampedPreWorktreePlan = !sessionInWorktree && worktreeCapable && existingMode === 'plan'
+          // An ACP start refusal (`这条消息没有发出。再发送会用…`) already dropped the unoffered start choice on this clean
+          // session so the next send can run on the fallback; retiring it would spawn a new session that fails identically.
+          const lastFailedCode =
+            existing?.summary.status === 'failed'
+              ? existing.messages.findLast(m => m.role === 'system' && m.state === 'failed')?.errorCode
+              : undefined
+          const reusableStartRefusal =
+            lastFailedCode !== undefined
+            && (lastFailedCode === 'model-unavailable'
+              || lastFailedCode === 'mode-unavailable'
+              || lastFailedCode === 'config-option-unavailable'
+              || lastFailedCode === 'model-unverified'
+              || lastFailedCode === 'config-option-unverified')
           const invalid =
             !existing
             || existing.summary.archived
-            || existing.summary.status === 'failed'
+            || (existing.summary.status === 'failed' && !reusableStartRefusal)
             || existing.summary.harnessId !== resolved.harnessId
             || Boolean(existing.permission?.drift)
             || legacyOwnFolder
@@ -2068,17 +2094,19 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             if (existing && !existing.summary.archived) staleSessionId = sessionId
             sessionId = undefined
             sessionInWorktree = false
-          } else if (resolved.mode && existingMode !== resolved.mode && !clampedPreWorktreePlan) {
-            const synced = await deps.setMemberSessionMode(input.caller, sessionId, resolved.harnessId, resolved.mode).catch(() => false)
+          } else {
+            const synced = await deps.syncMemberSession(input.caller, sessionId, resolved, {
+              keepClampedPlan: clampedPreWorktreePlan,
+              current: existing,
+            })
             if (synced) {
+              hasPriorAssistantTurn = existing.messages.some(m => m.role === 'assistant')
               for (const m of existing.messages) priorMessageIds.add(m.id)
             } else {
               staleSessionId = sessionId
               sessionId = undefined
               sessionInWorktree = false
             }
-          } else {
-            for (const m of existing.messages) priorMessageIds.add(m.id)
           }
         }
         if (run.cancelled || closed || !isRunCurrent(run)) return
@@ -2086,7 +2114,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         const historyWithoutPlaceholders = room.messages.filter(m => !placeholderIds.has(m.id))
         let promptMode: 'full' | 'delta' = 'full'
         let promptMessages: readonly AgentRoomMessage[] = historyWithoutPlaceholders
-        if (sessionId && member.lastSeenMessageId && !input.forceFullPrompt) {
+        if (sessionId && hasPriorAssistantTurn && member.lastSeenMessageId && !input.forceFullPrompt) {
           const seenIdx = historyWithoutPlaceholders.findIndex(m => m.id === member.lastSeenMessageId)
           if (seenIdx >= 0) {
             // Everything after what this member was last sent, without its own replies, which its session wrote.
@@ -2178,6 +2206,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           await deps.sendMemberPrompt(input.caller, sessionId, {
             requestId: turnReqId,
             prompt,
+            ...(resolved.model ? { model: resolved.model } : {}),
             ...(turnAttachmentIds.length ? { attachmentIds: turnAttachmentIds } : {}),
             outsideContent: input.isRelay || historyWithoutPlaceholders.some(m => m.author.kind === 'agent'),
           })

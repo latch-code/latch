@@ -4337,4 +4337,261 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(afterPause.messages.some(m => m.status === 'sending' || m.status === 'running' || m.status === 'waiting-approval')).toBe(false)
     },
   )
+
+  it(
+    'syncs model and thinking depth updates in-place on existing ACP and Standard room sessions, and recovers after an unavailable start thinking level',
+    SLOW,
+    async () => {
+      const seenStandardEfforts: Array<string | undefined> = []
+      const provider: ModelProvider = {
+        id: 'room-thinking-provider',
+        name: 'Room thinking fixture',
+        model: 'fixture',
+        models: ['fixture'],
+        modelCapabilities: { fixture: { thinking: ['low', 'high'] } },
+        async *stream({ effort }) {
+          seenStandardEfforts.push(effort)
+          yield { type: 'text', text: `内置思考档位=${effort ?? 'default'}` }
+          yield { type: 'finish', reason: 'stop' }
+        },
+      }
+      const host = await startTestHost({
+        demo: false,
+        providerId: provider.id,
+        plugins: [
+          {
+            id: 'room-thinking-plugin',
+            name: 'Room thinking fixture plugin',
+            version: '1',
+            description: '',
+            activate(ctx) {
+              ctx.registerProvider(provider)
+            },
+          },
+        ],
+      })
+      hosts.push(host)
+      const owner = await host.enroll({ listener: 'unix' })
+      const repliesFile = join(host.root, 'acp-thinking-replies.json')
+      await writeFile(
+        repliesFile,
+        JSON.stringify(['第一轮低思考完成。', '第二轮切换大模型高思考完成。', '第三轮恢复默认完成。', '第四轮降级思考恢复完成。']),
+      )
+
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'agy-thinking-acp',
+              name: 'Antigravity',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: {
+                FAKE_ACP_CONFIG: 'options',
+                FAKE_ACP_EFFORT_ID: 'thought_level',
+                FAKE_ACP_EFFORT_BY_MODEL: '1',
+                FAKE_ACP_REPLY_QUEUE: repliesFile,
+              },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      // 1. ACP room member updates model + thinking depth (`small` + `low` -> `large` + `max`) and resets (`null` -> `small` + `low`).
+      const acpAgentRes = await owner.request('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: 'Latch 推荐官',
+          description: '推荐官',
+          harnessId: 'agy-thinking-acp',
+          mode: 'agent',
+          engineOptions: { model: 'small', thought_level: 'low' },
+          instructions: '你是推荐官',
+          skills: [],
+        },
+      })
+      expect(acpAgentRes.status).toBeLessThan(300)
+      const acpAgentId = ((await acpAgentRes.json()) as { id?: string; agent?: { id: string } }).id!
+
+      const room1Id = (
+        (await (
+          await owner.request('agent-rooms', {
+            method: 'POST',
+            body: { requestId: randomUUID(), title: 'ACP 思考同步房', memberIds: [acpAgentId] },
+          })
+        ).json()) as { room: AgentRoomDetail }
+      ).room.room.id
+
+      await owner.request(`agent-rooms/${room1Id}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@Latch 推荐官 第一轮' },
+      })
+      const acpTurn1 = await waitFor(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room1Id}`)
+        return d.messages.some(m => m.author.kind === 'agent' && m.status === 'completed') ? d : undefined
+      })
+      const acpSid = acpTurn1.members.find(m => m.agentId === acpAgentId)!.sessionId!
+      const acpDetail1 = await owner.json<TaskDetail>(`tasks/${acpSid}`)
+      expect(acpDetail1.config?.find(o => o.id === 'model')?.currentValue).toBe('small')
+      expect(acpDetail1.config?.find(o => o.id === 'thought_level')?.currentValue).toBe('low')
+
+      const rev1 = (await owner.json<{ agent: { revision: number } }>(`custom-agents/${acpAgentId}`)).agent.revision
+      expect(
+        (
+          await owner.request(`custom-agents/${acpAgentId}`, {
+            method: 'PATCH',
+            body: { requestId: randomUUID(), baseRevision: rev1, engineOptions: { model: 'large', thought_level: 'max' } },
+          })
+        ).status,
+      ).toBe(200)
+
+      await owner.request(`agent-rooms/${room1Id}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@Latch 推荐官 第二轮' },
+      })
+      const acpTurn2 = await waitFor(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room1Id}`)
+        return d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed').length >= 2 ? d : undefined
+      })
+      expect(acpTurn2.members.find(m => m.agentId === acpAgentId)!.sessionId).toBe(acpSid)
+      const acpDetail2 = await owner.json<TaskDetail>(`tasks/${acpSid}`)
+      expect(acpDetail2.config?.find(o => o.id === 'model')?.currentValue).toBe('large')
+      expect(acpDetail2.config?.find(o => o.id === 'thought_level')?.currentValue).toBe('max')
+
+      const rev2 = (await owner.json<{ agent: { revision: number } }>(`custom-agents/${acpAgentId}`)).agent.revision
+      expect(
+        (
+          await owner.request(`custom-agents/${acpAgentId}`, {
+            method: 'PATCH',
+            body: { requestId: randomUUID(), baseRevision: rev2, engineOptions: null },
+          })
+        ).status,
+      ).toBe(200)
+
+      await owner.request(`agent-rooms/${room1Id}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@Latch 推荐官 第三轮' },
+      })
+      await waitFor(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room1Id}`)
+        return d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed').length >= 3 ? d : undefined
+      })
+      const acpDetail3 = await owner.json<TaskDetail>(`tasks/${acpSid}`)
+      expect(acpDetail3.config?.find(o => o.id === 'model')?.currentValue).toBe('small')
+      expect(acpDetail3.config?.find(o => o.id === 'thought_level')?.currentValue).toBe('low')
+
+      // 2. ACP room member with stale unavailable `thought_level: Extra` fails once and succeeds on resend using the fallback level.
+      const staleAgentRes = await owner.request('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: '旧档位助手',
+          description: '旧档位助手',
+          harnessId: 'agy-thinking-acp',
+          mode: 'agent',
+          engineOptions: { model: 'small', thought_level: 'Extra' },
+          instructions: '你是旧档位助手',
+          skills: [],
+        },
+      })
+      const staleAgentId = ((await staleAgentRes.json()) as { id?: string; agent?: { id: string } }).id!
+      const room2Id = (
+        (await (
+          await owner.request('agent-rooms', {
+            method: 'POST',
+            body: { requestId: randomUUID(), title: '旧档位恢复房', memberIds: [staleAgentId] },
+          })
+        ).json()) as { room: AgentRoomDetail }
+      ).room.room.id
+
+      await owner.request(`agent-rooms/${room2Id}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@旧档位助手 先发一条' },
+      })
+      const failedRoom = await waitFor(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room2Id}`)
+        return d.messages.some(m => m.author.kind === 'agent' && m.status === 'failed') ? d : undefined
+      })
+      const failedMsg = failedRoom.messages.find(m => m.author.kind === 'agent' && m.status === 'failed')!
+      const failedSide = await owner.json<TaskDetail>(`tasks/${failedMsg.sideSessionId!}`)
+      expect(failedSide.messages.find(m => m.role === 'system')?.text).toContain(
+        'Antigravity 现在没有思考档位「Extra」，这条消息没有发出。再发送会用',
+      )
+
+      await owner.request(`agent-rooms/${room2Id}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@旧档位助手 继续' },
+      })
+      const recoveredRoom = await waitFor(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room2Id}`)
+        const replies = d.messages.filter(m => m.author.kind === 'agent')
+        return replies.length >= 2 && replies[1]?.status === 'completed' ? d : undefined
+      })
+      expect(recoveredRoom.members.find(m => m.agentId === staleAgentId)!.sessionId).toBe(failedMsg.sideSessionId)
+
+      // 3. Built-in Standard room member updates `model.effort` (`low` -> `high` -> default) across existing backing session turns.
+      const stdAgentRes = await owner.request('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: '内置思考官',
+          description: '内置思考官',
+          harnessId: 'standard',
+          mode: 'agent',
+          model: { providerId: provider.id, model: 'fixture', effort: 'low' },
+          instructions: '你是内置思考官',
+          skills: [],
+        },
+      })
+      const stdAgentId = ((await stdAgentRes.json()) as { id?: string; agent?: { id: string } }).id!
+      const room3Id = (
+        (await (
+          await owner.request('agent-rooms', {
+            method: 'POST',
+            body: { requestId: randomUUID(), title: '内置思考房', memberIds: [stdAgentId] },
+          })
+        ).json()) as { room: AgentRoomDetail }
+      ).room.room.id
+
+      await owner.request(`agent-rooms/${room3Id}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@内置思考官 第一轮' },
+      })
+      await waitFor(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room3Id}`)
+        return d.messages.some(m => m.author.kind === 'agent' && m.status === 'completed') ? d : undefined
+      })
+
+      const stdRev1 = (await owner.json<{ agent: { revision: number } }>(`custom-agents/${stdAgentId}`)).agent.revision
+      await owner.request(`custom-agents/${stdAgentId}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: stdRev1, model: { providerId: provider.id, model: 'fixture', effort: 'high' } },
+      })
+      await owner.request(`agent-rooms/${room3Id}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@内置思考官 第二轮' },
+      })
+      await waitFor(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room3Id}`)
+        return d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed').length >= 2 ? d : undefined
+      })
+
+      const stdRev2 = (await owner.json<{ agent: { revision: number } }>(`custom-agents/${stdAgentId}`)).agent.revision
+      await owner.request(`custom-agents/${stdAgentId}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: stdRev2, model: { providerId: provider.id, model: 'fixture' } },
+      })
+      await owner.request(`agent-rooms/${room3Id}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@内置思考官 第三轮' },
+      })
+      await waitFor(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room3Id}`)
+        return d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed').length >= 3 ? d : undefined
+      })
+      expect(seenStandardEfforts).toEqual(['low', 'high', undefined])
+    },
+  )
 })

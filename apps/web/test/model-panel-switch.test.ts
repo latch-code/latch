@@ -2,7 +2,9 @@
 import { act, createElement, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { HarnessInfo, HostCatalog, SessionConfigOption } from '@latch-code/protocol'
+import type { CustomAgentDetail, HarnessInfo, HostCatalog, SessionConfigOption } from '@latch-code/protocol'
+import { AgentDefaults } from '../src/agents/AgentDefaults.tsx'
+import { draftOf, patchOf, type AgentDraft } from '../src/agents/model.ts'
 import { DraftModelControl, SessionModelControl } from '../src/composer/ModelPanel.tsx'
 import type { ComposerChoice } from '../src/composerChoice.ts'
 
@@ -427,6 +429,93 @@ describe('session model panel transitions', () => {
       expect(shownLevels()).toEqual(['默认'])
       act(() => rowOf('gpt-6.2-sol').focus())
       expect(shownLevels()).toEqual(['✓默认', 'Low', 'High', 'Max'])
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+    }
+  })
+
+  it('prunes unsupported model-following options on AgentDefaults model switch and lets re-picking the default level replace a stale pick', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.startsWith('(max-width:'),
+      addEventListener() {},
+      removeEventListener() {},
+    }))
+    const agentHarness: HarnessInfo = {
+      ...harness,
+      agentContext: { instructions: true, skills: true },
+      capabilities: { ...harness.capabilities, tools: { shell: true, mcp: false } },
+    } as unknown as HarnessInfo
+    const agentCatalog: HostCatalog = {
+      ...catalog,
+      harnesses: [agentHarness],
+      workspaces: [{ id: 'default', name: 'Default', path: '/tmp/ws', isDefault: true }],
+    } as unknown as HostCatalog
+    const makeAgent = (engineOptions: Record<string, string>): CustomAgentDetail['agent'] => ({
+      id: 'agt_1',
+      name: 'Latch 推荐官',
+      description: '推荐官',
+      instructions: '你是推荐官',
+      harnessId: 'antigravity',
+      mode: 'agent',
+      engineOptions,
+      avatar: { kind: 'face', bracket: 'curly', eyes: 'dot', hue: 'pine' },
+      skills: [],
+      skillCount: 0,
+      memoryCount: 0,
+      sessionCount: 0,
+      available: true,
+      canAutomate: true,
+      revision: 1,
+      createdAt: '2026-12-25T00:00:00.000Z',
+      updatedAt: '2026-12-25T00:00:00.000Z',
+    })
+    const access = { device: null, local: true, legacy: false, admin: true, scopes: new Set(['view', 'run', 'admin'] as const) }
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    const rowOf = (label: string) => container.querySelector<HTMLButtonElement>(`.ui-board-item[data-label="${label}"]`)!
+    const levelButton = (label: string) =>
+      [...container.querySelectorAll<HTMLButtonElement>('.ui-board-level')].find(item => item.getAttribute('aria-label') === label)!
+    try {
+      // 1. Switching from Neon (Extra + priority speed) to Carbon (max High, no speed) drops both unsupported options.
+      const baseNeon = draftOf(makeAgent({ model: 'neon', thought: 'extra', service_tier: 'priority' }))
+      let latest = baseNeon
+      function AgentHarness({ initial }: { initial: AgentDraft }) {
+        const [draft, setDraft] = useState<AgentDraft>(initial)
+        return createElement(AgentDefaults, {
+          catalog: agentCatalog,
+          draft,
+          access,
+          disabled: false,
+          onDraft: next => {
+            latest = next
+            setDraft(next)
+          },
+        })
+      }
+      act(() => root.render(createElement(AgentHarness, { initial: baseNeon })))
+      act(() => container.querySelector<HTMLButtonElement>('button.model-picker')!.click())
+      act(() => rowOf('Gemini 4 Carbon').click())
+      expect(latest.engineOptions).toEqual({ model: 'carbon' })
+
+      // A supported thinking level (`low`) is preserved when switching from Neon to Carbon.
+      const baseNeonLow = draftOf(makeAgent({ model: 'neon', thought: 'low', service_tier: 'priority' }))
+      latest = baseNeonLow
+      act(() => root.render(createElement(AgentHarness, { initial: baseNeonLow, key: 'supported' })))
+      act(() => container.querySelector<HTMLButtonElement>('button.model-picker')!.click())
+      act(() => rowOf('Gemini 4 Carbon').click())
+      expect(latest.engineOptions).toEqual({ model: 'carbon', thought: 'low' })
+
+      // 2. When an Agent already holds a stale unoffered pick (`thought: 'extra'`) on Carbon (whose catalogue default is `high`),
+      // clicking `High` in AgentDefaults replaces `extra` with `high` and produces a non-empty patch.
+      const baseStale = draftOf(makeAgent({ model: 'carbon', thought: 'extra' }))
+      latest = baseStale
+      act(() => root.render(createElement(AgentHarness, { initial: baseStale, key: 'stale' })))
+      act(() => container.querySelector<HTMLButtonElement>('button.model-picker')!.click())
+      act(() => levelButton('High').click())
+      expect(latest.engineOptions).toEqual({ model: 'carbon', thought: 'high' })
+      expect(patchOf(baseStale, latest)).toEqual({ engineOptions: { model: 'carbon', thought: 'high' } })
     } finally {
       act(() => root.unmount())
       container.remove()

@@ -20,7 +20,7 @@ import {
 import { ApiError, ApiTimeoutError, ClientError, isUncertain, type PendingSubmission } from '../core/api.ts'
 import { listedAgentMap } from '../core/projection.ts'
 import { defineCopy } from '../core/i18n.ts'
-import { findProvider, servicePick, withServicePick, type ComposerChoice } from '../composerChoice.ts'
+import { cleanModelPicks, findProvider, servicePick, withServicePick, type ComposerChoice } from '../composerChoice.ts'
 import { projectName } from '../projects.tsx'
 import { rowStatus, waitsOnYou } from '../sessions.ts'
 import type { AvatarState } from './avatarFace.ts'
@@ -317,7 +317,14 @@ export function withAgentDefaultChoice(catalog: HostCatalog, draft: AgentDraft, 
     }
   }
   const switched = nextHarnessId !== draft.harnessId
-  let engineOptions = withServicePick(choice.config, undefined)
+  const prevChoice = agentDefaultChoice(catalog, draft)
+  const modelOptId = harness?.catalogue?.options.find(option => option.category === 'model')?.id
+  const modelChanged =
+    switched
+    || prevChoice.config?.['~service'] !== choice.config?.['~service']
+    || (modelOptId !== undefined && prevChoice.config?.[modelOptId] !== choice.config?.[modelOptId])
+  const cleanedConfig = cleanModelPicks(harness, choice.config, modelChanged)
+  let engineOptions = withServicePick(cleanedConfig, undefined)
   if (switched && draft.engineOptions) {
     // Switching to another shared-store account replaces model/thinking picks but keeps the Agent's permission default.
     const prevModeId = prevHarness?.catalogue?.options.find(option => option.category === 'mode')?.id
@@ -329,11 +336,11 @@ export function withAgentDefaultChoice(catalog: HostCatalog, draft: AgentDraft, 
     }
   }
   const prior = !switched && draft.model && withServicePick(undefined, draft.model)
-  const retained = prior && Object.entries(prior).every(([key, value]) => choice.config?.[key] === value)
+  const retained = prior && Object.entries(prior).every(([key, value]) => cleanedConfig?.[key] === value)
   return {
     ...draft,
     harnessId: nextHarnessId,
-    model: servicePick(catalog, harness, choice.config) ?? (retained ? draft.model : undefined),
+    model: servicePick(catalog, harness, cleanedConfig) ?? (retained ? draft.model : undefined),
     engineOptions,
   }
 }

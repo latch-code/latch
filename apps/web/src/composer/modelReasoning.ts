@@ -243,10 +243,14 @@ export function agentConfigChoice(
   configId: string,
   value: string,
   state: AgentConfigState,
+  recorded?: Readonly<Record<string, string>>,
 ): { configId: string; value: string } | undefined {
   if (agentConfigBlocked(state)) return undefined
   const option = config.find(item => item.id === configId)
-  return option && (option.currentValue !== value || option.source === 'launch') && option.options.some(item => item.value === value)
+  const raw = recorded?.[configId]
+  return option
+    && (option.currentValue !== value || option.source === 'launch' || (raw !== undefined && raw !== value))
+    && option.options.some(item => item.value === value)
     ? { configId, value }
     : undefined
 }

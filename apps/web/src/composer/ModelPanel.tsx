@@ -43,6 +43,7 @@ import {
   sharedStoreAccounts,
   switchModel,
   thinkingLevels,
+  cleanModelPicks,
   withOwnDefault,
   withServicePick,
   withTypedModels,
@@ -623,6 +624,7 @@ function harnessBoard({
   service,
   computer,
   defaultModel,
+  recorded,
   thinking,
 }: {
   catalog: HostCatalog
@@ -651,6 +653,8 @@ function harnessBoard({
     | { session: true; route?: TaskSummary['modelRoute'] }
   computer?: string | undefined
   defaultModel?: string | undefined
+  /** Raw stored picks before unoffered values fall back to `option.currentValue`, so re-picking the default replaces stale values. */
+  recorded?: Readonly<Record<string, string>> | undefined
   thinking: HarnessThinking
 }): Board {
   const { busy, feedback } = state
@@ -660,7 +664,7 @@ function harnessBoard({
   const blocked = agentConfigBlocked(state)
   const blockedReason = blocked ? (feedback?.kind === 'unknown' ? REASONING_COPY.unknown : COPY.switchBusy) : undefined
   const choose = (id: string, value: string) => {
-    const intent = agentConfigChoice(config, id, value, state)
+    const intent = agentConfigChoice(config, id, value, state, recorded)
     if (intent) return onConfig(intent.configId, intent.value)
     return undefined
   }
@@ -1157,17 +1161,20 @@ function useDraftBoard({
     const known = draftConfig(harness, choice.config)
     const modelOption = known?.config.find(option => option.category === 'model')
     const service = servicePick(catalog, harness, choice.config)
-    // A model of its own replaces a service pick; thinking and the rest are the Harness's own, kept either way.
+    // A model of its own replaces a service pick and drops unsupported model-following picks from the previous model.
     const pick = (configId: string, value: string) => {
-      const base = configId === modelOption?.id ? withServicePick(choice.config, undefined) : choice.config
-      onChoice({ config: { ...base, [configId]: value } })
+      const modelSwitch = configId === modelOption?.id
+      const base = modelSwitch ? withServicePick(choice.config, undefined) : choice.config
+      const next = { ...base, [configId]: value }
+      onChoice({ config: cleanModelPicks(harness, next, modelSwitch) ?? {} })
     }
     // Leaving a service for the Harness's own default is a choice of its own: remembered, and before a project's 默认模型.
     const pickService = (model: ModelRef | undefined) => {
-      onChoice({ config: model ? withServicePick(choice.config, model, modelOption?.id)! : withOwnDefault(choice.config, modelOption?.id) })
+      const raw = model ? withServicePick(choice.config, model, modelOption?.id)! : withOwnDefault(choice.config, modelOption?.id)
+      onChoice({ config: cleanModelPicks(harness, raw, true) ?? {} })
     }
-    // The picks a choice of `value` makes, as the model menu makes them.
-    const picksFor = (value: string): Record<string, string> => {
+    // Raw picks for previewing another model's levels on hover/focus without running a second `draftConfig` pass.
+    const rawPicksFor = (value: string): Record<string, string> => {
       const ref = serviceRef(value)
       if (ref) return withServicePick(choice.config, ref, modelOption?.id)!
       if (service) {
@@ -1175,6 +1182,12 @@ function useDraftBoard({
         return modelOption && value !== modelOption.currentValue ? { ...own, [modelOption.id]: value } : own
       }
       return modelOption ? { ...withServicePick(choice.config, undefined), [modelOption.id]: value } : (choice.config ?? {})
+    }
+    const committedPicksFor = (value: string): Record<string, string> => {
+      const raw = rawPicksFor(value)
+      const switchedModel =
+        Boolean(serviceRef(value)) || Boolean(service) || (modelOption !== undefined && value !== modelOption.currentValue)
+      return cleanModelPicks(harness, raw, switchedModel) ?? {}
     }
     const option = known?.config.find(item => item.category === 'thought_level')
     const pickedModel = modelOption?.currentValue
@@ -1251,12 +1264,13 @@ function useDraftBoard({
       service: { picked: service, onPick: pickService },
       computer,
       defaultModel: defaultModelOf(harness),
+      recorded: choice.config,
       thinking: {
         option: service && !option ? undefined : option,
         note: thinkingNote,
         defaultHint: thinkingDefault,
         hint: serviceDefault ? REASONING_COPY.serviceDefault : undefined,
-        of: value => draftConfig(harness, picksFor(value))?.config.find(item => item.category === 'thought_level'),
+        of: value => draftConfig(harness, rawPicksFor(value))?.config.find(item => item.category === 'thought_level'),
         noteOf: value => {
           const ref = serviceRef(value)
           if (!ref || !harness.capabilities.models.serviceThinking) return undefined
@@ -1265,7 +1279,7 @@ function useDraftBoard({
         defaultHintOf: value =>
           serviceRef(value) && harness.capabilities.models.serviceThinking ? REASONING_COPY.serviceDefault : undefined,
         pickWith: (value, configId, level) => {
-          onChoice({ config: { ...picksFor(value), [configId]: level } })
+          onChoice({ config: { ...committedPicksFor(value), [configId]: level } })
         },
       },
     })

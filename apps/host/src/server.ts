@@ -5568,6 +5568,242 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       'runtime-closed',
       'storage-unavailable',
     ])
+    const resolveRoomMemberHarness = (
+      caller: DeviceCaller,
+      agentId: string,
+      override?: { harnessId?: string; model?: ModelRef; mode?: string },
+    ) => {
+      agentAccess(caller, true)
+      const saved = agentId === GENERAL_AGENT_ID ? customAgents.general() : customAgents.find(agentId)
+      if (!saved) throw new AppError(404, 'agent-not-found', '找不到所选 Agent。')
+      const harnessId = override?.harnessId ?? saved.harnessId
+      const harness = hub!.info(harnessId)
+      if (!harness || !hub!.has(harnessId) || harness.status !== 'ready')
+        throw new AppError(409, 'harness-unavailable', harness?.statusMessage ?? `Harness ${harnessId} 当前不可用。`)
+      const sameHarness = harnessId === saved.harnessId
+      const mode = harness.modes.includes('agent') ? 'agent' : 'chat'
+      const choice = sameHarness ? agentPlans.selection(saved, { mode }) : undefined
+      const isModeOption = (entry: { configId: string; value: string }) =>
+        entry.configId === MODE_CONFIG_ID
+        || entry.configId === LADDER_MODE
+        || harness.catalogue?.options.some(opt => opt.id === entry.configId && opt.category === 'mode')
+      const modeCatalogueOption = harness.catalogue?.options.find(opt => opt.category === 'mode')
+      const canonicalModeConfigId =
+        harness.capabilities.models.owner === 'latch' ? MODE_CONFIG_ID : (modeCatalogueOption?.id ?? LADDER_MODE)
+      const tierOfMode = (value: string) =>
+        harness.capabilities.models.owner === 'latch'
+          ? builtinMode(value)
+          : (harness.permission?.modeTiers?.[value]?.tier ?? (harness.permission?.modeTiers ? 'never' : undefined))
+      const labelOfMode = (value: string): string | undefined => {
+        if (harness.capabilities.models.owner === 'latch') {
+          const labels: Record<BuiltinMode, string> = {
+            plan: '只读规划',
+            ask: '先问你',
+            rule: '按规则放行',
+            model: '由模型判断',
+            never: '不再询问',
+          }
+          const parsed = builtinMode(value)
+          return parsed ? labels[parsed] : undefined
+        }
+        return harness.permission?.modeTiers?.[value]?.name ?? modeCatalogueOption?.options.find(v => v.value === value)?.name
+      }
+
+      let rawConfig = choice?.config ? [...choice.config] : []
+      if (override?.mode !== undefined) {
+        const requested = override.mode.trim()
+        const validBuiltin = harness.capabilities.models.owner === 'latch' && builtinMode(requested) !== undefined
+        const validAcp =
+          harness.capabilities.models.owner !== 'latch'
+          && (Boolean(harness.permission?.modeTiers?.[requested])
+            || Boolean(harness.permission?.modes?.includes(requested))
+            || Boolean(modeCatalogueOption?.options.some(v => v.value === requested)))
+        if (!validBuiltin && !validAcp) {
+          throw new AppError(400, 'config-value-invalid', `${harness.capabilities.display.label} 不支持所选权限档位。`)
+        }
+        const reqTier = tierOfMode(requested)
+        if (reqTier) {
+          for (const scope of modeScopes(reqTier)) recheck(caller, scope)
+        }
+        rawConfig = [...rawConfig.filter(entry => !isModeOption(entry)), { configId: canonicalModeConfigId, value: requested }]
+      }
+
+      const pickedMode = modePickOf(rawConfig, harness)
+      const pickedTier = pickedMode !== undefined ? tierOfMode(pickedMode) : undefined
+      const modeAllowed = pickedTier === undefined || modeScopes(pickedTier).every(scope => caller.device.scopes.includes(scope))
+      // Normalize any inherited mode entry onto the Harness's canonical mode config ID (`~mode` when catalogue omits modes, e.g. Codex).
+      const resolvedConfig =
+        modeAllowed && pickedMode !== undefined
+          ? [...rawConfig.filter(entry => !isModeOption(entry)), { configId: canonicalModeConfigId, value: pickedMode }]
+          : rawConfig.filter(entry => !isModeOption(entry))
+      const activeMode = modeAllowed ? pickedMode : undefined
+      const modeLabel = activeMode ? labelOfMode(activeMode) : undefined
+      const model =
+        override?.model
+        ?? choice?.model
+        ?? projectDefaultModel(undefined, harnessId)
+        ?? (harness.capabilities.models.owner === 'latch' ? defaultModelRef() : undefined)
+      if (harness.capabilities.models.owner === 'latch' && !model) throw new AppError(409, 'provider-unavailable', '请先配置模型服务。')
+      return {
+        harnessId,
+        harnessLabel: harness.capabilities.display.label,
+        ...(model ? { model } : {}),
+        ...(activeMode ? { mode: activeMode } : {}),
+        ...(modeLabel ? { modeLabel } : {}),
+        ...(resolvedConfig.length ? { config: resolvedConfig } : {}),
+      }
+    }
+    const setRoomMemberSessionMode = async (
+      caller: DeviceCaller,
+      sessionId: string,
+      harnessId: string,
+      modeValue: string,
+      current?: Omit<TaskDetail, 'messages'>,
+      propagateSessionLost = false,
+    ): Promise<boolean> => {
+      const detail = current ?? (await hub!.detailHead(sessionId).catch(() => undefined))
+      if (
+        !detail
+        || detail.summary.archived
+        || detail.summary.harnessId !== harnessId
+        || detail.permission?.drift
+        || ACTIVE_STATUSES.has(detail.summary.status)
+      )
+        return false
+      const harness = hub!.info(harnessId)
+      const tier =
+        harness?.capabilities.models.owner === 'latch'
+          ? builtinMode(modeValue)
+          : (harness?.permission?.modeTiers?.[modeValue]?.tier ?? (harness?.permission?.modeTiers ? 'never' : undefined))
+      const authorize = () => {
+        recheck(caller, 'run')
+        agentAccess(caller, true)
+        if (tier) for (const scope of modeScopes(tier)) recheck(caller, scope)
+      }
+      authorize()
+      const configId =
+        harness?.capabilities.models.owner === 'latch'
+          ? MODE_CONFIG_ID
+          : detail.config?.find(opt => opt.category === 'mode' || opt.id === MODE_CONFIG_ID)?.id
+      if (!configId) return false
+      try {
+        await hub!.setConfig(sessionId, configId, modeValue, { authorize })
+        const after = await hub!.detailHead(sessionId).catch(() => undefined)
+        const verifiedMode =
+          after?.permission?.expectedMode
+          ?? after?.config?.find(opt => opt.id === configId || opt.category === 'mode' || opt.id === MODE_CONFIG_ID)?.currentValue
+        return verifiedMode === modeValue
+      } catch (error) {
+        if (propagateSessionLost && error instanceof AppError && error.code === 'harness-session-lost') throw error
+        return false
+      }
+    }
+    const syncRoomMemberSession = async (
+      caller: DeviceCaller,
+      sessionId: string,
+      resolved: {
+        harnessId: string
+        model?: ModelRef
+        mode?: string
+        config?: Array<{ configId: string; value: string }>
+      },
+      options?: { keepClampedPlan?: boolean; current?: Omit<TaskDetail, 'messages'> },
+    ): Promise<boolean> => {
+      // Reuse prefetched `TaskDetail`/`TaskHead` so steady-state turns with unchanged settings incur zero extra `detailHead` reads.
+      let detail = options?.current ?? (await hub!.detailHead(sessionId).catch(() => undefined))
+      if (
+        !detail
+        || detail.summary.archived
+        || detail.summary.harnessId !== resolved.harnessId
+        || detail.permission?.drift
+        || ACTIVE_STATUSES.has(detail.summary.status)
+      )
+        return false
+      const harness = hub!.info(resolved.harnessId)
+      if (!harness) return false
+      if (harness.capabilities.models.owner === 'latch') {
+        const existingMode =
+          detail.permission?.expectedMode ?? detail.config?.find(opt => opt.category === 'mode' || opt.id === MODE_CONFIG_ID)?.currentValue
+        const wantedMode = resolved.mode ?? BUILTIN_DEFAULT_MODE
+        if (!options?.keepClampedPlan && existingMode && existingMode !== wantedMode) {
+          return setRoomMemberSessionMode(caller, sessionId, resolved.harnessId, wantedMode, detail, true)
+        }
+        return true
+      }
+      if (
+        (detail.summary.modelRoute?.providerId ?? undefined) !== (resolved.model?.providerId ?? undefined)
+        || (detail.summary.modelRoute?.model ?? undefined) !== (resolved.model?.model ?? undefined)
+      )
+        return false
+      const authorizeBase = () => {
+        recheck(caller, 'run')
+        agentAccess(caller, true)
+      }
+      authorizeBase()
+      const effectiveValue = (d: NonNullable<typeof detail>, opt: NonNullable<NonNullable<typeof detail>['config']>[number]): string =>
+        d.startChoices?.find(c => c.configId === opt.id)?.value ?? opt.currentValue
+
+      const modelOpt = detail.config?.find(opt => opt.category === 'model')
+      if (!resolved.model && modelOpt) {
+        const explicitModel = resolved.config?.find(entry => entry.configId === modelOpt.id)?.value
+        const defaultModel = harness.catalogue?.options.find(opt => opt.id === modelOpt.id || opt.category === 'model')?.currentValue
+        const wantedModel = explicitModel ?? defaultModel
+        const acceptsWanted =
+          wantedModel !== undefined
+          && (modelOpt.options.some(o => o.value === wantedModel)
+            || (explicitModel !== undefined && Boolean(harness.customModels?.includes(explicitModel))))
+        if (acceptsWanted && effectiveValue(detail, modelOpt) !== wantedModel) {
+          try {
+            await hub!.setConfig(sessionId, modelOpt.id, wantedModel, { authorize: authorizeBase })
+          } catch (error) {
+            if (error instanceof AppError && error.code === 'harness-session-lost') throw error
+            return false
+          }
+          detail = await hub!.detailHead(sessionId).catch(() => undefined)
+          const afterModel = detail?.config?.find(opt => opt.id === modelOpt.id || opt.category === 'model')
+          if (!detail || !afterModel || effectiveValue(detail, afterModel) !== wantedModel) return false
+        }
+      }
+
+      const activeModel = detail.config?.find(opt => opt.category === 'model')?.currentValue
+      const catalogueModel = harness.catalogue?.options.find(opt => opt.category === 'model')?.currentValue
+      const nonModeOptions = (detail.config ?? []).filter(
+        opt => opt.category !== 'model' && opt.category !== 'mode' && opt.id !== MODE_CONFIG_ID,
+      )
+      for (const opt of nonModeOptions) {
+        const explicit = resolved.config?.find(entry => entry.configId === opt.id)?.value
+        const route = detail.summary.modelRoute
+        const defaultVal = route
+          ? harness.serviceOptions
+              ?.find(s => s.providerId === route.providerId && s.model === route.model)
+              ?.options.find(o => o.id === opt.id)?.currentValue
+          : activeModel === catalogueModel
+            ? harness.catalogue?.options.find(o => o.id === opt.id)?.currentValue
+            : undefined
+        const wanted = explicit ?? defaultVal
+        if (wanted === undefined || !opt.options.some(o => o.value === wanted)) continue
+        const latestOpt = detail.config?.find(o => o.id === opt.id)
+        if (!latestOpt || effectiveValue(detail, latestOpt) === wanted) continue
+        try {
+          await hub!.setConfig(sessionId, opt.id, wanted, { authorize: authorizeBase })
+        } catch (error) {
+          if (error instanceof AppError && error.code === 'harness-session-lost') throw error
+          return false
+        }
+        detail = await hub!.detailHead(sessionId).catch(() => undefined)
+        const verifiedOpt = detail?.config?.find(o => o.id === opt.id)
+        if (!detail || !verifiedOpt || effectiveValue(detail, verifiedOpt) !== wanted) return false
+      }
+
+      const existingMode =
+        detail.permission?.expectedMode ?? detail.config?.find(opt => opt.category === 'mode' || opt.id === MODE_CONFIG_ID)?.currentValue
+      const defaultMode = harness.permission?.startMode ?? harness.catalogue?.options.find(opt => opt.category === 'mode')?.currentValue
+      const wantedMode = resolved.mode ?? defaultMode
+      if (!options?.keepClampedPlan && wantedMode && existingMode !== wantedMode) {
+        return setRoomMemberSessionMode(caller, sessionId, resolved.harnessId, wantedMode, detail, true)
+      }
+      return true
+    }
     const {
       native: nativeRoutes,
       terminal: terminalRoutes,
@@ -5755,87 +5991,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         assertWorkspace(workspaceId) {
           if (!savedProject(workspaceId)) throw new AppError(400, 'workspace-unavailable', '找不到所选项目。')
         },
-        resolveMemberHarness(caller, agentId, override) {
-          agentAccess(caller, true)
-          const saved = agentId === GENERAL_AGENT_ID ? customAgents.general() : customAgents.find(agentId)
-          if (!saved) throw new AppError(404, 'agent-not-found', '找不到所选 Agent。')
-          const harnessId = override?.harnessId ?? saved.harnessId
-          const harness = hub!.info(harnessId)
-          if (!harness || !hub!.has(harnessId) || harness.status !== 'ready')
-            throw new AppError(409, 'harness-unavailable', harness?.statusMessage ?? `Harness ${harnessId} 当前不可用。`)
-          const sameHarness = harnessId === saved.harnessId
-          const mode = harness.modes.includes('agent') ? 'agent' : 'chat'
-          const choice = sameHarness ? agentPlans.selection(saved, { mode }) : undefined
-          const isModeOption = (entry: { configId: string; value: string }) =>
-            entry.configId === MODE_CONFIG_ID
-            || entry.configId === LADDER_MODE
-            || harness.catalogue?.options.some(opt => opt.id === entry.configId && opt.category === 'mode')
-          const modeCatalogueOption = harness.catalogue?.options.find(opt => opt.category === 'mode')
-          const canonicalModeConfigId =
-            harness.capabilities.models.owner === 'latch' ? MODE_CONFIG_ID : (modeCatalogueOption?.id ?? LADDER_MODE)
-          const tierOfMode = (value: string) =>
-            harness.capabilities.models.owner === 'latch'
-              ? builtinMode(value)
-              : (harness.permission?.modeTiers?.[value]?.tier ?? (harness.permission?.modeTiers ? 'never' : undefined))
-          const labelOfMode = (value: string): string | undefined => {
-            if (harness.capabilities.models.owner === 'latch') {
-              const labels: Record<BuiltinMode, string> = {
-                plan: '只读规划',
-                ask: '先问你',
-                rule: '按规则放行',
-                model: '由模型判断',
-                never: '不再询问',
-              }
-              const parsed = builtinMode(value)
-              return parsed ? labels[parsed] : undefined
-            }
-            return harness.permission?.modeTiers?.[value]?.name ?? modeCatalogueOption?.options.find(v => v.value === value)?.name
-          }
-
-          let rawConfig = choice?.config ? [...choice.config] : []
-          if (override?.mode !== undefined) {
-            const requested = override.mode.trim()
-            const validBuiltin = harness.capabilities.models.owner === 'latch' && builtinMode(requested) !== undefined
-            const validAcp =
-              harness.capabilities.models.owner !== 'latch'
-              && (Boolean(harness.permission?.modeTiers?.[requested])
-                || Boolean(harness.permission?.modes?.includes(requested))
-                || Boolean(modeCatalogueOption?.options.some(v => v.value === requested)))
-            if (!validBuiltin && !validAcp) {
-              throw new AppError(400, 'config-value-invalid', `${harness.capabilities.display.label} 不支持所选权限档位。`)
-            }
-            const reqTier = tierOfMode(requested)
-            if (reqTier) {
-              for (const scope of modeScopes(reqTier)) recheck(caller, scope)
-            }
-            rawConfig = [...rawConfig.filter(entry => !isModeOption(entry)), { configId: canonicalModeConfigId, value: requested }]
-          }
-
-          const pickedMode = modePickOf(rawConfig, harness)
-          const pickedTier = pickedMode !== undefined ? tierOfMode(pickedMode) : undefined
-          const modeAllowed = pickedTier === undefined || modeScopes(pickedTier).every(scope => caller.device.scopes.includes(scope))
-          // Normalize any inherited mode entry onto the Harness's canonical mode config ID (`~mode` when catalogue omits modes, e.g. Codex).
-          const resolvedConfig =
-            modeAllowed && pickedMode !== undefined
-              ? [...rawConfig.filter(entry => !isModeOption(entry)), { configId: canonicalModeConfigId, value: pickedMode }]
-              : rawConfig.filter(entry => !isModeOption(entry))
-          const activeMode = modeAllowed ? pickedMode : undefined
-          const modeLabel = activeMode ? labelOfMode(activeMode) : undefined
-          const model =
-            override?.model
-            ?? choice?.model
-            ?? projectDefaultModel(undefined, harnessId)
-            ?? (harness.capabilities.models.owner === 'latch' ? defaultModelRef() : undefined)
-          if (harness.capabilities.models.owner === 'latch' && !model) throw new AppError(409, 'provider-unavailable', '请先配置模型服务。')
-          return {
-            harnessId,
-            harnessLabel: harness.capabilities.display.label,
-            ...(model ? { model } : {}),
-            ...(activeMode ? { mode: activeMode } : {}),
-            ...(modeLabel ? { modeLabel } : {}),
-            ...(resolvedConfig.length ? { config: resolvedConfig } : {}),
-          }
-        },
+        resolveMemberHarness: resolveRoomMemberHarness,
         async startMemberSession(req, res, caller, input) {
           const harness = hub!.info(input.harnessId)
           const mode = harness?.modes.includes('agent') ? 'agent' : 'chat'
@@ -5875,6 +6031,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         sessionHasWorktree: sessionId => sessionHasActiveWorktree(sessionId),
         async sendMemberPrompt(caller, sessionId, input) {
           const membership = agentRooms.membershipOf(sessionId)
+          const harnessId = hub!.ownerOf(sessionId) ?? (await hub!.harnessOf(sessionId).catch(() => undefined))
+          const passModel =
+            input.model !== undefined && harnessId !== undefined && hub!.info(harnessId)?.capabilities.models.owner === 'latch'
           const runPrompt = () =>
             sendPrompt(
               caller,
@@ -5882,6 +6041,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               queuedPromptSchema.parse({
                 requestId: input.requestId,
                 prompt: input.prompt,
+                ...(passModel ? { model: input.model } : {}),
                 ...(input.attachmentIds?.length ? { attachmentIds: input.attachmentIds } : {}),
                 ...(input.steer ? { steer: true } : {}),
                 ...(input.queue ? { queue: true } : {}),
@@ -5942,43 +6102,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         async removeRoomAttachments(roomId) {
           await attachmentStore.removeTask(roomId).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除聊天室的附件'))
         },
-        async setMemberSessionMode(caller, sessionId, harnessId, modeValue) {
-          const detail = await hub!.detailHead(sessionId).catch(() => undefined)
-          if (
-            !detail
-            || detail.summary.archived
-            || detail.summary.harnessId !== harnessId
-            || detail.permission?.drift
-            || ACTIVE_STATUSES.has(detail.summary.status)
-          )
-            return false
-          const harness = hub!.info(harnessId)
-          const tier =
-            harness?.capabilities.models.owner === 'latch'
-              ? builtinMode(modeValue)
-              : (harness?.permission?.modeTiers?.[modeValue]?.tier ?? (harness?.permission?.modeTiers ? 'never' : undefined))
-          const authorize = () => {
-            recheck(caller, 'run')
-            agentAccess(caller, true)
-            if (tier) for (const scope of modeScopes(tier)) recheck(caller, scope)
-          }
-          authorize()
-          const configId =
-            harness?.capabilities.models.owner === 'latch'
-              ? MODE_CONFIG_ID
-              : detail.config?.find(opt => opt.category === 'mode' || opt.id === MODE_CONFIG_ID)?.id
-          if (!configId) return false
-          try {
-            await hub!.setConfig(sessionId, configId, modeValue, { authorize })
-            const after = await hub!.detailHead(sessionId).catch(() => undefined)
-            const verifiedMode =
-              after?.permission?.expectedMode
-              ?? after?.config?.find(opt => opt.id === configId || opt.category === 'mode' || opt.id === MODE_CONFIG_ID)?.currentValue
-            return verifiedMode === modeValue
-          } catch {
-            return false
-          }
-        },
+        setMemberSessionMode: (caller, sessionId, harnessId, modeValue) =>
+          setRoomMemberSessionMode(caller, sessionId, harnessId, modeValue),
+        syncMemberSession: syncRoomMemberSession,
         async retireSession(sessionId, options) {
           const summary = await hub!.summary(sessionId).catch(() => undefined)
           const slots = hub!.worktreesOf(sessionId).filter(slot => !slot.removed && !slot.sharedFrom)
@@ -9166,9 +9292,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
       async roomSession(caller, targetAgentId, roomId, candidates) {
         const agent = customAgents.record(targetAgentId)
+        const harness = hub!.info(agent.harnessId)
         const remoteKey = `remote:${caller.device.id}:${roomId}`
         for (const sessionId of candidates) {
           const detail = await hub!.detailHead(sessionId).catch(() => undefined)
+          const sameRoute =
+            harness?.capabilities.models.owner === 'latch'
+            || ((detail?.summary.modelRoute?.providerId ?? undefined) === (agent.model?.providerId ?? undefined)
+              && (detail?.summary.modelRoute?.model ?? undefined) === (agent.model?.model ?? undefined))
           if (
             detail
             && !detail.summary.archived
@@ -9177,6 +9308,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             && hub!.roomOf(sessionId)?.agentId === targetAgentId
             && detail.summary.harnessId === agent.harnessId
             && !detail.permission?.drift
+            && sameRoute
           ) {
             return sessionId
           }
@@ -9278,7 +9410,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           })
         }
         const prompt = automated && item.sourceLabel ? `来自个人 Agent「${item.sourceLabel}」的委托\n\n${item.text}` : item.text
-        const input = { requestId: item.dispatchId, prompt }
+        let input: z.infer<typeof queuedPromptSchema> = { requestId: item.dispatchId, prompt }
         if (item.destination) {
           if (remoteRoomKey) {
             // Re-addressing a busy remote room member interrupts its prior room turn cleanly, matching local chat rooms.
@@ -9287,6 +9419,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               if (res) await cancelTask(caller, item.destination, {}, res).catch(() => {})
               else await hub!.cancel(item.destination).catch(() => {})
               authorizeDelivery()
+            }
+            const remoteResolved = resolveRoomMemberHarness(caller, item.targetAgentId)
+            await syncRoomMemberSession(caller, item.destination, remoteResolved).catch(() => false)
+            if (remoteResolved.model && hub!.info(remoteResolved.harnessId)?.capabilities.models.owner === 'latch') {
+              input = { ...input, model: remoteResolved.model }
             }
           }
           await sendPrompt(caller, item.destination, input, false, true, {
@@ -9301,35 +9438,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (record && record.confirmedCommand === undefined)
           throw new AppError(409, 'harness-unconfirmed', '请先在这台 Mac 上确认这位 Agent 的 Harness。')
         if (remoteRoomKey) {
-          const harness = hub!.info(harnessId)
-          if (!harness || !hub!.has(harnessId) || harness.status !== 'ready')
-            throw new AppError(409, 'harness-unavailable', harness?.statusMessage ?? `Harness ${harnessId} 当前不可用。`)
-          const mode = harness.modes.includes('agent') ? 'agent' : 'chat'
-          const choice = agentPlans.selection(agent, { mode })
-          const isModeOption = (entry: { configId: string; value: string }) =>
-            entry.configId === MODE_CONFIG_ID
-            || entry.configId === LADDER_MODE
-            || harness.catalogue?.options.some(opt => opt.id === entry.configId && opt.category === 'mode')
-          const modeCatalogueOption = harness.catalogue?.options.find(opt => opt.category === 'mode')
-          const canonicalModeConfigId =
-            harness.capabilities.models.owner === 'latch' ? MODE_CONFIG_ID : (modeCatalogueOption?.id ?? LADDER_MODE)
-          const tierOfMode = (value: string) =>
-            harness.capabilities.models.owner === 'latch'
-              ? builtinMode(value)
-              : (harness.permission?.modeTiers?.[value]?.tier ?? (harness.permission?.modeTiers ? 'never' : undefined))
-          const rawConfig = choice.config ? [...choice.config] : []
-          const pickedMode = modePickOf(rawConfig, harness)
-          const pickedTier = pickedMode !== undefined ? tierOfMode(pickedMode) : undefined
-          const modeAllowed = pickedTier === undefined || modeScopes(pickedTier).every(scope => caller.device.scopes.includes(scope))
-          const resolvedConfig =
-            modeAllowed && pickedMode !== undefined
-              ? [...rawConfig.filter(entry => !isModeOption(entry)), { configId: canonicalModeConfigId, value: pickedMode }]
-              : rawConfig.filter(entry => !isModeOption(entry))
-          const model =
-            choice.model
-            ?? projectDefaultModel(undefined, harnessId)
-            ?? (harness.capabilities.models.owner === 'latch' ? defaultModelRef() : undefined)
-          if (harness.capabilities.models.owner === 'latch' && !model) throw new AppError(409, 'provider-unavailable', '请先配置模型服务。')
+          const resolved = resolveRoomMemberHarness(caller, item.targetAgentId)
+          const mode = hub!.info(resolved.harnessId)?.modes.includes('agent') ? 'agent' : 'chat'
           const workspaceId = agent.defaultProjectId && savedProject(agent.defaultProjectId) ? agent.defaultProjectId : 'default'
           const started = await startPersonSession(
             undefined,
@@ -9337,9 +9447,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             createTaskSchema.parse({
               requestId: item.dispatchId,
               prompt,
-              harnessId,
-              ...(model ? { model } : {}),
-              ...(resolvedConfig.length ? { config: resolvedConfig } : {}),
+              harnessId: resolved.harnessId,
+              ...(resolved.model ? { model: resolved.model } : {}),
+              ...(resolved.config?.length ? { config: resolved.config } : {}),
               workspaceId,
               mode,
             }),

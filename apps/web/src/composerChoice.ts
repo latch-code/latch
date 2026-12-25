@@ -190,6 +190,57 @@ export function draftConfig(
 }
 
 /**
+ * Drops model-following picks (`thought_level`, `model_config`) that no longer apply after switching models: options
+ * the newly chosen model is known not to offer, or all model-following picks when switching to a model whose options
+ * have not been read yet. Leaves untouched drafts whose model did not change or whose Harness has no catalogue yet.
+ */
+export function cleanModelPicks(
+  harness: Pick<HarnessInfo, 'catalogue' | 'customModels' | 'serviceOptions'> | undefined,
+  picks: Record<string, string> | undefined,
+  modelChanged: boolean,
+): Record<string, string> | undefined {
+  if (!picks || !modelChanged) return picks
+  const followingIds = new Set<string>()
+  for (const option of harness?.catalogue?.options ?? []) {
+    if (followsModel(option)) followingIds.add(option.id)
+  }
+  for (const entry of harness?.catalogue?.perModel ?? []) {
+    for (const option of entry.options) {
+      if (followsModel(option)) followingIds.add(option.id)
+    }
+  }
+  for (const entry of harness?.serviceOptions ?? []) {
+    for (const option of entry.options) {
+      if (followsModel(option)) followingIds.add(option.id)
+    }
+  }
+  // Fast path: skip `draftConfig` (and its `structuredClone`s) when `picks` holds no model-following keys at all.
+  if (!followingIds.size || !Object.keys(picks).some(key => followingIds.has(key))) return picks
+  const known = draftConfig(harness, picks)
+  if (!known) return picks
+  const next: Record<string, string> = {}
+  let dropped = false
+  for (const [key, value] of Object.entries(picks)) {
+    if (!followingIds.has(key)) {
+      next[key] = value
+      continue
+    }
+    if (
+      !known.thinkingUnknown
+      && offers(
+        known.config.find(option => option.id === key),
+        value,
+      )
+    ) {
+      next[key] = value
+    } else {
+      dropped = true
+    }
+  }
+  return dropped ? next : picks
+}
+
+/**
  * The modes Latch knows a Harness has, as a draft offers them before anything it reported has a mode: a list it read
  * without one, or none at all. The pick is kept as `LADDER_MODE`; the start sets it as whatever mode the agent reports.
  */

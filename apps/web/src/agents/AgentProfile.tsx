@@ -33,6 +33,7 @@ import {
   PlusGlyph,
 } from '@latch-code/ui'
 import { newRequestId } from '../core/api.ts'
+import { withStartChoices } from '../composerChoice.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { useLasting } from '../hooks/useMounted.ts'
@@ -287,18 +288,32 @@ export function AgentProfile({
       if (!patch || !canRun || offline || chat?.state !== 'ready') return
       const chatTask = snapshot.tasks.find(item => item.id === chat.sessionId)
       if (!chatTask || chatTask.archived || isActive(chatTask.status)) return
-      if (patch.model !== undefined && shell.current?.summary.id === chat.sessionId) {
-        shell.submission.setOverride(chat.sessionId, saved.model)
+      if (patch.model !== undefined) {
+        shell.submission.setOverride(chat.sessionId, saved.model ?? catalog?.defaults.model)
       }
       const needsAccountMove = patch.harnessId !== undefined && !saved.model && (chatTask.account ?? chatTask.harnessId) !== saved.harnessId
-      if (!needsAccountMove && !(patch.engineOptions !== undefined && saved.engineOptions)) return
+      if (!needsAccountMove && patch.engineOptions === undefined) return
       const targetHarness = catalog?.harnesses.find(item => item.id === saved.harnessId)
       const targetModelOptId = targetHarness?.catalogue?.options.find(item => item.category === 'model')?.id
       const isCurrent = shell.current?.summary.id === chat.sessionId
+      const readLiveConfig = async () => {
+        // Read only the tail page so syncing options never downloads the full transcript of a long-lived chat.
+        const latest = await api<TaskDetail>(`tasks/${encodeURIComponent(chat.sessionId)}?history=tail`)
+        return withStartChoices(latest.config ?? [], latest.startChoices)
+      }
+      const writeLiveConfig = async (configId: string, value: string, account?: string) => {
+        if (isCurrent) {
+          const ok = await Promise.resolve(shell.setConfig(configId, value, account ? { account } : undefined))
+          return ok !== false
+        }
+        await api(`tasks/${encodeURIComponent(chat.sessionId)}/config`, {
+          method: 'POST',
+          body: { requestId: newRequestId(), configId, value, ...(account ? { account } : {}) },
+        })
+        return true
+      }
       try {
-        let targetConfig = isCurrent
-          ? (shell.current?.config ?? [])
-          : ((await api<TaskDetail>(`tasks/${encodeURIComponent(chat.sessionId)}`)).config ?? [])
+        let targetConfig = isCurrent ? withStartChoices(shell.current?.config ?? [], shell.current?.startChoices) : await readLiveConfig()
         let movedAccount = false
         if (needsAccountMove) {
           const modelOption = targetConfig.find(item => item.category === 'model')
@@ -306,39 +321,50 @@ export function AgentProfile({
             const wantedModel =
               saved.engineOptions?.[modelOption.id] ?? (targetModelOptId ? saved.engineOptions?.[targetModelOptId] : undefined) ?? ''
             const value = chatTask.modelRoute !== undefined ? ownChoice(wantedModel) : wantedModel
-            if (isCurrent) {
-              const ok = await Promise.resolve(shell.setConfig(modelOption.id, value, { account: saved.harnessId }))
-              movedAccount = ok !== false
-            } else {
-              await api(`tasks/${encodeURIComponent(chat.sessionId)}/config`, {
-                method: 'POST',
-                body: { requestId: newRequestId(), configId: modelOption.id, value, account: saved.harnessId },
-              })
-              movedAccount = true
-              targetConfig = (await api<TaskDetail>(`tasks/${encodeURIComponent(chat.sessionId)}`)).config ?? targetConfig
+            movedAccount = await writeLiveConfig(modelOption.id, value, saved.harnessId)
+            if (movedAccount) targetConfig = await readLiveConfig()
+          }
+        }
+        // Apply model first so model-specific thinking levels and model_config options refresh before writing them.
+        if (!movedAccount && !saved.model) {
+          const modelOption = targetConfig.find(item => item.category === 'model')
+          if (modelOption) {
+            const explicitModel = saved.engineOptions?.[modelOption.id]
+            const defaultModel = targetHarness?.catalogue?.options.find(
+              item => item.id === modelOption.id || item.category === 'model',
+            )?.currentValue
+            const wantedModel = explicitModel ?? defaultModel
+            const acceptsModel =
+              wantedModel !== undefined
+              && (modelOption.options.length === 0
+                || modelOption.options.some(item => item.value === wantedModel)
+                || Boolean(explicitModel && targetHarness?.customModels?.includes(explicitModel)))
+            if (acceptsModel && modelOption.currentValue !== wantedModel) {
+              const changed = await writeLiveConfig(modelOption.id, wantedModel)
+              if (changed) targetConfig = await readLiveConfig()
             }
           }
         }
-        if (saved.engineOptions) {
-          for (const [configId, nextVal] of Object.entries(saved.engineOptions)) {
-            const option =
-              configId === LADDER_MODE
-                ? targetConfig.find(item => item.category === 'mode')
-                : targetConfig.find(item => item.id === configId)
-            if (!option) continue
-            if (movedAccount && option.category === 'model') continue
-            if (option.category !== 'model' && option.options.length > 0 && !option.options.some(item => item.value === nextVal)) continue
-            const shouldWrite = option.currentValue !== nextVal || (movedAccount && option.category === 'thought_level')
-            if (!shouldWrite) continue
-            if (isCurrent) {
-              await Promise.resolve(shell.setConfig(option.id, nextVal))
-            } else {
-              await api(`tasks/${encodeURIComponent(chat.sessionId)}/config`, {
-                method: 'POST',
-                body: { requestId: newRequestId(), configId: option.id, value: nextVal },
-              })
-            }
-          }
+        const activeModel = targetConfig.find(item => item.category === 'model')?.currentValue
+        const catalogueModel = targetHarness?.catalogue?.options.find(item => item.category === 'model')?.currentValue
+        for (const option of targetConfig) {
+          if (option.category === 'model') continue
+          const isMode = option.category === 'mode'
+          const explicit = isMode
+            ? (saved.engineOptions?.[option.id] ?? saved.engineOptions?.[LADDER_MODE])
+            : saved.engineOptions?.[option.id]
+          const defaultVal = isMode
+            ? (targetHarness?.permission?.startMode
+              ?? targetHarness?.catalogue?.options.find(item => item.category === 'mode')?.currentValue)
+            : activeModel === catalogueModel
+              ? targetHarness?.catalogue?.options.find(item => item.id === option.id)?.currentValue
+              : undefined
+          const wanted = explicit ?? defaultVal
+          if (wanted === undefined) continue
+          if (option.options.length > 0 && !option.options.some(item => item.value === wanted)) continue
+          const shouldWrite = option.currentValue !== wanted || (movedAccount && option.category === 'thought_level')
+          if (!shouldWrite) continue
+          await writeLiveConfig(option.id, wanted)
         }
         if (!isCurrent) void refreshShell()
       } catch {
