@@ -1,15 +1,16 @@
 import { posix } from 'node:path'
 import { isMap, isScalar, isSeq, parseDocument } from 'yaml'
-import { checkDocHygiene } from './doc-hygiene.ts'
+import { checkDocHygiene, isTrackedDoc } from './doc-hygiene.ts'
 import type { Change, Repository } from './repository.ts'
 
 /**
- * Size limits for the agent instructions, in UTF-8 bytes. Codex joins the AGENTS.md files on the path from the
- * repository root to its working directory and silently drops whatever exceeds 32 KiB, so every such path stays well
- * below that, and the root leaves room for two levels of project instructions under it. Chinese text takes three bytes
- * a character, which is why the limits are bytes, not lines.
+ * Size limits for agent instructions and cold-memory docs, in UTF-8 bytes.
+ * - Codex joins `AGENTS.md` files on the path from root to working directory and drops past 32 KiB, so `root`, `project`
+ *   and `path` stay well below that.
+ * - `doc` caps every tracked Markdown file under `docs/` below a single 46,080-byte agent `read_file` window so no
+ *   reference document forces multi-chunk pagination or cross-domain context rot.
  */
-export const BUDGET = { root: 16 * 1024, project: 4 * 1024, path: 24 * 1024 } as const
+export const BUDGET = { root: 16 * 1024, project: 4 * 1024, path: 24 * 1024, doc: 44 * 1024 } as const
 
 /** The whole content of a CLAUDE.md next to a project's AGENTS.md: Claude Code reads CLAUDE.md, which imports it. */
 const CLAUDE_IMPORT = '@AGENTS.md\n'
@@ -60,12 +61,12 @@ function parseMarkdown(text: string): MarkdownParts {
     const line = { number: index + 1, text: content }
     const opening = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)/u.exec(content)
     if (fence) {
-      if (opening && opening[1].startsWith(fence.marker) && content.trim() === opening[1]) fence = undefined
+      if (opening && opening[1]!.startsWith(fence.marker) && content.trim() === opening[1]) fence = undefined
       else if (fence.shell) parts.shell.push(line)
       continue
     }
     if (opening) {
-      fence = { marker: opening[1], shell: SHELL_FENCE.test(opening[2] ?? '') }
+      fence = { marker: opening[1]!, shell: SHELL_FENCE.test(opening[2] ?? '') }
       continue
     }
     parts.prose.push(line)
@@ -101,19 +102,24 @@ function codeSpans(text: string): { spans: string[]; rest: string } {
 }
 
 const LINK = /!?\[(?:[^[\]]|\[[^[\]]*\])*\]\(\s*(<[^>]*>|[^\s)]+)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/gu
+const HTML_HREF = /<a\b[^>]*?\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/giu
 
 function markdownLinks(text: string): string[] {
-  return [...text.matchAll(LINK)].map(match => match[1].replace(/^<|>$/gu, ''))
+  const targets = [...text.matchAll(LINK)].map(match => match[1]!.replace(/^<|>$/gu, ''))
+  for (const match of text.matchAll(HTML_HREF)) {
+    const href = (match[1] ?? match[2] ?? '').trim()
+    if (href !== '') targets.push(href)
+  }
+  return targets
 }
 
-/** Anchors GitHub gives the headings of a Markdown file (github-slugger): lower case, punctuation removed, spaces to `-`. */
-export function headingAnchors(text: string): Set<string> {
+function anchorsFromParts(parts: MarkdownParts): Set<string> {
   const anchors = new Set<string>()
   const counts = new Map<string, number>()
-  for (const { text: line } of parseMarkdown(text).prose) {
+  for (const { text: line } of parts.prose) {
     const heading = /^ {0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/u.exec(line)
     if (!heading) continue
-    const plain = heading[1]
+    const plain = heading[1]!
       .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, '$1')
       .replace(/`+([^`]*)`+/gu, '$1')
       .replace(/\*/gu, '')
@@ -129,13 +135,18 @@ export function headingAnchors(text: string): Set<string> {
   return anchors
 }
 
+/** Anchors GitHub gives the headings of a Markdown file (github-slugger): lower case, punctuation removed, spaces to `-`. */
+export function headingAnchors(text: string): Set<string> {
+  return anchorsFromParts(parseMarkdown(text))
+}
+
 /** `a/{b,c}.ts` → `a/b.ts`, `a/c.ts`; several groups expand in turn. */
 function expandBraces(token: string): string[] {
   const match = /\{([^{}]*)\}/u.exec(token)
   if (!match) return [token]
   const head = token.slice(0, match.index)
   const tail = token.slice(match.index + match[0].length)
-  return match[1].split(',').flatMap(choice => expandBraces(`${head}${choice}${tail}`))
+  return match[1]!.split(',').flatMap(choice => expandBraces(`${head}${choice}${tail}`))
 }
 
 /** Whitespace and CJK punctuation separate the words of a code span or a shell line. */
@@ -179,35 +190,47 @@ export interface DocSources {
   sources: string[]
 }
 
-/** The front matter of every `docs/*.md`: `description` and `sources`, which `pnpm docs:affected` reads. */
+function parseDocFrontmatter(path: string, parts: MarkdownParts, repo: Repository): { doc?: DocSources; problems: string[] } {
+  const problems: string[] = []
+  const { frontmatter } = parts
+  if (frontmatter === undefined) {
+    problems.push(`${path}：缺少开头的 front matter（description 与 sources）`)
+    return { problems }
+  }
+  const document = parseDocument(frontmatter)
+  const description = isMap(document.contents) ? document.get('description') : undefined
+  const list = isMap(document.contents) ? document.get('sources', true) : undefined
+  const sources = isSeq(list) ? list.items.map(item => (isScalar(item) && typeof item.value === 'string' ? item.value : '')) : []
+  if (document.errors.length > 0) problems.push(`${path}：front matter 无法解析（${document.errors[0]!.message}）`)
+  if (typeof description !== 'string' || description.trim() === '') problems.push(`${path}：front matter 缺少 description`)
+  if (sources.length === 0) problems.push(`${path}：front matter 的 sources 应为非空的路径列表`)
+  for (const source of sources) {
+    const normalized = source === '' ? undefined : inside('.', source)
+    if (normalized === undefined || (!repo.files.has(normalized) && !repo.dirs.has(normalized)))
+      problems.push(`${path}：sources 中的 ${JSON.stringify(source)} 不存在`)
+  }
+  return {
+    doc: { path, description: typeof description === 'string' ? description : '', sources: sources.filter(source => source !== '') },
+    problems,
+  }
+}
+
+/** The front matter of every tracked Markdown file under `docs/`: `description` and `sources`, which `pnpm docs:affected` reads. */
 export async function readDocSources(repo: Repository): Promise<{ docs: DocSources[]; problems: string[] }> {
+  const paths = [...repo.files].filter(isTrackedDoc).toSorted()
+  const contents = await Promise.all(paths.map(path => repo.read(path)))
   const docs: DocSources[] = []
   const problems: string[] = []
-  for (const path of [...repo.files].filter(file => /^docs\/[^/]+\.md$/u.test(file)).toSorted()) {
-    const { frontmatter } = parseMarkdown(await repo.read(path))
-    if (frontmatter === undefined) {
-      problems.push(`${path}：缺少开头的 front matter（description 与 sources）`)
-      continue
-    }
-    const document = parseDocument(frontmatter)
-    const description = isMap(document.contents) ? document.get('description') : undefined
-    const list = isMap(document.contents) ? document.get('sources', true) : undefined
-    const sources = isSeq(list) ? list.items.map(item => (isScalar(item) && typeof item.value === 'string' ? item.value : '')) : []
-    if (document.errors.length > 0) problems.push(`${path}：front matter 无法解析（${document.errors[0].message}）`)
-    if (typeof description !== 'string' || description.trim() === '') problems.push(`${path}：front matter 缺少 description`)
-    if (sources.length === 0) problems.push(`${path}：front matter 的 sources 应为非空的路径列表`)
-    for (const source of sources) {
-      const normalized = source === '' ? undefined : inside('.', source)
-      if (normalized === undefined || (!repo.files.has(normalized) && !repo.dirs.has(normalized)))
-        problems.push(`${path}：sources 中的 ${JSON.stringify(source)} 不存在`)
-    }
-    docs.push({ path, description: typeof description === 'string' ? description : '', sources: sources.filter(source => source !== '') })
-  }
+  paths.forEach((path, index) => {
+    const parsed = parseDocFrontmatter(path, parseMarkdown(contents[index]!), repo)
+    if (parsed.doc) docs.push(parsed.doc)
+    problems.push(...parsed.problems)
+  })
   return { docs, problems }
 }
 
 /** Compares `.claude/skills` with `.agents/skills`: one link per skill, nothing else. */
-async function skillProblems(repo: Repository): Promise<string[]> {
+async function skillProblems(repo: Repository, parsedOf: (path: string) => Promise<MarkdownParts>): Promise<string[]> {
   const problems: string[] = []
   const skills = [...repo.dirs].filter(dir => directory(dir) === SKILLS_DIR).toSorted()
   for (const dir of skills) {
@@ -217,7 +240,7 @@ async function skillProblems(repo: Repository): Promise<string[]> {
       problems.push(`${dir}：缺少 SKILL.md`)
       continue
     }
-    const { frontmatter } = parseMarkdown(await repo.read(file))
+    const { frontmatter } = await parsedOf(file)
     const document = frontmatter === undefined ? undefined : parseDocument(frontmatter)
     const field = (key: string): unknown => (document && isMap(document.contents) ? document.get(key) : undefined)
     if (field('name') !== name) problems.push(`${file}：front matter 的 name 应为目录名 ${name}`)
@@ -250,23 +273,32 @@ interface Finder {
 }
 
 function finder(repo: Repository): Finder {
-  const all = [...repo.files, ...repo.dirs]
+  const byBasename = new Map<string, string[]>()
+  for (const path of [...repo.files, ...repo.dirs]) {
+    const base = posix.basename(path)
+    let bucket = byBasename.get(base)
+    if (!bucket) byBasename.set(base, (bucket = []))
+    bucket.push(path)
+  }
   const exists = (path: string) => path === '.' || repo.files.has(path) || repo.dirs.has(path)
   return {
     exists,
     resolve(base, token) {
       for (const candidate of [inside(base, token), inside('.', token)]) if (candidate !== undefined && exists(candidate)) return candidate
-      const suffix = `/${token.replace(/\/$/u, '')}`
-      return all.find(path => path.endsWith(suffix))
+      const trimmed = token.replace(/\/$/u, '')
+      const suffix = `/${trimmed}`
+      const candidates = byBasename.get(posix.basename(trimmed))
+      return candidates?.find(path => path.endsWith(suffix))
     },
   }
 }
 
 async function packageNames(repo: Repository): Promise<Set<string>> {
+  const manifests = [...repo.files].filter(file => posix.basename(file) === 'package.json')
+  const contents = await Promise.all(manifests.map(file => repo.read(file)))
   const names = new Set<string>()
-  for (const file of repo.files) {
-    if (posix.basename(file) !== 'package.json') continue
-    const manifest: unknown = JSON.parse(await repo.read(file))
+  for (const raw of contents) {
+    const manifest: unknown = JSON.parse(raw)
     if (typeof manifest !== 'object' || manifest === null) continue
     if ('name' in manifest && typeof manifest.name === 'string') names.add(manifest.name)
     for (const [field, deps] of Object.entries(manifest)) {
@@ -282,9 +314,17 @@ export async function checkAgentDocs(repo: Repository, options: CheckOptions = {
   const problems: string[] = []
   const find = finder(repo)
   const markdown = [...repo.files].filter(file => file.endsWith('.md')).toSorted()
-  const texts = new Map<string, string>()
-  for (const file of markdown) texts.set(file, await repo.read(file))
+  const loaded = await Promise.all(markdown.map(file => repo.read(file)))
+  const texts = new Map<string, string>(markdown.map((file, index) => [file, loaded[index]!]))
   const text = (file: string) => texts.get(file) ?? ''
+  const parsedCache = new Map<string, MarkdownParts>()
+  const parsedSync = (file: string): MarkdownParts => {
+    let parts = parsedCache.get(file)
+    if (!parts) parsedCache.set(file, (parts = parseMarkdown(text(file))))
+    return parts
+  }
+  const parsedAsync = async (file: string): Promise<MarkdownParts> =>
+    texts.has(file) ? parsedSync(file) : parseMarkdown(await repo.read(file))
 
   // AGENTS.md and CLAUDE.md come in pairs.
   const agents = markdown.filter(file => posix.basename(file) === 'AGENTS.md')
@@ -312,24 +352,28 @@ export async function checkAgentDocs(repo: Repository, options: CheckOptions = {
     if (total > BUDGET.path)
       problems.push(`${file}：从仓库根到这里的 AGENTS.md 合计 ${total} 字节（${chain.join(' → ')}），超过 ${BUDGET.path} 字节`)
   }
-
-  // The root map names every workspace project.
-  const root = text('AGENTS.md')
-  for (const dir of options.projects ?? []) {
-    if (dir === '.') continue
-    if (!codeSpansOf(root).some(span => span.replace(/\/$/u, '') === dir))
-      problems.push(`AGENTS.md：代码地图没有列出 workspace 项目 \`${dir}/\``)
+  for (const file of markdown.filter(isTrackedDoc)) {
+    const size = bytes(text(file))
+    if (size > BUDGET.doc)
+      problems.push(`${file}：${size} 字节，超过单篇文档上限 ${BUDGET.doc} 字节；按主题拆入 docs/<领域>/ 子文档并保留索引链接`)
   }
 
-  // Links in every Markdown file.
+  // The root map names every workspace project.
+  const rootDirs = new Set(codeSpansOf(parsedSync('AGENTS.md')).map(span => span.replace(/\/$/u, '')))
+  for (const dir of options.projects ?? []) {
+    if (dir === '.') continue
+    if (!rootDirs.has(dir)) problems.push(`AGENTS.md：代码地图没有列出 workspace 项目 \`${dir}/\``)
+  }
+
+  // Links (both Markdown `[text](target)` and HTML `<a href="target">`) in every Markdown file.
   const anchors = new Map<string, Set<string>>()
   const anchorsOf = (file: string) => {
     let set = anchors.get(file)
-    if (!set) anchors.set(file, (set = headingAnchors(text(file))))
+    if (!set) anchors.set(file, (set = anchorsFromParts(parsedSync(file))))
     return set
   }
   for (const file of markdown) {
-    for (const { number, text: line } of parseMarkdown(text(file)).prose) {
+    for (const { number, text: line } of parsedSync(file).prose) {
       for (const target of markdownLinks(codeSpans(line).rest)) {
         if (/^[a-z][a-z0-9+.-]*:/iu.test(target)) continue
         const [path = '', anchor] = target.split('#', 2)
@@ -350,13 +394,13 @@ export async function checkAgentDocs(repo: Repository, options: CheckOptions = {
   const unresolved: Array<{ where: string; token: string; candidates: string[] }> = []
   for (const file of markdown.filter(isAgentDoc)) {
     const base = directory(file)
-    const parts = parseMarkdown(text(file))
+    const parts = parsedSync(file)
     const tokens: Array<{ number: number; token: string }> = []
     for (const { number, text: line } of parts.prose) {
       for (const span of codeSpans(line).spans) {
         const test = TEST_REFERENCE.exec(span.trim())
         if (test) {
-          const problem = await testProblem(repo, base, test[1], test[2])
+          const problem = await testProblem(repo, base, test[1]!, test[2]!)
           if (problem) problems.push(`${file}:${number}：${problem}`)
           continue
         }
@@ -373,7 +417,7 @@ export async function checkAgentDocs(repo: Repository, options: CheckOptions = {
             unresolved.push({ where: `${file}:${number}`, token: path, candidates: [path] })
           continue
         }
-        const first = path.split('/')[0]
+        const first = path.split('/')[0]!
         if (packages.has(first)) continue
         const firstExists = [inside(base, first), inside('.', first)].some(candidate => candidate !== undefined && find.exists(candidate))
         if (!firstExists && !PATH_EXTENSION.test(path)) continue
@@ -390,7 +434,9 @@ export async function checkAgentDocs(repo: Repository, options: CheckOptions = {
     problems.push(`${item.where}：\`${item.token}\` 在仓库中不存在`)
   }
 
-  problems.push(...(await skillProblems(repo)), ...(await readDocSources(repo)).problems, ...(await checkDocHygiene(repo)))
+  const docFrontmatterProblems = markdown.filter(isTrackedDoc).flatMap(path => parseDocFrontmatter(path, parsedSync(path), repo).problems)
+  const [skills, hygiene] = await Promise.all([skillProblems(repo, parsedAsync), checkDocHygiene(repo)])
+  problems.push(...skills, ...docFrontmatterProblems, ...hygiene)
   return problems
 }
 
@@ -402,8 +448,8 @@ function safeDecode(text: string): string {
   }
 }
 
-function codeSpansOf(text: string): string[] {
-  return parseMarkdown(text).prose.flatMap(line => codeSpans(line.text).spans)
+function codeSpansOf(parts: MarkdownParts): string[] {
+  return parts.prose.flatMap(line => codeSpans(line.text).spans)
 }
 
 /**
@@ -436,9 +482,9 @@ export interface AffectedDoc {
 }
 
 /**
- * Documents a change may call for updating: each `docs/*.md` whose `sources` contain a changed path, and the AGENTS.md
- * of every directory above a changed file. The root AGENTS.md lists directories, so it is a candidate only when
- * directories appear or disappear.
+ * Documents a change may call for updating: each tracked doc under `docs/` whose `sources` contain a changed non-agent-doc
+ * path, and the AGENTS.md of every directory above a changed file. The root AGENTS.md lists directories, so it is a
+ * candidate only when directories appear or disappear.
  */
 export function affectedDocs(
   docs: readonly DocSources[],
@@ -447,6 +493,7 @@ export function affectedDocs(
   directories: { added: readonly string[]; removed: readonly string[] } = { added: [], removed: [] },
 ): AffectedDoc[] {
   const paths = [...new Set(changes.flatMap(change => [change.path, ...(change.from ? [change.from] : [])]))]
+  const codeAndDocPaths = paths.filter(path => !isAgentDoc(path))
   const edited = new Set(changes.map(change => change.path))
   const result = new Map<string, Set<string>>()
   const add = (doc: string, path: string) => {
@@ -455,7 +502,7 @@ export function affectedDocs(
     set.add(path)
     result.set(doc, set)
   }
-  for (const doc of docs) for (const path of paths) if (doc.sources.some(source => covers(source, path))) add(doc.path, path)
+  for (const doc of docs) for (const path of codeAndDocPaths) if (doc.sources.some(source => covers(source, path))) add(doc.path, path)
   for (const agent of agents) {
     const dir = directory(agent)
     if (dir === '.') continue

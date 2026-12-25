@@ -1,28 +1,20 @@
 # @latch-code/core
 
-`src/` 下有 Cordis 注册表 `registry.ts`、Standard 执行循环 `runtime.ts`（单会话按需复制）、面板校验 `ui-panels.ts`、每会话一文件的 `store.ts`（布局与迁移见 `node-kit/session-files.ts`）。Host/Harness 共用 `./node-kit` 的摘要、落盘、脱敏与运行计时。`./file-tracking` 供 Driver 共用运行文件观察生命周期。Host 负责组合与 Harness 路由。
+| 路径 | 职责 |
+| --- | --- |
+| `src/registry.ts` | Cordis 插件生命周期封装、能力冲突拦截、运行/传输租约与分阶段热替换 |
+| `src/runtime.ts`、`src/permission-modes.ts`、`src/run-end.ts`、`src/request-context.ts` | `standard` 模型工具循环、风险审批衔接、引导注入与回合结算 |
+| `src/store.ts`、`src/file-tracking.ts`、`src/ui-panels.ts` | 每会话单文件存储、运行期文件观察生命周期、技能与 UI 面板校验 |
+| `src/node-kit/` | 零外部依赖的 `canonicalJson`、`sha256Hex`、原子写入、会话文件布局与 `redactSecrets` |
 
-运行环境 node；只用 `@latch-code/protocol`、`@latch-code/sdk`、`cordis` 与 `zod`。`tsconfig.core.json` 开启 `erasableSyntaxOnly`。
+## 不可由静态检查替代的不变量
 
-不变量：
+- **Cordis 闸门与两类租约**：升级 `cordis` 前必须用 `tests/registry.test.ts` 验证逆序清理、异常汇总与热替换。运行租约经 `retire()` 禁新并等在途释放后清理；长连接传输租约必须先置失效并主动触发关闭，再等真实 `release` 卸载，不能变成无法停用的永久租约。
+- **轻量 `./node-kit` 与安全编码**：`src/node-kit/` 会被 Vite 经 Node 类型剥离直接加载，绝不能拉入注册表或 `cordis`。新增秘密格式同步补充 `redactSecrets` 与 `containsSecret`；改 `canonicalJson` 须同步共享安全编码清单。
+- **回合快照隔离与风险兜底**：技能与 `pluginIds` 在回合租约中复制固定（带 `expectedRevisions` 时同步核对 Provider 与插件修订），热替换不影响已开始的回合；Agent 指令与记忆仅当轮内存传递、不落历史，带 `personal` 的旧会话拒发新轮（409 `session-read-only`）。未分级工具与分级抛错一律按 R2 兜底；附件只存引用，仅对声明 `vision` 的模型按需读字节传图，不写 base64 进快照。
+- **工作区复验与受限工具**：会话创建时冻结项目文件夹，每次输入与审批前重验否则报 409 `workspace-changed`。记忆/定时提议在接触外部输入、R2 或无人值守时标 `external`；`teamPlanning` 只暴露 `propose_todos`，`teamFileEdits` 逐次复核 Host 授权只放行指定 R1 文件工具。
 
-- 只有 `src/registry.ts` 和 `tests/registry.test.ts` 导入 `cordis`。升级前用该契约测试验证逆序清理、失败汇总、租约与替换。
-- `src/node-kit/` 只导入 `node:` 模块与本目录文件（`.oxlintrc.json`）：`apps/web/vite.config.ts` 经 `host-state.ts` 让 Node 只剥离类型加载它，导入它也不会带出注册表或 Cordis。
-- 交互视图只提示本轮可用的工具。技能在激活时复制、在运行租约中固定，并随输入持久化；替换不改变已开始的一轮。技能与两种界面共享包生命周期，客户端模块只发布元数据与摘要，源码经认证单独读取（`tests/skills.test.ts`、`tests/ui-panels.test.ts`）。
-- Host 分级，抛错按 R2（`tests/runtime.test.ts`）。
-- 会话创建时固定文件夹，`cwd` 必须是项目主文件夹，其余也须属于项目。输入、审批前重验，否则 409 `workspace-changed`。
-- 新秘密格式补 `redactSecrets`。凭据格式供 `containsSecret` 检查，携带它的 Cookie、头、URL 参数与 userinfo 规则只用于日志。改 `canonicalJson` 前读根「共享安全编码」。
-- 首条消息引用会话时，提交前绑定授权，重试核对摘要。
-- 引导随工具批次后的下一步发出。仅显式 `maxSteps` 限整轮。正文首片即报，同批合并。
-- 改冻结行用 `editableMessage`。步骤清单随所属轮完整保存。
-- 附件历史只持久化引用；每轮经注入的 `readAttachment` 读取并核对字节，图片必须由所选模型明确声明 vision，绝不把 base64 写入快照。
-- 工具结果按最终请求计量，限量保存字节数、纳入状态和来源引用。引用不发给模型。查项目标外部来源。
-- 文件产物只记运行期间的观察。保存创建证据和漏记原因，晚到结算只更新原消息。范围与预算见 ARCHITECTURE。
-- `propose_memory`、`propose_schedule` 与只读的 `recall_memory` 需 `proposals` 和 Host 回调，文字委托关闭，普通只对话可用，不分级。提议待人保存，上次清空以来有 R2、外部输入或记忆，或本轮无人值守时标外部（`tests/{propose,recall}-memory.test.ts`）。
-- `teamPlanning` 只读本轮输入和指引，只给 `propose_todos`，保留历史和外部标记。运行时填组大小和消息 ID，Host 授权。无人值守轮次须有 `teamReview` 与名单才给带队工具。
-- `teamFileEdits` 逐次复核 Host 授权，只放行指定 R1 文件工具。手动选 `plan` 或 `ask` 撤下成员资格。
-- Agent 的说明与记忆只在本轮 Run 传递，不进入持久历史；带 `personal` 的旧会话拒绝新一轮（409 `session-read-only`）；显式 pluginIds 同时约束工具展示与实际分发，缺选中的插件就拒绝；带 expectedRevisions 的租约还要同步核对实际 Provider 与完整插件修订。
-- `retire()` 先禁止新租约，旧代等真实释放后清理。自定义插件收紧与旧停用接口的区别见 [PLUGIN-DEVELOPMENT.md](../../docs/PLUGIN-DEVELOPMENT.md#插件对象与生命周期)。
-- 传输租约先失效并关闭，再等真实 release 才卸载；不能把永久监听变成无法停用的普通运行租约。见 [TRANSPORT-PLUGINS.md](../../docs/TRANSPORT-PLUGINS.md)。
+## 按需参考
 
-测试在根 `tests/`（`pnpm test --project latch`）；要跑什么按 `pnpm check -- --plan`。见 [STREAMING](../../docs/STREAMING.md)、[插件生命周期](../../docs/PLUGIN-DEVELOPMENT.md)。
+- 插件租约、风险分级与传输驱动：[PLUGIN-DEVELOPMENT.md](../../docs/PLUGIN-DEVELOPMENT.md)、[TRANSPORT-PLUGINS.md](../../docs/TRANSPORT-PLUGINS.md)
+- Standard 循环、单会话存储与共享编码：[Standard 的会话与运行](../../docs/architecture/routing-and-sessions.md#standard-的会话与运行)、[持久化与恢复](../../docs/architecture/persistence-and-api.md#持久化与恢复)、[共享安全编码](../../docs/ARCHITECTURE.md#4-新增或修改跨进程--多端共享安全编码)

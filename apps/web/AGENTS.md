@@ -1,43 +1,23 @@
 # @latch-code/web
 
-`dist/web` → `/link/`。
+浏览器与桌面端共用页面，构建到 `dist/web` 并挂载于 `/link/`。界面见 [DESIGN.md](../../docs/DESIGN.md)，流同步见 [STREAMING.md](../../docs/STREAMING.md)。
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/core/` | API、流、阅读、权限、确认、桌面桥 |
-| `src/shell/` | 路由、跨机侧栏、成员/子 Agent |
-| `src/agents/` | 群内预览/审批、飞书分组、派发协作 |
-| `src/{handoffs,conversation}/` | 交接与会话审查 |
-| `src/markdown/` | 流式 Markdown |
-| `src/` | `main.tsx` → `App.tsx` → `shell/AppShell.tsx` |
-| `index.html`、`public/`、`vite.config.ts` | 入口与恢复页 |
-| `test/` | 单测 |
+| `src/core/` | API、事件流、版本门禁、阅读位置、权限展示与桌面桥（不含布局） |
+| `src/shell/`、`src/handoffs/` | 路由、顶栏、通知中心、跨机侧栏树与云电脑交接 |
+| `src/composer/`、`src/conversation/` | 输入框、模型与权限面板、审批提问抽屉、对话回合 |
+| `src/agents/`、`src/teams/`、`src/board/` | 我的 Agent 与聊天室、团队分工图、五列看板 |
+| `src/markdown/`、`src/preview/` | 流式 Markdown 与隔离文件预览（见 `src/preview/AGENTS.md`） |
+| `index.html`、`public/`、`test/` | 入口、`public/recovery.js` 首帧恢复、品牌许可与单测 |
 
-禁 Node。Host/core/testkit 限测试。
+## 不可由静态检查替代的不变量
 
-- `src/core/` 限同目录、`react`、`@latch-code/protocol`，禁布局。
-- 按段收起留插话，异常单列展开。子 Agent 分批，宽屏固定导航。失败命令单行。执行才动。滚动限 `useReadingPosition`，锚 `data-message-id`。刻度独滚，与待办用 `reveal`。换 Harness 分段读历史，撤权即清。
-- 预览限授权句柄，媒体原地看，项目不借会话。树懒加载。不透明框与可信插件分开。`src/preview/AGENTS.md`。
-- 插件面板随会话清理，可信代码无隔离，`compose` 只追加草稿。创造草稿独立于目录，重试保留模式。
-- 市场随插件启停，iOS 不挂；查源暂存限本机完整管理设备；安装审阅绑两版，成功留原窗，未知写绑 Host、设备。
-- `securityCopy.ts` 按码报错，拒收才报未发。
-- `permissions.ts` 仅展示，Host 核权。静默换流。区分断流和同步失败，重连核对。
-- 本机只按 `isLocalListener`，[回环浏览器算远程](../../docs/ARCHITECTURE.md#安全模型概览)。缺邀请或已用完须重邀。
-- 回复只链 http(s)、mailto，路径标记无 href。
-- `withConfirmation` 在[原处](../../docs/DESIGN.md#设备与权限)反馈。未知留原请求，确认后解锁设置；[换权限](../../docs/STREAMING.md#会话设置的写入)成功再发。
-- 草稿存文字和新会话引用 ID，疑似凭据留内存，摘录需 `all`。删会话/撤权/退出清空。失效项目留稿。建群原号重试。
-- 拖入归当前草稿，报错可关。`largeFiles` 分片上传，按需预览。
-- 用 `@latch-code/ui` 令牌、层、原语；对话与看板分列滚动。
-- 图标 `src/assets/brands/`，许可 `public/licenses/brands/`，用 `?no-inline`。草稿按账号 Harness ID 预取，会话随执行账号。
-- 读 `HarnessInfo.capabilities` 与 `level`，不判 Driver；共享编码与 Host、测试向量一致。
-- 侧栏按设备排项目，旧会话用主目录；活跃按本轮开始时间排。
-- 项目菜单仅新会话、编辑；会话冻结目录；可见时每 30 秒按 Host 的 `checkedOut` 分类（GIT-REVIEW）。
-- `folders.protocolVersion === 1`。缺听写重开。界面及登录指引绑 `HostScope`，用 `useApi()`，跨机限 `registry.show`，设置离线不回落，远端插件不进主上下文。
-- 头像 URL 末次释放即收。计量同 Host。拖入引用整删不补，输出勾选。先读再补，重读留锚，新消息淡入。派发按快照、目标去重定位，批审限原项。
-- 分工绑原文，确认列收件人，偏好不授权。删会话勾选才清临时产物，过期重选。
-- 设置留草稿、授权读回/准备原号；终端按需挂载保活，可删摘录。壳层原样重试未知写，接入离页不跳转，自行组队限本条。ProfileLayer 跨断点只移容器，保留实例，失去 `view`/`all` 即卸载。
-- [排队](../../docs/DESIGN.md#后续输入托盘)先收起，绑上传者，按能力引导，未知用原号。裸@、/ 不预选，@@ 会话。私聊回执指原轮，旁问原处写，转聊、异步选项填稿。粘贴替换选区。
-- [Slash](../../docs/HARNESSES.md#会话命令) 透传，区分未报与空表；技能只补全，pi 限开头。替换 `/btw` 须确认；PR 摘录只追加草稿。
-- 独立环境带 `--dev`。安全界面锁色。设置与安全模式同页共享 Host/设备外观未知写（CUSTOMIZATION）。
+- **权限门控与多机隔离。** `src/core/permissions.ts` 仅控制显隐，授权全由 Host 裁决；本机只认 `isLocalListener`（回环浏览器算远程设备，见 [安全模型概览](../../docs/ARCHITECTURE.md#安全模型概览)）。跨电脑请求绑定 `HostScope` 与 `useApi()`，离线不回落读本机，远端插件不进主上下文。错误经 `src/core/securityCopy.ts` 分流，安全错误码绝不拼接 Host 原文。
+- **流收敛与阅读位置。** 对话 `scrollTop` 只由 `useReadingPosition` 写入并以 `data-message-id` 锚定；切会话复用容器与编辑器，长会话走[分段读取历史](../../docs/STREAMING.md#分段读取历史)补页；工作过程按段折叠，待审批、失败、结果未知与子 Agent 单列。内存缓存与草稿（疑似凭据与非 `all` 设备的私有草稿仅驻内存）在实例、设备、权限变化或退出时即刻清空。
+- **幂等写入与输入。** 发送、审批、取消、[排队](../../docs/design/conversation-and-composer.md#后续输入托盘)与交接均带持久 `requestId`，结果未知保留原请求核对、重试或放弃；[切换权限](../../docs/streaming/turns-and-approvals.md#会话设置的写入)须等换档确认后再发；本机确认经 `withConfirmation` 在[原处反馈](../../docs/design/devices-and-search.md#设备与权限)。输入 `@` 或 `/` 不预选候选，`@@` 专搜会话；插件面板无沙箱隔离，`compose` 只追加草稿不自动发送。
+- **安全渲染与图标。** 回复不执行原始 HTML，仅放行 `http(s)` 与 `mailto` 外链，路径渲染为无 `href` 标记；安全面标 `data-secure`。品牌图标置于 `src/assets/brands/` 并以 `?no-inline` 导入，许可存于 `public/licenses/brands/`。
 
-DESIGN 恢复页、模拟器首帧，HARNESSES 预取，STREAMING 缓存和首轮。
+## 按需参考
+
+- [布局与壳层](../../docs/design/layout-and-shell.md) · [对话与输入框](../../docs/design/conversation-and-composer.md) · [客户端与原生流](../../docs/streaming/clients-and-native.md) · [阅读位置与渲染安全](../../docs/streaming/reading-and-rendering.md)

@@ -1,15 +1,25 @@
-import { createHash } from 'node:crypto'
+import { hash } from 'node:crypto'
 import type { Repository } from './repository.ts'
 
 /** A local-only directory: git ignores it, so `repo.files` lists a path in it only after `git add -f` or a lost ignore line. */
-const LOCAL_DIR = 'docs/security'
+export const LOCAL_DIR = 'docs/security'
 const LOCAL_IGNORE_LINE = `/${LOCAL_DIR}/`
 
-/** The mechanism documents. A new one joins this list on purpose, so that other kinds of writing do not arrive by file name. */
-const DOCUMENTS: ReadonlySet<string> = new Set(
+/** Whether `path` is a tracked Markdown mechanism/guide document under `docs/` (excluding the local-only `docs/security/`). */
+export function isTrackedDoc(path: string): boolean {
+  return path.startsWith('docs/') && !path.startsWith(`${LOCAL_DIR}/`) && path.endsWith('.md')
+}
+
+/**
+ * Tracked mechanism and guide documents under `docs/`. Top-level files act as domain hubs and recipes; subdirectory
+ * files hold focused, single-read topic references so agents load only the branch their task touches. A new file joins
+ * this list on purpose so scratch notes or reports never arrive in `docs/` by accident.
+ */
+export const DOCUMENTS: ReadonlySet<string> = new Set(
   [
     'APP-PAGES',
     'ARCHITECTURE',
+    'CLI-INSTALL',
     'CUSTOMIZATION',
     'DESIGN',
     'GIT-REVIEW',
@@ -22,15 +32,41 @@ const DOCUMENTS: ReadonlySet<string> = new Set(
     'TESTING',
     'TRANSPORT-PLUGINS',
     'USAGE',
+    'architecture/agents-and-teams',
+    'architecture/desktop-and-computers',
+    'architecture/host-and-paths',
+    'architecture/persistence-and-api',
+    'architecture/routing-and-sessions',
+    'architecture/security-rules',
+    'design/agents-and-board',
+    'design/conversation-and-composer',
+    'design/devices-and-search',
+    'design/layout-and-shell',
+    'design/primitives-and-components',
+    'harnesses/accounts-and-gateway',
+    'harnesses/claude-and-cursor',
+    'harnesses/codex',
+    'harnesses/pi-and-opencode',
+    'harnesses/sessions-and-mapping',
+    'mcp/mac-and-xcode',
+    'plugins/capabilities-and-services',
+    'plugins/marketplace-and-creation',
+    'streaming/clients-and-native',
+    'streaming/reading-and-rendering',
+    'streaming/turns-and-approvals',
+    'testing/e2e-and-visual',
+    'testing/regression-and-native',
+    'usage/workbench-and-remote',
   ].map(name => `docs/${name}.md`),
 )
+
+/** The root README in each language: `README.md`, `README.en.md`. */
+const README = /^README(?:\.[a-z]{2}(?:-[A-Z]{2})?)?\.md$/u
 
 /**
  * SHA-256 of folded phrases that do not belong in tracked documents. The hashes keep the phrases themselves out of the
  * tree; they can be guessed, so this catches a slip and keeps nothing secret. See `wordHash` for how to add one.
  */
-/** The root README in each language: `README.md`, `README.en.md`. */
-const README = /^README(?:\.[a-z]{2}(?:-[A-Z]{2})?)?\.md$/u
 const BLOCKED_WORDS: ReadonlySet<string> = new Set([
   '0380db97ec507816cb2435f11d56f1bfe151dea2ae25a75859e9b2f0417dda5b',
   'd6eeb57a5f64a9d4b448c6f1c9eb0eda6a0640f0ffd56037b8bfefd9838e77a0',
@@ -52,7 +88,7 @@ const BLOCKED_WORDS: ReadonlySet<string> = new Set([
   'd1c45dd2fc21d63ff5ce66c67eb21dd583d473d90b42d28fa4729ef22920ee7d',
 ])
 
-export const wordHash = (phrase: string): string => createHash('sha256').update(phrase, 'utf8').digest('hex')
+export const wordHash = (phrase: string): string => hash('sha256', phrase, 'hex')
 
 const HAN_RUN = /\p{Script=Han}{2,}/gu
 
@@ -60,11 +96,18 @@ const HAN_RUN = /\p{Script=Han}{2,}/gu
 function phrases(text: string): Set<string> {
   const words = text.toLowerCase().match(/[\p{L}\p{N}_-]+/gu) ?? []
   const found = new Set<string>()
-  words.forEach((word, index) => {
-    found.add(word)
-    for (const length of [2, 3]) if (index + length <= words.length) found.add(words.slice(index, index + length).join(' '))
-    for (const [run] of word.matchAll(HAN_RUN)) for (let at = 0; at + 2 <= run.length; at++) found.add(run.slice(at, at + 2))
-  })
+  for (let index = 0; index < words.length; index++) {
+    const first = words[index]!
+    found.add(first)
+    if (index + 1 < words.length) {
+      const second = words[index + 1]!
+      found.add(`${first} ${second}`)
+      if (index + 2 < words.length) found.add(`${first} ${second} ${words[index + 2]!}`)
+    }
+  }
+  for (const [run] of text.matchAll(HAN_RUN)) {
+    for (let at = 0; at + 2 <= run.length; at++) found.add(run.slice(at, at + 2))
+  }
   return found
 }
 
@@ -81,10 +124,15 @@ export async function checkDocHygiene(repo: Repository, blocked: ReadonlySet<str
 
   const scanned = inDocs.filter(file => !file.startsWith(`${LOCAL_DIR}/`))
   for (const file of repo.files) if (README.test(file) || file === 'AGENTS.md' || file.endsWith('/AGENTS.md')) scanned.push(file)
-  for (const file of scanned.toSorted()) {
-    for (const phrase of phrases(await repo.read(file))) {
-      if (blocked.has(wordHash(phrase))) problems.push(`${file}：含有不应写进仓库的词「${phrase}」`)
+  const ordered = [...new Set(scanned)].toSorted()
+  const contents = await Promise.all(ordered.map(file => repo.read(file)))
+  const verdict = new Map<string, boolean>()
+  ordered.forEach((file, index) => {
+    for (const phrase of phrases(contents[index]!)) {
+      let hit = verdict.get(phrase)
+      if (hit === undefined) verdict.set(phrase, (hit = blocked.has(wordHash(phrase))))
+      if (hit) problems.push(`${file}：含有不应写进仓库的词「${phrase}」`)
     }
-  }
+  })
   return problems
 }

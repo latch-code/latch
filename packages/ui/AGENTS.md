@@ -1,27 +1,16 @@
 # @latch-code/ui
 
-浏览器客户端的设计系统：令牌 `src/tokens.css`、层叠层顺序与原语（`src/*.tsx`，入口 `src/index.ts`；样式在 `src/ui.css`、`base.css`、`styles/`）。Web 先导入 tokens.css 再导入 ui.css。规则见 [docs/DESIGN.md](../../docs/DESIGN.md)「设计令牌」「界面原语」。页面布局在 `apps/web/src/styles/`。
+浏览器与桌面端的设计系统包：提供令牌 `src/tokens.css`、基础样式 `src/base.css`、`src/ui.css`、`src/styles/` 与 `ui-` 前缀原语（入口 `src/index.ts`）。前端须先导入 `tokens.css` 再导入 `ui.css`。设计规则与落地食谱见 [docs/DESIGN.md](../../docs/DESIGN.md)。
 
-运行环境 browser：依赖 React 与 lucide-react（长尾图标），不用其他 workspace 包。
+## 不可由静态检查替代的不变量
 
-不变量：
+- **主题切换与令牌锁。** 切换主题必须调用 `switchTheme` 屏蔽过渡闪烁。新增颜色令牌时，须在系统深色媒体查询与 `data-theme="dark"` 下同步定义，并加入 `src/tokens.css` 末尾对 `[data-secure]`、`[data-lock]` 的 `!important` 锁表；外观自定义只允许写锁表内的 `CUSTOM_TOKENS`（见 [docs/CUSTOMIZATION.md](../../docs/CUSTOMIZATION.md)）。
+- **插件公开契约。** `src/plugins.ts` 定义共享的 `PluginPanelProps` 与控件；`StatusPill` 属于公开插件 API，严禁改名或破坏签名。
+- **无障碍、禁用态与浮层管理。** 原语变体用 `data-*`，状态直接用 ARIA 属性；禁用一律用 `aria-disabled` 保留键盘聚焦与原因提示框并拦截点击；成组单选只留单一 Tab 停靠点。浮层统一经 `pinLayer` 与 `LayerSize` 定位并归还焦点：`Modal` 内部同步关闭不向外回调，浏览器关闭只回调一次且内层不冒泡到外层；卸载使用静态快照淡出，但 `data-secure` 安全面及含密码框、`iframe` 的弹层严禁留快照，安全 `Drawer` 不播动效。
+- **状态纪元与动效。** 原语只呈现真实能力（快捷键 `Kbd` 为无框淡色文字）。`src/status.tsx` 仅让运行转圈旋转且离屏暂停，仅在 `LiveChanges` 纪元不变时对亲眼所见的变化做交叉淡化；`src/motion.tsx` 统一经 `motionAllowed` 判断，折叠高度仅走 CSS 网格行并挂 `hidden="until-found"`，背景画布避让安全面并在可见流式输出时暂停。
 
-- 样式的颜色、阴影、间距、圆角与动效只用令牌；原语可声明几何变量。字号、行高用角色令牌，字重为 400、500、600（`apps/web/test/styles.test.ts`）。工作台两布局和预览共用 `--work-*` 底色。
-- 每种颜色只表达一件事：主色只给主按钮、被勾选的控件、焦点、链接与执行状态；琥珀只表示等你处理与警告；红色只表示真实风险或失败；绿色只给新增行、通过的检查、在线点与短暂的成功对勾。选中行与计数是墨色，琥珀与红色都配文字。内容色板只用在内容里（DESIGN「令牌的类别」）。
-- 深色在系统偏好（页面没有选浅色时）与 `data-theme="dark"` 下各写一份，两份相同，并重写每个含颜色的令牌（`test/tokens.test.ts#gives every colour token a dark value, identical under the system preference and under data-theme`）。换主题经 `switchTheme`，不播放过渡。
-- 层叠层固定为 `tokens, custom, base, ui, app, security`；原语在 ui 层（`test/stylesheet.test.ts`）。安全界面带 `data-secure`，`data-lock` 只取令牌锁；tokens.css 末尾以 `!important` 锁住令牌，新令牌一并加入。自定义只写 `CUSTOM_TOKENS`，须在锁内（`test/tokens.test.ts`，[文档](../../docs/CUSTOMIZATION.md)）。
-- `src/plugins.ts` 定义 `PluginPanelProps`，共享 React 与控件；`StatusPill` 是插件 API，不改名。
-- 原语类名以 `ui-` 开头，变体和尺寸用 `data-*`，状态用 ARIA。禁用用 `aria-disabled`，可聚焦、拦点击。单选组只留一个 Tab 停靠点。弹层置顶，对话框管理并归还焦点，跨断点保留正文与底栏。
-- 浮层只用本包，定位经 `pinLayer`，宽收 `LayerSize`（DESIGN「浮层」）。`Modal` 自身关闭不回调，浏览器关闭回调一次，内层不传外层；卸载用静态副本退场，安全界面与含密码框、iframe 的不留副本；`secure` 的 `Drawer` 不播动效。
-- 原语只呈现真实能力。短模型目录可收紧，单档随模型显示。Suggest 分类在列表外。
-- 图标：常用的在 `src/glyphs/`，线宽 `ICON_STROKE`，选中项 `solid`（`test/icon.test.tsx`）。
-- 状态（`src/status.tsx`）：状态是状态词加至多一个 12px 图形，只有运行中的转圈会动；变化只为 `LiveChanges` 纪元不变时看见的变化交叉淡化；循环在视野外暂停，减少动效时停在静帧（`test/status.test.tsx`）。
-- 动效（`src/motion.tsx`）：时长 `--m-*` 与曲线 `--e-*`，离开用 70%，`MOTION`、`EASING` 与令牌一致；高度只经网格行展开，其余只动不透明度与位移；收起用 `hidden="until-found"`；减少动效仅淡入淡出，最多 120ms（`test/motion.test.tsx`）。
-- 动效用 `motionAllowed`；背景避让安全面、固定阅读窗，可见流式时暂停。滚动条随 CSS 媒体条件启停。
-- `Tile.bare` 去底板。`TileChoice.compact` 用 20px，保留键盘与禁用语义。
-- 圆角只取台阶或种类圆角（`--*-radius`），不用 `corner-shape`（`apps/web/test/styles.test.ts`）。
-- 键位（`Kbd`、按钮的 `keys`）是一段淡色字「⌘N」，不画框。
+## 按需参考
 
-`test/` 在真实浏览器中跑（见 [docs/TESTING.md](../../docs/TESTING.md)「组件测试」）；`test/gallery/` 仅供测试。新增或改动原语时在 gallery 补上每种状态，并补聚焦的浏览器用例。
+- [设计令牌与落地食谱](../../docs/DESIGN.md) · [界面原语与通用组件](../../docs/design/primitives-and-components.md) · [组件测试与视觉截图](../../docs/testing/e2e-and-visual.md#组件测试浏览器模式)
 
-改动后按 `pnpm check -- --plan` 跑（本包单测为 `pnpm test --project '@latch-code/ui*'`），看 `e2e/visual.e2e.ts` 截图（含 `ui-gallery`）。
+`test/` 在真实浏览器模式运行；新增或改动原语须在 `test/gallery/` 补齐全部状态，运行本包单测并核验 `e2e/visual.e2e.ts` 截图。

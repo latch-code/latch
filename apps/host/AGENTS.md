@@ -1,35 +1,22 @@
 # @latch-code/host
 
-| 路径 | 用途 |
+| 路径 | 职责 |
 | --- | --- |
-| `src/{server,task-*,computer-directory}.ts`、`routes/` | HTTP/SSE、认证、按设备投影、限速 |
-| `src/native*.ts`、`relay/` | 连接/发现/目录/撤销 (RELAY) |
-| `src/{auth,presence*,agent-probes,audit,policy,egress,model-*,risk,paths}.ts`、`model-gateway/` | 登记、确认、审计、策略、网关、风险、路径 |
-| `src/{host-state,crypto,identity,hub,session-*,history-import,prompt-queues,questions,config,providers,agent-*}.ts` | 状态/锁/回执/审查 |
-| `src/plugins/` | `providers/`、`tools/`、`standard`、`workspace/marketplace` |
-| `scripts/` | 启停/CLI/桌面/Linux npm 包 |
+| `src/server.ts`、`src/routes/` | HTTP/SSE 入口、四阶段路由分发、10 个 `SerialDomain` 锁域、设备投影与限速 |
+| `src/auth.ts`、`src/presence.ts`、`src/audit.ts`、`src/policy.ts`、`src/egress.ts` | 设备登记、本机确认、哈希链审计、安全与出站策略 |
+| `src/model-gateway.ts`、`src/model-gateway/`、`src/tool-gateway.ts`、`src/risk.ts` | 模型网关、进程级凭据绑定、工具网关与风险分级 |
+| `src/hub.ts`、`src/host-state.ts`、`src/paths.ts`、`src/worktrees.ts`、`src/files/` | `HarnessHub` 路由、单写者锁、项目路径与工作树、有界文件检索 |
+| `src/custom-agents.ts`、`src/agent-rooms.ts`、`src/teams.ts`、`src/plugins/`、`scripts/` | 我的 Agent、房间、团队、内置插件与启停打包脚本 |
 
-不变量：
-- [账号目录](../../docs/HARNESSES.md#同一个-harness-的多个账号)仅 Host 可见，本机确认，解绑仍私有。
-- 来源只信 `ListenerContext`。调序核全表。续写前核权。
-- 接入按存储/ID 串行，重建后原会话只读。
-- 授权和执行先审计，失败拒绝；撤销、拒绝、取消、删除与收紧照常（删 Agent 家除外），带 `x-latch-audit: failed`。detail 只含 ID、哈希、枚举、布尔、计数。
-- 拒绝附言审计前后复核 `run` 与私有权。只计阻塞提问。
-- 出站经注入 `fetch`，限预置、已确认或固定地址（插件 SSH 除外）。密钥绑源及路径，更新前、锁内复核；搜页/重定向拒含凭据。撤权换机弃在途结果。
-- Standard 经 `classifyStandardCall` 分级；`requiresApproval` 不降级，未列工具默认 R2，插件工具仅经 `pluginToolTrust` 放宽并标外部（`test/risk.test.ts`）。
-- 插件只用 `@latch-code/sdk`、`@latch-code/protocol`、本目录与同类共用文件，禁 Host 及他插件；仅 `standard` 用 `@latch-code/core`。
-- 引用绑 ID/内容，首轮前绑定。输出勾选，旧端 128。逐批核权，目录合并同步。
-- 数据面板前后核读权。
-- `latchCodeRoot()` 固定；启动目录自动避开它，显式可选，写入仍 R2。
-- 变更分域串行，项目读写锁，撤权并行。会话冻结目录，摘要复核成员与权限。
-- 确认限 `PresenceService`，禁设备代批；复用须[三方一致](../../docs/ARCHITECTURE.md#应用包与命令行)。
-- 终端、工作电脑限 `host.sock`、`run`、`all`。终端核目录身份，用 `terminalEnvironment`。跨机回执绑设备。
-- 我的 Agent：@ 投固定聊，搜核设备与本人已结算轮。派发/互询/查项目核本人轮或聊天室 view/run/all，外源开关降级摘要；分工绑原轮，查普通 Code。家验身份可重建，`latch-home` 删。Standard 用默认 startConfig，写档/输入核 scope；定时核等级，仅等权迁移。组队绑人、轮、项目。
-- 改绑核设备、请求 ID 和体哈希；忙闲仅供参考。旁问核选区/原设备/all，无工具；固定聊引用标外部。
-- 本机 MCP [提示](../../docs/MCP.md#提示)先审计存来源再转发；远程拒。禁打包测试代码，组件自检。私有框架只取帧，转屏停 idb 输入。
-- `work` 隐藏差异，重放先判限，核权再合并。扩展报告限普通来源 `admin`。投影保参数/回执/终态。
-- `src/paths.ts`、`host-state.ts`、`env.ts` 只用可擦除语法（`tsconfig.strip.json`，Vite、Vitest 直读）。
-- [附件](../../docs/ARCHITECTURE.md#附件)逐块核权，下载绑设备，排队绑上传者，本机看图。群只列原件。已入队按修订派发，核权免旧窗。
-- 树/搜索限 files/all，Mac 限 `latch-files`。快照跳过构建缓存。索引无权，逐页核权。外部引用满查原文。预览绑 Harness/根身份/版本，晚回复核设备/正文窗口。
-- 创作绑 Host 目录。查源、暂存限本机 `admin`、`all`，Git 暂存绑提交。市场随插件启停。[外观](../../docs/CUSTOMIZATION.md#host)写入需基版与回执，替换前复核权限。
-- 插件随原生启用。`cli-admin` 限 `host.sock`，扩权写 L3 拒 409；`headless` 绑 `PATH` 预设；`host serve|stop|doctor|logs` 无秘密。停机留待办，按原消息判历史。
+## 不可由静态检查替代的不变量
+
+- **来源与本机边界**：请求只信 `ListenerContext`，仅 `host.sock` 算本机（`isLocalListener`）。`cli-admin` 与 `/presence/*` 只收匿名 `host.sock`；L3 运行或待批时，匿名登记、CLI 邀请与扩权写入拒 409 `presence-blocked`，桌面操作升为带 L3 警告的系统确认。
+- **先审计再执行**：授权、外发与执行先落盘审计，写败即拒绝；撤权、拒绝、取消与删除（删 Agent 家除外）容忍审计失败并附 `x-latch-audit: failed`。`detail` 为 strict，只写 ID、哈希、枚举、布尔与计数。
+- **分域串行与异步复核**：配置写入进对应 `SerialDomain` 队列，`await` 或排队前后必须调 `recheck` 复核设备权限与原生正文窗口；撤权或换机立即丢弃在途结果。
+- **受控出站与秘密剥离**：出站统一走注入的 `fetch` 发往预置、已确认或插件接线推导地址，禁重定向；网关响应（含 SSE）与搜索词必须剥离已知密钥及编码变体。
+- **风险分级与工作区**：`standard` 未列工具默认 R2；接触外部文件、网络、GitHub、会话引用或无人值守的回合标 `outsideContent` / `outsideStart`。会话创建冻结文件夹，受限 Git 禁钩子与 filter；`src/paths.ts`、`src/host-state.ts`、`src/env.ts` 只用可擦除语法。
+
+## 按需参考
+
+- [各功能的安全规则](../../docs/architecture/security-rules.md) · [我的 Agent 与团队](../../docs/architecture/agents-and-teams.md) · [Host 进程与路径](../../docs/architecture/host-and-paths.md)
+- [Harness 路由与会话](../../docs/architecture/routing-and-sessions.md) · [持久化与 HTTP API](../../docs/architecture/persistence-and-api.md) · [扩展食谱](../../docs/ARCHITECTURE.md#新功能写在哪里扩展步骤食谱)

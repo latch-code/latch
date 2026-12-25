@@ -51,21 +51,35 @@ export function directoriesOf(files: Iterable<string>): Set<string> {
 export async function openRepository(root: string): Promise<Repository> {
   const listed = nulList(await git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']))
   const files = new Set<string>()
-  for (const file of listed) {
-    // A tracked file deleted from the working tree is still listed by --cached.
-    if (
-      await lstat(join(root, file)).then(
-        () => true,
-        () => false,
-      )
+  const batchSize = 64
+  for (let offset = 0; offset < listed.length; offset += batchSize) {
+    const batch = listed.slice(offset, offset + batchSize)
+    const present = await Promise.all(
+      batch.map(file =>
+        // A tracked file deleted from the working tree is still listed by --cached.
+        lstat(join(root, file)).then(
+          () => true,
+          () => false,
+        ),
+      ),
     )
-      files.add(file)
+    for (let index = 0; index < batch.length; index++) {
+      if (present[index]) files.add(batch[index]!)
+    }
   }
+  const reads = new Map<string, Promise<string>>()
   return {
     root,
     files,
     dirs: directoriesOf(files),
-    read: path => readFile(join(root, path), 'utf8'),
+    read: path => {
+      let pending = reads.get(path)
+      if (!pending) {
+        pending = readFile(join(root, path), 'utf8')
+        reads.set(path, pending)
+      }
+      return pending
+    },
     link: async path => {
       const stats = await lstat(join(root, path)).catch(() => undefined)
       return stats?.isSymbolicLink() ? readlink(join(root, path)) : undefined

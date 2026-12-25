@@ -1,29 +1,20 @@
 # @latch-code/protocol
 
-共用 DTO。飞书分组 ID 仅展示。会话与审批见 `src/sessions.ts`，看板与等待见 `src/board.ts`，标签见 `src/board-tags.ts`，待办见 `src/work-items.ts`，快照与事件见 `src/snapshot.ts`，正文增量见 `src/task-delta.ts`，设备、登记与确认见 `src/devices.ts`。Harness 与 Agent 见 `src/harnesses.ts`（`AgentRecord` 限 Host），模型服务和设置见 `src/settings.ts`，能力、交接、导入与审查见 `src/{features,handoffs,history,session-reviews}.ts`，改动与行级反馈见 `src/{changes,review-notes}.ts`。预设、注册表及安全文字见 `src/{presets,agent-presets,acp-registry,text,listeners,decision,risk}.ts`，审批卡与本机确认共用 `RISK_REASON_TEXT`。`src/ui.ts` 定义插件面板、技能与有限数据文档，`src/files.ts` 定义预览元数据与目标，`src/{computers,remote-control}.ts` 定义跨机目录、导航与 SSH 控制。无 I/O。
+| 路径 | 职责 |
+| --- | --- |
+| `src/types.ts`、`src/index.ts`、`src/features.ts` | 纯类型入口（供 `@latch-code/sdk` 与外部插件使用）、运行时值入口与 Host 能力位 |
+| `src/sessions.ts`、`src/snapshot.ts`、`src/task-delta.ts`、`src/board.ts`、`src/work-items.ts` | 会话、审批、全局快照、流式增量、看板等待判定（`waitKindOf`）与待办 DTO |
+| `src/devices.ts`、`src/listeners.ts`、`src/risk.ts`、`src/decision.ts`、`src/text.ts` | 设备登记、本机确认、`isLocalListener` 本机判定、风险文案、拒绝附言与安全转义 |
+| `src/harnesses.ts`、`src/custom-agents.ts`、`src/agent-rooms.ts`、`src/teams.ts`、`src/team-presets.ts` | Harness 目录、我的 Agent、房间寻址解析（`parseRoomMentions`）、团队与编制 DTO |
+| `src/model-route.ts`、`src/files.ts`、`src/attachments.ts`、`src/computers.ts`、`src/relay-endpoint.ts`、`src/ui.ts` | 模型路由配对（`pairRoute`）、文件头尺寸、附件引用、跨机目录、中继地址语法与面板 DTO |
 
-isomorphic：用 ECMAScript 标准库，禁用 `node:*`、DOM 与 Node 全局变量（`tsconfig.isomorphic.json`、`.oxlintrc.json`）。零依赖，不用其他 workspace 包；模块没有副作用。入口 `.` 导出类型与值，`./types`（`src/types.ts`）只有类型。
+## 不可由静态检查替代的不变量
 
-不变量：
-- 沉默仍运行。仅阻塞题计等待。派发计划限详情。排队预览标 `textClipped`。不传组件路径。
-- 工作电脑只含 Host 与助手 ID，缺省本机。协作按 Agent ID，收发分别授权，缺省关。
-- `side-questions.ts` 选区偏移按 UTF-16，差异带修订号。旁问走独立路由，转聊天用引用标题。
-- `autoTeam` 只表示用户授权 Host 为当前轮次启动符合条件的分工。临时专家代号仅指向人本轮选出的 Agent 指令。
-- `@latch-code/sdk` 的类型只用 `@latch-code/protocol/types`（见 `tests/plugin-sdk.test.ts`）。外部项目只接受仅含类型的 .ts 路径导入与导出，所以 `src/types.ts` 只写 `export type`，值由 `src/index.ts` 导出；新模块两处都要加。
-- 技能无正文和私有路径，Harness 插件报告限短名与截断标记。React 面板只含模块摘要，源码经认证另取；数据面板禁 HTML、脚本、样式。
-- 页面与 Host 同版。`canReferenceConversation` 按目标声明。
-- `agent-presets.ts` 限浏览器展示与启动数据。权限行为在 `packages/harness-acp/src/profiles/`。
-- 账号目录与环境变量值不出 Host，客户端凭 Harness ID 选账号。
-- 改 `src/text.ts` 前读根 `AGENTS.md`「共享安全编码」。
-- 配对用 `pairRoute`（`src/model-route.ts`）；互译仅 Responses/Anthropic→Chat、Anthropic↔Responses。Host 重算，不信客户端。
-- Host 与页面只用 `isLocalListener` 判定「这台电脑」，仅 `unix` 为真。新增入口写进 `LISTENER_CLASSES` 和 `apps/host/test/auth.test.ts` 的本机入口用例。
-- Agent 导入导出共用 `AGENT_FILE_BYTES`。中继导入共用 `relay-file.ts`，保留显式 null 回执哈希。
-- `src/files.ts` 的 `imageDimensions` 只读有界文件头，Host 元数据与浏览器头像解码前共用。
-- `file-refs.ts` 只收相对引用。`largeFiles` 允许超 `fileBytes` 分片上传。`AttachmentRef` 仅元数据，无私有路径；新增字段须同步两个 Harness 的持久化 schema。
-- 文件上下文区分 session 和带 Harness 的 workspace；目录 DTO 不含绝对路径，旧会话 `FileOpenTarget` 仍兼容。
-- `pluginCreation` 由 Host 投影；`source.kind` 区分创作包与页面。
-- 插件资产摘要含不可用原因，无私有路径。审阅绑修订与基版。`HostCatalog.workspacePages` 只报启用的内置页标识与版本。
-- 项目会话按 ID 归属，旧记录缺省为默认目录；`project-sessions.ts` 仅普通 Code 摘要。分工显式选收件人。
-- 插件页面 DTO 无凭据（[APP-PAGES](../../docs/APP-PAGES.md)）；`terminal.ts` 区分会话和项目，仅 `host.sock`。
+- **双入口同步与零副作用**：模块不含加载期副作用或 I/O；新增模块必须同时在 `src/types.ts`（严格只写 `export type`，由 `tests/plugin-sdk.test.ts` 守卫）与 `src/index.ts` 导出。
+- **DTO 零私有路径与零秘密**：下发客户端的 DTO（`AttachmentRef`、文件目录、技能与插件摘要、面板模块、Harness 列表）严禁包含 Host 绝对私有路径、账号目录、环境变量值或技能/面板源码；数据面板禁含 HTML、脚本或样式。`AttachmentRef` 新增字段须同步 Standard 与 ACP 持久化 schema。
+- **权威判定不漂移**：仅 `isLocalListener`（`src/listeners.ts`）可判定「这台电脑」且只对 `unix` 为真，新增入口须同步 `LISTENER_CLASSES` 与 `apps/host/test/auth.test.ts`。模型协议配对只经 `pairRoute` 并由 Host 重算。
+- **跨端共享编码与语义**：改 `src/text.ts` 须同步共享安全编码清单与 `packages/testkit/vectors/security-v1.json`；放宽 `src/relay-endpoint.ts` 须同步 iOS `AddressBookCodec.relayURL`；改 `waitKindOf` 须同步 `packages/testkit/vectors/board-v1.json`。`src/side-questions.ts` 选区按 UTF-16 计量；静默会话仍属运行中，仅阻塞提问计等待。
 
-步骤增量须协商。按 `pnpm check -- --plan`。见 [STREAMING](../../docs/STREAMING.md) 和 [ARCHITECTURE](../../docs/ARCHITECTURE.md)。
+## 按需参考
+
+- [扩展步骤食谱](../../docs/ARCHITECTURE.md#新功能写在哪里扩展步骤食谱) · [STREAMING.md](../../docs/STREAMING.md) · [APP-PAGES.md](../../docs/APP-PAGES.md)

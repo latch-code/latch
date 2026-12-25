@@ -108,7 +108,7 @@ describe('agent instruction checks', () => {
     expect(await checkAgentDocs(repository(valid()), { projects: ['.', 'apps/app'] })).toEqual([])
   })
 
-  it('reports a file over its budget and a root-to-leaf path over the path budget', async () => {
+  it('reports a file over its budget, a root-to-leaf path over the path budget, and a cold doc over the single-read budget', async () => {
     const problems = await checkAgentDocs(
       repository(
         valid({
@@ -118,6 +118,7 @@ describe('agent instruction checks', () => {
           'apps/app/deep/CLAUDE.md': '@AGENTS.md\n',
           'apps/app/deep/er/AGENTS.md': pad(4000),
           'apps/app/deep/er/CLAUDE.md': '@AGENTS.md\n',
+          'docs/TESTING.md': `${DOC}${'a'.repeat(BUDGET.doc)}`,
         }),
       ),
     )
@@ -126,6 +127,7 @@ describe('agent instruction checks', () => {
       expect.stringMatching(
         /^apps\/app\/deep\/er\/AGENTS\.md：从仓库根到这里的 AGENTS\.md 合计 \d+ 字节（\. → apps\/app → apps\/app\/deep → apps\/app\/deep\/er），超过 24576 字节$/u,
       ),
+      expect.stringMatching(/^docs\/TESTING\.md：\d+ 字节，超过单篇文档上限 45056 字节/u),
     ])
   })
 
@@ -148,17 +150,19 @@ describe('agent instruction checks', () => {
     ])
   })
 
-  it('reports links to missing files and anchors that match no heading, in every Markdown file', async () => {
+  it('reports links to missing files and anchors that match no heading, in both Markdown links and HTML hrefs', async () => {
     const problems = await checkAgentDocs(
       repository(
         valid({
-          'docs/TESTING.md': `${DOC}\n### \`startTestHost()\` 与「夹具」\n\n## 第一节\n\n[a](#starttesthost-与夹具) [b](#第一节-1) [c](#第二节) [d](missing.md) [e](https://example.com/x) \`[f](nope.md)\`\n`,
+          'docs/TESTING.md': `${DOC}\n### \`startTestHost()\` 与「夹具」\n\n## 第一节\n\n[a](#starttesthost-与夹具) [b](#第一节-1) [c](#第二节) [d](missing.md) [e](https://example.com/x) \`[f](nope.md)\` <a href="TESTING.md#第一节">ok</a> <a href="TESTING.md#不存在">bad-anchor</a> <a href="gone.md">bad-file</a>\n`,
         }),
       ),
     )
     expect(problems).toEqual([
       'docs/TESTING.md:14：链接 #第二节 的锚点在 docs/TESTING.md 中没有对应的标题',
       'docs/TESTING.md:14：链接 missing.md 指向不存在的路径',
+      'docs/TESTING.md:14：链接 TESTING.md#不存在 的锚点在 docs/TESTING.md 中没有对应的标题',
+      'docs/TESTING.md:14：链接 gone.md 指向不存在的路径',
     ])
   })
 
@@ -228,13 +232,14 @@ describe('agent instruction checks', () => {
     ])
   })
 
-  it('reads the front matter of docs/*.md and reports a missing description, empty sources or a source that does not exist', async () => {
+  it('reads the front matter of tracked docs/**/*.md (including domain subdirectories) and reports missing metadata or sources', async () => {
     const repo = repository(
       valid({
         'docs/A.md': '# 没有 front matter\n',
         'docs/B.md': '---\nsources: []\n---\n# B\n',
         'docs/C.md': '---\ndescription: C\nsources:\n  - src\n  - apps/gone\n---\n# C\n',
-        'docs/sub/D.md': '# 子目录不检查\n',
+        'docs/architecture/sub.md': '---\ndescription: 子模块\nsources:\n  - apps/app/src\n---\n# 子模块\n',
+        'docs/security/local.md': '# 本机目录由 doc-hygiene 拦截\n',
       }),
     )
     const { docs, problems } = await readDocSources(repo)
@@ -248,6 +253,7 @@ describe('agent instruction checks', () => {
       ['docs/B.md', []],
       ['docs/C.md', ['src', 'apps/gone']],
       ['docs/TESTING.md', ['src']],
+      ['docs/architecture/sub.md', ['apps/app/src']],
     ])
   })
 
@@ -261,9 +267,9 @@ describe('agent instruction checks', () => {
 })
 
 describe('documents a change may affect', () => {
-  it('lists docs whose sources cover a changed path, the AGENTS.md above it, and the root map when directories come or go', () => {
+  it('lists docs whose sources cover a changed path (ignoring agent instruction edits), the AGENTS.md above it, and the root map when directories come or go', () => {
     const docs = [
-      { path: 'docs/A.md', description: 'A', sources: ['apps/host/src'] },
+      { path: 'docs/A.md', description: 'A', sources: ['apps/host'] },
       { path: 'docs/B.md', description: 'B', sources: ['apps/web/', 'README.md'] },
     ]
     const agents = ['AGENTS.md', 'apps/host/AGENTS.md', 'apps/web/AGENTS.md']
@@ -271,16 +277,28 @@ describe('documents a change may affect', () => {
       { status: 'M', path: 'apps/host/src/server.ts' },
       { status: 'R', path: 'apps/host/src/new.ts', from: 'apps/host/src/old.ts' },
       { status: 'M', path: 'apps/host/srcx/file.ts' },
+      { status: 'M', path: 'apps/host/AGENTS.md' },
+      { status: 'M', path: 'apps/host/CLAUDE.md' },
       { status: 'M', path: 'docs/A.md' },
     ]
     expect(affectedDocs(docs, agents, changes, { added: ['apps/host/srcx'], removed: [] })).toEqual([
       { path: 'AGENTS.md', because: ['apps/host/srcx/'], edited: false },
       {
         path: 'apps/host/AGENTS.md',
-        because: ['apps/host/src/new.ts', 'apps/host/src/old.ts', 'apps/host/src/server.ts', 'apps/host/srcx/file.ts'],
-        edited: false,
+        because: [
+          'apps/host/CLAUDE.md',
+          'apps/host/src/new.ts',
+          'apps/host/src/old.ts',
+          'apps/host/src/server.ts',
+          'apps/host/srcx/file.ts',
+        ],
+        edited: true,
       },
-      { path: 'docs/A.md', because: ['apps/host/src/new.ts', 'apps/host/src/old.ts', 'apps/host/src/server.ts'], edited: true },
+      {
+        path: 'docs/A.md',
+        because: ['apps/host/src/new.ts', 'apps/host/src/old.ts', 'apps/host/src/server.ts', 'apps/host/srcx/file.ts'],
+        edited: true,
+      },
     ])
   })
 })

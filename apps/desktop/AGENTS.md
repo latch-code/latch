@@ -2,27 +2,20 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/main.cjs` | 窗口、协议、渲染限制、调试、原分区恢复 |
-| `src/{proxy,credentials,host,preload}.cjs` | host.sock 转发、凭据、设备密钥、host.json、`latchShell` |
-| `src/{folders,files,editors,lifecycle,ssh-*,linux-host}.cjs` | 文件、编辑器、启停、SSH、Linux 安装 |
+| `src/main.cjs`、`src/preload.cjs`、`src/startup-page.cjs` | 窗口前网络加固、协议与分区隔离、`latchShell` 窄桥、无脚本失败页 |
+| `src/host.cjs`、`src/proxy.cjs`、`src/credentials.cjs`、`src/lifecycle.cjs` | `host.json` + `host.sock` 核对、凭据加密存储、请求转发、常驻与电源锁 |
+| `src/computers.cjs`、`src/remote-proxy.cjs`、`src/local-ui.cjs`、`src/session-handoff.cjs` | 跨机连接池与证书固定、本机 UI 解耦、目录聚合与云端交接 |
+| `src/ssh-computers.cjs`、`src/ssh-control.cjs`、`src/ssh-pty.cjs`、`src/linux-host.cjs` | 托管 SSH 隧道、SSH 控制面、多标签 PTY/端口转发、Linux 无界面安装 |
+| `src/folders.cjs`、`src/files.cjs`、`src/editors.cjs`、`src/browser.cjs`、`src/updater.cjs`、`src/notifications.cjs`、`src/tray.cjs` | 目录签名、白名单编辑器、预览浏览器、签名更新与通知/菜单栏 |
 
-electron-main：CommonJS，禁 TS；只依赖 `@latch-code/protocol`。
+## 不可由静态检查替代的不变量
 
-- 页面无自有网络与凭据：顶层只走本电脑 `latch:`，固定文档用无凭据 `latch-frame:`。仅本来源顶层可 `clipboard-sanitized-write`、`fullscreen`（`h-` 需 5 秒内手势；其余拒绝）；`execCommand` 不经权限。
-- 每个 webContents 加载前禁非代理 WebRTC UDP；应用 session 用实际监听的回环黑洞代理并关隐式回环绕过。有这两项限制的壳才可声明 HTML 预览脚本开关。
-- [其他电脑](../../docs/ARCHITECTURE.md#桌面端与其他电脑)：主窗口跨机限顶层对 `latch://app/link/hosts/<id>/api/*` 的数据请求（同版本，拒脚本类型，去 Cookie、nosniff，非数据成附件）与 `latch-frame://h-<id>/` 子框；独立窗限 `latch://h-<id>/`。远程 IPC 限列表/打开/spaces/设置/全屏/配色/唤醒；SSH 顶层与 `remoteControlForHost(id)` 核 `sshBinding`（无 shell、含 doctor/logs），写/启停/终端须 1 秒手势；工作电脑核手势，跨机待办核目标原文。常驻先确认，交接保留原号，去向不存说明。
-- 本机真实点击直开网页、邮件、本地网络与通知设置；远程页与脚本外链只开 https 且先确认。`latch://app/about` 禁脚本。
-- preload 只暴露 `latchShell`，IPC 限顶层。配对链接不进页或日志。听写限本机前台点按，本机识别。
-- 通知只读 Host，取消或中断不报完成；首次后台开通知，已解即撤；串行写偏好，标题默认藏。
-- 窗口前只做加固、Host 核对、凭据、协议与 IPC 注册，其余在窗口后。
-- 限 `desktop-launch.json` 的 `dist/start.js`，忙不重启，`--disable-sigusr1` 在首位、环境白名单；睡眠与停止只由主进程报（页面 403）。[包内](../../docs/ARCHITECTURE.md#应用包与命令行)重启核对并记录实际 Node，打包关三个 Node 入口，CLI 路径限本机顶层。
-- 设备密钥与凭据只在主进程，safeStorage 加密存 0600 文件，无安全存储不存。
-- `folders.protocolVersion: 1`。主窗口顶层有焦点才弹窗。项目路径取自面板、确认拖入或会话，主进程签 nonce，页面写 403。访达用 `showItemInFolder`；Agent 家凭 ID 核对 owner、可用性和真实路径。选账号目录需本机 admin 与真实手势，只回填表单。
-- [文件操作](../../docs/ARCHITECTURE.md#会话文件)只收顶层页会话引用或句柄（v2 含项目/Harness），经 Host 授权与审计；主进程查类型、文件头，仅 `openPath`、`previewFile`、`showItemInFolder` 或白名单编辑器（真实手势、固定模板、无 shell），不开目录。页面文件请求限 resolve/search/grep/list、句柄 GET/meta/PUT，拒 `Origin:null`。
-- 只经 `host.json` + `host.sock` 找到并核对 Host，URL 与凭据不经环境变量或参数。`host.cjs` 与 `host-state.ts` 同改。
-- 主进程不显示或批准本机确认（`PresenceService`），页只读或取消票据。
-- [预览标签](../../docs/ARCHITECTURE.md#设备与浏览器)（`browser.cjs`）不可信，禁达 Host 与模型网关，重载隐藏。主进程签登记（页面 403）；`browser-agent.cjs` 用固定白名单，限可见的本机或本会话已授权外部源，输入非手势。
-- [更新](../../docs/ARCHITECTURE.md#桌面端更新与通知)只经 `updater.cjs`：源与公钥只来自 `update-source.cjs`，页面只得视图，`update-window` 仅主进程。
-- 仅附件流式上传，不缓存。POST 50 MiB，分段 PUT 8 MiB，均限 60 秒。JSON 1 MiB，插件草稿 8 MiB + 64 KiB。
+- **零页面直连与分区隔离**：开窗口前必须挂载回环黑洞代理、禁非代理 WebRTC UDP 并注册协议与 IPC。主窗口 `latch://app/` 跨机只放行 `/link/hosts/<id>/api/*` 纯数据（去 Cookie、禁重定向、非数据降为附件）；远端窗口隔离在 `latch://h-<id>/` 分区，预览与插件页隔离在无凭据 `latch-frame:`。
+- **密钥不出主进程与真实手势**：设备私钥与凭据仅经 `safeStorage` 加密存 `0600` 文件（无安全存储不落盘），配对码不进页面或日志；`src/preload.cjs` 只向顶层暴露 `latchShell`。跨机增删、信任新证书、选目录签名、开编辑器、SSH 写操作/终端、云端交接与听写均须核验主窗口 1 秒内真实手势。
+- **Host 核验与生命周期**：只经 `host.json` + `host.sock` 识别 Host（与 `apps/host/src/host-state.ts` 同步），仅按 `desktop-launch.json` 以 `--disable-sigusr1` 首参管理自启的空闲 Host；主进程不展示或代批 `PresenceService` 确认。
+- **预览与更新**：`src/browser.cjs` 禁达 Host 与网关，`src/browser-agent.cjs` 只操作本机或已授权外部源并拦截敏感焦点。更新源与公钥只取自 `src/update-source.cjs`，经 `/host/update-window` 确认空闲并验完 SHA-512 后安装；仅附件流式转发。
 
-先读 [STREAMING](../../docs/STREAMING.md)。
+## 按需参考
+
+- [桌面端、跨电脑连接、更新与通知](../../docs/architecture/desktop-and-computers.md) · [应用包与命令行](../../docs/architecture/host-and-paths.md#应用包与命令行)
+- [设备与浏览器](../../docs/architecture/security-rules.md#设备与浏览器) · [STREAMING.md](../../docs/STREAMING.md)

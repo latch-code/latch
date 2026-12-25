@@ -1,44 +1,25 @@
 # @latch-code/e2e
 
-Vitest，临时 Host，隔离剪贴板，假 SSH。菜单先聚焦。
+端到端验收套件（Vitest 驱动 Playwright、Electron 与原生模拟器）。流程映射见 `scripts/verify-plan.ts` 与 [regression-and-native.md](../docs/testing/regression-and-native.md)。
 
 | 路径 | 职责 |
 | --- | --- |
-| `*.e2e.ts` | 登记、接管、流式、审批、审查、插件、项目、布局、搜索、预览、@/ 分类、拖入与引用。 `desktop*`、`multi-host*`、`linux-host`（macOS，`LATCH_ELECTRON_E2E=1`） |
-| `helpers/host.ts`、`helpers/browser.ts` | `startTestHost`（经 `@latch-code/host` 绑定 testkit，同 `apps/{host,desktop}/test/helpers/host.ts`）；`enrollBrowser`、`connected` 与 `browserLaunchOptions` |
-| `helpers/layout.ts`、`helpers/motion.ts`、`helpers/visual.ts`、`helpers/security.ts` | 可达与溢出、按 Host ID 打开会话、手机栈、关闭设置；按令牌读出的过渡与动画；视觉截图的视口、固定时钟与冻结的动作（`stillMotion`）、截图、索引与逐像素比较；向页面注入样式并核对安全界面不变 |
-| `vitest.config.ts` | 文件依次运行，用例/钩子 120 秒 |
+| `*.e2e.ts` | 浏览器、桌面端（`desktop*.e2e.ts`、`multi-host*.e2e.ts`、`linux-host.e2e.ts`）与原生模拟器验收 |
+| `helpers/host.ts`、`helpers/browser.ts` | `startTestHost`（经 `@latch-code/host` 绑定 testkit）；`enrollBrowser`、`connected` 与 `browserLaunchOptions` |
+| `helpers/{layout,motion,prompt,visual,security}.ts` | 可达性与 `openSession`；`motionEnded`；CodeMirror 草稿读写；`stillMotion` 固定截图对比；安全界面样式核验 |
+| `vitest.config.ts` | 文件串行执行，单用例与钩子超时 120 秒 |
 
-`desktop-rebuild.e2e.ts` 验双开。`desktop-native.e2e.ts` 验 Mac 手机配置、确认接线、三宽浅深色和样式覆盖，只截无邀请的设置，二维码不截图。
-`workbench-keyboard.e2e.ts` 验证矮窗输入、审批菜单、键盘和焦点；`shell.e2e.ts` 验起始页、看板与旧顶栏迁移。
-`desktop-terminal.e2e.ts` 用假 shell；`team-auto.e2e.ts` 验依赖、审批与交回。
+`node` 环境；依赖只写 `devDependencies`，Vitest 复用根项目版本；Playwright 从自身路径解析根 `package.json` 的 `electron`。
 
-`ios-app.e2e.ts` 以临时构建、固定依赖及模拟器 SDK 免签构建，验 Mach-O 无夹具，不启动模拟器、不读钥匙串。`ios-screens` 验审阅耗时、键盘、连续输入、附件、跨端队列、定位、流式，真机另验。
+## 不可由静态检查替代的不变量
 
-`changes-panel.e2e.ts`、`git-hunks.e2e.ts` 用临时仓库验证撤销、冲突、按行暂存、只读历史与回执。
+- 在仓库根目录运行 `pnpm test:e2e` 或 `pnpm exec vitest run --config e2e/vitest.config.ts e2e/<name>.e2e.ts`（按 `pnpm check -- --plan` 选择受影响文件）。
+- 页面读取 `dist/web`（或 `LATCH_E2E_UI_DIR`），改动前端后必须先运行 `pnpm build`；浏览器默认用 Playwright Chromium 或 `LATCH_BROWSER_PATH`。
+- 一律使用临时目录、端口 `0`、测试确认后端、假 SSH、内存剪贴板与本地假模型/假 ACP；真实 CLI（如 `harness-acceptance.e2e.ts`）与性能基准须显式开启。`test-results/` 截图不含凭据或真实二维码。
+- Electron 用例仅在 macOS 且设置 `LATCH_ELECTRON_E2E=1` 时运行，必须传临时 `--latch-user-data` 与 `--use-mock-keychain`。
+- `desktop-device.e2e.ts` 与 `ios-*.e2e.ts` 只操作并清理本次新建的 `latch-` 模拟器，宿主剪贴板同步开启时不写入连接码。
+- `visual.e2e.ts` 固定页面与 Host 时钟、名称和路径，用 `data-capture="still"` 冻结动效（独立于 `data-motion`）。
 
-`webkit.e2e.ts` 用 Playwright WebKit 检查三宽、授权文件与引用发送；不称为真机 Safari 验收。`desktop-models.e2e.ts` 在隔离 Electron 和假 ACP 中检查真实配置读回、失回执不重发及三宽菜单；不调用真实 Agent 或模型。
+## 按需参考
 
-真实 CLI 命令与技能须 opt-in。单回合重入见 `harness-acceptance.e2e.ts` 与 [TESTING](../docs/TESTING.md)。
-
-`native-swift-relay.e2e.ts` 用真实双Go与Swift检查单流、旧能力兼容、首块前后取消与App换代，及移除手机后控制连接仍在；每块复核权限
-
-群文件与飞书测请求数。`stream-delta` 验增量修复，`streaming-render` 验折叠定位，`open-history` 验重读，`screenshot-group` 验图组。
-
-`helper-home.e2e.ts`：假 ACP，家/默认项/人工任务，三宽深浅、权限失败与平板定时片；跨断点同表单/焦点/未知请求。
-
-区分额度重置和卡到期。
-
-静置、跨页和流式基准见 TESTING「性能测量」。
-node 环境；Host、protocol、sdk、testkit、relay、link-client、link-wire、Playwright、Vite 只写 devDependencies；Vitest 使用根项目的版本，本项目不重复声明。
-
-不变量：
-
-- 根目录跑 `pnpm test:e2e` 或 `pnpm exec vitest run --config e2e/vitest.config.ts e2e/<name>.e2e.ts`。
-- `desktop-device.e2e.ts` 只操作本次新建的 `latch-` 模拟器。
-- 页面来自 `dist/web`（或 `LATCH_E2E_UI_DIR`），改客户端后先 `pnpm build`。浏览器用 `pnpm --filter @latch-code/e2e exec playwright install chromium` 安装的 Chromium，或 `LATCH_BROWSER_PATH` 指定的 Chrome。
-- Playwright 从自己的安装位置解析 `electron`，只能找到根 `node_modules` 中的那一份，所以根 `package.json` 保留 `electron`。
-- 只用临时目录、端口 0、测试确认后端与本地假模型；Electron 用例另用临时 `--latch-user-data` 与 `--use-mock-keychain`。截图写入 `test-results/`，不含凭据。
-- 视觉截图每次运行结果相同：时钟、名称、内容与项目路径固定，画面中没有随机值。截图冻结用 `data-capture`，独立于 `data-motion`。改截取的状态或稳定措施前读 [docs/TESTING.md](../docs/TESTING.md#视觉截图)「视觉截图」。
-
-改动前读 [TESTING](../docs/TESTING.md#浏览器-e2e) 的验收规则。
+- [E2E 与视觉验收](../docs/testing/e2e-and-visual.md) · [按改动选择回归](../docs/testing/regression-and-native.md) · [TESTING.md](../docs/TESTING.md)

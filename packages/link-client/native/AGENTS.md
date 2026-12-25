@@ -1,8 +1,18 @@
 # Native TLS helper
 
-Unix-only Go standard-library TLS boundary, built without CGO or third-party modules. The Node Host owns knock/preflight, current device authority, Root proof, HTTP/2 and application state.
+| 路径 | 职责 |
+| --- | --- |
+| `main.go` | 仅依赖 Go 标准库、禁用 CGO 的 Unix 本地 TLS 1.3 握手与双向流转发组件 |
+| `GO-LICENSE` | 随 Linux CLI 与桌面应用包分发的 Go 标准库许可证声明 |
+| `../src/native-helper.ts`、`../src/native-helper-build.ts` | Node 侧子进程池、FD 管道桥接、生命周期回收与受控交叉编译（Go 1.26.x ≥ 1.26.10 或 1.27.x ≥ 1.27.3） |
 
-- Configuration arrives only on private stdin; ciphertext and application data use inherited FD 3/4. No listener, configuration path, certificate or key in arguments/environment/logs. The Host Root private key never enters the helper.
-- Require TLS 1.3, the binding-selected h2 or latch-pad/1 ALPN, exact SNI, no tickets/resumption/0-RTT. Registered clients require platform certificate-chain verification plus exact pre-enrolled SPKI, current validity and self-signature; pairing requests no client certificate.
-- One helper per accepted connection, bounded handshake deadline (3 s default for direct, up to 10 s when configured for relay), fixed copy buffers and 128 KiB Unix socket buffers. The Node adapter caps processes and kills/awaits only its own children on cancellation or shutdown.
-- Keep Go source formatted with gofmt. Systematic tests remain Vitest in ../test/; do not add separate Go or shell test runners.
+## 不可由静态检查替代的不变量
+
+- **零网络监听与零参数秘密**：本组件不打开任何网络监听端口，也不接触 Host 根身份私钥；握手配置仅经私有 `stdin` 一次性传入，密文与应用明文走继承的描述符 FD 3 / FD 4，命令行参数、环境变量与日志中严禁出现任何证书、私钥或配置文件路径。
+- **严格 TLS 1.3 与客户端证书校验**：强制要求 TLS 1.3、精确匹配 SNI 及连接绑定选定的 `h2` 或 `latch-pad/1` ALPN，彻底禁用会话票据、会话恢复与 0-RTT。已登记设备连接必须同时通过平台证书链校验、精确匹配的预登记客户端 SPKI、当前有效期与自签名核验；配对连接不请求客户端证书。
+- **单连接单进程与有界资源**：每条被接受的连接运行一个独立子进程，强制执行握手截止时限（直连默认 3 秒，中继最高 10 秒）、固定拷贝缓冲与 128 KiB Unix 套接字缓冲；Node 适配器严格限制总并发进程数，取消或停机时只终止并等待自己派生的子进程真实退出。
+- **格式化与测试约定**：Go 源码保持 `gofmt` 格式化且不引入第三方模块；系统化测试统一由 `../test/` 下的 Vitest 用例驱动，不另加独立的 Go 或 shell 测试运行器。
+
+## 按需参考
+
+- 原生 TLS 握手证明、敲门前置校验与中继隧道：[RELAY.md](../../../docs/RELAY.md)、[packages/link-client/AGENTS.md](../AGENTS.md)

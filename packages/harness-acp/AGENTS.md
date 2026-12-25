@@ -1,34 +1,18 @@
 # @latch-code/harness-acp
 
-`createAcpAgentPlugin` 注册 Driver。`src/runtime*` 管会话/指纹/权限，`wires/` 进程与 v2，`protocol.ts` ACP v1。
+外部本机 Agent 驱动（`createAcpAgentPlugin`）：`src/runtime.ts` 与 `src/runtime/` 管理会话、启动指纹、权限读回与取消，`src/profiles/` 定义各预设的 `HarnessProfile`，`src/wires/` 与 `src/protocol.ts` 实现 ACP v1/v2 及各厂商官方机器协议线路。
 
-Node，依赖 `@latch-code/{protocol,sdk,core}`（core 限 `./node-kit`、`./file-tracking`、`./run-end`）、`zod`。`@cursor/sdk` 限运行器进程。仅 Host 经 `src/index.ts` 引用。
+## 不可由静态检查替代的不变量
 
-不变量：
+- **不改原 CLI 配置与版本门禁**：禁止改写用户全局或项目级 CLI 配置、shell 启动文件或全局 hooks；适配文件以 `0600` 写于会话私有临时目录。权限规则只写在 `src/profiles/`，改动行为必须递增其 `version` 以刷新 `launchHash`；Agent 自行放宽模式即中止本轮并锁死会话。每次启动校验程序版本（Claude 适配器认 `--cli --version`），未知或过旧即拒。
+- **子进程环境与账号隔离**：子进程环境仅由 `src/environment.ts` `agentEnvironment` 构造，强制剔除大小写无关的 `NODE_OPTIONS`、`LATCH_*`、`npm_*`、`DYLD_*`、`LD_*`；`inheritEnv` 禁含秘密变量名。账号目录供启动、登录、探测、模型、额度与历史共用并计入 `launchHash`（缺失或遇符号链接改向即拒，不回退默认账号）；仅 `folders` 声明支持的 profile 才传附加文件夹。
+- **按轮取消与投递前授权**：取消按持久化 `runId` 核对并等真实结算（强停仅清理父进程存活期核实归属的子孙进程组，终态不明标结果未知）；子 Agent 权限不宽于父会话。`setConfig` 在准备前与发 RPC 前双重调 Host `authorize`，换档期间拒收新输入；未确认追加不重发；首条会话引用先绑授权并在发提示前核实网关租约；Agent 产出图片存 Host 私有附件库。单测（`pnpm test --project @latch-code/harness-acp`）只用离线假 Agent、回放与假 SDK。
 
-- 子进程环境只来自 `agentEnvironment`：白名单加代理、CA 文件和 profile 的 `inheritEnv`，移除 `NODE_OPTIONS`、`LATCH_*`、`npm_*`、`DYLD_*`、`LD_*`（不区分大小写，`test/acp.test.ts`）；opencode 线另加口令。`inheritEnv` 不点名秘密（`test/login.test.ts`）。
-- 账号目录供启动、登录、探测、模型、额度与历史共用，计入指纹。缺失或链接改向即拒，不回退。会话进程、存储、推送与系统消息署名随执行账号。Qwen ≥0.27.4 用作 HOME。
-- 登录 shell 仅读点名变量。SSH 下 agy 用文件登录。`loginPrograms` 启用登录与版本查询，输出留在 `read`。
-- 启动须匹配会话的 `launchHash`，覆盖命令、参数、环境定义、预设、profile 版本及项目配置、`inheritEnv` 名称和 `programEnv` 路径。
-- 仅 profile 声明 `folders` 才传其他文件夹（Codex 经 ACP `additionalDirectories`，须 Agent 声明；Qwen Code 经 `--include-directories`），计入 `launchHash`，没有时指纹不变（`test/acp.test.ts`）。
-- 权限行为只写在 `src/profiles/`，改行为须提高 `launchHash` 中的 `version`。Agent 自行放宽权限即停该轮。
-- 按 `runId` 取消并等结算，恢复显示本轮 ID。Codex 中断后仍核对命令。强停只清理父进程仍在时查明的后代，归属或结算不明即结果未知。子 Agent 不宽于会话模式，轮后仍给人答，只单停宣告 `cancel` 的。MCP 审批绑同轮唯一调用，留原参。
-- 探测同命令、环境与指纹，20 秒等停，不发提示词。authMethods 不判未登录。`loginStatus` 按版本，`programVersion` 另跑，`loginRequest` 不开会话。
-- 终端登录只跑会话的程序；登录推送只读 `kind`、`label`（`test/auth.test.ts`）。
-- 新字段可选并入 `src/store.ts`。技能与扩展路径不存不发。Team 核父轮与父关系。
-- 命令只认本次本会话有效项，空表撤旧。
-- Codex 历史按时间归并去重后限量，逐条重放输入。
-- 上下文仅存白名单计数。规划不改权限。
-- DSH 文字委托独占一轮进程，投递前核对模式、guard 版本与本次执行，先审计再投递。
-- 首轮材料、MCP 与查项目算外部来源。首条引用先绑授权，发前核工具租约。
-- 审批 `since` 沿用 RunClock 等待起点（`test/acp.test.ts`）。
-- 不支持的请求共用事件时间，不早于已知输出（HARNESSES）。
-- 只测假 Agent、回放与假 SDK。清单防回滚。
-- 活跃轮与子 Agent 等待不限时；进程池只管预热与空闲回收。
-- Cursor SDK 只用运行器环境的密钥登录（`test/cursor-sdk.test.ts`）。
-- 追加未确认不重发。支持原生回执则逐条核实，其他才看输出顺序。附件按协商发内容或路径；追加附件须有 `_meta.steering.attachments` 或 `promptSteer`。Agent 图片存 Host 私有目录，只传引用，字节不进消息、快照或 stderr。
-- 文件产物只是运行期间的观察（[文档](../../docs/ARCHITECTURE.md#改动与文件编辑)）。
-- 改配置在准备前和发 RPC 前调用 Host `authorize`。超时结果未知，核对时拒写。换档从准备到结算拒绝新输入。
-- 不改 CLI 配置、全局 hooks 或 shell；适配随进程加载，私有文件 0600；检查 setter 是否改配置。模式绑定进程/session，核对不用 setter。agy 进出 turbo 换进程，启动参数不算读回。pi 只认私有扩展全路径。逐次查版本，未知拒绝；Claude 只认 `--cli --version`。
+## 按需参考
 
-`pnpm test --project @latch-code/harness-acp`、`e2e/permissions-ui.e2e.ts`。[输入回执随会话落盘](../../docs/HARNESSES.md#持久化与恢复)。
+- 预设食谱、L3 边界、启动指纹与进程环境：[`docs/HARNESSES.md`](../../docs/HARNESSES.md)
+- Codex `app-server`、管理策略、停止与团队：[`docs/harnesses/codex.md`](../../docs/harnesses/codex.md)
+- Claude SDK 直连与 Cursor SDK 运行器：[`docs/harnesses/claude-and-cursor.md`](../../docs/harnesses/claude-and-cursor.md)
+- `pi --mode rpc`、`opencode serve` 迁移与压缩用量：[`docs/harnesses/pi-and-opencode.md`](../../docs/harnesses/pi-and-opencode.md)
+- 多账号换号、登录、额度重置卡、网关与 DSH：[`docs/harnesses/accounts-and-gateway.md`](../../docs/harnesses/accounts-and-gateway.md)
+- 权限阶梯、ACP 映射、审批取消、子 Agent 与存储接入：[`docs/harnesses/sessions-and-mapping.md`](../../docs/harnesses/sessions-and-mapping.md)
