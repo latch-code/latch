@@ -14,7 +14,7 @@
 import { spawn } from 'node:child_process'
 import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
 
 /** The layers DeepSeek Harness's `acp` profile is made of when nobody changed it. */
 const OFFICIAL = new Set(['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-acp-app'])
@@ -75,13 +75,16 @@ export function judgeDshDump(dump: string, ids: readonly string[]): DshConfigVer
 /** The dump's standard output, or undefined when it did not exit 0 in time within the bound. */
 async function dump(command: string, home: string, path: string | undefined, accountDirectory?: string): Promise<string | undefined> {
   const cwd = await mkdtemp(join(tmpdir(), 'latch-dsh-config-'))
+  const ownDir = isAbsolute(command) ? dirname(command) : undefined
+  const entries = [...(ownDir ? [ownDir] : []), ...(path ? path.split(delimiter).filter(Boolean) : [])]
+  const dumpPath = entries.length > 0 ? [...new Set(entries)].join(delimiter) : undefined
   try {
     return await new Promise<string | undefined>(resolve => {
       const child = spawn(command, ['--profile', 'acp', '--dump-config'], {
         cwd,
         env: {
           HOME: home,
-          ...(path ? { PATH: path } : {}),
+          ...(dumpPath ? { PATH: dumpPath } : {}),
           ...(accountDirectory ? { DSH_HOME: accountDirectory } : {}),
           DSH_TELEMETRY_DISABLED: '1',
         },

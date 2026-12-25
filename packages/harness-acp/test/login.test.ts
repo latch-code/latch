@@ -7,9 +7,9 @@ import { promisify } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentRecord } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
-import { personCommandDirectories, redactor, resolveCommand, setCommandSearch } from '../src/command.ts'
+import { personCommandDirectories, personPathDirectories, redactor, resolveCommand, setCommandSearch } from '../src/command.ts'
 import { agentEnvironment, assertAccountWorkspace, programPaths } from '../src/environment.ts'
-import { assertCommandVersion, createAcpAgentPlugin } from '../src/index.ts'
+import { assertCommandVersion, canonicalBindingFor, createAcpAgentPlugin } from '../src/index.ts'
 import { checkLogin, forgetObservedLogin, harnessLogin, loginTerminalScript, presetRecord, setLoginPrograms } from '../src/login.ts'
 import { ALWAYS_INHERITED, loadLoginShell, loginShellValues, readLoginShell, setLoginShellValues } from '../src/login-shell.ts'
 import { launchHash, selectProfile } from '../src/permission.ts'
@@ -97,6 +97,113 @@ describe('reading the login shell', () => {
       env: { PATH: '/usr/bin:/bin', LATCH_API_KEY: 'sk-host-key', NODE_OPTIONS: '--inspect' },
     })
     expect(values).toEqual({ SEEN: 'none none' })
+  })
+
+  it('resolves ephemeral fnm_multishells PATH entries to the stable installation bin and strips parent FNM_MULTISHELL_PATH', async () => {
+    const directory = await root()
+    const installV24 = join(directory, 'fnm', 'node-versions', 'v24.22.1', 'installation')
+    const installV22 = join(directory, 'fnm', 'node-versions', 'v22.20.0', 'installation')
+    for (const install of [installV24, installV22]) {
+      const bin = join(install, 'bin')
+      const pkg = join(install, 'lib', 'node_modules', '@deepseek-ai', 'dsh', 'lib')
+      await mkdir(bin, { recursive: true })
+      await mkdir(pkg, { recursive: true })
+      await writeFile(join(pkg, 'bin.js'), '#!/usr/bin/env node\n', { mode: 0o755 })
+      // Keep npm's relative bin symlink layout so basename (`dsh`) and dirname (`…/installation/bin`) are both checked.
+      await symlink('../lib/node_modules/@deepseek-ai/dsh/lib/bin.js', join(bin, 'dsh'))
+    }
+    const multishells = join(directory, 'state', 'fnm_multishells')
+    await mkdir(multishells, { recursive: true })
+    const oldShell = join(multishells, '58560_1797516162135')
+    const newShell = join(multishells, '32606_1798209186959')
+    const otherVersionShell = join(multishells, '77777_1799000000000')
+    await symlink(installV24, oldShell, 'dir')
+    await symlink(installV24, newShell, 'dir')
+    await symlink(installV22, otherVersionShell, 'dir')
+
+    const shell = await fakeShell(
+      directory,
+      `export SEEN_FNM="\${FNM_MULTISHELL_PATH:-none}" PATH='${join(newShell, 'bin')}:${join(oldShell, 'bin')}:/usr/bin:/bin'`,
+    )
+    const values = await readLoginShell(['PATH', 'SEEN_FNM'], {
+      shell,
+      env: { PATH: '/usr/bin:/bin', FNM_MULTISHELL_PATH: oldShell },
+    })
+    const stableBin = join(installV24, 'bin')
+    expect(values.SEEN_FNM).toBe('none')
+    expect(values.PATH).toBe(`${stableBin}:/usr/bin:/bin`)
+
+    setLoginShellValues({ PATH: values.PATH! })
+    process.env.PATH = `${join(newShell, 'bin')}:/usr/bin:/bin`
+    // Even after fnm cleans up the freshly exited login shell's symlink, lookups and child agent PATH stay on stableBin.
+    await rm(newShell, { recursive: true, force: true })
+    expect(personPathDirectories()[0]).toBe(stableBin)
+    setCommandSearch(() => personPathDirectories().filter(entry => entry.startsWith(`${directory}/`)))
+    expect(resolveCommand('dsh')).toBe(join(stableBin, 'dsh'))
+
+    const childEnv = agentEnvironment({
+      resolvedCommand: join(stableBin, 'dsh'),
+      definitionEnv: {},
+      sessionTmpDir: join(directory, 'tmp'),
+      hostEnv: { PATH: `${join(oldShell, 'bin')}:/usr/bin` },
+      shellEnv: { PATH: `${stableBin}:/usr/bin` },
+    })
+    expect(childEnv.PATH?.split(':')[0]).toBe(stableBin)
+    expect(childEnv.PATH).not.toContain('fnm_multishells')
+
+    // Same-target saved binding migrates once with migratedFrom; different-target or deleted old link fails closed.
+    const savedOnOld: AgentRecord = {
+      ...presetRecord('dsh')!,
+      confirmedCommand: join(oldShell, 'bin', 'dsh'),
+    }
+    expect(canonicalBindingFor(savedOnOld)).toEqual({
+      ...savedOnOld,
+      confirmedCommand: join(stableBin, 'dsh'),
+      migratedFrom: {
+        command: 'dsh',
+        args: ['--profile', 'acp'],
+        confirmedCommand: join(oldShell, 'bin', 'dsh'),
+      },
+    })
+
+    // Explicit absolute command saved under fnm_multishells migrates both command and confirmedCommand; plugin offers stay untouched.
+    const explicitOnOld: AgentRecord = {
+      id: 'custom-dsh',
+      name: 'Custom DSH',
+      command: join(oldShell, 'bin', 'dsh'),
+      args: ['--profile', 'acp'],
+      env: {},
+      enabled: true,
+      confirmedCommand: join(oldShell, 'bin', 'dsh'),
+      startedHash: 'a'.repeat(64),
+    }
+    expect(canonicalBindingFor(explicitOnOld)).toEqual({
+      ...explicitOnOld,
+      command: join(stableBin, 'dsh'),
+      confirmedCommand: join(stableBin, 'dsh'),
+      startedHash: null,
+      migratedFrom: {
+        command: join(oldShell, 'bin', 'dsh'),
+        args: ['--profile', 'acp'],
+        confirmedCommand: join(oldShell, 'bin', 'dsh'),
+      },
+    })
+    expect(
+      canonicalBindingFor({
+        ...explicitOnOld,
+        offer: { pluginId: 'demo-plugin', id: 'dsh', owned: true },
+      }),
+    ).toBeUndefined()
+
+    // Pointing PATH at a different Node installation (v22) must NOT silently migrate a v24 confirmation.
+    setCommandSearch(() => [join(otherVersionShell, 'bin')])
+    expect(resolveCommand('dsh')).toBe(join(installV22, 'bin', 'dsh'))
+    expect(canonicalBindingFor(savedOnOld)).toBeUndefined()
+
+    // Once the old multishell symlink itself is gone from disk, target equivalence cannot be proven: fail closed.
+    setCommandSearch(() => [stableBin])
+    await rm(oldShell, { recursive: true, force: true })
+    expect(canonicalBindingFor(savedOnOld)).toBeUndefined()
   })
 
   it('gives up on a profile that hangs and leaves nothing running, and falls back', async () => {

@@ -208,7 +208,7 @@ export { loadPluginPackage } from './plugin-packages.ts'
 import { existsSync, readFileSync, realpathSync, statSync, type BigIntStats } from 'node:fs'
 import { lstat, mkdir, mkdtemp, chmod, open as openFile, readFile, readdir, realpath, rm, rmdir, stat, unlink } from 'node:fs/promises'
 import { homedir, hostname, tmpdir } from 'node:os'
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import {
   AGENT_PRESETS,
@@ -339,9 +339,12 @@ import {
 import {
   assertCommandVersion,
   cachedResolveCommand,
+  canonicalBindingFor,
+  canonicalMultishellCommand,
   createAcpAgentPlugin,
   loginShellValues,
   forgetCommandLookups,
+  normalizePathDirectory,
   onVersionChange,
   outdatedCommand,
   updateSource,
@@ -350,6 +353,7 @@ import {
   versionUnread,
   outdatedRefusal,
   recheckVersions,
+  personPathDirectories,
   presetOffer,
   presetRecord,
   directRouteFor,
@@ -2567,7 +2571,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const key = accountDirectory ?? join(home, '.dsh')
       let check = dshConfigs.get(key)
       if (!check) {
-        check = dshConfigCheck({ home, accountDirectory, path: () => loginShellValues().PATH || process.env.PATH })
+        check = dshConfigCheck({
+          home,
+          accountDirectory,
+          path: () => personPathDirectories().join(delimiter) || loginShellValues().PATH || process.env.PATH,
+        })
         dshConfigs.set(key, check)
       }
       return check
@@ -3968,6 +3976,51 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           logNoted('agent-load-failed', { id: record.id, error: error }, `Agent ${record.id} 未能改为直连：${errorText(error)}`)
         }
       }
+    }
+    // A definition confirmed through fnm's ephemeral `fnm_multishells/<id>` directory is moved once to the stable
+    // installation `bin` directory, only when the saved link still exists on disk and resolves to the exact same file
+    // that the definition's command finds now (`canonicalBindingFor`). Audited first; `migratedFrom` keeps existing
+    // sessions working without re-confirmation.
+    for (const record of config.settings().agents) {
+      try {
+        const next = canonicalBindingFor(record)
+        if (!next) continue
+        checkAgent(next)
+        await audit.append({
+          action: 'agent.defined',
+          actor: startupActor,
+          target: record.id,
+          detail: { agentId: record.id, definitionHash: definitionHash(next), created: false },
+        })
+        await config.updateSettings(draft => {
+          const index = draft.agents.findIndex(agent => agent.id === record.id)
+          if (index >= 0) {
+            draft.agents[index] = structuredClone(next)
+            keepBinding(draft, next)
+          }
+        })
+        log(`Harness ${record.id} 的确认路径已从 fnm 临时目录更新为稳定安装目录；已有会话可以继续。`)
+      } catch (error) {
+        logNoted('agent-load-failed', { id: record.id, error }, `Agent ${record.id} 的确认路径未能更新：${errorText(error)}`)
+      }
+    }
+    const migratedBindings = new Map<string, string>()
+    for (const item of config.settings().presetBindings ?? []) {
+      const canonical = canonicalMultishellCommand(item.path)
+      if (canonical && canonical !== item.path && resolveCommand(item.command) === canonical) {
+        migratedBindings.set(`${item.presetId}\0${item.command}\0${item.path}`, canonical)
+      }
+    }
+    if (migratedBindings.size > 0) {
+      await config
+        .updateSettings(draft => {
+          if (!draft.presetBindings?.length) return
+          draft.presetBindings = draft.presetBindings.map(item => {
+            const canonical = migratedBindings.get(`${item.presetId}\0${item.command}\0${item.path}`)
+            return canonical ? { ...item, path: canonical } : item
+          })
+        })
+        .catch(error => logNoted('agent-load-failed', { error }, `预设绑定路径未能更新：${errorText(error)}`))
     }
     if (runtimeInfo().headless && options.detectPreset) {
       // On a headless Host without a local GUI, bind official presets already on PATH once (never re-adding a preset
@@ -10320,7 +10373,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     /** Whether `found` sits directly in a PATH directory, not only in the extra install directories. */
     function onPath(found: string): boolean {
       const directories = (options.pathDirectories ?? options.commandDirectories)?.() ?? []
-      return directories.some(directory => isAbsolute(directory) && resolve(directory) === dirname(found))
+      const target = dirname(found)
+      return directories.some(directory => {
+        const normalized = normalizePathDirectory(directory)
+        return normalized !== undefined && resolve(normalized) === target
+      })
     }
 
     /** Whether a definition's version may be read: its command confirmed on this Mac and still resolving to that program. */

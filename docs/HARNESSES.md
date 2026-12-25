@@ -2,6 +2,9 @@
 description: 外部 Harness 接入总览与预设扩展食谱：ACP v1/v2 与直连优先架构、新增或修改预设食谱、不改原 CLI 配置、完全访问（L3）、命令解析与版本门槛、项目配置与多文件夹、启动指纹与诊断、进程环境与工具桥、运行日志与协议跟踪及专题文档索引。
 sources:
   - packages/harness-acp/src/index.ts
+  - packages/harness-acp/src/command.ts
+  - packages/harness-acp/src/fnm-path.ts
+  - packages/harness-acp/src/login-shell.ts
   - packages/harness-acp/src/protocol.ts
   - packages/harness-acp/src/probe.ts
   - packages/harness-acp/src/environment.ts
@@ -63,7 +66,7 @@ Latch 只调用用户本机已安装的官方 Agent CLI：启动经确认的程�
 - 新增或改命令仅限 `host.sock` 上的 `admin` 设备（改名、启停、删除、模型与权限默认项允许任意 `admin` 设备，均写 `agent.defined` 审计且不回传环境变量值）。新建会话优先采用本机钉住的「新会话默认」，其次本设备上次选择，再次首个可用预设（内置 `standard` 排最后）；未选项目时在 `catalog.sessionFolders` 新空目录启动。
 - **预设免确认快路径**：命令与参数同预设原样一致、无自定义环境变量、在登录 shell 或进程 `PATH` 中找到（仅在额外安装目录找到的不算），且真实路径与 `settings.json` `presetBindings` 上次记录及同预设其他定义一致时免弹确认（记 `stepup: 'preset'`；活跃 L3 期间仍升为系统确认）。已退役的旧 `pi-acp` 无参无变量预设定义在启动时自动移除并记 `agent.deleted`（`via: startup`），让位给原生 `pi` 预设；`RETIRED_AGENT_PRESETS` 保留只读历史会话不再启动。
 - **需 `harness.command.apply` 本机确认**：自定义命令、手填绝对路径、增改参数、任何环境变量增删改、[插件提供的 Harness](plugins/capabilities-and-services.md#提供-harness)（附登录命令行）以及从「设置 › Harness › ACP 官方注册表」（`GET /link/api/acp-registry`，离线快照或 `?refresh=1` 出站刷新，一律折算为裸命令名与供复制的全局安装提示，非预设项标「未经预设验证」）添加的条目。
-- **路径漂移保护（`confirmedCommand`）**：保存时锁定解析出的绝对路径；后续同名命令解析到另一文件时拒绝启动（409 `harness-command-moved`，状态 `statusReason: 'moved'`），须在本机桌面端按「确认新程序」重走确认并等设置与快照双双刷新后恢复。尚未绑定的定义在首次由本机启动前，远端设备调用回 409 `harness-unconfirmed` 且不读 `--version`。每个新启动指纹首次运行在 `sessions-meta.json` 记 `firstStart`。
+- **路径漂移保护（`confirmedCommand`）**：保存时锁定解析出的绝对路径；`PATH` 中 `fnm` 每 shell 临时软链目录（`fnm_multishells/<id>/bin`）在登录 shell 读取与命令解析时先还原为稳定的 Node 安装 `bin` 目录（保留可执行文件名），此前已存在 `fnm_multishells` 下的定义（插件 `offer` 除外）与 `presetBindings` 仅在启动时原软链仍在磁盘且与当前解析指向同一文件时先写 `agent.defined` 审计再一次性迁移并记 `migratedFrom`（已有会话按 `migratedFrom` 延续启动指纹），否则照常拦截。后续同名命令解析到另一文件时拒绝启动（409 `harness-command-moved`，状态 `statusReason: 'moved'`），须在本机桌面端按「确认新程序」重走确认并等设置与快照双双刷新后恢复。尚未绑定的定义在首次由本机启动前，远端设备调用回 409 `harness-unconfirmed` 且不读 `--version`。每个新启动指纹首次运行在 `sessions-meta.json` 记 `firstStart`。
 
 **直连优先与全量预设表：**
 
@@ -83,7 +86,7 @@ Latch 只调用用户本机已安装的官方 Agent CLI：启动经确认的程�
 | 其他 ACP 预设 | Kimi Code（`kimi acp`）、Kiro（`kiro-cli acp`）、Kilo（`kilo acp`）、Cline（`cline --acp`）、Auggie（`auggie --acp`）、Factory Droid（`droid exec --output-format acp`）、Devin（`devin acp`）、CodeBuddy（`codebuddy --acp`）、Hermes（`hermes acp`）、MiMo Code（`mimo acp`）、Qoder CLI（`qodercli --acp`）、OMP（`omp acp`）、Mistral Vibe（`vibe-acp`） | 各厂商条款或 MIT / Apache-2.0 | — | 见 `agent-presets.ts` 各条目 |
 
 - **后备切换防降级**：本机已装 `codex` 或 `claude` 但版本低于最低门槛时，直接报 409 `harness-version-unsupported` 并提示升级，**绝不静默退回 `codex-acp` / `claude-agent-acp`**；OpenCode 直连定义遇 < 2.2.6 程序同样报 409 拒绝并提示升级或显式改用 `opencode acp`。Claude Agent 与 Cursor 为专有软件，Latch 绝不读取或转交其登录凭据（对外商业宣传 Claude 订阅支持前须获 Anthropic 书面确认）。
-- **命令查找与版本读取**：Host 启动监听前以用户登录 shell `-ilc`（8 秒超时杀进程组）提取 `PATH` 与白名单变量；不经 shell 依次搜索登录 shell `PATH`、进程 `PATH`、`/opt/homebrew/bin`、`/usr/local/bin`、`~/.npm-global/bin`、`~/.local/bin`、`~/.bun/bin`、各 CLI 独立 bin 目录及 `fnm`/`nvm`/`volta`/`asdf`/`mise`/`pnpm`/`yarn` 全局 bin（仅收可执行普通文件，缓存 5 秒，`GET /link/api/agents` 清缓存；测试 Host 不传 `detectPreset` 故隔离真实机器环境）。`--version` 仅在启用 `loginPrograms` 时对已确认且未移位的预设程序不经 shell 读取首行（10 秒超时；缓存判过旧时每次启动前重读以兼容 Volta/mise shim 原地升级，低于门槛标 `statusReason: 'outdated'` 并以 409 `harness-version-unsupported` 拦截）。
+- **命令查找与版本读取**：Host 启动监听前以用户登录 shell `-ilc`（8 秒超时杀进程组；过滤 `LATCH_*`、`NODE_OPTIONS` 与父 shell `FNM_MULTISHELL_PATH`，当前目录为 `/` 或不可用时在 `HOME` 启动）提取 `PATH` 与白名单变量；不经 shell 依次搜索登录 shell `PATH`、进程 `PATH`、`/opt/homebrew/bin`、`/usr/local/bin`、`~/.npm-global/bin`、`~/.local/bin`、`~/.bun/bin`、各 CLI 独立 bin 目录及 `fnm`/`nvm`/`volta`/`asdf`/`mise`/`pnpm`/`yarn` 全局 bin（仅收可执行普通文件，缓存 5 秒，`GET /link/api/agents` 清缓存；测试 Host 不传 `detectPreset` 故隔离真实机器环境）。`--version` 仅在启用 `loginPrograms` 时对已确认且未移位的预设程序不经 shell 读取首行（10 秒超时；缓存判过旧时每次启动前重读以兼容 Volta/mise shim 原地升级，低于门槛标 `statusReason: 'outdated'` 并以 409 `harness-version-unsupported` 拦截）。
 
 ## 项目配置
 

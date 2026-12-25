@@ -5,6 +5,7 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'no
 import { harnessAccountDirectories, isReservedAgentEnvName, type AgentRecord } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { extraDirectories, resolveCommand } from './command.ts'
+import { normalizePathEntries } from './fnm-path.ts'
 import { ALWAYS_INHERITED, loginShellValues } from './login-shell.ts'
 import type { AcpPermissionProfile } from './profiles/index.ts'
 
@@ -32,7 +33,7 @@ function removed(name: string): boolean {
  * a terminal would use. Relative entries are dropped because they would resolve against the project directory.
  */
 function agentPath(resolvedCommand: string, hostPaths: Array<string | undefined>): string {
-  const path = hostPaths.flatMap(hostPath => (hostPath ?? '').split(delimiter)).filter(directory => directory && isAbsolute(directory))
+  const path = normalizePathEntries(hostPaths)
   const own = dirname(resolvedCommand)
   const listed = path.some(directory => resolve(directory) === own)
   return [...new Set([...(listed ? [] : [own]), ...path, ...extraDirectories()])].join(delimiter)

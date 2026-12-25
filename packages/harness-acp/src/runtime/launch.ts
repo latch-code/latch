@@ -3,13 +3,14 @@
  * thinking level) and the launch on record it is checked against.
  */
 import { realpath } from 'node:fs/promises'
-import { isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { writeFileAtomic } from '@latch-code/core/node-kit'
 import { LADDER_MODE, type HarnessCatalogue, type SessionConfigOption } from '@latch-code/protocol'
 import { AppError, type CreateTaskInput, type ModelGatewayLease, type ModelRoute, type ProjectFolder } from '@latch-code/sdk'
 import { gatewayThinkingLevels } from '../catalogue.ts'
 import { CODEX_TIER_ID } from '../codex-models.ts'
 import { resolveCommand } from '../command.ts'
+import { fnmMultishellLink } from '../fnm-path.ts'
 import { accountEnvironment, agentEnvironment, assertAccountWorkspace, inheritedValues, programPaths } from '../environment.ts'
 import { buildGatewayCatalog } from '../gateway-catalog.ts'
 import { clip } from '../mapping.ts'
@@ -253,8 +254,18 @@ export function launchOf(
   route?: ModelRoute,
   mode?: string,
   account?: AccountBindingRecord,
+  migratedMultishell?: { fromDir: string; toDir: string; liveCommand?: string },
 ): Launch {
   const profile = selection.profile?.permission
+  const currentPrograms = programPaths(profile)
+  const programs = migratedMultishell
+    ? Object.fromEntries(
+        Object.entries(currentPrograms).map(([key, value]) => [
+          key,
+          dirname(value) === migratedMultishell.toDir ? join(migratedMultishell.fromDir, basename(value)) : value,
+        ]),
+      )
+    : currentPrograms
   const definition = {
     resolvedCommand: command,
     args: [...args],
@@ -264,8 +275,8 @@ export function launchOf(
     ...(selection.profile ? { presetId: selection.profile.presetId } : {}),
     profileVersion: selection.profile?.version ?? 1,
     ...(profile?.inheritEnv ? { inheritEnv: profile.inheritEnv } : {}),
-    programs: programPaths(profile),
-    ...runningCode(ctx, command, selection.profile),
+    programs,
+    ...runningCode(ctx, command, selection.profile, migratedMultishell?.liveCommand),
   }
   const definitionHash = launchHash(definition)
   const routed = launchRoute(ctx, route, selection)
@@ -313,16 +324,24 @@ export function storeEnvironment(ctx: RuntimeContext, account?: AccountBindingRe
  * For a program that may run another version it downloaded itself (`selfUpdates`): the Host's digest of that, which a
  * silent update changes. Nothing when it runs itself, so the fingerprint is the one it always was.
  */
-function runningCode(ctx: RuntimeContext, command: string, profile: HarnessProfile | undefined): { runningCode?: string } {
+function runningCode(
+  ctx: RuntimeContext,
+  command: string,
+  profile: HarnessProfile | undefined,
+  fallbackCommand?: string,
+): { runningCode?: string } {
   const read = ctx.limits.storeAccess?.launchCode
   if (!profile?.selfUpdates || !read) return {}
-  let code: string | undefined
-  try {
-    code = read({ presetId: profile.presetId, command, inherited: storeEnvironment(ctx) })
-  } catch {
-    code = undefined
+  const inherited = storeEnvironment(ctx)
+  for (const candidate of [command, ...(fallbackCommand && fallbackCommand !== command ? [fallbackCommand] : [])]) {
+    try {
+      const code = read({ presetId: profile.presetId, command: candidate, inherited })
+      if (code) return { runningCode: code }
+    } catch {
+      // Try fallback when the migrated multishell directory was cleaned up.
+    }
   }
-  return code ? { runningCode: code } : {}
+  return {}
 }
 
 /** What a launch on `route` records of it, or a refusal when this harness cannot be pointed at the gateway that way. */
@@ -363,12 +382,21 @@ export function earlierLaunch(
   passed?: LaunchFolders,
   route?: ModelRoute,
   mode?: string,
+  account?: AccountBindingRecord,
 ): Launch | undefined {
   const from = ctx.agent.migratedFrom
   if (!from) return undefined
   const command = from.confirmedCommand ?? resolveCommand(from.command)
   if (!command) return undefined
   const { migratedFrom: _moved, confirmedCommand: _confirmed, ...rest } = ctx.agent
+  const multishell =
+    from.confirmedCommand && ctx.agent.confirmedCommand && fnmMultishellLink(dirname(from.confirmedCommand))
+      ? {
+          fromDir: dirname(from.confirmedCommand),
+          toDir: dirname(ctx.agent.confirmedCommand),
+          liveCommand: ctx.agent.confirmedCommand,
+        }
+      : undefined
   try {
     return launchOf(
       ctx,
@@ -379,6 +407,8 @@ export function earlierLaunch(
       passed,
       route,
       mode,
+      account,
+      multishell,
     )
   } catch {
     return undefined

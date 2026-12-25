@@ -1,8 +1,17 @@
 import { accessSync, constants, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, isAbsolute, join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
+import {
+  canonicalMultishellCommand,
+  clearMultishellPathCache,
+  normalizePathDirectory,
+  normalizePathEntries,
+  resetMultishellPathState,
+} from './fnm-path.ts'
 import { loginShellValues, PROXY_NAMES } from './login-shell.ts'
 import { AppError } from '@latch-code/sdk'
+
+export { canonicalMultishellCommand, normalizePathDirectory }
 
 /** Install locations that a GUI-launched Host often lacks on PATH. */
 const EXTRA_DIRECTORIES = [
@@ -90,10 +99,9 @@ export function extraDirectories(): string[] {
   ]
 }
 
-/** The directories of PATH: the login shell's and the process's, absolute only. */
+/** The directories of PATH: the login shell's and the process's, absolute only, with ephemeral fnm multishells resolved. */
 export function personPathDirectories(): string[] {
-  const paths = [loginShellValues().PATH, process.env.PATH].flatMap(path => (path ?? '').split(delimiter))
-  return [...new Set(paths.filter(directory => directory && isAbsolute(directory)))]
+  return normalizePathEntries([loginShellValues().PATH, process.env.PATH])
 }
 
 /** Where a person's programs are: PATH, the login shell's PATH, then the usual install directories. */
@@ -109,6 +117,7 @@ const commandCache = new Map<string, { at: number; path: string | undefined }>()
 /** Drops cached PATH lookups used by display/catalog polling. */
 export function clearCommandLookupCache(): void {
   commandCache.clear()
+  clearMultishellPathCache()
 }
 
 /**
@@ -118,12 +127,13 @@ export function clearCommandLookupCache(): void {
  */
 export function setCommandSearch(directories: (() => readonly string[]) | undefined): void {
   searched = directories
-  clearCommandLookupCache()
+  commandCache.clear()
+  resetMultishellPathState()
 }
 
 function executable(path: string): boolean {
   try {
-    if (!statSync(path).isFile()) return false
+    if (!statSync(path, { throwIfNoEntry: false })?.isFile()) return false
     if (process.platform !== 'win32') accessSync(path, constants.X_OK)
     return true
   } catch {
@@ -140,7 +150,11 @@ export function resolveCommand(command: string): string | undefined {
   if (!searched) return undefined
   const extensions =
     process.platform === 'win32' ? ['', ...(process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)] : ['']
-  for (const directory of new Set(searched().filter(directory => directory && isAbsolute(directory)))) {
+  const seen = new Set<string>()
+  for (const rawDirectory of searched()) {
+    const directory = normalizePathDirectory(rawDirectory)
+    if (!directory || seen.has(directory)) continue
+    seen.add(directory)
     for (const extension of extensions) {
       const candidate = join(directory, command + extension)
       if (executable(candidate)) return candidate

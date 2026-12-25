@@ -13,7 +13,14 @@ import {
 import { AppError, type HarnessDriver, type HarnessPlugin } from '@latch-code/sdk'
 import { catalogueReadOf } from './catalogue.ts'
 import { AgentRuntime, CLIENT_VERSION } from './runtime.ts'
-import { cachedResolveCommand, clearCommandLookupCache, commandMoved, RETIRED_HARNESS_NOTE, resolveCommand } from './command.ts'
+import {
+  cachedResolveCommand,
+  canonicalMultishellCommand,
+  clearCommandLookupCache,
+  commandMoved,
+  RETIRED_HARNESS_NOTE,
+  resolveCommand,
+} from './command.ts'
 import { clearLoginLocateCache, harnessLogin, presetRecord, readOwnVersion } from './login.ts'
 import { commandName, knownModes, selectProfile, validateAgentDefinition } from './permission.ts'
 import { terminalResumeSupported } from './terminal-resume.ts'
@@ -49,7 +56,15 @@ export { accountEnvironment } from './environment.ts'
 export { loadLoginShell, loginShellValues } from './login-shell.ts'
 export { compareVersions, onVersionChange } from './version.ts'
 export { claudeConfigDir } from './claude-store.ts'
-export { cachedResolveCommand, personCommandDirectories, personPathDirectories, resolveCommand, setCommandSearch } from './command.ts'
+export {
+  cachedResolveCommand,
+  canonicalMultishellCommand,
+  normalizePathDirectory,
+  personCommandDirectories,
+  personPathDirectories,
+  resolveCommand,
+  setCommandSearch,
+} from './command.ts'
 export { DSH_CONSULTATION_GUARD_VERSION } from './profiles/dsh-mode.ts'
 export { commandName, isRetiredAdapterDefinition, launchHash, selectProfile, validateAgentDefinition } from './permission.ts'
 export type { AccountBindingRecord, AccountBindings, AcpAgentOptions, AgentRecord, CliStoreAccess } from './types.ts'
@@ -210,6 +225,35 @@ export async function directRouteFor(record: AgentRecord, timeoutMs = 10_000): P
       command: record.command,
       args: [...record.args],
       ...(record.confirmedCommand !== undefined ? { confirmedCommand: record.confirmedCommand } : {}),
+    },
+  }
+}
+
+/**
+ * A definition whose confirmed path (or explicit command path) was saved under fnm's per-shell `fnm_multishells/<id>`
+ * symlink, as it should be once that directory is resolved: bound to the stable target `bin` path, only when the saved
+ * symlink still exists on disk and resolves to the exact same executable that the definition's command resolves to now.
+ * `migratedFrom` keeps the previous confirmed path so existing sessions carry their launch fingerprint forward.
+ */
+export function canonicalBindingFor(record: AgentRecord): AgentRecord | undefined {
+  if (record.confirmedCommand === undefined || record.offer) return undefined
+  const canonicalConfirmed = canonicalMultishellCommand(record.confirmedCommand)
+  if (!canonicalConfirmed || canonicalConfirmed === record.confirmedCommand) return undefined
+  const nextCommand =
+    isAbsolute(record.command) && canonicalMultishellCommand(record.command) === canonicalConfirmed ? canonicalConfirmed : record.command
+  const resolvedNow = resolveCommand(nextCommand)
+  if (!resolvedNow || resolvedNow !== canonicalConfirmed) return undefined
+  const commandChanged = nextCommand !== record.command
+  const { lastProbe: _probe, probedDefinitionHash: _probed, ...kept } = record
+  return {
+    ...(commandChanged ? kept : record),
+    command: nextCommand,
+    confirmedCommand: canonicalConfirmed,
+    ...(commandChanged && record.startedHash !== undefined ? { startedHash: null } : {}),
+    migratedFrom: {
+      command: record.command,
+      args: [...record.args],
+      confirmedCommand: record.confirmedCommand,
     },
   }
 }

@@ -4,7 +4,10 @@
  */
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { userInfo } from 'node:os'
+import { statSync } from 'node:fs'
+import { homedir, userInfo } from 'node:os'
+import { isAbsolute } from 'node:path'
+import { normalizeShellPathValue } from './fnm-path.ts'
 import { HARNESS_PROFILES } from './profiles/index.ts'
 
 const PROXIES = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY']
@@ -20,8 +23,11 @@ export const ALWAYS_INHERITED: readonly string[] = [...PROXY_NAMES, ...CERTIFICA
 const SAFE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u
 const READ_TIMEOUT_MS = 8_000
 const MAX_OUTPUT = 512 * 1024
-/** The Host's own settings hold a model key, and the Node options would attach to whatever the profile runs. */
-const NOT_FOR_THE_SHELL = /^(?:LATCH_|NODE_OPTIONS$)/iu
+/**
+ * The Host's own settings hold a model key, Node options would attach to whatever the profile runs, and fnm's per-shell
+ * multishell path belongs strictly to the parent shell that created it.
+ */
+const NOT_FOR_THE_SHELL = /^(?:LATCH_|NODE_OPTIONS$|FNM_MULTISHELL_PATH$)/iu
 
 let values: Readonly<Record<string, string>> = {}
 let sshLogin = false
@@ -58,13 +64,30 @@ function captured(output: string, nonce: string, name: string): string | undefin
   return value.length ? value : undefined
 }
 
+function loginShellCwd(env: NodeJS.ProcessEnv): string | undefined {
+  try {
+    if (process.cwd() !== '/') return undefined
+  } catch {
+    // Fall back to HOME when the current working directory no longer exists.
+  }
+  for (const candidate of [env.HOME, homedir()]) {
+    if (!candidate || !isAbsolute(candidate)) continue
+    try {
+      if (statSync(candidate, { throwIfNoEntry: false })?.isDirectory()) return candidate
+    } catch {
+      // Try the next candidate.
+    }
+  }
+  return undefined
+}
+
 /**
  * `-ilc`, since many people set PATH in the rc file an interactive shell reads. The shell runs without a terminal and in
  * its own process group, so nothing in a profile can wait for input past the timeout or outlive it.
  */
 export async function readLoginShell(
   names: readonly string[],
-  options: { shell: string; env?: NodeJS.ProcessEnv; timeoutMs?: number },
+  options: { shell: string; env?: NodeJS.ProcessEnv; cwd?: string; timeoutMs?: number },
 ): Promise<Record<string, string>> {
   const safe = names.filter(name => SAFE_NAME.test(name))
   const nonce = randomBytes(8).toString('hex')
@@ -75,8 +98,14 @@ export async function readLoginShell(
     )
     .join('; ')
   const env = Object.fromEntries(Object.entries(options.env ?? process.env).filter(([name]) => !NOT_FOR_THE_SHELL.test(name)))
+  const cwd = options.cwd ?? loginShellCwd(env)
   const output = await new Promise<string | undefined>(resolve => {
-    const child = spawn(options.shell, ['-ilc', script], { env, stdio: ['ignore', 'pipe', 'ignore'], detached: true })
+    const child = spawn(options.shell, ['-ilc', script], {
+      ...(cwd ? { cwd } : {}),
+      env,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      detached: true,
+    })
     let text = ''
     const kill = () => {
       try {
@@ -114,7 +143,7 @@ export async function readLoginShell(
   if (output === undefined) return result
   for (const name of safe) {
     const value = captured(output, nonce, name)
-    if (value !== undefined) result[name] = value
+    if (value !== undefined) result[name] = name === 'PATH' ? normalizeShellPathValue(value) : value
   }
   return result
 }

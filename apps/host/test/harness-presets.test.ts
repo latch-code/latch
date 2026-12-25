@@ -5,13 +5,14 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentRecord, AgentSettings, HarnessInfo } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
-import { createAcpAgentPlugin, forgetCommandLookups } from '@latch-code/harness-acp'
+import { createAcpAgentPlugin, forgetCommandLookups, personPathDirectories } from '@latch-code/harness-acp'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { resolveAccountDirectory } from '../src/harness-account.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+  forgetCommandLookups()
   vi.unstubAllEnvs()
 })
 
@@ -49,12 +50,13 @@ async function audit(t: TestHost): Promise<Array<{ action: string; stepup: strin
     .map(line => JSON.parse(line))
 }
 
-async function presetHost(directories: () => readonly string[], dataDir?: string, path?: () => readonly string[]) {
+async function presetHost(directories: () => readonly string[], dataDir?: string, path?: () => readonly string[], workspaceRoot?: string) {
   const t = await startTestHost({
     agentPlugin: (agent: AgentRecord) => createAcpAgentPlugin(agent, { stopGraceMs: 100, cancelGraceMs: 500 }),
     commandDirectories: directories,
     ...(path ? { pathDirectories: path } : {}),
     ...(dataDir ? { dataDir } : {}),
+    ...(workspaceRoot ? { workspaceRoot } : {}),
   })
   cleanups.push(() => t.close())
   forgetCommandLookups()
@@ -516,6 +518,142 @@ describe("a preset's own command", () => {
     const { desktop } = await presetHost(() => [join(root, 'bin')])
     const saved = await desktop.json<{ agent: AgentSettings }>('agents', { body: GOOSE })
     expect(saved.agent).toMatchObject({ id: 'goose', command: 'goose', args: ['acp'] })
+  })
+
+  it('migrates a saved fnm_multishells confirmation to the same target across Host restarts and keeps existing sessions working, failing closed on another target', async () => {
+    const root = await folder('latch-fnm-preset-')
+    const dataDir = join(root, 'data')
+    const workspaceRoot = join(root, 'workspace')
+    await mkdir(workspaceRoot, { recursive: true })
+    const installA = join(root, 'fnm', 'node-versions', 'v24.22.1', 'installation')
+    const installB = join(root, 'fnm', 'node-versions', 'v22.20.0', 'installation')
+    const gooseProgram = async (bin: string, stateRoot: string) => {
+      await mkdir(bin, { recursive: true })
+      const path = join(bin, 'goose')
+      await writeFile(
+        path,
+        [
+          '#!/bin/sh',
+          `export FAKE_ACP_STATE='${join(stateRoot, 'goose-state.json')}'`,
+          'export FAKE_ACP_CAPS=resume FAKE_ACP_CONFIG=options FAKE_ACP_MODES=chat,approve,smart_approve,auto FAKE_ACP_INITIAL_MODE=approve',
+          `exec '${process.execPath}' '${FAKE_ACP_AGENT}' "$@"`,
+        ].join('\n'),
+        { mode: 0o755 },
+      )
+      return path
+    }
+    const stableGoose = await gooseProgram(join(installA, 'bin'), root)
+    await gooseProgram(join(installB, 'bin'), join(root, 'other'))
+
+    const multishells = join(root, 'state', 'fnm_multishells')
+    await mkdir(multishells, { recursive: true })
+    const shell1 = join(multishells, '58560_1797516162135')
+    const shell2 = join(multishells, '32606_1798209186959')
+    const shell3 = join(multishells, '99999_1799000000000')
+    // Start `shell1` as a real directory first so `first` writes the exact pre-fix settings and session launchHash
+    // holding `…/fnm_multishells/58560_…/bin/goose`, then replace `shell1` with the fnm directory symlink to `installA`.
+    await gooseProgram(join(shell1, 'bin'), root)
+    await symlink(installA, shell2, 'dir')
+    await symlink(installB, shell3, 'dir')
+
+    const first = await presetHost(() => [join(shell1, 'bin')], dataDir, undefined, workspaceRoot)
+    await first.desktop.json('agents', { body: GOOSE })
+    const created = await startOn(first.t, first.desktop, 'goose', 'echo first-turn')
+    expect(created.response.status).toBe(201)
+    const sessionId = created.result.sessionId!
+    const createdLater = await startOn(first.t, first.desktop, 'goose', 'echo kept-turn')
+    expect(createdLater.response.status).toBe(201)
+    const laterSessionId = createdLater.result.sessionId!
+    await expect.poll(async () => (await first.t.host.bridge.detail(sessionId)).summary.status, { timeout: 10_000 }).toBe('idle')
+    await expect.poll(async () => (await first.t.host.bridge.detail(laterSessionId)).summary.status, { timeout: 10_000 }).toBe('idle')
+    await first.t.close()
+    await rm(shell1, { recursive: true, force: true })
+    await symlink(installA, shell1, 'dir')
+
+    const settingsFile = join(dataDir, 'settings.json')
+    const legacyConfirmed = join(shell1, 'bin', 'goose')
+    const beforeSettings = JSON.parse(await readFile(settingsFile, 'utf8'))
+    expect(beforeSettings.agents[0].confirmedCommand).toBe(legacyConfirmed)
+    expect(beforeSettings.presetBindings).toContainEqual({ presetId: 'goose', command: 'goose', path: legacyConfirmed })
+
+    // Next Host start runs under a new fnm multishell (`shell2`) pointing to the same Node installation (`installA`).
+    vi.stubEnv('PATH', `${join(shell2, 'bin')}:/usr/bin:/bin`)
+    const pathDirs = () => personPathDirectories().filter(entry => entry.startsWith(`${root}/`))
+    const second = await presetHost(pathDirs, dataDir, pathDirs, workspaceRoot)
+    expect(await harnessOn(second.desktop, 'goose')).toMatchObject({ id: 'goose', status: 'ready' })
+    expect(second.t.presence.requests).toHaveLength(second.asked)
+
+    const migratedSettings = JSON.parse(await readFile(settingsFile, 'utf8'))
+    expect(migratedSettings.agents[0].confirmedCommand).toBe(stableGoose)
+    expect(migratedSettings.agents[0].migratedFrom).toEqual({
+      command: 'goose',
+      args: ['acp'],
+      confirmedCommand: legacyConfirmed,
+    })
+    expect(migratedSettings.presetBindings).toContainEqual({ presetId: 'goose', command: 'goose', path: stableGoose })
+    expect((await audit(second.t)).filter(entry => entry.action === 'agent.defined').at(-1)).toMatchObject({
+      action: 'agent.defined',
+      detail: { agentId: 'goose', created: false },
+    })
+
+    // The session created before migration continues without a definition-changed refusal.
+    const followup = await second.desktop.request(`tasks/${sessionId}/prompt`, {
+      body: { prompt: 'echo second-turn', requestId: randomUUID() },
+    })
+    expect(followup.status).toBe(200)
+    await expect
+      .poll(
+        async () =>
+          (await second.t.host.bridge.detail(sessionId)).messages.some(msg => msg.role === 'assistant' && msg.text.includes('second-turn')),
+        { timeout: 10_000 },
+      )
+      .toBe(true)
+    await second.t.close()
+
+    // Even after fnm cleans up old multishells, future restarts stay ready without re-migrating or asking, and a
+    // pre-migration session resumed for the first time after cleanup still carries its launch fingerprint forward.
+    await rm(shell1, { recursive: true, force: true })
+    await rm(shell2, { recursive: true, force: true })
+    const shell2b = join(multishells, '44444_1798500000000')
+    await symlink(installA, shell2b, 'dir')
+    vi.stubEnv('PATH', `${join(shell2b, 'bin')}:/usr/bin:/bin`)
+    const third = await presetHost(pathDirs, dataDir, pathDirs, workspaceRoot)
+    expect(await harnessOn(third.desktop, 'goose')).toMatchObject({ id: 'goose', status: 'ready' })
+    const afterCleanup = await third.desktop.request(`tasks/${laterSessionId}/prompt`, {
+      body: { prompt: 'echo third-turn', requestId: randomUUID() },
+    })
+    expect(afterCleanup.status).toBe(200)
+    await expect
+      .poll(
+        async () =>
+          (await third.t.host.bridge.detail(laterSessionId)).messages.some(
+            msg => msg.role === 'assistant' && msg.text.includes('third-turn'),
+          ),
+        { timeout: 10_000 },
+      )
+      .toBe(true)
+    await third.t.close()
+
+    // Fail-closed check: if a legacy fnm_multishells confirmation pointed to installA (`v24`) while PATH now resolves
+    // to installB (`v22`), startup refuses silent migration and marks the Harness `moved`.
+    const mismatchDir = join(root, 'data-mismatch')
+    const shellA = join(multishells, '55555_installA')
+    await program(join(shellA, 'bin'), 'goose', root)
+    const seedMismatch = await presetHost(() => [join(shellA, 'bin')], mismatchDir)
+    await seedMismatch.desktop.json('agents', { body: GOOSE })
+    await seedMismatch.t.close()
+    await rm(shellA, { recursive: true, force: true })
+    await symlink(installA, shellA, 'dir')
+
+    vi.stubEnv('PATH', `${join(shell3, 'bin')}:/usr/bin:/bin`)
+    const mismatched = await presetHost(pathDirs, mismatchDir, pathDirs)
+    expect(await harnessOn(mismatched.desktop, 'goose')).toMatchObject({
+      id: 'goose',
+      status: 'unavailable',
+      statusReason: 'moved',
+    })
+    const untouchedSettings = JSON.parse(await readFile(join(mismatchDir, 'settings.json'), 'utf8'))
+    expect(untouchedSettings.agents[0].confirmedCommand).toBe(join(shellA, 'bin', 'goose'))
   })
 })
 

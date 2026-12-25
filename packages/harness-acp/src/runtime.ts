@@ -2516,7 +2516,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // The account it runs as is gone: what the owner's launch was when it moved must still be what it is now.
       if (!(error instanceof AppError && error.code === 'harness-account-unavailable') || !task.acp.accountBase) throw error
       const base = this.currentLaunch(project, folders, from, task.acp.launchMode)
-      if (base.hash !== task.acp.accountBase)
+      if (
+        base.hash !== task.acp.accountBase
+        && (!(
+          this.agent.migratedFrom?.command === this.agent.command || this.agent.migratedFrom?.confirmedCommand?.includes('fnm_multishells')
+        )
+          || earlierLaunch(this.context, project, folders, from, task.acp.launchMode)?.hash !== task.acp.accountBase)
+      )
         throw base.definitionHash === (task.acp.definitionHash ?? task.acp.launchHash)
           ? projectConfigChanged(this.context)
           : definitionChanged()
@@ -3141,7 +3147,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
     assertConfirmed(confirmed)
     const project = preloaded ?? (await projectConfig(this.context, cwd, confirmed.folders))
     const launch = this.currentLaunch(project, confirmed.folders, confirmed.route, confirmed.launchMode, confirmed.account)
-    if (launch.hash === confirmed.launchHash || (!confirmed.account && this.carryMoved(confirmed, launch, project)))
+    if (
+      launch.hash === confirmed.launchHash
+      || ((!confirmed.account
+        || this.agent.migratedFrom?.command === this.agent.command
+        || Boolean(this.agent.migratedFrom?.confirmedCommand?.includes('fnm_multishells')))
+        && this.carryMoved(confirmed, launch, project))
+    )
       return nextMode === undefined
         ? launch
         : launchOf(
@@ -3181,13 +3193,22 @@ export class AgentRuntime implements Bridge, SizedBridge {
    * definition the person changed afterwards has no `migratedFrom`, and nothing a session or a device sends reaches here.
    */
   private carryMoved(confirmed: Confirmed, launch: Launch, project: ProjectConfig | undefined): boolean {
-    const earlier = earlierLaunch(this.context, project, confirmed.folders, confirmed.route, confirmed.launchMode)
+    const earlier = earlierLaunch(
+      this.context,
+      project,
+      confirmed.folders,
+      confirmed.route,
+      confirmed.launchMode,
+      this.bindingOf(confirmed.account),
+    )
     if (!earlier || earlier.hash !== confirmed.launchHash) return false
+    const base = confirmed.account ? this.currentLaunch(project, confirmed.folders, confirmed.route, confirmed.launchMode) : undefined
     for (const task of Object.values(this.state.tasks)) {
       if (task.acp.launchHash !== confirmed.launchHash) continue
       // The record alone: the session did nothing, so its place in the list and its revision stay.
       task.acp.launchHash = launch.hash
       task.acp.definitionHash = launch.definitionHash
+      if (base && task.acp.accountBase !== undefined) task.acp.accountBase = base.hash
     }
     this.mark()
     return true
