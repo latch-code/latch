@@ -77,6 +77,8 @@ interface CatalogueReadsHost {
   notify(sessionId?: string): void
   flush(taskId?: string): Promise<void>
   definitionNow(fresh?: boolean): string | undefined
+  configHashNow(fresh?: boolean): string | undefined
+  onCatalogueUpdated(): void
   currentLaunch(project?: ProjectConfig): Launch
   ensureProcess(key: string, cwd: string, confirmed: Confirmed): Promise<Live>
   discardProcess(key: string): Promise<void>
@@ -99,16 +101,27 @@ export class CatalogueReads {
   private readingNow = false
   /** Models a read was asked for, by definition: a selection reads each once, even when that read failed. */
   private readonly modelReads = new Set<string>()
+  private shownCache?: { stored: NonNullable<AcpState['catalogue']>; perModelRef: unknown; value: HarnessCatalogue | undefined }
 
   constructor(
     private readonly context: RuntimeContext,
     private readonly host: CatalogueReadsHost,
   ) {}
 
+  private matchesCurrent(stored: { definitionHash: string; configHash?: string } | undefined, fresh = false): boolean {
+    if (!stored) return false
+    const definitionHash = this.host.definitionNow(fresh)
+    if (!definitionHash || stored.definitionHash !== definitionHash) return false
+    return (stored.configHash ?? undefined) === this.host.configHashNow(fresh)
+  }
+
   catalogue(): HarnessCatalogue | undefined {
     const stored = this.host.state.catalogue
-    if (!this.host.loaded || !stored || this.host.definitionNow() !== stored.definitionHash) return undefined
-    return shownCatalogue(stored)
+    if (!this.host.loaded || !this.matchesCurrent(stored)) return undefined
+    if (this.shownCache?.stored !== stored || this.shownCache?.perModelRef !== stored!.perModel) {
+      this.shownCache = { stored: stored!, perModelRef: stored!.perModel, value: shownCatalogue(stored!) }
+    }
+    return this.shownCache.value ? structuredClone(this.shownCache.value) : undefined
   }
 
   serviceOptions(services: readonly ServiceDeclaration[]): ServiceModelOptions[] {
@@ -242,7 +255,7 @@ export class CatalogueReads {
   catalogueRead(): CatalogueRead | undefined {
     if (!this.host.loaded) return undefined
     const last = this.host.state.catalogueRead
-    const current = last && last.definitionHash === this.host.definitionNow() ? last : undefined
+    const current = this.matchesCurrent(last) ? last : undefined
     return {
       ...catalogueReadOf(this.context.selection.profile),
       ...(this.readingNow ? { running: true as const } : {}),
@@ -279,6 +292,8 @@ export class CatalogueReads {
     const reading = (async () => {
       await this.host.ready()
       this.host.assertOpen()
+      this.host.definitionNow(true)
+      this.host.configHashNow(true)
       if (options.auto) {
         const read = this.catalogueRead()
         if (read?.when !== 'select' || read.last?.ok === false) return { ran: false }
@@ -293,19 +308,26 @@ export class CatalogueReads {
         }
       }
       const { definitionHash } = this.host.currentLaunch()
+      const configHash = this.host.configHashNow(true)
       await options.before?.()
       this.readingNow = true
       this.host.notify()
       let failure: { message: string; code: string } | undefined
       let observedAuth = false
       try {
-        observedAuth = await this.readOnce(definitionHash)
+        observedAuth = await this.readOnce(definitionHash, configHash)
       } catch (error) {
         const shown = this.host.publicError(error, undefined)
         failure = { message: clip(shown.message, 300), code: shown.code }
       }
-      if (this.host.definitionNow(true) === definitionHash) {
-        this.host.state.catalogueRead = { definitionHash, at: this.host.now(), ok: !failure, ...failure }
+      if (this.host.definitionNow(true) === definitionHash && this.host.configHashNow(true) === configHash) {
+        this.host.state.catalogueRead = {
+          definitionHash,
+          ...(configHash ? { configHash } : {}),
+          at: this.host.now(),
+          ok: !failure,
+          ...failure,
+        }
         if (failure?.code === 'agent-auth-required') this.host.observeOwnLogin(undefined, 'unauthenticated', false)
         else if (!failure && observedAuth) this.host.observeOwnLogin(undefined, 'authenticated', false)
         this.host.writePump.markMeta()
@@ -331,12 +353,15 @@ export class CatalogueReads {
     const reading = (async () => {
       await this.host.ready()
       this.host.assertOpen()
+      this.host.definitionNow(true)
+      this.host.configHashNow(true)
       const stored = this.host.state.catalogue
       const configured = this.context.selection.profile?.catalogueRead
       const listed = this.catalogue()
       const option = listed?.options.find(item => item.category === 'model')
       if (
         !stored
+        || !this.matchesCurrent(stored)
         || !option
         || (configured && ('codexModels' in configured || 'fromInitialize' in configured))
         || this.context.selection.profile?.wire === 'codex'
@@ -344,7 +369,7 @@ export class CatalogueReads {
         throw new AppError(409, 'catalogue-model-unsupported', `${this.context.agent.name} 不能在开始前读取这个模型的选项。`)
       if (!option.options.some(item => item.value === model) && !this.host.state.customModels?.includes(model))
         throw new AppError(400, 'catalogue-model-unknown', `${this.context.agent.name} 没有列出这个模型。`)
-      const tried = `${stored.definitionHash}\n${model}`
+      const tried = `${stored.definitionHash}\n${stored.configHash ?? ''}\n${model}`
       if (options.auto) {
         if (catalogueReadOf(this.context.selection.profile).when !== 'select') return { ran: false }
         if (model === option.currentValue || stored.perModel.some(entry => entry.model === model) || this.modelReads.has(tried))
@@ -358,11 +383,12 @@ export class CatalogueReads {
       this.modelReads.add(tried)
       if (this.modelReads.size > 256) this.modelReads.delete(this.modelReads.values().next().value!)
       const { definitionHash } = this.host.currentLaunch()
+      const configHash = this.host.configHashNow(true)
       await options.before?.()
       this.readingNow = true
       this.host.notify()
       try {
-        await this.readOnce(definitionHash, model)
+        await this.readOnce(definitionHash, configHash, model)
       } catch (error) {
         throw this.host.publicError(error, undefined)
       }
@@ -377,7 +403,7 @@ export class CatalogueReads {
   }
 
   /** One read in a private empty folder that is removed afterwards, with the process started for it. */
-  private async readOnce(definitionHash: string, model?: string): Promise<boolean> {
+  private async readOnce(definitionHash: string, configHash: string | undefined, model?: string): Promise<boolean> {
     const key = `catalogue-${randomUUID()}`
     const cwd = await makeTemporaryDirectory(this.context, 'catalogue-')
     let sessionId: string | undefined
@@ -391,14 +417,17 @@ export class CatalogueReads {
         this.host.state.catalogue = modelListCatalogue(this.host.state.catalogue, {
           ...listed,
           definitionHash,
+          configHash,
           at,
           ...(this.context.selection.profile?.wire === 'codex' ? { replaces: [CODEX_TIER_ID, CODEX_COLLABORATION_ID] } : {}),
         })
         this.host.state.ownCommands = {
           definitionHash,
+          ...(configHash ? { configHash } : {}),
           reportedAt: at,
           commands: this.context.selection.profile?.wire === 'codex' ? [{ ...CODEX_COMPACT, idleOnly: true }] : null,
         }
+        this.host.onCatalogueUpdated()
         // Before any session: its MCP servers by name and its hooks, from the same read, starting none of them. What a
         // session or a 读取 reported stays.
         if (own && this.host.ownMcpReads.reportsOwnMcp() && this.host.definitionNow(true) === definitionHash && !this.host.ownMcp()?.last)
@@ -418,13 +447,20 @@ export class CatalogueReads {
             ? this.host.commandReads.readCommands(live, live.startMeta.availableCommands)
             : undefined
         const at = this.host.now()
-        this.host.state.ownCommands = { definitionHash: launch.definitionHash, reportedAt: at, commands: commands ?? null }
+        this.host.state.ownCommands = {
+          definitionHash: launch.definitionHash,
+          ...(configHash ? { configHash } : {}),
+          reportedAt: at,
+          commands: commands ?? null,
+        }
         if (!listed?.options.length) throw new AppError(502, 'catalogue-empty', `${this.context.agent.name} 没有列出可选的模型。`)
         this.host.state.catalogue = modelListCatalogue(this.host.state.catalogue, {
           ...listed,
           definitionHash: launch.definitionHash,
+          configHash,
           at,
         })
+        this.host.onCatalogueUpdated()
         return false
       }
       this.host.enter(this.host.holds, key)
@@ -487,10 +523,12 @@ export class CatalogueReads {
       }
       if (model !== undefined) {
         const stored = this.host.state.catalogue
-        if (!switched || stored?.definitionHash !== launch.definitionHash) return observedAuth
+        if (!switched || stored?.definitionHash !== launch.definitionHash || (stored.configHash ?? undefined) !== configHash)
+          return observedAuth
         stored.perModel = withModelOptions(stored.perModel, withLaunchThinking(this.context, switched))
         // What the model offers is known now, even when it offers nothing that follows it.
         if (!stored.perModel.some(entry => entry.model === model)) return observedAuth
+        this.host.onCatalogueUpdated()
         this.host.writePump.markMeta()
         await this.host.flush()
         return observedAuth
@@ -505,6 +543,7 @@ export class CatalogueReads {
       const at = this.host.now()
       this.host.state.ownCommands = {
         definitionHash: launch.definitionHash,
+        ...(configHash ? { configHash } : {}),
         reportedAt: at,
         commands: commands ?? null,
         ...(openingSkills?.skills
@@ -522,6 +561,7 @@ export class CatalogueReads {
           startMode: this.context.profile?.expectedMode,
           ...(ownStartMode ? { cliStartMode: ownStartMode.mode } : {}),
           definitionHash: launch.definitionHash,
+          configHash,
           launchHash: launch.hash,
           ...(live.agentVersion ? { agentVersion: live.agentVersion } : {}),
           at,
@@ -529,6 +569,7 @@ export class CatalogueReads {
         }),
         result,
       )
+      this.host.onCatalogueUpdated()
       return observedAuth
     } finally {
       await this.host.discardProcess(key)
@@ -656,7 +697,7 @@ export class CatalogueReads {
   }
 
   /** What a new session of this definition offered, for drafts; the definition it ran is the one it is kept under. */
-  noteStartCatalogue(task: AcpTask, options: SessionConfigOption[], result?: unknown): void {
+  noteStartCatalogue(task: AcpTask, options: SessionConfigOption[], result?: unknown, configHash = this.host.configHashNow(true)): void {
     const definitionHash = task.acp.definitionHash ?? task.acp.launchHash
     if (!definitionHash || !task.acp.launchHash) return
     this.host.state.catalogue = this.withWirePerModel(
@@ -665,6 +706,7 @@ export class CatalogueReads {
         isMode: option => isModeOption(task, option),
         startMode: this.context.profile?.expectedMode,
         definitionHash,
+        configHash,
         launchHash: task.acp.launchHash,
         ...(task.acp.agentVersion ? { agentVersion: task.acp.agentVersion } : {}),
         at: this.host.now(),
@@ -672,6 +714,7 @@ export class CatalogueReads {
       }),
       result,
     )
+    this.host.onCatalogueUpdated()
     this.host.writePump.headerUnwritten = true
   }
 
@@ -706,12 +749,18 @@ export class CatalogueReads {
   }
 
   /** Thinking and the like as offered for the model a session runs on, so a draft that picks that model can show them. */
-  noteModelOptions(task: AcpTask, options: SessionConfigOption[]): void {
+  noteModelOptions(task: AcpTask, options: SessionConfigOption[], configHash = this.host.configHashNow()): void {
     const stored = this.host.state.catalogue
-    if (!stored || stored.definitionHash !== (task.acp.definitionHash ?? task.acp.launchHash)) return
+    if (
+      !stored
+      || stored.definitionHash !== (task.acp.definitionHash ?? task.acp.launchHash)
+      || (stored.configHash ?? undefined) !== configHash
+    )
+      return
     const perModel = withModelOptions(stored.perModel, options)
     if (perModel === stored.perModel) return
     stored.perModel = perModel
+    this.host.onCatalogueUpdated()
     this.host.writePump.headerUnwritten = true
   }
 }

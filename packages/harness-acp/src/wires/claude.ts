@@ -1074,9 +1074,14 @@ export class ClaudeWire implements AgentWire {
     this.reportLogin(this.route ? { kind: 'gateway', label: 'Custom model gateway' } : loginOf(init.account))
     // What the session runs now: the route's model, or what the CLI reports (a resumed session keeps its own).
     const used = this.route?.model ?? (await this.contextModel(session))
+    const fallbackModel =
+      rowFor(session.models, settings?.model)
+      ?? session.models.find(item => item.value === DEFAULT_MODEL)?.value
+      ?? session.models[0]?.value
+      ?? DEFAULT_MODEL
     session.model =
       rowFor(session.models, used)
-      ?? (this.route?.model && session.models.some(item => item.value === this.route!.model) ? this.route.model : DEFAULT_MODEL)
+      ?? (this.route?.model && session.models.some(item => item.value === this.route!.model) ? this.route.model : fallbackModel)
     const notes = settingsNotes(settings)
     const perModel = this.perModelOptions(session)
     return {

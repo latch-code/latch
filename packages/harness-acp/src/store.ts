@@ -233,6 +233,7 @@ export interface StartChoice {
 /** The catalogue of one definition, with what it was learned from. */
 export interface AcpCatalogue extends HarnessCatalogue {
   definitionHash: string
+  configHash?: string
   launchHash: string
   agentVersion?: string
 }
@@ -273,6 +274,7 @@ export interface AcpPromptCapabilities {
 /** The last read of a definition's catalogue without a turn; a harness read once by selection is not read so again. */
 export interface AcpCatalogueRead {
   definitionHash: string
+  configHash?: string
   at: string
   ok: boolean
   message?: string
@@ -286,6 +288,7 @@ export interface AcpCatalogueRead {
  */
 export interface AcpOwnCommands {
   definitionHash: string
+  configHash?: string
   reportedAt: string
   commands: SessionCommand[] | null
   skills?: SessionSkill[]
@@ -526,6 +529,7 @@ const configOption = z.object({
 const hash = z.string().regex(/^[0-9a-f]{64}$/)
 const catalogue = z.object({
   definitionHash: hash,
+  configHash: hash.optional(),
   launchHash: hash,
   agentVersion: z.string().optional(),
   options: z.array(configOption),
@@ -544,6 +548,7 @@ const serviceOptions = z.object({
 })
 const catalogueRead = z.object({
   definitionHash: hash,
+  configHash: hash.optional(),
   at: z.string(),
   ok: z.boolean(),
   message: z.string().optional(),
@@ -593,6 +598,7 @@ const sessionCommand = z.object({
 })
 const ownCommands = z.object({
   definitionHash: hash,
+  configHash: hash.optional(),
   reportedAt: z.string(),
   commands: z.array(sessionCommand).max(200).nullable(),
   skills: z.custom<SessionSkill[]>(value => readSessionSkills(value) !== undefined).optional(),

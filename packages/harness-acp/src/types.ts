@@ -139,6 +139,11 @@ export interface CliStoreAccess {
   }): Promise<boolean>
   /** A digest of what `command` runs instead of itself, or undefined when it runs itself. Called synchronously. */
   launchCode?(input: { presetId: string; command: string; inherited: Record<string, string> }): string | undefined
+  /**
+   * A metadata-only digest of the harness CLI's user configuration files (never reading file contents or credentials),
+   * so external proxy or model-list edits invalidate cached catalogues without changing `definitionHash` / `launchHash`.
+   */
+  configDigest?(input: { presetId: string; accountDirectory?: string | undefined; inherited: Record<string, string> }): string | undefined
 }
 
 export interface ResolvedOptions {

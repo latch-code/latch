@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { zstdCompressSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  cliConfigDigest,
   gooseChildSessions,
   gooseResumeState,
   gooseTurnUsage,
@@ -367,5 +368,81 @@ describe('what Qwen Code runs after updating itself', () => {
     await mkdir(join(home, '.qwen'), { recursive: true })
     await writeFile(join(home, '.qwen', '.env'), `OTHER=1\nexport QWEN_HOME="${moved}"\n`)
     expect(qwenRunningCode({ home, env: {}, command: bin })).toBe(qwenRunningCode({ home, env: { QWEN_HOME: moved }, command: bin }))
+  })
+})
+
+describe('CLI user configuration metadata digest', () => {
+  it('detects external Claude proxy and model config updates via stat metadata without reading file contents or runtime state', async () => {
+    const home = await temp('latch-cli-config-')
+    expect(cliConfigDigest({ home, presetId: 'claude-agent', env: {} })).toBeUndefined()
+    expect(cliConfigDigest({ home, presetId: 'unknown-preset', env: {} })).toBeUndefined()
+
+    // Auto-mutated runtime state (~/.claude.json) is ignored so ordinary turns do not invalidate the model catalogue.
+    await writeFile(join(home, '.claude.json'), '{"numStartups":1}')
+    expect(cliConfigDigest({ home, presetId: 'claude-agent', env: {} })).toBeUndefined()
+
+    const claudeDir = join(home, '.claude')
+    await mkdir(claudeDir, { recursive: true })
+    const settingsPath = join(claudeDir, 'settings.json')
+    const sentinel = 'proxy-a-content-marker-never-read'
+    await writeFile(settingsPath, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://proxy-a.example', EXTRA_MARKER: sentinel } }))
+    const first = cliConfigDigest({ home, presetId: 'claude-agent', env: {} })
+    expect(first).toMatch(/^[0-9a-f]{64}$/u)
+    expect(first).not.toContain(sentinel)
+    expect(cliConfigDigest({ home, presetId: 'claude-agent', env: {} })).toBe(first)
+
+    // Modifying `~/.claude.json` still leaves the digest unchanged.
+    await writeFile(join(home, '.claude.json'), '{"numStartups":99}')
+    expect(cliConfigDigest({ home, presetId: 'claude-agent', env: {} })).toBe(first)
+
+    // Switching proxy / modelPicker options in settings.json changes the digest immediately.
+    await writeFile(
+      settingsPath,
+      JSON.stringify({
+        env: { ANTHROPIC_BASE_URL: 'https://proxy-b.example' },
+        modelPicker: { options: [{ value: 'glm-5', displayName: 'GLM-5' }] },
+      }),
+    )
+    const second = cliConfigDigest({ home, presetId: 'claude-agent', env: {} })
+    expect(second).toMatch(/^[0-9a-f]{64}$/u)
+    expect(second).not.toBe(first)
+
+    // Bound account directories and CLAUDE_CONFIG_DIR each track their own settings.json independently.
+    const accountDir = join(home, 'work-claude')
+    await mkdir(accountDir, { recursive: true })
+    expect(cliConfigDigest({ home, presetId: 'claude-agent', accountDirectory: accountDir, env: {} })).toBeUndefined()
+    await writeFile(join(accountDir, 'settings.local.json'), '{"model":"sonnet"}')
+    const workDigest = cliConfigDigest({ home, presetId: 'claude-agent', accountDirectory: accountDir, env: {} })
+    expect(workDigest).toMatch(/^[0-9a-f]{64}$/u)
+    expect(workDigest).not.toBe(second)
+    expect(cliConfigDigest({ home, presetId: 'claude-agent', env: { CLAUDE_CONFIG_DIR: accountDir } })).toBe(workDigest)
+  })
+
+  it('tracks config file metadata across Codex, pi, OpenCode and Qwen presets', async () => {
+    const home = await temp('latch-cli-presets-')
+    await mkdir(join(home, '.codex'), { recursive: true })
+    await writeFile(join(home, '.codex', 'config.toml'), 'model = "gpt-5"\n')
+    const codexA = cliConfigDigest({ home, presetId: 'codex', env: {} })
+    expect(codexA).toMatch(/^[0-9a-f]{64}$/u)
+    await writeFile(join(home, '.codex', 'config.toml'), 'model = "o3"\nmodel_provider = "proxy"\n')
+    expect(cliConfigDigest({ home, presetId: 'codex', env: {} })).not.toBe(codexA)
+
+    await mkdir(join(home, '.pi', 'agent'), { recursive: true })
+    await writeFile(join(home, '.pi', 'agent', 'models.json'), '{"models":["a"]}')
+    const piA = cliConfigDigest({ home, presetId: 'pi', env: {} })
+    expect(piA).toMatch(/^[0-9a-f]{64}$/u)
+    await writeFile(join(home, '.pi', 'agent', 'models.json'), '{"models":["b","c"]}')
+    expect(cliConfigDigest({ home, presetId: 'pi', env: {} })).not.toBe(piA)
+
+    await mkdir(join(home, '.config', 'opencode'), { recursive: true })
+    await writeFile(join(home, '.config', 'opencode', 'opencode.jsonc'), '{"provider":"a"}')
+    const openA = cliConfigDigest({ home, presetId: 'opencode', env: {} })
+    expect(openA).toMatch(/^[0-9a-f]{64}$/u)
+    await writeFile(join(home, '.config', 'opencode', 'opencode.jsonc'), '{"provider":"b-proxy"}')
+    expect(cliConfigDigest({ home, presetId: 'opencode', env: {} })).not.toBe(openA)
+
+    await mkdir(join(home, '.qwen'), { recursive: true })
+    await writeFile(join(home, '.qwen', 'settings.json'), '{"model":"qwen-max"}')
+    expect(cliConfigDigest({ home, presetId: 'qwen', env: {} })).toMatch(/^[0-9a-f]{64}$/u)
   })
 })

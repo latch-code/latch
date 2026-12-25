@@ -14,7 +14,7 @@
  * Nothing of a record's content leaves this module: only verdicts, session IDs and a digest.
  */
 import { createHash } from 'node:crypto'
-import { constants, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { constants, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { lstat, open, readdir, rm } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -393,12 +393,16 @@ function qwenHomeFromFiles(home: string): string | undefined {
   return undefined
 }
 
-function qwenHome(home: string, env: Inherited): string {
-  const configured = env.QWEN_HOME ?? qwenHomeFromFiles(home)
-  if (!configured) return join(home, '.qwen')
+function expandHomePath(home: string, configured: string): string {
   if (configured === '~') return home
   if (configured.startsWith('~/')) return join(home, configured.slice(2))
   return isAbsolute(configured) ? configured : join(process.cwd(), configured)
+}
+
+function qwenHome(home: string, env: Inherited): string {
+  const configured = env.QWEN_HOME ?? qwenHomeFromFiles(home)
+  if (!configured) return join(home, '.qwen')
+  return expandHomePath(home, configured)
 }
 
 /**
@@ -430,4 +434,162 @@ export function qwenRunningCode(input: { home: string; env: Inherited; command: 
   return createHash('sha256')
     .update(JSON.stringify([active, manifest ?? null]))
     .digest('hex')
+}
+
+// ---- CLI user configuration metadata digest ---------------------------------------------------------------------
+
+const MAX_CONFIG_DIR_ENTRIES = 64
+
+function metadataStamp(path: string): unknown {
+  let linkInfo
+  try {
+    linkInfo = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+  } catch (error) {
+    const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'error'
+    return ['error', code]
+  }
+  if (!linkInfo) return undefined
+  if (linkInfo.isSymbolicLink()) {
+    let linkTarget = ''
+    try {
+      linkTarget = readlinkSync(path, 'utf8')
+    } catch {
+      linkTarget = '?'
+    }
+    let resolved
+    try {
+      resolved = statSync(path, { bigint: true, throwIfNoEntry: false })
+    } catch (error) {
+      const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'error'
+      return ['link-error', linkTarget, code]
+    }
+    return resolved
+      ? [
+          'link',
+          linkTarget,
+          String(resolved.dev),
+          String(resolved.ino),
+          String(resolved.mode),
+          String(resolved.size),
+          String(resolved.mtimeNs),
+          String(resolved.ctimeNs),
+        ]
+      : ['link-missing', linkTarget, String(linkInfo.mtimeNs), String(linkInfo.ctimeNs)]
+  }
+  if (linkInfo.isFile()) {
+    return [
+      'file',
+      String(linkInfo.dev),
+      String(linkInfo.ino),
+      String(linkInfo.mode),
+      String(linkInfo.size),
+      String(linkInfo.mtimeNs),
+      String(linkInfo.ctimeNs),
+    ]
+  }
+  return ['other', String(linkInfo.mode), String(linkInfo.mtimeNs), String(linkInfo.ctimeNs)]
+}
+
+function directoryMetadataStamp(directory: string): unknown {
+  let info
+  try {
+    info = lstatSync(directory, { bigint: true, throwIfNoEntry: false })
+  } catch (error) {
+    const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'error'
+    return ['dir-error', code]
+  }
+  if (!info || !info.isDirectory()) return undefined
+  let names: string[]
+  try {
+    names = readdirSync(directory).sort().slice(0, MAX_CONFIG_DIR_ENTRIES)
+  } catch (error) {
+    const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'error'
+    return ['dir-error', code]
+  }
+  const children: Array<[string, unknown]> = []
+  for (const name of names) {
+    const stamp = metadataStamp(join(directory, name))
+    if (stamp !== undefined) children.push([name, stamp])
+  }
+  return children.length ? ['dir', children] : undefined
+}
+
+function cliConfigPaths(input: {
+  presetId: string
+  home: string
+  accountDirectory?: string | undefined
+  env: Inherited
+}): { files: string[]; directories?: string[] } | undefined {
+  const { presetId, home, accountDirectory, env } = input
+  const xdgConfig = () => (env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : join(home, '.config'))
+  switch (presetId) {
+    case 'claude-agent': {
+      const dir = accountDirectory ?? (env.CLAUDE_CONFIG_DIR || join(home, '.claude'))
+      return { files: [join(dir, 'settings.json'), join(dir, 'settings.local.json')] }
+    }
+    case 'codex': {
+      const dir = accountDirectory ?? (env.CODEX_HOME || join(home, '.codex'))
+      return { files: [join(dir, 'config.toml'), join(dir, 'requirements.toml')] }
+    }
+    case 'pi': {
+      const dir = accountDirectory ?? (env.PI_CODING_AGENT_DIR || join(home, '.pi', 'agent'))
+      return { files: [join(dir, 'settings.json'), join(dir, 'models.json')] }
+    }
+    case 'opencode': {
+      const dir = accountDirectory ? join(accountDirectory, 'config', 'opencode') : join(xdgConfig(), 'opencode')
+      return { files: [join(dir, 'opencode.json'), join(dir, 'opencode.jsonc')] }
+    }
+    case 'qwen': {
+      if (accountDirectory) return { files: [join(accountDirectory, 'settings.json'), join(accountDirectory, '.env')] }
+      const defaultDir = join(home, '.qwen')
+      const dir = env.QWEN_HOME ? expandHomePath(home, env.QWEN_HOME) : defaultDir
+      const candidates = [
+        join(dir, 'settings.json'),
+        join(dir, '.env'),
+        join(defaultDir, 'settings.json'),
+        join(defaultDir, '.env'),
+        join(home, '.env'),
+      ]
+      return { files: [...new Set(candidates)] }
+    }
+    case 'grok': {
+      const dir = accountDirectory ?? (env.GROK_HOME || join(home, '.grok'))
+      return { files: [join(dir, 'config.toml'), join(dir, 'settings.json')] }
+    }
+    case 'goose': {
+      const dir = accountDirectory ? join(accountDirectory, 'config') : join(xdgConfig(), 'goose')
+      return { files: [join(dir, 'config.yaml')], directories: [join(dir, 'custom_providers')] }
+    }
+    case 'dsh': {
+      const dir = accountDirectory ?? (env.DSH_HOME || join(home, '.dsh'))
+      return { files: [join(dir, '.env'), join(dir, 'profiles', 'acp', '.env')] }
+    }
+    default:
+      return undefined
+  }
+}
+
+/**
+ * Metadata-only digest of a harness CLI's own user configuration files (never opening files or reading secret bytes).
+ * Returns `undefined` when none of the watched configuration files exist, keeping empty environments unchanged.
+ */
+export function cliConfigDigest(input: {
+  presetId: string
+  home: string
+  accountDirectory?: string | undefined
+  env: Inherited
+}): string | undefined {
+  const watched = cliConfigPaths(input)
+  if (!watched) return undefined
+  const entries: Array<[string, unknown]> = []
+  for (const file of watched.files) {
+    const stamp = metadataStamp(file)
+    if (stamp !== undefined) entries.push([file, stamp])
+  }
+  for (const directory of watched.directories ?? []) {
+    const stamp = directoryMetadataStamp(directory)
+    if (stamp !== undefined) entries.push([directory, stamp])
+  }
+  if (!entries.length) return undefined
+  return createHash('sha256').update(JSON.stringify(entries)).digest('hex')
 }

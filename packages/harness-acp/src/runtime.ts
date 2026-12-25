@@ -439,6 +439,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
   private readonly creating = new Map<string, { payloadHash: string; promise: Promise<{ sessionId: string }> }>()
   /** The store sees these for the first commit. Readers must not open them or send a turn until it succeeds. */
   private readonly unpublishedImports = new Set<string>()
+  /** Options currently being changed by `writeConfig`, so resuming during `setConfig` does not carry and refuse on the old value. */
+  private readonly changingConfigs = new Map<string, string>()
   private definitionLookup?: { at: number; hash: string | undefined }
   private started?: Promise<void>
   private closing?: Promise<void>
@@ -475,7 +477,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   readonly rowSnapshots = new RowSnapshots<RowSnapshot>()
   /** Stored rows of subagents that can be stopped, as `withRowStops` shows them. */
   private readonly markedRows = new WeakMap<StoredRow, { stopsKey: string; row: StoredRow }>()
-  readonly detailStaticCache = new Map<string, { staticRevision: number; fields: DetailStaticFields }>()
+  readonly detailStaticCache = new Map<string, { staticRevision: number; catalogueStamp: string; fields: DetailStaticFields }>()
 
   readonly resetQuota?: Bridge['resetQuota']
 
@@ -916,8 +918,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const task = this.task(sessionId)
     const messages = this.shownRows(task)
     const staticRevision = this.staticRevisions.get(sessionId) ?? 0
+    const catalogueStamp = this.catalogueStamp(task)
     let cached = this.detailStaticCache.get(sessionId)
-    if (cached?.staticRevision !== staticRevision) cached = { staticRevision, fields: this.staticFields(task, messages) }
+    if (cached?.staticRevision !== staticRevision || cached.catalogueStamp !== catalogueStamp)
+      cached = { staticRevision, catalogueStamp, fields: this.staticFields(task, messages) }
     this.detailStaticCache.delete(sessionId)
     this.detailStaticCache.set(sessionId, cached)
     while (this.detailStaticCache.size > 128) this.detailStaticCache.delete(this.detailStaticCache.keys().next().value!)
@@ -929,6 +933,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
   /** The fields of `detail` that change rarely, frozen. */
   private staticFields(task: AcpTask, rows: readonly Message[]): DetailStaticFields {
     const plan = currentTurnPlan(rows, task.plan)
+    const config = this.projectedConfig(task)
     return deepFreeze(
       structuredClone({
         ...(task.usageReport ? { usageReport: task.usageReport } : {}),
@@ -937,12 +942,113 @@ export class AgentRuntime implements Bridge, SizedBridge {
         ...(task.skills ? { skills: task.skills } : {}),
         ...(task.skills && task.skillsTruncated ? { skillsTruncated: true as const } : {}),
         ...(plan?.length ? { plan } : {}),
-        ...(task.config?.length ? { config: task.config } : {}),
+        ...(config?.length ? { config } : {}),
         ...(task.acp.startConfig?.length ? { startChoices: task.acp.startConfig } : {}),
         ...(task.acp.contextCleared ? { contextCleared: true as const } : {}),
         ...(task.acp.autoContinue ? { autoContinue: true as const } : {}),
       }),
     )
+  }
+
+  private liveHasCurrentConfig(task: AcpTask, currentHash?: string | undefined): boolean {
+    const sessionId = task.summary.id
+    const live = this.lives.get(sessionId)
+    if (
+      live?.initialized !== true
+      || live.wire.stopping
+      || task.acp.acpSessionId === undefined
+      || live.sessions.get(task.acp.acpSessionId) !== sessionId
+    )
+      return false
+    if (this.runs.has(sessionId)) return true
+    const expected = currentHash !== undefined ? currentHash : this.configHashNow(false, task.acp.account)
+    return live.configHash === expected
+  }
+
+  private catalogueStamp(task: AcpTask): string {
+    if (task.acp.route || !task.config?.length) return ''
+    const sessionId = task.summary.id
+    const live = this.lives.get(sessionId)
+    const liveBound =
+      live?.initialized === true
+      && !live.wire.stopping
+      && task.acp.acpSessionId !== undefined
+      && live.sessions.get(task.acp.acpSessionId) === sessionId
+    if (liveBound && this.runs.has(sessionId)) {
+      return task.acp.startConfig?.length ? `run\0${this.state.customModels?.join('\n') ?? ''}` : 'run'
+    }
+    const currentHash = this.configHashNow(false, task.acp.account)
+    const liveCurrent = liveBound && live.configHash === currentHash
+    if (liveCurrent && !task.acp.startConfig?.length) return 'live'
+    const accountId = task.acp.account
+    let reportedAt = ''
+    let customKey = ''
+    if (accountId === undefined || accountId === this.agent.id) {
+      const stored = this.state.catalogue
+      if (this.loaded && stored && stored.definitionHash === this.definitionNow() && (stored.configHash ?? undefined) === currentHash) {
+        reportedAt = stored.reportedAt
+      }
+      customKey = this.state.customModels?.join('\n') ?? ''
+    } else {
+      const peer = this.context.limits.accounts?.catalogue?.(accountId)
+      reportedAt = peer?.catalogue?.reportedAt ?? ''
+      customKey = peer?.customModels?.join('\n') ?? ''
+    }
+    return `${liveCurrent ? '1' : '0'}\0${currentHash ?? ''}\0${reportedAt}\0${customKey}`
+  }
+
+  /**
+   * Projects the account's latest model catalogue onto a detached (or stale-process) native session, keeping a
+   * disappeared current model visible with `unavailable` so the person can re-select without losing session history.
+   */
+  private projectedConfig(task: AcpTask): SessionConfigOption[] | undefined {
+    const base = task.config
+    if (!base?.length || task.acp.route) return base
+    const modelIndex = base.findIndex(option => option.category === 'model')
+    if (modelIndex < 0) return base
+    const taskModel = base[modelIndex]!
+    const name = accountName(this.context, task.acp.account)
+    const unavailableText = `${name} 当前没有这个模型，请重新选择`
+    const { catalogue, customModels } = this.accountMoves.accountCatalogue(task.acp.account)
+    const pendingModel = task.acp.startConfig?.find(choice => choice.category === 'model' || choice.configId === taskModel.id)
+    if (this.liveHasCurrentConfig(task)) {
+      if (
+        !pendingModel
+        || taskModel.options.some(item => item.value === pendingModel.value)
+        || customModels?.includes(pendingModel.value) === true
+      )
+        return base
+      const projectedModel: SessionConfigOption = {
+        ...taskModel,
+        currentValue: pendingModel.value,
+        options: [
+          {
+            value: pendingModel.value,
+            name: pendingModel.label ?? pendingModel.value,
+            unavailable: unavailableText,
+          },
+          ...taskModel.options,
+        ],
+      }
+      return base.map((option, index) => (index === modelIndex ? projectedModel : option))
+    }
+    const catModel = catalogue?.options.find(option => option.category === 'model')
+    if (!catModel?.options.length) return base
+    const wantedValue = pendingModel?.value ?? taskModel.currentValue
+    const wantedName = pendingModel?.label ?? taskModel.options.find(item => item.value === wantedValue)?.name ?? wantedValue
+    const inCatalogue = catModel.options.some(item => item.value === wantedValue)
+    const isCustom = !inCatalogue && customModels?.includes(wantedValue) === true
+    const options = inCatalogue
+      ? catModel.options
+      : isCustom
+        ? [{ value: wantedValue, name: wantedName }, ...catModel.options]
+        : [{ value: wantedValue, name: wantedName, unavailable: unavailableText }, ...catModel.options]
+    const projectedModel: SessionConfigOption = {
+      ...taskModel,
+      currentValue: wantedValue,
+      options,
+    }
+    return base.map((option, index) => (index === modelIndex ? projectedModel : option))
   }
 
   /** The other fields of `detail`: the run, its approvals and what the session may do now. */
@@ -1265,6 +1371,34 @@ export class AgentRuntime implements Bridge, SizedBridge {
     }
     this.definitionLookup = { at, hash }
     return hash
+  }
+
+  /** Metadata-only fingerprint of the harness CLI's user configuration files (`CliStoreAccess.configDigest`). */
+  configHashNow(_fresh = false, account?: string): string | undefined {
+    const read = this.limits.storeAccess?.configDigest
+    const presetId = this.selection.profile?.presetId
+    if (!read || !presetId) return undefined
+    const peer = account !== undefined && account !== this.agent.id ? this.bindingOf(account) : undefined
+    const target = peer ?? this.agent
+    const inherited = { ...storeEnvironment(this.context, peer), ...(peer ? {} : this.agent.env) }
+    try {
+      return read({
+        presetId,
+        ...(target.accountDirectory !== undefined ? { accountDirectory: target.accountDirectory } : {}),
+        inherited,
+      })
+    } catch {
+      return undefined
+    }
+  }
+
+  onCatalogueUpdated(): void {
+    this.detailStaticCache.clear()
+    for (const task of Object.values(this.state.tasks)) {
+      if (task.acp.route || !task.config?.some(option => option.category === 'model')) continue
+      this.dirtyStatic(task.summary.id)
+      this.notify(task.summary.id)
+    }
   }
 
   canReceiveConsultation(sessionId?: string): boolean {
@@ -2227,7 +2361,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
     await this.ready()
     const task = this.task(sessionId)
     if (configId === AUTO_CONTINUE_CONFIG_ID) return 'neutral'
-    const option = task.config?.find(item => item.id === configId)
+    const option = this.projectedConfig(task)?.find(item => item.id === configId)
     if (!option) throw new AppError(404, 'config-not-found', '该会话没有这个设置项')
     if (!isModeOption(task, option)) return 'neutral'
     return classifyMode(this.profile, expectedMode(this.context, task) ?? option.currentValue, value)
@@ -2255,7 +2389,7 @@ export class AgentRuntime implements Bridge, SizedBridge {
         return
       }
       const option =
-        task.config?.find(item => item.id === configId)
+        this.projectedConfig(task)?.find(item => item.id === configId)
         ?? (configId === RESEED_CONFIG_ID && options.account?.reseed === true
           ? { id: RESEED_CONFIG_ID, name: '模型', category: 'model', currentValue: value, options: [{ value, name: value }] }
           : undefined)
@@ -2287,11 +2421,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
     if (options.account) return this.writeAccount(task, option, value, options, reach)
     const choice = option.category === 'model' && typeof value === 'string' ? parseModelChoice(value) : undefined
     if (choice) return this.routeMoves.writeRoute(task, option, choice, options, reach)
+    const matched = typeof value === 'string' ? option.options.find(item => item.value === value) : undefined
     if (
       typeof value !== 'string'
-      || !(option.options.some(item => item.value === value) || this.accountMoves.isCustomModel(task, option, value))
+      || !(matched !== undefined || this.accountMoves.isCustomModel(task, option, value))
+      || (option.category === 'model' && matched?.unavailable !== undefined)
     )
-      throw new AppError(400, 'config-value-invalid', '设置值不在可选范围内')
+      throw new AppError(400, 'config-value-invalid', (option.category === 'model' && matched?.unavailable) || '设置值不在可选范围内')
     this.assertUsable(task)
     const checkThinking = () => {
       if (option.category === 'model' || option.category === 'thought_level')
@@ -2344,8 +2480,10 @@ export class AgentRuntime implements Bridge, SizedBridge {
     try {
       options.authorize?.()
       const live = this.lives.get(sessionId)
+      const liveCurrent = this.liveHasCurrentConfig(task)
       const liveAttached =
-        live?.initialized === true
+        liveCurrent
+        && live?.initialized === true
         && !live.wire.stopping
         && task.acp.acpSessionId !== undefined
         && live.sessions.get(task.acp.acpSessionId) === sessionId
@@ -2361,6 +2499,9 @@ export class AgentRuntime implements Bridge, SizedBridge {
         && !this.routeChanges.has(sessionId)
         && this.accountMoves.applyDetachedConfig(task, option, value)
       ) {
+        if (live && !liveCurrent && !live.wire.stopping) {
+          await live.wire.stop('stop', this.limits.stopGraceMs)
+        }
         reach.sent = true
         this.configWrites.applyModel(task)
         this.touch(task)
@@ -2372,7 +2513,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // Before the session is opened, which would set the draft's choice for this option first, or refuse on it.
       await this.configWrites.dropStartChoice(sessionId, configId, mode)
       options.authorize?.()
-      const binding = await this.attach(sessionId)
+      this.changingConfigs.set(sessionId, configId)
+      let binding: Binding
+      try {
+        binding = await this.attach(sessionId)
+      } finally {
+        if (this.changingConfigs.get(sessionId) === configId) this.changingConfigs.delete(sessionId)
+      }
       const legacy = legacySelector(task, option)
       const { method, params } =
         legacy && option.category !== 'model'
@@ -4388,7 +4535,14 @@ export class AgentRuntime implements Bridge, SizedBridge {
       const run = this.runs.get(key)
       const consultationId = run?.recordConsultationGuard ? run.id : undefined
       if (live?.initialized && !live.wire.stopping) {
-        if (live.consultationRun === consultationId) return live
+        const configStale =
+          !confirmed.route
+          && live.configHash !== this.configHashNow(true, confirmed.account)
+          && (!this.state.tasks[key]?.acp.acpSessionId || live.capabilities.resume || live.capabilities.load)
+          && !live.wire.hasRunningExecution
+          && !live.wire.hasActiveCodexMember?.()
+          && !hasUnsettledChildren(live, key)
+        if (live.consultationRun === consultationId && !configStale) return live
         await live.wire.stop('stop', this.limits.stopGraceMs)
       }
       // A process being stopped would drop new requests; start its successor only once it is gone.
@@ -4632,6 +4786,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
         ? { consultationRun, consultationExecution, consultationSessions: new Set<string>() }
         : {}),
       ...(mode ? { launchMode: mode } : {}),
+      ...(!route
+        ? (() => {
+            const configHash = this.configHashNow(true, confirmed.account)
+            return configHash !== undefined ? { configHash } : {}
+          })()
+        : {}),
       children: new Map(),
       lastUsed: Date.now(),
     }
@@ -5318,9 +5478,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const folded = parsed.success ? foldConfig(parsed.data, latchMarks(this.context), hiddenConfig(this.context)) : undefined
     if (folded || live.processModes?.has(acpSessionId)) {
       this.configReads.configReported(taskId)
-      const earlier = current && this.selection.profile?.resumeResetsOptions ? target.config : undefined
+      const earlier = current ? target.config : undefined
       target.config = this.offered(target, folded?.options ?? [], live.gateway)
-      if (earlier) this.carryChoices(target, earlier)
+      if (earlier) {
+        if (this.selection.profile?.resumeResetsOptions) this.carryChoices(target, earlier)
+        else this.carryUnavailableModel(target, earlier)
+      }
       target.acp.configSource = folded?.source ?? 'options'
       target.acp.legacySelectors = folded?.legacySelectors
       this.configWrites.applyModel(target)
@@ -5328,8 +5491,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       // Another account's list is that account's, not this definition's draft list.
       if (live.account === undefined) {
         if (!target.acp.route) {
-          if (!current) this.catalogueReads.noteStartCatalogue(target, target.config, result)
-          else this.catalogueReads.noteModelOptions(target, target.config)
+          if (!current) this.catalogueReads.noteStartCatalogue(target, target.config, result, live.configHash)
+          else this.catalogueReads.noteModelOptions(target, target.config, live.configHash)
         } else if (!current) this.catalogueReads.noteServiceOptions(target, target.config, live.gateway)
       }
     }
@@ -5382,11 +5545,13 @@ export class AgentRuntime implements Bridge, SizedBridge {
    */
   private carryChoices(task: AcpTask, earlier: NonNullable<AcpTask['config']>): void {
     const chosen = task.acp.startConfig ?? []
+    const changing = this.changingConfigs.get(task.summary.id)
     const now = (id: string) => task.config?.find(item => item.id === id)
     const reset = earlier.filter(
       option =>
         !isModeOption(task, option)
         && option.source !== 'launch'
+        && option.id !== changing
         && !chosen.some(choice => choice.configId === option.id)
         && now(option.id)?.currentValue !== option.currentValue,
     )
@@ -5401,6 +5566,39 @@ export class AgentRuntime implements Bridge, SizedBridge {
         label: option.options.find(item => item.value === option.currentValue)?.name ?? option.currentValue,
       }))
     if (carried.length) task.acp.startConfig = [...chosen, ...carried]
+  }
+
+  /**
+   * When a resumed native session's previously chosen model is no longer in the options the agent now reports (for
+   * example, after switching a CLI proxy or provider outside Latch), carry it into `startConfig` so `applyStart`
+   * refuses the prompt before sending rather than silently switching models.
+   */
+  private carryUnavailableModel(task: AcpTask, earlier: NonNullable<AcpTask['config']>): void {
+    if (task.acp.route) return
+    const changing = this.changingConfigs.get(task.summary.id)
+    const earlierModel = earlier.find(option => option.category === 'model')
+    if (!earlierModel || earlierModel.id === changing) return
+    const chosen = task.acp.startConfig ?? []
+    if (chosen.some(choice => choice.configId === earlierModel.id || choice.category === 'model')) return
+    const nowModel = task.config?.find(option => option.id === earlierModel.id || option.category === 'model')
+    if (!nowModel || !nowModel.options.length) return
+    if (
+      nowModel.options.some(item => item.value === earlierModel.currentValue)
+      || this.accountMoves.isCustomModel(task, nowModel, earlierModel.currentValue)
+    )
+      return
+    if (!nowModel.options.some(item => item.value === nowModel.currentValue)) {
+      nowModel.currentValue = nowModel.options[0]!.value
+    }
+    task.acp.startConfig = [
+      ...chosen,
+      {
+        configId: nowModel.id,
+        value: earlierModel.currentValue,
+        category: 'model',
+        label: earlierModel.options.find(item => item.value === earlierModel.currentValue)?.name ?? earlierModel.currentValue,
+      },
+    ]
   }
 
   /**
@@ -5529,8 +5727,12 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if ((option?.category ?? choice.category) === 'thought_level') return '思考档位'
       return option ? `设置「${clip(option.name, 64)}」的值` : '设置'
     }
+    // Passive background warming has no user turn to refuse: keep any unavailable/unverified choices for the person's
+    // next send or model change instead of dropping them silently.
+    const passiveWarm = this.warming.has(taskId) && !this.runs.has(taskId) && !this.holds.has(taskId)
     // The first refusal is the one the turn reports.
     let refused: AppError | undefined
+    const retained: StartChoice[] = []
     for (const choice of chosen.toSorted((a, b) => START_ORDER[role(a)] - START_ORDER[role(b)])) {
       const kind = role(choice)
       const option = live(choice.configId)
@@ -5538,7 +5740,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
         !option
         || !(option.options.some(item => item.value === choice.value) || this.accountMoves.isCustomModel(task, option, choice.value))
       ) {
-        await this.configWrites.dropStartChoice(taskId, choice.configId)
+        if (passiveWarm) retained.push(choice)
+        else await this.configWrites.dropStartChoice(taskId, choice.configId)
         if (kind === 'model')
           refused ??= new AppError(
             409,
@@ -5578,7 +5781,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
         continue
       }
       if (kind === 'model') {
-        await this.configWrites.dropStartChoice(taskId, choice.configId)
+        if (passiveWarm) retained.push(choice)
+        else await this.configWrites.dropStartChoice(taskId, choice.configId)
         refused ??= new AppError(
           409,
           'model-unverified',
@@ -5586,7 +5790,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
         )
         continue
       }
-      await this.configWrites.dropStartChoice(taskId, choice.configId)
+      if (passiveWarm) retained.push(choice)
+      else await this.configWrites.dropStartChoice(taskId, choice.configId)
       refused ??= new AppError(
         409,
         'config-option-unverified',
@@ -5594,7 +5799,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
       )
     }
     const current = this.task(taskId)
-    delete current.acp.startConfig
+    if (retained.length) current.acp.startConfig = retained
+    else delete current.acp.startConfig
     this.touch(current)
     this.mark(taskId)
     this.notify(taskId)

@@ -1797,8 +1797,18 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
     const metadataTimer = setInterval(() => {
       if (!document.hidden && workspaceActiveRef.current && isOnline() && noticeRef.current === null) void synchronize('poll')
     }, 30_000)
+    let lastFocusSyncAt = 0
+    const focused = () => {
+      const now = Date.now()
+      if (now - lastFocusSyncAt < 2_500) return
+      if (!document.hidden && workspaceActiveRef.current && isOnline() && noticeRef.current === null) {
+        lastFocusSyncAt = now
+        void synchronize('poll')
+      }
+    }
     window.addEventListener('offline', offline)
     window.addEventListener('online', online)
+    window.addEventListener('focus', focused)
     document.addEventListener('visibilitychange', visible)
     return () => {
       disposed = true
@@ -1816,6 +1826,7 @@ export function useHarness(startAtHome = false, options: UseHarnessOptions = {})
       stopLifecycle?.()
       window.removeEventListener('offline', offline)
       window.removeEventListener('online', online)
+      window.removeEventListener('focus', focused)
       document.removeEventListener('visibilitychange', visible)
     }
   }, [clearSyncRetry, identity, selectedId, setConnection, synchronize, publishDetail, publishSnapshot, publishBody, publishNotice, renew])

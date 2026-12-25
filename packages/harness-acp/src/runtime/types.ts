@@ -169,6 +169,8 @@ export interface Live {
   consultationExecution?: string
   consultationSessions?: Set<string>
   launchMode?: string
+  /** Metadata digest of the harness CLI's user configuration when this process started. */
+  configHash?: string
   /** The `session/load` of an agent's earlier session, whose replay is kept while it runs. */
   capture?: Capture
   /** Subagent sessions the agent announced on a bound session, by their ACP session. */
