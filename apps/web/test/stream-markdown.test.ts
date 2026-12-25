@@ -2,18 +2,18 @@
 import { act, createElement, Fragment, useLayoutEffect, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderMarkdown, MessageContent, renderReasoning, renderReplyMarkdown, replyComponents } from '../src/MessageContent.tsx'
 import { closeInline } from '../src/markdown/closeInline.ts'
+import { gfm } from '../src/markdown/gfm.ts'
 import { blockSource, definitionContext, splitStreamBlocks, streamSource, type StreamBlock } from '../src/markdown/streamBlocks.ts'
 import { createStreamingMarkdown, useStreamingMarkdown, WHOLE_PARSE_INTERVAL_MS } from '../src/markdown/renderBlocks.tsx'
 import { changeSummary, replies } from './stream-replies.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const markdown = (source: string) => renderMarkdown({ children: source, remarkPlugins: [remarkGfm, remarkMath], skipHtml: true })
+const markdown = (source: string) => renderMarkdown({ children: source, remarkPlugins: [gfm, remarkMath], skipHtml: true })
 const html = (source: string) => renderToStaticMarkup(markdown(source))
 /**
  * The blocks drawn one by one as the streaming renderer draws them: with the document's definitions before a block that
@@ -322,7 +322,7 @@ describe('stream blocks on realistic replies', () => {
     reasoning: renderReasoning,
     // Server rendering hoists an image's preload hint to the front: an image here is its alt text.
     'raw html as text': source =>
-      renderMarkdown({ children: source, remarkPlugins: [remarkGfm, remarkMath], components: { img: ({ alt }) => alt } }),
+      renderMarkdown({ children: source, remarkPlugins: [gfm, remarkMath], components: { img: ({ alt }) => alt } }),
   }
   // `useId` numbers differ between two renders of the same elements.
   const markup = (node: ReactNode | null) =>

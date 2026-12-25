@@ -1,7 +1,9 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { MessageContent, MessageInlineTextContext, plainTextNote, renderMarkdown } from '../src/MessageContent.tsx'
+import { DeliveredMarkdown, MessageContent, MessageInlineTextContext, plainTextNote, renderMarkdown } from '../src/MessageContent.tsx'
+import { PlanText } from '../src/composer/ApprovalDrawer.tsx'
+import { DraftExcerpt } from '../src/shell/WorkbenchDecision.tsx'
 import { ErrorBoundary } from '../src/components/ErrorBoundary.tsx'
 import { exceedsMarkdownNesting, MAX_LINE_CONTAINERS, MAX_OPEN_DELIMITERS, MAX_TREE_DEPTH } from '../src/markdownNesting.ts'
 import { nonIconHrefs } from './file-icon-markup.ts'
@@ -21,6 +23,35 @@ describe('message markdown', () => {
     const html = render('看**「[网页](https://example.org)」**与 `的**“代码”**的`、\\*\\*“原样”\\*\\*。')
     expect(html).toMatch(/看<strong>「<a [^>]*href="https:\/\/example\.org"[^>]*>网页<\/a>」<\/strong>与/u)
     expect(html).toContain('<code>的**“代码”**的</code>、**“原样”**。')
+  })
+
+  it.each([false, true])(
+    'keeps single tildes literal in ranges and approximations while preserving double-tilde strikethrough (streaming=%s)',
+    streaming => {
+      const range = '共分配 10~20 个节点：worker_pool_a 6~8 台、cache_node 4 台'
+      const html = render(range, streaming)
+      expect(html).toContain(range)
+      expect(html).not.toContain('<del>')
+
+      const mixed = render('大约 ~10ms 到 ~20ms，路径 ~/a 与 ~/b，10~20 台（~~30~40 台~~）', streaming)
+      expect(mixed).toContain('大约 ~10ms 到 ~20ms，路径 ~/a 与 ~/b，10~20 台（<del>30~40 台</del>）')
+    },
+  )
+
+  it('keeps single tildes literal in document previews, delivered messages, plans and draft excerpts', () => {
+    const sample = '共分配 10~20 个节点：worker_pool_a 6~8 台，~~旧数据~~'
+    for (const html of [
+      renderToStaticMarkup(createElement(MessageContent, { text: sample, path: 'report.md' })),
+      renderToStaticMarkup(createElement(DeliveredMarkdown, { text: sample })),
+      renderToStaticMarkup(createElement(PlanText, { text: sample })),
+    ]) {
+      expect(html).toContain('共分配 10~20 个节点：worker_pool_a 6~8 台，<del>旧数据</del>')
+    }
+    // DraftExcerpt unwraps disallowed `<del>`; disabling singleTilde keeps both `~` from vanishing silently.
+    const excerpt = renderToStaticMarkup(
+      createElement(DraftExcerpt, { path: 'plan.md', text: '共分配 10~20 个节点：worker_pool_a 6~8 台' }),
+    )
+    expect(excerpt).toContain('共分配 10~20 个节点：worker_pool_a 6~8 台')
   })
 
   it('renders common text structures and GFM without preserving layout whitespace', () => {
