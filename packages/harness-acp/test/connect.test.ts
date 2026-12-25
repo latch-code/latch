@@ -371,7 +371,7 @@ describe('a command older than its preset supports', () => {
     expect(driver.status?.()).toEqual({ status: 'ready' })
   })
 
-  it('refuses a start whose project configuration changed while its version was read', async () => {
+  it('continues when project configuration changes while its version is read, and still refuses if the command moves', async () => {
     const where = await computer('pi', '1.5.0', file =>
       [
         '#!/bin/sh',
@@ -392,10 +392,34 @@ describe('a command older than its preset supports', () => {
     } finally {
       await writeFile(`${where.versionFile}.release`, '')
     }
-    const detail = await ended(bridge, id)
-    expect(detail.summary.status).toBe('failed')
-    expect(systemText(detail)).toContain('配置与会话启动时不同')
-    await expect(readFile(log, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+    expect((await ended(bridge, id)).summary.status).toBe('idle')
+
+    // Moving the executable on PATH during the version read still fails closed before spawning.
+    const second = await computer('pi', '1.5.0', file =>
+      [
+        '#!/bin/sh',
+        `if [ "$1" = --version ]; then touch '${file}.reading'; while [ ! -f '${file}.release' ]; do sleep 0.01; done; cat '${file}'; echo; exit 0; fi`,
+        `exec '${process.execPath}' '${FAKE_PI_AGENT}' "$@"`,
+        '',
+      ].join('\n'),
+    )
+    const movedBin = join(second.root, 'moved-bin')
+    const movedLog = join(second.root, 'moved-pi.log')
+    await mkdir(movedBin)
+    await writeFile(join(movedBin, 'pi'), `#!/bin/sh\necho hijacked >> '${movedLog}'\n`, { mode: 0o755 })
+    const secondDriver = await activate(createAcpAgentPlugin(record, FAST))
+    const secondBridge = await open(secondDriver, second)
+    const secondId = await start(secondBridge, second.workspace)
+    try {
+      await expect.poll(() => stat(`${second.versionFile}.reading`), { timeout: 5_000 }).toBeDefined()
+      setCommandSearch(() => [movedBin, second.bin])
+      forgetCommandLookups()
+    } finally {
+      await writeFile(`${second.versionFile}.release`, '')
+    }
+    const refused = await ended(secondBridge, secondId)
+    expect(refused.summary.status).toBe('failed')
+    await expect(readFile(movedLog, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('applies to pi by its own minimum', async () => {

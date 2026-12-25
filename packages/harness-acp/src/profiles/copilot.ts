@@ -1,3 +1,4 @@
+import { CLAUDE_PROJECT_SKIP } from './claude-agent.ts'
 import type { HarnessProfile } from './types.ts'
 
 /** `copilot --version` prints `GitHub Copilot CLI 1.0.120.` and then an update hint (1.0.120). */
@@ -54,8 +55,8 @@ export const copilotProfile: HarnessProfile = {
     '.mcp.json',
     '.vscode/mcp.json',
   ],
-  // Worktrees Claude creates for its own subagents.
-  projectConfigManaged: { skip: ['.claude/worktrees'] },
+  // Worktrees and non-permission local preview / lock metadata under `.claude`.
+  projectConfigManaged: { skip: CLAUDE_PROJECT_SKIP },
   // What its prompt answer's token counts cover is unchecked: no prompt was sent.
   usageScope: 'none',
   minimumVersion: {

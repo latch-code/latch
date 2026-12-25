@@ -189,14 +189,21 @@ const CLAUDE_PERMISSION = {
   ],
 } satisfies HarnessProfile['permission']
 
+export const CLAUDE_PROJECT_SKIP = [
+  '.claude/worktrees',
+  '.claude/launch.json',
+  '.claude/scheduled_tasks.lock',
+  '.claude/.gitignore',
+] as const
+
 /** What Claude's profiles share besides permissions: the session directory, its project files and the plan it proposes. */
 const CLAUDE_SHARED = {
   // Claude asks before it reads or writes outside the session directory.
   folderAccess: 'primary-asks',
   // Project settings (permission rules, hooks, agents, skills) and MCP servers, from the session directory upwards.
   projectConfigPaths: ['.claude', '.mcp.json'],
-  // Worktrees Claude creates for its own subagents.
-  projectConfigManaged: { skip: ['.claude/worktrees'] },
+  // Worktrees Claude creates for its own subagents, and local dev-server preview / lock metadata that do not alter permissions.
+  projectConfigManaged: { skip: CLAUDE_PROJECT_SKIP },
   readDenial: readClaudeDenial,
   readSubagentCall: readClaudeSubagentCall,
   // ExitPlanMode: asked with the `exit-plan-*` options and the plan in the call's input. Leaving the plan to ask before

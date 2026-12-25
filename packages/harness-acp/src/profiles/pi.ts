@@ -91,8 +91,8 @@ export const piProfile: HarnessProfile = {
   // What pi gates behind project trust: `.pi` settings, MCP servers, extensions, skills, prompts, themes and system
   // prompts, and `.agents/skills` in the session directory or above it. A trust decision can be saved for later runs.
   projectConfigPaths: ['.pi', '.agents/skills'],
-  // Packages that project settings declare are installed below `.pi` by pi itself; the declarations are compared.
-  projectConfigManaged: { skip: ['.pi/npm', '.pi/git'] },
+  // Packages that project settings declare are installed below `.pi` by pi itself, and UI themes do not alter tool gating.
+  projectConfigManaged: { skip: ['.pi/npm', '.pi/git', '.pi/themes'] },
   // Starting pi loads the person's extensions and runs their session hooks, even in the read's empty folder; a draft
   // still prefetches once per definition, with no prompt. `pi --list-models` builds the same runtime with the
   // extensions before it lists, and says only whether a model thinks.

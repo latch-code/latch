@@ -71,6 +71,8 @@ export function readCursorStatus(output: string): LoginCheck {
   return { status: 'unknown' }
 }
 
+export const CURSOR_PROJECT_SKIP = ['.cursor/plans'] as const
+
 export const cursorProfile: HarnessProfile = {
   presetId: 'cursor',
   version: 4,
@@ -145,8 +147,9 @@ export const cursorProfile: HarnessProfile = {
     toolCall.name === 'create_plan' && typeof toolCall.rawInput === 'string' && options.some(option => option.optionId === 'accept')
       ? toolCall.rawInput
       : undefined,
-  // Project rules, CLI permissions and MCP servers.
+  // Project rules, CLI permissions and MCP servers; plans written during planning are not configuration.
   projectConfigPaths: ['.cursor', '.cursorrules'],
+  projectConfigManaged: { skip: CURSOR_PROJECT_SKIP },
   loginStatus: {
     args: ['status', '--format', 'json'],
     read: ({ stdout, output }) => readCursorStatus(stdout || output),

@@ -14,6 +14,7 @@ import type { Bridge } from '@latch-code/sdk'
 import { commandDirectory, commandDirectoryNow, commandScope, type CommandCache, type CommandCacheEntry } from '../command-cache.ts'
 import { runPresetProgram } from '../login.ts'
 import { truncateUnits } from '../mapping.ts'
+import type { ProjectConfig } from '../project-config.ts'
 import { availableCommand, SESSION_COMMAND_LIMIT } from '../protocol.ts'
 import type { RuntimeContext } from './context.ts'
 import type { AcpState, AcpTask, Confirmed, Launch, Live } from './types.ts'
@@ -36,7 +37,12 @@ interface CommandReadsHost {
   assertOpen(): void
   definitionNow(fresh?: boolean): string | undefined
   configHashNow(fresh?: boolean): string | undefined
-  assertLaunch(cwd: string, confirmed: Confirmed): Promise<Launch>
+  assertLaunch(
+    cwd: string,
+    confirmed: Confirmed,
+    nextMode?: string,
+    options?: { preloaded?: ProjectConfig; strictProjectConfig?: boolean },
+  ): Promise<Launch>
   draftLaunch(input: Parameters<NonNullable<Bridge['launchPreview']>>[0]): Promise<{ cwd: string; launch: Launch }>
 }
 
@@ -262,9 +268,9 @@ export class CommandReads {
     return (async () => {
       const ready = this.host.pendingReportSources.get(task.summary.id)
       if (ready) await ready
-      const launch = await this.host.assertLaunch(task.acp.cwd, cache.confirmed)
+      const launch = await this.host.assertLaunch(task.acp.cwd, cache.confirmed, undefined, { strictProjectConfig: true })
       const directory = await commandDirectory(task.acp.cwd)
-      await this.host.assertLaunch(task.acp.cwd, cache.confirmed)
+      await this.host.assertLaunch(task.acp.cwd, cache.confirmed, undefined, { strictProjectConfig: true })
       const currentDirectory = await commandDirectory(task.acp.cwd)
       if (
         this.host.closed

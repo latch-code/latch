@@ -2659,21 +2659,22 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const folders = storedFolders(task.acp)
     const project = await projectConfig(this.context, task.acp.cwd, folders)
     try {
-      await this.assertLaunch(task.acp.cwd, confirmedOf(task.acp), undefined, project)
+      await this.assertLaunch(task.acp.cwd, confirmedOf(task.acp), undefined, { preloaded: project })
     } catch (error) {
-      // The account it runs as is gone: what the owner's launch was when it moved must still be what it is now.
+      // The account it runs as is gone: what the owner's definition was when it moved must still be what it is now.
       if (!(error instanceof AppError && error.code === 'harness-account-unavailable') || !task.acp.accountBase) throw error
       const base = this.currentLaunch(project, folders, from, task.acp.launchMode)
+      const recordedDefinition = task.acp.definitionHash ?? task.acp.launchHash
+      const canMigrate =
+        this.agent.migratedFrom?.command === this.agent.command
+        || Boolean(this.agent.migratedFrom?.confirmedCommand?.includes('fnm_multishells'))
+      const earlierBase = canMigrate ? earlierLaunch(this.context, project, folders, from, task.acp.launchMode) : undefined
       if (
-        base.hash !== task.acp.accountBase
-        && (!(
-          this.agent.migratedFrom?.command === this.agent.command || this.agent.migratedFrom?.confirmedCommand?.includes('fnm_multishells')
-        )
-          || earlierLaunch(this.context, project, folders, from, task.acp.launchMode)?.hash !== task.acp.accountBase)
+        base.definitionHash !== recordedDefinition
+        && base.hash !== task.acp.accountBase
+        && (!earlierBase || (earlierBase.definitionHash !== recordedDefinition && earlierBase.hash !== task.acp.accountBase))
       )
-        throw base.definitionHash === (task.acp.definitionHash ?? task.acp.launchHash)
-          ? projectConfigChanged(this.context)
-          : definitionChanged()
+        throw definitionChanged()
     }
     await this.assertWorkspace(task)
     const route = leaving ? undefined : from
@@ -3290,40 +3291,66 @@ export class AgentRuntime implements Bridge, SizedBridge {
     )
   }
 
-  /** The launch of a session in `cwd` with the folders it passes, unless it is no longer the one on record. */
-  async assertLaunch(cwd: string, confirmed: Confirmed, nextMode?: string, preloaded?: ProjectConfig): Promise<Launch> {
+  /**
+   * Checks a session's Host-governed launch contract (confirmed program, definition, folders, route, process mode and
+   * account binding) without locking out active sessions over project-level file edits. Pass `strictProjectConfig` only
+   * where a process snapshot's exact project digest must match (draft command caching, cold-delete skip, pre-task start).
+   */
+  async assertLaunch(
+    cwd: string,
+    confirmed: Confirmed,
+    nextMode?: string,
+    options?: { preloaded?: ProjectConfig; strictProjectConfig?: boolean },
+  ): Promise<Launch> {
     assertConfirmed(confirmed)
-    const project = preloaded ?? (await projectConfig(this.context, cwd, confirmed.folders))
-    const launch = this.currentLaunch(project, confirmed.folders, confirmed.route, confirmed.launchMode, confirmed.account)
-    if (
-      launch.hash === confirmed.launchHash
-      || ((!confirmed.account
-        || this.agent.migratedFrom?.command === this.agent.command
-        || Boolean(this.agent.migratedFrom?.confirmedCommand?.includes('fnm_multishells')))
-        && this.carryMoved(confirmed, launch, project))
-    )
-      return nextMode === undefined
-        ? launch
-        : launchOf(
-            this.context,
-            launch.command,
-            this.agent.args,
-            this.selection,
-            project,
-            confirmed.folders,
-            confirmed.route,
-            nextMode,
-            this.bindingOf(confirmed.account),
-          )
-    // A session confirmed before project configuration counted stored only the definition's fingerprint.
-    throw launch.definitionHash === (confirmed.definitionHash ?? confirmed.launchHash)
-      ? projectConfigChanged(this.context)
-      : definitionChanged()
+    assertAccountWorkspace(this.envAccount(confirmed.account), cwd, confirmed.folders?.paths)
+    const canCarryMoved =
+      !confirmed.account
+      || this.agent.migratedFrom?.command === this.agent.command
+      || Boolean(this.agent.migratedFrom?.confirmedCommand?.includes('fnm_multishells'))
+    if (options?.strictProjectConfig) {
+      const project = options.preloaded ?? (await projectConfig(this.context, cwd, confirmed.folders))
+      const launch = this.currentLaunch(project, confirmed.folders, confirmed.route, confirmed.launchMode, confirmed.account)
+      if (launch.hash === confirmed.launchHash || (canCarryMoved && this.carryMoved(confirmed, launch, project)))
+        return nextMode === undefined
+          ? launch
+          : launchOf(
+              this.context,
+              launch.command,
+              this.agent.args,
+              this.selection,
+              project,
+              confirmed.folders,
+              confirmed.route,
+              nextMode,
+              this.bindingOf(confirmed.account),
+            )
+      throw launch.definitionHash === (confirmed.definitionHash ?? confirmed.launchHash)
+        ? projectConfigChanged(this.context)
+        : definitionChanged()
+    }
+    const launch = this.currentLaunch(options?.preloaded, confirmed.folders, confirmed.route, confirmed.launchMode, confirmed.account)
+    const recorded = confirmed.definitionHash ?? confirmed.launchHash
+    if (launch.definitionHash !== recorded && (!canCarryMoved || !this.carryMovedDefinition(confirmed))) {
+      throw definitionChanged()
+    }
+    return nextMode === undefined
+      ? launch
+      : launchOf(
+          this.context,
+          launch.command,
+          this.agent.args,
+          this.selection,
+          options?.preloaded,
+          confirmed.folders,
+          confirmed.route,
+          nextMode,
+          this.bindingOf(confirmed.account),
+        )
   }
 
   /**
    * Input to an existing session: refused after drift, without a launch on record, or once the definition changed.
-   * The project configuration takes file system reads, so callers check it with `assertLaunch`.
    */
   assertUsable(task: AcpTask): void {
     if (task.acp.drift) throw permissionDrift()
@@ -3359,6 +3386,37 @@ export class AgentRuntime implements Bridge, SizedBridge {
       if (base && task.acp.accountBase !== undefined) task.acp.accountBase = base.hash
     }
     this.mark()
+    return true
+  }
+
+  private carryMovedDefinition(confirmed: Confirmed): boolean {
+    const recorded = confirmed.definitionHash ?? confirmed.launchHash
+    const earlier = earlierLaunch(
+      this.context,
+      undefined,
+      confirmed.folders,
+      confirmed.route,
+      confirmed.launchMode,
+      this.bindingOf(confirmed.account),
+    )
+    if (!earlier || (earlier.definitionHash !== recorded && earlier.hash !== confirmed.launchHash)) return false
+    let updated = false
+    for (const task of Object.values(this.state.tasks)) {
+      if ((task.acp.definitionHash ?? task.acp.launchHash) !== recorded) continue
+      try {
+        const taskFolders = storedFolders(task.acp)
+        const taskLaunch = this.currentLaunch(undefined, taskFolders, task.acp.route, task.acp.launchMode, task.acp.account)
+        if (task.acp.account && task.acp.accountBase !== undefined) {
+          task.acp.accountBase = this.currentLaunch(undefined, taskFolders, task.acp.route, task.acp.launchMode).hash
+        }
+        task.acp.launchHash = taskLaunch.hash
+        task.acp.definitionHash = taskLaunch.definitionHash
+        updated = true
+      } catch {
+        // Another session's removed account or unsupported route must not block this session from migrating.
+      }
+    }
+    if (updated) this.mark()
     return true
   }
 
@@ -4591,8 +4649,8 @@ export class AgentRuntime implements Bridge, SizedBridge {
     const name = accountName(this.context, confirmed.account)
     const paused = this.health.pausedUntil()
     if (paused) throw new AppError(503, 'agent-paused', `${name} 在一分钟内连续崩溃 3 次，已暂停自动重启。请检查安装与登录状态，稍后再试。`)
-    // Every start reads the project configuration again: the agent loads it now, not when the session was confirmed.
-    const first = await this.assertLaunch(cwd, confirmed)
+    const strict = !Object.hasOwn(this.state.tasks, key) && !this.sessionCleanup.forgetting.has(key)
+    const first = await this.assertLaunch(cwd, confirmed, undefined, strict ? { strictProjectConfig: true } : undefined)
     const run = this.runs.get(key)
     const consultationRun = run?.recordConsultationGuard ? run.id : undefined
     const consultationExecution = consultationRun ? digest([first.hash, consultationRun, DSH_CONSULTATION_GUARD_VERSION]) : undefined
@@ -4668,8 +4726,24 @@ export class AgentRuntime implements Bridge, SizedBridge {
           )
         : undefined
       this.assertOpen()
-      // Checked again after the awaits: the command found on PATH or the project configuration may have changed meanwhile.
-      ;({ command } = await this.assertLaunch(cwd, confirmed))
+      // Checked again after the awaits: the command found on PATH may have moved meanwhile, and for an existing session
+      // whose cold spawn loads updated project files, its command-cache fingerprint aligns with what this process sees.
+      const taskNow = this.state.tasks[key]
+      const preloaded = !strict && cacheDirectory ? await projectConfig(this.context, cwd, confirmed.folders) : undefined
+      const finalLaunch = await this.assertLaunch(cwd, confirmed, undefined, {
+        ...(preloaded ? { preloaded } : {}),
+        ...(strict ? { strictProjectConfig: true } : {}),
+      })
+      command = finalLaunch.command
+      if (taskNow && preloaded && finalLaunch.hash !== taskNow.acp.launchHash) {
+        taskNow.acp.definitionHash ??= finalLaunch.definitionHash
+        taskNow.acp.launchHash = finalLaunch.hash
+        if (taskNow.acp.account) {
+          taskNow.acp.accountBase = this.currentLaunch(preloaded, confirmed.folders, confirmed.route, confirmed.launchMode).hash
+        }
+        confirmed = confirmedOf(taskNow.acp)
+        this.mark(key, { keepCaches: true })
+      }
       this.assertOpen()
       this.processModeChanges.get(key)?.authorize?.()
       this.launchThinkingChanges.get(key)?.authorize?.()

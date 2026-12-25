@@ -90,17 +90,17 @@ Latch 只调用用户本机已安装的官方 Agent CLI：启动经确认的程�
 
 ## 项目配置
 
-Agent 启动时读取的项目级配置可改写询问规则或加载钩子/插件，因此 `projectConfigPaths` 的内容摘要全部纳入 `launchHash`：从会话主文件夹及所有附加文件夹（同时沿传入路径与 `realpath`，跳过用户 `$HOME` 本身）逐级向上扫描至文件系统根；在新建会话、每次发输入/改配置前、每次起进程前后及为删会话起进程前重算，变化即回 409 `project-config-changed`（定义亦变时回 `agent-definition-changed`）：
+新建会话启动预览（`launchPreview`）、启动诊断与草稿斜杠命令缓存将 `projectConfigPaths` 的内容摘要纳入 `launchHash`（全局忽略 `.DS_Store`/`._*`/`Thumbs.db`/`desktop.ini`/`*.swp` 等系统与编辑器噪声，各预设另排除自身运行期产物）：从会话主文件夹及所有附加文件夹（同时沿传入路径与 `realpath`，跳过用户 `$HOME` 本身）逐级向上扫描至文件系统根，项目内新增或修改命令与技能后会自然使草稿命令缓存失效刷新。**已有会话运行期（发输入、改设置、空闲重连、起新进程及删会话清理原始记录）仅校验宿主侧启动契约（已确认程序与定义 `definitionHash`、授权文件夹、网关路线、进程模式、账号绑定及 Qwen 独立账号父目录 `.env` 隔离），不因项目内技能、规则或配置文件的日常变更锁死会话或漏删原始记录**（在跑热进程保持原连接不中断，新项目配置待进程空闲回收重启或新建会话后加载生效；仅新建预览瞬时不一致时回 409 `project-config-changed`）：
 
 | 预设 | 纳入指纹的项目路径（括号内为排除的 Agent 自写运行期产物） |
 | --- | --- |
 | OpenCode | `opencode.json`、`opencode.jsonc`、`.opencode/`（排除其下 `node_modules`、`bun.lock*`、`.gitignore`、`plans` 及仅含 `@opencode-ai/plugin` 的 `package.json`） |
 | Codex | `.codex/`；带附加文件夹时另计各文件夹的 `.agents/skills/` |
-| Claude Agent | `.claude/`（排除 `.claude/worktrees`）、`.mcp.json` |
-| pi | `.pi/`（排除 `.pi/npm`、`.pi/git`）、`.agents/skills/` |
-| Cursor / Antigravity | `.cursor/`、`.cursorrules`；Antigravity 计 `.agents`、`.agent`、`_agents`、`_agent`、`.gemini/config.json` |
+| Claude Agent | `.claude/`（排除 `.claude/worktrees`、`.claude/launch.json`、`.claude/scheduled_tasks.lock`、`.claude/.gitignore`）、`.mcp.json` |
+| pi | `.pi/`（排除 `.pi/npm`、`.pi/git`、`.pi/themes`）、`.agents/skills/` |
+| Cursor / Antigravity | `.cursor/`（排除 `.cursor/plans`）、`.cursorrules`；Antigravity 计 `.agents`、`.agent`、`_agents`、`_agent`、`.gemini/config.json` |
 | Qwen Code / goose | `.qwen/`、`.agents/skills/`、`.mcp.json`；goose 计 `.goose/`、`.agents/recipes/`、`.agents/agents/` |
-| Grok Build / Copilot | `.grok/` + 兼容读的 `.claude/`（除 `worktrees`）、`.mcp.json`、`.cursor/`、`.agents/`；Copilot 计 `.github/{copilot,hooks,agents,skills,prompts,extensions}/`、`.github/{mcp,lsp}.json`、`.claude/`、`.agents/skills/`、`.mcp.json`、`.vscode/mcp.json` |
+| Grok Build / Copilot | `.grok/` + 兼容读的 `.claude/`（同 Claude 排除项）、`.mcp.json`、`.cursor/`（除 `plans`）、`.agents/`；Copilot 计 `.github/{copilot,hooks,agents,skills,prompts,extensions}/`、`.github/{mcp,lsp}.json`、`.claude/`、`.agents/skills/`、`.mcp.json`、`.vscode/mcp.json` |
 | 其他预设 | DeepSeek Harness 无；Kimi/Kiro/Kilo/Cline/Auggie/Droid/Devin/CodeBuddy/Hermes/MiMo/Qoder/OMP/Mistral Vibe 各计自身点目录与 `.mcp.json`（详见 `src/profiles/`） |
 
 ## 项目的多个文件夹
@@ -120,7 +120,7 @@ Agent 启动时读取的项目级配置可改写询问规则或加载钩子/插�
 
 ## 启动指纹与启动诊断
 
-- **启动指纹（`launchHash` 与 `definitionHash`）**：`definitionHash` 覆盖解析后的命令绝对路径、参数、定义的变量名、profile `version`、`inheritEnv` 名称、`programEnv` 解析路径及 Qwen 自更新运行版本（`selfUpdates`）；`launchHash` 在此之上再纳入项目配置摘要、附加文件夹、模型网关路线（服务 ID/源/协议/交法/变量名，**不含任何凭据或变量值**）、进程级启动档位与执行账号。审计在 `task.l3.start-requested` 记 `launchHash`，`task.l3.started` 再记 `definitionHash` 与 `mcpSetHash`。
+- **启动指纹（`launchHash` 与 `definitionHash`）**：`definitionHash` 覆盖解析后的命令绝对路径、参数、定义的变量名、profile `version`、`inheritEnv` 名称、`programEnv` 解析路径及 Qwen 自更新运行版本（`selfUpdates`）；`launchHash` 在此之上再纳入项目配置摘要、附加文件夹、模型网关路线（服务 ID/源/协议/交法/变量名，**不含任何凭据或变量值**）、进程级启动档位与执行账号。审计在 `task.l3.start-requested` 记会话开始时的 `launchHash`（反映创建时刻的项目配置与启动参数），`task.l3.started` 再记 `definitionHash` 与 `mcpSetHash`。
 - **启动诊断（`POST /link/api/agents/:id/probe { requestId }`）**：需 `admin` + `run`（同设备同 `requestId` 内存去重，写 `agent.probe.requested` / `agent.probed` 审计），仅发 `initialize`（15 秒上限）及无会话登录/版本查询（全程 20 秒 `AGENT_PROBE_MAX_MS` 上限，不发 `authenticate` 或 `session/new`，结束后停进程组）。仅明确 `auth_required` 记为 `authentication-required`；返回最多 4 KiB 脱敏 stderr 诊断并在头部注明 stdout 非协议噪声行数（`codex-acp` 另读被驱动 `codex` 版本核对 `checked` 兼容矩阵）；探测通过不替代会话启动授权。
 
 ## 进程与环境

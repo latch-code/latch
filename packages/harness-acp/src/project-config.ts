@@ -1,7 +1,7 @@
 /**
  * Project configuration a harness loads when it starts, looked up in the session directory, in every other folder the
  * agent receives, and in every directory above them, along both the path the agent is given and its real path. Its
- * digest is part of the launch fingerprint, so the local confirmation covers it and a later change stops the session.
+ * digest is part of a new session's launch preview and draft command-cache fingerprint.
  */
 import { constants, type Stats } from 'node:fs'
 import { lstat, open, readdir, readlink, realpath, stat, type FileHandle } from 'node:fs/promises'
@@ -15,6 +15,18 @@ export const PROJECT_CONFIG_LIMITS = { entries: 2_000, bytes: 8 * 1024 * 1024, d
 
 /** Opening never waits on a FIFO or takes a terminal; the flags do not exist on Windows. */
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOCTTY ?? 0)
+
+function isIgnoredNoiseEntry(name: string): boolean {
+  return (
+    name === '.DS_Store'
+    || name.startsWith('._')
+    || name === 'Thumbs.db'
+    || name === 'desktop.ini'
+    || name.endsWith('.swp')
+    || name.endsWith('.swo')
+    || name.endsWith('~')
+  )
+}
 
 interface Entry {
   path: string
@@ -198,7 +210,10 @@ export async function fingerprintProjectConfig(
         entries.push({ path, kind: 'unreadable', code: codeOf(error) })
         return
       }
-      for (const name of names.sort()) await visit(join(path, name), `${rel}/${name}`, depth + 1)
+      for (const name of names.sort()) {
+        if (isIgnoredNoiseEntry(name)) continue
+        await visit(join(path, name), `${rel}/${name}`, depth + 1)
+      }
       return
     }
     if (info.isSymbolicLink()) {

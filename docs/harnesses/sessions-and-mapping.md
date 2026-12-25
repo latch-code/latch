@@ -161,7 +161,7 @@ ACP 与内置驱动均声明 `teamLeadWait`（[团队与交接](../architecture/
 | --- | --- |
 | 400 `mode-unsupported` / `agent-env-reserved` / `agent-args-reserved` / `approval-option-hidden` / `workspace-unavailable` | 非 Agent 模式；定义占用受管环境变量或线路保留参数；提交已隐藏的持久化批准项；工作目录不在已登记项目内 |
 | 404 `harness-no-login` | 该 Harness 无可执行登录命令 |
-| 409 `l3-confirmation-missing` / `agent-definition-changed` / `project-config-changed` / `workspace-changed` | 缺启动指纹；命令/定义、计入指纹的项目配置或会话文件夹路径已变更 |
+| 409 `l3-confirmation-missing` / `agent-definition-changed` / `project-config-changed` / `workspace-changed` | 缺启动指纹；命令/定义已变更；新建启动前项目配置与预览不一致（已有会话运行期不因项目配置改动阻断）；会话文件夹路径已变更 |
 | 409 `permission-unverified` / `permission-drift` | 发输入前无法读回确认预期模式（本轮未发）；运行中检测到模式被自行放宽（中止并锁死会话） |
 | 409 `harness-version-unsupported` / `agent-auth-required` / `harness-session-lost` | 版本低于门槛或不符 `versionRule`；要求先登录；Agent 无法恢复原生会话 |
 | 501 `not-supported` / 502 `terminal-open-failed` | Agent 不支持修改该配置项；打开终端失败 |

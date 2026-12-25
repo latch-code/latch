@@ -468,3 +468,36 @@ it('serves definition-level Harness commands before any session, across projects
   })
   expect(JSON.stringify(fallback)).not.toContain('public-plan')
 })
+
+it('invalidates the draft command cache when an ordinary command or skill is added, while keeping existing sessions usable', async () => {
+  const f = await fixture('opencode')
+  const id = await f.create()
+  await vi.waitFor(async () =>
+    expect(await f.read()).toMatchObject({
+      catalogue: { source: 'previous-session', commands: [{ name: 'public-plan', description: 'Project command' }] },
+    }),
+  )
+
+  // OS noise files never invalidate the cached draft commands.
+  await mkdir(join(f.paths[0]!, '.opencode'), { recursive: true })
+  await writeFile(join(f.paths[0]!, '.opencode', '.DS_Store'), 'finder')
+  expect(await f.read()).toMatchObject({
+    catalogue: { source: 'previous-session', commands: [{ name: 'public-plan', description: 'Project command' }] },
+  })
+
+  // Adding a plain prompt skill or command invalidates the stale draft command cache immediately, while the running
+  // session continues accepting prompts without a 409 lockout.
+  await mkdir(join(f.paths[0]!, '.opencode', 'skills', 'ship'), { recursive: true })
+  await writeFile(
+    join(f.paths[0]!, '.opencode', 'skills', 'ship', 'SKILL.md'),
+    '---\nname: ship\ndescription: Ordinary release skill\n---\n# Ship\n',
+  )
+  expect(await f.read()).toEqual({ catalogue: null })
+
+  const followUp = await f.owner().request(`tasks/${id}/prompt`, {
+    method: 'POST',
+    body: { prompt: 'echo after adding skill', requestId: randomUUID() },
+  })
+  expect(followUp.status).toBe(200)
+  await vi.waitFor(async () => expect((await f.owner().json<TaskDetail>(`tasks/${id}`)).summary.status).toBe('idle'))
+})

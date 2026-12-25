@@ -78,7 +78,12 @@ interface ConfigWritesHost {
   leave(counts: Map<string, number>, key: string): void
   scheduleIdle(key: string): void
   currentLaunch(project?: ProjectConfig, passed?: LaunchFolders, route?: ModelRoute, mode?: string, account?: string): Launch
-  assertLaunch(cwd: string, confirmed: Confirmed, nextMode?: string): Promise<Launch>
+  assertLaunch(
+    cwd: string,
+    confirmed: Confirmed,
+    nextMode?: string,
+    options?: { preloaded?: ProjectConfig; strictProjectConfig?: boolean },
+  ): Promise<Launch>
   attach(taskId: string): Promise<Binding>
   applyMode(taskId: string, binding: Binding, option: SessionConfigOption, value: string, signal: AbortSignal): Promise<void>
   verifyMode(taskId: string, binding: Binding, signal: AbortSignal): Promise<void>
@@ -225,15 +230,9 @@ export class ConfigWrites {
 
   async rememberProcessMode(task: AcpTask, mode: string, write?: SetConfigOptions): Promise<void> {
     const confirmed = confirmedOf(task.acp)
-    const launch = await this.host.assertLaunch(task.acp.cwd, confirmed, mode)
-    const base = task.acp.account
-      ? this.host.currentLaunch(
-          await projectConfig(this.context, task.acp.cwd, confirmed.folders),
-          confirmed.folders,
-          confirmed.route,
-          mode,
-        )
-      : undefined
+    const project = await projectConfig(this.context, task.acp.cwd, confirmed.folders)
+    const launch = await this.host.assertLaunch(task.acp.cwd, confirmed, mode, { preloaded: project })
+    const base = task.acp.account ? this.host.currentLaunch(project, confirmed.folders, confirmed.route, mode) : undefined
     write?.authorize?.()
     if (write) task.acp.expectedMode = mode
     if (launch.launchMode) task.acp.launchMode = launch.launchMode

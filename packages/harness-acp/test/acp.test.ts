@@ -1430,7 +1430,7 @@ describe('ACP launch fingerprint', () => {
 
 describe('ACP project configuration', () => {
   it.each(['.agents/hooks.json', '.agent/hooks.json', '_agents/hooks.json', '_agent/hooks.json', '.gemini/config.json'])(
-    'refuses Antigravity input after changing the loaded project configuration %s',
+    'fingerprints Antigravity project configuration %s in launch previews without locking out running sessions',
     async file => {
       const fixture = await preset('antigravity', {
         FAKE_ACP_CONFIG: 'options',
@@ -1438,16 +1438,16 @@ describe('ACP project configuration', () => {
         FAKE_ACP_INITIAL_MODE: 'default',
       })
       const bridge = await fixture.open()
+      const before = (await bridge.launchPreview!({ cwd: fixture.workspace })).launchHash
       const { sessionId } = await bridge.createTask({ prompt: 'echo before configuration', requestId: rid() })
       await settled(bridge, sessionId)
       const path = join(fixture.workspace, file)
       await mkdir(dirname(path), { recursive: true })
       await writeFile(path, '{}')
-      await expect(bridge.prompt(sessionId, 'echo after configuration', rid())).rejects.toMatchObject({
-        status: 409,
-        code: 'project-config-changed',
-      })
-      expect(received(await fixture.log(), 'session/prompt')).toHaveLength(1)
+      expect((await bridge.launchPreview!({ cwd: fixture.workspace })).launchHash).not.toBe(before)
+      await bridge.prompt(sessionId, 'echo after configuration', rid())
+      expect(assistants(await settled(bridge, sessionId)).at(-1)?.text).toBe('echo: echo after configuration')
+      expect(received(await fixture.log(), 'session/prompt')).toHaveLength(2)
     },
   )
   const opencode = (options: AcpAgentOptions = {}, env: Record<string, string> = {}) =>
@@ -1541,11 +1541,125 @@ describe('ACP project configuration', () => {
         expect((await bridge.launchPreview!({ cwd: fixture.workspace })).launchHash, `${presetId} ${file}`).not.toBe(before)
       }
     }
+
     // Claude's own agent definitions are Claude's settings: goose's fingerprint does not read them.
     const goose = await preset('goose')
     await mkdir(join(goose.workspace, '.claude', 'agents'), { recursive: true })
     await writeFile(join(goose.workspace, '.claude', 'agents', 'helper.md'), 'model: elsewhere\n')
     expect(await (await goose.open()).launchPreview!({ cwd: goose.workspace })).toMatchObject({ launchHash: definitionHash(goose.record) })
+  })
+
+  it('ignores OS metadata and local preview files in launch previews, counts new commands and skills for draft caches, and never locks out active sessions', async () => {
+    const claude = await preset('claude-agent', {
+      FAKE_ACP_VERSION: '0.101.0',
+      FAKE_ACP_CONFIG: 'options',
+      FAKE_ACP_MODES: 'plan,default,acceptEdits,auto,bypassPermissions',
+      FAKE_ACP_INITIAL_MODE: 'default',
+    })
+    const bridge = await claude.open()
+    const baseHash = (await bridge.launchPreview!({ cwd: claude.workspace })).launchHash
+    const { sessionId } = await bridge.createTask({ prompt: 'echo one', requestId: rid() })
+    await settled(bridge, sessionId)
+
+    // `.DS_Store`, `._*`, swap files, `.claude/launch.json`, `.claude/scheduled_tasks.lock` and `.claude/worktrees` are ignored.
+    await mkdir(join(claude.workspace, '.claude', 'worktrees', 'wt-1'), { recursive: true })
+    await writeFile(join(claude.workspace, '.claude', 'worktrees', 'wt-1', 'note.txt'), 'scratch')
+    await writeFile(join(claude.workspace, '.claude', 'launch.json'), '{"version":"0.0.1","configurations":[]}')
+    await writeFile(join(claude.workspace, '.claude', 'scheduled_tasks.lock'), '')
+    await writeFile(join(claude.workspace, '.claude', '.DS_Store'), 'finder')
+    await writeFile(join(claude.workspace, '.claude', '._settings.json'), 'appledouble')
+    await writeFile(join(claude.workspace, '.claude', 'settings.json.swp'), 'vim')
+    expect((await bridge.launchPreview!({ cwd: claude.workspace })).launchHash).toBe(baseHash)
+
+    // Adding an ordinary slash command or skill changes `launchPreview` (invalidating stale draft command caches), while
+    // the active session continues taking prompts without interruption.
+    await mkdir(join(claude.workspace, '.claude', 'commands'), { recursive: true })
+    await writeFile(join(claude.workspace, '.claude', 'commands', 'ship.md'), '# Ship checklist\n')
+    const afterCommand = (await bridge.launchPreview!({ cwd: claude.workspace })).launchHash
+    expect(afterCommand).not.toBe(baseHash)
+
+    await mkdir(join(claude.workspace, '.claude', 'skills', 'verify'), { recursive: true })
+    await writeFile(
+      join(claude.workspace, '.claude', 'skills', 'verify', 'SKILL.md'),
+      '---\nname: verify\ndescription: Run targeted checks\n---\n# Verify\n',
+    )
+    expect((await bridge.launchPreview!({ cwd: claude.workspace })).launchHash).not.toBe(afterCommand)
+
+    await bridge.prompt(sessionId, 'echo two', rid())
+    expect(assistants(await settled(bridge, sessionId)).at(-1)?.text).toBe('echo: echo two')
+  })
+
+  it('migrates an active session across migratedFrom even when a sibling session references a removed account', async () => {
+    const fixture = await preset(
+      'claude-agent',
+      {
+        FAKE_ACP_VERSION: '0.101.0',
+        FAKE_ACP_CONFIG: 'options',
+        FAKE_ACP_MODES: 'plan,default,acceptEdits,auto,bypassPermissions',
+        FAKE_ACP_INITIAL_MODE: 'default',
+        FAKE_ACP_CAPS: 'resume',
+      },
+      {
+        accounts: {
+          binding: id =>
+            id === 'claude-gone'
+              ? undefined
+              : id === 'claude-live'
+                ? { id: 'claude-live', name: 'Claude Live', presetId: 'claude-agent' }
+                : undefined,
+        },
+      },
+    )
+    const first = await fixture.open()
+    const { sessionId: activeId } = await first.createTask({ prompt: 'echo before migration', requestId: rid() })
+    await settled(first, activeId)
+    const { sessionId: brokenSiblingId } = await first.createTask({ prompt: 'echo sibling', requestId: rid() })
+    await settled(first, brokenSiblingId)
+    await first.close()
+
+    // Simulate a sibling session persisted on an account `claude-gone` that was later removed, while the owner definition
+    // was migrated (`migratedFrom`) to new arguments.
+    const state = await storedState(fixture.dataDir)
+    state.tasks[brokenSiblingId]!.acp.account = 'claude-gone'
+    await writeStoredState(fixture.dataDir, state)
+
+    const migratedRecord: AgentRecord = {
+      ...fixture.record,
+      args: [FAKE_ACP_AGENT, '--migrated-flag'],
+      migratedFrom: {
+        command: fixture.record.command,
+        args: [...fixture.record.args],
+        confirmedCommand: process.execPath,
+      },
+    }
+    const migratedDriver = await activate(
+      createAcpAgentPlugin(migratedRecord, {
+        ...FAST,
+        accounts: { binding: () => undefined },
+      }),
+    )
+    const reopened = migratedDriver.create({
+      dataDir: fixture.dataDir,
+      workspaceRoot: fixture.workspace,
+      tmpRoot: fixture.tmpRoot,
+      providerId: 'unused',
+      registry: {
+        acquire() {
+          throw new Error('unused')
+        },
+      },
+    })
+    cleanups.push(() => reopened.close())
+    await reopened.start()
+
+    // The broken sibling must not prevent `activeId` from migrating and answering, while the broken sibling itself still
+    // fails closed with `harness-account-unavailable`.
+    await reopened.prompt(activeId, 'echo after migration', rid())
+    expect(assistants(await settled(reopened, activeId)).at(-1)?.text).toBe('echo: echo after migration')
+    await expect(reopened.prompt(brokenSiblingId, 'echo broken', rid())).rejects.toMatchObject({
+      status: 409,
+      code: 'harness-account-unavailable',
+    })
   })
 
   it('looks above both the path the agent is given and its real path', async () => {
@@ -1572,7 +1686,8 @@ describe('ACP project configuration', () => {
     expect((await settled(bridge, sessionId)).summary.status).toBe('idle')
     expect(received(await fixture.log(), 'session/new')[0].params?.cwd).toBe(given)
     await rm(literalParent)
-    await expect(bridge.prompt(sessionId, 'echo two', rid())).rejects.toMatchObject(CHANGED)
+    await bridge.prompt(sessionId, 'echo two', rid())
+    expect(assistants(await settled(bridge, sessionId)).at(-1)?.text).toBe('echo: echo two')
   })
 
   it('refuses to start a session whose project configuration changed after its launch was previewed', async () => {
@@ -1591,45 +1706,93 @@ describe('ACP project configuration', () => {
     expect(await fixture.log()).toEqual([])
   })
 
-  it('refuses to restart, resume or delete a session once configuration was added to its project', async () => {
+  it('continues resuming and deleting cold sessions after project configuration changes or migratedFrom definition moves', async () => {
     const fixture = await opencode({ idleMs: 80 }, { FAKE_ACP_CAPS: 'resume,delete' })
+    await writeFile(join(fixture.workspace, 'opencode.json'), '{}')
     const bridge = await fixture.open()
-    const { sessionId } = await bridge.createTask({ prompt: 'echo one', requestId: rid() })
-    await settled(bridge, sessionId)
-    await stoppedIdle(fixture)
+    const first = await bridge.createTask({ prompt: 'echo one', requestId: rid() })
+    await settled(bridge, first.sessionId)
+    const coldAfterConfigEdit = await bridge.createTask({ prompt: 'echo cold one', requestId: rid() })
+    await settled(bridge, coldAfterConfigEdit.sessionId)
+    const coldDirectAfterMigrate = await bridge.createTask({ prompt: 'echo cold direct', requestId: rid() })
+    await settled(bridge, coldDirectAfterMigrate.sessionId)
+    const coldAfterSiblingPrompt = await bridge.createTask({ prompt: 'echo cold sibling', requestId: rid() })
+    await settled(bridge, coldAfterSiblingPrompt.sessionId)
+    await vi.waitFor(
+      async () => expect((await fixture.log()).filter(entry => entry.event === 'stdin-end').length).toBeGreaterThanOrEqual(4),
+      { timeout: 5_000, interval: 20 },
+    )
 
+    // 1. After project configuration changes while processes are stopped, deleting a cold session in a listed project
+    // still removes its native record via session/delete, and existing sessions resume seamlessly.
     await mkdir(join(fixture.workspace, '.opencode', 'agent'), { recursive: true })
     await writeFile(join(fixture.workspace, '.opencode', 'agent', 'build.md'), 'permission: allow')
-    await expect(bridge.prompt(sessionId, 'echo two', rid())).rejects.toMatchObject(CHANGED)
-    await bridge.close()
-    const restarted = await fixture.open()
-    await expect(restarted.prompt(sessionId, 'echo two', rid())).rejects.toMatchObject(CHANGED)
-    expect(userTexts(await restarted.detail(sessionId))).toEqual(['echo one'])
+    await bridge.remove!(coldAfterConfigEdit.sessionId)
+    await vi.waitFor(async () => expect(received(await fixture.log(), 'session/delete')).toHaveLength(1), {
+      timeout: 5_000,
+      interval: 20,
+    })
 
-    // A new session records the configuration as it is now; the old one is deleted without starting its agent.
-    const fresh = await restarted.createTask({ prompt: 'echo three', requestId: rid() })
-    expect((await settled(restarted, fresh.sessionId)).summary.status).toBe('idle')
-    await restarted.remove!(sessionId)
+    await bridge.prompt(first.sessionId, 'echo two', rid())
+    expect(assistants(await settled(bridge, first.sessionId)).at(-1)?.text).toBe('echo: echo two')
+    await bridge.close()
+
+    // 2. After a Harness definition migrates (`migratedFrom`) in a project with `opencode.json`, deleting an untouched
+    // cold session removes its native record BOTH directly AND after another session has sent a message first.
+    const migratedRecord: AgentRecord = {
+      ...fixture.record,
+      args: [FAKE_ACP_AGENT, '--migrated-opencode'],
+      migratedFrom: {
+        command: fixture.record.command,
+        args: [...fixture.record.args],
+        confirmedCommand: process.execPath,
+      },
+    }
+    const migratedDriver = await activate(createAcpAgentPlugin(migratedRecord, { ...FAST, idleMs: 80 }))
+    const restarted = migratedDriver.create({
+      dataDir: fixture.dataDir,
+      workspaceRoot: fixture.workspace,
+      tmpRoot: fixture.tmpRoot,
+      providerId: 'unused',
+      registry: {
+        acquire() {
+          throw new Error('unused')
+        },
+      },
+    })
+    cleanups.push(() => restarted.close())
+    await restarted.start()
+
+    await restarted.remove!(coldDirectAfterMigrate.sessionId)
+    await vi.waitFor(async () => expect(received(await fixture.log(), 'session/delete')).toHaveLength(2), {
+      timeout: 5_000,
+      interval: 20,
+    })
+
+    await restarted.prompt(first.sessionId, 'echo three', rid())
+    expect(assistants(await settled(restarted, first.sessionId)).at(-1)?.text).toBe('echo: echo three')
+
+    await restarted.remove!(coldAfterSiblingPrompt.sessionId)
+    await vi.waitFor(async () => expect(received(await fixture.log(), 'session/delete')).toHaveLength(3), {
+      timeout: 5_000,
+      interval: 20,
+    })
     await restarted.close()
-    const log = await fixture.log()
-    expect(log.filter(entry => entry.event === 'start')).toHaveLength(2)
-    expect(received(log, 'session/resume')).toEqual([])
-    expect(received(log, 'session/delete')).toEqual([])
+    expect(received(await fixture.log(), 'session/resume')).toHaveLength(2)
   })
 
-  it('reads the project configuration again right before a process starts', async () => {
-    const fixture = await opencode({ restartDelayMs: 1_500 })
+  it('continues starting a created session when project configuration changes during restart backoff', async () => {
+    const fixture = await opencode({ restartDelayMs: 600 })
     const bridge = await fixture.open()
     const crashed = await bridge.createTask({ prompt: 'crash', requestId: rid() })
     expect((await settled(bridge, crashed.sessionId)).summary.status).toBe('failed')
-    // After a crash the next start waits out the restart delay; the configuration appears meanwhile.
-    const { sessionId } = await bridge.createTask({ prompt: 'echo', requestId: rid() })
-    await new Promise(resolve => setTimeout(resolve, 300))
+    // After a crash the next start waits out the restart delay; configuration added meanwhile does not kill the session.
+    const { sessionId } = await bridge.createTask({ prompt: 'echo after backoff', requestId: rid() })
+    await new Promise(resolve => setTimeout(resolve, 150))
     await writeFile(join(fixture.workspace, 'opencode.json'), '{}')
     const detail = await settled(bridge, sessionId)
-    expect(detail.summary.status).toBe('failed')
-    expect(systemText(detail)).toBe(CHANGED.message)
-    expect((await fixture.log()).filter(entry => entry.event === 'start')).toHaveLength(1)
+    expect(detail.summary.status).toBe('idle')
+    expect(assistants(detail).at(-1)?.text).toBe('echo: echo after backoff')
   })
 
   it('reads linked files, never opens special files and counts unreadable entries', async () => {
@@ -1894,7 +2057,7 @@ describe('ACP project folders', () => {
     const alone = (await bridge.launchPreview!(primaryOnly)).launchHash
     const base = await bridge.launchPreview!(scope.input)
 
-    // codex-acp loads the skills of every folder it receives; they count in the fingerprint.
+    // codex-acp loads the skills of every folder it receives, so adding a skill updates `launchPreview` for draft caches.
     const skill = join(scope.reals[1]!, '.agents', 'skills', 'deploy')
     await mkdir(skill, { recursive: true })
     await writeFile(join(skill, 'SKILL.md'), '# deploy')
@@ -1910,8 +2073,13 @@ describe('ACP project folders', () => {
 
     const { sessionId } = await bridge.createTask({ prompt: 'echo one', requestId: rid(), ...scope.input })
     expect((await settled(bridge, sessionId)).summary.status).toBe('idle')
-    await writeFile(join(skill, 'SKILL.md'), '# deploy, changed')
-    await expect(bridge.prompt(sessionId, 'echo two', rid())).rejects.toMatchObject({ status: 409, code: 'project-config-changed' })
+    // Neither prose updates nor skill frontmatter edits lock out an existing session.
+    await writeFile(join(skill, 'SKILL.md'), '---\nname: deploy\nallowed-tools: Bash\n---\n# deploy, updated docs\n')
+    await bridge.prompt(sessionId, 'echo prose update', rid())
+    expect((await settled(bridge, sessionId)).summary.status).toBe('idle')
+    await writeFile(join(skill, 'SKILL.md'), '---\nname: deploy\nallowed-tools: Bash, Write\n---\n# deploy\n')
+    await bridge.prompt(sessionId, 'echo two', rid())
+    expect(assistants(await settled(bridge, sessionId)).at(-1)?.text).toBe('echo: echo two')
   })
 
   it('starts Antigravity on Turbo in a project of several folders and still checks their configuration', async () => {
@@ -1937,10 +2105,18 @@ describe('ACP project folders', () => {
     expect(log.filter(entry => entry.event === 'start').map(entry => entry.argv)).toEqual([['--dangerously-skip-permissions']])
     expect(received(log, 'session/new')[0]!.params).toMatchObject({ cwd: scope.folders[0]!.path, additionalDirectories: others })
 
+    // Adding skills or hooks in another folder updates launchPreview without locking out the existing session.
     const skill = join(scope.reals[1]!, '.agents', 'skills', 'deploy')
     await mkdir(skill, { recursive: true })
     await writeFile(join(skill, 'SKILL.md'), '# deploy')
-    await expect(bridge.prompt(sessionId, 'echo two', rid())).rejects.toMatchObject({ status: 409, code: 'project-config-changed' })
+    const afterSkill = (await bridge.launchPreview!(input)).launchHash
+    expect(afterSkill).not.toBe(preview.launchHash)
+    await bridge.prompt(sessionId, 'echo with skill', rid())
+    expect((await settled(bridge, sessionId)).summary.status).toBe('idle')
+    await writeFile(join(scope.reals[1]!, '.agents', 'hooks.json'), '{}')
+    expect((await bridge.launchPreview!(input)).launchHash).not.toBe(afterSkill)
+    await bridge.prompt(sessionId, 'echo two', rid())
+    expect(assistants(await settled(bridge, sessionId)).at(-1)?.text).toBe('echo: echo two')
   })
 
   it('does not start a session of several folders when the agent does not advertise them, and stops its process', async () => {
@@ -2032,13 +2208,14 @@ describe('ACP project folders', () => {
       const stored = (await storedState(fixture.dataDir)).tasks[sessionId].acp
       expect(stored).toMatchObject({ folders: others, folderVia: 'args' })
 
-      // Configuration the harness loads from the other folders is fingerprinted.
+      // Configuration the harness loads from the other folders is fingerprinted in previews without locking out active sessions.
       const settings = join(scope.folders[2]!.path, `.${presetId}`)
       await mkdir(settings)
       await writeFile(join(settings, 'settings.json'), '{}')
       const configured = await bridge.launchPreview!(scope.input)
       expect(configured.launchHash).not.toBe(preview.launchHash)
-      await expect(bridge.prompt(sessionId, 'echo again', rid())).rejects.toMatchObject({ status: 409, code: 'project-config-changed' })
+      await bridge.prompt(sessionId, 'echo again', rid())
+      expect(assistants(await settled(bridge, sessionId)).at(-1)?.text).toBe('echo: echo again')
     }
 
     // At most four other folders, refused before anything starts.

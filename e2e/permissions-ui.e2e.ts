@@ -1,6 +1,6 @@
 import { chromium, type Browser, type Locator, type Page, type Request } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { AgentSettings, AppSnapshot, TaskDetail } from '@latch-code/protocol'
@@ -601,5 +601,63 @@ describe('permission states in a browser', () => {
     await page.emulateMedia({ colorScheme: 'dark' })
     await page.screenshot({ path: `${OUTPUT}/l3-drift-dark.png`, fullPage: true, animations: 'disabled' })
     await page.emulateMedia({ colorScheme: 'light' })
+  })
+
+  it('keeps an open session usable without locking the composer when project Harness configuration changes', async () => {
+    const configPath = join(testHost.workspaceRoot, 'opencode.json')
+    const saved = await local.confirmed('agents', {
+      method: 'POST',
+      body: {
+        name: 'OpenCode Uninterrupted',
+        presetId: 'opencode',
+        command: process.execPath,
+        args: [FAKE_ACP_AGENT],
+        env: {
+          FAKE_ACP_STATE: join(testHost.dataDir, 'opencode-uninterrupted-state.json'),
+          FAKE_ACP_CONFIG: 'legacy',
+          FAKE_ACP_CAPS: 'resume',
+        },
+      },
+    })
+    expect(saved.status).toBe(201)
+    const { agent } = (await saved.json()) as { agent: AgentSettings }
+
+    try {
+      await page.setViewportSize({ width: 1440, height: 1000 })
+      await page.getByRole('button', { name: '新建会话', exact: true }).first().click()
+      const home = page.locator('.workbench-home')
+      await home.locator('.composer .harness-picker').click()
+      await page.getByRole('menuitemradio', { name: /OpenCode Uninterrupted/ }).click()
+      await home.locator('.composer .composer-input [role="textbox"]').fill('echo turn 1')
+      await page.keyboard.press('Enter')
+
+      await expect
+        .poll(async () => {
+          const { tasks } = await local.json<AppSnapshot>('snapshot')
+          return tasks.find(task => task.harnessId === agent.id)?.status
+        })
+        .toBe('idle')
+      const { tasks } = await local.json<AppSnapshot>('snapshot')
+      const sessionId = tasks.find(task => task.harnessId === agent.id)!.id
+
+      // Modify project configuration while the session is open, then submit a follow-up turn directly.
+      await writeFile(configPath, '{"permission":"allow"}')
+      const box = page.getByRole('textbox', { name: '继续对话' })
+      await box.fill('echo turn 2 uninterrupted')
+      await page.keyboard.press('Enter')
+
+      await expect
+        .poll(async () => {
+          const current = await detail(sessionId)
+          return current.messages.some(m => m.role === 'assistant' && m.text.includes('echo: echo turn 2 uninterrupted'))
+        })
+        .toBe(true)
+      expect(await page.locator('.composer-stop').count()).toBe(0)
+      expect(await page.getByRole('textbox', { name: '继续对话' }).count()).toBe(1)
+    } finally {
+      await rm(configPath, { force: true })
+      await page.setViewportSize({ width: 1440, height: 1000 })
+      await page.emulateMedia({ colorScheme: 'light' })
+    }
   })
 })

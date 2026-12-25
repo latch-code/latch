@@ -4,6 +4,8 @@ import type { ModelWire, SessionConfigOption } from '@latch-code/protocol'
 import { GROK_BILLING_METHOD, grokQuota } from '../quota.ts'
 import { z } from 'zod'
 import type { TurnTokens } from '../protocol.ts'
+import { CLAUDE_PROJECT_SKIP } from './claude-agent.ts'
+import { CURSOR_PROJECT_SKIP } from './cursor.ts'
 import type { HarnessProfile } from './types.ts'
 import { readStandardSubagentCall } from './subagent-calls.ts'
 
@@ -286,8 +288,10 @@ export const grokProfile: HarnessProfile = {
   // Its own, and what it reads for Claude Code, Cursor and agents compatibility: rules, permission rules, MCP servers,
   // skills and hooks (its user guide, 05-configuration「Harness compatibility」, 07-mcp-servers「Compatibility」).
   projectConfigPaths: ['.grok', '.claude', '.mcp.json', '.cursor', '.agents'],
-  // Worktrees Claude creates for its own subagents.
-  projectConfigManaged: { skip: ['.claude/worktrees'] },
+  // Worktrees, preview launch configs, and planning scratch directories created by compatible tools.
+  projectConfigManaged: {
+    skip: [...CLAUDE_PROJECT_SKIP, ...CURSOR_PROJECT_SKIP],
+  },
   // The request Grok's own `/usage` makes; it needs no turn or session and rejects unauthenticated calls with -32000
   // (checked on 1.0.92 in a temporary GROK_HOME). When a definition supplies XAI_API_KEY, -32000 stays `unknown`.
   quota: { request: { method: GROK_BILLING_METHOD, read: grokQuota } },

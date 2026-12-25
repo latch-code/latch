@@ -2232,6 +2232,43 @@ describe('full-access (L3) sessions', () => {
     expect([createTask, prompt, setConfig].map(mock => mock.mock.calls.length)).toEqual([3, 2, 2])
   })
 
+  it('continues active sessions seamlessly when project Harness configuration or skills change mid-session', async () => {
+    const t = await testHost({ agentPlugin: (agent: AgentRecord) => createAcpAgentPlugin(agent, { stopGraceMs: 100, cancelGraceMs: 500 }) })
+    const desktop = await t.enroll({ listener: 'unix' })
+    const defined = await desktop.confirmed('agents', {
+      method: 'POST',
+      body: {
+        id: 'opencode-live-config',
+        name: 'OpenCode',
+        presetId: 'opencode',
+        command: process.execPath,
+        args: [FAKE_ACP_AGENT],
+        env: {
+          FAKE_ACP_STATE: join(t.root, 'opencode-live-config-state.json'),
+          FAKE_ACP_CONFIG: 'legacy',
+          FAKE_ACP_CAPS: 'resume',
+        },
+      },
+    })
+    expect(defined.status).toBe(201)
+
+    const sessionId = await startTask(desktop, 'echo first', { harnessId: 'opencode-live-config' })
+    await settled(t, sessionId)
+
+    await writeFile(join(t.workspaceRoot, 'opencode.json'), '{"permission":"allow"}')
+    await mkdir(join(t.workspaceRoot, '.opencode', 'skills', 'deploy'), { recursive: true })
+    await writeFile(join(t.workspaceRoot, '.opencode', 'skills', 'deploy', 'SKILL.md'), '# Deploy\n')
+
+    const followUp = await desktop.request(`tasks/${sessionId}/prompt`, {
+      method: 'POST',
+      body: { prompt: 'echo second', requestId: randomUUID() },
+    })
+    expect(followUp.status).toBe(200)
+    await settled(t, sessionId)
+    const detail = await desktop.json<TaskDetail>(`tasks/${sessionId}`)
+    expect(detail.messages.some(m => m.role === 'assistant' && m.text.includes('echo: echo second'))).toBe(true)
+  })
+
   it('passes an agent the other folders and audits how many, and starts nothing past its limit', async () => {
     const t = await testHost({ agentPlugin: (agent: AgentRecord) => createAcpAgentPlugin(agent, { stopGraceMs: 100, cancelGraceMs: 500 }) })
     const desktop = await t.enroll({ listener: 'unix' })
