@@ -33,7 +33,8 @@ import {
 import { AppError } from '@latch-code/sdk'
 import { BLOCKING_UNITS, canonicalJson, sha256Hex, redactKnownSecrets, redactSecrets } from '@latch-code/core/node-kit'
 import { AuditLog, readLatestAuditRecord, verifyAuditFile, type AuditActor } from '../src/audit.ts'
-import { RELAY_USAGE, RelayCliError, runRelayCommand } from './latch-relay.ts'
+import { renderLatchHelp } from './latch-help.ts'
+import { RelayCliError, runRelayCommand } from './latch-relay.ts'
 import { createOfflineTicket } from '../src/auth.ts'
 import { CustomizationStore } from '../src/customization.ts'
 import { addressOf, HostConfig, keyScopeOf, keyScopeText, originOf, type ProviderRecord, type WorkspaceRecord } from '../src/config.ts'
@@ -148,7 +149,9 @@ const STATUS_LABELS: Record<Device['status'], string> = {
   'legacy-pending': '需重新确认',
 }
 const SCOPES = new Set<string>(Object.keys(SCOPE_LABELS))
-const RUNNING = `Host 正在运行，请先停止（${cliStopCommand()}）`
+function runningMessage(program?: 'latch' | 'pnpm latch'): string {
+  return `Host 正在运行，请先停止（${cliStopCommand(program)}）`
+}
 const PROJECT_RUNNING = 'Host 正在运行。请在 Latch 桌面端添加，或先停止 Host。'
 const PROJECT_REMOVE_RUNNING = 'Host 正在运行。请在 Latch 的「设置 → 项目」中移除，或先停止 Host。'
 const OFFLINE_WARNING = '离线连接依赖本机此刻没有恶意的同用户进程。只在无法使用本机确认时使用。'
@@ -159,112 +162,87 @@ const UNPINNED = '本机确认组件尚未记录。请先在这台电脑上打�
  */
 const BROWSER_SCOPES: readonly DeviceScope[] = ['view', 'run', 'approve:standard', 'approve:elevated', 'admin']
 
-const COMMANDS = `  version                                  查看 Latch 版本
-  status [--json]                          查看本机 Host 状态
-  stop [--force]                           停止已核对身份的 Host；忙时需要 --force
-  host serve [--foreground|--daemon] [--port <端口>] [--headless] [--json]
-                                           以服务端模式运行本机 Host（默认前台运行；Linux 默认无界面模式）
-  host start [--daemon|--foreground] [--port <端口>] [--json]
-                                           启动本机 Host（默认后台等待就绪；--foreground 供 systemd 前台托管）
-  host stop [--force] [--json]             停止运行中的 Host（与 stop 相同，支持 --json）
-  host restart [--force] [--json]          平滑重启运行中的 Host；有活跃会话时需要 --force
-  host doctor [--json]                     检查运行环境、数据目录权限、systemd 常驻、Harness 与服务健康度
-  host logs [--lines <行数>] [--json]      读取脱敏后的近期 host.log 日志（默认 80 行，最多 300 行）
-  fs browse [--path <目录>] [--show-hidden] [--json]
-                                           列出本机目录（Host 运行中）
-  device list [--json]                     列出已连接的设备（Host 运行中）
-  device revoke <设备 ID>                   撤销设备（Host 运行中）
-  device invite [--loopback] [--ssh [--public-key <SPKI>]] [--scopes view,run,...] [--code-file <路径>]
-                                           生成手机配对二维码（Host 运行中，需要 HTTPS 入口）；
-                                           --loopback 生成这台电脑上浏览器用的一次性链接，
-                                           未给 --scopes 时可申请到「管理此 Host」；
-                                           --ssh 生成供桌面端经 SSH 配对的一次性链接（须配合 --code-file）
-  confirm [--wait] [--deny]                在交互终端核对并批准或拒绝当前等待的本机确认（Linux Host 运行中）
-  device enroll --offline [--code-file <路径>]
-                                           生成桌面端用的一次性离线连接码（Host 已停止）
-  harness list [--recheck] [--json]        列出官方预设与已保存的 Harness 状态（Host 运行中）
-  harness enable <预设 ID> [--json]         启用 PATH 上已安装的官方预设 Harness（Host 运行中）
-  harness disable <Harness ID> [--json]    停用已保存的 Harness（Host 运行中）
-  provider list [--json]                   列出模型服务摘要，不含密钥（Host 运行中）
-  provider add --stdin-json [--json]       从标准输入读取配置并添加模型服务（Host 运行中）
-  provider set-key <服务 ID> [--expect-url <服务地址>]
-                                           从标准输入读取并保存模型服务密钥（Host 运行中或已停止）
-  provider remove <服务 ID> [--json]        移除模型服务（Host 运行中）
-  provider confirm <服务 ID> [--expect-url <服务地址>]
-                                           列出并确认模型服务的地址，本机或局域网地址同时允许 Host 访问（Host 已停止）。
-                                           在终端上输入 y 确认；非交互环境用 --expect-url 写出要确认的地址
-  project list [--json]                    列出项目与其中的文件夹（Host 运行中或已停止）
-  project path <项目 ID>                   输出可用项目的主目录（Host 运行中）
-  project add <路径…> [--name <名称>] [--yes] [--json]
-                                           用这些文件夹新建项目，第一个是主文件夹（Host 运行中或已停止）
-  project add-folder <项目 ID> <路径…> [--yes] [--json]
-                                           把文件夹加入项目（Host 运行中或已停止）
-  project clone [--url <地址> --parent <目录> | --stdin-json] [--json]
-                                           克隆仓库并登记为项目（Host 运行中）
-  project remove <项目 ID> [--yes] [--json] 移除项目，文件夹中的文件不删除（Host 运行中或已停止）
-  project remove-folder <项目 ID> <文件夹 ID> [--yes]
-                                           从项目中移除一个文件夹（Host 已停止）
-  项目命令沿用上次 Host 的默认文件夹；首次启动前需加 --workspace <默认文件夹>。
-  presence status                          查看本机确认是否可用
-  presence enable                          在 Linux 上启用命令行本机确认（Host 已停止）
-  presence repin                           重新记录本机确认组件的签名（Host 已停止）
-  presence test                            显示一次示例本机确认（人工检查）
-  customization reset                      把外观恢复默认，历史保留（Host 运行中或已停止都可以）
-  audit verify                             校验审计记录
-  traffic [--json]                         Host 本次启动以来发出的字节数与帧大小分布（Host 运行中）
-${RELAY_USAGE}  diagnostics --out <文件>                 导出诊断文件：版本、Harness 与插件状态、近期事件（不含日志原文），
-                                           不含对话、文件内容与密钥；写入新建的 0600 文件，不覆盖（Host 运行中）
-`
+const VALUED_FLAGS = new Set([
+  '--data-dir',
+  '--scopes',
+  '--code-file',
+  '--public-key',
+  '--port',
+  '--name',
+  '--workspace',
+  '--expect-url',
+  '--expect-host',
+  '--out',
+  '--file',
+  '--path',
+  '--limit',
+  '--lines',
+  '--url',
+  '--parent',
+  '--expect-key',
+  '--region',
+  '--location',
+  '--server',
+  '--ssh-port',
+  '--domain',
+  '--ip',
+  '--public-port',
+  '--cert',
+  '--key',
+  '--acme-email',
+  '--bundle',
+])
+const BOOLEAN_FLAGS = new Set([
+  ALLOW_UPGRADE,
+  '--behind-proxy',
+  '--daemon',
+  '--deny',
+  '--dev',
+  '--force',
+  '--foreground',
+  '--headless',
+  '--help',
+  '--json',
+  '--loopback',
+  '--offline',
+  '--purge-data',
+  '--recheck',
+  '--show-hidden',
+  '--skip-accept',
+  '--ssh',
+  '--stdin-json',
+  '--upgrade',
+  '--version',
+  '--wait',
+  '--yes',
+])
 
 function parseArgs(argv: string[]): { positional: string[]; flags: Map<string, string | true> } {
   const positional: string[] = []
   const flags = new Map<string, string | true>()
-  const valued = new Set([
-    '--data-dir',
-    '--scopes',
-    '--code-file',
-    '--public-key',
-    '--port',
-    '--name',
-    '--workspace',
-    '--expect-url',
-    '--expect-host',
-    '--out',
-    '--file',
-    '--path',
-    '--limit',
-    '--lines',
-    '--url',
-    '--parent',
-    '--expect-key',
-    '--region',
-    '--location',
-    '--server',
-    '--ssh-port',
-    '--domain',
-    '--ip',
-    '--public-port',
-    '--cert',
-    '--key',
-    '--acme-email',
-    '--bundle',
-  ])
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]!
+    if (arg === '-h' || arg === '--help') {
+      flags.set('--help', true)
+      continue
+    }
+    if (arg.startsWith('-h=')) throw new CliError('-h 不接受值')
+    if (arg.startsWith('-') && !arg.startsWith('--')) throw new CliError(`未知选项 ${arg}`)
     if (!arg.startsWith('--')) {
       positional.push(arg)
       continue
     }
     const eq = arg.indexOf('=')
     const name = eq < 0 ? arg : arg.slice(0, eq)
+    if (!VALUED_FLAGS.has(name) && !BOOLEAN_FLAGS.has(name)) throw new CliError(`未知选项 ${name}`)
     if (flags.has(name)) throw new CliError(`${name} 只能指定一次`)
-    if (!valued.has(name)) {
+    if (!VALUED_FLAGS.has(name)) {
       if (eq >= 0) throw new CliError(`${name} 不接受值`)
       flags.set(name, true)
       continue
     }
     const value = eq < 0 ? argv[++index] : arg.slice(eq + 1)
-    if (!value || value.startsWith('--')) throw new CliError(`${name} 需要一个值`)
+    if (!value || (eq < 0 && value.startsWith('-'))) throw new CliError(`${name} 需要一个值`)
     flags.set(name, value)
   }
   return { positional, flags }
@@ -320,11 +298,41 @@ async function runningHost(dataDir: string): Promise<{ state: HostState; info: H
   throw new CliError(`没有可确认的运行中 Host（${dataDir}）。请先启动 Host。`)
 }
 
+async function inspectHostLiveness(dataDir: string): Promise<{
+  status: 'running' | 'unverified' | 'stopped'
+  state?: HostState
+  info?: HostInfo
+  needsRestart: boolean
+  uiMode: 'bundled' | 'headless'
+  timezone: string
+}> {
+  const state = await readHostState(dataDir)
+  const info = state && (await verifyHostState(state))
+  const lock = info ? undefined : await readDataDirLock(dataDir)
+  const recorded = state || info ? undefined : await readRecordedPid(dataDir)
+  const unknown =
+    (state && processAlive(state.pid))
+    || (lock && (!lock.holder || lock.held))
+    || (recorded?.present && (recorded.pid === undefined || processAlive(recorded.pid)))
+  const status = info ? 'running' : unknown ? 'unverified' : 'stopped'
+  const needsRestart = Boolean(info && PACKAGED && !(await hostMatchesInstalledBuild(info)))
+  const uiMode = existsSync(join(latchCodeRoot(), 'dist/web/index.html')) ? 'bundled' : 'headless'
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  return {
+    status,
+    ...(state ? { state } : {}),
+    ...(info ? { info } : {}),
+    needsRestart,
+    uiMode,
+    timezone,
+  }
+}
+
 /**
  * A live process recorded in host.json, or anything answering on its socket, counts as a running Host. A host.json this
  * build cannot read proves nothing, so only a recorded pid that is gone lets the command go ahead.
  */
-async function refuseRunningHost(dataDir: string, running = RUNNING): Promise<void> {
+async function refuseRunningHost(dataDir: string, running = runningMessage()): Promise<void> {
   const state = await readHostState(dataDir)
   if (state) {
     if (processAlive(state.pid) || (await connectable(state.socketPath))) throw new CliError(running)
@@ -342,18 +350,18 @@ async function refuseRunningHost(dataDir: string, running = RUNNING): Promise<vo
  * Host holds it (including before it has written host.json). A Host that runs without the lock is still found through
  * host.json: by its pid and socket, or, in the previous build's format, by the pid it records.
  */
-async function lockStopped(dataDir: string, running = RUNNING): Promise<DataDirLock> {
+async function lockStopped(dataDir: string, options?: { running?: string; program?: 'latch' | 'pnpm latch' }): Promise<DataDirLock> {
   let lock: DataDirLock
   try {
-    lock = await acquireDataDirLock(dataDir, 'cli')
+    lock = await acquireDataDirLock(dataDir, 'cli', options?.program)
   } catch (error) {
-    // A Host holding the lock is running or starting; the command says what to do instead.
-    if (running !== RUNNING && error instanceof AppError && error.code === 'data-dir-locked' && error.details?.role === 'host')
-      throw new CliError(running)
+    // A Host holding the lock is running or starting; commands with their own running guidance say what to do instead.
+    if (options?.running && error instanceof AppError && error.code === 'data-dir-locked' && error.details?.role === 'host')
+      throw new CliError(options.running)
     throw error
   }
   try {
-    await refuseRunningHost(dataDir, running)
+    await refuseRunningHost(dataDir, options?.running ?? runningMessage(options?.program))
     await readHostFormat(dataDir)
   } catch (error) {
     await lock.release()
@@ -976,16 +984,24 @@ async function cdhashOf(path: string): Promise<string> {
 
 export async function runLatch(argv: string[], io: CliIO): Promise<number> {
   const program = io.program ?? CLI_PROGRAM
-  const usage = `用法：${program} <命令> [--data-dir <目录>${program === 'latch' ? '' : ' | --dev'}]\n\n${COMMANDS}`
+  const usage = () => renderLatchHelp(program).text
   const out = (text: string) => {
     io.stdout.write(text.endsWith('\n') ? text : text + '\n')
   }
   try {
     const { positional, flags } = parseArgs(argv)
     const [group, command, ...rest] = positional
-    if ((!group && !flags.has('--version')) || flags.has('--help')) {
-      out(usage)
-      return flags.has('--help') || group ? 0 : 1
+    if (!group && !flags.has('--version')) {
+      out(usage())
+      return flags.has('--help') ? 0 : 1
+    }
+    if (group === 'help' || flags.has('--help')) {
+      const topic = group === 'help' ? command : group
+      const subcommand = group === 'help' ? rest[0] : command
+      const help = renderLatchHelp(program, topic, subcommand)
+      if (!help.ok) throw new CliError(help.text)
+      out(help.text)
+      return 0
     }
     if ((group === 'version' && command === undefined) || flags.has('--version')) {
       const manifest = JSON.parse(await readFile(join(latchCodeRoot(), 'package.json'), 'utf8')) as { version?: unknown }
@@ -1041,18 +1057,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       })
     }
     if (group === 'status' && command === undefined) {
-      const state = await readHostState(dataDir)
-      const info = state && (await verifyHostState(state))
-      const lock = info ? undefined : await readDataDirLock(dataDir)
-      const recorded = state || info ? undefined : await readRecordedPid(dataDir)
-      const unknown =
-        (state && processAlive(state.pid))
-        || (lock && (!lock.holder || lock.held))
-        || (recorded?.present && (recorded.pid === undefined || processAlive(recorded.pid)))
-      const status = info ? 'running' : unknown ? 'unverified' : 'stopped'
-      const needsRestart = Boolean(info && PACKAGED && !(await hostMatchesInstalledBuild(info)))
-      const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-      const uiMode = existsSync(join(latchCodeRoot(), 'dist/web/index.html')) ? 'bundled' : 'headless'
+      const { status, info, needsRestart, uiMode, timezone } = await inspectHostLiveness(dataDir)
       out(
         flags.has('--json')
           ? JSON.stringify({
@@ -1471,7 +1476,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       const refusal = typeof codeFile === 'string' ? undefined : codeRefusal(io, '离线连接码')
       if (refusal) throw new CliError(refusal)
       const codePath = typeof codeFile === 'string' ? resolve(io.cwd, codeFile) : undefined
-      const lock = await lockStopped(dataDir)
+      const lock = await lockStopped(dataDir, { program })
       let file: SecretFile | undefined
       try {
         file = codePath ? await createSecretFile(codePath) : undefined
@@ -1540,7 +1545,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       const providerId = rest[0]
       if (!providerId) throw new CliError('请提供模型服务 ID')
       // Held across the prompt too, so no Host can start and load providers.json while the key is being typed.
-      const lock = await lockStopped(dataDir)
+      const lock = await lockStopped(dataDir, { program })
       try {
         const opened = await HostConfig.open(dataDir)
         const record = opened.provider(providerId)
@@ -1560,7 +1565,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
         if (/[\u0000-\u001f\u007f]/u.test(apiKey) || apiKey.length > 8192)
           throw new CliError('API Key 不能包含换行或控制字符，且不超过 8192 个字符')
         // A Host that runs without the lock may have started during the prompt; the key stays bound to the address shown.
-        await refuseRunningHost(dataDir)
+        await refuseRunningHost(dataDir, runningMessage(program))
         const config = await HostConfig.open(dataDir)
         const current = config.provider(providerId)
         if (!current || keyScopeText(keyScopeOf(current.baseURL)) !== target)
@@ -1611,7 +1616,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
     if (key === 'provider confirm') {
       const providerId = rest[0]
       if (!providerId) throw new CliError('请提供模型服务 ID')
-      const lock = await lockStopped(dataDir)
+      const lock = await lockStopped(dataDir, { program })
       try {
         const opened = await HostConfig.open(dataDir)
         const record = opened.provider(providerId)
@@ -1628,7 +1633,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
         // The facts first, then an explicit yes: nothing is written before both.
         for (const line of offlinePreview(record, plan)) out(line)
         await approveOffline(io, flags.get('--expect-url'), plan, true)
-        await refuseRunningHost(dataDir)
+        await refuseRunningHost(dataDir, runningMessage(program))
         const config = await HostConfig.open(dataDir)
         const current = config.provider(providerId)
         if (!current || addressOf(current.baseURL) !== plan.address)
@@ -1678,7 +1683,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
           )
         return 0
       }
-      const lock = await lockStopped(dataDir, PROJECT_RUNNING)
+      const lock = await lockStopped(dataDir, { running: PROJECT_RUNNING, program })
       try {
         const { workspaces } = (await HostConfig.open(dataDir)).settings()
         if (flags.has('--json')) out(JSON.stringify(workspaces, null, 2))
@@ -1765,7 +1770,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
         out(`外观已恢复默认（版本 ${receipt.applied}）${current}，已连接的设备会自动更新`)
         return 0
       }
-      const lock = await lockStopped(dataDir)
+      const lock = await lockStopped(dataDir, { program })
       try {
         const audit = await AuditLog.open(join(dataDir, 'audit'))
         try {
@@ -1846,7 +1851,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
     }
     if (key === 'presence enable') {
       if (process.platform !== 'linux') throw new CliError('presence enable 仅适用于 Linux Host')
-      const lock = await lockStopped(dataDir)
+      const lock = await lockStopped(dataDir, { program })
       try {
         const audit = await AuditLog.open(join(dataDir, 'audit'))
         try {
@@ -1857,7 +1862,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
             return 0
           }
           await policy.update({ ...current, presence: { backend: 'cli', helperCdhash: null } }, CLI_ACTOR, 'offline')
-          out('已启用命令行本机确认（Host 运行期间可用 latch confirm 处理确认请求）。')
+          out(`已启用命令行本机确认（Host 运行期间可用 ${program} confirm 处理确认请求）。`)
         } finally {
           await audit.close()
         }
@@ -1872,7 +1877,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       if (host) presence = host.info.presence
       else {
         // The check may pin the helper (an audited policy change), so it runs only with the data dir locked.
-        const lock = await lockStopped(dataDir)
+        const lock = await lockStopped(dataDir, { program })
         try {
           const audit = await AuditLog.open(join(dataDir, 'audit'))
           try {
@@ -1895,7 +1900,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
     }
     if (key === 'presence repin') {
       if (process.platform !== 'darwin') throw new CliError('此系统暂不支持本机确认（Touch ID 或登录密码）')
-      const lock = await lockStopped(dataDir)
+      const lock = await lockStopped(dataDir, { program })
       try {
         const audit = await AuditLog.open(join(dataDir, 'audit'))
         try {
@@ -1939,7 +1944,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
         await presenceTest(backend, async () => host.info.hostId, out)
         return 0
       }
-      const lock = await lockStopped(dataDir)
+      const lock = await lockStopped(dataDir, { program })
       try {
         const audit = await AuditLog.open(join(dataDir, 'audit'))
         try {
@@ -1962,7 +1967,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
         io,
         out,
         actor: CLI_ACTOR,
-        stopped: () => lockStopped(dataDir),
+        stopped: () => lockStopped(dataDir, { program }),
         running: async (method, path) => api((await runningHost(dataDir)).state, method, path),
         codeRoot: latchCodeRoot(),
         program,
@@ -2005,7 +2010,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       io.stderr.write(`审计记录在第 ${result.line} 行校验失败（${result.reason}）。\n`)
       return 1
     }
-    out(usage)
+    out(usage())
     return 1
   } catch (error) {
     const message =
@@ -2111,7 +2116,7 @@ async function addProjectFolders(
   const ask = io.stdout.isTTY ? io.confirm : undefined
   if (!ask && !flags.has('--yes')) throw new CliError('添加文件夹需要确认：在终端中运行，或加上 --yes')
 
-  const lock = await lockStopped(dataDir, PROJECT_RUNNING)
+  const lock = await lockStopped(dataDir, { running: PROJECT_RUNNING, program: io.program })
   try {
     const config = await HostConfig.open(dataDir)
     const settings = config.settings()
@@ -2281,7 +2286,7 @@ async function removeProjectFolder(
 
   const ask = io.stdout.isTTY ? io.confirm : undefined
   if (!ask && !flags.has('--yes')) throw new CliError('移除需要确认：在终端中运行，或加上 --yes')
-  const lock = await lockStopped(dataDir, PROJECT_REMOVE_RUNNING)
+  const lock = await lockStopped(dataDir, { running: PROJECT_REMOVE_RUNNING, program: io.program })
   try {
     const config = await HostConfig.open(dataDir)
     const settings = config.settings()
@@ -2433,7 +2438,6 @@ async function buildHostDoctorReport({
   const issues: RemoteHostDoctorIssue[] = []
   const manifest = JSON.parse(await readFile(join(latchCodeRoot(), 'package.json'), 'utf8')) as { version?: string }
   const version = typeof manifest.version === 'string' ? manifest.version : '0.0.0'
-  const uiMode = existsSync(join(latchCodeRoot(), 'dist/web/index.html')) ? 'bundled' : 'headless'
   const platform: RemoteHostDoctorReport['platform'] =
     process.platform === 'darwin' ? 'darwin' : process.platform === 'linux' ? 'linux' : 'other'
   const nodeVersion = process.versions.node
@@ -2465,16 +2469,7 @@ async function buildHostDoctorReport({
     }
   }
 
-  const state = await readHostState(dataDir)
-  const info = state && (await verifyHostState(state))
-  const lock = info ? undefined : await readDataDirLock(dataDir)
-  const recorded = state || info ? undefined : await readRecordedPid(dataDir)
-  const unknown =
-    (state && processAlive(state.pid))
-    || (lock && (!lock.holder || lock.held))
-    || (recorded?.present && (recorded.pid === undefined || processAlive(recorded.pid)))
-  const hostStatus: RemoteHostDoctorReport['hostStatus'] = info ? 'running' : unknown ? 'unverified' : 'stopped'
-  const needsRestart = Boolean(info && PACKAGED && !(await hostMatchesInstalledBuild(info)))
+  const { status: hostStatus, state, info, needsRestart, uiMode, timezone } = await inspectHostLiveness(dataDir)
   if (hostStatus === 'stopped') {
     issues.push({
       level: 'warn',
@@ -2583,7 +2578,7 @@ async function buildHostDoctorReport({
     arch: process.arch,
     nodeVersion,
     nodeCompatible,
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    timezone,
     dataDir,
     hostStatus,
     ...(fallbackIdentity ? { hostId: fallbackIdentity } : {}),
@@ -2751,8 +2746,17 @@ async function startHostDaemon(options: {
   const args = await resolveHostSpawnArgs(options)
 
   await mkdir(options.dataDir, { recursive: true, mode: 0o700 })
-  const logHandle = await open(join(options.dataDir, 'host.log'), constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND, 0o600)
+  const logHandle = await open(
+    join(options.dataDir, 'host.log'),
+    constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0),
+    0o600,
+  )
   try {
+    const logStat = await logHandle.stat()
+    if (!logStat.isFile() || logStat.nlink !== 1) {
+      throw new CliError('host.log 必须是独立普通文件，拒绝写入符号链接或硬链接')
+    }
+    await logHandle.chmod(0o600)
     const child = spawn(process.execPath, args, {
       cwd: options.cwd,
       env: options.env,

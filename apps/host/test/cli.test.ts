@@ -117,14 +117,54 @@ describe('installed CLI', () => {
     expect(await cli(options).latch('--dev', 'status')).toBe(0)
     expect(await cli(options).latch('--dev', 'stop')).toBe(0)
   })
-  it('names both installed and source entry points without reading Host data', async () => {
+  it('names both installed and source entry points without reading Host data, and discloses group help progressively', async () => {
     const installed = cli({ program: 'latch' })
     expect(await installed.latch('--help')).toBe(0)
     expect(installed.output.stdout).toContain('用法：latch <命令>')
+    expect(installed.output.stdout).toContain('latch <分组> --help')
     expect(installed.output.stdout).not.toContain('pnpm')
     const source = cli()
     expect(await source.latch('--help')).toBe(0)
     expect(source.output.stdout).toContain('用法：pnpm latch <命令>')
+    for (const args of [
+      ['host', '--help'],
+      ['host', 'serve', '--help'],
+      ['project', '-h'],
+      ['help', 'provider'],
+      ['relay', '--help'],
+    ] as const) {
+      const sub = cli({ program: 'latch' })
+      expect(await sub.latch(...args)).toBe(0)
+      expect(sub.output.stdout).toContain('用法：latch ')
+      expect(sub.output.stdout).not.toContain('pnpm')
+    }
+    const unknown = cli({ program: 'latch' })
+    expect(await unknown.latch('bogus', '--help')).toBe(1)
+    expect(unknown.output.stderr).toContain('未知命令分组「bogus」')
+    const unknownSub = cli({ program: 'latch' })
+    expect(await unknownSub.latch('host', 'bogus', '--help')).toBe(1)
+    expect(unknownSub.output.stderr).toContain('未知子命令「host bogus」')
+    const unknownHelpSub = cli({ program: 'latch' })
+    expect(await unknownHelpSub.latch('help', 'host', 'bogus')).toBe(1)
+    expect(unknownHelpSub.output.stderr).toContain('未知子命令「host bogus」')
+    const unknownFlag = cli({ program: 'latch' })
+    expect(await unknownFlag.latch('status', '--josn')).toBe(1)
+    expect(unknownFlag.output.stderr).toContain('未知选项 --josn')
+    const hijackDir = await temporaryDirectory()
+    for (const args of [
+      ['device', 'enroll', '--offline', '--code-file', '-h'],
+      ['diagnostics', '--out', '-h'],
+    ] as const) {
+      const hijack = cli({ program: 'latch', cwd: hijackDir })
+      expect(await hijack.latch(...args)).toBe(1)
+      expect(hijack.output.stderr).toContain('需要一个值')
+    }
+    await expect(lstat(join(hijackDir, '-h'))).rejects.toMatchObject({ code: 'ENOENT' })
+    const live = await runningHost()
+    const offlineWhileRunning = cli({ program: 'latch', cwd: hijackDir })
+    expect(await offlineWhileRunning.latch('device', 'enroll', '--offline', '--code-file', 'code.txt', '--data-dir', live.dataDir)).toBe(1)
+    expect(offlineWhileRunning.output.stderr).toContain('latch stop')
+    expect(offlineWhileRunning.output.stderr).not.toContain('pnpm')
     const version = cli({ program: 'latch' })
     expect(await version.latch('--version')).toBe(0)
     expect(version.output.stdout).toMatch(/^Latch \d+\.\d+\.\d+\n$/u)
@@ -328,7 +368,7 @@ async function snapshot(directory: string): Promise<Record<string, string>> {
   const files = entries
     .filter(entry => entry.isFile())
     .map(entry => join(entry.parentPath, entry.name))
-    .sort()
+    .toSorted()
   return Object.fromEntries(await Promise.all(files.map(async file => [file, await readFile(file, 'utf8')] as const)))
 }
 

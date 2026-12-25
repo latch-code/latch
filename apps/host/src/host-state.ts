@@ -119,10 +119,10 @@ async function readLockFile(path: string): Promise<{ text: string; holder?: Data
   }
 }
 
-function lockedError(path: string, holder: DataDirLockHolder): AppError {
+function lockedError(path: string, holder: DataDirLockHolder, program?: 'latch' | 'pnpm latch'): AppError {
   const message =
     holder.role === 'host'
-      ? `这个数据目录已有 Host 在运行或正在启动（进程 ${holder.pid}）。请先停止它（${cliStopCommand()}），或使用其他 --data-dir；如果确认没有 Host 在运行，删除锁文件 ${path} 后重试。`
+      ? `这个数据目录已有 Host 在运行或正在启动（进程 ${holder.pid}）。请先停止它（${cliStopCommand(program)}），或使用其他 --data-dir；如果确认没有 Host 在运行，删除锁文件 ${path} 后重试。`
       : `另一个 latch 命令正在使用这个数据目录（进程 ${holder.pid}），请等它结束后重试；如果确认没有 latch 命令或 Host 在运行，删除锁文件 ${path} 后重试。`
   return new AppError(409, 'data-dir-locked', message, { pid: holder.pid, role: holder.role, path })
 }
@@ -312,7 +312,11 @@ async function sweepLeftovers(dataDir: string): Promise<void> {
  * reboot, is taken over (one process at a time, see takeOver); a lock that cannot be read is never guessed at.
  * startServer itself does not take it, so tests can run in-process Hosts.
  */
-export async function acquireDataDirLock(dataDir: string, role: DataDirLockHolder['role']): Promise<DataDirLock> {
+export async function acquireDataDirLock(
+  dataDir: string,
+  role: DataDirLockHolder['role'],
+  program?: 'latch' | 'pnpm latch',
+): Promise<DataDirLock> {
   await mkdir(dataDir, { recursive: true, mode: 0o700 })
   const path = join(dataDir, LOCK_FILE)
   const instanceId = randomUUID()
@@ -330,21 +334,21 @@ export async function acquireDataDirLock(dataDir: string, role: DataDirLockHolde
     // A lock written in place (no hard links) is empty for a moment, so an unreadable one is read again first.
     unreadable = !current.holder
     if (!current.holder) continue
-    if (await holds(current.holder)) throw lockedError(path, current.holder)
+    if (await holds(current.holder)) throw lockedError(path, current.holder, program)
     if ((await takeOver(dataDir, path, content)) === 'acquired') return acquired()
   }
   if (unreadable) {
     throw new AppError(
       409,
       'data-dir-lock-invalid',
-      `数据目录锁 ${path} 无法读取。请先停止 Host（${cliStopCommand()}）；如果确认没有 Host 或 latch 命令在使用这个目录，删除该文件后重试。`,
+      `数据目录锁 ${path} 无法读取。请先停止 Host（${cliStopCommand(program)}）；如果确认没有 Host 或 latch 命令在使用这个目录，删除该文件后重试。`,
       { path },
     )
   }
   throw new AppError(
     409,
     'data-dir-locked',
-    `无法取得数据目录锁 ${path}，请稍后重试。仍然失败时，先停止 Host（${cliStopCommand()}）；如果确认没有 Host 或 latch 命令在使用这个目录，删除该文件后重试。`,
+    `无法取得数据目录锁 ${path}，请稍后重试。仍然失败时，先停止 Host（${cliStopCommand(program)}）；如果确认没有 Host 或 latch 命令在使用这个目录，删除该文件后重试。`,
     { path },
   )
 }
