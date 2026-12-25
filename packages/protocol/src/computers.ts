@@ -90,6 +90,7 @@ export interface ComputerRoom {
   status: ComputerSessionStatus
   updatedAt: string
   lastReplyAt?: string
+  lastMentionAt?: string
 }
 
 /** Non-sensitive schedule summary projected to this Mac for unified Overview and Schedules views. */

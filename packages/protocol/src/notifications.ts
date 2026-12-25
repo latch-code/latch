@@ -24,8 +24,11 @@ export type NotificationKind =
   | 'plan-approval'
   | 'question'
   | 'proposal-ready'
+  | 'room-limit'
   | 'stuck'
   | 'completed'
+  | 'room-mention'
+  | 'room-ready'
   | 'team-ready'
   | 'schedule-result'
   | 'pr-feedback'
@@ -38,8 +41,11 @@ export const NOTIFICATION_KINDS: readonly NotificationKind[] = [
   'plan-approval',
   'question',
   'proposal-ready',
+  'room-limit',
   'stuck',
   'completed',
+  'room-mention',
+  'room-ready',
   'team-ready',
   'schedule-result',
   'pr-feedback',
@@ -53,6 +59,7 @@ const STATEFUL_NOTIFICATION_KINDS = new Set<NotificationKind>([
   'plan-approval',
   'question',
   'proposal-ready',
+  'room-limit',
   'stuck',
   'unknown-outcome',
   'failed',
@@ -69,9 +76,12 @@ export function notificationCategoryOf(kind: NotificationKind): NotificationCate
     case 'plan-approval':
     case 'question':
     case 'proposal-ready':
+    case 'room-limit':
     case 'stuck':
       return 'decision'
     case 'completed':
+    case 'room-mention':
+    case 'room-ready':
     case 'team-ready':
     case 'schedule-result':
     case 'pr-feedback':
@@ -94,7 +104,9 @@ export function notificationPreferenceKey(category: NotificationCategory): 'appr
 export function notificationEnabledFor(
   category: NotificationCategory,
   preferences: Pick<DesktopNotificationPreferences, 'approval' | 'completion' | 'failure'>,
+  kind?: NotificationKind,
 ): boolean {
+  if (kind === 'room-mention') return Boolean(preferences.completion || preferences.approval)
   if (category === 'decision') return preferences.approval
   if (category === 'problem') return preferences.failure ?? preferences.completion
   return preferences.completion
@@ -112,6 +124,7 @@ export interface HostNotificationItem {
   /** True while the underlying item remains open for user action or review; false once resolved, opened or superseded. */
   active: boolean
   sessionId?: string
+  roomId?: string
   itemId?: string
   teamId?: string
   automationId?: string
@@ -220,6 +233,10 @@ export interface NotificationFeedStep {
   openedIds: ReadonlySet<string> | undefined
 }
 
+export function isActiveTrackedReadyId(eventId: string): boolean {
+  return /^(?:rdy|prf|rwd):/u.test(eventId)
+}
+
 /**
  * Advances a client's per-Host notification watermark against a fresh snapshot's `notifications` view.
  * The first observation (`previousWatermark === undefined`) establishes the baseline without emitting historical popups.
@@ -259,7 +276,7 @@ export function advanceNotificationFeed(
     // superseded (e.g. session resumed running) before this client read the snapshot must not flash a stale popup.
     // Settled items already marked opened cross-device (`item.opened === true`) must not pop up either.
     // Older Hosts emitted legacy `cmp:` ready items with `active: false`.
-    if (!item.active && (isStatefulNotificationKind(item.kind) || /^(?:rdy|prf|rwd):/u.test(item.eventId))) continue
+    if (!item.active && (isStatefulNotificationKind(item.kind) || isActiveTrackedReadyId(item.eventId))) continue
     if (item.opened === true) continue
     fresh.push(item)
   }
@@ -275,24 +292,27 @@ export interface ClientFocusContext {
   workspaceActive: boolean
   /** The session ID currently open and visible in the main conversation pane, if any. */
   visibleSessionId?: string | null
+  /** The Agent Chat Room ID currently open and visible in the main pane, if any. */
+  visibleRoomId?: string | null
 }
 
 /**
  * Decides where a fresh notification should appear:
  * - Unfocused / hidden app -> OS `system` notification (if that preference category is enabled).
- * - Focused app on a different session, space, settings page, board or computer -> non-modal `in-app` capsule.
- * - Focused app already viewing the target session in the active workspace -> `none` (the inline UI already shows it).
+ * - Focused app on a different session, room, space, settings page, board or computer -> non-modal `in-app` capsule.
+ * - Focused app already viewing the target session or chat room in the active workspace -> `none` (the inline UI already shows it).
  */
 export function decideNotificationPresentation(
-  item: Pick<HostNotificationItem, 'category' | 'sessionId'>,
+  item: Pick<HostNotificationItem, 'category' | 'sessionId' | 'roomId'> & { kind?: NotificationKind },
   focus: ClientFocusContext,
   preferences: Pick<DesktopNotificationPreferences, 'approval' | 'completion' | 'failure'>,
 ): AttentionPresentation {
   if (!focus.appFocused) {
-    return notificationEnabledFor(item.category, preferences) ? 'system' : 'none'
+    return notificationEnabledFor(item.category, preferences, item.kind) ? 'system' : 'none'
   }
-  if (focus.workspaceActive && item.sessionId !== undefined && focus.visibleSessionId === item.sessionId) {
-    return 'none'
+  if (focus.workspaceActive) {
+    if (item.roomId !== undefined && focus.visibleRoomId === item.roomId) return 'none'
+    if (item.sessionId !== undefined && focus.visibleSessionId === item.sessionId) return 'none'
   }
   return 'in-app'
 }

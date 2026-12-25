@@ -6,23 +6,27 @@ import { AppError } from '@latch-code/sdk'
 import {
   AGENT_ROOM_LETTER_KINDS,
   AGENT_ROOM_LIMITS,
+  AGENT_ROOM_NOTIFICATION_MODES,
   ROOM_ENTER_WORKTREE_MARKER,
   ROOM_ENTER_WORKTREE_TOOL_NAME,
   ROOM_NO_REPLY_MARKER,
   containsSecret,
   isAttachmentRef,
   isLatchUiDocument,
+  roomMessageMentionsUser,
   type LatchUiDocument,
   type AgentRoomUi,
   type AgentRoomActiveSpeaker,
   type AgentRoomAttention,
   type AgentRoomDetail,
   type AgentRoomFileRef,
+  type AgentRoomLastMention,
   type AgentRoomLastMessage,
   type AgentRoomLetterKind,
   type AgentRoomMember,
   type AgentRoomMembership,
   type AgentRoomMessage,
+  type AgentRoomNotificationMode,
   type AgentRoomSummary,
   type AttachmentRef,
   type ModelRef,
@@ -31,7 +35,7 @@ import {
 import { redactKnownSecrets, writeFileAtomic } from '@latch-code/core/node-kit'
 
 // The addressing rules live in the protocol package so the composer can show who will answer before a message is sent.
-export { parseRoomMentions, resolveMentionDispatchTargets } from '@latch-code/protocol'
+export { parseRoomMentions, resolveMentionDispatchTargets, roomMessageMentionsUser } from '@latch-code/protocol'
 import { remoteWorkReceipt } from './remote-work-posts.ts'
 
 export const AGENT_ROOMS_DIR = join('agents', 'rooms')
@@ -106,6 +110,7 @@ const messageSchema = z.strictObject({
   letter: z.enum(AGENT_ROOM_LETTER_KINDS).optional(),
   text: z.string().max(AGENT_ROOM_LIMITS.replyChars + 512),
   mentions: z.array(z.string().regex(AGENT_ID_RE)).max(AGENT_ROOM_LIMITS.members).optional(),
+  mentionsUser: z.boolean().optional(),
   sessionRefs: z.array(z.string().min(1).max(256)).max(AGENT_ROOM_LIMITS.sessionRefs).optional(),
   fileRefs: z.array(fileRefSchema).max(AGENT_ROOM_LIMITS.fileRefs).optional(),
   attachments: z.array(z.custom<AttachmentRef>(isAttachmentRef)).max(AGENT_ROOM_LIMITS.attachments).optional(),
@@ -152,6 +157,7 @@ const roomFileSchema = z.strictObject({
   members: z.array(memberSchema).max(AGENT_ROOM_LIMITS.members),
   autoRelay: z.boolean(),
   syncRemoteReplies: z.boolean().optional(),
+  notifications: z.enum(AGENT_ROOM_NOTIFICATION_MODES).optional(),
   relayLimit: z.number().int().min(AGENT_ROOM_LIMITS.relayLimitMin).max(AGENT_ROOM_LIMITS.relayLimitMax),
   consecutiveBotTurns: z
     .number()
@@ -164,6 +170,8 @@ const roomFileSchema = z.strictObject({
     .array(z.string().regex(MSG_ID_RE))
     .max(AGENT_ROOM_LIMITS.members + 1)
     .optional(),
+  /** Completed Agent message IDs in the current round whose `@用户` or round-ready notification was opened across devices. */
+  seenNotificationIds: z.array(z.string().regex(MSG_ID_RE)).max(32).optional(),
   messages: z.array(messageSchema).max(AGENT_ROOM_LIMITS.messages),
   receipts: z.array(receiptSchema).max(64),
   revision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
@@ -507,8 +515,10 @@ export function buildRoomTurnPrompt(input: {
       `协作约定：回复保持精炼、先给结论；需要另一位房间成员接着执行、审阅或修复时，在回复中明确写 \`@成员名\` 并给出具体要求；任何 \`@成员名\` 都会叫醒对方，只是提到某位成员而不需要对方行动时写名字、不要加 @；已全部完成或需要用户拍板/交付时，直接写 \`@用户\` 汇报结论（不要替用户合并 PR）；本轮确实没有要补充的内容时，整条回复只写 ${ROOM_NO_REPLY_MARKER}。`,
     )
   } else {
-    // A reused session only gets new messages, so the two rules that decide who is woken next ride along every turn.
-    lines.push(`提醒：\`@成员名\` 会叫醒对方接手，只是提到时不要加 @；没有要补充的内容时，整条回复只写 ${ROOM_NO_REPLY_MARKER}。`)
+    // A reused session only gets new messages, so the rules that decide who is woken next ride along every turn.
+    lines.push(
+      `提醒：\`@成员名\` 会叫醒对方接手（只是提到时不要加 @）；已全部完成或需要用户拍板/回答时写 \`@用户\`；没有要补充的内容时，整条回复只写 ${ROOM_NO_REPLY_MARKER}。`,
+    )
   }
   return lines.join('\n')
 }
@@ -522,6 +532,8 @@ export interface RoomLiveMessageOverlay {
 export interface RoomLiveProjection {
   activeSpeakers?: AgentRoomActiveSpeaker[]
   attention?: AgentRoomAttention
+  /** True when `liveOf` already evaluated `attention` (including `undefined`), avoiding duplicate failure scans. */
+  attentionResolved?: boolean
   liveRevision?: number
   liveMessages?: ReadonlyMap<string, RoomLiveMessageOverlay>
   remoteHosts?: string[]
@@ -532,11 +544,22 @@ export interface RoomFailureRef {
   sessionId?: string
 }
 
-/**
- * Unseen failures in the room's current round (strictly after the latest person message).
- * Older failures from prior rounds or superseded by a newer turn/retry for the same member never linger in 等你处理.
- */
-export function unseenRoomFailures(record: AgentRoomRecord, tasks?: readonly TaskSummary[]): RoomFailureRef[] {
+interface CachedRoomStaticProjection {
+  lastPersonIdx: number
+  roundKey: string
+  lastMessage: AgentRoomLastMessage | undefined
+  lastMention: AgentRoomLastMention | undefined
+  baseFailures: RoomFailureRef[]
+  runningSideChecks: Array<{ messageId: string; sessionId: string }>
+  activeRemoteMessages: Array<AgentRoomRecord['messages'][number]>
+}
+
+const roomStaticCache = new WeakMap<AgentRoomRecord, CachedRoomStaticProjection>()
+
+export function getRoomStaticProjection(record: AgentRoomRecord): CachedRoomStaticProjection {
+  const hit = roomStaticCache.get(record)
+  if (hit) return hit
+
   let lastPersonIdx = -1
   for (let i = record.messages.length - 1; i >= 0; i -= 1) {
     if (record.messages[i]!.author.kind === 'person') {
@@ -544,39 +567,89 @@ export function unseenRoomFailures(record: AgentRoomRecord, tasks?: readonly Tas
       break
     }
   }
-  const seen = new Set(record.seenFailureIds ?? [])
+  const roundKey = lastPersonIdx >= 0 ? record.messages[lastPersonIdx]!.id : 'init'
+  const seenFailures = new Set(record.seenFailureIds ?? [])
+  const seenNotifs = new Set(record.seenNotificationIds ?? [])
   const seenAgents = new Set<string>()
-  const taskById = tasks?.length ? new Map(tasks.map(t => [t.id, t])) : undefined
-  const out: RoomFailureRef[] = []
+  const baseFailures: RoomFailureRef[] = []
+  const runningSideChecks: Array<{ messageId: string; sessionId: string }> = []
+  let roundFailureOpened = false
 
   for (let i = record.messages.length - 1; i > lastPersonIdx; i -= 1) {
     const msg = record.messages[i]!
+    if (seenFailures.has(msg.id)) roundFailureOpened = true
     if (msg.author.kind !== 'agent') continue
     if (seenAgents.has(msg.author.agentId)) continue
     seenAgents.add(msg.author.agentId)
     if (msg.status === 'failed' || msg.remote?.status === 'failed') {
-      if (!seen.has(msg.id)) {
-        out.push({ messageId: msg.id, ...(msg.sideSessionId ? { sessionId: msg.sideSessionId } : {}) })
+      if (!seenFailures.has(msg.id)) {
+        baseFailures.push({ messageId: msg.id, ...(msg.sideSessionId ? { sessionId: msg.sideSessionId } : {}) })
       }
       continue
     }
-    // Recovery if a Host restart left the turn message `running` while its backing session settled as an unattended failure.
-    if (msg.status === 'running' && msg.sideSessionId && taskById) {
-      const task = taskById.get(msg.sideSessionId)
-      if (task && task.status === 'failed' && task.board?.group === 'attention' && !seen.has(msg.id)) {
-        out.push({ messageId: msg.id, sessionId: task.id })
-      }
+    if (msg.status === 'running' && msg.sideSessionId && !seenFailures.has(msg.id)) {
+      runningSideChecks.push({ messageId: msg.id, sessionId: msg.sideSessionId })
     }
   }
 
-  // The hold outlives the look that marked it seen (only someone who may run Agents lifts it), so it raises attention
-  // once: not again for every later message of the round.
-  const opened = record.messages.some((message, index) => index > lastPersonIdx && seen.has(message.id))
-  if (out.length === 0 && record.pausedReason === 'error' && !opened) {
+  if (baseFailures.length === 0 && runningSideChecks.length === 0 && record.pausedReason === 'error' && !roundFailureOpened) {
     const lastIdx = record.messages.length - 1
     if (lastIdx > lastPersonIdx) {
       const fallback = record.messages[lastIdx]!
-      if (!seen.has(fallback.id)) out.push({ messageId: fallback.id })
+      if (!seenFailures.has(fallback.id)) baseFailures.push({ messageId: fallback.id })
+    }
+  }
+
+  const activeRemoteMessages: Array<AgentRoomRecord['messages'][number]> = []
+  for (let i = 0; i < record.messages.length; i += 1) {
+    const msg = record.messages[i]!
+    if (msg.remote && msg.author.kind === 'agent' && (msg.remote.status === 'running' || msg.remote.status === 'waiting-approval')) {
+      activeRemoteMessages.push(msg)
+    }
+  }
+
+  const lastMessage = projectRoomLastMessage(record.messages, seenNotifs)
+  const lastMention = projectRoomLastMention(record.messages, lastPersonIdx, seenNotifs)
+
+  const computed: CachedRoomStaticProjection = {
+    lastPersonIdx,
+    roundKey,
+    lastMessage,
+    lastMention,
+    baseFailures,
+    runningSideChecks,
+    activeRemoteMessages,
+  }
+  roomStaticCache.set(record, computed)
+  return computed
+}
+
+/**
+ * Unseen failures in the room's current round (strictly after the latest person message).
+ * Older failures from prior rounds or superseded by a newer turn/retry for the same member never linger in 等你处理.
+ * Memoized in O(1) via `WeakMap<AgentRoomRecord>` whenever no running turn awaits recovery inspection.
+ */
+export function unseenRoomFailures(
+  record: AgentRoomRecord,
+  tasks?: readonly TaskSummary[] | ReadonlyMap<string, TaskSummary>,
+): RoomFailureRef[] {
+  const cached = getRoomStaticProjection(record)
+  if (cached.runningSideChecks.length === 0 || !tasks) {
+    return [...cached.baseFailures]
+  }
+  const taskById: ReadonlyMap<string, TaskSummary> | undefined =
+    tasks instanceof Map
+      ? tasks
+      : (tasks as readonly TaskSummary[]).length
+        ? new Map((tasks as readonly TaskSummary[]).map(t => [t.id, t]))
+        : undefined
+  if (!taskById) return [...cached.baseFailures]
+
+  const out = [...cached.baseFailures]
+  for (const check of cached.runningSideChecks) {
+    const task = taskById.get(check.sessionId)
+    if (task && task.status === 'failed' && task.board?.group === 'attention') {
+      out.push({ messageId: check.messageId, sessionId: task.id })
     }
   }
   return out
@@ -609,12 +682,20 @@ export function summarizeAttachmentsPreview(attachments: readonly AttachmentRef[
 }
 
 /** O(1) tail scan for the latest non-empty message preview in a room (scans at most the last 6 entries). */
-function projectRoomLastMessage(messages: readonly AgentRoomRecord['messages'][number][]): AgentRoomLastMessage | undefined {
+function projectRoomLastMessage(
+  messages: readonly AgentRoomRecord['messages'][number][],
+  seenNotifs: ReadonlySet<string>,
+): AgentRoomLastMessage | undefined {
   const floor = Math.max(0, messages.length - 6)
   for (let i = messages.length - 1; i >= floor; i--) {
     const msg = messages[i]!
     const preview = summarizeImPreview(msg.text) || summarizeAttachmentsPreview(msg.attachments)
     if (!preview) continue
+    const mentionsUser =
+      msg.author.kind === 'agent'
+      && msg.status === 'completed'
+      && (msg.mentionsUser === true || (msg.mentionsUser !== false && !isRoomNoReply(msg.text) && roomMessageMentionsUser(msg.text)))
+    const opened = msg.author.kind === 'agent' && seenNotifs.has(msg.id)
     return {
       id: msg.id,
       at: msg.at,
@@ -623,13 +704,38 @@ function projectRoomLastMessage(messages: readonly AgentRoomRecord['messages'][n
         ? { authorAgentId: msg.author.agentId, ...(msg.author.agentName ? { authorName: msg.author.agentName } : {}) }
         : {}),
       preview,
+      ...(mentionsUser ? { mentionsUser: true as const } : {}),
+      ...(opened ? { opened: true as const } : {}),
+    }
+  }
+  return undefined
+}
+
+/** O(K) current-round scan for the newest completed Agent `@用户` mention after the latest person message. */
+function projectRoomLastMention(
+  messages: readonly AgentRoomRecord['messages'][number][],
+  lastPersonIdx: number,
+  seenNotifs: ReadonlySet<string>,
+): AgentRoomLastMention | undefined {
+  for (let i = messages.length - 1; i > lastPersonIdx; i -= 1) {
+    const msg = messages[i]!
+    if (msg.author.kind !== 'agent' || msg.status !== 'completed') continue
+    if (msg.mentionsUser === true || (msg.mentionsUser !== false && !isRoomNoReply(msg.text) && roomMessageMentionsUser(msg.text))) {
+      return {
+        id: msg.id,
+        at: msg.at,
+        authorAgentId: msg.author.agentId,
+        ...(msg.author.agentName ? { authorName: msg.author.agentName } : {}),
+        ...(seenNotifs.has(msg.id) ? { opened: true as const } : {}),
+      }
     }
   }
   return undefined
 }
 
 export function projectRoomSummary(record: AgentRoomRecord, live?: RoomLiveProjection): AgentRoomSummary {
-  const fallbackFailures = !live?.attention && record.pausedReason !== 'relay-limit' ? unseenRoomFailures(record) : []
+  const cached = getRoomStaticProjection(record)
+  const fallbackFailures = !live?.attention && !live?.attentionResolved && record.pausedReason !== 'relay-limit' ? cached.baseFailures : []
   const attention: AgentRoomAttention | undefined =
     live?.attention
     ?? (record.pausedReason === 'relay-limit'
@@ -644,12 +750,13 @@ export function projectRoomSummary(record: AgentRoomRecord, live?: RoomLiveProje
         : undefined)
   const speakers = live?.activeSpeakers?.length ? live.activeSpeakers : undefined
   const remoteHosts = live?.remoteHosts?.length ? live.remoteHosts : undefined
-  const lastMessage = projectRoomLastMessage(record.messages)
+  const { lastMessage, lastMention } = cached
   return {
     id: record.id,
     title: record.title,
     ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
     ...(record.worktree !== undefined ? { worktree: record.worktree } : {}),
+    ...(record.notifications ? { notifications: record.notifications } : {}),
     memberIds: record.members.map(member => member.agentId),
     ...(remoteHosts ? { remoteHosts } : {}),
     ...(record.syncRemoteReplies !== undefined ? { syncRemoteReplies: record.syncRemoteReplies } : {}),
@@ -662,6 +769,7 @@ export function projectRoomSummary(record: AgentRoomRecord, live?: RoomLiveProje
     ...(attention ? { attention } : {}),
     messageCount: record.messages.length,
     ...(lastMessage ? { lastMessage } : {}),
+    ...(lastMention ? { lastMention } : {}),
     ...(record.pinnedAt ? { pinnedAt: record.pinnedAt } : {}),
     revision: record.revision,
     ...(live?.liveRevision ? { liveRevision: live.liveRevision } : {}),
@@ -762,6 +870,7 @@ function codeOf(error: unknown): unknown {
 export class AgentRoomStore {
   private queue: Promise<void> = Promise.resolve()
   private readonly sessionIndex = new Map<string, AgentRoomMembership>()
+  private sortedCache: AgentRoomRecord[] | undefined
 
   private constructor(
     private readonly dir: string,
@@ -843,7 +952,12 @@ export class AgentRoomStore {
   }
 
   list(): AgentRoomRecord[] {
-    return [...this.rooms.values()].toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
+    if (!this.sortedCache) {
+      this.sortedCache = [...this.rooms.values()].toSorted((a, b) =>
+        b.updatedAt > a.updatedAt ? 1 : b.updatedAt < a.updatedAt ? -1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+      )
+    }
+    return [...this.sortedCache]
   }
 
   get(id: string): AgentRoomRecord | undefined {
@@ -908,6 +1022,7 @@ export class AgentRoomStore {
       prefix: `.${validated.id}.json.`,
     })
     this.rooms.set(validated.id, validated)
+    this.sortedCache = undefined
     this.rebuildSessionIndex()
   }
 
@@ -919,6 +1034,7 @@ export class AgentRoomStore {
     memberIds: readonly string[]
     autoRelay?: boolean
     syncRemoteReplies?: boolean
+    notifications?: AgentRoomNotificationMode
     relayLimit?: number
     receipt: { deviceId: string; requestId: string; payloadHash: string }
   }): Promise<AgentRoomRecord> {
@@ -948,6 +1064,7 @@ export class AgentRoomStore {
         members: uniqueMembers.map(agentId => ({ agentId, addedAt: at })),
         autoRelay: input.autoRelay ?? true,
         ...(input.syncRemoteReplies !== undefined ? { syncRemoteReplies: input.syncRemoteReplies } : {}),
+        ...(input.notifications ? { notifications: input.notifications } : {}),
         relayLimit: input.relayLimit ?? AGENT_ROOM_LIMITS.relayLimitDefault,
         consecutiveBotTurns: 0,
         messages: [],
@@ -1009,6 +1126,7 @@ export class AgentRoomStore {
       if (!room) return false
       await rm(join(this.dir, `${id}.json`), { force: true })
       this.rooms.delete(id)
+      this.sortedCache = undefined
       this.rebuildSessionIndex()
       for (const msg of room.messages) {
         if (msg.hasUi) await rm(this.uiPath(id, msg.id), { force: true })

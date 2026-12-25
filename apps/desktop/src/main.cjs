@@ -608,6 +608,9 @@ function openLocalSession(sessionId, targetId) {
 /** A 待办's ID as the Host writes it, and a remote delegation's notification event (`rwa:`, `rwd:`, `rwf:`). */
 const WORK_ITEM_ID = /^itm_[A-Za-z0-9_-]{22}$/u
 const REMOTE_WORK_EVENT_ID = /^rw[adf]:[A-Za-z0-9._:-]{1,300}$/u
+const ROOM_ID = /^rm_[A-Za-z0-9_-]{22}$/u
+const ROOM_MSG_ID = /^rmsg_[A-Za-z0-9_-]{16,32}$/u
+const ROOM_EVENT_ID = /^(?:rdy:(?:at|room)|lim:room|err:room|apr|qst|batch):[A-Za-z0-9._:-]{1,300}$/u
 
 /**
  * Brings forward this Mac's window on a 待办 of this Mac's Host, from the notification of a delegation on a work
@@ -619,6 +622,18 @@ function openLocalWorkItem(itemId, eventId) {
   const contents = mainWindow.webContents
   const readId = typeof eventId === 'string' && REMOTE_WORK_EVENT_ID.test(eventId) ? eventId : undefined
   whenLoaded(contents, () => contents.send('latch:notifications:open-item', itemId, readId))
+}
+
+/**
+ * Brings forward this Mac's window on an Agent Chat Room of this Mac's Host, optionally anchored to one message ID.
+ */
+function openLocalRoom(roomId, messageId, eventId) {
+  if (typeof roomId !== 'string' || !ROOM_ID.test(roomId)) return
+  revealLocalWorkbench()
+  const contents = mainWindow.webContents
+  const msgId = typeof messageId === 'string' && ROOM_MSG_ID.test(messageId) ? messageId : undefined
+  const readId = typeof eventId === 'string' && ROOM_EVENT_ID.test(eventId) ? eventId : undefined
+  whenLoaded(contents, () => contents.send('latch:notifications:open-room', roomId, msgId, readId))
 }
 
 /** The Dock's icon, the page's (a development run would show Electron's); setting it takes a while, so not first. */
@@ -1532,11 +1547,13 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
   })
 
   const isSessionId = value => typeof value === 'string' && SESSION_ID.test(value)
+  const isRoomId = value => typeof value === 'string' && /^rm_[A-Za-z0-9_-]{22}$/u.test(value)
   /** @returns {Place} */
   const sessionPlace = (taskId, messageId = undefined) =>
     isSessionId(taskId) ? { destination: { kind: 'session', taskId, ...(isSessionId(messageId) ? { messageId } : {}) } } : {}
   /** Shows a computer, or a session of it, in the window it is shown in. */
   const showComputer = (hostId, taskId, messageId = undefined) => goTo(hostId, sessionPlace(taskId, messageId))
+  const showComputerRoom = (hostId, roomId) => goTo(hostId, isRoomId(roomId) ? { destination: { kind: 'room', roomId } } : {})
   /** Shows a session in the computer's own window, opening one; this Mac's is the main window. */
   const openComputer = (hostId, taskId, messageId = undefined) =>
     (hostId === localHostId ? goTo : showInOwn)(hostId, sessionPlace(taskId, messageId))
@@ -2298,6 +2315,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
   return {
     computers,
     showComputer,
+    showComputerRoom,
     routeHostRequest,
     routeHostFrame,
     load,
@@ -2557,9 +2575,17 @@ async function start() {
       notifications.retractSession('local', id)
       openLocalSession(id, targetId)
     },
+    onOpenRoom: (roomId, messageId, eventId) => {
+      notifications.retractRoom('local', roomId)
+      openLocalRoom(roomId, messageId, eventId)
+    },
     onOpenRemote: (hostId, sessionId) => {
       notifications.retractSession(`h-${hostId}`, sessionId)
       void reach?.showComputer(hostId, sessionId)
+    },
+    onOpenRemoteRoom: (hostId, roomId) => {
+      notifications.retractRoom(`h-${hostId}`, roomId)
+      void reach?.showComputerRoom(hostId, roomId)
     },
     onShowWindow: () => revealLocalWorkbench(),
     onOpenSettings: () => {
@@ -2629,10 +2655,18 @@ async function start() {
       notifications.retractSession('local', id)
       openLocalSession(id, targetId)
     },
+    openRoom: (roomId, messageId, eventId) => {
+      notifications.retractRoom('local', roomId)
+      openLocalRoom(roomId, messageId, eventId)
+    },
     openItem: (itemId, eventId) => openLocalWorkItem(itemId, eventId),
     openRemote: (hostId, sessionId) => {
       notifications.retractSession(`h-${hostId}`, sessionId)
       void reach?.showComputer(hostId, sessionId)
+    },
+    openRemoteRoom: (hostId, roomId) => {
+      notifications.retractRoom(`h-${hostId}`, roomId)
+      void reach?.showComputerRoom(hostId, roomId)
     },
   })
   reach = startComputers({

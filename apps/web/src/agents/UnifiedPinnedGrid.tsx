@@ -105,6 +105,8 @@ function samePinnedTileProps(prev: PinnedTileProps, next: PinnedTileProps): bool
     && prev.item.title === next.item.title
     && prev.item.state === next.item.state
     && prev.item.unread === next.item.unread
+    && prev.item.unreadMention === next.item.unreadMention
+    && prev.item.muted === next.item.muted
     && prev.item.pinnedAt === next.item.pinnedAt
     && prev.item.revision === next.item.revision
     && prev.item.memberSignature === next.item.memberSignature
@@ -152,11 +154,15 @@ const PinnedTile = memo(function PinnedTile({
       ? 'waiting'
       : !frozen && item.state === 'failed'
         ? 'failed'
-        : !frozen && item.state === 'running'
-          ? 'running'
-          : item.unread
-            ? 'unread'
-            : undefined
+        : item.unreadMention
+          ? 'mention'
+          : !frozen && item.state === 'running'
+            ? 'running'
+            : item.unread
+              ? item.muted
+                ? 'muted'
+                : 'unread'
+              : undefined
 
   const faceState: AvatarState =
     frozen && (item.state === 'waiting' || item.state === 'running')

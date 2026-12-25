@@ -1,5 +1,18 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Bell, CheckCheck, CheckCircle2, CircleAlert, Clock, GitPullRequest, Hand, HelpCircle, Users } from 'lucide-react'
+import {
+  AlertTriangle,
+  AtSign,
+  Bell,
+  CheckCheck,
+  CheckCircle2,
+  CircleAlert,
+  Clock,
+  GitPullRequest,
+  Hand,
+  HelpCircle,
+  MessagesSquare,
+  Users,
+} from 'lucide-react'
 import type { Approval, ApprovalOption } from '@latch-code/protocol'
 import {
   Button,
@@ -49,6 +62,8 @@ const COPY = defineCopy(
     problems: '异常',
     ready: '已完成',
     untitled: '未命名会话',
+    roomBadge: '聊天室',
+    mentionBadge: '@提及',
     dismiss: '移除这条通知',
     markRead: '标为已读',
     emptyAllTitle: '暂无新通知',
@@ -85,6 +100,8 @@ const COPY = defineCopy(
     problems: 'Errors',
     ready: 'Finished',
     untitled: 'Untitled session',
+    roomBadge: 'Room',
+    mentionBadge: '@Mention',
     dismiss: 'Dismiss notification',
     markRead: 'Mark as read',
     emptyAllTitle: 'All caught up',
@@ -117,6 +134,7 @@ function entryIcon(entry: Pick<NotificationCenterEntry, 'kind' | 'category'>): I
     case 'approval':
     case 'plan-approval':
     case 'proposal-ready':
+    case 'room-limit':
       return Hand
     case 'question':
       return HelpCircle
@@ -132,6 +150,10 @@ function entryIcon(entry: Pick<NotificationCenterEntry, 'kind' | 'category'>): I
       return Users
     case 'pr-feedback':
       return GitPullRequest
+    case 'room-mention':
+      return AtSign
+    case 'room-ready':
+      return MessagesSquare
     case 'completed':
       return CheckCircle2
   }
@@ -404,20 +426,8 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
       shell.openRemoteSession(entry.hostId, entry.sessionId)
       return
     }
-    if (place === 'room' && entry.roomId) {
-      shell.markNotificationRead(entry.eventId)
-      shell.dismissApprovalToast(entry.eventId)
-      const approvalId = entry.kind === 'approval' || entry.kind === 'plan-approval' ? entry.targetId : undefined
-      shell.openAgentRoom(
-        entry.roomId,
-        entry.sessionId && entry.category === 'decision'
-          ? { sessionId: entry.sessionId, ...(approvalId ? { approvalId } : {}) }
-          : undefined,
-      )
-      return
-    }
-    if (place === 'session') {
-      // This Mac's session: its workbench comes back on stage with it (`openNotification`).
+    if (place === 'room' || place === 'session') {
+      // Local room or session: `openNotification` marks read, dismisses floating toasts, and navigates to the exact target.
       openNotification(entry)
       return
     }
@@ -429,50 +439,53 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
     shell.setRoute({ entry: 'agents', schedules: true })
   }
 
+  const headerActions = (
+    <div className="notif-center-actions">
+      {notificationCenter.unreadCount > 0 ? (
+        <Button size="xs" variant="ghost" icon={CheckCheck} onClick={markAllNotificationsRead}>
+          {COPY.markAllRead}
+        </Button>
+      ) : (
+        hasClearableRead && (
+          <Button size="xs" variant="ghost" onClick={clearReadNotifications}>
+            {COPY.clearRead}
+          </Button>
+        )
+      )}
+      {canOpenSettings && (
+        <IconButton
+          size="xs"
+          label={COPY.settings}
+          icon={SettingsGlyph}
+          onClick={() => {
+            close()
+            openSettings('general')
+          }}
+        />
+      )}
+    </div>
+  )
+
   return (
     <div className="notif-center" data-testid="notification-center">
-      {(!shell.phone || notificationCenter.unreadCount > 0 || hasClearableRead || canOpenSettings) && (
+      {!shell.phone && (
         <div className="notif-center-head">
-          {!shell.phone && (
-            <div className="notif-center-title-group">
-              <h2 className="notif-center-title">{COPY.title}</h2>
-              {notificationCenter.badgeCount > 0 && (
-                <Count
-                  tone={notificationCenter.decisionCount > 0 || notificationCenter.problemCount > 0 ? 'warn' : 'strong'}
-                  value={notificationCenter.badgeCount}
-                />
-              )}
-            </div>
-          )}
-          <div className="notif-center-actions">
-            {notificationCenter.unreadCount > 0 ? (
-              <Button size="xs" variant="ghost" icon={CheckCheck} onClick={markAllNotificationsRead}>
-                {COPY.markAllRead}
-              </Button>
-            ) : (
-              hasClearableRead && (
-                <Button size="xs" variant="ghost" onClick={clearReadNotifications}>
-                  {COPY.clearRead}
-                </Button>
-              )
-            )}
-            {canOpenSettings && (
-              <IconButton
-                size="xs"
-                label={COPY.settings}
-                icon={SettingsGlyph}
-                onClick={() => {
-                  close()
-                  openSettings('general')
-                }}
+          <div className="notif-center-title-group">
+            <h2 className="notif-center-title">{COPY.title}</h2>
+            {notificationCenter.badgeCount > 0 && (
+              <Count
+                tone={notificationCenter.decisionCount > 0 || notificationCenter.problemCount > 0 ? 'warn' : 'strong'}
+                value={notificationCenter.badgeCount}
               />
             )}
           </div>
+          {headerActions}
         </div>
       )}
 
-      <div className="notif-center-filters">
+      <div className="notif-center-filters" data-phone={shell.phone ? '' : undefined}>
         <FilterPills<NotificationFilter> label={COPY.notifications} value={filter} options={filterOptions} onValueChange={setFilter} />
+        {shell.phone && (notificationCenter.unreadCount > 0 || hasClearableRead || canOpenSettings) && headerActions}
       </div>
 
       <div ref={listRef} className="notif-center-list" role="list" tabIndex={-1}>
@@ -497,21 +510,33 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
             const secureRow = Boolean(approvalView)
             const body = (
               <>
-                <span className="notif-row-icon" data-category={entry.category} aria-hidden="true">
+                <span className="notif-row-icon" data-category={entry.category} data-kind={entry.kind} aria-hidden="true">
                   <Icon icon={Glyph} size={14} />
                 </span>
                 <span className="notif-row-body">
                   <span className="notif-row-top">
-                    <span className="notif-row-title">{entry.sessionTitle || COPY.untitled}</span>
+                    <span className="notif-row-heading">
+                      <span className="notif-row-title">{entry.sessionTitle || COPY.untitled}</span>
+                      {entry.roomId && <span className="notif-row-room-tag">{COPY.roomBadge}</span>}
+                      {entry.kind === 'room-mention' && <span className="notif-row-mention-pill">{COPY.mentionBadge}</span>}
+                    </span>
                     <span className="notif-row-trail">
                       {entry.unread && (
-                        <StatusDot tone={entry.category === 'problem' ? 'err' : entry.category === 'decision' ? 'warn' : 'unread'} />
+                        <StatusDot
+                          tone={
+                            entry.category === 'problem'
+                              ? 'err'
+                              : entry.category === 'decision' || entry.kind === 'room-mention'
+                                ? 'warn'
+                                : 'unread'
+                          }
+                        />
                       )}
                       {timeLabel && <span className="notif-row-time">{timeLabel}</span>}
                     </span>
                   </span>
                   <span className="notif-row-detail">
-                    <span className="notif-row-desc" data-category={entry.category}>
+                    <span className="notif-row-desc" data-category={entry.category} data-kind={entry.kind}>
                       {notificationDescription(entry)}
                     </span>
                     {contextParts.length > 0 && <span className="notif-row-meta">{contextParts.join(' · ')}</span>}
@@ -535,6 +560,7 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
                 role="listitem"
                 className="notif-row"
                 data-category={entry.category}
+                data-kind={entry.kind}
                 data-unread={entry.unread ? '' : undefined}
                 data-secure={secureRow ? '' : undefined}
                 onFocus={() => {

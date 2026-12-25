@@ -137,14 +137,69 @@ function summarizeForTray(source, snapshot) {
     })
   }
 
-  // Surface recently finished sessions from the authoritative notification feed when space remains.
+  // Surface room-level relay-limit holds, room member failures, and recently finished sessions/rooms from the notification feed.
+  let extraWaiting = 0
   const feedItems = snapshot.notifications?.items
+  const activeFeedIds = Array.isArray(snapshot.notifications?.activeIds) ? new Set(snapshot.notifications.activeIds) : undefined
   if (Array.isArray(feedItems)) {
     const seenIds = new Set()
-    for (const row of rows) seenIds.add(row.sessionId)
+    for (const row of rows) seenIds.add(row.sessionId || row.roomId)
     for (let index = feedItems.length - 1; index >= 0; index -= 1) {
       const entry = feedItems[index]
-      if (!entry || entry.category !== 'ready' || typeof entry.sessionId !== 'string' || seenIds.has(entry.sessionId)) continue
+      if (!entry || typeof entry.eventId !== 'string') continue
+      const isActive = activeFeedIds ? activeFeedIds.has(entry.eventId) : entry.active === true
+      if (isActive && typeof entry.roomId === 'string' && !seenIds.has(entry.roomId)) {
+        if (entry.kind === 'room-limit') {
+          extraWaiting += 1
+          seenIds.add(entry.roomId)
+          rows.push({
+            priority: 3,
+            category: 'decision',
+            sourceKey: source.key,
+            ...(source.hostId ? { hostId: source.hostId } : {}),
+            ...(source.name ? { sourceName: source.name } : {}),
+            roomId: entry.roomId,
+            eventId: entry.eventId,
+            title: attentionTitle(entry.sessionTitle, TITLE_LIMIT) || COPY.untitled,
+            updatedAt: typeof entry.at === 'string' ? entry.at : '',
+          })
+          continue
+        }
+        if (entry.category === 'problem' && entry.opened !== true && !isRemote) {
+          problemCount += 1
+          seenIds.add(entry.roomId)
+          rows.push({
+            priority: 2,
+            category: 'problem',
+            sourceKey: source.key,
+            ...(source.hostId ? { hostId: source.hostId } : {}),
+            ...(source.name ? { sourceName: source.name } : {}),
+            roomId: entry.roomId,
+            ...(typeof entry.targetId === 'string' ? { targetId: entry.targetId } : {}),
+            eventId: entry.eventId,
+            title: attentionTitle(entry.sessionTitle, TITLE_LIMIT) || COPY.untitled,
+            updatedAt: typeof entry.at === 'string' ? entry.at : '',
+          })
+          continue
+        }
+        if (entry.category === 'ready' && entry.opened !== true && rows.length < MAX_MENU_ITEMS * 2) {
+          seenIds.add(entry.roomId)
+          rows.push({
+            priority: 0,
+            category: 'ready',
+            sourceKey: source.key,
+            ...(source.hostId ? { hostId: source.hostId } : {}),
+            ...(source.name ? { sourceName: source.name } : {}),
+            roomId: entry.roomId,
+            ...(typeof entry.targetId === 'string' ? { targetId: entry.targetId } : {}),
+            eventId: entry.eventId,
+            title: attentionTitle(entry.sessionTitle, TITLE_LIMIT) || COPY.untitled,
+            updatedAt: typeof entry.at === 'string' ? entry.at : '',
+          })
+          continue
+        }
+      }
+      if (entry.category !== 'ready' || typeof entry.sessionId !== 'string' || seenIds.has(entry.sessionId)) continue
       const task = tasksById.get(entry.sessionId)
       if (!task || task.archived || task.status !== 'idle') continue
       seenIds.add(entry.sessionId)
@@ -164,7 +219,7 @@ function summarizeForTray(source, snapshot) {
 
   rows.sort((a, b) => b.priority - a.priority || b.updatedAt.localeCompare(a.updatedAt))
   return {
-    waitingCount: attention.count,
+    waitingCount: attention.count + extraWaiting,
     problemCount,
     runningCount,
     rows: rows.slice(0, MAX_MENU_ITEMS),
@@ -324,7 +379,7 @@ function createTrayController(options) {
       tray.setToolTip?.(tooltip)
     }
 
-    const fingerprint = `${currentLocale()}|${summaryText}|${topRows.map(r => `${r.sourceKey}:${r.sessionId}:${r.targetId ?? ''}:${r.category}:${r.title}`).join(';')}`
+    const fingerprint = `${currentLocale()}|${summaryText}|${topRows.map(r => `${r.sourceKey}:${r.sessionId ?? r.roomId}:${r.targetId ?? ''}:${r.category}:${r.title}`).join(';')}`
     if (fingerprint === lastMenuFingerprint) return
     lastMenuFingerprint = fingerprint
 
@@ -336,6 +391,11 @@ function createTrayController(options) {
         template.push({
           label: rowLabel(row),
           click: () => {
+            if (row.roomId) {
+              if (row.hostId) options.onOpenRemoteRoom?.(row.hostId, row.roomId)
+              else options.onOpenRoom?.(row.roomId, row.targetId, row.eventId)
+              return
+            }
             if (row.hostId) options.onOpenRemote?.(row.hostId, row.sessionId)
             else options.onOpenSession?.(row.sessionId, row.targetId)
           },

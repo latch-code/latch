@@ -131,6 +131,7 @@ function roomRow(room: AgentRoomSummary): ComputerRoom {
     status: waiting === 'failed' ? 'failed' : waiting ? 'waiting' : room.activeSpeaker || room.activeSpeakers?.length ? 'running' : 'idle',
     updatedAt: room.updatedAt,
     ...(room.lastMessage?.authorKind === 'agent' ? { lastReplyAt: room.lastMessage.at } : {}),
+    ...(room.lastMention?.at ? { lastMentionAt: room.lastMention.at } : {}),
   }
 }
 

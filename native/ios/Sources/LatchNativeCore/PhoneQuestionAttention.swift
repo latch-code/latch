@@ -384,6 +384,7 @@ public struct PhoneForegroundFeed: Sendable {
         public let computer: String
         public let eventId: String
         public let session: String
+        public let roomId: String?
         public let kind: Kind
         public let stateful: Bool
         public let feedKind: String?
@@ -401,6 +402,7 @@ public struct PhoneForegroundFeed: Sendable {
             computer: String,
             eventId: String,
             session: String,
+            roomId: String? = nil,
             kind: Kind,
             stateful: Bool,
             feedKind: String? = nil,
@@ -417,6 +419,7 @@ public struct PhoneForegroundFeed: Sendable {
             self.computer = computer
             self.eventId = eventId
             self.session = session
+            self.roomId = roomId
             self.kind = kind
             self.stateful = stateful
             self.feedKind = feedKind
@@ -477,15 +480,27 @@ public struct PhoneForegroundFeed: Sendable {
         } else if instanceId == nil {
             instanceId = nextInstance
         }
+        let feed = snapshot["notifications"]
+        if let sequence = feed["sequence"].integer, currentQueue.isEmpty,
+           let prevWatermark = watermark, sequence == prevWatermark {
+            return []
+        }
         let exec = Self.executionSets(in: snapshot)
         var queue = currentQueue.filter { banner in
-            guard banner.computer == currentComputer, banner.session != visibleSession, exec.taskIds.contains(banner.session) else {
+            guard banner.computer == currentComputer,
+                  banner.session != visibleSession,
+                  banner.roomId == nil || banner.roomId != visibleSession,
+                  exec.taskIds.contains(banner.session) || exec.agentRoomIds.contains(banner.session) else {
                 return false
             }
-            if exec.roomIds.contains(banner.session) && (banner.kind == .completed || banner.kind == .failed || banner.feedKind == "stuck") {
+            if exec.roomIds.contains(banner.session) && !banner.eventId.hasPrefix("err:room:")
+                && (banner.kind == .completed || banner.kind == .failed || banner.feedKind == "stuck") {
                 return false
             }
-            if (banner.kind == .completed || banner.kind == .failed) && banner.feedKind != "schedule-paused" {
+            if banner.feedKind == "room-ready" && exec.busyRoomIds.contains(banner.session) {
+                return false
+            }
+            if (banner.kind == .completed || banner.kind == .failed) && banner.feedKind != "schedule-paused" && banner.feedKind != "room-mention" {
                 if exec.liveIds.contains(banner.session) || exec.openTeamLeads.contains(banner.session) {
                     return false
                 }
@@ -493,7 +508,6 @@ public struct PhoneForegroundFeed: Sendable {
             return true
         }
 
-        let feed = snapshot["notifications"]
         if let sequence = feed["sequence"].integer, case let .array(rawItems) = feed["items"], case let .array(rawActive) = feed["activeIds"] {
             let activeIds = Set(rawActive.compactMap(\.string))
             let openedIds = Set(rawItems.compactMap { $0["opened"].bool ? $0["eventId"].string : nil })
@@ -621,6 +635,8 @@ public struct PhoneForegroundFeed: Sendable {
     private struct ExecutionSets {
         let taskIds: Set<String>
         let roomIds: Set<String>
+        let agentRoomIds: Set<String>
+        let busyRoomIds: Set<String>
         let liveIds: Set<String>
         let openTeamLeads: Set<String>
         let privateIds: Set<String>
@@ -630,6 +646,8 @@ public struct PhoneForegroundFeed: Sendable {
     private static func executionSets(in snapshot: NativeJSON) -> ExecutionSets {
         var taskIds = Set<String>()
         var roomIds = Set<String>()
+        var agentRoomIds = Set<String>()
+        var busyRoomIds = Set<String>()
         var liveIds = Set<String>()
         var privateIds = Set<String>()
         var titlesById: [String: String] = [:]
@@ -650,6 +668,12 @@ public struct PhoneForegroundFeed: Sendable {
                 }
             }
         }
+        for room in snapshot["agentRooms"].array where !room["archived"].bool {
+            guard let id = room["id"].string, PhoneAgentRooms.validRoomId(id) else { continue }
+            agentRoomIds.insert(id)
+            privateIds.insert(id)
+            if PhoneAgentRooms.isExecuting(room) { busyRoomIds.insert(id) }
+        }
         let openTeamLeads = Set(snapshot["teams"].array.compactMap { team -> String? in
             let state = team["state"].string
             guard state == "running" || state == "returning" else { return nil }
@@ -658,6 +682,8 @@ public struct PhoneForegroundFeed: Sendable {
         return ExecutionSets(
             taskIds: taskIds,
             roomIds: roomIds,
+            agentRoomIds: agentRoomIds,
+            busyRoomIds: busyRoomIds,
             liveIds: liveIds,
             openTeamLeads: openTeamLeads,
             privateIds: privateIds,
@@ -677,12 +703,17 @@ public struct PhoneForegroundFeed: Sendable {
     ) -> Banner? {
         guard let seq = item["seq"].integer, seq > prevWatermark,
               let eventId = item["eventId"].string, !eventId.isEmpty,
-              let session = item["sessionId"].string, PhoneComputers.listable(session),
-              session != visibleSession, exec.taskIds.contains(session),
               let rawKind = item["kind"].string,
               let mapped = Self.mapKind(rawKind, category: item["category"].string) else { return nil }
+        let rawRoomId = item["roomId"].string.flatMap { PhoneAgentRooms.validRoomId($0) ? $0 : nil }
+        let rawSessionId = item["sessionId"].string.flatMap { PhoneComputers.listable($0) ? $0 : nil }
+        let isRoomEvent = rawRoomId != nil && (rawSessionId == nil || eventId.hasPrefix("err:room:"))
+        if let rawRoomId, rawRoomId == visibleSession { return nil }
+        guard let session = isRoomEvent ? rawRoomId : rawSessionId,
+              session != visibleSession,
+              exec.taskIds.contains(session) || exec.agentRoomIds.contains(session) else { return nil }
         if item["opened"].bool { return nil }
-        if exec.roomIds.contains(session) && (mapped == .completed || mapped == .failed || rawKind == "stuck") {
+        if !isRoomEvent && exec.roomIds.contains(session) && (mapped == .completed || mapped == .failed || rawKind == "stuck") {
             return nil
         }
         let stateful = Self.isStatefulFeedKind(rawKind)
@@ -691,12 +722,15 @@ public struct PhoneForegroundFeed: Sendable {
         let activeTracked = stateful || Self.isActiveTrackedReadyId(eventId)
         let active = activeIds?.contains(eventId) ?? item["active"].bool
         if activeTracked && !active { return nil }
-        if (mapped == .completed || mapped == .failed) && rawKind != "schedule-paused" {
+        if rawKind == "room-ready" && exec.busyRoomIds.contains(session) {
+            return nil
+        }
+        if (mapped == .completed || mapped == .failed) && rawKind != "schedule-paused" && rawKind != "room-mention" {
             if exec.liveIds.contains(session) || exec.openTeamLeads.contains(session) {
                 return nil
             }
         }
-        let isPrivate = item["private"].bool || exec.privateIds.contains(session)
+        let isPrivate = isRoomEvent || item["private"].bool || exec.privateIds.contains(session)
         let rawTitle = isPrivate ? nil : (item["sessionTitle"].string ?? exec.titlesById[session])
         let cleanTitle = rawTitle.map(PhoneConversation.visible)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let sessionTitle = cleanTitle.flatMap { !$0.isEmpty && $0 != "会话" && $0 != "新会话" ? Self.clipped($0, limit: 80) : nil }
@@ -708,6 +742,7 @@ public struct PhoneForegroundFeed: Sendable {
             computer: currentComputer,
             eventId: eventId,
             session: session,
+            roomId: rawRoomId,
             kind: mapped,
             stateful: stateful,
             feedKind: rawKind,
@@ -741,9 +776,9 @@ public struct PhoneForegroundFeed: Sendable {
 
     private static func mapKind(_ rawKind: String, category: String?) -> Kind? {
         switch rawKind {
-        case "approval", "plan-approval", "proposal-ready": return .approval
+        case "approval", "plan-approval", "proposal-ready", "room-limit": return .approval
         case "question", "stuck": return .question
-        case "completed", "team-ready", "schedule-result", "pr-feedback": return .completed
+        case "completed", "team-ready", "schedule-result", "pr-feedback", "room-mention", "room-ready": return .completed
         case "failed", "unknown-outcome", "schedule-paused": return .failed
         default:
             switch category {
@@ -761,7 +796,7 @@ public struct PhoneForegroundFeed: Sendable {
 
     private static func isStatefulFeedKind(_ rawKind: String) -> Bool {
         switch rawKind {
-        case "approval", "plan-approval", "question", "proposal-ready", "stuck", "unknown-outcome", "failed", "schedule-paused":
+        case "approval", "plan-approval", "question", "proposal-ready", "room-limit", "stuck", "unknown-outcome", "failed", "schedule-paused":
             return true
         default:
             return false
@@ -849,6 +884,12 @@ public struct PhoneNotificationEntry: Identifiable, Equatable, Sendable {
             return "实现方案已就绪，等你确认"
         case "proposal-ready":
             return "团队分工草案待确认"
+        case "room-limit":
+            return "已达连续回应上限，等你确认"
+        case "room-mention":
+            return agentName.map { "\($0) @ 了你" } ?? "在聊天室 @ 了你"
+        case "room-ready":
+            return "聊天室本轮已完成"
         case "question":
             if let count = questionCount, count > 1 { return "有 \(count) 个问题等你回答" }
             return "有问题等你回答"
@@ -912,6 +953,10 @@ public enum PhoneNotificationInbox {
         for task in tasks {
             if let id = task["id"].string { tasksById[id] = task }
         }
+        var roomsById: [String: NativeJSON] = [:]
+        for room in snapshot["agentRooms"].array where !room["archived"].bool {
+            if let id = room["id"].string, PhoneAgentRooms.validRoomId(id) { roomsById[id] = room }
+        }
 
         let workspaceNames = Dictionary(snapshot["catalog"]["workspaces"].array.compactMap { ws -> (String, String)? in
             guard let id = ws["id"].string, id != "default", let name = ws["name"].string, !name.isEmpty else { return nil }
@@ -953,23 +998,34 @@ public enum PhoneNotificationInbox {
         if case let .array(feedItems) = snapshot["notifications"]["items"] {
             for item in feedItems {
                 guard let eventId = item["eventId"].string, !eventId.isEmpty,
-                      let sessionId = item["sessionId"].string, PhoneComputers.listable(sessionId),
                       let rawCat = item["category"].string,
                       let category = PhoneNotificationEntry.Category(rawValue: rawCat),
                       let kind = item["kind"].string else { continue }
-                let task = tasksById[sessionId]
+                let rawRoomId = item["roomId"].string.flatMap { PhoneAgentRooms.validRoomId($0) ? $0 : nil }
+                let rawSessionId = item["sessionId"].string.flatMap { PhoneComputers.listable($0) ? $0 : nil }
+                let isRoomEvent = rawRoomId != nil && (rawSessionId == nil || eventId.hasPrefix("err:room:"))
+                guard let sessionId = isRoomEvent ? rawRoomId : rawSessionId else { continue }
+                let task = isRoomEvent ? nil : tasksById[sessionId]
+                let room = (rawRoomId.flatMap { roomsById[$0] })
+                if rawRoomId != nil && room == nil && task?["archived"].bool == true { continue }
+                let roomMode = room?["notifications"].string
+                if roomMode == "mute" && (kind == "room-mention" || kind == "room-ready") { continue }
+                if roomMode == "mentions" && kind == "room-ready" { continue }
                 if task?["archived"].bool == true || (task != nil && (task?["reviewOf"] != .null || task?["personal"] != .null)) { continue }
-                if task != nil && task?["roomOf"] != .null && (category != .decision || kind == "stuck") { continue }
+                if !isRoomEvent && task != nil && task?["roomOf"] != .null && (category != .decision || kind == "stuck") { continue }
                 if task != nil && task?["teamOf"] != .null && category != .decision { continue }
                 let active = activeFeedIds?.contains(eventId) ?? item["active"].bool
                 let readyTracked = category != .ready || PhoneForegroundFeed.isActiveTrackedReadyId(eventId)
-                if task == nil && !active && readyTracked && kind != "schedule-paused" { continue }
+                if task == nil && room == nil && !active && readyTracked && kind != "schedule-paused" { continue }
                 if (category == .decision || (category == .ready && readyTracked)) && !active { continue }
                 let taskStatus = task?["status"].string ?? ""
-                let sessionExecuting = taskStatus == "running" || taskStatus == "waiting-approval" || activeTeamLeads.contains(sessionId)
+                let sessionExecuting = isRoomEvent
+                    ? (kind == "room-ready" && room.map(PhoneAgentRooms.isExecuting) == true)
+                    : (taskStatus == "running" || taskStatus == "waiting-approval" || activeTeamLeads.contains(sessionId))
                 // An executing session (or lead waiting on running team members) must never be shown as completed or failed from an earlier turn.
                 if category != .decision && kind != "schedule-paused" && sessionExecuting { continue }
-                if category != .decision && kind != "schedule-paused" {
+                let dedupeSettlement = category != .decision && kind != "schedule-paused" && kind != "room-mention"
+                if dedupeSettlement {
                     if let prevId = latestSettledBySession[sessionId], prevId != eventId {
                         byId.removeValue(forKey: prevId)
                     }
@@ -980,12 +1036,13 @@ public enum PhoneNotificationInbox {
                 }
                 let actionRequired = active && (category == .decision || kind == "unknown-outcome")
                 if dismissedIds.contains(eventId) && !actionRequired { continue }
-                if category != .decision && kind != "schedule-paused" {
+                if dedupeSettlement {
                     latestSettledBySession[sessionId] = eventId
                 }
-                let isPrivate = task.map { $0["agentPrivate"].bool || $0["personal"] != .null || PhoneAgentChat.owner($0) != nil }
-                    ?? (item["private"] == .null ? true : item["private"].bool)
-                let rawTitle = item["sessionTitle"].string ?? task?["title"].string
+                let isPrivate = isRoomEvent
+                    || (task.map { $0["agentPrivate"].bool || $0["personal"] != .null || PhoneAgentChat.owner($0) != nil }
+                        ?? (item["private"] == .null ? true : item["private"].bool))
+                let rawTitle = item["sessionTitle"].string ?? room?["title"].string ?? task?["title"].string
                 let sessionTitle = rawTitle.map(PhoneConversation.visible)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let cleanTitle = sessionTitle.flatMap { $0.isEmpty ? nil : $0 }
                 let projectName = item["projectName"].string ?? task?["workspaceId"].string.flatMap { workspaceNames[$0] }
@@ -1111,9 +1168,40 @@ public enum PhoneNotificationInbox {
             }
         }
 
+        // 4. Hydrate live room relay-limit pauses and unhandled room failures on cold load before feed catch-up.
+        for (_, room) in roomsById {
+            guard let roomId = room["id"].string else { continue }
+            let cleanTitle = room["title"].string.map(PhoneConversation.visible)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let roomTitle = cleanTitle.flatMap { $0.isEmpty ? nil : $0 }
+            let projectName = room["workspaceId"].string.flatMap { workspaceNames[$0] }
+            let updatedAt = PhoneTime.parse(room["updatedAt"])
+            if room["pausedReason"].string == "relay-limit", !coveredSessionCategories.contains("\(roomId)\u{0}decision") {
+                let rev = room["revision"].integer ?? 0
+                let eventId = "lim:live:\(roomId):\(rev)"
+                coveredSessionCategories.insert("\(roomId)\u{0}decision")
+                byId[eventId] = PhoneNotificationEntry(
+                    id: eventId, category: .decision, kind: "room-limit", sessionId: roomId, sessionTitle: roomTitle,
+                    projectName: projectName, agentName: nil, endReason: nil, unknownCount: nil, questionCount: nil,
+                    risk: nil, at: updatedAt, active: true, unread: true, isPrivate: true
+                )
+            }
+            if room["attention"]["kind"].string == "failed", !coveredSessionCategories.contains("\(roomId)\u{0}problem") {
+                let marker = room["attention"]["messageId"].string ?? "\(room["revision"].integer ?? 0)"
+                let eventId = "err:room:\(roomId):\(marker)"
+                if !dismissedIds.contains(eventId) {
+                    coveredSessionCategories.insert("\(roomId)\u{0}problem")
+                    byId[eventId] = PhoneNotificationEntry(
+                        id: eventId, category: .problem, kind: "failed", sessionId: roomId, sessionTitle: roomTitle,
+                        projectName: projectName, agentName: nil, endReason: nil, unknownCount: nil, questionCount: nil,
+                        risk: nil, at: updatedAt, active: true, unread: !readIds.contains(eventId), isPrivate: true
+                    )
+                }
+            }
+        }
+
         let sorted = Array(byId.values.sorted { a, b in
-            let aUrg = a.isActionRequired ? 2 : (a.unread ? 1 : 0)
-            let bUrg = b.isActionRequired ? 2 : (b.unread ? 1 : 0)
+            let aUrg = a.isActionRequired ? 3 : (!a.unread ? 0 : (a.kind == "room-mention" ? 2 : 1))
+            let bUrg = b.isActionRequired ? 3 : (!b.unread ? 0 : (b.kind == "room-mention" ? 2 : 1))
             if aUrg != bUrg { return aUrg > bUrg }
             if aUrg > 0 && a.category.rank != b.category.rank { return a.category.rank > b.category.rank }
             return (a.at ?? .distantPast) > (b.at ?? .distantPast)
@@ -1186,7 +1274,16 @@ public enum PhoneNotificationInbox {
             guard state == "running" || state == "returning" else { return nil }
             return "\(team["leadSessionId"].string ?? ""):\(state)"
         }.joined(separator: ",")
-        return "\(seq)|\(activeSig)|\(openedSig)|\(approvalCount)|\(taskCount)|\(waitingQuestions)|\(attentionProblems)|\(liveSig.joined(separator: ","))|\(teamSig)"
+        let roomSig = snapshot["agentRooms"].array.compactMap { room -> String? in
+            guard !room["archived"].bool, let id = room["id"].string else { return nil }
+            let busy = PhoneAgentRooms.isExecuting(room) ? 1 : 0
+            let rev = room["revision"].integer ?? 0
+            let paused = room["pausedReason"].string ?? ""
+            let attn = room["attention"]["kind"].string ?? ""
+            let mode = room["notifications"].string ?? ""
+            return "\(id):\(rev):\(busy):\(paused):\(attn):\(mode)"
+        }.joined(separator: ",")
+        return "\(seq)|\(activeSig)|\(openedSig)|\(approvalCount)|\(taskCount)|\(waitingQuestions)|\(attentionProblems)|\(liveSig.joined(separator: ","))|\(teamSig)|\(roomSig)"
     }
 }
 

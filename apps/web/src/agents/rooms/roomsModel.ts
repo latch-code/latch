@@ -4,6 +4,7 @@ import {
   BUILTIN_MODES,
   BUILTIN_MODE_TIERS,
   LADDER_MODE,
+  isValidUserTokenBoundary,
   modeScopes,
   type AgentRoomActiveSpeaker,
   type AgentRoomControl,
@@ -15,6 +16,7 @@ import {
   type AgentRoomLiveEvent,
   type AgentRoomMember,
   type AgentRoomMessage,
+  type AgentRoomNotificationMode,
   type AgentRoomPatch,
   type AgentRoomPost,
   type AgentRoomRemoteDispatchRef,
@@ -73,6 +75,11 @@ export const ROOM_COPY = defineCopy(
     membersHint: '选择本机或已配对电脑上的 Agent。之后也可以在聊天室里 @ 其他成员加入。',
     roomFull: (limit: number) => `聊天室最多 ${limit} 位成员，已经满了。先移出一位，才能再加。`,
     waitingBelow: (count: number) => (count > 1 ? `${count} 位成员在等你处理` : '有成员在等你处理'),
+    notificationsLabel: '消息提醒',
+    notifyAll: '全部完成',
+    notifyMentions: '仅 @我',
+    notifyMute: '免打扰',
+    notificationsMutedHint: '已开启免打扰',
     relayLimit: '连续自动回应上限',
     relayTurns: (n: number) => `${n} 轮`,
     create: '开始聊天',
@@ -296,6 +303,11 @@ export const ROOM_COPY = defineCopy(
     membersHint: 'Pick Agents to join (local or paired SSH / work computers). You can @mention any other Agent later to bring them in.',
     roomFull: (limit: number) => `A chat room holds ${limit} members and this one is full. Remove one to add another.`,
     waitingBelow: (count: number) => (count > 1 ? `${count} members are waiting for you` : 'A member is waiting for you'),
+    notificationsLabel: 'Notifications',
+    notifyAll: 'All rounds',
+    notifyMentions: 'Mentions',
+    notifyMute: 'Muted',
+    notificationsMutedHint: 'Notifications muted',
     relayLimit: 'Auto-reply turn cap',
     relayTurns: (n: number) => `${n} turns`,
     create: 'Start chatting',
@@ -495,6 +507,7 @@ export const ROOM_COPY = defineCopy(
 )
 
 export const RELAY_LIMIT_STEPS = [2, 4, 6, 8, 12] as const
+export const ROOM_NOTIFICATION_OPTIONS: readonly AgentRoomNotificationMode[] = ['all', 'mentions', 'mute'] as const
 
 /** Strips inline Markdown syntax and collapses whitespace into a clean single-line quote preview. */
 export function plainRoomQuoteExcerpt(raw: string, maxChars = 120): string {
@@ -765,8 +778,8 @@ export function splitRoomMentions(
       continue
     }
 
-    // `@用户` / `@User` highlight token representing the human user in room collaboration
-    if (text.startsWith('用户', i + 1)) {
+    // `@用户` / `@User` / `@所有人` / `@all` / `@你` highlight tokens representing the human user in room collaboration
+    if (text.startsWith('用户', i + 1) && isValidUserTokenBoundary(text, i + 3, '用户')) {
       const end = i + 3
       flushPlain(i)
       out.push({ kind: 'user', label: '用户', raw: text.slice(i, end) })
@@ -774,8 +787,37 @@ export function splitRoomMentions(
       i = end - 1
       continue
     }
+    if (text.startsWith('所有人', i + 1) && isValidUserTokenBoundary(text, i + 4, '所有人')) {
+      const end = i + 4
+      flushPlain(i)
+      out.push({ kind: 'user', label: '所有人', raw: text.slice(i, end) })
+      plainStart = end
+      i = end - 1
+      continue
+    }
+    if (text[i + 1] === '你' && isValidUserTokenBoundary(text, i + 2, '你')) {
+      const end = i + 2
+      flushPlain(i)
+      out.push({ kind: 'user', label: '你', raw: text.slice(i, end) })
+      plainStart = end
+      i = end - 1
+      continue
+    }
     if (lower.startsWith('user', i + 1)) {
       const end = i + 5
+      const after = text[end]
+      const continuesWord =
+        after !== undefined && (/[A-Za-z0-9_-]/u.test(after) || (after === '.' && /[A-Za-z0-9]/u.test(text[end + 1] ?? '')))
+      if (!continuesWord) {
+        flushPlain(i)
+        out.push({ kind: 'user', label: text.slice(i + 1, end), raw: text.slice(i, end) })
+        plainStart = end
+        i = end - 1
+        continue
+      }
+    }
+    if (lower.startsWith('all', i + 1)) {
+      const end = i + 4
       const after = text[end]
       const continuesWord =
         after !== undefined && (/[A-Za-z0-9_-]/u.test(after) || (after === '.' && /[A-Za-z0-9]/u.test(text[end + 1] ?? '')))
@@ -799,6 +841,7 @@ function sameRoomMessage(existing: AgentRoomMessage, updated: AgentRoomMessage):
     && existing.status === updated.status
     && existing.liveActivity === updated.liveActivity
     && existing.hasUi === updated.hasUi
+    && existing.mentionsUser === updated.mentionsUser
     && existing.toolCount === updated.toolCount
     && existing.error === updated.error
     && existing.durationMs === updated.durationMs
@@ -1110,6 +1153,8 @@ export function reconcileRoomDetailWithSnapshot(
       || summary.autoRelay !== detail.room.autoRelay
       || summary.relayLimit !== detail.room.relayLimit
       || summary.pausedReason !== detail.room.pausedReason
+      || summary.notifications !== detail.room.notifications
+      || summary.lastMention?.id !== detail.room.lastMention?.id
       || summary.pinnedAt !== detail.room.pinnedAt
       || summary.archived !== detail.room.archived
       || activeSpeakersStamp(summary) !== activeSpeakersStamp(detail.room)

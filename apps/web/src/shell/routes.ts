@@ -50,6 +50,8 @@ export interface ShellRoute {
   roomId?: string
   /** One visit to an approval or question, never persisted with the room. */
   roomDecision?: { sessionId: string; approvalId?: string }
+  /** Ephemeral jump-and-highlight target message (`rmsg_...`) when arriving from a notification, never persisted in URL. */
+  roomFocus?: { messageId: string; seq: number }
   /** 应用: the plugin page that is open (`apps/<pluginId>/<appId>`); absent, the list. */
   app?: AppTarget
 }

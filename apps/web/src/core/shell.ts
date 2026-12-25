@@ -848,6 +848,8 @@ export interface LatchShell {
     subscribe(callback: (sessionId: string, approvalId?: string) => void): () => void
     /** A remote delegation's notification opens its 待办 (with the event to mark read). Absent on older shells. */
     subscribeWorkItem?(callback: (itemId: string, eventId?: string) => void): () => void
+    /** An Agent Chat Room notification opens that room (optionally jumping to a message ID) and marks the event read. */
+    subscribeRoom?(callback: (roomId: string, messageId?: string, eventId?: string) => void): () => void
     /** The finished items unread on this Mac's page (event IDs), which the Dock and the menu bar count. Absent on older shells. */
     unread?(eventIds: string[]): void
     /** 「发送测试通知」: main's own fixed words, after a real press; true only says it was handed to the system. */

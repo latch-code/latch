@@ -11,12 +11,25 @@ import {
   type WheelEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowRightLeft, CornerUpLeft, FolderGit2, GitBranch, Laptop, Pause, Play, RefreshCw, RotateCcw, Square } from 'lucide-react'
+import {
+  ArrowRightLeft,
+  BellOff,
+  CornerUpLeft,
+  FolderGit2,
+  GitBranch,
+  Laptop,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Square,
+} from 'lucide-react'
 import {
   AGENT_ROOM_LIMITS,
   needsOwnWindow,
   type AgentRoomDetail,
   type AgentRoomMessage,
+  type AgentRoomNotificationMode,
   type ComputerSummary,
   type ContextFileOpenTarget,
   type CustomAgentSummary,
@@ -113,6 +126,7 @@ import {
   remoteStatusLabel,
   renameAgentRoom,
   ROOM_COPY,
+  ROOM_NOTIFICATION_OPTIONS,
   roomAgentsOf,
   roomAgentSurfaceKind,
   roomHarnessLabel,
@@ -388,6 +402,7 @@ function RoomSettingsPopoverBody({
   onSwitchProject,
   onToggleWorktree,
   onToggleSyncRemoteReplies,
+  onChangeNotifications,
   onChangeLimit,
   onTogglePause,
   onRequestDelete,
@@ -399,12 +414,14 @@ function RoomSettingsPopoverBody({
   onSwitchProject: (workspaceId: string | null) => void
   onToggleWorktree: (next: boolean) => void
   onToggleSyncRemoteReplies: (next: boolean) => void
+  onChangeNotifications: (mode: AgentRoomNotificationMode) => void
   onChangeLimit: (limit: number) => void
   onTogglePause: () => void
   onRequestDelete: () => void
 }) {
   const close = useLayerClose()
   const room = detail.room
+  const notifyMode: AgentRoomNotificationMode = room.notifications ?? 'all'
   const selectedWorkspace = room.workspaceId ? workspaces.find(w => w.id === room.workspaceId) : undefined
   const gitRepoCount = projectGitFolderCount(selectedWorkspace)
   return (
@@ -490,6 +507,27 @@ function RoomSettingsPopoverBody({
           </label>
         </div>
       )}
+
+      <div className="agent-room-settings-section">
+        <span className="agent-room-settings-label">{ROOM_COPY.notificationsLabel}</span>
+        <div className="agent-room-limit-pills" role="radiogroup" aria-label={ROOM_COPY.notificationsLabel}>
+          {ROOM_NOTIFICATION_OPTIONS.map(option => {
+            const label = option === 'all' ? ROOM_COPY.notifyAll : option === 'mentions' ? ROOM_COPY.notifyMentions : ROOM_COPY.notifyMute
+            return (
+              <button
+                key={option}
+                type="button"
+                role="radio"
+                aria-checked={notifyMode === option}
+                disabled={!canWrite}
+                className="agent-room-limit-pill"
+                onClick={() => onChangeNotifications(option)}>
+                {label}
+              </button>
+            )
+          })}
+        </div>
+      </div>
 
       <div className="agent-room-settings-section">
         <span className="agent-room-settings-label">{ROOM_COPY.relayLimit}</span>
@@ -707,6 +745,7 @@ function sameRoomMessage(a: AgentRoomMessage, b: AgentRoomMessage): boolean {
     && a.replyToId === b.replyToId
     && a.sideSessionId === b.sideSessionId
     && a.hasUi === b.hasUi
+    && a.mentionsUser === b.mentionsUser
     && a.toolCount === b.toolCount
     && a.liveActivity === b.liveActivity
     && a.durationMs === b.durationMs
@@ -1530,7 +1569,9 @@ export function AgentRoomView({
   const snapshotRoom = useMemo(() => snapshot.agentRooms?.find(r => r.id === roomId), [snapshot.agentRooms, roomId])
   useRoomOpenedMark(
     snapshotRoom ?? detail?.room,
-    !missing
+    active !== false
+      && shell.appFocused
+      && !missing
       && !loading
       && !error
       && detail?.room.id === roomId
@@ -1788,6 +1829,24 @@ export function AgentRoomView({
 
   const hasDetail = detail !== undefined
   const detailMatchesRoom = detail?.room.id === roomId
+  const roomFocus = shell.route.entry === 'agents' && shell.route.roomId === roomId ? shell.route.roomFocus : undefined
+  const handledFocusSeqRef = useRef(0)
+  const focusTargetReady = Boolean(
+    roomFocus
+    && detailMatchesRoom
+    && (detail.messages.some(m => m.id === roomFocus.messageId)
+      || (!loading && (!snapshotRoom || detail.room.revision >= snapshotRoom.revision))),
+  )
+  useEffect(() => {
+    if (!active || !roomFocus || !focusTargetReady || handledFocusSeqRef.current === roomFocus.seq) return
+    const seq = roomFocus.seq
+    const messageId = roomFocus.messageId
+    const frame = requestAnimationFrame(() => {
+      handledFocusSeqRef.current = seq
+      handleJumpToMessage(messageId)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [active, roomFocus, focusTargetReady, handleJumpToMessage])
 
   // Pre-paint anchoring ONLY for structural events: room entry/reactivation, loadOlder prepend, and immediate user send.
   useLayoutEffect(() => {
@@ -2265,6 +2324,18 @@ export function AgentRoomView({
       void shell.refresh()
     } catch (cause) {
       if (confirmed) throw new MessageError(errorMessage(cause), { cause })
+      shell.setToast({ text: errorMessage(cause), tone: 'error' })
+    }
+  }
+
+  const updateRoomNotifications = async (mode: AgentRoomNotificationMode) => {
+    const currentMode: AgentRoomNotificationMode = detail?.room.notifications ?? 'all'
+    if (!detail || !canWrite || mode === currentMode) return
+    try {
+      const updated = await patchAgentRoom(api, detail.room.id, { baseRevision: detail.room.revision, notifications: mode })
+      setDetail(updated)
+      void shell.refresh()
+    } catch (cause) {
       shell.setToast({ text: errorMessage(cause), tone: 'error' })
     }
   }
@@ -2808,6 +2879,14 @@ export function AgentRoomView({
                 }}>
                 <VisibleText text={currentRoom.title} />
               </button>
+              {currentRoom.notifications === 'mute' && (
+                <span
+                  className="agent-room-muted-indicator"
+                  title={ROOM_COPY.notificationsMutedHint}
+                  aria-label={ROOM_COPY.notificationsMutedHint}>
+                  <Icon icon={BellOff} size={12} />
+                </span>
+              )}
             </h1>
           )}
           <div className="agent-room-subtitle" data-tone={speakerSubtitle ? 'running' : undefined}>
@@ -2900,6 +2979,7 @@ export function AgentRoomView({
             onSwitchProject={requestSwitchProject}
             onToggleWorktree={requestToggleWorktree}
             onToggleSyncRemoteReplies={next => void toggleSyncRemoteReplies(next)}
+            onChangeNotifications={mode => void updateRoomNotifications(mode)}
             onChangeLimit={limit => void updateRelayLimit(limit)}
             onTogglePause={() => void runControl(currentRoom.autoRelay ? 'pause' : 'resume')}
             onRequestDelete={() => setConfirmDelete(true)}

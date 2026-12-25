@@ -35,6 +35,23 @@ const holdEarlyWorkItem = (_event, itemId, eventId) => {
   if (opened) earlyWorkItem = opened
 }
 ipcRenderer.on('latch:notifications:open-item', holdEarlyWorkItem)
+const ROOM_OPEN_ID = /^rm_[A-Za-z0-9_-]{22}$/
+const ROOM_OPEN_MSG_ID = /^rmsg_[A-Za-z0-9_-]{16,32}$/
+const ROOM_OPEN_EVENT_ID = /^(?:rdy:(?:at|room)|lim:room|err:room|apr|qst|batch):[A-Za-z0-9._:-]{1,300}$/
+const roomOpen = (roomId, messageId, eventId) =>
+  typeof roomId === 'string' && ROOM_OPEN_ID.test(roomId)
+    ? {
+        roomId,
+        messageId: typeof messageId === 'string' && ROOM_OPEN_MSG_ID.test(messageId) ? messageId : undefined,
+        eventId: typeof eventId === 'string' && ROOM_OPEN_EVENT_ID.test(eventId) ? eventId : undefined,
+      }
+    : undefined
+let earlyRoom
+const holdEarlyRoom = (_event, roomId, messageId, eventId) => {
+  const opened = roomOpen(roomId, messageId, eventId)
+  if (opened) earlyRoom = opened
+}
+ipcRenderer.on('latch:notifications:open-room', holdEarlyRoom)
 let earlyRemoteSession
 const holdEarlyRemoteSession = (_event, sessionId, messageId) => {
   if (typeof sessionId === 'string' && SESSION_ID.test(sessionId))
@@ -1972,6 +1989,21 @@ if (!REMOTE)
           earlyWorkItem = undefined
           if (early !== undefined) deliver(early)
           return () => ipcRenderer.removeListener('latch:notifications:open-item', listener)
+        },
+        /** An Agent Chat Room notification was clicked: its room ID, optional message ID, and the event to mark read. */
+        subscribeRoom: callback => {
+          if (typeof callback !== 'function') return () => {}
+          const deliver = opened => callback(opened.roomId, opened.messageId, opened.eventId)
+          const listener = (_event, roomId, messageId, eventId) => {
+            const opened = roomOpen(roomId, messageId, eventId)
+            if (opened) deliver(opened)
+          }
+          ipcRenderer.removeListener('latch:notifications:open-room', holdEarlyRoom)
+          ipcRenderer.on('latch:notifications:open-room', listener)
+          const early = earlyRoom
+          earlyRoom = undefined
+          if (early !== undefined) deliver(early)
+          return () => ipcRenderer.removeListener('latch:notifications:open-room', listener)
         },
       }),
       // Whether this Mac's app showed its first-run flow (onboarding.cjs); main keeps the record, the page only asks.

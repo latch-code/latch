@@ -2,7 +2,7 @@ import { SHELL_COPY } from './copy.ts'
 import { delegatedAttention } from '../agents/DelegatedAttention.tsx'
 import { agentsOverview, OVERVIEW_ROWS } from '../agents/roster.ts'
 import { useLayoutEffect, useRef, useState } from 'react'
-import { CheckCircle2, CircleAlert, Hand } from 'lucide-react'
+import { AtSign, CheckCircle2, CircleAlert, Hand, MessagesSquare } from 'lucide-react'
 import { readsProjectFiles } from '@latch-code/protocol'
 import { errorMessage, MessageError } from '../core/api.ts'
 import { notificationActionLabel, notificationDescription } from '../core/notificationCenter.ts'
@@ -236,9 +236,8 @@ export function Overlays({ shell }: { shell: ShellState }) {
     access,
   } = shell
   const [toast, dropToast] = useShownToast(raisedToast)
-  const toastTask = approvalToast ? snapshot.tasks.find(task => task.id === approvalToast.sessionId) : undefined
-  const toastSpace = toastTask ? spaceOf(toastTask) : undefined
-  // A visible overview decision already points to the original request. Leave the toast for work below the fold.
+  const toastTask = approvalToast?.sessionId ? snapshot.tasks.find(task => task.id === approvalToast.sessionId) : undefined
+  // A visible overview decision already points to the original request. Leave the toast for completed chats & work below the fold.
   const homeDelegated = approvalToast && route.entry === 'agents' ? delegatedAttention(snapshot, shell.stopping) : undefined
   const onAgentsHome =
     route.entry === 'agents'
@@ -248,16 +247,16 @@ export function Overlays({ shell }: { shell: ShellState }) {
     && !route.roomId
     && snapshot.customAgents !== undefined
     && approvalToast !== null
+    && approvalToast.sessionId !== undefined
+    && approvalToast.category === 'decision'
     && (!shell.phone || homeDelegated?.has(approvalToast.sessionId))
-    && ((approvalToast.category === 'ready' && toastSpace === 'agents')
-      || agentsOverview(snapshot.tasks, shell.stopping, homeDelegated, listedAgentMap(snapshot))
-        .attention.slice(0, OVERVIEW_ROWS)
-        .some(task => task.id === approvalToast.sessionId))
-  // While watching an Agent chat room, member backing sessions settle right into the live timeline and approvals render inline.
+    && agentsOverview(snapshot.tasks, shell.stopping, homeDelegated, listedAgentMap(snapshot))
+      .attention.slice(0, OVERVIEW_ROWS)
+      .some(task => task.id === approvalToast.sessionId)
+  // While actively watching a specific Agent chat room, suppress only notifications belonging to THAT open room.
+  const toastRoomId = approvalToast?.roomId ?? toastTask?.roomOf?.roomId
   const onAgentsRoomReady =
-    route.entry === 'agents'
-    && route.roomId !== undefined
-    && (approvalToast?.category === 'ready' || toastTask?.roomOf?.roomId === route.roomId)
+    shell.appFocused && route.entry === 'agents' && route.roomId !== undefined && toastRoomId !== undefined && toastRoomId === route.roomId
   const inlineDecision = useVisibleDecision(approvalToast?.category === 'decision' ? approvalToast.sessionId : undefined)
   // Plugin frames turn inert whenever `.ui-toast` shows; only interrupt a plugin frame for a decision waiting on the person.
   const onAppsNonDecision = route.entry === 'apps' && approvalToast?.category !== 'decision'
@@ -275,30 +274,68 @@ export function Overlays({ shell }: { shell: ShellState }) {
   // Each keeps its words while it fades out, an ordinary one also while a decision takes its place.
   const approval = useLeavingToast(shownApprovalToast)
   const ordinary = useLeavingToast(!shownApprovalToast && toast ? toast : null)
-  const approvalTask = approval.toast ? snapshot.tasks.find(task => task.id === approval.toast?.sessionId) : undefined
-  const approvalSpace = approvalTask ? spaceOf(approvalTask) : undefined
-  const toastWords =
-    approval.toast?.category === 'ready'
-      ? approvalSpace === 'agents'
-        ? SHELL_COPY.otherTopicReady
-        : SHELL_COPY.otherSessionReady
-      : approval.toast?.category === 'problem'
-        ? approvalSpace === 'agents'
-          ? SHELL_COPY.otherTopicFailed
-          : SHELL_COPY.otherSessionFailed
-        : approvalSpace === 'agents'
-          ? SHELL_COPY.otherTopic
-          : SHELL_COPY.otherSession
-  const toastTitle = approval.toast?.sessionTitle || approvalTask?.title
+  const approvalTask = approval.toast?.sessionId ? snapshot.tasks.find(task => task.id === approval.toast?.sessionId) : undefined
+  const approvalRoomId = approval.toast?.roomId ?? approvalTask?.roomOf?.roomId
+  const approvalRoom = approvalRoomId ? snapshot.agentRooms?.find(room => room.id === approvalRoomId) : undefined
+  const approvalSpace = approvalRoomId ? 'agents' : approvalTask ? spaceOf(approvalTask) : undefined
+  const speakerName = approval.toast?.agentName
+  const toastWords = (() => {
+    const item = approval.toast
+    if (!item) return ''
+    if (item.kind === 'room-mention') {
+      return speakerName ? SHELL_COPY.roomMentionBy(speakerName) : SHELL_COPY.roomMention
+    }
+    if (item.kind === 'room-ready') return SHELL_COPY.roomReady
+    if (item.kind === 'room-limit') return SHELL_COPY.roomLimit
+    if (approvalRoomId) {
+      if (item.category === 'problem') return speakerName ? SHELL_COPY.roomFailedBy(speakerName) : SHELL_COPY.roomFailed
+      if (item.category === 'decision') return speakerName ? SHELL_COPY.roomDecisionBy(speakerName) : SHELL_COPY.roomDecision
+      return SHELL_COPY.roomReady
+    }
+    if (item.category === 'ready') {
+      if (approvalSpace === 'agents') {
+        const who = speakerName || (approvalTask?.personal ? item.sessionTitle || approvalTask.title : undefined)
+        return who ? SHELL_COPY.agentReplied(who) : SHELL_COPY.otherTopicReady
+      }
+      return SHELL_COPY.otherSessionReady
+    }
+    if (item.category === 'problem') {
+      return approvalSpace === 'agents' ? SHELL_COPY.otherTopicFailed : SHELL_COPY.otherSessionFailed
+    }
+    return approvalSpace === 'agents' ? SHELL_COPY.otherTopic : SHELL_COPY.otherSession
+  })()
+  const toastTitle = approvalRoom?.title || approval.toast?.sessionTitle || approvalTask?.title
   const toastDetail = approval.toast ? notificationDescription(approval.toast) : ''
-  const toastSubParts = [
-    toastTitle,
-    approval.toast && (approval.toast.endReason || approval.toast.kind !== 'completed') && toastDetail !== toastWords ? toastDetail : '',
-    approval.toast?.projectName,
-  ].filter(Boolean)
+  const hideRedundantTitle = Boolean(
+    !approvalRoomId
+    && approval.toast?.category === 'ready'
+    && approvalSpace === 'agents'
+    && toastTitle
+    && toastWords.startsWith(toastTitle),
+  )
+  const hideRedundantDetail = Boolean(
+    !approval.toast
+    || toastDetail === toastWords
+    || approval.toast.kind === 'room-mention'
+    || approval.toast.kind === 'room-ready'
+    || approval.toast.kind === 'room-limit'
+    || (!approval.toast.endReason && approval.toast.kind === 'completed'),
+  )
+  const toastSubParts = [hideRedundantTitle ? '' : toastTitle, hideRedundantDetail ? '' : toastDetail, approval.toast?.projectName].filter(
+    Boolean,
+  )
   const toastSubtitle = toastSubParts.join(' · ')
   const toastExcerpt = approval.toast?.excerpt
-  const toastGlyph = approval.toast?.category === 'problem' ? CircleAlert : approval.toast?.category === 'ready' ? CheckCircle2 : Hand
+  const toastGlyph =
+    approval.toast?.kind === 'room-mention'
+      ? AtSign
+      : approval.toast?.kind === 'room-ready'
+        ? MessagesSquare
+        : approval.toast?.category === 'problem'
+          ? CircleAlert
+          : approval.toast?.category === 'ready'
+            ? CheckCircle2
+            : Hand
   const extraQueued = Math.max(0, attentionQueueCount - 1)
   const deletionListed = snapshot.tasks.some(task => task.id === deleting?.id)
   return (
@@ -493,14 +530,30 @@ export function Overlays({ shell }: { shell: ShellState }) {
           key={approval.toast.eventId}
           className="toast"
           tone={approval.toast.category === 'problem' ? 'error' : 'neutral'}
-          // A failure elsewhere stays until it is closed or opened, as any failure toast does.
-          duration={approval.toast.category === 'ready' ? 7000 : approval.toast.category === 'problem' ? null : 10_000}
+          // A failure elsewhere stays until it is closed or opened, as any failure toast does; @mentions linger slightly longer.
+          duration={
+            approval.toast.kind === 'room-mention'
+              ? 9000
+              : approval.toast.category === 'ready'
+                ? 7000
+                : approval.toast.category === 'problem'
+                  ? null
+                  : 10_000
+          }
           leaving={approval.leaving}
           onDismiss={() => {
             if (approval.toast) dismissApprovalToast(approval.toast.eventId)
           }}>
-          <div className="attention-toast-content" data-attention-category={approval.toast.category}>
-            <span className="attention-toast-icon" data-category={approval.toast.category} aria-hidden="true">
+          <div
+            className="attention-toast-content"
+            data-attention-category={approval.toast.category}
+            data-attention-kind={approval.toast.kind}
+            data-multiline={toastSubtitle || toastExcerpt ? '' : undefined}>
+            <span
+              className="attention-toast-icon"
+              data-category={approval.toast.category}
+              data-kind={approval.toast.kind}
+              aria-hidden="true">
               <Icon icon={toastGlyph} size={14} />
             </span>
             <span className="attention-toast-text">
@@ -522,16 +575,23 @@ export function Overlays({ shell }: { shell: ShellState }) {
               )}
               <Button
                 size="xs"
-                variant="ghost"
+                variant="secondary"
+                className="attention-toast-cta"
                 onClick={() => {
                   if (!approval.toast) return
                   markNotificationRead(approval.toast.eventId)
-                  const { sessionId, approvalId } = approval.toast
-                  const roomId = approvalTask?.roomOf?.roomId
-                  if (roomId && shell.entries.includes('agents'))
-                    shell.openAgentRoom(roomId, { sessionId, ...(approvalId ? { approvalId } : {}) })
-                  else if (approvalId) shell.openApproval(sessionId, approvalId)
-                  else choose(sessionId)
+                  const { sessionId, approvalId, targetId } = approval.toast
+                  const roomId = approval.toast.roomId ?? approvalTask?.roomOf?.roomId
+                  if (roomId && shell.entries.includes('agents')) {
+                    const decision =
+                      sessionId && approval.toast.category === 'decision' ? { sessionId, ...(approvalId ? { approvalId } : {}) } : undefined
+                    const focusMessageId = !approvalId && targetId?.startsWith('rmsg_') ? targetId : undefined
+                    shell.openAgentRoom(roomId, decision, focusMessageId)
+                  } else if (sessionId && approvalId) {
+                    shell.openApproval(sessionId, approvalId)
+                  } else if (sessionId) {
+                    choose(sessionId)
+                  }
                   dismissApprovalToast(approval.toast.eventId)
                 }}>
                 {notificationActionLabel(approval.toast.category)}

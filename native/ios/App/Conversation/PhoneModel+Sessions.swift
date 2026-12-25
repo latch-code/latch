@@ -781,8 +781,13 @@ extension PhoneModel {
         }
         var seen = Set<String>()
         var targets: [(String, String)] = []
+        var roomTargets = Set<String>()
         for entry in entries where !entry.isActionRequired {
             let id = entry.sessionId
+            if PhoneAgentRooms.validRoomId(id) {
+                roomTargets.insert(id)
+                continue
+            }
             guard let task = tasksById[id] else { continue }
             guard !task["archived"].bool, task["reviewOf"] == .null, task["roomOf"] == .null,
                   task["teamOf"] == .null, task["personal"] == .null else { continue }
@@ -800,10 +805,13 @@ extension PhoneModel {
                 targets.append((id, settle))
             }
         }
-        guard !targets.isEmpty else { return }
+        guard !targets.isEmpty || !roomTargets.isEmpty else { return }
         guard transportReady, hasContentWindow, let workspace else {
             for target in targets where !pendingAttendTargets.contains(where: { $0.sessionId == target.0 && $0.settle == target.1 }) {
                 pendingAttendTargets.append((sessionId: target.0, settle: target.1))
+            }
+            for roomId in roomTargets where !pendingAttendTargets.contains(where: { $0.sessionId == roomId }) {
+                pendingAttendTargets.append((sessionId: roomId, settle: "__room_opened__"))
             }
             if pendingAttendTargets.count > 64 { pendingAttendTargets.removeFirst(pendingAttendTargets.count - 64) }
             return
@@ -812,6 +820,11 @@ extension PhoneModel {
         Task { @MainActor [weak self] in
             for (id, settle) in targets {
                 await workspace.attendOpened(sessionId: id, settle: settle)
+            }
+            if let self {
+                for roomId in roomTargets {
+                    await self.attendAgentRoom(roomId, opened: true)
+                }
             }
             guard let self, self.generation == current, self.transportReady else { return }
             _ = await self.refresh(includeSelectedBody: false)

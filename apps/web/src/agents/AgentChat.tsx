@@ -237,14 +237,17 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
   const opening =
     !hasMentions && !locked && !missing && !confirming && !agent?.workComputer && chat?.state === 'empty' && !pendingHere && !sendingHere
   /** Puts the caret at the end of the input, once what was just filled in is drawn. */
+  const [writeTick, setWriteTick] = useState(0)
   const write = useCallback(() => {
-    requestAnimationFrame(() => {
-      const input = promptInputOf(document.querySelector('.agent-chat-composer .composer-input'))
-      if (!input) return
-      input.focus({ preventScroll: true })
-      input.setSelectionRange(input.value.length, input.value.length)
-    })
+    setWriteTick(tick => tick + 1)
   }, [])
+  useLayoutEffect(() => {
+    if (!writeTick) return
+    const input = promptInputOf(document.querySelector('.agent-chat-composer .composer-input'))
+    if (!input) return
+    input.focus({ preventScroll: true })
+    input.setSelectionRange(input.value.length, input.value.length)
+  }, [writeTick])
   const fill = useCallback(
     (text: string, fromCode?: boolean) => {
       setDraft(previous => (fromCode ? appendCodeQuestion(previous, text) : fillDraft(previous, text)))

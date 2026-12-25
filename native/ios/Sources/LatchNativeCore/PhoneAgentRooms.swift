@@ -233,6 +233,10 @@ public enum PhoneAgentRooms {
         LinkBytes.matches(id, "rmsg_[A-Za-z0-9_-]{16,32}")
     }
 
+    public static func isExecuting(_ room: NativeJSON) -> Bool {
+        room["activeSpeaker"] != .null || !room["activeSpeakers"].array.isEmpty
+    }
+
     public static func detailPath(roomId: String, limit: Int? = nil, before: String? = nil, after: String? = nil) -> String? {
         guard validRoomId(roomId) else { return nil }
         var params: [String] = []

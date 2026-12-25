@@ -106,6 +106,7 @@ function directoryOf(snapshot, hostId, deviceId) {
         status: item.status,
         updatedAt: item.updatedAt,
         ...(validTime(item.lastReplyAt) ? { lastReplyAt: item.lastReplyAt } : {}),
+        ...(validTime(item.lastMentionAt) ? { lastMentionAt: item.lastMentionAt } : {}),
       },
     ]
   })

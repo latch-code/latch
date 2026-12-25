@@ -121,9 +121,13 @@ struct PhoneQuestionReminders: ViewModifier {
 
     private var activeVisibleSession: String? {
         if let drawerSession { return drawerSession }
-        if model.hasContentWindow, !model.workItemsShown, model.reviewTarget == nil,
-           (model.tab == .code || model.tab == .agents) {
-            return model.sessionId
+        if model.hasContentWindow, !model.workItemsShown, model.reviewTarget == nil {
+            if model.tab == .agents, let roomId = model.selectedRoomId {
+                return roomId
+            }
+            if model.tab == .code || model.tab == .agents {
+                return model.sessionId
+            }
         }
         return nil
     }
@@ -205,12 +209,22 @@ struct PhoneQuestionReminders: ViewModifier {
     private func reconcile() {
         let computerId = model.selectedHost?.id
         let privateConfirmed = model.notifiesPrivate
-        var summary = ledger.summary(computer: computerId, snapshot: model.snapshot, privateConfirmed: privateConfirmed)
+        var summary = ledger.summary(
+            computer: computerId,
+            snapshot: model.snapshot,
+            snapshotVersion: model.snapshotVersion,
+            privateConfirmed: privateConfirmed
+        )
         if phase == .active, model.hasLiveSnapshot, let visible = activeVisibleSession {
             let newlyRead = ledger.markSessionRead(visible, in: summary)
             if !newlyRead.isEmpty {
                 model.attendNotifications(entries: newlyRead)
-                summary = ledger.summary(computer: computerId, snapshot: model.snapshot, privateConfirmed: privateConfirmed)
+                summary = ledger.summary(
+                    computer: computerId,
+                    snapshot: model.snapshot,
+                    snapshotVersion: model.snapshotVersion,
+                    privateConfirmed: privateConfirmed
+                )
             }
             push.retractDelivered(forSession: visible, computer: computerId)
         }
@@ -262,6 +276,7 @@ struct PhoneQuestionReminders: ViewModifier {
         let hasLiveSnapshot: Bool
         let questionAttention: PhoneQuestionAttention?
         let sessionId: String?
+        let selectedRoomId: String?
         let tab: PhoneTab
         let hasContentWindow: Bool
         let enabled: Bool
@@ -285,6 +300,7 @@ struct PhoneQuestionReminders: ViewModifier {
             hasLiveSnapshot: model.hasLiveSnapshot,
             questionAttention: model.questionAttention,
             sessionId: model.sessionId,
+            selectedRoomId: model.selectedRoomId,
             tab: model.tab,
             hasContentWindow: model.hasContentWindow,
             enabled: enabled,
@@ -314,7 +330,12 @@ struct PhoneQuestionReminders: ViewModifier {
                 reconcile()
             }
             .onChange(of: badgeSyncKey) { _, _ in
-                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.notifiesPrivate)
+                let summary = ledger.summary(
+                    computer: model.selectedHost?.id,
+                    snapshot: model.snapshot,
+                    snapshotVersion: model.snapshotVersion,
+                    privateConfirmed: model.notifiesPrivate
+                )
                 syncIconBadge(summary)
             }
             .onChange(of: push.hint) { _, _ in publishBanner() }
@@ -360,6 +381,8 @@ struct PhoneQuestionReminders: ViewModifier {
                 title = "实现方案已就绪"
             } else if target.feedKind == "proposal-ready" && count <= 1 {
                 title = "团队分工草案待确认"
+            } else if target.feedKind == "room-limit" {
+                title = "已达连续回应上限"
             } else {
                 title = count > 1 ? "有 \(count) 个审批等你处理" : "有审批等你处理"
             }
@@ -388,18 +411,47 @@ struct PhoneQuestionReminders: ViewModifier {
             )
         case .completed:
             let title: String
+            let icon: String
+            let tint: Color
+            let badgeTag: String?
             switch target.feedKind {
-            case "schedule-result": title = "定时任务已完成"
-            case "team-ready": title = "团队本轮已完成汇总"
-            case "pr-feedback": title = "PR 有新反馈"
-            default: title = "会话已完成"
+            case "room-mention":
+                title = "在聊天室 @ 了你"
+                icon = "at"
+                tint = PhoneTheme.amberIcon
+                badgeTag = "@提及"
+            case "room-ready":
+                title = "聊天室本轮已完成"
+                icon = "bubble.left.and.bubble.right.fill"
+                tint = PhoneTheme.green
+                badgeTag = nil
+            case "schedule-result":
+                title = "定时任务已完成"
+                icon = "checkmark.circle.fill"
+                tint = PhoneTheme.green
+                badgeTag = nil
+            case "team-ready":
+                title = "团队本轮已完成汇总"
+                icon = "checkmark.circle.fill"
+                tint = PhoneTheme.green
+                badgeTag = nil
+            case "pr-feedback":
+                title = "PR 有新反馈"
+                icon = "checkmark.circle.fill"
+                tint = PhoneTheme.green
+                badgeTag = nil
+            default:
+                title = "会话已完成"
+                icon = "checkmark.circle.fill"
+                tint = PhoneTheme.green
+                badgeTag = nil
             }
             return BannerCopy(
-                icon: "checkmark.circle.fill",
-                tint: PhoneTheme.green,
-                badgeTag: nil,
+                icon: icon,
+                tint: tint,
+                badgeTag: badgeTag,
                 title: title,
-                subtitle: subtitle("任务已执行完毕"),
+                subtitle: subtitle(target.feedKind == "room-mention" ? "点击前往查看" : "任务已执行完毕"),
                 actionLabel: "查看",
                 closeLabel: "关闭完成提醒"
             )

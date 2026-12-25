@@ -12,6 +12,7 @@ const COPY = defineCopy(
     question: '有一个问题等你回答。',
     questions: count => `有 ${count} 个问题等你回答。`,
     proposalReady: '团队分工草案已就绪，等你确认。',
+    roomLimit: '聊天室连续自动回应已达上限，等你确认。',
     stuck: '一个会话遇到阻塞，等你处理。',
     failure: '一个会话失败了。',
     loginRequired: '一个会话需要重新登录后才能继续。',
@@ -22,6 +23,8 @@ const COPY = defineCopy(
     unknownOutcomeCount: count => `一个会话中断，有 ${count} 条结果未知待核对。`,
     schedulePaused: '一个定时任务已暂停，需要你检查。',
     completion: '一个会话已完成。',
+    roomMention: '聊天室中有成员 @ 了你。',
+    roomReady: '聊天室本轮讨论已完成。',
     teamReady: '团队本轮工作已完成汇总。',
     scheduleResult: '一个定时任务已完成。',
     prFeedback: '跟进的 PR 有新评审或检查反馈。',
@@ -41,8 +44,11 @@ const COPY = defineCopy(
     statusQuestion: 'Agent 提问',
     statusQuestions: count => `${count} 个待回答`,
     statusProposalReady: '分工待确认',
+    statusRoomLimit: '回应达上限',
     statusStuck: '会话遇阻',
     statusCompleted: '会话已完成',
+    statusRoomMention: '有人 @ 你',
+    statusRoomReady: '聊天室已完成',
     statusTeamReady: '团队已汇总',
     statusScheduleResult: '定时任务已完成',
     statusPrFeedback: 'PR 新反馈',
@@ -55,6 +61,7 @@ const COPY = defineCopy(
     statusUnknownOutcomeCount: count => `${count} 条结果待核对`,
     statusSchedulePaused: '定时任务已暂停',
     problemExcerpt: (status, text) => `${status}：${text}`,
+    speakerExcerpt: (speaker, text) => `${speaker}：${text}`,
     batchTitle: '新提醒',
     batchSummary: parts => `${parts.join(' · ')}，点击查看。`,
     batchDecisions: count => `${count} 个待处理`,
@@ -68,6 +75,7 @@ const COPY = defineCopy(
     question: 'A question needs an answer.',
     questions: count => `${count} questions need your answers.`,
     proposalReady: 'A team proposal is ready for your review.',
+    roomLimit: 'A chat room reached its auto-reply cap and needs you.',
     stuck: 'A session is blocked and needs you.',
     failure: 'A session failed.',
     loginRequired: 'A session needs you to sign in again.',
@@ -78,6 +86,8 @@ const COPY = defineCopy(
     unknownOutcomeCount: count => `A session ended with ${count} unverified actions.`,
     schedulePaused: 'A scheduled run paused and needs attention.',
     completion: 'A session finished.',
+    roomMention: 'Someone mentioned you in a chat room.',
+    roomReady: 'A chat room round finished.',
     teamReady: 'A team round finished.',
     scheduleResult: 'A scheduled run finished.',
     prFeedback: 'A followed PR has new feedback.',
@@ -97,8 +107,11 @@ const COPY = defineCopy(
     statusQuestion: 'Question',
     statusQuestions: count => `${count} questions`,
     statusProposalReady: 'Proposal ready',
+    statusRoomLimit: 'Auto-reply cap',
     statusStuck: 'Blocked',
     statusCompleted: 'Session finished',
+    statusRoomMention: 'Mentioned you',
+    statusRoomReady: 'Chat room finished',
     statusTeamReady: 'Team ready',
     statusScheduleResult: 'Scheduled run finished',
     statusPrFeedback: 'PR feedback',
@@ -111,6 +124,7 @@ const COPY = defineCopy(
     statusUnknownOutcomeCount: count => `${count} unverified`,
     statusSchedulePaused: 'Schedule paused',
     problemExcerpt: (status, text) => `${status}: ${text}`,
+    speakerExcerpt: (speaker, text) => `${speaker}: ${text}`,
     batchTitle: 'New alerts',
     batchSummary: parts => `${parts.join(' · ')}. Click to view.`,
     batchDecisions: count => `${count} waiting`,
@@ -127,8 +141,11 @@ const FEED_KINDS = new Set([
   'plan-approval',
   'question',
   'proposal-ready',
+  'room-limit',
   'stuck',
   'completed',
+  'room-mention',
+  'room-ready',
   'team-ready',
   'schedule-result',
   'pr-feedback',
@@ -141,6 +158,7 @@ const STATEFUL_FEED_KINDS = new Set([
   'plan-approval',
   'question',
   'proposal-ready',
+  'room-limit',
   'stuck',
   'unknown-outcome',
   'failed',
@@ -505,12 +523,26 @@ function dockBadgeCount(snapshot) {
       extra += 1
     }
   }
+  if (validFeed(snapshot?.notifications)) {
+    const activeIds = new Set(snapshot.notifications.activeIds)
+    const openedIds = new Set(
+      snapshot.notifications.items
+        .filter(item => item && typeof item === 'object' && item.opened === true && typeof item.eventId === 'string')
+        .map(item => item.eventId),
+    )
+    for (const id of activeIds) {
+      if (typeof id !== 'string' || openedIds.has(id)) continue
+      if (id.startsWith('lim:room:') || id.startsWith('err:room:')) extra += 1
+    }
+  }
   return live.count + extra
 }
 
 /** A delegation followed on a work computer (`rwa:`, `rwd:`, `rwf:` from the Host) has no session here. */
 const REMOTE_WORK_EVENT = /^rw[adf]:/u
 const WORK_ITEM_ID = /^itm_[A-Za-z0-9_-]{22}$/u
+const ROOM_ID = /^rm_[A-Za-z0-9_-]{22}$/u
+const ROOM_MSG_ID = /^rmsg_[A-Za-z0-9_-]{16,32}$/u
 
 /**
  * The 待办 a remote delegation's banner opens, as its row in the notification center does (`remoteWorkItemOf` in the
@@ -538,8 +570,14 @@ function feedBody(item) {
       return Number.isSafeInteger(item.questionCount) && item.questionCount > 1 ? COPY.questions(item.questionCount) : COPY.question
     case 'proposal-ready':
       return COPY.proposalReady
+    case 'room-limit':
+      return COPY.roomLimit
     case 'stuck':
       return COPY.stuck
+    case 'room-mention':
+      return COPY.roomMention
+    case 'room-ready':
+      return COPY.roomReady
     case 'team-ready':
       return COPY.teamReady
     case 'schedule-result':
@@ -575,8 +613,14 @@ function feedStatusLabel(item) {
         : COPY.statusQuestion
     case 'proposal-ready':
       return COPY.statusProposalReady
+    case 'room-limit':
+      return COPY.statusRoomLimit
     case 'stuck':
       return COPY.statusStuck
+    case 'room-mention':
+      return COPY.statusRoomMention
+    case 'room-ready':
+      return COPY.statusRoomReady
     case 'team-ready':
       return COPY.statusTeamReady
     case 'schedule-result':
@@ -688,11 +732,11 @@ function createNotifications(options) {
       )
     }
   }
-  const storeHandle = (sourceKey, eventId, handle, { sessionId, stateful, category }) => {
+  const storeHandle = (sourceKey, eventId, handle, { sessionId, roomId, stateful, category }) => {
     if (!handle || typeof handle.close !== 'function') return
     const key = `${sourceKey}\u0000${eventId}`
     activeHandles.get(key)?.handle.close()
-    activeHandles.set(key, { sessionId, stateful, category, handle })
+    activeHandles.set(key, { sessionId, roomId, stateful, category, handle })
     if (activeHandles.size > 256) {
       const first = activeHandles.keys().next().value
       if (first !== undefined) activeHandles.delete(first)
@@ -763,6 +807,19 @@ function createNotifications(options) {
       }
     }
   }
+  const retractRoom = (sourceKey, roomId) => {
+    if (typeof roomId !== 'string' || !ROOM_ID.test(roomId)) return
+    const prefix = `${sourceKey}\u0000`
+    for (const [key, entry] of activeHandles) {
+      if (!key.startsWith(prefix) || entry.roomId !== roomId) continue
+      activeHandles.delete(key)
+      try {
+        entry.handle.close()
+      } catch {
+        /* Closing an already-dismissed OS notification is a no-op. */
+      }
+    }
+  }
   const actionTextFor = category =>
     category === 'decision' ? COPY.actionHandle : category === 'problem' ? COPY.actionInspect : COPY.actionView
   const showFormatted = (source, sessionTitle, body, sessionId, eventId, meta = {}) => {
@@ -773,15 +830,23 @@ function createNotifications(options) {
         : meta.statusTitle || COPY.statusCompleted
     const title = source.name ? `${source.name} · ${named}` : named
     const validSession = typeof sessionId === 'string' && SESSION_ID.test(sessionId) ? sessionId : undefined
+    const validRoom = typeof meta.roomId === 'string' && ROOM_ID.test(meta.roomId) ? meta.roomId : undefined
+    const validRoomMessage = typeof meta.roomMessageId === 'string' && ROOM_MSG_ID.test(meta.roomMessageId) ? meta.roomMessageId : undefined
     const validTarget = typeof meta.targetId === 'string' && SESSION_ID.test(meta.targetId) ? meta.targetId : undefined
-    const workItem = !validSession && typeof meta.itemId === 'string' && WORK_ITEM_ID.test(meta.itemId) ? meta.itemId : undefined
+    const workItem =
+      !validSession && !validRoom && typeof meta.itemId === 'string' && WORK_ITEM_ID.test(meta.itemId) ? meta.itemId : undefined
     const payload = {
       title,
       body,
       ...(meta.category ? { actionText: actionTextFor(meta.category), closeText: COPY.dismissAction } : {}),
       ...(!state.preferences.sound ? { silent: true } : {}),
       onClick: () => {
-        if (validSession) {
+        if (validRoom && source.openRoom && (!validSession || meta.category !== 'decision' || meta.kind === 'room-limit')) {
+          const readEventId = meta.readId ?? eventId
+          if (eventId) retractEvent(source.key, eventId)
+          retractRoom(source.key, validRoom)
+          source.openRoom(validRoom, validRoomMessage, readEventId)
+        } else if (validSession) {
           retractSession(source.key, validSession)
           if (validTarget) source.open(validSession, validTarget)
           else source.open(validSession)
@@ -795,7 +860,12 @@ function createNotifications(options) {
     const handle = options.show(payload)
     if (meta.category === 'decision' || meta.category === 'problem') options.bounce?.()
     if (eventId)
-      storeHandle(source.key, eventId, handle, { sessionId: validSession, stateful: meta.stateful === true, category: meta.category })
+      storeHandle(source.key, eventId, handle, {
+        sessionId: validSession,
+        roomId: validRoom,
+        stateful: meta.stateful === true,
+        category: meta.category,
+      })
   }
   const notifyLegacy = (source, task, kind, silenced, eventId) => {
     if (silenced(task, kind)) return
@@ -882,9 +952,10 @@ function createNotifications(options) {
       )
         continue
       if (item.opened === true) continue
+      const validRoomId = typeof item.roomId === 'string' && ROOM_ID.test(item.roomId) ? item.roomId : undefined
       if (typeof item.sessionId === 'string') {
         if (reviewTaskIds.has(item.sessionId)) continue
-        if (roomTaskIds.has(item.sessionId) && (item.category !== 'decision' || item.kind === 'stuck')) continue
+        if (!validRoomId && roomTaskIds.has(item.sessionId) && (item.category !== 'decision' || item.kind === 'stuck')) continue
       }
       const stateful = STATEFUL_FEED_KINDS.has(item.kind)
       const activeTracked = stateful || ACTIVE_TRACKED_READY.test(item.eventId)
@@ -898,12 +969,18 @@ function createNotifications(options) {
         continue
       await ensureOptIn(source.key)
       const setting = item.category === 'decision' ? 'approval' : item.category === 'problem' ? 'failure' : 'completion'
-      const burstKey = `${source.key}\u0000${item.sessionId ?? item.eventId}\u0000${item.category}`
+      const preferenceEnabled =
+        item.kind === 'room-mention'
+          ? Boolean(state.preferences.completion || state.preferences.approval)
+          : Boolean(state.preferences[setting])
+      const burstTarget = validRoomId ?? item.sessionId ?? item.eventId
+      const burstScope = item.kind === 'room-mention' ? item.eventId : item.category
+      const burstKey = `${source.key}\u0000${burstTarget}\u0000${burstScope}`
       if (
         closed
         || isSourceFocused(source.key)
         || !options.supported()
-        || !state.preferences[setting]
+        || !preferenceEnabled
         || now() - (last.get(burstKey) ?? -Infinity) < BURST_WINDOW_MS
       )
         continue
@@ -929,12 +1006,16 @@ function createNotifications(options) {
       if (ready > 0) parts.push(COPY.batchReady(ready))
       const top = primary.item
       const targetId = top.kind === 'approval' || top.kind === 'plan-approval' ? top.targetId : undefined
+      const topRoomId = typeof top.roomId === 'string' && ROOM_ID.test(top.roomId) ? top.roomId : undefined
+      const topRoomMessageId = topRoomId && typeof top.targetId === 'string' && ROOM_MSG_ID.test(top.targetId) ? top.targetId : undefined
       const batchItem = remoteWorkItemOf(top)
       showFormatted(source, undefined, COPY.batchSummary(parts), top.sessionId, `batch:${source.key}:${feed.sequence}`, {
         fixedTitle: COPY.batchTitle,
         stateful: false,
         category: top.category,
+        kind: top.kind,
         targetId,
+        ...(topRoomId ? { roomId: topRoomId, readId: top.eventId, ...(topRoomMessageId ? { roomMessageId: topRoomMessageId } : {}) } : {}),
         ...(batchItem ? { itemId: batchItem, readId: top.eventId } : {}),
       })
       return
@@ -942,12 +1023,17 @@ function createNotifications(options) {
     for (const { item, stateful, burstKey } of eligible) {
       recordLast(burstKey, now())
       const targetId = item.kind === 'approval' || item.kind === 'plan-approval' ? item.targetId : undefined
+      const validRoomId = typeof item.roomId === 'string' && ROOM_ID.test(item.roomId) ? item.roomId : undefined
+      const roomMessageId = validRoomId && typeof item.targetId === 'string' && ROOM_MSG_ID.test(item.targetId) ? item.targetId : undefined
       const workItem = remoteWorkItemOf(item)
-      const isRemoteDelegation = REMOTE_WORK_EVENT.test(item.eventId) && !item.sessionId
+      const isRemoteDelegation = REMOTE_WORK_EVENT.test(item.eventId) && !item.sessionId && !validRoomId
       const statusTitle = feedStatusLabel(item)
       // Show the sanitized latest reply / question excerpt as the banner body ONLY when session titles/previews are
       // explicitly enabled (`title: true`). Prefix problem items so failures are never mistaken for completions.
-      const excerpt = state.preferences.title && !isRemoteDelegation ? attentionExcerpt(item.excerpt) : ''
+      const rawExcerpt = state.preferences.title && !isRemoteDelegation ? attentionExcerpt(item.excerpt) : ''
+      const speaker =
+        rawExcerpt && validRoomId && (item.kind === 'room-mention' || item.kind === 'room-ready') ? attentionTitle(item.agentName, 40) : ''
+      const excerpt = speaker ? attentionExcerpt(COPY.speakerExcerpt(speaker, rawExcerpt)) : rawExcerpt
       const body = excerpt
         ? item.category === 'problem'
           ? attentionExcerpt(COPY.problemExcerpt(statusTitle, excerpt))
@@ -956,8 +1042,10 @@ function createNotifications(options) {
       showFormatted(source, item.sessionTitle, body, item.sessionId, item.eventId, {
         stateful,
         category: item.category,
+        kind: item.kind,
         statusTitle,
         targetId,
+        ...(validRoomId ? { roomId: validRoomId, ...(roomMessageId ? { roomMessageId } : {}) } : {}),
         ...(workItem ? { itemId: workItem, readId: item.eventId } : {}),
       })
     }
@@ -1068,6 +1156,7 @@ function createNotifications(options) {
       )
     },
     retractSession,
+    retractRoom,
     noteResume() {
       last.clear()
     },
@@ -1108,6 +1197,7 @@ function createNotifications(options) {
           const localSource = {
             key: 'local',
             open: (id, targetId) => (targetId ? options.open(id, targetId) : options.open(id)),
+            ...(options.openRoom ? { openRoom: (roomId, messageId, eventId) => options.openRoom(roomId, messageId, eventId) } : {}),
             ...(options.openItem ? { openItem: (itemId, eventId) => options.openItem(itemId, eventId) } : {}),
           }
           // Set before anything waits, so a `clearLocal` meanwhile is not undone.
@@ -1141,6 +1231,7 @@ function createNotifications(options) {
           hostId,
           name: shown,
           open: id => options.openRemote?.(hostId, id),
+          ...(options.openRemoteRoom ? { openRoom: roomId => options.openRemoteRoom(hostId, roomId) } : {}),
         }
         options.onSnapshot?.(remoteSource, snapshot)
         await observe(remoteSource, snapshot)

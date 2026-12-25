@@ -1108,4 +1108,198 @@ describe('notification center model', () => {
     })
     expect(codeHit?.roomId).toBeUndefined()
   })
+
+  it('prioritizes unread room-mention entries, hydrates room limit/failure states, routes browser room clicks, and preserves remote unread ready items', async () => {
+    const summary = buildNotificationCenter(
+      {
+        tasks: [],
+        approvals: [],
+        agentRooms: [
+          {
+            id: 'rm_hydration',
+            title: '联调室',
+            memberIds: ['agt_1'],
+            autoRelay: false,
+            pausedReason: 'relay-limit',
+            relayLimit: 4,
+            consecutiveBotTurns: 4,
+            messageCount: 5,
+            revision: 3,
+            createdAt: '2026-12-25T09:00:00.000Z',
+            updatedAt: '2026-12-25T09:10:00.000Z',
+          },
+        ],
+        notifications: {
+          sequence: 2,
+          activeIds: ['rdy:room:rm_other:rmsg_done', 'rdy:at:rm_mention:rmsg_at'],
+          items: [
+            {
+              seq: 1,
+              eventId: 'rdy:room:rm_other:rmsg_done',
+              category: 'ready',
+              kind: 'room-ready',
+              at: '2026-12-25T09:12:00.000Z',
+              active: true,
+              roomId: 'rm_other',
+              targetId: 'rmsg_done',
+              sessionTitle: '前端评审室',
+              agentName: '前端助手',
+              excerpt: '本轮静态检查全部通过。',
+            },
+            {
+              seq: 2,
+              eventId: 'rdy:at:rm_mention:rmsg_at',
+              category: 'ready',
+              kind: 'room-mention',
+              at: '2026-12-25T09:11:00.000Z',
+              active: true,
+              roomId: 'rm_mention',
+              targetId: 'rmsg_at',
+              sessionTitle: '支付架构室',
+              agentName: '架构师',
+              excerpt: '@用户 请确认灰度比例。',
+            },
+          ],
+        },
+      },
+      { ledger: emptyNotificationLedger(), isSessionUnread: () => false },
+    )
+
+    // Order: action-required `lim:live:rm_hydration:3` first, then unread `room-mention` ahead of newer ordinary `room-ready`!
+    expect(summary.entries.map(e => e.eventId)).toEqual([
+      'lim:live:rm_hydration:3',
+      'rdy:at:rm_mention:rmsg_at',
+      'rdy:room:rm_other:rmsg_done',
+    ])
+    expect(summary.decisionCount).toBe(1)
+    expect(summary.readyUnreadCount).toBe(2)
+    expect(summary.entries[1]?.agentName).toBe('架构师')
+    expect(notificationDescription(summary.entries[1]!)).toBe('在聊天室中 @ 了你')
+
+    // Browser notification suppresses only when actively focused on THAT visibleRoomId, and routes clicks to `subscribeRoom`.
+    const validRoomId = `rm_${'m'.repeat(22)}`
+    const validMsg1 = `rmsg_${'1'.repeat(18)}`
+    const validMsg2 = `rmsg_${'2'.repeat(18)}`
+    const harness = createHarness('granted')
+    const browserCtrl = createBrowserNotifications('latch.test.room.notif', harness.env)
+    const clickedRooms: Array<{ roomId: string; targetId?: string; eventId?: string }> = []
+    browserCtrl.subscribeRoom((roomId, targetId, eventId) => {
+      clickedRooms.push({ roomId, ...(targetId ? { targetId } : {}), ...(eventId ? { eventId } : {}) })
+    })
+    await browserCtrl.set({ approval: true, completion: true, failure: true, title: true, sound: true })
+    browserCtrl.observe({ instanceId: 'h1', notifications: { sequence: 0, activeIds: [], items: [] } }, { appFocused: true })
+
+    // Focused on `validRoomId` -> suppressed.
+    browserCtrl.observe(
+      {
+        instanceId: 'h1',
+        notifications: {
+          sequence: 1,
+          activeIds: [`rdy:at:${validRoomId}:${validMsg1}`],
+          items: [
+            {
+              seq: 1,
+              eventId: `rdy:at:${validRoomId}:${validMsg1}`,
+              category: 'ready',
+              kind: 'room-mention',
+              at: '2026-12-25T09:15:00.000Z',
+              active: true,
+              roomId: validRoomId,
+              targetId: validMsg1,
+              sessionTitle: '支付架构室',
+              agentName: '架构师',
+              excerpt: '@用户 第一条',
+            },
+          ],
+        },
+      },
+      { appFocused: true, visibleRoomId: validRoomId },
+    )
+    expect(harness.shown).toHaveLength(0)
+
+    // Unfocused (`appFocused: false`) even while `visibleRoomId` is `validRoomId` -> fires browser notification and routes click!
+    browserCtrl.observe(
+      {
+        instanceId: 'h1',
+        notifications: {
+          sequence: 2,
+          activeIds: [`rdy:at:${validRoomId}:${validMsg2}`],
+          items: [
+            {
+              seq: 2,
+              eventId: `rdy:at:${validRoomId}:${validMsg2}`,
+              category: 'ready',
+              kind: 'room-mention',
+              at: '2026-12-25T09:16:00.000Z',
+              active: true,
+              roomId: validRoomId,
+              targetId: validMsg2,
+              sessionTitle: '支付架构室',
+              agentName: '架构师',
+              excerpt: '@用户 第二条后台提及',
+            },
+          ],
+        },
+      },
+      { appFocused: false, visibleRoomId: validRoomId },
+    )
+    expect(harness.shown).toHaveLength(1)
+    expect(harness.shown[0]).toMatchObject({
+      title: '支付架构室',
+      body: '架构师：@用户 第二条后台提及',
+    })
+    harness.shown[0]!.click()
+    expect(clickedRooms).toEqual([{ roomId: validRoomId, targetId: validMsg2, eventId: `rdy:at:${validRoomId}:${validMsg2}` }])
+
+    // Remote computer active `rdy:` notification stays unread in `mergeRemoteNotifications` until acknowledged!
+    const localHostId = 'a'.repeat(52)
+    const remoteHostId = 'b'.repeat(52)
+    const remoteLiveSnap = {
+      tasks: [
+        makeTask({
+          id: 'ses_remote_agent_dm',
+          title: '远端研究员',
+          status: 'idle',
+          runOutcome: 'completed',
+          agent: { customAgentId: 'agt_r1' },
+          updatedAt: '2026-12-25T09:20:00.000Z',
+        }),
+      ],
+      approvals: [],
+      notifications: {
+        sequence: 1,
+        activeIds: ['rdy:ses_remote_agent_dm:run-1'],
+        items: [
+          {
+            seq: 1,
+            eventId: 'rdy:ses_remote_agent_dm:run-1',
+            category: 'ready' as const,
+            kind: 'completed' as const,
+            at: '2026-12-25T09:20:00.000Z',
+            active: true,
+            sessionId: 'ses_remote_agent_dm',
+            sessionTitle: '远端研究员',
+          },
+        ],
+      },
+    }
+    const mergedUnread = mergeRemoteNotifications(
+      buildNotificationCenter({ tasks: [], approvals: [] }, { ledger: emptyNotificationLedger(), isSessionUnread: () => false }),
+      {
+        localHostId,
+        computers: [
+          { hostId: localHostId, name: 'mac', local: true, state: 'online' },
+          { hostId: remoteHostId, name: 'cloudbox', local: false, state: 'online' },
+        ],
+        liveSnapshots: new Map([[remoteHostId, remoteLiveSnap as never]]),
+        ledger: emptyNotificationLedger(),
+      },
+    )
+    expect(mergedUnread.readyUnreadCount).toBe(1)
+    expect(mergedUnread.entries[0]).toMatchObject({
+      hostId: remoteHostId,
+      sessionId: 'ses_remote_agent_dm',
+      unread: true,
+    })
+  })
 })

@@ -528,6 +528,13 @@
     font-size: inherit;
     line-height: inherit;
   }
+  .agent-room-muted-indicator {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    margin-inline-start: var(--sp-6);
+    color: var(--muted);
+  }
   .agent-room-paused-pill {
     display: inline-flex;
     align-items: center;

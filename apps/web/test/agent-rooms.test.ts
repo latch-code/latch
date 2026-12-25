@@ -1518,4 +1518,73 @@ describe('agent rooms web model', () => {
     })
     expect(healedAfterSpeakerDrop.messages[1]?.status).toBe('unknown')
   })
+
+  it('highlights @用户 / @你 / @所有人 / @all mention chips and surfaces unreadMention & mute state in unified IM feed', async () => {
+    const { activeChatReplyAt, buildUnifiedChats } = await import('../src/agents/unifiedFeed.ts')
+    const agent = {
+      id: 'agt_1',
+      name: 'UserHelper',
+      harnessId: 'standard',
+      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'pine' },
+    } as unknown as CustomAgentSummary
+
+    const chips = splitRoomMentions('请 @UserHelper 先跑，再请 @用户、@你、@所有人 和 @all 确认（忽略 @你们 @你好 dev@user.com）', [agent])
+    const userLabels = chips.filter(c => c.kind === 'user').map(c => c.label)
+    expect(userLabels).toEqual(['用户', '你', '所有人', 'all'])
+    expect(chips.some(c => c.kind === 'agent' && c.agent.id === 'agt_1')).toBe(true)
+
+    const mentionedRoom = makeRoom({
+      id: 'rm_at_feed',
+      title: '告警评审室',
+      notifications: 'mute',
+      pinnedAt: '2026-12-25T08:00:00.000Z',
+      lastMessage: {
+        id: 'rmsg_later',
+        at: '2026-12-25T10:05:00.000Z',
+        authorKind: 'agent',
+        authorAgentId: 'agt_1',
+        authorName: 'UserHelper',
+        preview: '后续补充说明',
+      },
+      lastMention: {
+        id: 'rmsg_at_1',
+        at: '2026-12-25T10:02:00.000Z',
+        authorAgentId: 'agt_1',
+        authorName: 'UserHelper',
+      },
+    })
+
+    const unseen = buildUnifiedChats({
+      snapshot: { customAgents: [agent], agentChats: {}, agentRooms: [mentionedRoom] },
+      rows: [],
+      rooms: [mentionedRoom],
+      frozen: false,
+      optimisticPins: {},
+      seenMap: {},
+      seenBaseline: '2026-12-25T09:00:00.000Z',
+    })
+    expect(unseen.feed[0]).toMatchObject({
+      key: 'room:rm_at_feed',
+      unread: true,
+      unreadMention: true,
+      muted: true,
+    })
+
+    const replyStamp = activeChatReplyAt({ agentChats: {}, customAgents: [agent] }, [mentionedRoom], 'room:rm_at_feed')
+    expect(replyStamp).toBe('2026-12-25T10:05:00.000Z')
+    const afterSeen = buildUnifiedChats({
+      snapshot: { customAgents: [agent], agentChats: {}, agentRooms: [mentionedRoom] },
+      rows: [],
+      rooms: [mentionedRoom],
+      frozen: false,
+      optimisticPins: {},
+      seenMap: { 'room:rm_at_feed': replyStamp! },
+      seenBaseline: '2026-12-25T09:00:00.000Z',
+    })
+    expect(afterSeen.feed[0]).toMatchObject({
+      key: 'room:rm_at_feed',
+      unread: false,
+    })
+    expect(afterSeen.feed[0]?.unreadMention).toBeUndefined()
+  })
 })

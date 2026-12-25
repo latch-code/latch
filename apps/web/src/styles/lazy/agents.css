@@ -5470,7 +5470,8 @@
     border-radius: var(--r-full);
     background: var(--ink);
   }
-  .unified-pin-dot[data-tone='waiting'] {
+  .unified-pin-dot[data-tone='waiting'],
+  .unified-pin-dot[data-tone='mention'] {
     background: var(--amber);
   }
   .unified-pin-dot[data-tone='failed'] {
@@ -5478,6 +5479,9 @@
   }
   .unified-pin-dot[data-tone='running'] {
     background: var(--work-running);
+  }
+  .unified-pin-dot[data-tone='muted'] {
+    background: var(--faint);
   }
   .unified-pin-label {
     display: block;
@@ -5747,12 +5751,29 @@
     color: var(--ink-2);
     font-weight: 400;
   }
+  .unified-im-mention-tag {
+    margin-inline-end: var(--sp-4);
+    color: var(--amber);
+    font-weight: 500;
+  }
+  .unified-im-muted {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    color: var(--faint);
+  }
   .unified-im-unread {
     flex-shrink: 0;
     width: 7px;
     height: 7px;
     border-radius: var(--r-full);
     background: var(--ink);
+  }
+  .unified-im-unread[data-mention] {
+    background: var(--amber);
+  }
+  .unified-im-unread[data-muted] {
+    background: var(--faint);
   }
   .agent-roster:not([data-page]) .unified-im-more {
     align-self: start;

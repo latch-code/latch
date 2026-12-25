@@ -269,7 +269,9 @@ export interface SessionSelectionIntent {
 }
 
 export interface AttentionToast {
-  sessionId: string
+  sessionId?: string
+  roomId?: string
+  targetId?: string
   eventId: string
   category: NotificationCategory
   kind: NotificationKind
@@ -284,18 +286,21 @@ export interface AttentionToast {
   excerpt?: string
 }
 
-const CATEGORY_RANK: Record<NotificationCategory, number> = {
-  decision: 3,
-  problem: 2,
-  ready: 1,
+function toastPriority(item: Pick<AttentionToast, 'category' | 'kind'>): number {
+  if (item.category === 'decision') return 4
+  if (item.category === 'problem') return 3
+  if (item.kind === 'room-mention') return 2
+  return 1
 }
 
 const MAX_ATTENTION_QUEUE = 6
 
 function toAttentionToast(item: HostNotificationItem): AttentionToast | undefined {
-  if (!item.sessionId) return undefined
+  if (!item.sessionId && !item.roomId) return undefined
   return {
-    sessionId: item.sessionId,
+    ...(item.sessionId ? { sessionId: item.sessionId } : {}),
+    ...(item.roomId ? { roomId: item.roomId } : {}),
+    ...(item.targetId ? { targetId: item.targetId } : {}),
     eventId: item.eventId,
     category: item.category,
     kind: item.kind,
@@ -315,17 +320,22 @@ function mergeAttentionQueue(
   existing: readonly AttentionToast[],
   fresh: readonly HostNotificationItem[],
   visibleSessionId: string | null,
+  visibleRoomId: string | null,
 ): AttentionToast[] {
   const byId = new Map<string, AttentionToast>()
   for (const item of existing) {
-    if (item.sessionId !== visibleSessionId) byId.set(item.eventId, item)
+    if (visibleRoomId && item.roomId === visibleRoomId) continue
+    if (!item.roomId && visibleSessionId && item.sessionId === visibleSessionId) continue
+    byId.set(item.eventId, item)
   }
   for (const item of fresh) {
-    if (!item.sessionId || item.sessionId === visibleSessionId) continue
+    if (!item.sessionId && !item.roomId) continue
+    if (visibleRoomId && item.roomId === visibleRoomId) continue
+    if (!item.roomId && visibleSessionId && item.sessionId === visibleSessionId) continue
     const toast = toAttentionToast(item)
     if (toast) byId.set(toast.eventId, toast)
   }
-  return [...byId.values()].toSorted((a, b) => CATEGORY_RANK[b.category] - CATEGORY_RANK[a.category]).slice(0, MAX_ATTENTION_QUEUE)
+  return [...byId.values()].toSorted((a, b) => toastPriority(b) - toastPriority(a)).slice(0, MAX_ATTENTION_QUEUE)
 }
 
 const without = <T>(set: ReadonlySet<T>, value: T): ReadonlySet<T> => {
@@ -343,6 +353,8 @@ export function useSessionController({
   snapshot,
   inputTarget = 'session',
   inFront = true,
+  appFocused = true,
+  visibleRoomId = null,
   onStage = true,
   board,
   atStart,
@@ -357,13 +369,17 @@ export function useSessionController({
   inputTarget?: 'session' | 'new'
   /** Whether `selectedId` is actually shown in front (not covered by 新会话, 应用, 我的 Agent, 看板 or 设置). */
   inFront?: boolean
+  /** Whether the Latch window/document currently holds keyboard/application focus. */
+  appFocused?: boolean
+  /** The Agent Chat Room currently displayed in front, if any. */
+  visibleRoomId?: string | null
   /** Whether this controller's workbench is the one on the window's stage: only that one names the window and takes its keys. */
   onStage?: boolean
   board: boolean
   atStart: () => boolean
   /** Runs as the selection changes, for what the shell keeps per open session. */
   onBeforeSelect: (id: string | null) => void
-  onRoomSelect: (roomId: string, decision: { sessionId: string; approvalId?: string }) => void
+  onRoomSelect: (roomId: string, decision?: { sessionId: string; approvalId?: string }, focusMessageId?: string) => void
   onMarkUnread: (sessionId: string) => void
   /** A message went out from this page and its session is now the open one. */
   onForegroundSent: () => void
@@ -1319,13 +1335,13 @@ export function useSessionController({
     document.addEventListener('visibilitychange', sync)
     return () => document.removeEventListener('visibilitychange', sync)
   }, [])
-  // Per-device read markers; the selected session is marked read only while actively shown in a visible tab.
+  // Per-device read markers; the selected session is marked read only while actively focused in a visible tab.
   const { seen, seenKey, setSeen, unread } = useReadMarkers(
     origin,
     snapshot.device.id,
     snapshot.tasks,
     current?.summary,
-    inFront && pageVisible,
+    inFront && pageVisible && appFocused,
   )
   const ledgerKey = notificationLedgerKey(api, snapshot.device.id)
   const [notificationLedger, setNotificationLedger] = useState<NotificationLedgerState>(() => readNotificationLedger(ledgerKey))
@@ -1605,7 +1621,10 @@ export function useSessionController({
   }
 
   const visibleSessionId = inFront ? selectedId : null
+  const focusedSessionId = appFocused ? visibleSessionId : null
+  const focusedRoomId = appFocused ? visibleRoomId : null
   const attendedProblemSent = useRef(new Set<string>())
+  const attendedRoomSent = useRef(new Set<string>())
   const canAttendOpened = harness.connection === 'connected' && (access.legacy || access.scopes.has('view'))
   /**
    * Syncs `POST /tasks/:id/attend { opened: true }` to the Host when acknowledging or clearing failed/abnormally-interrupted
@@ -1638,6 +1657,49 @@ export function useSessionController({
   const attendProblemTasks = useStableCallback((tasksToAttend: readonly TaskSummary[], shouldRefresh: boolean) => {
     attendSettledTasks(tasksToAttend, shouldRefresh, false)
   })
+  const attendRoomNotifications = useStableCallback(
+    (
+      itemsToAttend: readonly {
+        roomId: string
+        stamp: string
+        opened?: boolean
+        messageIds?: readonly string[]
+        upToMessageId?: string
+      }[],
+      shouldRefresh: boolean,
+    ) => {
+      if (!canAttendOpened || !itemsToAttend.length) return
+      const requests: Promise<boolean>[] = []
+      const seenKeys = new Set<string>()
+      for (const { roomId, stamp, opened, messageIds, upToMessageId } of itemsToAttend) {
+        const key = `${roomId}\n${stamp}`
+        if (seenKeys.has(key) || attendedRoomSent.current.has(key)) continue
+        seenKeys.add(key)
+        attendedRoomSent.current.add(key)
+        const body: { opened?: boolean; messageIds?: readonly string[]; upToMessageId?: string } = {
+          ...(opened !== undefined ? { opened } : {}),
+          ...(messageIds?.length ? { messageIds } : {}),
+          ...(upToMessageId ? { upToMessageId } : {}),
+        }
+        requests.push(
+          api(`agent-rooms/${encodeURIComponent(roomId)}/attend`, {
+            method: 'POST',
+            body,
+          })
+            .then(() => true)
+            .catch(() => {
+              attendedRoomSent.current.delete(key)
+              return false
+            }),
+        )
+      }
+      // Host `/attend` broadcasts a coalesced `refresh` SSE frame when state changes; only pull an explicit snapshot if degraded.
+      if (!requests.length || !shouldRefresh || harness.connection === 'connected') return
+      void Promise.all(requests).then(results => {
+        if (results.some(Boolean)) void refresh()
+      })
+    },
+  )
   // Heal any previously-dismissed or locally-read failed session whose Host board/notification state is still open,
   // so upgrading clients immediately drop stale Dock/Tray/Title counts without requiring the user to hunt down the session.
   useEffect(() => {
@@ -1651,7 +1713,7 @@ export function useSessionController({
       const failedSettle = openedSettle(task)
       if (failedSettle && clearedIds.has(`err:${task.id}:${failedSettle}`)) {
         // When this failed session is actively visible in front, `ConversationView`'s `useOpenedMark` already attends it.
-        if (!(task.id === visibleSessionId && pageVisible)) stale.push(task)
+        if (!(task.id === focusedSessionId && pageVisible)) stale.push(task)
         continue
       }
       const interruptSettle = problemOpenedSettle(task)
@@ -1660,12 +1722,12 @@ export function useSessionController({
       }
     }
     if (stale.length) attendProblemTasks(stale, false)
-  }, [canAttendOpened, snapshot.tasks, snapshot.notifications, notificationLedger, attendProblemTasks, visibleSessionId, pageVisible])
+  }, [canAttendOpened, snapshot.tasks, snapshot.notifications, notificationLedger, attendProblemTasks, focusedSessionId, pageVisible])
   // Auto-mark ready/failed notifications read when the user actively views that session in front (never action-required items).
   useEffect(() => {
-    if (!visibleSessionId || !pageVisible) return
+    if (!focusedSessionId || !pageVisible) return
     const matched = notificationCenter.entries.filter(
-      entry => entry.sessionId === visibleSessionId && entry.unread && !isActionRequiredEntry(entry),
+      entry => !entry.roomId && entry.sessionId === focusedSessionId && entry.unread && !isActionRequiredEntry(entry),
     )
     if (!matched.length) return
     const toRead = matched.map(entry => entry.eventId)
@@ -1674,14 +1736,55 @@ export function useSessionController({
       return nextRead.length === previous.readIds.length ? previous : { ...previous, readIds: nextRead }
     })
     if (matched.some(entry => entry.kind === 'failed')) {
-      const task = snapshot.tasks.find(item => item.id === visibleSessionId)
+      const task = snapshot.tasks.find(item => item.id === focusedSessionId)
       // Failed runs in 等你处理 are already marked opened by `ConversationView`'s `useOpenedMark`;
       // only abnormal interruptions without an `openedSettle` need a fallback `/attend` from here.
       if (task && !openedSettle(task)) attendProblemTasks([task], false)
     }
-  }, [visibleSessionId, pageVisible, notificationCenter.entries, snapshot.tasks, updateNotificationLedger, attendProblemTasks])
+  }, [focusedSessionId, pageVisible, notificationCenter.entries, snapshot.tasks, updateNotificationLedger, attendProblemTasks])
+  // Auto-mark room mention/ready/failed notifications read while the user actively focuses that open chat room.
+  useEffect(() => {
+    if (!focusedRoomId || !pageVisible) return
+    const matched = notificationCenter.entries.filter(
+      entry => !entry.hostId && entry.roomId === focusedRoomId && entry.unread && !isActionRequiredEntry(entry),
+    )
+    if (!matched.length) return
+    const toRead = matched.map(entry => entry.eventId)
+    updateNotificationLedger(previous => {
+      const nextRead = addLedgerIds(previous.readIds, toRead)
+      return nextRead.length === previous.readIds.length ? previous : { ...previous, readIds: nextRead }
+    })
+    const openRoomSummary = snapshot.agentRooms?.find(room => room.id === focusedRoomId)
+    const upToMessageId = openRoomSummary?.lastMessage?.id ?? openRoomSummary?.lastMention?.id
+    const messageIds = matched.map(entry => entry.targetId).filter((id): id is string => Boolean(id && id.startsWith('rmsg_')))
+    attendRoomNotifications(
+      [
+        {
+          roomId: focusedRoomId,
+          stamp: toRead.toSorted().join('|'),
+          opened: true,
+          ...(upToMessageId ? { upToMessageId } : {}),
+          ...(messageIds.length ? { messageIds } : {}),
+        },
+      ],
+      matched.some(entry => entry.active),
+    )
+  }, [focusedRoomId, pageVisible, notificationCenter.entries, snapshot.agentRooms, updateNotificationLedger, attendRoomNotifications])
   const syncAcknowledgedEntry = useStableCallback((entry: NotificationCenterEntry | undefined) => {
-    if (!entry?.sessionId) return
+    if (!entry) return
+    if (entry.roomId && !entry.hostId) {
+      const msgId = entry.targetId?.startsWith('rmsg_') ? entry.targetId : undefined
+      attendRoomNotifications(
+        [
+          msgId
+            ? { roomId: entry.roomId, stamp: entry.eventId, messageIds: [msgId] }
+            : { roomId: entry.roomId, stamp: entry.eventId, opened: true },
+        ],
+        true,
+      )
+      return
+    }
+    if (!entry.sessionId) return
     const task = snapshot.tasks.find(item => item.id === entry.sessionId)
     if (!task) return
     if (entry.kind === 'failed') attendProblemTasks([task], true)
@@ -1717,8 +1820,37 @@ export function useSessionController({
         readIds: addLedgerIds(previous.readIds, ids),
       }))
     }
+    const roomStamps = new Map<string, string[]>()
+    for (const entry of clearable) {
+      if (!entry.roomId || entry.hostId) continue
+      const list = roomStamps.get(entry.roomId)
+      if (list) list.push(entry.eventId)
+      else roomStamps.set(entry.roomId, [entry.eventId])
+    }
+    for (const room of snapshot.agentRooms ?? []) {
+      if (!room.archived && room.attention?.kind === 'failed' && !roomStamps.has(room.id)) {
+        roomStamps.set(room.id, [`fail:${room.attention.messageId ?? room.revision}`])
+      }
+    }
+    if (roomStamps.size > 0) {
+      attendRoomNotifications(
+        [...roomStamps.entries()].map(([roomId, stamps]) => {
+          const roomSummary = snapshot.agentRooms?.find(r => r.id === roomId)
+          const upToMessageId = roomSummary?.lastMessage?.id ?? roomSummary?.lastMention?.id
+          return {
+            roomId,
+            stamp: stamps.toSorted().join('|'),
+            opened: true,
+            ...(upToMessageId ? { upToMessageId } : {}),
+          }
+        }),
+        true,
+      )
+    }
     const settledIds = new Set(
-      clearable.filter(entry => (entry.kind === 'failed' || entry.category === 'ready') && entry.sessionId).map(entry => entry.sessionId!),
+      clearable
+        .filter(entry => !entry.roomId && (entry.kind === 'failed' || entry.category === 'ready') && entry.sessionId)
+        .map(entry => entry.sessionId!),
     )
     const settledTasks = snapshot.tasks.filter(
       task =>
@@ -1738,9 +1870,8 @@ export function useSessionController({
           && !task.reviewOf
           && !task.roomOf
           && !task.teamOf
-          && !task.personal
           && task.status === 'idle'
-          && isUnread(task, next)
+          && (settledIds.has(task.id) || (!task.personal && isUnread(task, next)))
         ) {
           next = markSeen(next, task.id, task.updatedAt)
         }
@@ -1772,6 +1903,10 @@ export function useSessionController({
     () => new Set(snapshot.tasks.filter(task => task.reviewOf !== undefined).map(task => task.id)),
     [snapshot.tasks],
   )
+  const activeRoomIds = useMemo(
+    () => new Set((snapshot.agentRooms ?? []).filter(room => !room.archived).map(room => room.id)),
+    [snapshot.agentRooms],
+  )
   useEffect(() => {
     const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible'
     if (snapshot.notifications) {
@@ -1782,19 +1917,24 @@ export function useSessionController({
       const step = advanceNotificationFeed(feedWatermark.current, snapshot.notifications)
       feedWatermark.current = step.watermark
       previousApprovals.current = new Set(snapshot.approvals.map(item => item.id))
-      if (!isVisible) return
+      if (!isVisible || !appFocused) return
       const liveIds = new Set(snapshot.tasks.filter(task => isActive(task.status)).map(task => task.id))
       const openLeadIds = new Set(
         (snapshot.teams ?? []).filter(team => team.state === 'running' || team.state === 'returning').map(team => team.leadSessionId),
       )
       const candidates = step.fresh.filter(item => {
-        if (!item.sessionId || item.sessionId === visibleSessionId || reviewSessionIds.has(item.sessionId)) return false
+        if (item.roomId) {
+          if ((visibleRoomId && item.roomId === visibleRoomId) || !activeRoomIds.has(item.roomId)) return false
+          return true
+        }
+        if (!item.sessionId || (visibleSessionId && item.sessionId === visibleSessionId) || reviewSessionIds.has(item.sessionId))
+          return false
         if (roomBySession.has(item.sessionId) && (item.category !== 'decision' || item.kind === 'stuck')) return false
         if (item.category !== 'decision' && (liveIds.has(item.sessionId) || openLeadIds.has(item.sessionId))) return false
         return true
       })
       if (candidates.length > 0) {
-        setAttentionQueue(previous => mergeAttentionQueue(previous, candidates, visibleSessionId))
+        setAttentionQueue(previous => mergeAttentionQueue(previous, candidates, visibleSessionId, visibleRoomId))
       }
       return
     }
@@ -1802,10 +1942,11 @@ export function useSessionController({
       item => !previousApprovals.current.has(item.id) && item.sessionId !== visibleSessionId && !reviewSessionIds.has(item.sessionId),
     )
     previousApprovals.current = new Set(snapshot.approvals.map(item => item.id))
-    if (other && isVisible) {
+    if (other && isVisible && appFocused) {
       const task = snapshot.tasks.find(item => item.id === other.sessionId)
       const fallbackToast: AttentionToast = {
         sessionId: other.sessionId,
+        ...(task?.roomOf?.roomId ? { roomId: task.roomOf.roomId } : {}),
         eventId: `apr:${other.id}`,
         category: 'decision',
         kind: 'approval',
@@ -1823,7 +1964,10 @@ export function useSessionController({
     snapshot.approvals,
     snapshot.tasks,
     snapshot.teams,
+    appFocused,
     visibleSessionId,
+    visibleRoomId,
+    activeRoomIds,
     reviewSessionIds,
     roomBySession,
   ])
@@ -1847,11 +1991,6 @@ export function useSessionController({
     setAttentionQueue(previous => {
       if (!previous.length) return previous
       const next = previous.filter(item => {
-        if (item.sessionId === visibleSessionId || reviewSessionIds.has(item.sessionId)) return false
-        if (roomBySession.has(item.sessionId) && (item.category !== 'decision' || item.kind === 'stuck')) return false
-        if (!snapshot.tasks.some(task => task.id === item.sessionId && !task.archived && !task.reviewOf)) return false
-        if (item.approvalId !== undefined && !snapshot.approvals.some(approval => approval.id === item.approvalId)) return false
-        if (item.category !== 'decision' && (liveIds.has(item.sessionId) || openLeadIds.has(item.sessionId))) return false
         if (openedFeedIds?.has(item.eventId)) return false
         if (
           activeFeedIds !== undefined
@@ -1860,11 +1999,32 @@ export function useSessionController({
         ) {
           return false
         }
+        if (item.approvalId !== undefined && !snapshot.approvals.some(approval => approval.id === item.approvalId)) return false
+        if (item.roomId) {
+          if ((focusedRoomId && item.roomId === focusedRoomId) || !activeRoomIds.has(item.roomId)) return false
+          return true
+        }
+        if (!item.sessionId || (focusedSessionId && item.sessionId === focusedSessionId) || reviewSessionIds.has(item.sessionId))
+          return false
+        if (roomBySession.has(item.sessionId) && (item.category !== 'decision' || item.kind === 'stuck')) return false
+        if (!snapshot.tasks.some(task => task.id === item.sessionId && !task.archived && !task.reviewOf)) return false
+        if (item.category !== 'decision' && (liveIds.has(item.sessionId) || openLeadIds.has(item.sessionId))) return false
         return true
       })
       return next.length === previous.length ? previous : next
     })
-  }, [visibleSessionId, snapshot.tasks, snapshot.teams, snapshot.approvals, activeFeedIds, openedFeedIds, reviewSessionIds, roomBySession])
+  }, [
+    focusedSessionId,
+    focusedRoomId,
+    activeRoomIds,
+    snapshot.tasks,
+    snapshot.teams,
+    snapshot.approvals,
+    activeFeedIds,
+    openedFeedIds,
+    reviewSessionIds,
+    roomBySession,
+  ])
   const approvalCursor = useRef<string | null>(null)
   const [approvalFocus, setApprovalFocus] = useState<string | null>(null)
   const [approvalTarget, setApprovalTarget] = useState<{ sessionId: string; approvalId: string }>()
@@ -1913,6 +2073,18 @@ export function useSessionController({
   const openNotification = useStableCallback((entry: NotificationCenterEntry) => {
     markNotificationRead(entry.eventId)
     dismissApprovalToast(entry.eventId)
+    if (entry.roomId && !entry.hostId) {
+      const approvalId = entry.kind === 'approval' || entry.kind === 'plan-approval' ? entry.targetId : undefined
+      const focusMessageId = !approvalId && entry.targetId?.startsWith('rmsg_') ? entry.targetId : undefined
+      onRoomSelect(
+        entry.roomId,
+        entry.sessionId && entry.category === 'decision'
+          ? { sessionId: entry.sessionId, ...(approvalId ? { approvalId } : {}) }
+          : undefined,
+        focusMessageId,
+      )
+      return
+    }
     if (!entry.sessionId) return
     if ((entry.kind === 'approval' || entry.kind === 'plan-approval') && entry.targetId) {
       openApproval(entry.sessionId, entry.targetId)
@@ -2995,6 +3167,8 @@ export function useSessionController({
     setApprovalToast,
     dismissApprovalToast,
     notificationCenter,
+    notificationLedger,
+    updateNotificationLedger,
     markNotificationRead,
     dismissNotification,
     markAllNotificationsRead,

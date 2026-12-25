@@ -791,6 +791,17 @@ import UserNotifications
         guard pendingLocalTarget == local, model.selectedHost?.id == local.computer,
               model.transportReady, !model.restoringTransport, model.hasLiveSnapshot,
               !model.isHolding, !model.resumingHold, !model.returningFromPark, !model.awaitingReturnSnapshot else { return }
+        if PhoneAgentRooms.validRoomId(local.session) {
+            await model.openNotifiedSession(computer: local.computer, session: local.session)
+            let transientDrop = !model.transportReady
+                || model.restoringTransport
+                || model.isHolding
+                || model.resumingHold
+                || model.returningFromPark
+            if transientDrop { return }
+            if pendingLocalTarget == local { pendingLocalTarget = nil }
+            return
+        }
         let row = model.snapshot["tasks"].array.first { $0["id"].string == local.session && !$0["archived"].bool }
         if row == nil {
             // Wait for an incomplete initial Harness listing before concluding the session is gone.
@@ -846,6 +857,17 @@ import UserNotifications
             guard let target else {
                 self.hint = nil
                 message = "这条提醒对应的会话已处理或这台设备无法查看。"
+                return
+            }
+            if PhoneAgentRooms.validRoomId(target.session) {
+                if model.agentRoomSummary(target.session) == nil && !refreshedUpfront {
+                    _ = await model.refresh(includeSelectedBody: false)
+                    guard self.hint == hint, route(host) == hint.route, model.workspace === workspace,
+                          model.hasContentWindow, model.transportReady, !model.restoringTransport else { return }
+                }
+                model.showWorkItems(false); model.reviewTarget = nil
+                _ = model.openNotifiedRoom(target.session)
+                if self.hint == hint { self.hint = nil }
                 return
             }
             var row = model.snapshot["tasks"].array.first { $0["id"].string == target.session }

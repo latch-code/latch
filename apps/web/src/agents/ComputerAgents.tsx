@@ -142,7 +142,9 @@ export function buildRemotePinnedItems(
     const title = isAgent ? item.name : item.title
     const live = computer.state === 'online'
     const preview = remotePreviewText(computer, item)
-    const unread = rawKey !== activeRemoteKey && live && Boolean(item.lastReplyAt && item.lastReplyAt > (seenMap[rawKey] ?? seenBaseline))
+    const seenAt = seenMap[rawKey] ?? seenBaseline
+    const unreadMention = !isAgent && rawKey !== activeRemoteKey && live && Boolean(item.lastMentionAt && item.lastMentionAt > seenAt)
+    const unread = unreadMention || (rawKey !== activeRemoteKey && live && Boolean(item.lastReplyAt && item.lastReplyAt > seenAt))
     items.push({
       kind: isAgent ? 'agent' : 'room',
       key: `remote:${rawKey}`,
@@ -154,6 +156,7 @@ export function buildRemotePinnedItems(
       previewText: preview.text,
       ...(preview.tone ? { previewTone: preview.tone } : {}),
       unread,
+      ...(unreadMention ? { unreadMention: true } : {}),
       ...(item.lastReplyAt ? { lastReplyAt: item.lastReplyAt } : {}),
       lastReplyFromOther: Boolean(item.lastReplyAt),
       baseOrder: 10_000 + i,
@@ -196,8 +199,9 @@ export function buildRemoteFeedItems(
       const isAgent = 'name' in item
       const title = isAgent ? item.name : item.title
       const preview = remotePreviewText(computer, item)
-      const unread =
-        row.key !== activeRemoteKey && live && Boolean(item.lastReplyAt && item.lastReplyAt > (seenMap[row.key] ?? seenBaseline))
+      const seenAt = seenMap[row.key] ?? seenBaseline
+      const unreadMention = !isAgent && row.key !== activeRemoteKey && live && Boolean(item.lastMentionAt && item.lastMentionAt > seenAt)
+      const unread = unreadMention || (row.key !== activeRemoteKey && live && Boolean(item.lastReplyAt && item.lastReplyAt > seenAt))
       items.push({
         kind: isAgent ? 'agent' : 'room',
         key: `remote:${row.key}`,
@@ -208,6 +212,7 @@ export function buildRemoteFeedItems(
         previewText: preview.text,
         ...(preview.tone ? { previewTone: preview.tone } : {}),
         unread,
+        ...(unreadMention ? { unreadMention: true } : {}),
         ...(item.lastReplyAt ? { lastReplyAt: item.lastReplyAt } : {}),
         lastReplyFromOther: Boolean(item.lastReplyAt),
         baseOrder: order++,
@@ -319,13 +324,16 @@ export const RemoteUnifiedRow = memo(function RemoteUnifiedRow({
           </span>
           <span className="unified-im-bottom">
             <span className="unified-im-preview" data-tone={item.previewTone} data-remote-state={live ? item.state : undefined}>
+              {item.unreadMention && <span className="unified-im-mention-tag">{UNIFIED_COPY.mentionedYou}</span>}
               <span className="unified-im-prefix" data-stale={live ? undefined : ''}>
                 <VisibleText text={remote.name} />
               </span>
               <span aria-hidden="true"> · </span>
               {item.previewText}
             </span>
-            {item.unread && <span className="unified-im-unread" aria-label={COPY.unread} />}
+            {item.unread && (
+              <span className="unified-im-unread" data-mention={item.unreadMention ? '' : undefined} aria-label={COPY.unread} />
+            )}
           </span>
         </span>
       </button>

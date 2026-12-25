@@ -47,7 +47,7 @@ function settledWithin(promise, ms) {
 /**
  * Goes to a place on a computer, for the tray, notifications, 新会话 and work Agents. `begin` marks this request as the
  * latest and answers whether it still is, so a slow probe never pulls a window forward over a newer click.
- * @typedef {{ destination?: { kind: string, taskId?: string, messageId?: string, agentId?: string }, draft?: string }} Place
+ * @typedef {{ destination?: { kind: string, taskId?: string, messageId?: string, agentId?: string, roomId?: string }, draft?: string }} Place
  * @param {{
  *   localHostId: string,
  *   computers: { isListed(): boolean, whenListed(): Promise<unknown>, proxyFor(hostId: string): any, stateOf(hostId: string): string | undefined, probe(hostId: string): Promise<unknown> },

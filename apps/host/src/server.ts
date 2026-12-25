@@ -6368,7 +6368,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         },
         questionCount: id => questions.count(id, 'blocking'),
-        notifyChanged: () => refreshPrivate(),
+        notifyChanged: () => {
+          refreshPrivate()
+        },
+        onRoomStarted: roomId => {
+          notificationHub?.noteRoomStarted(roomId)
+        },
+        onRoomDeleted: roomId => {
+          notificationHub?.roomDeleted(roomId)
+        },
         notifyRoomLive: (roomId, liveRevision) => notifyRoomLive(roomId, liveRevision),
         emitRoomLive: update => sendRoomLive(update),
         auditFailed,
@@ -18848,7 +18856,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             .catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列'))
         // An unreadable session may have gone with its decisions. Ordinary display updates do not need another full scan.
         if (anyAttentionChanged || fallback) schedulePush()
-        if (global || anyAttentionChanged || (tasks.length > 0 && !notificationHub?.isSeeded())) scheduleNotificationReconcile()
+        if (global || privateOnly || anyAttentionChanged || (tasks.length > 0 && !notificationHub?.isSeeded()))
+          scheduleNotificationReconcile()
         if (fallback && !global) {
           const event = nativeReplay.publish({
             type: 'refresh',
@@ -18943,27 +18952,61 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const interruptedNotices = await InterruptedNotices.open(dataDir)
     const notifications = new HostNotificationHub(id => harnessHub.agentPrivate(id), interruptedNotices)
     notificationHub = notifications
-    let notificationReconciling = false
-    let notificationReconcileAgain = false
-    function scheduleNotificationReconcile(): void {
-      if (closing) return
-      if (notificationReconciling) {
-        notificationReconcileAgain = true
-        return
+    let notificationReconcileInFlight: Promise<void> | undefined
+    let notificationReconcileGeneration = 0
+    let notificationReconcileStartedGen = 0
+    let notifyClientsOnReconcileChange = false
+    let pendingPreloadedTasks: TaskSummary[] | undefined
+
+    function runNotificationReconcile(options: { preloaded?: TaskSummary[]; notifyClients?: boolean } = {}): Promise<void> {
+      if (closing) return Promise.resolve()
+      notificationReconcileGeneration += 1
+      const callerGen = notificationReconcileGeneration
+      if (options.notifyClients) notifyClientsOnReconcileChange = true
+      if (options.preloaded) pendingPreloadedTasks = options.preloaded
+
+      if (notificationReconcileInFlight) {
+        return notificationReconcileInFlight
       }
-      notificationReconciling = true
-      void reconcileNotifications()
-        .then(changed => {
-          if (changed && !closing) schedulePush()
-        })
-        .catch(() => {})
-        .finally(() => {
-          notificationReconciling = false
-          if (notificationReconcileAgain && !closing) {
-            notificationReconcileAgain = false
-            scheduleNotificationReconcile()
+
+      const loop = async () => {
+        let anyChanged = false
+        let anyPublicChanged = false
+        while (!closing && notificationReconcileStartedGen < notificationReconcileGeneration) {
+          notificationReconcileStartedGen = notificationReconcileGeneration
+          const preloaded = pendingPreloadedTasks
+          pendingPreloadedTasks = undefined
+          try {
+            const changed = await reconcileNotifications(preloaded)
+            if (changed) {
+              anyChanged = true
+              if (notifications.lastReconcileChangedPublic()) anyPublicChanged = true
+            }
+          } catch {
+            /* Ignore transient read errors during notification reconciliation. */
           }
-        })
+        }
+        const shouldNotify = notifyClientsOnReconcileChange
+        notifyClientsOnReconcileChange = false
+        if (anyChanged && !closing) {
+          schedulePush()
+          if (shouldNotify) {
+            if (anyPublicChanged) queueChange()
+            else refreshPrivate()
+          }
+        }
+        void callerGen
+      }
+
+      const pass = loop().finally(() => {
+        notificationReconcileInFlight = undefined
+      })
+      notificationReconcileInFlight = pass
+      return pass
+    }
+
+    function scheduleNotificationReconcile(notifyClientsIfChanged = false): void {
+      void runNotificationReconcile({ notifyClients: notifyClientsIfChanged })
     }
     triggerNotificationReconcile = scheduleNotificationReconcile
     /** Delegations to a work computer's Agent from open 待办, as the desktop app last recorded what it saw there. */
@@ -19042,6 +19085,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           workspaces: config.settings().workspaces.map(item => ({ id: item.id, name: item.name })),
           harnesses: harnessHub.labels(),
           remoteWork: remoteWorkNotices(),
+          rooms: agentRoomRoutes.notificationSnapshots(listedTasks),
         }
         read(listedTasks.length)
         // Asked once or more for every session: timed apart from the pass, whose own work is comparing.
@@ -19071,6 +19115,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           harnesses: inputs.harnesses,
           prNotices,
           remoteWork: inputs.remoteWork,
+          rooms: inputs.rooms,
           ...(replyExcerpts.size > 0 ? { replyExcerpts } : {}),
           isAttendedOpened: looked((sessionId, settle) => {
             const mark = harnessHub.attendedOf(sessionId)
@@ -19184,9 +19229,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         instanceId,
         sequence: notifications.currentSequence(),
         items: notifications.settlementItems().flatMap(item => {
-          if (!item.sessionId) return []
-          const isPriv = item.private || harnessHub.agentPrivate(item.sessionId)
-          const harnessId = !isPriv ? harnessHub.ownerOf(item.sessionId) : undefined
+          const settlementTarget = item.roomId ?? item.sessionId
+          if (!settlementTarget) return []
+          const isPriv = item.private || (item.sessionId !== undefined && harnessHub.agentPrivate(item.sessionId))
+          const harnessId = !isPriv && item.sessionId ? harnessHub.ownerOf(item.sessionId) : undefined
           const agentRecord = harnessId ? (agents ??= config.settings().agents).find(record => record.id === harnessId) : undefined
           const safePreset =
             agentRecord && agentRecord.enabled && agentRecord.confirmedCommand && runsPresetCommand(agentRecord)
@@ -19217,7 +19263,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             {
               seq: item.seq,
               eventId: item.eventId,
-              sessionId: item.sessionId,
+              sessionId: settlementTarget,
               kind: item.category === 'problem' ? ('failed' as const) : ('completed' as const),
               private: isPriv,
               scope: item.requiredScope,
@@ -25371,29 +25417,26 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             .map(({ teamOf: _team, ...task }) => task)
         }
         summarized(listing.tasks.length)
-        if (snapshotReconcileOverdue) scheduleNotificationReconcile()
+        if (snapshotReconcileOverdue) scheduleNotificationReconcile(true)
         else {
           let settled = false
-          // A pass that began after this request arrived answers it too, finished or not: requests that arrive together
-          // share one, where a pass for each would hold the loop as long again for the same answer.
           if (!snapshotReconcile || snapshotReconcile.arrivals < arrival) {
+            const pass = runNotificationReconcile({ preloaded: listing.tasks.map(questionSummary) }).finally(() => {
+              snapshotReconcileOverdue = false
+            })
             snapshotReconcile = {
               arrivals: snapshotArrivals,
-              pass: reconcileNotifications(listing.tasks.map(questionSummary))
-                .then(changed => {
-                  if (changed && !closing) schedulePush()
-                })
-                .catch(() => {})
-                .finally(() => {
-                  snapshotReconcileOverdue = false
-                }),
+              pass,
             }
           }
           const reconcile = snapshotReconcile.pass.finally(() => {
             settled = true
           })
           await settledWithin(reconcile, SNAPSHOT_RECONCILE_MS, () => performance.now())
-          if (!settled) snapshotReconcileOverdue = true
+          if (!settled) {
+            snapshotReconcileOverdue = true
+            void runNotificationReconcile({ notifyClients: true })
+          }
         }
         // Private previews, notification reconciliation and compression can each outlive the original authority.
         const beforeSend = () => {

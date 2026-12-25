@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { TaskDetail } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { latchEnv } from '@latch-code/host/env'
-import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
+import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { motionEnded, noHorizontalOverflow } from './helpers/layout.ts'
 
@@ -46,7 +46,12 @@ describe('Notification Center and floating session reminders', () => {
         model: 'fixture',
         async *stream({ messages }) {
           const text = messages.findLast(m => m.role === 'user')?.content ?? ''
+          const isFrontendMember = text.includes('作为「前端助手」') || text.includes('你是「前端助手」')
           for (const [key, gate] of gates) {
+            if (key === 'HOLD_SECOND_MEMBER') {
+              if (isFrontendMember) await gate.promise
+              continue
+            }
             if (text.includes(key)) await gate.promise
           }
           if (text.includes('TRIGGER_FAIL')) {
@@ -55,6 +60,16 @@ describe('Notification Center and floating session reminders', () => {
           if (text.includes('TRIGGER_APPROVAL')) {
             yield { type: 'tool-call', call: { id: 'nc-call-' + randomUUID(), name: 'notif_center_tool', arguments: {} } }
             yield { type: 'finish', reason: 'tool-calls' }
+            return
+          }
+          if (isFrontendMember && text.includes('ROOM_SECOND_MEMBER')) {
+            yield { type: 'text', text: '前端错误码映射与重试策略已同步就绪。' }
+            yield { type: 'finish', reason: 'stop' }
+            return
+          }
+          if (text.includes('ROOM_MENTION_NOW')) {
+            yield { type: 'text', text: '@用户 请确认支付回调超时阈值采用 3s 还是 5s？' }
+            yield { type: 'finish', reason: 'stop' }
             return
           }
           yield { type: 'text', text: '任务已完成，所有检查通过。' }
@@ -280,8 +295,172 @@ describe('Notification Center and floating session reminders', () => {
     await noHorizontalOverflow(page)
     await motionEnded(page)
     await page.screenshot({ path: `${OUTPUT}/phone-light-center.png` })
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'dark'
+    })
+    await motionEnded(page)
+    await page.screenshot({ path: `${OUTPUT}/phone-dark-center.png` })
 
     await testHost.host.bridge.cancel(aprTask.sessionId)
     await context.close()
+  })
+
+  it('notifies immediate @用户 room mentions mid-collaboration, highlights [有人@你], jumps to the exact message, and pops 1:1 Agent & room-ready toasts', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(20_000)
+
+    await enrollBrowser(page, testHost, {
+      name: '聊天室通知验收端',
+      scopes: ['view', 'run', 'approve:standard', 'approve:elevated', 'admin'],
+    })
+    const enrolled = await testHost.enroll({ listener: 'unix', name: '聊天室本机控制' })
+    const browserDeviceId = testHost.host.security.devices.list().find(device => device.name === '聊天室通知验收端')!.id
+    await enrolled.confirmedJson(`devices/${browserDeviceId}`, { method: 'PATCH', body: { dataScope: 'all' } })
+    await page.reload()
+    await connected(page)
+
+    const model = { providerId: 'notif-center-fixture', model: 'fixture' }
+    const architectRes = await enrolled.json<{ id?: string; agent?: { id: string } }>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '架构师',
+        harnessId: 'standard',
+        mode: 'chat',
+        skills: [],
+        model,
+      },
+    })
+    const architectId = architectRes.id ?? architectRes.agent!.id
+    const frontendRes = await enrolled.json<{ id?: string; agent?: { id: string } }>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '前端助手',
+        harnessId: 'standard',
+        mode: 'chat',
+        skills: [],
+        model,
+      },
+    })
+    const frontendId = frontendRes.id ?? frontendRes.agent!.id
+
+    const createdRoom = await enrolled.json<{
+      room: { room: { id: string; revision: number } }
+    }>('agent-rooms', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        title: '支付模块协同',
+        memberIds: [architectId, frontendId],
+      },
+    })
+    const roomId = createdRoom.room.room.id
+
+    // Switch to 我的 Agent › 总览 so the room is in the background while both IM sidebar and overview are visible.
+    await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+    await page.locator('.space-list[data-people="roster"]').waitFor({ state: 'visible' })
+
+    // Hold Frontend Agent running while Architect finishes immediately with `@用户`.
+    const secondGate = createDeferred()
+    gates.set('HOLD_SECOND_MEMBER', secondGate)
+    try {
+      await enrolled.json(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          text: '@架构师 @前端助手 请并行评估：ROOM_MENTION_NOW 与 ROOM_SECOND_MEMBER HOLD_SECOND_MEMBER',
+        },
+      })
+
+      // 1. Mid-collaboration `@用户` alert arrives immediately even while 前端助手 is still running!
+      const mentionToast = page.locator('.toast .attention-toast-content[data-attention-kind="room-mention"]')
+      await mentionToast.waitFor({ state: 'visible', timeout: 10_000 })
+      expect(await mentionToast.textContent()).toContain('架构师 @ 了你')
+      expect(await mentionToast.textContent()).toContain('支付模块协同')
+
+      // Unified IM sidebar displays `[有人@你]` amber tag and amber unread dot on the room row!
+      const roomNavRow = page.locator('.agent-room-nav-row', { hasText: '支付模块协同' })
+      await roomNavRow.locator('.unified-im-mention-tag').waitFor({ state: 'visible' })
+      expect(await roomNavRow.locator('.unified-im-mention-tag').textContent()).toBe('[有人@你]')
+      await motionEnded(page)
+      await page.screenshot({ path: `${OUTPUT}/desktop-light-room-mention-toast.png` })
+      await page.evaluate(() => {
+        document.documentElement.dataset.theme = 'dark'
+      })
+      await motionEnded(page)
+      await page.screenshot({ path: `${OUTPUT}/desktop-dark-room-mention-toast.png` })
+      await page.evaluate(() => {
+        document.documentElement.dataset.theme = 'light'
+      })
+
+      // 2. Open Notification Center -> verify `@提及` pill, `聊天室` tag, and 2-line excerpt in light & dark themes.
+      const bell = page.getByTestId('notification-center-trigger').first()
+      await bell.click()
+      const center = page.getByTestId('notification-center')
+      await center.waitFor({ state: 'visible' })
+      const mentionRow = center.locator('.notif-row[data-kind="room-mention"]')
+      await mentionRow.waitFor({ state: 'visible' })
+      expect(await mentionRow.locator('.notif-row-mention-pill').textContent()).toBe('@提及')
+      expect(await mentionRow.locator('.notif-row-room-tag').textContent()).toBe('聊天室')
+      expect(await mentionRow.textContent()).toContain('超时阈值采用 3s 还是 5s')
+      await noHorizontalOverflow(page)
+      await motionEnded(page)
+      await page.screenshot({ path: `${OUTPUT}/desktop-light-room-center.png` })
+
+      await page.evaluate(() => {
+        document.documentElement.dataset.theme = 'dark'
+      })
+      await motionEnded(page)
+      await page.screenshot({ path: `${OUTPUT}/desktop-dark-room-center.png` })
+      await page.evaluate(() => {
+        document.documentElement.dataset.theme = 'light'
+      })
+
+      // 3. Click the `@提及` row -> jumps straight into `支付模块协同`, anchors the `@用户` message, and clears `[有人@你]`.
+      await mentionRow.locator('button.notif-row-main').click()
+      await page.locator('.agent-room-shell [data-room-message-id][data-anchored]').waitFor({ state: 'visible', timeout: 8_000 })
+      expect(await roomNavRow.locator('.unified-im-mention-tag').count()).toBe(0)
+
+      // Verify per-room notification settings popover (`消息提醒`: `全部完成` / `仅 @我` / `免打扰`).
+      await page.getByRole('button', { name: '聊天室设置', exact: true }).click()
+      const notifyGroup = page.getByRole('radiogroup', { name: '消息提醒', exact: true })
+      await notifyGroup.waitFor({ state: 'visible' })
+      await notifyGroup.getByRole('radio', { name: '免打扰', exact: true }).click()
+      await page.locator('.agent-room-muted-indicator').waitFor({ state: 'visible' })
+      await motionEnded(page)
+      await page.screenshot({ path: `${OUTPUT}/desktop-light-room-settings.png` })
+      await notifyGroup.getByRole('radio', { name: '全部完成', exact: true }).click()
+      await expect.poll(() => page.locator('.agent-room-muted-indicator').count()).toBe(0)
+      await page.keyboard.press('Escape')
+
+      // 4. Return to `总览`, release `前端助手` so the room round finishes -> `聊天室本轮已完成` toast pops on `总览`!
+      await page.getByRole('button', { name: '总览' }).first().click()
+      secondGate.resolve()
+      const readyToast = page.locator('.toast .attention-toast-content[data-attention-kind="room-ready"]')
+      await readyToast.waitFor({ state: 'visible', timeout: 10_000 })
+      expect(await readyToast.textContent()).toContain('聊天室本轮已完成')
+      await page.getByRole('button', { name: '关闭提醒', exact: true }).click()
+
+      // 5. Trigger a 1:1 Personal Agent chat reply while still on `总览` -> pops `架构师 已回复` toast!
+      await enrolled.json('tasks', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          customAgentId: architectId,
+          prompt: '帮我总结一下今天的联调结论',
+          mode: 'chat',
+          model,
+        },
+      })
+      const dmToast = page.locator('.toast .attention-toast-content[data-attention-kind="completed"]')
+      await dmToast.waitFor({ state: 'visible', timeout: 10_000 })
+      expect(await dmToast.textContent()).toContain('架构师 已回复')
+    } finally {
+      gates.delete('HOLD_SECOND_MEMBER')
+      secondGate.resolve()
+      await context.close()
+    }
   })
 })

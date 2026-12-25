@@ -118,9 +118,8 @@ import { useHostRegistry } from '../core/hostRegistry.tsx'
 import {
   buildNotificationCenter,
   emptyNotificationLedger,
+  isActionRequiredEntry,
   mergeRemoteNotifications,
-  notificationLedgerKey,
-  readNotificationLedger,
 } from '../core/notificationCenter.ts'
 import type { Handoff } from '@latch-code/protocol'
 
@@ -518,38 +517,49 @@ export function useShellLayout({
     setGivenWay(null)
   })
   useLayoutEffect(turnStage, [remoteStageActive, turnStage])
-  const [appFocused, setAppFocused] = useState(
-    () => typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus(),
-  )
+  const readAppFocused = () =>
+    typeof document !== 'undefined'
+    && document.visibilityState === 'visible'
+    && (document.hasFocus() || document.activeElement?.tagName === 'IFRAME')
+  const [appFocused, setAppFocused] = useState(readAppFocused)
   useEffect(() => {
     const syncFocus = () => {
-      setAppFocused(document.visibilityState === 'visible' && document.hasFocus())
+      setAppFocused(readAppFocused())
     }
     window.addEventListener('focus', syncFocus)
     window.addEventListener('blur', syncFocus)
+    window.addEventListener('pointerdown', syncFocus, true)
+    window.addEventListener('keydown', syncFocus, true)
     document.addEventListener('visibilitychange', syncFocus)
     return () => {
       window.removeEventListener('focus', syncFocus)
       window.removeEventListener('blur', syncFocus)
+      window.removeEventListener('pointerdown', syncFocus, true)
+      window.removeEventListener('keydown', syncFocus, true)
       document.removeEventListener('visibilitychange', syncFocus)
     }
   }, [])
   const [notificationsOpen, setNotificationsOpen] = useState(false)
+  const roomFocusSeq = useRef(0)
   /** 设置 stands over this workbench. It is the window's, so it covers another computer's on the stage just the same. */
   const underSettings = layer ? frame?.settingsOpen === true : settings !== null
   const sessionInFront = onStage && route.entry === 'sessions' && !hasStart && !board && !underSettings && !infoPage
+  const roomInFront = onStage && route.entry === 'agents' && route.roomId !== undefined && !board && !underSettings
+  const visibleRoomId = roomInFront ? (route.roomId ?? null) : null
   const session = useSessionController({
     board: keepBoard,
     harness,
     snapshot,
     inputTarget: hasStart ? 'new' : 'session',
     inFront: sessionInFront,
+    appFocused,
+    visibleRoomId,
     onStage,
     atStart: () => {
       const place = routeRef.current
       return place.entry === 'sessions' && place.start === true
     },
-    onRoomSelect: (roomId, decision) => openAgentRoom(roomId, decision),
+    onRoomSelect: (roomId, decision, focusMessageId) => openAgentRoom(roomId, decision, focusMessageId),
     onMarkUnread: id => markExternalUnread(id),
     onBeforeSelect: id => {
       setMentionVisit(undefined)
@@ -2144,7 +2154,7 @@ export function useShellLayout({
     setRoute({ entry: 'agents', schedules: true })
   }
   /** 协作房间: an open Agent Chat Room inside 我的 Agent. */
-  const openAgentRoom = (roomId: string, roomDecision?: ShellRoute['roomDecision']) => {
+  const openAgentRoom = (roomId: string, roomDecision?: ShellRoute['roomDecision'], focusMessageId?: string) => {
     if (remoteStageActive) returnToLocalStage()
     closeSettings()
     leaveBoard()
@@ -2158,7 +2168,14 @@ export function useShellLayout({
       setToast({ text: COPY.roomUnavailable, tone: 'error' })
       return
     }
-    setRoute({ entry: 'agents', roomId, ...(roomDecision ? { roomDecision } : {}) })
+    const roomFocus =
+      focusMessageId && focusMessageId.startsWith('rmsg_') ? { messageId: focusMessageId, seq: (roomFocusSeq.current += 1) } : undefined
+    setRoute({
+      entry: 'agents',
+      roomId,
+      ...(roomDecision ? { roomDecision } : {}),
+      ...(roomFocus ? { roomFocus } : {}),
+    })
   }
   /** 应用, at a page or at the list. */
   const openApp = useStableCallback((target?: AppTarget) => {
@@ -2363,9 +2380,10 @@ export function useShellLayout({
       {
         appFocused,
         visibleSessionId: sessionInFront ? selectedId : null,
+        visibleRoomId,
       },
     )
-  }, [snapshot.device.id, snapshot.notifications, snapshot.tasks, snapshot.teams, appFocused, sessionInFront, selectedId])
+  }, [snapshot.device.id, snapshot.notifications, snapshot.tasks, snapshot.teams, appFocused, sessionInFront, selectedId, visibleRoomId])
   // The ?sessionId= stream updates `current` directly without fetching a full snapshot; pull one snapshot when a hidden,
   // unfocused or covered selected session settles or asks for input so the Host notification feed catches up at once.
   const selectedFeedKey =
@@ -3546,6 +3564,7 @@ export function useShellLayout({
   // A delegation on a work computer has no session here: its system notification opens its 待办, as its row in the
   // notification center does, once this page lists it (the desktop app can be a read ahead of the page).
   const [notifiedItem, setNotifiedItem] = useState<{ id: string; read: boolean } | null>(null)
+  const [notifiedRoom, setNotifiedRoom] = useState<{ roomId: string; messageId?: string; read: boolean } | null>(null)
   const markNotificationRead = session.markNotificationRead
   useEffect(() => {
     const open = (id: string, eventId?: string) => {
@@ -3553,15 +3572,23 @@ export function useShellLayout({
       setNotifiedItem({ id, read: false })
       void refresh().finally(() => setNotifiedItem(previous => (previous?.id === id ? { ...previous, read: true } : previous)))
     }
+    const openRoom = (roomId: string, messageId?: string, eventId?: string) => {
+      returnToLocalStage()
+      if (eventId) markNotificationRead(eventId)
+      setNotifiedRoom({ roomId, ...(messageId ? { messageId } : {}), read: false })
+      void refresh().finally(() => setNotifiedRoom(previous => (previous?.roomId === roomId ? { ...previous, read: true } : previous)))
+    }
     if (layer) return undefined
     const stops = [
       currentShell()?.notifications?.subscribeWorkItem?.(open),
       browserNotificationsFor(api, snapshot.device.id)?.subscribeWorkItem(open),
+      currentShell()?.notifications?.subscribeRoom?.(openRoom),
+      browserNotificationsFor(api, snapshot.device.id)?.subscribeRoom(openRoom),
     ]
     return () => {
       for (const stop of stops) stop?.()
     }
-  }, [refresh, snapshot.device.id, markNotificationRead])
+  }, [refresh, snapshot.device.id, markNotificationRead, returnToLocalStage])
   useEffect(() => {
     if (notifiedItem === null) return
     if (snapshot.items?.some(item => item.id === notifiedItem.id)) {
@@ -3569,6 +3596,16 @@ export function useShellLayout({
       openWorkItem(notifiedItem.id)
     } else if (notifiedItem.read) setNotifiedItem(null)
   }, [notifiedItem, snapshot.items, openWorkItem])
+  useEffect(() => {
+    if (notifiedRoom === null) return
+    if (snapshot.agentRooms?.some(room => room.id === notifiedRoom.roomId && !room.archived)) {
+      const { roomId, messageId } = notifiedRoom
+      setNotifiedRoom(null)
+      openAgentRoom(roomId, undefined, messageId)
+    } else if (notifiedRoom.read) {
+      setNotifiedRoom(null)
+    }
+  }, [notifiedRoom, snapshot.agentRooms])
   const openWorkItemSession = useStableCallback((itemId: string, target: WorkItemSessionTarget) => {
     if (!snapshot.items?.some(item => item.id === itemId) || !snapshot.tasks.some(task => task.id === target.sessionId)) return
     const control = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
@@ -3810,10 +3847,42 @@ export function useShellLayout({
       localHostId: ownHostId,
       computers: list,
       liveSnapshots: liveSnapshotsByHost,
-      ledger: readNotificationLedger(notificationLedgerKey(api, snapshot.device.id)),
+      ledger: session.notificationLedger,
       localRooms: localRoomTitles,
     })
-  }, [layer, snapshot.device.id, ownHostId, session.notificationCenter, desktopComputers?.computers, liveSnapshotsByHost, localRoomTitles])
+  }, [
+    layer,
+    ownHostId,
+    session.notificationCenter,
+    session.notificationLedger,
+    desktopComputers?.computers,
+    liveSnapshotsByHost,
+    localRoomTitles,
+  ])
+  const markAllUnifiedNotificationsRead = useStableCallback(() => {
+    const remoteReadIds = unifiedNotificationCenter.entries
+      .filter(entry => Boolean(entry.hostId) && !isActionRequiredEntry(entry) && entry.unread)
+      .map(entry => entry.eventId)
+    if (remoteReadIds.length > 0) {
+      session.updateNotificationLedger(previous => {
+        const merged = [...new Set([...previous.readIds, ...remoteReadIds])].slice(-256)
+        return merged.length === previous.readIds.length ? previous : { ...previous, readIds: merged }
+      })
+    }
+    session.markAllNotificationsRead()
+  })
+  const clearUnifiedReadNotifications = useStableCallback(() => {
+    const remoteClearIds = unifiedNotificationCenter.entries
+      .filter(entry => Boolean(entry.hostId) && !isActionRequiredEntry(entry) && !entry.unread)
+      .map(entry => entry.eventId)
+    if (remoteClearIds.length > 0) {
+      session.updateNotificationLedger(previous => ({
+        readIds: [...new Set([...previous.readIds, ...remoteClearIds])].slice(-256),
+        dismissedIds: [...new Set([...previous.dismissedIds, ...remoteClearIds])].slice(-256),
+      }))
+    }
+    session.clearReadNotifications()
+  })
   const activeTask = conversationVisible && selectedId ? selectedId : undefined
   const activeRoom = route.entry === 'agents' ? route.roomId : undefined
   useStageNavigation(
@@ -4149,6 +4218,8 @@ export function useShellLayout({
   return {
     ...session,
     notificationCenter: unifiedNotificationCenter,
+    markAllNotificationsRead: markAllUnifiedNotificationsRead,
+    clearReadNotifications: clearUnifiedReadNotifications,
     choose,
     api,
     layer,

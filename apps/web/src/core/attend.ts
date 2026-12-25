@@ -107,9 +107,9 @@ export function useOpenedMark(summary: TaskSummary | undefined, shown: boolean, 
 }
 
 /**
- * 打开过 for Agent Chat Rooms: while `shown` (the room is loaded and in a visible tab),
- * marks unseen `failed` attention opened on the Host so `等你处理` clears across every device.
- * Approvals, questions, and relay-limit pauses are never auto-cleared by viewing.
+ * 打开过 for Agent Chat Rooms: while `shown` (the room is loaded, focused, and in a visible tab),
+ * marks unseen `failed` attention opened on the Host so `等你处理` clears across devices without lifting any relay pause.
+ * Ready/mention notifications are attended in one deduplicated place by `useSessionController`.
  */
 export function useRoomOpenedMark(
   room: Pick<AgentRoomSummary, 'id' | 'attention' | 'revision'> | undefined,
@@ -120,11 +120,11 @@ export function useRoomOpenedMark(
   const pageVisible = usePageVisible()
   const sent = useRef(new Set<string>())
   const id = room?.id
-  const failedMarker = room?.attention?.kind === 'failed' ? (room.attention.messageId ?? `rev:${room.revision}`) : undefined
-  const ready = id !== undefined && failedMarker !== undefined && shown && pageVisible && online
+  const marker = room?.attention?.kind === 'failed' ? `fail:${room.attention.messageId ?? room.revision}` : undefined
+  const ready = id !== undefined && marker !== undefined && shown && pageVisible && online
   useEffect(() => {
     if (!ready || document.visibilityState !== 'visible') return
-    const key = `${id}\n${failedMarker}`
+    const key = `${id}\n${marker}`
     if (sent.current.has(key)) return
     sent.current.add(key)
     api<{ room: AgentRoomSummary }>(`agent-rooms/${encodeURIComponent(id)}/attend`, {
@@ -133,5 +133,5 @@ export function useRoomOpenedMark(
     }).catch(() => {
       sent.current.delete(key)
     })
-  }, [api, ready, id, failedMarker])
+  }, [api, ready, id, marker])
 }

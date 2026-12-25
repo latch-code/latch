@@ -7,6 +7,7 @@ import {
   cleanNotificationExcerpt,
   cleanNotificationTitle,
   decideNotificationPresentation,
+  roomMessageMentionsUser,
   type Approval,
   type AutomationSummary,
   type CustomAgentSummary,
@@ -1059,5 +1060,326 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  it('detects explicit @用户 / @User / @你 / @所有人 / @all mentions while ignoring code blocks, emails, and longer @Agent names', () => {
+    const agents = [
+      { id: 'a1', name: 'UserGuide' },
+      { id: 'a2', name: '你我助手' },
+      { id: 'a3', name: '架构师' },
+    ]
+    expect(roomMessageMentionsUser('结论已出，请 @用户 拍板。', agents)).toBe(true)
+    expect(roomMessageMentionsUser('Hey @User, please check this.', agents)).toBe(true)
+    expect(roomMessageMentionsUser('@所有人 本轮联调已完成', agents)).toBe(true)
+    expect(roomMessageMentionsUser('Ping @all for final sign-off', agents)).toBe(true)
+    expect(roomMessageMentionsUser('这部分需要 @你 确认一下预算', agents)).toBe(true)
+    expect(roomMessageMentionsUser('请 @你看看这个方案是否可行', agents)).toBe(true)
+
+    // Must NOT match polite phrases, compound technical nouns, emails, code spans/fences, or prefix of an Agent name.
+    expect(roomMessageMentionsUser('@你好，我是测试', agents)).toBe(false)
+    expect(roomMessageMentionsUser('@你们 先对齐一下，看看 @你的 方案', agents)).toBe(false)
+    expect(roomMessageMentionsUser('数据库里的 @用户名、@用户ID 与 @用户组 字段保持不变', agents)).toBe(false)
+    expect(roomMessageMentionsUser('联系邮箱 dev@user.com 或 all@company.org', agents)).toBe(false)
+    expect(roomMessageMentionsUser('请 `@用户` 不要在行内代码触发，或\n```\n@所有人\n@User\n```', agents)).toBe(false)
+    expect(roomMessageMentionsUser('先交给 @UserGuide 和 @你我助手 处理', agents)).toBe(false)
+    expect(roomMessageMentionsUser('@UserGuide 看完后请 @用户 决定', agents)).toBe(true)
+  })
+
+  it('emits immediate room-mention mid-relay, deduplicates room-ready, honors per-room notification modes, and retracts via opened/seen state', () => {
+    const hub = new HostNotificationHub(() => false)
+    // Pre-existing idle room at startup is seeded as baseline and emits nothing.
+    hub.reconcile(
+      makeInput({
+        rooms: [
+          {
+            id: 'rm_existing',
+            title: '历史聊天室',
+            notifications: 'all',
+            busy: false,
+            roundKey: 'rmsg_p0',
+            mentions: [
+              {
+                messageId: 'rmsg_old',
+                at: '2026-12-01T11:00:00.000Z',
+                agentId: 'agt_1',
+                agentName: '小满',
+                excerpt: '@用户 旧消息',
+              },
+            ],
+            settledReply: {
+              messageId: 'rmsg_old',
+              at: '2026-12-01T11:00:00.000Z',
+              agentId: 'agt_1',
+              agentName: '小满',
+              excerpt: '@用户 旧消息',
+              mentionsUser: true,
+            },
+            failures: [],
+          },
+        ],
+      }),
+    )
+    expect(hub.viewFor({ dataScope: 'all' }).items).toEqual([])
+
+    // Start a live collaboration round in `rm_collab`.
+    hub.noteRoomStarted('rm_collab')
+    // Speaker 1 finishes with `@用户` while Speaker 2 is STILL running (`busy: true`) -> immediate `room-mention`!
+    expect(
+      hub.reconcile(
+        makeInput({
+          workspaces: [{ id: 'ws-pay', name: 'payments' }],
+          rooms: [
+            {
+              id: 'rm_collab',
+              title: '支付重构群',
+              workspaceId: 'ws-pay',
+              notifications: 'all',
+              busy: true,
+              roundKey: 'rmsg_p1',
+              mentions: [
+                {
+                  messageId: 'rmsg_m1',
+                  at: '2026-12-01T12:01:00.000Z',
+                  agentId: 'agt_arch',
+                  agentName: '架构师',
+                  excerpt: '@用户 超时建议定为 3s 还是 5s？',
+                },
+              ],
+              failures: [],
+            },
+          ],
+        }),
+      ),
+    ).toBe(true)
+
+    const midView = hub.viewFor({ dataScope: 'all', allowAttentionExcerpt: true })
+    expect(midView.activeIds).toEqual(['rdy:at:rm_collab:rmsg_m1'])
+    expect(midView.items[0]).toMatchObject({
+      eventId: 'rdy:at:rm_collab:rmsg_m1',
+      kind: 'room-mention',
+      category: 'ready',
+      roomId: 'rm_collab',
+      targetId: 'rmsg_m1',
+      sessionTitle: '支付重构群',
+      projectName: 'payments',
+      agentName: '架构师',
+      private: true,
+      excerpt: '@用户 超时建议定为 3s 还是 5s？',
+    })
+    // Private boundary: `work` scope and windowless native polling never see room notifications.
+    expect(hub.viewFor({ dataScope: 'work' }).items).toEqual([])
+    expect(hub.viewFor({ dataScope: 'all', nativeWithoutWindow: true }).items).toEqual([])
+
+    // If the round settles with `rmsg_m1` still the final message, `room-ready` is deduplicated!
+    expect(
+      hub.reconcile(
+        makeInput({
+          rooms: [
+            {
+              id: 'rm_collab',
+              title: '支付重构群',
+              notifications: 'all',
+              busy: false,
+              roundKey: 'rmsg_p1',
+              mentions: [
+                {
+                  messageId: 'rmsg_m1',
+                  at: '2026-12-01T12:01:00.000Z',
+                  agentId: 'agt_arch',
+                  agentName: '架构师',
+                  excerpt: '@用户 超时建议定为 3s 还是 5s？',
+                },
+              ],
+              settledReply: {
+                messageId: 'rmsg_m1',
+                at: '2026-12-01T12:01:00.000Z',
+                agentId: 'agt_arch',
+                agentName: '架构师',
+                excerpt: '@用户 超时建议定为 3s 还是 5s？',
+                mentionsUser: true,
+              },
+              failures: [],
+            },
+          ],
+        }),
+      ),
+    ).toBe(false)
+    expect(hub.viewFor({ dataScope: 'all' }).activeIds).toEqual(['rdy:at:rm_collab:rmsg_m1'])
+
+    // Now Speaker 2 runs and settles with a final summary (`rmsg_m2`, no `@用户`) -> emits `room-ready` once!
+    expect(
+      hub.reconcile(
+        makeInput({
+          rooms: [
+            {
+              id: 'rm_collab',
+              title: '支付重构群',
+              notifications: 'all',
+              busy: false,
+              roundKey: 'rmsg_p1',
+              mentions: [
+                {
+                  messageId: 'rmsg_m1',
+                  at: '2026-12-01T12:01:00.000Z',
+                  agentId: 'agt_arch',
+                  agentName: '架构师',
+                  excerpt: '@用户 超时建议定为 3s 还是 5s？',
+                },
+              ],
+              settledReply: {
+                messageId: 'rmsg_m2',
+                at: '2026-12-01T12:02:00.000Z',
+                agentId: 'agt_fe',
+                agentName: '前端助手',
+                excerpt: '接口联调代码已同步完成。',
+              },
+              failures: [],
+            },
+          ],
+        }),
+      ),
+    ).toBe(true)
+    expect(hub.viewFor({ dataScope: 'all' }).activeIds).toEqual(['rdy:at:rm_collab:rmsg_m1', 'rdy:room:rm_collab:rmsg_m2'])
+
+    // Attending the room (`opened: true`) marks ready/mention items `opened: true`.
+    expect(
+      hub.reconcile(
+        makeInput({
+          rooms: [
+            {
+              id: 'rm_collab',
+              title: '支付重构群',
+              notifications: 'all',
+              busy: false,
+              roundKey: 'rmsg_p1',
+              mentions: [
+                {
+                  messageId: 'rmsg_m1',
+                  at: '2026-12-01T12:01:00.000Z',
+                  agentId: 'agt_arch',
+                  agentName: '架构师',
+                  opened: true,
+                },
+              ],
+              settledReply: {
+                messageId: 'rmsg_m2',
+                at: '2026-12-01T12:02:00.000Z',
+                agentId: 'agt_fe',
+                agentName: '前端助手',
+                opened: true,
+              },
+              failures: [],
+            },
+          ],
+        }),
+      ),
+    ).toBe(true)
+    expect(hub.viewFor({ dataScope: 'all' }).items.every(item => item.opened === true)).toBe(true)
+
+    // Relay-limit pause (`pausedReason: 'relay-limit'`) and member failure (`failures`) emit stateful notifications even under `mute`.
+    expect(
+      hub.reconcile(
+        makeInput({
+          rooms: [
+            {
+              id: 'rm_collab',
+              title: '支付重构群',
+              notifications: 'mute',
+              busy: false,
+              pausedReason: 'relay-limit',
+              roundKey: 'rmsg_p1',
+              mentions: [],
+              failures: [
+                {
+                  messageId: 'rmsg_err_1',
+                  at: '2026-12-01T12:03:00.000Z',
+                  agentId: 'agt_fe',
+                  agentName: '前端助手',
+                  excerpt: '构建脚本返回非零退出码',
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    ).toBe(true)
+    const mutedActive = hub.viewFor({ dataScope: 'all' }).activeIds
+    expect(mutedActive).toContain('lim:room:rm_collab:rmsg_p1')
+    expect(mutedActive).toContain('err:room:rm_collab:rmsg_err_1')
+    // Muting retracted the ready/mention active items.
+    expect(mutedActive).not.toContain('rdy:at:rm_collab:rmsg_m1')
+    expect(mutedActive).not.toContain('rdy:room:rm_collab:rmsg_m2')
+
+    // Withholding `rooms: undefined` during a pending write preserves active room notifications without wiping baseline sets.
+    expect(hub.reconcile(makeInput({ rooms: undefined }))).toBe(false)
+    expect(hub.viewFor({ dataScope: 'all' }).activeIds).toEqual(mutedActive)
+
+    // Messages completed while muted do NOT retroactively blast notifications when the room is later unmuted to `all`.
+    expect(
+      hub.reconcile(
+        makeInput({
+          rooms: [
+            {
+              id: 'rm_muted_round',
+              title: '静默群',
+              notifications: 'mute',
+              busy: false,
+              roundKey: 'rmsg_pm1',
+              mentions: [{ messageId: 'rmsg_silent_at', at: '2026-12-01T12:04:00.000Z', agentId: 'agt_fe', excerpt: '@用户 静默期消息' }],
+              settledReply: { messageId: 'rmsg_silent_done', at: '2026-12-01T12:04:05.000Z', agentId: 'agt_fe', excerpt: '静默期收尾' },
+              failures: [],
+            },
+          ],
+        }),
+      ),
+    )
+    expect(
+      hub.reconcile(
+        makeInput({
+          rooms: [
+            {
+              id: 'rm_muted_round',
+              title: '静默群',
+              notifications: 'all',
+              busy: false,
+              roundKey: 'rmsg_pm1',
+              mentions: [{ messageId: 'rmsg_silent_at', at: '2026-12-01T12:04:00.000Z', agentId: 'agt_fe', excerpt: '@用户 静默期消息' }],
+              settledReply: { messageId: 'rmsg_silent_done', at: '2026-12-01T12:04:05.000Z', agentId: 'agt_fe', excerpt: '静默期收尾' },
+              failures: [],
+            },
+          ],
+        }),
+      ),
+    ).toBe(false)
+    expect(hub.viewFor({ dataScope: 'all' }).activeIds).toEqual([])
+  })
+
+  it('attributes 1:1 General Agent (generalChat) notifications to 通用 and honors its notification preferences', () => {
+    const hub = new HostNotificationHub(() => false)
+    const runningGeneral = makeTask({
+      id: 'sess-gen-1',
+      title: '通用',
+      status: 'running',
+      runId: 'run-g1',
+      generalChat: true,
+      agentPrivate: true,
+    })
+    hub.reconcile(
+      makeInput({
+        tasks: [runningGeneral],
+        customAgents: [{ id: 'general', name: '通用', notifications: { completed: true, waiting: true, failed: true } }],
+        harnesses: [{ id: 'standard', name: 'Latch Standard' }],
+      }),
+    )
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [{ ...runningGeneral, status: 'idle', runOutcome: 'completed', updatedAt: '2026-12-01T12:05:00.000Z' }],
+          customAgents: [{ id: 'general', name: '通用', notifications: { completed: true, waiting: true, failed: true } }],
+          harnesses: [{ id: 'standard', name: 'Latch Standard' }],
+        }),
+      ),
+    ).toBe(true)
+    expect(hub.viewFor({ dataScope: 'all' }).items[0]?.agentName).toBe('通用')
   })
 })

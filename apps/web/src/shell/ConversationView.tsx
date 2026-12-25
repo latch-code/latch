@@ -305,7 +305,11 @@ export function ConversationView({
   // Only a conversation in view marks a failed run opened: not under the start page, settings, a page or the board.
   const source = shell.itemReturn?.target
   const canMarkOpened = !source || (!source.messageId && !source.userMessageId) || (source.runId && current?.summary.runId === source.runId)
-  useOpenedMark(current?.summary, !!canMarkOpened && visible && (access.legacy || access.scopes.has('view')), connection === 'connected')
+  useOpenedMark(
+    current?.summary,
+    !!canMarkOpened && visible && shell.appFocused && (access.legacy || access.scopes.has('view')),
+    connection === 'connected',
+  )
   // Only the newest whole turns are read on opening; older ones as the reader nears the top, and all of them to find or print.
   // Rows read earlier stay while they are read again across a Host restart: the scope, not the instance, bounds them.
   // Resolve file chips and measure the tail in parallel. Neither should delay the other or blank the composer.

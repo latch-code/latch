@@ -5,6 +5,7 @@ import {
   cleanNotificationTitle,
   notificationCategoryOf,
   waitKindOf,
+  type AgentRoomNotificationMode,
   type Approval,
   type AutomationSummary,
   type CustomAgentSummary,
@@ -69,6 +70,50 @@ export interface RemoteWorkNoticeInput {
   private: boolean
 }
 
+export interface HostRoomMentionNotice {
+  messageId: string
+  at: string
+  agentId: string
+  agentName?: string
+  excerpt?: string
+  opened?: boolean
+}
+
+export interface HostRoomFailureNotice {
+  messageId: string
+  at: string
+  agentId?: string
+  agentName?: string
+  sessionId?: string
+  excerpt?: string
+}
+
+export interface HostRoomNotificationInput {
+  id: string
+  title: string
+  workspaceId?: string
+  notifications: AgentRoomNotificationMode
+  /** True while any local/remote member turn is sending/running/waiting or a deferred relay is queued. */
+  busy: boolean
+  pausedReason?: 'manual' | 'relay-limit' | 'error'
+  /** Latest person message ID in this room (`'init'` when none), scoping the current round. */
+  roundKey: string
+  /** Completed Agent messages in the current round that explicitly `@用户` (`mentionsUser`). */
+  mentions: readonly HostRoomMentionNotice[]
+  /** Latest completed substantive Agent reply when the entire round has settled (`!busy && !pausedReason`). */
+  settledReply?: {
+    messageId: string
+    at: string
+    agentId: string
+    agentName?: string
+    excerpt?: string
+    mentionsUser?: boolean
+    opened?: boolean
+  }
+  /** Unseen failures in the current round. */
+  failures: readonly HostRoomFailureNotice[]
+}
+
 export interface HostNotificationInput {
   tasks: readonly TaskSummary[]
   approvals: readonly Approval[]
@@ -86,6 +131,8 @@ export interface HostNotificationInput {
   prNotices: readonly PrFollowNoticeInput[]
   /** Delegations to a work computer's Agent; absent where the Host has none to say. */
   remoteWork?: readonly RemoteWorkNoticeInput[]
+  /** Active (unarchived) Agent Chat Rooms on this Host for `@用户`, round-ready, relay-limit and failure notifications. */
+  rooms?: readonly HostRoomNotificationInput[]
   /** Latest assistant reply excerpts keyed by session ID for runs settling in this pass. */
   replyExcerpts?: ReadonlyMap<string, string>
   /** True when a viewer already marked this settlement opened (`POST /tasks/:id/attend`), clearing abnormal-interrupt notices too. */
@@ -148,6 +195,7 @@ export class HostNotificationHub {
   private readonly byEventId = new Map<string, StoredNotification>()
   private readonly tasks = new Map<string, ObservedTask>()
   private readonly startedInInstance = new Set<string>()
+  private readonly roomsStartedInInstance = new Set<string>()
   private readonly baselineApprovals = new Set<string>()
   private readonly baselineQuestions = new Set<string>()
   private readonly baselineProposals = new Set<string>()
@@ -155,7 +203,12 @@ export class HostNotificationHub {
   private readonly baselinePaused = new Set<string>()
   private readonly baselinePrNotices = new Set<string>()
   private readonly baselineRemote = new Set<string>()
+  private readonly baselineRoomLimits = new Set<string>()
+  private readonly baselineRoomEvents = new Set<string>()
+  /** Candidate room mention/ready event IDs suppressed while a room was `mute` or `mentions`, preventing retroactive popups on unmute. */
+  private readonly suppressedRoomEvents = new Set<string>()
   private readonly teamSettledRounds = new Set<string>()
+  private lastPublicChanged = false
   /** Settled when this Host started, interrupted by the restart: told once, in the first pass. */
   private restartInterrupted: TaskSummary[] = []
 
@@ -166,6 +219,11 @@ export class HostNotificationHub {
 
   isSeeded(): boolean {
     return this.seeded
+  }
+
+  /** True when the latest `reconcile` pass modified at least one non-private notification item. */
+  lastReconcileChangedPublic(): boolean {
+    return this.lastPublicChanged
   }
 
   /**
@@ -252,21 +310,68 @@ export class HostNotificationHub {
     })
   }
 
+  /** Records that an Agent Chat Room began or resumed a round in this Host instance. */
+  noteRoomStarted(roomId: string): void {
+    this.roomsStartedInInstance.add(roomId)
+  }
+
   /** Updates the notification ledger from the Host's current authoritative state; returns true if anything changed. */
   reconcile(input: HostNotificationInput): boolean {
+    this.lastPublicChanged = false
+    const seqBefore = this.seq
+    const activePublicBefore = new Set<string>()
+    for (const item of this.byEventId.values()) {
+      if (item.active && !item.private && !(item.sessionId !== undefined && this.isPrivateNow(item.sessionId))) {
+        activePublicBefore.add(`${item.eventId}:${item.opened ? 1 : 0}`)
+      }
+    }
+    const finalize = (didChange: boolean): boolean => {
+      if (!didChange) return false
+      for (let i = this.history.length - 1; i >= 0; i -= 1) {
+        const entry = this.history[i]!
+        if (entry.seq <= seqBefore) break
+        if (!entry.private && !(entry.sessionId !== undefined && this.isPrivateNow(entry.sessionId))) {
+          this.lastPublicChanged = true
+          return true
+        }
+      }
+      let activePublicNow = 0
+      for (const item of this.byEventId.values()) {
+        if (item.active && !item.private && !(item.sessionId !== undefined && this.isPrivateNow(item.sessionId))) {
+          activePublicNow += 1
+          if (!activePublicBefore.has(`${item.eventId}:${item.opened ? 1 : 0}`)) {
+            this.lastPublicChanged = true
+            return true
+          }
+        }
+      }
+      if (activePublicNow !== activePublicBefore.size) this.lastPublicChanged = true
+      return true
+    }
+
     const now = input.nowIso()
     const nowMs = Date.parse(now)
     const tasksById = new Map(input.tasks.map(task => [task.id, task]))
     const automationsById = new Map(input.automations.map(item => [item.id, item]))
     const workspaceNames = new Map((input.workspaces ?? []).map(item => [item.id, item.name]))
     const harnessNames = new Map((input.harnesses ?? []).map(item => [item.id, item.name]))
+    const roomTitles = new Map((input.rooms ?? []).map(room => [room.id, sanitizedTitle(room.title)]))
     const agents = input.customAgents && new Map(input.customAgents.map(agent => [agent.id, agent]))
+    const unsettledApprovalSessions = new Set<string>()
+    for (const approval of input.approvals) {
+      if (!input.settledApproval(approval.id)) unsettledApprovalSessions.add(approval.sessionId)
+    }
+
+    const resolveOwnerId = (task: TaskSummary | undefined, automationId?: string): string | undefined =>
+      (task ? standaloneAgentOwner(task) : undefined)
+      ?? task?.agent?.customAgentId
+      ?? task?.roomOf?.agentId
+      ?? (automationId ? automationsById.get(automationId)?.customAgentId : undefined)
 
     const contextOf = (task: TaskSummary | undefined, automationId?: string): { projectName?: string; agentName?: string } => {
       const workspaceId = task?.workspaceId
       const projectName = workspaceId && workspaceId !== 'default' ? sanitizedTitle(workspaceNames.get(workspaceId), 60) : undefined
-      const ownerId =
-        task?.agent?.customAgentId ?? task?.roomOf?.agentId ?? (automationId ? automationsById.get(automationId)?.customAgentId : undefined)
+      const ownerId = resolveOwnerId(task, automationId)
       const agentName = sanitizedTitle(
         ownerId ? agents?.get(ownerId)?.name : task?.harnessId ? harnessNames.get(task.harnessId) : undefined,
         60,
@@ -278,8 +383,7 @@ export class HostNotificationHub {
     }
 
     const silenced = (task: TaskSummary | undefined, automationId: string | undefined, category: NotificationCategory): boolean => {
-      const ownerId =
-        task?.agent?.customAgentId ?? task?.roomOf?.agentId ?? (automationId ? automationsById.get(automationId)?.customAgentId : undefined)
+      const ownerId = resolveOwnerId(task, automationId)
       const pref = ownerId ? agents?.get(ownerId)?.notifications : undefined
       if (!pref) return false
       if (category === 'decision') return pref.waiting === false
@@ -289,10 +393,10 @@ export class HostNotificationHub {
 
     let changed = false
     if (!this.seeded) {
-      const hadInstanceRuns = this.startedInInstance.size > 0
+      const hadInstanceRuns = this.startedInInstance.size > 0 || this.roomsStartedInInstance.size > 0
       this.seed(input, tasksById, Number.isFinite(nowMs) ? nowMs : Date.now())
       changed = this.tellRestartInterrupted(input, silenced, contextOf, now)
-      if (!hadInstanceRuns) return changed
+      if (!hadInstanceRuns) return finalize(changed)
     }
 
     const stillActive = new Set<string>()
@@ -336,16 +440,18 @@ export class HostNotificationHub {
       const eventId = `apr:${approval.id}`
       const kind: NotificationKind = approval.plan || approval.tool?.plan ? 'plan-approval' : 'approval'
       if (silenced(task, task.automationId, 'decision')) continue
+      const approvalTitle = (task.roomOf ? roomTitles.get(task.roomOf.roomId) : undefined) ?? sanitizedTitle(task.title)
       upsertStateful(eventId, this.baselineApprovals, () => ({
         kind,
         at: approval.requestedAt || now,
         sessionId: task.id,
+        ...(task.roomOf ? { roomId: task.roomOf.roomId } : {}),
         ...(task.itemId ? { itemId: task.itemId } : {}),
         ...(task.teamOf ? { teamId: task.teamOf.teamId } : {}),
         ...(task.automationId ? { automationId: task.automationId } : {}),
         targetId: approval.id,
         ...(approval.risk === 'R2' && !approval.advisory ? { risk: 'elevated' as const } : {}),
-        ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+        ...(approvalTitle ? { sessionTitle: approvalTitle } : {}),
         ...contextOf(task, task.automationId),
         private: input.isPrivateSession(task),
         requiredScope: approvalScope(approval),
@@ -363,6 +469,7 @@ export class HostNotificationHub {
       )
         continue
       const pendingQuestions = input.questions(task.id).filter(question => question.state === 'pending')
+      const questionTitle = (task.roomOf ? roomTitles.get(task.roomOf.roomId) : undefined) ?? sanitizedTitle(task.title)
       for (const question of pendingQuestions) {
         const eventId = `qst:${question.id}`
         if (silenced(task, task.automationId, 'decision')) continue
@@ -371,12 +478,13 @@ export class HostNotificationHub {
           kind: 'question',
           at: now,
           sessionId: task.id,
+          ...(task.roomOf ? { roomId: task.roomOf.roomId } : {}),
           ...(task.itemId ? { itemId: task.itemId } : {}),
           ...(task.teamOf ? { teamId: task.teamOf.teamId } : {}),
           ...(task.automationId ? { automationId: task.automationId } : {}),
           targetId: question.id,
           ...(pendingQuestions.length > 0 ? { questionCount: pendingQuestions.length } : {}),
-          ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+          ...(questionTitle ? { sessionTitle: questionTitle } : {}),
           ...excerptOf(rawPrompt),
           ...contextOf(task, task.automationId),
           private: input.isPrivateSession(task),
@@ -385,11 +493,11 @@ export class HostNotificationHub {
       }
     }
 
-    // 3. Stuck on unrecognized request.
+    // 3. Stuck on unrecognized request (only running sessions can wait on an unrecognized prompt).
     for (const task of input.tasks) {
-      if (task.archived || task.reviewOf !== undefined || task.roomOf !== undefined) continue
+      if (task.status !== 'running' || task.archived || task.reviewOf !== undefined || task.roomOf !== undefined) continue
       const questionsCount = input.questions(task.id).filter(q => q.state === 'pending').length
-      const hasApproval = input.approvals.some(a => a.sessionId === task.id && !input.settledApproval(a.id))
+      const hasApproval = unsettledApprovalSessions.has(task.id)
       if (waitKindOf(task, { questions: questionsCount, approval: hasApproval }) === 'unrecognized') {
         const askedAt = task.live?.unrecognized?.at ?? task.updatedAt
         const eventId = `stk:${task.id}:${askedAt}`
@@ -794,14 +902,161 @@ export class HostNotificationHub {
       this.tasks.set(task.id, nextObserved)
     }
 
+    // 9. Agent Chat Room notifications: relay-limit holds (`room-limit`), `@用户` mentions (`room-mention`),
+    // room failures (`failed`), and quiet-round settlements (`room-ready`).
+    if (input.rooms === undefined) {
+      for (const item of this.byEventId.values()) {
+        if (item.active && item.roomId !== undefined) stillActive.add(item.eventId)
+      }
+    } else {
+      const currentRoundRoomCandidates = new Set<string>()
+      for (const room of input.rooms) {
+        this.roomsStartedInInstance.delete(room.id)
+        const roomTitle = roomTitles.get(room.id)
+        const projectName =
+          room.workspaceId && room.workspaceId !== 'default' ? sanitizedTitle(workspaceNames.get(room.workspaceId), 60) : undefined
+        const baseContext = {
+          roomId: room.id,
+          ...(roomTitle ? { sessionTitle: roomTitle } : {}),
+          ...(projectName ? { projectName } : {}),
+          private: true,
+        }
+
+        if (room.pausedReason === 'relay-limit') {
+          const limitEventId = `lim:room:${room.id}:${room.roundKey}`
+          upsertStateful(limitEventId, this.baselineRoomLimits, () => ({
+            ...baseContext,
+            kind: 'room-limit',
+            at: now,
+            requiredScope: 'run',
+          }))
+        }
+
+        for (const mention of room.mentions) {
+          const mentionEventId = `rdy:at:${room.id}:${mention.messageId}`
+          currentRoundRoomCandidates.add(mentionEventId)
+          if (room.notifications === 'mute') {
+            this.suppressedRoomEvents.add(mentionEventId)
+            continue
+          }
+          if (this.baselineRoomEvents.has(mentionEventId) || this.suppressedRoomEvents.has(mentionEventId)) continue
+          stillActive.add(mentionEventId)
+          const existingMention = this.byEventId.get(mentionEventId)
+          if (existingMention) {
+            if (!existingMention.active) {
+              existingMention.active = true
+              changed = true
+            }
+            if (mention.opened && !existingMention.opened) {
+              existingMention.opened = true
+              changed = true
+            }
+            continue
+          }
+          const speaker = sanitizedTitle(mention.agentName ?? agents?.get(mention.agentId)?.name, 60)
+          this.append({
+            ...baseContext,
+            eventId: mentionEventId,
+            category: 'ready',
+            kind: 'room-mention',
+            at: mention.at || now,
+            active: true,
+            ...(mention.opened ? { opened: true as const } : {}),
+            targetId: mention.messageId,
+            ...(speaker ? { agentName: speaker } : {}),
+            ...excerptOf(mention.excerpt),
+            requiredScope: 'view',
+          })
+          changed = true
+        }
+
+        for (const failure of room.failures) {
+          const failEventId = `err:room:${room.id}:${failure.messageId}`
+          currentRoundRoomCandidates.add(failEventId)
+          if (this.baselineRoomEvents.has(failEventId)) continue
+          stillActive.add(failEventId)
+          const existingFail = this.byEventId.get(failEventId)
+          if (existingFail) {
+            if (!existingFail.active) {
+              existingFail.active = true
+              changed = true
+            }
+            continue
+          }
+          const speaker = sanitizedTitle(failure.agentName ?? (failure.agentId ? agents?.get(failure.agentId)?.name : undefined), 60)
+          this.append({
+            ...baseContext,
+            eventId: failEventId,
+            category: 'problem',
+            kind: 'failed',
+            at: failure.at || now,
+            active: true,
+            ...(failure.sessionId ? { sessionId: failure.sessionId } : {}),
+            targetId: failure.messageId,
+            ...(speaker ? { agentName: speaker } : {}),
+            ...excerptOf(failure.excerpt),
+            requiredScope: 'view',
+          })
+          changed = true
+        }
+
+        if (!room.busy && !room.pausedReason && room.failures.length === 0 && room.settledReply) {
+          const readyEventId = `rdy:room:${room.id}:${room.settledReply.messageId}`
+          currentRoundRoomCandidates.add(readyEventId)
+          if (room.notifications !== 'all') {
+            this.suppressedRoomEvents.add(readyEventId)
+          } else if (
+            !room.settledReply.mentionsUser
+            && !this.byEventId.has(`rdy:at:${room.id}:${room.settledReply.messageId}`)
+            && !this.baselineRoomEvents.has(readyEventId)
+            && !this.suppressedRoomEvents.has(readyEventId)
+          ) {
+            stillActive.add(readyEventId)
+            const existingReady = this.byEventId.get(readyEventId)
+            if (existingReady) {
+              if (!existingReady.active) {
+                existingReady.active = true
+                changed = true
+              }
+              if (room.settledReply.opened && !existingReady.opened) {
+                existingReady.opened = true
+                changed = true
+              }
+            } else {
+              const speaker = sanitizedTitle(room.settledReply.agentName ?? agents?.get(room.settledReply.agentId)?.name, 60)
+              this.append({
+                ...baseContext,
+                eventId: readyEventId,
+                category: 'ready',
+                kind: 'room-ready',
+                at: room.settledReply.at || now,
+                active: true,
+                ...(room.settledReply.opened ? { opened: true as const } : {}),
+                targetId: room.settledReply.messageId,
+                ...(speaker ? { agentName: speaker } : {}),
+                ...excerptOf(room.settledReply.excerpt),
+                requiredScope: 'view',
+              })
+              changed = true
+            }
+          }
+        }
+      }
+      for (const id of this.suppressedRoomEvents) {
+        if (!currentRoundRoomCandidates.has(id)) this.suppressedRoomEvents.delete(id)
+      }
+      for (const id of this.baselineRoomLimits) if (!stillActive.has(id)) this.baselineRoomLimits.delete(id)
+      for (const id of this.baselineRoomEvents) if (!currentRoundRoomCandidates.has(id)) this.baselineRoomEvents.delete(id)
+    }
+
     // Prune baseline sets once pre-existing items resolve, and mark any resolved notification inactive.
-    for (const id of [...this.baselineApprovals]) if (!stillActive.has(id)) this.baselineApprovals.delete(id)
-    for (const id of [...this.baselineQuestions]) if (!stillActive.has(id)) this.baselineQuestions.delete(id)
-    for (const id of [...this.baselineProposals]) if (!stillActive.has(id)) this.baselineProposals.delete(id)
-    for (const id of [...this.baselineStuck]) if (!stillActive.has(id)) this.baselineStuck.delete(id)
-    for (const id of [...this.baselinePaused]) if (!stillActive.has(id)) this.baselinePaused.delete(id)
-    for (const id of [...this.baselinePrNotices]) if (!stillActive.has(id)) this.baselinePrNotices.delete(id)
-    for (const id of [...this.baselineRemote]) if (!stillActive.has(id)) this.baselineRemote.delete(id)
+    for (const id of this.baselineApprovals) if (!stillActive.has(id)) this.baselineApprovals.delete(id)
+    for (const id of this.baselineQuestions) if (!stillActive.has(id)) this.baselineQuestions.delete(id)
+    for (const id of this.baselineProposals) if (!stillActive.has(id)) this.baselineProposals.delete(id)
+    for (const id of this.baselineStuck) if (!stillActive.has(id)) this.baselineStuck.delete(id)
+    for (const id of this.baselinePaused) if (!stillActive.has(id)) this.baselinePaused.delete(id)
+    for (const id of this.baselinePrNotices) if (!stillActive.has(id)) this.baselinePrNotices.delete(id)
+    for (const id of this.baselineRemote) if (!stillActive.has(id)) this.baselineRemote.delete(id)
 
     for (const item of this.byEventId.values()) {
       if (item.active && !stillActive.has(item.eventId)) {
@@ -810,7 +1065,7 @@ export class HostNotificationHub {
       }
     }
 
-    return changed
+    return finalize(changed)
   }
 
   /** Marks a session's ready notification inactive once a device opens it, or forgets a deleted session. */
@@ -819,6 +1074,14 @@ export class HostNotificationHub {
     this.startedInInstance.delete(sessionId)
     for (const item of this.byEventId.values()) {
       if (item.sessionId === sessionId && item.active) item.active = false
+    }
+  }
+
+  /** Retires all active notifications belonging to a deleted or archived Agent Chat Room. */
+  roomDeleted(roomId: string): void {
+    this.roomsStartedInInstance.delete(roomId)
+    for (const item of this.byEventId.values()) {
+      if (item.roomId === roomId && item.active) item.active = false
     }
   }
 
@@ -874,6 +1137,7 @@ export class HostNotificationHub {
     active: boolean
     opened?: true
     sessionId?: string
+    roomId?: string
     automationId?: string
     private: boolean
     requiredScope: DeviceScope
@@ -893,6 +1157,7 @@ export class HostNotificationHub {
         active: item.active,
         ...(item.opened ? { opened: true as const } : {}),
         ...(item.sessionId ? { sessionId: item.sessionId } : {}),
+        ...(item.roomId ? { roomId: item.roomId } : {}),
         ...(item.automationId ? { automationId: item.automationId } : {}),
         private: item.private || (item.sessionId !== undefined && this.isPrivateNow(item.sessionId)),
         requiredScope: item.requiredScope,
@@ -978,11 +1243,13 @@ export class HostNotificationHub {
         && seededAtMs - stoppedAt <= RESTART_NOTICE_WINDOW_MS
       )
         this.restartInterrupted.push(task)
-      const questionsCount = input.questions(task.id).filter(q => q.state === 'pending').length
-      const hasApproval = input.approvals.some(a => a.sessionId === task.id && !input.settledApproval(a.id))
-      if (waitKindOf(task, { questions: questionsCount, approval: hasApproval }) === 'unrecognized') {
-        const askedAt = task.live?.unrecognized?.at ?? task.updatedAt
-        this.baselineStuck.add(`stk:${task.id}:${askedAt}`)
+      if (task.status === 'running') {
+        const questionsCount = input.questions(task.id).filter(q => q.state === 'pending').length
+        const hasApproval = input.approvals.some(a => a.sessionId === task.id && !input.settledApproval(a.id))
+        if (waitKindOf(task, { questions: questionsCount, approval: hasApproval }) === 'unrecognized') {
+          const askedAt = task.live?.unrecognized?.at ?? task.updatedAt
+          this.baselineStuck.add(`stk:${task.id}:${askedAt}`)
+        }
       }
     }
     for (const approval of input.approvals) {
@@ -1023,6 +1290,13 @@ export class HostNotificationHub {
       else if (remote.status === 'completed') this.baselineRemote.add(`rwd:${remote.postId}`)
       else if (remote.status === 'failed' || remote.status === 'interrupted') this.baselineRemote.add(`rwf:${remote.postId}`)
     }
+    for (const room of input.rooms ?? []) {
+      if (this.roomsStartedInInstance.has(room.id)) continue
+      if (room.pausedReason === 'relay-limit') this.baselineRoomLimits.add(`lim:room:${room.id}:${room.roundKey}`)
+      for (const mention of room.mentions) this.baselineRoomEvents.add(`rdy:at:${room.id}:${mention.messageId}`)
+      for (const failure of room.failures) this.baselineRoomEvents.add(`err:room:${room.id}:${failure.messageId}`)
+      if (room.settledReply) this.baselineRoomEvents.add(`rdy:room:${room.id}:${room.settledReply.messageId}`)
+    }
   }
 
   private append(entry: Omit<StoredNotification, 'seq'>): void {
@@ -1033,11 +1307,11 @@ export class HostNotificationHub {
       const oldest = this.history.shift()
       if (oldest && !oldest.active) this.byEventId.delete(oldest.eventId)
     }
-    // Bound inactive entries in `byEventId` as well.
-    if (this.byEventId.size > MAX_ACTIVE_ITEMS * 2) {
+    // Bound inactive entries evicted from `history` in amortized O(1) without O(N^2) scans when active count is large.
+    if (this.byEventId.size > this.history.length + MAX_ACTIVE_ITEMS * 2) {
+      const retained = new Set(this.history)
       for (const [id, item] of this.byEventId) {
-        if (!item.active && !this.history.includes(item)) this.byEventId.delete(id)
-        if (this.byEventId.size <= MAX_ACTIVE_ITEMS) break
+        if (!item.active && !retained.has(item)) this.byEventId.delete(id)
       }
     }
   }
@@ -1052,6 +1326,7 @@ function toPublicItem(item: StoredNotification, nativeWithoutWindow = false, isP
     at: item.at,
     active: item.active,
     ...(item.sessionId ? { sessionId: item.sessionId } : {}),
+    ...(item.roomId ? { roomId: item.roomId } : {}),
     ...(item.itemId ? { itemId: item.itemId } : {}),
     ...(item.teamId ? { teamId: item.teamId } : {}),
     ...(item.automationId ? { automationId: item.automationId } : {}),

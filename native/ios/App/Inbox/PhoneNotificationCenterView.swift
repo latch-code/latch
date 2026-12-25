@@ -661,8 +661,10 @@ struct PhoneNotificationCenterSheet: View {
     private func iconName(_ entry: PhoneNotificationEntry) -> String {
         switch entry.kind {
         case "approval" where entry.risk == "elevated": "exclamationmark.shield.fill"
-        case "approval", "plan-approval", "proposal-ready": "hand.raised.fill"
+        case "approval", "plan-approval", "proposal-ready", "room-limit": "hand.raised.fill"
         case "question": "questionmark.bubble.fill"
+        case "room-mention": "at"
+        case "room-ready": "bubble.left.and.bubble.right.fill"
         case "stuck", "unknown-outcome", "failed", "schedule-paused": "exclamationmark.circle.fill"
         default: "checkmark.circle.fill"
         }

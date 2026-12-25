@@ -140,6 +140,22 @@ extension PhoneModel {
         return true
     }
 
+    /** Opens an Agent Chat Room directly from a room-level notification target (`room_...`). */
+    func openNotifiedRoom(_ roomId: String) -> Bool {
+        guard PhoneAgentRooms.validRoomId(roomId) else { return false }
+        let roomAvailable: Bool = {
+            if agentRoomSummary(roomId) != nil { return true }
+            guard hasContentWindow, privateSnapshot.confirmed, PhoneAgentRooms.supported(snapshot) else { return false }
+            return PhoneAgentRooms.summaries(from: snapshot).contains { $0.id == roomId }
+        }()
+        guard roomAvailable, hasContentWindow else {
+            notify("聊天室已不可用，请在「我的 Agent」查看。")
+            return true
+        }
+        selectAgentRoom(roomId)
+        return true
+    }
+
     func selectAgentRoom(_ roomId: String?) {
         if let roomId {
             guard PhoneAgentRooms.validRoomId(roomId) else { return }
@@ -367,13 +383,13 @@ extension PhoneModel {
         return nil
     }
 
-    /** Marks viewed failed room turns opened on Host so `等你处理` clears across devices. */
-    func attendAgentRoom(_ roomId: String) async {
+    /** Marks viewed failed room turns (and optionally settled `@` / ready notifications) opened on Host so badges clear across devices. */
+    func attendAgentRoom(_ roomId: String, opened: Bool = false) async {
         guard let workspace, transportReady, hasContentWindow, PhoneAgentRooms.validRoomId(roomId) else { return }
         _ = try? await workspace.agentRoomAction(
             method: .post,
             path: "/link/api/agent-rooms/\(roomId)/attend",
-            fields: [:]
+            fields: opened ? ["opened": .bool(true)] : [:]
         )
     }
 

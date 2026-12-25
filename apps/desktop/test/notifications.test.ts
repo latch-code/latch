@@ -442,6 +442,7 @@ describe('Host-authorized notifications', () => {
             subscribeState: (listener: (value: unknown) => void) => () => void
             subscribe: (listener: (value: unknown) => void) => () => void
             subscribeWorkItem: (listener: (itemId: string, eventId?: string) => void) => () => void
+            subscribeRoom: (listener: (roomId: string, targetId?: string, eventId?: string) => void) => () => void
           }
         }
       | undefined
@@ -495,6 +496,22 @@ describe('Host-authorized notifications', () => {
     live({}, workItem, 'apr:not-a-delegation')
     live({}, 'not an item', 'rwd:pst_1')
     expect(opened.mock.calls).toEqual([[workItem, 'rwa:pst_' + 'p'.repeat(22) + ':2'], [workItem]])
+    const roomKey = 'rm_' + 'r'.repeat(22)
+    const msgKey = 'rmsg_' + 'm'.repeat(18)
+    const earlyOpenRoom = listeners.get('latch:notifications:open-room') as unknown as (...args: unknown[]) => void
+    earlyOpenRoom({}, 'rm_short', msgKey, 'rdy:at:rm_1:rmsg_1')
+    earlyOpenRoom({}, roomKey, msgKey, `rdy:at:${roomKey}:${msgKey}`)
+    const openedRoom = vi.fn(),
+      unroom = shell!.notifications.subscribeRoom(openedRoom)
+    expect(openedRoom.mock.calls).toEqual([[roomKey, msgKey, `rdy:at:${roomKey}:${msgKey}`]])
+    const liveRoom = listeners.get('latch:notifications:open-room') as unknown as (...args: unknown[]) => void
+    liveRoom({}, roomKey, 'not-a-msg', 'invalid-event')
+    liveRoom({}, 'not-a-room', msgKey, `rdy:at:${roomKey}:${msgKey}`)
+    expect(openedRoom.mock.calls).toEqual([
+      [roomKey, msgKey, `rdy:at:${roomKey}:${msgKey}`],
+      [roomKey, undefined, undefined],
+    ])
+    unroom()
     unopen()
     unsubscribe()
     unclick()
@@ -1927,5 +1944,116 @@ describe('what waits, from Host snapshots', () => {
       subtitle: undefined,
       body: '一个会话失败了。',
     })
+  })
+
+  it('delivers privacy-aware room-mention, room-ready and room-limit desktop banners and routes clicks via openRoom', async () => {
+    const shown: Array<{ title: unknown; subtitle?: unknown; body: unknown; click?: () => void }> = []
+    const open = vi.fn()
+    const openRoom = vi.fn()
+    const badges: string[] = []
+    let feed = { sequence: 0, activeIds: [] as string[], items: [] as Array<Record<string, unknown>> }
+
+    const controller = createNotifications({
+      snapshot: async () => ({ tasks: [], approvals: [], notifications: feed }),
+      focused: () => false,
+      supported: () => true,
+      badge: (text: string) => badges.push(text),
+      show: (payload: Record<string, unknown>) => {
+        shown.push({
+          title: payload.title,
+          subtitle: payload.subtitle,
+          body: payload.body,
+          click: payload.onClick as (() => void) | undefined,
+        })
+        return { close: vi.fn() }
+      },
+      open,
+      openRoom,
+    })
+    cleanup.push(() => controller.close())
+
+    // 1. Default `title: false` -> withholds room name, speaker name, and excerpt strictly.
+    await controller.set({ completion: true, failure: true, approval: true, title: false, sound: true })
+    await controller.poll()
+
+    const validRoomId = `rm_${'1'.repeat(22)}`
+    const validMsg1 = `rmsg_${'a'.repeat(18)}`
+    const validMsg2 = `rmsg_${'b'.repeat(18)}`
+
+    feed = {
+      sequence: 1,
+      activeIds: [`rdy:at:${validRoomId}:${validMsg1}`],
+      items: [
+        {
+          seq: 1,
+          eventId: `rdy:at:${validRoomId}:${validMsg1}`,
+          category: 'ready',
+          kind: 'room-mention',
+          at: '2026-12-25T10:00:00.000Z',
+          active: true,
+          private: true,
+          roomId: validRoomId,
+          targetId: validMsg1,
+          sessionTitle: '机密架构群',
+          agentName: '架构师',
+          excerpt: '@用户 密钥轮换窗口定在今晚吗？',
+        },
+      ],
+    }
+    await controller.poll()
+    expect(shown).toHaveLength(1)
+    expect(shown[0]).toMatchObject({
+      title: '有人 @ 你',
+      body: '聊天室中有成员 @ 了你。',
+    })
+    shown[0]!.click?.()
+    expect(openRoom).toHaveBeenCalledWith(validRoomId, validMsg1, `rdy:at:${validRoomId}:${validMsg1}`)
+    expect(open).not.toHaveBeenCalled()
+
+    // 2. With `title: true` -> shows room title, speaker-prefixed excerpt, and counts `room-limit` in Dock badge.
+    await controller.set({ completion: true, failure: true, approval: true, title: true, sound: true })
+    feed = {
+      sequence: 2,
+      activeIds: [`rdy:at:${validRoomId}:${validMsg2}`, `lim:room:${validRoomId}:p1`],
+      items: [
+        ...feed.items,
+        {
+          seq: 2,
+          eventId: `rdy:at:${validRoomId}:${validMsg2}`,
+          category: 'ready',
+          kind: 'room-mention',
+          at: '2026-12-25T10:01:00.000Z',
+          active: true,
+          private: true,
+          roomId: validRoomId,
+          targetId: validMsg2,
+          sessionTitle: '支付协同室',
+          agentName: '架构师',
+          excerpt: '@用户 请确认超时参数。',
+        },
+        {
+          seq: 3,
+          eventId: `lim:room:${validRoomId}:p1`,
+          category: 'decision',
+          kind: 'room-limit',
+          at: '2026-12-25T10:01:05.000Z',
+          active: true,
+          private: true,
+          roomId: validRoomId,
+          sessionTitle: '支付协同室',
+        },
+      ],
+    }
+    await controller.poll()
+    expect(shown).toHaveLength(3)
+    expect(shown[1]).toMatchObject({
+      title: '支付协同室',
+      body: '架构师：@用户 请确认超时参数。',
+    })
+    expect(shown[2]).toMatchObject({
+      title: '支付协同室',
+      body: '聊天室连续自动回应已达上限，等你确认。',
+    })
+    expect(badges.at(-1)).toBe(1)
   })
 })

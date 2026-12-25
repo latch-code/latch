@@ -2426,7 +2426,11 @@ struct PhoneWindowKey: Equatable {
         pendingAttendTargets.removeAll()
         Task { @MainActor [weak self] in
             for (id, settle) in queued {
-                await workspace.attendOpened(sessionId: id, settle: settle)
+                if PhoneAgentRooms.validRoomId(id) {
+                    await self?.attendAgentRoom(id, opened: true)
+                } else {
+                    await workspace.attendOpened(sessionId: id, settle: settle)
+                }
             }
             guard let self, self.generation == current, self.transportReady else { return }
             _ = await self.refresh(includeSelectedBody: false)
@@ -4708,6 +4712,16 @@ struct PhoneWindowKey: Equatable {
             target = defaultTarget
         } else {
             if computer == nil { queuePendingQuestionLink(computer: selectedHost?.id, target: .any) }
+            return
+        }
+        if PhoneAgentRooms.validRoomId(target) {
+            if agentRoomSummary(target) == nil, !privateSnapshot.confirmed {
+                queuePendingQuestionLink(computer: computer ?? selectedHost?.id, target: .session(target))
+                return
+            }
+            resumeAfterListing = nil
+            showWorkItems(false); reviewTarget = nil
+            _ = openNotifiedRoom(target)
             return
         }
         guard let row = snapshot["tasks"].array.first(where: { $0["id"].string == target && !$0["archived"].bool }) else {

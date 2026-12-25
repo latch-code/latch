@@ -21,6 +21,9 @@ export const AGENT_ROOM_LIMITS = {
 export const AGENT_ROOM_LETTER_KINDS = ['chat', 'handoff', 'review', 'question', 'status'] as const
 export type AgentRoomLetterKind = (typeof AGENT_ROOM_LETTER_KINDS)[number]
 
+export const AGENT_ROOM_NOTIFICATION_MODES = ['all', 'mentions', 'mute'] as const
+export type AgentRoomNotificationMode = (typeof AGENT_ROOM_NOTIFICATION_MODES)[number]
+
 /** Special directive marker emitted by an Agent when transitioning from lightweight chat/read-only into isolated worktree coding. */
 export const ROOM_ENTER_WORKTREE_MARKER = '[[LATCH_ENTER_WORKTREE]]'
 
@@ -112,6 +115,23 @@ export interface AgentRoomUi {
   cards: Array<{ messageId: string; document: LatchUiDocument }>
 }
 
+export const AGENT_ROOM_ID_RE = /^rm_[A-Za-z0-9_-]{22}$/u
+export const AGENT_ROOM_MESSAGE_ID_RE = /^rmsg_[A-Za-z0-9_-]{16,32}$/u
+
+export function isAgentRoomId(value: unknown): value is string {
+  return typeof value === 'string' && AGENT_ROOM_ID_RE.test(value)
+}
+
+export function isAgentRoomMessageId(value: unknown): value is string {
+  return typeof value === 'string' && AGENT_ROOM_MESSAGE_ID_RE.test(value)
+}
+
+export interface AgentRoomAttendInput {
+  opened?: boolean
+  messageIds?: string[]
+  upToMessageId?: string
+}
+
 export interface AgentRoomMessage {
   hasUi?: true
   id: string
@@ -121,6 +141,8 @@ export interface AgentRoomMessage {
   text: string
   /** Agent IDs explicitly `@` mentioned in this message. */
   mentions?: string[]
+  /** Whether an Agent explicitly `@` addressed the human user (`@用户` / `@User` / `@你` / `@所有人`). */
+  mentionsUser?: boolean
   /** Session IDs explicitly referenced via `@#` in this message. */
   sessionRefs?: string[]
   /** Workspace file paths referenced via `@root:path` in this message. */
@@ -207,6 +229,20 @@ export interface AgentRoomLastMessage {
   authorAgentId?: string
   authorName?: string
   preview: string
+  /** True when this latest message explicitly `@` addressed the human user. */
+  mentionsUser?: true
+  /** True once this message's notification has been acknowledged (`POST /agent-rooms/:id/attend`). */
+  opened?: true
+}
+
+/** Latest completed Agent `@用户` mention in the room's current round, used for O(1) `[有人@你]` sidebar badges. */
+export interface AgentRoomLastMention {
+  id: string
+  at: string
+  authorAgentId?: string
+  authorName?: string
+  /** True once this `@用户` mention has been acknowledged (`POST /agent-rooms/:id/attend`). */
+  opened?: true
 }
 
 /** Lightweight room summary pushed in `AppSnapshot.agentRooms` (only for `dataScope: 'all'` with an open body window). */
@@ -215,6 +251,8 @@ export interface AgentRoomSummary {
   title: string
   workspaceId?: string
   worktree?: boolean
+  /** Per-room notification filter (`all` by default: `@用户` mentions + round completions; `mentions`: `@用户` & issues only; `mute`: silent). */
+  notifications?: AgentRoomNotificationMode
   memberIds: string[]
   /** Distinct paired work-computer hostIds among this room's members (no secrets or names). */
   remoteHosts?: string[]
@@ -232,6 +270,8 @@ export interface AgentRoomSummary {
   messageCount: number
   /** Latest non-empty room message preview for real IM-style recent-reply ordering and display. */
   lastMessage?: AgentRoomLastMessage
+  /** Latest completed Agent `@用户` mention in the active round (after the newest person message). */
+  lastMention?: AgentRoomLastMention
   /** ISO timestamp when the user pinned this room into the unified top grid; absent when unpinned. */
   pinnedAt?: string
   revision: number
@@ -275,6 +315,7 @@ export interface AgentRoomCreate {
   relayLimit?: number
   autoRelay?: boolean
   syncRemoteReplies?: boolean
+  notifications?: AgentRoomNotificationMode
 }
 
 export interface AgentRoomPatch {
@@ -286,6 +327,7 @@ export interface AgentRoomPatch {
   autoRelay?: boolean
   syncRemoteReplies?: boolean
   relayLimit?: number
+  notifications?: AgentRoomNotificationMode
   addMemberId?: string
   removeMemberId?: string
   pinned?: boolean
@@ -398,6 +440,92 @@ export function parseRoomMentions(text: string, candidates: readonly RoomMention
     }
   }
   return found.toSorted((a, b) => a.index - b.index).map(item => item.id)
+}
+
+const ROOM_MENTION_CODE_RE = /```[\s\S]*?```|```[\s\S]*$|`[^`\n]*`/gu
+/** Compound technical nouns immediately following `@用户` (e.g. `@用户名`, `@用户ID`, `@用户组`) are not user mentions. */
+const USER_COMPOUND_SUFFIX_RE = /^[名组表库侧端态池号群]|[A-Za-z0-9_-]/u
+
+export function isValidUserTokenBoundary(text: string, afterIndex: number, kind: '用户' | '所有人' | '你'): boolean {
+  const next = text[afterIndex]
+  if (next === undefined) return true
+  if (kind === '用户') {
+    return !USER_COMPOUND_SUFFIX_RE.test(text.slice(afterIndex, afterIndex + 2))
+  }
+  if (kind === '所有人') {
+    return !/[A-Za-z0-9_-]/u.test(next)
+  }
+  // `@你`: allow natural Chinese prose (`@你看看`, `@你确认一下`, `@你，`) while excluding `@你们`, `@你的`, `@你好` and ASCII identifiers.
+  return next !== '们' && next !== '的' && next !== '好' && !/[A-Za-z0-9_-]/u.test(next)
+}
+
+/**
+ * Detects whether a room message explicitly `@` addresses the human user (`@用户`, `@User`, `@所有人`, `@all`, or
+ * `@你` excluding `@你们`/`@你的`/`@你好` and compound nouns like `@用户名`), ignoring code fences/spans, email
+ * addresses, and longer `@AgentName` matches.
+ */
+export function roomMessageMentionsUser(text: string, candidates: readonly RoomMentionCandidate[] = []): boolean {
+  if (!text || !text.includes('@')) return false
+  const stripped = text.includes('`') ? text.replace(ROOM_MENTION_CODE_RE, ' ') : text
+  if (!stripped.includes('@')) return false
+  const sorted = candidates.length
+    ? candidates
+        .filter(item => item.name.trim().length > 0)
+        .map(item => ({
+          name: item.name,
+          lower: item.name.toLowerCase(),
+          asciiTail: /[A-Za-z0-9_-]/u.test(item.name[item.name.length - 1]!),
+        }))
+        .toSorted((a, b) => b.name.length - a.name.length)
+    : []
+  const lower = stripped.toLowerCase()
+
+  for (let i = 0; i < stripped.length; i += 1) {
+    if (stripped[i] !== '@') continue
+    if (i > 0 && /[A-Za-z0-9._+-]/u.test(stripped[i - 1]!)) continue
+
+    let matchedLen = 0
+    for (const candidate of sorted) {
+      if (!lower.startsWith(candidate.lower, i + 1)) continue
+      const after = stripped[i + 1 + candidate.name.length]
+      if (after && candidate.asciiTail && /[A-Za-z0-9_-]/u.test(after)) {
+        continue
+      }
+      matchedLen = candidate.name.length
+      break
+    }
+    if (matchedLen > 0) {
+      i += matchedLen
+      continue
+    }
+
+    if (stripped.startsWith('用户', i + 1)) {
+      if (isValidUserTokenBoundary(stripped, i + 3, '用户')) return true
+      continue
+    }
+    if (stripped.startsWith('所有人', i + 1)) {
+      if (isValidUserTokenBoundary(stripped, i + 4, '所有人')) return true
+      continue
+    }
+    if (stripped[i + 1] === '你') {
+      if (isValidUserTokenBoundary(stripped, i + 2, '你')) return true
+    }
+    if (lower.startsWith('user', i + 1)) {
+      const end = i + 5
+      const after = stripped[end]
+      const continues =
+        after !== undefined && (/[A-Za-z0-9_-]/u.test(after) || (after === '.' && /[A-Za-z0-9]/u.test(stripped[end + 1] ?? '')))
+      if (!continues) return true
+    }
+    if (lower.startsWith('all', i + 1)) {
+      const end = i + 4
+      const after = stripped[end]
+      const continues =
+        after !== undefined && (/[A-Za-z0-9_-]/u.test(after) || (after === '.' && /[A-Za-z0-9]/u.test(stripped[end + 1] ?? '')))
+      if (!continues) return true
+    }
+  }
+  return false
 }
 
 // `之后的…` reads as a time range ("3 月之后的数据"), not a hand-off, and the English cues need a word start so

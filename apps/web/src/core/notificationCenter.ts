@@ -81,8 +81,10 @@ const COPY = defineCopy(
     question: '有问题等你回答',
     questions: (count: number) => `有 ${count} 个问题等你回答`,
     proposalReady: '团队分工草案已就绪，等你确认',
+    roomLimit: '连续自动回应达上限，等你确认',
     stuck: '会话遇到阻塞，等你处理',
     failed: '会话执行失败',
+    roomFailed: '聊天室有成员执行失败',
     loginRequired: '需要重新登录后才能继续',
     processExited: 'Agent 进程意外退出',
     turnEnded: '回合提前中断',
@@ -91,6 +93,9 @@ const COPY = defineCopy(
     unknownOutcomeCount: (count: number) => `有 ${count} 条操作结果未知，待核对`,
     schedulePaused: '定时任务已暂停，需要你检查',
     completed: '会话已完成',
+    agentReplied: '已回复',
+    roomMention: '在聊天室中 @ 了你',
+    roomReady: '聊天室本轮已完成',
     teamReady: '团队本轮工作已完成汇总',
     scheduleResult: '定时任务已完成',
     prFeedback: '跟进的 PR 有新反馈',
@@ -113,8 +118,10 @@ const COPY = defineCopy(
     question: 'Question waiting for answer',
     questions: (count: number) => plural(count, { one: '{n} question waiting', other: '{n} questions waiting' }),
     proposalReady: 'Team proposal ready for review',
+    roomLimit: 'Auto-reply cap reached, waiting for you',
     stuck: 'Session blocked',
     failed: 'Session failed',
+    roomFailed: 'Chat room member failed',
     loginRequired: 'Sign-in required to continue',
     processExited: 'Agent process exited unexpectedly',
     turnEnded: 'Turn ended unexpectedly',
@@ -123,6 +130,9 @@ const COPY = defineCopy(
     unknownOutcomeCount: (count: number) => plural(count, { one: '{n} unverified outcome', other: '{n} unverified outcomes' }),
     schedulePaused: 'Scheduled task paused',
     completed: 'Session finished',
+    agentReplied: 'Replied',
+    roomMention: 'Mentioned you in chat room',
+    roomReady: 'Chat room round finished',
     teamReady: 'Team round finished',
     scheduleResult: 'Scheduled run finished',
     prFeedback: 'New PR feedback',
@@ -152,9 +162,9 @@ export function remoteWorkItemOf(entry: Pick<NotificationCenterEntry, 'eventId' 
 
 export function notificationDescription(
   item: Pick<HostNotificationItem, 'kind' | 'risk' | 'endReason' | 'unknownCount' | 'questionCount'>
-    & Partial<Pick<HostNotificationItem, 'eventId' | 'sessionId' | 'itemId'>>,
+    & Partial<Pick<HostNotificationItem, 'eventId' | 'sessionId' | 'roomId' | 'itemId'> & { isAgentSpace?: boolean }>,
 ): string {
-  if (item.eventId !== undefined && REMOTE_WORK_EVENT.test(item.eventId) && !item.sessionId)
+  if (item.eventId !== undefined && REMOTE_WORK_EVENT.test(item.eventId) && !item.sessionId && !item.roomId)
     return item.kind === 'approval' ? COPY.remoteApproval : item.kind === 'failed' ? COPY.remoteFailed : COPY.remoteCompleted
   switch (item.kind) {
     case 'approval':
@@ -165,8 +175,14 @@ export function notificationDescription(
       return item.questionCount && item.questionCount > 1 ? COPY.questions(item.questionCount) : COPY.question
     case 'proposal-ready':
       return COPY.proposalReady
+    case 'room-limit':
+      return COPY.roomLimit
     case 'stuck':
       return COPY.stuck
+    case 'room-mention':
+      return COPY.roomMention
+    case 'room-ready':
+      return COPY.roomReady
     case 'team-ready':
       return COPY.teamReady
     case 'schedule-result':
@@ -180,11 +196,11 @@ export function notificationDescription(
       if (item.endReason === 'process-exited') return COPY.processExited
       if (item.endReason === 'turn-ended') return COPY.turnEnded
       if (item.endReason === 'host-stopped') return COPY.hostStopped
-      return COPY.failed
+      return item.roomId ? COPY.roomFailed : COPY.failed
     case 'schedule-paused':
       return COPY.schedulePaused
     case 'completed':
-      return COPY.completed
+      return item.isAgentSpace && !item.roomId ? COPY.agentReplied : COPY.completed
   }
 }
 
@@ -291,12 +307,13 @@ export function buildNotificationCenter(
   options: {
     ledger: NotificationLedgerState
     isSessionUnread: (task: TaskSummary) => boolean
+    isRoomUnread?: (roomId: string, at: string) => boolean
   },
 ): NotificationCenterSummary {
   const readSet = new Set(options.ledger.readIds)
   const dismissedSet = new Set(options.ledger.dismissedIds)
   const tasksById = new Map(snapshot.tasks.map(task => [task.id, task]))
-  const roomTitles = new Map((snapshot.agentRooms ?? []).map(room => [room.id, room.title]))
+  const roomsById = new Map((snapshot.agentRooms ?? []).map(room => [room.id, room]))
   const activeTeamLeads = new Set(
     (snapshot.teams ?? []).filter(team => team.state === 'running' || team.state === 'returning').map(team => team.leadSessionId),
   )
@@ -336,7 +353,7 @@ export function buildNotificationCenter(
   }
 
   const titleForTask = (task: TaskSummary | undefined, fallback?: string): string | undefined => {
-    const roomTitle = task?.roomOf ? roomTitles.get(task.roomOf.roomId) : undefined
+    const roomTitle = task?.roomOf ? roomsById.get(task.roomOf.roomId)?.title : undefined
     if (roomTitle) return cleanNotificationTitle(roomTitle, 80) || undefined
     const liveTitle = task ? cleanNotificationTitle(task.title, 80) || undefined : undefined
     return liveTitle ?? fallback
@@ -344,34 +361,60 @@ export function buildNotificationCenter(
 
   const byEventId = new Map<string, NotificationCenterEntry>()
   const latestSettledBySession = new Map<string, string>()
+  const latestSettledByRoom = new Map<string, string>()
   const coveredSessionCategories = new Set<string>()
+  const coveredRoomCategories = new Set<string>()
   const activeFeedIds = snapshot.notifications ? new Set(snapshot.notifications.activeIds) : undefined
 
-  // 1. Ingest authoritative Host notification items (decisions, problems, completions, schedules, teams, PRs).
+  // 1. Ingest authoritative Host notification items (decisions, problems, completions, rooms, schedules, teams, PRs).
   for (const item of snapshot.notifications?.items ?? []) {
     const task = item.sessionId ? tasksById.get(item.sessionId) : undefined
+    const resolvedRoomId = item.roomId ?? task?.roomOf?.roomId
+    const room = resolvedRoomId ? roomsById.get(resolvedRoomId) : undefined
+    if (room?.archived) continue
+    if (room?.notifications === 'mute' && (item.kind === 'room-mention' || item.kind === 'room-ready')) continue
+    if (room?.notifications === 'mentions' && item.kind === 'room-ready') continue
     // Skip items belonging to sessions that have been archived, deleted, legacy read-only, or run as hidden review child sessions.
-    // For chat-room backing sessions, only genuine live blocking decisions (approvals & questions) surface here.
+    // Raw backing sessions (`task.roomOf` without a room-level `item.roomId`) only surface live blocking decisions (approvals & questions).
     if (
       item.sessionId
       && (task?.archived || task?.reviewOf !== undefined || isDetachedRemoteRoomTask(task) || task?.personal !== undefined)
     )
       continue
-    if (task?.roomOf !== undefined && (item.category !== 'decision' || item.kind === 'stuck')) continue
+    if (!item.roomId && task?.roomOf !== undefined && (item.category !== 'decision' || item.kind === 'stuck')) continue
     if (task?.teamOf !== undefined && item.category !== 'decision') continue
     if (task && item.kind === 'completed' && !item.itemId && !item.teamId && !item.automationId && retiredAgentChat(task, agents)) continue
     const active = activeFeedIds ? activeFeedIds.has(item.eventId) : item.active
     const readyTracked = item.category !== 'ready' || ACTIVE_TRACKED_READY.test(item.eventId)
-    if (item.sessionId && !task && !active && readyTracked && !REMOTE_WORK_EVENT.test(item.eventId) && item.kind !== 'schedule-paused')
+    if (
+      item.sessionId
+      && !item.roomId
+      && !task
+      && !active
+      && readyTracked
+      && !REMOTE_WORK_EVENT.test(item.eventId)
+      && item.kind !== 'schedule-paused'
+    )
       continue
     // Hide already-resolved decisions and superseded/inactive modern completions from the feed.
     if ((item.category === 'decision' || (item.category === 'ready' && readyTracked)) && !active) continue
+    const roomExecuting = Boolean(room && (room.activeSpeaker !== undefined || (room.activeSpeakers?.length ?? 0) > 0))
     const sessionExecuting =
       Boolean(task && (task.status === 'running' || task.status === 'waiting-approval'))
       || Boolean(item.sessionId && activeTeamLeads.has(item.sessionId))
+      || Boolean(item.kind === 'room-ready' && roomExecuting)
     // An executing session (or lead waiting on running team members) must never be listed as completed or failed from an earlier turn.
-    if (item.category !== 'decision' && item.kind !== 'schedule-paused' && sessionExecuting) continue
-    if (item.sessionId && item.category !== 'decision' && item.kind !== 'schedule-paused') {
+    if (item.category !== 'decision' && item.kind !== 'schedule-paused' && item.kind !== 'room-mention' && sessionExecuting) continue
+    if (resolvedRoomId && item.roomId) {
+      if (item.kind === 'room-ready' || item.category === 'problem') {
+        const previousRoomEvent = latestSettledByRoom.get(resolvedRoomId)
+        if (previousRoomEvent && previousRoomEvent !== item.eventId) byEventId.delete(previousRoomEvent)
+        coveredRoomCategories.add(`${resolvedRoomId}\u0000ready`)
+        coveredRoomCategories.add(`${resolvedRoomId}\u0000problem`)
+      } else {
+        coveredRoomCategories.add(`${resolvedRoomId}\u0000${item.category}`)
+      }
+    } else if (item.sessionId && item.category !== 'decision' && item.kind !== 'schedule-paused') {
       // Newer settled outcomes of the same session supersede older ready/problem rows of that session.
       const previousId = latestSettledBySession.get(item.sessionId)
       if (previousId && previousId !== item.eventId) byEventId.delete(previousId)
@@ -382,21 +425,31 @@ export function buildNotificationCenter(
     }
     const actionRequired = active && (item.category === 'decision' || item.kind === 'unknown-outcome')
     if (dismissedSet.has(item.eventId) && !actionRequired) continue
-    if (item.sessionId && item.category !== 'decision' && item.kind !== 'schedule-paused') {
+    if (resolvedRoomId && item.roomId && (item.kind === 'room-ready' || item.category === 'problem')) {
+      latestSettledByRoom.set(resolvedRoomId, item.eventId)
+    } else if (item.sessionId && !item.roomId && item.category !== 'decision' && item.kind !== 'schedule-paused') {
       latestSettledBySession.set(item.sessionId, item.eventId)
     }
     const ctx = resolveContext(task)
-    const sessionTitle = titleForTask(task, item.sessionTitle)
+    const roomProject =
+      !ctx.projectName && room?.workspaceId && room.workspaceId !== 'default'
+        ? cleanNotificationTitle(workspaceNames.get(room.workspaceId), 60) || undefined
+        : undefined
+    const sessionTitle =
+      (resolvedRoomId ? cleanNotificationTitle(roomsById.get(resolvedRoomId)?.title, 80) || undefined : undefined)
+      ?? titleForTask(task, item.sessionTitle)
     const excerpt = item.excerpt ? cleanNotificationExcerpt(item.excerpt, 120) || undefined : undefined
     const unread =
       item.category === 'decision' || item.kind === 'unknown-outcome'
         ? active
         : item.category === 'problem'
-          ? active && !readSet.has(item.eventId)
+          ? active && !item.opened && !readSet.has(item.eventId)
           : (readyTracked ? active : true)
             && !item.opened
             && !readSet.has(item.eventId)
-            && (task === undefined || options.isSessionUnread(task))
+            && (resolvedRoomId && item.roomId
+              ? options.isRoomUnread === undefined || options.isRoomUnread(resolvedRoomId, item.at)
+              : task === undefined || options.isSessionUnread(task))
     byEventId.set(item.eventId, {
       eventId: item.eventId,
       category: item.category,
@@ -405,20 +458,20 @@ export function buildNotificationCenter(
       active,
       unread,
       ...(item.sessionId ? { sessionId: item.sessionId } : {}),
-      ...(task?.roomOf ? { roomId: task.roomOf.roomId } : {}),
+      ...(resolvedRoomId ? { roomId: resolvedRoomId } : {}),
       ...(item.itemId ? { itemId: item.itemId } : {}),
       ...(item.teamId ? { teamId: item.teamId } : {}),
       ...(item.automationId ? { automationId: item.automationId } : {}),
       ...(item.targetId ? { targetId: item.targetId } : {}),
       ...(item.risk ? { risk: item.risk } : {}),
       ...(sessionTitle ? { sessionTitle } : {}),
-      ...(ctx.projectName || item.projectName ? { projectName: ctx.projectName ?? item.projectName } : {}),
+      ...(ctx.projectName || roomProject || item.projectName ? { projectName: ctx.projectName ?? roomProject ?? item.projectName } : {}),
       ...(ctx.agentName || item.agentName ? { agentName: ctx.agentName ?? item.agentName } : {}),
       ...(item.endReason ? { endReason: item.endReason } : {}),
       ...(item.unknownCount !== undefined ? { unknownCount: item.unknownCount } : {}),
       ...(item.questionCount !== undefined ? { questionCount: item.questionCount } : {}),
       ...(excerpt ? { excerpt } : {}),
-      ...(isAgentTask(task) ? { isAgentSpace: true } : {}),
+      ...(Boolean(resolvedRoomId) || isAgentTask(task) ? { isAgentSpace: true } : {}),
     })
   }
 
@@ -590,11 +643,68 @@ export function buildNotificationCenter(
     }
   }
 
-  // Sort: live unresolved decisions & unverified outcomes first, then active/unread problems, then unread ready, then newest timestamp.
-  const entries = [...byEventId.values()]
+  // 4. Hydrate live room relay-limit pauses and unhandled room failures on cold load before feed catch-up.
+  for (const room of snapshot.agentRooms ?? []) {
+    if (room.archived) continue
+    const roomTitle = cleanNotificationTitle(room.title, 80) || undefined
+    const projectName =
+      room.workspaceId && room.workspaceId !== 'default'
+        ? cleanNotificationTitle(workspaceNames.get(room.workspaceId), 60) || undefined
+        : undefined
+    if (room.pausedReason === 'relay-limit' && !coveredRoomCategories.has(`${room.id}\u0000decision`)) {
+      const eventId = `lim:live:${room.id}:${room.revision}`
+      coveredRoomCategories.add(`${room.id}\u0000decision`)
+      byEventId.set(eventId, {
+        eventId,
+        category: 'decision',
+        kind: 'room-limit',
+        at: room.updatedAt,
+        active: true,
+        unread: true,
+        roomId: room.id,
+        ...(roomTitle ? { sessionTitle: roomTitle } : {}),
+        ...(projectName ? { projectName } : {}),
+        isAgentSpace: true,
+      })
+      continue
+    }
+    if (room.attention?.kind === 'failed' && !coveredRoomCategories.has(`${room.id}\u0000problem`)) {
+      const marker = room.attention.messageId ?? String(room.revision)
+      const eventId = `err:room:${room.id}:${marker}`
+      if (!dismissedSet.has(eventId)) {
+        coveredRoomCategories.add(`${room.id}\u0000problem`)
+        byEventId.set(eventId, {
+          eventId,
+          category: 'problem',
+          kind: 'failed',
+          at: room.updatedAt,
+          active: true,
+          unread: !readSet.has(eventId),
+          roomId: room.id,
+          ...(room.attention.sessionId ? { sessionId: room.attention.sessionId } : {}),
+          ...(room.attention.messageId ? { targetId: room.attention.messageId } : {}),
+          ...(roomTitle ? { sessionTitle: roomTitle } : {}),
+          ...(projectName ? { projectName } : {}),
+          isAgentSpace: true,
+        })
+      }
+    }
+  }
+
+  return summarizeNotificationEntries([...byEventId.values()])
+}
+
+function summarizeNotificationEntries(candidates: readonly NotificationCenterEntry[]): NotificationCenterSummary {
+  const entryUrgency = (entry: NotificationCenterEntry): number => {
+    if (isActionRequiredEntry(entry)) return 3
+    if (!entry.unread) return 0
+    if (entry.kind === 'room-mention') return 2
+    return 1
+  }
+  const entries = [...candidates]
     .toSorted((a, b) => {
-      const aUrgent = isActionRequiredEntry(a) ? 2 : a.unread ? 1 : 0
-      const bUrgent = isActionRequiredEntry(b) ? 2 : b.unread ? 1 : 0
+      const aUrgent = entryUrgency(a)
+      const bUrgent = entryUrgency(b)
       if (aUrgent !== bUrgent) return bUrgent - aUrgent
       if (aUrgent > 0 && CATEGORY_PRIORITY[a.category] !== CATEGORY_PRIORITY[b.category]) {
         return CATEGORY_PRIORITY[b.category] - CATEGORY_PRIORITY[a.category]
@@ -660,9 +770,16 @@ export function mergeRemoteNotifications(
     const liveSnapshot = options.liveSnapshots?.get(computer.hostId)
     const coveredSessions = new Set<string>()
     if (liveSnapshot) {
+      const readySessionIds = new Set<string>()
+      for (const id of liveSnapshot.notifications?.activeIds ?? []) {
+        if (id.startsWith('rdy:') && !id.startsWith('rdy:room:') && !id.startsWith('rdy:at:')) {
+          const secondColon = id.indexOf(':', 4)
+          if (secondColon > 4) readySessionIds.add(id.slice(4, secondColon))
+        }
+      }
       const summary = buildNotificationCenter(liveSnapshot, {
         ledger: options.ledger,
-        isSessionUnread: () => false,
+        isSessionUnread: task => readySessionIds.has(task.id),
       })
       for (const entry of summary.entries) {
         if (!entry.active && !entry.unread) continue
@@ -737,35 +854,5 @@ export function mergeRemoteNotifications(
 
   if (remoteEntries.length === 0) return local
 
-  const entries = [...local.entries, ...remoteEntries]
-    .toSorted((a, b) => {
-      const aUrgent = isActionRequiredEntry(a) ? 2 : a.unread ? 1 : 0
-      const bUrgent = isActionRequiredEntry(b) ? 2 : b.unread ? 1 : 0
-      if (aUrgent !== bUrgent) return bUrgent - aUrgent
-      if (aUrgent > 0 && CATEGORY_PRIORITY[a.category] !== CATEGORY_PRIORITY[b.category]) {
-        return CATEGORY_PRIORITY[b.category] - CATEGORY_PRIORITY[a.category]
-      }
-      return (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0)
-    })
-    .slice(0, MAX_CENTER_ITEMS)
-
-  let decisionCount = 0
-  let problemCount = 0
-  let readyUnreadCount = 0
-  let unreadCount = 0
-  for (const entry of entries) {
-    if (entry.category === 'decision' && entry.active) decisionCount += 1
-    else if (entry.category === 'problem' && entry.unread) problemCount += 1
-    else if (entry.category === 'ready' && entry.unread) readyUnreadCount += 1
-    if (entry.unread && !isActionRequiredEntry(entry)) unreadCount += 1
-  }
-
-  return {
-    entries,
-    decisionCount,
-    problemCount,
-    readyUnreadCount,
-    badgeCount: decisionCount + problemCount + readyUnreadCount,
-    unreadCount,
-  }
+  return summarizeNotificationEntries([...local.entries, ...remoteEntries])
 }

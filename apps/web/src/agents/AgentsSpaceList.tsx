@@ -2,7 +2,7 @@ import { buildRemoteFeedItems, buildRemotePinnedItems, RemoteComputersFooter, Re
 import { currentShell } from '../core/shell.ts'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMinuteClock } from '../core/hostClock.ts'
-import { Laptop, Pin, PinOff, Users } from 'lucide-react'
+import { BellOff, Laptop, Pin, PinOff, Users } from 'lucide-react'
 import { AGENT_ROOM_LIMITS, needsOwnWindow, type AgentRoomSummary, type CustomAgentSummary, type TaskSummary } from '@latch-code/protocol'
 import {
   AlertGlyph,
@@ -567,6 +567,8 @@ function sameRoomRowProps(prev: UnifiedRoomRowProps, next: UnifiedRoomRowProps):
     && prev.item.previewText === next.item.previewText
     && prev.item.previewTone === next.item.previewTone
     && prev.item.unread === next.item.unread
+    && prev.item.unreadMention === next.item.unreadMention
+    && prev.item.muted === next.item.muted
     && prev.item.memberSignature === next.item.memberSignature
     && (prev.item.room?.activeSpeakers?.length ?? 0) === (next.item.room?.activeSpeakers?.length ?? 0)
     && prev.item.room?.attention?.kind === next.item.room?.attention?.kind
@@ -679,6 +681,11 @@ const UnifiedRoomRow = memo(function UnifiedRoomRow({
                   <Icon icon={Laptop} size={12} />
                 </span>
               )}
+              {item.muted && (
+                <span className="unified-im-muted" title={UNIFIED_COPY.mutedRoom} aria-label={UNIFIED_COPY.mutedRoom}>
+                  <Icon icon={BellOff} size={12} />
+                </span>
+              )}
               <span className="unified-im-top-tail">
                 {timeText && (
                   <time className="unified-im-time" dateTime={item.activityAt}>
@@ -702,10 +709,18 @@ const UnifiedRoomRow = memo(function UnifiedRoomRow({
             </span>
             <span className="unified-im-bottom">
               <span className="unified-im-preview" data-tone={item.previewTone}>
+                {item.unreadMention && <span className="unified-im-mention-tag">{UNIFIED_COPY.mentionedYou}</span>}
                 {item.previewPrefix && <span className="unified-im-prefix">{item.previewPrefix}: </span>}
                 <VisibleText text={item.previewText} />
               </span>
-              {item.unread && <span className="unified-im-unread" aria-hidden="true" />}
+              {item.unread && (
+                <span
+                  className="unified-im-unread"
+                  data-mention={item.unreadMention ? '' : undefined}
+                  data-muted={!item.unreadMention && item.muted ? '' : undefined}
+                  aria-hidden="true"
+                />
+              )}
             </span>
           </span>
         </button>
@@ -818,8 +833,10 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   const [pinOrder, savePinOrder] = useUnifiedPinOrder(snapshot.host?.hostId)
 
   // Single O(A + R) pass: O(1) active reply timestamp drives `useUnifiedSeen`, then `buildUnifiedChats` runs ONCE.
+  // Gate read-cursor advancement on `shell.appFocused` so background replies & `@` mentions stay unread until focused.
   const fixed = activeAgentId ? snapshot.agentChats?.[activeAgentId] : undefined
-  const readingKey = activeRoomId || (sourceId && fixed?.state === 'ready' && fixed.sessionId === sourceId) ? activeKey : undefined
+  const readingKey =
+    shell.appFocused && (activeRoomId || (sourceId && fixed?.state === 'ready' && fixed.sessionId === sourceId)) ? activeKey : undefined
   const activeReplyAt = useMemo(
     () => activeChatReplyAt(snapshot, rooms, readingKey),
     [snapshot.agentChats, snapshot.customAgents, snapshot.generalAgent, rooms, readingKey],
@@ -832,15 +849,19 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   // What the computer on stage has open, as its own workbench reports it.
   const remoteActiveId = viewingRemote ? (shell.position?.roomId ?? shell.position?.agentId) : undefined
   const activeRemoteRawKey = remoteActiveId && viewingRemote && shell.activeHostId ? `${shell.activeHostId}:${remoteActiveId}` : undefined
-  // Only advance read cursors for the actually displayed (`stageHostId`) computer, never an optimistic pending switch.
+  // Only advance read cursors for the actually displayed (`stageHostId`) computer while the window holds focus.
   const readingRemoteRawKey =
-    remoteActiveId && viewingRemote && shell.settledHostId ? `${shell.settledHostId}:${remoteActiveId}` : undefined
+    shell.appFocused && remoteActiveId && viewingRemote && shell.settledHostId ? `${shell.settledHostId}:${remoteActiveId}` : undefined
   const activeRemoteReplyAt = useMemo(() => {
     if (!readingRemoteRawKey || !shell.settledHostId) return undefined
     const comp = shell.desktopComputers?.computers.find(item => item.hostId === shell.settledHostId)
     if (!comp || comp.state !== 'online') return undefined
-    const found = [...(comp.agents ?? []), ...(comp.rooms ?? [])].find(item => item.id === remoteActiveId)
-    return found?.lastReplyAt
+    const found = comp.agents?.find(item => item.id === remoteActiveId) ?? comp.rooms?.find(item => item.id === remoteActiveId)
+    if (!found) return undefined
+    const replyAt = found.lastReplyAt
+    const mentionAt = 'lastMentionAt' in found ? found.lastMentionAt : undefined
+    if (replyAt && mentionAt) return replyAt > mentionAt ? replyAt : mentionAt
+    return replyAt ?? mentionAt
   }, [readingRemoteRawKey, shell.desktopComputers?.computers, shell.settledHostId, remoteActiveId])
   const remoteSeen = useUnifiedSeen(remoteScope, readingRemoteRawKey, activeRemoteReplyAt)
   const { pinned, feed } = useMemo(
@@ -861,9 +882,9 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   const remotePinnedItems = useMemo(
     () =>
       localDesktop
-        ? buildRemotePinnedItems(shell.desktopComputers?.computers, remotePins, remoteSeen.seen, remoteSeen.baseline, activeRemoteRawKey)
+        ? buildRemotePinnedItems(shell.desktopComputers?.computers, remotePins, remoteSeen.seen, remoteSeen.baseline, readingRemoteRawKey)
         : [],
-    [localDesktop, shell.desktopComputers?.computers, remotePins, remoteSeen.seen, remoteSeen.baseline, activeRemoteRawKey],
+    [localDesktop, shell.desktopComputers?.computers, remotePins, remoteSeen.seen, remoteSeen.baseline, readingRemoteRawKey],
   )
   const remoteFeedItems = useMemo(
     () =>
@@ -874,7 +895,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
             remotePins,
             remoteSeen.seen,
             remoteSeen.baseline,
-            activeRemoteRawKey,
+            readingRemoteRawKey,
           )
         : [],
     [
@@ -884,7 +905,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
       remotePins,
       remoteSeen.seen,
       remoteSeen.baseline,
-      activeRemoteRawKey,
+      readingRemoteRawKey,
     ],
   )
   const remoteComputers = useMemo(

@@ -27,6 +27,8 @@ export const UNIFIED_COPY = defineCopy(
     roomRunningMulti: (count: number) => `${count} 位成员并行回复中…`,
     roomWaiting: '等你处理',
     roomFailed: '回应失败',
+    mentionedYou: '[有人@你]',
+    mutedRoom: '已开启免打扰',
     noChatsYet: '还没聊过',
     pinnedToast: '已置顶',
     unpinnedToast: '已取消置顶',
@@ -53,6 +55,8 @@ export const UNIFIED_COPY = defineCopy(
     roomRunningMulti: (count: number) => `${count} members replying…`,
     roomWaiting: 'Needs you',
     roomFailed: 'Reply failed',
+    mentionedYou: '[Mentioned]',
+    mutedRoom: 'Notifications muted',
     noChatsYet: 'No messages yet',
     pinnedToast: 'Pinned',
     unpinnedToast: 'Unpinned',
@@ -115,6 +119,10 @@ export interface UnifiedChatItem {
   /** True when `previewText` comes from a live waiting/failed/running status rather than settled text. */
   readonly previewTone?: 'running' | 'waiting' | 'failed'
   readonly unread: boolean
+  /** True when the room has an unseen `@用户` / `@所有人` mention targeting the human user. */
+  readonly unreadMention?: boolean
+  /** True when room notifications are set to `mute`. */
+  readonly muted?: boolean
   /** True if the last settled message was authored by another party (Agent/Room reply) rather than the person. */
   readonly lastReplyAt?: string
   readonly lastReplyFromOther: boolean
@@ -335,7 +343,13 @@ export function buildUnifiedChats({
     }
 
     const seenAt = seenMap[key] ?? seenBaseline
-    const unread = Boolean(key !== activeKey && last?.at && lastReplyFromOther && (!seenAt || last.at > seenAt))
+    const unreadMention = Boolean(
+      key !== activeKey && room.lastMention?.at && room.lastMention.opened !== true && (!seenAt || room.lastMention.at > seenAt),
+    )
+    const unread = Boolean(
+      unreadMention || (key !== activeKey && last?.at && last.opened !== true && lastReplyFromOther && (!seenAt || last.at > seenAt)),
+    )
+    const muted = room.notifications === 'mute'
 
     items.push({
       kind: 'room',
@@ -349,6 +363,8 @@ export function buildUnifiedChats({
       previewText,
       ...(previewTone ? { previewTone } : {}),
       unread,
+      ...(unreadMention ? { unreadMention: true } : {}),
+      ...(muted ? { muted: true } : {}),
       ...(last?.at ? { lastReplyAt: last.at } : {}),
       lastReplyFromOther,
       room,
@@ -489,7 +505,10 @@ export function activeChatReplyAt(
   if (activeKey.startsWith('room:')) {
     const id = activeKey.slice(5)
     const room = rooms.find(r => r.id === id)
-    if (room?.lastMessage && room.lastMessage.authorKind !== 'person') return room.lastMessage.at
+    const replyAt = room?.lastMessage && room.lastMessage.authorKind !== 'person' ? room.lastMessage.at : undefined
+    const mentionAt = room?.lastMention?.at
+    if (replyAt && mentionAt) return replyAt > mentionAt ? replyAt : mentionAt
+    return replyAt ?? mentionAt
   }
   return undefined
 }
@@ -688,10 +707,10 @@ export function unifiedPinsFoldSummary(items: readonly UnifiedChatItem[], frozen
   if (items.length === 0) return undefined
   const counts = { waiting: 0, failed: 0, running: 0, unread: 0 }
   for (const item of items) {
-    if (!frozen && item.state === 'waiting') counts.waiting += 1
+    if (!frozen && (item.state === 'waiting' || item.unreadMention)) counts.waiting += 1
     else if (!frozen && item.state === 'failed') counts.failed += 1
     else if (!frozen && item.state === 'running') counts.running += 1
-    else if (item.unread) counts.unread += 1
+    else if (item.unread && !item.muted) counts.unread += 1
   }
   const kinds = (['waiting', 'failed', 'running', 'unread'] as const).filter(kind => counts[kind] > 0)
   const mark = kinds[0]
