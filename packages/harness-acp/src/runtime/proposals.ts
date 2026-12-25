@@ -63,8 +63,9 @@ export class Proposals {
       if (!task || !((task.acp.proposals && propose) || board)) return
       // What the session had done when the lines were written, taken before anything else can change it.
       const turn = proposalTurn(task)
+      const directory = skillsDirectory(this.context.options.dataDir, taskId)
       const from = { line: task.acp.proposalsRead ?? 0, offset: task.acp.proposalsOffset ?? 0 }
-      const { lines, next, skipped } = await readProposals(skillsDirectory(this.context.options.dataDir, taskId), from)
+      const { lines, next, skipped } = await readProposals(directory, from)
       for (const reason of skipped) this.context.limits.log(`${this.context.agent.name} 会话 ${taskId} 的一条提议无效，已跳过：${reason}`)
       if (next.line === from.line && next.offset === from.offset) return
       for (const line of lines) {
@@ -99,8 +100,7 @@ export class Proposals {
           },
         )
         // The board's tools wait for this before they answer the agent: taken or not, never why.
-        if (line.kind === 'todo' || line.kind === 'card')
-          await writeAnswer(skillsDirectory(this.context.options.dataDir, taskId), line.index, ok).catch(() => {})
+        if (line.kind === 'todo' || line.kind === 'card') await writeAnswer(directory, line.index, ok).catch(() => {})
       }
       const current = this.host.state.tasks[taskId]
       if (!current) return

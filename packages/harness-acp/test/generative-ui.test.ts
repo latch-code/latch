@@ -302,4 +302,42 @@ describe('harness-acp Generative UI MCP server, mapping, and permissions', () =>
     expect(listing).toContain('plugin:list')
     expect(listing).toContain('latch-generative-ui-examples')
   })
+
+  it('omits disabled mode schemas from the stdio script and rejects single-chunk oversized JSON-RPC lines while keeping framing intact', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'latch-skills-oversized-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    await writeSessionSkills(dir, [])
+    const minimal = skillsServer(dir)
+    const script = minimal.args[2] ?? ''
+    expect(script).not.toContain('propose_todo')
+    expect(script).not.toContain('send_to_members')
+    expect(script).not.toContain('render_ui')
+
+    const child = spawn(minimal.command, minimal.args, { cwd: dir, stdio: ['pipe', 'pipe', 'inherit'] })
+    cleanups.push(async () => {
+      if (child.exitCode === null) {
+        child.stdin.end()
+        await once(child, 'exit').catch(() => {})
+      }
+    })
+    const lines: Array<Record<string, unknown>> = []
+    let buffer = ''
+    child.stdout.on('data', chunk => {
+      buffer += String(chunk)
+      for (let end = buffer.indexOf('\n'); end >= 0; end = buffer.indexOf('\n')) {
+        lines.push(JSON.parse(buffer.slice(0, end)) as Record<string, unknown>)
+        buffer = buffer.slice(end + 1)
+      }
+    })
+
+    // Single complete line larger than 1 MiB delivered with its trailing newline must be rejected with -32600,
+    // and the following normal ping request must still be answered cleanly.
+    const oversized = JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'tools/call', params: { pad: 'x'.repeat(1024 * 1024 + 256) } })
+    child.stdin.write(`${oversized}\n${JSON.stringify({ jsonrpc: '2.0', id: 100, method: 'ping' })}\n`)
+    await vi.waitFor(() => expect(lines.some(line => line.id === 100)).toBe(true))
+    expect(lines.find(line => line.id === 99)).toMatchObject({
+      error: { code: -32600, message: 'Request exceeds maximum line size' },
+    })
+    expect(lines.find(line => line.id === 100)).toMatchObject({ result: {} })
+  })
 })
