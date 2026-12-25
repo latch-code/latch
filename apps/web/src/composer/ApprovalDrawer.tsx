@@ -23,9 +23,9 @@ import {
   WarningGlyph,
 } from '@latch-code/ui'
 import { ClipboardList } from 'lucide-react'
-import remarkGfm from 'remark-gfm'
 import { useViewport } from '../breakpoints.ts'
 import { renderMarkdown } from '../MessageContent.tsx'
+import { gfm } from '../markdown/gfm.ts'
 import { escapeIsLeftover } from '../escapeGrace.ts'
 import { previousState } from '../diff.ts'
 import { argumentView } from '../format.ts'
@@ -184,7 +184,7 @@ export const PLAN_COPY = defineCopy(
 export function PlanText({ text }: { text: string }) {
   const rendered = renderMarkdown({
     children: text,
-    remarkPlugins: [remarkGfm],
+    remarkPlugins: [gfm],
     allowedElements: [
       ...['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'ul', 'ol', 'li', 'strong', 'em', 'del', 'code', 'pre', 'blockquote', 'hr', 'br'],
       ...['table', 'thead', 'tbody', 'tr', 'th', 'td'],

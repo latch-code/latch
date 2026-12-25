@@ -15,7 +15,7 @@ import {
 } from 'react'
 import { useLasting, useMounted } from './hooks/useMounted.ts'
 import Markdown, { type Components, type Options, type UrlTransform } from 'react-markdown'
-import remarkGfm from 'remark-gfm'
+import { gfm } from './markdown/gfm.ts'
 import remarkMath from 'remark-math'
 import { HighlightedCode, hasHighlightedTokens } from './preview/HighlightedCode.tsx'
 import { MathFormula } from './preview/MathFormula.tsx'
@@ -203,12 +203,12 @@ function reasoningOnly() {
 }
 
 const markdownGuards = [restrictInlineMath, limitDepth]
-const remarkPlugins = [remarkGfm, remarkMath, ...markdownGuards]
+const remarkPlugins = [gfm, remarkMath, ...markdownGuards]
 // No GFM and no math: a table, an address or a formula in a thought stays the text it is.
 const reasoningPlugins = [quotedEmphasis, limitDepth, reasoningOnly]
 const REASONING_ELEMENTS = ['p', 'strong', 'em', 'code', 'pre', 'ul', 'ol', 'li', 'br']
 const replyPlugins = [...remarkPlugins, quotedEmphasis, literalHtml]
-const replyPluginsWithoutMath = [remarkGfm, quotedEmphasis, ...markdownGuards, literalHtml]
+const replyPluginsWithoutMath = [gfm, quotedEmphasis, ...markdownGuards, literalHtml]
 const MarkdownFileContext = createContext<MarkdownFiles>({})
 const relativeBase = 'https://markdown.invalid/'
 const relativeOrigin = new URL(relativeBase).origin
@@ -1254,7 +1254,7 @@ export const DeliveredMarkdown = memo(function DeliveredMarkdown({ text }: { tex
         ? null
         : renderMarkdown({
             children: text,
-            remarkPlugins: [remarkGfm, limitDepth],
+            remarkPlugins: [gfm, limitDepth],
             urlTransform: deliveredUrl,
             components: deliveredComponents,
             allowElement: node => {
