@@ -2,7 +2,7 @@
 
 <p align="center"><strong>One workbench for the agents on your computers, open on every device you own.</strong></p>
 
-<p align="center">Run Personal Agents, reusable Agent Teams, and Codex, Claude Code, and 22+ other coding agents on your Mac or Linux servers —<br>extend the workbench with reviewed plugins and chat connectors, and keep up from your iPhone or iPad.</p>
+<p align="center">Run Personal Agents, Multi-Agent Rooms, reusable Agent Teams, and Codex, Claude Code, and 24+ coding agents across your Mac and Linux computers —<br>extend the workbench with interactive replies, reviewed plugins, and chat connectors, and keep up from your iPhone or iPad.</p>
 
 <p align="center">
   English · <a href="README.zh-CN.md" lang="zh-CN">简体中文</a> · <a href="#quick-start">Quick start</a> · <a href="#documentation">Docs</a> · <a href="#contributing">Contributing</a>
@@ -22,7 +22,7 @@
   </picture>
 </p>
 
-<p align="center"><sub>Works with Codex, Claude Code, OpenCode, pi, DeepSeek Harness, Qwen Code, goose, Cursor, Antigravity, Grok Build, GitHub Copilot, Kimi Code, Kiro, Kilo, Cline, Auggie, Factory Droid, Devin, CodeBuddy, Hermes, MiMo Code, Qoder CLI, OMP, Mistral Vibe, and any <a href="docs/USAGE.md#先装好一个-harness">ACP agent</a>.</sub></p>
+<p align="center"><sub>Works with Codex, Claude Code, OpenCode, pi, DeepSeek Harness, Qwen Code, goose, Cursor, Antigravity, Grok Build, GitHub Copilot, Kimi Code, Kiro, Kilo, Cline, Auggie, Factory Droid, Devin, CodeBuddy, Hermes, MiMo Code, Qoder CLI, OMP, Mistral Vibe, and any agent from the <a href="docs/USAGE.md#先装好一个-harness">official ACP registry</a>.</sub></p>
 
 Latch keeps a Host running on your Mac or Linux machine. The Host drives the agent CLIs you already use — over their native protocols where supported (`codex app-server`, Claude Agent SDK, `opencode serve`, `pi --mode rpc`) or ACP — with their own sign-in, and holds every session, memory, schedule, and plugin so the Mac desktop app, a browser, and your iPhone or iPad all share the same live state. Closing the window leaves the agents working.
 
@@ -33,16 +33,16 @@ In the picture above, Codex has reviewed draft storage and the built-in agent ha
 <table>
   <tr>
     <td width="42%">
-      <h3>Personal Agents that dispatch code, teams, and PR delivery</h3>
-      <p>Create a Personal Agent in one screen from nine built-in templates (such as <strong>Engineering Lead</strong>, <strong>PR Reviewer</strong>, <strong>CI Triage</strong>, <strong>Issue Triage</strong>, <strong>Dependency Upgrades</strong>, <strong>Daily Briefing</strong>), filtered by category and previewed before you apply one, with its own memory, library, schedules, and <strong>personal skills</strong> (imported from Markdown or captured from a reply). Let it dispatch worktree Code sessions or reusable teams (<code>start_code_session</code> / <code>start_team_preset</code>), read GitHub via your <code>gh</code> sign-in, receive finished results automatically, and draft the commit and PR on the card for one-press delivery. Optionally attach reviewed chat-connector plugins (such as the official <strong>Lark / Feishu</strong> plugin) to talk to your Personal Agent from external DMs or group <code>@mentions</code>, either straight back to the thread or review-before-send.</p>
+      <h3>Personal Agents, Multi-Agent Rooms, and Interactive Replies</h3>
+      <p>Create a Personal Agent from nine built-in templates (such as <strong>Engineering Lead</strong>, <strong>PR Reviewer</strong>, <strong>CI Triage</strong>, <strong>Issue Triage</strong>, <strong>Release Follow-up</strong>, <strong>Dependency Upgrades</strong>, <strong>Daily Briefing</strong>) and 32 expressive 11×11 dot-matrix companion avatars across 13 hues, with persistent memory, library, schedules, and <strong>personal skills</strong>. Bring up to 8 Agents across computers into a <strong>Multi-Agent Room</strong> with <code>@mention</code> auto-relay, on-demand zero-overhead Git worktrees, and <strong>interactive replies</strong> (charts, forms, small side-by-side pages, and <strong>MCP Apps</strong>). Dispatch worktree Code sessions or reusable teams (<code>start_code_session</code> / <code>start_team_preset</code>), receive finished results automatically, draft the commit and PR on the card for one-press delivery, or attach reviewed chat connectors such as <strong>Lark / Feishu</strong>.</p>
       <p><a href="docs/USAGE.md#我的-agent-工作台团队编制与通知中心">Docs</a> · <a href="docs/ARCHITECTURE.md#我的-agent-与定时">Architecture</a></p>
     </td>
-    <td width="58%"><img src=".github/readme/agents-loop.webp" width="100%" alt="Creating a Personal Agent from Latch's single-screen template form, dispatching a Fieldnotes code task in a new Git worktree, receiving the returned result automatically, and delivering the drafted commit and pull request in one click."></td>
+    <td width="58%"><img src=".github/readme/agents-loop.webp" width="100%" alt="Creating a Personal Agent from nine built-in templates and 32 dot-matrix companion avatars, collaborating in a multi-Agent room via @mentions, inspecting an interactive delta-v2 benchmark card, and running parallel release readiness checks."></td>
   </tr>
   <tr>
     <td width="42%">
-      <h3>Reusable Team presets and scoped Agent Teams</h3>
-      <p>Save up to 32 reusable <strong>Team presets</strong> in <strong>Settings → Team presets</strong> — each with 1–8 named <code>@role</code> handles, standing duties, assigned Personal Agents or Harnesses, thinking effort, speed tier, permission mode, owned file paths (<strong>Owns</strong>), and <strong>After…</strong> DAG dependencies. Run in <strong>Lead assigns roles</strong> or <strong>Direct by role</strong> mode from <strong>New session</strong>, mid-chat splits, or Personal Agent dispatches. Dependent members branch off their predecessor’s Git worktree, nested subagents open in a dedicated read-only conversation sheet, and Latch test-merges all branches for conflicts and out-of-scope edits before returning results.</p>
+      <h3>Reusable Team presets, multi-folder worktrees, and scoped Agent Teams</h3>
+      <p>Save up to 32 reusable <strong>Team presets</strong> in <strong>Settings → Team presets</strong> — each with 1–8 named <code>@role</code> handles, standing duties, assigned Personal Agents or Harnesses, thinking effort, speed tier, permission mode, owned file paths (<strong>Owns</strong>), and <strong>After…</strong> DAG dependencies. Create and clean up worktrees across <strong>multi-folder projects</strong> in one step, run in <strong>Lead assigns roles</strong> or <strong>Direct by role</strong> mode, open nested subagents in a dedicated read-only conversation sheet, and let Latch test-merge all branches for conflicts and out-of-scope edits before returning results.</p>
       <p><a href="docs/ARCHITECTURE.md#团队与交接">Docs</a></p>
     </td>
     <td width="58%"><img src=".github/readme/team.webp" width="100%" alt="Starting a three-member team in Latch with Codex as lead, acceptance criteria, owned file paths for src/drafts, src/sync and test, and task 3 set to run after task 1; members finish in separate worktrees, pass the merge check, and return their results to the lead."></td>
@@ -83,23 +83,23 @@ In the picture above, Codex has reviewed draft storage and the built-in agent ha
 
 ### Beside the conversation
 
+- **All computers in one window, even after you close the lid.** Sessions, Personal Agents, Rooms, and Kanban boards from this Mac, Linux servers (`@latch-code/cli` on npm or auto-installed over SSH once you confirm), and secondary Macs share **one unified sidebar** without needing HTTPS certificates. Move a session or task to another computer, **check that approvals reach your phone before you close the lid**, and follow live progress.
 - **Unified Kanban board & sidebar organization.** Every Agent proposal, WorkItem with inline member sessions, and standalone Code or scheduled session on one board — synced across Mac, iPhone, and iPad (`Sessions | Board`). Wide desktop sidebars show each shelf’s top five sessions with an **Organize sidebar** menu (by project, by computer, or merged; sort by last updated or created).
-- **Auto-revealing panels.** Files, Terminal (search output and quote the latest error in one click), Context (turn-by-turn request composition), plus Browser (element screenshots) and iOS Simulator panels (live stream, tap/swipe overlays, `device_boot` / `device_shutdown`, `device_ui_tree`) that automatically reveal when an agent acts on them.
-- **Notification center, batch approvals & dictation.** Unified bell popover/sheet across Desktop, Web, and iOS with five independent alert switches (approval, completion, failure, sound, title), macOS menu bar tray, rich iOS Live Activities, secure **Approve all** review dialogs for multiple pending requests, and on-device voice dictation.
-- **Linux & Mac work computers over SSH.** Connect a Linux server or second Mac from **Settings → Computers → Add computer** by entering `user@host[:port]` or picking an `~/.ssh/config` host — supporting existing SSH keys or interactive host-key/password/OTP prompts, optional passwordless Ed25519 key bootstrap, and automatic persistent managed SSH tunnels without needing HTTPS certificates.
-- **Control this Mac, earlier sessions & MCP.** Operate Mac apps through [Cua Driver](docs/MCP.md#操控这台-mac), [import](docs/HARNESSES.md#接入已有会话) sessions from Codex, Claude Code, OpenCode, Grok Build, Antigravity, or pi, and connect stdio or remote [MCP servers](docs/MCP.md).
+- **Interactive replies & auto-revealing panels.** Agents can answer with interactive charts, forms, and small side-by-side pages (**MCP Apps** supported). Files, Terminal (search output and quote the latest error in one click), Context (turn-by-turn request composition), plus Browser (element screenshots) and iOS Simulator panels (live stream, tap/swipe overlays, `device_boot` / `device_shutdown`, `device_ui_tree`) reveal automatically when an agent acts on them.
+- **Notifications, batch approvals & dictation.** Unified Notification Center across Desktop, Web, and iOS with latest-message excerpts, **cross-device read sync**, five independent alert switches, macOS menu bar tray, rich iOS Live Activities & lock-screen alerts (routable through your own relay), secure **Approve all** review dialogs, and on-device voice dictation.
+- **Control this Mac, ACP Registry, earlier sessions & MCP.** Browse and add agents from the official ACP registry (with offline snapshot), operate Mac apps through [Cua Driver](docs/MCP.md#操控这台-mac), [import](docs/HARNESSES.md#接入已有会话) earlier sessions, and connect stdio or remote [MCP servers](docs/MCP.md).
 
 ## Engineered for long sessions and zero stalls
 
-- **Isolated storage & Host concurrency.** One file per session in ACP and Standard stores with off-event-loop hashing, 10 DAG-ordered config lock domains, fair per-project read/write locks, group-committed audit & metadata writes, and isolated per-session submissions so background runs never stall active chats.
-- **Incremental `delta-v2` streaming & tail-paged history.** Selected sessions negotiate `x-latch-state: delta-v2` (a single tool update in a 2,001-message session sends ~713 B instead of ~988 KB) and open on `history=tail` (~34 KB instead of ~1.8 MB) with older pages loaded on demand, backed by build-time Brotli/Gzip precompression and ETag 304 revalidation.
-- **Zero-jank Web & Desktop rendering.** Viewport-windowed transcripts past 40 settled turns, externalized composer input that keeps typing off the shell render tree, in-place folded agent work, immediate attachment tiles while sending, a 24-session warm projection cache, and first-window startup before credential renewal.
-- **Native iOS speed & resilience.** Single-pass `NativeJSONReader`, UTF-8 byte SSE slicing with `delta-v2` prefix array reuse, 0 ms leading / 24 ms trailing streaming cadence, TextKit 2 active-line isolation, 0 ms Kanban & 12-session encrypted vault caches, and ≤30 s background-hold instant rehydration.
+- **Isolated storage, Host concurrency & crash recovery.** One file per session in ACP and Standard stores with off-event-loop hashing, 10 DAG-ordered config lock domains, fair per-project read/write locks, **ACP v2 dual-stack**, **universal in-place text recovery & bounded auto-continuation**, and **conversation continuity across Host restarts**.
+- **Incremental `delta-v2` streaming & tail-paged history.** Selected sessions negotiate `x-latch-state: delta-v2` (a single tool update in a 2,001-message session sends ~713 B instead of ~988 KB) and open on `history=tail` (~34 KB instead of ~1.8 MB) with older pages loaded on demand, backed by row-bytes reuse caching, Brotli/Gzip precompression, and ETag 304 revalidation.
+- **Zero-jank Web & Desktop rendering.** Viewport-windowed transcripts past 40 settled turns, externalized composer input, warm drawer keep-alive for Workbench & My Agents sidebars, 150 ms hover session prefetch, zero-rerender `AvatarScheduler` for 32 dot-matrix companions, and first-window startup before credential renewal.
+- **Native iOS speed & resilience.** Pure SwiftUI & TextKit 2 with single-pass `NativeJSONReader`, UTF-8 byte SSE slicing, 0 ms leading / 24 ms trailing cadence, **steady rooms & step folds without scroll jumps**, 5 s list undo, mark unread, iPad hardware shortcuts, 0 ms Kanban & 12-session encrypted vault caches, and ≤30 s background-hold instant rehydration.
 
 ## Quick start
 
 > [!IMPORTANT]
-> The Mac app is a signed download for Apple silicon; Linux runs from source. The iPhone and iPad app is not on the App Store. See [Status](#status).
+> The Mac app is a signed, notarized download for Apple silicon (with verified in-app updates), and the headless Linux Host installs from npm (`@latch-code/cli`) or automatically over SSH. The iPhone and iPad app builds from source (not yet on the App Store). See [Status](#status).
 
 **1. Install an agent and sign in.** Any supported agent works. With Codex, for example:
 
@@ -158,9 +158,9 @@ More in [Security boundary](docs/USAGE.md#安全边界) and [Security model](doc
 
 | | Status |
 | --- | --- |
-| Mac | Signed, notarized app for Apple silicon (macOS 15 or later) on [Releases](https://github.com/latch-code/latch/releases), with in-app updates and release notes. Also runs from source. |
+| Mac | Signed, notarized app for Apple silicon (macOS 15 or later) on [Releases](https://github.com/latch-code/latch/releases), with verified in-app updates, side-by-side release notes, and compatible plugins kept enabled across updates. Also runs from source. |
 | Linux | Headless Host and CLI for x64 and arm64 on npm (`@latch-code/cli`), or installed for you when you add the server from the Mac app. The Mac app pairs over SSH with a managed tunnel (no HTTPS certificate required); browsers and phones connect over HTTPS. Local confirmation happens in a terminal with `latch confirm`. Also runs from source. Polkit GUI prompts are not yet implemented. |
-| iPhone and iPad | Builds from source and pairs with your Mac. Includes the unified Kanban board (`Sessions \| Board`), read-only subagent view, video attachments with metadata stripping, Notification Center, on-device dictation, and [lock screen alerts and rich Live Activities](docs/IOS-NOTIFICATIONS.md) when Apple push credentials are configured. App Store distribution and physical-device verification are pending. |
+| iPhone and iPad | Builds from source and pairs with your Mac. Pure SwiftUI & TextKit 2 app with the unified Kanban board (`Sessions \| Board`), Multi-Agent Rooms & interactive cards, steady step folds, 5 s list undo, iPad keyboard shortcuts, read-only subagent view, video attachments with metadata stripping, Notification Center with cross-device read sync, on-device dictation, and [lock screen alerts and rich Live Activities](docs/IOS-NOTIFICATIONS.md) (including through your own relay). App Store distribution and physical-device verification are pending. |
 | Other devices | Any browser, over HTTPS with a certificate you provide. Latch doesn’t create certificates or offer plain-HTTP access. |
 | Windows | Not yet. The Host needs a per-user runtime directory for its socket, which isn’t implemented on Windows. |
 | Android | No Android app yet; work so far covers iPhone and iPad. An Android phone can connect through its browser over HTTPS. |

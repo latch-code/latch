@@ -2,7 +2,7 @@
 
 <p align="center"><strong>把电脑上的 Agent 放进同一个工作台，连接你的所有设备。</strong></p>
 
-<p align="center">在 Mac 或 Linux 服务器上运行个人 Agent、可复用团队编制，以及 Codex、Claude Code 等 24+ 编程 Agent——<br>用先审阅后运行的插件与连接器扩展工作台，并在 iPhone 与 iPad 上随时跟进。</p>
+<p align="center">在你的所有 Mac 与 Linux 电脑上运行个人 Agent、多 Agent 协作聊天室、可复用团队编制与 24+ 编程 Agent——<br>用互动视图回复、先审阅后运行的插件与连接器扩展工作台，并在 iPhone 与 iPad 上随时跟进。</p>
 
 <p align="center">
   <a href="README.md" lang="en">English</a> · 简体中文 · <a href="#快速开始">快速开始</a> · <a href="#文档">文档</a> · <a href="#参与贡献">参与贡献</a>
@@ -22,7 +22,7 @@
   </picture>
 </p>
 
-<p align="center"><sub>支持 Codex、Claude Code、OpenCode、pi、DeepSeek Harness、Qwen Code、goose、Cursor、Antigravity、Grok Build、GitHub Copilot、Kimi Code、Kiro、Kilo、Cline、Auggie、Factory Droid、Devin、CodeBuddy、Hermes、MiMo Code、Qoder CLI、OMP、Mistral Vibe，以及任何 <a href="docs/USAGE.md#先装好一个-harness">ACP Agent</a>。</sub></p>
+<p align="center"><sub>支持 Codex、Claude Code、OpenCode、pi、DeepSeek Harness、Qwen Code、goose、Cursor、Antigravity、Grok Build、GitHub Copilot、Kimi Code、Kiro、Kilo、Cline、Auggie、Factory Droid、Devin、CodeBuddy、Hermes、MiMo Code、Qoder CLI、OMP、Mistral Vibe，以及 <a href="docs/USAGE.md#先装好一个-harness">ACP 官方目录</a>中的任意 Agent。</sub></p>
 
 Latch 在你的 Mac 或 Linux 电脑上运行一个 Host。Host 通过各 CLI 原生协议（`codex app-server`、Claude Agent SDK、`opencode serve`、`pi --mode rpc`）或 ACP 启动你已经装好、登录好的 Agent，并统一保存所有会话、记忆、定时与插件，因此 Mac 桌面端、浏览器与 iPhone/iPad 看到的是同一份实时状态。关掉窗口，Agent 会继续运行。
 
@@ -33,16 +33,16 @@ Latch 在你的 Mac 或 Linux 电脑上运行一个 Host。Host 通过各 CLI �
 <table>
   <tr>
     <td width="42%">
-      <h3>我的 Agent：派发代码任务、协作团队并起草 PR 交付</h3>
-      <p>单屏创建个人 Agent，顶部提供 9 个内置场景模板（如<strong>研发统筹</strong>、<strong>PR 审阅</strong>、<strong>CI 值班</strong>、<strong>Issue 分拣</strong>、<strong>依赖升级</strong>、<strong>每日简报</strong>），可按类别筛选、先看预览再套用，自带记忆、资料库、定时任务与<strong>专属技能</strong>（支持导入 Markdown 或从聊天答复沉淀）。它可以派出工作树 Code 会话或团队编制（<code>start_code_session</code> / <code>start_team_preset</code>），经你的 <code>gh</code> 读取 GitHub，任务完成后自动回流结果，并在卡片上起草提交说明与 PR 正文供你一键交付。也可按需通过经审阅的聊天连接器插件（如官方<strong>飞书 / Lark</strong> 插件）在外部私聊或群里 <code>@机器人</code> 对话，支持直回原会话或按对话切回「先审后发」。</p>
+      <h3>我的 Agent：点阵伙伴、协作聊天室与互动视图交付</h3>
+      <p>从 9 个内置场景模板（如<strong>研发统筹</strong>、<strong>PR 审阅</strong>、<strong>CI 值班</strong>、<strong>Issue 分拣</strong>、<strong>发版跟进</strong>、<strong>依赖升级</strong>、<strong>每日简报</strong>）与 32 款会眨眼歪头的 11×11 点阵伙伴头像（13 种配色）创建个人 Agent，自带记忆、资料库、定时任务与<strong>专属技能</strong>。最多 8 位跨电脑 Agent 可在<strong>协作聊天室</strong>通过 <code>@提及</code> 自动接力、按需零开销创建工作树，并输出<strong>互动视图回复</strong>（图表、表单、分栏小页面与 <strong>MCP Apps</strong>）。支持派出工作树 Code 会话或团队编制（<code>start_code_session</code> / <code>start_team_preset</code>），完工自动回流并在卡片起草提交与 PR 一键交付，也可通过官方<strong>飞书 / Lark</strong> 等审阅连接器接入外部聊天。</p>
       <p><a href="docs/USAGE.md#我的-agent-工作台团队编制与通知中心">使用说明</a> · <a href="docs/ARCHITECTURE.md#我的-agent-与定时">架构文档</a></p>
     </td>
-    <td width="58%"><img src=".github/readme/agents-loop.webp" width="100%" alt="在 Latch 单屏表单新建个人 Agent，向 Fieldnotes 项目的新工作树派出代码任务，任务完成后自动回流结果并在卡片上起草提交与 PR，一键完成交付。"></td>
+    <td width="58%"><img src=".github/readme/agents-loop.webp" width="100%" alt="从 9 个内置模板与 32 款点阵伙伴头像创建个人 Agent，在多 Agent 聊天室通过 @提及自动接力审查代码、展示 delta-v2 交互式压测卡片，并并行确认发版就绪状态。"></td>
   </tr>
   <tr>
     <td width="42%">
-      <h3>可复用团队编制与按范围分工的 Agent 团队</h3>
-      <p>在「<strong>设置 › 团队编制</strong>」保存最多 32 套可复用的团队编制，每套包含 1–8 个带 <code>@呼号</code> 的角色，预设常驻职责、个人 Agent 或 Harness、思考强度、速率档位、权限档位、负责文件范围与「<strong>在…之后</strong>」先后依赖。支持「<strong>带队按角色派活</strong>」与「<strong>按角色直派</strong>」，在新建会话、对话中途分工及个人 Agent 派发中随选即用。后置成员从前置成员的 Git 工作树继续，嵌套子 Agent 支持在只读面板查看完整对话，全部完成后先试合并检查冲突与越界改动再交回带队。</p>
+      <h3>可复用团队编制、多文件夹工作树与范围隔离</h3>
+      <p>在「<strong>设置 › 团队编制</strong>」保存最多 32 套可复用的团队编制，每套包含 1–8 个带 <code>@呼号</code> 的角色，预设常驻职责、个人 Agent 或 Harness、思考强度、速率档位、权限档位、负责文件范围与「<strong>在…之后</strong>」先后依赖。支持<strong>一次为多文件夹项目里的每个仓库建好工作树并用完统一清理</strong>，支持「<strong>带队按角色派活</strong>」与「<strong>按角色直派</strong>」，嵌套子 Agent 可在只读面板查看完整对话，全部完成后先试合并检查冲突与越界改动再交回带队。</p>
       <p><a href="docs/ARCHITECTURE.md#团队与交接">文档</a></p>
     </td>
     <td width="58%"><img src=".github/readme/team.webp" width="100%" alt="在新建会话开启团队模式，选择 Codex 带队并填写验收要求，为三个成员分别指定 src/drafts、src/sync 与 test 范围及「在 1 之后」依赖；各成员在独立工作树完成后通过试合并检查并把结果交回带队。"></td>
@@ -83,23 +83,23 @@ Latch 在你的 Mac 或 Linux 电脑上运行一个 Host。Host 通过各 CLI �
 
 ### 对话旁边
 
+- **所有电脑在一个窗口与合盖交接预检。** 本机 Mac、Linux 服务器（npm `@latch-code/cli` 或经 SSH 确认后自动安装，托管持久隧道无需 HTTPS 证书）与另一台 Mac 的会话、个人 Agent、聊天室和看板共享**同一个侧栏**。把会话或任务交给云端电脑继续跑之前，支持**合盖前检查手机能否收到审批**，离开工位也能随时跟进。
 - **统一看板与侧栏整理。** Agent 提议、待办及其关联会话、独立 Code/定时会话统一汇总在同一块看板，Mac、iPhone 与 iPad（「会话 | 看板」）体验对齐。宽窗口侧栏每组展示前 5 条会话，并提供「整理侧边栏」（按项目 / 按电脑 / 合并显示，按最近更新或创建时间排序）。
-- **自动显隐的侧边面板。** 文件、终端（搜索输出并一键引用报错）、上下文（逐轮请求组成），以及浏览器（元素框选截图）和 iOS 模拟器面板（实时画面、点按/滑动叠加反馈、`device_boot` / `device_shutdown`、`device_ui_tree`）——Agent 调用工具时自动展开。
-- **通知中心、批量审批与本机语音输入。** 桌面、网页与 iOS 统一提供通知中心与 5 项独立提醒开关（待审批、完成、失败、提示音、标题），macOS 带菜单栏托盘，iOS 带丰富实时活动；多项待审批时支持安全确认框「一键允许全部」，Mac/iPhone/iPad 均支持本机语音听写。
-- **经 SSH 免证书连接 Linux 与另一台 Mac。** 在「设置 › 电脑 › 添加电脑」输入 `user@host[:port]` 或选用 `~/.ssh/config` 主机，支持已有密钥或交互式主机指纹/密码/动态码验证、可选免密 Ed25519 公钥部署及自动托管持久 SSH 隧道，无需配置 HTTPS 证书；Linux 端通过 `pnpm latch confirm` 完成本机确认。
-- **操控这台 Mac、接入旧会话与 MCP。** 经 [Cua Driver](docs/MCP.md#操控这台-mac) 操作 Mac 应用，[接入](docs/HARNESSES.md#接入已有会话) Codex、Claude Code、OpenCode、Grok Build、Antigravity 或 pi 的历史会话，并直连 stdio 或远程 [MCP 服务器](docs/MCP.md)。
+- **互动视图回复与自动显隐的侧边面板。** Agent 可直接给出图表、表单与小页面并在旁边分栏查看（支持 **MCP Apps**）。文件、终端（搜索输出并一键引用报错）、上下文（逐轮请求组成），以及浏览器（元素框选截图）和 iOS 模拟器面板（实时画面、点按/滑动叠加反馈、`device_boot` / `device_shutdown`、`device_ui_tree`）——Agent 调用工具时自动展开。
+- **通知中心、跨设备已读同步与本机语音输入。** 桌面、网页与 iOS 统一提供通知中心（显示最新消息摘要，**一台设备读过其他设备同步已读**）与 5 项独立提醒开关，macOS 带菜单栏托盘，iOS 带灵动岛实时活动与锁屏推送（可走你自己的中继）；支持多项待审批安全确认框「一键允许全部」与本机语音听写。
+- **操控这台 Mac、ACP 官方目录、接入旧会话与 MCP。** 支持从 ACP 官方目录浏览添加 Agent（附带离线快照），经 [Cua Driver](docs/MCP.md#操控这台-mac) 操作 Mac 应用，[接入](docs/HARNESSES.md#接入已有会话)历史会话，并直连 stdio 或远程 [MCP 服务器](docs/MCP.md)。
 
 ## 为长会话与零卡顿重写的底层性能
 
-- **独立存储与 Host 细粒度并发。** ACP 与内置存储全面改为单会话单文件并把大文件哈希移出事件循环；Host 拆分为 10 个有序锁域、按项目公平读写锁、审计与元数据成组提交，以及按会话隔离的提交路径，后台运行不再拖慢前台对话。
-- **`delta-v2` 增量流与尾部分页加载。** 选中会话自动协商 `x-latch-state: delta-v2`（2,001 条消息的会话单次工具更新传输从 ~988 KB 降至 ~713 B），打开长会话先取 `history=tail`（~34 KB 对比 ~1.8 MB）并按需向上翻页，配合构建期 Brotli/Gzip 预压缩与 ETag 304 复用。
-- **零跳动的 Web 与桌面端渲染。** 超过 40 轮自动启用视口虚拟化，外置输入框状态避免打字触发整页重绘，已完成步骤原地折叠复用，发送附件即时显示真实卡片无骨架闪烁，24 会话热缓存与桌面端先开窗再续期的启动链路。
-- **原生 iOS 流畅度与快速恢复。** 单遍 `NativeJSONReader`、UTF-8 字节级 SSE 切片与 `delta-v2` 前缀数组复用、0 ms 首发 / 24 ms 尾随渲染节拍、TextKit 2 流式行隔离、0 ms 看板与 12 会话加密资料库缓存，以及 30 秒内短暂切后台瞬间恢复阅读路径。
+- **独立存储、细粒度并发与断线/重启自愈。** ACP 与内置存储全面改为单会话单文件并把大文件哈希移出事件循环；Host 拆分为 10 个有序锁域与按项目公平读写锁，升级 **ACP v2 双栈驱动**、**通用原地正文恢复与有界自动续写**，Host 重启或断线时保留当前对话并自动接上。
+- **`delta-v2` 增量流与尾部分页加载。** 选中会话自动协商 `x-latch-state: delta-v2`（2,001 条消息的会话单次工具更新传输从 ~988 KB 降至 ~713 B），打开长会话先取 `history=tail`（~34 KB 对比 ~1.8 MB）并按需向上翻页，配合行字节编码缓存复用、Brotli/Gzip 预压缩与 ETag 304。
+- **零跳动的 Web 与桌面端渲染。** 超过 40 轮自动启用视口虚拟化，工作台与「我的 Agent」侧栏抽屉热保活，150 ms 悬停预读，单调度器驱动 32 款点阵伙伴头像零 React 重绘，桌面端先开窗再续期。
+- **纯原生 Swift iOS 流畅度与稳态交互。** 纯 SwiftUI 与 TextKit 2 结合单遍 `NativeJSONReader`、UTF-8 字节级 SSE 切片、0 ms 首发 / 24 ms 尾随渲染节拍；**展开折叠步骤与群聊持续回复零滚动跳动**，支持 5 秒撤销、标为未读、iPad 外接键盘快捷键、0 ms 看板与 12 会话加密资料库缓存及 30 秒内切后台瞬间恢复。
 
 ## 快速开始
 
 > [!IMPORTANT]
-> Mac 应用提供签名安装包（Apple 芯片）；Linux 从源码运行。iPhone 与 iPad App 还没有上架。见[现状](#现状)。
+> Mac 应用提供签名并公证的安装包（Apple 芯片，支持已验证的应用内就地更新）；无界面 Linux Host 可从 npm（`@latch-code/cli`）安装或经 SSH 自动装好。iPhone 与 iPad App 从源码构建（尚未上架 App Store）。见[现状](#现状)。
 
 **1. 装好一个 Agent 并登录。** 任选一个支持的 Agent，以 Codex 为例：
 
@@ -158,9 +158,9 @@ pnpm desktop -- --demo
 
 | | 现状 |
 | --- | --- |
-| Mac | 签名并公证的应用（Apple 芯片，macOS 15 及以上）在 [Releases](https://github.com/latch-code/latch/releases) 下载，带应用内更新与更新日志。也可从源码运行。 |
+| Mac | 签名并公证的应用（Apple 芯片，macOS 15 及以上）在 [Releases](https://github.com/latch-code/latch/releases) 下载，点侧栏更新提示即可就地下载安装并查看更新日志，兼容插件在更新后保持启用。也可从源码运行。 |
 | Linux | 无界面 Host 与 CLI 在 npm 上提供（`@latch-code/cli`，x64 与 arm64），从 Mac 应用添加服务器时也会自动安装。Mac 应用经 SSH 配对并自动建立托管隧道（无需 HTTPS 证书），浏览器与手机经 HTTPS 接入；本机确认在终端运行 `latch confirm`。也可从源码运行。暂未提供 polkit 图形确认弹窗。 |
-| iPhone 与 iPad | 从源码构建并与 Mac 配对。已支持统一原生看板（「会话 \| 看板」）、子 Agent 只读会话、视频附件（自动去除共享元数据）、通知中心、本机语音听写，以及配置 Apple 推送凭据后的[锁屏提醒和实时活动](docs/IOS-NOTIFICATIONS.md)。尚未上架，真机投递与交互待验收。 |
+| iPhone 与 iPad | 从源码构建并与 Mac 配对。纯 SwiftUI 与 TextKit 2 原生构建，已支持统一原生看板（「会话 \| 看板」）、多 Agent 聊天室与互动卡片、展开步骤零跳动、5 秒撤销与 iPad 快捷键、子 Agent 只读会话、视频附件（自动去除共享元数据）、通知中心（跨设备已读同步）、本机语音听写，以及[锁屏提醒和实时活动](docs/IOS-NOTIFICATIONS.md)（可走自建中继）。尚未上架，真机投递与交互待验收。 |
 | 其他设备 | 任何浏览器，经你自己提供证书的 HTTPS。Latch 不生成证书，也没有明文 HTTP 接入。 |
 | Windows | 尚未实现：Host 需要放 `host.sock` 的每用户运行目录，Windows 上还没有实现。 |
 | Android | 还没有 Android App，目前先做 iPhone 与 iPad；Android 手机可以经浏览器用 HTTPS 连接。 |
