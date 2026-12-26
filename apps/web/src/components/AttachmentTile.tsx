@@ -161,6 +161,7 @@ function Media({
     loaded || Boolean(safePlaceholder),
     imgRef,
   )
+  const ready = Boolean(imageSrc) && loaded
 
   useEffect(() => {
     setBroken(undefined)
@@ -184,7 +185,7 @@ function Media({
   if (activeSrc && broken !== activeSrc && type === 'image')
     return (
       <>
-        {!loaded
+        {!ready
           && (safePlaceholder ? (
             <span className="attachment-tile-placeholder" style={{ backgroundImage: `url("${safePlaceholder}")` }} aria-hidden="true" />
           ) : (
@@ -192,7 +193,7 @@ function Media({
           ))}
         <img
           ref={imgRef}
-          data-loaded={loaded ? '' : undefined}
+          data-loaded={ready ? '' : undefined}
           data-instant={cachedReady || Boolean(safePlaceholder) ? '' : undefined}
           src={imageSrc}
           alt=""

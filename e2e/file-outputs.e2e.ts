@@ -160,7 +160,15 @@ describe('files observed during real Harness runs', () => {
           await page.getByRole('region', { name: '文件预览', exact: true }).getByRole('img', { name: 'pixel.png', exact: true }).waitFor()
         }
         await showOutputs.press('Enter')
+        expect(
+          await outputs
+            .locator('.file-output-thumbnail img')
+            .first()
+            .evaluate((node: HTMLImageElement) => node.hasAttribute('src') && node.hasAttribute('data-loaded') && node.naturalWidth > 0),
+        ).toBe(true)
+        await page.screenshot({ path: `test-results/file-outputs/${width}-${theme}-closing.png` })
         await outputs.getByRole('list').waitFor({ state: 'hidden' })
+        expect(contentRequests).toHaveLength(1)
         expect(await showOutputs.getAttribute('aria-expanded')).toBe('false')
         expect(await showChanges.getAttribute('aria-expanded')).toBe('true')
         await changed.locator('button.summary-file', { hasText: 'report.txt' }).click()

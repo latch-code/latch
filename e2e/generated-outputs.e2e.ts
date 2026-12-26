@@ -173,6 +173,23 @@ it.skipIf(!MAC_HOST)(
         await producedCard.getByText('生成了 3 个文件', { exact: true }).waitFor()
         await producedCard.getByText('含 2 个忽略文件', { exact: true }).waitFor()
 
+        // Expanding and collapsing the inline file list keeps decoded thumbnails intact during the Collapse exit animation.
+        const toggleFiles = producedCard.getByRole('button', { name: '显示文件', exact: true })
+        await toggleFiles.click()
+        const inlineThumbs = producedCard.locator('.file-output-thumbnail img')
+        await expect
+          .poll(() => inlineThumbs.evaluateAll(nodes => nodes.length === 2 && nodes.every(n => (n as HTMLImageElement).naturalWidth > 0)))
+          .toBe(true)
+        await toggleFiles.click()
+        expect(
+          await inlineThumbs.evaluateAll(nodes =>
+            nodes.every(n => {
+              const img = n as HTMLImageElement
+              return img.hasAttribute('src') && img.hasAttribute('data-loaded') && img.complete && img.naturalWidth > 0
+            }),
+          ),
+        ).toBe(true)
+
         await producedCard.getByRole('button', { name: '查看与清理', exact: true }).click()
         const panel = page.getByRole('region', { name: '生成文件', exact: true })
         await panel.getByText('临时产物', { exact: true }).waitFor()

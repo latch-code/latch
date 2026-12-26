@@ -133,11 +133,71 @@ describe('produced files', () => {
       // Folded during the download: opening again must win a new slot.
       act(() => toggle.click())
       expect(image.hasAttribute('src')).toBe(false)
+      expect(image.hasAttribute('data-loaded')).toBe(false)
       act(() => enter(image))
       expect(image.getAttribute('src')).toBe(resolved.url)
+      // Once this element has loaded the picture, folding keeps `src` alive throughout the Collapse exit transition.
+      act(() => {
+        image.dispatchEvent(new Event('load'))
+      })
+      expect(image.hasAttribute('data-loaded')).toBe(true)
+      expect(host.querySelector('.file-output-thumbnail-skeleton')).toBeNull()
+      act(() => toggle.click())
+      expect(host.querySelector('.ui-collapse')?.getAttribute('data-state')).toBe('closing')
+      expect(image.getAttribute('src')).toBe(resolved.url)
+      expect(image.hasAttribute('data-loaded')).toBe(true)
+      expect(host.querySelector('.file-output-thumbnail-skeleton')).toBeNull()
+      // Opening again paints immediately without dropping or re-requesting `src`.
+      act(() => toggle.click())
+      expect(image.getAttribute('src')).toBe(resolved.url)
+      expect(image.hasAttribute('data-loaded')).toBe(true)
     } finally {
       act(() => root.unmount())
       host.remove()
+      mediaCache.resetMediaCaches()
+      preview.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('never marks a thumbnail image data-loaded while its src is withheld, even when the URL was cached elsewhere', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const resolved = { url: '/link/api/files/cached-elsewhere', width: 80, height: 60 }
+    mediaCache.markImageLoaded(resolved.url)
+    const preview = vi.spyOn(mediaCache, 'peekFileMediaThumb').mockReturnValue(resolved)
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      act(() =>
+        root.render(
+          createElement(FileSession.Provider, {
+            value: { id: 'session' },
+            children: createElement(FileOpenContext.Provider, {
+              value: vi.fn(),
+              children: createElement(ProducedFiles, { files: [{ root: 'main', path: 'figure.png', change: 'created', kind: 'image' }] }),
+            }),
+          }),
+        ),
+      )
+      const toggle = host.querySelector<HTMLButtonElement>('button[aria-expanded]')!
+      const image = host.querySelector('img')!
+      // Closed on mount: no `src`, so `data-loaded` must remain unset and the skeleton stays in place.
+      expect(image.hasAttribute('src')).toBe(false)
+      expect(image.hasAttribute('data-loaded')).toBe(false)
+      expect(host.querySelector('.file-output-thumbnail-skeleton')).not.toBeNull()
+      // Expanded: cached URL bypasses the load queue immediately, and once opened stays retained on fold without flashing back to a skeleton.
+      act(() => toggle.click())
+      expect(image.getAttribute('src')).toBe(resolved.url)
+      expect(image.hasAttribute('data-loaded')).toBe(true)
+      expect(host.querySelector('.file-output-thumbnail-skeleton')).toBeNull()
+      act(() => toggle.click())
+      expect(image.getAttribute('src')).toBe(resolved.url)
+      expect(image.hasAttribute('data-loaded')).toBe(true)
+      expect(host.querySelector('.file-output-thumbnail-skeleton')).toBeNull()
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      mediaCache.resetMediaCaches()
       preview.mockRestore()
       vi.unstubAllGlobals()
     }

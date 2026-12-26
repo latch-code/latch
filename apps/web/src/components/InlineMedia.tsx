@@ -71,6 +71,8 @@ export function InlineMedia({
   const [drawnUrl, setDrawnUrl] = useState<string>()
   const drawn = drawnUrl === media.url
   const { src: imageSrc, done } = useMediaLoadSlot(isImage ? media.url : undefined, loaded, imageRef)
+  const ready = Boolean(imageSrc) && drawn
+  const hideSkeleton = Boolean(imageSrc) && loaded
 
   useLayoutEffect(() => {
     if (!isImage || drawn || !imageSrc) return
@@ -152,7 +154,7 @@ export function InlineMedia({
     <img
       ref={imageRef}
       className="inline-media-image"
-      data-loaded={drawn ? '' : undefined}
+      data-loaded={ready ? '' : undefined}
       data-instant={cachedReady ? '' : undefined}
       src={imageSrc}
       alt={name}
@@ -178,7 +180,7 @@ export function InlineMedia({
     media.width && media.height
       ? {
           maxWidth: inlineImageWidth(media.width, media.height),
-          ...(!drawn ? { aspectRatio: `${media.width} / ${media.height}` } : {}),
+          ...(!ready ? { aspectRatio: `${media.width} / ${media.height}` } : {}),
         }
       : undefined
   return (
@@ -187,12 +189,12 @@ export function InlineMedia({
         ref={button}
         type="button"
         className="inline-media inline-media-open"
-        data-loading={!drawn ? '' : undefined}
+        data-loading={!ready ? '' : undefined}
         style={style}
         aria-label={COPY.open(name)}
         aria-haspopup="dialog"
         onClick={open}>
-        {!loaded && <span className="inline-media-skeleton ui-skeleton" aria-hidden="true" />}
+        {!hideSkeleton && <span className="inline-media-skeleton ui-skeleton" aria-hidden="true" />}
         {picture}
       </button>
       {viewer}
