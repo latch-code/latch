@@ -105,9 +105,9 @@ Latch 调用本机已登录的 `gh` 按每仓库每分钟至多 1 次轮询（�
 
 **每次发版流程**（设置环境变量 `LATCH_SIGN_IDENTITY`、`LATCH_NOTARY_PROFILE`、`LATCH_UPDATE_KEY_FILE`）：
 1. `pnpm release -- version <x.y.z>`：同步修改根、`apps/desktop` 与 `apps/host` 版本号（仅支持严格递增的稳定 `x.y.z`），提交合入 `main`。
-2. `pnpm release -- build --out <新目录> --notes-zh <文件> --notes-en <文件>`：在干净 `main` 检出校验中英文说明（各 `≤ 4000` 字）与凭据后，构建、由内向外加固签名并公证 `.app` 与 `.dmg`、签出 `latch-update.json` 并运行 `published-release.test.ts` 自检（断网重跑复用同一 `--out` 断点续做；演练用 `--rehearsal`，单独复验用 `verify --out <目录>`）。
+2. `pnpm release -- build --out <新目录> --notes-zh <文件> --notes-en <文件>`：说明是纯文本，应用内更新提示与 GitHub 发布页共用：第一行是一句话概括，之后每行一条 `· 标题：内容`，每条只写一句，最重要的四条放最前（发布页只展开这四条，其余折叠），最后一段写更新前要知道的事。在干净 `main` 检出校验中英文说明（各 `≤ 4000` 字）与凭据后，构建、由内向外加固签名并公证 `.app` 与 `.dmg`、签出 `latch-update.json` 并运行 `published-release.test.ts` 自检（断网重跑复用同一 `--out` 断点续做；演练用 `--rehearsal`，单独复验用 `verify --out <目录>`）。
 3. 在另一台 Mac 实测下载打开 DMG 确认 Gatekeeper 放行，并在当前提交触发 `gh workflow run release.yml --ref main` 等待通过。
-4. `pnpm release -- draft --out <同一目录>`：核对工作流通过后推送 `v<x.y.z>` 标签并上传 4 个产物建立 Release 草稿（标签一旦推送版本号即不可重用）。
+4. `pnpm release -- draft --out <同一目录>`：先由已签名的说明与 GitHub 列出的 PR 作者写出发布页 `<目录>/release.md`（含对外部贡献者的致谢），核对工作流通过后推送 `v<x.y.z>` 标签，并用这份页面和 4 个产物建立 Release 草稿（标签一旦推送版本号即不可重用）。加 `--dry-run` 只写页面、列出命令；草稿建好后可直接在 GitHub 上改字，重跑不会覆盖。
 5. `gh release edit v<x.y.z> --draft=false --latest`：正式公开，线上 `release-check` 随即无令牌外部核验（其他不含更新源的 Release 必须加 `--latest=false`）。`latch-update.json` 有效期 90 天（不足 21 天告警），无新版期间用 `pnpm release:feed -- renew --feed <原文件> --out <新文件>` 续签后 `gh release upload v<x.y.z> <新文件> --clobber` 替换。签名版 `Info.plist` 内置 `_latch._tcp` 本地网络说明，首次手机直连时由系统弹窗授权。
 
 ## 手机接入（HTTPS）
