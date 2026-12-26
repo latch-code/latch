@@ -1,8 +1,9 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useMinuteClock } from '../core/hostClock.ts'
 import {
   BranchGlyph,
   Button,
+  ChevronDownGlyph,
   ChevronLeftGlyph,
   ChevronRightGlyph,
   CircleCheckGlyph,
@@ -11,6 +12,7 @@ import {
   Count,
   EditGlyph,
   EmptyState,
+  FolderGlyph,
   HistoryGlyph,
   Icon,
   IconButton,
@@ -27,15 +29,13 @@ import {
 import type { TaskSummary, TeamPreset } from '@latch-code/protocol'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { useLastConfirmed } from '../components/SessionStatus.tsx'
-import { harnessName } from '../composerChoice.ts'
-import { useApi } from '../core/hostScope.tsx'
+import { useMounted } from '../hooks/useMounted.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { relativeTime } from '../format.ts'
 import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import { topicSourceChip } from './TopicSourceChip.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
-import { AgentAvatar } from './AgentAvatar.tsx'
 import { useHandNow } from './handNow.ts'
 import { AgentBatches } from './AgentBatches.tsx'
 import { AgentCollaboration } from './AgentCollaboration.tsx'
@@ -43,16 +43,16 @@ import { AgentDispatch } from './AgentDispatch.tsx'
 import { supportsDelegation } from './helpers.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import { AgentSessions } from './AgentSessions.tsx'
-import { DelegatedAttention } from './DelegatedAttention.tsx'
+import { DelegatedAttention, DelegatedPrompt, delegatedPrompt } from './DelegatedAttention.tsx'
 import { AgentTeams } from './AgentTeams.tsx'
 import { agentIndex } from './agentIndex.ts'
 import { ExternalMessages } from './ExternalMessages.tsx'
-import { agentOpening } from './AgentChat.tsx'
 import { SourceReplyDialog, type SourceReplyTarget } from './SourceReplies.tsx'
 import { BatchApprovalAction } from './BatchApprovalAction.tsx'
 import { AgentProfileAside } from './ProfileSlot.tsx'
 import { RosterMark } from './AgentsSpaceList.tsx'
 import { WriteNotice } from './AgentForm.tsx'
+import { SkillProposalRow } from './SkillProposalRow.tsx'
 import { ProposalRow } from './ProposalRow.tsx'
 import { reachDroppedLine } from './reach.ts'
 import { ReachRequestRow } from './ReachRequestRow.tsx'
@@ -60,7 +60,7 @@ import { ScheduleProposalRow } from './ScheduleProposalRow.tsx'
 import { TopicFrame } from './TopicFrame.tsx'
 import { UnaskedStop, UnaskedWord } from './UnaskedMark.tsx'
 import { proposalDraft } from './activity.ts'
-import { personalChat, topicWords } from './chat.ts'
+import { personalChat, topicOwner, topicWords } from './chat.ts'
 import { askDelegateFocus } from './delegateFocus.ts'
 import { AGENT_DELIVERY_COPY, agentDeliveryWords, findAgent, readsAgents, RUN_WORDS, scheduleWords, worksIn } from './model.ts'
 import { LockedAgents } from './parts.tsx'
@@ -69,10 +69,16 @@ import { wakeChip } from './wakes.ts'
 import { topicState } from './roster.ts'
 import { scheduleBlock, whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
-import { TermText } from './Term.tsx'
 import { useProposals, useReachRequests } from './useAgentData.ts'
 import { useAgentWrites, writeFor } from './useAgentWrites.ts'
-import { agentWork, agentWorkbenchData, workbenchApprovalTasks, workbenchDraftState, type DelegatedWorkItem } from './workbench.ts'
+import {
+  agentWork,
+  agentWorkbenchData,
+  trustedWorkbenchMemories,
+  workbenchApprovalTasks,
+  workbenchDraftState,
+  type DelegatedWorkItem,
+} from './workbench.ts'
 import { unreachableWords } from './connection.ts'
 
 const COPY = defineCopy(
@@ -99,6 +105,7 @@ const COPY = defineCopy(
     deliveryReady: '交付草稿就绪',
     goDeliver: '去对话交付',
     openCode: '打开代码会话',
+    sourceChat: '查看原对话',
     openTopic: '打开话题',
     untitled: '未命名会话',
     startingCode: '正在启动代码会话',
@@ -118,19 +125,17 @@ const COPY = defineCopy(
     externalThreads: '其他话题',
     threadScheduled: '定时会话',
     threadExternal: '话题',
-    firstStepTitle: '还没开始工作',
-    firstStepHint: '点一个任务直接带入输入框，或打开对话说出你的目标。',
-    firstStepCode: '它派出的代码会话做完会交回这里；项目支持时默认在工作树里做，不动你手上的文件。',
+    lastReply: '上次回复',
+    firstStepTitle: '暂无待跟进的任务',
+    firstStepHint: '从对话发起任务，在这里看进度和结果。',
     openResult: '查看结果',
     showMore: (count: number) => `还有 ${formatNumber(count)} 项`,
     collapse: '收起',
     reposCount: (count: number) => `GitHub（${formatNumber(count)} 个仓库）`,
     pluginTrustLink: '插件权限',
-    bgReady: '后台可触发',
     bgBuiltinOnly: '后台仅限内置',
-    acceptAllMemories: (count: number) => `全部记住（${formatNumber(count)}）`,
+    acceptAllMemories: (count: number) => `保存可信记忆（${formatNumber(count)}）`,
     acceptedAllMemories: (count: number) => `已记住 ${formatNumber(count)} 条记忆提议`,
-    acceptedPartialMemories: (ok: number, failed: number) => `已记住 ${formatNumber(ok)} 条，另有 ${formatNumber(failed)} 条未能保存`,
     teamPresets: '团队编制',
     managePresets: '管理编制',
     noTeamPresets: '保存常用角色和分工后，可带到对话中派发任务。',
@@ -159,6 +164,7 @@ const COPY = defineCopy(
     deliveryReady: 'Delivery draft ready',
     goDeliver: 'Review & deliver',
     openCode: 'Open code session',
+    sourceChat: 'View original chat',
     openTopic: 'Open thread',
     untitled: 'Untitled session',
     startingCode: 'Starting code session',
@@ -178,20 +184,17 @@ const COPY = defineCopy(
     externalThreads: 'Other threads',
     threadScheduled: 'Scheduled',
     threadExternal: 'Thread',
-    firstStepTitle: 'Ready for its first task',
-    firstStepHint: 'Pick a quick step to prefill the input, or open chat and describe your goal.',
-    firstStepCode:
-      'A code session it dispatches will return here when done. By default it works in a worktree when the project supports one.',
+    lastReply: 'Last reply',
+    firstStepTitle: 'No tasks to follow up on',
+    firstStepHint: 'Start a task in chat and follow its progress and results here.',
     openResult: 'View result',
     showMore: (count: number) => plural(count, { one: '{n} more', other: '{n} more' }),
     collapse: 'Collapse',
     reposCount: (count: number) => `GitHub (${formatNumber(count)})`,
     pluginTrustLink: 'Plugin tools',
-    bgReady: 'Background ready',
     bgBuiltinOnly: 'Built-in only in background',
-    acceptAllMemories: (count: number) => `Remember all (${formatNumber(count)})`,
+    acceptAllMemories: (count: number) => `Save trusted memories (${formatNumber(count)})`,
     acceptedAllMemories: (count: number) => plural(count, { one: 'Remembered {n} proposal', other: 'Remembered {n} proposals' }),
-    acceptedPartialMemories: (ok: number, failed: number) => `Remembered ${formatNumber(ok)}; ${formatNumber(failed)} couldn’t be saved`,
     teamPresets: 'Team presets',
     managePresets: 'Manage presets',
     workViews: 'Home sections',
@@ -246,7 +249,10 @@ function DelegatedRow({
   const handSession =
     mayHand && chat?.state === 'ready' && chat.sessionId === handoff.sourceSessionId && !draftState.busy ? chat.sessionId : undefined
   const handing = useHandNow(shell, handSession)
-  const title = target?.title || (handoff.status === 'starting' ? COPY.startingCode : COPY.untitled)
+  const prompt = target && handoff.status === 'started' && item.bucket === 'attention' ? delegatedPrompt(shell, target) : undefined
+  const source = !target && agentIndex(shell.snapshot).tasks.get(handoff.sourceSessionId)
+  const title = target?.title || (source && source.title) || (handoff.status === 'starting' ? COPY.startingCode : COPY.untitled)
+  const action = deliver ? COPY.goDeliver : !target ? COPY.sourceChat : (prompt?.action ?? COPY.openCode)
   const openPrimary = (control: HTMLButtonElement) => {
     if (deliver) {
       shell.choose(handoff.sourceSessionId)
@@ -264,24 +270,30 @@ function DelegatedRow({
         type="button"
         className="agent-wb-row-main"
         data-agent-session={deliver ? undefined : target?.id}
+        data-request={prompt ? '' : undefined}
         onClick={event => openPrimary(event.currentTarget)}>
         <span className="agent-wb-row-icon">
           <Icon icon={deliver ? CommitGlyph : CodeGlyph} size={14} />
         </span>
         <span className="agent-wb-row-text">
           <span className="agent-wb-row-title">
-            <VisibleText text={title} />
+            {prompt && target ? <DelegatedPrompt shell={shell} target={target} prompt={prompt} /> : <VisibleText text={title} />}
           </span>
           <span className="agent-wb-row-meta">
+            {(prompt?.text || prompt?.question) && title !== prompt.text && (
+              <span>
+                <VisibleText text={title} />
+              </span>
+            )}
             <UnaskedWord handoff={handoff} target={target} />
             {target?.worktree?.branch && <span className="is-mono">{target.worktree.branch}</span>}
             <time dateTime={handoff.updatedAt}>{whenWords(handoff.updatedAt, now)}</time>
             {delivery?.reason && <span>{delivery.reason}</span>}
           </span>
         </span>
-        <StatusWord tone={badge.tone}>{badge.word}</StatusWord>
+        {!prompt?.label && <StatusWord tone={badge.tone}>{badge.word}</StatusWord>}
         <span className="agents-home-link">
-          {deliver ? COPY.goDeliver : COPY.openCode}
+          {action}
           <Icon icon={ChevronRightGlyph} size={14} />
         </span>
       </button>
@@ -371,7 +383,7 @@ function TopicItemRow({
  * with inline decision cards, 1-click proposal confirmation, and schedule switches.
  */
 export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; owner: string; onBack: () => void }) {
-  const api = useApi()
+  const mounted = useMounted()
   const now = useMinuteClock()
   const { snapshot, catalog, phone, connection, access } = shell
   const unreachable = unreachableWords(connection, snapshot.hostName)
@@ -387,18 +399,33 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
   const view = shell.route.myAgent?.work ?? 'overview'
   const overview = view === 'overview'
   const external = shell.external?.bySession
-  const otherTopics = useMemo(() => data.otherTopics.filter(task => !external?.has(task.id)), [data.otherTopics, external])
+  const otherTopics = useMemo(() => {
+    const shown = new Set([...data.attentionSessions, ...data.runningSessions].map(task => task.id))
+    for (const { run } of data.recentRuns.slice(0, RETURNED_LIMIT)) if (run.sessionId) shown.add(run.sessionId)
+    return data.otherTopics.filter(task => !external?.has(task.id) && !shown.has(task.id))
+  }, [data, external])
   const { read: proposalRead, reload: reloadProposals } = useProposals(snapshot, !overview || locked || missing ? null : owner)
   // 「谁能找它」: asked for only while the snapshot says this Agent holds an outside request for its owner.
   const reach = useReachRequests(snapshot, !overview || locked || missing ? null : owner)
   const reloadReach = reach.reload
   const refreshShell = shell.refresh
+  const canRun = access.scopes.has('run') && access.scopes.has('view') && !offline && !locked && !missing
+  const scope = JSON.stringify([snapshotAuthority(snapshot), owner])
+  const batchScope = useRef<string | undefined>(undefined)
+  useLayoutEffect(() => {
+    batchScope.current = canRun && overview ? scope : undefined
+    return () => {
+      batchScope.current = undefined
+    }
+  }, [canRun, overview, scope])
   const writes = useAgentWrites(
     useCallback(() => {
       reloadProposals()
       reloadReach()
       void refreshShell()
     }, [reloadProposals, reloadReach, refreshShell]),
+    undefined,
+    { deviceId: snapshot.device.id, allowed: !locked && !missing && access.scopes.has('view') },
   )
   const [opened, setOpened] = useState<string>()
   const [replyTarget, setReplyTarget] = useState<SourceReplyTarget & { owner: string }>()
@@ -409,32 +436,26 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
     () => ('value' in proposalRead && proposalRead.value ? proposalRead.value.proposals.filter(item => item.state === 'pending') : []),
     [proposalRead],
   )
-  const memoryProposals = useMemo(() => pendingProposals.filter(item => item.kind !== 'schedule'), [pendingProposals])
+  const memoryProposals = useMemo(() => trustedWorkbenchMemories(pendingProposals), [pendingProposals])
   const batchApprovalTasks = useMemo(() => workbenchApprovalTasks(data), [data])
-  const canRun = access.scopes.has('run') && !offline && !locked
   const acceptAllMemories = async () => {
-    if (acceptingMemories || !canRun || memoryProposals.length < 2) return
+    if (acceptingMemories || writes.saving || writes.held || !canRun || memoryProposals.length < 2) return
     setAcceptingMemories(true)
-    let ok = 0
-    let failed = 0
     try {
-      for (const proposal of memoryProposals) {
-        try {
-          await api(`custom-agents/${encodeURIComponent(owner)}/proposals/${encodeURIComponent(proposal.id)}/save`, {
-            method: 'POST',
-            body: {},
-          })
-          ok += 1
-        } catch {
-          failed += 1
-        }
+      for (const item of memoryProposals) {
+        if (!mounted.current || batchScope.current !== scope) return
+        const result = await writes.run(
+          `proposal:${item.id}:save`,
+          `custom-agents/${encodeURIComponent(owner)}/proposals/${encodeURIComponent(item.id)}/save`,
+          'POST',
+          {},
+        )
+        if (result === undefined) return
       }
-      reloadProposals()
-      await refreshShell()
-      if (ok > 0 && failed === 0) shell.setToast({ text: COPY.acceptedAllMemories(ok), tone: 'ok' })
-      else if (ok > 0) shell.setToast({ text: COPY.acceptedPartialMemories(ok, failed), tone: 'error' })
+      if (mounted.current && batchScope.current === scope)
+        shell.setToast({ text: COPY.acceptedAllMemories(memoryProposals.length), tone: 'ok' })
     } finally {
-      setAcceptingMemories(false)
+      if (mounted.current) setAcceptingMemories(false)
     }
   }
   const harness = catalog?.harnesses.find(item => item.id === agent?.harnessId)
@@ -442,11 +463,11 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
   const schedulesOn = catalog?.features?.automations === true
   const presetsOn = Boolean(agent?.canDispatchCode && !agent.workComputer && catalog?.features?.teamPresets === true)
   const savedPresets = snapshot.teamPresets ?? []
-  const asking = useMemo(() => new Set(snapshot.approvals.map(item => item.sessionId)), [snapshot.approvals])
+  const asking = agentIndex(snapshot).asking
   const chat = personalChat(snapshot, owner)
   const draftState = workbenchDraftState(shell, owner)
   const canDraft = canRun && !agent?.workComputer && draftState.available && !draftState.busy
-  const dispatchScope = JSON.stringify([snapshotAuthority(snapshot), owner, chat?.state === 'ready' ? chat.sessionId : chat?.state])
+  const dispatchScope = JSON.stringify([scope, chat?.state === 'ready' ? chat.sessionId : chat?.state])
   const [dispatch, setDispatch] = useState<{ scope: string; preset?: TeamPreset }>()
   if (dispatch && dispatch.scope !== dispatchScope) setDispatch(undefined)
   const canDispatch = !!(
@@ -456,15 +477,38 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
     && canDraft
     && shell.connection === 'connected'
   )
-  const starters = canDraft ? agentOpening(shell, owner) : []
 
   const openChat = () => {
     if (chat?.state === 'empty') askDelegateFocus()
     shell.openMyAgent({ id: owner, tab: 'delegate' })
   }
 
+  const needsYouCount =
+    data.attentionSessions.length
+    + data.attentionMembers.length
+    + data.attentionDelegated.length
+    + data.readyDeliveries.length
+    + data.replyDrafts.length
+    + reach.requests.length
+    + pendingProposals.length
+
+  const lastChat = chat?.state === 'ready' ? agentIndex(snapshot).tasks.get(chat.sessionId) : undefined
+  const lastReply =
+    connection === 'connected'
+    && readsAgents(snapshot)
+    && access.scopes.has('view')
+    && agent
+    && !agent.workComputer
+    && lastChat
+    && !lastChat.archived
+    && topicOwner(lastChat) === owner
+    && chat?.state === 'ready'
+    && chat.lastMessage?.role === 'assistant'
+      ? chat.lastMessage.preview
+      : undefined
   const hasAnyWork =
-    data.needsYouCount > 0
+    needsYouCount > 0
+    || data.needsYouCount > 0
     || data.runningSessions.length > 0
     || data.runningDelegated.length > 0
     || data.waitingReturn.length > 0
@@ -510,32 +554,37 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                 )}
                 <section className="agent-wb-hero" aria-label={COPY.capabilities}>
                   <div className="agent-wb-hero-meta">
-                    <span className="agent-wb-place">{worksIn(catalog ?? undefined, agent?.defaultProjectId)}</span>
-                    {harness && (
+                    <span className="agent-wb-place">
+                      <Icon icon={FolderGlyph} size={14} />
+                      <VisibleText text={worksIn(catalog ?? undefined, agent?.defaultProjectId)} />
+                    </span>
+                    {harness && agent?.available && !agent.canAutomate && (
                       <span
                         className="agent-wb-cap agent-wb-posture"
-                        data-warn={agent?.available && !agent.canAutomate ? '' : undefined}
+                        data-warn=""
                         data-lock={agent?.available && !agent.canAutomate ? '' : undefined}>
-                        {harnessName(harness)}
-                        {agent?.available ? ` · ${agent.canAutomate ? COPY.bgReady : COPY.bgBuiltinOnly}` : ''}
+                        {COPY.bgBuiltinOnly}
                       </span>
                     )}
                     {capabilityTags.length > 0 ? (
-                      <ul className="agent-wb-caps" aria-label={COPY.capabilities}>
-                        {capabilityTags.map(tag => (
-                          <li key={tag} className="agent-wb-cap">
-                            {tag}
-                          </li>
-                        ))}
-                      </ul>
+                      <details className="agent-wb-tools">
+                        <summary>
+                          {COPY.capabilities} <Count value={capabilityTags.length} />
+                          <Icon icon={ChevronDownGlyph} size={14} />
+                        </summary>
+                        <ul className="agent-wb-caps" aria-label={COPY.capabilities}>
+                          {capabilityTags.map(tag => (
+                            <li key={tag} className="agent-wb-cap">
+                              {tag}
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
                     ) : (
                       <span className="agent-wb-cap is-muted">{COPY.capOff}</span>
                     )}
                   </div>
                   <div className="agent-wb-hero-actions">
-                    <Button size="sm" variant={data.needsYouCount === 0 ? 'primary' : 'outline'} icon={MessageGlyph} onClick={openChat}>
-                      {COPY.openChat}
-                    </Button>
                     {access.admin && catalog?.features?.pluginToolTrust && (
                       <Button size="sm" variant="ghost" onClick={() => shell.openSettings('plugins')}>
                         {COPY.pluginTrustLink}
@@ -590,173 +639,170 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                     )}
                   </>
                 )}
-                {overview && <ExternalMessages key={owner} shell={shell} owner={owner} />}
-
-                {overview
-                  && (data.attentionSessions.length > 0
-                    || data.attentionMembers.length > 0
-                    || data.attentionDelegated.length > 0
-                    || data.readyDeliveries.length > 0
-                    || data.replyDrafts.length > 0
-                    || reach.requests.length > 0
-                    || pendingProposals.length > 0) && (
-                    <section
-                      className="work-overview work-overview-group agents-home-waiting"
-                      data-group="attention"
-                      aria-label={COPY.needsYou}>
-                      <header className="work-overview-group-heading">
-                        <Icon icon={WaitingGlyph} size={16} />
-                        <h3>{COPY.needsYou}</h3>
-                        <Count
-                          value={
-                            data.attentionSessions.length
-                            + data.attentionMembers.length
-                            + data.attentionDelegated.length
-                            + data.readyDeliveries.length
-                            + data.replyDrafts.length
-                            + reach.requests.length
-                            + pendingProposals.length
-                          }
-                        />
-                        <BatchApprovalAction shell={shell} tasks={batchApprovalTasks} agentNameFor={() => name} />
-                      </header>
-                      {data.attentionSessions.length > 0 && (
-                        <ul className="work-overview-list">
-                          {data.attentionSessions.map(task => (
-                            <li key={task.id}>
-                              <WorkbenchDecision
-                                task={task}
-                                shell={shell}
-                                person={{ name, avatar: agent?.avatar ?? 'unknown' }}
-                                origin={topicSourceChip(shell, task.id)}
-                                emphasis={task.id === activeDecision}
-                                expanded={task.id === activeDecision}
-                                onExpand={() => setOpened(task.id)}
-                              />
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                      {data.attentionMembers.length > 0 && (
-                        <ul className="work-overview-list">
-                          {data.attentionMembers.map(item => (
-                            <li key={item.target.id}>
-                              <DelegatedAttention shell={shell} task={item} />
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                      {data.replyDrafts.length > 0 && (
-                        <ul className="work-overview-list">
-                          {data.replyDrafts.map(item => (
-                            <li key={item.id}>
-                              <button
-                                type="button"
-                                className="agent-wb-row agent-wb-row-main"
-                                onClick={() => setReplyTarget({ ...item, owner })}>
-                                <span className="agent-wb-row-icon">
-                                  <Icon icon={MessageGlyph} size={16} />
-                                </span>
-                                <span className="agent-wb-row-text">
-                                  <span className="agent-wb-row-title">{COPY.replyDraft}</span>
-                                  <span className="agent-wb-row-meta">
-                                    {topicSourceChip(shell, item.sessionId)}
-                                    <VisibleText text={agentIndex(snapshot).tasks.get(item.sessionId)?.title ?? COPY.untitled} />
-                                  </span>
-                                </span>
-                                <ChevronRightGlyph size={14} aria-hidden="true" />
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                      {reach.requests.length > 0 && agent && (
-                        <div className="agent-wb-reach">
-                          {reach.requests.map(request => (
-                            <ReachRequestRow
-                              key={request.id}
-                              owner={owner}
-                              request={request}
-                              revision={agent.revision}
-                              listed={agent.reach !== undefined}
-                              writes={writes}
-                              disabled={!canRun}
-                            />
-                          ))}
-                          {reach.dropped > 0 && <p className="agent-wb-reach-dropped">{reachDroppedLine(reach.dropped)}</p>}
-                        </div>
-                      )}
-                      {data.attentionDelegated.length > 0 && (
-                        <ul className="work-overview-list">
-                          {data.attentionDelegated.map(item => (
-                            <li key={item.handoff.id}>
-                              <DelegatedRow shell={shell} owner={owner} item={item} />
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                      {data.readyDeliveries.length > 0 && (
-                        <ul className="work-overview-list">
-                          {data.readyDeliveries.map(item => (
-                            <li key={item.handoff.id}>
-                              <DelegatedRow shell={shell} owner={owner} item={item} deliver />
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                      {pendingProposals.length > 0 && (
-                        <div className="agent-wb-proposals" role="group" aria-label={COPY.proposalsGroup}>
-                          {memoryProposals.length >= 2 && canRun && (
-                            <div className="agent-wb-proposals-head">
-                              <span>{COPY.proposalsGroup}</span>
-                              <Button
-                                size="xs"
-                                variant="outline"
-                                icon={CircleCheckGlyph}
-                                loading={acceptingMemories}
-                                disabled={acceptingMemories || writes.saving || writes.held}
-                                onClick={() => {
-                                  void acceptAllMemories()
-                                }}>
-                                {COPY.acceptAllMemories(memoryProposals.length)}
-                              </Button>
-                            </div>
-                          )}
-                          {pendingProposals.map(proposal =>
-                            proposal.kind === 'schedule' ? (
-                              <ScheduleProposalRow
-                                key={proposal.id}
-                                owner={owner}
-                                proposal={proposal}
-                                writes={writes}
-                                disabled={!canRun}
-                                {...(schedulesOn
-                                  ? {
-                                      onOpen: () => {
-                                        shell.openProfile(owner, 'schedules', {
-                                          proposalId: proposal.id,
-                                          draft: proposalDraft(proposal),
-                                          external: proposal.external,
-                                        })
-                                      },
-                                    }
-                                  : {})}
-                              />
-                            ) : (
-                              <ProposalRow
-                                key={proposal.id}
-                                owner={owner}
-                                proposal={proposal}
-                                writes={writes}
-                                effect={effect}
-                                disabled={!canRun}
-                              />
-                            ),
-                          )}
-                        </div>
-                      )}
-                    </section>
+                {writes.held
+                  && writes.state?.write.key.startsWith('proposal:')
+                  && (!overview || !pendingProposals.some(item => writes.state?.write.key.startsWith(`proposal:${item.id}:`))) && (
+                    <WriteNotice state={writes.state} onRetry={() => void writes.retry()} />
                   )}
+
+                {overview && needsYouCount > 0 && (
+                  <section
+                    className="work-overview work-overview-group agents-home-waiting"
+                    data-group="attention"
+                    aria-label={COPY.needsYou}>
+                    <header className="work-overview-group-heading">
+                      <Icon icon={WaitingGlyph} size={16} />
+                      <h3>{COPY.needsYou}</h3>
+                      <Count value={needsYouCount} />
+                      <BatchApprovalAction shell={shell} tasks={batchApprovalTasks} agentNameFor={() => name} />
+                    </header>
+                    {data.attentionSessions.length > 0 && (
+                      <ul className="work-overview-list">
+                        {data.attentionSessions.map(task => (
+                          <li key={task.id}>
+                            <WorkbenchDecision
+                              task={task}
+                              shell={shell}
+                              person={{ name, avatar: agent?.avatar ?? 'unknown' }}
+                              origin={topicSourceChip(shell, task.id)}
+                              emphasis={task.id === activeDecision}
+                              expanded={task.id === activeDecision}
+                              onExpand={() => setOpened(task.id)}
+                            />
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {data.attentionMembers.length > 0 && (
+                      <ul className="work-overview-list">
+                        {data.attentionMembers.map(item => (
+                          <li key={item.target.id}>
+                            <DelegatedAttention shell={shell} task={item} />
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {data.replyDrafts.length > 0 && (
+                      <ul className="work-overview-list">
+                        {data.replyDrafts.map(item => (
+                          <li key={item.id}>
+                            <button
+                              type="button"
+                              className="agent-wb-row agent-wb-row-main"
+                              onClick={() => setReplyTarget({ ...item, owner })}>
+                              <span className="agent-wb-row-icon">
+                                <Icon icon={MessageGlyph} size={16} />
+                              </span>
+                              <span className="agent-wb-row-text">
+                                <span className="agent-wb-row-title">{COPY.replyDraft}</span>
+                                <span className="agent-wb-row-meta">
+                                  {topicSourceChip(shell, item.sessionId)}
+                                  <VisibleText text={agentIndex(snapshot).tasks.get(item.sessionId)?.title ?? COPY.untitled} />
+                                </span>
+                              </span>
+                              <ChevronRightGlyph size={14} aria-hidden="true" />
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {reach.requests.length > 0 && agent && (
+                      <div className="agent-wb-reach">
+                        {reach.requests.map(request => (
+                          <ReachRequestRow
+                            key={request.id}
+                            owner={owner}
+                            request={request}
+                            revision={agent.revision}
+                            listed={agent.reach !== undefined}
+                            writes={writes}
+                            disabled={!canRun}
+                          />
+                        ))}
+                        {reach.dropped > 0 && <p className="agent-wb-reach-dropped">{reachDroppedLine(reach.dropped)}</p>}
+                      </div>
+                    )}
+                    {data.attentionDelegated.length > 0 && (
+                      <ul className="work-overview-list">
+                        {data.attentionDelegated.map(item => (
+                          <li key={item.handoff.id}>
+                            <DelegatedRow shell={shell} owner={owner} item={item} />
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {data.readyDeliveries.length > 0 && (
+                      <ul className="work-overview-list">
+                        {data.readyDeliveries.map(item => (
+                          <li key={item.handoff.id}>
+                            <DelegatedRow shell={shell} owner={owner} item={item} deliver />
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {pendingProposals.length > 0 && (
+                      <div className="agent-wb-proposals" role="group" aria-label={COPY.proposalsGroup}>
+                        {memoryProposals.length >= 2 && canRun && (
+                          <div className="agent-wb-proposals-head">
+                            <span>{COPY.proposalsGroup}</span>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              icon={CircleCheckGlyph}
+                              loading={acceptingMemories}
+                              disabled={acceptingMemories || writes.saving || writes.held}
+                              onClick={() => {
+                                void acceptAllMemories()
+                              }}>
+                              {COPY.acceptAllMemories(memoryProposals.length)}
+                            </Button>
+                          </div>
+                        )}
+                        {pendingProposals.map(proposal =>
+                          proposal.kind === 'schedule' ? (
+                            <ScheduleProposalRow
+                              key={proposal.id}
+                              owner={owner}
+                              proposal={proposal}
+                              writes={writes}
+                              disabled={!canRun || acceptingMemories}
+                              {...(schedulesOn
+                                ? {
+                                    onOpen: () => {
+                                      shell.openProfile(owner, 'schedules', {
+                                        proposalId: proposal.id,
+                                        draft: proposalDraft(proposal),
+                                        external: proposal.external,
+                                      })
+                                    },
+                                  }
+                                : {})}
+                            />
+                          ) : proposal.kind === 'skill' ? (
+                            <SkillProposalRow
+                              key={proposal.id}
+                              owner={owner}
+                              proposal={proposal}
+                              writes={writes}
+                              effect={effect}
+                              disabled={!canRun || acceptingMemories}
+                              compact
+                            />
+                          ) : (
+                            <ProposalRow
+                              key={proposal.id}
+                              owner={owner}
+                              proposal={proposal}
+                              writes={writes}
+                              effect={effect}
+                              disabled={!canRun || acceptingMemories}
+                            />
+                          ),
+                        )}
+                      </div>
+                    )}
+                  </section>
+                )}
 
                 {overview && (data.runningSessions.length > 0 || data.runningDelegated.length > 0) && (
                   <section className="agents-home-working" data-group="running" aria-label={COPY.running}>
@@ -797,31 +843,78 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                   </section>
                 )}
 
+                {overview && (data.returnedDelegated.length > 0 || data.recentRuns.length > 0) && (
+                  <section data-group="completed" aria-label={COPY.completed}>
+                    <header className="work-overview-group-heading">
+                      <Icon icon={CircleCheckGlyph} size={16} />
+                      <h3>{COPY.completed}</h3>
+                    </header>
+                    <ul className="work-overview-list">
+                      {(showAllReturned ? data.returnedDelegated : data.returnedDelegated.slice(0, RETURNED_LIMIT)).map(item => (
+                        <li key={item.handoff.id}>
+                          <DelegatedRow shell={shell} owner={owner} item={item} />
+                        </li>
+                      ))}
+                      {data.recentRuns.slice(0, RETURNED_LIMIT).map(({ automation, run }) => {
+                        const session = snapshot.tasks.find(task => task.id === run.sessionId && task.automationId === automation.id)
+                        const tone =
+                          run.state === 'failed'
+                            ? 'failed'
+                            : run.state === 'unknown'
+                              ? 'warn'
+                              : run.state === 'completed'
+                                ? 'done'
+                                : 'neutral'
+                        return (
+                          <li key={`run:${automation.id}`}>
+                            <button
+                              type="button"
+                              className="agent-wb-row agent-wb-row-main"
+                              disabled={!session}
+                              onClick={() => session && shell.choose(session.id)}>
+                              <span className="agent-wb-row-icon">
+                                <Icon icon={ScheduleGlyph} size={14} />
+                              </span>
+                              <span className="agent-wb-row-text">
+                                <span className="agent-wb-row-title">
+                                  <VisibleText text={automation.name} />
+                                </span>
+                                <span className="agent-wb-row-meta">
+                                  <time dateTime={run.at}>{whenWords(run.at, now)}</time>
+                                </span>
+                              </span>
+                              <StatusWord tone={tone}>{RUN_WORDS[run.state]}</StatusWord>
+                              {session && (
+                                <span className="agents-home-link">
+                                  {COPY.openResult}
+                                  <Icon icon={ChevronRightGlyph} size={14} />
+                                </span>
+                              )}
+                            </button>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                    {data.returnedDelegated.length > RETURNED_LIMIT && (
+                      <Button
+                        variant="ghost"
+                        className="work-overview-more"
+                        aria-expanded={showAllReturned}
+                        onClick={() => setShowAllReturned(value => !value)}>
+                        {showAllReturned ? COPY.collapse : COPY.showMore(data.returnedDelegated.length - RETURNED_LIMIT)}
+                      </Button>
+                    )}
+                  </section>
+                )}
+                {overview && <ExternalMessages key={owner} shell={shell} owner={owner} />}
+
                 {overview && !hasAnyWork && (
-                  <section className="agent-wb-empty" aria-label={COPY.firstStepTitle}>
-                    <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={40} />
-                    <h3>{COPY.firstStepTitle}</h3>
-                    <p className="agent-profile-quiet">{COPY.firstStepHint}</p>
-                    {agent?.canDispatchCode && !agent.workComputer && (
-                      <p className="agent-profile-quiet">
-                        <TermText text={COPY.firstStepCode} />
-                      </p>
-                    )}
-                    {starters.length > 0 && (
-                      <div className="agents-first-starters" role="group" aria-label={AGENT_SPACE_COPY.starters}>
-                        {starters.map(action => (
-                          <Button
-                            key={action.id}
-                            size="sm"
-                            className="agent-opening-action"
-                            onClick={() => {
-                              shell.fillAgentDraft(owner, action.text)
-                            }}>
-                            {action.label}
-                          </Button>
-                        ))}
-                      </div>
-                    )}
+                  <section className="agent-wb-empty" aria-label={lastReply ? COPY.lastReply : COPY.firstStepTitle}>
+                    <h3>{lastReply ? COPY.lastReply : COPY.firstStepTitle}</h3>
+                    <p className="agent-profile-quiet">{lastReply ? <VisibleText text={lastReply} /> : COPY.firstStepHint}</p>
+                    <Button size="sm" variant="primary" icon={MessageGlyph} onClick={openChat}>
+                      {COPY.openChat}
+                    </Button>
                   </section>
                 )}
 
@@ -957,70 +1050,6 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                           ))}
                         </ul>
                       </div>
-                    )}
-                  </section>
-                )}
-
-                {overview && (data.returnedDelegated.length > 0 || data.recentRuns.length > 0) && (
-                  <section data-group="completed" aria-label={COPY.completed}>
-                    <header className="work-overview-group-heading">
-                      <Icon icon={CircleCheckGlyph} size={16} />
-                      <h3>{COPY.completed}</h3>
-                    </header>
-                    <ul className="work-overview-list">
-                      {(showAllReturned ? data.returnedDelegated : data.returnedDelegated.slice(0, RETURNED_LIMIT)).map(item => (
-                        <li key={item.handoff.id}>
-                          <DelegatedRow shell={shell} owner={owner} item={item} />
-                        </li>
-                      ))}
-                      {data.recentRuns.slice(0, RETURNED_LIMIT).map(({ automation, run }) => {
-                        const session = snapshot.tasks.find(task => task.id === run.sessionId && task.automationId === automation.id)
-                        const tone =
-                          run.state === 'failed'
-                            ? 'failed'
-                            : run.state === 'unknown'
-                              ? 'warn'
-                              : run.state === 'completed'
-                                ? 'done'
-                                : 'neutral'
-                        return (
-                          <li key={`run:${automation.id}`}>
-                            <button
-                              type="button"
-                              className="agent-wb-row agent-wb-row-main"
-                              disabled={!session}
-                              onClick={() => session && shell.choose(session.id)}>
-                              <span className="agent-wb-row-icon">
-                                <Icon icon={ScheduleGlyph} size={14} />
-                              </span>
-                              <span className="agent-wb-row-text">
-                                <span className="agent-wb-row-title">
-                                  <VisibleText text={automation.name} />
-                                </span>
-                                <span className="agent-wb-row-meta">
-                                  <time dateTime={run.at}>{whenWords(run.at, now)}</time>
-                                </span>
-                              </span>
-                              <StatusWord tone={tone}>{RUN_WORDS[run.state]}</StatusWord>
-                              {session && (
-                                <span className="agents-home-link">
-                                  {COPY.openResult}
-                                  <Icon icon={ChevronRightGlyph} size={14} />
-                                </span>
-                              )}
-                            </button>
-                          </li>
-                        )
-                      })}
-                    </ul>
-                    {data.returnedDelegated.length > RETURNED_LIMIT && (
-                      <Button
-                        variant="ghost"
-                        className="work-overview-more"
-                        aria-expanded={showAllReturned}
-                        onClick={() => setShowAllReturned(value => !value)}>
-                        {showAllReturned ? COPY.collapse : COPY.showMore(data.returnedDelegated.length - RETURNED_LIMIT)}
-                      </Button>
                     )}
                   </section>
                 )}

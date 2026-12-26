@@ -1,4 +1,4 @@
-import type { MemoryProposal } from '@latch-code/protocol'
+import type { AgentMemoryCategory, MemoryProposal } from '@latch-code/protocol'
 import { Button, Hint, StatusWord } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { WriteNotice } from './AgentForm.tsx'
@@ -16,6 +16,12 @@ const COPY = defineCopy(
     dismissed: '不要了',
     dismiss: '不要',
     save: '保存',
+    categories: {
+      preference: '偏好',
+      decision: '决策',
+      knowledge: '知识',
+      lesson: '经验',
+    } satisfies Record<AgentMemoryCategory, string>,
   },
   {
     memoryProposal: 'Memory proposal',
@@ -26,6 +32,12 @@ const COPY = defineCopy(
     dismissed: 'Dismissed',
     dismiss: 'Dismiss',
     save: 'Save',
+    categories: {
+      preference: 'Preference',
+      decision: 'Decision',
+      knowledge: 'Knowledge',
+      lesson: 'Lesson',
+    } satisfies Record<AgentMemoryCategory, string>,
   },
 )
 
@@ -72,6 +84,7 @@ export function ProposalRow({
       data-proposal-id={proposal.id}>
       <p className="memory-proposal-text">
         {!compact && <span className="memory-proposal-lead">{COPY.remember}</span>}
+        {proposal.category && <span className="agent-memory-badge memory-proposal-category">{COPY.categories[proposal.category]}</span>}
         <VisibleText text={proposal.content} />
       </p>
       <div className="memory-proposal-foot">

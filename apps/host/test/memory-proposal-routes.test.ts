@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
 import type {
+  AgentLearning,
   AgentMemory,
   AppSnapshot,
   Automation,
@@ -12,10 +14,11 @@ import type {
   MemoryProposal,
   MemoryProposalList,
   TaskDetail,
+  SessionSkillUse,
 } from '@latch-code/protocol'
 import type { HarnessHostOptions, HarnessPlugin } from '@latch-code/sdk'
 import { createRuntime } from '@latch-code/core'
-import { seedLegacyAgents } from '@latch-code/testkit'
+import { FAKE_ACP_AGENT, seedLegacyAgents } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const hosts: TestHost[] = []
@@ -23,7 +26,7 @@ afterEach(async () => {
   for (const host of hosts.splice(0).reverse()) await host.close()
 })
 
-/** Calls propose_memory once when the person's message says `propose`, and only if it was offered. */
+/** Requests only the tools offered to this turn. Pause after applying a skill so the test can inspect an unfinished turn. */
 const plugin: HarnessPlugin = {
   id: 'proposing-provider',
   name: 'fixture',
@@ -37,6 +40,47 @@ const plugin: HarnessPlugin = {
       async *stream({ messages, tools }) {
         const last = messages.at(-1)
         if (last?.role === 'user' && JSON.stringify(last).includes('hold')) await held.promise
+        if (last?.role === 'tool' && last.toolCallId === 'skill-apply') await held.promise
+        if (last?.role === 'user' && last.content.startsWith('skill-') && tools.some(tool => tool.name === 'use_personal_skill')) {
+          const command = last.content.split(' ')[0]!
+          yield {
+            type: 'tool-call',
+            call: {
+              id: command,
+              name: 'use_personal_skill',
+              arguments: {
+                action: command === 'skill-history' ? 'history' : 'apply',
+                name: 'JSONL 回归排查',
+                ...(command === 'skill-self-rate' ? { assessment: 'passed' } : {}),
+              },
+            },
+          }
+          yield { type: 'finish', reason: 'tool-calls' }
+          return
+        }
+        if (last?.role === 'user' && JSON.stringify(last).includes('propose-skill') && tools.some(tool => tool.name === 'propose_skill')) {
+          const isSecret = JSON.stringify(last).includes('secret-skill')
+          const isV2 = JSON.stringify(last).includes('v2-skill')
+          yield {
+            type: 'tool-call',
+            call: {
+              id: `call-${randomUUID()}`,
+              name: 'propose_skill',
+              arguments: {
+                name: isV2 ? 'jsonl 回归排查' : 'JSONL 回归排查',
+                description: isV2 ? '排查离线评测与耗时回归时使用' : '排查离线评测回归时使用',
+                content: isSecret
+                  ? 'export API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz0123'
+                  : isV2
+                    ? '1. 对比 baseline\n2. 跑 perf-bench 核对 P95'
+                    : '1. 对比 baseline\n2. 检查失败样本',
+                reason: '与用户验证通过的排查套路',
+              },
+            },
+          }
+          yield { type: 'finish', reason: 'tool-calls' }
+          return
+        }
         if (last?.role === 'user' && JSON.stringify(last).includes('propose') && tools.some(tool => tool.name === 'propose_memory')) {
           yield {
             type: 'tool-call',
@@ -366,3 +410,362 @@ test('a queued 「记住…」 proposes when it is sent, a withdrawn one never, 
   await owner.json(`tasks/${sessionId}`, { method: 'PATCH', body: { archived: true } })
   expect((await owner.json<TaskDetail>(`tasks/${sessionId}`)).memoryRefusals).toBeUndefined()
 })
+
+test('propose_skill creates and evolves ownSkills in-place on save and rejects secrets', async () => {
+  const { owner } = await fixture()
+  const agent = await owner.json<CustomAgent>('custom-agents', {
+    method: 'POST',
+    body: {
+      requestId: randomUUID(),
+      name: '技能进化助手',
+      description: '沉淀工作流',
+      harnessId: 'standard',
+      mode: 'agent',
+      model,
+      instructions: '',
+      skills: [],
+    },
+  })
+  const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+    method: 'POST',
+    body: { customAgentId: agent.id, prompt: 'propose-skill secret-skill', requestId: randomUUID() },
+  })
+  await settled(owner, sessionId)
+  const list = () => owner.json<MemoryProposalList>(`custom-agents/${agent.id}/proposals`)
+  // Secret-containing skill proposal is rejected without storing anything.
+  expect((await list()).proposals).toEqual([])
+
+  // Valid v1 skill proposal stays pending until the owner saves it.
+  await owner.json(`tasks/${sessionId}/prompt`, {
+    method: 'POST',
+    body: { prompt: 'propose-skill v1', requestId: randomUUID() },
+  })
+  await settled(owner, sessionId)
+  await expect.poll(async () => (await list()).proposals.length).toBe(1)
+  const v1 = (await list()).proposals[0]!
+  expect(v1).toMatchObject({
+    kind: 'skill',
+    skill: { name: 'JSONL 回归排查', description: '排查离线评测回归时使用' },
+    state: 'pending',
+    external: false,
+  })
+  expect((await owner.json<CustomAgentDetail>(`custom-agents/${agent.id}`)).agent.ownSkills ?? []).toEqual([])
+
+  const saveReq = { requestId: randomUUID() }
+  const savedV1 = await owner.json<{ skillId: string; agent: CustomAgent }>(`custom-agents/${agent.id}/proposals/${v1.id}/save`, {
+    method: 'POST',
+    body: saveReq,
+  })
+  expect(savedV1.skillId).toBeTruthy()
+  expect(savedV1.agent.ownSkills).toEqual([
+    {
+      id: savedV1.skillId,
+      name: 'JSONL 回归排查',
+      description: '排查离线评测回归时使用',
+      content: '1. 对比 baseline\n2. 检查失败样本',
+    },
+  ])
+  // Idempotent retry returns the exact same skillId without duplicating ownSkills.
+  const retryV1 = await owner.json<{ skillId: string; agent: CustomAgent }>(`custom-agents/${agent.id}/proposals/${v1.id}/save`, {
+    method: 'POST',
+    body: saveReq,
+  })
+  expect(retryV1.skillId).toBe(savedV1.skillId)
+
+  // Proposing v2 with case-insensitive matching name updates the existing skill in-place rather than appending a duplicate.
+  await owner.json(`tasks/${sessionId}/prompt`, {
+    method: 'POST',
+    body: { prompt: 'propose-skill v2-skill', requestId: randomUUID() },
+  })
+  await settled(owner, sessionId)
+  const v2 = (await list()).proposals.find(item => item.id !== v1.id)!
+  const savedV2 = await owner.json<{ skillId: string; agent: CustomAgent }>(`custom-agents/${agent.id}/proposals/${v2.id}/save`, {
+    method: 'POST',
+    body: { requestId: randomUUID() },
+  })
+  expect(savedV2.skillId).toBe(savedV1.skillId)
+  expect(savedV2.agent.ownSkills).toEqual([
+    {
+      id: savedV1.skillId,
+      name: 'JSONL 回归排查',
+      description: '排查离线评测与耗时回归时使用',
+      content: '1. 对比 baseline\n2. 跑 perf-bench 核对 P95',
+    },
+  ])
+})
+
+test('only an authorized person can rate an actual settled skill use, with one receipt even after the skill is removed', async () => {
+  const { host, owner } = await fixture(true)
+  const skill = { id: randomUUID(), name: 'JSONL 回归排查', description: '检查离线样本', content: '分别复核超时和失败样本' }
+  const agent = await owner.json<CustomAgent>('custom-agents', {
+    method: 'POST',
+    body: { requestId: randomUUID(), name: '回归助手', harnessId: 'standard', mode: 'agent', model, skills: [], ownSkills: [skill] },
+  })
+  const base = `custom-agents/${agent.id}`
+  const path = base + '/learning'
+  const history = async () => (await owner.json<AgentLearning>(path)).histories[0]!
+  const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+    method: 'POST',
+    body: { customAgentId: agent.id, prompt: 'skill-self-rate', requestId: randomUUID() },
+  })
+  const ask = (prompt: string) => owner.json(`tasks/${sessionId}/prompt`, { method: 'POST', body: { requestId: randomUUID(), prompt } })
+  const lastTool = async () =>
+    (await owner.json<TaskDetail>(`tasks/${sessionId}`)).messages.findLast(m => m.role === 'tool' && m.toolName === 'use_personal_skill')
+  await settled(owner, sessionId)
+  expect(await lastTool()).toMatchObject({ state: 'failed' })
+  expect((await history()).uses).toEqual([])
+
+  const prompt = 'skill-apply 检查周三的私有离线样本'
+  held = deferred()
+  try {
+    await ask(prompt)
+    await expect.poll(async () => (await history()).uses).toMatchObject([{ sessionId, task: prompt, version: 1, settled: false }])
+    const use = (await history()).uses[0]!
+    const early = await owner.request(path + '/assess', {
+      method: 'POST',
+      body: { requestId: randomUUID(), useId: use.id, baseRevision: use.revision, assessment: 'passed' },
+    })
+    expect(early.status).toBe(409)
+    expect(await early.json()).toMatchObject({ error: 'agent-changed' })
+  } finally {
+    held.resolve()
+  }
+  await settled(owner, sessionId)
+  const use = (await history()).uses[0]!
+  expect(use).toMatchObject({ settled: true, revision: 1, task: prompt })
+  expect(use.assessment).toBeUndefined()
+  const correction = '下次加上基线日期，区分失败与超时。'
+  const rating = { requestId: randomUUID(), useId: use.id, baseRevision: use.revision, assessment: 'reworked', correction }
+  const sessionPath = path + '?session=' + encodeURIComponent(sessionId)
+  const viewer = await host.enroll({ listener: 'unix', scopes: ['view'], dataScope: 'all' })
+  const limited = await host.enroll({ listener: 'loopback-tcp', scopes: ['view', 'run'], dataScope: 'work' })
+  expect((await viewer.json<AgentLearning>(path)).histories[0]!.uses).toEqual([use])
+  expect((await limited.request(path)).status).toBe(403)
+  expect((await limited.request(sessionPath)).status).toBe(403)
+  const overview = 'custom-agents/learning-overview'
+  expect((await limited.request(overview)).status).toBe(403)
+  expect((await owner.request(overview, { method: 'POST', body: {} })).status).toBe(404)
+  expect(await viewer.json(path + '?session=other')).toEqual({ uses: [] })
+  expect(await owner.json('custom-agents/general/learning?session=' + encodeURIComponent(sessionId))).toEqual({ uses: [] })
+  for (const query of ['?session=', '?session=wrong/value', '?session=a&session=b', '?sessionId=typo'])
+    expect((await viewer.request(path + query)).status).toBe(400)
+  for (const device of [viewer, limited]) {
+    expect((await device.request(path + '/assess', { method: 'POST', body: rating })).status).toBe(403)
+    const restore = { requestId: randomUUID(), skillId: skill.id, version: 1, baseRevision: agent.revision }
+    expect((await device.request(path + '/restore', { method: 'POST', body: restore })).status).toBe(403)
+  }
+  const wrong = await owner.request('custom-agents/general/learning/assess', { method: 'POST', body: rating })
+  expect(wrong.status).toBe(409)
+  expect(await wrong.json()).toMatchObject({ error: 'agent-changed' })
+  expect((await history()).uses).toEqual([use])
+
+  const assess = path + '/assess'
+  for (const invalid of [
+    { correction: 'x'.repeat(161) },
+    { correction: '   ' },
+    { correction: '夹带\n指令' },
+    { correction: '反向\u202E显示' },
+    { assessment: 'passed' },
+    { assessment: 'unrelated' },
+    { assessment: null },
+  ]) {
+    expect((await owner.request(assess, { method: 'POST', body: { ...rating, ...invalid } })).status).toBe(400)
+  }
+  const refused = await owner.request(assess, { method: 'POST', body: { ...rating, correction: '?token=not-a-real-credential' } })
+  expect(refused.status).toBe(422)
+  expect(await refused.json()).toMatchObject({ error: 'agent-memory-secret' })
+  expect(await owner.json(assess, { method: 'POST', body: rating })).toBe(use.id)
+  const expected: SessionSkillUse = {
+    id: use.id,
+    version: 1,
+    runId: use.runId,
+    messageId: use.messageId,
+    sessionId,
+    at: use.at,
+    revision: 2,
+    assessment: 'reworked',
+    hasCorrection: true,
+    skillId: skill.id,
+    name: skill.name,
+  }
+  expect(await viewer.json(sessionPath)).toEqual({ uses: [expected] })
+  const snapshot = await owner.json<AppSnapshot>('snapshot')
+  expect(snapshot.customAgents?.find(item => item.id === agent.id)).toMatchObject({ hasSkillUses: true })
+  expect(JSON.stringify(snapshot.customAgents)).not.toContain(correction)
+  const response = await viewer.request(overview)
+  expect(response.status).toBe(200)
+  expect(response.headers.get('cache-control')).toBe('no-store')
+  // A strict projection excludes prompt, run, source, procedure and correction even on a trusted device.
+  expect(await response.json()).toEqual({
+    items: [
+      {
+        owner: agent.id,
+        skillId: skill.id,
+        name: skill.name,
+        version: 1,
+        origin: 'manual',
+        revision: agent.revision,
+        learningRevision: snapshot.customAgents?.find(item => item.id === agent.id)?.learningRevision,
+        updatedAt: agent.createdAt,
+        usedAt: use.at,
+        useId: use.id,
+        uses: 1,
+        rated: 1,
+        passed: 0,
+        reworked: 1,
+        failed: 0,
+        corrections: 1,
+      },
+    ],
+  })
+  const stale = await owner.request(assess, { method: 'POST', body: { ...rating, requestId: randomUUID(), correction: '迟到的修订' } })
+  expect(stale.status).toBe(409)
+  expect(await stale.json()).toMatchObject({ error: 'agent-changed' })
+  await ask('skill-history')
+  await settled(owner, sessionId)
+  const evidence = (await lastTool())!.text
+  expect(JSON.parse(evidence)).toMatchObject({
+    latestCorrection: { text: correction, evidenceOnly: true, version: 1, sessionId, messageId: use.messageId, assessment: 'reworked' },
+    versions: [{ version: 1, rated: 1, reworked: 1, passed: 0 }],
+    recent: [{ sessionId, messageId: use.messageId, assessment: 'reworked' }],
+  })
+  expect(evidence).not.toContain(prompt)
+  expect(evidence).not.toContain(skill.content)
+  expect((await history()).uses).toEqual([{ ...use, revision: 2, assessment: 'reworked', correction }])
+  // A remapped or renamed definition must not rewrite the name the agent used on that turn.
+  await owner.json(base, {
+    method: 'PATCH',
+    body: { requestId: randomUUID(), baseRevision: agent.revision, ownSkills: [{ ...skill, name: '新版回归检查' }] },
+  })
+  expect(await owner.json(sessionPath)).toEqual({ uses: [expected] })
+
+  expect(await viewer.json(overview)).toEqual({
+    items: [
+      {
+        owner: agent.id,
+        skillId: skill.id,
+        name: '新版回归检查',
+        version: 2,
+        origin: 'manual',
+        revision: agent.revision + 1,
+        learningRevision: expect.any(Number),
+        updatedAt: expect.any(String),
+        uses: 0,
+        rated: 0,
+        passed: 0,
+        reworked: 0,
+        failed: 0,
+        corrections: 0,
+      },
+    ],
+  })
+
+  // A response lost before the removal can still be recovered. Only the identical request is a replay.
+  await owner.json(base, { method: 'PATCH', body: { requestId: randomUUID(), baseRevision: agent.revision + 1, ownSkills: [] } })
+  expect(await owner.json(sessionPath)).toEqual({ uses: [] })
+  expect(await viewer.json(overview)).toEqual({ items: [] })
+  expect((await owner.json<AppSnapshot>('snapshot')).customAgents?.find(item => item.id === agent.id)?.hasSkillUses).toBeUndefined()
+  expect(await owner.json(assess, { method: 'POST', body: rating })).toBe(use.id)
+  const conflict = await owner.request(assess, { method: 'POST', body: { ...rating, correction: '改写了原因' } })
+  expect(conflict.status).toBe(409)
+  expect(await conflict.json()).toMatchObject({ error: 'request-conflict' })
+  expect((await owner.json<AgentLearning>(path)).histories).toEqual([])
+  const audit = await readFile(join(host.dataDir, 'audit', 'audit.jsonl'), 'utf8')
+  const writes = audit
+    .trim()
+    .split('\n')
+    .map(line => JSON.parse(line) as { action: string; target?: string; detail: { kind: string; before: string; after: string } })
+    .filter(row => row.action === 'agent.changed' && row.target === use.id)
+  expect(writes.map(row => row.detail.kind)).toEqual(['skill-use', 'skill-assessment'])
+  for (const { detail } of writes) expect(detail.before).not.toBe(detail.after)
+  expect(audit).toContain('agent.skill.history-read')
+  expect(audit).not.toContain(prompt)
+  expect(audit).not.toContain(skill.content)
+  expect(audit).not.toContain(correction)
+}, 30_000)
+
+test.each([false, true])(
+  'propose_skill updates the next ACP prompt and live skill tools (restart before delivery: %s)',
+  async restart => {
+    const root = await mkdtemp(join(tmpdir(), 'latch-skill-sync-'))
+    const options = { dataDir: join(root, 'data'), workspaceRoot: join(root, 'workspace') }
+    let host = await startTestHost(options)
+    try {
+      let owner = await host.enroll({ listener: 'unix' })
+      await owner.confirmedJson('agents', {
+        body: {
+          id: 'skill-acp',
+          name: 'Skill ACP',
+          command: process.execPath,
+          args: [FAKE_ACP_AGENT],
+          env: { FAKE_ACP_MCP: 'dsh', FAKE_ACP_CAPS: 'resume,load', FAKE_ACP_STATE: join(root, 'fake.json') },
+        },
+      })
+      const acpAgent = await owner.json<CustomAgent>('custom-agents', {
+        method: 'POST',
+        body: { requestId: randomUUID(), name: 'ACP 技能搭档', harnessId: 'skill-acp', mode: 'agent', skills: [] },
+      })
+      const acpChat = await owner.confirmedJson<{ sessionId: string }>('tasks', {
+        body: {
+          requestId: randomUUID(),
+          customAgentId: acpAgent.id,
+          prompt: `propose-skill ${JSON.stringify({
+            name: '发版门禁自检',
+            description: '发版前执行静态检查与构建校验时使用',
+            content: '1. 运行 check:quick\n2. 检查 dist 无测试夹具',
+            reason: '发版标准流程',
+          })}`,
+        },
+      })
+      await settled(owner, acpChat.sessionId)
+      await expect
+        .poll(async () => (await owner.json<MemoryProposalList>(`custom-agents/${acpAgent.id}/proposals`)).proposals.length)
+        .toBe(1)
+      const acpProposals = (await owner.json<MemoryProposalList>(`custom-agents/${acpAgent.id}/proposals`)).proposals
+      expect(acpProposals[0]).toMatchObject({ kind: 'skill', skill: { name: '发版门禁自检' }, external: false })
+      const saved = await owner.json<{ skillId: string }>(`custom-agents/${acpAgent.id}/proposals/${acpProposals[0]!.id}/save`, {
+        method: 'POST',
+        body: { requestId: randomUUID() },
+      })
+      if (restart) {
+        await host.close()
+        host = await startTestHost(options)
+        owner = await host.enroll({ listener: 'unix' })
+      }
+      const ask = async (prompt: string) => {
+        await owner.json(`tasks/${acpChat.sessionId}/prompt`, {
+          method: 'POST',
+          body: { requestId: randomUUID(), prompt },
+        })
+        await settled(owner, acpChat.sessionId)
+        return (await owner.json<TaskDetail>(`tasks/${acpChat.sessionId}`)).messages.findLast(m => m.role === 'assistant')!.text
+      }
+      const acpReply = await ask('raw')
+      expect(acpReply).toContain('发版门禁自检')
+      expect(acpReply).toContain('检查 dist 无测试夹具')
+      expect(await ask('raw')).not.toContain('检查 dist 无测试夹具')
+      const id = `agent/${acpAgent.id}/${saved.skillId}`
+      expect(await ask('skills')).toContain(id)
+      expect(await ask(`mcp latch-skills read_skill ${JSON.stringify({ id })}`)).toContain('检查 dist 无测试夹具')
+      const uses = async () => (await owner.json<AgentLearning>(`custom-agents/${acpAgent.id}/learning`)).histories[0]!.uses
+      expect(await uses()).toEqual([])
+      const apply = { tool: 'use_personal_skill', args: { action: 'apply', name: '发版门禁自检' } }
+      expect(await ask(`browser ${JSON.stringify([apply, apply])}`)).toContain('use_personal_skill: ok')
+      const latest = (await owner.json<TaskDetail>(`tasks/${acpChat.sessionId}`)).messages.findLast(message => message.role === 'user')!
+      expect(await uses()).toMatchObject([{ version: 1, sessionId: acpChat.sessionId, messageId: latest.id, runId: latest.turnId }])
+      await ask(`propose-skill ${JSON.stringify({ name: '核对页面', description: '检查页面时', content: '核对页面标题', fetch: true })}`)
+      await expect
+        .poll(
+          async () =>
+            (await owner.json<MemoryProposalList>(`custom-agents/${acpAgent.id}/proposals`)).proposals.find(
+              item => item.skill?.name === '核对页面',
+            )?.external,
+        )
+        .toBe(true)
+    } finally {
+      await host.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  30_000,
+)

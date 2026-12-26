@@ -76,6 +76,12 @@ const codeFields = {
       'Optional 1-based indexes of earlier code tasks that must succeed before this starts. Dependencies order starts only. Worktrees are independent, changes are not automatically merged.',
   },
   requirements: { type: 'string', maxLength: 8000 },
+  acceptance: {
+    type: 'string',
+    maxLength: HANDOFF_LIMITS.acceptanceChars,
+    description:
+      'Optional explicit Done-means / verification contract the delegated Code session must satisfy before finishing (e.g. checks to pass or observable behavior).',
+  },
   decisions: { type: 'array', items: { type: 'string', maxLength: 1000 }, maxItems: 8 },
   harnessId: { type: 'string', maxLength: 64 },
   modelId: {
@@ -181,6 +187,11 @@ export const CODE_DISPATCH_TOOLS = [
       properties: {
         sessionId: { type: 'string', maxLength: 128 },
         requirements: { type: 'string', maxLength: 8000 },
+        acceptance: {
+          type: 'string',
+          maxLength: HANDOFF_LIMITS.acceptanceChars,
+          description: 'Optional updated Done-means / verification contract for this follow-up turn.',
+        },
         decisions: { type: 'array', items: { type: 'string', maxLength: 1000 }, maxItems: 8 },
         returnScope: { type: 'string', enum: ['none', 'summary', 'summary-and-evidence'] },
       },
@@ -210,6 +221,7 @@ const codeTask = z.strictObject({
     .max(8000)
     .refine(value => Buffer.byteLength(value, 'utf8') <= HANDOFF_LIMITS.requirementsBytes)
     .refine(plainLine),
+  acceptance: z.string().trim().min(1).max(HANDOFF_LIMITS.acceptanceChars).refine(plainLine).optional(),
   decisions: z.array(z.string().trim().min(1).max(HANDOFF_LIMITS.decisionChars).refine(plainLine)).max(8).optional(),
   harnessId: z
     .string()
@@ -257,11 +269,13 @@ export const continueCodeSessionInput = z.strictObject({
     .max(8000)
     .refine(value => Buffer.byteLength(value, 'utf8') <= HANDOFF_LIMITS.requirementsBytes)
     .refine(plainLine),
+  acceptance: z.string().trim().min(1).max(HANDOFF_LIMITS.acceptanceChars).refine(plainLine).optional(),
   decisions: z.array(z.string().trim().min(1).max(HANDOFF_LIMITS.decisionChars).refine(plainLine)).max(8).optional(),
   returnScope: z.enum(['none', 'summary', 'summary-and-evidence']).optional(),
 })
 
 interface PersonPrompt {
+  skillBindings?: ReadonlyMap<string, string | null> | undefined
   scope?: Exclude<ReturnType<typeof consultationScope>, 'off'>
   codeDispatch?: boolean
   deviceScopeEpoch?: string

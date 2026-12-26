@@ -811,6 +811,37 @@ describe('notification center model', () => {
     expect(harness.shown[0]?.closed).toBe(true)
   })
 
+  it('keeps prior quiet runs out of inferred completions, without muting a follow-up in the same chat', () => {
+    const done = (id: string, runId: string) => makeTask({ id, runId, automationId: 'check', runOutcome: 'completed' })
+    const list = (firstRun: string) =>
+      buildNotificationCenter(
+        {
+          tasks: [done('first', firstRun), done('second', 'r2'), done('alert', 'r3')],
+          approvals: [],
+          automations: [
+            {
+              id: 'check',
+              name: 'Monitor',
+              revision: 1,
+              notify: true,
+              enabled: true,
+              quietWhenIdle: true,
+              state: 'ready',
+              schedule: { kind: 'daily', time: '09:00' },
+              lastRun: { trigger: 'schedule', at: '', sessionId: 'second', state: 'completed', quiet: true, quietRunId: 'r2' },
+              quietRuns: [{ sessionId: 'first', runId: 'r1' }],
+            },
+          ],
+          notifications: { sequence: 0, activeIds: [], items: [] },
+        },
+        { ledger: emptyNotificationLedger(), isSessionUnread: () => true },
+      )
+        .entries.map(entry => entry.sessionId)
+        .sort()
+    expect(list('r1')).toEqual(['alert'])
+    expect(list('follow-up')).toEqual(['alert', 'first'])
+  })
+
   it('keeps active unknown-outcome action-required, honors Agent/schedule notification mutes during hydration, and skips personal/teamOf settled items', () => {
     const agentMuted = 'agt_00000000-0000-4000-8000-000000000011'
     const tasks: TaskSummary[] = [

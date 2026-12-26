@@ -180,4 +180,8 @@ ACP 与内置驱动均声明 `teamLeadWait`（[团队与交接](../architecture/
 
 ### Agent 专属技能
 
+支持技能服务的 ACP 会话在下一轮发送前同步专属技能。驱动核对 Agent 归属并取得本轮执行权后，按 `agent/<owner>/<skillId>` 更新会话私有的 `skills.json`，保留插件技能。只在内容变化时原子替换，删除最后一项也会同步。重放、追加、被拒的并发输入和咨询不改这份清单。更新失败则本轮报错。长驻的 `latch-skills` 每次列出或读取时重读清单，读失败不返回旧副本。同步不写 CLI 的技能目录，也不改 `guides.json`。
+
+`latch-skills` 的 `propose_skill` 只提交待审阅的步骤，经人保存后才生效。`list_skills`、`read_skill` 和同步本身均不生成采用记录。采用和查历史走 `latch-browser` 的 `use_personal_skill`。即使 Harness 缓存了工具清单，Host 仍逐次核对本人直接发起的固定主聊天回合和技能版本。只有 `history` 可返回本聊天当前版最近保存的纠正原因，`apply` 不带原因。纠正意见只供提议改进时参考，不随技能清单同步。工具不能代用户评分或批准新版。详见[专属技能与学习记录](../architecture/agents-and-teams.md#专属技能与学习记录)。
+
 会话私有的 `latch-skills` 将 `list_skills`、`read_skill` 与 `render_ui` 标为只读无外联（Codex 完成后从同次 MCP 调用取完整参数渲染卡片）；普通会话通过 `guides.json` 注入 `latch-generative-ui` 与示例指南（不接收 MCP 的 pi、只读 Cursor 等自动回退单轮 Markdown 围栏提示）；`render_ui` 经独立构建入口 `src/ui-validator.ts`（`dist/harness/ui-validator.js`）复用与内置 Standard 同源的 schema 校验并将具体字段错误交还模型修正。

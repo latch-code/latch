@@ -1,9 +1,13 @@
-import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { chmod, mkdir, open, rm, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { z } from 'zod'
+import { AppError } from '@latch-code/sdk'
 import type { AgentSkillBody } from '@latch-code/protocol'
-import { writePrivateJson, type ProposalCursor } from './skills-server/jsonl-reader.ts'
-import { buildSkillsServerSource } from './skills-server/stdio-script.ts'
+import { isPrivateRegularFile, writePrivateJson, type ProposalCursor } from './skills-server/jsonl-reader.ts'
+import { buildSkillsServerSource, SKILLS_BYTES } from './skills-server/stdio-script.ts'
 
 export { type ProposalCursor }
 export {
@@ -53,9 +57,31 @@ export function skillsDirectory(dataDir: string, taskId: string): string {
   return join(dataDir, 'skills', createHash('sha256').update(taskId).digest('hex').slice(0, 32))
 }
 
-/** The copy this session's server reads: what the agent held when the session started, as with every other engine. */
+/** The first turn freezes the session's plugin skills. Personal skills may change between turns. */
 export function writeSessionSkills(directory: string, skills: readonly AgentSkillBody[]): Promise<void> {
   return writePrivateJson(directory, 'skills.json', skills)
+}
+
+const sessionSkills = z.array(z.object({ id: z.string(), name: z.string(), description: z.string(), content: z.string() }))
+
+/** Replace only the personal methods. Plugin bodies stay pinned to the session's initial grant. */
+export async function refreshPersonalSkills(directory: string, personal: readonly AgentSkillBody[]): Promise<void> {
+  const unavailable = () => new AppError(503, 'storage-unavailable', '专属技能未能同步，请检查数据目录后重试。')
+  try {
+    const file = await open(join(directory, 'skills.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    let previous: AgentSkillBody[]
+    try {
+      const stat = await file.stat()
+      if (!isPrivateRegularFile(stat) || stat.size > SKILLS_BYTES) throw unavailable()
+      previous = sessionSkills.parse(JSON.parse(await file.readFile('utf8')))
+    } finally {
+      await file.close()
+    }
+    const next = [...previous.filter(item => !item.id.startsWith('agent/')), ...personal]
+    if (!isDeepStrictEqual(previous, next)) await writeSessionSkills(directory, next)
+  } catch {
+    throw unavailable()
+  }
 }
 
 // A session predating render_ui may not have had any MCP server. Never replace a saved skill snapshot on resume.
@@ -82,8 +108,8 @@ export async function removeSessionSkills(directory: string): Promise<void> {
 }
 
 /**
- * An entry of `mcpServers` in ACP's session/new, session/resume and session/load. `propose` adds `propose_memory` and
- * `propose_schedule`, for a session of one of 我的 Agent or a conversation with 通用; `board` adds `propose_todo`,
+ * An entry of `mcpServers` in ACP's session/new, session/resume and session/load. `propose` adds `propose_memory`,
+ * `propose_schedule` and `propose_skill`, for a session of one of 我的 Agent or a conversation with 通用; `board` adds `propose_todo`,
  * `propose_todos` and `propose_card`, for a session the Host created with `workProposals`.
  */
 export function skillsServer(

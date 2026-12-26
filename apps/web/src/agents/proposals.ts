@@ -7,13 +7,13 @@ const COPY = defineCopy(
     fromUser: '你说的',
     inferred: '它推断的',
     effective: '已生效',
-    afterReset: '清空上下文后生效',
+    afterReset: '下一轮对话生效',
   },
   {
     fromUser: 'From you',
     inferred: 'Inferred by the Agent',
     effective: 'In effect',
-    afterReset: 'Takes effect after clearing context',
+    afterReset: 'Takes effect next turn',
   },
 )
 

@@ -7,13 +7,13 @@ import { appendPrivateJsonl, clearTakenJsonl, readLines, type ProposalCursor } f
 export const PROPOSALS_FILE = 'proposals.jsonl'
 /**
  * Per session: lines, bytes of one line, bytes of the file. The server refuses a call past any of them. A line holds one
- * proposed 要求 of up to 4000 characters, which in CJK text is three bytes each.
+ * skill body of up to 8000 characters and its metadata, including CJK text and JSON escapes.
  */
-export const PROPOSAL_LIMITS = { count: 32, line: 16 * 1024, bytes: 192 * 1024 } as const
+export const PROPOSAL_LIMITS = { count: 32, line: 36 * 1024, bytes: 256 * 1024 } as const
 /** Where the driver writes the Host's word on each board line, `{ line, ok }`, for the server to answer the agent. */
 export const ANSWERS_FILE = 'answers.jsonl'
 
-/** One line of the file: a memory, a schedule, a proposed 待办 (one item of a group), or a change to the session's card. */
+/** One line of the file: a memory, a schedule, a skill, a proposed 待办 (one item of a group), or a change to the session's card. */
 export type ProposalLine =
   | {
       /** Its position in the file, from 0. */
@@ -21,8 +21,10 @@ export type ProposalLine =
       kind?: undefined
       content: string
       reason?: string
+      category?: 'preference' | 'decision' | 'knowledge' | 'lesson'
     }
   | { index: number; kind: 'schedule'; name: string; plan: unknown; prompt: string }
+  | { index: number; kind: 'skill'; name: string; description: string; content: string; reason?: string }
   | { index: number; kind: 'todo'; todo: WorkTodoProposal }
   | { index: number; kind: 'card'; card: WorkCardProposal }
 
@@ -43,7 +45,15 @@ const scheduleLine = z.object({
   plan: z.unknown(),
   prompt: multiLine(4000),
 })
+const skillLine = z.strictObject({
+  kind: z.literal('skill'),
+  name: singleLine(80),
+  description: singleLine(200),
+  content: z.string().trim().min(1).max(8000).regex(PROMPT_PRINTABLE),
+  reason: z.string().trim().max(500).regex(MULTILINE_PRINTABLE).optional(),
+})
 const proposalLine = z.object({
+  category: z.enum(['preference', 'decision', 'knowledge', 'lesson']).optional(),
   content: multiLine(4000),
   reason: z.string().trim().max(500).regex(MULTILINE_PRINTABLE).optional(),
 })
@@ -136,6 +146,20 @@ export async function readProposals(
       continue
     }
     if (raw && typeof raw === 'object' && 'kind' in raw) {
+      if (raw.kind === 'skill') {
+        const parsed = skillLine.safeParse(raw)
+        if (parsed.success)
+          lines.push({
+            index,
+            kind: 'skill',
+            name: parsed.data.name,
+            description: parsed.data.description,
+            content: parsed.data.content,
+            ...(parsed.data.reason ? { reason: parsed.data.reason } : {}),
+          })
+        else skipped.push('invalid')
+        continue
+      }
       const parsed = scheduleLine.safeParse(raw)
       if (parsed.success)
         lines.push({ index, kind: 'schedule', name: parsed.data.name, plan: parsed.data.plan, prompt: parsed.data.prompt })
@@ -143,7 +167,13 @@ export async function readProposals(
       continue
     }
     const parsed = proposalLine.safeParse(raw)
-    if (parsed.success) lines.push({ index, content: parsed.data.content, ...(parsed.data.reason ? { reason: parsed.data.reason } : {}) })
+    if (parsed.success)
+      lines.push({
+        index,
+        content: parsed.data.content,
+        ...(parsed.data.reason ? { reason: parsed.data.reason } : {}),
+        ...(parsed.data.category ? { category: parsed.data.category } : {}),
+      })
     else skipped.push('invalid')
   }
   return { lines, next: { line, offset }, skipped }

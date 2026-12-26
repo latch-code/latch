@@ -7,14 +7,17 @@ import { ReturnedResult } from '../src/handoffs/ReturnedResult.tsx'
 
 const handoff = {
   id: 'hf_1',
+  requestId: 'request-1',
+  target: { kind: 'session', sessionId: 'ses_target' },
+  locale: 'zh-CN',
   sourceSessionId: 'ses_source',
   targetSessionId: 'ses_target',
   status: 'returned',
   returnScope: 'summary',
   createdAt: '2026-12-23T00:00:00.000Z',
   updatedAt: '2026-12-23T00:10:00.000Z',
-  result: { summary: '接口层改好了，测试通过。', evidence: [] },
-} as unknown as Handoff
+  result: { summary: '接口层改好了，测试通过。', evidence: [], at: '2026-12-23T00:10:00.000Z', requestId: 'return-1' },
+} satisfies Handoff
 
 const html = (delivery?: Parameters<typeof agentDeliveryWords>[0]['agentDelivery']) =>
   renderToStaticMarkup(
@@ -39,4 +42,57 @@ it('says on the returned result whether the dispatching Agent has it, with the r
   const dropped = html({ state: 'dropped', since: '2026-12-23T00:10:00.000Z', reason: 'gone' })
   expect(dropped).toContain('没有交给 Agent')
   expect(dropped).toContain('Agent 或它的对话已不在')
+})
+
+const receipt = (patch: Partial<Handoff>) =>
+  renderToStaticMarkup(
+    createElement(ReturnedResult, {
+      handoff: { ...handoff, acceptance: '不改动公开接口。\n附上测试日志。', ...patch },
+      onOpenFile: () => {},
+      onOpenMessage: () => {},
+      onQuote: () => {},
+    }),
+  )
+
+it('renders the original criteria as text, preserving distinct sources without deriving a verdict from finished work', () => {
+  const withEvidence = receipt({
+    returnScope: 'summary-and-evidence',
+    result: {
+      ...handoff.result,
+      evidence: [
+        { kind: 'message', messageId: 'code-1', hash: 'a'.repeat(64) },
+        { kind: 'file', file: { root: 'default', path: 'logs/test.log' }, hash: 'b'.repeat(64) },
+        { kind: 'withheld' },
+        { kind: 'message', messageId: 'code-2', hash: 'c'.repeat(64) },
+      ],
+    },
+  })
+  expect(withEvidence).toContain('核对验收标准')
+  expect(withEvidence).toContain('不改动公开接口。\n附上测试日志。')
+  expect(withEvidence).toContain('2026-12-23T00:10:00.000Z')
+  expect(withEvidence).toContain('1 个文件')
+  expect(withEvidence).toContain('2 条消息')
+  expect(withEvidence).toContain('logs/test.log')
+  expect(withEvidence).toContain('代码会话消息 1')
+  expect(withEvidence).toContain('代码会话消息 2')
+  expect(withEvidence).toContain('无权查看')
+  expect(withEvidence).not.toContain('验收通过')
+  expect(withEvidence).not.toContain('a'.repeat(64))
+})
+
+it('distinguishes a summary-only request, missing evidence, and evidence removed or withheld from this device', () => {
+  expect(receipt({})).toContain('本次只约定交回摘要')
+  expect(receipt({ returnScope: 'summary-and-evidence' })).toContain('这次没有附上证据')
+  const result = { ...handoff.result, evidence: [{ kind: 'message' as const, messageId: 'code-1', hash: 'b'.repeat(64) }] }
+  expect(receipt({ result })).toContain('代码会话里的一条消息')
+  const hidden = receipt({ result: { ...result, summaryWithheld: true } })
+  const removed = receipt({ result, contentRemoved: true })
+  expect(hidden).toContain('无权查看')
+  expect(removed).toContain('内容已随会话删除')
+  for (const html of [hidden, removed]) {
+    expect(html).not.toContain('不改动公开接口')
+    expect(html).not.toContain('代码会话里的一条消息')
+    expect(html).not.toContain('带入输入框')
+    expect(html).not.toContain('接口层改好了')
+  }
 })

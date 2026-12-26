@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { RiskLevel } from '@latch-code/protocol'
-import type { Bridge, MemoryProposalInput, MemoryRecallInput, MemoryRecallResult, ModelProvider } from '@latch-code/sdk'
-import { createRuntime, PROPOSE_MEMORY_TOOL, RECALL_MEMORY_TOOL } from '@latch-code/core'
+import type { Bridge, MemoryProposalInput, MemoryRecallInput, MemoryRecallResult, ModelProvider, SkillProposalInput } from '@latch-code/sdk'
+import { createRuntime, PROPOSE_MEMORY_TOOL, PROPOSE_SKILL_TOOL, RECALL_MEMORY_TOOL } from '@latch-code/core'
 import { RECALL_LIMITS, recallMemories, recallTerms } from '@latch-code/core/node-kit'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -36,6 +36,7 @@ async function runtime(
   provider: ModelProvider,
   recallMemory: ((input: MemoryRecallInput) => Promise<MemoryRecallResult>) | undefined,
   proposeMemory?: (input: MemoryProposalInput) => Promise<void>,
+  proposeSkill?: (input: SkillProposalInput) => Promise<void>,
 ) {
   const dataDir = await mkdtemp(join(tmpdir(), 'latch-recall-'))
   cleanups.push(() => rm(dataDir, { recursive: true, force: true }))
@@ -48,6 +49,7 @@ async function runtime(
     classifyToolCall,
     ...(recallMemory ? { recallMemory } : {}),
     ...(proposeMemory ? { proposeMemory } : {}),
+    ...(proposeSkill ? { proposeSkill } : {}),
   })
   cleanups.push(() => bridge.close())
   return { bridge, classifyToolCall }
@@ -162,4 +164,97 @@ it('matches words plainly and in a fixed order: whole words first, Chinese by tw
   expect(recallMemories(many, '记录')).toMatchObject({ more: 40 - RECALL_LIMITS.matches })
   expect(recallMemories(many, '记录', 999).matches).toHaveLength(RECALL_LIMITS.maxMatches)
   expect(recallMemories(many, '记录', 2).matches).toEqual([many[0], many[1]])
+})
+
+it('handles natural conversational Chinese queries via particle splitting, IDF weighting, and pinned core boosts', () => {
+  const corpus = [
+    { content: '日常讨论记录：今天大家都在忙项目发版' },
+    { content: '评测集归档规范：所有离线评测集统一用 JSONL 格式保存在 evals 目录' },
+    { content: '代码评审关注边界条件与空指针检查' },
+  ]
+  // Conversational question with filler particles still surfaces the specific archival memory first.
+  const recalled = recallMemories(corpus, '你记不记得我们项目的评测集是用什么格式归档的？')
+  expect(recalled.matches[0]).toEqual(corpus[1])
+
+  // Pinned core memories break ties ahead of unpinned entries with identical lexical score.
+  const tied = [
+    { content: '构建命令统一使用 pnpm check', pinned: false },
+    { content: '构建命令统一使用 pnpm build', pinned: true },
+  ]
+  expect(recallMemories(tied, '构建命令').matches[0]).toEqual(tied[1])
+})
+
+it('bridges bilingual and phrasing gaps via concept-synonym expansion while keeping exact matches ranked first', () => {
+  const corpus = [
+    { content: '发版前必须先跑回归基准与 check:quick 静态核对' },
+    { content: '接口耗时与卡顿治理统一记录在 perf 目录' },
+    { content: '上线前检查清单：先核对配置项' },
+  ]
+  // Exact match ("上线前检查") outranks synonym match ("发版前...回归基准"), while both are recalled.
+  const releaseCheck = recallMemories(corpus, '上线前检查')
+  expect(releaseCheck.matches.map(item => item.content)).toEqual([corpus[2]!.content, corpus[0]!.content])
+
+  // Pure cross-language synonym query ("latency optimization") recalls the Chinese performance note.
+  const latency = recallMemories(corpus, 'latency optimization')
+  expect(latency.matches).toEqual([corpus[1]])
+})
+
+it.each([
+  ['测试', 'latest', 'test'],
+  ['评审', 'project', 'PR'],
+  ['日志', 'catalog', 'log'],
+  ['上线', 'friendship', 'ship'],
+  ['接口', 'rapid', 'API'],
+  ['界面', 'equipment', 'UI'],
+])('matches English alternatives for %s only at word boundaries', (query, near, keyword) => {
+  const noise = { content: near }
+  const match = { content: `${near}，执行${keyword}。` }
+  expect(recallMemories([noise, match], query).matches).toEqual([match])
+  expect(recallMemories([noise, match], keyword).matches).toEqual([match])
+})
+
+it('offers propose_skill when configured and marks proposals external after reading outside material', async () => {
+  const skills: SkillProposalInput[] = []
+  const offered: string[][] = []
+  const { bridge } = await runtime(
+    scripted(
+      [
+        {
+          name: PROPOSE_SKILL_TOOL,
+          arguments: {
+            name: 'JSONL 评测排查',
+            description: '离线评测集出现回归失败时使用',
+            content: '1. 对比基线输出\n2. 核对脱敏断言',
+            reason: '刚才和用户一起跑通的固定套路',
+          },
+        },
+        { name: RECALL_MEMORY_TOOL, arguments: { query: '外部网页' } },
+        {
+          name: PROPOSE_SKILL_TOOL,
+          arguments: {
+            name: '外部流程',
+            description: '读过外部记忆后提议',
+            content: '步骤 A',
+          },
+        },
+      ],
+      offered,
+    ),
+    async () => ({ matches: [{ content: '外部网页摘录', date: '2026-11-02', source: 'agent', external: true }], more: 0 }),
+    undefined,
+    async input => {
+      skills.push(input)
+    },
+  )
+  const { sessionId } = await bridge.createTask({
+    prompt: '总结一下技能',
+    requestId: 'propose-skill-run',
+    agentContext: { ...context, proposals: true },
+  })
+  await settled(bridge, sessionId)
+  expect(offered[0]).toContain(PROPOSE_SKILL_TOOL)
+  expect(skills.map(item => [item.name, item.external, item.reason])).toEqual([
+    ['JSONL 评测排查', false, '刚才和用户一起跑通的固定套路'],
+    ['外部流程', true, undefined],
+  ])
 })

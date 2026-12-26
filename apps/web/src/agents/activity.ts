@@ -16,6 +16,7 @@ import { NEW_SCHEDULE, type ScheduleDraft } from './scheduleModel.ts'
 const COPY = defineCopy(
   {
     completed: '已完成',
+    quietOk: '巡检正常',
     failed: '失败',
     stopped: '已停止',
     interrupted: '已中断',
@@ -29,11 +30,13 @@ const COPY = defineCopy(
     recall: '查记忆',
     times: (count: number) => `${formatNumber(count)} 次`,
     scheduleProposal: '提议定时',
+    skillProposal: '提议技能',
     memoryProposal: '提议记忆',
     buckets: { today: '今天', week: '本周', earlier: '更早' },
   },
   {
     completed: 'Done',
+    quietOk: 'All clear',
     failed: 'Failed',
     stopped: 'Stopped',
     interrupted: 'Interrupted',
@@ -47,6 +50,7 @@ const COPY = defineCopy(
     recall: 'Memory lookup',
     times: (count: number) => plural(count, { one: '{n} time', other: '{n} times' }),
     scheduleProposal: 'Proposed schedule',
+    skillProposal: 'Proposed skill',
     memoryProposal: 'Proposed memory',
     buckets: { today: 'Today', week: 'This week', earlier: 'Earlier' },
   },
@@ -132,29 +136,35 @@ export function activityWords(item: AgentActivityItem): { lead: string; subject?
       return {
         lead: COPY.scheduled,
         subject: item.name,
-        state: {
-          word: RUN_WORDS[item.state],
-          tone:
-            item.state === 'running'
-              ? 'running'
-              : item.state === 'waiting' || item.state === 'missed' || item.state === 'skipped' || item.state === 'unknown'
-                ? 'warn'
-                : item.state === 'failed'
-                  ? 'failed'
-                  : item.state === 'completed'
-                    ? 'done'
-                    : 'neutral',
-        },
+        state: item.quiet
+          ? { word: COPY.quietOk, tone: 'neutral' }
+          : {
+              word: RUN_WORDS[item.state],
+              tone:
+                item.state === 'running'
+                  ? 'running'
+                  : item.state === 'waiting' || item.state === 'missed' || item.state === 'skipped' || item.state === 'unknown'
+                    ? 'warn'
+                    : item.state === 'failed'
+                      ? 'failed'
+                      : item.state === 'completed'
+                        ? 'done'
+                        : 'neutral',
+            },
       }
     case 'result':
-      return { lead: COPY.result, subject: item.name, state: outcomeWord(item.outcome) }
+      return {
+        lead: COPY.result,
+        subject: item.name,
+        state: item.quiet ? { word: COPY.quietOk, tone: 'neutral' } : outcomeWord(item.outcome),
+      }
     case 'memory':
       return { lead: COPY.memory[item.change] }
     case 'recall':
       return { lead: COPY.recall, subject: COPY.times(item.count) }
     case 'proposal':
       return {
-        lead: item.proposal === 'schedule' ? COPY.scheduleProposal : COPY.memoryProposal,
+        lead: item.proposal === 'schedule' ? COPY.scheduleProposal : item.proposal === 'skill' ? COPY.skillProposal : COPY.memoryProposal,
         state: { word: COPY.proposal[item.state], tone: item.state === 'pending' ? 'warn' : item.state === 'saved' ? 'done' : 'neutral' },
       }
   }

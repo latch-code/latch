@@ -2,6 +2,7 @@ import {
   cleanNotificationExcerpt,
   cleanNotificationTitle,
   GENERAL_AGENT_ID,
+  patrolCompletion,
   waitKindOf,
   type AppSnapshot,
   type ComputerSummary,
@@ -323,18 +324,11 @@ export function buildNotificationCenter(
   )
   const agents = listedAgentMap(snapshot)
   const agentOf = (id: string) => agents?.get(id) ?? (id === GENERAL_AGENT_ID ? snapshot.generalAgent : undefined)
-  const automationOwners = new Map(
-    (snapshot.automations ?? [])
-      .filter((item): item is typeof item & { customAgentId: string } => typeof item.customAgentId === 'string')
-      .map(item => [item.id, item.customAgentId]),
-  )
-  const automationNotify = new Map((snapshot.automations ?? []).map(item => [item.id, item.notify]))
+  const automationsById = new Map((snapshot.automations ?? []).map(item => [item.id, item]))
   const isMuted = (task: TaskSummary, kind: 'failure' | 'completion'): boolean => {
-    if (kind === 'completion' && task.automationId && automationNotify.get(task.automationId) === false) return true
-    const ownerId =
-      task.agent?.customAgentId
-      ?? (task.generalChat ? GENERAL_AGENT_ID : undefined)
-      ?? (task.automationId ? automationOwners.get(task.automationId) : undefined)
+    const automation = task.automationId ? automationsById.get(task.automationId) : undefined
+    if (kind === 'completion' && (automation?.notify === false || patrolCompletion(automation, task.id, task.runId))) return true
+    const ownerId = task.agent?.customAgentId ?? (task.generalChat ? GENERAL_AGENT_ID : undefined) ?? automation?.customAgentId
     const pref = ownerId ? agentOf(ownerId)?.notifications : undefined
     if (!pref) return false
     return kind === 'failure' ? pref.failed === false : pref.completed === false

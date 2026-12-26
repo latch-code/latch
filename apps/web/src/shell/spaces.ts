@@ -127,6 +127,22 @@ export function keepSwitchFocus(before: Element | null): (() => void) | undefine
   }
 }
 
+/** An inactive Agent page and other computers can stay mounted. Focus only this shell's visible overview editor. */
+export function focusOverviewDraft(frame: HTMLElement | null): boolean {
+  if (!frame) return false
+  const field = [...frame.querySelectorAll<HTMLTextAreaElement>('.agents-page[data-view="home"] textarea[data-agent-overview-draft]')].find(
+    input =>
+      input.closest('.app-shell') === frame
+      && !input.closest('[inert], [hidden], [aria-hidden="true"]')
+      && !input.matches(':disabled')
+      && !input.readOnly
+      && input.checkVisibility({ visibilityProperty: true, opacityProperty: true }),
+  )
+  if (!field) return false
+  field.focus()
+  return field.ownerDocument.activeElement === field
+}
+
 /** Whether the home was showing over the open session when this tab last drew Code; kept for the tab, per device. */
 const homeKey = (api: HostRef, deviceId: string) => `latch.home.${storageScope(api)}.${deviceId}`
 

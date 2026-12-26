@@ -19,6 +19,7 @@ import {
   OverviewGlyph,
   PlusGlyph,
   RunningGlyph,
+  SearchField,
   SettingsGlyph,
   StatusGlyph,
   TrashGlyph,
@@ -29,6 +30,7 @@ import { Menu, rowOf } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { errorMessage, storageScope } from '../core/api.ts'
 import { useApi } from '../core/hostScope.tsx'
+import { snapshotAuthority } from '../core/useHarness.ts'
 import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
 import { discardAttachmentTray } from '../hooks/useAttachments.ts'
 import { forgetRoomDraft } from '../core/roomDrafts.ts'
@@ -51,7 +53,7 @@ import { LockedAgents } from './parts.tsx'
 import { AgentRoomCreateDialog } from './rooms/AgentRoomCreateDialog.tsx'
 import { AgentRoomDeleteDialog } from './rooms/AgentRoomDeleteDialog.tsx'
 import { prefetchAgentRoom, renameAgentRoom, ROOM_COPY, roomAgentsOf, roomInboxItems, roomsEnabled } from './rooms/roomsModel.ts'
-import { rosterRows, waitingTopic, type RosterRow, type RosterState } from './roster.ts'
+import { addressable, OVERVIEW_ROWS, rosterRows, waitingTopic, type RosterRow, type RosterState } from './roster.ts'
 import { whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import {
@@ -67,6 +69,7 @@ import {
   useUnifiedSeen,
   type UnifiedChatItem,
 } from './unifiedFeed.ts'
+import { rosterSearchTerm, useRosterKeys } from './useRosterKeys.ts'
 import { agentActiveCode } from './workbench.ts'
 
 const COPY = defineCopy(
@@ -76,6 +79,9 @@ const COPY = defineCopy(
     previous: (state: string) => `上次状态：${state}`,
     untitled: '未命名聊天',
     noChats: '还没聊过',
+    search: '查找 Agent 或聊天室',
+    searchHint: '按名字、职责、话题或聊天室名查找',
+    noMatches: '没有匹配的 Agent 或聊天室。',
     act: '去处理',
     next: (time: string) => `下次 ${time}`,
     actions: (name: string) => `${name} 的操作`,
@@ -98,6 +104,9 @@ const COPY = defineCopy(
     previous: (state: string) => `Last status: ${state}`,
     untitled: 'Untitled chat',
     noChats: 'No chats yet',
+    search: 'Find an Agent or room',
+    searchHint: 'Name, role, topic or room name',
+    noMatches: 'No matching Agents or rooms.',
     act: 'Review',
     next: (time: string) => `Next run ${time}`,
     actions: (name: string) => `Actions for ${name}`,
@@ -183,6 +192,18 @@ function rowSession(snapshot: ShellState['snapshot'], row: RosterRow) {
   if (row.confirming) return row.topics[0]?.id
   const chat = personalChat(snapshot, row.id)
   return chat?.state === 'ready' ? chat.sessionId : undefined
+}
+
+/** Opening a fixed chat resumes only this device's composer, distinct from the overview task input. */
+export function hasChatDraft(shell: ShellState, row: RosterRow): boolean {
+  const { snapshot, access } = shell
+  if (!addressable(row) || row.workComputer || !readsAgents(snapshot) || !access.scopes.has('view') || !access.scopes.has('run'))
+    return false
+  const chat = personalChat(snapshot, row.id)
+  if (!chat || chat.state === 'starting' || shell.delegation.isBusy(row.id)) return false
+  if (chat.state !== 'ready') return !!shell.firstChatDrafts.peek(row.id, true).trim()
+  const task = agentIndex(snapshot).tasks.get(chat.sessionId)
+  return !!task && !task.archived && topicOwner(task) === row.id && shell.hasSessionDraft(chat.sessionId)
 }
 
 function openRow(shell: ShellState, row: RosterRow) {
@@ -298,6 +319,7 @@ interface UnifiedAgentRowProps {
   activeDelegatedCount: number
   activeDelegatedWarn: boolean
   continuing?: TaskSummary | undefined
+  hasDraft: boolean
   rowActionNode?: ReactNode
   activeTasksNode?: ReactNode
   sources?: ExternalGroup[] | undefined
@@ -329,6 +351,7 @@ function sameAgentRowProps(prev: UnifiedAgentRowProps, next: UnifiedAgentRowProp
     && prev.prefetchTaskId === next.prefetchTaskId
     && prev.activeDelegatedCount === next.activeDelegatedCount
     && prev.activeDelegatedWarn === next.activeDelegatedWarn
+    && prev.hasDraft === next.hasDraft
     && prev.continuing?.id === next.continuing?.id
     && prev.continuing?.title === next.continuing?.title
     && prev.rowActionNode === next.rowActionNode
@@ -340,6 +363,7 @@ function sameAgentRowProps(prev: UnifiedAgentRowProps, next: UnifiedAgentRowProp
     && prev.item.pinnedAt === next.item.pinnedAt
     && prev.item.revision === next.item.revision
     && prev.item.activityAt === next.item.activityAt
+    && prev.item.lastReplyFromOther === next.item.lastReplyFromOther
     && prev.item.previewPrefix === next.item.previewPrefix
     && prev.item.previewText === next.item.previewText
     && prev.item.previewTone === next.item.previewTone
@@ -373,6 +397,7 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
   activeDelegatedCount,
   activeDelegatedWarn,
   continuing,
+  hasDraft,
   rowActionNode,
   activeTasksNode,
   sources,
@@ -431,6 +456,18 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
               <RosterMark state={row.state} frozen={frozen} unavailable={row.unavailable} words={row.word?.words} />
             </span>
           </span>
+          {page
+            && !frozen
+            && !row.workComputer
+            && continuing?.title
+            && item.lastReplyFromOther
+            && !item.previewTone
+            && item.previewText
+            && continuing.title !== item.previewText && (
+              <span className="agent-resume-topic">
+                <VisibleText text={continuing.title} />
+              </span>
+            )}
           <span className="unified-im-bottom">
             <span className="unified-im-preview" data-tone={item.previewTone}>
               {row.workComputer && (
@@ -449,7 +486,12 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
                 {nextRunText}
               </time>
             )}
-            {continuing && <span className="agents-home-link">{AGENT_SPACE_COPY.continueChat}</span>}
+            {(continuing || hasDraft) && (
+              <span className="agents-home-link" data-draft={hasDraft ? '' : undefined}>
+                {hasDraft && <Icon icon={EditGlyph} size={12} />}
+                {hasDraft ? AGENT_SPACE_COPY.continueDraft : AGENT_SPACE_COPY.continueChat}
+              </span>
+            )}
             {item.unread && <span className="unified-im-unread" aria-hidden="true" />}
           </span>
         </span>
@@ -1127,7 +1169,24 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   const showUnifiedPlusMenu = localDesktop && remoteComputers.length > 0 && (showNewRoomBtn || canWrite || writableRemotes.length > 0)
   const empty = !page && !locked && orderedFeed.length === 0 && !showUnifiedPlusMenu && snapshot.customAgents !== undefined
   const agentMapForFeed = useMemo(() => listedAgentMap(snapshot), [snapshot])
+  const scope =
+    page && shell.phone && !locked && localAccess.scopes.has('view') && snapshot.customAgents !== undefined
+      ? snapshotAuthority(snapshot)
+      : undefined
+  const [filter, setFilter] = useState<{ scope: string; text: string }>()
+  if (filter && filter.scope !== scope) setFilter(undefined)
+  const query = filter && filter.scope === scope ? filter.text : ''
+  const term = rosterSearchTerm(query)
+  // The feed already contains pins. Match only authorized roster fields, never the preview or a composer draft.
+  const shown = useMemo(() => {
+    if (!term) return orderedFeed
+    const matches = (text: string) => rosterSearchTerm(text).includes(term)
+    return orderedFeed.filter(
+      item => matches(item.title) || (item.row && (matches(item.row.duty) || item.row.topics.some(topic => matches(topic.title)))),
+    )
+  }, [orderedFeed, term])
 
+  const { search, results, navigateResults } = useRosterKeys('button.unified-im-row', term, shown.length)
   return (
     <nav className="space-list" aria-label={AGENT_SPACE_COPY.myAgents} data-people="roster" data-page={page ? '' : undefined}>
       {!locked && inbox.length > 0 && (
@@ -1158,7 +1217,21 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
         </section>
       )}
 
-      {!locked && allPinned.length > 0 && (
+      {scope && (orderedFeed.length > OVERVIEW_ROWS || query) && (
+        <SearchField
+          key={scope}
+          ref={search}
+          className="agent-roster-search"
+          label={COPY.search}
+          placeholder={COPY.searchHint}
+          autoComplete="off"
+          value={query}
+          onValueChange={text => setFilter(text ? { scope, text } : undefined)}
+          onKeyDown={navigateResults}
+        />
+      )}
+
+      {!locked && !term && allPinned.length > 0 && (
         <UnifiedPinnedGrid
           items={allPinned}
           activeKey={effectivePinActiveKey}
@@ -1242,8 +1315,18 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
             <LockedAgents />
           ) : (
             <>
-              <ul className="agent-roster unified-im-list" aria-label={AGENT_SPACE_COPY.myAgents} data-page={page ? '' : undefined}>
-                {orderedFeed.map(item => {
+              {term && !shown.length && (
+                <p className="agent-roster-empty" role="status">
+                  {COPY.noMatches}
+                </p>
+              )}
+              <ul
+                ref={results}
+                className="agent-roster unified-im-list"
+                aria-label={AGENT_SPACE_COPY.myAgents}
+                data-page={page ? '' : undefined}
+                onKeyDown={scope ? navigateResults : undefined}>
+                {shown.map(item => {
                   if (item.remoteComputer) {
                     const rawKey = `${item.remoteComputer.hostId}:${item.remoteComputer.itemId}`
                     return (
@@ -1293,6 +1376,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                         activeDelegatedCount={active.length}
                         activeDelegatedWarn={active[0]?.group === 'attention'}
                         continuing={continuing}
+                        hasDraft={page && hasChatDraft(shell, row)}
                         rowActionNode={
                           page && !frozen && row.state === 'waiting' ? <RowAction shell={shell} row={row} frozen={frozen} /> : undefined
                         }

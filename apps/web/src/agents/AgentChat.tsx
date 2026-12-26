@@ -4,8 +4,30 @@ import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import { promptInputOf } from '../composer/PromptEditor.tsx'
 import { SendingMessage } from '../components/SendingMessage.tsx'
 import type { SendingMessage as SendingView } from '../core/sendingMessage.ts'
-import { Button, EmptyState, IconButton, ChevronLeftGlyph } from '@latch-code/ui'
-import { defineCopy } from '../core/i18n.ts'
+import { ArrowDownLeft, Users } from 'lucide-react'
+import {
+  Button,
+  Collapse,
+  EmptyState,
+  FoldHeader,
+  ICON_STROKE,
+  IconButton,
+  MessageGlyph,
+  Scrim,
+  ChevronLeftGlyph,
+  CheckGlyph,
+  CodeGlyph,
+  FolderGlyph,
+  GlobeGlyph,
+  Icon,
+  OverviewGlyph,
+  PageGlyph,
+  PinGlyph,
+  PullRequestGlyph,
+  ScheduleGlyph,
+  type IconComponent,
+} from '@latch-code/ui'
+import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { hostNow } from '../core/hostClock.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentWorkDestination } from './AgentWorkComputer.tsx'
@@ -13,12 +35,24 @@ import { AgentMentionHistory, EarlierMentions } from './AgentMentions.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { personalChat } from './chat.ts'
 import { helperAbilities } from './helpers.ts'
-import { fillDraft, firstSteps, openingActions, reachRows, type FirstStep, type OpeningAction } from './opening.ts'
+import {
+  colleagueGreeting,
+  fillDraft,
+  firstSteps,
+  inOpeningDraft,
+  openingActions,
+  openingChoices,
+  reachRows,
+  templateWelcome,
+  type FirstStep,
+  type OpeningAction,
+} from './opening.ts'
 import { OpeningReach, OpeningSteps } from './OpeningFirstDay.tsx'
 import { AgentProfileAside } from './ProfileSlot.tsx'
 import { takeDelegateFocus } from './delegateFocus.ts'
 import { NewTopic } from './NewTopic.tsx'
-import { agentHarnesses, findAgent, readsAgents } from './model.ts'
+import { agentHarnesses, dutyLine, findAgent, readsAgents } from './model.ts'
+import { voiceStyleLabel } from './PersonaStudio.tsx'
 import { LockedAgents } from './parts.tsx'
 import { ProjectQuestion } from './ProjectWork.tsx'
 import { projectQueryAvailable, recentProjectQuestion } from './projectWork.ts'
@@ -26,7 +60,7 @@ import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { templateForDuty } from './templates.ts'
 import { TopicFrame } from './TopicFrame.tsx'
 import { ResultStack } from './TopicResults.tsx'
-import { useWaitingResults } from './useAgentData.ts'
+import { useAgentDetail, useWaitingResults } from './useAgentData.ts'
 import { useAgentWrites } from './useAgentWrites.ts'
 import { unreachableWords } from './connection.ts'
 
@@ -41,8 +75,17 @@ const COPY = defineCopy(
     capGitHub: 'GitHub',
     capWeb: '联网搜索',
     configureCaps: '开启代码派发或 GitHub',
-    usePreset: (presetName: string) => `按「${presetName}」派队`,
-    usePresetDraft: (presetName: string) => `请按团队编制「${presetName}」推进以下任务：`,
+    presetLabel: (presetName: string) => `请「${presetName}」分工处理`,
+    presetDraft: (presetName: string) => `请按团队编制「${presetName}」推进以下任务：`,
+    memoryCount: (count: number) => `已保存 ${formatNumber(count)} 条记忆`,
+    pinnedCount: (count: number) => `置顶 ${formatNumber(count)} 条`,
+    capabilities: '已开启的能力',
+    suggestedDrafts: '点击填入草稿',
+    inDraft: '已填入草稿',
+    inRoomsLabel: '跟进中',
+    recapRoom: (roomTitle: string) => `总结最近在「${roomTitle}」的结论`,
+    recapRoomDraft: (roomTitle: string) => `帮我回顾并总结最近在聊天室「${roomTitle}」里的讨论结论与相关待办：`,
+    moreFold: '更多建议与设置',
   },
   {
     opening: (name: string) => `Start with ${name}`,
@@ -54,8 +97,17 @@ const COPY = defineCopy(
     capGitHub: 'GitHub',
     capWeb: 'Web search',
     configureCaps: 'Enable code sessions or GitHub',
-    usePreset: (presetName: string) => `Dispatch “${presetName}”`,
-    usePresetDraft: (presetName: string) => `Dispatch team preset “${presetName}” for this goal: `,
+    presetLabel: (presetName: string) => `Work with “${presetName}”`,
+    presetDraft: (presetName: string) => `Dispatch team preset “${presetName}” for this goal: `,
+    memoryCount: (count: number) => plural(count, { one: '{n} saved memory', other: '{n} saved memories' }),
+    pinnedCount: (count: number) => `${formatNumber(count)} pinned`,
+    capabilities: 'Enabled capabilities',
+    suggestedDrafts: 'Add to draft',
+    inDraft: 'In draft',
+    inRoomsLabel: 'Following',
+    recapRoom: (roomTitle: string) => `Recap recent takeaways in “${roomTitle}”`,
+    recapRoomDraft: (roomTitle: string) => `Recap the latest takeaways and action items from the “${roomTitle}” room: `,
+    moreFold: 'More suggestions and settings',
   },
 )
 
@@ -82,6 +134,30 @@ export function agentOpening(shell: Pick<ShellState, 'api' | 'snapshot' | 'catal
   })
 }
 
+function suggestionIcon(id: string): IconComponent {
+  if (id.startsWith('room:')) return MessageGlyph
+  if (id.startsWith('preset:')) return Users
+  if (id.startsWith('schedule-')) return ScheduleGlyph
+  switch (id) {
+    case 'dispatch-code':
+      return CodeGlyph
+    case 'github-read':
+      return PullRequestGlyph
+    case 'web-research':
+      return GlobeGlyph
+    case 'folder':
+    case 'progress':
+      return FolderGlyph
+    case 'remember':
+      return PinGlyph
+    case 'duty':
+    case 'summarize':
+      return PageGlyph
+    default:
+      return OverviewGlyph
+  }
+}
+
 /** The Agents whose 上手 list was put away. Kept for this page load only: no preference is saved per Agent. */
 const stepsHidden = new Set<string>()
 
@@ -94,6 +170,7 @@ function Opening({
   shell,
   owner,
   name,
+  draft,
   disabled,
   onFill,
   onWrite,
@@ -101,6 +178,7 @@ function Opening({
   shell: ShellState
   owner: string
   name: string
+  draft: string
   disabled: boolean
   onFill: (text: string) => void
   onWrite: () => void
@@ -117,7 +195,7 @@ function Opening({
     : firstSteps({
         canConnect: shell.canBrowseMarketplace || shell.access.admin,
         canSchedule: canAutomate && canRun,
-        scheduled: snapshot.automations?.some(item => item.customAgentId === owner) === true,
+        scheduled: snapshot.automations?.some(item => item.customAgentId === owner && item.enabled && !item.pause) === true,
       })
   const step = (id: FirstStep['id']) => {
     if (id === 'connect') {
@@ -130,8 +208,8 @@ function Opening({
     agent?.canDispatchCode && snapshot.teamPresets?.length
       ? snapshot.teamPresets.slice(0, 2).map(preset => ({
           id: `preset:${preset.id}`,
-          label: COPY.usePreset(preset.name),
-          text: COPY.usePresetDraft(preset.name),
+          label: COPY.presetLabel(preset.name),
+          text: COPY.presetDraft(preset.name),
         }))
       : []
   const caps = [
@@ -141,50 +219,124 @@ function Opening({
     ...(agent?.canSearchWeb ? [COPY.capWeb] : []),
   ]
   const canConfigure = Boolean(agent && !agent.workComputer && canRun && !disabled)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const detail = useAgentDetail(snapshot, owner)
+  const savedPersona = detail.value?.detail.agent.persona
+  const pinnedCount = moreOpen ? (detail.value?.detail.memories.filter(item => item.pinned).length ?? 0) : 0
+  const duty = dutyLine(agent ?? {}).replace(/[。.！!？?]+$/u, '')
+  const template = templateForDuty(agent?.description)
+  const styleWord = voiceStyleLabel(savedPersona?.style ?? agent?.voiceStyle ?? template?.persona?.style ?? 'colleague')
+  const welcome = template && templateWelcome(template.id)
+  const hint = welcome?.hint ?? savedPersona?.voice?.trim()
+  const memberRooms = (snapshot.agentRooms ?? []).filter(room => !room.archived && room.memberIds.includes(owner))
+  const memoryCount = detail.value?.detail.memories.length ?? agent?.memoryCount ?? 0
+  const roomAction: OpeningAction | undefined = memberRooms[0]
+    ? {
+        id: `room:${memberRooms[0].id}`,
+        label: COPY.recapRoom(memberRooms[0].title),
+        text: COPY.recapRoomDraft(memberRooms[0].title),
+      }
+    : undefined
+  const { first, rest } = openingChoices(actions, roomAction, presetActions)
+  const included = draft ? [...first, ...rest].filter(action => inOpeningDraft(draft, action.text)) : []
+  const offer = (action: OpeningAction) => {
+    const added = included.includes(action)
+    return (
+      <Button
+        key={action.id}
+        size="md"
+        variant="ghost"
+        className="agent-opening-action"
+        data-opening={action.id}
+        disabled={disabled}
+        title={added ? COPY.inDraft : COPY.suggestedDrafts}
+        onClick={() => onFill(action.text)}>
+        <Icon icon={suggestionIcon(action.id)} size={16} />
+        <span>{action.label}</span>
+        <Icon icon={added ? CheckGlyph : ArrowDownLeft} size={16} />
+      </Button>
+    )
+  }
+
   return (
     <section className="agent-opening" aria-label={COPY.opening(name)}>
-      {/* The header right above says who it is and what it is for; here it only turns to the person. */}
-      <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={40} />
-      {caps.length > 0 ? (
-        <ul className="agent-opening-caps" aria-label={COPY.opening(name)}>
-          {caps.map(item => (
-            <li key={item} className="agent-wb-cap">
-              {item}
-            </li>
-          ))}
-        </ul>
-      ) : canConfigure && agent?.mode === 'agent' ? (
-        <Button size="xs" variant="ghost" className="agent-opening-configure" onClick={() => shell.openProfile(owner, 'settings')}>
-          {COPY.configureCaps}
-        </Button>
-      ) : null}
-      <div className="agent-opening-actions" role="group" aria-label={COPY.suggestions}>
-        {[...actions, ...presetActions].map(action => (
-          <Button
-            key={action.id}
-            size="sm"
-            className="agent-opening-action"
-            data-opening={action.id}
-            disabled={disabled}
-            onClick={() => {
-              onFill(action.text)
-            }}>
-            {action.label}
-          </Button>
-        ))}
+      <div className="agent-opening-turn">
+        <AgentAvatar avatar={agent?.avatar ?? 'unknown'} size={64} bare />
+        <div className="agent-opening-greeting">
+          <p className="agent-opening-greeting-lead">{welcome?.question ?? colleagueGreeting(name, duty, first)}</p>
+          {hint && <p className="agent-opening-greeting-sub">{hint}</p>}
+        </div>
+        <div className="agent-opening-actions" role="group" aria-label={COPY.suggestions}>
+          {first.map(offer)}
+        </div>
+        <div className="agent-opening-more">
+          <FoldHeader open={moreOpen} onOpenChange={setMoreOpen}>
+            {COPY.moreFold}
+          </FoldHeader>
+          {!disabled && (
+            <span className="agent-opening-caption" role="status">
+              {included.length > 0 ? COPY.inDraft : COPY.suggestedDrafts}
+            </span>
+          )}
+        </div>
       </div>
-      <OpeningReach rows={reach} folded={shell.phone} />
-      {steps.length > 0 && (
-        <OpeningSteps
-          steps={steps}
-          disabled={disabled}
-          onStep={step}
-          onHide={() => {
-            stepsHidden.add(owner)
-            setHidden(true)
-          }}
-        />
-      )}
+      <Collapse open={moreOpen} lazy>
+        <div className="agent-opening-more-body">
+          {rest.length > 0 && <div className="agent-opening-actions">{rest.map(offer)}</div>}
+          <div className="agent-opening-eyebrow">
+            {styleWord && <span className="agent-persona-badge">{styleWord}</span>}
+            {memoryCount > 0 && (
+              <Button variant="ghost" size="xs" onClick={() => shell.openProfile(owner, 'memory')}>
+                {COPY.memoryCount(memoryCount)}
+                {pinnedCount > 0 && <span>{COPY.pinnedCount(pinnedCount)}</span>}
+              </Button>
+            )}
+            {caps.length > 0 && (
+              <ul className="agent-opening-caps" aria-label={COPY.capabilities}>
+                {caps.map(item => (
+                  <li key={item} className="agent-wb-cap">
+                    {item}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          {memberRooms.length > 0 && (
+            <div className="agent-opening-rooms-row">
+              <span className="agent-opening-rooms-label">{COPY.inRoomsLabel}</span>
+              {memberRooms.slice(0, 3).map(room => (
+                <button
+                  key={room.id}
+                  type="button"
+                  className="agent-opening-room-chip"
+                  onClick={() => {
+                    shell.openAgentRoom(room.id)
+                  }}>
+                  <MessageGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+                  <span>{room.title}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {caps.length === 0 && canConfigure && agent?.mode === 'agent' && (
+            <Button size="xs" variant="outline" className="agent-opening-configure" onClick={() => shell.openProfile(owner, 'settings')}>
+              {COPY.configureCaps}
+            </Button>
+          )}
+          <OpeningReach rows={reach} folded={shell.phone} />
+          {steps.length > 0 && (
+            <OpeningSteps
+              steps={steps}
+              disabled={disabled}
+              onStep={step}
+              onHide={() => {
+                stepsHidden.add(owner)
+                setHidden(true)
+              }}
+            />
+          )}
+        </div>
+      </Collapse>
     </section>
   )
 }
@@ -236,18 +388,16 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
   const hasMentions = !!(mentions?.rows.length || mentions?.readError || mentions?.before)
   const opening =
     !hasMentions && !locked && !missing && !confirming && !agent?.workComputer && chat?.state === 'empty' && !pendingHere && !sendingHere
-  /** Puts the caret at the end of the input, once what was just filled in is drawn. */
-  const [writeTick, setWriteTick] = useState(0)
-  const write = useCallback(() => {
-    setWriteTick(tick => tick + 1)
-  }, [])
+  // The editor applies the draft in its layout effect. Focus in the same commit, before the user can select text.
+  const [focusRequest, requestFocus] = useState(0)
+  const write = useCallback(() => requestFocus(n => n + 1), [])
   useLayoutEffect(() => {
-    if (!writeTick) return
+    if (!focusRequest) return
     const input = promptInputOf(document.querySelector('.agent-chat-composer .composer-input'))
-    if (!input) return
+    if (!input || input.disabled || input.composing) return
     input.focus({ preventScroll: true })
     input.setSelectionRange(input.value.length, input.value.length)
-  }, [writeTick])
+  }, [focusRequest])
   const fill = useCallback(
     (text: string, fromCode?: boolean) => {
       setDraft(previous => (fromCode ? appendCodeQuestion(previous, text) : fillDraft(previous, text)))
@@ -279,6 +429,7 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
                 shell={shell}
                 owner={owner}
                 name={name}
+                draft={draft}
                 disabled={!shell.access.scopes.has('run') || sendingHere}
                 onFill={fill}
                 onWrite={write}
@@ -338,6 +489,14 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
           </div>
         )}
       </div>
+      {!phone && (
+        <Scrim
+          open={shell.profileShown?.owner === owner}
+          label={AGENT_SPACE_COPY.closeProfile}
+          className="agent-chat-profile-scrim"
+          onDismiss={shell.closeProfile}
+        />
+      )}
       {!phone && shell.profileRetained?.owner === owner && (
         <AgentProfileAside owner={owner} leaving={shell.profileShown?.owner !== owner} />
       )}

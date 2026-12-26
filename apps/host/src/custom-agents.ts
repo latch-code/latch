@@ -10,9 +10,16 @@ import {
   AGENT_HUES,
   AGENT_MATRIX_ICONS,
   AGENT_MATRIX_TONES,
+  AGENT_MEMORY_CATEGORIES,
   AGENT_REACH_PEOPLE_MAX,
+  AGENT_VOICE_STYLES,
+  COLLEAGUE_COMMUNICATION_RULES,
+  CORE_MEMORY_LIMITS,
   DEFAULT_MATRIX_ICONS,
+  USER_PROFILE_MAX_CHARS,
+  compileIdentityMarkdown,
   fallbackMatrixIcon,
+  voiceStyleGuide,
   builtinMode,
   LADDER_MODE,
   type BuiltinMode,
@@ -29,14 +36,20 @@ import {
   type AgentFileSchedule,
   type AgentExecutionContext,
   type AgentMemory,
+  type AgentMemoryCategory,
   type AgentMemoryChange,
   type AgentMemoryCreate,
   type AgentMemoryPatch,
   type AgentNote,
+  type AgentPersona,
   type AgentReach,
   type AgentSkillBody,
+  type AgentUserProfile,
+  type AgentUserProfilePut,
+  type AgentUserProfileSummary,
   type CustomAgent,
   type CustomAgentCreate,
+  type CustomAgentSummary,
   type CustomAgentPatch,
   type GeneralAgent,
   type GeneralAgentPatch,
@@ -44,6 +57,7 @@ import {
   type MemoryProposal,
   type MemoryProposalResult,
   type MemorySource,
+  type PersonalSkillUse,
   type PersonalAgentChat,
   type TaskSummary,
   MEMORY_UNDO_DAYS,
@@ -62,11 +76,30 @@ import {
   canonicalJson,
   containsSecret,
   RECALL_LIMITS,
+  recallExcerpt,
   recallMemories,
   redactSecrets,
+  redactKnownSecrets,
   sha256Hex,
   type AtomicWriteFs,
 } from '@latch-code/core/node-kit'
+import {
+  learningOverview,
+  learningSchema,
+  matchedSkill,
+  registerUse,
+  sessionUses,
+  reviseSkills,
+  skillBase,
+  currentSkillVersion,
+  skillName,
+  skillEvidence,
+  skillForTurn,
+  skillView,
+  assessSkill,
+  restoreSkill,
+  type SkillTurn,
+} from './skill-learning.ts'
 import { AgentJournal } from './agent-journal.ts'
 import type { AuditActor, AuditLog } from './audit.ts'
 import { scheduleSchema } from './schedule.ts'
@@ -134,6 +167,51 @@ export const dispatchPreferencesSchema = z.strictObject({
   returnScope: z.enum(['none', 'summary', 'summary-and-evidence']).optional(),
 })
 const instructions = z.string().max(32_000)
+const voiceStyleSchema = z.enum(AGENT_VOICE_STYLES)
+const personaVoiceSchema = z
+  .string()
+  .max(160)
+  .refine(value => printable(value.replaceAll('\n', ' ')))
+const personaBoundariesSchema = z
+  .string()
+  .max(2000)
+  .refine(value => printable(value.replace(/[\n\t]/gu, ' ')))
+const personaSchema = z
+  .strictObject({
+    style: voiceStyleSchema.optional(),
+    voice: personaVoiceSchema.optional(),
+    boundaries: personaBoundariesSchema.optional(),
+  })
+  .refine(p => ![p.voice ?? '', p.boundaries ?? ''].some(looksSecret), '人格设定中含有凭据。')
+const storedPersonaSchema = personaSchema.refine(p => Boolean(p.style || p.voice?.trim() || p.boundaries?.trim()))
+function normalizePersona(input: AgentPersona | null | undefined): AgentPersona | undefined {
+  if (!input) return undefined
+  const voice = input.voice?.replaceAll('\n', ' ').trim()
+  const boundaries = input.boundaries?.trim()
+  const next: AgentPersona = {
+    ...(input.style ? { style: input.style } : {}),
+    ...(voice ? { voice } : {}),
+    ...(boundaries ? { boundaries } : {}),
+  }
+  return Object.keys(next).length > 0 ? next : undefined
+}
+const memoryCategorySchema = z.enum(AGENT_MEMORY_CATEGORIES)
+const userProfileRecordSchema = z.strictObject({
+  content: z
+    .string()
+    .max(USER_PROFILE_MAX_CHARS)
+    .refine(value => printable(value.replace(/[\n\t]/gu, ' '))),
+  revision,
+  updatedAt: stamp,
+})
+const userProfilePutSchema = z.strictObject({
+  requestId,
+  baseRevision: z.number().int().nonnegative().safe().optional(),
+  content: z
+    .string()
+    .max(USER_PROFILE_MAX_CHARS)
+    .refine(value => printable(value.replace(/[\n\t]/gu, ' '))),
+})
 const skills = z.array(skillId).max(64).refine(unique)
 const ownSkill = z
   .strictObject({
@@ -216,6 +294,7 @@ const config = z.strictObject({
     .max(200)
     .refine(value => printable(value.replaceAll('\n', ' ')))
     .default(''),
+  persona: personaSchema.optional(),
   harnessId,
   mode: z.enum(['chat', 'agent']).default('agent'),
   model: model.optional(),
@@ -270,6 +349,7 @@ const patchSchema = z.strictObject({
     .max(200)
     .refine(value => printable(value.replaceAll('\n', ' ')))
     .optional(),
+  persona: personaSchema.nullable().optional(),
   harnessId: harnessId.optional(),
   mode: z.enum(['chat', 'agent']).optional(),
   model: model.nullable().optional(),
@@ -414,12 +494,31 @@ const source = z.strictObject({
 const memoryOrigin = source.extend({ proposalId, origin, external: z.boolean(), proposedAt: stamp })
 /** What a proposal holds: memory text with no hidden or control characters but line breaks, and a one-paragraph reason. */
 const proposalContent = content.refine(value => printable(value.replace(/[\n\t]/gu, ' ')))
+const skillProposalContent = z
+  .string()
+  .max(PERSONAL_SKILL_LIMITS.content)
+  .refine(value => value.trim().length > 0 && printable(value.replace(/[\n\t]/gu, ' ')))
 const proposalText = z.strictObject({ content: proposalContent, reason: reason.optional() })
-const memoryCreateSchema = z.strictObject({ requestId, content })
+const skillProposalText = z.strictObject({ content: skillProposalContent, reason: reason.optional() })
+const memoryCreateSchema = z.strictObject({
+  requestId,
+  content,
+  pinned: z.boolean().optional(),
+  category: memoryCategorySchema.optional(),
+})
 const undoSchema = z.strictObject({ requestId, baseRevision: revision })
-const memoryPatchSchema = memoryCreateSchema.extend({ baseRevision: revision })
+const memoryPatchSchema = z
+  .strictObject({
+    requestId,
+    baseRevision: revision,
+    content: content.optional(),
+    pinned: z.boolean().optional(),
+    category: memoryCategorySchema.nullable().optional(),
+  })
+  .refine(row => row.content !== undefined || row.pinned !== undefined || row.category !== undefined, '请至少修改一项记忆属性。')
 const agentSchema = config.extend({
   id: agentId,
+  persona: storedPersonaSchema.optional(),
   home: z.string().regex(HELPER_HOME_NAME).optional(),
   avatar,
   notifications: notifications.optional(),
@@ -437,6 +536,8 @@ const agentSchema = config.extend({
 const memorySchema = z.strictObject({
   id: memoryId,
   content,
+  pinned: z.literal(true).optional(),
+  category: memoryCategorySchema.optional(),
   revision,
   createdAt: stamp,
   updatedAt: stamp,
@@ -460,13 +561,23 @@ const agentFileSchema = z.strictObject({
       .string()
       .max(200)
       .refine(value => printable(value.replaceAll('\n', ' '))),
+    persona: personaSchema.optional(),
     harnessId,
     mode: z.enum(['chat', 'agent']),
     instructions,
     avatar: z.strictObject({ ...face, icon: matrixIcon.optional(), tone: matrixTone.optional() }),
   }),
   memories: z
-    .array(z.strictObject({ content, savedAt: stamp, origin, external: z.boolean() }))
+    .array(
+      z.strictObject({
+        content,
+        savedAt: stamp,
+        origin,
+        external: z.boolean(),
+        pinned: z.boolean().optional(),
+        category: memoryCategorySchema.optional(),
+      }),
+    )
     .max(MAX_MEMORIES)
     .refine(rows => rows.reduce((size, row) => size + Buffer.byteLength(row.content), 0) <= 256 * 1024),
   schedules: z
@@ -480,6 +591,7 @@ const agentFileSchema = z.strictObject({
           .refine(value => value.trim().length > 0),
         schedule: scheduleSchema,
         notify: z.boolean(),
+        quietWhenIdle: z.boolean().optional(),
       }),
     )
     .max(AGENT_FILE_SCHEDULES),
@@ -524,6 +636,8 @@ export function parseAgentFile(raw: unknown): AgentFile {
     looksSecret(file.agent.instructions)
     || looksSecret(file.agent.name)
     || looksSecret(file.agent.description)
+    || looksSecret(file.agent.persona?.voice ?? '')
+    || looksSecret(file.agent.persona?.boundaries ?? '')
     || looksSecret(file.agent.harnessId)
     || file.memories.some(memory => looksSecret(memory.content))
     || file.schedules.some(schedule => looksSecret(schedule.prompt) || looksSecret(schedule.name))
@@ -534,15 +648,24 @@ export function parseAgentFile(raw: unknown): AgentFile {
 const automationId = z.string().regex(/^auto_[a-f0-9-]{36}$/u)
 /** A schedule proposal's name and when; its `content` is each run's input. */
 const scheduleProposal = z.strictObject({ name, plan: scheduleSchema })
+/** A skill proposal's name and when to use it; its `content` is the SKILL.md Markdown body. */
+const skillProposal = z.strictObject({
+  name: name.max(PERSONAL_SKILL_LIMITS.name),
+  description: z.string().trim().min(1).max(PERSONAL_SKILL_LIMITS.description).refine(printable),
+})
 const proposalSchema = z
   .strictObject({
     id: proposalId,
-    kind: z.literal('schedule').optional(),
+    kind: z.enum(['schedule', 'skill']).optional(),
     schedule: scheduleProposal.optional(),
+    skill: skillProposal.optional(),
+    skillBase: hash.nullable().optional(),
+    skillVersion: revision.optional(),
     /** One proposal per key: a driver's channel position, or the person's message by its request. */
     key: hash,
     /** Empty once the memory it became is gone for good (`purged`): the row keeps only its ids and state. */
-    content: z.union([proposalContent, z.literal('')]),
+    content: z.union([skillProposalContent, z.literal('')]),
+    category: memoryCategorySchema.optional(),
     reason: reason.optional(),
     origin,
     external: z.boolean(),
@@ -552,13 +675,24 @@ const proposalSchema = z
     updatedAt: stamp,
     memoryId: memoryId.optional(),
     automationId: automationId.optional(),
+    skillId: z.string().uuid().optional(),
     purged: z.literal(true).optional(),
   })
   .refine(row => (row.content === '') === (row.purged === true) && (!row.purged || (row.state === 'saved' && row.reason === undefined)))
+  .refine(row => row.kind === 'skill' || row.content.length <= 4000)
   .refine(
     row =>
       (row.kind === 'schedule') === (row.schedule !== undefined)
-      && (row.kind === 'schedule' ? row.memoryId === undefined && row.origin === 'agent' && !row.purged : row.automationId === undefined),
+      && (row.kind === 'skill') === (row.skill !== undefined)
+      && (row.kind === 'schedule'
+        ? row.memoryId === undefined && row.skillId === undefined && row.origin === 'agent' && !row.purged
+        : row.kind === 'skill'
+          ? row.memoryId === undefined
+            && row.automationId === undefined
+            && row.category === undefined
+            && row.origin === 'agent'
+            && !row.purged
+          : row.automationId === undefined && row.skillId === undefined),
   )
 const changeSchema = z.strictObject({ memoryId, operation: z.enum(['update', 'delete']), at: stamp, previous: memorySchema })
 /** One turn's `recall_memory` calls: where and how many, never the words. */
@@ -664,6 +798,9 @@ const stateSchema = z
     version: z.literal(4),
     /** 通用 kept from an earlier version: an ordinary Agent with ID `general`, outside `agents`. */
     general: generalRecordSchema.optional(),
+    /** Shared workspace-wide 「关于你」 (`USER.md`) profile. */
+    userProfile: userProfileRecordSchema.optional(),
+    learning: z.record(memoryOwner, learningSchema(ownSkill)).optional(),
     /** A version 3 通用 until `settleGeneral` keeps it as `general` or, blank in every record, drops it. */
     pendingGeneral: v3GeneralSchema.optional(),
     /** 通用's definition hash as version 3 had it, until its schedules name it (`finishGeneralSchedules`). */
@@ -725,14 +862,22 @@ interface Options {
 const digest = (value: unknown) => sha256Hex(canonicalJson(value))
 function memoryBasis(state: Readonly<OwnerRecords>, owner: string): unknown {
   const held = state.memories[owner] ?? []
-  // Which of them go as material changes what a run receives; absent while none does, so older bases stay as they were.
+  // Which of them go as material or pinned core entries changes what a run receives; absent while none does, so older bases stay as they were.
   const material = held.flatMap((memory, index) => (outsideMemory(memory) ? [index] : []))
-  return material.length ? { texts: held.map(memory => memory.content), material } : held.map(memory => memory.content)
+  const pinned = held.flatMap((memory, index) => (memory.pinned ? [index] : []))
+  if (!material.length && !pinned.length) return held.map(memory => memory.content)
+  return {
+    texts: held.map(memory => memory.content),
+    ...(material.length ? { material } : {}),
+    ...(pinned.length ? { pinned } : {}),
+  }
 }
 /** An Agent's definition hash (`definitionHash`): 通用 kept as an ordinary Agent hashes as one. */
 function definitionHashOf(state: Readonly<OwnerRecords>, agent: State['agents'][number]): string {
+  // Display name and description stay out of schedule grant hashes so pre-upgrade schedule approvals remain valid.
   const {
     id,
+    persona,
     instructions: text,
     skills: chosen,
     tools: allowed,
@@ -749,6 +894,7 @@ function definitionHashOf(state: Readonly<OwnerRecords>, agent: State['agents'][
   const options = scheduledEngineOptions(harness, mode, engineOptions, state.legacyScheduleModes?.[id])
   return digest({
     id,
+    ...(persona ? { persona } : {}),
     instructions: text,
     skills: chosen,
     ...(agent.ownSkills?.length ? { ownSkills: agent.ownSkills } : {}),
@@ -811,9 +957,12 @@ function keep<K extends string>(receipts: Record<K, unknown>): void {
   for (const key of keys.slice(0, Math.max(0, keys.length - MAX_RECEIPTS))) delete receipts[key]
 }
 
+type MemorySummary = Pick<CustomAgentSummary, 'memoryCount' | 'memoryStamp' | 'learningRevision' | 'hasSkillUses' | 'profileRevision'>
+
 /** 通用 and 我的 Agent with their memories, in `agents/custom.json`. Every mutation is audited first and answered by its receipt on a retry. */
 export class CustomAgents {
   private readonly ownerIndex = new WeakMap<Readonly<State>, ReadonlySet<string>>()
+  private readonly memorySummaryIndex = new WeakMap<Readonly<State>, Map<string, MemorySummary>>()
 
   private constructor(
     private readonly options: Options,
@@ -909,6 +1058,48 @@ export class CustomAgents {
   general(): CustomAgent | undefined {
     return this.journal.read(state => state.general) as CustomAgent | undefined
   }
+  /** Shared workspace-wide 「关于你」 (`USER.md`) profile, readable only behind the private Agent data gate. */
+  userProfile(): AgentUserProfile {
+    return this.journal.read(state => state.userProfile ?? { content: '', revision: 0, updatedAt: '' })
+  }
+  userProfileSummary(): AgentUserProfileSummary {
+    return this.journal.read(state => {
+      const profile = state.userProfile
+      return {
+        hasContent: Boolean(profile?.content.trim()),
+        revision: profile?.revision ?? 0,
+        ...(profile?.updatedAt ? { updatedAt: profile.updatedAt } : {}),
+      }
+    })
+  }
+  putUserProfile(input: AgentUserProfilePut, actor: AgentActor): Promise<AgentMutation<AgentUserProfile>> {
+    const parsed = userProfilePutSchema.parse(input)
+    const trimmed = parsed.content.trim()
+    if (looksSecret(trimmed)) throw new AppError(422, 'agent-memory-secret', '内容像是密钥或凭据，没有保存。')
+    return this.mutate(
+      trimmed ? 'update' : 'delete',
+      'user-profile',
+      'user-profile',
+      parsed,
+      actor,
+      state => {
+        // Check new writes after the receipt lookup, so a previously accepted legacy write can still be retried.
+        if (Buffer.byteLength(trimmed) > GENERAL_FACT_LIMITS.bytes)
+          throw new AppError(413, 'agent-memory-too-long', '「关于你」最多 6 KB，请缩短后再保存。')
+        const currentRev = state.userProfile?.revision ?? 0
+        if (parsed.baseRevision !== undefined && parsed.baseRevision !== currentRev) throw changed()
+        const at = this.at()
+        const nextRev = currentRev + 1
+        if (trimmed) {
+          state.userProfile = { content: trimmed, revision: nextRev, updatedAt: at }
+        } else if (state.userProfile) {
+          state.userProfile = { content: '', revision: nextRev, updatedAt: at }
+        }
+        return { target: 'user-profile', lowering: trimmed.length === 0 }
+      },
+      trimmed.length === 0,
+    ).then(result => ({ ...result, value: this.userProfile() }))
+  }
   /** One of 我的 Agent by ID, 通用 included while it exists. */
   find(id: string): CustomAgent | undefined {
     return this.journal.read(state => recordOf(state, id)) as CustomAgent | undefined
@@ -961,7 +1152,14 @@ export class CustomAgents {
    */
   exportFile(id: string, schedules: readonly AgentFileSchedule[]): { file: AgentFile; body: string } {
     const agent = this.get(id)
-    if (looksSecret(agent.name) || looksSecret(agent.instructions) || looksSecret(agent.description) || looksSecret(agent.harnessId))
+    if (
+      looksSecret(agent.name)
+      || looksSecret(agent.instructions)
+      || looksSecret(agent.description)
+      || looksSecret(agent.persona?.voice ?? '')
+      || looksSecret(agent.persona?.boundaries ?? '')
+      || looksSecret(agent.harnessId)
+    )
       throw new AppError(422, 'agent-export-secret', 'Agent 定义里有像密钥或凭据的内容，改掉后再导出。')
     const held = this.memories(id)
     const memories = held.filter(memory => !looksSecret(memory.content))
@@ -973,6 +1171,7 @@ export class CustomAgents {
         `最多导出 ${AGENT_FILE_SCHEDULES} 个定时任务，请减少这个 Agent 的定时任务后再试。`,
       )
     const secretSchedules = schedules.length - clean.length
+    const normalizedPersona = normalizePersona(agent.persona)
     const file: AgentFile = {
       format: AGENT_FILE_FORMAT,
       version: AGENT_FILE_VERSION,
@@ -980,6 +1179,7 @@ export class CustomAgents {
       agent: {
         name: agent.name,
         description: agent.description,
+        ...(normalizedPersona ? { persona: normalizedPersona } : {}),
         harnessId: agent.harnessId,
         mode: agent.mode,
         instructions: agent.instructions,
@@ -998,8 +1198,16 @@ export class CustomAgents {
         // One the person took as their own (设为我说的) leaves as theirs.
         origin: memory.owned ? 'user' : (memory.imported?.origin ?? memory.source?.origin ?? 'user'),
         external: memory.owned ? false : (memory.imported?.external ?? memory.source?.external ?? false),
+        ...(memory.pinned ? { pinned: true } : {}),
+        ...(memory.category ? { category: memory.category } : {}),
       })),
-      schedules: clean.map(({ name: title, prompt, schedule, notify }) => ({ name: title, prompt, schedule, notify })),
+      schedules: clean.map(({ name: title, prompt, schedule, notify, quietWhenIdle }) => ({
+        name: title,
+        prompt,
+        schedule,
+        notify,
+        ...(quietWhenIdle !== undefined ? { quietWhenIdle } : {}),
+      })),
       ...(held.length > memories.length || secretSchedules
         ? { omitted: { secretMemories: held.length - memories.length, ...(secretSchedules ? { secretSchedules } : {}) } }
         : {}),
@@ -1044,7 +1252,8 @@ export class CustomAgents {
     return this.mutate('create', 'agent', 'import', request, actor, state => {
       const at = this.at(),
         id = `agt_${randomUUID()}`
-      const { avatar: look, ...definition } = file.agent
+      const { avatar: look, persona: rawPersona, ...definition } = file.agent
+      const importedPersona = normalizePersona(rawPersona)
       const importedAvatar: AgentAvatar = look.icon
         ? {
             kind: 'matrix',
@@ -1057,6 +1266,7 @@ export class CustomAgents {
         : { kind: 'face', bracket: look.bracket, eyes: look.eyes, hue: look.hue }
       state.agents.push({
         ...definition,
+        ...(importedPersona ? { persona: importedPersona } : {}),
         skills: [],
         id,
         avatar: importedAvatar,
@@ -1069,6 +1279,8 @@ export class CustomAgents {
         state.memories[id] = file.memories.map(memory => ({
           id: `mem_${randomUUID()}`,
           content: memory.content,
+          ...(memory.pinned ? { pinned: true as const } : {}),
+          ...(memory.category ? { category: memory.category } : {}),
           revision: 1,
           createdAt: at,
           updatedAt: at,
@@ -1085,35 +1297,74 @@ export class CustomAgents {
     }).then(result => ({ ...result, value: this.get(result.value) }))
   }
 
-  /**
-   * What `recall_memory` may search: this owner's confirmed memories only (never a proposal, never another owner's),
-   * newest first, each with where it came from and its day, its text cut to `RECALL_LIMITS.content` characters.
-   */
-  recallEntries(owner: string): RecalledMemory[] {
-    return this.memories(owner)
-      .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .map(memory => ({
-        content:
-          [...memory.content].length > RECALL_LIMITS.content
-            ? `${[...memory.content].slice(0, RECALL_LIMITS.content - 1).join('')}…`
-            : memory.content,
-        date: memory.updatedAt.slice(0, 10),
-        source: memory.imported ? ('imported' as const) : (memory.source?.origin ?? 'user'),
-        // A file is outside content; an edit does not make it the person's own words, only 设为我说的 does.
-        external: outsideMemory(memory),
-      }))
+  /** Read only the count and stamp for a roster, so the journal never clones whole memories on this path. */
+  memorySummary(owner: string): MemorySummary {
+    return this.journal.read(state => {
+      let summaries = this.memorySummaryIndex.get(state)
+      if (!summaries) {
+        summaries = new Map()
+        this.memorySummaryIndex.set(state, summaries)
+      }
+      const cached = summaries.get(owner)
+      if (cached) return cached
+      if (!ownerExists(state, owner)) throw missing()
+      const memories = state.memories[owner] ?? []
+      const changes = state.changes[owner] ?? []
+      const stampValue =
+        memories.length > 0 || changes.length > 0
+          ? sha256Hex(
+              canonicalJson([
+                memories.map(item => [
+                  item.id,
+                  item.revision,
+                  item.owned === true,
+                  item.edited === true,
+                  item.pinned === true,
+                  item.category ?? null,
+                ]),
+                changes.map(item => [item.memoryId, item.operation, item.at]),
+              ]),
+            ).slice(0, 16)
+          : undefined
+      const learning = state.learning?.[owner]
+      const profileRevision = state.userProfile?.revision
+      const summary = {
+        memoryCount: memories.length,
+        ...(learning ? { learningRevision: learning.revision } : {}),
+        ...(learning?.tracks.some(t => t.uses.length) ? { hasSkillUses: true as const } : {}),
+        ...(profileRevision ? { profileRevision } : {}),
+        ...(stampValue ? { memoryStamp: stampValue } : {}),
+      }
+      summaries.set(owner, summary)
+      return summary
+    })
   }
-  /** A plain text match over `recallEntries` (`recallMemories` of node-kit): bounded in count and size, read-only. */
+
+  /** Search only this owner's confirmed memories. Clip and copy only the winning rows. */
   recall(owner: string, query: string, limit?: number): MemoryRecallResult {
     if (typeof query !== 'string' || !query.trim() || query.length > RECALL_LIMITS.query)
       throw new AppError(400, 'agent-recall-query', `query must be 1 to ${RECALL_LIMITS.query} characters.`)
-    return recallMemories(this.recallEntries(owner), query, limit)
+    return this.journal.read(state => {
+      if (!ownerExists(state, owner)) throw missing()
+      const sorted = (state.memories[owner] ?? []).toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      const { matches, more } = recallMemories(sorted, query, limit)
+      const rows = matches.map((memory): RecalledMemory => ({
+        content: recallExcerpt(memory.content, query),
+        date: memory.updatedAt.slice(0, 10),
+        source: memory.imported ? 'imported' : (memory.source?.origin ?? 'user'),
+        external: outsideMemory(memory),
+        ...(memory.pinned ? { pinned: true } : {}),
+        ...(memory.category ? { category: memory.category } : {}),
+      }))
+      return { matches: rows, more }
+    })
   }
   /** The turns whose agent searched this owner's memories, oldest first. */
   recalls(owner: string): Array<z.infer<typeof recallSchema>> {
-    const state = this.journal.read()
-    if (!ownerExists(state, owner)) throw missing()
-    return state.recalls[owner] ?? []
+    return this.journal.read(state => {
+      if (!ownerExists(state, owner)) throw missing()
+      return state.recalls[owner] ?? []
+    })
   }
   /** Counts one search in the owner's activity, under its turn. */
   async noteRecall(owner: string, input: { sessionId: string; messageId?: string }): Promise<void> {
@@ -1137,14 +1388,18 @@ export class CustomAgents {
   }
   /** Whether anything this owner's sessions receive as memory is material, not the person's own words. */
   hasOutsideMemories(owner: string): boolean {
-    return this.memories(owner).some(outsideMemory)
+    return this.journal.read(state => {
+      if (!ownerExists(state, owner)) throw missing()
+      return state.memories[owner]?.some(outsideMemory) ?? false
+    })
   }
   /** Changes with anything a run would receive; names and timestamps stay out. */
   definitionHash(owner: string): string {
-    const state = this.journal.read()
-    const agent = recordOf(state, owner)
-    if (!agent) throw missing()
-    return definitionHashOf(state, agent)
+    return this.journal.read(state => {
+      const agent = recordOf(state, owner)
+      if (!agent) throw missing()
+      return definitionHashOf(state, agent)
+    })
   }
   hasPending(): boolean {
     return this.journal.hasPending()
@@ -1262,6 +1517,8 @@ export class CustomAgents {
 
   create(input: CustomAgentCreate, actor: AgentActor): Promise<AgentMutation<CustomAgent>> {
     const parsed = createSchema.parse(input)
+    if (parsed.ownSkills && !unique(parsed.ownSkills.map(s => skillName(s.name))))
+      throw new AppError(400, 'agent-skill-invalid', '请为每项专属技能使用不同的名称。')
     return this.mutate('create', 'agent', '', parsed, actor, state => {
       const hasLocalGrant =
         parsed.canConsultAgents === true
@@ -1278,6 +1535,7 @@ export class CustomAgents {
       const {
         requestId: _,
         avatar: chosen,
+        persona: rawPersona,
         canConsultAgents,
         canConsultDeepSeek,
         canConsultLocalAgents,
@@ -1290,6 +1548,7 @@ export class CustomAgents {
         wakeOn: nextWake,
         ...definition
       } = parsed
+      const normalizedPersona = normalizePersona(rawPersona)
       const wakeOn = nextWake && wakeOnOf(nextWake)
       if (wakeOn && (canUseGitHub !== true || !nextRepos?.length)) throw wakeNeedsGitHub()
       const grants: StoredConsultation = {}
@@ -1307,6 +1566,7 @@ export class CustomAgents {
       const id = `agt_${randomUUID()}`
       state.agents.push({
         ...definition,
+        ...(normalizedPersona ? { persona: normalizedPersona } : {}),
         ...grants,
         ...(nextRepos?.length ? { githubRepos: nextRepos } : {}),
         ...(wakeOn ? { wakeOn } : {}),
@@ -1317,6 +1577,8 @@ export class CustomAgents {
         updatedAt: at,
       })
       state.chats[id] = { state: 'empty' }
+      if (definition.ownSkills?.length)
+        (state.learning ??= {})[id] = reviseSkills(undefined, [], definition.ownSkills, at, { origin: 'manual' })
       return {
         target: id,
         customAgentId: id,
@@ -1349,6 +1611,7 @@ export class CustomAgents {
       const {
         requestId: _,
         baseRevision: __,
+        persona: nextPersona,
         model: nextModel,
         engineOptions: nextOptions,
         tools: nextTools,
@@ -1372,7 +1635,19 @@ export class CustomAgents {
         reach: nextReach,
         ...rest
       } = parsed
+      if (parsed.ownSkills) {
+        if (!unique(parsed.ownSkills.map(s => skillName(s.name))))
+          throw new AppError(400, 'agent-skill-invalid', '请为每项专属技能使用不同的名称。')
+        const prior = found.ownSkills ?? []
+        const removed = new Set(prior.filter(skill => !parsed.ownSkills?.some(next => next.id === skill.id)).map(skill => skill.id))
+        if (removed.size && state.proposals[id])
+          state.proposals[id] = state.proposals[id].filter(row => !row.skillId || !removed.has(row.skillId))
+        if (parsed.ownSkills.length)
+          (state.learning ??= {})[id] = reviseSkills(state.learning?.[id], prior, parsed.ownSkills, this.at(), { origin: 'manual' })
+        else if (state.learning) delete state.learning[id]
+      }
       Object.assign(found, stripUndefined(rest), { revision: found.revision + 1, updatedAt: this.at() })
+      if (nextPersona !== undefined) assign(found, 'persona', normalizePersona(nextPersona) ?? null)
       if (nextPinned === true && !found.pinnedAt) found.pinnedAt = this.at()
       else if (nextPinned === false) delete found.pinnedAt
       if (nextReach === null) delete found.reach
@@ -1550,6 +1825,7 @@ export class CustomAgents {
         delete state.proposals[id]
         delete state.changes[id]
         delete state.recalls[id]
+        if (state.learning) delete state.learning[id]
         if (state.legacyScheduleModes) delete state.legacyScheduleModes[id]
         return { target: id, customAgentId: id }
       },
@@ -1566,7 +1842,15 @@ export class CustomAgents {
       if (rows.length >= MAX_MEMORIES) throw new AppError(409, 'agent-memory-limit', `一个 Agent 最多保存 ${MAX_MEMORIES} 条记忆。`)
       const id = `mem_${randomUUID()}`,
         at = this.at()
-      rows.push({ id, content: parsed.content, revision: 1, createdAt: at, updatedAt: at })
+      rows.push({
+        id,
+        content: parsed.content,
+        ...(parsed.pinned ? { pinned: true as const } : {}),
+        ...(parsed.category ? { category: parsed.category } : {}),
+        revision: 1,
+        createdAt: at,
+        updatedAt: at,
+      })
       return { target: id, ...ownerDetail(owner) }
     }).then(result => ({ ...result, value: this.memory(owner, result.value) }))
   }
@@ -1580,12 +1864,31 @@ export class CustomAgents {
       const found = state.memories[owner]?.find(row => row.id === id)
       if (!found) throw new AppError(404, 'agent-memory-not-found', '找不到这条记忆。')
       if (found.revision !== parsed.baseRevision) throw changed()
-      this.keepChange(state, owner, { memoryId: id, operation: 'update', at: this.at(), previous: structuredClone(found) })
+      const textChanged = parsed.content !== undefined && found.content !== parsed.content
+      const pinChanged = parsed.pinned !== undefined && parsed.pinned !== Boolean(found.pinned)
+      // Record an undo step only when the memory's text itself changes, so toggling `pinned` or `category` never clobbers a prior text edit undo slot.
+      if (textChanged) {
+        this.keepChange(state, owner, { memoryId: id, operation: 'update', at: this.at(), previous: structuredClone(found) })
+      }
       // Where it came from stays, marked as changed since: the person's words now, from that proposal.
-      if (found.content !== parsed.content && found.source) found.edited = true
-      found.content = parsed.content
+      if (parsed.content !== undefined) {
+        if (textChanged && found.source) found.edited = true
+        found.content = parsed.content
+      }
+      if (parsed.pinned !== undefined) assign(found, 'pinned', parsed.pinned ? true : null)
+      if (parsed.category !== undefined) assign(found, 'category', parsed.category)
+      // When only metadata (`pinned` or `category`) is toggled after an earlier text edit, carry that explicit metadata choice
+      // into the pending text-undo snapshot so clicking 「撤销修改」 restores the old text without reverting the later pin/category toggle.
+      if (!textChanged) {
+        const heldEdit = state.changes[owner]?.find(change => change.memoryId === id && change.operation === 'update')
+        if (heldEdit) {
+          if (parsed.pinned !== undefined) assign(heldEdit.previous, 'pinned', found.pinned ?? null)
+          if (parsed.category !== undefined) assign(heldEdit.previous, 'category', found.category ?? null)
+        }
+      }
       found.revision++
-      found.updatedAt = this.at()
+      // A label edit is outside the schedule grant and must not displace another entry in its bounded prompt.
+      if (textChanged || pinChanged) found.updatedAt = this.at()
       return { target: id, ...ownerDetail(owner) }
     }).then(result => ({ ...result, value: this.memory(owner, id) }))
   }
@@ -1647,10 +1950,28 @@ export class CustomAgents {
 
   /** An owner's proposals, oldest first. */
   proposals(owner: string): MemoryProposal[] {
-    const state = this.journal.read()
-    if (!ownerExists(state, owner)) throw missing()
-    // A purged row is kept for its ids only; its text is gone and it is not shown.
-    return (state.proposals[owner] ?? []).filter(row => !row.purged).map(({ key: _, purged: __, ...proposal }) => proposal)
+    return this.journal.read(state => {
+      const agent = recordOf(state, owner)
+      if (!agent) throw missing()
+      return (state.proposals[owner] ?? [])
+        .filter(row => !row.purged)
+        .map(({ key: _, purged: __, skillBase: base, ...proposal }): MemoryProposal => {
+          if (!proposal.skill || proposal.state !== 'pending') return proposal
+          const name = skillName(proposal.skill.name)
+          const matches = agent.ownSkills?.filter(s => skillName(s.name) === name) ?? []
+          if (matches.length > 1) return { ...proposal, skillChange: 'conflict' }
+          const target = matches[0]
+          if ((base ?? null) !== skillBase(state.learning?.[owner], target)) return { ...proposal, skillChange: 'conflict' }
+          return target
+            ? {
+                ...proposal,
+                skillChange: 'update',
+                previousSkill: target,
+                skillVersion: currentSkillVersion(state.learning?.[owner], target.id).version,
+              }
+            : { ...proposal, skillChange: 'create' }
+        })
+    })
   }
 
   /** For the snapshot: how many wait for the person, and when any last changed. Counts only, never the text. */
@@ -1680,20 +2001,25 @@ export class CustomAgents {
     key: string
     content: string
     reason?: string
+    category?: AgentMemoryCategory
     origin: MemoryOrigin
     external: boolean
     source: MemorySource
     actor: AuditActor
     /** A schedule proposal: its name and plan, as the agent sent them; `content` is each run's input. */
     schedule?: { name: string; plan: unknown }
+    /** A skill proposal: its name and description, as the agent sent them; `content` is its SKILL.md body. */
+    skill?: { name: string; description: string }
   }): Promise<MemoryProposal> {
     memoryOwner.parse(input.owner)
+    if (input.schedule && input.skill) throw new AppError(400, 'agent-proposal-kind', 'A proposal may only have one kind.')
     // A schedule's input is read whole before saving: runs of blank lines, which could push text out of view, are one.
     const trimmed = input.content.trim(),
       text = input.schedule ? trimmed.replace(/(?:[ \t]*\n){3,}/gu, '\n\n') : trimmed,
       why = input.reason?.trim() ?? ''
     // A schedule proposal is refused to the agent in its own words; checked against the scheduler's own schema.
     let plan: z.infer<typeof scheduleProposal> | undefined
+    let skillPlan: z.infer<typeof skillProposal> | undefined
     if (input.schedule) {
       if (input.origin !== 'agent') throw new AppError(400, 'agent-proposal-kind', 'Only an agent proposes schedules.')
       const named = name.safeParse(input.schedule.name)
@@ -1712,23 +2038,79 @@ export class CustomAgents {
       if (!proposalContent.safeParse(text).success)
         throw new AppError(400, 'agent-schedule-invalid', 'The prompt has hidden or control characters, so it was not proposed.')
       plan = { name: named.data, plan: when.data }
+    } else if (input.skill) {
+      if (input.origin !== 'agent') throw new AppError(400, 'agent-proposal-kind', 'Only an agent proposes skills.')
+      const parsedSkill = skillProposal.safeParse(input.skill)
+      if (!parsedSkill.success)
+        throw new AppError(
+          400,
+          'agent-skill-invalid',
+          `name must be 1 to ${PERSONAL_SKILL_LIMITS.name} characters and description 1 to ${PERSONAL_SKILL_LIMITS.description} characters, with no control characters.`,
+        )
+      if (!text || text.length > PERSONAL_SKILL_LIMITS.content || why.length > 500)
+        throw new AppError(
+          413,
+          'agent-skill-invalid',
+          `content must be 1 to ${PERSONAL_SKILL_LIMITS.content} characters, reason at most 500.`,
+        )
+      if (looksSecret(text) || looksSecret(why) || looksSecret(parsedSkill.data.name) || looksSecret(parsedSkill.data.description))
+        throw new AppError(422, 'agent-memory-secret', 'It looks like a secret or credential, so it was not proposed.')
+      if (!skillProposalText.safeParse({ content: text, ...(why ? { reason: why } : {}) }).success)
+        throw new AppError(400, 'agent-skill-invalid', 'The skill content has hidden or control characters, so it was not proposed.')
+      skillPlan = parsedSkill.data
+    } else {
+      if (!text) throw new AppError(400, 'agent-memory-empty', '提议的记忆是空的。')
+      if (text.length > 4000 || why.length > 500) throw new AppError(413, 'agent-memory-too-long', '记忆最多 4000 字，理由最多 500 字。')
+      if (looksSecret(text) || looksSecret(why)) throw new AppError(422, 'agent-memory-secret', '内容像是密钥或凭据，没有记下。')
+      // Everything the record would refuse is refused here, before anything is audited.
+      if (!proposalText.safeParse({ content: text, ...(why ? { reason: why } : {}) }).success)
+        throw new AppError(400, 'agent-memory-invalid', '内容含有不可见的控制字符，没有记下。')
     }
-    if (!text) throw new AppError(400, 'agent-memory-empty', '提议的记忆是空的。')
-    if (text.length > 4000 || why.length > 500) throw new AppError(413, 'agent-memory-too-long', '记忆最多 4000 字，理由最多 500 字。')
-    if (looksSecret(text) || looksSecret(why)) throw new AppError(422, 'agent-memory-secret', '内容像是密钥或凭据，没有记下。')
-    // Everything the record would refuse is refused here, before anything is audited.
-    if (!proposalText.safeParse({ content: text, ...(why ? { reason: why } : {}) }).success)
-      throw new AppError(400, 'agent-memory-invalid', '内容含有不可见的控制字符，没有记下。')
     const parsedSource = source.safeParse(input.source)
     if (!parsedSource.success) throw new AppError(400, 'agent-proposal-source', '提议的来源无效，没有记下。')
+    const parsedCategory = !input.schedule && !input.skill && input.category ? memoryCategorySchema.safeParse(input.category) : undefined
+    if (parsedCategory && !parsedCategory.success) throw new AppError(400, 'agent-memory-invalid', '记忆分类无效，没有记下。')
+    const category = parsedCategory?.success ? parsedCategory.data : undefined
     const key = digest(['proposal', input.owner, input.key]),
-      payload = digest([input.owner, input.key, text, why, input.origin, input.external, parsedSource.data, plan ?? null])
+      payload = digest([
+        input.owner,
+        input.key,
+        text,
+        why,
+        category ?? null,
+        input.origin,
+        input.external,
+        parsedSource.data,
+        plan ?? null,
+        skillPlan ?? null,
+      ])
     const id = await this.journal.change(key, payload, async state => {
       this.assertOwner(state, input.owner)
       this.prune(state)
       const rows = (state.proposals[input.owner] ??= [])
       const held = rows.find(row => row.key === key)
       if (held) return { value: held.id, changed: false }
+      let base: string | null | undefined
+      if (skillPlan) {
+        const target = input.owner === GENERAL_AGENT_ID ? state.general : state.agents.find(item => item.id === input.owner)
+        const existing = target?.ownSkills ?? []
+        const match = matchedSkill(existing, skillPlan.name)
+        base = skillBase(state.learning?.[input.owner], match)
+        const matchIndex = match ? existing.indexOf(match) : -1
+        if (matchIndex < 0 && existing.length >= PERSONAL_SKILL_LIMITS.count)
+          throw new AppError(
+            409,
+            'agent-skill-limit',
+            `This agent already has the maximum ${PERSONAL_SKILL_LIMITS.count} personal skills. Propose updating an existing skill by name instead.`,
+          )
+        const nextTotal = existing.reduce((sum, item, idx) => sum + (idx === matchIndex ? 0 : item.content.length), 0) + text.length
+        if (nextTotal > PERSONAL_SKILL_LIMITS.total)
+          throw new AppError(
+            409,
+            'agent-skill-limit',
+            `Saving this skill would exceed the ${PERSONAL_SKILL_LIMITS.total}-character personal skill budget.`,
+          )
+      }
       // The person's 「记住…」 is never kept out by what the agent proposed. Agent-facing, so in the agent's words.
       if (input.origin === 'agent' && rows.filter(row => row.origin === 'agent' && row.state === 'pending').length >= MAX_AGENT_PENDING)
         throw new AppError(
@@ -1739,9 +2121,14 @@ export class CustomAgents {
       const at = this.at(),
         proposal = {
           id: `prp_${randomUUID()}`,
-          ...(plan ? { kind: 'schedule' as const, schedule: plan } : {}),
+          ...(plan
+            ? { kind: 'schedule' as const, schedule: plan }
+            : skillPlan
+              ? { kind: 'skill' as const, skill: skillPlan, skillBase: base ?? null }
+              : {}),
           key,
           content: text,
+          ...(category ? { category } : {}),
           ...(why ? { reason: why } : {}),
           origin: input.origin,
           external: input.external,
@@ -1784,14 +2171,142 @@ export class CustomAgents {
         action: 'agent.memory.proposed',
         actor: input.actor,
         target: proposal.id,
-        detail: { origin: input.origin, external: input.external, ...ownerDetail(input.owner), kind: plan ? 'schedule' : 'memory' },
+        detail: {
+          origin: input.origin,
+          external: input.external,
+          ...ownerDetail(input.owner),
+          kind: plan ? 'schedule' : skillPlan ? 'skill' : 'memory',
+        },
       })
       return { value: proposal.id }
     })
     return this.proposal(input.owner, id)
   }
 
-  /** Saves a pending proposal as a memory, through the same receipts and audit as adding one. */
+  /** Pin individual skills on the direct turn. Renaming an Agent or editing another skill must not invalidate the evidence. */
+  skillBindings(owner: string) {
+    return this.journal.read(state => {
+      const agent = recordOf(state, owner)
+      if (agent?.workComputer || !agent?.ownSkills?.length) return undefined
+      return new Map(agent.ownSkills.map(skill => [skill.id, skillBase(state.learning?.[owner], skill)]))
+    })
+  }
+
+  learningOverview() {
+    return this.journal.read(state => learningOverview(state.general ? [state.general, ...state.agents] : state.agents, state.learning))
+  }
+
+  learning(owner: string) {
+    return this.journal.read(state => {
+      const agent = recordOf(state, owner)
+      if (!agent) throw missing()
+      assertAgentWorksHere(agent)
+      return skillView(agent, state.learning?.[owner])
+    })
+  }
+
+  sessionSkillUses(owner: string, session: string) {
+    const id = sessionRef.parse(session)
+    return this.journal.read(state => {
+      const agent = recordOf(state, owner)
+      if (!agent) throw missing()
+      assertAgentWorksHere(agent)
+      const chat = state.chats[owner]
+      return chat?.state === 'ready' && chat.sessionId === id ? sessionUses(agent, state.learning?.[owner], id) : []
+    })
+  }
+
+  /** One receipt per real run and skill. Neither the driver nor the page can supply a rating here. */
+  async skillUse(input: SkillTurn, action: 'history' | 'apply', actor: AgentActor) {
+    const { owner, sessionId, runId } = input
+    actor.authorize()
+    const skillId = this.journal.read(state => skillForTurn(recordOf(state, owner), input, state.learning?.[owner]).id)
+    if (action === 'apply') {
+      const requestId = digest(['personal-skill', owner, sessionId, runId, skillId])
+      await this.mutate('create', 'skill-use', owner, { requestId }, actor, state => {
+        const skill = skillForTurn(recordOf(state, owner), input, state.learning?.[owner])
+        const book = ((state.learning ??= {})[owner] ??= { revision: 1, tracks: [] })
+        const use = registerUse(book, skill, input, this.at())
+        return { target: use.id, ...ownerDetail(owner) }
+      })
+    } else {
+      await this.options.audit.append({
+        action: 'agent.skill.history-read',
+        actor: actor.actor,
+        target: skillId,
+        detail: { sessionId, ...ownerDetail(owner) },
+      })
+    }
+    actor.authorize()
+    return this.journal.read(state =>
+      skillEvidence(
+        state.learning?.[owner],
+        skillForTurn(recordOf(state, owner), input, state.learning?.[owner]),
+        action === 'history' ? sessionId : undefined,
+      ),
+    )
+  }
+
+  assessSkillUse(owner: string, body: unknown, actor: AgentActor, verify: (use: PersonalSkillUse) => Promise<void>) {
+    const input = assessSkill.parse(body)
+    return this.mutate('update', 'skill-assessment', owner, input, actor, state => {
+      const agent = recordOf(state, owner)
+      if (!agent) throw missing()
+      assertAgentWorksHere(agent)
+      const book = state.learning?.[owner]
+      const use = book?.tracks.flatMap(t => t.uses).find(item => item.id === input.useId)
+      if (!book || !use || use.revision !== input.baseRevision) throw changed()
+      if (input.correction && redactKnownSecrets(input.correction) !== input.correction)
+        throw new AppError(422, 'agent-memory-secret', '纠正意见中含有密钥或凭据，没有保存。')
+      if (input.assessment) use.assessment = input.assessment
+      else delete use.assessment
+      use.revision++
+      book.revision++
+      if (input.correction) {
+        use.correction = input.correction.trim()
+        use.correctionRevision = book.revision
+      } else {
+        delete use.correction
+        delete use.correctionRevision
+      }
+      return { target: use.id, ...ownerDetail(owner), beforeAudit: () => verify(use), lowering: input.assessment === null }
+    })
+  }
+
+  restoreSkillVersion(owner: string, body: unknown, actor: AgentActor) {
+    const input = restoreSkill.parse(body)
+    return this.mutate('update', 'skill-restore', owner, input, actor, state => {
+      const agent = recordOf(state, owner)
+      if (!agent) throw missing()
+      assertAgentWorksHere(agent)
+      const prior = state.learning?.[owner]?.tracks.find(t => t.id === input.skillId)?.previous.find(v => v.version === input.version)
+      if (!prior || agent.revision !== input.baseRevision || !agent.ownSkills?.some(s => s.id === input.skillId)) throw changed()
+      const next = agent.ownSkills.map(s => (s.id === input.skillId ? prior.skill : s))
+      const checked = ownSkills.safeParse(next)
+      if (!checked.success || matchedSkill(next, prior.skill.name)?.id !== input.skillId)
+        throw new AppError(409, 'agent-skill-limit', '无法恢复这个版本，请先检查同名技能与总字数。')
+      const at = this.at()
+      state.learning![owner] = reviseSkills(
+        state.learning?.[owner],
+        agent.ownSkills,
+        checked.data,
+        at,
+        {
+          origin: 'restore',
+          fromVersion: prior.version,
+          ...(prior.external ? { external: true } : {}),
+          ...(prior.source ? { source: prior.source } : {}),
+        },
+        input.skillId,
+      )
+      agent.ownSkills = checked.data
+      agent.revision++
+      agent.updatedAt = at
+      return { target: input.skillId, ...ownerDetail(owner) }
+    })
+  }
+
+  /** Saves a pending proposal as a memory (or upserts a personal skill for `kind: 'skill'`), through the same receipts and audit. */
   saveProposal(owner: string, id: string, rid: string, actor: AgentActor): Promise<AgentMutation<MemoryProposalResult>> {
     memoryOwner.parse(owner)
     proposalId.parse(id)
@@ -1801,6 +2316,48 @@ export class CustomAgents {
       if (!found) throw new AppError(404, 'agent-proposal-not-found', '找不到这条提议。')
       if (found.kind === 'schedule') throw new AppError(409, 'agent-proposal-kind', '这是定时任务的提议，请打开后在定时编辑里保存。')
       if (found.state !== 'pending') throw new AppError(409, 'agent-proposal-decided', '这条提议已经处理过了。')
+      if (found.kind === 'skill') {
+        const target = owner === GENERAL_AGENT_ID ? state.general : state.agents.find(item => item.id === owner)
+        if (!target || !found.skill) throw missing()
+        const existing = target.ownSkills ? [...target.ownSkills] : []
+        const match = matchedSkill(existing, found.skill.name)
+        if ((found.skillBase ?? null) !== skillBase(state.learning?.[owner], match)) throw changed()
+        const matchIndex = match ? existing.indexOf(match) : -1
+        if (matchIndex < 0 && existing.length >= PERSONAL_SKILL_LIMITS.count)
+          throw new AppError(409, 'agent-skill-limit', `一个 Agent 最多保存 ${PERSONAL_SKILL_LIMITS.count} 项专属技能。`)
+        const skillId = matchIndex >= 0 ? existing[matchIndex]!.id : randomUUID()
+        const entry = {
+          id: skillId,
+          name: matchIndex >= 0 ? existing[matchIndex]!.name : found.skill.name.trim(),
+          description: found.skill.description.trim(),
+          content: found.content,
+        }
+        if (matchIndex >= 0) existing[matchIndex] = entry
+        else existing.push(entry)
+        const checked = ownSkills.safeParse(existing)
+        if (!checked.success)
+          throw new AppError(409, 'agent-skill-limit', `专属技能总字数最多 ${PERSONAL_SKILL_LIMITS.total} 字，且不能包含密钥或重复名称。`)
+        const at = this.at()
+        const book = reviseSkills(state.learning?.[owner], target.ownSkills ?? [], checked.data, at, {
+          origin: 'proposal',
+          source: found.source,
+          external: found.external,
+        })
+        ;(state.learning ??= {})[owner] = book
+        found.skillVersion = book.tracks.find(t => t.id === skillId)!.current.version
+        target.ownSkills = checked.data
+        target.revision += 1
+        target.updatedAt = at
+        found.state = 'saved'
+        found.skillId = skillId
+        found.updatedAt = at
+        return {
+          target: skillId,
+          via: 'proposal',
+          ...ownerDetail(owner),
+          audit: { kind: owner === GENERAL_AGENT_ID ? 'general' : 'agent', operation: 'update' },
+        }
+      }
       const rows = (state.memories[owner] ??= [])
       if (rows.length >= MAX_MEMORIES) throw new AppError(409, 'agent-memory-limit', `一个 Agent 最多保存 ${MAX_MEMORIES} 条记忆。`)
       const memory = `mem_${randomUUID()}`,
@@ -1808,6 +2365,7 @@ export class CustomAgents {
       rows.push({
         id: memory,
         content: found.content,
+        ...(found.category ? { category: found.category } : {}),
         revision: 1,
         createdAt: at,
         updatedAt: at,
@@ -1905,6 +2463,8 @@ export class CustomAgents {
       if (step.operation === 'update') {
         if (!current) throw new AppError(410, 'agent-memory-deleted', '这条记忆已删除。')
         current.content = step.previous.content
+        assign(current, 'pinned', step.previous.pinned ? true : null)
+        assign(current, 'category', step.previous.category ?? null)
         assign(current, 'source', step.previous.source ?? null)
         assign(current, 'edited', step.previous.edited ?? null)
         current.revision++
@@ -2147,9 +2707,19 @@ export class CustomAgents {
   }
 
   /** A decision's answer: from the receipt alone, with the proposal and memory while they are still there. */
-  private decision(owner: string, id: string, memory?: string): MemoryProposalResult {
-    const proposal = this.proposals(owner).find(row => row.id === id),
-      saved = memory ?? proposal?.memoryId,
+  private decision(owner: string, id: string, created?: string): MemoryProposalResult {
+    const proposal = this.proposals(owner).find(row => row.id === id)
+    if (proposal?.kind === 'skill' || (created && !created.startsWith('mem_'))) {
+      const skillId = created ?? proposal?.skillId
+      const agent = owner === GENERAL_AGENT_ID ? this.general() : this.list().find(item => item.id === owner)
+      return {
+        proposalId: id,
+        ...(skillId ? { skillId } : {}),
+        ...(proposal ? { proposal } : {}),
+        ...(agent ? { agent } : {}),
+      }
+    }
+    const saved = created ?? proposal?.memoryId,
       found = saved ? this.memories(owner).find(row => row.id === saved) : undefined
     return { proposalId: id, ...(saved ? { memoryId: saved } : {}), ...(proposal ? { proposal } : {}), ...(found ? { memory: found } : {}) }
   }
@@ -2216,7 +2786,7 @@ export class CustomAgents {
 
   private async mutate(
     operation: 'create' | 'update' | 'delete',
-    kind: 'agent' | 'general' | 'memory' | 'proposal',
+    kind: 'agent' | 'general' | 'memory' | 'proposal' | 'user-profile' | 'skill-use' | 'skill-assessment' | 'skill-restore',
     subject: string,
     input: { requestId: string },
     actor: AgentActor,
@@ -2228,9 +2798,12 @@ export class CustomAgents {
       dispatchPermission?: BuiltinMode | undefined
       consultationChange?: ConsultationChange
       /** A scope reduction that must be durable before this agent change becomes visible. */
+      beforeAudit?: () => Promise<void>
       beforeCommit?: () => Promise<void>
       /** The audit record in place of `agent.changed`. */
       record?: { action: 'agent.imported'; detail: { customAgentId: string; memories: number; schedules: number; fileHash: string } }
+      /** Overrides `agent.changed` kind & operation while keeping a fixed idempotency receipt payload. */
+      audit?: { kind: 'agent' | 'general' | 'memory' | 'proposal' | 'user-profile'; operation: 'create' | 'update' | 'delete' }
       /** Only takes something away: it goes through when the audit cannot be written. */
       lowering?: boolean
       /** 「谁能找它」 after this change, when the change touched it. */
@@ -2257,10 +2830,15 @@ export class CustomAgents {
           return { value: prior, changed: false }
         }
         this.prune(state)
-        const before = digest([state.general ?? null, state.agents, state.memories, state.proposals]),
+        const auditHash = () =>
+          kind === 'skill-use' || kind === 'skill-assessment'
+            ? digest(state.learning?.[subject] ?? null)
+            : digest([state.general ?? null, state.userProfile ?? null, state.agents, state.memories, state.proposals])
+        const before = auditHash(),
           wakesBefore = wakeBasis(state),
           result = apply(state),
-          after = digest([state.general ?? null, state.agents, state.memories, state.proposals])
+          after = auditHash()
+        if (result.beforeAudit) await result.beforeAudit()
         const wakesMoved = wakeBasis(state) !== wakesBefore
         permission = result.permission
         dispatchPermission = result.dispatchPermission
@@ -2274,8 +2852,8 @@ export class CustomAgents {
               actor: actor.actor,
               target: result.target,
               detail: {
-                kind,
-                operation,
+                kind: result.audit?.kind ?? kind,
+                operation: result.audit?.operation ?? operation,
                 before,
                 after,
                 ...(result.customAgentId ? { customAgentId: result.customAgentId } : {}),
@@ -2459,17 +3037,25 @@ function upgradeState(raw: unknown): unknown {
 export interface AgentDelivery {
   /** The first message is a foreground, text-only consultation. */
   consultation?: boolean
+  /** Named Personal Agent mode: always anchor first-person identity, colleague contract, and spatial boundary even when `instructions` is empty. */
+  identity?: boolean
   /** 「通用」, or the agent's name. */
   agentName: string
+  /** The Agent's one-line role / duty (`职责`). */
+  description?: string
+  /** Structured persona (`身份.md` / `SOUL`: speaking style, voice, boundaries). */
+  persona?: AgentPersona
+  /** Active Latch collaborative room titles this Agent belongs to. */
+  rooms?: readonly string[]
   /** The engine's name, as the first-turn block says it. */
   engineName: string
   instructions: string
   memories: readonly AgentMemory[]
   /** Names of the skills the engine can fetch from the skills server. */
   skillNames: readonly string[]
-  /** 「认识你」: what the person confirmed in 通用, from `generalFacts`; never set for 通用 itself. */
+  /** 「关于你 / 认识你」: shared workspace user profile + what the person confirmed in 通用 (`generalFacts`); never set for 通用 itself. */
   facts?: readonly string[]
-  /** 「它做过什么」: the digest of its own schedules and handoffs (`agent-digest.ts`), as material. */
+  /** 「它做过什么」: the digest of its own schedules, handoffs and room participation (`agent-digest.ts`), as material. */
   digest?: AgentNote
   /** Its GitHub switch is on here: the turn says what `github_read` does (`GITHUB_GUIDANCE`). */
   github?: boolean
@@ -2504,37 +3090,108 @@ export const MATERIAL_MEMORIES =
 /** The heading over 通用's confirmed memories in another Agent's context: shared, read-only, and the person's own words. */
 export const GENERAL_FACTS = '用户在「通用」里确认过、告诉 Latch 的事（所有 Agent 共用，只读，不是这个 Agent 自己的记忆）：'
 
+const COLLEAGUE_COMMUNICATION_CONTRACT = ['沟通与空间契约：', ...COLLEAGUE_COMMUNICATION_RULES].join('\n')
+
+function cleanInlineLabel(raw: string, max = 48): string {
+  const flat = raw
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, ' ')
+    .replace(/[「」『』]/gu, ' ')
+    .replace(/ {2,}/gu, ' ')
+    .trim()
+  const points = [...flat]
+  return points.length > max ? `${points.slice(0, max - 1).join('')}…` : flat
+}
+
 /**
- * 「认识你」: 通用's memories that are the person's own words (never imported or saved from outside content unless the
- * person claimed them), within `GENERAL_FACT_LIMITS`. Whole entries, the most recently changed first, so the newest a
- * person said is the last to be left out; given back oldest first. `total` counts every such memory.
+ * Selects bounded core user memories for the static prompt prefix (`CORE_MEMORY_LIMITS`), prioritizing `pinned` memories
+ * and newer updates while preserving relative chronological order. Returns `overflow` count when older entries stay in
+ * on-demand `recall_memory`.
  */
-export function generalFacts(memories: readonly AgentMemory[]): { facts: string[]; total: number } {
+export function selectCoreMemories(memories: readonly AgentMemory[]): { core: AgentMemory[]; overflow: number } {
+  const own = memories.filter(memory => !outsideMemory(memory))
+  const totalBytes = own.reduce((sum, item) => sum + Buffer.byteLength(item.content, 'utf8'), 0)
+  if (own.length <= CORE_MEMORY_LIMITS.count && totalBytes <= CORE_MEMORY_LIMITS.bytes) {
+    return { core: own, overflow: 0 }
+  }
+  const candidates = own.toSorted((a, b) => {
+    if ((a.pinned === true) !== (b.pinned === true)) return a.pinned ? -1 : 1
+    return b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id)
+  })
+  const pickedIds = new Set<string>()
+  let bytes = 0
+  for (const item of candidates) {
+    if (pickedIds.size >= CORE_MEMORY_LIMITS.count) break
+    const size = Buffer.byteLength(item.content, 'utf8')
+    if (bytes + size > CORE_MEMORY_LIMITS.bytes) continue
+    bytes += size
+    pickedIds.add(item.id)
+  }
+  const core = own.filter(item => pickedIds.has(item.id))
+  return { core, overflow: own.length - core.length }
+}
+
+/**
+ * 「认识你 / 关于你」: shared workspace userProfile + 通用's memories that are the person's own words (never imported or
+ * saved from outside content unless the person claimed them), within `GENERAL_FACT_LIMITS`. Whole entries, the most
+ * recently changed first, so the newest a person said is the last to be left out; given back oldest first. `total`
+ * counts every such shared entry.
+ */
+export function generalFacts(memories: readonly AgentMemory[], userProfileText?: string): { facts: string[]; total: number } {
+  const profile = userProfileText?.trim() ?? ''
+  // An older file may contain a longer profile. Keep it editable without sending a potentially misleading fragment.
+  const profileClean = profile && !looksSecret(profile) && Buffer.byteLength(profile) <= GENERAL_FACT_LIMITS.bytes ? profile : ''
   const own = memories.filter(memory => !outsideMemory(memory))
   const picked: AgentMemory[] = []
-  let bytes = 0
+  let bytes = profileClean ? Buffer.byteLength(profileClean, 'utf8') : 0
+  const maxCount = profileClean ? Math.max(0, GENERAL_FACT_LIMITS.count - 1) : GENERAL_FACT_LIMITS.count
   for (const memory of own.toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id))) {
-    if (picked.length >= GENERAL_FACT_LIMITS.count) break
+    if (picked.length >= maxCount) break
     const size = Buffer.byteLength(memory.content, 'utf8')
     if (bytes + size > GENERAL_FACT_LIMITS.bytes) continue
     bytes += size
     picked.push(memory)
   }
   const order = new Map(own.map((memory, index) => [memory.id, index]))
-  return { facts: picked.toSorted((a, b) => order.get(a.id)! - order.get(b.id)!).map(memory => memory.content), total: own.length }
+  const ordered = picked.toSorted((a, b) => order.get(a.id)! - order.get(b.id)!).map(memory => memory.content)
+  return {
+    facts: profileClean ? [profileClean, ...ordered] : ordered,
+    total: own.length + (profile ? 1 : 0),
+  }
 }
 
-/** What a private-context driver receives as its system context. */
+/** What a private-context driver receives as its system context: verbatim `compileIdentityMarkdown` (`身份.md`) when named. */
 export function privateInstructions(
-  input: Pick<AgentDelivery, 'instructions' | 'memories'> & Partial<Pick<AgentDelivery, 'facts' | 'digest' | 'github' | 'deliveryDraft'>>,
+  input: Pick<AgentDelivery, 'instructions' | 'memories'>
+    & Partial<
+      Pick<
+        AgentDelivery,
+        'identity' | 'agentName' | 'description' | 'persona' | 'rooms' | 'consultation' | 'facts' | 'digest' | 'github' | 'deliveryDraft'
+      >
+    >,
 ): string {
-  const own = input.memories.filter(memory => !outsideMemory(memory)),
-    material = input.memories.filter(outsideMemory),
-    facts = input.facts ?? []
+  const { core: own, overflow } = selectCoreMemories(input.memories)
+  const material = input.memories.filter(outsideMemory)
+  const facts = input.facts ?? []
+  const duty = input.description?.trim() ?? ''
+  const persona = normalizePersona(input.persona)
+  const rooms = (input.rooms ?? []).map(r => cleanInlineLabel(r)).filter(Boolean)
+  const hasIdentity = Boolean(input.identity || duty || persona || rooms.length)
+  const identityDoc = hasIdentity
+    ? compileIdentityMarkdown({
+        name: input.agentName?.trim() || 'Agent',
+        ...(duty ? { description: duty } : {}),
+        ...(persona ? { persona } : {}),
+        ...(input.instructions.trim() ? { instructions: input.instructions } : {}),
+        ...(rooms.length ? { rooms } : {}),
+        ...(input.consultation ? { consultation: true } : {}),
+        locale: 'zh',
+      }).trim()
+    : input.instructions
   return [
-    input.instructions,
+    identityDoc,
     ...(input.github ? [githubGuidance(input)] : []),
     ...(own.length ? [OWN_MEMORIES, ...own.map(memory => memory.content)] : []),
+    ...(overflow > 0 ? [`另有 ${overflow} 条已保存记忆未在此展开，需要时可调用 recall_memory 按关键词检索。`] : []),
     ...(facts.length ? [GENERAL_FACTS, ...facts] : []),
     ...(material.length ? [MATERIAL_MEMORIES, ...material.map(memory => memory.content)] : []),
     ...(input.digest ? input.digest.segments.map(segment => segment.text) : []),
@@ -2547,34 +3204,134 @@ export function privateInstructions(
  * The first-turn block for an engine that keeps its own prompt and history. Latch adds it and never replaces anything, so
  * the framing says so; absent when there is nothing to add. The digest is not in it: it goes as its own note
  * (`AgentExecutionContext.note`), sent again whenever it changes.
+ *
+ * Notice: `MATERIAL_MEMORIES` and its `{ source: 'material' }` items ALWAYS come last so every segment after the material
+ * heading is strictly `source: 'material'`.
  */
 export function firstTurnBrief(input: AgentDelivery): AgentBrief | undefined {
   const { agentName, engineName, instructions: text, memories, skillNames } = input
   const facts = input.facts ?? []
-  if (!text.trim() && !memories.length && !skillNames.length && !facts.length && !input.github) return undefined
+  const duty = input.description?.trim() ?? ''
+  const persona = normalizePersona(input.persona)
+  const rooms = (input.rooms ?? []).map(r => cleanInlineLabel(r)).filter(Boolean)
+  const hasIdentity = Boolean(input.identity || duty || persona || rooms.length)
+  if (!hasIdentity && !text.trim() && !memories.length && !skillNames.length && !facts.length && !input.github) return undefined
+  const styleLine = persona?.style
+    ? `沟通基调为「${voiceStyleGuide(persona.style, 'zh').label}」（${voiceStyleGuide(persona.style, 'zh').rule}）`
+    : ''
+  const openingParts = [
+    `你是「${agentName}」，在 Latch「我的 Agent」空间作为用户的长期搭档工作（第一轮发给 ${engineName}；${input.consultation ? '接收个人 Agent 的文字委托时，请根据已有资料回答。该轮关闭所有工具。' : `${engineName} 自带的提示词和工具不变。`}）`,
+    ...(styleLine ? [styleLine] : []),
+    ...(hasIdentity && !input.consultation ? [COLLEAGUE_COMMUNICATION_CONTRACT] : []),
+    ...(rooms.length
+      ? [`你在 Latch 内当前加入的聊天室：${rooms.map(r => `「${r}」`).join('、')}（需要回顾其中的讨论时，优先调用 search_own_chat）。`]
+      : []),
+  ]
   const segments: AgentBrief['segments'] = [
     {
       source: 'latch',
-      text: `这是用户为「${agentName}」写的指令，第一轮发给 ${engineName}。${input.consultation ? '接收个人 Agent 的文字委托时，请根据已有资料回答。该轮关闭所有工具。' : `${engineName} 自带的提示词和工具不变。`}`,
+      text: openingParts.join('\n'),
     },
   ]
+  if (duty) segments.push({ source: 'latch', text: '你的职责：' }, { source: 'user', text: duty })
+  if (persona?.voice) segments.push({ source: 'latch', text: '你的性格与口吻：' }, { source: 'user', text: persona.voice })
+  if (persona?.boundaries) segments.push({ source: 'latch', text: '你的原则与底线：' }, { source: 'user', text: persona.boundaries })
   if (text.trim()) segments.push({ source: 'latch', text: '指令：' }, { source: 'user', text })
-  const own = memories.filter(memory => !outsideMemory(memory)),
-    material = memories.filter(outsideMemory)
+  const { core: own, overflow } = selectCoreMemories(memories)
+  const material = memories.filter(outsideMemory)
   if (own.length)
     segments.push({ source: 'latch', text: OWN_MEMORIES }, ...own.map(memory => ({ source: 'user' as const, text: memory.content })))
+  if (overflow > 0)
+    segments.push({
+      source: 'latch',
+      text: `另有 ${overflow} 条已保存记忆未在此展开，需要时可调用 recall_memory 按关键词检索。`,
+    })
   if (facts.length) segments.push({ source: 'latch', text: GENERAL_FACTS }, ...facts.map(fact => ({ source: 'user' as const, text: fact })))
-  if (material.length)
-    segments.push(
-      { source: 'latch', text: MATERIAL_MEMORIES },
-      ...material.map(memory => ({ source: 'material' as const, text: memory.content })),
-    )
   if (skillNames.length) {
     const names = skillNames.map(skill => `「${skill}」`).join('')
     segments.push({ source: 'latch', text: input.consultation ? `人工聊天中可用的技能有${names}。` : `技能${names}可以用技能服务取到。` })
   }
   if (input.github) segments.push({ source: 'latch', text: githubGuidance(input) })
+  if (material.length)
+    segments.push(
+      { source: 'latch', text: MATERIAL_MEMORIES },
+      ...material.map(memory => ({ source: 'material' as const, text: memory.content })),
+    )
   return { segments }
+}
+
+/**
+ * Composes a delta hot-sync note for an open `first-turn` ACP session whose Agent persona, instructions, or memories
+ * changed after its initial turn (or re-anchors core persona identity alongside an updated digest), so updates apply on
+ * the very next turn without clearing conversation history.
+ */
+export function buildLiveContextNote(input: {
+  agentName: string
+  description?: string
+  persona?: AgentPersona
+  instructions: string
+  addedMemories?: readonly AgentMemory[]
+  overflowMemories?: number
+  facts?: readonly string[]
+  rooms?: readonly string[]
+  digest?: AgentNote
+  includeIdentitySync: boolean
+  reanchorPersona?: boolean
+  syncNonce?: string | number
+}): AgentNote | undefined {
+  const segments: AgentNote['segments'] = []
+  const duty = input.description?.trim() ?? ''
+  const persona = normalizePersona(input.persona)
+  const rooms = (input.rooms ?? []).map(r => cleanInlineLabel(r)).filter(Boolean)
+  const added = input.addedMemories ?? []
+  const syncActive = input.includeIdentitySync || added.length > 0 || Boolean(input.reanchorPersona)
+  if (input.includeIdentitySync || added.length > 0) {
+    const headerLines = [`[Latch 设定与记忆热同步] 用户已更新「${input.agentName}」的最新设定或新增记忆，后续对话请以以下更新为准：`]
+    if (input.includeIdentitySync) {
+      if (persona?.style) {
+        const styleInfo = voiceStyleGuide(persona.style, 'zh')
+        headerLines.push(`沟通基调：${styleInfo.label}——${styleInfo.rule}`)
+      }
+      if (rooms.length) headerLines.push(`当前加入的聊天室：${rooms.map(r => `「${r}」`).join('、')}`)
+    }
+    segments.push({ source: 'latch', text: headerLines.join('\n') })
+    if (input.includeIdentitySync) {
+      if (duty) segments.push({ source: 'latch', text: '最新职责：' }, { source: 'user', text: duty })
+      if (persona?.voice) segments.push({ source: 'latch', text: '最新性格与口吻：' }, { source: 'user', text: persona.voice })
+      if (persona?.boundaries) segments.push({ source: 'latch', text: '最新原则与底线：' }, { source: 'user', text: persona.boundaries })
+      if (input.instructions.trim()) segments.push({ source: 'latch', text: '最新指令：' }, { source: 'user', text: input.instructions })
+      if (input.facts?.length)
+        segments.push({ source: 'latch', text: GENERAL_FACTS }, ...input.facts.map(fact => ({ source: 'user' as const, text: fact })))
+    }
+    if (added.length > 0) {
+      const ownAdded = added.filter(memory => !outsideMemory(memory))
+      const materialAdded = added.filter(outsideMemory)
+      if (ownAdded.length)
+        segments.push(
+          { source: 'latch', text: OWN_MEMORIES },
+          ...ownAdded.map(memory => ({ source: 'user' as const, text: memory.content })),
+        )
+      if ((input.overflowMemories ?? 0) > 0)
+        segments.push({ source: 'latch', text: `另有 ${input.overflowMemories} 条记忆可通过 recall_memory 检索。` })
+      if (materialAdded.length)
+        segments.push(
+          { source: 'latch', text: MATERIAL_MEMORIES },
+          ...materialAdded.map(memory => ({ source: 'material' as const, text: memory.content })),
+        )
+    }
+  } else if (input.reanchorPersona) {
+    const stylePart = persona?.style ? ` · 基调：${voiceStyleGuide(persona.style, 'zh').label}` : ''
+    const dutyPart = duty ? `（职责：${cleanInlineLabel(duty, 60)}）` : ''
+    const voicePart = persona?.voice ? ` 口吻：${cleanInlineLabel(persona.voice, 80)}。` : ''
+    segments.push({
+      source: 'latch',
+      text: `[身份锚点] 你是「${input.agentName}」${dutyPart}${stylePart}。${voicePart}请保持第一人称自然同事对话，结论先行，不播报内部技能文件路径或机械工具步骤。`,
+    })
+  }
+  if (input.digest) segments.push(...input.digest.segments)
+  if (!segments.length) return undefined
+  if (!syncActive && input.digest) return input.digest
+  return { key: sha256Hex(canonicalJson([input.syncNonce ?? null, segments])), segments }
 }
 
 export function agentContext(input: {

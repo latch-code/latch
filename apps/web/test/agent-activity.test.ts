@@ -151,6 +151,7 @@ describe('a schedule proposal row', () => {
       location: 'default',
       prompt: '整理 AI 新闻',
       notify: false,
+      quietWhenIdle: false,
     })
     expect(proposalDraft(proposal({ schedule: { name: '每天', plan: { kind: 'daily', time: '07:00' } } })).location).toBe('default')
     expect(proposalDraft(proposal({ schedule: { name: '巡检', plan: { kind: 'interval', hours: 6, time: '09:00' } } }))).toMatchObject({

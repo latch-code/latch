@@ -311,6 +311,16 @@ describe('handoff store', () => {
     expect(await service.list(callerOf('dev_owner'), 'source')).toEqual([])
   })
 
+  it('refuses credentials in a manually entered acceptance criterion before creating the handoff', async () => {
+    const state = await fake()
+    const service = await state.open()
+    const owner = callerOf('dev_owner')
+    const acceptance = 'Verify sk-proj-' + 'x'.repeat(40)
+    await expect(service.create(owner, body({ acceptance }), res)).rejects.toMatchObject({ status: 422, code: 'dispatch-secret' })
+    expect(state.starts).toHaveLength(0)
+    expect(await service.list(owner, 'source')).toEqual([])
+  })
+
   it('refuses a thinking level that is not a model effort', async () => {
     const service = await (await fake()).open()
     await expect(
@@ -614,7 +624,7 @@ describe('handoff store', () => {
     const service = await state.open()
     const owner = callerOf('dev_owner'),
       work = callerOf('dev_work', 'work')
-    const made = await service.create(owner, body({ returnScope: 'summary' }), res)
+    const made = await service.create(owner, body({ returnScope: 'summary', acceptance: 'Only the latest build' }), res)
     state.privateIds.add('target-1')
     await service.returnResult(owner, made.value.id, { requestId: 'return-request-21', summary: 'private memory says X', evidence: [] })
     // The live mark goes (a restart without its driver, or an automation's mark), the record's stays.
@@ -633,6 +643,7 @@ describe('handoff store', () => {
     expect(removed).not.toHaveProperty('result')
     const file = await readFile(join(state.dataDir, 'handoffs', 'handoffs.json'), 'utf8')
     expect(file).not.toContain('private memory says X')
+    expect(file).not.toContain('Only the latest build')
     expect(file).not.toContain('Only the tokenizer')
   })
 

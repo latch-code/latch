@@ -51,6 +51,15 @@ function oneLine(text: string): string {
 /** The Host's own clock, to the minute, in UTC: the Agent reads it the same on any Mac. */
 const minute = (at: string) => `${at.slice(0, 10)} ${at.slice(11, 16)} UTC`
 
+export interface DigestRoomActivity {
+  id: string
+  title: string
+  updatedAt: string
+  totalMessages: number
+  ownTurns: number
+  lastOwnAt?: string
+}
+
 export interface DigestInput {
   owner: string
   now: number
@@ -58,6 +67,8 @@ export interface DigestInput {
   results: readonly ScheduleResult[]
   /** Handoffs whose source or target is one of the owner's sessions. */
   handoffs: readonly HandoffSummary[]
+  /** Collaborative Agent Rooms where this Agent is currently a member, built strictly from Host-owned counts and human-saved titles. */
+  rooms?: readonly DigestRoomActivity[]
   /** Whether a session is the owner's, by the Host's own record of who it belongs to. */
   owns(sessionId: string): boolean
   /** Who the other side of a handoff is, as the person named it: an Agent's name, 通用, or a Code session. */
@@ -106,6 +117,18 @@ export function agentDigest(input: DigestInput): AgentNote | undefined {
     // What crosses a handoff is material from another session, and its result is that session's output.
     parts.push(DIGEST_EXTERNAL)
     rows.push({ at: handoff.updatedAt, id: handoff.id, text: `- ${parts.join(' · ')}` })
+  }
+  for (const room of input.rooms ?? []) {
+    const activeAt = room.lastOwnAt ?? room.updatedAt
+    if (room.totalMessages <= 0 || Date.parse(activeAt) < since) continue
+    const parts = [
+      minute(activeAt),
+      `聊天室「${oneLine(room.title)}」`,
+      room.ownTurns > 0 ? `你发言 ${room.ownTurns} 次（共 ${room.totalMessages} 条）` : `共 ${room.totalMessages} 条消息`,
+      `房间 ${room.id}（可用 search_own_chat 查发言记录）`,
+      DIGEST_EXTERNAL,
+    ]
+    rows.push({ at: activeAt, id: room.id, text: `- ${parts.join(' · ')}` })
   }
   if (!rows.length) return undefined
   const shown = rows

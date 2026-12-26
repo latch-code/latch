@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ScheduleResult, TaskDetail } from '@latch-code/protocol'
 import { failureAction, FAILURE_ACTION_LABEL } from '../conversation/failureAction.ts'
 import { placeByTime } from '../handoffs/model.ts'
@@ -15,11 +15,16 @@ const COPY = defineCopy(
     scheduledResults: '定时结果',
     runNow: '立即运行',
     moreResults: (count: number) => `还有 ${formatNumber(count)} 条结果`,
+    quietSummary: (count: number) => `最近 ${formatNumber(count)} 次巡检正常，未打扰`,
+    hideQuiet: '收起正常记录',
   },
   {
     scheduledResults: 'Scheduled results',
     runNow: 'Run now',
     moreResults: (count: number) => plural(count, { one: '{n} more result', other: '{n} more results' }),
+    quietSummary: (count: number) =>
+      plural(count, { one: '{n} routine check all clear · quiet', other: '{n} routine checks all clear · quiet' }),
+    hideQuiet: 'Hide routine checks',
   },
 )
 
@@ -59,7 +64,11 @@ export function ResultStack({
   writes: AgentWrites
   className?: string
 }) {
-  const hidden = Math.max(0, results.length - SHOWN_RESULTS)
+  const [quietOpen, setQuietOpen] = useState(false)
+  const notable = results.filter(item => !item.quiet)
+  const quiet = results.filter(item => item.quiet === true)
+  const shownList = quietOpen ? results : notable
+  const hidden = Math.max(0, shownList.length - SHOWN_RESULTS)
   return (
     <div className={className ? `schedule-results ${className}` : 'schedule-results'} aria-label={COPY.scheduledResults}>
       {hidden > 0 && (
@@ -67,9 +76,22 @@ export function ResultStack({
           {COPY.moreResults(hidden)}
         </Button>
       )}
-      {results.slice(hidden).map(result => (
+      {shownList.slice(hidden).map(result => (
         <ResultCardFor key={result.id} shell={shell} result={result} writes={writes} />
       ))}
+      {quiet.length > 0 && (
+        <div className="schedule-results-quiet">
+          <Button
+            size="xs"
+            variant="ghost"
+            aria-expanded={quietOpen}
+            onClick={() => {
+              setQuietOpen(prev => !prev)
+            }}>
+            {quietOpen ? COPY.hideQuiet : COPY.quietSummary(quiet.length)}
+          </Button>
+        </div>
+      )}
     </div>
   )
 }

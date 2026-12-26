@@ -1,10 +1,86 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import type { CustomAgent, Message, TaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import { recallMemories } from '@latch-code/core/node-kit'
 import type { ModelProvider } from '@latch-code/sdk'
 import { CHAT_HISTORY_TOOL, searchOwnChat } from '../src/agent-chat-history.ts'
 import { startTestHost } from './helpers/host.ts'
+
+const vocabulary = [
+  ['发版', 'release', '发版固定在周四，不安排在周五'],
+  ['回归', 'regression', '回归采用离线数据集'],
+  ['耗时', 'latency', '耗时超出两秒就显示进度'],
+  ['故障', 'error', '故障记录统一存到本地'],
+  ['评审', 'review', '评审意见先说阻塞项'],
+  ['权限', 'auth', '权限发生变化时重新核对'],
+  ['迁移', 'migration', '迁移前先备份原始表'],
+  ['样式', 'css', '样式遵循已有令牌'],
+  ['巡检', 'patrol', '巡检通常上午九点开始'],
+  ['偏好', 'preference', '我的沟通偏好是直接给结论'],
+  ['手册', 'playbook', '操作手册每月更新一次'],
+  ['分支', 'branch', '分支名使用短横线分隔'],
+] as const
+
+function evidence(query: string, texts: string[]) {
+  const at = '2026-12-03T02:00:00.000Z'
+  const messages: Message[] = texts.map((text, i) => ({
+    id: String(i),
+    role: 'user',
+    text,
+    requestId: String(i),
+    personalChatInput: 'direct',
+    createdAt: at,
+    turn: { endedAt: at },
+  }))
+  const history = JSON.parse(searchOwnChat('chat', messages, 'current', { query })) as { matches: { excerpt: string }[] }
+  const saved = recallMemories(
+    texts.map(content => ({ content })),
+    query,
+  )
+  return { history: history.matches.map(row => row.excerpt), memory: saved.matches.map(row => row.content) }
+}
+
+test('recent browsing redacts the full message even when the excerpt ends inside a credential', () => {
+  const text = 'a'.repeat(175) + ' lmg1.' + 'Z'.repeat(43)
+  const { history } = evidence('', [...Array.from({ length: 10 }, (_, i) => String(i)), text])
+  expect(history).toHaveLength(8)
+  expect(history[0]).not.toContain('ZZZZ')
+  expect(history.at(-1)).toBe('3')
+})
+
+test.each(
+  vocabulary.flatMap(([literal, english, target]) => [
+    [literal, target],
+    [english, target],
+  ]),
+)('preserves the answer for %s in both saved memory and chat history', (query, target) => {
+  const corpus = vocabulary.map(row => row[2])
+  for (const texts of [corpus, corpus.toReversed()]) {
+    const { memory, history } = evidence(query, texts)
+    expect(memory[0]).toBe(target)
+    expect(history).toContain(target)
+  }
+})
+
+test.each([
+  ['测试', 'npm install foo@latest'],
+  ['上线', 'friendship'],
+  ['评审', 'project'],
+  ['构建', 'city'],
+  ['故障', 'prefix'],
+  ['日志', 'catalog'],
+  ['安全', 'author'],
+  ['界面', 'equipment'],
+  ['模型', 'contextual'],
+  ['技能', 'skillful'],
+  ['聊天室', 'bedroom'],
+  ['接口', 'rapid'],
+])('does not use the English substring in %s noise as evidence', (query, near) => {
+  const target = `当前${query}资料单独存档`
+  const result = evidence(query, [target, ...Array.from({ length: 8 }, (_, i) => `${near} ${i}`)])
+  expect(result).toEqual({ history: [target], memory: [target] })
+})
 
 test('search returns dated sources from settled turns and omits private carried text, tools and active or delegated turns', () => {
   const at = '2026-12-03T02:00:00.000Z'
@@ -54,6 +130,150 @@ test('search returns dated sources from settled turns and omits private carried 
   expect(matches[0].messageId).toBe('row-519')
   const unicode = [prompt('unicode', 'İ'.repeat(270) + '(milestone)')]
   expect(JSON.parse(searchOwnChat('chat', unicode, 'current', { query: '(MILESTONE)' })).matches[0]?.excerpt).toContain('(milestone)')
+
+  const target = prompt('target', '测试命令请用 vitest')
+  const alternatives = Array.from({ length: 8 }, (_, i) => prompt('related-' + i, 'npm test'))
+  const ranked = JSON.parse(searchOwnChat('chat', [target, ...alternatives], 'current', { query: '测试' }))
+  expect(ranked.partial).toBe(true)
+  expect(ranked.matches).toHaveLength(8)
+  expect(ranked.matches.slice(0, 2)).toMatchObject([{ messageId: 'target' }, { messageId: 'related-7' }])
+
+  // Cross-room search: finds settled user and member messages across joined rooms, marks `isSelf`, filters by `scope` and `room`, and skips unsettled messages.
+  const rooms = [
+    {
+      roomId: 'room_eval',
+      title: 'Eval 算法讨论交流群',
+      messages: [
+        {
+          id: 'rm_user',
+          author: { kind: 'person' as const, deviceId: 'dev_1' },
+          text: '昨天 eval 指标怎么看？',
+          at: '2026-12-02T10:00:00.000Z',
+        },
+        {
+          id: 'rm_self',
+          author: { kind: 'agent' as const, agentId: 'agt_reviewer', agentName: '专业 Reviewer', harnessId: 'standard', sessionId: 's_r1' },
+          text: '我建议先统一用 Pass@1 作为主指标',
+          at: '2026-12-02T10:05:00.000Z',
+          status: 'completed' as const,
+        },
+        {
+          id: 'rm_peer',
+          author: { kind: 'agent' as const, agentId: 'agt_arch', agentName: '专业架构师', harnessId: 'standard', sessionId: 's_r2' },
+          text: '同意 Pass@1 方案',
+          at: '2026-12-02T10:06:00.000Z',
+          status: 'completed' as const,
+        },
+        {
+          id: 'rm_running',
+          author: { kind: 'agent' as const, agentId: 'agt_reviewer', agentName: '专业 Reviewer', harnessId: 'standard', sessionId: 's_r1' },
+          text: '未结算草稿 Pass@1',
+          at: '2026-12-02T10:07:00.000Z',
+          status: 'running' as const,
+        },
+      ],
+    },
+  ]
+  const roomOnly = JSON.parse(
+    searchOwnChat('chat', messages, 'current', { scope: 'rooms', room: 'eval', query: 'Pass@1' }, { owner: 'agt_reviewer', rooms }),
+  )
+  expect(roomOnly.matches).toEqual([
+    expect.objectContaining({
+      messageId: 'rm_peer',
+      roomId: 'room_eval',
+      roomTitle: 'Eval 算法讨论交流群',
+      speaker: '专业架构师',
+      isSelf: false,
+    }),
+    expect.objectContaining({
+      messageId: 'rm_self',
+      roomId: 'room_eval',
+      roomTitle: 'Eval 算法讨论交流群',
+      speaker: '专业 Reviewer',
+      isSelf: true,
+    }),
+  ])
+
+  // Non-contiguous multi-term query (`"统一 主指标"`) matches a message where the words are separated.
+  const multiTerm = JSON.parse(
+    searchOwnChat('chat', messages, 'current', { scope: 'rooms', query: '统一 主指标' }, { owner: 'agt_reviewer', rooms }),
+  )
+  expect(multiTerm.matches.map((row: { messageId: string }) => row.messageId)).toEqual(['rm_self'])
+  const directOnly = JSON.parse(
+    searchOwnChat('chat', messages, 'current', { scope: 'direct', query: 'Pass@1' }, { owner: 'agt_reviewer', rooms }),
+  )
+  expect(directOnly.matches).toEqual([])
+
+  // Cross-retired-topic episodic search, `beforeContextClear` tagging, and bilingual concept-synonym matching.
+  const activeWithClear: Message[] = [
+    prompt('pre-clear', '上周发版定在周四晚上九点', {
+      createdAt: '2026-12-03T01:00:00.000Z',
+      turn: { endedAt: '2026-12-03T01:00:05.000Z' },
+    }),
+    prompt('after-clear', '新阶段开始', {
+      createdAt: '2026-12-03T03:00:00.000Z',
+      turn: { endedAt: '2026-12-03T03:00:05.000Z' },
+      freshContext: true,
+    }),
+    prompt('current', '查一下'),
+  ]
+  const pastTopics = [
+    {
+      topicId: 'retired-topic-1',
+      title: '金丝雀阈值决策',
+      messages: [
+        prompt('past-u1', '金丝雀灰度错误率阈值定为 0.5%', {
+          createdAt: '2026-12-01T08:00:00.000Z',
+          turn: { endedAt: '2026-12-01T08:00:10.000Z' },
+        }),
+        prompt('past-delegated', '外部委托不该进结果', {
+          createdAt: '2026-12-01T09:00:00.000Z',
+          turn: { endedAt: '2026-12-01T09:00:10.000Z' },
+          personalChatInput: 'other',
+        }),
+      ],
+    },
+  ]
+  const pastOnly = JSON.parse(
+    searchOwnChat('chat', activeWithClear, 'current', { scope: 'past', query: '金丝雀' }, { owner: 'agt_reviewer', pastTopics }),
+  )
+  expect(pastOnly.matches).toEqual([
+    expect.objectContaining({
+      messageId: 'past-u1',
+      topicId: 'retired-topic-1',
+      topicTitle: '金丝雀阈值决策',
+    }),
+  ])
+  // Bilingual synonym query ("release") matches pre-clear Chinese turn ("发版") and tags `beforeContextClear: true`.
+  const synSearch = JSON.parse(
+    searchOwnChat('chat', activeWithClear, 'current', { scope: 'direct', query: 'release' }, { owner: 'agt_reviewer', pastTopics }),
+  )
+  expect(synSearch.matches).toEqual([
+    expect.objectContaining({
+      messageId: 'pre-clear',
+      beforeContextClear: true,
+    }),
+  ])
+
+  const titled = JSON.parse(
+    searchOwnChat(
+      'chat',
+      [target],
+      'current',
+      { query: '测试' },
+      {
+        rooms: [{ ...rooms[0]!, title: '测试' }],
+        pastTopics: [{ topicId: 'past', messages: [prompt('synonym', '执行 vitest')] }],
+      },
+    ),
+  )
+  expect(titled.matches.map((item: { messageId: string }) => item.messageId)).toEqual([
+    'target',
+    'synonym',
+    'rm_peer',
+    'rm_self',
+    'rm_user',
+  ])
 })
 
 test('a direct personal turn searches only its own chat with no approval and revocation wins before execution', async () => {
@@ -156,6 +376,43 @@ test('a direct personal turn searches only its own chat with no approval and rev
     await wait(own)
     expect(results).toHaveLength(2)
     expect(results[1]).not.toContain('Milestone is Tuesday')
+
+    // Even an empty retired-chat lookup is asynchronous. A revoked caller must not get the current chat's excerpts.
+    const reading = await host.enroll({ listener: 'unix', scopes: ['run', 'view'], dataScope: 'all' })
+    const bridge = host.host.bridge
+    const mark = bridge.markOutsideContent.bind(bridge)
+    const list = vi.spyOn(bridge, 'listTasks')
+    let resumeList = () => {}
+    const pausedList = new Promise<void>(resolve => {
+      resumeList = resolve
+    })
+    let listing = false
+    const outside = vi.spyOn(bridge, 'markOutsideContent').mockImplementation(async (id, origin) => {
+      await mark(id, origin)
+      if (id === own && origin === 'personal-chat-history') {
+        list.mockImplementationOnce(async () => {
+          listing = true
+          await pausedList
+          return []
+        })
+      }
+    })
+    try {
+      await reading.json('tasks/' + own + '/prompt', {
+        method: 'POST',
+        body: { requestId: randomUUID(), prompt: 'search while listing' },
+      })
+      await expect.poll(() => listing, { timeout: 12_000 }).toBe(true)
+      await owner.json('devices/' + reading.id, { method: 'PATCH', body: { dataScope: 'work' } })
+      resumeList()
+      await wait(own)
+      expect(results).toHaveLength(3)
+      expect(results[2]).not.toContain('Milestone is Tuesday')
+    } finally {
+      resumeList()
+      list.mockRestore()
+      outside.mockRestore()
+    }
   } finally {
     resume()
     await host.close()

@@ -39,6 +39,7 @@ const COPY = defineCopy(
     returnResult: '交回结果',
     returnLabel: '交回',
     close: '关闭',
+    acceptance: '验收标准：',
     summary: '结论',
     evidence: '证据',
     noEvidence: '这个会话里没有可选的文件或消息',
@@ -65,6 +66,7 @@ const COPY = defineCopy(
     returnResult: 'Return result',
     returnLabel: 'Return',
     close: 'Close',
+    acceptance: 'Acceptance criteria: ',
     summary: 'Summary',
     evidence: 'Evidence',
     noEvidence: 'There are no files or messages to select in this session',
@@ -233,6 +235,12 @@ export function TargetHandoffDock({ shell, handoffs }: { shell: ShellState; hand
             <span className="handoff-spacer" />
             <IconButton label={COPY.close} icon={CloseGlyph} size="xs" disabled={sending} onClick={() => setOpen(false)} />
           </header>
+          {incoming.acceptance && (
+            <p className="handoff-status-note">
+              <strong>{COPY.acceptance}</strong>
+              <VisibleText text={incoming.acceptance} />
+            </p>
+          )}
           <TextAreaField
             className="handoff-requirements"
             label={COPY.summary}

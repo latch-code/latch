@@ -13,19 +13,38 @@ import type {
   SkillInfo,
   TaskSummary,
 } from '@latch-code/protocol'
-import { BUILTIN_DEFAULT_MODE, canPropose, GENERAL_AGENT_ID } from '@latch-code/protocol'
+import { BUILTIN_DEFAULT_MODE, canPropose, GENERAL_AGENT_ID, outsideMemory } from '@latch-code/protocol'
 import { MODE_CONFIG_ID } from '@latch-code/core'
 import { AppError } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
 import {
   agentContext,
   assertAgentWorksHere,
+  buildLiveContextNote,
   generalFacts,
+  selectCoreMemories,
   standardAgentMode,
   type AgentSessionSelection,
   type CustomAgents,
 } from './custom-agents.ts'
 import type { AutomationPlan } from './automations.ts'
+
+export interface SessionLiveSyncState {
+  owner: string
+  identityBasis: string
+  knownMemories: Set<string>
+  knownOwnSkills?: Map<string, string>
+  turnsSinceAnchor: number
+  syncSeq: number
+}
+
+function ownSkillMap(agent: CustomAgent): Map<string, string> {
+  return new Map((agent.ownSkills ?? []).map(skill => [skill.id, sha256Hex(canonicalJson([skill.name, skill.description, skill.content]))]))
+}
+
+function memorySyncKey(memory: AgentMemory): string {
+  return `${memory.id}:${memory.revision}:${outsideMemory(memory) ? 'm' : 'o'}`
+}
 
 /** What an unattended turn of a session with no Agent runs on, and the revisions it was authorized against. */
 export interface PlainRunPlan {
@@ -60,7 +79,8 @@ function engineChoices(
 
 interface Options {
   agents: Pick<CustomAgents, 'record' | 'general' | 'memories' | 'definitionHash'> & {
-    memoryChanges?: CustomAgents['memoryChanges']
+    memorySummary?: CustomAgents['memorySummary']
+    userProfile?: CustomAgents['userProfile']
   }
   harness(id: string): HarnessInfo | undefined
   plugins(): PluginInfo[]
@@ -81,10 +101,16 @@ interface Options {
   harnessExecution?(harnessId: string): unknown
   /** 「它做过什么」 for this Agent now (`agent-digest.ts`); absent while nothing happened lately. */
   digest?(owner: string): AgentNote | undefined
+  /** Collaborative room titles this Agent currently belongs to, for spatial self-awareness. */
+  roomsOf?(owner: string): string[]
 }
+
+const MAX_LIVE_SYNC_SESSIONS = 512
 
 /** Turns saved agents into what a session of them receives. Nothing here is taken from a request. */
 export class AgentPlans {
+  private readonly liveSyncSessions = new Map<string, SessionLiveSyncState>()
+
   constructor(private readonly options: Options) {}
 
   /** Why a session cannot start on this agent now, in words for the person. */
@@ -129,29 +155,19 @@ export class AgentPlans {
       const owner = task.agent?.customAgentId
       if (owner && !task.roomOf && !task.reviewOf) counts.set(owner, (counts.get(owner) ?? 0) + 1)
     }
-    const { facts, total } = generalFacts(this.generalMemories())
+    const { facts, total } = generalFacts(this.generalMemories(), this.userProfileText())
     return agents.map(agent => this.describe(agent, counts.get(agent.id) ?? 0, { sent: agent.generalFactsOff ? 0 : facts.length, total }))
   }
 
   private describe(agent: CustomAgent, sessionCount: number, sharedFacts: { sent: number; total: number }): CustomAgentSummary {
-    const { instructions: _i, skills, ownSkills, tools: _t, createdAt: _c, updatedAt: _u, ...rest } = agent
+    const { persona, instructions: _i, skills, ownSkills, tools: _t, createdAt: _c, updatedAt: _u, ...rest } = agent
     const unavailableReason = this.unavailable(agent)
-    const memories = this.options.agents.memories(agent.id)
-    const memoryChanges = this.options.agents.memoryChanges?.(agent.id) ?? []
-    const memoryStamp =
-      memories.length > 0 || memoryChanges.length > 0
-        ? sha256Hex(
-            canonicalJson([
-              memories.map(item => [item.id, item.revision, item.owned === true, item.edited === true]),
-              memoryChanges.map(item => [item.memoryId, item.operation, item.at]),
-            ]),
-          ).slice(0, 16)
-        : undefined
+    const memory = this.options.agents.memorySummary?.(agent.id) ?? { memoryCount: this.options.agents.memories(agent.id).length }
     return {
       ...rest,
+      ...(persona?.style ? { voiceStyle: persona.style } : {}),
       skillCount: skills.length + (ownSkills?.length ?? 0),
-      memoryCount: memories.length,
-      ...(memoryStamp ? { memoryStamp } : {}),
+      ...memory,
       sessionCount,
       available: unavailableReason === undefined,
       ...(unavailableReason ? { unavailableReason } : {}),
@@ -163,6 +179,169 @@ export class AgentPlans {
   /** 通用's own memories while that Agent is here; none once it is gone. */
   private generalMemories(): readonly AgentMemory[] {
     return this.options.agents.general() ? this.options.agents.memories(GENERAL_AGENT_ID) : []
+  }
+
+  private userProfileText(): string | undefined {
+    return this.options.agents.userProfile?.().content
+  }
+
+  private combinedInstructionsOf(agent: CustomAgent, harnessId: string): string {
+    return [
+      agent.instructions,
+      ...(this.options.harness(harnessId)?.skills === 'native'
+        ? (agent.ownSkills ?? []).map(skill => `# ${skill.name}\n适用时机：${skill.description}\n${skill.content}`)
+        : []),
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+  }
+
+  private identityBasisOf(agent: CustomAgent, harnessId: string, scope: DataScope | undefined) {
+    const personal = scope === 'all'
+    const isNamedAgent = agent.id !== GENERAL_AGENT_ID
+    const facts =
+      personal && !agent.generalFactsOff && isNamedAgent ? generalFacts(this.generalMemories(), this.userProfileText()).facts : []
+    const rooms = personal && isNamedAgent ? (this.options.roomsOf?.(agent.id) ?? []) : []
+    const combinedInstructions = this.combinedInstructionsOf(agent, harnessId)
+    const identityBasis = sha256Hex(
+      canonicalJson([agent.name, agent.description, agent.persona ?? null, combinedInstructions, agent.ownSkills ?? [], facts, rooms]),
+    )
+    return { personal, facts, rooms, combinedInstructions, identityBasis }
+  }
+
+  private rememberLiveSync(sessionId: string, state: SessionLiveSyncState): void {
+    this.liveSyncSessions.delete(sessionId)
+    this.liveSyncSessions.set(sessionId, state)
+    if (this.liveSyncSessions.size > MAX_LIVE_SYNC_SESSIONS) {
+      const oldest = this.liveSyncSessions.keys().next().value
+      if (oldest) this.liveSyncSessions.delete(oldest)
+    }
+  }
+
+  /** Capture before the driver starts: changes saved while it starts still belong to the next turn. */
+  prepareSessionLiveSync(id: string, harnessId: string, scope: DataScope | undefined): (sessionId: string) => void {
+    const baseline = this.captureLiveSyncState(id, harnessId, scope)
+    return sessionId => this.rememberLiveSync(sessionId, baseline)
+  }
+
+  seedSessionLiveSync(sessionId: string, id: string, harnessId: string, scope: DataScope | undefined): void {
+    this.prepareSessionLiveSync(id, harnessId, scope)(sessionId)
+  }
+
+  /** Evaluates the next live delta sync note for `sessionId` without mutating baseline state until `commit()` runs. */
+  peekSessionLiveSyncNote(
+    sessionId: string,
+    id: string,
+    harnessId: string,
+    scope: DataScope | undefined,
+  ): { note: AgentNote | undefined; commit(): void } {
+    const existing = this.liveSyncSessions.get(sessionId)
+    // After a restart or cache eviction we have no evidence of what the engine saw. Send the current
+    // state once, even if the person saved it just before the Host stopped.
+    const base: SessionLiveSyncState =
+      existing?.owner === id ? existing : { owner: id, identityBasis: '', knownMemories: new Set(), turnsSinceAnchor: 0, syncSeq: 0 }
+    const evaluated = this.evaluateLiveSync(id, harnessId, scope, base)
+    return {
+      note: evaluated.note,
+      commit: () => {
+        evaluated.apply()
+        this.rememberLiveSync(sessionId, base)
+      },
+    }
+  }
+
+  /** Evaluates and immediately commits the next live delta sync note for `sessionId`. */
+  sessionLiveSyncNote(sessionId: string, id: string, harnessId: string, scope: DataScope | undefined): AgentNote | undefined {
+    const evaluated = this.peekSessionLiveSyncNote(sessionId, id, harnessId, scope)
+    evaluated.commit()
+    return evaluated.note
+  }
+
+  /** Captures the initial context baseline delivered on Turn 1 (or `freshContext`) of an interactive session. */
+  captureLiveSyncState(id: string, harnessId: string, scope: DataScope | undefined): SessionLiveSyncState {
+    const agent = this.options.agents.record(id)
+    const { identityBasis } = this.identityBasisOf(agent, harnessId, scope)
+    const memories = this.options.agents.memories(id)
+    return {
+      owner: id,
+      identityBasis,
+      knownMemories: new Set(memories.map(memorySyncKey)),
+      knownOwnSkills: ownSkillMap(agent),
+      turnsSinceAnchor: 0,
+      syncSeq: 0,
+    }
+  }
+
+  private evaluateLiveSync(
+    id: string,
+    harnessId: string,
+    scope: DataScope | undefined,
+    state: SessionLiveSyncState,
+  ): { note: AgentNote | undefined; apply(): void } {
+    const agent = this.options.agents.record(id)
+    assertAgentWorksHere(agent)
+    const { personal, facts, rooms, combinedInstructions, identityBasis } = this.identityBasisOf(agent, harnessId, scope)
+    const memories = this.options.agents.memories(id)
+    const digest = personal ? this.options.digest?.(id) : undefined
+    const nextTurns = state.turnsSinceAnchor + 1
+    const identityChanged = state.identityBasis !== identityBasis
+    const { core: ownCore, overflow } = selectCoreMemories(memories)
+    const activeCoreAndMaterial = [...ownCore, ...memories.filter(outsideMemory)]
+    const addedMemories = activeCoreAndMaterial.filter(memory => !state.knownMemories.has(memorySyncKey(memory)))
+    const reanchorPersona = !identityChanged && addedMemories.length === 0 && nextTurns >= 16
+    const syncActive = identityChanged || addedMemories.length > 0 || reanchorPersona
+    const nextSeq = syncActive ? state.syncSeq + 1 : state.syncSeq
+    const nextKnown = new Set(memories.map(memorySyncKey))
+    const nextSkills = ownSkillMap(agent)
+    const serverSkills = this.options.harness(harnessId)?.skills === 'server'
+    const changedSkills = serverSkills
+      ? (agent.ownSkills ?? []).filter(skill => state.knownOwnSkills?.get(skill.id) !== nextSkills.get(skill.id))
+      : []
+    // An old instruction can still be in the model's history even after removal from the tool catalogue.
+    const refreshList = serverSkills && (changedSkills.length > 0 || nextSkills.size !== state.knownOwnSkills?.size)
+    const liveInstructions = [
+      combinedInstructions,
+      ...(refreshList
+        ? [`当前专属技能：${agent.ownSkills?.map(skill => skill.name).join('、') || '无'}。仅使用当前版本，已移除的专属技能不再使用。`]
+        : []),
+      ...changedSkills.map(skill => `# 专属技能：${skill.name}\n适用时机：${skill.description}\n${skill.content}`),
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+    const note = buildLiveContextNote({
+      agentName: agent.name,
+      description: agent.description,
+      ...(agent.persona ? { persona: agent.persona } : {}),
+      instructions: liveInstructions,
+      ...(addedMemories.length ? { addedMemories, overflowMemories: overflow } : {}),
+      ...(facts.length ? { facts } : {}),
+      ...(rooms.length ? { rooms } : {}),
+      ...(digest ? { digest } : {}),
+      includeIdentitySync: identityChanged,
+      reanchorPersona,
+      ...(syncActive ? { syncNonce: nextSeq } : {}),
+    })
+    return {
+      note,
+      apply: () => {
+        state.identityBasis = identityBasis
+        state.knownMemories = nextKnown
+        state.knownOwnSkills = nextSkills
+        state.turnsSinceAnchor = syncActive ? 0 : nextTurns
+        state.syncSeq = nextSeq
+      },
+    }
+  }
+
+  /**
+   * Builds a live delta note (`AgentExecutionContext.note`) for a running `first-turn` external session so positive
+   * changes to persona, instructions, memories, or shared user profile take effect on the next turn without clearing
+   * history, while deletions never emit spurious notes and long sessions periodically re-anchor core persona identity.
+   */
+  liveSyncNote(id: string, harnessId: string, scope: DataScope | undefined, state: SessionLiveSyncState): AgentNote | undefined {
+    const evaluated = this.evaluateLiveSync(id, harnessId, scope, state)
+    evaluated.apply()
+    return evaluated.note
   }
 
   /** The request's choices on top of the agent's defaults: changing them affects only this session. */
@@ -210,7 +389,7 @@ export class AgentPlans {
     return {
       ...context,
       ...(harness && canPropose(harness) ? { proposals: true as const } : {}),
-      ...(harnessId === STANDARD ? { generalChat: true as const } : {}),
+      generalChat: true,
     }
   }
 
@@ -263,7 +442,8 @@ export class AgentPlans {
     // A run's basis covers what it receives, so neither 「认识你」 nor 「它做过什么」 goes in: a fact confirmed elsewhere would
     // otherwise pause every schedule. The person's own later turns in that session carry them.
     // 通用's runs record no Agent of the shape a proposal is kept under, so they propose nothing, as before.
-    const built = this.build(agent, harnessId, false)
+    // The editable display description is outside the standing grant. Keep it out of unattended instructions too.
+    const built = this.build(trigger === 'schedule' ? { ...agent, description: '' } : agent, harnessId, false)
     const { proposals: _proposals, ...withoutProposals } = built
     const context = agent.id === GENERAL_AGENT_ID ? withoutProposals : built
     const definition = definitionOverride ?? this.options.agents.definitionHash(owner)
@@ -345,9 +525,12 @@ export class AgentPlans {
     if (!harness?.agentContext) throw new AppError(409, 'agent-unavailable', '这个 Harness 收不到 Agent 的指令。')
     // 通用 kept its ID from before Agents had one of the shape sessions record, so its own sessions record none and
     // stay private by their own mark (`TaskSummary.generalChat`, `agentPrivate`).
-    const ref = agent.id === GENERAL_AGENT_ID ? {} : { agent: { customAgentId: agent.id } }
-    const facts = personal && !agent.generalFactsOff && agent.id !== GENERAL_AGENT_ID ? generalFacts(this.generalMemories()).facts : []
+    const isNamedAgent = agent.id !== GENERAL_AGENT_ID
+    const ref = isNamedAgent ? { agent: { customAgentId: agent.id } } : {}
+    const facts =
+      personal && !agent.generalFactsOff && isNamedAgent ? generalFacts(this.generalMemories(), this.userProfileText()).facts : []
     const digest = personal ? this.options.digest?.(agent.id) : undefined
+    const rooms = personal && isNamedAgent ? (this.options.roomsOf?.(agent.id) ?? []) : []
     const ownSkills = agent.ownSkills ?? []
     const methods =
       harness.skills === 'native'
@@ -366,7 +549,11 @@ ${skill.content}`,
       proposals: canPropose(harness),
       brief: {
         consultation,
+        identity: isNamedAgent,
         agentName: agent.name,
+        description: agent.description,
+        ...(agent.persona ? { persona: agent.persona } : {}),
+        ...(rooms.length ? { rooms } : {}),
         engineName: harness.capabilities.display.label,
         instructions: [agent.instructions, ...methods].filter(Boolean).join('\n\n'),
         memories: this.options.agents.memories(agent.id),

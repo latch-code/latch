@@ -139,3 +139,25 @@ it('delivers a personal procedure only to its owner through the selected Harness
   expect(run(agent({})).agentContext?.skillBodies).toBeUndefined()
   expect(run(agent({ harnessId: 'standard' })).agentContext?.instructions).not.toContain(skill.content)
 })
+
+it('resends current skills on a cold cache and retains edits made while a first turn starts', () => {
+  const saved = agent({})
+  const planner = plans(saved)
+  const delivered = planner.prepareSessionLiveSync(saved.id, 'codex', 'all')
+  saved.ownSkills = [
+    { id: '00000000-0000-4000-8000-000000000001', name: 'Triage', description: 'When a request fails', content: 'Compare baseline' },
+  ]
+  delivered('starting')
+  for (const session of ['starting', 'cold']) {
+    const pending = () => planner.peekSessionLiveSyncNote(session, saved.id, 'codex', 'all')
+    const first = pending()
+    expect(first.note?.segments.map(segment => segment.text).join(' ')).toContain('Compare baseline')
+    expect(pending().note).toEqual(first.note)
+    first.commit()
+    expect(pending().note).toBeUndefined()
+  }
+  saved.ownSkills = []
+  const removed = planner.sessionLiveSyncNote('starting', saved.id, 'codex', 'all')
+  expect(removed?.segments.map(segment => segment.text).join(' ')).toContain('当前专属技能：无')
+  expect(planner.sessionLiveSyncNote('starting', saved.id, 'codex', 'all')).toBeUndefined()
+})

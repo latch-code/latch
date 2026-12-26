@@ -1,5 +1,5 @@
 import type { GitPrComment, GitPrStatus, HandoffLocale, PrFollowOutcome, TaskDetail, TaskSummary } from '@latch-code/protocol'
-import { SESSION_PROMPT_CHARS } from '@latch-code/protocol'
+import { HANDOFF_LIMITS, SESSION_PROMPT_CHARS } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { canonicalJson, redactKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import {
@@ -34,6 +34,7 @@ const WORDS: Record<
   {
     intro: (sessionId: string | undefined) => string
     outcome: Record<HostReturnOutcome, string>
+    acceptance: (criteria: string) => string
     branch: (name: string) => string
     files: (files: number, added: number, removed: number) => string
     pr: (number: number) => string
@@ -51,6 +52,7 @@ const WORDS: Record<
       interrupted: '结果：已中断',
       unknown: '结果：已进入后续轮次，原任务结果未确认',
     },
+    acceptance: criteria => `约定验收标准：${criteria}`,
     branch: name => `分支 ${name}`,
     files: (files, added, removed) => `改动 ${files} 个文件，+${added} / -${removed} 行`,
     pr: number => `PR #${number}`,
@@ -67,6 +69,7 @@ const WORDS: Record<
       interrupted: 'Outcome: interrupted',
       unknown: 'Outcome: a later turn began before the original outcome was confirmed',
     },
+    acceptance: criteria => `Agreed acceptance (Done means): ${criteria}`,
     branch: name => `branch ${name}`,
     files: (files, added, removed) => `${files} files changed, +${added} / -${removed} lines`,
     pr: number => `PR #${number}`,
@@ -458,8 +461,16 @@ export class AgentCodeReturns {
     for (const item of this.options.handoffs.awaitingReturn()) {
       if (this.closed) return
       if (this.options.holdingReturn?.(item)) continue
-      await this.returnIfSettled(item.id, item.targetSessionId, item.returnScope, item.locale, item.startRequestId, item.batchId).catch(
-        error => this.options.log(`交接 ${item.id} 的结果没有交回，稍后再试：${error instanceof Error ? error.message : String(error)}`),
+      await this.returnIfSettled(
+        item.id,
+        item.targetSessionId,
+        item.returnScope,
+        item.locale,
+        item.startRequestId,
+        item.batchId,
+        item.acceptance,
+      ).catch(error =>
+        this.options.log(`交接 ${item.id} 的结果没有交回，稍后再试：${error instanceof Error ? error.message : String(error)}`),
       )
     }
     const { handoffs } = this.options
@@ -494,6 +505,7 @@ export class AgentCodeReturns {
     locale: HandoffLocale,
     startRequestId?: string,
     batchId?: string,
+    acceptance?: string,
   ): Promise<void> {
     let detail: TaskDetail
     try {
@@ -528,6 +540,10 @@ export class AgentCodeReturns {
     const words = WORDS[locale]
     const reply = afterStart.findLast(message => message.role === 'assistant' && message.text.trim())
     const lines = [words.outcome[outcome]]
+    if (acceptance?.trim()) {
+      const cleanAcceptance = oneLine(redactKnownSecrets(acceptance))
+      if (cleanAcceptance) lines.push(words.acceptance(cleanAcceptance))
+    }
     if (scope === 'summary-and-evidence' && boundary < 0) {
       const totals = await this.options.totals(targetSessionId).catch(() => undefined)
       const pr = this.options.pr(targetSessionId)
@@ -541,7 +557,8 @@ export class AgentCodeReturns {
       if (facts.length) lines.push(facts.join(' · '))
     }
     let text = reply ? plain(redactKnownSecrets(reply.text)).trim() : ''
-    if (text.length > REPLY_CHARS) text = `${text.slice(0, REPLY_CHARS)}\n${words.cut}`
+    const replyLimit = Math.min(REPLY_CHARS, HANDOFF_LIMITS.summaryChars - lines.join('\n').length - words.cut.length - 3)
+    if (text.length > replyLimit) text = `${text.slice(0, replyLimit)}\n${words.cut}`
     lines.push('', text || words.noReply)
     const evidence =
       scope === 'summary-and-evidence' && reply ? [{ kind: 'message' as const, messageId: reply.id, hash: sha256Hex(reply.text) }] : []

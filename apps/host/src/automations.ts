@@ -25,6 +25,7 @@ import { GENERAL_AGENT_ID, MODEL_EFFORT } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex, timedSync, type AtomicWriteFs } from '@latch-code/core/node-kit'
 import { AgentJournal } from './agent-journal.ts'
+import { RUN_ID } from './session-meta.ts'
 import type { AuditActor, AuditLog } from './audit.ts'
 import { CUSTOM_AGENT_ID, type AgentActor } from './custom-agents.ts'
 import { nextRun, scheduleSlot, scheduleSchema } from './schedule.ts'
@@ -98,12 +99,15 @@ const config = z.strictObject({
   prompt,
   schedule,
   notify: z.boolean(),
+  quietWhenIdle: z.boolean().optional(),
 })
 const runSchema = z.strictObject({
   at,
   state: z.enum(['running', 'waiting', 'completed', 'failed', 'cancelled', 'interrupted', 'unknown', 'missed', 'skipped']),
   trigger: z.enum(['schedule', 'manual']),
   sessionId: z.string().min(1).max(256).optional(),
+  quiet: z.literal(true).optional(),
+  quietRunId: z.string().regex(RUN_ID).optional(),
 })
 const automation = config.extend({
   id,
@@ -177,6 +181,7 @@ const resultSchema = z.strictObject({
         .optional(),
     })
     .optional(),
+  quiet: z.literal(true).optional(),
   contentRemoved: z.literal(true).optional(),
 })
 const stateSchema = z
@@ -211,6 +216,7 @@ const patchSchema = z.strictObject({
   prompt: prompt.optional(),
   schedule: schedule.optional(),
   notify: z.boolean().optional(),
+  quietWhenIdle: z.boolean().optional(),
   requestId: rid,
   baseRevision: revision,
 })
@@ -273,6 +279,9 @@ function forget(results: ScheduleResult[], ids: ReadonlySet<string>): boolean {
   return changed
 }
 
+export const QUIET_PATROL_MARKER = '[LATCH_QUIET_OK]'
+const QUIET_PATROL_CONTRACT = `\n\n[静默巡检契约]\n如果本次检查一切正常、没有改动任何文件且无需用户处理，请在简短核对结论末尾单独附上 ${QUIET_PATROL_MARKER}；一旦发现异常、风险、待办或改动了文件，切勿附上该标记，正常完整汇报。`
+
 /** What the Host reads of a settled run for its result card: where it goes, and what it says. */
 export interface ResultContent {
   /** The owner's current topic when the run settled; absent when it had none. */
@@ -282,6 +291,7 @@ export interface ResultContent {
   files?: ScheduleResultFile[]
   filesMore?: number
   failure?: { reason: string; code?: string }
+  quiet?: true
 }
 /** A run that settled, for the Host to read its result card from. */
 export interface SettledRun {
@@ -289,6 +299,7 @@ export interface SettledRun {
   owner: string
   automationId: string
   outcome: ScheduleResultOutcome
+  quietWhenIdle?: boolean
   sessionId?: string
   detail?: TaskDetail
   /** Why a start was refused, when it never became a session. */
@@ -406,6 +417,20 @@ export class Automations {
 
   list(): Automation[] {
     return this.journal.read().rows.map(item => item.automation)
+  }
+  summaries(): AutomationSummary[] {
+    // Project before cloning so snapshots never copy prompts, receipts or cards.
+    return this.journal.read(state =>
+      state.rows.map(({ automation, runs }) => {
+        const summary = automationSummary(automation)
+        for (const run of runs) {
+          if (!run.quiet || !run.sessionId || run.sessionId === automation.lastRun?.sessionId) continue
+          summary.quietRuns ??= []
+          summary.quietRuns.push({ sessionId: run.sessionId, ...(run.quietRunId ? { runId: run.quietRunId } : {}) })
+        }
+        return summary
+      }),
+    )
   }
   get(key: string): Automation {
     return this.find(this.journal.read(), key).automation
@@ -1022,11 +1047,12 @@ export class Automations {
     const key = item.automation.id
     try {
       authorize()
+      const effectivePrompt = item.automation.quietWhenIdle ? `${item.automation.prompt}${QUIET_PATROL_CONTRACT}` : item.automation.prompt
       const created = await this.options.start({
         requestId,
         automationId: key,
         title: item.automation.name,
-        prompt: item.automation.prompt,
+        prompt: effectivePrompt,
         ...(item.automation.projectId ? { projectId: item.automation.projectId } : {}),
         plan,
         authorize,
@@ -1111,7 +1137,10 @@ export class Automations {
     await this.journal.change(attempt.requestId, 'settled', draft => {
       const target = this.find(draft, key)
       if (target.attempt?.requestId !== attempt.requestId) return { value: false, changed: false }
-      this.update(target, { state: outcome ?? 'unknown' })
+      this.update(target, {
+        state: outcome ?? 'unknown',
+        ...(card?.quiet ? { quiet: true, ...(detail?.summary.runId ? { quietRunId: detail.summary.runId } : {}) } : {}),
+      })
       delete target.attempt
       if (detail && (outcome === 'interrupted' || !outcome)) this.pause(target, 'unknown-outcome')
       else this.rest(target)
@@ -1138,7 +1167,13 @@ export class Automations {
     const owner = item.automation.customAgentId ?? GENERAL_AGENT_ID
     let content: ResultContent = {}
     try {
-      content = await read({ owner, automationId: item.automation.id, outcome, ...run })
+      content = await read({
+        owner,
+        automationId: item.automation.id,
+        outcome,
+        ...(item.automation.quietWhenIdle ? { quietWhenIdle: true } : {}),
+        ...run,
+      })
     } catch {
       // The card still says how the run ended and links to it.
     }
@@ -1333,6 +1368,7 @@ export class Automations {
       customAgentId: definition.customAgentId ?? null,
       projectId: definition.projectId ?? null,
       prompt: definition.prompt,
+      ...(definition.quietWhenIdle ? { quietWhenIdle: true } : {}),
       plan: plan.basis,
     })
   }

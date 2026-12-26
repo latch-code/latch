@@ -11,6 +11,7 @@ import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 const COPY = defineCopy(
   {
     scheduled: '定时',
+    quietOk: '巡检正常 · 未打扰',
     runDeleted: '运行的会话已删除',
     collapse: '收起',
     expand: '展开',
@@ -25,6 +26,7 @@ const COPY = defineCopy(
   },
   {
     scheduled: 'Scheduled',
+    quietOk: 'All clear · quiet',
     runDeleted: 'The run’s session was deleted',
     collapse: 'Show less',
     expand: 'Show more',
@@ -76,7 +78,7 @@ export function ResultCard({
           <VisibleText text={result.name} />
         </span>
         <time dateTime={result.at}>{whenWords(result.at)}</time>
-        <StatusWord tone={outcome.tone}>{outcome.word}</StatusWord>
+        <StatusWord tone={result.quiet ? 'neutral' : outcome.tone}>{result.quiet ? COPY.quietOk : outcome.word}</StatusWord>
       </header>
       <div className="schedule-result-body">
         {result.contentRemoved ? (

@@ -93,6 +93,9 @@ const COPY = defineCopy(
     newSessionEach: '每次都是新会话',
     newSessionDetail: '每次运行开一个新会话，把这段作为第一条消息发出，不带上一次的对话；运行在每个审批处停下等你。附加文件尚未实现。',
     notify: '结果出来时通知我',
+    quietWhenIdle: '无异常时不打扰',
+    quietWhenIdleDetail: '巡检一切正常且未改动文件时静默记入运行记录，不发完成通知、不刷屏对话流',
+    quietOk: '巡检正常 · 未打扰',
     cancel: '取消',
     save: '保存',
     saveDisabled: '保存为关闭',
@@ -164,6 +167,9 @@ const COPY = defineCopy(
     newSessionDetail:
       'Each run starts a fresh session with these instructions as its first message. The run pauses for every approval. File attachments are not implemented yet.',
     notify: 'Notify me when the result is ready',
+    quietWhenIdle: 'Quiet when all clear',
+    quietWhenIdleDetail: 'When a check finds no issues and changes no files, record it quietly without notifications or result card noise',
+    quietOk: 'All clear · quiet',
     cancel: 'Cancel',
     save: 'Save',
     saveDisabled: 'Save as disabled',
@@ -396,6 +402,15 @@ function ScheduleForm({
           set({ notify })
         }}
       />
+      <SwitchRow
+        title={COPY.quietWhenIdle}
+        description={COPY.quietWhenIdleDetail}
+        checked={draft.quietWhenIdle}
+        disabled={locked}
+        onCheckedChange={quietWhenIdle => {
+          set({ quietWhenIdle })
+        }}
+      />
       <WriteNotice state={state} onRetry={() => void writes.retry()} onReload={onReload} />
       <div className="agent-form-actions">
         {problem && !locked && <span className="agent-form-problem">{problem}</span>}
@@ -431,19 +446,21 @@ function RunRow({ run, onOpen }: { run: AutomationRun; onOpen: (id: string) => v
       ) : (
         <StatusWord
           tone={
-            run.state === 'running'
-              ? 'running'
-              : run.state === 'waiting'
-                ? 'waiting'
-                : run.state === 'completed'
-                  ? 'done'
-                  : run.state === 'failed'
-                    ? 'failed'
-                    : run.state === 'unknown'
-                      ? 'warn'
-                      : 'neutral'
+            run.quiet
+              ? 'neutral'
+              : run.state === 'running'
+                ? 'running'
+                : run.state === 'waiting'
+                  ? 'waiting'
+                  : run.state === 'completed'
+                    ? 'done'
+                    : run.state === 'failed'
+                      ? 'failed'
+                      : run.state === 'unknown'
+                        ? 'warn'
+                        : 'neutral'
           }>
-          {RUN_WORDS[run.state]}
+          {run.quiet ? COPY.quietOk : RUN_WORDS[run.state]}
         </StatusWord>
       )}
     </>
@@ -527,7 +544,9 @@ function ScheduleCard({
           <span className="agent-schedule-meta">
             {scheduleWords(automation.schedule)}
             {automation.nextRunAt && on ? ` · ${COPY.next(whenWords(automation.nextRunAt))}` : ''}
-            {automation.lastRun ? ` · ${COPY.last(whenWords(automation.lastRun.at), RUN_WORDS[automation.lastRun.state])}` : ''}
+            {automation.lastRun
+              ? ` · ${COPY.last(whenWords(automation.lastRun.at), automation.lastRun.quiet ? COPY.quietOk : RUN_WORDS[automation.lastRun.state])}`
+              : ''}
           </span>
           {!expanded && change && <StatusWord tone={change.recovered ? 'done' : 'failed'}>{change.text}</StatusWord>}
           {nextThere && <span className="agent-schedule-meta">{COPY.nextThere(nextThere)}</span>}

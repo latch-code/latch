@@ -110,11 +110,12 @@ describe('the words a newcomer from chat bots brings', () => {
     expect(title.getAttribute('aria-expanded')).toBe('false')
     // The rows are not drawn until the card is opened.
     expect(words(container)).toEqual([])
-    expect(button(container, '知道了')).toBeDefined()
+    expect(button(container, '知道了')).toBeUndefined()
     act(() => {
       title.click()
     })
     expect(title.getAttribute('aria-expanded')).toBe('true')
+    expect(button(container, '知道了')).toBeDefined()
     expect(words(container)).toHaveLength(6)
   })
 })

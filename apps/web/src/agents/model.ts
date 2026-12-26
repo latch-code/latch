@@ -2,6 +2,7 @@ import {
   LADDER_MODE,
   consultationScope,
   type AgentAvatar,
+  type AgentPersona,
   type AgentWakeOn,
   type AutomationSummary,
   type AppSnapshot,
@@ -209,10 +210,23 @@ function consultationPatch(scope: ConsultationScope) {
   return { canConsultAgents: true, canConsultLocalAgents: false, canConsultDeepSeek: scope === 'legacy-dsh' }
 }
 
+export function cleanPersona(persona: AgentPersona | null | undefined): AgentPersona | undefined {
+  if (!persona) return undefined
+  const voice = persona.voice?.replaceAll('\n', ' ').trim()
+  const boundaries = persona.boundaries?.trim()
+  const next: AgentPersona = {
+    ...(persona.style ? { style: persona.style } : {}),
+    ...(voice ? { voice } : {}),
+    ...(boundaries ? { boundaries } : {}),
+  }
+  return Object.keys(next).length > 0 ? next : undefined
+}
+
 /** What the form edits. */
 export interface AgentDraft {
   name: string
   description: string
+  persona?: AgentPersona | undefined
   instructions: string
   harnessId: string
   mode: TaskMode
@@ -240,9 +254,11 @@ export interface AgentDraft {
 
 export function draftOf(agent: CustomAgentDetail['agent']): AgentDraft {
   const wakeOn = orderedWake(agent.wakeOn)
+  const persona = cleanPersona(agent.persona)
   return {
     name: agent.name,
     description: agent.description,
+    ...(persona ? { persona } : {}),
     instructions: agent.instructions,
     harnessId: agent.harnessId,
     mode: agent.mode,
@@ -268,12 +284,14 @@ export function draftOf(agent: CustomAgentDetail['agent']): AgentDraft {
 /** A draft as the Host takes it: explicit model intent stays for route validation, with a mode the Harness has. */
 export function normalizedDraft(catalog: HostCatalog | undefined, draft: AgentDraft): AgentDraft {
   const harness = catalog?.harnesses.find(item => item.id === draft.harnessId)
-  const { model, ...rest } = draft
+  const { model, persona: rawPersona, ...rest } = draft
+  const persona = cleanPersona(rawPersona)
   const mode = harness && !harness.modes.includes(draft.mode) ? (harness.modes[0] ?? draft.mode) : draft.mode
   return {
     ...rest,
     name: draft.name.trim(),
     description: draft.description.trim(),
+    ...(persona ? { persona } : {}),
     mode,
     ...(model ? { model } : {}),
   }
@@ -362,7 +380,9 @@ function dispatchValues({ dispatchPreferences: prefs }: AgentDraft) {
 }
 
 function sameField(field: keyof AgentDraft, a: AgentDraft, b: AgentDraft) {
-  return field === 'dispatchPreferences' ? same(dispatchValues(a), dispatchValues(b)) : same(a[field], b[field])
+  if (field === 'dispatchPreferences') return same(dispatchValues(a), dispatchValues(b))
+  if (field === 'persona') return same(cleanPersona(a.persona), cleanPersona(b.persona))
+  return same(a[field], b[field])
 }
 
 /** Only what changed, with `null` for what was cleared, against the revision the form was opened on. */
@@ -370,6 +390,7 @@ export function patchOf(base: AgentDraft, next: AgentDraft): Omit<CustomAgentPat
   const patch: Omit<CustomAgentPatch, 'requestId' | 'baseRevision'> = {}
   if (base.name !== next.name) patch.name = next.name
   if (base.description !== next.description) patch.description = next.description
+  if (!sameField('persona', base, next)) patch.persona = cleanPersona(next.persona) ?? null
   if (base.instructions !== next.instructions) patch.instructions = next.instructions
   if (base.harnessId !== next.harnessId) patch.harnessId = next.harnessId
   if (base.consultation !== next.consultation) Object.assign(patch, consultationPatch(next.consultation ?? 'off'))
@@ -399,6 +420,7 @@ export function patchOf(base: AgentDraft, next: AgentDraft): Omit<CustomAgentPat
 const DRAFT_FIELDS = [
   'name',
   'description',
+  'persona',
   'instructions',
   'harnessId',
   'mode',

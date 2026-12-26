@@ -12,7 +12,7 @@
 - **Cordis 闸门与两类租约**：升级 `cordis` 前必须用 `tests/registry.test.ts` 验证逆序清理、异常汇总与热替换。运行租约经 `retire()` 禁新并等在途释放后清理；长连接传输租约必须先置失效并主动触发关闭，再等真实 `release` 卸载，不能变成无法停用的永久租约。
 - **轻量 `./node-kit` 与安全编码**：`src/node-kit/` 会被 Vite 经 Node 类型剥离直接加载，绝不能拉入注册表或 `cordis`。新增秘密格式同步补充 `redactSecrets` 与 `containsSecret`；改 `canonicalJson` 须同步共享安全编码清单。
 - **回合快照隔离与风险兜底**：技能与 `pluginIds` 在回合租约中复制固定（带 `expectedRevisions` 时同步核对 Provider 与插件修订），热替换不影响已开始的回合；Agent 指令与记忆仅当轮内存传递、不落历史，带 `personal` 的旧会话拒发新轮（409 `session-read-only`）。未分级工具与分级抛错一律按 R2 兜底；附件只存引用，仅对声明 `vision` 的模型按需读字节传图，不写 base64 进快照。
-- **工作区复验与受限工具**：会话创建时冻结项目文件夹，每次输入与审批前重验否则报 409 `workspace-changed`。记忆/定时提议在接触外部输入、R2 或无人值守时标 `external`；`teamPlanning` 只暴露 `propose_todos`，`teamFileEdits` 逐次复核 Host 授权只放行指定 R1 文件工具。
+- **工作区复验与受限工具**：会话创建时冻结项目文件夹，每次输入与审批前重验否则报 409 `workspace-changed`。记忆、定时和技能提议在接触外部输入、R2 或无人值守时标 `external`；`teamPlanning` 只暴露 `propose_todos`，`teamFileEdits` 逐次复核 Host 授权只放行指定 R1 文件工具。
 
 ## 按需参考
 

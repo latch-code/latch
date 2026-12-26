@@ -58,7 +58,7 @@ export interface AgentWrite {
   /** What on the page it belongs to, such as `agent`, `memory:<id>` or `memory:new`. */
   key: string
   path: string
-  method: 'POST' | 'PATCH' | 'DELETE'
+  method: 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   body: Record<string, unknown> & { requestId: string }
 }
 

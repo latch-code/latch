@@ -1,6 +1,17 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { fillDraft, firstSteps, firstStepsTitle, openingActions, reachRows, type OpeningInput } from '../src/agents/opening.ts'
+import {
+  colleagueGreeting,
+  fillDraft,
+  inOpeningDraft,
+  firstSteps,
+  firstStepsTitle,
+  openingActions,
+  openingChoices,
+  reachRows,
+  templateWelcome,
+  type OpeningInput,
+} from '../src/agents/opening.ts'
 import { helperLine } from '../src/agents/AgentsSpaceList.tsx'
 import { findAgentTemplate, templateForDuty } from '../src/agents/templates.ts'
 import { currentLocale, setLocale } from '../src/core/i18n.ts'
@@ -50,6 +61,49 @@ describe('an Agent speaks first', () => {
     })
   })
 
+  it('avoids claiming a paused schedule will run, and can still explain its previous run', () => {
+    const input = { ...base, abilities: ['schedule'] as const, canAutomate: true }
+    const paused = { name: '周报', enabled: false }
+    expect(openingActions({ ...input, schedules: [paused] }).map(item => item.id)).toEqual(['duty', 'remember', 'steps'])
+    expect(openingActions({ ...input, schedules: [paused, { name: '晨报', enabled: true }] })[0]?.label).toBe('「晨报」要做什么')
+    expect(
+      openingActions({
+        ...input,
+        schedules: [{ ...paused, lastRun: { at: '2026-11-17T09:00:00.000Z', state: 'completed', trigger: 'schedule' } }],
+      })[0]?.id,
+    ).toBe('schedule-last')
+  })
+
+  it('keeps contextual drafts in reach without duplicating the task list', () => {
+    const tasks = openingActions(base)
+    const room = { id: 'room:one', label: '看看群里讨论', text: '回顾群聊' }
+    const presets = [
+      { id: 'preset:one', label: '评审', text: '组织评审' },
+      { id: 'preset:two', label: '调研', text: '调研' },
+    ]
+    expect(openingChoices(tasks, undefined, [])).toEqual({ first: tasks, rest: [] })
+    const { first, rest } = openingChoices(tasks, room, presets)
+    expect(first.map(item => item.id)).toEqual(['room:one', 'duty', 'preset:one'])
+    expect(rest.map(item => item.id)).toEqual(['remember', 'steps', 'preset:two'])
+    expect(fillDraft('已有草稿', first[0]!.text)).toBe('已有草稿\n回顾群聊')
+  })
+
+  it('avoids repeating a verbatim starter in the introduction, preserving custom role and voice copy', () => {
+    const tasks = openingActions(base)
+    expect(colleagueGreeting('小林', base.description, tasks)).toBe('我是 小林。想从哪件事开始？')
+    expect(colleagueGreeting('小林', base.description, tasks.slice(1))).toContain(base.description)
+    expect(colleagueGreeting('小林', '代码评审搭档', tasks)).toBe('我是 小林，你的代码评审搭档。')
+  })
+
+  it('keeps a suggested draft marked once even after adding a second suggestion or editing its ending', () => {
+    const example = 'Remember: '
+    const combined = fillDraft(fillDraft('', example), 'Plan the next step')
+    expect(inOpeningDraft(combined, example)).toBe(true)
+    expect(fillDraft(combined, example)).toBe(combined)
+    expect(inOpeningDraft('Plan the next step', example)).toBe(false)
+    expect(inOpeningDraft('', '')).toBe(false)
+  })
+
   it('fills an English draft when the visible suggestion is in English', () => {
     const previous = currentLocale()
     try {
@@ -85,6 +139,7 @@ describe('a new Agent’s first day', () => {
 
   it('leads with the first step of the template its duty line still names, and still only fills the input', () => {
     const template = findAgentTemplate('pr-review')!
+    expect(templateWelcome(template.id)).toMatchObject({ question: '这次要审哪个 PR？', hint: expect.stringContaining('把改动贴给我') })
     expect(templateForDuty(template.description)?.id).toBe('pr-review')
     expect(templateForDuty(`  ${template.description} `)?.id).toBe('pr-review')
     // An edited duty, or none, names no template.
@@ -119,6 +174,7 @@ describe('a new Agent’s first day', () => {
       expect(templateForDuty(zh)).toBeUndefined()
       const template = templateForDuty(findAgentTemplate('research')!.description)
       expect(template?.firstStepLabel).toBe('Research a topic with trade-offs')
+      expect(templateWelcome('research').question).toBe('What would you like to find out?')
     } finally {
       setLocale(previous)
     }

@@ -41,6 +41,7 @@ const COPY = defineCopy(
     chooseHarness: '先选 Harness',
     newWorktree: '新工作树里没有选定的文件版本：去掉文件，或改用当前文件夹',
     requirementsLimit: (value1: string | number) => `要求最多 ${value1} KB`,
+    acceptanceLimit: (value1: string | number) => `验收标准最多 ${value1} 字`,
     selectionLimit: (value1: string | number) => `选中的文字合计最多 ${value1} KB`,
     unknown: (computer: string) => `已发出，${computer} 没有回答；重试不会多建一个会话。`,
     failed: '没有交接，请重试。',
@@ -79,6 +80,7 @@ const COPY = defineCopy(
     chooseHarness: 'Choose a Harness first',
     newWorktree: "The new worktree doesn't have the selected file versions. Remove the files or use the current folder.",
     requirementsLimit: (value1: string | number) => `Requirements can be up to ${value1} KB`,
+    acceptanceLimit: (value1: string | number) => `Acceptance criteria can be up to ${value1} characters`,
     selectionLimit: (value1: string | number) => `Selected text can total up to ${value1} KB`,
     unknown: (computer: string) => `No answer from ${computer}. Retrying won't create a duplicate session.`,
     failed: 'Handoff failed. Try again.',
@@ -271,6 +273,7 @@ export interface HandoffForm {
       }
     | { kind: 'session'; sessionId?: string }
   requirements: string
+  acceptance?: string
   decisions: string[]
   returnScope: HandoffReturnScope
 }
@@ -285,6 +288,8 @@ export function formProblem(form: HandoffForm, chips: readonly MaterialChip[]): 
   if (form.target.kind === 'new-session' && form.target.worktree && chips.some(chip => chip.kind === 'file')) return COPY.newWorktree
   if (utf8Bytes(form.requirements) > HANDOFF_LIMITS.requirementsBytes)
     return COPY.requirementsLimit(formatNumber(HANDOFF_LIMITS.requirementsBytes / 1024))
+  if (form.acceptance && [...form.acceptance.trim()].length > HANDOFF_LIMITS.acceptanceChars)
+    return COPY.acceptanceLimit(formatNumber(HANDOFF_LIMITS.acceptanceChars))
   const text = chips.reduce((sum, chip) => sum + (chip.kind === 'text' ? utf8Bytes(chip.text) : 0), 0)
   if (text > HANDOFF_LIMITS.materialBytes) return COPY.selectionLimit(formatNumber(HANDOFF_LIMITS.materialBytes / 1024))
   return undefined
@@ -310,6 +315,7 @@ export function createBody(requestId: string, sourceSessionId: string, form: Han
     target,
     materials,
     requirements: form.requirements.trim(),
+    ...(form.acceptance?.trim() ? { acceptance: form.acceptance.trim() } : {}),
     decisions,
     returnScope: form.returnScope,
     locale: 'zh-CN',
@@ -328,6 +334,7 @@ export function retryBody(handoff: Handoff, requestId = handoff.requestId): Hand
     target: handoff.target,
     materials: handoff.materials,
     requirements: handoff.requirements,
+    ...(handoff.acceptance ? { acceptance: handoff.acceptance } : {}),
     decisions: handoff.decisions,
     returnScope: handoff.returnScope,
     locale: handoff.locale,

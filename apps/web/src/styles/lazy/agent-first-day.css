@@ -1,0 +1,310 @@
+@layer app.feature {
+  /* A role is a preview of a real starting task. The title stays visible even without hover. */
+  .agents-first-task.agents-no-agents {
+    max-width: min(100%, 44rem);
+  }
+  .agents-no-agents + .bot-words {
+    width: min(100%, 44rem);
+    margin-inline: auto;
+  }
+  .agents-more-templates.ui-button {
+    justify-self: start;
+    color: var(--ink-2);
+    min-height: max(36px, var(--touch));
+  }
+  .agents-more-templates[aria-expanded='true'] > .ui-icon {
+    transform: rotate(180deg);
+  }
+  .agents-onboard-heading,
+  .agents-no-agents .agents-onboard-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-16);
+    width: 100%;
+  }
+  .agents-no-agents .agents-onboard-actions {
+    justify-content: space-between;
+    gap: var(--sp-8);
+  }
+  .agents-onboard-templates .agents-onboard-pills {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .agents-onboard-pills > li {
+    border-bottom: 1px solid var(--line);
+  }
+  .agents-onboard-pills .agents-onboard-pill {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    width: 100%;
+    gap: var(--sp-12);
+    padding: var(--sp-12) var(--sp-8);
+    border: 0;
+    border-radius: var(--r-8);
+    background: transparent;
+    text-align: start;
+    color: var(--muted);
+  }
+  .agents-onboard-example {
+    color: var(--ink);
+    font-size: var(--fs-prose);
+    line-height: var(--lh-prose);
+    overflow-wrap: anywhere;
+  }
+  .agents-onboard-role {
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    font-weight: 400;
+  }
+  .agents-home .bot-words,
+  .agents-page[data-view='new'] .bot-words {
+    border: 0;
+    background: transparent;
+    padding: 0;
+  }
+  .bot-words .bot-words-head .ui-fold-header {
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    color: var(--muted);
+  }
+  .helper-create[data-template] .helper-who-fields {
+    align-items: start;
+  }
+  .helper-who-duty textarea {
+    field-sizing: content;
+    min-height: max(32px, var(--touch));
+    padding-block: var(--sp-6);
+  }
+  .helper-create[data-template] .helper-step-body {
+    gap: var(--sp-16);
+  }
+  .helper-create .helper-template-bar[data-applied],
+  .helper-create .helper-defaults-bar {
+    padding-inline: 0;
+    border-radius: 0;
+    border: 0;
+    background: transparent;
+  }
+  .helper-create .helper-template-bar[data-applied] {
+    border-bottom: 1px solid var(--line);
+  }
+  .helper-cards-frame[data-single] {
+    padding: 0;
+    background: transparent;
+    border: 0;
+  }
+  .helper-cards-frame[data-single] .helper-cards.is-selectable {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .helper-cards-frame[data-single] .helper-cards.is-selectable .helper-card[data-selected] {
+    border-color: var(--line);
+    box-shadow: none;
+  }
+  .helper-template-details,
+  .helper-template-edit {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-12);
+    min-width: 0;
+  }
+  .helper-create .helper-defaults-bar {
+    border-block: 1px solid var(--line);
+    padding-block: var(--sp-12);
+    display: grid;
+    gap: var(--sp-8);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
+  }
+  .helper-review-scope,
+  .helper-create .helper-defaults-pills {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-6) var(--sp-16);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .helper-create .helper-defaults-pills {
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption-para);
+  }
+  .helper-create .helper-step-actions {
+    flex-wrap: wrap;
+  }
+  /* The disclosure grows below a stable opening. Neither its height nor a scrollbar should move the toggle. */
+  .agent-chat-main .agent-chat-body:has(> .agent-opening) {
+    container-type: size;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    align-items: start;
+    padding-block: var(--sp-16);
+    scrollbar-gutter: stable both-edges;
+  }
+  .agent-chat-body > .agent-opening {
+    gap: 0;
+    max-width: min(560px, var(--content-width));
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .agent-opening .agent-opening-turn {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    align-content: end;
+    gap: var(--sp-16);
+  }
+  .agent-opening:only-child .agent-opening-turn {
+    min-height: calc(100cqh - min(16cqh, 96px));
+  }
+  .agent-opening .agent-opening-greeting {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+    padding: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    text-align: center;
+    text-wrap: balance;
+  }
+  .agent-opening .agent-opening-greeting-lead {
+    font-size: var(--fs-hero);
+    line-height: var(--lh-hero);
+    font-weight: 600;
+  }
+  .agent-opening .agent-opening-greeting-sub {
+    font-size: var(--fs-prose);
+    line-height: var(--lh-prose);
+    color: var(--muted);
+  }
+  .agent-opening .agent-opening-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+    gap: 0;
+    min-width: 0;
+  }
+  .agent-opening-turn > .agent-opening-actions {
+    margin-block-start: var(--sp-12);
+    padding: var(--sp-4);
+    background: var(--raised);
+    border: 1px solid var(--line);
+    border-radius: var(--r-16);
+  }
+  .agent-opening .agent-opening-action.ui-button {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    min-width: 0;
+    min-height: 52px;
+    height: auto;
+    gap: var(--sp-12);
+    padding: var(--sp-10) var(--sp-16);
+    border-radius: var(--r-12);
+    font-size: var(--fs-prose);
+    line-height: var(--lh-prose);
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .agent-opening-action + .agent-opening-action::after {
+    position: absolute;
+    inset: 0 var(--sp-16) auto;
+    height: 1px;
+    background: var(--line);
+    content: '';
+  }
+  .agent-opening-more-body .agent-opening-action.ui-button {
+    min-height: 44px;
+    padding-inline: var(--sp-8);
+  }
+  .agent-opening-action > svg {
+    color: var(--muted);
+  }
+  .agent-opening-action:is(:hover, :focus-visible) > svg {
+    color: var(--ink);
+  }
+  .agent-opening .agent-opening-more {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-8);
+    padding: 0 var(--sp-4);
+    margin-top: calc(-1 * var(--sp-8));
+  }
+  .agent-opening-caption {
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    text-align: end;
+  }
+  .agent-opening-more > .ui-fold-header {
+    width: fit-content;
+    min-height: max(32px, var(--touch));
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+  }
+  .agent-opening .agent-opening-room-chip span {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  @media (min-width: 600px) {
+    .helper-create[data-template] .helper-who-fields {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+    }
+  }
+  @media (max-width: 599.98px) {
+    .agents-onboard-heading {
+      gap: var(--sp-12);
+    }
+    .agents-no-agents .agents-onboard-heading h2 {
+      text-wrap: balance;
+      font-size: var(--fs-hero);
+      line-height: var(--lh-hero);
+    }
+    .agents-more-templates.ui-button,
+    .agents-onboard-actions > .ui-button {
+      min-height: max(44px, var(--touch));
+    }
+    .agents-onboard-pills .agents-onboard-pill {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      gap: var(--sp-2) var(--sp-10);
+      padding-block: var(--sp-10);
+    }
+    .agents-onboard-pill > .agent-avatar {
+      grid-row: 1 / span 2;
+    }
+    .agents-onboard-role {
+      grid-column: 2;
+    }
+    .agents-onboard-pill > :last-child {
+      grid-row: 1 / span 2;
+      grid-column: 3;
+    }
+    .helper-create[data-template] .helper-step-actions {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+    .helper-create[data-template] .helper-step-actions > .agent-form-spacer {
+      display: none;
+    }
+    .helper-create[data-template] .helper-step-actions > .ui-button:last-child {
+      grid-column: 1 / -1;
+    }
+    .helper-create[data-template] .helper-step-actions > .ui-button {
+      min-height: max(44px, var(--touch));
+      height: auto;
+      white-space: normal;
+    }
+    .agent-opening .agent-opening-action.ui-button {
+      padding-inline: var(--sp-12);
+    }
+    .agent-opening .agent-opening-room-chip,
+    .agent-opening-more > .ui-fold-header {
+      min-height: max(44px, var(--touch));
+    }
+  }
+}

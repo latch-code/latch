@@ -246,12 +246,6 @@
   .agent-rooms-empty-row {
     padding: var(--sp-2) var(--sp-6);
   }
-  .agents-roster-head-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-6);
-    margin-left: auto;
-  }
 
   /* ---- Room layout shell (aligned 1:1 with Code session canvas, palette & backdrop) ---- */
   .agent-room-shell {

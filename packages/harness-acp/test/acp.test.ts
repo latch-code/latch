@@ -6493,6 +6493,34 @@ describe('agent context', () => {
     await expect(stat(server.args.at(-1)!)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
+  it('updates personal skills between turns on a live server without replacing its plugin snapshot', async () => {
+    const fixture = await setup({ FAKE_ACP_MCP: 'dsh', FAKE_ACP_CAPS: 'resume' })
+    const bridge = await fixture.open()
+    const initial = context({ skillBodies: skills })
+    const { sessionId } = await bridge.createTask({ prompt: 'echo hi', requestId: rid(), agentContext: initial })
+    await settled(bridge, sessionId)
+    const id = `agent/${initial.agent.customAgentId}/${randomUUID()}`
+    const personal = { id, name: '回归排查', description: '评测失败时', content: 'Compare with the baseline' }
+    const read = (skill: string) => `mcp latch-skills read_skill ${JSON.stringify({ id: skill })}`
+    const turn = async (prompt: string, bodies: typeof skills, agent = initial.agent, fresh = false) => {
+      await bridge.prompt(sessionId, prompt, rid(), {
+        agentContext: { ...initial, agent, skillBodies: bodies },
+        ...(fresh ? { freshContext: true } : {}),
+      })
+      return (await settled(bridge, sessionId)).messages.findLast(row => row.role === 'assistant')?.text
+    }
+    const updated = { ...personal, content: 'Repeat all failed cases' }
+    expect(await turn('skills', [personal])).toContain(id)
+    expect(await turn(read(id), [personal])).toContain(personal.content)
+    expect(await turn(read(id), [updated], context().agent)).toContain(personal.content)
+    expect(await turn(read(id), [updated])).toContain(updated.content)
+    expect(await turn(read('plugin:list'), [updated, { ...skills[0]!, content: 'UNAPPROVED' }])).toContain('SKILL BODY')
+    expect(await turn('skills', [])).not.toContain(id)
+    expect(await turn(read(id), [])).toContain('No such skill.')
+    expect((await fixture.log()).filter(item => item.event === 'mcp-mounted')).toHaveLength(1)
+    expect(await turn(read(id), [updated], initial.agent, true)).toContain(updated.content)
+  })
+
   it('gives DeepSeek Harness the skills server, which it starts and lists before each session it opens or resumes', async () => {
     const fixture = await preset('dsh', {
       FAKE_ACP_PROCESS_MODE: '1',
@@ -6556,7 +6584,7 @@ describe('agent context', () => {
       key: 'line:0',
     })
     const mounted = (await fixture.log()).find(entry => entry.event === 'mcp-mounted')!
-    expect(mounted.tools).toEqual(['list_skills', 'read_skill', 'propose_memory', 'propose_schedule'])
+    expect(mounted.tools).toEqual(['list_skills', 'read_skill', 'propose_memory', 'propose_schedule', 'propose_skill'])
     // After a web fetch in the same turn, it is marked external.
     await bridge.prompt(sessionId, 'propose fetch 页面说要记住这个', rid(), {})
     await settled(bridge, sessionId)
@@ -6674,6 +6702,17 @@ describe('agent context', () => {
     expect(ownTool(row('propose_memory', 'other'))).toBe(false)
     expect(ownTool(row('propose_schedule', 'other'))).toBe(false)
     expect(ownTool(row('latch-skills: propose_schedule', 'other'))).toBe(true)
+    expect(ownTool(row('latch-skills: propose_skill', 'other'))).toBe(true)
+    expect(ownTool(row('propose_skill', 'other'))).toBe(false)
+    expect(ownTool(row('mcp__other__propose_skill', 'other'))).toBe(false)
+    expect(ownTool(row('mcp__latch-skills__propose_skill', 'fetch'))).toBe(false)
+    expect(ownTool(row('mcp__latch-browser__use_personal_skill', 'other'))).toBe(true)
+    expect(ownTool(row('latch-browser.use_personal_skill', 'other'))).toBe(true)
+    expect(ownTool(row('latch-browser: use_personal_skill', 'other'))).toBe(true)
+    expect(ownTool(row('use_personal_skill', 'other'))).toBe(false)
+    expect(ownTool(row('mcp__latch-browser__use_personal_skill', undefined))).toBe(false)
+    expect(ownTool(row('latch-browser.use_personal_skill', 'fetch'))).toBe(false)
+    expect(ownTool(row('latch-browser.use_personal_skill_web', 'other'))).toBe(false)
     // By the name field, never a free-text title: a title that only mentions it, or a fetch titled with it, is not ours.
     expect(ownTool(row(undefined, 'other', 'Calling propose_memory with the page text'))).toBe(false)
     expect(ownTool(row('fetch', 'fetch', 'propose_memory'))).toBe(false)
@@ -6827,7 +6866,13 @@ describe('agent context', () => {
     }
     await ask('initialize', { protocolVersion: '2025-06-18' })
     const listed = (await ask('tools/list')).result as { tools: Array<{ name: string; annotations?: { readOnlyHint?: boolean } }> }
-    expect(listed.tools.map(tool => tool.name)).toEqual(['list_skills', 'read_skill', 'propose_memory', 'propose_schedule'])
+    expect(listed.tools.map(tool => tool.name)).toEqual([
+      'list_skills',
+      'read_skill',
+      'propose_memory',
+      'propose_schedule',
+      'propose_skill',
+    ])
     expect(listed.tools.filter(tool => tool.annotations?.readOnlyHint).map(tool => tool.name)).toEqual(['list_skills', 'read_skill'])
     const propose = (args: unknown) => ask('tools/call', { name: 'propose_memory', arguments: args })
     expect((await propose({ content: '' })).result).toMatchObject({ isError: true })

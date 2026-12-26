@@ -120,7 +120,7 @@ it('opens an Agent profile from the header with mouse, keyboard, and touch, incl
         return { x, y }
       })
     }
-    const hint = page.getByRole('tooltip', { name: '查看记忆、资料库和设置', exact: true })
+    const hint = page.getByRole('tooltip', { name: '查看记忆、技能记录、资料库和设置', exact: true })
     await reachable(trigger(page, name))
     const firstArrow = await arrowPoint(page, name)
     await page.mouse.move(firstArrow.x, firstArrow.y)
@@ -197,7 +197,7 @@ it('opens an Agent profile from the header with mouse, keyboard, and touch, incl
         await arrowPoint(narrow, name)
         await noHorizontalOverflow(narrow)
         await narrow.mouse.move(0, 0)
-        await narrow.getByRole('tooltip', { name: '查看记忆、资料库和设置', exact: true }).waitFor({ state: 'hidden' })
+        await narrow.getByRole('tooltip', { name: '查看记忆、技能记录、资料库和设置', exact: true }).waitFor({ state: 'hidden' })
         await narrow.screenshot({ path: `${OUT}/profile-trigger-long-name-${width}-${colorScheme}.png`, animations: 'disabled' })
       }
     }
@@ -799,6 +799,189 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     await expect.poll(() => page.locator('.app-shell').getAttribute('data-entry')).toBe('sessions')
     await expect.poll(() => current.count()).toBe(1)
     expect(await promptValue(draft)).toBe('写到一半的话')
+    // The overview never passes a draft between recipients, even when live activity reorders the list.
+    const other = await owner.json<{ id: string }>('custom-agents', {
+      method: 'POST',
+      body: { requestId: randomUUID(), name: '校对', harnessId: 'fake-agent', mode: 'agent', instructions: '', skills: [] },
+    })
+    await agentRow(page, other.id).waitFor()
+    await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
+    const overview = page.getByRole('group', { name: '任务草稿', exact: true }).filter({ visible: true }).first()
+    await expect.poll(() => page.locator('.agents-home [data-agent-overview-draft]').count()).toBe(1)
+    const actions = page.getByRole('button', { name: '总览操作', exact: true })
+    await actions.press('Enter')
+    for (const name of ['新建 Agent', '新建聊天室', '团队编制']) {
+      await page.getByRole('menuitem', { name, exact: true }).waitFor()
+    }
+    await page.keyboard.press('Escape')
+    await expect.poll(() => actions.evaluate(node => document.activeElement === node)).toBe(true)
+    await actions.click()
+    await page.getByRole('menuitem', { name: '团队编制', exact: true }).click()
+    await settings.locator('.team-presets-page').waitFor()
+    await closeSettings(settings)
+    const target = overview.locator('.ui-value-picker')
+    const task = overview.getByRole('textbox', { name: '任务草稿', exact: true })
+    await expect.poll(() => target.textContent()).toContain('晨报')
+    // The original chat and overview use independent drafts. The roster never exposes unsent text.
+    const lastChat = page.getByRole('region', { name: '上次聊到', exact: true })
+    await lastChat.getByRole('button', { name: /晨报.*继续草稿/u }).waitFor()
+    expect(await overview.getByRole('button', { name: '梳理上次对话', exact: true }).count()).toBe(0)
+    expect(await lastChat.innerText()).not.toContain('写到一半的话')
+    expect(await page.locator(`[data-overview-agent="${agent.id}"]`).count()).toBe(1)
+    await task.fill('列出今天要确认的三件事')
+    await task.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(2, 4))
+    await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().focus()
+    await page.keyboard.press('Alt+l')
+    await expect
+      .poll(() => task.evaluate((el: HTMLTextAreaElement) => [document.activeElement === el, el.selectionStart, el.selectionEnd]))
+      .toEqual([true, 2, 4])
+    await target.click()
+    await page.getByRole('menuitemradio', { name: /校对/u }).click()
+    expect(await task.inputValue()).toBe('')
+    await task.fill('只留给校对')
+    await target.click()
+    await page.getByRole('menuitemradio', { name: /晨报/u }).click()
+    expect(await task.inputValue()).toBe('列出今天要确认的三件事')
+    const resume = overview.getByRole('button', { name: '继续写给校对的草稿', exact: true })
+    await resume.waitFor()
+    expect(await overview.innerText()).not.toContain('只留给校对')
+    await resume.click()
+    await expect.poll(() => task.evaluate(el => el === document.activeElement)).toBe(true)
+    expect(await task.inputValue()).toBe('只留给校对')
+    await overview.getByRole('button', { name: '继续写给晨报的草稿', exact: true }).click()
+    expect(await task.inputValue()).toBe('列出今天要确认的三件事')
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      for (const [width, height] of [
+        [1440, 900],
+        [820, 1024],
+        [390, 844],
+      ] as const) {
+        await page.setViewportSize({ width, height })
+        await settleShell(page)
+        await task.waitFor()
+        if (width === 390) {
+          for (const control of [target, task, overview.getByRole('button', { name: '去对话确认', exact: true })]) {
+            expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+          }
+        }
+        await noHorizontalOverflow(page)
+        await page.screenshot({ path: `${OUT}/overview-draft-${width}-${colorScheme}.png`, animations: 'disabled' })
+      }
+    }
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.emulateMedia({ colorScheme: 'light' })
+    // The larger target opens the existing chat, leaving this overview draft intact on return.
+    await lastChat.getByRole('button', { name: /晨报.*继续草稿/u }).click()
+    await expect.poll(() => promptValue(draft)).toBe('写到一半的话')
+    await expect.poll(() => draft.evaluate(el => el === document.activeElement)).toBe(true)
+    await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
+    await expect.poll(() => task.inputValue()).toBe('列出今天要确认的三件事')
+    await overview.getByRole('button', { name: '去对话确认', exact: true }).click()
+    await expect.poll(() => promptValue(draft)).toContain('列出今天要确认的三件事')
+    expect(await promptValue(draft)).toContain('写到一半的话')
+    expect(await promptValue(draft)).not.toContain('只留给校对')
+    expect((await topics()).length).toBe(1)
+    expect((await owner.json<AppSnapshot>('snapshot')).tasks.some(task => task.agent?.customAgentId === other.id)).toBe(false)
+    // The other draft is available on return. A shortcut only opens the selected conversation, even after an IME commit.
+    await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
+    await resume.click()
+    expect(await task.inputValue()).toBe('只留给校对')
+    expect(await overview.getByRole('button', { name: '继续写给晨报的草稿' }).count()).toBe(0)
+    await task.dispatchEvent('keydown', { key: 'Enter', ctrlKey: true, isComposing: true })
+    await task.press('End')
+    await task.press('Enter')
+    await task.pressSequentially('A')
+    expect(await task.inputValue()).toBe('只留给校对\nA')
+    await task.press('Control+Enter')
+    const otherDraft = page.getByRole('textbox', { name: '给校对发消息', exact: true })
+    await expect.poll(() => promptValue(otherDraft)).toBe('只留给校对\nA')
+    expect((await owner.json<AppSnapshot>('snapshot')).tasks.some(task => task.agent?.customAgentId === other.id)).toBe(false)
+    await agentRow(page, agent.id).click()
+    await expect.poll(() => promptValue(draft)).toContain('列出今天要确认的三件事')
+    // With a long list a local query narrows the visible roster. Only a unique match opens with Enter.
+    await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
+    for (const name of ['发布统筹', '测试搭档', '值班助手', '每日简报']) {
+      await owner.json('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name,
+          harnessId: 'fake-agent',
+          mode: 'agent',
+          description: name === '测试搭档' ? 'Release QA 回归检查' : '整理事项',
+          instructions: '',
+          skills: [],
+        },
+      })
+    }
+    const finder = page.getByRole('searchbox', { name: '查找 Agent', exact: true })
+    const rows = page.locator('[data-overview-agent]')
+    const captureRoster = async (state: string) => {
+      for (const [width, height] of [
+        [820, 1024],
+        [1440, 900],
+      ] as const) {
+        await page.setViewportSize({ width, height })
+        await settleShell(page)
+        await noHorizontalOverflow(page)
+        for (const colorScheme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme })
+          await page.screenshot({ path: `${OUT}/${state}-${width}-${colorScheme}.png`, animations: 'disabled' })
+        }
+      }
+    }
+    const showAll = page.getByRole('button', { name: '全部 Agent · 6', exact: true })
+    await showAll.waitFor()
+    await expect.poll(() => rows.count()).toBe(2)
+    await captureRoster('roster-search')
+    await showAll.click()
+    await expect.poll(() => rows.count()).toBe(6)
+    await captureRoster('roster-expanded')
+    await page.getByRole('button', { name: '收起名单', exact: true }).click()
+    await expect.poll(() => rows.count()).toBe(2)
+    await finder.fill('  ＲＥＬＥＡＳＥ qa  ')
+    await expect.poll(() => rows.count()).toBe(1)
+    expect(await rows.first().innerText()).toContain('测试搭档')
+    await finder.press('ArrowDown')
+    await expect
+      .poll(() =>
+        rows
+          .first()
+          .locator('.agent-overview-chat')
+          .evaluate(el => el === document.activeElement),
+      )
+      .toBe(true)
+    await page.keyboard.press('Escape')
+    expect(await finder.evaluate(el => el === document.activeElement)).toBe(true)
+    await finder.press('Escape')
+    await expect.poll(() => rows.count()).toBe(2)
+    await finder.fill('并无此人')
+    await page.getByText('没有匹配的 Agent。换个关键词或清空搜索。', { exact: true }).waitFor()
+    await finder.fill('整理事项')
+    await finder.press('Enter')
+    expect(await rows.count()).toBe(3)
+    await captureRoster('roster-filtered')
+    await finder.fill('校对')
+    expect(await rows.first().innerText()).toContain('继续草稿')
+    await finder.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
+    expect(await finder.isVisible()).toBe(true)
+    await finder.press('Enter')
+    await expect.poll(() => promptValue(otherDraft)).toBe('只留给校对\nA')
+    // A newer conversation changes the default addressee, not the owner or focus of the existing draft.
+    await otherDraft.press('Meta+Enter')
+    await expect
+      .poll(async () => (await owner.json<AppSnapshot>('snapshot')).tasks.find(item => item.agent?.customAgentId === other.id)?.status)
+      .toBe('idle')
+    await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
+    await expect.poll(() => target.textContent()).toContain('校对')
+    await expect.poll(() => rows.first().getAttribute('data-overview-agent')).toBe(agent.id)
+    await rows
+      .first()
+      .getByRole('button', { name: /晨报.*继续草稿/u })
+      .click()
+    await expect.poll(() => promptValue(draft)).toContain('列出今天要确认的三件事')
+    await expect.poll(() => draft.evaluate(el => el === document.activeElement)).toBe(true)
     // On tablet width in English, the header view switcher keeps all 4 targets on one clean line with zero overflow.
     await switcher().getByRole('radio', { name: '协作', exact: true }).click()
     await page.setViewportSize({ width: 820, height: 1024 })
@@ -830,8 +1013,41 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     await row.click()
     await narrow.locator('.topbar').getByRole('button', { name: '晨报 的资料', exact: true }).waitFor()
     await expect.poll(() => narrow.locator('.app-shell').getAttribute('data-entry')).toBe('sessions')
+    const phoneDraft = narrow.locator('main.workspace .composer-input [role="textbox"]:visible').first()
+    await phoneDraft.fill('手机未发草稿')
     await narrow.getByRole('button', { name: '返回', exact: true }).first().click()
     await expect.poll(() => narrow.locator('.app-shell').getAttribute('data-entry')).toBe('agents')
+    await row.waitFor()
+    await row.getByText('继续草稿', { exact: true }).waitFor()
+    expect(await row.innerText()).not.toContain('手机未发草稿')
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await narrow.emulateMedia({ colorScheme })
+      await noHorizontalOverflow(narrow)
+      await narrow.screenshot({ path: `${OUT}/roster-search-390-${colorScheme}.png`, animations: 'disabled' })
+    }
+    const mobileFinder = narrow.getByRole('searchbox', { name: '查找 Agent 或聊天室', exact: true })
+    await mobileFinder.fill('  ＲＥＬＥＡＳＥ qa  ')
+    const matches = narrow.locator('.agent-roster[data-page] [data-agent-id]')
+    await expect.poll(() => matches.count()).toBe(1)
+    expect(await matches.first().innerText()).toContain('测试搭档')
+    await mobileFinder.fill('没有这一位')
+    await narrow.getByText('没有匹配的 Agent 或聊天室。', { exact: true }).waitFor()
+    await mobileFinder.press('Escape')
+    await expect.poll(() => matches.count()).toBe(6)
+    await mobileFinder.fill('整理事项')
+    await mobileFinder.press('Enter')
+    expect(await matches.count()).toBe(3)
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await narrow.emulateMedia({ colorScheme })
+      await noHorizontalOverflow(narrow)
+      await narrow.screenshot({ path: `${OUT}/roster-filtered-390-${colorScheme}.png`, animations: 'disabled' })
+    }
+    await mobileFinder.fill('晨报')
+    await mobileFinder.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
+    expect(await mobileFinder.isVisible()).toBe(true)
+    await mobileFinder.press('Enter')
+    await expect.poll(() => promptValue(phoneDraft)).toBe('手机未发草稿')
+    await narrow.getByRole('button', { name: '返回', exact: true }).first().click()
     await row.waitFor()
     // 全部聊天 is pushed the same way, and comes back to the roster.
     await narrow.getByRole('button', { name: '全部聊天', exact: true }).click()
@@ -988,26 +1204,54 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
     const notice = page.locator(`[data-delegated-session="${childId}"]`).filter({ visible: true })
     await notice.waitFor()
     expect(await notice.innerText()).toContain('小满派出的代码会话')
+    const requestTitle = notice.locator('.agent-request-title')
+    expect(await requestTitle.innerText()).toMatch(/写入文件 notes\/[a-f0-9]{6}\.md/u)
     const captureNotice = async (place: 'overview' | 'chat') => {
       for (const width of [390, 820, 1440]) {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
         for (const colorScheme of ['light', 'dark'] as const) {
           await page.emulateMedia({ colorScheme })
           await notice.waitFor()
+          // The title of a short, structured file operation must fit beside the disclosure at phone width.
+          expect(await requestTitle.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1)).toBe(
+            true,
+          )
+          if (place === 'chat' && width === 390) {
+            const fold = await page.locator('.handoff-delegated .agent-request-summary').boundingBox()
+            expect(Math.min(fold!.width, fold!.height)).toBeGreaterThanOrEqual(44)
+          }
           if (place === 'overview') expect(await page.locator('.toast').filter({ hasText: '另一个会话等你处理' }).count()).toBe(0)
           await noHorizontalOverflow(page)
           await page.screenshot({ path: `${OUT}/delegated-approval-${place}-${width}-${colorScheme}.png`, animations: 'disabled' })
         }
       }
     }
+    const emptyDraft = page.getByRole('group', { name: '任务草稿', exact: true }).filter({ visible: true }).first()
+    await emptyDraft.getByRole('textbox').waitFor()
+    expect(await emptyDraft.getByRole('button', { name: '去对话确认' }).count()).toBe(0)
     await captureNotice('overview')
-    await notice.click()
     const original = page.locator(`main.workspace [data-approval-id="${childApproval}"]`).filter({ visible: true })
-    await original.waitFor()
-    // Opening the notice leaves the decision pending. The original chat has the same route back to it.
-    await place(page, '我的 Agent').click()
+    // A round trip through the real approval must keep it pending and put focus back on the same request.
+    const backToOverview = page.getByRole('button', { name: '返回总览', exact: true })
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+      await settleShell(page)
+      if (width === 390) await notice.click()
+      else await notice.press('Enter')
+      await original.waitFor()
+      await backToOverview.click()
+      await expect.poll(() => notice.evaluate(el => document.activeElement === el)).toBe(true)
+      expect(await approvalOf(childId)).toBe(childApproval)
+    }
+    // The original chat has the same route back to it.
     await agentRow(page, agent.id).click()
     await captureNotice('chat')
+    await notice.press('Escape')
+    const fold = page.locator('.handoff-delegated .agent-request-summary')
+    await expect.poll(() => fold.getAttribute('aria-expanded')).toBe('false')
+    await expect.poll(() => fold.evaluate(el => document.activeElement === el)).toBe(true)
+    await fold.click()
+    await notice.waitFor()
     await notice.click()
     await original.getByRole('button', { name: '允许', exact: true }).click()
     await expect.poll(async () => (await owner.json<AppSnapshot>('snapshot')).approvals.some(item => item.id === childApproval)).toBe(false)
@@ -1235,7 +1479,15 @@ it('gives a Host with no Agents one way on, 新建 Agent, on a phone, a tablet a
     page.setDefaultTimeout(15_000)
     await fullScopeBrowser(page, host, owner, '我的 Agent 空')
     await place(page, '我的 Agent').click()
-    await shots(page, 1440)
+    const desktopEmpty = await shots(page, 1440)
+    const moreTemplates = desktopEmpty.getByRole('button', { name: '再看 4 个模板' })
+    await moreTemplates.focus()
+    await page.keyboard.press('Enter')
+    const examples = desktopEmpty.locator('[data-onboard-template]')
+    await expect.poll(() => examples.count()).toBe(9)
+    await expect.poll(() => examples.nth(5).evaluate(el => el === document.activeElement)).toBe(true)
+    await desktopEmpty.getByRole('button', { name: '收起更多模板' }).click()
+    expect(await examples.count()).toBe(5)
     await page.setViewportSize({ width: 768, height: 1024 })
     await page.locator('.app-shell[data-viewport="tablet"]').waitFor()
     await settleShell(page)
@@ -1302,6 +1554,10 @@ it('gives a Host with no Agents one way on, 新建 Agent, on a phone, a tablet a
     await narrow.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
     const narrowEmpty = await shots(narrow, 390)
     await narrow.emulateMedia({ colorScheme: 'light' })
+    await narrowEmpty.getByRole('button', { name: '再看 4 个模板' }).click()
+    await narrowEmpty.locator('[data-onboard-template="oncall-handoff"]').scrollIntoViewIfNeeded()
+    await noHorizontalOverflow(narrow)
+    await narrowEmpty.getByRole('button', { name: '收起更多模板' }).click()
     await narrowEmpty.getByRole('button', { name: '新建 Agent', exact: true }).click()
     const phoneForm = narrow.getByRole('form', { name: '新建 Agent' })
     await phoneForm.waitFor()
@@ -1372,29 +1628,80 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
     await page.emulateMedia({ colorScheme: 'light' })
     await page.keyboard.press('Escape')
     await gallery.waitFor({ state: 'hidden' })
-    await form.getByRole('button', { name: '下一步', exact: true }).click()
+    await form.getByRole('button', { name: '创建并开始对话', exact: true }).waitFor()
+    await form.getByRole('button', { name: '调整模型与权限', exact: true }).click()
     await form.getByRole('switch', { name: '允许派出代码会话' }).waitFor()
     expect(await form.getByRole('switch', { name: '允许派出代码会话' }).getAttribute('aria-checked')).toBe('true')
-    await form.getByRole('button', { name: '创建', exact: true }).click()
+    await form.getByRole('button', { name: '上一步', exact: true }).click()
+    await form.getByRole('button', { name: '创建并开始对话', exact: true }).click()
 
-    // Opens directly into empty chat with active capability pills, saved TeamPreset quick-dispatch pill, and tailored starters.
+    // The fresh chat offers the saved TeamPreset and tailored starters.
     await page.getByRole('textbox', { name: '给研发统筹发消息', exact: true }).waitFor()
     const created = (await owner.json<CustomAgentList>('custom-agents')).agents[0]!
     expect(created).toMatchObject({ name: '研发统筹', canDispatchCode: true, canSearchWeb: true, canUseGitHub: true })
     await page.locator('[data-opening^="preset:"]').first().waitFor()
-    await page.screenshot({ path: `${OUT}/template-chat-1440-light.png`, animations: 'disabled' })
+    const openingActions = page.getByRole('group', { name: '可以这样开始' })
+    for (const [width, height] of [
+      [390, 844],
+      [820, 1024],
+      [1440, 900],
+    ] as const) {
+      await page.setViewportSize({ width, height })
+      await settleShell(page)
+      await noHorizontalOverflow(page)
+      const input = page.getByRole('textbox', { name: '给研发统筹发消息', exact: true })
+      const offers = (await openingActions.boundingBox())!
+      const composer = (await input.boundingBox())!
+      expect(composer.y - offers.y - offers.height).toBeLessThan(220)
+      expect(composer.y).toBeGreaterThan(offers.y + offers.height)
+      for (const colorScheme of ['dark', 'light'] as const) {
+        await page.emulateMedia({ colorScheme })
+        await page.screenshot({ path: `${OUT}/template-chat-${width}-${colorScheme}.png`, animations: 'disabled' })
+      }
+      const starter = openingActions.getByRole('button').first()
+      await starter.click()
+      await expect.poll(() => starter.getAttribute('title')).toBe('已填入草稿')
+      const inserted = await promptValue(input)
+      expect(inserted.trim()).not.toBe('')
+      await starter.click()
+      expect(await promptValue(input)).toBe(inserted)
+      await settleShell(page)
+      await page.screenshot({ path: `${OUT}/starter-filled-${width}.png`, animations: 'disabled' })
+      const more = page.getByRole('button', { name: '更多建议与设置', exact: true })
+      const before = (await more.boundingBox())!
+      const bottom = (await input.boundingBox())!
+      await more.click()
+      const additional = page.locator('.agent-opening-more-body')
+      await additional.waitFor()
+      await settleShell(page)
+      expect(Math.abs((await more.boundingBox())!.y - before.y)).toBeLessThanOrEqual(1)
+      expect(Math.abs((await input.boundingBox())!.y - bottom.y)).toBeLessThanOrEqual(1)
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: `${OUT}/starter-expanded-${width}.png`, animations: 'disabled' })
+      await additional.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: `${OUT}/starter-settings-${width}.png`, animations: 'disabled' })
+      await more.click()
+      await additional.waitFor({ state: 'hidden' })
+      expect(await promptValue(input)).toBe(inserted)
+      await input.fill('')
+      await expect.poll(() => starter.getAttribute('title')).toBe('点击填入草稿')
+      expect((await owner.json<AppSnapshot>('snapshot')).tasks.some(task => task.agent?.customAgentId === created.id)).toBe(false)
+    }
 
     // Switch to Per-Agent Home via the header segmented control.
     const viewSwitch = page.getByRole('radiogroup', { name: '视图切换', exact: true }).filter({ visible: true })
     await viewSwitch.getByRole('radio', { name: '主页', exact: true }).click()
     const workbench = page.locator('[data-agent-workbench]')
     await workbench.waitFor()
+    await workbench.locator('.agent-wb-tools summary').click()
     await workbench.getByText('代码派发', { exact: true }).waitFor()
+    await workbench.locator('.agent-wb-tools summary').click()
     await noHorizontalOverflow(page)
     for (const [width, height, colorScheme] of [
       [1440, 900, 'light'],
       [1440, 900, 'dark'],
       [820, 1024, 'light'],
+      [820, 1024, 'dark'],
       [390, 844, 'light'],
       [390, 844, 'dark'],
     ] as const) {

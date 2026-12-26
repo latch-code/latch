@@ -82,6 +82,7 @@ export interface ScheduleDraft {
   location?: string
   prompt: string
   notify: boolean
+  quietWhenIdle: boolean
 }
 
 export const NEW_SCHEDULE: ScheduleDraft = {
@@ -93,6 +94,7 @@ export const NEW_SCHEDULE: ScheduleDraft = {
   location: 'default',
   prompt: '',
   notify: false,
+  quietWhenIdle: false,
 }
 
 /** New schedules start at home; a project is an explicit choice in this form. */
@@ -100,7 +102,9 @@ export function newScheduleDraft(): ScheduleDraft {
   return { ...NEW_SCHEDULE }
 }
 
-export function scheduleDraftOf(automation: Pick<Automation, 'name' | 'schedule' | 'projectId' | 'prompt' | 'notify'>): ScheduleDraft {
+export function scheduleDraftOf(
+  automation: Pick<Automation, 'name' | 'schedule' | 'projectId' | 'prompt' | 'notify' | 'quietWhenIdle'>,
+): ScheduleDraft {
   const { schedule } = automation
   return {
     name: automation.name,
@@ -111,6 +115,7 @@ export function scheduleDraftOf(automation: Pick<Automation, 'name' | 'schedule'
     location: automation.projectId ?? 'default',
     prompt: automation.prompt,
     notify: automation.notify,
+    quietWhenIdle: automation.quietWhenIdle === true,
   }
 }
 
@@ -143,6 +148,7 @@ export function scheduleCreate(draft: ScheduleDraft, customAgentId: string): Aut
     prompt: draft.prompt.trim(),
     schedule: scheduleOf(draft),
     notify: draft.notify,
+    ...(draft.quietWhenIdle ? { quietWhenIdle: true } : {}),
   }
 }
 
@@ -156,6 +162,7 @@ export function schedulePatch(base: ScheduleDraft, next: ScheduleDraft): Omit<Au
   if (projectOf(base.location) !== projectOf(next.location)) patch.projectId = projectOf(next.location) ?? null
   if (base.prompt.trim() !== next.prompt.trim()) patch.prompt = next.prompt.trim()
   if (base.notify !== next.notify) patch.notify = next.notify
+  if (Boolean(base.quietWhenIdle) !== Boolean(next.quietWhenIdle)) patch.quietWhenIdle = Boolean(next.quietWhenIdle)
   return patch
 }
 
@@ -281,7 +288,7 @@ export function automationsVersion(automations: readonly AutomationSummary[]): s
   return automations
     .map(
       item =>
-        `${item.id}:${item.revision}:${item.state}:${item.lastRun?.at ?? ''}:${item.lastRun?.state ?? ''}:${item.lastRun?.sessionId ?? ''}`,
+        `${item.id}:${item.revision}:${item.state}:${item.quietWhenIdle ? 'q' : ''}:${item.lastRun?.at ?? ''}:${item.lastRun?.state ?? ''}:${item.lastRun?.quiet ? '1' : ''}:${item.lastRun?.sessionId ?? ''}`,
     )
     .join('|')
 }
