@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { openSession, closeActiveFile, openFileFind } from './helpers/layout.ts'
-import { startTestHost, type TestHost } from './helpers/host.ts'
+import { MAC_HOST, startTestHost, type TestHost } from './helpers/host.ts'
 import { visualContext, VISUAL_VIEWPORTS } from './helpers/visual.ts'
 
 const TECHNICAL_REPLY = [
@@ -118,7 +118,7 @@ describe('authenticated file column', () => {
     await browser?.close()
     await host?.close()
   })
-  it('keeps files, code and links distinct in a technical reply at three widths in both themes', async () => {
+  it.skipIf(!MAC_HOST)('keeps files, code and links distinct in a technical reply at three widths in both themes', async () => {
     await mkdir(join(host.workspaceRoot, 'idl'), { recursive: true })
     await writeFile(join(host.workspaceRoot, 'main.go'), 'package main\nfunc main() {}')
     await writeFile(join(host.workspaceRoot, 'router.go'), 'package main\nfunc HandleChat() {}')
@@ -248,7 +248,7 @@ describe('authenticated file column', () => {
       }
     }
   })
-  it('opens an absolute project folder before the batch lookup finishes and previews an extensionless file', async () => {
+  it.skipIf(!MAC_HOST)('opens an absolute project folder before the batch lookup finishes and previews an extensionless file', async () => {
     await writeFile(join(host.workspaceRoot, 'Makefile'), 'all: build')
     const { sessionId: project } = await host.host.bridge.createTask({
       prompt: '项目目录在哪里',
@@ -313,7 +313,7 @@ describe('authenticated file column', () => {
       await page.getByRole('menuitem', { name: '查找', exact: true }).dispatchEvent('click')
       const line = preview.getByLabel('跳到行', { exact: true })
       await line.focus()
-      await page.keyboard.press('Meta+a')
+      await page.keyboard.press('ControlOrMeta+a')
       await page.evaluate(() => (window as unknown as { releaseTextFindFrames(): void }).releaseTextFindFrames())
       await page.keyboard.type('2')
       await expect.poll(() => line.inputValue()).toBe('2')

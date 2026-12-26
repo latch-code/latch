@@ -5,7 +5,7 @@ import { chromium, webkit, type Page } from '@playwright/test'
 import { expect, it } from 'vitest'
 import type { Device, TaskDetail } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { MAC_BROWSER, browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
 import { promptValue } from './helpers/prompt.ts'
 
@@ -17,10 +17,8 @@ async function choose(page: Page, title: string) {
   await palette.waitFor({ state: 'hidden' })
 }
 
-it.each([
-  { name: 'chromium', engine: chromium },
-  { name: 'webkit', engine: webkit },
-])(
+// WebKit here is the Mac's: the case follows where focus and the reading position go.
+it.each([{ name: 'chromium', engine: chromium }, ...(MAC_BROWSER ? [{ name: 'webkit', engine: webkit }] : [])])(
   '$name keeps the conversation, files, attachments and independent home draft through a new submission with an unknown result',
   async ({ engine, name }) => {
     let calls = 0

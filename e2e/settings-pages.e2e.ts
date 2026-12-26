@@ -6,7 +6,7 @@ import { resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { latchEnv } from '@latch-code/host/env'
 import type { ProviderSettings } from '@latch-code/protocol'
-import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
+import { asMacBrowser, browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { recordClipboardWrites } from './helpers/clipboard.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, openSection, openSettings, tooltipText } from './helpers/layout.ts'
@@ -159,6 +159,8 @@ describe('settings pages', () => {
           reducedMotion: 'reduce',
         })
         context.setDefaultTimeout(15_000)
+        // The pages word their own computer as 「这台 Mac」.
+        await asMacBrowser(context)
         const page = await context.newPage()
         const shot = (name: string) => page.screenshot({ path: `${OUTPUT}/${name}--${viewport.name}--${colorScheme}.png` })
         await enrollBrowser(page, testHost, {

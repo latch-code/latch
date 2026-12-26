@@ -6,12 +6,12 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
-import { startTestHost, type TestHost } from './helpers/host.ts'
+import { MAC_HOST, startTestHost, type TestHost } from './helpers/host.ts'
 import { openPanelTab, openSession, settleShell } from './helpers/layout.ts'
 
 const OUTPUT = process.env.LATCH_SHOTS_DIR ?? 'test-results/content-search'
 
-describe('searching file contents in the files panel', () => {
+describe.skipIf(!MAC_HOST)('searching file contents in the files panel', () => {
   let host: TestHost, browser: Browser, sessionId: string
   beforeAll(async () => {
     const plugin: HarnessPlugin = {

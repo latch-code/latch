@@ -8,7 +8,7 @@ import { expect, it } from 'vitest'
 import type { OutputsCleanupPreview } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
-import { startTestHost, type TestHost } from './helpers/host.ts'
+import { MAC_HOST, startTestHost, type TestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, openSession, reachable, settleShell } from './helpers/layout.ts'
 
 const OUT = 'test-results/generated-outputs'
@@ -75,152 +75,155 @@ async function createSettledSession(host: TestHost) {
   return sessionId
 }
 
-it('separates gitignored outputs from code changes, opens the Generated panel from the turn card, and cleans up ignored files', async () => {
-  let pngBytes: Buffer = Buffer.alloc(0)
-  const host = await startOutputsHost(async workspace => {
-    await mkdir(join(workspace, 'src'), { recursive: true })
-    await mkdir(join(workspace, 'docs'), { recursive: true })
-    await mkdir(join(workspace, 'test-results', 'reply-media'), { recursive: true })
-    await writeFile(join(workspace, 'src', 'app.ts'), 'export const ready = true\n')
-    await writeFile(join(workspace, 'docs', 'summary.html'), '<!doctype html><title>Summary</title><h1>Report</h1>\n')
-    await writeFile(join(workspace, 'test-results', 'reply-media', 'desktop-1440.png'), pngBytes)
-    await writeFile(join(workspace, 'test-results', 'reply-media', 'phone-390.png'), pngBytes)
-  })
-  const browser = await chromium.launch(browserLaunchOptions())
-  try {
-    await mkdir(OUT, { recursive: true })
-
-    // Draw a valid crisp PNG via headless browser canvas so thumbnails render cleanly.
-    const drawPage = await browser.newPage()
-    const b64 = await drawPage.evaluate(() => {
-      const canvas = document.createElement('canvas')
-      canvas.width = 480
-      canvas.height = 300
-      const ctx = canvas.getContext('2d')!
-      const g = ctx.createLinearGradient(0, 0, 480, 300)
-      g.addColorStop(0, '#2c5ad6')
-      g.addColorStop(1, '#182b66')
-      ctx.fillStyle = g
-      ctx.fillRect(0, 0, 480, 300)
-      ctx.fillStyle = 'rgba(255,255,255,0.9)'
-      ctx.beginPath()
-      ctx.arc(160, 150, 64, 0, Math.PI * 2)
-      ctx.fill()
-      return canvas.toDataURL('image/png').split(',')[1]!
+it.skipIf(!MAC_HOST)(
+  'separates gitignored outputs from code changes, opens the Generated panel from the turn card, and cleans up ignored files',
+  async () => {
+    let pngBytes: Buffer = Buffer.alloc(0)
+    const host = await startOutputsHost(async workspace => {
+      await mkdir(join(workspace, 'src'), { recursive: true })
+      await mkdir(join(workspace, 'docs'), { recursive: true })
+      await mkdir(join(workspace, 'test-results', 'reply-media'), { recursive: true })
+      await writeFile(join(workspace, 'src', 'app.ts'), 'export const ready = true\n')
+      await writeFile(join(workspace, 'docs', 'summary.html'), '<!doctype html><title>Summary</title><h1>Report</h1>\n')
+      await writeFile(join(workspace, 'test-results', 'reply-media', 'desktop-1440.png'), pngBytes)
+      await writeFile(join(workspace, 'test-results', 'reply-media', 'phone-390.png'), pngBytes)
     })
-    pngBytes = Buffer.from(b64, 'base64')
-    await drawPage.close()
+    const browser = await chromium.launch(browserLaunchOptions())
+    try {
+      await mkdir(OUT, { recursive: true })
 
-    await prepareWorkspace(host)
-    const sessionId = await createSettledSession(host)
+      // Draw a valid crisp PNG via headless browser canvas so thumbnails render cleanly.
+      const drawPage = await browser.newPage()
+      const b64 = await drawPage.evaluate(() => {
+        const canvas = document.createElement('canvas')
+        canvas.width = 480
+        canvas.height = 300
+        const ctx = canvas.getContext('2d')!
+        const g = ctx.createLinearGradient(0, 0, 480, 300)
+        g.addColorStop(0, '#2c5ad6')
+        g.addColorStop(1, '#182b66')
+        ctx.fillStyle = g
+        ctx.fillRect(0, 0, 480, 300)
+        ctx.fillStyle = 'rgba(255,255,255,0.9)'
+        ctx.beginPath()
+        ctx.arc(160, 150, 64, 0, Math.PI * 2)
+        ctx.fill()
+        return canvas.toDataURL('image/png').split(',')[1]!
+      })
+      pngBytes = Buffer.from(b64, 'base64')
+      await drawPage.close()
 
-    // Check responsive rendering on phone (390 light) and tablet (768 dark) first before deleting files.
-    for (const [width, theme] of [
-      [390, 'light'],
-      [768, 'dark'],
-    ] as const) {
-      const ctx = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: theme, locale: 'zh-CN' })
-      const p = await ctx.newPage()
+      await prepareWorkspace(host)
+      const sessionId = await createSettledSession(host)
+
+      // Check responsive rendering on phone (390 light) and tablet (768 dark) first before deleting files.
+      for (const [width, theme] of [
+        [390, 'light'],
+        [768, 'dark'],
+      ] as const) {
+        const ctx = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: theme, locale: 'zh-CN' })
+        const p = await ctx.newPage()
+        try {
+          await enrollBrowser(p, host, { name: `Outputs ${width} ${theme}`, scopes: ['admin'], dataScope: 'all' })
+          await openSession(p, sessionId)
+          await p.getByRole('region', { name: '这一轮改动的文件', exact: true }).getByText('改动了 2 个文件').waitFor()
+          await p
+            .getByRole('region', { name: '这一轮生成的文件', exact: true })
+            .getByRole('button', { name: '查看与清理', exact: true })
+            .click()
+          const panel = p.getByRole('region', { name: '生成文件', exact: true })
+          await panel.getByText('临时产物', { exact: true }).waitFor()
+          await settleShell(p)
+          expect(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+          await p.screenshot({ path: `${OUT}/panel-${width}-${theme}.png`, animations: 'disabled' })
+        } finally {
+          await ctx.close()
+        }
+      }
+
+      // Desktop dark (1440 dark) and desktop light (1440 light) + grid toggle + full one-click cleanup flow.
+      const darkCtx = await browser.newContext({ viewport: { width: 1440, height: 920 }, colorScheme: 'dark', locale: 'zh-CN' })
+      const darkPage = await darkCtx.newPage()
       try {
-        await enrollBrowser(p, host, { name: `Outputs ${width} ${theme}`, scopes: ['admin'], dataScope: 'all' })
-        await openSession(p, sessionId)
-        await p.getByRole('region', { name: '这一轮改动的文件', exact: true }).getByText('改动了 2 个文件').waitFor()
-        await p
+        await enrollBrowser(darkPage, host, { name: 'Outputs 1440 dark', scopes: ['admin'], dataScope: 'all' })
+        await openSession(darkPage, sessionId)
+        await darkPage
           .getByRole('region', { name: '这一轮生成的文件', exact: true })
           .getByRole('button', { name: '查看与清理', exact: true })
           .click()
-        const panel = p.getByRole('region', { name: '生成文件', exact: true })
-        await panel.getByText('临时产物', { exact: true }).waitFor()
-        await settleShell(p)
-        expect(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-        await p.screenshot({ path: `${OUT}/panel-${width}-${theme}.png`, animations: 'disabled' })
+        const panel = darkPage.getByRole('region', { name: '生成文件', exact: true })
+        await panel.getByText('desktop-1440.png', { exact: true }).waitFor()
+        await panel.locator('.outputs-thumb-tile img').first().waitFor()
+        await settleShell(darkPage)
+        await darkPage.screenshot({ path: `${OUT}/panel-1440-dark.png`, animations: 'disabled' })
       } finally {
-        await ctx.close()
+        await darkCtx.close()
       }
-    }
 
-    // Desktop dark (1440 dark) and desktop light (1440 light) + grid toggle + full one-click cleanup flow.
-    const darkCtx = await browser.newContext({ viewport: { width: 1440, height: 920 }, colorScheme: 'dark', locale: 'zh-CN' })
-    const darkPage = await darkCtx.newPage()
-    try {
-      await enrollBrowser(darkPage, host, { name: 'Outputs 1440 dark', scopes: ['admin'], dataScope: 'all' })
-      await openSession(darkPage, sessionId)
-      await darkPage
-        .getByRole('region', { name: '这一轮生成的文件', exact: true })
-        .getByRole('button', { name: '查看与清理', exact: true })
-        .click()
-      const panel = darkPage.getByRole('region', { name: '生成文件', exact: true })
-      await panel.getByText('desktop-1440.png', { exact: true }).waitFor()
-      await panel.locator('.outputs-thumb-tile img').first().waitFor()
-      await settleShell(darkPage)
-      await darkPage.screenshot({ path: `${OUT}/panel-1440-dark.png`, animations: 'disabled' })
+      const lightCtx = await browser.newContext({ viewport: { width: 1440, height: 920 }, colorScheme: 'light', locale: 'zh-CN' })
+      const page = await lightCtx.newPage()
+      try {
+        await enrollBrowser(page, host, { name: 'Outputs 1440 light', scopes: ['admin'], dataScope: 'all' })
+        await openSession(page, sessionId)
+
+        // Turn changed-files card only counts the 2 unignored files (`src/app.ts` and `docs/summary.html`), NOT the 2 gitignored screenshots!
+        const changedCard = page.getByRole('region', { name: '这一轮改动的文件', exact: true })
+        await changedCard.getByText('改动了 2 个文件', { exact: true }).waitFor()
+        const producedCard = page.getByRole('region', { name: '这一轮生成的文件', exact: true })
+        await producedCard.getByText('生成了 3 个文件', { exact: true }).waitFor()
+        await producedCard.getByText('含 2 个忽略文件', { exact: true }).waitFor()
+
+        await producedCard.getByRole('button', { name: '查看与清理', exact: true }).click()
+        const panel = page.getByRole('region', { name: '生成文件', exact: true })
+        await panel.getByText('临时产物', { exact: true }).waitFor()
+        await panel.getByText('新建文件', { exact: true }).waitFor()
+        await panel.locator('.outputs-thumb-tile img').first().waitFor()
+        await settleShell(page)
+        await page.screenshot({ path: `${OUT}/panel-1440-light.png`, animations: 'disabled' })
+
+        // Verify contact-sheet grid view toggle renders cleanly, then return to list view.
+        await panel.getByRole('button', { name: '缩略图网格', exact: true }).click()
+        await panel.locator('.outputs-card-media img').first().waitFor()
+        await settleShell(page)
+        await page.screenshot({ path: `${OUT}/panel-grid-1440-light.png`, animations: 'disabled' })
+        const thumbnail = panel
+          .locator('.outputs-card-open')
+          .filter({ has: page.locator('img') })
+          .first()
+        await thumbnail.click()
+        const large = page.locator('dialog.picture-viewer')
+        await expect
+          .poll(() => large.locator('.picture-viewer-image').evaluate((node: HTMLImageElement) => node.naturalWidth))
+          .toBeGreaterThan(0)
+        await page.keyboard.press('Escape')
+        await large.waitFor({ state: 'detached' })
+        await expect.poll(() => thumbnail.evaluate(element => document.activeElement === element)).toBe(true)
+        await panel.getByRole('button', { name: '列表视图', exact: true }).click()
+
+        // Click one-click cleanup for temporary/ignored files.
+        await panel.getByRole('button', { name: '清理临时文件 (2)', exact: true }).click()
+        const dialog = page.getByRole('dialog', { name: '删除 2 个生成文件？', exact: true })
+        await dialog.getByText('test-results/reply-media/desktop-1440.png', { exact: true }).waitFor()
+        await page.screenshot({ path: `${OUT}/confirm-1440-light.png`, animations: 'disabled' })
+        await dialog.getByRole('button', { name: '永久删除', exact: true }).click()
+
+        // Wait for cleanup to finish: temporary section disappears while `docs/summary.html` remains intact!
+        await expect.poll(() => existsSync(join(host.workspaceRoot, 'test-results')), { timeout: 10_000 }).toBe(false)
+        expect(existsSync(join(host.workspaceRoot, 'docs', 'summary.html'))).toBe(true)
+        expect(existsSync(join(host.workspaceRoot, 'src', 'app.ts'))).toBe(true)
+        await expect.poll(() => panel.getByText('临时产物', { exact: true }).count()).toBe(0)
+        await panel.getByText('summary.html', { exact: true }).waitFor()
+      } finally {
+        await lightCtx.close()
+      }
     } finally {
-      await darkCtx.close()
+      await host.close()
+      await browser.close()
     }
+  },
+)
 
-    const lightCtx = await browser.newContext({ viewport: { width: 1440, height: 920 }, colorScheme: 'light', locale: 'zh-CN' })
-    const page = await lightCtx.newPage()
-    try {
-      await enrollBrowser(page, host, { name: 'Outputs 1440 light', scopes: ['admin'], dataScope: 'all' })
-      await openSession(page, sessionId)
-
-      // Turn changed-files card only counts the 2 unignored files (`src/app.ts` and `docs/summary.html`), NOT the 2 gitignored screenshots!
-      const changedCard = page.getByRole('region', { name: '这一轮改动的文件', exact: true })
-      await changedCard.getByText('改动了 2 个文件', { exact: true }).waitFor()
-      const producedCard = page.getByRole('region', { name: '这一轮生成的文件', exact: true })
-      await producedCard.getByText('生成了 3 个文件', { exact: true }).waitFor()
-      await producedCard.getByText('含 2 个忽略文件', { exact: true }).waitFor()
-
-      await producedCard.getByRole('button', { name: '查看与清理', exact: true }).click()
-      const panel = page.getByRole('region', { name: '生成文件', exact: true })
-      await panel.getByText('临时产物', { exact: true }).waitFor()
-      await panel.getByText('新建文件', { exact: true }).waitFor()
-      await panel.locator('.outputs-thumb-tile img').first().waitFor()
-      await settleShell(page)
-      await page.screenshot({ path: `${OUT}/panel-1440-light.png`, animations: 'disabled' })
-
-      // Verify contact-sheet grid view toggle renders cleanly, then return to list view.
-      await panel.getByRole('button', { name: '缩略图网格', exact: true }).click()
-      await panel.locator('.outputs-card-media img').first().waitFor()
-      await settleShell(page)
-      await page.screenshot({ path: `${OUT}/panel-grid-1440-light.png`, animations: 'disabled' })
-      const thumbnail = panel
-        .locator('.outputs-card-open')
-        .filter({ has: page.locator('img') })
-        .first()
-      await thumbnail.click()
-      const large = page.locator('dialog.picture-viewer')
-      await expect
-        .poll(() => large.locator('.picture-viewer-image').evaluate((node: HTMLImageElement) => node.naturalWidth))
-        .toBeGreaterThan(0)
-      await page.keyboard.press('Escape')
-      await large.waitFor({ state: 'detached' })
-      await expect.poll(() => thumbnail.evaluate(element => document.activeElement === element)).toBe(true)
-      await panel.getByRole('button', { name: '列表视图', exact: true }).click()
-
-      // Click one-click cleanup for temporary/ignored files.
-      await panel.getByRole('button', { name: '清理临时文件 (2)', exact: true }).click()
-      const dialog = page.getByRole('dialog', { name: '删除 2 个生成文件？', exact: true })
-      await dialog.getByText('test-results/reply-media/desktop-1440.png', { exact: true }).waitFor()
-      await page.screenshot({ path: `${OUT}/confirm-1440-light.png`, animations: 'disabled' })
-      await dialog.getByRole('button', { name: '永久删除', exact: true }).click()
-
-      // Wait for cleanup to finish: temporary section disappears while `docs/summary.html` remains intact!
-      await expect.poll(() => existsSync(join(host.workspaceRoot, 'test-results')), { timeout: 10_000 }).toBe(false)
-      expect(existsSync(join(host.workspaceRoot, 'docs', 'summary.html'))).toBe(true)
-      expect(existsSync(join(host.workspaceRoot, 'src', 'app.ts'))).toBe(true)
-      await expect.poll(() => panel.getByText('临时产物', { exact: true }).count()).toBe(0)
-      await panel.getByText('summary.html', { exact: true }).waitFor()
-    } finally {
-      await lightCtx.close()
-    }
-  } finally {
-    await host.close()
-    await browser.close()
-  }
-})
-
-it.each([
+it.skipIf(!MAC_HOST).each([
   [390, true],
   [768, false],
   [1440, true],
@@ -320,7 +323,7 @@ it.each([
   }
 })
 
-it('wraps long unbroken paths inside the generated-files cleanup confirmation dialog across viewports', async () => {
+it.skipIf(!MAC_HOST)('wraps long unbroken paths inside the generated-files cleanup confirmation dialog across viewports', async () => {
   const longPaths = [
     'test-results/native/android/.gradle/9.1.0/checksums/checksums.lock',
     'test-results/native/android/.gradle/9.1.0/checksums/md5-checksums.lock',
@@ -410,112 +413,115 @@ it('wraps long unbroken paths inside the generated-files cleanup confirmation di
   }
 })
 
-it('centers and insets the all-cleaned empty state in the generated-files panel across viewports and themes', async () => {
-  const generated = Array.from({ length: 6 }, (_, index) => `test-results/check/shot-${index + 1}.txt`)
-  const host = await startOutputsHost(async workspace => {
-    for (const rel of generated) {
-      const full = join(workspace, rel)
-      await mkdir(join(full, '..'), { recursive: true })
-      await writeFile(full, `capture ${rel}\n`)
-    }
-  })
-  const browser = await chromium.launch(browserLaunchOptions())
-  try {
-    await prepareWorkspace(host)
-    const sessionId = await createSettledSession(host)
-    await mkdir(OUT, { recursive: true })
-
-    // Clean all 6 files through the panel UI once so the session enters the all-cleaned state.
-    const setupCtx = await browser.newContext({
-      viewport: { width: 1440, height: 900 },
-      colorScheme: 'light',
-      reducedMotion: 'reduce',
-      locale: 'zh-CN',
+it.skipIf(!MAC_HOST)(
+  'centers and insets the all-cleaned empty state in the generated-files panel across viewports and themes',
+  async () => {
+    const generated = Array.from({ length: 6 }, (_, index) => `test-results/check/shot-${index + 1}.txt`)
+    const host = await startOutputsHost(async workspace => {
+      for (const rel of generated) {
+        const full = join(workspace, rel)
+        await mkdir(join(full, '..'), { recursive: true })
+        await writeFile(full, `capture ${rel}\n`)
+      }
     })
+    const browser = await chromium.launch(browserLaunchOptions())
     try {
-      const setupPage = await setupCtx.newPage()
-      await enrollBrowser(setupPage, host, { name: 'Clean all setup', scopes: ['admin'], dataScope: 'all' })
-      await openSession(setupPage, sessionId)
-      await setupPage
-        .getByRole('region', { name: '这一轮生成的文件', exact: true })
-        .getByRole('button', { name: '查看与清理', exact: true })
-        .click()
-      const panel = setupPage.getByRole('region', { name: '生成文件', exact: true })
-      await panel.getByRole('button', { name: '清理临时文件 (6)', exact: true }).click()
-      const dialog = setupPage.getByRole('dialog', { name: '删除 6 个生成文件？', exact: true })
-      await dialog.getByRole('button', { name: '永久删除', exact: true }).click()
-      await dialog.waitFor({ state: 'detached' })
-      await panel.getByText('生成的文件已全部清理', { exact: true }).waitFor()
-    } finally {
-      await setupCtx.close()
-    }
+      await prepareWorkspace(host)
+      const sessionId = await createSettledSession(host)
+      await mkdir(OUT, { recursive: true })
 
-    for (const [width, height, theme] of [
-      [1440, 900, 'light'],
-      [1440, 900, 'dark'],
-      [768, 900, 'light'],
-      [390, 844, 'dark'],
-    ] as const) {
-      const context = await browser.newContext({
-        viewport: { width, height },
-        colorScheme: theme,
+      // Clean all 6 files through the panel UI once so the session enters the all-cleaned state.
+      const setupCtx = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+        colorScheme: 'light',
         reducedMotion: 'reduce',
         locale: 'zh-CN',
       })
-      const page = await context.newPage()
       try {
-        await enrollBrowser(page, host, { name: `Empty ${width} ${theme}`, scopes: ['admin'], dataScope: 'all' })
-        await openSession(page, sessionId)
-        await page
+        const setupPage = await setupCtx.newPage()
+        await enrollBrowser(setupPage, host, { name: 'Clean all setup', scopes: ['admin'], dataScope: 'all' })
+        await openSession(setupPage, sessionId)
+        await setupPage
           .getByRole('region', { name: '这一轮生成的文件', exact: true })
           .getByRole('button', { name: '查看与清理', exact: true })
           .click()
-        const panel = page.getByRole('region', { name: '生成文件', exact: true })
+        const panel = setupPage.getByRole('region', { name: '生成文件', exact: true })
+        await panel.getByRole('button', { name: '清理临时文件 (6)', exact: true }).click()
+        const dialog = setupPage.getByRole('dialog', { name: '删除 6 个生成文件？', exact: true })
+        await dialog.getByRole('button', { name: '永久删除', exact: true }).click()
+        await dialog.waitFor({ state: 'detached' })
         await panel.getByText('生成的文件已全部清理', { exact: true }).waitFor()
-        await panel.getByText('这个会话曾生成 6 个文件，当前都已从目录中移除。', { exact: true }).waitFor()
-        await settleShell(page)
-        await noHorizontalOverflow(page, panel)
-        const refresh = panel.getByRole('button', { name: '刷新生成文件', exact: true })
-        await reachable(refresh)
-
-        const geometry = await panel.evaluate(element => {
-          const bar = element.querySelector<HTMLElement>('.outputs-bar')!
-          const body = element.querySelector<HTMLElement>('.outputs-body')!
-          const empty = element.querySelector<HTMLElement>('.outputs-body > .ui-empty')!
-          const title = empty.querySelector<HTMLElement>('.ui-empty-title')!
-          const description = empty.querySelector<HTMLElement>('.ui-empty-description')!
-          const refreshButton = bar.querySelector<HTMLElement>('button[aria-label="刷新生成文件"]')!
-          const barBox = bar.getBoundingClientRect()
-          const bodyBox = body.getBoundingClientRect()
-          const titleBox = title.getBoundingClientRect()
-          const descBox = description.getBoundingClientRect()
-          const refreshBox = refreshButton.getBoundingClientRect()
-          return {
-            bodyOverflow: body.scrollWidth - body.clientWidth,
-            barOverflow: bar.scrollWidth - bar.clientWidth,
-            titleLeftGap: titleBox.left - bodyBox.left,
-            descLeftGap: descBox.left - bodyBox.left,
-            descRightGap: bodyBox.right - descBox.right,
-            topGap: titleBox.top - bodyBox.top,
-            bottomGap: bodyBox.bottom - descBox.bottom,
-            refreshRightClip: refreshBox.right - barBox.right,
-          }
-        })
-        expect(geometry.bodyOverflow).toBeLessThanOrEqual(1)
-        expect(geometry.barOverflow).toBeLessThanOrEqual(1)
-        expect(geometry.titleLeftGap).toBeGreaterThanOrEqual(20)
-        expect(geometry.descLeftGap).toBeGreaterThanOrEqual(20)
-        expect(geometry.descRightGap).toBeGreaterThanOrEqual(20)
-        expect(geometry.topGap).toBeGreaterThan(40)
-        expect(geometry.bottomGap).toBeGreaterThan(40)
-        expect(geometry.refreshRightClip).toBeLessThanOrEqual(0)
-        await page.screenshot({ path: `${OUT}/all-cleaned-${width}-${theme}.png`, animations: 'disabled' })
       } finally {
-        await context.close()
+        await setupCtx.close()
       }
+
+      for (const [width, height, theme] of [
+        [1440, 900, 'light'],
+        [1440, 900, 'dark'],
+        [768, 900, 'light'],
+        [390, 844, 'dark'],
+      ] as const) {
+        const context = await browser.newContext({
+          viewport: { width, height },
+          colorScheme: theme,
+          reducedMotion: 'reduce',
+          locale: 'zh-CN',
+        })
+        const page = await context.newPage()
+        try {
+          await enrollBrowser(page, host, { name: `Empty ${width} ${theme}`, scopes: ['admin'], dataScope: 'all' })
+          await openSession(page, sessionId)
+          await page
+            .getByRole('region', { name: '这一轮生成的文件', exact: true })
+            .getByRole('button', { name: '查看与清理', exact: true })
+            .click()
+          const panel = page.getByRole('region', { name: '生成文件', exact: true })
+          await panel.getByText('生成的文件已全部清理', { exact: true }).waitFor()
+          await panel.getByText('这个会话曾生成 6 个文件，当前都已从目录中移除。', { exact: true }).waitFor()
+          await settleShell(page)
+          await noHorizontalOverflow(page, panel)
+          const refresh = panel.getByRole('button', { name: '刷新生成文件', exact: true })
+          await reachable(refresh)
+
+          const geometry = await panel.evaluate(element => {
+            const bar = element.querySelector<HTMLElement>('.outputs-bar')!
+            const body = element.querySelector<HTMLElement>('.outputs-body')!
+            const empty = element.querySelector<HTMLElement>('.outputs-body > .ui-empty')!
+            const title = empty.querySelector<HTMLElement>('.ui-empty-title')!
+            const description = empty.querySelector<HTMLElement>('.ui-empty-description')!
+            const refreshButton = bar.querySelector<HTMLElement>('button[aria-label="刷新生成文件"]')!
+            const barBox = bar.getBoundingClientRect()
+            const bodyBox = body.getBoundingClientRect()
+            const titleBox = title.getBoundingClientRect()
+            const descBox = description.getBoundingClientRect()
+            const refreshBox = refreshButton.getBoundingClientRect()
+            return {
+              bodyOverflow: body.scrollWidth - body.clientWidth,
+              barOverflow: bar.scrollWidth - bar.clientWidth,
+              titleLeftGap: titleBox.left - bodyBox.left,
+              descLeftGap: descBox.left - bodyBox.left,
+              descRightGap: bodyBox.right - descBox.right,
+              topGap: titleBox.top - bodyBox.top,
+              bottomGap: bodyBox.bottom - descBox.bottom,
+              refreshRightClip: refreshBox.right - barBox.right,
+            }
+          })
+          expect(geometry.bodyOverflow).toBeLessThanOrEqual(1)
+          expect(geometry.barOverflow).toBeLessThanOrEqual(1)
+          expect(geometry.titleLeftGap).toBeGreaterThanOrEqual(20)
+          expect(geometry.descLeftGap).toBeGreaterThanOrEqual(20)
+          expect(geometry.descRightGap).toBeGreaterThanOrEqual(20)
+          expect(geometry.topGap).toBeGreaterThan(40)
+          expect(geometry.bottomGap).toBeGreaterThan(40)
+          expect(geometry.refreshRightClip).toBeLessThanOrEqual(0)
+          await page.screenshot({ path: `${OUT}/all-cleaned-${width}-${theme}.png`, animations: 'disabled' })
+        } finally {
+          await context.close()
+        }
+      }
+    } finally {
+      await browser.close()
+      await host.close()
     }
-  } finally {
-    await browser.close()
-    await host.close()
-  }
-})
+  },
+)

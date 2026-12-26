@@ -299,7 +299,10 @@ export async function closeSettings(settings: Locator): Promise<void> {
   await panel.waitFor({ state: 'detached' })
 }
 
-/** A tab of the session panel: selected where it stands, else opened from the empty panel's choices or the strip's 「+」. */
+/**
+ * A tab of the session panel: selected where it stands, else opened from the empty panel's choices or the strip's 「+」.
+ * Where the panel is closed and nothing on the page offers its tabs, the header's 「侧边面板」 opens it first.
+ */
 export async function openPanelTab(page: Page, name: string): Promise<void> {
   const tab = page
     .getByRole('tablist', { name: '会话面板', exact: true })
@@ -328,7 +331,14 @@ export async function openPanelTab(page: Page, name: string): Promise<void> {
     await choice.first().click()
     return
   }
-  await page.getByRole('button', { name: '打开面板', exact: true }).filter({ visible: true }).first().click()
+  const opener = page.getByRole('button', { name: '打开面板', exact: true }).filter({ visible: true })
+  const toggle = page.getByRole('button', { name: '侧边面板', exact: true }).filter({ visible: true })
+  if (!(await opener.count()) && (await toggle.count()) && (await toggle.first().getAttribute('aria-pressed')) === 'false') {
+    await toggle.first().click()
+    await page.locator('.session-panels').filter({ visible: true }).first().waitFor()
+    return openPanelTab(page, name)
+  }
+  await opener.first().click()
   await page.getByRole('menuitem', { name, exact: true }).click()
 }
 

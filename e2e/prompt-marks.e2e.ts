@@ -138,7 +138,9 @@ it.each(['chromium', 'webkit'] as const)(
       browser = await (engine === 'webkit' ? webkit.launch() : chromium.launch(browserLaunchOptions()))
       const output = `test-results/prompt-marks/${engine}`
       await mkdir(output, { recursive: true })
-      const mod = engine === 'webkit' || process.platform === 'darwin' ? 'Meta' : 'Control'
+      // The system's own modifier in either engine. The redo key is the capital a held Shift types: a keyboard sends
+      // that off the Mac, and the editor reads undo from a small `z`.
+      const mod = 'ControlOrMeta'
       let marker = ''
       for (const [width, theme] of [
         [1440, 'light'],
@@ -191,7 +193,7 @@ it.each(['chromium', 'webkit'] as const)(
           await input.press(`${mod}+z`)
           expect(await promptValue(input)).toBe(SKILLED)
           expect(await chips(input)).toEqual([['skill', 'lark-apps', '']])
-          await input.press(`${mod}+Shift+z`)
+          await input.press(`${mod}+Shift+Z`)
           expect(await promptValue(input)).toBe('请用  写一个页面')
           await input.press(`${mod}+z`)
           // Delete before it does the same.
@@ -247,7 +249,7 @@ it.each(['chromium', 'webkit'] as const)(
           // One undo takes back what the menu put in.
           await input.press(`${mod}+z`)
           expect(await promptValue(input)).toBe('看看 @vitest')
-          await input.press(`${mod}+Shift+z`)
+          await input.press(`${mod}+Shift+Z`)
           expect(await promptValue(input)).toBe(`看看 ${marker} `)
           await page.keyboard.type('里的 $check 和 $lark-apps 设置')
           await expect
@@ -395,7 +397,7 @@ it.each(['chromium', 'webkit'] as const)(
       await page.keyboard.press('Backspace')
       await page.keyboard.press('Backspace')
       expect(await promptValue(input)).toBe('不带文件 ')
-      await page.keyboard.press(`${engine === 'webkit' || process.platform === 'darwin' ? 'Meta' : 'Control'}+z`)
+      await page.keyboard.press('ControlOrMeta+z')
       await expect.poll(() => chips(input)).toEqual([['file', FILE, '']])
       await page.keyboard.press('Backspace')
       await page.keyboard.press('Backspace')

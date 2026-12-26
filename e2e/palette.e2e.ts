@@ -6,9 +6,9 @@ import { chromium, type Locator, type Page } from '@playwright/test'
 import { expect, it } from 'vitest'
 import type { TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { asMacBrowser, browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { closeSettings, noHorizontalOverflow, openAppearanceFold, openSection, openSettings } from './helpers/layout.ts'
-import { startTestHost } from './helpers/host.ts'
+import { MAC_HOST, startTestHost } from './helpers/host.ts'
 import { homeInput } from './helpers/workbench.ts'
 import { promptValue } from './helpers/prompt.ts'
 
@@ -20,6 +20,8 @@ it('applies appearance commands locally and reads the same choices back in setti
   const browser = await chromium.launch(browserLaunchOptions())
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', colorScheme: 'light' })
+    // The strip names the palette's keys, ⌘K on a Mac.
+    await asMacBrowser(context)
     const page = await context.newPage()
     await enrollBrowser(page, host, { name: '外观命令验收' })
     const palette = page.getByRole('dialog', { name: '命令面板', exact: true })
@@ -121,7 +123,7 @@ it('applies appearance commands locally and reads the same choices back in setti
   }
 })
 
-it.each([
+it.skipIf(!MAC_HOST).each([
   [390, 844, 'light', true],
   [390, 844, 'dark', true],
   [768, 1024, 'light', true],

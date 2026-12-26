@@ -18,6 +18,14 @@ export interface TestHostOptions extends Omit<Partial<ServerOptions>, 'tls'> {
 export type TestHost = HostFixture<StartedHost>
 
 /**
+ * Whether the test Host has what only a Host on macOS has: the file tree and Agent folders (native components in
+ * `dist/native`), the files a run created (told by their birth time), and a Latch app on the same computer. A Host on
+ * Linux offers none of them yet. The browser suite's Linux run skips the cases that need one, and that workflow's
+ * nightly Mac job runs every file that names this constant.
+ */
+export const MAC_HOST = process.platform === 'darwin'
+
+/**
  * A Host on fresh temp directories with test presence, relaxed rate limits and all three transports: the test kit's
  * Host fixture bound to this Host's `startServer`, with the page from dist/web and the demo model. Other
  * `ServerOptions` pass through; `presence` is always the fixture's test backend.

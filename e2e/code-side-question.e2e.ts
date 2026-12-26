@@ -69,30 +69,40 @@ async function selectText(locator: Locator, phrase: string) {
   const page = locator.page()
   await locator.scrollIntoViewIfNeeded()
   await settleShell(page)
-  const points = await locator.evaluate((element, text) => {
-    const offset = element.textContent.indexOf(text)
-    if (offset < 0) throw new Error(`Missing selectable text: ${text}`)
-    function point(index: number, edge: 'start' | 'end') {
-      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        const length = node.textContent!.length
-        if (index < length) {
-          const glyph = document.createRange()
-          glyph.setStart(node, index)
-          glyph.setEnd(node, index + 1)
-          const bounds = glyph.getBoundingClientRect()
-          return { x: edge === 'start' ? bounds.left + 1 : bounds.right - 1, y: bounds.top + bounds.height / 2 }
+  const measure = () =>
+    locator.evaluate((element, text) => {
+      const offset = element.textContent.indexOf(text)
+      if (offset < 0) throw new Error(`Missing selectable text: ${text}`)
+      function point(index: number, edge: 'start' | 'end') {
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const length = node.textContent!.length
+          if (index < length) {
+            const glyph = document.createRange()
+            glyph.setStart(node, index)
+            glyph.setEnd(node, index + 1)
+            const bounds = glyph.getBoundingClientRect()
+            return { x: edge === 'start' ? bounds.left + 1 : bounds.right - 1, y: bounds.top + bounds.height / 2 }
+          }
+          index -= length
         }
-        index -= length
+        throw new Error('Selection extends beyond text')
       }
-      throw new Error('Selection extends beyond text')
-    }
-    const start = point(offset, 'start')
-    const end = point(offset + text.length - 1, 'end')
-    const hit = document.elementFromPoint(start.x, start.y)
-    if (!hit || !element.contains(hit)) throw new Error(`Selection start is covered at ${start.x},${start.y} by ${hit?.className}`)
-    return { start, end }
-  }, phrase)
+      const start = point(offset, 'start')
+      const end = point(offset + text.length - 1, 'end')
+      const hit = document.elementFromPoint(start.x, start.y)
+      if (!hit || !element.contains(hit)) throw new Error(`Selection start is covered at ${start.x},${start.y} by ${hit?.className}`)
+      return { start, end }
+    }, phrase)
+  // The row may still be moving into place (its panel opening, a font arriving): drag once two looks agree.
+  let points = await measure()
+  for (;;) {
+    await page.waitForTimeout(100)
+    const next = await measure()
+    const still = JSON.stringify(next) === JSON.stringify(points)
+    points = next
+    if (still) break
+  }
   await page.mouse.move(points.start.x, points.start.y)
   await page.mouse.down()
   await page.mouse.move(points.end.x, points.end.y, { steps: 12 })

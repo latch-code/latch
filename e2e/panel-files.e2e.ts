@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
-import { startTestHost, type TestHost } from './helpers/host.ts'
+import { MAC_HOST, startTestHost, type TestHost } from './helpers/host.ts'
 import { closeActiveFile, openPanelTab, openSession, settleShell } from './helpers/layout.ts'
 import { promptValue } from './helpers/prompt.ts'
 
@@ -110,7 +110,7 @@ describe('the right panel', () => {
     await openPanelTab(page, '文件')
   }
 
-  it.each([
+  it.skipIf(!MAC_HOST).each([
     { width: 1440, theme: 'light', hasTouch: false },
     { width: 900, theme: 'dark', hasTouch: false },
     { width: 390, theme: 'light', hasTouch: true },
@@ -182,7 +182,7 @@ describe('the right panel', () => {
     }
   })
 
-  it('keeps the open slide and notes while changing display language', async () => {
+  it.skipIf(!MAC_HOST)('keeps the open slide and notes while changing display language', async () => {
     const page = await open(1440, 'light')
     try {
       await openFiles(page)
@@ -230,7 +230,7 @@ describe('the right panel', () => {
     [390, 'light'],
     [390, 'dark'],
   ] as const) {
-    it(`opens surfaces from the overview and shows each renderer without chrome at ${width} ${theme}`, async () => {
+    it.skipIf(!MAC_HOST)(`opens surfaces from the overview and shows each renderer without chrome at ${width} ${theme}`, async () => {
       const page = await open(width, theme)
       try {
         const panelTabs = await openPanel(page)
@@ -344,7 +344,7 @@ describe('the right panel', () => {
     })
   }
 
-  it('opens the first new document of a turn and leaves the next waiting with a dot', async () => {
+  it.skipIf(!MAC_HOST)('opens the first new document of a turn and leaves the next waiting with a dot', async () => {
     const page = await open(1440, 'light')
     try {
       const { sessionId: other } = await host.host.bridge.createTask({
@@ -379,7 +379,7 @@ describe('the right panel', () => {
     }
   })
 
-  it('shows its place while a file is being read', async () => {
+  it.skipIf(!MAC_HOST)('shows its place while a file is being read', async () => {
     const page = await open(1440, 'dark')
     try {
       await openFiles(page)
@@ -401,7 +401,7 @@ describe('the right panel', () => {
     }
   })
 
-  it('says when a file can no longer be read', async () => {
+  it.skipIf(!MAC_HOST)('says when a file can no longer be read', async () => {
     const page = await open(1440, 'light')
     try {
       await openFiles(page)
@@ -415,7 +415,7 @@ describe('the right panel', () => {
     }
   })
 
-  it('offers another try when a known file fails to read, without a spinner beside the error', async () => {
+  it.skipIf(!MAC_HOST)('offers another try when a known file fails to read, without a spinner beside the error', async () => {
     const page = await open(1440, 'light')
     try {
       await openFiles(page)
@@ -435,7 +435,7 @@ describe('the right panel', () => {
     }
   })
 
-  it('says when a document page has nothing to quote', async () => {
+  it.skipIf(!MAC_HOST)('says when a document page has nothing to quote', async () => {
     const page = await open(1440, 'light')
     try {
       await openFiles(page)
@@ -453,7 +453,7 @@ describe('the right panel', () => {
     }
   })
 
-  it('reads a folder from the crumb when the keyboard opens it', async () => {
+  it.skipIf(!MAC_HOST)('reads a folder from the crumb when the keyboard opens it', async () => {
     const page = await open(1440, 'light')
     try {
       await openFiles(page)
@@ -471,7 +471,7 @@ describe('the right panel', () => {
     }
   })
 
-  it('keeps keyboard focus on a run of folders as it opens and closes', async () => {
+  it.skipIf(!MAC_HOST)('keeps keyboard focus on a run of folders as it opens and closes', async () => {
     const page = await open(1440, 'light')
     try {
       await openFiles(page)
@@ -537,7 +537,7 @@ describe('the right panel', () => {
     }
   })
 
-  it('brings back the file a page was showing when it was sent back', async () => {
+  it.skipIf(!MAC_HOST)('brings back the file a page was showing when it was sent back', async () => {
     const page = await open(390, 'light')
     try {
       const toggle = page.getByRole('button', { name: '侧边面板', exact: true }).filter({ visible: true })

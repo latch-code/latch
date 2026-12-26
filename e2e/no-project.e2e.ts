@@ -2,7 +2,7 @@ import { chromium } from '@playwright/test'
 import { describe, expect, it } from 'vitest'
 import type { TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
-import { startTestHost } from './helpers/host.ts'
+import { MAC_HOST, startTestHost } from './helpers/host.ts'
 import { permissionWords, noHorizontalOverflow, phoneStartScreen } from './helpers/layout.ts'
 import { homeInput } from './helpers/workbench.ts'
 import { promptValue } from './helpers/prompt.ts'
@@ -34,8 +34,15 @@ describe('no project means chat', () => {
       await place.getByRole('button').filter({ visible: true }).first().click()
       // One kind of sentence for every Harness: who works, and how.
       await page.getByText('Latch 内置 只回复文字，不读写文件', { exact: true }).filter({ visible: true }).first().waitFor()
-      // A browser is another device: projects are added on the computer, which the menu names.
-      await page.getByText('在 studio-mini 上的 Latch 里添加项目', { exact: true }).filter({ visible: true }).first().waitFor()
+      // A browser is another device: projects are added on the computer, which the menu names. A Host on macOS has
+      // the Latch app beside it; one on Linux has the command.
+      await page
+        .getByText(MAC_HOST ? '在 studio-mini 上的 Latch 里添加项目' : '在 studio-mini 上运行 pnpm latch project add <路径>', {
+          exact: true,
+        })
+        .filter({ visible: true })
+        .first()
+        .waitFor()
       expect(await page.getByRole('menuitem', { name: '添加项目…' }).count()).toBe(0)
       await page.getByText('不选项目', { exact: true }).filter({ visible: true }).last().click()
       expect(await promptValue(input)).toBe('解释一下什么是 SSE')

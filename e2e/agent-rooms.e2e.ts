@@ -11,7 +11,8 @@ import { stillMotion, VISUAL_VIEWPORTS } from './helpers/visual.ts'
 import { motionEnded, noHorizontalOverflow, reachable } from './helpers/layout.ts'
 
 const OUT = 'test-results/agent-rooms'
-const SLOW = { timeout: 30_000 }
+// The suite's own limit: a shared runner takes these cases past half a minute.
+const SLOW = { timeout: 120_000 }
 
 async function fullScopeBrowser(page: Page, host: TestHost, owner: TestDevice, name: string) {
   await enrollBrowser(page, host, { name })
@@ -994,7 +995,14 @@ it('browses attachments and generated files without opening the member session o
       const row = target.locator(`[data-room-message-id="${longId}"]`)
       const next = target.locator(`[data-room-message-id="${later[longIndex + 1]!.id}"]`)
       const meta = row.locator('.agent-room-person-meta')
-      const top = () => next.evaluate(node => node.getBoundingClientRect().top)
+      // Measured from this message's own top: the timeline may still be settling its scroll after the zoom above,
+      // and that moves both messages alike.
+      const own = `[data-room-message-id="${longId}"]`
+      const top = () =>
+        next.evaluate(
+          (node, selector) => node.getBoundingClientRect().top - node.ownerDocument.querySelector(selector)!.getBoundingClientRect().top,
+          own,
+        )
       await row.locator('.user-bubble-more').waitFor()
       await row.scrollIntoViewIfNeeded()
       const before = await top()
@@ -1002,7 +1010,12 @@ it('browses attachments and generated files without opening the member session o
       else await row.hover()
       await expect.poll(() => meta.evaluate(el => getComputedStyle(el).opacity)).toBe('1')
       expect(await top()).toBe(before)
-      expect(await meta.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(before)
+      expect(
+        await meta.evaluate(
+          (node, selector) => node.getBoundingClientRect().bottom - node.ownerDocument.querySelector(selector)!.getBoundingClientRect().top,
+          own,
+        ),
+      ).toBeLessThanOrEqual(before)
       for (const name of ['复制', '引用']) {
         const button = meta.getByRole('button', { name, exact: true })
         await reachable(button)

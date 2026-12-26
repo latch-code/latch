@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { TaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
-import { startTestHost, type TestHost } from './helpers/host.ts'
+import { MAC_HOST, startTestHost, type TestHost } from './helpers/host.ts'
 import { layersInWindow, noHorizontalOverflow, openPanelTab, openSession, phoneStartScreen, reachable } from './helpers/layout.ts'
 
 const OUT = 'test-results/branch-switch'
@@ -307,9 +307,12 @@ describe('the branch chip', () => {
       await openSession(page, session)
       const header = page.locator('.topbar button.branch-switch').locator('visible=true').first()
       await expect.poll(() => header.textContent()).toBe('feature/one')
-      await openPanelTab(page, '文件')
+      // The file tree is the macOS Host's; elsewhere the header's branch is all there is to read.
       const tree = page.getByRole('treeitem', { name: 'feature.txt', exact: true })
-      await tree.waitFor()
+      if (MAC_HOST) {
+        await openPanelTab(page, '文件')
+        await tree.waitFor()
+      }
       await page.waitForTimeout(300)
       await page.screenshot({ path: `${OUT}/session-after--1440--light.png` })
       const isListing = (url: URL) => url.pathname.endsWith('/branches')
