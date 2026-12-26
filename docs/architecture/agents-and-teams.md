@@ -84,6 +84,8 @@ GitHub 发生指定事件时，Host 无需开放入站端口或 webhook，仅凭
 ### 跨会话只读引用（`conversation-references`）
 
 - **冻结准备与首轮一次性绑定。** `POST /conversation-references` 在准备阶段即冻结来源会话当时已结算的用户与助手正文（`history: 'all-settled'`，可选 `includeToolOutputs: true` 纳入顶层已结算工具的 `tool.output`，不含工具入参、差异、思考与附件；普通目标按 `work` 过滤文件内容，新建普通会话禁选私有来源），写入 `128` 条一块的可复用私有索引块（文件 fsync + 目录 fsync 后发布）并记审计，此时尚无目标可读。仅在人类直接新建 Agent 模式会话（`POST /tasks` 带正文中仍保留的 `conversationRefIds`）并提交首轮前，Host 复核设备、`dataScope`、正文窗口与来源权限后整组一次性绑定（已建会话重放或撤销后重试均不重新授权）。目标会话每次检索或游标续读均先写审计、复核撤销状态并将本轮标为外部内容（`origin: 'conversation-reference'`，Standard 为 R0，无人值守不提供）。
+- **本轮引用。** 每次调用 `read_conversation_reference` 只读一条引用。`reference` 可传 UUID、`conversation-ref:UUID` 或 `[conversation-ref:UUID]`，忽略首尾空白。从本轮主消息复制的标记可带原会话标题或整段「标题 · read_conversation_reference」。Host 按 ID 核对本轮标记和绑定目标，拒绝混在一起的多个标记。若标记只在先前轮次或 Code 摘录中，需在本轮重新引用。
+- **分页和搜索。** 省略 `query` 时默认从最近消息开始读，取最早一条可用 `order: "oldest", limit: 1`。搜索按字面匹配，忽略大小写，关键词最多 160 字符。空白 `query` 和 `cursor` 视为省略。`limit` 接受正整数，顺读每页最多 32 条，搜索每页最多 8 个摘录，超出时按上限读取。续读把 `nextCursor` 传入 `cursor`，搜索时保持关键词不变。若要打开某个摘录的原文，传该摘录的 `cursor` 并省略 `query`。只有旧格式默认读取沿用 `nextOffset` 和 `offset`。
 
 ### 团队编制（`TeamPreset`）、组队与成员调度
 

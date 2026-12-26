@@ -170,6 +170,7 @@ import {
   mentionsConversationReference,
   privateReferenceSource,
   referenceMarker,
+  referenceReadError,
   REFERENCE_TOOL,
   unavailableReference,
 } from './conversation-references.ts'
@@ -3833,9 +3834,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 }
               }
               if (input.tool !== REFERENCE_TOOL.name) return isDeviceTool(input.tool) ? gatewayDeviceCall(input) : gatewayBrowserCall(input)
-              if (input.context.turn !== 'running' || !input.context.runId) throw unavailableReference()
-              const text = await readConversationReference(input.sessionId, input.context.runId, input.args, input.signal)
-              return { content: [{ type: 'text', text }] }
+              try {
+                if (input.context.turn !== 'running' || !input.context.runId) throw unavailableReference()
+                const text = await readConversationReference(input.sessionId, input.context.runId, input.args, input.signal)
+                return { content: [{ type: 'text', text }] }
+              } catch (error) {
+                return { isError: true, content: [{ type: 'text', text: referenceReadError(error).message }] }
+              }
             },
             mcp: mcpGateway(),
             log,
@@ -14490,7 +14495,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           kind: 'read',
           title: '读取引用的会话',
           requiresApproval: false,
-          execute: async (args, context) => ({ text: await readConversationReference(sessionId, runId, args, context.signal) }),
+          execute: async (args, context) => {
+            try {
+              return { text: await readConversationReference(sessionId, runId, args, context.signal) }
+            } catch (error) {
+              throw referenceReadError(error)
+            }
+          },
         },
       ]
     }

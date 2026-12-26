@@ -20,6 +20,18 @@ import type { SessionWake } from './github.ts'
 export const SESSION_PROMPT_CHARS = 16_000
 /** Upper bound on grants in the Host's reference journal, including unbound drafts. */
 export const MAX_CONVERSATION_REFS = 1024
+export const CONVERSATION_REFERENCE_TOOL_NAME = 'read_conversation_reference'
+/** Only these fixed failure messages may be copied from the MCP result into a Codex tool row. */
+export const CONVERSATION_REFERENCE_ERRORS = {
+  invalid: '读取参数有误。请先只传 reference，值为本轮消息里的一个 [conversation-ref:UUID] 或其中的 UUID。',
+  missing: '本轮消息里没有这条引用。请核对本轮的引用标记，缺少时请让用户重新引用会话。',
+  query: '搜索词过长。请将 query 缩短到 160 个字符以内。',
+  pagination: '分页参数有误。首次读取请省略 cursor 和 offset，续读请将上次的 nextCursor 传给 cursor。仅旧版 nextOffset 可用作 offset。',
+  unavailable: '这条引用不可用，请重新选择可读取的会话。',
+  verification: '引用设备的验证已过期。请在原设备重新验证并引用会话。',
+  index: '引用索引无法读取，请重新选择会话。',
+  failed: '未能读取引用的会话，请稍后重试。',
+} as const
 
 export interface SessionCommand {
   name: string

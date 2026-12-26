@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { CustomAgent, TaskDetail } from '@latch-code/protocol'
+import { CONVERSATION_REFERENCE_ERRORS, type CustomAgent, type TaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
@@ -84,7 +84,7 @@ async function audit(t: TestHost): Promise<Array<{ action: string; detail: Recor
 }
 
 describe('the browser tools of an external harness, through latch-browser and the tool gateway', () => {
-  it('leases only the reference tool to the first ACP prompt without a desktop provider', async () => {
+  it('leases only the reference tool without a desktop provider and reports recoverable read errors to ACP', async () => {
     const host = await startTestHost()
     cleanups.push(() => host.close())
     const device = await host.enroll({ listener: 'unix' })
@@ -105,7 +105,9 @@ describe('the browser tools of an external harness, through latch-browser and th
     const { reference } = await device.json<{ reference: string }>('conversation-references', {
       body: { source, history: 'all-settled', requestId: randomUUID() },
     })
-    const steps = [{ tool: 'read_conversation_reference', args: { reference: '[conversation-ref:' + reference + ']' } }]
+    const tool = 'read_conversation_reference'
+    const marker = `[conversation-ref:${reference}]`
+    const steps = [{ tool, args: { reference: marker } }]
     const { sessionId } = await device.json<{ sessionId: string }>('tasks', {
       body: {
         requestId: randomUUID(),
@@ -122,8 +124,31 @@ describe('the browser tools of an external harness, through latch-browser and th
       body: { requestId: randomUUID(), prompt: 'mcp-list latch-browser' },
     })
     const tools = (await settled(device, sessionId)).messages.findLast(message => message.role === 'assistant')?.text
-    expect(tools).toContain('read_conversation_reference')
+    expect(tools).toContain(tool)
     expect(tools).not.toMatch(/browser_tabs|browser_read|search_own_chat/u)
+
+    const read = async (...calls: Record<string, unknown>[]) => {
+      const prompt = 'browser ' + JSON.stringify(calls.map(args => ({ tool, args })))
+      await device.json(`tasks/${sessionId}/prompt`, { body: { requestId: randomUUID(), prompt } })
+      return (await settled(device, sessionId)).messages.findLast(message => message.role === 'assistant')?.text
+    }
+    const error = (reason: string) => `${tool}: error: ${reason}`
+    // A corrected call in the same turn can still read. Errors must not echo the arguments or source text.
+    const retried = await read(
+      { reference: marker, extra: 'private argument' },
+      { reference: marker, offset: 20 },
+      { reference: `${marker} Source · ${tool}`, limit: 20 },
+    )
+    expect(retried?.split('\n')).toEqual([
+      error(CONVERSATION_REFERENCE_ERRORS.invalid),
+      error(CONVERSATION_REFERENCE_ERRORS.pagination),
+      expect.stringContaining(`${tool}: ok: `),
+    ])
+    expect(retried).toContain('Previous revision is blue.')
+    // The UUID alone in a later prompt is not a marker authorizing this turn.
+    expect(await read({ reference })).toBe(error(CONVERSATION_REFERENCE_ERRORS.missing))
+    await device.json(`tasks/${sessionId}/conversation-references`, { method: 'DELETE', body: { reference } })
+    expect(await read({ reference: marker })).toBe(error(CONVERSATION_REFERENCE_ERRORS.unavailable))
   })
 
   it.each([false, true])('runs full-access reads/actions through the broker and refuses sensitive typing, helper %s', async helper => {

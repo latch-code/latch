@@ -4,9 +4,21 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import * as files from '@latch-code/core/node-kit'
-import { codeContextQuote, type CustomAgent, type Message, type TaskDetail } from '@latch-code/protocol'
-import { selectConversationText, type ModelProvider } from '@latch-code/sdk'
-import { ConversationReferences, privateReferenceSource, REFERENCE_TOOL, referenceMarker } from '../src/conversation-references.ts'
+import {
+  codeContextQuote,
+  CONVERSATION_REFERENCE_ERRORS as errors,
+  type CustomAgent,
+  type Message,
+  type TaskDetail,
+} from '@latch-code/protocol'
+import { AppError, selectConversationText, type ModelProvider } from '@latch-code/sdk'
+import {
+  ConversationReferences,
+  privateReferenceSource,
+  REFERENCE_TOOL,
+  referenceMarker,
+  referenceReadError,
+} from '../src/conversation-references.ts'
 import { classifyStandardCall } from '../src/risk.ts'
 import { startTestHost } from './helpers/host.ts'
 
@@ -29,6 +41,46 @@ describe('explicit on-demand conversation references', () => {
     // A plugin switched off mid-run leaves its tool without an owner; the Host offered nothing in that run.
     expect(classifyStandardCall({ ...call, pluginId: undefined })).toEqual(unknown)
   })
+  it('accepts one copied label from this prompt without guessing a different grant or disclosing it', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'latch-reference-input-'))
+    const store = await ConversationReferences.open(dir)
+    try {
+      const actor = { deviceId: 'reader', dataScope: 'all', listener: 'unix' } as const
+      const add = (source: string) =>
+        store.add(actor, 'dest', source, randomUUID(), [{ id: 'answer', role: 'assistant', text: source }], () => {}, false, 'all-settled')
+      const first = await add('one')
+      const second = await add('two')
+      const marker = referenceMarker(first)
+      const title = marker + ' Source ' + '🙂'.repeat(200)
+      const label = title + ' · read_conversation_reference'
+      const other = referenceMarker(second) + ' Source · read_conversation_reference'
+      const prompt = '对照 ' + other + ' 和 ' + label + ' 继续'
+      const parse = (reference: string, text = prompt) => store.forRead('dest', { reference }, text)
+      for (const value of [first, first.toUpperCase(), 'conversation-ref:' + first, marker, title, label]) {
+        expect(parse('  ' + value + '\n')).toMatchObject({ ref: { source: 'one' }, input: { reference: first } })
+      }
+      expect(parse(other).ref.source).toBe('two')
+      expect(() => parse(label, other)).toThrow(errors.missing)
+      expect(() => parse(marker + ' Source · read_conversation_reference')).toThrow(errors.invalid)
+      expect(() => parse(other + ' 和 ' + label)).toThrow(errors.invalid)
+      const mixed = other + ' 和 ' + label.replace(marker, marker.toUpperCase())
+      expect(() => parse(mixed, mixed)).toThrow(errors.invalid)
+      expect(() => parse('Source')).toThrow(errors.invalid)
+      expect(() => store.forRead('elsewhere', { reference: label }, prompt)).toThrow(errors.unavailable)
+      await store.revoke('dest', actor.deviceId, first, () => {})
+      expect(() => parse(label)).toThrow(errors.unavailable)
+    } finally {
+      await store.close()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('gives the agent fixed recovery instructions without exposing driver errors', () => {
+    expect(referenceReadError(new Error('private path')).message).toBe(errors.failed)
+    expect(referenceReadError(new AppError(404, 'task-not-found', 'private title')).message).toBe(errors.unavailable)
+    expect(referenceReadError(new AppError(409, 'queue-paused', 'private device')).message).toBe(errors.verification)
+  })
+
   it('retains message identities across restart, excludes new and changed text and restricts the caller to its named reference', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'latch-session-ref-'))
     const actor = { deviceId: 'reader', dataScope: 'all', listener: 'unix' } as const
@@ -206,7 +258,10 @@ describe('explicit on-demand conversation references', () => {
       expect(await indexed()).toHaveLength(16)
       await store.close()
       store = await ConversationReferences.open(dir)
-      const page = async (id: string, options: { query?: string; order?: 'oldest' | 'newest'; cursor?: string } = {}) => {
+      const page = async (
+        id: string,
+        options: { query?: string; order?: 'oldest' | 'newest'; cursor?: string; limit?: number; offset?: number } = {},
+      ) => {
         const { ref, input } = store.forRead('target', { reference: id, ...options }, referenceMarker(id))
         const result = await store.read(ref, input, async selection => selectConversationText(messages, selection))
         expect(result.length).toBeLessThan(8000)
@@ -220,6 +275,20 @@ describe('explicit on-demand conversation references', () => {
       ])
       expect((await page(reference)).messages[0].text).toContain('corrected')
       expect((await page(reference, { order: 'oldest' })).messages[0].text).toContain('original')
+      const first = await page(reference, { order: 'oldest', query: '  ', cursor: '', limit: 1 })
+      expect(first.messages).toMatchObject([{ message: 1 }])
+      expect((await page(reference, { cursor: ' ' + first.nextCursor + ' ', limit: 1 })).messages).toMatchObject([{ message: 2 }])
+      const latest = await page(reference, { limit: 100, offset: 0 })
+      expect(latest.messages).toHaveLength(32)
+      expect((await page(reference, { cursor: latest.nextCursor, limit: 1 })).messages).toMatchObject([{ message: 2016 }])
+      const hits = await page(reference, { query: 'Discussion', limit: 20 })
+      expect(hits.matches).toHaveLength(8)
+      expect(hits.searchComplete).toBe(false)
+      expect((await page(reference, { query: 'Discussion', cursor: hits.nextCursor, limit: 1 })).matches).toMatchObject([{ message: 2039 }])
+      await expect(page(reference, { query: 'a'.repeat(161) })).rejects.toThrow(errors.query)
+      for (const options of [{ offset: 1 }, { cursor: 'bad' }, { cursor: 'd2048.0' }])
+        await expect(page(reference, options)).rejects.toThrow(errors.pagination)
+      for (const limit of [0, -1, 1.5]) await expect(page(reference, { limit })).rejects.toThrow(errors.invalid)
       let found = await page(reference, { query })
       const snippets: { text: string; cursor: string }[] = [...found.matches]
       let calls = 1

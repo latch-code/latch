@@ -131,7 +131,8 @@ MCP 分为两半：Latch 托管定义的服务器（调用经 Latch 记录与核
 
 每个本机或远程服务器在 `mcpServers` 中都表现为一条 `latch-mcp` 桥进程（Host 的 Node 执行 `--disable-sigusr1 -e <固定脚本> <网关套接字> <0600 令牌文件>`，`env` 为空，命令行无秘密）：
 
-- **一次性令牌与复用**：工具网关签发 `lbt1.` 令牌写入 0600 文件（Host 仅存哈希），桥在 `initialize` 时读出即删（一次性 `server/discover` 探测收到 method not found 后回退正式握手）。无桌面浏览器提供方时，工具网关仍按租约向绑定了[会话引用](architecture/agents-and-teams.md#团队与交接)的 ACP 会话单独暴露 `read_conversation_reference`，或向开启[主动协作](architecture/agents-and-teams.md#个人-agent-主动协作)的个人 Agent 暴露协作工具。
+- **一次性令牌与复用**：工具网关签发 `lbt1.` 令牌写入 0600 文件（Host 仅存哈希），桥在 `initialize` 时读出即删（一次性 `server/discover` 探测收到 method not found 后回退正式握手）。无桌面浏览器提供方时，工具网关仍按租约向绑定了[会话引用](architecture/agents-and-teams.md#跨会话只读引用conversation-references)的 ACP 会话单独暴露 `read_conversation_reference`，或向开启[主动协作](architecture/agents-and-teams.md#个人-agent-主动协作)的个人 Agent 暴露协作工具。
+- **会话引用读取失败。** 网关返回固定提示，区分参数、分页、本轮缺少标记、授权不可用和读取异常，不回显参数或来源正文。Agent 可在本轮按提示修正参数后重试。
 - **本机命令桥**：经网关 `mcp/launch` 拉取命令、替换 `${workspaceFolder}` 后的参数、工作目录（默认独立空临时目录防 `npx` 误载项目 `node_modules`，勾选 `projectCwd` 时为会话主目录）与纯净白名单环境（`PATH`、`BASE_ENV`、`PROXY_ENV` 加该服务器变量，绝不混入 Agent 的 `lmg1.`/`lbt1.` 凭据；**这是秘密离开 Host 写进服务器进程环境的唯一出口**），先写 `mcp.server.started` 再起独立进程组。转发 `initialize`、`ping`、`tools/list`、`tools/call`、取消、`list_changed` 与[提示](#提示)，拦截反向请求（不混入 [Agent 的提问](harnesses/sessions-and-mapping.md#agent-的提问)）；stdout 按单行 ≤ 4,194,304 UTF-16 码元的 JSONL 解析（超限杀进程）；每次调用经网关记 `mcp.tool.called` / `settled`（不传参数与结果，唯二例外：提取 `device`/`udid`/`destination` 中的大写 UUID 供 Xcode 标记「Agent 正在使用」，以及「操控这台 Mac」上报无参数值的调用 `shapes`）；已关闭工具从列表隐藏，直接调用回关闭提示（可附 `offHints`）；支持替换或 `prepend`（≤ 16 KiB）覆盖 `instructions`。
 - **远程地址桥**：`mcp/launch` 返回 `remote: true` 并写 `mcp.server.started`，桥自身不联网、不起子进程，将 `initialize`、`tools/list`、`tools/call` 与取消经网关 `mcp/remote`、`mcp/cancel` 交由 Host 代理（请求头永不离开 Host）。
 - **容错降级**：启动失败、30 秒未完成握手或远端不可达时，桥自行应答空 `tools/list` 并上报失败状态，会话内写一行提示而不阻塞会话建立（含要求全部 MCP 成功的 DeepSeek Harness）；stdin 关闭、令牌失效或收 SIGTERM 时杀掉服务器整个进程组。

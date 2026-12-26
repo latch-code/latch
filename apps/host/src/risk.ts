@@ -1,6 +1,11 @@
 import { CONSULT_AGENT, LIST_AGENTS, isCodeDispatchTool } from './agent-consultations.ts'
 import { CHAT_HISTORY_TOOL } from './agent-chat-history.ts'
-import { CODE_SESSION_INSPECT_TOOL_NAME, PROJECT_SESSIONS_TOOL_NAME, ROOM_ENTER_WORKTREE_TOOL_NAME } from '@latch-code/protocol'
+import {
+  CODE_SESSION_INSPECT_TOOL_NAME,
+  CONVERSATION_REFERENCE_TOOL_NAME,
+  PROJECT_SESSIONS_TOOL_NAME,
+  ROOM_ENTER_WORKTREE_TOOL_NAME,
+} from '@latch-code/protocol'
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from './web-search.ts'
 import { GITHUB_READ_TOOL } from './github-read.ts'
 import { DRAFT_DELIVERY_TOOL } from './delivery-draft.ts'
@@ -89,12 +94,6 @@ export const R0_TOOLS: readonly string[] = [
   'agent-plan:update_plan',
   'generative-ui:render_ui',
 ]
-/**
- * The Host's own tool that reads a conversation the person referenced in this turn's message. No plugin owns it; the
- * Host offers it only on that turn, and before and after each read checks the reference, the granting device's rights
- * and the private boundary, records the read, and marks the context as holding outside content.
- */
-export const REFERENCE_READ_TOOL = 'read_conversation_reference'
 /** Bounded demo tools, honoured only while the Host runs with the explicit demo model. */
 export const DEMO_TOOLS: { R0: readonly string[]; R1: readonly string[] } = {
   R0: ['safe-tools:long_task'],
@@ -140,7 +139,8 @@ export function classifyStandardCall(input: StandardCallInput): { risk: RiskLeve
   if (input.pluginId === undefined && input.toolName.startsWith(MCP_TOOL_PREFIX)) return { risk: 'R2', reason: 'mcp-tool' }
   // A read, like the file reads. Only the tool the Host offered this run: a plugin's tool of this name is not it,
   // with an owner or (its plugin switched off mid-run) without one.
-  if (input.hostReference === true && input.pluginId === undefined && input.toolName === REFERENCE_READ_TOOL) return { risk: 'R0' }
+  if (input.hostReference === true && input.pluginId === undefined && input.toolName === CONVERSATION_REFERENCE_TOOL_NAME)
+    return { risk: 'R0' }
   if (
     input.hostOwnChat
     && input.pluginId === undefined

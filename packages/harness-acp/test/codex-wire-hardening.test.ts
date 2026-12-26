@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CONVERSATION_REFERENCE_ERRORS, CONVERSATION_REFERENCE_TOOL_NAME } from '@latch-code/protocol'
 import { FAKE_CODEX_APP_SERVER } from '@latch-code/testkit'
 import { RPC, RpcError, STEER_METHOD } from '../src/protocol.ts'
 import { CodexTeam, codexTeamItem, type CodexMemberUpdate } from '../src/wires/codex-team.ts'
@@ -487,6 +488,40 @@ describe('CodexWire hardening', () => {
       turnId: 'turn-run',
       item: { type: 'commandExecution', id: 'cmd-allowed', command: 'sleep 10', cwd: root, status: 'failed', exitCode: 1 },
     })
+    await expect(prompt).resolves.toMatchObject({ stopReason: 'cancelled' })
+  })
+
+  it('shows only fixed Host errors from a failed conversation reference MCP result', async () => {
+    const { wire, root, internals, updates } = await spawnWire()
+    const { sessionId } = (await wire.request('session/new', { cwd: root, mcpServers: [] }, 5_000)) as { sessionId: string }
+    const prompt = wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'sleep until told' }] }, 5_000)
+    await vi.waitFor(() => expect(internals.turn?.id).toBeDefined())
+    const turn = { threadId: sessionId, turnId: internals.turn!.id }
+    const call = { type: 'mcpToolCall', server: 'latch-browser', tool: CONVERSATION_REFERENCE_TOOL_NAME, arguments: {} }
+    const result = (text: string) => ({ content: [{ type: 'text', text }] })
+    const complete = (id: string, fields: Record<string, unknown>) => {
+      internals.onNotification('item/completed', { ...turn, item: { ...call, id, status: 'failed', ...fields } })
+      return updates.findLast(row => row.update?.sessionUpdate === 'tool_call_update' && row.update.toolCallId === id)?.update
+    }
+    const failure = (text: string) => ({ status: 'failed', content: [{ type: 'content', content: { type: 'text', text } }] })
+    const errors = CONVERSATION_REFERENCE_ERRORS
+    expect(complete('by-status', { result: result(errors.missing) })).toMatchObject(failure(errors.missing))
+    expect(complete('blank', { error: { message: '  ' }, result: result(errors.pagination) })).toMatchObject(failure(errors.pagination))
+    expect(complete('by-result', { status: 'completed', result: { ...result(errors.invalid), isError: true } })).toMatchObject(
+      failure(errors.invalid),
+    )
+    expect(complete('native', { error: { message: 'transport stopped' }, result: result(errors.invalid) })).toMatchObject(
+      failure('transport stopped'),
+    )
+    expect(complete('unknown', { result: result(errors.missing + ' private text') })).toMatchObject(failure(errors.failed))
+    expect(complete('empty', {})).toMatchObject(failure(errors.failed))
+    const success = complete('success', { status: 'completed', result: result('private text') })
+    expect(success).toMatchObject({ status: 'completed' })
+    expect(success).not.toHaveProperty('content')
+    expect(complete('other-server', { server: 'docs', result: result(errors.invalid) })).not.toHaveProperty('content')
+    expect(complete('other-tool', { tool: 'browser_read', result: result(errors.invalid) })).not.toHaveProperty('content')
+    expect(JSON.stringify(updates)).not.toContain('private text')
+    wire.notify('session/cancel')
     await expect(prompt).resolves.toMatchObject({ stopReason: 'cancelled' })
   })
 

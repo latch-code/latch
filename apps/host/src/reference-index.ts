@@ -3,6 +3,7 @@ import { constants } from 'node:fs'
 import { lstat, open, readdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { CONVERSATION_REFERENCE_ERRORS } from '@latch-code/protocol'
 import { sha256Hex, syncDirectory, writeFileAtomic } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
 
@@ -25,7 +26,7 @@ const entries = z
   .min(1)
   .max(BLOCK_SIZE)
 export type IndexedMessage = z.infer<typeof entries>[number]
-const invalid = () => new AppError(503, 'reference-index-unavailable', '引用索引无法读取，请重新选择会话。')
+const invalid = () => new AppError(503, 'reference-index-unavailable', CONVERSATION_REFERENCE_ERRORS.index)
 const filename = (digest: string) => 'conversation-ref-' + digest + '.json'
 
 export class ReferenceIndex {

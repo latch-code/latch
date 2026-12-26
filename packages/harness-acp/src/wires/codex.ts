@@ -7,6 +7,8 @@
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import {
+  CONVERSATION_REFERENCE_ERRORS,
+  CONVERSATION_REFERENCE_TOOL_NAME,
   escapeSecurityText,
   RENDER_UI_TOOL_NAME,
   readSessionSkills,
@@ -333,6 +335,17 @@ function nativeSimulatorInputName(server: unknown, tool: unknown): string | unde
   if (server !== 'latch-browser' || typeof tool !== 'string') return undefined
   const name = `${server}.${tool}`
   return simulatorInputName(name) ? name : undefined
+}
+
+/** A successful result contains another conversation. Only a fixed Host error may enter the tool row from a result. */
+function conversationReferenceFailure(item: Record<string, unknown>): string | undefined {
+  if (item.server !== 'latch-browser' || item.tool !== CONVERSATION_REFERENCE_TOOL_NAME) return undefined
+  const result = isRecord(item.result) ? item.result : undefined
+  if (item.status !== 'failed' && result?.isError !== true) return undefined
+  const content = result?.content
+  const block: unknown = Array.isArray(content) && content.length === 1 ? content[0] : undefined
+  const text = isRecord(block) && block.type === 'text' ? block.text : undefined
+  return Object.values(CONVERSATION_REFERENCE_ERRORS).find(message => message === text) ?? CONVERSATION_REFERENCE_ERRORS.failed
 }
 
 /**
@@ -2510,16 +2523,18 @@ export class CodexWire implements AgentWire {
         // matching call for rendering, never a preview or another call's arguments.
         const renderUi = mcp?.server === 'latch-skills' && mcp.tool === RENDER_UI_TOOL_NAME
         const uiRefused = renderUi && isRecord(item.result) && item.result.isError === true
-        const mcpText =
+        const referenceFailure = conversationReferenceFailure(item)
+        const reportedError =
           typeof item.error === 'string'
             ? item.error
             : isRecord(item.error) && typeof item.error.message === 'string'
               ? item.error.message
               : undefined
+        const mcpText = referenceFailure && !reportedError?.trim() ? referenceFailure : reportedError
         return emit({
           sessionUpdate: 'tool_call_update',
           toolCallId: id,
-          status: item.error || uiRefused ? 'failed' : (itemStatus(item.status) ?? 'completed'),
+          status: item.error || uiRefused || referenceFailure ? 'failed' : (itemStatus(item.status) ?? 'completed'),
           ...(renderUi && !uiRefused && item.status === 'completed' ? { title, rawInput: mcp.arguments } : {}),
           ...(mcpText ? { content: [{ type: 'content', content: { type: 'text', text: clip(mcpText, TOOL_TEXT_LIMIT) } }] } : {}),
           ...(asked ? {} : this.refusal(call, item.status)),
