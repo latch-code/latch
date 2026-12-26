@@ -192,7 +192,8 @@ function keyOf(
  * tokens has no `usage` at all, and a part some measured use left out is dropped from the row instead of being shown short.
  */
 export function summarizeEntries(entries: readonly UsageEntry[], group: UsageGroup): UsageRow[] {
-  const rows = new Map<string, UsageRow & { costs: Map<CostCurrency, CostAmount> }>()
+  type Row = UsageRow & { costs: Map<CostCurrency, CostAmount>; costCoverage: NonNullable<UsageRow['costCoverage']> }
+  const rows = new Map<string, Row>()
   for (const entry of entries) {
     const key = keyOf(entry, group)
     const id = JSON.stringify([
@@ -216,6 +217,7 @@ export function summarizeEntries(entries: readonly UsageEntry[], group: UsageGro
         measured: 0,
         partial: { cacheReadTokens: false, cacheWriteTokens: false, reasoningTokens: false },
         cost: [],
+        costCoverage: { records: 0, tokens: 0, reported: false },
         uncosted: 0,
         costs: new Map(),
       }
@@ -241,6 +243,9 @@ export function summarizeEntries(entries: readonly UsageEntry[], group: UsageGro
       if (!entry.cost) row.uncosted++
     }
     if (entry.cost) {
+      row.costCoverage.records++
+      if (entry.usage) row.costCoverage.tokens += entry.usage.inputTokens + entry.usage.outputTokens
+      if (entry.cost.source === 'reported') row.costCoverage.reported = true
       let amount = row.costs.get(entry.cost.currency)
       if (!amount) row.costs.set(entry.cost.currency, (amount = { currency: entry.cost.currency, micros: 0 }))
       amount.micros += entry.cost.micros

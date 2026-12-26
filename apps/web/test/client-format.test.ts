@@ -66,6 +66,23 @@ describe('client formatting', () => {
     expect([formatElapsed(0), formatElapsed(65_000), formatElapsed(3_725_000)]).toEqual(['0:00', '1:05', '1:02:05'])
   })
 
+  it('promotes rounded millions and billions while keeping small differences visible', () => {
+    expect([1150, 99_950, 999_499, 999_500].map(formatTokens)).toEqual(['1.2k', '100k', '999k', '1M'])
+    expect([999_949_999, 999_950_000, 1_000_000_000, 1_764_440_000, 1_768_680_000].map(formatTokens)).toEqual([
+      '999.9M',
+      '1B',
+      '1B',
+      '1.764B',
+      '1.769B',
+    ])
+    expect([999_999_499_999, 999_999_500_000, 1_000_000_000_000, 1_230_000_000_000].map(formatTokens)).toEqual([
+      '999.999B',
+      '1T',
+      '1T',
+      '1.23T',
+    ])
+  })
+
   it('says durations as a person would, with one decimal only for settled values under ten seconds', () => {
     expect(formatDuration(999)).toBeUndefined()
     expect(formatDuration(2400)).toBe('2.4 秒')

@@ -98,11 +98,17 @@ export function dateTime(value: string): string {
   })
 }
 
-/** Token counts: 850, 9.1k, 12.4k, 124k, 1.2M. Tooltips give the exact number (`exactTokens`). */
+/** Token counts: 850, 9.1k, 12.4k, 124k, 1.2M, 1.769B, 1T. Tooltips give the exact number (`exactTokens`). */
 export function formatTokens(value: number): string {
   if (value < 1000) return `${value}`
-  if (value < 999_500) return `${(value / 1000).toFixed(value < 99_950 ? 1 : 0).replace(/\.0$/, '')}k`
-  return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
+  if (value < 99_950) return `${Math.round(value / 100) / 10}k`
+  if (value < 999_500) return `${Math.round(value / 1000)}k`
+  // Round before choosing the next suffix so the boundary never reads 1000M or 1000B.
+  const tenthsOfMillion = Math.round(value / 100_000)
+  if (tenthsOfMillion < 10_000) return `${tenthsOfMillion / 10}M`
+  const millions = Math.round(value / 1_000_000)
+  if (millions < 1_000_000) return `${millions / 1000}B`
+  return `${Math.round(value / 1_000_000_000) / 1000}T`
 }
 
 export const exactTokens = (value: number): string => formatNumber(value)

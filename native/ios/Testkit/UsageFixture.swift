@@ -31,8 +31,12 @@ func phoneUsageFixture(_ input: Data) throws -> [String: Any] {
     return [
         "blocks": blocks, "silent": page.silent, "worst": state(PhoneUsage.worst(vectors["catalog"], now: now)), "summaries": summaries,
         "notices": vectors["catalog"]["harnesses"].array.map { PhoneUsage.limitNotice(vectors["catalog"], harnessId: $0["id"].string ?? "", now: now) ?? "" },
-        "tokens": [0, 850, 9_149, 12_400, 99_950, 124_000, 999_499, 999_500, 1_250_000].map(PhoneUsage.tokens),
+        "tokens": [0, 850, 9_149, 12_400, 99_950, 124_000, 999_499, 999_500, 1_250_000,
+                   999_949_999, 999_950_000, 1_768_700_000, 1_809_500_000, 999_999_499_999,
+                   999_999_500_000, 1_234_500_000_000].map(PhoneUsage.tokens),
         "costs": [PhoneUsage.cost(micros: 2_100, currency: "USD"), PhoneUsage.cost(micros: 12_500_000, currency: "CNY"),
-                  PhoneUsage.cost(micros: 1_234_567_890, currency: "USD"), PhoneUsage.cost(micros: 0, currency: "USD")],
+                  PhoneUsage.cost(micros: 1_234_567_890, currency: "USD"), PhoneUsage.cost(micros: 0, currency: "USD"),
+                  PhoneUsage.cost(micros: 1, currency: "USD"), PhoneUsage.cost(micros: 99, currency: "CNY"),
+                  PhoneUsage.cost(micros: 100, currency: "USD")],
     ]
 }

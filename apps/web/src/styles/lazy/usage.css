@@ -745,13 +745,26 @@
   .usage-row-split {
     margin-top: var(--sp-4);
   }
-  /* The estimate's basis, behind a tap on the estimate. */
   .usage-total-cost {
-    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-6);
+    max-width: 100%;
+    min-height: var(--touch);
+    padding: 0 var(--sp-6);
     border: 0;
+    border-radius: var(--r-6);
     background: none;
+    color: var(--ink-2);
     font: inherit;
+    font-variant-numeric: tabular-nums;
     cursor: pointer;
+  }
+  .usage-total-cost:is(:hover, [aria-expanded='true']) {
+    background: var(--hover);
+  }
+  .usage-total-cost span {
+    overflow-wrap: anywhere;
   }
   .usage-cost-basis {
     display: grid;
@@ -768,32 +781,42 @@
     align-items: center;
     gap: var(--sp-6);
   }
-  .usage-total .usage-total-facts {
-    column-gap: var(--sp-16);
-    color: var(--muted);
-  }
-  .usage-total-cost {
-    display: inline-flex;
-    align-items: baseline;
-    gap: var(--sp-6);
-    color: var(--ink-2);
-  }
   .usage-total {
     display: grid;
     gap: var(--sp-4);
+    min-width: 0;
     min-height: 56px;
+    color: var(--ink-2);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
+    font-variant-numeric: tabular-nums;
   }
-  .usage-total p {
+  .usage-total-head,
+  .usage-total-tokens,
+  .usage-total-facts {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
     gap: var(--sp-4) var(--sp-8);
     min-width: 0;
     margin: 0;
-    color: var(--ink-2);
-    font-size: var(--fs-ui);
-    line-height: var(--lh-ui);
-    font-variant-numeric: tabular-nums;
+  }
+  .usage-total-head {
+    align-items: center;
+    justify-content: space-between;
+    column-gap: var(--sp-16);
+  }
+  .usage-total-facts {
+    column-gap: var(--sp-16);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  @media (max-width: 480px) {
+    .usage-total-facts {
+      column-gap: var(--sp-12);
+      font-size: var(--fs-caption);
+      line-height: var(--lh-caption);
+    }
   }
   .usage-total-tokens strong {
     color: var(--ink);

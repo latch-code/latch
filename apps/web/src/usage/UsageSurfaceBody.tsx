@@ -4,13 +4,12 @@ import { Button, IconButton, ModalHeader, RefreshGlyph, SegmentedControl, Spinne
 import { HarnessTile } from '../components/BrandTile.tsx'
 import { harnessName } from '../composerChoice.ts'
 import { dateTime, formatTokens } from '../format.ts'
-import { costsText } from '../settings/modelSpend.ts'
 import { hostNow, useTicker } from '../core/hostClock.ts'
 import { useApi } from '../core/hostScope.tsx'
 import { LimitWindow } from './LimitWindow.tsx'
 import { QuotaResetCard } from './QuotaResetCard.tsx'
 import { harnessLimits, LIMIT_WORDS, type LimitView } from './limits.ts'
-import { usageTotals, type UsageTotals } from './usage.ts'
+import { usageCostText, usageTotals, type UsageTotals } from './usage.ts'
 import { closeUsage, openUsage, readUsage, refreshLimits, type UsageRequest, type UsageView as View } from './surface.ts'
 import { UsageView } from './UsageView.tsx'
 import { defineCopy, formatNumber, listText, plural } from '../core/i18n.ts'
@@ -99,7 +98,7 @@ export function RecentUse({ harness, totals }: { harness: HarnessInfo; totals: U
     ROW_COPY.recent,
     totals.turns > 0 ? ROW_COPY.turns(formatNumber(totals.turns)) : undefined,
     totals.tokens !== undefined ? ROW_COPY.tokens(formatTokens(totals.tokens)) : undefined,
-    costsText(totals.cost),
+    usageCostText(totals),
   ].filter((part): part is string => part !== undefined)
   return (
     <Button

@@ -374,17 +374,20 @@ public enum PhoneUsage {
 
     // MARK: 用量
 
-    /** 850, 9.1k, 12.4k, 124k, 1.2M: the web's `formatTokens`. */
+    /** 850, 9.1k, 124k, 1.2M, 1.769B, 1T: the web's `formatTokens`. */
     public static func tokens(_ value: Int) -> String {
         if value < 1000 { return "\(value)" }
-        // Halves round up, as JavaScript's toFixed does, where printf would round them to even.
-        func fixed(_ amount: Double, _ places: Int) -> String {
-            let scale = places == 1 ? 10.0 : 1.0
-            let text = String(format: "%.\(places)f", (amount * scale).rounded(.toNearestOrAwayFromZero) / scale)
+        // Round half up on the token count before displaying the shortest decimal.
+        func fixed(_ unit: Int, scale: Int) -> String {
+            let step = unit / scale
+            let rounded = value / step + (value % step >= step / 2 ? 1 : 0)
+            let text = String(Double(rounded) / Double(scale))
             return text.hasSuffix(".0") ? String(text.dropLast(2)) : text
         }
-        if value < 999_500 { return fixed(Double(value) / 1000, value < 99_950 ? 1 : 0) + "k" }
-        return fixed(Double(value) / 1_000_000, 1) + "M"
+        if value < 999_500 { return fixed(1000, scale: value < 99_950 ? 10 : 1) + "k" }
+        if value < 999_950_000 { return fixed(1_000_000, scale: 10) + "M" }
+        if value < 999_999_500_000 { return fixed(1_000_000_000, scale: 1000) + "B" }
+        return fixed(1_000_000_000_000, scale: 1000) + "T"
     }
 
     private static func grouped(_ value: Double, fraction: Int) -> String {
@@ -399,9 +402,10 @@ public enum PhoneUsage {
         (currency == "CNY" ? "¥" : "$") + grouped(value, fraction: fraction)
     }
 
-    /** 「$0.0021」「¥12.50」: four places under one, two above, so a small request never reads as nothing. */
+    /** Keep all six places below 100 millionths so a small request never reads as nothing. */
     public static func cost(micros: Double, currency: String) -> String {
         let value = micros / 1_000_000
+        if micros > 0 && micros < 100 { return money(value, currency: currency, fraction: 6) }
         return money(value, currency: currency, fraction: value != 0 && value < 1 ? 4 : 2)
     }
 
@@ -410,6 +414,7 @@ public enum PhoneUsage {
         var tokens: Int?
         var input = 0, output = 0
         var costs: [String: Double] = [:]
+        var partialCost = false
     }
 
     private static func costs(_ list: NativeJSON) -> (amounts: [String: Double], estimated: Bool) {
@@ -417,7 +422,7 @@ public enum PhoneUsage {
         for item in list.array {
             guard let currency = item["currency"].string, ["USD", "CNY"].contains(currency), let micros = number(item["micros"]) else { continue }
             amounts[currency, default: 0] += micros
-            if item["estimated"].bool { estimated = true }
+            if item["estimated"].bool || item["priced"].bool { estimated = true }
         }
         return (amounts, estimated)
     }
@@ -464,16 +469,30 @@ public enum PhoneUsage {
         var merged: [String: Merged] = [:], order: [String] = []
         var turns = 0, requests = 0, input = 0, output = 0, measuredTokens = false
         var allCosts: [String: Double] = [:], estimated = false
+        var unpriced = 0, exactCoverage = true
         for row in value["rows"].array {
             let key = ["harness", "providerId", "model", "projectId", "agentId", "sessionId"].map { row[$0].string ?? "\u{0}" }.joined(separator: "\u{1}")
             let usage = row["usage"]
             let rowInput = number(usage["inputTokens"]).map { max(0, Int($0)) }, rowOutput = number(usage["outputTokens"]).map { max(0, Int($0)) }
-            turns += number(row["turns"]).map { max(0, Int($0)) } ?? 0
-            requests += number(row["requests"]).map { max(0, Int($0)) } ?? 0
+            let rowTurns = Int(row["turns"].integer ?? 0), rowRequests = Int(row["requests"].integer ?? 0)
+            turns += rowTurns; requests += rowRequests
+            let records = rowTurns + rowRequests
             let (amounts, rowEstimated) = costs(row["cost"])
+            let missing: Int
+            if amounts.isEmpty {
+                missing = records
+            } else if let covered = row["costCoverage"]["records"].integer {
+                missing = max(0, records - Int(covered))
+            } else {
+                // Older Hosts counted unpriced records only among those reporting tokens.
+                missing = min(records, Int(row["uncosted"].integer ?? 0))
+                if row["measured"].integer.map(Int.init) != records { exactCoverage = false }
+            }
+            unpriced += missing
             estimated = estimated || rowEstimated
             for (currency, micros) in amounts { allCosts[currency, default: 0] += micros }
             var into = merged[key] ?? { order.append(key); return Merged(row: row) }()
+            if missing > 0 { into.partialCost = true }
             if let rowInput, let rowOutput {
                 measuredTokens = true
                 input += rowInput; output += rowOutput
@@ -488,7 +507,7 @@ public enum PhoneUsage {
             let named = rowName(item.row, group: group, catalog: catalog)
             return PhoneUsageRow(id: "\(index):" + named.name, name: named.name, detail: named.detail, harnessId: named.harness, tokens: item.tokens,
                 share: total > 0 ? Double(item.tokens ?? 0) / Double(total) : 0, tokensText: item.tokens.map(tokens) ?? "未报告",
-                cost: costText(item.costs))
+                cost: costText(item.costs).map { item.partialCost ? "\($0)（部分）" : $0 })
         }
         let starts = value["buckets"].array.prefix(2400)
         var perBucket = [Int](repeating: 0, count: starts.count)
@@ -507,6 +526,10 @@ public enum PhoneUsage {
         if requests > 0 || turns == 0 { facts.append("\(requests) 次请求") }
         if measuredTokens { facts.append("输入 \(tokens(input)) · 输出 \(tokens(output))") }
         if cacheBase > 0 { facts.append("缓存命中 \(Int((cacheRead / cacheBase * 100).rounded()))%") }
+        if unpriced > 0 && !allCosts.isEmpty {
+            let records = turns + requests
+            facts.append(exactCoverage ? "已计价 \(records - unpriced)/\(records) 条" : "仅部分计价")
+        }
         let costList = ["USD", "CNY"].compactMap { currency in allCosts[currency].map { cost(micros: $0, currency: currency) } }
         return PhoneUsageSummary(tokens: measuredTokens ? total : nil, tokensText: measuredTokens ? tokens(total) : empty ? "0" : "未报告",
             facts: facts, costs: costList, estimated: estimated && !costList.isEmpty, buckets: buckets, rows: rows, empty: empty,

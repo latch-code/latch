@@ -6531,12 +6531,15 @@ export class AgentRuntime implements Bridge, SizedBridge {
         // The Harness's own figure first; on a route without one, the window the person declared for the model.
         const reportedSize = tokensOnly ? undefined : size
         const window = reportedSize ?? this.catalogueReads.declaredContext(task, live)
+        // A later window-only update must not erase this prompt's cost or the next prompt's baseline.
+        if (run && !tokensOnly && cost && (attributedTurn === undefined || attributedTurn === run.userMessageId)) run.costReport = cost
+        const sessionCost = tokensOnly ? undefined : (cost ?? run?.costReport)
         task.usageReport = {
           ...(used !== undefined ? { contextUsed: used, contextSource: source, contextEpoch: epoch } : {}),
           ...(window !== undefined ? { contextSize: window } : {}),
           ...(window !== undefined && reportedSize === undefined ? { configuredContextSize: true } : {}),
           ...(used !== undefined && claude?.breakdown ? { breakdown: claude.breakdown } : {}),
-          ...(!tokensOnly && cost ? { cost: { amount: cost.amount, currency: cost.currency } } : {}),
+          ...(sessionCost ? { cost: sessionCost } : {}),
           at: this.now(),
         }
         // Idle/session-wide reports have no turn to attribute. A cost-only update carries no new window measurement.

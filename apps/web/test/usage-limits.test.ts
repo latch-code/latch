@@ -9,7 +9,7 @@ import { setLocale } from '../src/core/i18n.ts'
 import { HarnessLimitChip } from '../src/usage/UsageChip.tsx'
 import { NoLimits, RecentUse } from '../src/usage/UsageSurface.tsx'
 import { budgetLimit, chipWords, harnessLimits, markParts, resetWords, usedWords, type LimitView } from '../src/usage/limits.ts'
-import { unpricedShare } from '../src/usage/usage.ts'
+import { costBasis, usageCostText } from '../src/usage/usage.ts'
 
 const NOW = Date.parse('2026-11-15T03:00:00.000Z')
 const MINUTE = 60_000
@@ -351,12 +351,12 @@ describe('a monthly budget', () => {
 })
 
 describe('the estimate', () => {
-  it('says what share of the measured requests has no known cost', () => {
-    const row = (measured: number, uncosted: number) =>
-      ({ requests: measured, failed: 0, fallbacks: 0, measured, uncosted, cost: [], partial: {} }) as never
-    expect(unpricedShare([row(3, 1), row(1, 0)])).toBe(25)
-    expect(unpricedShare([row(2, 0)])).toBe(0)
-    expect(unpricedShare([])).toBe(0)
+  it('keeps an older Host’s unpriced count exact without guessing a percentage or number of tokens', () => {
+    const partial = { requests: 101, uncosted: 100, cost: [{ currency: 'USD' as const, micros: 5_230_000 }] }
+    expect(usageCostText(partial)).toBe('$5.23（部分）')
+    expect(costBasis(partial)).toEqual(['100 次请求的花费未知', '按服务报告'])
+    expect(usageCostText({ ...partial, uncosted: 0 })).toBe('$5.23')
+    expect(costBasis({ ...partial, cost: [] })).toEqual(['这些记录没有可用的费用数据'])
   })
 })
 
@@ -394,14 +394,18 @@ describe('a Harness with no figure in 额度', () => {
       recent({
         turns: 12,
         requests: 0,
+        uncosted: 0,
         tokens: 1_250_000,
         inputTokens: 1_000_000,
         outputTokens: 250_000,
         cost: [{ currency: 'USD', micros: 4_100_000 }],
       }),
     ).toMatch(/^近 7 天 · 12 轮 · 1\.3M tokens · \$4\.1/u)
+    expect(
+      recent({ turns: 2, requests: 0, uncosted: 1, inputTokens: 0, outputTokens: 0, cost: [{ currency: 'USD', micros: 1_000_000 }] }),
+    ).toContain('$1.00（部分）')
     // Turns that reported no tokens and no cost: only what is known.
-    expect(recent({ turns: 3, requests: 0, inputTokens: 0, outputTokens: 0, cost: [] })).toBe('近 7 天 · 3 轮')
+    expect(recent({ turns: 3, requests: 0, uncosted: 0, inputTokens: 0, outputTokens: 0, cost: [] })).toBe('近 7 天 · 3 轮')
   })
 
   it('never spins on a row nothing reads: a preset not added, or a read nobody asked for', () => {

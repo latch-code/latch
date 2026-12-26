@@ -46,10 +46,10 @@ export const CURRENCY_NAMES: Readonly<Record<CostCurrency, string>> = {
 }
 export const notReported = () => COPY.notReported
 
-/** 「$0.0021」, 「¥12.50」: four places under a cent's hundred, two above, so a small request never reads as nothing. */
+/** 「$0.0021」, 「¥12.50」: keep micro-units for amounts below the usual four-place display. */
 export function costText(amount: Pick<CostAmount, 'currency' | 'micros'>): string {
   const value = amount.micros / 1_000_000
-  const digits = value !== 0 && value < 1 ? 4 : 2
+  const digits = value === 0 || value >= 1 ? 2 : amount.micros < 100 ? 6 : 4
   return formatNumber(value, {
     style: 'currency',
     currencyDisplay: currentLocale() === 'zh-CN' ? 'narrowSymbol' : 'symbol',

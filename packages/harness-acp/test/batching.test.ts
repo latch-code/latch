@@ -659,7 +659,7 @@ it('reuses frozen historical Message references in O(1) across metadata-only and
   // Context usage update annotates the active user prompt at index 0 while preserving all 120+ historical rows.
   send({ sessionUpdate: 'usage_update', used: 4200, size: 128000 })
   const afterUsage = await bridge.detail(id)
-  expect(afterUsage.usageReport).toMatchObject({ contextUsed: 4200, contextSize: 128000 })
+  expect(afterUsage.usageReport).toMatchObject({ contextUsed: 4200, contextSize: 128000, cost: { amount: 0.02, currency: 'USD' } })
   expect(afterUsage.messages.length).toBe(baseline.messages.length)
   for (let i = 1; i < baseline.messages.length; i++) expect(afterUsage.messages[i]).toBe(baseline.messages[i])
 

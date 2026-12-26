@@ -7,7 +7,7 @@ import { BudgetProgressLine } from '../src/settings/ModelSpend.tsx'
 import { pageApi } from '../src/core/api.ts'
 import { setLocale } from '../src/core/i18n.ts'
 import { deviceAccess } from '../src/core/permissions.ts'
-import { usageRowDetail, usageRowName, usageTotals, mergeSources, projectName } from '../src/usage/usage.ts'
+import { costBasis, usageCostText, usageRowDetail, usageRowName, usageTotals, mergeSources, projectName } from '../src/usage/usage.ts'
 import { settingsSections } from '../src/settings/SettingsPage.tsx'
 import {
   budgetProgressText,
@@ -76,6 +76,9 @@ const snapshot = (scopes: AppSnapshot['device']['scopes'], features: Record<stri
 
 describe('what a cost and a budget read as', () => {
   it('writes an amount in its currency, small ones to four places, and nothing when none is known', () => {
+    expect(costText({ currency: 'USD', micros: 1 })).toBe('$0.000001')
+    expect(costText({ currency: 'USD', micros: 99 })).toBe('$0.000099')
+    expect(costText({ currency: 'USD', micros: 100 })).toBe('$0.0001')
     expect(costText({ currency: 'USD', micros: 2100 })).toBe('$0.0021')
     expect(costText({ currency: 'CNY', micros: 12_500_000 })).toBe('¥12.50')
     expect(costText({ currency: 'USD', micros: 0 })).toBe('$0.00')
@@ -111,7 +114,18 @@ describe('what a cost and a budget read as', () => {
     expect(
       usageTotals([row({ cost: [{ currency: 'USD', micros: 5 }] }), row({ cost: [{ currency: 'USD', micros: 7, priced: true }] })]),
     ).toMatchObject({ turns: 0, requests: 6, tokens: 31_000, cost: [{ currency: 'USD', micros: 12, priced: true }] })
-    expect(usageTotals([row({ usage: undefined })])).toEqual({ turns: 0, requests: 3, inputTokens: 0, outputTokens: 0, cost: [] })
+    const missing = row({ usage: undefined, measured: 0, uncosted: 0 })
+    expect(usageTotals([missing])).toEqual({
+      turns: 0,
+      requests: 3,
+      inputTokens: 0,
+      outputTokens: 0,
+      cost: [],
+      uncosted: 3,
+    })
+    const paid = row({ cost: [{ currency: 'USD', micros: 5_000_000 }], uncosted: 0 })
+    expect(usageCostText(usageTotals([missing, paid]))).toBe('$5.00（部分）')
+    expect(usageCostText(mergeSources([paid, missing])[0]!)).toBe('$5.00（部分）')
     // Own-login turns count as turns, and cache reads only while every measured row reported them.
     const own = {
       ...row({ usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 80 } }),
@@ -149,6 +163,42 @@ describe('what a cost and a budget read as', () => {
     // A part one source did not report is not summed from the other.
     expect(merged[0]!.usage).not.toHaveProperty('cacheReadTokens')
     expect(merged[1]).toMatchObject({ harness: 'pi', split: { own: 15_500 } })
+  })
+
+  it('keeps priced tokens, records and sources together through grouping without changing the original rows', () => {
+    const gateway = {
+      ...row({
+        cost: [{ currency: 'USD', micros: 1_000_000, priced: true }],
+        uncosted: 0,
+        costCoverage: { records: 3, tokens: 15_500, reported: true },
+      }),
+      by: 'gateway' as const,
+    }
+    const own = {
+      ...row({
+        requests: 0,
+        measured: 99,
+        uncosted: 98,
+        usage: { inputTokens: 1_000_000_000, outputTokens: 4_000_000 },
+        cost: [{ currency: 'USD', micros: 4_230_000, estimated: true }],
+        costCoverage: { records: 1, tokens: 1000, reported: false },
+      }),
+      turns: 99,
+      by: 'own' as const,
+    }
+    const rows = [gateway, own]
+    const before = structuredClone(rows)
+    for (const combined of [usageTotals(rows), mergeSources(rows)[0]!]) {
+      expect(usageCostText(combined)).toBe('$5.23（部分）')
+      expect(costBasis(combined)).toEqual(['已计价 4/102 条', '已计价 16,500 tokens', '按你填的单价', 'Harness 按参考价估算', '按服务报告'])
+    }
+    expect(rows).toEqual(before)
+    expect(usageCostText(row())).toBeUndefined()
+    expect(
+      usageCostText(
+        row({ cost: [{ currency: 'USD', micros: 0 }], uncosted: 0, costCoverage: { records: 3, tokens: 15_500, reported: true } }),
+      ),
+    ).toBe('$0.00')
   })
 
   it('names a row by what it is of, and says so when that is gone', () => {

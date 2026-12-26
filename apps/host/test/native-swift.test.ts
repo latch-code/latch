@@ -8998,6 +8998,7 @@ S4 -->|是\n继续| End["保留\\n"]`
               harness: 'codex',
               requests: 4,
               measured: 4,
+              uncosted: 1,
               usage: { inputTokens: 8000, outputTokens: 2000 },
               cost: [{ currency: 'USD', micros: 1_200_000 }],
             }),
@@ -9022,14 +9023,41 @@ S4 -->|是\n继续| End["保留\\n"]`
               by: 'gateway',
               providerId: 'deepseek',
               model: 'deepseek-chat',
-              requests: 1,
+              requests: 2,
               measured: 1,
               usage: { inputTokens: 900, outputTokens: 100 },
               cost: [{ currency: 'CNY', micros: 3_400_000 }],
             }),
-            row({ by: 'own', harness: 'codex', model: 'gpt-5', turns: 1, measured: 1, usage: { inputTokens: 3000, outputTokens: 0 } }),
+            row({
+              by: 'own',
+              harness: 'codex',
+              model: 'gpt-5',
+              turns: 1,
+              measured: 1,
+              uncosted: 1,
+              usage: { inputTokens: 3000, outputTokens: 0 },
+            }),
           ],
           [point(1, 'codex', 'own', 3000, 0), point(1, 'codex', 'gateway', 900, 100)],
+        ),
+        summary(
+          '7',
+          'harness',
+          days,
+          [
+            row({
+              by: 'own',
+              harness: 'codex',
+              turns: 86,
+              measured: 85,
+              uncosted: 84,
+              usage: { inputTokens: 1_764_449_000, outputTokens: 4_240_000 },
+              cost: [{ currency: 'USD', micros: 5_230_000, estimated: true }],
+              // One priced turn reported no tokens.
+              costCoverage: { records: 2, tokens: 10_000, reported: false },
+            }),
+          ],
+          [point(0, 'codex', 'own', 1_764_449_000, 4_240_000, 1_729_160_020, 1_764_449_000)],
         ),
         summary('30', 'project', days, [
           row({ by: 'own', harness: 'codex', projectId: 'latch', turns: 1, measured: 1, usage: { inputTokens: 300, outputTokens: 0 } }),
@@ -9095,22 +9123,32 @@ S4 -->|是\n继续| End["保留\\n"]`
     expect(result.summaries).toEqual([
       {
         tokens: '11.5k',
-        facts: ['5 轮', '4 次请求', '输入 9k · 输出 2.5k', '缓存命中 50%'],
+        facts: ['5 轮', '4 次请求', '输入 9k · 输出 2.5k', '缓存命中 50%', '已计价 6/9 条'],
         costs: ['$1.20'],
         estimated: true,
         empty: false,
         buckets: ['11/13=10000', '11/14=0', '11/15=0', '11/16=0', '11/17=0', '11/18=0', '11/19=1500'],
         // One Harness's gateway and own-login rows are one row; a Harness that reported no tokens says so.
-        rows: ['Codex | - | 11.5k | 1.00 | $1.20', 'Claude Agent | - | 未报告 | 0.00 | -'],
+        rows: ['Codex | - | 11.5k | 1.00 | $1.20（部分）', 'Claude Agent | - | 未报告 | 0.00 | -'],
       },
       {
         tokens: '4k',
-        facts: ['1 轮', '1 次请求', '输入 3.9k · 输出 100'],
+        // Older Hosts cannot tell whether the request without tokens had a known cost.
+        facts: ['1 轮', '2 次请求', '输入 3.9k · 输出 100', '仅部分计价'],
         costs: ['¥3.40'],
         estimated: false,
         empty: false,
         buckets: ['10:00=0', '11:00=4000'],
         rows: ['gpt-5 | Codex · 自己登录 | 3k | 0.75 | -', 'deepseek-chat | DeepSeek | 1k | 0.25 | ¥3.40'],
+      },
+      {
+        tokens: '1.769B',
+        facts: ['86 轮', '输入 1.764B · 输出 4.2M', '缓存命中 98%', '已计价 2/86 条'],
+        costs: ['$5.23'],
+        estimated: true,
+        empty: false,
+        buckets: ['11/13=1768689000', '11/14=0', '11/15=0', '11/16=0', '11/17=0', '11/18=0', '11/19=0'],
+        rows: ['Codex | - | 1.769B | 1.00 | $5.23（部分）'],
       },
       {
         tokens: '500',
@@ -9124,8 +9162,25 @@ S4 -->|是\n继续| End["保留\\n"]`
       { tokens: '0', facts: ['0 次请求'], costs: [], estimated: false, empty: true, buckets: [], rows: [] },
       null,
     ])
-    expect(result.tokens).toEqual(['0', '850', '9.1k', '12.4k', '100k', '124k', '999k', '1M', '1.3M'])
-    expect(result.costs).toEqual(['$0.0021', '¥12.50', '$1,234.57', '$0.00'])
+    expect(result.tokens).toEqual([
+      '0',
+      '850',
+      '9.1k',
+      '12.4k',
+      '100k',
+      '124k',
+      '999k',
+      '1M',
+      '1.3M',
+      '999.9M',
+      '1B',
+      '1.769B',
+      '1.81B',
+      '999.999B',
+      '1T',
+      '1.235T',
+    ])
+    expect(result.costs).toEqual(['$0.0021', '¥12.50', '$1,234.57', '$0.00', '$0.000001', '¥0.000099', '$0.0001'])
     // Above a conversation's input once its Harness used a limit up: the window and when the last used-up one starts over.
     expect(result.notices).toEqual([
       '',

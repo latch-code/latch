@@ -3534,6 +3534,19 @@ describe('ACP turn mapping', () => {
     ])
   })
 
+  it('distinguishes an explicitly reported zero cost from a later turn with no new cost report', async () => {
+    const turns: HarnessTurnRecord[] = []
+    const fixture = await setup({ FAKE_ACP_CONFIG: 'legacy', FAKE_ACP_COST: '0' }, {}, {}, { turnEnded: turn => void turns.push(turn) })
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'plan', requestId: rid() })
+    await settled(bridge, sessionId)
+    await bridge.prompt(sessionId, 'plan', rid())
+    await settled(bridge, sessionId)
+    await bridge.prompt(sessionId, 'echo no report', rid())
+    await settled(bridge, sessionId)
+    expect(turns.map(turn => turn.cost)).toEqual([{ amount: 0, currency: 'USD' }, { amount: 0, currency: 'USD' }, undefined])
+  })
+
   it('leaves out a session total that has nothing before it to subtract, unless the turn is the session’s first', async () => {
     const turns: HarnessTurnRecord[] = []
     const fixture = await setup({ FAKE_ACP_CONFIG: 'legacy', FAKE_ACP_COST: '0.25' }, {}, {}, { turnEnded: turn => void turns.push(turn) })

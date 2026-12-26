@@ -155,7 +155,7 @@ export class UsageAccounting {
       run.tokens?.turn && (run.tokens.scope !== 'session' || run.tokens.sessionBase !== undefined || startedAtZero)
         ? run.tokens.turn
         : undefined
-    const now = task.usageReport?.cost
+    const now = run.costReport
     const base = run.costBase
     const cost =
       now && (base ? base.currency === now.currency : startedAtZero) && now.amount - (base?.amount ?? 0) >= 0
@@ -176,7 +176,7 @@ export class UsageAccounting {
       ...(task.summary.workspaceId ? { projectId: task.summary.workspaceId } : {}),
       ...(run.live?.account ? { account: run.live.account } : {}),
       ...(usage ? { usage } : {}),
-      ...(cost && cost.amount > 0 ? { cost } : {}),
+      ...(cost ? { cost } : {}),
     }
     const read = this.context.limits.readTurnUsage
     const agentSessionId = run.acpSessionId

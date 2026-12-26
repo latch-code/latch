@@ -67,6 +67,8 @@ Claude Agent 与 OpenCode 早期预设保存为适配器命令（`claude-agent-a
 
 ### 用量
 
+自有登录按本轮实际收到的累计费用减去开轮前的同币种基线，确认从零开始的首轮可以直接使用报告值。明确报告的零增量记为已计价。当轮没有报告、缺少可用基线、币种变化或累计金额回退时，轮次费用留空。历史流水不追补。
+
 各线路上报的 `usage` 按 profile 的 `usageScope`（`turn` 单轮增量 / `session` 会话累计求差 / `none` 不采信）与 `inputExcludesCache`（输入未含缓存读写时加回 `inputTokens`）折算写入用户消息 `TurnStats.usage`，非网关轮次同步记入自有登录用量流水：
 
 | Harness | 令牌与花费来源 | `usageScope` | 缓存输入折算 |

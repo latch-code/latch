@@ -155,6 +155,15 @@ export interface ModelUsageRow {
   partial: Record<'cacheReadTokens' | 'cacheWriteTokens' | 'reasoningTokens', boolean>
   /** By currency; empty when no request's cost is known. */
   cost: CostAmount[]
+  /** What the amounts cover. Older Hosts omit this breakdown. */
+  costCoverage?: {
+    /** Requests and turns with a known cost, including zero and those without token counts. */
+    records: number
+    /** Reported input and output tokens of those records. */
+    tokens: number
+    /** Includes a service-reported amount, even when combined with configured prices in one currency. */
+    reported: boolean
+  }
   /** Of the measured requests, those whose cost is not known. */
   uncosted: number
 }

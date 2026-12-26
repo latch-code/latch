@@ -132,6 +132,35 @@ describe('usage from the ledger and the own-login turns', () => {
     ])
   })
 
+  it('counts known costs independently of token reports and keeps the service source in a mixed amount', () => {
+    const entries = [
+      ledgerEntry(request(now, { cost: { currency: 'USD', micros: 20, source: 'reported' } })),
+      ledgerEntry(request(now, { cost: { currency: 'USD', micros: 30, source: 'prices' } })),
+      ledgerEntry(request(now, { cost: { currency: 'CNY', micros: 0, source: 'prices' } })),
+      ledgerEntry(request(now)),
+      turnEntry(turn(now, { inputTokens: undefined, outputTokens: undefined, cost: { currency: 'USD', micros: 40, source: 'agent' } })),
+      turnEntry(turn(now)),
+      turnEntry(turn(now, { harness: 'codex', inputTokens: 1_000_000_000 })),
+    ]
+    const rows = summarizeEntries(entries, 'harness')
+    expect(rows.find(row => row.by === 'gateway')).toMatchObject({
+      measured: 4,
+      uncosted: 1,
+      cost: [
+        { currency: 'USD', micros: 50, priced: true },
+        { currency: 'CNY', micros: 0, priced: true },
+      ],
+      costCoverage: { records: 3, tokens: 3300, reported: true },
+    })
+    expect(rows.find(row => row.harness === 'claude-agent')).toMatchObject({
+      measured: 1,
+      uncosted: 1,
+      cost: [{ currency: 'USD', micros: 40, estimated: true }],
+      costCoverage: { records: 1, tokens: 0, reported: false },
+    })
+    expect(rows.find(row => row.by === 'own' && row.harness === 'codex')?.costCoverage).toEqual({ records: 0, tokens: 0, reported: false })
+  })
+
   it('draws each bucket by Harness and source with the cache share only over uses that reported cache reads', () => {
     process.env.TZ = 'UTC'
     const buckets = periodBuckets('7', now)

@@ -1,12 +1,21 @@
 import { chromium, type Browser, type Locator } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { CustomAgent, ModelSpend, ModelSpendReceipt, ProviderSettings, TaskDetail } from '@latch-code/protocol'
 import { startFakeModels, type FakeModels, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, openSection, openSession, openSettings, phoneStartScreen } from './helpers/layout.ts'
+import {
+  layersInWindow,
+  noHorizontalOverflow,
+  openSection,
+  openSession,
+  openSettings,
+  phoneStartScreen,
+  reachable,
+} from './helpers/layout.ts'
 
 const OUTPUT = 'test-results/gateway-usage'
 const MODEL = 'fake-model'
@@ -35,7 +44,33 @@ describe('model usage in 额度与用量, prices and budgets in settings', () =>
     const reply = { text: '已完成。', usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15, cost: 0.25 } }
     primary = await startFakeModels({ replies: [reply] })
     backup = await startFakeModels({ replies: [reply, reply] })
-    host = await startTestHost({ demo: false, hostName: '用量测试 Mac', now: () => NOW })
+    host = await startTestHost({
+      demo: false,
+      hostName: '用量测试 Mac',
+      now: () => NOW,
+      seed: async ({ dataDir }) => {
+        // Outside the default 30 days. Of 1,768,680,000 tokens, only the last turn's 765,000 have a cost.
+        const directory = join(dataDir, 'usage')
+        await mkdir(directory, { recursive: true, mode: 0o700 })
+        const turns = Array.from({ length: 86 }, (_, index) => {
+          const at = NOW - 40 * 86_400_000 + index * 60_000
+          const priced = index === 85
+          const inputTokens = priced ? 690_000 : 20_750_000
+          return JSON.stringify({
+            at: new Date(at).toISOString(),
+            startedAt: new Date(at - 30_000).toISOString(),
+            sessionId: 'usage-history',
+            harness: 'claude-agent',
+            steps: 1,
+            inputTokens,
+            outputTokens: priced ? 75_000 : 49_000,
+            cacheReadTokens: (inputTokens * 98) / 100,
+            ...(priced ? { cost: { micros: 5_230_000, currency: 'USD', source: 'agent' } } : {}),
+          })
+        })
+        await writeFile(join(directory, 'turns-2026-10.jsonl'), `${turns.join('\n')}\n`, { mode: 0o600 })
+      },
+    })
     owner = await host.enroll({ listener: 'unix' })
     const add = (name: string, baseURL: string) =>
       owner.confirmedJson<{ provider: ProviderSettings }>('providers', {
@@ -214,6 +249,58 @@ describe('model usage in 额度与用量, prices and budgets in settings', () =>
         await page.screenshot({ path: `${OUTPUT}/usage--${theme}--${width}.png`, animations: 'disabled' })
         await page.context().close()
       }
+  })
+
+  it.each([1440, 768, 390])('keeps a partial estimate separate from billions of tokens at %i in both themes', async width => {
+    for (const theme of ['light', 'dark'] as const) {
+      const { page, surface, usage } = await open(width, theme, '部分估算')
+      try {
+        await usage.waitFor()
+        await pick(page, '来源', '自己登录')
+        await surface.getByText('这个期间没有 Latch 运行的用量', { exact: true }).waitFor()
+        await surface.getByRole('radio', { name: '90 天', exact: true }).click()
+        const total = surface.locator('.usage-total-tokens')
+        await total.getByText('1.769B', { exact: true }).waitFor()
+        expect(await total.locator('strong').getAttribute('title')).toBe('1,768,680,000')
+        const facts = surface.locator('.usage-total-facts > span')
+        expect(await facts.allTextContents()).toEqual(['86 轮', '输入 1.764B', '输出 4.2M', '缓存命中 98%'])
+        const cost = surface.locator('.usage-total-cost')
+        await reachable(cost)
+        expect(await cost.textContent()).toContain('部分估算')
+        expect(await cost.textContent()).toContain('$5.23')
+        expect(await usage.getByRole('cell').filter({ hasText: '$5.23' }).textContent()).toContain('部分')
+        const count = (await total.boundingBox())!
+        const amount = (await cost.boundingBox())!
+        expect(count.x + count.width).toBeLessThanOrEqual(amount.x)
+        expect(Math.abs(count.y + count.height / 2 - (amount.y + amount.height / 2))).toBeLessThan(2)
+        // A narrow screen can wrap between facts. Each fact stays on one line, aligned with its neighbours.
+        const boxes = await facts.evaluateAll(items =>
+          items.map(item => {
+            const { top, bottom, height } = item.getBoundingClientRect()
+            return { top, bottom, height }
+          }),
+        )
+        for (const [index, box] of boxes.entries()) {
+          expect(box.height).toBeCloseTo(boxes[0]!.height, 0)
+          const previous = boxes[index - 1]
+          if (previous && box.top < previous.bottom) expect(box.top).toBeCloseTo(previous.top, 0)
+        }
+        await noHorizontalOverflow(page, surface.locator('.usage-total'))
+        await page.screenshot({ path: `${OUTPUT}/partial--${theme}--${width}.png`, animations: 'disabled' })
+        await cost.click()
+        const basis = page.locator('.usage-cost-basis')
+        await basis.waitFor()
+        expect(await basis.textContent()).toContain('已计价 1/86 条')
+        expect(await basis.textContent()).toContain('已计价 765,000 tokens')
+        await layersInWindow(page)
+        await page.screenshot({ path: `${OUTPUT}/cost-details--${theme}--${width}.png`, animations: 'disabled' })
+        await page.keyboard.press('Escape')
+        await basis.waitFor({ state: 'hidden' })
+        await expect.poll(() => cost.evaluate(button => button === document.activeElement)).toBe(true)
+      } finally {
+        await page.context().close()
+      }
+    }
   })
 
   it.each([1440, 390])('shows English costs, filters and retry at %i in both themes', async width => {

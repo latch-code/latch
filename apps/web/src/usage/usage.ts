@@ -2,7 +2,6 @@ import {
   AGENT_PRESETS,
   GENERAL_AGENT_ID,
   type AppSnapshot,
-  type CostAmount,
   type HarnessInfo,
   type ModelUsageRow,
   type UsageCompare,
@@ -14,8 +13,8 @@ import {
 import type { BarColumn, LinePoint } from '@latch-code/ui'
 import { harnessName } from '../composerChoice.ts'
 import { exactTokens } from '../format.ts'
-import { notReported, pricedNote } from '../settings/modelSpend.ts'
-import { currentLocale, defineCopy, plural } from '../core/i18n.ts'
+import { costsText, notReported, pricedNote } from '../settings/modelSpend.ts'
+import { currentLocale, defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
 const COPY = defineCopy(
   {
@@ -37,7 +36,11 @@ const COPY = defineCopy(
     cacheRead: '缓存读取',
     cacheWrite: '缓存写入',
     reasoning: '推理',
-    harnessEstimate: 'Harness 自己估算',
+    harnessEstimate: 'Harness 按参考价估算',
+    costRecords: (known: string, total: string) => `已计价 ${known}/${total} 条`,
+    costTokens: (tokens: string) => `已计价 ${tokens} tokens`,
+    noPrice: '这些记录没有可用的费用数据',
+    partialCost: (cost: string) => `${cost}（部分）`,
     serviceReport: '按服务报告',
   },
   {
@@ -67,7 +70,11 @@ const COPY = defineCopy(
     cacheRead: 'Cache read',
     cacheWrite: 'Cache write',
     reasoning: 'Reasoning',
-    harnessEstimate: 'Estimated by the Harness',
+    harnessEstimate: 'Estimated by the Harness at list prices',
+    costRecords: (known: string, total: string) => `Priced records: ${known}/${total}`,
+    costTokens: (tokens: string) => `Priced tokens: ${tokens}`,
+    noPrice: 'No costs available for these records',
+    partialCost: (cost: string) => `${cost} (partial)`,
     serviceReport: 'Reported by the service',
   },
 )
@@ -92,6 +99,30 @@ export const SOURCE_NAMES: Readonly<Record<UsageSource, string>> = {
 
 const PARTS = ['cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens'] as const
 
+type CostSummary = Pick<AnyRow, 'requests' | 'turns' | 'cost' | 'costCoverage' | 'uncosted'>
+
+// Legacy rows with no money at all have no priced records, even when some uses also lacked token counts.
+const missingCosts = (row: AnyRow) => (!row.costCoverage && row.cost.length === 0 ? row.requests + (row.turns ?? 0) : row.uncosted)
+
+/** Use the same currency and coverage rules for a single group and for the whole period. */
+function addCosts(into: CostSummary, row: AnyRow): void {
+  into.uncosted += missingCosts(row)
+  if (into.costCoverage && row.costCoverage) {
+    into.costCoverage.records += row.costCoverage.records
+    into.costCoverage.tokens += row.costCoverage.tokens
+    into.costCoverage.reported ||= row.costCoverage.reported
+  } else delete into.costCoverage
+  for (const item of row.cost) {
+    const same = into.cost.find(amount => amount.currency === item.currency)
+    if (!same) into.cost.push({ ...item })
+    else {
+      same.micros += item.micros
+      if (item.priced) same.priced = true
+      if (item.estimated) same.estimated = true
+    }
+  }
+}
+
 /**
  * One row a thing whatever its sources: the rows of the same group key added up, with each source's tokens kept in
  * `split`. A part some source left out is left out of the sum, as the Host does within a source.
@@ -107,7 +138,10 @@ export function mergeSources(rows: readonly AnyRow[]): AnyRow[] {
       merged.set(key, {
         ...row,
         ...(row.usage ? { usage: { ...row.usage } } : {}),
+        partial: { ...row.partial },
+        uncosted: missingCosts(row),
         cost: row.cost.map(item => ({ ...item })),
+        ...(row.costCoverage ? { costCoverage: { ...row.costCoverage } } : {}),
         split: { [by]: tokens },
       })
       continue
@@ -118,7 +152,7 @@ export function mergeSources(rows: readonly AnyRow[]): AnyRow[] {
     into.failed += row.failed
     into.fallbacks += row.fallbacks
     into.measured += row.measured
-    into.uncosted += row.uncosted
+    addCosts(into, row)
     for (const part of PARTS) into.partial[part] = into.partial[part] || row.partial[part]
     if (row.usage) {
       if (!into.usage) into.usage = { ...row.usage }
@@ -131,15 +165,6 @@ export function mergeSources(rows: readonly AnyRow[]): AnyRow[] {
           if (usage[part] !== undefined && value !== undefined) usage[part] += value
           else delete usage[part]
         }
-      }
-    }
-    for (const item of row.cost) {
-      const same = into.cost.find(amount => amount.currency === item.currency)
-      if (!same) into.cost.push({ ...item })
-      else {
-        same.micros += item.micros
-        if (item.priced) same.priced = true
-        if (item.estimated) same.estimated = true
       }
     }
   }
@@ -207,36 +232,57 @@ export function usageRowDetail(row: AnyRow): string {
   }
   const uses = row.requests + (row.turns ?? 0)
   if (row.measured < uses) lines.push(COPY.noUsage(uses - row.measured, !!row.turns))
-  if (row.uncosted > 0 && row.cost.length > 0) lines.push(COPY.unknownCost(row.uncosted, !!row.turns))
-  const note = costNote(row.cost)
-  if (note) lines.push(note)
+  if (row.cost.length) lines.push(...costBasis(row))
   return lines.join('\n')
 }
 
-/** Where a cost came from: the prices the person entered, a Harness's own estimate, or the service's word. */
-export function costNote(cost: readonly CostAmount[] | undefined): string | undefined {
-  if (!cost?.length) return undefined
-  const notes = [pricedNote(cost), cost.some(item => item.estimated) ? COPY.harnessEstimate : undefined].filter(Boolean)
-  if (cost.some(item => !item.priced && !item.estimated) || notes.length === 0) notes.push(COPY.serviceReport)
-  return notes.join(' · ')
+/** Older Hosts count unpriced uses only when tokens were reported, so never infer priced tokens from that count. */
+export function partialCost(row: CostSummary): boolean {
+  return row.cost.length > 0 && (row.costCoverage ? row.costCoverage.records < row.requests + (row.turns ?? 0) : row.uncosted > 0)
 }
 
-export interface UsageTotals {
+export function usageCostText(row: CostSummary): string | undefined {
+  const cost = costsText(row.cost)
+  return cost && partialCost(row) ? COPY.partialCost(cost) : cost
+}
+
+/** Exact coverage, followed by the sources of the money. A known zero is still a price. */
+export function costBasis(row: CostSummary): string[] {
+  const { cost, costCoverage } = row
+  if (!cost.length) return [COPY.noPrice]
+  const lines: string[] = []
+  if (costCoverage) {
+    lines.push(COPY.costRecords(formatNumber(costCoverage.records), formatNumber(row.requests + (row.turns ?? 0))))
+    if (partialCost(row) && costCoverage.tokens > 0) lines.push(COPY.costTokens(exactTokens(costCoverage.tokens)))
+  } else if (row.uncosted) lines.push(COPY.unknownCost(row.uncosted, !!row.turns))
+  const prices = pricedNote(cost)
+  if (prices) lines.push(prices)
+  if (cost.some(item => item.estimated)) lines.push(COPY.harnessEstimate)
+  if (costCoverage?.reported || cost.some(item => !item.priced && !item.estimated)) lines.push(COPY.serviceReport)
+  return lines
+}
+
+export interface UsageTotals extends CostSummary {
   turns: number
-  requests: number
   /** Input and output of the uses that reported tokens; undefined when none did. */
   tokens?: number
   inputTokens: number
   outputTokens: number
   /** Only when every measured use reported it. */
   cacheReadTokens?: number
-  cost: CostAmount[]
 }
 
 /** Sums over the rows shown: turns, requests, the tokens that were reported by kind, and cost by currency. */
 export function usageTotals(rows: readonly AnyRow[]): UsageTotals {
-  const totals: UsageTotals = { turns: 0, requests: 0, inputTokens: 0, outputTokens: 0, cost: [] }
-  const cost = new Map<string, CostAmount>()
+  const totals: UsageTotals = {
+    turns: 0,
+    requests: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cost: [],
+    uncosted: 0,
+    costCoverage: { records: 0, tokens: 0, reported: false },
+  }
   let cache: number | undefined = 0
   for (const row of rows) {
     totals.turns += row.turns ?? 0
@@ -247,29 +293,10 @@ export function usageTotals(rows: readonly AnyRow[]): UsageTotals {
       totals.outputTokens += row.usage.outputTokens
       cache = cache === undefined || row.usage.cacheReadTokens === undefined ? undefined : cache + row.usage.cacheReadTokens
     }
-    for (const item of row.cost) {
-      const same = cost.get(item.currency)
-      if (!same) cost.set(item.currency, { ...item })
-      else {
-        same.micros += item.micros
-        if (item.priced) same.priced = true
-        if (item.estimated) same.estimated = true
-      }
-    }
+    addCosts(totals, row)
   }
   if (totals.tokens !== undefined && cache !== undefined) totals.cacheReadTokens = cache
-  totals.cost = [...cost.values()]
   return totals
-}
-
-/**
- * Of the uses that reported tokens, the share whose cost is not known (no price entered, none reported), as a whole
- * percent; 0 when every one is priced or none reported tokens.
- */
-export function unpricedShare(rows: readonly ModelUsageRow[]): number {
-  const measured = rows.reduce((sum, row) => sum + row.measured, 0)
-  const uncosted = rows.reduce((sum, row) => sum + row.uncosted, 0)
-  return measured > 0 ? Math.ceil((uncosted / measured) * 100) : 0
 }
 
 /** Cache reads over the input of the uses that reported them, in whole percent; undefined when none did. */

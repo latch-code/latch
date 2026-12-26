@@ -354,6 +354,8 @@ export interface Run {
   calls?: TurnTokens | 'unknown'
   /** What the Harness said the session's login had cost when the turn began, for the turn's own part. */
   costBase?: { amount: number; currency: string }
+  /** The latest session cost actually reported during this prompt. Silence and an explicit zero differ. */
+  costReport?: { amount: number; currency: string }
   /** Ended because the Host itself is stopping (before `close()` runs), never a person's cancel. */
   hostStopped?: true
   done: Promise<void>

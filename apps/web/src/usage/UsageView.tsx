@@ -11,6 +11,8 @@ import {
 } from '@latch-code/protocol'
 import {
   Badge,
+  ChevronDownGlyph,
+  Icon,
   Popover,
   SourceSplit,
   BarChart,
@@ -40,7 +42,8 @@ import {
   cachePoints,
   cacheShare,
   comparedModels,
-  costNote,
+  costBasis,
+  partialCost,
   harnessOf,
   mergeSources,
   projectName,
@@ -48,11 +51,12 @@ import {
   sourceSplit,
   tokenKinds,
   tokenColumns,
-  unpricedShare,
+  usageCostText,
   usageRowDetail,
   usageRowName,
   usageTotals,
   type AnyRow,
+  type UsageTotals,
 } from './usage.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 
@@ -73,17 +77,18 @@ const COPY = defineCopy(
     source: '来源',
     retry: '重试',
     stale: ' 当前显示上次读取结果。',
-    tokensDetail: (value1: string | number, value2: string | number) => `输入 ${value1}
-输出 ${value2}`,
-    estimateBasis: '估算的依据',
+    estimateBasis: '计价详情',
     estimate: '估算',
-    unpriced: (value1: string | number) => `${value1}% 未计价`,
+    partialEstimate: '部分估算',
+    reported: '服务报告',
+    partialReported: '部分计价',
+    unpriced: '未计价',
+    cost: '费用',
     turns: (count: number) => plural(count, { other: '{n} 轮' }),
     requests: (count: number) => plural(count, { other: '{n} 次请求' }),
     count: (count: number) => plural(count, { other: '{n} 次' }),
     uncounted: (count: number) => plural(count, { other: '未计入 {n} 次' }),
     omitted: (count: number) => plural(count, { other: '有 {n} 行记录读不出，没有计入' }),
-    tokenSplit: (input: string, output: string) => `输入 ${input} · 输出 ${output}`,
     hitRate: (rate: string) => `缓存命中 ${rate}`,
     perTurn: (tokens: string, turns: string) => `${tokens} / 轮 · ${turns}`,
     groupName: { harness: 'Harness', model: '模型', service: '服务', project: '项目', agent: 'Agent', session: '会话' },
@@ -129,17 +134,18 @@ const COPY = defineCopy(
     source: 'Source',
     retry: 'Retry',
     stale: ' Showing the last result.',
-    tokensDetail: (value1: string | number, value2: string | number) => `Input ${value1}
-Output ${value2}`,
-    estimateBasis: 'About the estimate',
+    estimateBasis: 'Cost details',
     estimate: 'Estimated',
-    unpriced: (value1: string | number) => `${value1}% unpriced`,
+    partialEstimate: 'Partial estimate',
+    reported: 'Reported',
+    partialReported: 'Partial cost',
+    unpriced: 'Unpriced',
+    cost: 'Cost',
     turns: (count: number) => plural(count, { one: '{n} turn', other: '{n} turns' }),
     requests: (count: number) => plural(count, { one: '{n} request', other: '{n} requests' }),
     count: (count: number) => plural(count, { other: '{n}' }),
     uncounted: (count: number) => plural(count, { one: '{n} request excluded', other: '{n} requests excluded' }),
     omitted: (count: number) => plural(count, { one: '{n} unreadable record excluded', other: '{n} unreadable records excluded' }),
-    tokenSplit: (input: string, output: string) => `Input ${input} · Output ${output}`,
     hitRate: (rate: string) => `Cache hits ${rate}`,
     perTurn: (tokens: string, turns: string) => `${tokens} / turn · ${turns}`,
     groupName: { harness: 'Harness', model: 'Model', service: 'Service', project: 'Project', agent: 'Agent', session: 'Session' },
@@ -357,6 +363,38 @@ function Panel({
 const tokens = (value: number) => (value === 0 ? '0' : formatTokens(value))
 const percent = (value: number) => formatNumber(value, { style: 'percent' })
 
+function UsageCost({ totals }: { totals: UsageTotals }) {
+  const cost = costsText(totals.cost)
+  const partial = partialCost(totals)
+  const estimated = totals.cost.some(item => item.priced || item.estimated)
+  const label = estimated ? (partial ? COPY.partialEstimate : COPY.estimate) : partial ? COPY.partialReported : COPY.reported
+  return (
+    <Popover
+      label={COPY.estimateBasis}
+      align="end"
+      size="xs"
+      trigger={props => (
+        <button {...props} type="button" className="usage-total-cost">
+          {cost ? (
+            <>
+              <Badge>{label}</Badge>
+              <span>{cost}</span>
+            </>
+          ) : (
+            COPY.unpriced
+          )}
+          <Icon icon={ChevronDownGlyph} size={12} />
+        </button>
+      )}>
+      <ul className="usage-cost-basis">
+        {costBasis(totals).map(line => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+    </Popover>
+  )
+}
+
 export function UsageView({
   request,
   snapshot,
@@ -426,8 +464,6 @@ export function UsageView({
   const harnessIds = [...new Set(points.filter(point => point.cacheBase > 0).map(point => point.harness))]
   const cacheOf = cacheHarness && harnessIds.includes(cacheHarness) ? points.filter(point => point.harness === cacheHarness) : points
   const hit = cacheShare(points)
-  const cost = costsText(totals?.cost)
-  const unpriced = rows ? unpricedShare(rows) : 0
   const budgets = (spending.spend?.budgets ?? []).filter(budget => !scope || (budget.scope === 'service' && budget.id === scope))
   const harness = (id: string) => harnessOf(snapshot, id)
   const nothing = rows !== undefined && rows.length === 0
@@ -455,41 +491,29 @@ export function UsageView({
       {shown && totals && (
         <div className="usage-shown" aria-busy={main.stale}>
           <div className="usage-total">
-            <p className="usage-total-tokens">
-              <strong title={totals.tokens === undefined ? undefined : exactTokens(totals.tokens)}>
-                {totals.tokens === undefined ? (nothing ? '0' : notReported()) : formatTokens(totals.tokens)}
-              </strong>
-              <span>tokens</span>
-            </p>
+            <div className="usage-total-head">
+              <p className="usage-total-tokens">
+                <strong title={totals.tokens === undefined ? undefined : exactTokens(totals.tokens)}>
+                  {totals.tokens === undefined ? (nothing ? '0' : notReported()) : formatTokens(totals.tokens)}
+                </strong>
+                <span>tokens</span>
+              </p>
+              {!nothing && <UsageCost totals={totals} />}
+            </div>
             <p className="usage-total-facts">
               {totals.turns > 0 && <span>{COPY.turns(totals.turns)}</span>}
               {(totals.requests > 0 || totals.turns === 0) && <span>{COPY.requests(totals.requests)}</span>}
               {totals.tokens !== undefined && (
-                <span title={COPY.tokensDetail(exactTokens(totals.inputTokens), exactTokens(totals.outputTokens))}>
-                  {COPY.tokenSplit(formatTokens(totals.inputTokens), formatTokens(totals.outputTokens))}
-                </span>
+                <>
+                  <span title={exactTokens(totals.inputTokens)}>
+                    {COPY.input} {formatTokens(totals.inputTokens)}
+                  </span>
+                  <span title={exactTokens(totals.outputTokens)}>
+                    {COPY.output} {formatTokens(totals.outputTokens)}
+                  </span>
+                </>
               )}
               {hit !== undefined && <span>{COPY.hitRate(percent(hit / 100))}</span>}
-              {cost && (
-                // What the estimate is worked out from, on a tap as well as a hover: nothing more is written on the line.
-                <Popover
-                  label={COPY.estimateBasis}
-                  size="sm"
-                  trigger={props => (
-                    <button {...props} type="button" className="usage-total-cost">
-                      <Badge>{COPY.estimate}</Badge>
-                      {cost}
-                    </button>
-                  )}>
-                  <ul className="usage-cost-basis">
-                    {[...(costNote(totals.cost)?.split(' · ') ?? []), unpriced > 0 ? COPY.unpriced(formatNumber(unpriced)) : '']
-                      .filter(Boolean)
-                      .map(line => (
-                        <li key={line}>{line}</li>
-                      ))}
-                  </ul>
-                </Popover>
-              )}
             </p>
           </div>
           {nothing ? (
@@ -742,6 +766,7 @@ function Compare({ compare, snapshot }: { compare: UsageSummary['compare']; snap
 }
 
 function UsageTable({ rows, group, snapshot, scoped }: { rows: AnyRow[]; group: UsageGroup; snapshot: AppSnapshot; scoped: boolean }) {
+  const sources = new Set(rows.flatMap(item => (item.split ? Object.keys(item.split) : [item.by ?? 'gateway'])))
   return (
     <table className="usage-rows" aria-label={COPY.usage}>
       <thead>
@@ -749,12 +774,11 @@ function UsageTable({ rows, group, snapshot, scoped }: { rows: AnyRow[]; group: 
           <th scope="col">{COPY.groupName[group]}</th>
           <th scope="col">{COPY.uses}</th>
           <th scope="col">tokens</th>
-          <th scope="col">{COPY.estimate}</th>
+          <th scope="col">{COPY.cost}</th>
         </tr>
       </thead>
       <tbody>
         {rows.map((row, index) => {
-          const sources = new Set(rows.flatMap(item => (item.split ? Object.keys(item.split) : [item.by ?? 'gateway'])))
           const { name, detail, harness } = usageRowName(row, group, snapshot)
           const tokenCount = row.usage ? row.usage.inputTokens + row.usage.outputTokens : undefined
           const split = row.split && Object.keys(row.split).length > 1 ? row.split : undefined
@@ -790,7 +814,7 @@ function UsageTable({ rows, group, snapshot, scoped }: { rows: AnyRow[]; group: 
               <td title={tokenCount === undefined ? undefined : exactTokens(tokenCount)}>
                 {tokenCount === undefined ? notReported() : formatTokens(tokenCount)}
               </td>
-              <td>{costsText(row.cost) ?? '—'}</td>
+              <td>{usageCostText(row) ?? '—'}</td>
             </tr>
           )
         })}
