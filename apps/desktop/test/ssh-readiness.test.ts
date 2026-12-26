@@ -43,6 +43,7 @@ const { cliVisibility, createSshReadiness, localSshTargets, matchesDefaultHostDa
       target?: string
       home?: string
       appData?: string
+      platform?: NodeJS.Platform
       localHostId?: string
       hostStatePath?: string
       getUsername?: () => string
@@ -203,6 +204,7 @@ describe('macOS incoming SSH readiness', () => {
         packaged: false,
         target: launcherFile,
         home,
+        platform: 'darwin',
         localHostId: HOST_DEFAULT,
         hostStatePath: join(defaultHostDir, 'host.json'),
         cli: { view: async () => ({ status: 'linked', path: launcherFile }) },
@@ -232,6 +234,7 @@ describe('macOS incoming SSH readiness', () => {
         packaged: false,
         target: join(root, 'dist/bin/latch'),
         home,
+        platform: 'darwin',
         localHostId: HOST_CUSTOM,
         hostStatePath: join(customHostDir, 'host.json'),
         cli: { view: async () => ({ status: 'linked', path: join(home, '.local/bin/latch') }) },
@@ -245,6 +248,7 @@ describe('macOS incoming SSH readiness', () => {
         packaged: false,
         target: join(root, 'dist/bin/latch'),
         home,
+        platform: 'darwin',
         localHostId: HOST_CUSTOM,
         hostStatePath: join(defaultHostDir, 'host.json'),
         cli: { view: async () => ({ status: 'linked', path: join(home, '.local/bin/latch') }) },
@@ -257,6 +261,7 @@ describe('macOS incoming SSH readiness', () => {
         packaged: false,
         target: join(root, 'dist/bin/latch'),
         home,
+        platform: 'darwin',
         localHostId: HOST_DEFAULT,
         hostStatePath: join(defaultHostDir, 'host.json'),
         cli: { view: async () => ({ status: 'linked', path: join(home, '.local/bin/latch') }) },
