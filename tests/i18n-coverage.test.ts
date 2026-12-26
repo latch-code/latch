@@ -1,8 +1,11 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { comparePending, pendingText, scanPending } from '../scripts/i18n-coverage.ts'
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 describe('interface translation coverage', () => {
   it('locates Chinese string, template and JSX text, including attributes', () => {
@@ -28,6 +31,45 @@ describe('interface translation coverage', () => {
       "const translated = 'New session'",
     ].join('\n')
     expect(pendingText('view.tsx', source)).toEqual([])
+  })
+
+  it('ignores paired recorded and English tool titles without hiding Chinese-only text', () => {
+    const source = [
+      'const TITLES = {',
+      "  list_files: ['列出文件', 'List files'],",
+      "  untranslated: '缺少英文标题',",
+      "  missingEnglish: ['只保留中文', ''],",
+      "  notATitle: ['保留这个', '---'],",
+      '}',
+    ].join('\n')
+    expect(pendingText('apps/web/src/conversation/toolTitles.ts', source)).toEqual([
+      { line: 3, text: '缺少英文标题' },
+      { line: 4, text: '只保留中文' },
+      { line: 5, text: '保留这个' },
+    ])
+    expect(pendingText('apps/web/src/example.ts', "const titles = [['列出文件', 'List files']]")).toEqual([{ line: 1, text: '列出文件' }])
+  })
+
+  it('ignores complete locale branches and paired built-in plugin descriptions only', () => {
+    const localized = [
+      "const action = english ? 'Continue' : '继续'",
+      'const date = zh ? `${year}年${month}月${day}日` : `${year}/${month}/${day}`',
+      "const month = zh ? `${date.getMonth() + 1}月${date.getDate()}日 ${clock}` : `${date.toLocaleDateString('en', { month: 'short', day: 'numeric' })} ${clock}`",
+      "const missing = ready ? 'Ready' : '仍需翻译'",
+    ].join('\n')
+    expect(pendingText('apps/desktop/src/main.cjs', localized)).toEqual([{ line: 4, text: '仍需翻译' }])
+
+    const pluginCopy = [
+      "const paired = { name: '浏览器', englishName: 'Browser', description: '本地页面', englishDescription: 'Local page' }",
+      "const missing = { name: '仍需翻译' }",
+    ].join('\n')
+    expect(pendingText('apps/web/src/settings/PluginDetailView.tsx', pluginCopy)).toEqual([{ line: 2, text: '仍需翻译' }])
+
+    const screenshots = "const filename = imageName('区域', url)\nconst label = '区域'"
+    expect(pendingText('apps/web/src/panel/browser/BrowserPanel.tsx', screenshots)).toEqual([{ line: 2, text: '区域' }])
+
+    const mentionParser = "function splitRoomMentions() { return '用户' }\nconst visibleLabel = '你'"
+    expect(pendingText('apps/web/src/agents/rooms/roomsModel.ts', mentionParser)).toEqual([{ line: 2, text: '你' }])
   })
 
   it('checks native dialog text but leaves transport errors and logs for their existing consumers', () => {
@@ -79,5 +121,10 @@ describe('interface translation coverage', () => {
       ],
       reduced: [{ path: 'b.ts', previous: 5, current: 0 }],
     })
+  })
+
+  it('keeps the checked-in repository baseline synchronized with product sources', async () => {
+    const baseline = JSON.parse(await readFile(join(ROOT, 'scripts/i18n-pending.json'), 'utf8')) as Record<string, number>
+    expect(comparePending(baseline, await scanPending(ROOT))).toEqual({ increased: [], reduced: [] })
   })
 })

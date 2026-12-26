@@ -7,6 +7,9 @@ const SCOPE = ['apps/web/src', 'packages/ui/src', 'apps/desktop/src'] as const
 const SOURCE = /\.(?:[cm]?[jt]s|[jt]sx)$/u
 const DECLARATION = /\.d\.[cm]?ts$/u
 const HAN = /\p{Script=Han}/u
+const LATIN = /[A-Za-z]/u
+const PAIRED_TOOL_TITLES = 'apps/web/src/conversation/toolTitles.ts'
+const PAIRED_PLUGIN_COPY = 'apps/web/src/settings/PluginDetailView.tsx'
 
 const ALLOWANCES = [
   {
@@ -94,9 +97,45 @@ const SOURCE_FRAGMENTS: Readonly<Record<string, { reason: string; values: readon
       '页面消息无法读取',
     ],
   },
-  'apps/web/src/plugin-pages/AppsPage.tsx': {
+  'apps/web/src/plugin-pages/usePluginPageLifecycle.ts': {
     reason: 'These two prefixes annotate raw plugin diagnostics that are sent to the Host.',
     values: ['数据更新失败：', '新版本没有打开，回到上一个版本：'],
+  },
+  'apps/web/src/composer/quotedExcerpt.ts': {
+    reason: 'These headings identify quoted work items in editable draft text.',
+    values: ['交回结果：', '待办回复：', '旁支回答：'],
+  },
+  'apps/web/src/composer/referenceExcerpts.ts': {
+    reason: 'These labels and markers delimit browser and session evidence inserted into a draft.',
+    values: ['> 上次成果「', '[引用 ', '（页面提供的内容）', '浏览器控制台 · ', '浏览器网络 · ', '元素 · ', '页面区域 · '],
+  },
+  'apps/web/src/composer/terminalExcerpt.ts': {
+    reason: 'This prefix labels terminal evidence inserted into a draft.',
+    values: ['终端 '],
+  },
+  'apps/web/src/conversation/replyQuote.ts': {
+    reason: 'This stable marker identifies a reply quote in message text.',
+    values: ['[引用回复 '],
+  },
+  'apps/web/src/core/sessionDrafts.ts': {
+    reason: 'This marker identifies an Agent answer in a saved draft.',
+    values: ['我的 Agent 回答：'],
+  },
+  'apps/web/src/handoffs/CloudHandoffDialog.tsx': {
+    reason: 'These labels form the task brief sent to a destination computer.',
+    values: [
+      '任务主题：',
+      '来源项目：',
+      '（本机参考分支：',
+      '，不会自动同步未提交改动）',
+      '最近目标：',
+      '当前最新进展：',
+      '请基于上述上下文继续推进并在完成后汇报关键改动与验证结果。',
+    ],
+  },
+  'apps/web/src/onboarding/OnboardingFlow.tsx': {
+    reason: '简体中文 is the language name in its own language, not translated UI copy.',
+    values: ['简体中文'],
   },
   'apps/web/src/plugin-pages/parentBridge.ts': {
     reason: 'Sent only as a diagnostic; the plugin receives the original error code.',
@@ -132,23 +171,6 @@ const SOURCE_FRAGMENTS: Readonly<Record<string, { reason: string; values: readon
   'apps/web/src/components/Transcript.tsx': {
     reason: 'The model receives this continuation instruction verbatim.',
     values: ['请接着这个会话继续。'],
-  },
-  'apps/web/src/settings/PluginsSettings.tsx': {
-    reason: 'Matches the original label and description of a registered built-in plugin before local presentation.',
-    values: [
-      '向你提问',
-      '内置 Agent 的选择题与多题向导；回答仅交回当前会话。',
-      '浏览器',
-      '内置 Agent 经这台 Mac 的 Latch 桌面端操作「浏览器」页签：只在本机地址上。',
-      '设备',
-      '内置 Agent 经 xcrun simctl 与 devicectl 查看和操作这台 Mac 上的 iOS 模拟器；点按与按键只给完全访问的外部 Harness 会话，不启动或关闭设备。',
-      '项目文件',
-      '列出、读取和编辑项目各文件夹中的文件；每次写入需要审批，Latch 服务的私有数据不可访问。',
-      '安全文件工具',
-      '需要审批的报告写入，以及固定 30 秒的可取消任务；文件只能写入Latch 服务的 artifacts 目录。',
-      '确定性演示模型',
-      '无需 API Key；通过真实工具、审批与文件产物验证执行流程。用量为演示值。',
-    ],
   },
   'apps/web/src/composer/ApprovalDrawer.tsx': {
     reason: 'Recognizes existing tool headings and a Harness plan prefix.',
@@ -199,6 +221,18 @@ const SOURCE_FRAGMENTS: Readonly<Record<string, { reason: string; values: readon
       '文字：',
       '尺寸：',
       '元素 · ',
+      '布局：',
+      '盒模型：',
+      '外观：',
+      '源码：',
+      '类名：',
+      '属性：',
+      '文字：[敏感字段已省略]',
+      '结构：',
+      '区域：',
+      '（位置 ',
+      '区域内元素：',
+      '页面区域 · ',
       '（页面提供的内容）\n\n```text\n',
     ],
   },
@@ -265,6 +299,14 @@ const SOURCE_FRAGMENTS: Readonly<Record<string, { reason: string; values: readon
     reason: 'The display maps these original sheet and cell values separately from quotes.',
     values: ['工作表 ', '无缓存值'],
   },
+  'apps/desktop/src/ssh-computers.cjs': {
+    reason: 'This phrase is a remote shell status matcher, not text shown to the user.',
+    values: [' grep -q "完全访问会话" "$d/e" && exit 8;'],
+  },
+  'apps/desktop/src/ssh-control.cjs': {
+    reason: 'These coded remote errors are mapped to translated interface messages by the Web client.',
+    values: ['远端操作超时，请稍后重试。', '远端返回内容过大。'],
+  },
 }
 
 const SOURCE_SYMBOLS: Readonly<Record<string, readonly string[]>> = {
@@ -275,11 +317,21 @@ const SOURCE_SYMBOLS: Readonly<Record<string, readonly string[]>> = {
   'apps/desktop/src/credentials.cjs': ['NO_SECURE_STORAGE'],
   'apps/desktop/src/folders.cjs': ['UNPRINTABLE_MESSAGE', 'INVALID_MESSAGE'],
   'apps/desktop/src/host.cjs': ['inspectHostState'],
+  'apps/desktop/src/lifecycle.cjs': ['exitCause'],
+  'apps/desktop/src/linux-host.cjs': ['messages'],
   'apps/desktop/src/main.cjs': ['deviceNameHere'],
   'apps/desktop/src/proxy.cjs': ['NOT_ENROLLED', 'HOST_UNAVAILABLE', 'LINK_MANAGED', 'COPY_FAILED'],
-  'apps/desktop/src/remote-proxy.cjs': ['REMOTE_MANAGED', 'STATE_MESSAGES', 'STATE_UNAVAILABLE'],
+  'apps/desktop/src/remote-proxy.cjs': ['REMOTE_MANAGED', 'STATE_MESSAGES', 'STATE_UNAVAILABLE', 'API_MISMATCH'],
+  'apps/desktop/src/ssh-computers.cjs': ['FAILURES'],
+  'apps/desktop/src/ssh-control.cjs': ['classifySshExecFailure', 'stop'],
+  'apps/web/src/agents/rooms/AgentRoomDrawer.tsx': ['parseRoomPromptTrigger'],
+  'apps/web/src/agents/rooms/roomsModel.ts': ['splitRoomMentions'],
+  'apps/web/src/composer/dispatchDraft.ts': ['templates', 'mayHaveDispatch', 'dispatchAt'],
+  'apps/web/src/conversation/sessionReviewModel.ts': ['SEVERITY_WORDS', 'formatFindingsForDraft'],
+  'apps/web/src/newSession/StartComputer.tsx': ['UNNAMED_LOCAL'],
 }
-const DESKTOP_WIRE_CALLS = new Set(['Error', 'ProxyError', 'RemoteError', 'errorResponse', 'refusal'])
+const DESKTOP_WIRE_CALLS = new Set(['Error', 'ProxyError', 'RemoteError', 'SshError', 'errorResponse', 'refusal'])
+const SCREENSHOT_NAME_FILE = 'apps/web/src/panel/browser/BrowserPanel.tsx'
 
 const LOG_METHODS = new Set(['log', 'info', 'warn', 'error', 'debug'])
 const TYPE_WRAPPERS = new Set(['TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression'])
@@ -300,15 +352,112 @@ function keyOf(node: Node): unknown {
   return isNode(key) ? (key.name ?? key.value) : undefined
 }
 
+function isPairedToolTitle(path: string, node: Node): boolean {
+  if (path !== PAIRED_TOOL_TITLES || node.type !== 'ArrayExpression' || !Array.isArray(node.elements) || node.elements.length !== 2)
+    return false
+  const [recorded, english] = node.elements
+  return (
+    isNode(recorded)
+    && recorded.type === 'Literal'
+    && typeof recorded.value === 'string'
+    && HAN.test(recorded.value)
+    && isNode(english)
+    && english.type === 'Literal'
+    && typeof english.value === 'string'
+    && LATIN.test(english.value)
+    && !HAN.test(english.value)
+  )
+}
+
+function objectString(node: Node, name: string): string | undefined {
+  if (node.type !== 'ObjectExpression' || !Array.isArray(node.properties)) return undefined
+  const property = node.properties.find(item => isNode(item) && keyOf(item) === name)
+  if (!isNode(property) || !isNode(property.value) || property.value.type !== 'Literal' || typeof property.value.value !== 'string')
+    return undefined
+  return property.value.value
+}
+
+function isPairedPluginCopy(path: string, node: Node): boolean {
+  if (path !== PAIRED_PLUGIN_COPY || node.type !== 'ObjectExpression') return false
+  const name = objectString(node, 'name')
+  const englishName = objectString(node, 'englishName')
+  const description = objectString(node, 'description')
+  const englishDescription = objectString(node, 'englishDescription')
+  return Boolean(
+    name
+    && HAN.test(name)
+    && englishName
+    && LATIN.test(englishName)
+    && !HAN.test(englishName)
+    && description
+    && HAN.test(description)
+    && englishDescription
+    && LATIN.test(englishDescription)
+    && !HAN.test(englishDescription),
+  )
+}
+
+function stringTexts(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(stringTexts)
+  if (!isNode(value)) return []
+  if (value.type === 'Literal' && typeof value.value === 'string') return [value.value]
+  if (value.type === 'JSXText' && typeof value.value === 'string') return [value.value]
+  if (value.type === 'TemplateLiteral' && Array.isArray(value.quasis)) return value.quasis.flatMap(stringTexts)
+  if (value.type === 'TemplateElement') {
+    const templateValue = value.value as { cooked?: unknown; raw?: unknown }
+    const cooked = templateValue.cooked
+    const raw = templateValue.raw
+    return [typeof cooked === 'string' ? cooked : typeof raw === 'string' ? raw : '']
+  }
+  return Object.entries(value)
+    .filter(([key]) => !['type', 'start', 'end', 'loc', 'range'].includes(key))
+    .flatMap(([, child]) => stringTexts(child))
+}
+
+function containsLatinText(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(containsLatinText)
+  if (!isNode(value)) return false
+  if ((value.type === 'Literal' || value.type === 'JSXText') && typeof value.value === 'string') return LATIN.test(value.value)
+  if (value.type === 'TemplateElement') {
+    const templateValue = value.value as { cooked?: unknown; raw?: unknown }
+    return LATIN.test(
+      typeof templateValue.cooked === 'string' ? templateValue.cooked : typeof templateValue.raw === 'string' ? templateValue.raw : '',
+    )
+  }
+  return Object.entries(value)
+    .filter(([key]) => !['type', 'start', 'end', 'loc', 'range'].includes(key))
+    .some(([, child]) => containsLatinText(child))
+}
+
+function isLocalizedConditional(node: Node, source: string): boolean {
+  if (node.type !== 'ConditionalExpression' || !isNode(node.test) || typeof node.test.end !== 'number') return false
+  const test = source.slice(node.test.start, node.test.end)
+  if (!/\b(?:english|isEnglish|currentLocale|locale|language|zh)\b/u.test(test)) return false
+  const consequent = stringTexts(node.consequent)
+  const alternate = stringTexts(node.alternate)
+  if (consequent.length === 0 || alternate.length === 0) return false
+  const consequentHasHan = consequent.some(text => HAN.test(text))
+  const alternateHasHan = alternate.some(text => HAN.test(text))
+  if (consequentHasHan === alternateHasHan) return false
+  const nonHanBranch = consequentHasHan ? node.alternate : node.consequent
+  return consequent.length === alternate.length || containsLatinText(nonHanBranch)
+}
+
+function isScreenshotNameCall(path: string, node: Node): boolean {
+  return path === SCREENSHOT_NAME_FILE && node.type === 'CallExpression' && isNode(node.callee) && node.callee.name === 'imageName'
+}
+
 function isSourceText(path: string, node: Node): boolean {
   const callee = isNode(node.callee) ? node.callee.name : undefined
+  const declaration = node.type === 'FunctionDeclaration' || node.type === 'VariableDeclarator' ? node.id : undefined
+  if (isNode(declaration) && typeof declaration.name === 'string' && (SOURCE_SYMBOLS[path]?.includes(declaration.name) ?? false))
+    return true
   if (!path.startsWith('apps/desktop/src/')) return false
   if (node.type === 'CallExpression' && callee === 'log') return true
   if (node.type === 'CallExpression' && callee === 'fatal' && path === 'apps/desktop/src/main.cjs') return true
   if ((node.type === 'CallExpression' || node.type === 'NewExpression') && typeof callee === 'string' && DESKTOP_WIRE_CALLS.has(callee))
     return true
-  const declaration = node.type === 'FunctionDeclaration' || node.type === 'VariableDeclarator' ? node.id : undefined
-  return isNode(declaration) && typeof declaration.name === 'string' && (SOURCE_SYMBOLS[path]?.includes(declaration.name) ?? false)
+  return false
 }
 
 function wireMessage(node: Node, property: unknown): boolean {
@@ -347,6 +496,13 @@ export function pendingText(path: string, source: string): Array<{ line: number;
     }
     if (value.type.startsWith('TS') || value.type === 'ImportDeclaration' || value.type === 'ImportExpression') return
     if ((value.type === 'ExportNamedDeclaration' || value.type === 'ExportAllDeclaration') && value.source) return
+    if (
+      isPairedToolTitle(path, value)
+      || isPairedPluginCopy(path, value)
+      || isLocalizedConditional(value, source)
+      || isScreenshotNameCall(path, value)
+    )
+      return
     if (
       isSourceText(path, value)
       || isLogCall(value)
