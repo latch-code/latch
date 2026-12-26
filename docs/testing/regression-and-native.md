@@ -147,7 +147,7 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 ## 性能测量
 
-性能用例默认全部跳过，读数仅用于同一台机器、安静窗口下的前后对比；未开启 `*_ENFORCE*` 开关时不作门禁（`e2e/document-performance.e2e.ts` 除外：它先 `pnpm build`，使用 `packages/testkit/src/documents.ts` 内存生成的样例强制核对首屏预算，未传 `LATCH_DOCUMENT_REFERENCE_DIR` 原生导出 PNG 时标记 `unverified-original-application-fidelity`）。
+性能用例默认全部跳过，读数仅用于同一台机器、安静窗口下的前后对比；未开启 `*_ENFORCE*` 开关时不作门禁（`e2e/document-performance.e2e.ts` 除外：它先 `pnpm build`，使用 `packages/testkit/src/documents.ts` 内存生成的样例强制核对首屏预算（CI 运行器上只核对窗口化与页数，不核对用时），未传 `LATCH_DOCUMENT_REFERENCE_DIR` 原生导出 PNG 时标记 `unverified-original-application-fidelity`）。
 
 | 启用开关 | 用例 / 目标 | 核心指标与常用选项 |
 | --- | --- | --- |
