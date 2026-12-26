@@ -18,7 +18,9 @@ export function useTallBubble(bubble: RefObject<HTMLElement | null>, alwaysFits:
       if (!isSkipped(element)) setTall(element.scrollHeight > BUBBLE_CLAMP + 1)
     })
     const stop = observeSize(element, entry => {
-      if (entry.contentRect.height > 0) setTall(entry.contentRect.height >= BUBBLE_CLAMP && element.scrollHeight > BUBBLE_CLAMP + 1)
+      // At fractional zoom the clamp itself can measure 175.984375px. Compare in whole CSS pixels like scrollHeight.
+      const height = entry.contentRect.height
+      if (height > 0) setTall(Math.round(height) >= BUBBLE_CLAMP && element.scrollHeight > BUBBLE_CLAMP + 1)
     })
     return () => {
       cancel()

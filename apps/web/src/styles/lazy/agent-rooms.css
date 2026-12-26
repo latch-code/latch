@@ -729,11 +729,11 @@
 
   /* Offscreen layout & paint skipping for settled historical rows; visible/nearby rows stay drawn (`data-drawn`) so
    * tall Markdown replies never collapse or jitter while scrolling. */
-  .agent-room-msg[data-settled] {
+  .agent-room-stream > [data-settled] {
     content-visibility: auto;
     contain-intrinsic-block-size: auto 140px;
   }
-  .agent-room-msg[data-settled][data-drawn] {
+  .agent-room-stream > [data-settled][data-drawn] {
     content-visibility: visible;
   }
   @media print {
@@ -741,13 +741,13 @@
       overflow-y: visible;
       scrollbar-gutter: auto;
     }
-    .agent-room-msg[data-settled] {
+    .agent-room-stream > [data-settled] {
       content-visibility: visible;
     }
   }
 
-  /* Tighter intra-group cadence when the same speaker sends consecutive messages within 5 min. */
-  .agent-room-msg[data-grouped='true'] {
+  /* Only Agent replies can share a tighter gap. Person messages reserve the gap for time, copy and reply. */
+  .agent-room-msg-agent[data-grouped='true'] {
     margin-top: calc(-1 * var(--sp-16));
   }
 
@@ -779,8 +779,21 @@
   .agent-room-person-meta {
     user-select: none;
   }
+  @media (pointer: coarse) {
+    .agent-room-msg-person {
+      margin-bottom: var(--sp-24);
+    }
+    .agent-room-person-meta {
+      height: var(--touch);
+    }
+    .agent-room-person-meta .ui-copy-button {
+      min-width: var(--touch);
+      min-height: var(--touch);
+    }
+  }
   @media (hover: none), (pointer: coarse) {
-    .agent-room-msg-person:last-child .message-meta {
+    .agent-room-stream > .agent-room-msg-person:last-child .message-meta,
+    .agent-room-block:last-child > .agent-room-msg-person .message-meta {
       opacity: 1;
     }
   }
@@ -2857,10 +2870,11 @@
     flex-direction: column;
     gap: var(--sp-24);
   }
-  .agent-room-block[data-grouped='true'] {
+  .agent-room-block[data-compact='true'],
+  .agent-room-block-slot[data-compact='true'] {
     margin-top: calc(-1 * var(--sp-16));
   }
-  .agent-room-block > .agent-room-msg[data-grouped='true'] {
+  .agent-room-block > .agent-room-msg-agent[data-grouped='true'] {
     margin-top: 0;
   }
   .agent-room-block-slot {

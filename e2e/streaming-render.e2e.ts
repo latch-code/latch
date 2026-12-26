@@ -992,6 +992,18 @@ describe('streaming render', () => {
     const more = bubble.locator('.user-bubble-more')
     await text.waitFor()
     expect(await text.evaluate(el => el.clientHeight)).toBe(176)
+    // Reproduce Electron's first zoom-out step. An occasional expanded frame moves every reply below it.
+    const expandedFrames = await bubble.evaluate(async el => {
+      document.documentElement.style.zoom = String(1 / 1.2)
+      let expanded = 0
+      for (let frame = 0; frame < 50; frame++) {
+        await new Promise(requestAnimationFrame)
+        if (!el.hasAttribute('data-clamped')) expanded++
+      }
+      document.documentElement.style.zoom = ''
+      return expanded
+    })
+    expect(expandedFrames).toBe(0)
     await more.click()
     expect(await text.evaluate(el => el.clientHeight)).toBeGreaterThan(176)
     await more.click()
@@ -1992,7 +2004,7 @@ describe('streaming render', () => {
     await page.emulateMedia({ colorScheme: 'light' })
   })
 
-  it('shows silence without a decision, identifies unsupported requests, and reports unknown results after exit', async () => {
+  it('offers to keep waiting during silence, identifies unsupported requests, and reports unknown results after exit', async () => {
     await open()
     const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
     const live = { runId: 'r', activity: 'model', since: ago(5), lastEventAt: ago(3) }
@@ -2004,7 +2016,7 @@ describe('streaming render', () => {
     await show(withSummary({ live: { ...live, silent: true, silenceThresholdMs: 120_000 } }, true))
     const line = page.locator('.status-line')
     await line.filter({ hasText: /等模型回应 · 3 分钟没有新内容/ }).waitFor()
-    expect(await line.getByRole('button').count()).toBe(0)
+    expect(await line.getByRole('button').allTextContents()).toEqual(['继续等'])
     expect(await line.getAttribute('class')).toContain('is-plain')
 
     await show(

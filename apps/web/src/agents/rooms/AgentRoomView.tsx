@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type PointerEvent,
+  type ReactNode,
   type WheelEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
@@ -101,7 +102,7 @@ import { AgentRoomDrawer, type RoomDrawerMode, type RoomInspectTarget } from './
 import { RemoteRoomDecisions } from './RemoteRoomDecision.tsx'
 import { RoomAttachmentModal } from './RoomAttachmentModal.tsx'
 import { RoomAgentText, RoomPersonText, RoomSystemText } from './RoomMessageText.tsx'
-import { useRoomBlockWindow } from './useRoomBlockWindow.ts'
+import { useRoomBlockWindow, type RoomBlockWindow } from './useRoomBlockWindow.ts'
 import { RoomDeliveryCard, RoomDispatchCard, RoomRemoteBadge } from './RoomRichCards.tsx'
 import {
   activeRoomMemberMode,
@@ -928,6 +929,42 @@ const RoomSessionRefCards = memo(function RoomSessionRefCards({
     </div>
   )
 })
+
+interface RoomBlockProps {
+  blockKey: string
+  compact?: boolean
+  slotRef: RoomBlockWindow['slotRef']
+}
+
+// Distinct elements on a slot ↔ block swap let the stream observe direct children only.
+// Stable refs keep unchanged blocks registered across scroll and streaming updates.
+const RoomBlockSlot = memo(function RoomBlockSlot({ blockKey, height, compact, slotRef }: RoomBlockProps & { height: number }) {
+  const ref = useCallback((el: HTMLDivElement | null) => slotRef(blockKey, el), [slotRef, blockKey])
+  return (
+    <div
+      ref={ref}
+      className="agent-room-block-slot"
+      data-room-block-slot={blockKey}
+      data-compact={compact ? 'true' : undefined}
+      aria-hidden="true"
+      style={{ blockSize: `${height}px` }}
+    />
+  )
+})
+
+function RoomBlockBox({ blockKey, compact, settled, slotRef, children }: RoomBlockProps & { settled?: boolean; children: ReactNode }) {
+  const ref = useCallback((el: HTMLDivElement | null) => slotRef(blockKey, el), [slotRef, blockKey])
+  return (
+    <div
+      ref={ref}
+      className="agent-room-block"
+      data-room-block={blockKey}
+      data-settled={settled ? '' : undefined}
+      data-compact={compact ? 'true' : undefined}>
+      {children}
+    </div>
+  )
+}
 
 interface RoomPersonMessageProps {
   roomId: string
@@ -1908,35 +1945,30 @@ export function AgentRoomView({
     const scroller = scrollRef.current
     const stream = streamRef.current
     if (!scroller || !stream || typeof IntersectionObserver === 'undefined') return
-    const observed = new WeakSet<Element>()
     const io = new IntersectionObserver(
       entries => {
         for (const entry of entries) {
           const el = entry.target as HTMLElement
-          if (entry.isIntersecting) {
-            el.setAttribute('data-drawn', '')
-          } else if (el.hasAttribute('data-settled')) {
-            const measured = Math.round(entry.boundingClientRect.height)
-            if (measured > 0) el.style.containIntrinsicBlockSize = `auto ${measured}px`
-            el.removeAttribute('data-drawn')
+          if (!entry.isIntersecting && el.hasAttribute('data-drawn') && el.hasAttribute('data-settled')) {
+            const height = entry.boundingClientRect.height
+            if (height > 0) el.style.containIntrinsicBlockSize = `auto ${height}px`
           }
+          el.toggleAttribute('data-drawn', entry.isIntersecting)
         }
       },
       { root: scroller, rootMargin: '600px 0px' },
     )
-    const registerAll = () => {
-      for (const node of stream.querySelectorAll<HTMLElement>('[data-room-message-id]')) {
-        if (!observed.has(node)) {
-          observed.add(node)
-          io.observe(node)
-        }
-      }
+    const observe = (node: Node) => {
+      if (node instanceof HTMLElement && node.matches('[data-room-message-id], [data-room-block]')) io.observe(node)
     }
-    registerAll()
+    for (const child of stream.children) observe(child)
     const mo =
       typeof MutationObserver !== 'undefined'
-        ? new MutationObserver(() => {
-            registerAll()
+        ? new MutationObserver(mutations => {
+            for (const change of mutations) {
+              for (const node of change.removedNodes) if (node instanceof HTMLElement) io.unobserve(node)
+              for (const node of change.addedNodes) observe(node)
+            }
           })
         : null
     mo?.observe(stream, { childList: true })
@@ -3099,15 +3131,16 @@ export function AgentRoomView({
                       ) : (
                         timelineBlocks.map((block, blockIdx) => {
                           const blockKey = roomBlockKeys[blockIdx]!
+                          const grouped = block.kind !== 'dispatch' && groupedByMsgId.get(block.message.id) === true
+                          const compact = grouped && block.message.author.kind === 'agent'
                           if (blockWindow.active && !blockWindow.mounted(blockIdx)) {
                             return (
-                              <div
+                              <RoomBlockSlot
                                 key={blockKey}
-                                ref={el => blockWindow.slotRef(blockKey, el)}
-                                className="agent-room-block-slot"
-                                data-room-block-slot={blockKey}
-                                aria-hidden="true"
-                                style={{ blockSize: `${blockWindow.heightOf(blockKey)}px` }}
+                                blockKey={blockKey}
+                                height={blockWindow.heightOf(blockKey)}
+                                compact={compact}
+                                slotRef={blockWindow.slotRef}
                               />
                             )
                           }
@@ -3134,13 +3167,9 @@ export function AgentRoomView({
                             )
                             if (!blockWindow.active) return dispatchCard
                             return (
-                              <div
-                                key={blockKey}
-                                ref={el => blockWindow.slotRef(blockKey, el)}
-                                className="agent-room-block"
-                                data-room-block={blockKey}>
+                              <RoomBlockBox key={blockKey} blockKey={blockKey} slotRef={blockWindow.slotRef}>
                                 {dispatchCard}
-                              </div>
+                              </RoomBlockBox>
                             )
                           }
                           const { message: msg, index: idx } = block
@@ -3179,7 +3208,6 @@ export function AgentRoomView({
                           const sideTask = msg.sideSessionId ? taskById.get(msg.sideSessionId) : undefined
                           const quoted = replyPreviewByMsgId.get(msg.id)
                           const referencedSessions = referencedSessionsByMsgId.get(msg.id)
-                          const grouped = groupedByMsgId.get(msg.id) === true
                           const surfaceKind = surfaceKindByMsgId.get(msg.id) ?? 'compact'
                           const timeDivider = timeDividerByMsgId.get(msg.id)
                           const isAnchored = anchoredMessage?.id === msg.id
@@ -3232,19 +3260,19 @@ export function AgentRoomView({
                           )
                           if (blockWindow.active) {
                             return (
-                              <div
+                              <RoomBlockBox
                                 key={blockKey}
-                                ref={el => blockWindow.slotRef(blockKey, el)}
-                                className="agent-room-block"
-                                data-room-block={blockKey}
-                                data-grouped={!timeDivider && grouped ? 'true' : undefined}>
+                                blockKey={blockKey}
+                                compact={compact}
+                                settled={isSettledRow}
+                                slotRef={blockWindow.slotRef}>
                                 {timeDivider && (
                                   <div className="agent-room-time-divider" role="separator" aria-label={timeDivider}>
                                     <span>{timeDivider}</span>
                                   </div>
                                 )}
                                 {rowNode}
-                              </div>
+                              </RoomBlockBox>
                             )
                           }
                           if (!timeDivider) return rowNode

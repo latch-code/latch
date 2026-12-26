@@ -953,36 +953,85 @@ it('browses attachments and generated files without opening the member session o
 
     // The real file can also belong to a message outside both the page and the mounted block window.
     const original = detail.messages.find(message => message.attachments?.some(item => item.id === attachment.id))!
+    // The four most recent blocks stay mounted. The one immediately above them can leave the window.
+    const longIndex = 155
     const later = Array.from({ length: 160 }, (_, i) => ({
       id: 'rmsg_' + randomUUID().replaceAll('-', ''),
       author: original.author,
       at: original.at,
-      text: '后续讨论 ' + i,
+      text: i === longIndex ? '请继续检查这条较长的消息。\n'.repeat(50) : '后续讨论 ' + i,
       status: 'completed',
     }))
     const timeline = [...detail.messages, ...later]
     const pages: string[] = []
-    await page.route(
-      url => url.pathname === '/link/api/' + base,
-      route => {
-        const query = new URL(route.request().url()).searchParams
-        const before = query.get('before')
-        const end = before ? timeline.findIndex(message => message.id === before) : timeline.length
-        if (before) pages.push(before)
-        const start = Math.max(0, end - Number(query.get('limit') ?? 120))
-        return route.fulfill({ json: { ...detail, messages: timeline.slice(start, end), hasOlder: start > 0 } })
-      },
-    )
-    await page.setViewportSize({ width: 1440, height: 900 })
-    await page.reload()
-    await connected(page)
-    await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
-    await page
-      .locator('aside')
-      .getByRole('button', { name: /文件联调/u })
-      .first()
-      .click()
-    await page.getByText('后续讨论 159', { exact: true }).waitFor()
+    const openHistory = async (target: Page) => {
+      await target.route(
+        url => url.pathname === '/link/api/' + base,
+        route => {
+          const query = new URL(route.request().url()).searchParams
+          const before = query.get('before')
+          const end = before ? timeline.findIndex(message => message.id === before) : timeline.length
+          if (before) pages.push(before)
+          const start = Math.max(0, end - Number(query.get('limit') ?? 120))
+          return route.fulfill({ json: { ...detail, messages: timeline.slice(start, end), hasOlder: start > 0 } })
+        },
+      )
+      await target.setViewportSize({ width: 1440, height: 900 })
+      await target.reload()
+      await connected(target)
+      await target.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+      await target
+        .locator('aside')
+        .getByRole('button', { name: /文件联调/u })
+        .first()
+        .click()
+      await target.getByText('后续讨论 159', { exact: true }).waitFor()
+    }
+    await openHistory(page)
+    const longId = later[longIndex]!.id
+    const longRow = page.locator(`[data-room-message-id="${longId}"]`)
+    const checkActions = async (target: Page, touch = false) => {
+      const row = target.locator(`[data-room-message-id="${longId}"]`)
+      const next = target.locator(`[data-room-message-id="${later[longIndex + 1]!.id}"]`)
+      const meta = row.locator('.agent-room-person-meta')
+      const top = () => next.evaluate(node => node.getBoundingClientRect().top)
+      await row.locator('.user-bubble-more').waitFor()
+      await row.scrollIntoViewIfNeeded()
+      const before = await top()
+      if (touch) await row.locator('.user-bubble').tap()
+      else await row.hover()
+      await expect.poll(() => meta.evaluate(el => getComputedStyle(el).opacity)).toBe('1')
+      expect(await top()).toBe(before)
+      expect(await meta.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(before)
+      for (const name of ['复制', '引用']) {
+        const button = meta.getByRole('button', { name, exact: true })
+        await reachable(button)
+        if (touch) expect(await button.evaluate(el => Math.min(el.clientWidth, el.clientHeight))).toBeGreaterThanOrEqual(44)
+      }
+    }
+    await longRow.locator('.user-bubble-more').waitFor()
+    // Fractional zoom also reflows offscreen history. Once that settles, the next message must stay put.
+    const shift = await longRow.evaluate(async row => {
+      const next = row.nextElementSibling!
+      const scroller = row.closest('.agent-room-timeline')!
+      document.documentElement.style.zoom = String(1 / 1.2)
+      let previous = -1
+      let stable = 0
+      for (let i = 0; i < 30 && stable < 3; i++) {
+        await new Promise(requestAnimationFrame)
+        stable = previous === scroller.scrollHeight ? stable + 1 : 0
+        previous = scroller.scrollHeight
+      }
+      const tops: number[] = []
+      for (let frame = 0; frame < 50; frame++) {
+        await new Promise(requestAnimationFrame)
+        tops.push(next.getBoundingClientRect().top)
+      }
+      document.documentElement.style.zoom = ''
+      return Math.max(...tops) - Math.min(...tops)
+    })
+    expect(shift).toBe(0)
+    await checkActions(page)
     await open.click()
     await panel.getByRole('button', { name: '定位「联调清单.txt」的原消息' }).click()
     const anchor = page.locator('.agent-room-msg-person[data-anchored]')
@@ -997,6 +1046,30 @@ it('browses attachments and generated files without opening the member session o
         }),
       )
       .toBe(true)
+    // Loading older messages crossed the windowing threshold. Return through the slot, measure it, then leave again.
+    const slot = page.locator(`[data-room-block-slot="${longId}"]`)
+    const block = page.locator(`[data-room-block="${longId}"][data-drawn]`)
+    await slot.waitFor({ state: 'attached' })
+    await page.getByRole('button', { name: '回到最新', exact: true }).click()
+    await block.locator('.user-bubble[data-clamped]').waitFor()
+    const geometry = (node: Element) => [node.getBoundingClientRect().height, getComputedStyle(node).marginTop]
+    const measured = await block.evaluate(geometry)
+    const timelineView = page.locator('.agent-room-timeline')
+    await timelineView.hover()
+    await page.mouse.wheel(0, -10000)
+    await slot.waitFor({ state: 'attached' })
+    expect(await slot.evaluate(geometry)).toEqual(measured)
+    await page.getByRole('button', { name: '回到最新', exact: true }).click()
+    await block.locator('.user-bubble[data-clamped]').waitFor()
+    expect(await block.evaluate(geometry)).toEqual(measured)
+    await checkActions(page)
+    const touch = await browser.newPage({ locale: 'zh-CN', hasTouch: true, isMobile: true, reducedMotion: 'reduce' })
+    await stillMotion(touch.context())
+    await fullScopeBrowser(touch, host, owner, 'Room touch')
+    await openHistory(touch)
+    await touch.setViewportSize({ width: 390, height: 844 })
+    await checkActions(touch, true)
+    await noHorizontalOverflow(touch)
     expect(pages).toHaveLength(1)
     expect(reads.filter(path => path === memberPath)).toHaveLength(0)
   } finally {

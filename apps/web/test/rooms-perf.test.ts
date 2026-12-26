@@ -14,7 +14,16 @@ import {
 const BLOCK_HEIGHT = 120
 const VIEW_HEIGHT = 480
 
+let resized: (target: Element, height: number) => void
+
 class FakeResizeObserver {
+  constructor(callback: ResizeObserverCallback) {
+    resized = (target, height) =>
+      callback(
+        [{ target, contentRect: { height }, borderBoxSize: [{ blockSize: height }] } as unknown as ResizeObserverEntry],
+        this as unknown as ResizeObserver,
+      )
+  }
   observe() {}
   unobserve() {}
   disconnect() {}
@@ -187,6 +196,46 @@ describe('useRoomBlockWindow', () => {
       await act(async () => {
         root.unmount()
       })
+    }
+  })
+
+  it('keeps the slot height until a remounted block is actually drawn', async () => {
+    const element = document.createElement('div')
+    const keys = Array.from({ length: 90 }, (_, i) => `b${i}`)
+    let win: RoomBlockWindow
+    function Harness() {
+      const ref = useRef(element)
+      win = useRoomBlockWindow({ scroller: ref, roomId: 'rm_skip', keys, keepKeys: [] })
+      return null
+    }
+    const root = createRoot(element)
+    const mount = () => {
+      const block = document.createElement('div')
+      block.setAttribute('data-room-block', 'b10')
+      block.setAttribute('data-settled', '')
+      block.append(document.createElement('article'))
+      win.slotRef('b10', block)
+      return block
+    }
+    try {
+      await act(async () => root.render(createElement(Harness)))
+      const first = mount()
+      first.firstElementChild!.checkVisibility = () => true
+      expect(first.style.containIntrinsicBlockSize).toBe(`auto ${win!.heightOf('b10')}px`)
+      resized(first, 986.5)
+      win!.slotRef('b10', null)
+
+      const second = mount()
+      expect(second.style.containIntrinsicBlockSize).toBe('auto 986.5px')
+      second.firstElementChild!.checkVisibility = () => false
+      resized(second, 140)
+      expect(win!.heightOf('b10')).toBe(986.5)
+
+      second.firstElementChild!.checkVisibility = () => true
+      resized(second, 520)
+      expect(win!.heightOf('b10')).toBe(520)
+    } finally {
+      await act(async () => root.unmount())
     }
   })
 })

@@ -75,3 +75,21 @@ it('leaves a prompt the browser skips unread until it is drawn, and cuts it in t
   resized(prompt, 0)
   expect(clamped()).toEqual(['long'])
 })
+
+it('keeps a fractional clamp stable and skips the layout read when the prompt fits after widening', async () => {
+  drawn = true
+  await show(['zoomed', 960])
+  expect(clamped()).toEqual(['zoomed'])
+
+  const prompt = host.querySelector('#zoomed')!
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false)
+  resized(prompt, 175.984375)
+  expect(clamped()).toEqual(['zoomed'])
+  resized(prompt, 175.96875)
+  expect(clamped()).toEqual(['zoomed'])
+
+  log = []
+  resized(prompt, 96)
+  expect(clamped()).toEqual([])
+  expect(log).toEqual([])
+})

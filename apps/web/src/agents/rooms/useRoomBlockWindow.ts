@@ -1,6 +1,6 @@
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
-import { observeSize } from '../../hooks/sharedResize.ts'
+import { isSkipped, observeSize } from '../../hooks/sharedResize.ts'
 import { registerAuthorityCleanup } from '../../core/authorityRegistry.ts'
 import { useApi } from '../../core/hostScope.tsx'
 import {
@@ -187,17 +187,21 @@ export function useRoomBlockWindow({ scroller, roomId: room, keys, keepKeys, ena
       stops.delete(key)
       slots.set(key, element)
       if (element.hasAttribute('data-room-block')) {
-        const ownerRoom = live.current.roomId
+        // Skip and measure the same box, including any divider and message margins. Even the first
+        // offscreen mount must keep its slot's estimate until the browser lays out its contents.
+        element.style.containIntrinsicBlockSize = `auto ${roomBlockHeights.height(roomId, key)}px`
         const stop = observeSize(element, entry => {
+          const child = element.firstElementChild
+          if (child && isSkipped(child)) return
           const height = entry.borderBoxSize?.[0]?.blockSize ?? element.getBoundingClientRect().height
           const box = entry.contentBoxSize?.[0]?.blockSize ?? entry.contentRect.height
-          roomBlockHeights.measure(ownerRoom, key, height, box)
+          roomBlockHeights.measure(roomId, key, height, box)
           if (live.current.active && live.current.keyIndex.has(key)) schedule()
         })
         stops.set(key, stop)
       }
     },
-    [slots, stops, schedule],
+    [roomId, slots, stops, schedule],
   )
 
   useLayoutEffect(() => {
