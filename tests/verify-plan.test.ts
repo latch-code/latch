@@ -1,7 +1,15 @@
-import { readdirSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { parse } from 'yaml'
 import type { Change } from '../scripts/repository.ts'
-import { FLOW_E2E, testProjects, verificationPlan, type TestProject } from '../scripts/verify-plan.ts'
+import {
+  DESKTOP_CONTRACT_FILES,
+  FLOW_E2E,
+  SHARED_ENCODING_FILES,
+  testProjects,
+  verificationPlan,
+  type TestProject,
+} from '../scripts/verify-plan.ts'
 
 const PROJECTS: TestProject[] = [
   { name: 'latch', dir: 'tests' },
@@ -245,5 +253,28 @@ describe('verification plan', () => {
       { name: '@latch-code/y-touch', dir: 'packages/y/test', browser: true },
     ])
     expect(testProjects(undefined)).toEqual([])
+  })
+})
+
+describe('workflows that wait for a Mac', () => {
+  // They run for the files they name instead of every push, so a file missing from a list is a change nothing checks
+  // until the nightly run.
+  const paths = (name: string): { pull: string[]; push: string[] } => {
+    const { on } = parse(readFileSync(`.github/workflows/${name}.yml`, 'utf8')) as {
+      on: { pull_request: { paths: string[] }; push: { paths: string[] }; schedule: unknown[] }
+    }
+    expect(on.schedule).toHaveLength(1)
+    return { pull: on.pull_request.paths, push: on.push.paths }
+  }
+
+  it.each([
+    ['macos', SHARED_ENCODING_FILES],
+    ['e2e-desktop', DESKTOP_CONTRACT_FILES],
+  ])('%s runs for the same files on a pull request and on main, and for every file the plan names', (name, files) => {
+    const { pull, push } = paths(name)
+    expect(push).toEqual(pull)
+    const covered = (file: string) => pull.some(path => path === file || (path.endsWith('/**') && file.startsWith(path.slice(0, -2))))
+    expect(files.filter(file => !covered(file))).toEqual([])
+    expect(pull).toContain(`.github/workflows/${name}.yml`)
   })
 })

@@ -272,11 +272,14 @@ GitHub Actions 工作流位于 `.github/workflows/`：
 | --- | --- | --- | --- |
 | `ci` / `static` | PR、推送 `main` | `ubuntu-24.04` | `check:supply`、`fmt:check`、`lint`、`typecheck`、`check:boundaries`、`check:agents`、`knip`、`check:workflows` |
 | `ci` / `unit` | PR、推送 `main` | `ubuntu-24.04` | `pnpm test`（使用运行器 Chrome；暂时排除 `@latch-code/host-android`，macOS 专用用例由本地 `pre-push` 覆盖） |
-| `ci` / `build` | PR、推送 `main` | `macos-26` | `pnpm build`、确认组件签名校验、`presence.test.ts`（含 `--self-test`）与 `dist/` 构建产物扫描 |
-| `e2e-web` | 每日 03:23（Asia/Shanghai）或手动 | `ubuntu-24.04` | `pnpm build` 后运行 `pnpm test:e2e`（暂时排除 Android e2e，失败保留 `test-results/` 7 天） |
-| `e2e-desktop` | 匹配桌面壳/CSP/依赖 `paths` 的 PR、推送 `main`、`v*` 或手动 | `macos-26` | `pnpm build`、`pnpm exec install-electron`、`LATCH_ELECTRON_E2E=1` 运行 `desktop.e2e.ts`（路径列表与 `scripts/verify-plan.ts` 保持同步） |
+| `ci` / `build` | PR、推送 `main` | `ubuntu-24.04` | `pnpm build` 与 `dist/` 构建产物扫描（`ci` 的全部作业都在 Linux 上，不等 macOS 运行器） |
+| `macos` / `helper` | 匹配确认组件与共享编码 `paths`（同 `SHARED_ENCODING_FILES`）的 PR 与推送 `main`、每日 02:43（Asia/Shanghai）或手动 | `macos-26` | `pnpm build:presence`、确认组件签名校验、`presence.test.ts`（含 `--self-test`）与 `dist/native/` 扫描 |
+| `e2e-web` | 每日 03:23（Asia/Shanghai）或手动 | `ubuntu-24.04` | `pnpm build` 后分 12 片并行运行 `pnpm test:e2e --shard`（单片限时 45 分钟；暂时排除 Android e2e，失败保留各片 `test-results/` 7 天） |
+| `e2e-desktop` | 匹配桌面壳/CSP/依赖 `paths` 的 PR 与推送 `main`、`v*` 标签、每日 03:13（Asia/Shanghai）或手动 | `macos-26` | `pnpm build`、`pnpm exec install-electron`、`LATCH_ELECTRON_E2E=1` 运行 `desktop.e2e.ts`（路径列表与 `scripts/verify-plan.ts` 保持同步） |
 | `release` / `package` | `v<x.y.z>` 标签或手动 | `macos-26` | `pnpm release -- check`、`pnpm build`、ad-hoc `package:desktop -- --artifacts` 与 `distribution.test.ts`（不持有证书、不发布文件；正式安装包由所有者本机签名公证后上传） |
 | `release-check` / `feed`、`files` | 每日 03:17（UTC）、Release 发布或手动 | `ubuntu-24.04` / `macos-26` | 无令牌从公开地址用 `published-release.test.ts` 校验线上 `latch-update.json`（距到期 `> 21` 天）、归档哈希、Info.plist 权限说明、Team ID、公证票据与版本指向 |
+
+`main` 的规则集要求 `ci` 的 7 个作业（`static`、`unit-host (1/3)`–`(3/3)`、`unit-packages`、`unit-web-ui`、`build`）全部通过，并禁止强制推送与删除分支：改动经分支开 PR，检查通过后合入，直接推送会被拒绝。`macos`、`e2e-desktop` 与 `e2e-web` 不在必过之列，等不到 macOS 运行器时不阻塞合入。
 
 工作流安全规则（由 `pnpm check:workflows` 调用 SHA-256 校验后的 `actionlint` 与 `zizmor` 守护）：外部 Action 固定完整提交 SHA（且发布满 7 天），仓库内 Action 用 `uses: $/<路径>`；顶层 `permissions: {}`、`cache-mode: none`，`actions/checkout` 设 `persist-credentials: false`，关闭 Node/Go 缓存以防跨运行投毒；禁用 `pull_request_target`、`workflow_run` 与仓库密钥。
 

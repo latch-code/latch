@@ -133,9 +133,10 @@ jobs:
 
   build:
     name: build
-    # The macOS confirmation helper needs swiftc and codesign.
-    runs-on: macos-26
-    timeout-minutes: 20
+    # Every job of this workflow runs on Linux, where a runner is always there. What needs a Mac (the confirmation
+    # helper's signature and self-test, the Electron suite) runs in macos.yml and e2e-desktop.yml.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -145,16 +146,10 @@ jobs:
           persist-credentials: false
       - name: Set up
         uses: $/.github/actions/setup
+      # On Linux build:presence only logs that it cannot build the macOS helper; macos.yml builds and checks it.
       - name: Build
         run: pnpm build
-      # build:presence only logs a warning when it cannot build the helper; here it must exist and be signed.
-      - name: Check the confirmation helper
-        run: codesign --verify --strict dist/native/latch-presence
-      # The unit jobs run on Linux, so the helper's --self-test against the shared vectors runs here.
-      - name: Self-test the confirmation helper
-        run: pnpm exec vitest run --config vitest.config.ts apps/host/test/presence.test.ts
-      # The Host build already fails on test code (apps/host/scripts/host-bundle.ts); this also covers dist/web and
-      # the helper.
+      # The Host build already fails on test code (apps/host/scripts/host-bundle.ts); this also covers dist/web.
       - name: Check that no test code is in the build
         run: |
           status=0
