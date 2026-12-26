@@ -774,12 +774,16 @@ describe('entering a session from the sidebar', () => {
     await writeFile(control, '4')
     await expect.poll(async () => (await detail(ids.running)).messages.length, { timeout: 20_000 }).toBeGreaterThan(before)
     await page.waitForTimeout(400)
-    // Let the listing announce the extra steps well before the detail brings them, past the ordinary first-frame hold.
+    // Let the listing announce the extra steps before the detail brings them, past the ordinary first-frame hold. The
+    // detail waits for that listing however slow the machine is: the order is what is checked, not the speed.
     if (!bench)
       await page.route(
         `**/tasks/${ids.running}?history=tail`,
         async route => {
-          await new Promise(done => setTimeout(done, 220))
+          await Promise.all([
+            new Promise(done => setTimeout(done, 220)),
+            page.waitForResponse(response => new URL(response.url()).pathname === '/link/api/snapshot'),
+          ])
           await route.fallback()
         },
         { times: 1 },

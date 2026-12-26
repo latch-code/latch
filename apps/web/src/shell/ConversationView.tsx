@@ -15,7 +15,7 @@ import { ownModelName } from '../composer/modelReasoning.ts'
 import { FORK_CONTINUATION_PROMPT, forkSource } from '../forkChoice.ts'
 import { APPROVAL_COPY, RECOVERY_COPY } from '../core/securityCopy.ts'
 import { FindBar } from '../components/FindBar.tsx'
-import { OPENING_HOLD_MS, useOpeningReferences } from '../components/FileReferences.tsx'
+import { useOpeningReferences } from '../components/FileReferences.tsx'
 import { OlderHistoryRow, SkeletonTurns, useFindWholeHistory, useOlderHistory, usePrintWholeHistory } from './OlderHistory.tsx'
 import { RebuildLostDialog } from '../history/RebuildLost.tsx'
 import { Banner } from '../components/Banner.tsx'
@@ -142,7 +142,9 @@ const CHANGED_SESSION_MS = 400
 /**
  * A session held from before that has moved on: drawn as it was, it would jump by what is new a moment later. A running
  * turn can change before even the list hears about it, so a fresh listing confirms that one first, unless it was read as
- * its row was pressed. Every other session held is drawn with the click, and stays visible through all later updates.
+ * its row was pressed. Only that listing or the session's own read ends the wait, up to `CHANGED_SESSION_MS`: a clock
+ * that ran out sooner drew what was held while a slow listing was still on its way, and what was new moved it after.
+ * Every other session held is drawn with the click, and stays visible through all later updates.
  */
 function useOpeningUpdate({ current, summary, harness, connection, snapshot, sessionError }: ShellState) {
   const held = current?.summary
@@ -162,19 +164,11 @@ function useOpeningUpdate({ current, summary, harness, connection, snapshot, ses
   if (opening.id !== id) setOpening({ id, before: check ? snapshot : null })
   else if (opening.before && (!check || (!changed && opening.before !== snapshot && detailOwnsSummary(snapshot, current))))
     setOpening({ id, before: null })
-  const hasChanged = useStableCallback(() => changed)
   useLayoutEffect(() => {
     if (!opening.before) return undefined
-    const show = () => setOpening({ id: opening.id, before: null })
-    const quick = setTimeout(() => {
-      if (!hasChanged()) show()
-    }, OPENING_HOLD_MS)
-    const limit = setTimeout(show, CHANGED_SESSION_MS)
-    return () => {
-      clearTimeout(quick)
-      clearTimeout(limit)
-    }
-  }, [opening, hasChanged])
+    const limit = setTimeout(() => setOpening({ id: opening.id, before: null }), CHANGED_SESSION_MS)
+    return () => clearTimeout(limit)
+  }, [opening])
   return opening.before !== null
 }
 
