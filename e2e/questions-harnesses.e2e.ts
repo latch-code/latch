@@ -139,8 +139,10 @@ test("answers Codex's question after a reload, and the second device's stale ans
       await noHorizontalOverflow(second)
       await second.screenshot({ path: `${OUT}/choices-${width}-dark.png`, animations: 'disabled' })
     }
+    // With more than one option of its own, Codex's collaboration mode is a row under 「更多选项」.
+    await first.getByRole('button', { name: '更多选项', exact: true }).click()
     await first.getByRole('button', { name: /协作模式/u }).click()
-    await first.getByRole('menuitemradio', { name: /规划/u }).click()
+    await first.getByRole('radio', { name: /规划/u }).click()
     const mode = async () => (await detail()).config?.find(row => row.id === 'collaborationMode')?.currentValue
     await expect.poll(mode, SLOW).toBe('plan')
     await prompt('native-plan')

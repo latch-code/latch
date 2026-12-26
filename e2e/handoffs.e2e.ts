@@ -241,6 +241,13 @@ it('hands a reply and a file to a new code session, takes its result back, and c
     // The list marks the target while its result waits to be handed back.
     await page.locator(`[data-task-id="${targetId}"]`).first().locator('.session-handoff', { hasText: '待交回' }).waitFor()
 
+    // The target's finished turn raises a reminder over that corner. It leaves by itself, but not while the pointer
+    // rests on it, and the pointer is still where the last click was.
+    const reminder = page.locator('.attention-toast-content[data-attention-category="ready"]')
+    await reminder.waitFor()
+    await page.mouse.move(0, 0)
+    await reminder.waitFor({ state: 'hidden' })
+
     // In the target: 来自 <source> in the header, then 交回结果 with the last reply and ticked evidence.
     await page
       .getByRole('group', { name: '交接', exact: true })

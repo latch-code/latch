@@ -1,4 +1,4 @@
-import type { APIResponse, Page, Route } from '@playwright/test'
+import type { APIResponse, BrowserContext, Page, Route } from '@playwright/test'
 import type { DataScope, Device, DeviceScope } from '@latch-code/protocol'
 import { latchEnv } from '@latch-code/host/env'
 import type { TestHost } from './host.ts'
@@ -79,6 +79,22 @@ export async function fulfillModifiedJson(route: Route, response: APIResponse, j
   delete headers.etag
   await route.fulfill({ status: response.status(), headers, json })
 }
+
+/**
+ * Makes the pages of a context read as a browser on a Mac does, whatever system runs the test: the page words its
+ * own computer and its shortcuts by `navigator.platform` (「这台 Mac」 and ⌘ on a Mac, 「这台电脑」 and Ctrl elsewhere).
+ */
+export async function asMacBrowser(context: BrowserContext): Promise<void> {
+  await context.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }))
+}
+
+/**
+ * Whether the browsers are a Mac's. Its fonts: where a mark's ink sits beside its name, and how many tiles fit a
+ * phone's line, were measured with them, and another system's fonts move the first by a pixel and the second by a
+ * tile. Its WebKit: Safari's port, where the build for Linux is another one that focuses and scrolls differently.
+ * The browser suite's Linux run skips the cases that need one, as it skips those marked `MAC_HOST`.
+ */
+export const MAC_BROWSER = process.platform === 'darwin'
 
 /** Browser options shared by the e2e files: an installed Chrome when LATCH_BROWSER_PATH is set. */
 export const browserLaunchOptions = () => {

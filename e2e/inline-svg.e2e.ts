@@ -195,7 +195,10 @@ describe('a drawing in a reply', () => {
           // Touch screens show the source first, as for Mermaid, and draw on request.
           if (viewport.touch) await reply.getByRole('button', { name: '显示图表', exact: true }).click()
           const image = reply.getByRole('img', { name: 'Latch 请求路径', exact: true })
-          await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.complete && element.naturalWidth)).toBe(680)
+          // The page gives a drawing five seconds; the first one on a slow computer takes more than a poll's one.
+          await expect
+            .poll(() => image.evaluate((element: HTMLImageElement) => element.complete && element.naturalWidth), { timeout: 6_000 })
+            .toBe(680)
           // The Host box is filled with var(--latch-surface): the theme's value is in the drawing itself.
           const surface = await image.evaluate((element: HTMLImageElement) => {
             const canvas = document.createElement('canvas')

@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { ATTACHMENT_FILE_BYTES, type AttachmentCapabilities, type TaskDetail, type WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
-import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
+import { MAC_BROWSER, browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import {
   closeActiveFile,
@@ -94,6 +94,7 @@ async function fileMarkOffsets(item: Locator, labelSelector = '.prompt-chip-labe
   }, labelSelector)
 }
 async function expectFileMarkAlignment(item: Locator, name: string, labelSelector?: string): Promise<void> {
+  if (!MAC_BROWSER) return
   await expect
     .poll(async () => Math.abs((await fileMarkOffsets(item, labelSelector)).markToName), { message: `${name} mark to name` })
     .toBeLessThan(1.5)

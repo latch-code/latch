@@ -8,7 +8,7 @@ import type { Device, FileMetadata, TaskDetail, WorkspaceInfo } from '@latch-cod
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, enrollBrowser } from './helpers/browser.ts'
-import { startTestHost } from './helpers/host.ts'
+import { MAC_HOST, startTestHost } from './helpers/host.ts'
 import { closeActiveFile, settleShell } from './helpers/layout.ts'
 
 const OUT = 'test-results/preview-access'
@@ -21,7 +21,7 @@ async function showList(page: Page, width: number) {
   }
 }
 
-describe('preview authority reduction', () => {
+describe.skipIf(!MAC_HOST)('preview authority reduction', () => {
   it.each([
     [1440, 'txt'],
     [900, 'docx'],

@@ -7,7 +7,7 @@ import type { AppSnapshot, CustomAgent, CustomAgentDetail, CustomAgentList, Hand
 import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, seedLegacyAgents, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser, fetchUnconditional, fulfillModifiedJson } from './helpers/browser.ts'
-import { startTestHost, type TestHost } from './helpers/host.ts'
+import { MAC_HOST, startTestHost, type TestHost } from './helpers/host.ts'
 import { closeSettings, noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
 import { stillMotion, VISUAL_TIME } from './helpers/visual.ts'
 import { promptValue } from './helpers/prompt.ts'
@@ -1021,112 +1021,115 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
   }
 })
 
-it('opens the Agent row actions by keyboard and retries a lost deletion response after navigation and scope changes', async () => {
-  await mkdir(OUT, { recursive: true })
-  // Latch has no built-in 通用: this data directory is one an earlier version left one in.
-  const host = await startTestHost({ plugins: [fixture], seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }) })
-  const browser = await chromium.launch(browserLaunchOptions())
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
-  try {
-    const owner = await host.enroll({ listener: 'unix' })
-    const agent = await owner.json<CustomAgent>('custom-agents', {
-      method: 'POST',
-      body: {
-        requestId: randomUUID(),
-        name: '行操作夹具',
-        description: '',
-        harnessId: 'standard',
-        mode: 'agent',
-        model: { providerId: 'agents-fixture', model: 'fixture' },
-      },
-    })
-    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
-      method: 'POST',
-      body: { customAgentId: agent.id, prompt: '原聊天永久保留', requestId: randomUUID() },
-    })
-    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
-    const page = await context.newPage()
-    const deviceId = await fullScopeBrowser(page, host, owner, 'Agent 行操作')
-    await place(page, '我的 Agent').click()
-    const more = (name: string) =>
-      agentsNav(page)
-        .getByRole('button', { name: `更多操作：${name}`, exact: true })
-        .filter({ visible: true })
-    await more('通用').focus()
-    await page.keyboard.press('Enter')
-    const general = page.getByRole('menu', { name: '通用 的操作' })
-    await general.getByRole('menuitem', { name: '设置' }).waitFor()
-    // A kept 通用 is deleted like any other Agent.
-    expect(await general.getByRole('menuitem', { name: '删除 Agent' }).count()).toBe(1)
-    await page.keyboard.press('Escape')
+it.skipIf(!MAC_HOST)(
+  'opens the Agent row actions by keyboard and retries a lost deletion response after navigation and scope changes',
+  async () => {
+    await mkdir(OUT, { recursive: true })
+    // Latch has no built-in 通用: this data directory is one an earlier version left one in.
+    const host = await startTestHost({ plugins: [fixture], seed: seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } }) })
+    const browser = await chromium.launch(browserLaunchOptions())
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const agent = await owner.json<CustomAgent>('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: '行操作夹具',
+          description: '',
+          harnessId: 'standard',
+          mode: 'agent',
+          model: { providerId: 'agents-fixture', model: 'fixture' },
+        },
+      })
+      const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+        method: 'POST',
+        body: { customAgentId: agent.id, prompt: '原聊天永久保留', requestId: randomUUID() },
+      })
+      await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
+      const page = await context.newPage()
+      const deviceId = await fullScopeBrowser(page, host, owner, 'Agent 行操作')
+      await place(page, '我的 Agent').click()
+      const more = (name: string) =>
+        agentsNav(page)
+          .getByRole('button', { name: `更多操作：${name}`, exact: true })
+          .filter({ visible: true })
+      await more('通用').focus()
+      await page.keyboard.press('Enter')
+      const general = page.getByRole('menu', { name: '通用 的操作' })
+      await general.getByRole('menuitem', { name: '设置' }).waitFor()
+      // A kept 通用 is deleted like any other Agent.
+      expect(await general.getByRole('menuitem', { name: '删除 Agent' }).count()).toBe(1)
+      await page.keyboard.press('Escape')
 
-    const writes: string[] = []
-    const previous = (await owner.json<AppSnapshot>('snapshot')).customAgents!.find(row => row.id === agent.id)!
-    let holdOldList = true
-    await page.route('**/link/api/snapshot', async route => {
-      const response = await fetchUnconditional(route)
-      if (holdOldList && response.ok()) {
-        const snapshot = (await response.json()) as AppSnapshot
-        if (snapshot.customAgents?.every(row => row.id !== agent.id)) {
-          await fulfillModifiedJson(route, response, { ...snapshot, customAgents: [...snapshot.customAgents, previous] })
-          return
+      const writes: string[] = []
+      const previous = (await owner.json<AppSnapshot>('snapshot')).customAgents!.find(row => row.id === agent.id)!
+      let holdOldList = true
+      await page.route('**/link/api/snapshot', async route => {
+        const response = await fetchUnconditional(route)
+        if (holdOldList && response.ok()) {
+          const snapshot = (await response.json()) as AppSnapshot
+          if (snapshot.customAgents?.every(row => row.id !== agent.id)) {
+            await fulfillModifiedJson(route, response, { ...snapshot, customAgents: [...snapshot.customAgents, previous] })
+            return
+          }
         }
-      }
-      await route.fulfill({ response })
-    })
-    await page.route(`**/link/api/custom-agents/${agent.id}`, async route => {
-      if (route.request().method() !== 'DELETE') return route.continue()
-      writes.push(String(route.request().postDataJSON().requestId))
-      if (writes.length === 2) holdOldList = false
-      const response = await route.fetch()
-      expect(response.ok()).toBe(true)
-      await route.abort('failed')
-    })
-    await more(agent.name).focus()
-    await page.keyboard.press('Enter')
-    const menu = page.getByRole('menu', { name: `${agent.name} 的操作` })
-    await menu.getByRole('menuitem', { name: '删除 Agent' }).waitFor()
-    await page.screenshot({ path: `${OUT}/agent-menu-1440.png`, animations: 'disabled' })
-    await menu.getByRole('menuitem', { name: '删除 Agent' }).click()
-    const confirm = page.getByRole('dialog', { name: `删除「${agent.name}」？` })
-    await confirm.getByText('它的记忆和空文件夹会删除，聊天记录保留。').waitFor()
-    await page.screenshot({ path: `${OUT}/agent-delete-1440.png` })
-    await confirm.getByRole('button', { name: '取消', exact: true }).click()
-    await confirm.waitFor({ state: 'hidden' })
-    expect(writes).toEqual([])
-    await more(agent.name).click()
-    await menu.getByRole('menuitem', { name: '删除 Agent' }).click()
-    await confirm.getByRole('button', { name: '删除', exact: true }).click()
-    await confirm.getByRole('button', { name: '重试同一请求', exact: true }).waitFor()
-    await confirm.getByRole('button', { name: '取消', exact: true }).click()
-    await confirm.waitFor({ state: 'hidden' })
-    await place(page, 'Code').click()
-    await agentsNav(page).waitFor({ state: 'hidden' })
-    await place(page, '我的 Agent').click()
-    const retry = agentsNav(page).getByRole('button', { name: '重试同一请求', exact: true }).filter({ visible: true })
-    await retry.waitFor({ timeout: 6000 })
-    const abandon = agentsNav(page).getByRole('button', { name: '放弃等待', exact: true }).filter({ visible: true })
-    await abandon.waitFor()
-    expect((await owner.confirmed(`devices/${deviceId}`, { method: 'PATCH', body: { dataScope: 'work' } })).status).toBe(200)
-    await agentsNav(page).getByText('这台设备看不到 Agent', { exact: true }).first().waitFor()
-    await retry.waitFor({ state: 'hidden' })
-    await abandon.waitFor({ state: 'hidden' })
-    expect((await owner.confirmed(`devices/${deviceId}`, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
-    await retry.click()
-    await more(agent.name).waitFor({ state: 'hidden' })
-    await retry.waitFor({ state: 'hidden' })
-    expect(writes).toHaveLength(2)
-    expect(writes[1]).toBe(writes[0])
-    expect((await owner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === agent.id)).toBeUndefined()
-    expect((await owner.json<TaskDetail>(`tasks/${sessionId}`)).messages.find(message => message.role === 'user')?.text).toBe(
-      '原聊天永久保留',
-    )
-  } finally {
-    await context.close()
-    await browser.close()
-    await host.close()
-  }
-})
+        await route.fulfill({ response })
+      })
+      await page.route(`**/link/api/custom-agents/${agent.id}`, async route => {
+        if (route.request().method() !== 'DELETE') return route.continue()
+        writes.push(String(route.request().postDataJSON().requestId))
+        if (writes.length === 2) holdOldList = false
+        const response = await route.fetch()
+        expect(response.ok()).toBe(true)
+        await route.abort('failed')
+      })
+      await more(agent.name).focus()
+      await page.keyboard.press('Enter')
+      const menu = page.getByRole('menu', { name: `${agent.name} 的操作` })
+      await menu.getByRole('menuitem', { name: '删除 Agent' }).waitFor()
+      await page.screenshot({ path: `${OUT}/agent-menu-1440.png`, animations: 'disabled' })
+      await menu.getByRole('menuitem', { name: '删除 Agent' }).click()
+      const confirm = page.getByRole('dialog', { name: `删除「${agent.name}」？` })
+      await confirm.getByText('它的记忆和空文件夹会删除，聊天记录保留。').waitFor()
+      await page.screenshot({ path: `${OUT}/agent-delete-1440.png` })
+      await confirm.getByRole('button', { name: '取消', exact: true }).click()
+      await confirm.waitFor({ state: 'hidden' })
+      expect(writes).toEqual([])
+      await more(agent.name).click()
+      await menu.getByRole('menuitem', { name: '删除 Agent' }).click()
+      await confirm.getByRole('button', { name: '删除', exact: true }).click()
+      await confirm.getByRole('button', { name: '重试同一请求', exact: true }).waitFor()
+      await confirm.getByRole('button', { name: '取消', exact: true }).click()
+      await confirm.waitFor({ state: 'hidden' })
+      await place(page, 'Code').click()
+      await agentsNav(page).waitFor({ state: 'hidden' })
+      await place(page, '我的 Agent').click()
+      const retry = agentsNav(page).getByRole('button', { name: '重试同一请求', exact: true }).filter({ visible: true })
+      await retry.waitFor({ timeout: 6000 })
+      const abandon = agentsNav(page).getByRole('button', { name: '放弃等待', exact: true }).filter({ visible: true })
+      await abandon.waitFor()
+      expect((await owner.confirmed(`devices/${deviceId}`, { method: 'PATCH', body: { dataScope: 'work' } })).status).toBe(200)
+      await agentsNav(page).getByText('这台设备看不到 Agent', { exact: true }).first().waitFor()
+      await retry.waitFor({ state: 'hidden' })
+      await abandon.waitFor({ state: 'hidden' })
+      expect((await owner.confirmed(`devices/${deviceId}`, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
+      await retry.click()
+      await more(agent.name).waitFor({ state: 'hidden' })
+      await retry.waitFor({ state: 'hidden' })
+      expect(writes).toHaveLength(2)
+      expect(writes[1]).toBe(writes[0])
+      expect((await owner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === agent.id)).toBeUndefined()
+      expect((await owner.json<TaskDetail>(`tasks/${sessionId}`)).messages.find(message => message.role === 'user')?.text).toBe(
+        '原聊天永久保留',
+      )
+    } finally {
+      await context.close()
+      await browser.close()
+      await host.close()
+    }
+  },
+)
 
 it('keeps the second device’s first-message draft and explicitly opens the shared chat', async () => {
   await mkdir(OUT, { recursive: true })

@@ -1363,7 +1363,8 @@ it('creates a helper in one step with default capabilities, talks to it as a per
     await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${first!.id}`)).summary.status, { timeout: 15_000 }).toBe('idle')
     const reply = page.locator('.turn-reply .assistant-meta-person')
     await reply.getByText('晨报').waitFor()
-    await page.getByText('好的，我来整理。').waitFor()
+    // In the record: the sidebar row previews the same words.
+    await page.getByLabel('会话记录').getByText('好的，我来整理。').waitFor()
     await page.getByText(/想了 \d+ 秒/u).waitFor()
     await expectPersonOnly(page)
     await shoot(page, 'topic-1440-light')

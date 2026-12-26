@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { latchEnv } from '@latch-code/host/env'
 import { documentFixtures } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
-import { startTestHost, type TestHost } from './helpers/host.ts'
+import { MAC_HOST, startTestHost, type TestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, openSection, openSettings, reachable, showTooltip } from './helpers/layout.ts'
 import { recordClipboardWrites } from './helpers/clipboard.ts'
 import { promptValue } from './helpers/prompt.ts'
@@ -401,10 +401,14 @@ describe('a Host older than the page', () => {
         expect(await notice.getByRole('button', { name: '重启 Latch' }).count()).toBe(0)
         // The ⓘ is a mark whose tooltip is the detail (00d98cb1), held on touch.
         const hint = await showTooltip(page, notice.getByRole('img', { name: '怎么重启' }), touch)
+        // A Host on Linux is restarted by its command; only one on macOS has a confirmation component to pin again.
         await hint.tip
-          .getByText('在 studio-mini 上重启 Latch 服务。仅当「关于」提示开发组件签名已变，才需在停机后运行 pnpm latch presence repin。', {
-            exact: true,
-          })
+          .getByText(
+            MAC_HOST
+              ? '在 studio-mini 上重启 Latch 服务。仅当「关于」提示开发组件签名已变，才需在停机后运行 pnpm latch presence repin。'
+              : '在 studio-mini 上运行 pnpm latch host restart（或停止 Latch 服务后重新启动）。',
+            { exact: true },
+          )
           .waitFor()
         await captureBothThemes(page, `old-host-${label}`, title)
         await hint.close()

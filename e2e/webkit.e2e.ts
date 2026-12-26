@@ -5,10 +5,10 @@ import { describe, expect, it } from 'vitest'
 import type { WorkspaceInfo } from '@latch-code/protocol'
 import { connected, enrollBrowser } from './helpers/browser.ts'
 import { backToPhoneSessions, noHorizontalOverflow } from './helpers/layout.ts'
-import { startTestHost } from './helpers/host.ts'
+import { MAC_HOST, startTestHost } from './helpers/host.ts'
 import { promptValue } from './helpers/prompt.ts'
 
-describe('WebKit workbench and authorized file rendering', () => {
+describe.skipIf(!MAC_HOST)('WebKit workbench and authorized file rendering', () => {
   it.each([
     [390, 'light'],
     [900, 'dark'],

@@ -8,7 +8,7 @@ import { promisify } from 'node:util'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, TaskDetail, TeamAnswer, TeamSummary, WorkProposalSummary } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER, type TestDevice } from '@latch-code/testkit'
-import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
+import { MAC_BROWSER, browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, openPanelTab, openSession, reachable, settleShell } from './helpers/layout.ts'
 import { promptValue, setPromptSelection } from './helpers/prompt.ts'
@@ -1350,7 +1350,7 @@ describe("the lead's agent sending its team another round", () => {
     if (state) await rm(state, { recursive: true, force: true })
   })
 
-  it('aligns the built-in member tile with a file and a quoted passage on the same line', async () => {
+  it.skipIf(!MAC_BROWSER)('aligns the built-in member tile with a file and a quoted passage on the same line', async () => {
     const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
       method: 'POST',
       body: { requestId: randomUUID(), prompt: 'echo 检查引用', harnessId: 'alpha', mode: 'agent' },

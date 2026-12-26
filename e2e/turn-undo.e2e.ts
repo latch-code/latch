@@ -239,9 +239,11 @@ it('says when it does not know whether 恢复 landed, and a retry repeats it', a
     const retry = record.getByRole('button', { name: '恢复结果未知 · 重试', exact: true })
     await retry.waitFor()
 
-    await page.unroute(`**/tasks/${id}/changes?*`)
+    // The record stays unreadable until the retry is pressed: once the page can read it, it sees that 恢复 landed and
+    // settles the unknown outcome by itself, and the button is gone.
     await page.unroute(`**/tasks/${id}/turns/*/redo`)
     await retry.click()
+    await page.unroute(`**/tasks/${id}/changes?*`)
     await cardOf(page).getByRole('button', { name: '撤销本轮', exact: true }).waitFor()
     expect(await page.getByText(/结果未知/).count()).toBe(0)
   })

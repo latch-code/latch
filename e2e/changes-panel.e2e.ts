@@ -515,8 +515,12 @@ it('shows nothing of the last scope under the next label, keeps a list a failed 
     await panel.getByText('这个文件夹不是 Git 仓库的顶层').waitFor()
     await page.unroute(/\/changes\?scope=uncommitted/u)
     await panel.locator('.changes-scope-button').click()
+    // The list shows from memory before its own read answers, and a refresh joins a read still under way: the one
+    // that fails below has to start after this one has ended.
+    const read = page.waitForResponse(/\/changes\?scope=turn/u)
     await page.getByRole('menuitemradio', { name: /第 1 轮|这一轮/u }).click()
     await undoTurn.waitFor()
+    await read
 
     // A refresh that fails leaves the list it was refreshing, and says so.
     await page.route(/\/changes\?scope=turn/u, route => route.abort('failed'))

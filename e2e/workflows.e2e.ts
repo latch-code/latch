@@ -67,8 +67,12 @@ describe('session search and workbench navigation', () => {
           await input.press('Meta+Enter')
           await expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + created.sessionId)).summary.status).not.toBe('idle')
           await input.focus()
+          // One Esc does nothing by itself; only a second one inside half a second stops the run. The pause puts the
+          // check between them outside that window on any machine, and the pair that follows inside it.
           await input.press('Escape')
+          await page.waitForTimeout(600)
           expect((await owner.json<TaskDetail>('tasks/' + created.sessionId)).summary.status).not.toBe('cancelled')
+          await input.press('Escape')
           await input.press('Escape')
           await expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + created.sessionId)).summary.status).toBe('cancelled')
           // The shortcuts lie over the session; Esc puts them away.

@@ -92,6 +92,9 @@ describe('Notification Center and floating session reminders', () => {
 
   it('delivers completion, failure and approval notifications in the floating capsule and Notification Center across light, dark and phone viewports', async () => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' })
+    // A browser that has refused system notifications, whichever browser runs the test: one that was never asked
+    // offers 「允许浏览器通知」 where the settings below expect 「发送测试通知」.
+    await context.grantPermissions([])
     const page = await context.newPage()
     page.setDefaultTimeout(20_000)
 

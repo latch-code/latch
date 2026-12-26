@@ -7,7 +7,7 @@ import type { AgentHome, CustomAgent, CustomAgentList, TaskDetail } from '@latch
 import type { HarnessPlugin } from '@latch-code/sdk'
 import type { TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
-import { startTestHost, type TestHost } from './helpers/host.ts'
+import { MAC_HOST, startTestHost, type TestHost } from './helpers/host.ts'
 import { noHorizontalOverflow, openSection, openSettings } from './helpers/layout.ts'
 
 const OUT = 'test-results/agent-folder-delete'
@@ -78,7 +78,7 @@ const gone = (path: string) =>
     () => true,
   )
 
-it('asks once before an Agent’s folder goes: export first on the Mac’s desktop app, or delete for good', async () => {
+it.skipIf(!MAC_HOST)('asks once before an Agent’s folder goes: export first on the Mac’s desktop app, or delete for good', async () => {
   await mkdir(OUT, { recursive: true })
   const host: TestHost = await startTestHost({ plugins: [fixture] })
   const browser = await chromium.launch(browserLaunchOptions())
