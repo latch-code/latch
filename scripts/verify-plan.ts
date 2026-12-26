@@ -440,6 +440,7 @@ export function verificationPlan(
     '确认组件的签名会改变：告知用户停止 Host 后运行 pnpm latch presence repin',
   )
   add('pnpm check:supply', because('supply'))
+  add('pnpm audit', because('supply'))
   add('pnpm check:workflows', because('workflows'))
   const layout = pathsOf(['layout'])
   if (layout)

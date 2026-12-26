@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { svgoOptimizer } from 'astro/config'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { catalogPackages, marketCatalog, siteCatalog } from '../../../examples/marketplace/build.ts'
 import { checkSeo } from '../scripts/seo-check.ts'
@@ -87,6 +88,14 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (folder) await rm(folder, { recursive: true, force: true })
+})
+
+// Astro loads SVGO lazily. The static site build alone doesn't exercise its selector overrides.
+it('inlines SVG styles on just the matching elements through the Astro optimizer', async () => {
+  const svg = '<svg><style>g > path.ink { fill: red }</style><g><path class="ink"/></g><path class="ink"/></svg>'
+  const output = await svgoOptimizer({ plugins: ['inlineStyles'] }).optimize(svg, 'icon.svg')
+  expect(output).toMatch(/<g><path [^>]*style="fill:red"[^>]*\/><\/g>/u)
+  expect(output).toContain('</g><path class="ink"/>')
 })
 
 it('builds every page in both languages with no SEO or link problems', () => {

@@ -11,6 +11,8 @@ sources:
   - scripts/agent-docs.ts
   - scripts/doc-hygiene.ts
   - scripts/supply-chain.ts
+  - pnpm-workspace.yaml
+  - pnpm-lock.yaml
   - packages/testkit/src
   - packages/testkit/fixtures
   - packages/testkit/vectors
@@ -57,6 +59,7 @@ pnpm test:e2e                                # e2e/*.e2e.ts，文件依次运行
 pnpm check:boundaries                        # workspace 项目的运行环境与依赖方向边界
 pnpm knip                                    # 未声明或无法解析的导入即失败，其余只报告
 pnpm check:supply                            # 供应链策略与安装金丝雀
+pnpm audit                                   # 检查锁文件中的已知漏洞，含开发和可选依赖
 pnpm check:workflows                         # actionlint 与 zizmor 检查 .github/
 pnpm check:agents                            # AGENTS.md、CLAUDE.md、技能与 docs/ 的结构与字节预算
 pnpm docs:affected                           # 列出改动可能波及的 docs/ 与 AGENTS.md；支持 --base <ref>
@@ -264,13 +267,21 @@ grep -rnE 'createTestPresence|startHostFixture|latch-test\.localhost|(tests?|e2e
 | 信任证据降级的版本 | `ERR_PNPM_TRUST_DOWNGRADE` |
 | 锁文件中发布未满 7 天版本的冻结安装 | `ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION` |
 
+### 依赖漏洞复核
+
+变更依赖时，在仓库根目录运行 `pnpm audit`，覆盖运行时、开发和可选依赖。按 GHSA 编号与 [Dependabot](https://github.com/latch-code/latch/security/dependabot) 核对，包括自动忽略的告警。用 `pnpm -r why <包名>` 查看所有引入路径，同一个包可能同时有多个版本。构建工具与最终随应用分发的代码要分别判断影响。
+
+直接依赖在 `pnpm-workspace.yaml` 的 `catalog` 更新精确版本。传递依赖优先在上游允许的范围内刷新锁文件。必须跨主版本时，将 `overrides` 限定到引入它的包和版本，记录移除条件并验证真实调用。同步核对随包分发的许可证。避免直接用 `pnpm audit --fix`，它可能写入发布时间例外。修复版未满 7 天时保留告警，等满足策略再更新。
+
+用 `pnpm install --frozen-lockfile`、`pnpm check:supply` 和 `pnpm audit` 复验，按 `pnpm check -- --plan` 跑回归。合入默认分支后再确认 GitHub 的告警状态。
+
 ## 持续集成
 
 GitHub Actions 工作流位于 `.github/workflows/`：
 
 | 工作流 / 作业 | 触发条件 | 运行器 | 检查内容 |
 | --- | --- | --- | --- |
-| `ci` / `static` | PR、推送 `main` | `ubuntu-24.04` | `check:supply`、`fmt:check`、`lint`、`typecheck`、`check:boundaries`、`check:agents`、`knip`、`check:workflows` |
+| `ci` / `static` | PR、推送 `main` | `ubuntu-24.04` | `check:supply`、`pnpm audit`（相对第一父提交改动了 `pnpm-lock.yaml` 或 `pnpm-workspace.yaml`，或无法比较时检查整个锁文件）、`fmt:check`、`lint`、`typecheck`、`check:boundaries`、`check:agents`、`knip`、`check:workflows` |
 | `ci` / `unit` | PR、推送 `main` | `ubuntu-24.04` | `pnpm test`（使用运行器 Chrome；暂时排除 `@latch-code/host-android`，macOS 专用用例由本地 `pre-push` 覆盖） |
 | `ci` / `build` | PR、推送 `main` | `ubuntu-24.04` | `pnpm build` 与 `dist/` 构建产物扫描（`ci` 的全部作业都在 Linux 上，不等 macOS 运行器） |
 | `macos` / `helper` | 匹配确认组件与共享编码 `paths`（同 `SHARED_ENCODING_FILES`）的 PR 与推送 `main`、每日 02:43（Asia/Shanghai）或手动 | `macos-26` | `pnpm build:presence`、确认组件签名校验、`presence.test.ts`（含 `--self-test`）与 `dist/native/` 扫描 |

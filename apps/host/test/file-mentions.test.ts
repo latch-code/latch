@@ -7,12 +7,23 @@ import { sessionFileName } from '@latch-code/core/node-kit'
 import type { TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import type { HarnessPlugin, ModelMessage } from '@latch-code/sdk'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { checkedFileMentions, searchProjectFiles } from '../src/file-mentions.ts'
+import { checkedFileMentions, fileMentionsSchema, searchProjectFiles } from '../src/file-mentions.ts'
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 describe('explicit file choices', () => {
+  it('rejects oversized reference lists before validating each entry', () => {
+    const refs = Array.from({ length: 32 }, (_, i) => ({ root: 'root', path: `file-${i}.txt` }))
+    expect(fileMentionsSchema.parse(refs)).toEqual(refs)
+    expect(fileMentionsSchema.safeParse([null]).success).toBe(false)
+    const oversized = [...refs, { root: 'root', path: 'extra.txt' }]
+    const read = vi.fn(() => refs[0])
+    Object.defineProperty(oversized, 0, { get: read })
+    expect(fileMentionsSchema.safeParse(oversized).success).toBe(false)
+    expect(read).not.toHaveBeenCalled()
+  })
+
   it('searches real project roots and validates new task references, preserving raw text and fixed roots', async () => {
     const seen: ModelMessage[][] = []
     const plugin: HarnessPlugin = {

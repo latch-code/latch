@@ -28,11 +28,20 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The first parent of a PR merge commit is the base under review.
+          fetch-depth: 2
           persist-credentials: false
       - name: Set up
         uses: $/.github/actions/setup
       - name: Supply chain
         run: pnpm check:supply
+      - name: Audit dependency changes
+        # New advisories shouldn't block unrelated PRs during the seven-day release cooldown.
+        # If the parent is unavailable, audit the whole lockfile just as for a dependency change.
+        run: |
+          if ! git diff --quiet HEAD^1 HEAD -- pnpm-lock.yaml pnpm-workspace.yaml; then
+            pnpm audit
+          fi
       - name: Format
         run: pnpm fmt:check
       - name: Lint
