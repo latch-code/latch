@@ -191,6 +191,9 @@ describe('verification plan', () => {
   it('runs every check for dependency files and for paths no rule knows, and names the unknown ones', () => {
     const dependencies = verificationPlan(changed('apps/web/package.json'), PROJECTS)
     expect(dependencies.unknown).toEqual([])
+    for (const path of ['pnpm-lock.yaml', 'pnpm-workspace.yaml', 'apps/web/package.json']) {
+      expect(commands([path])).toEqual(expect.arrayContaining(['pnpm check:supply', 'pnpm audit']))
+    }
     // The whole set already covers the targeted runs.
     expect(dependencies.skipped).toEqual([
       expect.stringContaining('apps/host/test/crypto.test.ts'),
