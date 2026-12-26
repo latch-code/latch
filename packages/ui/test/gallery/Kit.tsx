@@ -392,7 +392,7 @@ function Feedback() {
           <CopyButton text="latch" label="复制路径" />
         </Cell>
         <Cell caption="紧凑">
-          <CopyButton text="latch" label="复制回复" size="xs" />
+          <CopyButton text="latch" label="复制回复" size="xs" tipSide="bottom" />
         </Cell>
       </Row>
       <Row label="进度">

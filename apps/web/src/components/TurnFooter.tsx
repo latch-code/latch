@@ -259,7 +259,7 @@ export function TurnFooter({
             <SettledFacts turn={turn} outcome={outcome} context={context} person={person} />
           </span>
         )}
-        {text && <CopyButton text={text} label={COPY.copy} size="xs" />}
+        {text && <CopyButton text={text} label={COPY.copy} size="xs" tipSide="bottom" />}
         {!live && onRetry && <IconButton icon={RotateCcw} size="xs" label={COPY.retry} className="turn-retry" onClick={onRetry} />}
         {!live && actions?.onFork && <IconButton icon={GitFork} size="xs" label={COPY.fork} onClick={actions.onFork} />}
         {!live && reviewControl && (

@@ -134,6 +134,23 @@ class OverhaulCoreTest {
   }
 
   @Test
+  fun chineseEmphasisKeepsBracketsInsideAndFollowingWordsOutside() {
+    val source = "不少公司还会给 **12 月 24 日（平安夜）**放半天或全天假。请以*【通知】*为准。"
+    val expected = listOf(
+      InlineRun.Plain("不少公司还会给 "),
+      InlineRun.Bold("12 月 24 日（平安夜）"),
+      InlineRun.Plain("放半天或全天假。请以"),
+      InlineRun.Italic("【通知】"),
+      InlineRun.Plain("为准。"),
+    )
+    val session = StreamingMarkdownSession()
+    val prefix = session.parseIncremental(source.substringBefore("放")).single() as RichBlock.Paragraph
+    assertEquals(expected.take(2), prefix.runs)
+    assertEquals(expected, (session.parseIncremental(source).single() as RichBlock.Paragraph).runs)
+    assertEquals(expected, (RichMarkdownEngine.parseSettled(source).single() as RichBlock.Paragraph).runs)
+  }
+
+  @Test
   fun streamingMarkdownSessionReusesClosedBlocksPointerIdentically() {
     val session = StreamingMarkdownSession("bench")
     val part1 = buildString {

@@ -1059,11 +1059,21 @@ describe('streaming render', () => {
 
   it('copies the current raw Markdown during streaming and retains the same reply and copy control when it settles', async () => {
     await open(390)
-    const user: Message = { id: 'user-copy', role: 'user', text: '写一个重点' }
-    const text = '说明：**未闭合重点'
-    await show(detail([user], { running: true, liveText: text, liveId: 'reply-copy', cursor: 1 }))
+    const user: Message = { id: 'user-copy', role: 'user', text: '平安夜会放假吗？' }
+    const date = '12 月 24 日（平安夜）'
+    const start = `不少公司还会给 **${date}**`
+    const rest = '放半天或全天假。'
     const reply = page.locator('[data-message-id="reply-copy"]')
-    await reply.locator('strong').waitFor()
+    const first = reply.locator('.message-content p').first()
+    const stream = (liveText: string, cursor: number) => show(detail([user], { running: true, liveText, liveId: 'reply-copy', cursor }))
+    await stream(start, 1)
+    expect(await first.locator('strong').innerText()).toBe(date)
+    await stream(start + rest, 2)
+    await expect.poll(() => first.textContent()).toBe(`不少公司还会给 ${date}${rest}`)
+    expect(await first.locator('strong').innerText()).toBe(date)
+    const text = `${start}${rest}\n\n说明：**未闭合重点`
+    await stream(text, 3)
+    await reply.getByText('未闭合重点', { exact: true }).waitFor()
     await reply.evaluate(element => element.setAttribute('data-owned-node', 'reply'))
     const copied = await recordClipboardWrites(page)
     const copy = page.locator('.turn-footer').getByRole('button', { name: '复制', exact: true })
@@ -1071,11 +1081,21 @@ describe('streaming render', () => {
     expect(await page.locator('.turn-footer .turn-facts').count()).toBe(0)
     expect(await page.locator('.turn-footer button:not(.ui-copy-button)').count()).toBe(0)
     await reply.click()
-    await copy.click()
+    const tip = page.locator('.turn-footer').getByRole('tooltip', { name: '复制', exact: true })
+    const feedback = page.locator('.turn-footer .ui-copied')
+    const button = (await copy.boundingBox())!
+    await copy.hover()
+    await tip.waitFor()
+    expect((await tip.boundingBox())!.y).toBeGreaterThanOrEqual(button.y + button.height)
+    await copy.press('Enter')
     await expect.poll(copied).toEqual([text])
+    await feedback.waitFor()
+    expect((await feedback.boundingBox())!.y).toBeGreaterThanOrEqual(button.y + button.height)
+    expect(await tip.isVisible()).toBe(false)
+    expect(await copy.boundingBox()).toEqual(button)
     await copy.evaluate(element => element.setAttribute('data-owned-node', 'copy'))
     const next = text + '继续到达'
-    await show(detail([user], { running: true, liveText: next, liveId: 'reply-copy', cursor: 2 }))
+    await stream(next, 4)
     await reply.getByText('未闭合重点继续到达', { exact: true }).waitFor()
     await copy.click()
     await expect.poll(copied).toEqual([text, next])
@@ -1091,14 +1111,21 @@ describe('streaming render', () => {
         await page.screenshot({ path: `test-results/stream-copy/live-${width}-${colorScheme}.png`, animations: 'disabled' })
       }
     }
-    await show(detail([user, { id: 'reply-copy', role: 'assistant', text: next }], { cursor: 3 }))
+    const settled: Message = { id: 'reply-copy', role: 'assistant', text: next }
+    await show(detail([user, settled], { cursor: 5 }))
     await expect.poll(() => reply.locator('.message-content').getAttribute('aria-busy')).toBe(null)
     expect(await reply.getAttribute('data-owned-node')).toBe('reply')
+    expect(await first.textContent()).toBe(`不少公司还会给 ${date}${rest}`)
+    expect(await first.locator('strong').innerText()).toBe(date)
     expect(await reply.innerText()).toContain('**未闭合重点')
     expect(await copy.getAttribute('data-owned-node')).toBe('copy')
     await reply.click()
     await copy.click()
     await expect.poll(copied).toEqual([text, next, next])
+    await feedback.waitFor()
+    await show(detail([user, settled, { id: 'follow-up', role: 'user', text: '元旦呢？' }], { running: true, cursor: 6 }))
+    await page.getByText('元旦呢？', { exact: true }).waitFor()
+    await feedback.waitFor({ state: 'hidden', timeout: 3000 })
   })
 
   it('does not rerender completed Markdown blocks while only the live tail changes', async () => {

@@ -96,7 +96,7 @@ private struct SourceReplyBody: View {
     var body: some View {
         let text = PhoneConversation.visible(reply.text)
         if reply.deliveredMarkdown {
-            MarkdownView(text: text, inert: true, cacheParsedText: false)
+            MarkdownView(text: text, inert: true, purpose: .document)
         } else {
             Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
         }

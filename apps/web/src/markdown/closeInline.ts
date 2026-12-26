@@ -1,4 +1,4 @@
-import { isEmphasisQuote } from './quotedEmphasis.ts'
+import { isEmphasisPunctuation } from './quotedEmphasis.ts'
 
 const whitespace = (value: string | undefined) => value === undefined || /\s/u.test(value)
 const punctuation = (value: string | undefined) => value !== undefined && /[\p{P}\p{S}]/u.test(value)
@@ -21,7 +21,7 @@ function charAt(text: string, index: number): string | undefined {
 
 function canFlank(marker: string, outside: string | undefined, inside: string | undefined): boolean {
   if (whitespace(inside)) return false
-  return !punctuation(inside) || whitespace(outside) || punctuation(outside) || (marker !== '~' && isEmphasisQuote(inside))
+  return !punctuation(inside) || whitespace(outside) || punctuation(outside) || (marker !== '~' && isEmphasisPunctuation(inside))
 }
 
 function tableHeader(source: string): string {
@@ -109,10 +109,15 @@ export function closeInline(source: string): string {
     const before = text.slice(0, opening)
     if (!inCode(before)) text = before + text.slice(opening + 1, destination)
   }
-  const open: Array<{ char: string; size: number; at: number }> = []
+  const open: Array<{ char: string; size: number; at: number; operator: boolean }> = []
   let code = 0,
     codeAt = -1
   for (let index = 0; index < text.length;) {
+    // All delimiters are ASCII. Read adjacent Unicode characters only when checking a marker.
+    if (text.charCodeAt(index) > 0x7f) {
+      index++
+      continue
+    }
     const char = text[index]!
     if (char === '\\' && !code) {
       const next = charAt(text, index + 1)
@@ -135,7 +140,7 @@ export function closeInline(source: string): string {
       index++
       continue
     }
-    if (text.slice(index, index + 2) === '](') {
+    if (char === ']' && text[index + 1] === '(') {
       let depth = 1
       index += 2
       while (index < text.length && depth) {
@@ -176,9 +181,12 @@ export function closeInline(source: string): string {
         if (!last.size) open.pop()
       }
     }
-    if (size && canOpen && open.length < 32) open.push({ char, size, at: end })
+    // Let a real closing marker pair normally, but don't invent one for 12*24 or n**2.
+    const operator = char === '*' && /[\w)\]}]/u.test(before ?? '') && (after === undefined || /\w/u.test(after))
+    if (size && canOpen && open.length < 32) open.push({ char, size, at: end, operator })
     // A marker that has just arrived has no content yet; don't flash it before its first word.
-    else if (size && end === text.length && (size > 1 || whitespace(before) || punctuation(before))) text = text.slice(0, index)
+    else if (size && !operator && end === text.length && (size > 1 || whitespace(before) || punctuation(before)))
+      text = text.slice(0, index)
     index = end
   }
   if (code) {
@@ -188,10 +196,17 @@ export function closeInline(source: string): string {
     if (trailing < code) text += '`'.repeat(code - trailing)
   }
   const closers = open.toReversed().filter(entry => {
+    if (entry.operator) return false
     const tail = text.slice(entry.at)
     const trimmed = (/\\+$/u.exec(tail)?.[0].length ?? 0) % 2 === 1 ? tail.slice(0, -1) : tail
     return /[^\s*_~`]/u.test(trimmed)
   })
+  // A chunk can stop at "**12 月 ". Don't move a marker into a URL, escape or other inline syntax.
+  const single = closers.length === 1 ? closers[0] : undefined
+  if (single?.char === '*' && text.endsWith(' ') && !/[^\S ]|[\\`*_~[\]<>$@&:.]/u.test(text.slice(single.at))) {
+    const content = text.trimEnd()
+    return content + '*'.repeat(single.size) + text.slice(content.length)
+  }
   if (closers.length) {
     // An odd run of trailing backslashes would escape the first synthetic closing delimiter.
     if ((/\\+$/u.exec(text)?.[0].length ?? 0) % 2 === 1) text = text.slice(0, -1)

@@ -179,6 +179,10 @@
 .ui-copied:not(:popover-open) {
   display: none;
 }
+/* Keyboard focus or a second hover can keep the action name open while the copy result is shown. */
+.ui-tooltip:has(+ .ui-copied:popover-open) {
+  visibility: hidden;
+}
 :where([data-palette='mono']) :is(.ui-tooltip, .ui-copied):not(:where([data-secure], [data-secure] *, [data-lock], [data-lock] *)) {
   outline: 1px solid light-dark(transparent, var(--line-strong));
   outline-offset: -1px;

@@ -56,7 +56,30 @@ func phoneRichTextFixture(_ input: Data) throws -> [String: Any] {
     let diagrams: [Any] = vectors["diagrams"].array.map { item in
         item.string.flatMap(PhoneDiagramSource.prepare).map { $0 as Any } ?? NSNull()
     }
-    return ["cases": cases, "links": links, "fileCandidates": candidates, "diagrams": diagrams]
+    // Reconstructing Markdown in inline() cannot distinguish literal stars from a successful strong span.
+    let runs = vectors["runs"].array.map { item -> [[String]] in
+        let purpose: PhoneRichText.Purpose = vectors["document"].bool ? .document : .reply
+        guard case let .text(line) = PhoneRichText.blocks(item.string ?? "", purpose: purpose)?.first else { return [] }
+        return line.content.runs.map { run in
+            let intent = run.inlinePresentationIntent ?? []
+            let style = intent.contains(.stronglyEmphasized) ? "strong" : intent.contains(.emphasized) ? "em" : "plain"
+            return [style, String(line.content[run.range].characters)]
+        }
+    }
+    let changed = vectors["unchanged"].array.compactMap { item -> String? in
+        guard let text = item.string else { return nil }
+        return PhoneRichText.blocks(text) == PhoneRichText.blocks(text, purpose: .document) ? nil : text
+    }
+    for item in vectors["settled"].array {
+        if let body = item.string { _ = PhoneMarkdownCache.parseSync(body) }
+    }
+    let hits = PhoneMarkdownCache.stats.hits
+    let quotes: [Any] = vectors["quotes"].array.map { item in
+        let quote = PhoneReplyQuote.parse(item["wire"].string ?? "").first
+        return quote?.original(in: item["body"].string ?? "")?.range.location as Any? ?? NSNull()
+    }
+    return ["cases": cases, "links": links, "fileCandidates": candidates, "diagrams": diagrams,
+            "runs": runs, "changed": changed, "quotes": quotes, "cacheHits": PhoneMarkdownCache.stats.hits - hits]
 }
 
 /**

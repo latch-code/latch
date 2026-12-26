@@ -7615,8 +7615,67 @@ S4 -->|是\n继续| End["保留\\n"]`
       'text',
     ])
   })
+  it('styles only unambiguous bracketed emphasis in iOS replies and keeps old quote offsets safe', async () => {
+    const example = '不少公司还会给 **12 月 24 日（平安夜）**放半天或全天假。'
+    const repeated = '😀前**词（注）**后123后'
+    const oldQuote = '[引用回复 s/m@11]\n> 后'
+    const examples = [
+      [example, '不少公司还会给 ', 'strong', '12 月 24 日（平安夜）', '放半天或全天假。'],
+      ['安排**年底闭馆/连休（约 1 周）**；', '安排', 'strong', '年底闭馆/连休（约 1 周）', '；'],
+      ['前*【说明】*后', '前', 'em', '【说明】', '后'],
+      ['前**〔说明〕文字**', '前', 'strong', '〔说明〕文字', ''],
+      ['前**说明〖附注〗**后', '前', 'strong', '说明〖附注〗', '后'],
+      ['👩‍💻她说：「说。」请**阅读（附言）**后签字。', '👩‍💻她说：「说。」请', 'strong', '阅读（附言）', '后签字。'],
+      ['前**（说明）**后*️⃣', '前', 'strong', '（说明）', '后*️⃣'],
+      ['前**（注）**后[x]()', '前', 'strong', '（注）', '后x'],
+    ] as const
+    const result = await invoke({
+      operation: 'phoneRichText',
+      runs: examples.map(([source]) => source),
+      unchanged: [
+        '前**（说明',
+        '前***（说明）***后',
+        '前**（说明）*后',
+        '前**（说明） **后',
+        '前** （说明）**后',
+        'x*（y+1）*z',
+        '前**(说明)**后',
+        '前**（说明）**a',
+        '前**（说明）**后 **词（略）**续',
+        '*️⃣前**（说明）**后',
+        '前**（说明）**后**其他**。',
+        '前**加*内*（注）**后',
+        String.raw`前\*\*（说明）\*\*后`,
+        '前&#42;&#42;（说明）&#42;&#42;后',
+        '`前**（说明）**后`',
+        '```text\n前**（说明）**后\n```',
+        '<em>前**（说明）**后</em>',
+        '[前**（说明）**后](https://example.org)',
+        '前**[链接](doc.md)（说明）**后',
+        '![前**（说明）**后](image.png)',
+      ],
+      settled: [repeated],
+      quotes: [
+        { wire: oldQuote, body: repeated }, // Offset 11 used to mark the first 后 and now points at the second.
+        { wire: oldQuote, body: '😀前**词（注）**后123尾' },
+        { wire: '[引用回复 s/m@7]\n> 后', body: repeated },
+        { wire: '[引用回复 s/m@13]\n> 后', body: `**加**\n\n${repeated}` },
+      ],
+    })
+    expect(result.runs).toEqual(
+      examples.map(([, before, style, words, after]) => [['plain', before], [style, words], ...(after ? [['plain', after]] : [])]),
+    )
+    expect(result.changed).toEqual([])
+    expect(result.quotes).toEqual([null, 7, 7, null])
+    expect(result.cacheHits).toBe(2)
+    const document = await invoke({ operation: 'phoneRichText', document: true, runs: [example] })
+    expect(document.runs).toEqual([[['plain', example]]])
+  })
   it('parses a streaming reply’s tail after its last closed block to the same blocks as the whole reply', async () => {
     const cases = [
+      '前文\n\n不少公司还会给 **12 月 24 日（平安夜）**放半天或全天假。\n\n后文*【说明】*续',
+      '首段\n\n👩‍💻她说：「说。」请**阅读（附言）**后签字。\n\n前**（说明）**后\u2028继续',
+      '前**（说明）**后\n\n*️⃣前**（说明）**后\n\n末段 `code`',
       '前文\n\n![截图](assets/view.png)\n\n> ![示例](img.png)\n\n末段 `image.png`',
       '# 标题\n\n第一段，**粗体** 与 `code`。\n\n## 二级\n\n- 一\n- 二\n  - 嵌套\n\n1. 第一\n2. 第二\n\n3. 松散的第三\n\n后文。',
       '前文\n\n```swift\nlet a = 1\n\nlet b = 2\n```\n\n中间\n\n~~~\n未关的波浪线\n\n还在代码里',

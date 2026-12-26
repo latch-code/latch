@@ -74,30 +74,60 @@ public struct PhoneRichStream: Sendable {
 }
 
 public enum PhoneRichText {
+    public enum Purpose: Sendable { case reply, document }
     public static let limit = 200_000
     /** The web's `MAX_TREE_DEPTH` counts nodes; this counts containers on a line, which a far shallower tree exceeds first. */
     static let maxNesting = 24
 
+    /** Search and quotes may reuse a settled reply. A miss must not fill the cache with live or offscreen text. */
+    static func readingBlocks(_ body: String) -> [PhoneRichBlock]? {
+        guard body.utf8.count <= limit else { return nil }
+        if let entry = PhoneMarkdownCache.cached(body) { return entry.blocks }
+        return blocks(body)
+    }
+
     /** Text with inline formatting joined back together, as read for search and reply citations. */
     static func plainText(_ body: String) -> String {
-        guard let blocks = blocks(body) else { return body }
-        return blocks.map { block in
+        guard let blocks = readingBlocks(body) else { return body }
+        return plainText(blocks)
+    }
+
+    /** Only rebuild the legacy projection through a repeated quote's offset, from the same parsed runs. */
+    static func plainText(_ blocks: [PhoneRichBlock], legacyThrough: Int? = nil) -> String {
+        func words(_ block: PhoneRichBlock) -> String {
             switch block {
-            case let .text(line): return String(line.content.characters)
+            case let .text(line):
+                guard legacyThrough != nil else { return String(line.content.characters) }
+                return line.content.runs[RecoveredStars.self].map { stars, range in
+                    let marker = stars ?? ""
+                    return marker + String(line.content[range].characters) + marker
+                }.joined()
             case let .code(_, text, _, _, _): return text
             case let .table(table): return ([table.header] + table.rows).map { row in row.map { String($0.characters) }.joined(separator: "\t") }.joined(separator: "\n")
             case let .image(_, alt, _, _): return alt
             case .rule: return ""
             }
-        }.joined(separator: "\n")
+        }
+        guard let legacyThrough else { return blocks.map(words).joined(separator: "\n") }
+        var result = "", length = 0
+        for (index, block) in blocks.enumerated() {
+            if index > 0 { result.append("\n"); length += 1 }
+            let part = words(block)
+            result += part; length += part.utf16.count
+            if length >= legacyThrough { break }
+        }
+        return result
     }
 
-    public static func blocks(_ text: String) -> [PhoneRichBlock]? {
-        guard text.utf8.count <= limit, nesting(text) <= maxNesting else { return nil }
+    public static func blocks(_ text: String, purpose: Purpose = .reply) -> [PhoneRichBlock]? {
+        guard text.utf8.count <= limit else { return nil }
+        let repair = purpose == .reply && mayHaveBracketEmphasis(text)
+        if repair, let plain = simpleParagraphs(text) { return plain }
+        guard nesting(text) <= maxNesting else { return nil }
         let source = mathFences(text)
         let diagramLines = source.range(of: "mermaid", options: .caseInsensitive) == nil ? [] :
             source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        guard var parsed = parse(source, diagramLines: diagramLines, positions: !diagramLines.isEmpty, cutLines: nil) else { return nil }
+        guard var parsed = parse(source, diagramLines: diagramLines, repair: repair, cutLines: nil) else { return nil }
         markOpenFence(&parsed.blocks, open: fenceOpen(source))
         return parsed.blocks.compactMap(images)
     }
@@ -127,7 +157,7 @@ public enum PhoneRichText {
         let lines = tail.split(separator: "\n", omittingEmptySubsequences: false)
         let diagramLines = tail.range(of: "mermaid", options: .caseInsensitive) == nil ? [] :
             tail.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        guard let parsed = parse(tail, diagramLines: diagramLines, positions: true, cutLines: lines) else {
+        guard let parsed = parse(tail, diagramLines: diagramLines, repair: mayHaveBracketEmphasis(tail), cutLines: lines) else {
             return PhoneRichStream(text: text, blocks: blocks(text))
         }
         var tailFence = fence
@@ -173,11 +203,12 @@ public enum PhoneRichText {
     }
 
     /** `cutLines`, the source split on line feeds, also collects where a stream may cut. */
-    private static func parse(_ source: String, diagramLines: [Substring], positions: Bool, cutLines: [Substring]?) -> Parsed? {
+    private static func parse(_ source: String, diagramLines: [Substring], repair: Bool, cutLines: [Substring]?) -> Parsed? {
+        let positions = cutLines != nil || !diagramLines.isEmpty || repair
         let options = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: false, interpretedSyntax: .full,
             failurePolicy: .returnPartiallyParsedIfPossible, appliesSourcePositionAttributes: positions)
         guard let parsed = try? AttributedString(markdown: source, options: options) else { return nil }
-        // Positions asked for only to find cuts leave the runs as a parse without them has them.
+        // Source positions used only for cuts or emphasis must not fragment the displayed text.
         let strip = positions && diagramLines.isEmpty
         var builder = Builder(), cuts: [(line: Int, count: Int)] = [], outermost: Int?
         for run in parsed.runs {
@@ -204,6 +235,16 @@ public enum PhoneRichText {
                 continue
             }
             guard let leaf = components.first else { continue }
+            if repair, leaf.kind == .paragraph, inline.isEmpty, run.link == nil, run.imageURL == nil,
+               let position = run.markdownSourcePosition, position.startLine == position.endLine {
+                if slice.characters.contains("*"), let range = Range<String.Index>(position, in: source),
+                   source[..<range.lowerBound].last != ">", source[range.upperBound...].first != "<",
+                   source[range].utf8.elementsEqual(String(slice.characters).utf8),
+                   let repaired = bracketEmphasis(source[range], attributes: run.attributes) {
+                    slice = repaired
+                    if strip { slice.markdownSourcePosition = nil }
+                }
+            }
             switch leaf.kind {
             case let .codeBlock(language):
                 let name = language?.split(whereSeparator: \.isWhitespace).first.map(String.init)
@@ -225,6 +266,79 @@ public enum PhoneRichText {
             }
         }
         return Parsed(blocks: builder.finish(), cuts: cuts)
+    }
+
+    private static let openBrackets = "（【〔〖"
+    private static let closeBrackets = "）】〕〗"
+    private static let bracketBoundary = try! NSRegularExpression(pattern: #"\*[\#(openBrackets)]|[\#(closeBrackets)]\*"#)
+
+    static func mayHaveBracketEmphasis(_ source: String) -> Bool {
+        source.utf8.contains(42) && firstMatchRange(bracketBoundary, in: source) != nil
+    }
+
+    /** Only the stars we recovered were visible in replies quoted before bracket support. */
+    private enum RecoveredStars: AttributedStringKey {
+        static let name = "LatchRecoveredStars"
+        typealias Value = String
+    }
+
+    /** Only single-line prose separated by blank lines. Any other Markdown syntax goes through Foundation. */
+    private static func simpleParagraphs(_ source: String) -> [PhoneRichBlock]? {
+        // The only ASCII allowed is letters, digits, spaces, LF and the emphasis markers.
+        guard source.unicodeScalars.allSatisfy({ scalar in
+            switch scalar.value {
+            case 0x85, 0x2028, 0x2029, 0xFEFF: false
+            case 10, 32, 42, 48...57, 65...90, 97...122, 128...: true
+            default: false
+            }
+        }) else { return nil }
+        let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
+        var blocks: [PhoneRichBlock] = []
+        for (i, line) in lines.enumerated() {
+            if !i.isMultiple(of: 2) { guard line.isEmpty else { return nil }; continue }
+            guard line.first?.isWhitespace == false, line.last?.isWhitespace == false, !line.hasPrefix("* ") else { return nil }
+            var attributes = AttributeContainer()
+            attributes.presentationIntent = PresentationIntent(.paragraph, identity: blocks.count + 1)
+            let value: AttributedString
+            if line.utf8.contains(42) {
+                // An asterisk in a combined character (e.g. a keycap) may still consume another delimiter.
+                guard !line.contains(where: { $0 != "*" && $0.utf8.contains(42) }),
+                      let recovered = bracketEmphasis(line, attributes: attributes) else { return nil }
+                value = recovered
+            } else {
+                value = AttributedString(line, attributes: attributes)
+            }
+            blocks.append(.text(PhoneRichLine(kind: .paragraph, depth: 0, quote: 0, content: value)))
+        }
+        return blocks
+    }
+
+    /** Foundation leaves both markers literal when a bracket inside the span meets a Han character outside it.
+     * Only recover one unambiguous pair. The caller verifies the full original text before modifying the display. */
+    private static func bracketEmphasis(_ words: Substring, attributes: AttributeContainer) -> AttributedString? {
+        guard let start = words.firstIndex(of: "*"), let end = words.lastIndex(of: "*"), start < end else { return nil }
+        let span = words[start...end]
+        let strong = span.hasPrefix("**")
+        let width = strong ? 2 : 1
+        let inner = span.dropFirst(width).dropLast(width)
+        guard span.hasSuffix("**") == strong, let first = inner.first, let last = inner.last,
+              !first.isWhitespace, !last.isWhitespace, !inner.contains("*"),
+              !words.contains(where: { #"\`[]<>$"#.contains($0) }) else { return nil }
+
+        func flanks(_ inside: Character, _ outside: Character?) -> Bool {
+            guard let outside, inside.isPunctuation || inside.isSymbol else { return true }
+            return outside.isWhitespace || outside.isPunctuation || outside.isSymbol
+        }
+        let before = words[..<start].last, after = words[span.endIndex...].first
+        let opens = openBrackets.contains(first) && before?.unicodeScalars.first?.properties.isUnifiedIdeograph == true
+        let closes = closeBrackets.contains(last) && after?.unicodeScalars.first?.properties.isUnifiedIdeograph == true
+        guard opens || closes, opens || flanks(first, before), closes || flanks(last, after) else { return nil }
+        var emphasis = attributes
+        emphasis.inlinePresentationIntent = strong ? .stronglyEmphasized : .emphasized
+        emphasis[RecoveredStars.self] = strong ? "**" : "*"
+        return AttributedString(words[..<start], attributes: attributes)
+            + AttributedString(inner, attributes: emphasis)
+            + AttributedString(words[span.endIndex...], attributes: attributes)
     }
 
     /**

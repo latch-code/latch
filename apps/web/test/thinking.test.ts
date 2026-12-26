@@ -46,6 +46,12 @@ describe('reasoning sections', () => {
 })
 
 describe('reasoning Markdown', () => {
+  it.each([true, false])('keeps Chinese brackets in emphasized reasoning (streaming=%s)', streaming => {
+    const text = '先看**说明（短版）**再看*【附录】*里的内容'
+    const html = renderToStaticMarkup(createElement(ReasoningContent, { text, streaming }))
+    expect(html).toContain('<p>先看<strong>说明（短版）</strong>再看<em>【附录】</em>里的内容</p>')
+  })
+
   it('draws emphasis, inline code, lists and paragraphs', () => {
     const html = thought('I **must** check `a.ts` *first*.\n\n- one\n- two\n\n1. first\n2. second')
     expect(html).toContain('<strong>must</strong>')

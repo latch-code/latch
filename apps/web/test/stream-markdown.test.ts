@@ -481,6 +481,9 @@ describe('whole parses while a reply arrives', () => {
 describe('display-only inline completion', () => {
   it.each([
     ['**重点', '**重点**'],
+    ['**12 月 24  ', '**12 月 24**  '],
+    ['前*【例】 ', '前*【例】* '],
+    ['前**（说明', '前**（说明**'],
     ['*重点', '*重点*'],
     ['_重点', '_重点_'],
     ['__重点', '__重点__'],
@@ -496,6 +499,7 @@ describe('display-only inline completion', () => {
 
   it.each([
     '**完整**',
+    '**12 月 24**  \n下行',
     '*完整*',
     '***完整***',
     '_完整_',
@@ -505,6 +509,7 @@ describe('display-only inline completion', () => {
     '**a *b* c**',
     'a_b_c',
     'a*b*c',
+    'a**bold**word',
     '\\*原样',
     '`*原样*`',
     '``a ` b``',
@@ -553,6 +558,30 @@ describe('display-only inline completion', () => {
     const render = (streaming: boolean) => renderToStaticMarkup(createElement(MessageContent, { text, streaming }))
     expect(render(true)).toContain('明显的<strong>“皮相规整</strong>')
     expect(render(false)).toContain('明显的**“皮相规整')
+  })
+
+  it.each(['请算 12*24 ', 'n**2 ', 'a*b ', '2*(3+4)*5 ', 'arr*[i]*count '])('keeps operators literal at every prefix of %j', source => {
+    for (let end = 1; end <= source.length; end++) {
+      const text = source.slice(0, end)
+      expect(closeInline(text)).toBe(text)
+    }
+  })
+
+  it('keeps the date emphasized at every prefix, including spaces and a split closing pair', () => {
+    const before = '不少公司还会给 '
+    const date = '12 月 24 日（平安夜）'
+    const start = before + '**'
+    const closed = start + date + '**'
+    const source = closed + '放半天或全天假。'
+    for (let end = start.length + 1; end <= source.length; end++) {
+      const text = source.slice(0, end)
+      const expected = date.slice(0, end - start.length).trimEnd()
+      expect(renderToStaticMarkup(createElement(MessageContent, { text, streaming: true })), text).toContain(
+        `<p>${before}<strong>${expected}</strong>${text.slice(closed.length)}</p>`,
+      )
+    }
+    expect(closeInline(source)).toBe(source)
+    expect(renderToStaticMarkup(createElement(MessageContent, { text: start + date }))).toContain(`<p>${start}${date}</p>`)
   })
 
   it('previews an unfinished table header as words, preserving escaped and inline-code pipes', () => {

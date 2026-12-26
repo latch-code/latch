@@ -529,7 +529,7 @@ struct ConsultationReply: View {
                 AgentFace(avatar: avatar, size: 16)
                 Text(PhoneConversation.visible(name)).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
             }
-            MarkdownView(text: PhoneConversation.visible(expanded || !shortened ? text : String(prefix)), cacheParsedText: true)
+            MarkdownView(text: PhoneConversation.visible(expanded || !shortened ? text : String(prefix)))
                 .environment(\.codeSideTextSelection, nil)
                 .environment(\.replyCitation, nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -776,7 +776,7 @@ private struct WorkRow: View {
         }
         if let toolPlan = message?["tool"]["plan"].string, !toolPlan.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             BoundedScroll(limit: 260) {
-                MarkdownView(text: toolPlan, size: 14, inert: true, cacheParsedText: false)
+                MarkdownView(text: toolPlan, size: 14, inert: true, purpose: .document)
                     .padding(10).frame(maxWidth: .infinity, alignment: .leading)
             }
             .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: PhoneSurface.Radius.control))
@@ -1058,12 +1058,12 @@ private struct ThinkingRowView: View {
                             }
                             if !section.body.isEmpty {
                                 MarkdownView(text: section.body, streaming: sectionLive, size: 13.5, inert: true,
-                                    ink: UIColor(PhoneTheme.muted), cacheParsedText: true)
+                                    ink: UIColor(PhoneTheme.muted))
                             }
                         }
                     } else {
                         MarkdownView(text: rawReasoning, streaming: live, size: 13.5, inert: true,
-                            ink: UIColor(PhoneTheme.muted), cacheParsedText: true)
+                            ink: UIColor(PhoneTheme.muted))
                     }
                 }
                 .padding(.leading, 10)
